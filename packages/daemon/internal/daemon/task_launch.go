@@ -937,12 +937,16 @@ func waitsForTheSamePod(rt runtime.Runtime, m *supervise.Machine, c supervise.Cl
 		return false
 	}
 	awaited, _ := m.AwaitsPod()
-	pods, ok := rt.(runtime.IssuePodReader)
-	if awaited == nil || !ok || m.AwaitsReports() {
+	if awaited == nil || m.AwaitsReports() {
 		return false
 	}
-	live, read := pods.IssuePod(c.Issue)
-	return read && live != "" && live == podOf(awaited)
+	pod := podOf(awaited)
+	if pods, ok := rt.(runtime.IssuePodReader); ok {
+		if live, read := pods.IssuePod(c.Issue); read {
+			return live != "" && live == pod
+		}
+	}
+	return pod != "" && c.UpdateRound == supervise.PodRound(pod)
 }
 
 func (w *workflowRuntime) taskMergerGate(ctx context.Context, issue string) error {
@@ -1155,6 +1159,9 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 	if err != nil {
 		return "", "", err
 	}
+	if worker.Role != role {
+		return fmt.Sprintf("the task runs as role %s and the previous session ran as %s", role, worker.Role), "", nil
+	}
 	if ok {
 		requestedModel, requestedBackend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
 		if len(launch.Definition.Attests) != 0 || !claim.IsBuiltin(role) && launch.Definition.RolePrompt == nil {
@@ -1340,31 +1347,6 @@ func (w *workflowRuntime) importedTaskAttempt(ctx context.Context, issue, attemp
 		return nil, stage, nil
 	}
 	return imported, stage, nil
-}
-
-func (w *workflowRuntime) passedImportedTaskDelivery(ctx context.Context, launch store.SavedTaskLaunch, delivery string) (bool, error) {
-	if isOutsideTaskLaunch(launch) {
-		return false, nil
-	}
-	imported, stage, err := w.importedTaskAttempt(ctx, launch.Issue, launch.Attempt)
-	if err != nil || imported == nil || len(imported.Launches) == 0 {
-		return false, err
-	}
-	if slices.ContainsFunc(imported.Launches, func(l dispatch.TaskImportLaunch) bool {
-		return l.Number > launch.Launch || l.Number == launch.Launch && launch.EndedAt == nil
-	}) {
-		return false, nil
-	}
-	source, err := decodeTaskImportSource(launch.Issue, stage)
-	if err != nil {
-		return false, err
-	}
-	at := slices.IndexFunc(source.Runs, func(run store.LegacyTaskRun) bool { return run.ID(launch.Issue) == launch.Attempt })
-	if at < 0 {
-		return false, nil
-	}
-	queued := source.DeliveryForRun(source.Runs[at])
-	return queued != nil && queued.ID == delivery, nil
 }
 
 func claimLeftLaunchProcess(c supervise.Claim, launch store.SavedTaskLaunch) bool {
@@ -2107,9 +2089,6 @@ func (w *workflowRuntime) settleRetiredOutsideTaskProcess(ctx context.Context, m
 				return err
 			}
 		}
-		if err := m.DropBoundTaskDelivery(ctx, launch.TaskLaunch, launch.TaskLaunchProof); err != nil {
-			return err
-		}
 	}
 	return nil
 }
@@ -2340,16 +2319,12 @@ func (w *workflowRuntime) formerTaskAgentUse(ctx context.Context, snapshot dispa
 		return false, false, err
 	}
 	var runs, working bool
-	var delivered *claim.TaskLaunch
 	if exists {
 		defer unpin()
 		c := m.View().Claim
 		runs, working = !c.RunsNothing(), c.State == supervise.StateWorking
-		if c.Pending != nil {
-			delivered = c.Pending.TaskLaunch
-		}
 		if c.Role == claim.RoleArchitect {
-			return working && delivered != nil && *delivered == former.TaskLaunch, true, nil
+			return false, true, nil
 		}
 	}
 	if !runs {
@@ -2359,9 +2334,6 @@ func (w *workflowRuntime) formerTaskAgentUse(ctx context.Context, snapshot dispa
 	// launch while that one has no report. After that it can be on any other.
 	attempt, _ := taskAttemptOf(snapshot, former.Attempt)
 	inTurnOn := func(other store.SavedTaskLaunch) bool {
-		if delivered != nil {
-			return working && *delivered == other.TaskLaunch
-		}
 		return working && taskReportReceipted(attempt, former)
 	}
 	held, err := w.bootStore.TaskClaimLaunches(ctx, former.Claim)
@@ -2395,9 +2367,6 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 	}
 	if exists {
 		defer unpin()
-		if err := m.DropTaskDelivery(ctx, launch.TaskLaunch); err != nil {
-			return err
-		}
 	}
 	if launch.EndedAt != nil && !outside || outside && launch.ScopeEnd != nil {
 		return nil

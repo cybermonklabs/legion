@@ -11,36 +11,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 )
 
-func testPlugin(t *testing.T, dir string, files map[string]string) string {
+// roleFilesAt writes the files of one role as a worker image holds them, <dir>/role-files/<role>/omp/{skills,agents},
+// and returns the directory of all roles.
+func roleFilesAt(t *testing.T, dir, role string, files map[string]string) string {
 	t.Helper()
-	root := filepath.Join(dir, "pi-legion")
-	all := map[string]string{
-		"package.json": `{"name":"@sjawhar/pi-legion","version":"0.0.0-test",` +
-			`"legion":{"daemonApiVersion":3,"skills":["dist/skills"]},` +
-			`"omp":{"extensions":["dist/legion.js"]}}`,
-		filepath.Join("dist", "legion.js"): "globalThis[Symbol.for(\"legion.pi-legion.loaded\")] = { from: import.meta.url, envoyInterface: 1, " +
-			"everyRowSkills: () => new URL(\"./skills\", import.meta.url).pathname };\n" +
-			"export default function () {}\n",
-	}
-	maps.Copy(all, files)
-	writeTree(t, root, all)
-	return root
-}
-
-func testEnvoyPlugin(t *testing.T, dir string, files map[string]string) string {
-	t.Helper()
-	root := filepath.Join(dir, "pi-envoy")
-	all := map[string]string{
-		"package.json": `{"name":"@sjawhar/pi-envoy","version":"0.0.0-test","omp":{"extensions":["dist/envoy.js"],"skills":["dist/skills"]}}`,
-		filepath.Join("dist", "envoy.js"): "const key = Symbol.for(\"legion.pi-shared.envoy-plugin-interface\");\n" +
-			"globalThis[key] ??= { version: 1, publishers: [] };\n" +
-			"globalThis[key].publishers.push(import.meta.url);\n" +
-			"export default function () {}\n",
-	}
-	maps.Copy(all, files)
-	writeTree(t, root, all)
-	mkdir(t, filepath.Join(root, "dist", "skills"))
-	return root
+	staged := filepath.Join(dir, "role-files")
+	root := filepath.Join(staged, role, "omp")
+	mkdir(t, filepath.Join(root, "skills"))
+	mkdir(t, filepath.Join(root, "agents"))
+	writeTree(t, root, files)
+	return staged
 }
 
 func writeTree(t *testing.T, root string, files map[string]string) {
@@ -54,10 +34,10 @@ func writeTree(t *testing.T, root string, files map[string]string) {
 	}
 }
 
-func referencePlugin(t *testing.T, dir string, agent, rubric bool) string {
+func referenceRoleFiles(t *testing.T, dir string, agent, rubric bool) string {
 	t.Helper()
 	files := map[string]string{
-		filepath.Join("dist", "skills", "legion-worker", "SKILL.md"): "---\nname: legion-worker\ndescription: test\n---\n" +
+		filepath.Join("skills", "legion-worker", "SKILL.md"): "---\nname: legion-worker\ndescription: test\n---\n" +
 			"Read `skill://legion-worker/references/x.md`. Run `task(agent=\"thermonuclear-deep-review\")`, then `task(agent=\"scout\")`.\n",
 	}
 	if agent {
@@ -65,96 +45,69 @@ func referencePlugin(t *testing.T, dir string, agent, rubric bool) string {
 			"Load `skill://thermonuclear-deep-review` and use its rubric.\n"
 	}
 	if rubric {
-		files[filepath.Join("dist", "skills", "thermonuclear-deep-review", "SKILL.md")] = "---\nname: thermonuclear-deep-review\ndescription: test\n---\nThe rubric.\n"
+		files[filepath.Join("skills", "thermonuclear-deep-review", "SKILL.md")] = "---\nname: thermonuclear-deep-review\ndescription: test\n---\nThe rubric.\n"
 	}
-	return testPlugin(t, dir, files)
+	return roleFilesAt(t, dir, "tester", files)
 }
 
-func TestPromptReferencesReadTheSkillsTheAgentsAndTheRolePrompts(t *testing.T) {
+func TestTheGateReadsTheNamesInTheSkillsAndTheAgentsOfEachRole(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	root := referencePlugin(t, dir, false, false)
-	agents := filepath.Join(dir, "agents")
-	mkdir(t, agents)
-	for name, content := range map[string]string{
-		"thermonuclear-deep-review.md": "---\nname: thermonuclear-deep-review\ndescription: test\n---\n" +
-			"Load `skill://thermonuclear-deep-review` and use its rubric.\n",
-		"notes.txt": "task(agent=\"not-a-prompt\") skill://not-a-prompt\n",
-	} {
-		if err := os.WriteFile(filepath.Join(agents, name), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Symlink(agents, filepath.Join(root, "agents")); err != nil {
+	staged := referenceRoleFiles(t, dir, true, false)
+	roleFilesAt(t, dir, "planner", map[string]string{
+		filepath.Join("skills", "planning", "SKILL.md"): "Consult `task(agent=\"oracle\")` on a hard tradeoff.\n",
+		filepath.Join("agents", "notes.txt"):            "task(agent=\"not-a-prompt\") skill://not-a-prompt\n",
+	})
+	linked, agents := filepath.Join(dir, "linked"), filepath.Join(staged, "planner", "omp", "agents")
+	if err := os.Rename(agents, linked); err != nil {
 		t.Fatal(err)
 	}
-	roles := promptrefs.New()
-	for file, prompt := range map[string]string{
-		"roles/planner.md":  "Consult `task(agent=\"oracle\")` on a hard tradeoff.\n",
-		"roles/reviewer.md": "Run `task(agent=\"thermonuclear-deep-review\")` after `skill://simplify-settled-diff`.\n",
-		"roles/tester.md":   "Follow skill://legion-worker.\n",
-	} {
-		roles.Text(file, []byte(prompt))
+	writeTree(t, linked, map[string]string{"critic.md": "Run `skill://simplify-settled-diff`.\n"})
+	if err := os.Symlink(linked, agents); err != nil {
+		t.Fatal(err)
 	}
 
-	worker := filepath.Join("dist", "skills", "legion-worker", "SKILL.md")
+	read, err := ompGate{roleFiles: staged}.readRoleFiles()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{filepath.Join(staged, "planner", "omp"), filepath.Join(staged, "tester", "omp")}; !slices.Equal(read.roots, want) {
+		t.Errorf("the roots of the roles are %q, want %q", read.roots, want)
+	}
+	worker := filepath.Join("tester", "omp", "skills", "legion-worker", "SKILL.md")
+	review := filepath.Join("tester", "omp", "agents", "thermonuclear-deep-review.md")
 	want := promptrefs.Names{
 		promptrefs.TaskAgents: {
-			"oracle":                    {"roles/planner.md"},
+			"oracle":                    {filepath.Join("planner", "omp", "skills", "planning", "SKILL.md")},
 			"scout":                     {worker},
-			"thermonuclear-deep-review": {worker, "roles/reviewer.md"},
+			"thermonuclear-deep-review": {worker},
 		},
 		promptrefs.Skills: {
-			"simplify-settled-diff":     {"roles/reviewer.md"},
-			"legion-worker":             {worker, "roles/tester.md"},
-			"thermonuclear-deep-review": {filepath.Join("agents", "thermonuclear-deep-review.md")},
+			"legion-worker":             {worker},
+			"simplify-settled-diff":     {filepath.Join("planner", "omp", "agents", "critic.md")},
+			"thermonuclear-deep-review": {review},
 		},
 	}
-	manifest := filepath.Join(root, "package.json")
-	plugin, err := readPluginManifest(manifest, "the test", 3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	names, err := promptReferences(manifest, plugin.skills)
-	if err != nil {
-		t.Fatal(err)
-	}
-	names.Merge(roles)
 	for _, kind := range promptrefs.Kinds {
-		if !maps.EqualFunc(names[kind], want[kind], slices.Equal) {
-			t.Errorf("the gate's %ss = %v, want %v", promptKinds[kind].noun, names[kind], want[kind])
+		if !maps.EqualFunc(read.names[kind], want[kind], slices.Equal) {
+			t.Errorf("the gate's %ss = %v, want %v", promptKinds[kind].noun, read.names[kind], want[kind])
 		}
 	}
 }
 
-func TestReadPluginManifestRefusesSkillsItCannotRead(t *testing.T) {
+func TestTheGateRefusesRoleFilesItCannotRead(t *testing.T) {
 	t.Parallel()
-	for _, testCase := range []struct {
-		name, field, want string
-		skills            []string
-	}{
-		{name: "skills listed", field: `,"skills":["dist/skills"]`, skills: []string{"dist/skills"}},
-		{name: "no skills", field: ""},
-		{name: "null skills", field: `,"skills":null`},
-		{name: "skills that are not a list", field: `,"skills":"dist/skills"`, want: "has a `legion.skills` that is not a list of directories"},
-		{name: "an entry that is not a directory name", field: `,"skills":[3]`, want: "lists a skills entry 3 that is not a directory name"},
+	empty, half := t.TempDir(), t.TempDir()
+	mkdir(t, filepath.Join(half, "tester", "omp", "skills"))
+	for name, row := range map[string]struct{ staged, want string }{
+		"no role":               {empty, empty + " holds no <role>/omp, where a role's Oh My Pi gets its skills and task agents from"},
+		"a role with no agents": {half, filepath.Join(half, "tester", "omp") + " have agents that cannot be read"},
 	} {
-		t.Run(testCase.name, func(t *testing.T) {
-			manifest := filepath.Join(t.TempDir(), "package.json")
-			if err := os.WriteFile(manifest, []byte(`{"version":"1.0.0","legion":{"daemonApiVersion":3`+testCase.field+`}}`), 0o644); err != nil {
-				t.Fatal(err)
-			}
-
-			plugin, err := readPluginManifest(manifest, "the test", 3)
-
-			if testCase.want != "" {
-				if err == nil || !strings.Contains(err.Error(), testCase.want) {
-					t.Fatalf("readPluginManifest = %v, want a refusal saying %q", err, testCase.want)
-				}
-				return
-			}
-			if err != nil || !slices.Equal(plugin.skills, testCase.skills) {
-				t.Fatalf("readPluginManifest = %v skills %v, want skills %v", err, plugin.skills, testCase.skills)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := (ompGate{roleFiles: row.staged}).readRoleFiles(); err == nil || !strings.Contains(err.Error(), row.want) {
+				t.Fatalf("the role files in %s = %v, want the refusal to say %q", row.staged, err, row.want)
 			}
 		})
 	}

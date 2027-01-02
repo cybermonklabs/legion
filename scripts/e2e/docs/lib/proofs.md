@@ -2,10 +2,10 @@
 
 The live proofs of `scripts/e2e` run as Bazel tests on inputs their targets declare.
 `scripts/BUILD.bazel` calls `live_proofs()`.
-The targets are named for the scripts (`child-adoption.sh` is `//scripts:child_adoption_test`).
+The targets are named for the scripts (the part `older-wire` of `parent-waits.sh` is `//scripts:parent_waits_older_wire_test`).
 
 ```sh
-bazel test //scripts:child_adoption_test
+bazel test //scripts:parent_waits_older_wire_test
 ```
 
 `daemon_proof_test` makes such a test of an entry script that ends in [`lib/live-daemon-proof.sh`](./live-daemon-proof.md#liblive-daemon-proofsh)'s run.
@@ -23,11 +23,10 @@ The target hands the script each of these instead, so the run builds nothing and
 | jj | the pinned jj (the `jj` tool), which the daemon's boot requires |
 
 `//bazel/sh:harness.sh` runs the script from a copy of the target's runfiles under `TEST_TMPDIR`.
-A script that names that copy as `LEGION_E2E_REPO_ROOT` (`task-copies.sh`) names the test's own tree, which testbuild takes beside the declared commands; it refuses any other checkout.
+A script that names that copy as `LEGION_E2E_REPO_ROOT` names the test's own tree, which testbuild takes beside the declared commands; it refuses any other checkout.
 The script still makes each of its own checks and prints its own PASS or FAIL line.
 
-`DAEMON_PROOFS` lists the entry scripts whose proof needs the daemon, its broker and its database alone, each with its size: each boots the daemon over the fake runtime, with GitHub and every agent the driver's own stand-ins.
-The size selects the deadline: `small` has 60 seconds, `medium` 280 seconds, and `large` 840 seconds.
+A target's size selects its deadline: `small` has 60 seconds, `medium` 280 seconds, and `large` 840 seconds.
 
 `//scripts:proof_selection_test` reads each test of a `//go:build e2e` file of the daemon package, its two runtime packages and `packages/envoy/cmd/dispatch`, and each selection of one: a line of a script of `scripts/e2e`, or a string of a Bazel file or a Go test.
 It fails when no selection runs a live test, when a Bazel target that `scripts/proof-selection.tsv` names stops selecting its test or composed workflow case, and when a `live_daemon_proof` call or a Bazel string names no test.
@@ -40,7 +39,7 @@ Running `consumer-lag-judge-fixtures.sh` by hand with no arguments runs every ch
 
 `live_proofs()` makes the medium `//scripts:composed_workflows_test`, which runs `--cases readers,upgrade`.
 A proof that uses the checkout's Dispatch CLI (`cli = True`) takes its script's arguments in `args`.
-Its `part`, as each part of `owner-steps-client.sh` has, is the script's first argument, before `args`.
+Its `part`, as each part of `parent-waits.sh` has, is the script's first argument, before `args`.
 For the `upgrade` case, `composed_upgrade` (`lib/composed-upgrade.bzl`) builds each pinned writer from its release's source and the candidate's client tree, legion and legiond.
 The candidate numbers its contract entries in the order of `owner_order.txt`, which holds main's whole merge order up to the newest writer, so the writers and the candidate number those entries alike.
 The target runs only on x86_64, where the `omp` tool runs.

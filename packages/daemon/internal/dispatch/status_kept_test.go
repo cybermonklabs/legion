@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 func TestAStatusWriteAnsweredAtItsFenceWithAnotherStatusIsKept(t *testing.T) {
@@ -28,7 +26,7 @@ func TestAStatusWriteAnsweredAtItsFenceWithAnotherStatusIsKept(t *testing.T) {
 				writeJSON(t, w, c.answer)
 			}))
 			defer server.Close()
-			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+			client := New(server.URL, BearerTransport(dispatchToken, nil))
 			answered, err := client.SetStatusAt(context.Background(), Issue{Key: "LEGION-4", LastSeq: 11}, "in_progress")
 			var kept *StatusKept
 			if errors.As(err, &kept) != c.kept || Kept(err) != c.kept || Unlanded(err) != c.kept {

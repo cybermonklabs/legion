@@ -170,7 +170,7 @@ exit %[2]d
 	isTerminal := stdinIsTerminal
 	stdinIsTerminal = func() bool { return true }
 	t.Cleanup(func() { stdinIsTerminal = isTerminal })
-	c.installPlugin(api.DaemonAPIVersion())
+	c.installPlugin(api.DaemonAPIVersion)
 	return c
 }
 
@@ -389,7 +389,7 @@ func TestControllerStartFetchesTheSecretWithTheOperatorBearer(t *testing.T) {
 	got := requests[1]
 	if got.Method != http.MethodPost || got.Path != "/legion/v1/controller/secret" ||
 		got.Authorization != "Bearer "+legiontest.ControllerOperatorToken || got.ContentType != "application/json" ||
-		string(got.Body) != fmt.Sprintf(`{"pluginContract":%d}`, api.DaemonAPIVersion()) || got.Status != http.StatusOK {
+		string(got.Body) != fmt.Sprintf(`{"pluginContract":%d}`, api.DaemonAPIVersion) || got.Status != http.StatusOK {
 		t.Fatalf("secret request = %s %s auth %q type %q body %q → %d", got.Method, got.Path, got.Authorization, got.ContentType, got.Body, got.Status)
 	}
 }
@@ -893,7 +893,7 @@ func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(tc.body))
 		}))
-		_, err := fetchControllerSecret(context.Background(), server.URL, legiontest.ControllerOperatorToken, api.DaemonAPIVersion())
+		_, err := fetchControllerSecret(context.Background(), server.URL, legiontest.ControllerOperatorToken, api.DaemonAPIVersion)
 		server.Close()
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Fatalf("fetchControllerSecret(%s) error = %v; want it to name %q", tc.body, err, tc.want)
@@ -904,7 +904,7 @@ func TestControllerSecretWithoutTheConfiguredStepsIsRefused(t *testing.T) {
 		_, _ = w.Write([]byte(`{"secret":"s","designGateSteps":[]}`))
 	}))
 	defer server.Close()
-	answer, err := fetchControllerSecret(context.Background(), server.URL, legiontest.ControllerOperatorToken, api.DaemonAPIVersion())
+	answer, err := fetchControllerSecret(context.Background(), server.URL, legiontest.ControllerOperatorToken, api.DaemonAPIVersion)
 	if err != nil || answer.Secret != "s" || answer.DesignGateSteps == nil || len(answer.DesignGateSteps) != 0 {
 		t.Fatalf("fetchControllerSecret of the empty list = %+v, %v; want the secret and a list that gates nothing", answer, err)
 	}
@@ -1155,10 +1155,10 @@ func TestControllerStartRefusesLocallyBeforeTheRequest(t *testing.T) {
 	t.Run("a plugin in the operator's Oh My Pi profile that speaks another contract, naming both", func(t *testing.T) {
 		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
-		c.installPlugin(api.DaemonAPIVersion() - 1)
+		c.installPlugin(api.DaemonAPIVersion - 1)
 		manifest := filepath.Join(c.home, ".omp", "plugins", "node_modules", "@sjawhar", "pi-legion", "package.json")
 		c.refused(fmt.Sprintf("pi-legion at %s (package 9.9.9) speaks daemon API contract %d; this daemon requires %d.",
-			manifest, api.DaemonAPIVersion()-1, api.DaemonAPIVersion()))
+			manifest, api.DaemonAPIVersion-1, api.DaemonAPIVersion))
 		c.wantNoMintRequest()
 		c.wantNothingLaunchedOrWritten(c.defaultDir)
 	})
@@ -1214,8 +1214,8 @@ func TestControllerStartHoldsTheCopyOhMyPiLoadsToTheContract(t *testing.T) {
 	t.Run("the loaded copy speaks the contract; the profile's own does not", func(t *testing.T) {
 		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
-		c.installPluginAt(filepath.Join(c.home, ".omp"), api.DaemonAPIVersion()-1)
-		c.loads(c.installPluginAt(filepath.Join(c.home, "project", ".omp"), api.DaemonAPIVersion()))
+		c.installPluginAt(filepath.Join(c.home, ".omp"), api.DaemonAPIVersion-1)
+		c.loads(c.installPluginAt(filepath.Join(c.home, "project", ".omp"), api.DaemonAPIVersion))
 		if code, _, errb := c.run(); code != 0 || !c.launched() {
 			t.Fatalf("legion controller start = %d (launched %t), stderr %q; want the controller started", code, c.launched(), errb)
 		}
@@ -1223,10 +1223,10 @@ func TestControllerStartHoldsTheCopyOhMyPiLoadsToTheContract(t *testing.T) {
 	t.Run("the loaded copy speaks another contract; the profile's own speaks this one", func(t *testing.T) {
 		d := legiontest.NewControllerDaemon(t)
 		c := newControllerStart(t, d, controllerOptions{})
-		loaded := c.installPluginAt(filepath.Join(c.home, "project", ".omp"), api.DaemonAPIVersion()-1)
+		loaded := c.installPluginAt(filepath.Join(c.home, "project", ".omp"), api.DaemonAPIVersion-1)
 		c.loads(loaded)
 		c.refused(fmt.Sprintf("pi-legion at %s (package 9.9.9) speaks daemon API contract %d; this daemon requires %d.",
-			filepath.Join(loaded, "package.json"), api.DaemonAPIVersion()-1, api.DaemonAPIVersion()))
+			filepath.Join(loaded, "package.json"), api.DaemonAPIVersion-1, api.DaemonAPIVersion))
 		c.wantNoMintRequest()
 		c.wantNothingLaunchedOrWritten(c.defaultDir)
 	})
@@ -1711,7 +1711,7 @@ func TestControllerStartStopsTheRefreshLoopWhenTheCapabilityIsSuperseded(t *test
 		return err == nil
 	})
 	status, _, err := (clicmd.Operator{Base: d.URL, Bearer: legiontest.ControllerOperatorToken}).Do(context.Background(), http.MethodPost,
-		"/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()})
+		"/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion})
 	if err != nil || status != http.StatusOK {
 		t.Fatalf("mint a second capability: status %d, err %v", status, err)
 	}

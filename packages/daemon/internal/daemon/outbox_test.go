@@ -498,7 +498,7 @@ func TestOutboxReadsDispatchsEventsOnlyUpToItsReadingOfAPersonsTriageAfterTheRep
 			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, record.PersonHandoverStatusWrite("todo", "triage"), time.Now()))
 			board := &outboxDispatch{issue: dispatch.Issue{Key: key, Status: "triage", Labels: []string{"legion"}, HandedOver: true, LastSeq: 2},
 				statusApplied: true, statusErr: lost}
-			client := eventsOverHTTP{board, dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("fixture", server.Client().Transport))}
+			client := eventsOverHTTP{board, dispatch.New(server.URL, dispatch.BearerTransport("fixture", server.Client().Transport))}
 			runner := &outbox{pool: pool, records: records, log: quietLogger(), dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			if err := runner.execute(ctx, row); !errors.Is(err, lost) || board.issue.Status != "todo" || board.issue.LastSeq != 3 {
 				t.Fatalf("premise: the first attempt returned %v and left %s at %s at %d, want the lost reply and todo at 3", err, key, board.issue.Status, board.issue.LastSeq)
@@ -954,7 +954,7 @@ func TestOutboxSettlesACommittedHandoverAtTheFirstIssueEventPastItsReading(t *te
 				}
 			}))
 			t.Cleanup(server.Close)
-			runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(server.URL, dispatchtest.Contract, nil), log: quietLogger()}
+			runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(server.URL, nil), log: quietLogger()}
 			seq, err := runner.recoverKeyedWrite(t.Context(), record.OutboxRow{ID: 1}, asker)
 			if err != nil || seq != 4 {
 				t.Fatalf("the committed handover recovered sequence %d, error %v, want sequence 4: the daemon's own todo, the first issue event past the reading 3", seq, err)
@@ -2494,7 +2494,7 @@ func TestOutboxReturnsReportOnlyToItsClaimLaunch(t *testing.T) {
 		{resumed.Generation, "ses-unrelated", claim.SameAgentRefusal},
 	} {
 		err := machine.Handle(ctx, supervise.RequestRegister{Claim: token, Generation: wrong.generation,
-			Session: wrong.session, SessionFile: held.SessionFile, PluginContract: held.PluginContract})
+			Session: wrong.session, SessionFile: held.SessionFile})
 		if !errors.Is(err, wrong.refusal) {
 			t.Fatalf("register %s at launch %d = %v, want %v", wrong.session, wrong.generation, err, wrong.refusal)
 		}
@@ -2514,7 +2514,7 @@ func TestOutboxReturnsReportOnlyToItsClaimLaunch(t *testing.T) {
 	}
 	const replacement = "ses-replaced"
 	claimEvent(supervise.RequestRegister{Claim: token, Generation: fresh.Generation, Session: replacement,
-		SessionFile: "/sessions/replacement.jsonl", PluginContract: held.PluginContract})
+		SessionFile: "/sessions/replacement.jsonl"})
 	claimEvent(supervise.RequestReady{Claim: token, Generation: fresh.Generation, Session: replacement})
 	if c := machine.Claim(); c.State != supervise.StateReady || c.Session != replacement || c.Locator == nil {
 		t.Fatalf("the fresh claim did not register its replacement session: %+v", c)
@@ -2696,8 +2696,7 @@ func TestReviveCallersPreserveLaunchIntentAcrossReportBindings(t *testing.T) {
 					}
 				} else {
 					kept := supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleImplementer,
-						State: caller.state, Generation: 1, Session: "ses-implementer", SessionFile: "/sessions/implementer.jsonl",
-						PluginContract: api.DaemonAPIVersion()}
+						State: caller.state, Generation: 1, Session: "ses-implementer", SessionFile: "/sessions/implementer.jsonl"}
 					var err error
 					machine, _, err = createPinnedForTest(t, r.sup, ctx, kept)
 					if err != nil {
@@ -3256,7 +3255,7 @@ func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
 				Kind: record.ProductionVerificationEndedNotice, Role: claim.RoleArchitect, Reason: saved,
 			}, supervise.StateWorking, "ses_live")
 			var reads int
-			runner.dispatch = dispatch.New("http://dispatch.invalid", api.DaemonAPIVersion(), roundtrip.Func(func(req *http.Request) (*http.Response, error) {
+			runner.dispatch = dispatch.New("http://dispatch.invalid", roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 				if req.Method != http.MethodGet || req.URL.RequestURI() != "/api/v2/issues/"+issue+"/close?verification=all" {
 					t.Errorf("unexpected Dispatch request %s %s", req.Method, req.URL.RequestURI())
 				}
@@ -5440,10 +5439,8 @@ func newOutboxSupervisor(t *testing.T, project, stateDir string) (*supervisor, *
 	sup := newSupervisor(context.Background(), nil, project, strings.ToUpper(project), stateDir, quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: &outboxClaimStore{}, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: 24,
-		RefreshGate:    supervise.NewRefreshGate(0),
+		Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 	}
 	t.Cleanup(sup.stop)
 	return sup, rt

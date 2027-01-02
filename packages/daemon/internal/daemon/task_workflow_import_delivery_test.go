@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -69,7 +68,7 @@ func TestTaskImportWakesTheEarlierWorkerAtItsRetainedDeadline(t *testing.T) {
 	var got []notify.Message
 	now := deadline.Add(-time.Minute)
 	runner := &outbox{pool: taskImportGatedOutboxPool(t, pool), records: record.NewStore(), now: func() time.Time { return now }, dispatchProject: "LEGION",
-		dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil), log: quietLogger(),
+		dispatch: dispatch.New(server.URL, nil), log: quietLogger(),
 		reportSender: func(_ context.Context, msg notify.Message) error {
 			got = append(got, msg)
 			return nil
@@ -270,7 +269,7 @@ func TestTheWordOfARetainedWaitStartsNoWorkerOfAnImportedTask(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]bool{"eligible": tc.lives})
 			}))
 			t.Cleanup(server.Close)
-			r.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+			r.runner.dispatch = dispatch.New(server.URL, nil)
 			var told []notify.Message
 			r.runner.reportSender = func(_ context.Context, msg notify.Message) error {
 				told = append(told, msg)

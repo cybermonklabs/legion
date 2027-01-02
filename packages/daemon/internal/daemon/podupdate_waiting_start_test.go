@@ -2,27 +2,21 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 const checkerRole = claim.Role("checker")
@@ -266,65 +260,6 @@ func TestAStartsWaitKeepsItsDateAcrossARestart(t *testing.T) {
 	}
 }
 
-func TestAStartWaitingOnReviewCommitsOpensItsPodsUpdateRound(t *testing.T) {
-	t.Parallel()
-	const role = claim.Role("critic")
-	for _, tc := range []struct {
-		name      string
-		made      sandbox.PodContract
-		wantRound bool
-	}{
-		{name: "the same pod lacks review commits", made: belowReviewCommits(podUpdatePod), wantRound: true},
-		{name: "the pod prepares review commits", made: sandbox.PodContract{Pod: podUpdatePod, Recorded: strconv.Itoa(api.DaemonAPIReviewRoles()), Present: true}},
-		{name: "another live pod lacks review commits", made: belowReviewCommits(podUpdateReplacementPod)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: tc.made}}, readyWorker(claim.RoleImplementer))
-			reason, _ := sandboxContracts().ReviewRolesGap(belowReviewCommits(podUpdatePod), role)
-			rt := rig.s.runtime
-			_, rig.s.planRole = planRolesFixture(podUpdateIssue, map[claim.Role]stepplan.Type{role: stepplan.TypeReview}, nil)
-			token := agentClaimToken(t, podUpdateIssue, "critic-2")
-			row := rig.startWaitsOn(role, token, "transient error", false)
-			rig.clock.advance(time.Minute)
-			since := rig.clock.Now()
-			rig.startTried(row, reason.Text, true)
-			rig.clock.advance(time.Minute)
-
-			waiting, err := rig.s.startsWaitingForPod(rig.ctx)
-			if err != nil {
-				t.Fatalf("read the persisted review-commits wait: %v", err)
-			}
-			starts := waiting[podUpdateIssue]
-			if len(starts) != 1 || starts[0].Role != role || starts[0].Slot != "critic-2" || !starts[0].Since.Equal(since) {
-				t.Fatalf("persisted starts = %+v, want the critic-2 start waiting since %s", starts, since)
-			}
-			if lack := startPodLack(rt, podUpdateIssue, podUpdatePod, starts[0].Slot, role, podPlanRoles{}); lack.Any() {
-				t.Fatalf("the pod lacks %+v, want its role and slot supported", lack)
-			}
-			wantSince := time.Time{}
-			if tc.wantRound {
-				wantSince = since
-			}
-			plans := rig.s.readPodPlanRoles(rig.ctx, podUpdateIssue, starts, nil)
-			if got := waitBegan(rt, podUpdateIssue, podUpdatePod, nil, starts, plans, nil); !got.Equal(wantSince) {
-				t.Fatalf("waitBegan = %s, want %s from the persisted start's Since", got, wantSince)
-			}
-			if !tc.wantRound {
-				rig.sweepsSettled(3)
-				rig.wantNoRound(tc.name)
-				return
-			}
-			rig.tick()
-			c := rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-			if c.UpdateReasons != reason.Text || podOf(c.Locator) != podUpdatePod {
-				t.Fatalf("round %s at %+v records %q, want the round of pod %s for %q",
-					c.UpdateRound, c.Locator, c.UpdateReasons, podUpdatePod, reason.Text)
-			}
-		})
-	}
-}
-
 func TestAWaitingStartForAnAdditionalSlotOpensItsRound(t *testing.T) {
 	t.Parallel()
 	second := agentClaimToken(t, podUpdateIssue, "implementer-2")
@@ -361,8 +296,8 @@ func TestSlotAndRoleWaitsAreDatedAndNamed(t *testing.T) {
 			start := tc.start
 			start.Since = since
 			waiting := []record.WaitingStart{start}
-			dated := waitBegan(rt, podUpdateIssue, podUpdatePod, nil, waiting, podPlanRoles{}, nil)
-			named := s.waitingRoles(podUpdateIssue, podUpdatePod, nil, waiting, podPlanRoles{}, nil)
+			dated := waitBegan(rt, podUpdateIssue, podUpdatePod, nil, waiting, podPlanRoles{})
+			named := s.waitingRoles(podUpdateIssue, podUpdatePod, nil, waiting, podPlanRoles{})
 			if !tc.want.Any() {
 				if !dated.IsZero() || len(named) != 0 {
 					t.Errorf("waitBegan = %s and waitingRoles = %+v, want neither to read a wait: the pod lacks nothing of %+v", dated, named, start)
@@ -410,247 +345,6 @@ func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testi
 	}
 	if asked := rig.byIssueAsks(); len(asked) != 0 {
 		t.Errorf("the runtime was asked to replace the pod by issue %+v, want nothing while the project is paused", asked)
-	}
-}
-
-func TestABootReadingByIssueGivesAReviewRoleItsReviewCommitsReason(t *testing.T) {
-	t.Parallel()
-	const critic = claim.Role("critic")
-	made := belowReviewCommits(podUpdatePod)
-	reason, _ := sandboxContracts().ReviewRolesGap(made, critic)
-	member := queuedRole(critic)
-	member.round, member.reasons = podUpdateRound, reason.Text
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: made}}, member)
-	_, rig.s.planRole = planRolesFixture(podUpdateIssue, map[claim.Role]stepplan.Type{critic: stepplan.TypeReview}, nil)
-	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-	rig.rt.ScriptIssuePodDrift(podUpdateIssue)
-	rig.tick()
-	rig.awaitIssueReplacement("the review role's round found open at the boot")
-	rig.awaitRound(critic, "")
-}
-
-func TestAReviewOnlyClaimDatesItsRoundWithoutDatingAnOlderUnrelatedWait(t *testing.T) {
-	t.Parallel()
-	const critic = claim.Role("critic")
-	for _, tc := range []struct {
-		name    string
-		planned stepplan.Type
-		reviews bool
-	}{
-		{name: "the plan's review role", planned: stepplan.TypeReview, reviews: true},
-		{name: "the plan's testing role", planned: stepplan.TypeTesting},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			made := belowReviewCommits(podUpdatePod)
-			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: made}}, readyWorker(claim.RoleImplementer), readyWorker(critic))
-			reason, _ := sandboxContracts().ReviewRolesGap(made, critic)
-			rt := rig.s.runtime
-			planned := map[claim.Role]stepplan.Type{critic: tc.planned}
-			_, rig.s.planRole = planRolesFixture(podUpdateIssue, planned, nil)
-
-			rig.drifts(podUpdateExchangeDrift)
-			rig.refuseUntilReplaced(claim.RoleImplementer)
-			unrelatedSince := rig.clock.Now()
-			rig.diesRefused(claim.RoleImplementer)
-			rig.driftsBy()
-			unrelated := rig.claimOf(claim.RoleImplementer)
-			if !unrelated.AwaitsPodSince.Equal(unrelatedSince) {
-				t.Fatalf("unrelated wait began at %s, want %s", unrelated.AwaitsPodSince, unrelatedSince)
-			}
-			if got := waitBegan(rt, podUpdateIssue, podUpdatePod, []supervise.Claim{unrelated}, nil, podPlanRoles{}, nil); !got.IsZero() {
-				t.Errorf("unrelated launch wait dates the round at %s, want no date", got)
-			}
-
-			rig.clock.advance(time.Minute)
-			refuse := func(method string) func(context.Context) error {
-				return func(context.Context) error {
-					calls := rig.rt.CallsOf(method)
-					spec := calls[len(calls)-1].Spec
-					if spec.Claim != rig.tokens[critic] {
-						return nil
-					}
-					return &runtime.AwaitingPodRound{
-						Pod: awaitedLocator(spec.Claim, podUpdatePod, spec.Generation), Reason: reason.Text}
-				}
-			}
-			rig.rt.OnSpawn, rig.rt.OnResume = refuse("Spawn"), refuse("Resume")
-			rig.clock.advance(time.Minute)
-			reviewSince := rig.clock.Now()
-			rig.diesRefused(critic)
-			review := rig.claimOf(critic)
-			if review.Locator != nil || podOf(review.AwaitsPod) != podUpdatePod || !review.AwaitsPodSince.Equal(reviewSince) {
-				t.Fatalf("critic has process %+v and awaits %+v since %s; want pod %s since %s",
-					review.Locator, review.AwaitsPod, review.AwaitsPodSince, podUpdatePod, reviewSince)
-			}
-			if lack := startPodLack(rt, podUpdateIssue, podUpdatePod, review.Slot(), critic, podPlanRoles{}); lack.Any() {
-				t.Fatalf("pod lacks %+v, want the critic's role and slot supported", lack)
-			}
-			waiting, err := rig.s.startsWaitingForPod(rig.ctx)
-			if err != nil {
-				t.Fatalf("read persisted waiting starts: %v", err)
-			}
-			if starts := waiting[podUpdateIssue]; len(starts) != 0 {
-				t.Fatalf("persisted waiting starts = %+v, want none", starts)
-			}
-			claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
-			if err != nil {
-				t.Fatalf("read persisted claims: %v", err)
-			}
-			_, groups := rig.sup.podUpdateGroups(claims)
-			group := groups[podUpdateIssue]
-			plans := rig.s.readPodPlanRoles(rig.ctx, podUpdateIssue, nil, podClaimRoles(group))
-			wantSince := time.Time{}
-			if tc.reviews {
-				wantSince = reviewSince
-			}
-			if got := waitBegan(rt, podUpdateIssue, podUpdatePod, group, nil, plans, nil); !got.Equal(wantSince) {
-				t.Errorf("%s's wait began at %s, want %s", tc.name, got, wantSince)
-			}
-			rig.sweepsSettled(1)
-			if !tc.reviews {
-				rig.wantNoRound(tc.name)
-				return
-			}
-			opened := rig.claimOf(critic)
-			if opened.UpdateRound != podUpdateRound || opened.UpdateReasons != reason.Text {
-				t.Fatalf("critic records round %q for %q, want %q for %q", opened.UpdateRound, opened.UpdateReasons, podUpdateRound, reason.Text)
-			}
-			rig.wantPodWaitToldNothing("the review-only wait opened its round")
-		})
-	}
-}
-
-func liveReviewHoldRig(t *testing.T) (*podUpdateRig, supervise.Claim, runtime.DriftReason) {
-	t.Helper()
-	const critic = claim.Role("critic")
-	made := belowReviewCommits(podUpdatePod)
-	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: made}}, readyWorker(claim.RoleImplementer), readyWorker(critic))
-	reason, _ := sandboxContracts().ReviewRolesGap(made, critic)
-	_, rig.s.planRole = planRolesFixture(podUpdateIssue, map[claim.Role]stepplan.Type{critic: stepplan.TypeReview}, nil)
-	rig.s.reviewRolePods = newSupervision(rig.s.cfg, quietLogger(), rig.s.plan, rig.s.runtime, rig.sup, nil, nil).reviewRolePods
-	rig.s.holdReviewDeliveries(rig.sup)
-	live := rig.claimOf(critic)
-	if live.Locator == nil || podOf(live.Locator) != podUpdatePod {
-		t.Fatalf("the critic runs at %+v, want a process in %s", live.Locator, podUpdatePod)
-	}
-	return rig, live, reason
-}
-
-func heldDelivery(t *testing.T, rig *podUpdateRig, critic supervise.Claim, source, what string) {
-	t.Helper()
-	if err := rig.sup.deps.DeliveryWaits(critic, true, source); !errors.Is(err, wait.ErrWaiting) {
-		t.Fatalf("%s to the critic in a pod below the capability = %v, want it held", what, err)
-	}
-}
-
-func TestAHeldDeliveryToALiveReviewRoleDatesItsWait(t *testing.T) {
-	t.Parallel()
-	rig, critic, reason := liveReviewHoldRig(t)
-	rig.sweepsSettled(1)
-	rig.wantNoRound("no delivery waits on the pod")
-	rig.wantPodWaitToldNothing("no delivery waits on the pod")
-
-	rig.clock.advance(time.Minute)
-	heldAt := rig.clock.Now()
-	heldDelivery(t, rig, critic, outboxHoldSource(1), "a delivery")
-	claims, err := rig.sup.EveryClaimOfProject(rig.ctx)
-	if err != nil {
-		t.Fatalf("read persisted claims: %v", err)
-	}
-	_, groups := rig.sup.podUpdateGroups(claims)
-	group := groups[podUpdateIssue]
-	plans := rig.s.readPodPlanRoles(rig.ctx, podUpdateIssue, nil, podClaimRoles(group))
-	holds := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod)
-	if got := waitBegan(rig.s.runtime, podUpdateIssue, podUpdatePod, group, nil, plans, holds); !got.Equal(heldAt) {
-		t.Errorf("the held delivery's wait began at %s, want %s", got, heldAt)
-	}
-	want := []podWaiter{{role: critic.Role, slot: critic.Slot(), reviewCommits: true, held: true}}
-	if waiters := rig.s.waitingRoles(podUpdateIssue, podUpdatePod, group, nil, plans, holds); !slices.Equal(waiters, want) {
-		t.Errorf("the waits named = %+v, want %+v", waiters, want)
-	}
-	rig.sweepsSettled(1)
-	if opened := rig.claimOf(critic.Role); opened.UpdateRound != podUpdateRound || opened.UpdateReasons != reason.Text {
-		t.Fatalf("the critic records round %q for %q, want %q for %q", opened.UpdateRound, opened.UpdateReasons, podUpdateRound, reason.Text)
-	}
-	rig.wantPodWaitToldNothing("the held delivery opened its round")
-}
-
-func TestAReviewHoldEndsWithItsDeliveryAndANewHoldDatesItsOwnWait(t *testing.T) {
-	t.Parallel()
-	rig, critic, reason := liveReviewHoldRig(t)
-	heldDelivery(t, rig, critic, outboxHoldSource(1), "the first delivery")
-	(&outbox{supervisor: rig.sup, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).releaseReviewHold(podUpdateIssue, critic.Token, 1)
-
-	if holds := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod); holds != nil {
-		t.Errorf("the holds after the held delivery ended undelivered = %+v, want none", holds)
-	}
-	rig.clock.advance(time.Minute)
-	heldDelivery(t, rig, critic, outboxHoldSource(2), "the second delivery")
-	if got, want := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod)[critic.Token], rig.clock.Now(); !got.Equal(want) {
-		t.Fatalf("second hold began at %s, want %s", got, want)
-	}
-	rig.sweepsSettled(1)
-	if opened := rig.claimOf(critic.Role); opened.UpdateRound != podUpdateRound || opened.UpdateReasons != reason.Text {
-		t.Fatalf("the critic records round %q for %q, want %q for %q",
-			opened.UpdateRound, opened.UpdateReasons, podUpdateRound, reason.Text)
-	}
-}
-
-func TestEachReviewHoldEndsWithItsOwnDelivery(t *testing.T) {
-	t.Parallel()
-	rig, critic, reason := liveReviewHoldRig(t)
-	task := "outbox:41"
-	row := int64(42)
-	taskAt := rig.clock.Now()
-	heldDelivery(t, rig, critic, task, "the machine's pending task")
-	rig.clock.advance(time.Minute)
-	heldDelivery(t, rig, critic, outboxHoldSource(row), "a held row")
-	if got := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod)[critic.Token]; !got.Equal(taskAt) {
-		t.Fatalf("with both held, the claim's wait began at %s, want the task's %s", got, taskAt)
-	}
-
-	rig.sup.deps.DeliveryHoldEnds(critic, task)
-	rowAt := taskAt.Add(time.Minute)
-	if got := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod)[critic.Token]; !got.Equal(rowAt) {
-		t.Fatalf("after the machine retired its task, the wait began at %s, want the row's %s", got, rowAt)
-	}
-	(&outbox{supervisor: rig.sup, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).releaseReviewHold(podUpdateIssue, critic.Token, row)
-	if holds := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod); holds != nil {
-		t.Fatalf("after the row ended undelivered the holds are %+v, want none", holds)
-	}
-	rig.clock.advance(time.Minute)
-	heldDelivery(t, rig, critic, task, "the machine's next task")
-	if got, want := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod)[critic.Token], rig.clock.Now(); !got.Equal(want) {
-		t.Fatalf("next hold began at %s, want %s", got, want)
-	}
-	rig.sweepsSettled(1)
-	if opened := rig.claimOf(critic.Role); opened.UpdateRound != podUpdateRound || opened.UpdateReasons != reason.Text {
-		t.Fatalf("the critic records round %q for %q, want %q for %q: the retired task's moment dated the next hold",
-			opened.UpdateRound, opened.UpdateReasons, podUpdateRound, reason.Text)
-	}
-
-	rig.s.reviewRolePods.keepOnly(map[string][]supervise.Claim{podUpdateIssue: {{Token: critic.Token, State: supervise.StateQueued}}})
-	if holds := rig.s.reviewRolePods.held(podUpdateIssue, podUpdatePod); holds != nil {
-		t.Fatalf("after the claim's session ended the holds are %+v, want none", holds)
-	}
-}
-
-func TestAPodWaitNoticeNamesTheAgentWhereOneRoleWaitsBothWays(t *testing.T) {
-	t.Parallel()
-	const critic = claim.Role("critic")
-	waiters := []podWaiter{
-		{role: critic, slot: "critic-2", lack: runtime.PodLack{Role: true}},
-		{role: critic, slot: "critic", reviewCommits: true, held: true},
-	}
-	lead := podWaitLead(podUpdateIssue, podUpdatePod, waiters)
-	for _, want := range []string{
-		"critic of the agent critic-2 of " + podUpdateIssue + " cannot start.",
-		"critic of the agent critic of " + podUpdateIssue + " runs in the pod " + podUpdatePod,
-	} {
-		if !strings.Contains(lead, want) {
-			t.Errorf("the notice opens %q, want it to name %q", lead, want)
-		}
 	}
 }
 

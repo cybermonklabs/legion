@@ -9,8 +9,6 @@ import (
 
 const taskTakePath = "/legion/v1/tasks/take"
 
-const AnswerTaskTake AnswerID = "task-take"
-
 var ErrTaskTakeRefused = errors.New("the task cannot be taken")
 
 type TaskTakeResponse struct {

@@ -175,7 +175,6 @@ func TestASweepReportThatFindsTheProcessRunningKeepsALaunchNoDeathRaised(t *test
 		if held := h.m.View().WakeWaiting; !h.claim().chargedDeath() || held != nil {
 			t.Fatalf("the death left deathCharged=%v and wake %+v, want the death decided and no wake", h.claim().DeathCharged, held)
 		}
-		h.m.deps.PluginContract = refreshContract
 		return h
 	}
 	kept := func(t *testing.T, h *harness, kind WakeKind) {
@@ -195,24 +194,10 @@ func TestASweepReportThatFindsTheProcessRunningKeepsALaunchNoDeathRaised(t *test
 		if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != stale {
 			t.Fatalf("the kept launch's turn replaced %+v, want the process the sweep found running, %+v", resume.Previous, stale)
 		}
-		if got := h.claim().PluginRelaunchFor; got != refreshContract {
-			t.Fatalf("the claim after the kept launch ran is marked for %d, want %d", got, refreshContract)
-		}
 	}
-	t.Run("the stale-plugin refresh lane's relaunch", func(t *testing.T) {
+	t.Run("a repoint's relaunch", func(t *testing.T) {
 		h := overARefusedRelaunch(t)
-		h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-		kept(t, h, WakePluginRefresh)
-	})
-	t.Run("a stale registration's relaunch", func(t *testing.T) {
-		h := overARefusedRelaunch(t)
-		h.m.deps.PluginRelaunchable = true
-		err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-			SessionFile: sessionFile, CapabilityHash: []byte("capability"), PluginContract: staleContract})
-		var refusal claim.Refusal
-		if !errors.As(err, &refusal) || refusal != claim.StalePluginContract(staleContract, refreshContract) {
-			t.Fatalf("the stale registration = %v, want the refusal naming %d and %d", err, staleContract, refreshContract)
-		}
+		h.observe(runtime.StaleAddress)
 		kept(t, h, WakeLaunch)
 	})
 }
@@ -549,48 +534,6 @@ func TestADroppedDeathRelaunchResetsTheLaunchFailuresAsItsReadyWould(t *testing.
 		h.wantState(StateIdle)
 		counts(t, h, "after the report", true, 0, "")
 	})
-	t.Run("the roll edge: an earlier release's process the fence refuses, its uncharged false death, a restart and the boot's replay, twice",
-		func(t *testing.T) {
-			const n = 1
-			c := byIDClaim(StateLaunching, 3)
-			c.Budgets.LaunchFailures, c.PendingCause = n, CauseDied
-			r := newByIDRig(t, c, func(h *harness) {
-				h.pace = pacedDeps(wakeRate)
-				h.pace(&h.deps)
-			})
-			var negative []Budgets
-			r.store.onPut = func(c Claim) {
-				if c.Budgets.LaunchFailures < 0 {
-					negative = append(negative, c.Budgets)
-				}
-			}
-			refused := func(t *testing.T) {
-				t.Helper()
-				if err := r.registerAs(otherSession, otherSessionFile, r.olderContract()); !errors.Is(err, claim.SameAgentRefusal) {
-					t.Fatalf("the registration on contract %d = %v, want the same-agent refusal", r.olderContract(), err)
-				}
-			}
-			r.connect()
-			refused(t)
-			for cycle := 1; cycle <= 2; cycle++ {
-				queueAhead(r.harness, 1)
-				r.observe(runtime.Gone)
-				if s := r.store.load(r.token); !s.DeathCharged || s.Budgets != (Budgets{LaunchFailures: n}) || s.PendingCause != CauseDied {
-					t.Fatalf("cycle %d: the store holds %+v with %q pending and deathCharged=%v after the uncharged death, want the death decided over %d launch failures and died pending",
-						cycle, s.Budgets, s.PendingCause, s.DeathCharged, n)
-				}
-				restartBehindAWave(t, r.harness)
-				r.must(RecordedDeath{Claim: r.token, Generation: r.claim().Generation})
-				counts(t, r.harness, fmt.Sprintf("after the boot's replay of cycle %d", cycle), false, n, CauseDied)
-				marked(t, r.harness)
-				refused(t)
-				overruled(t, r.harness)
-				counts(t, r.harness, fmt.Sprintf("after the report of cycle %d", cycle), true, n, CauseDied)
-			}
-			if len(negative) > 0 {
-				t.Fatalf("the claim was written counting %+v, want no write below 0: the store's check refuses it", negative)
-			}
-		})
 }
 
 func TestARunningVerdictBeforeTheBootsReplayGivesNothingBack(t *testing.T) {

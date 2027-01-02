@@ -10,8 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 )
 
 func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
@@ -40,7 +38,7 @@ func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
 		writeJSONStatus(t, w, status, map[string]any{"id": "reply"})
 	}))
 	defer server.Close()
-	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), WritesAs("legion-daemon:LEGION"))
+	client := New(server.URL, BearerTransport(dispatchToken, nil), WritesAs("legion-daemon:LEGION"))
 	ctx := context.Background()
 	if err := client.ReplyToMessage(ctx, "m-1", "session:ses_tester", 2, "ses_tester", "Plum."); err != nil {
 		t.Fatal(err)
@@ -114,7 +112,7 @@ func TestAnAnswerToAMessageGoesToItsCommentOnlyWhereTheAddressEnded(t *testing.T
 				writeJSONStatus(t, w, status, map[string]string{"code": code, "error": refused})
 			}))
 			defer server.Close()
-			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+			client := New(server.URL, BearerTransport(dispatchToken, nil))
 			err := client.ReplyToMessage(context.Background(), "m-1", tc.target, 2, "ses_tester", "Plum.")
 			if !slices.Equal(asked, tc.asked) {
 				t.Errorf("addresses asked = %v, want %v", asked, tc.asked)
@@ -144,7 +142,7 @@ func TestAnAskReadsWithItsAuthorAndReplies(t *testing.T) {
 			`"thread":{"replies":[{"id":"c-1","author":{"kind":"user","id":"p@example.com"},"body":"Why?"}],"edits":[],"answers":[],"followers":[]}}`))
 	}))
 	defer server.Close()
-	ask, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).AskThread(context.Background(), "a-1")
+	ask, err := New(server.URL, BearerTransport(dispatchToken, nil)).AskThread(context.Background(), "a-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +166,7 @@ func TestACommentReadsWithItsThread(t *testing.T) {
 			`"reply_to":"c-1","answers":"c-2","created_at":"2026-10-26T12:02:00Z"}]}`))
 	}))
 	defer server.Close()
-	thread, err := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil)).Thread(context.Background(), "c-1")
+	thread, err := New(server.URL, BearerTransport(dispatchToken, nil)).Thread(context.Background(), "c-1")
 	if err != nil {
 		t.Fatal(err)
 	}

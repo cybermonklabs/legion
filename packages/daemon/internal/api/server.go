@@ -62,8 +62,6 @@ type Options struct {
 	ControllerRepository func(ctx context.Context) (ControllerRepository, error)
 	ControllerLaunched   bool
 	ControllerRegistered func(ctx context.Context, c supervise.Claim)
-	PluginRelaunchable   bool
-	NoPluginInstall      func(c supervise.Claim) bool
 	Backend              func(role claim.Role) runtime.Backend
 	AgentRun             func(claim.Token, uint64) bool
 	AgentOrders          AgentOrders
@@ -97,7 +95,6 @@ type Options struct {
 	WakeTaskIssue        func(ctx context.Context, issue string) error
 	TaskRetryIssues      func(ctx context.Context, token claim.Token) ([]string, error)
 	ReconcilesTaskIssue  func(issue string) bool
-	EndStoppedTaskLaunch func(ctx context.Context, token claim.Token, launch claim.TaskLaunch, proof claim.TaskLaunchProof, stop int64, stopped bool, generation uint64) error
 	Completions          workflowcore.CompletionRunner
 	Pause                PauseService
 	P0BoundConfigured    *int
@@ -134,8 +131,6 @@ type server struct {
 	controllerRepository func(ctx context.Context) (ControllerRepository, error)
 	controllerLaunched   bool
 	controllerRegistered func(ctx context.Context, c supervise.Claim)
-	pluginRelaunchable   bool
-	noPluginInstall      func(c supervise.Claim) bool
 	backend              func(role claim.Role) runtime.Backend
 	agentRun             func(claim.Token, uint64) bool
 	agentOrders          AgentOrders
@@ -161,7 +156,6 @@ type server struct {
 	wakeTaskIssue        func(ctx context.Context, issue string) error
 	taskRetryIssues      func(ctx context.Context, token claim.Token) ([]string, error)
 	reconcilesTaskIssue  func(issue string) bool
-	endStoppedTaskLaunch func(ctx context.Context, token claim.Token, launch claim.TaskLaunch, proof claim.TaskLaunchProof, stop int64, stopped bool, generation uint64) error
 	completions          workflowcore.CompletionRunner
 	reportCompletion     completionWork
 	pause                PauseService
@@ -188,7 +182,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	handler := trackTransactions(noteRequesters(mux))
 	return &http.Server{
 		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
-		Handler:           statingContract{handler: handler},
+		Handler:           handler,
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 }
@@ -224,8 +218,6 @@ func newServer(opts Options) *server {
 
 		controllerLaunched:   opts.ControllerLaunched,
 		controllerRegistered: opts.ControllerRegistered,
-		pluginRelaunchable:   opts.PluginRelaunchable,
-		noPluginInstall:      opts.NoPluginInstall,
 		backend:              opts.Backend,
 		agentRun:             opts.AgentRun,
 		agentOrders:          opts.AgentOrders,
@@ -252,10 +244,9 @@ func newServer(opts Options) *server {
 
 		workingCopyArg: completion.workingCopyArg,
 
-		wakeTaskIssue:        opts.WakeTaskIssue,
-		taskRetryIssues:      opts.TaskRetryIssues,
-		reconcilesTaskIssue:  opts.ReconcilesTaskIssue,
-		endStoppedTaskLaunch: opts.EndStoppedTaskLaunch,
+		wakeTaskIssue:       opts.WakeTaskIssue,
+		taskRetryIssues:     opts.TaskRetryIssues,
+		reconcilesTaskIssue: opts.ReconcilesTaskIssue,
 
 		completions: opts.Completions,
 
@@ -293,17 +284,6 @@ func newServer(opts Options) *server {
 
 	s.reportCompletion = completion
 	return s
-}
-
-const daemonContractHeader = dispatch.DaemonContractHeader
-
-type statingContract struct {
-	handler http.Handler
-}
-
-func (s statingContract) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set(daemonContractHeader, strconv.Itoa(DaemonAPIVersion()))
-	s.handler.ServeHTTP(w, r)
 }
 
 type route struct {
@@ -373,12 +353,12 @@ func trackTransactions(handler http.Handler) http.Handler {
 func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case s.stopping.Err() != nil:
-		s.writeUnparsedAnswer(w, r, http.StatusServiceUnavailable, map[string]string{"status": "stopping"})
+		writeAnswer(w, http.StatusServiceUnavailable, map[string]string{"status": "stopping"})
 	case s.readiness != nil && !s.readiness():
-		s.writeUnparsedAnswer(w, r, http.StatusServiceUnavailable,
+		writeAnswer(w, http.StatusServiceUnavailable,
 			map[string]string{"status": "starting", "waitingFor": "the daemon to serve"})
 	default:
-		s.writeUnparsedAnswer(w, r, http.StatusOK, map[string]string{"status": "ok"})
+		writeAnswer(w, http.StatusOK, map[string]string{"status": "ok"})
 	}
 }
 
@@ -469,7 +449,7 @@ func (s *server) issueRecordRoute(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusNotFound, recordNotFound, "The daemon has no record for "+key)
 		return
 	}
-	s.writeAnswer(w, r, AnswerIssueRecord, http.StatusOK, issue)
+	writeAnswer(w, http.StatusOK, issue)
 }
 
 func (s *server) describeCompletion(ctx context.Context, tx pgx.Tx, issue *Issue, key string, named claim.Token) error {
@@ -498,5 +478,5 @@ type Health struct {
 }
 
 func (s *server) healthRoute(w http.ResponseWriter, r *http.Request) {
-	s.writeAnswer(w, r, AnswerHealth, http.StatusOK, Health{Status: "ok", Project: s.project})
+	writeAnswer(w, http.StatusOK, Health{Status: "ok", Project: s.project})
 }

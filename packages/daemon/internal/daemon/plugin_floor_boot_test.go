@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const olderPluginEntry int64 = 2
@@ -65,25 +64,3 @@ func olderPluginStarts(t *testing.T, r *pauseDaemonRig, issue string, role claim
 	return starts
 }
 
-func TestTheBootLeavesAnIdleWorkerAtTheTaskFloorAlone(t *testing.T) {
-	t.Parallel()
-	r := floorRig(t)
-	issue := r.issue(1)
-	current := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
-	if current.PluginContract < api.TaskPluginFloor() {
-		t.Fatalf("the rig's running claim registers contract %d, below the task floor %d", current.PluginContract, api.TaskPluginFloor())
-	}
-	seedOwedPhase(t, r, issue, current)
-	r.boot()
-
-	if starts := olderPluginStarts(t, r, issue, current.Role); len(starts) != 0 {
-		t.Fatalf("the boot queued %+v for %s, registered at the floor; want nothing", starts, current.Token)
-	}
-	handled := make(chan struct{})
-	r.supervisor().drained(current.Token, handled)
-	testwait.Receive(t, "every event posted to "+string(current.Token)+" before the mark handled", handled)
-	if c := r.claim(current.Token); c.Pending != nil || c.State != supervise.StateIdle || len(r.rt.launchesOf(current.Token)) != 0 {
-		t.Fatalf("%s at the floor is %s holding %+v after %d launches; want it idle, holding nothing, never relaunched",
-			current.Token, c.State, c.Pending, len(r.rt.launchesOf(current.Token)))
-	}
-}

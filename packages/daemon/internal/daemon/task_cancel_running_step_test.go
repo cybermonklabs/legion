@@ -135,7 +135,7 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 		}
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project,
 		outbox: &outbox{supervisor: r.sup}, log: quietLogger()}
 	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, current dispatch.WorkflowSnapshot) error {

@@ -189,8 +189,8 @@ func TestTheRelatedCheckOffersAStatusCommentInItsReadersText(t *testing.T) {
 	}
 }
 
-// TestARelatedCheckOffersNothingDeletedAfterItsMatch: a comment, a message or a document that is
-// deleted between the check's match and its meaning stage is in no offer. The same check before the
+// TestARelatedCheckOffersNothingDeletedAfterItsMatch: a comment or a document that is deleted
+// between the check's match and its meaning stage is in no offer. The same check before the
 // delete offers it, the control. The clock is held, so the meaning stage's answer is the check's.
 func TestARelatedCheckOffersNothingDeletedAfterItsMatch(t *testing.T) {
 	t.Parallel()
@@ -203,9 +203,6 @@ func TestARelatedCheckOffersNothingDeletedAfterItsMatch(t *testing.T) {
 		{"comment", func(t *testing.T, handler http.Handler, issue string) string {
 			return apitest.CreateThreadComment(t, handler, issue, map[string]any{"body": text}, "alice").ID
 		}, `update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`},
-		{"message", func(t *testing.T, handler http.Handler, issue string) string {
-			return apitest.CreateIssueMessage(t, handler, issue, map[string]any{"body": text}, "alice").ID
-		}, `update messages set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`},
 		{"document", func(t *testing.T, handler http.Handler, issue string) string {
 			return testserver.UploadIssueDocument(t, handler, issue, "drift.md", text+"\n").ID
 		}, `insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)

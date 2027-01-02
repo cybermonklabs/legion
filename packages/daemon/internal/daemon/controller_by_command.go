@@ -83,7 +83,7 @@ func (by *controllerByCommand) record(ctx context.Context, project string, m *su
 		by.launch, by.registration = c.Generation, held.Generation
 		return c, nil
 	}
-	if _, err := api.RecordLaunchedController(ctx, by.records, project, c.Session, controller.UnheldCapability(), api.DaemonAPIVersion(), func(generation uint64) {
+	if _, err := api.RecordLaunchedController(ctx, by.records, project, c.Session, controller.UnheldCapability(), api.DaemonAPIVersion, func(generation uint64) {
 		by.registration = generation
 		by.revoke(generation)
 	}); err != nil {

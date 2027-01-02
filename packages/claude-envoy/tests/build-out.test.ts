@@ -4,7 +4,6 @@ import { existsSync } from "node:fs"
 import { cp, lstat, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
-import { SKILL_SOURCES } from "@legion/pi-shared/role-skills"
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { withPathsServer } from "./channel-paths-server"
@@ -46,35 +45,10 @@ afterAll(async () => {
 }, 120_000)
 
 // If this test fails because it is brittle, delete it.
-test("--out copies the skills as files, not links, and generates each role's plugins", async () => {
+test("--out copies the skills as files, not links", async () => {
   expect((await lstat(join(out, "skills", "dispatch-first", "SKILL.md"))).isFile()).toBe(true)
   expect((await lstat(join(out, "skills", "dispatch-first"))).isDirectory()).toBe(true)
-  for (const plugin of SKILL_SOURCES) {
-    expect(
-      existsSync(join(out, "legion", "roles", "tester", plugin, ".claude-plugin", "plugin.json")),
-    ).toBe(true)
-  }
 })
-
-test("--out ships the Codex role server apart from the dist copied into codex-envoy", async () => {
-  const bundle = "codex-role-server.js"
-  const entry = join(copy, "legion", bundle)
-  expect(existsSync(join(out, "dist", bundle))).toBe(false)
-  const run = Bun.spawn([process.execPath, "--no-install", entry, "register"], {
-    cwd: scratch,
-    env: { ...NO_TRANSPILER_CACHE, HOME: scratch },
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  const [code, stdout, stderr] = await Promise.all([
-    run.exited,
-    new Response(run.stdout).text(),
-    new Response(run.stderr).text(),
-  ])
-  expect(code).not.toBe(0)
-  expect(stdout).toBe("")
-  expect(stderr).toContain("LEGION_ROLE")
-}, 30_000)
 
 test("--out keeps bin/dispatch executable, and it runs the built CLI", async () => {
   const shim = join(out, "bin", "dispatch")

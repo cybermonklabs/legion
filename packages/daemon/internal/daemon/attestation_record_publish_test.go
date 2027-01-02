@@ -16,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -140,7 +139,7 @@ func TestAnAttestationReachesDispatchWithEveryField(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, log: quietLogger(),
-		dispatch:      dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("agent-token", nil)),
+		dispatch:      dispatch.New(server.URL, dispatch.BearerTransport("agent-token", nil)),
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	if err := runner.run(ctx, mustOutboxRow(t, attestationIssue.Key, attested, time.Now())); err != nil {
 		t.Fatalf("publish the attestation: %v", err)

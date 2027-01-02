@@ -35,11 +35,11 @@ func (s *server) writeFailure(w http.ResponseWriter, r *http.Request, status int
 	if noter, ok := w.(refusalNoter); ok {
 		noter.noteRefusal(code)
 	}
-	s.writeAnswer(w, r, AnswerRefusal, status, Failure{Code: code, Error: redact.URLCredentials(message)})
+	writeAnswer(w, status, Failure{Code: code, Error: redact.URLCredentials(message)})
 }
 
 func (s *server) refuse(w http.ResponseWriter, r *http.Request, status int, message string) {
-	s.writeAnswer(w, r, AnswerRefusal, status, claim.Refusal{Message: redact.URLCredentials(message)})
+	writeAnswer(w, status, claim.Refusal{Message: redact.URLCredentials(message)})
 }
 
 func (s *server) requireFailureFields(w http.ResponseWriter, r *http.Request, fields ...field) bool {
@@ -100,12 +100,8 @@ func (s *server) redeem(w http.ResponseWriter, r *http.Request, id string) (cred
 	if grant.Controller {
 		return grant, true
 	}
-	held, holds := s.claimHolds(grant)
-	if !holds {
+	if _, holds := s.claimHolds(grant); !holds {
 		s.writeFailure(w, r, http.StatusForbidden, "GRANT_REVOKED", grantRevoked)
-		return credential.Grant{}, false
-	}
-	if s.refuseIfStaleClaimFailure(w, r, held) {
 		return credential.Grant{}, false
 	}
 	noteRequester(r.Context(), grant.Claim)
@@ -121,27 +117,6 @@ func (s *server) claimHolds(grant credential.Grant) (supervise.Claim, bool) {
 	}
 	held := machine.Claim()
 	return held, s.grants.StillMatches(grant, held)
-}
-
-func (s *server) redeemIdentityCheck(w http.ResponseWriter, r *http.Request, body []byte) bool {
-	var id struct {
-		GrantID string `json:"grantId"`
-	}
-	if json.Unmarshal(body, &id) != nil || id.GrantID == "" {
-		return false
-	}
-	grant, err := s.grants.Redeem(id.GrantID)
-	if err != nil {
-		return false
-	}
-	if grant.Controller {
-		return false
-	}
-	held, holds := s.claimHolds(grant)
-	if !holds {
-		return false
-	}
-	return s.refuseIfStaleClaimFailure(w, r, held)
 }
 
 func (s *server) operatorAuthorized(r *http.Request) bool {

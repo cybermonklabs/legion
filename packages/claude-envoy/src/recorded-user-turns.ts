@@ -7,7 +7,6 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
-import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
 import { dispatchAnswer } from "@legion/envoy-client/host/dispatch-answer"
 import {
   attemptKey,
@@ -29,6 +28,7 @@ import {
   showsAgain,
 } from "@legion/envoy-client/host/records"
 import { NeverShownError, type StopEnd } from "@legion/envoy-client/host/session-mail-host"
+import { terminalShellCommand } from "@legion/envoy-client/shell-host"
 import { isUserTurnCandidate, type UserTurnRefusal } from "@legion/pi-shared/accept-user-turn"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import { type AcceptedUserTurn, typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
@@ -52,7 +52,6 @@ import {
 } from "./mod-session"
 import { StartupDeferral } from "./startup-deferral"
 import type {
-  PersonWriteOutcome,
   PreparedRecordedTurn,
   UserTurnMod,
   UserTurnRouter,
@@ -139,17 +138,43 @@ type GivenWord =
   | { readonly as: "not-known"; readonly reason: string }
   | { readonly as: "refused"; readonly reason: string }
 
+export async function shellReply(
+  run: NonNullable<UserTurnRouterOptions["shellCommand"]>,
+  command: string,
+  body: string,
+  id: string,
+  sessionId: string,
+) {
+  const outcome = await run(command, body, id, sessionId)
+  const command_outcome: "refused" | "not_sent" | "ran" =
+    outcome.refusal === "busy"
+      ? "refused"
+      : outcome.refusal !== undefined
+        ? "not_sent"
+        : outcome.started
+          ? "ran"
+          : "refused"
+  return { body: outcome.report, command_outcome } as const
+}
+
+type GivenWrite =
+  | "taken"
+  | "refused"
+  | { readonly outcome: "withdrawn" | "not-known"; readonly reason: string }
+
 export function createRecordedUserTurns<Effort>(
   options: UserTurnRouterOptions,
   mod: UserTurnMod<Effort>,
   shared: {
-    readonly inPane: boolean
     readonly waitingMs: number
     readonly shownPictures: Set<string>
   },
 ): Pick<UserTurnRouter, "prepareRecorded" | "carryOut"> {
   const { reply, warn } = options
-  const { inPane, waitingMs, shownPictures } = shared
+  const { waitingMs, shownPictures } = shared
+  const shell = options.shellCommand
+  const commandBody = (body: string): boolean =>
+    body.startsWith("/") || (shell !== undefined && terminalShellCommand(body) !== undefined)
 
   const askAside = async (question: string): Promise<DeliveryReplyArgs> => {
     try {
@@ -169,6 +194,12 @@ export function createRecordedUserTurns<Effort>(
     sessionId: string,
     admit: () => void,
   ): Promise<DeliveryReplyArgs> => {
+    const command = terminalShellCommand(body)
+    if (shell !== undefined && command !== undefined) {
+      const result = shellReply(shell, command, body, delivery.id, sessionId)
+      admit()
+      return await result
+    }
     const typed = /^\/(\S+)/.exec(body)
     const name = typed?.[1] ?? ""
     const value = body.slice(typed?.[0].length ?? 0).trim()
@@ -176,7 +207,7 @@ export function createRecordedUserTurns<Effort>(
     const launched = !mod.connected()
       ? Promise.reject(new Error("this session has no link to Claude Code"))
       : name === "model" && value !== ""
-        ? mod.pickModel(value, inPane)
+        ? mod.pickModel(value)
         : effort !== undefined
           ? pickEffort(effort)
           : mod.runCommand(name, value, body)
@@ -361,7 +392,7 @@ export function createRecordedUserTurns<Effort>(
         const result = await askAside(delivery.body)
         return work.end({ kind: "answered-side-question", result })
       }
-      if (delivery.body.startsWith("/")) {
+      if (commandBody(delivery.body)) {
         await begin(delivery.body)
         if (work.isTaken()) return
         const result = await runCommand(delivery, delivery.body, sessionId, work.hand)
@@ -493,10 +524,7 @@ export function createRecordedUserTurns<Effort>(
       const hasRow = words !== undefined && view.personAttributions.has(words)
       const sinceTakenMs = takenAt === undefined ? 0 : runtime.now() - takenAt
       const waitsOnlyForTurn =
-        sinceTakenMs >= COMMAND_START_LIMIT_MS &&
-        !inPane &&
-        !hasRow &&
-        (await mod.isUnread(delivery.id))
+        sinceTakenMs >= COMMAND_START_LIMIT_MS && !hasRow && (await mod.isUnread(delivery.id))
       const startWait = { since: runtime.now(), waitedMs: waitsOnlyForTurn ? 0 : sinceTakenMs }
       const isLate = (): boolean => isStartLate(runtime.hold, startWait)
       const recoverCommand = (): PreparedRecordedTurn | undefined => {
@@ -510,7 +538,7 @@ export function createRecordedUserTurns<Effort>(
           },
         }
       }
-      if (body.startsWith("/")) {
+      if (commandBody(body)) {
         const recovered = recoverCommand()
         if (recovered !== undefined) return recovered
         const queued = queuedCommand(view, identity)
@@ -527,7 +555,6 @@ export function createRecordedUserTurns<Effort>(
         const eventId = rendered.envelope?.event_id
         if (
           turn === undefined &&
-          !inPane &&
           eventId !== undefined &&
           words !== undefined &&
           !view.personAttributions.has(words) &&
@@ -552,7 +579,23 @@ export function createRecordedUserTurns<Effort>(
         } else {
           if (isAnswered || showsAgain(view, delivery)) return undefined
           if (shown?.delivery.accepted_at == null) return undefined
-          if (!shown.body.startsWith("/") && (inPane || isLate())) return undefined
+          if (
+            shell !== undefined &&
+            terminalShellCommand(shown.body) !== undefined &&
+            !queuedCommand(view, identity)
+          ) {
+            return {
+              kind: "stopped",
+              work: () =>
+                work(() =>
+                  answerOnce({
+                    body: "This session accepted the line without queuing a shell command. Send it again to run it.",
+                    command_outcome: "not_sent",
+                  }),
+                ),
+            }
+          }
+          if (!commandBody(shown.body) && isLate()) return undefined
           turn = { messageId: delivery.id, body: shown.body, mode: delivery.mode }
           body = turn.body
           losesRow = hasRow
@@ -582,7 +625,7 @@ export function createRecordedUserTurns<Effort>(
         turn = accepted.turn
         body = turn.body
       }
-      if (body.startsWith("/")) {
+      if (commandBody(body)) {
         const recovered = recoverCommand()
         if (recovered !== undefined) return recovered
         await runtime.append([
@@ -622,7 +665,6 @@ export function createRecordedUserTurns<Effort>(
             const isHeld = await runtime.isHeld(identity)
             checked()
             const blocks = claudeContentBlocks(pictures.content)
-            const uuid = personInputUuid(identity)
             let end: Promise<MessageEnd> | undefined
             let named = (): string | undefined => undefined
             let unsaved = new Promise<never>(() => undefined)
@@ -635,24 +677,10 @@ export function createRecordedUserTurns<Effort>(
               checked()
               if (isStopped) throw new MessageStopped()
             }
-            if (options.inbox !== undefined) {
-              await runtime.attribute(identity, uuid, said)
-            } else if (losesRow && !isHeld) await runtime.attempt(identity, said)
-            const sent = await guard(async (): Promise<PersonWriteOutcome> => {
+            if (losesRow && !isHeld) await runtime.attempt(identity, said)
+            const sent = await guard(async (): Promise<GivenWrite> => {
               if (isHeld) checked()
               else inTime()
-              if (options.inbox !== undefined) {
-                start()
-                const sending = options.inbox({
-                  content: said,
-                  eventId: rendered.envelope?.event_id ?? delivery.id,
-                  messageId: delivery.id,
-                  inputUuid: uuid,
-                  ...(blocks.length > 1 ? { blocks } : {}),
-                })
-                admit()
-                return await sending
-              }
               start()
               if (isHeld) {
                 admit()
@@ -693,7 +721,7 @@ export function createRecordedUserTurns<Effort>(
             const known = end === undefined ? await runtime.find(identity) : undefined
             checked()
             if (known !== undefined) return { kind: "conversation", shown: true, effect: known }
-            const unsure = typeof sent === "object" && "outcome" in sent ? sent : undefined
+            const unsure = typeof sent === "object" ? sent : undefined
             if (unsure?.outcome === "withdrawn") {
               return { kind: "withdrawn", shown: false, reason: unsure.reason }
             }
@@ -708,9 +736,8 @@ export function createRecordedUserTurns<Effort>(
                 if (ended === "let go") return "not-known"
                 return await runtime.row(identity, stillTaken, polling.signal, isHeld)
               })()
-              const inDoubt = options.inbox === undefined || unsure !== undefined
               try {
-                const result = await (inDoubt ? Promise.race([row, stopped, unsaved]) : row)
+                const result = await Promise.race([row, stopped, unsaved])
                 if (typeof result !== "string") {
                   for (const address of pictures.shown) shownPictures.add(address)
                   return { kind: "conversation", shown: true, effect: result }

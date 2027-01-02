@@ -216,7 +216,7 @@ func TestAFreshSessionOfAClaudeAgentRunOpensANewConversation(t *testing.T) {
 		h.deps.Specs = agentClaudeSpecs{claudeSpecs{h.specs}}
 	})
 	r.must(RequestSpawn{Claim: testToken})
-	if err := r.registerAs(idSession, "", r.deps.PluginContract); err != nil {
+	if err := r.registerAs(idSession, ""); err != nil {
 		t.Fatal(err)
 	}
 	r.readyAs(idSession)
@@ -330,10 +330,10 @@ func (r *byIDRig) wantNothingLost() {
 	}
 }
 
-func (r *byIDRig) registerAs(session, file string, contract int) error {
+func (r *byIDRig) registerAs(session, file string) error {
 	return r.handle(RequestRegister{
 		Claim: r.token, Generation: r.generation(), Session: session, SessionFile: file,
-		CapabilityHash: []byte("capability"), PluginContract: contract,
+		CapabilityHash: []byte("capability"),
 	})
 }
 
@@ -341,8 +341,6 @@ func (r *byIDRig) readyAs(session string) {
 	r.t.Helper()
 	r.must(RequestReady{Claim: r.token, Generation: r.generation(), Session: session})
 }
-
-func (r *byIDRig) olderContract() int { return r.deps.PluginContract - 1 }
 
 func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 	t.Parallel()
@@ -484,7 +482,7 @@ func TestAClaimWithASessionAndNoFileResumesTheSessionItsStoreHolds(t *testing.T)
 	r.wantBudgets(Budgets{})
 
 	r.connect()
-	if err := r.registerAs(idSession, idSessionFile, r.deps.PluginContract); err != nil {
+	if err := r.registerAs(idSession, idSessionFile); err != nil {
 		t.Fatalf("the resumed agent's registration as %s on %s = %v; want it accepted", idSession, idSessionFile, err)
 	}
 
@@ -536,7 +534,7 @@ func TestAClaimWithASessionAndNoFileWhoseStoreHoldsNoneForgetsItOnce(t *testing.
 	r.wantBudgets(Budgets{})
 
 	r.connect()
-	if err := r.registerAs(newSession, newSessionFile, r.deps.PluginContract); err != nil {
+	if err := r.registerAs(newSession, newSessionFile); err != nil {
 		t.Fatalf("the fresh agent's registration as %s = %v; want it accepted", newSession, err)
 	}
 
@@ -584,7 +582,7 @@ func TestAnOperatorForgetBeforeTheFreshAgentIsReadyClearsTheForgetsCause(t *test
 		t.Fatalf("the fresh spawn after the forget was built with SessionLost %q; want %q", built.SessionLost, SessionLossGone)
 	}
 	r.connect()
-	if err := r.registerAs(newSession, newSessionFile, r.deps.PluginContract); err != nil {
+	if err := r.registerAs(newSession, newSessionFile); err != nil {
 		t.Fatalf("the fresh agent's registration as %s = %v; want it accepted", newSession, err)
 	}
 	r.wantState(StateRegistered)

@@ -25,16 +25,11 @@ A pull request review that requests changes only to merged work sends nothing ba
 
 State and issue records list each wait's id, task, attempt, claim, text and wake time.
 `legion state --json` includes those facts under the issue's `waits`.
-An ordinary reminder does not interrupt a standing wait, and the worker's plugin asks the daemon for no task while the wait stands.
 The same session retains its wait across a daemon restart, pod release and pod update.
 New work, actual session news, the wake time, a fresh session or the run's end ends it.
 
 A declaration replaces the previous declaration on that run.
 An old news report or timer cannot cancel the replacement.
-The plugin retains failed news reports for its next turn or relaunch.
-While a news report is pending, ordinary reminders are active again.
-No words of a reply make a wait: a worker that waits without declaring one is reminded at the ordinary interval.
-A turn that ends with background work of the worker's own still running gets that reminder too, and the work's result wakes the session sooner.
 
 ## The daemon will not start
 
@@ -1105,8 +1100,7 @@ legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {phase, archit
 
 A failed or exhausted worker does not change its issue's phase. The claim's `state` is `exhausted`
 when its budget ran out and `failed to start` for any other failure, with its `failure` beside it
-until the workflow starts it again. A reader older than the `claims-exhausted` contract entry sees
-`failed to start` for both. If the same step run reaches its restart
+until the workflow starts it again. If the same step run reaches its restart
 limit, the architect receives `worker-restarts-stopped` and can use `escalate` to ask the
 controller for a retry after the cause is fixed.
 A root's architect that failed (`architect.state` is `failed to start` on the root) leaves nobody to act on the
@@ -1188,8 +1182,7 @@ it finds the process running and clears a death charge, it writes the claim as t
 it, as that report's write does.
 Where it finds the process alive over a compaction a false death dropped whose end already came,
 the read also does what that compaction's end would have done — giving the claim back and sending
-the task it owes, running what was held for that end (a stale-plugin relaunch, whose ready then
-sends the task), or leaving the claim working for a turn that started under the compaction;
+the task it owes, or leaving the claim working for a turn that started under the compaction;
 otherwise it stops, forgets, takes back and starts nothing, and the refusal it answers does none
 of those either way.
 A process that read finds running is refused
@@ -1289,7 +1282,6 @@ Boot takes up unfinished launches with no recorded process locator, queued claim
 replacement, and relaunches for recorded process deaths.
 When pacing is enabled, boot orders eligible relaunches within each queue by the time their held
 tasks were queued, oldest first. Claims with no queued time go last.
-The stale-plugin pass takes its places as it reaches the gate.
 While the project is paused, unfinished launches wait for resume.
 A relaunch that reaches its gate an interval
 or more after the pacing let out the place the boot took for it — its admission waits behind every
@@ -1305,9 +1297,7 @@ legion state --config legion.yaml --json | jq '.wakesWaiting'
 `legion state` prints the same as a `wakes waiting:` line, and prints no such line when nothing
 waits.
 Each entry names the `claim`, its `issue` and `role`, the `kind` of wake (`launch`, a role
-process about to start; `plugin-refresh`, the relaunch of a session whose plugin speaks an
-earlier daemon contract, which the daemon replaces at that one wake and asks nothing of first;
-`catch-up`, the notice a start writes to an architect that is already running)
+process about to start; `catch-up`, the notice a start writes to an architect that is already running)
 and `dueAt`, the pacing's estimate, at the read, of the moment it lets that wake out, as the
 queues stand. The pacing's estimate counts each turn ahead at the pace the daemon really keeps, the
 interval plus the mean of the jitter, so a wake that nothing passes runs close to its `dueAt`; the
@@ -1386,72 +1376,6 @@ A claim that reads `running` out of a turn, or `starting` with its agent registe
 again in a fresh session at once.
 Project Pause holds the relaunch until Resume releases eligible work.
 
-After a boot onto a new plugin contract, the wakes alone understate the wave: the stale-plugin
-lane holds at most one minute of the pacing at a time, so what it has reserved is a minute's
-worth and what it has left is `.claimsToRefresh` of the same body.
-
-```sh
-legion state --config legion.yaml --json | jq '.claimsToRefresh'
-```
-
-That is how many sessions are still on an earlier plugin and owe a task their process has not
-taken, each waiting for the lane to relaunch it, one paced wake each. A session on an earlier
-plugin that owes no task is not in the count: a new release alone restarts no agent.
-It falls to 0 as the wave drains.
-A number that stands still over several minutes while no `plugin-refresh` wake waits is most often
-a stale claim whose relaunch waits for a turn to end: the lane cuts no turn, so such a claim keeps
-its place in the count and takes its one wake at the turn's end.
-Read the claim the count still names (`legion state --json | jq '.issues'`): a claim in a turn
-(`inTurn` true) is that wait, and nothing is owed of you.
-Only a count that stands still while every claim it names is out of a turn is the reading worth acting on:
-the daemon can relaunch no session onto a plugin at all, and its log says so once per claim at boot
-(`this daemon knows no plugin versions to relaunch it onto`), which under Kubernetes means
-`runtime.kubernetes.plugins` names no plugin pair.
-
-That reading has a second cause, and the daemon keeps no record of it.
-The lane's relaunch of a claim is refused for as long as the launch path refuses it — a tree
-lifecycle cleanup already reserved for the claim's tree, an epoch the claim has moved past, or a
-store that did not answer — and the sweep raises the relaunch again at each tick that has a credit
-of the refresh gate free for it, until the refusal clears.
-The claim keeps its place in the count through all of it, and it is handed no task either: a claim
-whose `legion` calls this daemon refuses is given its task only once the process its relaunch
-starts registers on this daemon's contract and reports ready, so the issue's phase waits for the
-whole of the refusal.
-
-Nothing the daemon keeps says that of one claim: the state carries no per-claim record of a
-refresh that is not finishing, and no notice to the project's controller names one.
-What is left is the count and three log lines.
-`claimsToRefresh` is the count for the class: it stands at what the lane has left to do, is 0 when
-it has nothing left, and names no claim.
-The lines name a claim, and each says less than the whole:
-
-- **`supervise: the process speaks another plugin contract; relaunching it onto the current
-  plugin`** at Warn, with `claim=`, is written once for each relaunch the lane starts, so a claim
-  whose relaunch is refused has no such line at all.
-
-- **`api: refused a call from a process on another plugin contract`** at Warn, with `claim=` and
-  `route=`, is what the stale process's own `legion` calls are answered with, so a process that is
-  idle writes none, and the line says the claim is stale rather than that it is stuck.
-
-- **`supervise: an event failed`** at Error, with `claim=`, `event=supervise.StalePlugin` and the
-  refusal under `error=`, is what each refused attempt leaves behind.
-  An attempt whose relaunch only waits for its launch to be allowed writes the same line at Warn,
-  and an attempt that only the project release holds back writes it at Debug.
-  It is the nearest thing to a per-claim signal: it is written once per attempt rather than once
-  per claim, and only while something is refusing or holding back the relaunch.
-
-So read the two together: a `claimsToRefresh` that does not fall while every claim it names is
-idle, and, in the log, either the boot's one line per claim for the degraded daemon above or
-`supervise: an event failed` naming the claim whose relaunch keeps being refused.
-
-
-
-
-
-
-
-
-
 A restart re-adopts every process still running, but a claim with no process runs again only when
 something starts it. A worker is started by the workflow when its phase begins, a tree's architect
 by its admission, and a child's own architect by the child's first phase start, and again after a
@@ -1516,29 +1440,12 @@ The controller gets no list of overdue merges: its tick sends it nothing.
 The issue stands in its phase, its worker does nothing, and the daemon's record of it reads like a healthy one.
 The claim is up and the state shows the tree at work.
 The daemon sends no task to such a worker on its own because it is silent, and it writes no notice about it.
-The worker's own plugin asks the daemon for the task instead.
 
-While its phase is open, a phase worker's plugin keeps a reminder timer: five minutes after a turn that did not complete the phase (`LEGION_STALL_REMINDER_MS`), and two minutes after a resume (`LEGION_STALL_RESUME_MS`).
-When the timer comes due between turns, the plugin asks for the claim's current task (`POST /legion/v1/claims/task`), for a phase worker and an architect alike and whatever the owed answer (`POST /legion/v1/claims/owed`) says, unless a wait the worker declared stands.
-The daemon answers from its record: the task delivery the claim holds that no turn has confirmed, or else the phase's resume task (`Engine.ResumeTask`).
-A phase worker, or a tree root's own architect, behind the entry it stands on is answered no task; its ask queues it that entry's start, which comes as a delivery.
-The reminder carries that task, so a delivery that never reached a turn is recovered without a new attempt.
-While a wait the worker declared stands, the plugin asks for no task, and the daemon answers none before the wait's time ([A worker has declared a wait](#a-worker-has-declared-a-wait)).
-
-So for a worker that stays quiet, check two things:
-
-- The worker's session: each reminder shows in it, with the task the daemon answered.
-- The claim's plugin contract, `pluginContract` on `legion claims list` and in `legion state --json`.
-  A plugin built before the daemon API contract entry that adds `POST /legion/v1/claims/task` does not ask.
-  The daemon relaunches such a session onto its own plugin with the work the session owes: a task the workflow's start builder queues for a phase worker's step, and the boot's owner step for an architect, names that entry as its floor, so its send relaunches a session registered below the floor with that task (a task queued elsewhere, at a wait's due time or by a wake, carries no floor), and at each boot a live claim registered below the floor that holds an open step and runs no turn is given its recorded task the same way.
-  The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor.
-  The stale-plugin rule still refuses, as before, the registration of a session whose launch installs a plugin other than the daemon's.
-
-For a worker that stays quiet after both checks, have the architect message the role and the controller start its session again with `fresh_session`.
+For a worker that stays quiet, have the architect message the role and the controller start its session again with `fresh_session`.
 
 A worker whose process comes back is given its phase's task at its ready, unless a rule says it needs none.
 The daemon then logs `workflow: a ready phase worker is given no phase task`, with `reason` naming that rule.
-One reason is `this session completed the assignment`: the session the worker resumed already ran its phase task to its end, so the daemon sends nothing, and the worker's plugin reminds it of the owed phase 2 minutes after the resume (`LEGION_STALL_RESUME_MS`).
+One reason is `this session completed the assignment`: the session the worker resumed already ran its phase task to its end, so the daemon sends nothing.
 Another is `the claim holds work of the phase`: the claim still holds a task, and its send delivers that task.
 Another is `a queued start or stop covers the role`: a start row the outbox still holds carries the phase's task, and delivers it when it runs, or a stop is about to end the claim.
 The boot writes no start row for a claim whose unfinished launch its own relaunch takes up, so a worker the boot relaunched is given its task at its ready.
@@ -1555,18 +1462,15 @@ The acceptance is the step of the issue's own architect, never of an architect a
 The move into `accepting` tells it the step once, beside the reviewer's `phase-finished`, and so does a parent's return from `awaiting_children` to its acceptance.
 
 One notice can reach no turn: it can be dropped, refused by the listener, or reach an agent that died or stopped.
-The architect's own plugin recovers such a step: two minutes after its session starts and five minutes after each turn ends, where no turn has come since, it asks the daemon for the architect's task (`POST /legion/v1/claims/task`), and while the architect owes the step of an open acceptance the daemon answers that step, which the plugin hands the architect.
 The daemon tells no step again because the architect is silent.
-It tells the step again itself, with one more `owner-step`, while the run of the acceptance is open, no `owner-step` of that run waits to go, and the architect holds no task of that run that no turn has confirmed (the boot's owner step for an architect on an older plugin, held for its relaunch), only:
+It tells the step again itself, with one more `owner-step`, while the run of the acceptance is open, no `owner-step` of that run waits to go, and the architect holds no task of that run that no turn has confirmed, only:
 
 - after each catch-up the architect gets, where the last `owner-step` of the run did not reach the session the architect runs in: the catch-up after a launch, the launch after the operator's retry and the daemon's own restart of a failed architect among them, and the catch-up of a hand-over of a person's decision kept for the tree;
 
 - at each boot, after the boot's fact, for an acceptance a release before left with no owner at work: a run it started under the architect above, or an owner it left failed.
   The daemon runs that repair at every boot and tries it again until it lands; a later boot finds nothing more to repair.
 
-The architect's plugin asks again at `reminderMs` (5 minutes) when it finds no task recorded, for as long as the architect is between turns, so an acceptance that opens after that timer asked is still sent its step.
 Each telling again writes one line to the daemon's log, `workflow: the owner of an acceptance that no turn heard is told it again`, with the issue, the run and the path that told it.
-An architect whose plugin was built before the daemon API contract entry that adds `POST /legion/v1/claims/task` does not ask: check its `pluginContract` as for a phase worker ([A worker that stopped taking turns](#a-worker-that-stopped-taking-turns)); the daemon relaunches it onto its own plugin with the step it owes.
 
 An architect of a child that fails at the child's acceptance is started again at once, each time, and the architect above is told with a `worker-died`.
 If the child architect fails on each start, its managing architect can stop the local team by moving the active child to Backlog in Dispatch.
@@ -1631,7 +1535,7 @@ It prints one line for each commit it rewrote: `legion jj: <role>: <old commit i
 A commit with no `Legion-Role` trailer keeps the author that jj gave it.
 So do a commit whose role has no identity in the table, a commit that a remote bookmark holds, and an immutable commit.
 So does a commit that only a git tag or another ref of git's other than `HEAD` and a local branch names, and every commit of a push where the step prints that it could not read what the push sends or could not set the author, but one with an empty author that the step filled first.
-A role process with no table runs no step, such as a pane of a release without daemon API contract entry `20261125161436`.
+A role process with no table runs no step.
 In a pod the image's jj wrapper hands each push to the step.
 Under tmux the `jj` in the state directory's `bin/` does, or the image's wrapper where that is the first jj on the daemon's `PATH`.
 
@@ -1806,16 +1710,6 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   out failed, or waited out the probe interval after a refused claim write: no prompt went out, and
   the task is sent at a later sweep once the store takes the write. A daemon started after a send reads
   the send from that record, so it counts the send's first answer and no repeat of it.
-- **`supervise: the process speaks another plugin contract, so this daemon refuses its every legion
-  call; the task waits for the process the refresh lane's relaunch starts`** (INFO) names, once per
-  held task, a delivery the stale-plugin gate holds until the refresh lane relaunches the process
-  onto this daemon's contract.
-- **`supervise: a plugin floor holds the pending task back from this session's older plugin; it goes
-  with the relaunch that brings a plugin at the floor`** (INFO) names, once per held task, a
-  delivery whose plugin floor (`required`) is above the contract the session registered
-  (`pluginContract`), held until a relaunch brings this daemon's plugin. Where no relaunch can bring
-  one, the WARN line `supervise: the pending task needs a newer plugin than this session
-  registered, and no relaunch of this daemon can bring one` says why instead.
 - **`supervise: the launch waits for what its spec reads; trying it again after retryAfter, charging
   nothing`** (WARN) means the launch cannot go ahead yet, and the daemon tries it again. For
   example, the architect's issue is stopped, Dispatch no longer allows the architect to start, the

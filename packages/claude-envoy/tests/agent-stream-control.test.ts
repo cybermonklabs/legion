@@ -18,10 +18,6 @@ import {
   type TranscriptSources,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
-import { gapNoticeText } from "@legion/envoy-client/consumer-delivery"
-import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger"
-import { inboundUnavailableNoticeText } from "@legion/envoy-client/inbound-outage"
-import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -30,17 +26,22 @@ import { errors } from "@nats-io/nats-core"
 import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
 import { startAgentStream } from "../src/agent-stream-runner"
 import { sessionAdmission } from "../src/channel-connection"
-import { AGENT_STREAM_SEEN_ROWS_MAX, ClaudePlacement } from "../src/claude-placement"
-import { type ClaudeStop, type ClaudeStopOutcome, createClaudeStop } from "../src/claude-stop"
+import {
+  AGENT_STREAM_HELD_ROW_MS,
+  AGENT_STREAM_SEEN_ROWS_MAX,
+  ClaudePlacement,
+} from "../src/claude-placement"
+import { waitForTranscript } from "../src/claude-session"
+import {
+  type ClaudeStop,
+  type ClaudeStopOutcome,
+  type ClaudeTurn,
+  createClaudeStop,
+} from "../src/claude-stop"
 import { readClaudeTranscriptEvent, SLOTS_PER_MS } from "../src/claude-transcript-events"
-import { createChannelDelivery } from "../src/envoy-channel-server"
-import { waitForTranscript } from "../src/legion-claim"
-import { type BridgeTurn, trackPaneCards } from "../src/legion-inbox"
 import { startModLink } from "../src/mod-link"
 import { modSession } from "../src/mod-session"
-import { SessionIdentity, writeSessionHandoff } from "../src/session-identity"
-import { createUserTurnRouter } from "../src/user-turn-router"
-import { userTurnState } from "../src/user-turn-state"
+import { writeSessionHandoff } from "../src/session-identity"
 import {
   CLEARED,
   conversationFrames,
@@ -53,20 +54,12 @@ import {
   settle,
   watchRequest,
 } from "./agent-stream-harness"
-import {
-  FakeNats,
-  heldNotifier,
-  openDelivery,
-  useScratchState,
-  waitFor,
-} from "./channel-session-harness"
-import { ISSUE_MESSAGE_TOPIC, issueMessageFrame, personSendFrame } from "./dispatch-frames"
-import { NO_TRANSCRIPT } from "./no-transcript"
+import { FakeNats, useScratchState, waitFor } from "./channel-session-harness"
 import { A_SECOND_MS, heldClock, STARTED_SESSION, startMod } from "./started-mod"
 
 const transcriptState = useScratchState()
 const temp = temporaryDirectories("claude-live-control-")
-const TURN = "bridge-turn"
+const TURN = "main-loop-turn"
 const WITHDRAWN = "33000000-0000-4000-8000-000000000001"
 
 afterEach(() => {
@@ -80,14 +73,11 @@ function wireAnswer(nats: FakeNats, reply: string) {
   return parseAgentStreamInterruptAnswer(JSON.parse(nats.repliesOn(reply).at(-1) ?? "null"))
 }
 
-function stopController(
-  stop: (turn: string) => Promise<ClaudeStopOutcome>,
-  path: "bridge" | "tmux" = "bridge",
-) {
-  let report: ((turn: BridgeTurn | undefined) => void) | undefined
+function stopController(stop: (turn: string) => Promise<ClaudeStopOutcome>) {
+  let report: ((turn: ClaudeTurn | undefined) => void) | undefined
   const calls: string[] = []
   const controller: ClaudeStop = {
-    capability: { stoppable: true, path },
+    capability: { stoppable: true, path: "tmux" },
     stopTurn(turn) {
       calls.push(turn)
       return stop(turn)
@@ -99,69 +89,10 @@ function stopController(
       }
     },
   }
-  return { calls, controller, report: (turn: BridgeTurn | undefined) => report?.(turn) }
+  return { calls, controller, report: (turn: ClaudeTurn | undefined) => report?.(turn) }
 }
 
-function paneDeliveries(routing?: Parameters<typeof createChannelDelivery>[0]["routing"]) {
-  const { notifier, pending, written } = heldNotifier()
-  const paneCards = trackPaneCards(notifier, SESSION)
-  const delivery = createChannelDelivery({
-    identity: new SessionIdentity(SESSION, "/tmp"),
-    notifier: paneCards,
-    reply: async () => {},
-    ...(routing === undefined ? {} : { routing }),
-    stderr: () => {},
-  })
-  async function writeCard<T>(write: () => Promise<T>) {
-    const index = written.length
-    const accepted = write()
-    await settle()
-    await waitFor(async () => written.length > index, "the inbox to receive the card")
-    const input = written[index]
-    const ack = pending[index]
-    if (input?.blocks === undefined || ack === undefined) {
-      throw new Error("The inbox did not receive the card's blocks")
-    }
-    const { blocks } = input
-    expect(blocks).toHaveLength(2)
-    expect(blocks.map((block) => block["text"]).join("\n")).toBe(input.content)
-    return { ack, accepted, blocks, text: input.content }
-  }
-
-  return {
-    paneCards,
-    send(eventId: string, words: string) {
-      const subject = `notifications.agent.${SESSION}`
-      return writeCard(() =>
-        delivery.enqueue(
-          {
-            subject,
-            raw: JSON.stringify({
-              event_id: eventId,
-              issued_at: 1_760_000_000_000,
-              payload_summary: words,
-              source: "agent",
-              source_session: "sample-sender",
-              topic: subject,
-            }),
-          },
-          openDelivery,
-        ),
-      )
-    },
-    frame(raw: string, subject = `notifications.agent.${SESSION}`) {
-      return writeCard(() => delivery.enqueue({ subject, raw }, openDelivery))
-    },
-    notice(content: string) {
-      return writeCard(() => delivery.notice(content, SESSION))
-    },
-    status(content: string) {
-      return writeCard(() => delivery.status(content))
-    },
-  }
-}
-
-function panePrompt(
+function promptAt(
   uuid: string,
   at: number,
   content: readonly ModContentBlock[],
@@ -209,310 +140,6 @@ function answer(turnId: string, text: string): Extract<ModEvent, { kind: "step" 
     turnId,
   }
 }
-
-test("pane Envoy card echoes become one native event before or after ACK", async () => {
-  const { paneCards, send } = paneDeliveries()
-  const live = running(undefined, SESSION, {
-    isPane: true,
-    paneCards,
-    tagFor: (row) => {
-      if (row === "person") return "dispatch-person-message"
-      return row === "dispatch-match" ? "dispatch-message" : undefined
-    },
-  })
-  try {
-    await live.control(SESSION, watchRequest)
-    const firstWords = "Keep the words as sent.\nEven the second line."
-    const first = await send("envoy-early", firstWords)
-    expect(first.text).toContain("reply_with:")
-    const early = panePrompt("early-native", 1_001, first.blocks)
-    live.mod.push(
-      panePrompt("person", 998, [{ text: first.text, type: "text" }]),
-      panePrompt("other", 999, [
-        { text: "envoy:\n  from: other-sender", type: "text" },
-        { text: "  message: Different words.", type: "text" },
-      ]),
-      early,
-      early,
-    )
-    await settle()
-    const shown = () => conversation(live.frames(SESSION))
-    expect(shown().map(({ id }) => id)).toEqual(["u:person", "u:other", "e:early-native"])
-    expect(shown()[0]?.parts).toEqual([{ text: first.text, type: "text" }])
-    expect(shown()[0]?.dispatchMessageId).toBe("dispatch-person-message")
-    first.ack.resolve()
-    expect(await first.accepted).toBe(true)
-
-    const lateWords = "These words came through the queue."
-    const late = await send("envoy-late", lateWords)
-    late.ack.resolve()
-    expect(await late.accepted).toBe(true)
-    const lateRow = panePrompt("late-native", 1_002, late.blocks)
-    live.mod.push(lateRow, lateRow)
-    await settle()
-
-    const tagged = await send("envoy-tagged", "A card the router tagged.")
-    live.mod.push(panePrompt("dispatch-match", 1_003, tagged.blocks))
-    tagged.ack.resolve()
-    expect(await tagged.accepted).toBe(true)
-    await settle()
-
-    const messages = shown()
-    expect(messages.map(({ id }) => id)).toEqual([
-      "u:person",
-      "u:other",
-      "e:early-native",
-      "e:late-native",
-      "e:dispatch-match",
-    ])
-    expect(messages[4]?.dispatchMessageId).toBeUndefined()
-    for (const [index, words] of [
-      [2, firstWords],
-      [3, lateWords],
-      [4, "A card the router tagged."],
-    ] as const) {
-      expect(messages[index]?.parts).toEqual([
-        { text: "Envoy message from sample-sender:", type: "text" },
-        { text: words, type: "text" },
-      ])
-    }
-    await live.control(SESSION, replayRequest, "_INBOX.pane-cards")
-    expect(conversation(live.answered("_INBOX.pane-cards")?.frames ?? [])).toEqual(messages)
-  } finally {
-    live.runner.stop()
-    live.mod.close()
-  }
-})
-
-test("a person's Send a pane takes as a card is drawn as their tagged row, in the words they sent", async () => {
-  const send = {
-    body: "Ship the release.\n\n  Keep **this** line, and [that] one.",
-    eventId: "envoy-send",
-    messageId: "55555555-5555-4555-8555-555555555555",
-  }
-  const state = userTurnState(join(temp(), "turns.json"), {
-    commands: [],
-    handled: [handledAttemptKey(send.messageId, 1)],
-    rows: [],
-  })
-  const warned: string[] = []
-  const router = createUserTurnRouter({
-    ...NO_TRANSCRIPT,
-    dispatch: async () => undefined,
-    effortPicked: () => undefined,
-    inbox: async () => "taken",
-    refreshSettings: () => undefined,
-    reply: async () => undefined,
-    session: modSession({
-      link: { connected: () => false, request: () => Promise.reject(new Error("no mod")) },
-      warn: () => undefined,
-    }),
-    sessionId: () => SESSION,
-    state,
-    taken: async () => undefined,
-    warn: (text) => void warned.push(text),
-  })
-  const { frame, paneCards } = paneDeliveries(() => ({ router, state }))
-  const live = running(undefined, SESSION, {
-    isPane: true,
-    observe: (event) => router.observe(event),
-    paneCards,
-    tagFor: (row) => state.messageOf(row),
-  })
-  try {
-    await live.control(SESSION, watchRequest)
-    const card = await frame(personSendFrame({ ...send, session: SESSION }))
-    card.ack.resolve()
-    expect(await card.accepted).toBe(true)
-    const issue = await frame(
-      issueMessageFrame({
-        body: send.body,
-        eventId: "envoy-issue",
-        messageId: "77777777-7777-4777-8777-777777777777",
-      }),
-      ISSUE_MESSAGE_TOPIC,
-    )
-    issue.ack.resolve()
-    expect(await issue.accepted).toBe(true)
-    live.mod.push(
-      panePrompt("send-native", 1_001, card.blocks),
-      panePrompt("issue-native", 1_002, issue.blocks),
-      panePrompt("copy-native", 1_003, card.blocks),
-    )
-    await settle()
-
-    const messages = conversation(live.frames(SESSION))
-    expect(
-      messages.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts]),
-    ).toEqual([
-      [
-        "u:send-native",
-        send.messageId,
-        [
-          { text: "Envoy message from alice:", type: "text" },
-          { text: send.body, type: "text" },
-        ],
-      ],
-      [
-        "e:issue-native",
-        undefined,
-        [
-          { text: "Envoy message from dispatch:", type: "text" },
-          { text: issue.text, type: "text" },
-        ],
-      ],
-      [
-        "u:copy-native",
-        undefined,
-        card.blocks.map((block) => ({ text: String(block["text"]), type: "text" as const })),
-      ],
-    ])
-    expect(messages[0]?.sender).toBe("alice")
-    expect(warned).toEqual([
-      `a frame names the Dispatch attempt 1 of message ${send.messageId}, which this session has already delivered; it arrives as a card`,
-    ])
-    await live.control(SESSION, replayRequest, "_INBOX.pane-send-card")
-    expect(conversation(live.answered("_INBOX.pane-send-card")?.frames ?? [])).toEqual(messages)
-  } finally {
-    live.runner.stop()
-    live.mod.close()
-    await router.idle()
-  }
-})
-
-test.each([
-  [
-    "gap",
-    gapNoticeText({
-      kind: "stream_recreated",
-      message: "The Envoy stream was recreated while this session was away.",
-    }),
-  ],
-  [
-    "delivery failure",
-    envoyNoticeText(
-      failureNoticeFields({
-        eventId: "envoy-missed",
-        sender: "sample-sender",
-        summary: "The words in the failed delivery.",
-        publishedAt: "2025-10-09T08:53:20.000Z",
-        error: "The session did not take the message.",
-        readWith: "envoy_inbox",
-        envelope: { source: "agent", source_session: "sample-sender" },
-      }),
-    ),
-  ],
-] as const)(
-  "a pane Envoy %s notice becomes one native event live and on replay",
-  async (_kind, text) => {
-    const { paneCards, notice } = paneDeliveries()
-    const live = running(undefined, SESSION, { isPane: true, paneCards })
-    try {
-      await live.control(SESSION, watchRequest)
-      const written = await notice(text)
-      expect(written.text).toBe(text)
-      written.ack.resolve()
-      await written.accepted
-
-      const row = panePrompt("notice-native", 1_001, written.blocks)
-      live.mod.push(row, row)
-      await settle()
-
-      const messages = conversation(live.frames(SESSION))
-      expect(messages).toEqual([
-        expect.objectContaining({
-          at: 1_001,
-          id: "e:notice-native",
-          parts: [
-            { text: "Envoy message:", type: "text" },
-            { text, type: "text" },
-          ],
-        }),
-      ])
-      expect(messages[0]?.dispatchMessageId).toBeUndefined()
-      await live.control(SESSION, replayRequest, "_INBOX.pane-notice")
-      expect(conversation(live.answered("_INBOX.pane-notice")?.frames ?? [])).toEqual(messages)
-    } finally {
-      live.runner.stop()
-      live.mod.close()
-    }
-  },
-  150_000,
-)
-
-test("a pane Envoy status line becomes one native event, as a notice does", async () => {
-  const text = inboundUnavailableNoticeText({ kind: "refused", why: "Authorization Violation" })
-  const { paneCards, status } = paneDeliveries()
-  const live = running(undefined, SESSION, { isPane: true, paneCards })
-  try {
-    await live.control(SESSION, watchRequest)
-    const written = await status(text)
-    expect(written.text).toBe(text)
-    written.ack.resolve()
-    await written.accepted
-
-    const row = panePrompt("status-native", 1_001, written.blocks)
-    live.mod.push(row, row)
-    await settle()
-
-    expect(conversation(live.frames(SESSION))).toEqual([
-      expect.objectContaining({
-        at: 1_001,
-        id: "e:status-native",
-        parts: [
-          { text: "Envoy message:", type: "text" },
-          { text, type: "text" },
-        ],
-      }),
-    ])
-  } finally {
-    live.runner.stop()
-    live.mod.close()
-  }
-})
-
-test("pane Envoy card expectations cannot survive handover or refusal", async () => {
-  const { paneCards, send } = paneDeliveries()
-  const live = running(undefined, SESSION, { followsSessionId: false, isPane: true, paneCards })
-  try {
-    await live.control(SESSION, watchRequest)
-    const previous = await send("envoy-previous", "The first session's acknowledged delivery.")
-    previous.ack.resolve()
-    expect(await previous.accepted).toBe(true)
-    const pending = await send("envoy-pending", "The first session's delivery still waiting.")
-
-    live.mod.moveSession(CLEARED)
-    await settle()
-    pending.ack.resolve()
-    expect(await pending.accepted).toBe(true)
-
-    const refused = await send("envoy-refused", "The bridge never took these words.")
-    refused.ack.reject(new Error("not taken"))
-    await expect(refused.accepted).rejects.toThrow("not taken")
-    live.mod.push(
-      panePrompt("old-ack", 1_000, previous.blocks),
-      panePrompt("old-pending", 1_001, pending.blocks),
-      panePrompt("refused", 1_002, refused.blocks),
-    )
-    await settle()
-
-    const fresh = await send("envoy-fresh", "The new session's own delivery.")
-    live.mod.push(panePrompt("new-native", 1_003, fresh.blocks))
-    fresh.ack.resolve()
-    expect(await fresh.accepted).toBe(true)
-    await settle()
-
-    const expected = ["u:old-ack", "u:old-pending", "u:refused", "e:new-native"]
-    expect(conversation(live.frames(SESSION)).map(({ id }) => id)).toEqual(expected)
-    await live.control(SESSION, replayRequest, "_INBOX.pane-handover")
-    expect(
-      conversation(live.answered("_INBOX.pane-handover")?.frames ?? []).map(({ id }) => id),
-    ).toEqual(expected)
-  } finally {
-    live.runner.stop()
-    live.mod.close()
-  }
-})
 
 test("Claude transcript rows follow host time and task UUIDs on live and replay", async () => {
   const configDir = await transcriptState()
@@ -1729,6 +1356,362 @@ for (const [kind, delivery] of Object.entries(DELIVERIES)) {
   })
 }
 
+const HELD_PROMPT_LINES = {
+  "Claude Code writes its line late": {
+    lines: journalLine(SESSION, "late", 1_001, {
+      message: { content: "The prompt late.", role: "user" },
+      parentUuid: "ready",
+      type: "user",
+    }),
+    parent: "late",
+    prompt: [1_003, 1_001],
+    shown: [
+      { at: 1_000, id: "e:ready" },
+      { at: 1_001, id: "u:late" },
+    ],
+  },
+  "a compaction drops its line": {
+    lines:
+      journalLine(SESSION, "compact", 1_200, {
+        compactMetadata: { trigger: "auto" },
+        parentUuid: "ready",
+        subtype: "compact_boundary",
+        type: "system",
+      }) +
+      journalLine(SESSION, "compact-summary", 1_200, {
+        isCompactSummary: true,
+        isVisibleInTranscriptOnly: true,
+        message: { content: "The summary.", role: "user" },
+        parentUuid: "compact",
+        type: "user",
+      }),
+    parent: "compact-summary",
+    prompt: [1_003],
+    shown: [
+      { at: 1_000, id: "e:ready" },
+      { at: 1_003, id: "u:late" },
+      { at: 1_200, id: "e:compact" },
+    ],
+  },
+} as const
+
+for (const [how, { lines, parent, prompt, shown }] of Object.entries(HELD_PROMPT_LINES)) {
+  test(`a reported prompt shows after a short wait, above the reply that came meanwhile, when ${how}`, async () => {
+    const configDir = await transcriptState()
+    const path = transcriptPath(configDir, SESSION)
+    await mkdir(dirname(path), { recursive: true })
+    await writeFile(path, "")
+    const live = running(undefined, SESSION, {
+      now: () => 90_000,
+      transcript: { configDir, sessionId: SESSION },
+    })
+    try {
+      await watchThenWrite(live, path, contextLine("ready", null, 1_000), "e:ready")
+      jest.useFakeTimers()
+      try {
+        live.mod.push(
+          reportedPrompt("late", 1_003),
+          stepAt("turn", "The answer.", 1_500, true),
+          responseRow("answer-row", "The answer."),
+        )
+        await turnsUntil("the reply", () => placesById(live.frames(SESSION)).has("a:turn:0"))
+        expect(placesById(live.frames(SESSION)).has("u:late")).toBe(false)
+        jest.advanceTimersByTime(AGENT_STREAM_HELD_ROW_MS)
+        await settle()
+        expect(placesById(live.frames(SESSION)).get("u:late")).toEqual([1_003])
+      } finally {
+        jest.useRealTimers()
+      }
+      await appendFile(
+        path,
+        lines +
+          responseLine("answer-row", parent, 1_500, "The answer.") +
+          contextLine("after", "answer-row", 1_600),
+      )
+      await waitFor(
+        async () => placesById(live.frames(SESSION)).has("e:after"),
+        "the row after the reply",
+      )
+      const expected = [...shown, { at: 1_500, id: "a:turn:0" }, { at: 1_600, id: "e:after" }]
+      const places = placesById(live.frames(SESSION))
+      expect(places.get("u:late")).toEqual([...prompt])
+      expect(expected.map(({ id }) => places.get(id)?.at(-1))).toEqual(expected.map(({ at }) => at))
+      expect(idsAndPlaces((await replayOf(live, "_INBOX.after")).frames)).toEqual(expected)
+    } finally {
+      live.runner.stop()
+      live.mod.close()
+    }
+  })
+}
+
+type HeldOrderStep =
+  | { readonly kind: "report"; readonly event: ModEvent; readonly name: string }
+  | {
+      readonly kind: "line"
+      readonly lines: string
+      readonly name: string
+      readonly placed: string
+    }
+  | { readonly kind: "wait" }
+
+interface HeldOrder {
+  readonly prompts: readonly {
+    readonly line: "after its report" | "before its report" | "never"
+    readonly uuid: string
+  }[]
+  readonly steps: readonly HeldOrderStep[]
+}
+
+function seededDraw(seed: number): (count: number) => number {
+  let state = seed >>> 0
+  return (count) => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1)
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61)
+    return ((mixed ^ (mixed >>> 14)) >>> 0) % count
+  }
+}
+
+function heldOrder(seed: number): HeldOrder {
+  const draw = seededDraw(seed)
+  const pick = <T>(items: readonly T[]): T => items[draw(items.length)] as T
+  let reportAt = 1_003
+  const reports = Array.from({ length: 2 + draw(2) }, (_, index) => {
+    const at = reportAt
+    reportAt += pick([0, 1, 2])
+    return { at, uuid: `p${index + 1}` }
+  })
+  const lastReport = reports.at(-1)?.at ?? reportAt
+  const near = (): number => pick(reports).at + pick([-1, 0, 1])
+  const answerAt = lastReport + pick([0, 1, 497])
+  const dropFrom = draw(reports.length + 1)
+  const dropTo = dropFrom === reports.length ? dropFrom : dropFrom + draw(reports.length - dropFrom)
+  const written: {
+    after: number
+    at: number
+    kind: "answer" | "compaction" | "context" | "prompt"
+    uuid: string
+  }[] = []
+  let promptLineAt = 1_000
+  for (const [index, { at, uuid }] of reports.entries()) {
+    if (index >= dropFrom && index <= dropTo) continue
+    promptLineAt = Math.max(promptLineAt, at - pick([0, 2]))
+    written.push({ after: index, at: promptLineAt, kind: "prompt", uuid })
+  }
+  written.splice(
+    dropFrom === reports.length
+      ? draw(written.length + 1)
+      : written.filter(({ after }) => after < dropFrom).length,
+    0,
+    {
+      after: dropFrom === reports.length ? 0 : dropTo + 1,
+      at: near(),
+      kind: "compaction",
+      uuid: "compact",
+    },
+  )
+  written.push({ after: reports.length + 2, at: answerAt, kind: "answer", uuid: "answer-row" })
+  for (let index = 1 + draw(2); index > 0; index -= 1) {
+    written.splice(draw(written.length + 1), 0, {
+      after: 0,
+      at: near(),
+      kind: "context",
+      uuid: `x${index}`,
+    })
+  }
+  let parent = "ready"
+  const lines = written.map(({ at, kind, uuid }): HeldOrderStep => {
+    const parentUuid = parent
+    parent = kind === "compaction" ? "compact-summary" : uuid
+    const text =
+      kind === "prompt"
+        ? journalLine(SESSION, uuid, at, {
+            message: { content: `The prompt ${uuid}.`, role: "user" },
+            parentUuid,
+            type: "user",
+          })
+        : kind === "context"
+          ? contextLine(uuid, parentUuid, at)
+          : kind === "answer"
+            ? responseLine(uuid, parentUuid, at, "The answer.")
+            : journalLine(SESSION, uuid, at, {
+                compactMetadata: { trigger: "auto" },
+                parentUuid,
+                subtype: "compact_boundary",
+                type: "system",
+              }) +
+              journalLine(SESSION, "compact-summary", at, {
+                isCompactSummary: true,
+                isVisibleInTranscriptOnly: true,
+                message: { content: "The summary.", role: "user" },
+                parentUuid: uuid,
+                type: "user",
+              })
+    return { kind: "line", lines: text, name: `${uuid}@${at}`, placed: parent }
+  })
+  const mod: HeldOrderStep[] = [
+    ...reports.map(
+      ({ at, uuid }): HeldOrderStep => ({
+        event: reportedPrompt(uuid, at),
+        kind: "report",
+        name: `${uuid}@${at}`,
+      }),
+    ),
+    {
+      event: stepAt("turn", "The answer.", answerAt, true),
+      kind: "report",
+      name: `step@${answerAt}`,
+    },
+    { event: responseRow("answer-row", "The answer."), kind: "report", name: "reply" },
+  ]
+  const steps: HeldOrderStep[] = []
+  let reported = 0
+  let read = 0
+  const readFirst = new Set<string>()
+  while (reported < mod.length || read < lines.length) {
+    const line = written[read]
+    const lineMayCome = reported >= (line?.after ?? Number.POSITIVE_INFINITY)
+    if (lineMayCome && (reported === mod.length || draw(2) === 0)) {
+      if (line?.kind === "prompt" && reported === line.after) readFirst.add(line.uuid)
+      const next = lines[read++]
+      if (next !== undefined) steps.push(next)
+    } else {
+      const next = mod[reported++]
+      if (next !== undefined) steps.push(next)
+    }
+  }
+  steps.splice(draw(steps.length + 1), 0, { kind: "wait" })
+  steps.push({ kind: "wait" })
+  return {
+    prompts: reports.map(({ uuid }) => ({
+      line: readFirst.has(uuid)
+        ? "before its report"
+        : written.some((line) => line.uuid === uuid)
+          ? "after its report"
+          : "never",
+      uuid,
+    })),
+    steps,
+  }
+}
+
+function heldOrderText({ steps }: HeldOrder): string {
+  return steps
+    .map((step) =>
+      step.kind === "wait" ? "750 ms" : step.kind === "line" ? `line ${step.name}` : step.name,
+    )
+    .join(", ")
+}
+
+async function heldOrderFaults(order: HeldOrder): Promise<string[]> {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, "")
+  const placed = spyOn(ClaudePlacement.prototype, "place")
+  const live = running(undefined, SESSION, {
+    now: () => 90_000,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const state = () => `${heldOrderText(order)}; ${live.warnings.join(" | ")}`
+  const read = async (lines: string, uuid: string, name: string) => {
+    await appendFile(path, lines)
+    await turnsUntil(
+      `the line of ${name}`,
+      () => placed.mock.calls.some(([placedUuid]) => placedUuid === uuid),
+      { state, turn: () => fs.utimes(path, new Date(), new Date()) },
+    )
+  }
+  const replayed = async (reply: string) => {
+    await live.control(SESSION, replayRequest, reply)
+    await turnsUntil(`the replay on ${reply}`, () => live.answered(reply) !== undefined, { state })
+    return idsAndPlaces(live.answered(reply)?.frames ?? [])
+  }
+  try {
+    await live.control(SESSION, watchRequest)
+    await replayed("_INBOX.watched")
+    await read(contextLine("ready", null, 1_000), "ready", "ready@1000")
+    jest.useFakeTimers()
+    try {
+      for (const step of order.steps) {
+        if (step.kind === "wait") {
+          jest.advanceTimersByTime(AGENT_STREAM_HELD_ROW_MS)
+        } else if (step.kind === "line") {
+          await read(step.lines, step.placed, step.name)
+        } else {
+          const seen = live.observed.length
+          live.mod.push(step.event)
+          await turnsUntil(
+            `the report of ${step.name}`,
+            () =>
+              step.event.kind === "step"
+                ? placesById(live.frames(SESSION)).has("a:turn:0")
+                : live.observed.length > seen,
+            { state },
+          )
+        }
+        await settle()
+      }
+    } finally {
+      jest.useRealTimers()
+    }
+    const places = new Map(
+      [...placesById(live.frames(SESSION))].map(([id, seen]) => [id, seen.at(-1) ?? Number.NaN]),
+    )
+    const shown = [...places]
+      .map(([id, at]) => ({ at, id }))
+      .sort((one, other) => one.at - other.at)
+    const replay = await replayed("_INBOX.orders")
+    const listed = (rows: readonly { at: number; id: string }[]) =>
+      rows.map(({ at, id }) => `${id}@${at}`).join(" ")
+    const faults: string[] = []
+    if (listed(replay) !== listed(shown)) {
+      faults.push(`live ${listed(shown)} but a replay ${listed(replay)}`)
+    }
+    for (const [index, { at, id }] of shown.entries()) {
+      const above = shown[index - 1]
+      if (above?.at === at) faults.push(`${above.id} and ${id} share ${at}`)
+    }
+    const reply = places.get("a:turn:0")
+    if (reply === undefined) faults.push("the reply never shows")
+    for (const [index, { line, uuid }] of order.prompts.entries()) {
+      const at = places.get(`u:${uuid}`)
+      if (at === undefined) {
+        faults.push(`${uuid} never shows`)
+        continue
+      }
+      const earlier = order.prompts[index - 1]
+      const earlierAt = earlier === undefined ? undefined : places.get(`u:${earlier.uuid}`)
+      const lineOutranksReport = line === "before its report" && earlier?.line === "never"
+      if (earlierAt !== undefined && earlierAt >= at && !lineOutranksReport) {
+        faults.push(`${uuid} at ${at} stands above ${earlier?.uuid} at ${earlierAt}`)
+      }
+      if (reply !== undefined && at >= reply) faults.push(`${uuid} at ${at} stands below its reply`)
+    }
+    return faults
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+    placed.mockRestore()
+  }
+}
+
+const HELD_ORDERS_PER_TEST = 250
+
+for (const first of [7_001, 7_251]) {
+  const last = first + HELD_ORDERS_PER_TEST - 1
+  test(`reported rows keep a place of their own, the order of their reports and a place above their reply, live and in a replay, in the orders of seeds ${first} to ${last}`, async () => {
+    const failed: string[] = []
+    for (let seed = first; seed <= last; seed += 1) {
+      const order = heldOrder(seed)
+      const faults = await heldOrderFaults(order)
+      if (faults.length > 0)
+        failed.push(`seed ${seed}: ${heldOrderText(order)}: ${faults.join("; ")}`)
+    }
+    expect(failed).toEqual([])
+  })
+}
+
 test("an engine task notification that Claude Code stores with no origin shows once as one, live and in a replay", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -2801,40 +2784,12 @@ test("an unsupported Claude session explains why it cannot stop and still answer
   }
 })
 
-test("a bridge without Stop support reports its refusal and never uses the mod's turn id", async () => {
-  const reason = "this Legion bridge does not advertise Stop for its inbox socket"
-  const live = running(undefined, SESSION, {
-    isPane: true,
-    turnStop: {
-      capability: { stoppable: false, reason },
-      stopTurn: async () => {
-        throw new Error("an unsupported bridge must not receive a Stop")
-      },
-    },
-  })
-  try {
-    live.mod.push({ kind: "turn-start", turnId: "mod-turn" })
-    await live.control(SESSION, watchRequest)
-    await live.control(SESSION, interruptRequest("mod-turn"), "_INBOX.unsupported-bridge")
-    expect(live.frames(SESSION).filter(isAgentStreamTurnFrame)).toMatchObject([
-      { running: false, stoppable: false, reason },
-    ])
-    expect(wireAnswer(live.nats, "_INBOX.unsupported-bridge")).toEqual({
-      v: AGENT_STREAM_PROTOCOL,
-      outcome: "cannot_stop",
-      reason,
-    })
-  } finally {
-    live.runner.stop()
-  }
-})
-
 test("a press answered without a stop writes its stop line, naming no stop path or the one in use", async () => {
   const pathless = running()
   const stop = stopController(async () => {
-    throw new Error("a stale turn must not reach the bridge")
+    throw new Error("a stale turn must not reach the terminal")
   })
-  const bridged = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const stoppable = running(undefined, SESSION, { turnStop: stop.controller })
   const stopLine = (warnings: readonly string[]) => {
     const lines = warnings.filter((line) => line.startsWith("stop "))
     expect(lines).toHaveLength(1)
@@ -2855,12 +2810,12 @@ test("a press answered without a stop writes its stop line, naming no stop path 
     })
 
     stop.report({ running: true, turn: TURN })
-    await bridged.control(SESSION, interruptRequest("an-earlier-turn"), "_INBOX.stale")
-    expect(wireAnswer(bridged.nats, "_INBOX.stale")?.outcome).toBe("nothing_to_stop")
+    await stoppable.control(SESSION, interruptRequest("an-earlier-turn"), "_INBOX.stale")
+    expect(wireAnswer(stoppable.nats, "_INBOX.stale")?.outcome).toBe("nothing_to_stop")
     expect(stop.calls).toEqual([])
-    expect(stopLine(bridged.warnings)).toEqual({
+    expect(stopLine(stoppable.warnings)).toEqual({
       session: SESSION,
-      path: "bridge",
+      path: "tmux",
       turn: "an-earlier-turn",
       outcome: "nothing",
       withdrawn: [],
@@ -2868,16 +2823,16 @@ test("a press answered without a stop writes its stop line, naming no stop path 
     })
   } finally {
     pathless.runner.stop()
-    bridged.runner.stop()
+    stoppable.runner.stop()
   }
 })
 
 test("a valid interrupt answers with Dispatch message ids without arming a viewer", async () => {
   const stop = stopController(async () => ({ outcome: "stopped", withdrawn: [WITHDRAWN] }))
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(undefined, SESSION, { turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: TURN })
-    live.mod.push({ kind: "turn-start", turnId: "not-the-bridge-turn" })
+    live.mod.push({ kind: "turn-start", turnId: "not-the-main-loop-turn" })
     await live.control(SESSION, interruptRequest(), "_INBOX.stop")
     expect(stop.calls).toEqual([TURN])
     expect(wireAnswer(live.nats, "_INBOX.stop")).toEqual({
@@ -2895,7 +2850,7 @@ test("a valid interrupt answers with Dispatch message ids without arming a viewe
 
 test("interrupts without a reply or with invalid versions or turn ids neither act nor arm a viewer", async () => {
   const stop = stopController(async () => ({ outcome: "nothing" }))
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(undefined, SESSION, { turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: TURN })
     await live.control(SESSION, interruptRequest())
@@ -2916,7 +2871,7 @@ test("interrupts without a reply or with invalid versions or turn ids neither ac
 test("a pending Stop does not hold watch or replay and answers on the replacement connection", async () => {
   const pending = Promise.withResolvers<ClaudeStopOutcome>()
   const stop = stopController(() => pending.promise)
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(undefined, SESSION, { turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: TURN })
     await live.control(SESSION, interruptRequest(), "_INBOX.stop")
@@ -2945,7 +2900,7 @@ test("a pending Stop does not hold watch or replay and answers on the replacemen
 
 test("queued controls from a replaced connection or a cleared session cannot stop or arm a viewer", async () => {
   const stop = stopController(async () => ({ outcome: "nothing" }))
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(undefined, SESSION, { turnStop: stop.controller })
   const swapped = new FakeNats()
   try {
     stop.report({ running: true, turn: TURN })
@@ -2989,11 +2944,12 @@ test("queued controls from a replaced connection or a cleared session cannot sto
 test("a Stop settling after clear cannot answer under either the old or new session", async () => {
   const pending = Promise.withResolvers<ClaudeStopOutcome>()
   const stop = stopController(() => pending.promise)
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(undefined, SESSION, { turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: TURN })
     await live.control(SESSION, interruptRequest(), "_INBOX.before-clear")
     live.mod.moveSession(CLEARED)
+    await settle()
     stop.report({ running: true, turn: "new-session-turn" })
     pending.resolve({ outcome: "stopped", withdrawn: [WITHDRAWN] })
     await settle()
@@ -3007,7 +2963,7 @@ test("a Stop settling after clear cannot answer under either the old or new sess
 })
 
 test("a cleared terminal stream ignores queued turn events even if tmux verification repeats them", async () => {
-  const stop = stopController(async () => ({ outcome: "nothing" }), "tmux")
+  const stop = stopController(async () => ({ outcome: "nothing" }))
   const live = running(undefined, SESSION, { turnStop: stop.controller })
   try {
     live.mod.push({ kind: "turn-start", turnId: "old-mod-turn" })
@@ -3030,9 +2986,9 @@ test("a cleared terminal stream ignores queued turn events even if tmux verifica
   }
 })
 
-test("turn frames report bridge watch loss and reconnect, and lead the replay tail", async () => {
+test("turn frames report the loss and the return of the turn watch, and lead the replay tail", async () => {
   const stop = stopController(async () => ({ outcome: "nothing" }))
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(undefined, SESSION, { turnStop: stop.controller })
   try {
     await live.control(SESSION, watchRequest)
     stop.report({ running: false })
@@ -3052,10 +3008,10 @@ test("turn frames report bridge watch loss and reconnect, and lead the replay ta
     stop.report({ running: false })
     const frames = live.frames(SESSION).filter(isAgentStreamTurnFrame)
     expect(frames).toMatchObject([
-      { running: false, stoppable: false, reason: expect.stringContaining("bridge") },
+      { running: false, stoppable: false, reason: expect.stringContaining("Claude Code mod") },
       { running: false, idle: true, stoppable: true },
       { running: true, stoppable: true, turnId: TURN },
-      { running: false, stoppable: false, reason: expect.stringContaining("bridge") },
+      { running: false, stoppable: false, reason: expect.stringContaining("Claude Code mod") },
       { running: true, stoppable: true, turnId: TURN },
       { running: false, idle: true, stoppable: true },
     ])
@@ -3142,7 +3098,7 @@ test.each([true, false])(
 )
 
 test("the tmux stream clears a lost mod's turn and waits for verified state on reconnect", async () => {
-  const stop = stopController(async () => ({ outcome: "nothing" }), "tmux")
+  const stop = stopController(async () => ({ outcome: "nothing" }))
   const live = running(undefined, SESSION, { turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: "main-loop-id" })
@@ -3184,10 +3140,10 @@ test("wire refusals keep a known turn stoppable and cap reasons by code point", 
   ]
   const stop = stopController(async () => {
     const outcome = outcomes.shift()
-    if (outcome === undefined) throw new Error("the bridge returned an invalid answer")
+    if (outcome === undefined) throw new Error("the stop returned an invalid answer")
     return outcome
   })
-  const live = running(undefined, SESSION, { isPane: true, turnStop: stop.controller })
+  const live = running(undefined, SESSION, { turnStop: stop.controller })
   try {
     stop.report({ running: true, turn: turnId })
     await live.control(SESSION, watchRequest)
@@ -3215,7 +3171,7 @@ test("wire refusals keep a known turn stoppable and cap reasons by code point", 
     await live.control(SESSION, interruptRequest(turnId), "_INBOX.invalid-answer")
     expect(wireAnswer(live.nats, "_INBOX.invalid-answer")).toMatchObject({
       outcome: "cannot_stop",
-      reason: "the bridge returned an invalid answer",
+      reason: "the stop returned an invalid answer",
     })
     expect(live.frames(SESSION).filter(isAgentStreamTurnFrame).at(-1)).toMatchObject({
       stoppable: true,
@@ -3229,7 +3185,6 @@ test("wire refusals keep a known turn stoppable and cap reasons by code point", 
 test("relay mode takes no control subject and opens no turn watch", async () => {
   const stop = stopController(async () => ({ outcome: "nothing" }))
   const live = running(undefined, SESSION, {
-    isPane: true,
     liveView: false,
     turnStop: {
       ...stop.controller,
@@ -3811,37 +3766,43 @@ test("a row keeps one place live, in an earlier page and in a restart's replay a
     contextLine(`later-${index}`, index === 0 ? "typed" : `later-${index - 1}`, 2_000 + index),
   ).join("")
   const earliest = [
-    { at: 1_000, id: "e:old-prompt" },
+    { at: 1_000, id: "u:old-prompt" },
     { at: 1_001, id: "e:old-context" },
     { at: 1_002, id: "e:card-row" },
-    { at: 1_003, id: "e:typed" },
+    { at: 1_003, id: "u:typed" },
   ]
   const newest = Array.from({ length: historyMessages }, (_, index) => ({
     at: 2_000 + index,
     id: `e:later-${index}`,
   }))
   const typed = [{ text: "A typed prompt.", type: "text" }] as const
-  const pane = paneDeliveries()
+  const plugin = { kind: "plugin", name: "claude-envoy" } as const
+  const card = [
+    {
+      text: "The claude-envoy plugin sent a message:\nenvoy:\n  from: sample-sender\n  message: The words of a card.",
+      type: "text",
+    },
+  ]
   const live = running(undefined, SESSION, {
-    isPane: true,
     now: () => 90_000,
-    paneCards: pane.paneCards,
     transcript: { configDir, sessionId: SESSION },
   })
   try {
     await watchThenWrite(live, path, old, "e:old-context")
-    const card = await pane.send("envoy-card", "The words of a card.")
-    card.ack.resolve()
-    expect(await card.accepted).toBe(true)
-    live.mod.push(panePrompt("card-row", 60_000, card.blocks), panePrompt("typed", 60_001, typed))
+    live.mod.push(
+      { ...promptAt("card-row", 60_000, card), origin: plugin },
+      promptAt("typed", 60_001, typed),
+    )
     await settle()
     expect(placesById(live.frames(SESSION)).has("e:card-row")).toBe(false)
-    expect(placesById(live.frames(SESSION)).has("e:typed")).toBe(false)
+    expect(placesById(live.frames(SESSION)).has("u:typed")).toBe(false)
     await appendFile(
       path,
       journalLine(SESSION, "card-row", 1_000, {
-        message: { content: card.blocks, role: "user" },
+        message: { content: card, role: "user" },
+        origin: plugin,
         parentUuid: "old-context",
+        promptSource: "plugin",
         type: "user",
       }) +
         journalLine(SESSION, "typed", 1_000, {
@@ -3857,7 +3818,7 @@ test("a row keeps one place live, in an earlier page and in a restart's replay a
     )
     const places = placesById(live.frames(SESSION))
     expect(places.get("e:card-row")).toEqual([1_002])
-    expect(places.get("e:typed")).toEqual([1_003])
+    expect(places.get("u:typed")).toEqual([1_003])
     expect([...places].filter(([, seen]) => seen.length !== 1)).toEqual([])
     const tail = await replayOf(live, "_INBOX.live-tail")
     expect(idsAndPlaces(tail.frames)).toEqual(newest)
@@ -3873,9 +3834,7 @@ test("a row keeps one place live, in an earlier page and in a restart's replay a
   }
 
   const restarted = running(undefined, SESSION, {
-    isPane: true,
     now: () => 95_000,
-    paneCards: paneDeliveries().paneCards,
     transcript: { configDir, sessionId: SESSION },
   })
   try {
@@ -4535,7 +4494,7 @@ async function identityPlaces(
   })
 }
 
-test("a reported row whose transcript line the follower reads long after the report goes out once, at the follower's place, below the step that answers it", async () => {
+test("a reported row whose transcript line the follower reads long after the report goes out after a short wait and moves once to the follower's place, below the step that answers it", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
   const identities = join(configDir, "projects", `.${SESSION}.envoy-stream.jsonl`)
@@ -4592,7 +4551,7 @@ test("a reported row whose transcript line the follower reads long after the rep
       ["answer-row", 1_500],
     ])
     const places = placesById(live.frames(SESSION))
-    expect(places.get("e:note")).toEqual([1_101])
+    expect(places.get("e:note")).toEqual([1_099, 1_101])
     expect(places.get("a:turn:0")).toEqual([1_500])
     expect(idsAndPlaces((await replayOf(live, "_INBOX.live")).frames)).toEqual(expected)
   } finally {
@@ -5108,7 +5067,7 @@ test("the restore cut is the follower's place in the transcript, not the clock",
     transcript: { configDir, sessionId: SESSION },
   })
   try {
-    live.mod.push(panePrompt("signal", 50_000, signal))
+    live.mod.push(promptAt("signal", 50_000, signal))
     await waitFor(
       async () => (await readFile(identities, "utf8").catch(() => "")).includes('"place":50001'),
       "the signal row's identity to keep its place, 50001",
@@ -5567,8 +5526,6 @@ test.each([3, 60])(
     const heard = new Set<string>()
     claude.watchStopEvents(({ kind }) => heard.add(kind))
     const turnStop = createClaudeStop({
-      inboxSocket: undefined,
-      stopSocket: undefined,
       sessionId: () => CLEARED,
       markWaiting: () => ({ finish: () => [] }),
       log: () => undefined,

@@ -80,8 +80,7 @@ jobs:
               (if .state == "superseded" then .resolved_version == ""
                else (.resolved_version | semver) end)) and
             ($plan.legion_embed_ready ==
-              ([$plan.pi_envoy, $plan.pi_legion, $plan.pi_dispatch, $plan.claude_envoy] |
-                all((.state == "reserved" or .state == "skipped") and (.resolved_version | semver)))) and
+              ($plan.pi_dispatch | (.state == "reserved" or .state == "skipped") and (.resolved_version | semver))) and
             all(["plan_and_reserve", "legion_build", "pi_envoy_build", "pi_legion_build",
                  "pi_dispatch_build", "claude_envoy_build", "codex_envoy_build",
                  "pi_cipher_build", "claude_code_cipher_build", "codex_cipher_build",
@@ -452,22 +451,16 @@ jobs:
           touch "$notes"
           "$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-dispatch "$CODEX_DISPATCH" "$RUNNER_TEMP"/packages/codex-dispatch-tarball/*.tgz
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "codex-dispatch-v$CODEX_DISPATCH" "$notes" "$RUNNER_TEMP"/packages/codex-dispatch-tarball/*.tgz
-      # The worker image embeds pi-envoy, pi-legion, pi-dispatch and claude-envoy.
-      # Only those four families gate the worker; the rest publish independently.
+      # The worker image embeds pi-dispatch, so that family alone gates the worker; the rest publish independently.
       - name: Allow the worker image
         id: worker_ready
         if: >-
           !cancelled() && steps.validated.outcome == 'success' && steps.source.outcome == 'success' &&
-          steps.source.outputs.current == 'true' && steps.source.outputs.pi_envoy == 'true' &&
-          steps.source.outputs.pi_legion == 'true' && steps.source.outputs.pi_dispatch == 'true' &&
-          steps.source.outputs.claude == 'true' &&
+          steps.source.outputs.current == 'true' && steps.source.outputs.pi_dispatch == 'true' &&
           fromJSON(inputs.builds).worker_image.result == 'success' &&
           fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion_embed_ready &&
           (env.LEGION_STATE == 'reserved' || env.LEGION_STATE == 'skipped') &&
-          (env.PI_ENVOY_STATE == 'skipped' || (env.PI_ENVOY_STATE == 'reserved' && steps.pi_envoy.outcome == 'success')) &&
-          (env.PI_LEGION_STATE == 'skipped' || (env.PI_LEGION_STATE == 'reserved' && steps.pi_legion.outcome == 'success')) &&
-          (env.PI_DISPATCH_STATE == 'skipped' || (env.PI_DISPATCH_STATE == 'reserved' && steps.pi_dispatch.outcome == 'success')) &&
-          (env.CLAUDE_STATE == 'skipped' || (env.CLAUDE_STATE == 'reserved' && steps.claude_package.outcome == 'success'))
+          (env.PI_DISPATCH_STATE == 'skipped' || (env.PI_DISPATCH_STATE == 'reserved' && steps.pi_dispatch.outcome == 'success'))
         run: echo 'ready=true' >> "$GITHUB_OUTPUT"
 
   publish_worker:

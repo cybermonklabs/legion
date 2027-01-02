@@ -8,6 +8,7 @@ import { CONTROL } from "../../components/control-names";
 import { armHeldClick, heldPress } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { NARROW_OR_SHORT_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { useFootInset } from "../../hooks/useFootInset";
 import { overPageBoxLimit } from "../../theme/classes";
 import {
@@ -20,7 +21,6 @@ import {
 import { capabilityLabel, deliveryCapabilities, deliveryMode } from "../conversation/delivery";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
-import { NARROW_OR_SHORT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import {
   type BroadcastPlan,
   type BroadcastSendState,

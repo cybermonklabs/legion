@@ -1627,7 +1627,7 @@ func TestARetryOfAClaimThatKeptARemovedPlanTasksTaskDeliversTheReplacingStart(t 
 				for _, event := range []supervise.Event{
 					supervise.StreamHello{Claim: token, Generation: generation},
 					supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses-impl", SessionFile: "/tmp/impl.jsonl",
-						CapabilityHash: []byte("capability"), PluginContract: sup.deps.PluginContract},
+						CapabilityHash: []byte("capability")},
 					supervise.RequestReady{Claim: token, Generation: generation, Session: "ses-impl"},
 				} {
 					if err := machine.Handle(ctx, event); err != nil {

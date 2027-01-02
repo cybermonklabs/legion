@@ -67,12 +67,6 @@ const HARMLESS_OPTIONS: Options = {
   "-w": "optional",
 }
 
-const PANE_OPTIONS: Options = {
-  "--append-system-prompt-file": "value",
-  "--input-format": "value",
-  "--thinking-display": "value",
-}
-
 const FORK = "--fork-session"
 const TRANSCRIPT = ".jsonl"
 
@@ -151,24 +145,19 @@ function holdsOnly(args: ProcessArguments | undefined, options: Options): boolea
     .every((word) => !word.startsWith("-") || readOption(word, options) !== undefined)
 }
 
-function withPane(options: Options, inPane: boolean): Options {
-  return inPane ? { ...options, ...PANE_OPTIONS } : options
+export function opensNoConversation(args: ProcessArguments | undefined): boolean {
+  return holdsOnly(args, HARMLESS_OPTIONS)
 }
 
-export function opensNoConversation(args: ProcessArguments | undefined, inPane = false): boolean {
-  return holdsOnly(args, withPane(HARMLESS_OPTIONS, inPane))
-}
-
-function resumesFile(args: ProcessArguments, options: Options): boolean {
+function resumesFile(args: ProcessArguments): boolean {
   if ("line" in args) return args.line.split(/\s+/).some((word) => word.endsWith(TRANSCRIPT))
-  const read = readOptions(args.argv, options) ?? []
+  const read = readOptions(args.argv, LATER_START_OPTIONS) ?? []
   if (read.some(({ names }) => names.includes(FORK))) return false
   return resumedBy(read).some(({ value }) => value?.endsWith(TRANSCRIPT))
 }
 
-export function addsOnlyItsOwnWords(args: ProcessArguments | undefined, inPane = false): boolean {
-  const options = withPane(LATER_START_OPTIONS, inPane)
-  return args !== undefined && holdsOnly(args, options) && !resumesFile(args, options)
+export function addsOnlyItsOwnWords(args: ProcessArguments | undefined): boolean {
+  return args !== undefined && holdsOnly(args, LATER_START_OPTIONS) && !resumesFile(args)
 }
 
 export function forkedConversation(args: ProcessArguments | undefined): string | undefined {

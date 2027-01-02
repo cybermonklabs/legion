@@ -2,7 +2,6 @@
 ["TestRigPlanCheck"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a legacy notice is read once after registration returns and the controller lanes close when the role ends"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a peer card that reaches the operator's controller before its start command runs waits for the start turn"]	300
-["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","an RPC abort stops the daemon-launched controller's start turn, and its startup card then starts a turn at once"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","the operator can start the first turn when the start claim never answers"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","the operator can start the first turn when the start command never runs"]	300
 ["packages/pi-legion/scripts/skill-scenarios/case-world.test.ts","a carried issue's spec must have the captured artifact it points at"]	300
@@ -1513,7 +1512,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","spec-rewrite","refuses a source with no old-spec.md, naming it, and writes nothing"]	65
 ["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","spec-writing","orders the input at full precision, microseconds and nanoseconds, ties in source order"]	65
 ["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","spec-writing","posts a long source question whole"]	65
-["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","spec-writing","posts the source's input in time order, the messages and answers as alice"]	65
 ["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","spec-writing","refuses a source time that is no RFC 3339 time, naming the file"]	65
 ["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","spec-writing","writes the fixture and, beside it, seeded.json with each seeded ask's id"]	65
 ["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","state","approval is null when no approval request on the spec is open"]	65

@@ -826,22 +826,6 @@ func TestEachSendAfterARefusalTakesANewKey(t *testing.T) {
 				}
 			}
 			betweenReads := false
-			runner.supervisor.deps.DeliveryWaits = func(held supervise.Claim, _ bool, source string) error {
-				if source != outboxHoldSource(id) || held.Token != initial.Token {
-					return nil
-				}
-				if betweenReads || held.State != supervise.StateLaunching || held.Session != "" {
-					t.Fatalf("between-read callback got %+v after already firing: %t", held, betweenReads)
-				}
-				betweenReads = true
-				expireRegistration()
-				if final := machine.Claim(); final.State != supervise.StateExhausted || final.Session != "" ||
-					final.Generation != initial.Generation || final.FailureCause != supervise.CauseNeverRegistered ||
-					final.Budgets.LaunchFailures != limit {
-					t.Fatalf("after the final registration deadline the launch is %+v, want exhausted without a target session and its launch budget spent", final)
-				}
-				return nil
-			}
 			runRowAt(t, runner, id, 5*time.Minute)
 			if !betweenReads {
 				t.Fatal("delivery did not reach the callback between its claim snapshots")

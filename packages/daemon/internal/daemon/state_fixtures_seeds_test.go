@@ -156,7 +156,7 @@ func seedDaemonController(s *seeding) composition {
 	architect := s.token("LEGION", "LEGION-208", claim.RoleArchitect)
 	architectLocator := controllerClaimPodLocator(architect, "legion-legion-legion-208", "4b7e1c2a-0d93-4f6e-8a51-3c2f9e7d1b04", runtime.IssuePodContainer)
 	s.claimAs(supervise.Claim{Token: architect, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleArchitect,
-		Generation: 1, State: supervise.StateReady, Session: "ses_architect_208", Locator: architectLocator, PluginContract: api.ServingFloor,
+		Generation: 1, State: supervise.StateReady, Session: "ses_architect_208", Locator: architectLocator,
 		LaunchProfile: "rebuilt",
 		Step: supervise.StepRecord{At: admitted.Add(50 * time.Second), TurnStartedAt: admitted.Add(40 * time.Second), Tool: "dispatch",
 			CallID: "toolu_arch_7", ArgsBytes: 96, ArgsHash: "5a1c7e03b94d26f8", StartedAt: admitted.Add(50 * time.Second)}})
@@ -180,7 +180,7 @@ func seedDaemonController(s *seeding) composition {
 			CallID: "toolu_ctl_2", ArgsBytes: 40, ArgsHash: "8d30be61f7c2904a", StartedAt: admitted.Add(55 * time.Second)}})
 	generation, err := s.st.MintController(s.ctx, "legion", []byte("controller-capability-hash"))
 	s.must("the controller's capability", err)
-	registered, err := s.st.RegisterController(s.ctx, "legion", generation, "ses_controller", []byte("controller-secret-hash"), admitted.Add(-30*time.Second), api.ServingFloor)
+	registered, err := s.st.RegisterController(s.ctx, "legion", generation, "ses_controller", []byte("controller-secret-hash"), admitted.Add(-30*time.Second), api.DaemonAPIVersion)
 	s.must("the controller's registration", err)
 	if !registered {
 		s.t.Fatal("seed the controller's registration: the store did not register it")

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"reflect"
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -45,7 +44,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if known || s.controllerLaunched {
-		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
+		writeAnswer(w, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return
 	}
 	s.registerController(w, r, req)
@@ -57,9 +56,6 @@ func capabilityHash(secret string) []byte {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, into any, strict bool) ([]byte, error) {
-	if requestDecoded != nil {
-		requestDecoded(r.Pattern, reflect.TypeOf(into).Elem())
-	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
 	if err != nil {
 		return nil, err
@@ -102,28 +98,6 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 		s.refuseBadBody(w, r, err)
 		return false
 	}
-	return true
-}
-
-func (s *server) staleClaim(c supervise.Claim) (int, bool) {
-	if c.State == supervise.StateWorking {
-		return c.PluginContract, false
-	}
-	return c.PluginContract, supervise.StaleRefusesCalls(c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
-}
-
-func (s *server) logStaleRefusal(r *http.Request, identityKey, identityValue string, got int) {
-	s.log.Warn("api: refused a call from a process on another plugin contract",
-		"route", r.URL.Path, identityKey, identityValue, "pluginContract", got, "daemonApiVersion", DaemonAPIVersion())
-}
-
-func (s *server) refuseIfStaleClaimFailure(w http.ResponseWriter, r *http.Request, c supervise.Claim) bool {
-	got, stale := s.staleClaim(c)
-	if !stale {
-		return false
-	}
-	s.logStaleRefusal(r, "claim", string(c.Token), got)
-	s.writeFailure(w, r, http.StatusConflict, "STALE_PLUGIN_CONTRACT", claim.StalePluginContract(got, DaemonAPIVersion()).Message)
 	return true
 }
 

@@ -3,17 +3,10 @@ import {
   addCardMarks,
   heldByMarks,
   marksOf,
-  personInputUuid,
   readCardMarks,
   withoutCardMark,
 } from "./card-correlation";
-import {
-  digestOfWords,
-  type HandledIdentity,
-  heldAs,
-  type PersonIdentity,
-  repeats,
-} from "./identity";
+import { digestOfWords, type HandledIdentity, heldAs, repeats } from "./identity";
 
 const identity: HandledIdentity = {
   sessionId: "recipient",
@@ -98,30 +91,4 @@ test("a record knows older words of the same attempt as a repeat, and the marks 
   };
   expect(repeats(heldAs(newer, 0), older, 1)).toBe(true);
   expect(repeats(heldByMarks(marksOf(newer, "secret-a"), "secret-a", 0), older, 1)).toBe(false);
-});
-
-test("the input of a person's words has one UUID for each text of each attempt, whatever its mode", () => {
-  const person: PersonIdentity = {
-    resource: "message",
-    id: "019c0000-0000-7000-8000-000000000002",
-    target: "session:recipient",
-    mode: "aside",
-    attempt: 1,
-  };
-  const post = { sessionId: "recipient", source: "dispatch", eventId: "post-1", person };
-  const first = personInputUuid(post);
-  expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-  expect(personInputUuid({ ...post, eventId: "post-1-again" })).toBe(first);
-  expect(personInputUuid({ ...post, person: { ...person, mode: "steer" } })).toBe(first);
-  const corrected = { ...post, person: { ...person, edited_at: "2026-12-27T12:01:00Z" } };
-  const inputs = [
-    first,
-    personInputUuid(corrected),
-    personInputUuid({ ...post, person: { ...person, attempt: 2 } }),
-    personInputUuid({ ...post, sessionId: "other" }),
-    personInputUuid(post, "card"),
-    personInputUuid(corrected, "card"),
-  ];
-  expect(new Set(inputs).size).toBe(inputs.length);
-  expect(() => personInputUuid(identity)).toThrow();
 });

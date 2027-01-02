@@ -16,7 +16,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -279,7 +278,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 					_, _ = io.WriteString(w, history)
 				}))
 				t.Cleanup(server.Close)
-				rig.runner.dispatch = &historyDispatch{changeSetDispatch: rig.client, history: dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-token", nil))}
+				rig.runner.dispatch = &historyDispatch{changeSetDispatch: rig.client, history: dispatch.New(server.URL, dispatch.BearerTransport("dispatch-token", nil))}
 				if err := rig.reconcile(0); err != nil {
 					t.Fatalf("reconcile the tree's news: %v", err)
 				}

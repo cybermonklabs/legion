@@ -90,7 +90,6 @@ type Runtime struct {
 	agentSecrets                             *AgentSecrets
 	agent                                    []string
 	setup                                    []string
-	plugins                                  *runtime.PluginInstall
 	testPostgres                             bool
 	bootTimeout                              time.Duration
 	registrationIntervals                    int
@@ -234,8 +233,8 @@ func checkSupervision(opts Options) error {
 		return refuse("no store")
 	case opts.CacheRepositories == nil:
 		return refuse("no repository set for the repository caches")
-	case opts.Contracts.Daemon <= 0 || opts.Contracts.FirstFloor <= 0 || opts.Contracts.Floor < opts.Contracts.FirstFloor:
-		return refuse("contracts %+v: the daemon's contract and the first floor must be positive, and the floor no lower than the first floor", opts.Contracts)
+	case opts.Contracts.Floor <= 0 || opts.Contracts.Daemon < opts.Contracts.Floor:
+		return refuse("contracts %+v: the floor must be positive, and the daemon's contract no lower than the floor", opts.Contracts)
 	}
 	if err := opts.RepositoryCache.check(opts.Pod); err != nil {
 		return refuse("%v", err)
@@ -402,7 +401,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		bootTimeout:  opts.BootTimeout, keptVolumeBound: keptVolumeAttachWait, cacheStartBound: workspace.CacheStartTimeout, renames: opts.RepositoryRenames, clock: clock.Real(), helloBindBound: apiTimeout, registrationIntervals: opts.RegistrationIntervals,
 		busyBackoff: opts.BusyBackoff, markRowBound: markRowAttemptBound, provisionBound: provisionBound, terminationGrace: opts.TerminationGrace, gitHubRefresh: cmp.Or(opts.GitHubRefreshInterval, gitHubRefreshInterval),
 		launchBound:   launchBound(opts.BootTimeout, longestStart, provisionBound, opts.TerminationGrace, len(issueRoles)),
-		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup), plugins: opts.Plugins,
+		probeInterval: opts.ProbeInterval, slowCommandTimeout: opts.SlowCommandTimeout, agent: opts.Agent, setup: slices.Clone(opts.Setup),
 		testPostgres: opts.TestPostgres, testPostgresDisk: opts.TestPostgresDisk, leakCheck: opts.LeakCheckSetting, contracts: opts.Contracts, roundPodEnds: opts.RoundPodEnds,
 		launchTakes: opts.LaunchTakes, launchTook: opts.LaunchTook, launchMarkRefused: opts.LaunchMarkRefused, tellPodFailed: opts.PodFailed,
 		launchAfterTemplate: opts.LaunchAfterTemplate, launchBeforeRunning: opts.LaunchBeforeRunning,

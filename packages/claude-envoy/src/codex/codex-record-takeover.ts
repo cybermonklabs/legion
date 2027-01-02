@@ -25,14 +25,8 @@ async function earlierRuns(
   const firstAttempt = firstAttempts(handled)
   const runsOf = async (thread: string, session: string): Promise<readonly CodexQueueRun[]> =>
     (await sentRuns(codexInboxDirectory(stateDirectory, thread))).map(
-      ({ runId, at, digest, clientId, ...sent }) => {
-        const run = {
-          runId,
-          at,
-          digest,
-          outcome: "not-known" as const,
-          ...(clientId === undefined ? {} : { clientId }),
-        }
+      ({ runId, at, digest, ...sent }) => {
+        const run = { runId, at, digest, outcome: "not-known" as const }
         if (sent.identity !== undefined) return { ...run, identities: [sent.identity] }
         const recipient = { ...binding, sessionId: sent.sessionId ?? session }
         const { messageId } = sent

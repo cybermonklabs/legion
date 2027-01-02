@@ -58,7 +58,7 @@ func (s *taskStart) readLeft() {
 	open := s.found && launch.EndedAt == nil
 	l.Found, l.Imported = s.found, s.queued.ID != ""
 	l.Slot = s.podPlacement != nil
-	l.SlotBusy = l.Slot && (running || c.State == supervise.StateLaunching || c.UnfinishedLaunch() || c.Pending != nil)
+	l.SlotBusy = l.Slot && (running || c.State == supervise.StateLaunching || c.UnfinishedLaunch())
 	l.StopHolds = c.StopHolds()
 	l.Over = supervise.ClaimOver(&over) && (s.kind != supervise.RetroAfterClose || c.Role != claim.RoleRetro)
 	l.SessionPassed = open && claimPassedLaunchSession(c, launch)
@@ -68,14 +68,6 @@ func (s *taskStart) readLeft() {
 	l.ProcessLeft = open && claimLeftLaunchProcess(c, launch)
 	l.Failed = c.State == supervise.StateFailed
 	l.SessionLost = open && taskSessionLost(c, s.abandoned())
-	p := c.Pending
-	l.MessageUnbound = p != nil && p.TaskLaunch == nil
-	switch {
-	case p == nil || p.TaskLaunch == nil || open && *p.TaskLaunch == launch.TaskLaunch:
-		l.Message = taskgraph.LeftMessageNone
-	case l.Message == taskgraph.LeftMessageNone:
-		l.Message = taskgraph.LeftMessageUnread
-	}
 	l.Merges = s.role == claim.RoleMerger && !s.outside
 	if launches := s.attempt.Launches; l.Merges && len(launches) != 0 {
 		l.ImportOpen = !launches[len(launches)-1].Retired
@@ -143,20 +135,9 @@ func (s *taskStart) settleLeft(ctx context.Context, step taskgraph.StartStep) (o
 			at := s.c.Abandoned.At
 			s.launch.Session, s.launch.EndedAt = lost.Session, &at
 		}
-	case taskgraph.DropPassedMessage:
-		var passed bool
-		if passed, err = w.passedImportedTaskDelivery(ctx, s.launch, s.c.Pending.ID); passed && err == nil {
-			err = s.m.DropImportedTaskDelivery(ctx, s.c.Pending.ID)
-		}
-		l.MessagePassed = startAnswer(passed)
-	case taskgraph.ReadMessageLaunch:
-		return false, s.readMessageLaunch(ctx)
-	case taskgraph.DropLeftMessage:
-		err = s.dropLeftMessage(ctx)
 	case taskgraph.FollowTree:
 		err = s.followTree(ctx)
 	case taskgraph.EndOtherLaunches:
-		// A merger can have entered a turn during that read, and then no gate is asked for one that is typed its tasks.
 		err = s.endOtherLaunches(ctx)
 	case taskgraph.ReadMergeGate:
 		return false, s.readMergeGate(ctx)
@@ -288,66 +269,6 @@ func (s *taskStart) readLeftProcess(ctx context.Context) error {
 		s.launch.ProcessGeneration = 0
 	}
 	return nil
-}
-
-// readMessageLaunch looks for the end of the launch that the held message belongs to.
-func (s *taskStart) readMessageLaunch(ctx context.Context) error {
-	c, p, snapshot := s.c, s.c.Pending, s.snapshot
-	left := &s.facts.Left.Message
-	*left = taskgraph.LeftMessageOpen
-	if p.TaskLaunch.Issue != snapshot.Issue {
-		return nil
-	}
-	if s.outside {
-		if p.TaskLaunchProof.TeamRun == "" || p.TaskLaunchProof.BindingID == "" {
-			return nil
-		}
-		prior, err := s.w.bootStore.ReadTaskLaunch(ctx, *p.TaskLaunch, p.TaskLaunchProof.TeamRun)
-		if errors.Is(err, store.ErrTaskCustodyChanged) {
-			return nil
-		}
-		if err == nil && prior.Claim == c.Token && prior.TaskLaunchProof == p.TaskLaunchProof &&
-			(prior.EndedAt != nil || outsideScopeEndedInSnapshot(snapshot, prior)) {
-			*left = taskgraph.LeftMessageEnded
-		}
-		return err
-	}
-	previous, recorded := taskAttemptOf(snapshot, p.TaskLaunch.Attempt)
-	ended := s.found && *p.TaskLaunch == s.launch.TaskLaunch && s.launch.EndedAt != nil
-	if !ended && recorded && !previous.Current && c.RunsNothing() && p.TaskLaunch.Task == s.slot.Key &&
-		p.TaskLaunchProof.TeamRun != "" && p.TaskLaunchProof.TeamRun == previous.TeamRun {
-		prior, err := s.w.bootStore.ReadTaskLaunch(ctx, *p.TaskLaunch, p.TaskLaunchProof.TeamRun)
-		if err != nil && !errors.Is(err, store.ErrTaskCustodyChanged) {
-			return err
-		}
-		ended = err == nil && prior.Claim == s.worker && prior.TaskLaunchProof == p.TaskLaunchProof && prior.EndedAt != nil
-	}
-	switch {
-	case ended:
-		*left = taskgraph.LeftMessageEnded
-	case recorded && previous.Report != nil && previous.Report.ForLaunch(snapshot.Issue, p.TaskLaunch.Attempt, p.TaskLaunch.Launch, c.Session):
-		*left = taskgraph.LeftMessageReported
-	}
-	return nil
-}
-
-func (s *taskStart) dropLeftMessage(ctx context.Context) error {
-	p := s.c.Pending
-	var err error
-	switch {
-	case s.outside:
-		err = s.m.DropBoundTaskDelivery(ctx, *p.TaskLaunch, p.TaskLaunchProof)
-	case s.facts.Left.Message == taskgraph.LeftMessageEnded:
-		err = s.m.DropTaskDelivery(ctx, *p.TaskLaunch)
-	default:
-		// The drop for a reported task waits for the result of its turn, as settleTaskDelivery's does.
-		err = s.m.DropSettledTaskDelivery(ctx, *p.TaskLaunch)
-	}
-	s.facts.Left.Message = taskgraph.LeftMessageNone
-	if held := s.m.View().Claim.Pending; held != nil && held.TaskLaunch != nil && *held.TaskLaunch == *p.TaskLaunch {
-		s.facts.Left.Message = taskgraph.LeftMessageStays
-	}
-	return err
 }
 
 func (s *taskStart) followTree(ctx context.Context) error {

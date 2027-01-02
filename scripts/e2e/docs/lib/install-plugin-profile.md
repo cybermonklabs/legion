@@ -44,7 +44,7 @@ Each item below names a flag, then what it means.
 - `--omp-path <binary>`
 
   optional: the Oh My Pi binary steps 2 and 3 run in place of a build, an absolute path to an executable file, run by its real path with no `mise` call at all, as the daemon runs `LEGION_OMP_PATH` (`ResolveInvocation`, `packages/daemon/internal/omplaunch`).
-  [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) passes `LEGION_OMP_PATH` here where it is set, as a Legion issue pod sets it to its own Oh My Pi: mise has no build of the pin there, and an install would download one for these two steps alone.
+  [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh) passes `LEGION_OMP_PATH` here where it is set, as a Legion issue pod sets it to its own Oh My Pi: mise has no build of the pin there, and an install would download one for these two steps alone.
   Refused when empty, beside `--omp`, when it is not an absolute path, and when it is not an executable file.
 
 - `--tarball <file>`

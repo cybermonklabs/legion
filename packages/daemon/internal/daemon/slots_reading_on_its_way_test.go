@@ -263,7 +263,7 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			h.handle(supervise.StreamHello{Claim: c.Token, Generation: c.Generation})
 			r.wantSlot("shim connected", "working", raised)
 			h.handle(supervise.RequestRegister{Claim: c.Token, Generation: c.Generation,
-				Session: c.Session, SessionFile: c.SessionFile, PluginContract: 24})
+				Session: c.Session, SessionFile: c.SessionFile})
 			r.wantSlot("registered", "working", raised)
 			h.handle(supervise.RequestReady{Claim: c.Token, Generation: c.Generation, Session: c.Session})
 			if p := h.m.Claim().Pending; p != nil {
@@ -295,10 +295,8 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 			h.parked()
 			return "working", h.clock.Now()
 		}},
-		{name: "gone under a live repoint keeps the original replacement raise", seed: goneUnderReplacement("repoint", runtime.Gone)},
-		{name: "not recorded under a live repoint keeps the original replacement raise", seed: goneUnderReplacement("repoint", runtime.NotRecordedProcess)},
-		{name: "gone under an idle plugin replacement keeps the original replacement raise", seed: goneUnderReplacement("plugin", runtime.Gone)},
-		{name: "gone under a stale registration replacement keeps the original replacement raise", seed: goneUnderReplacement("registration", runtime.Gone)},
+		{name: "gone under a live repoint keeps the original replacement raise", seed: goneUnderReplacement(runtime.Gone)},
+		{name: "not recorded under a live repoint keeps the original replacement raise", seed: goneUnderReplacement(runtime.NotRecordedProcess)},
 		{name: "a dead turn with its take-back refused has no queued restart", seed: takeBackRefusedBeforeStart},
 		{name: "a dead turn with its lifecycle-refused relaunch has no queued restart", seed: deathWithRefusedLaunch(supervise.StateWorking, false)},
 		{name: "an already idle process with its lifecycle-refused relaunch keeps its last turn end", seed: deathWithRefusedLaunch(supervise.StateIdle, false)},

@@ -218,7 +218,6 @@ var validNoticeKinds = []NoticeKind{
 	AgentDecisionNotice,
 	"session-lost", "session-forgotten", "session-store-fault", ProviderErrorsNotice,
 	ClaimWriteRefusedNotice,
-	RefreshHeldNotice,
 	"task-stopped", TaskFinishedNotice, "plan-not-taken",
 	"pr-closed-others-open", "pr-holds-close", "pr-link-refused",
 	"next-change-workspace", "worker-restarts-stopped",
@@ -229,7 +228,6 @@ var validNoticeKinds = []NoticeKind{
 	OwnerStepNotice, VerificationBranchEntryNotice, ProductionVerificationEndedNotice,
 }
 
-const RefreshHeldNotice NoticeKind = "refresh-held"
 const VerificationBranchEntryNotice NoticeKind = "verification-branch-entry"
 const ProductionVerificationEndedNotice NoticeKind = "production-verification-ended"
 
@@ -280,7 +278,9 @@ type OutboxRow struct {
 	// (scanOutbox), where it does not; FirstPublish is nil then. The read of the row and of the
 	// rows beside it goes on, and the outbox refuses such a row before its executor runs.
 	FirstPublishErr error
-	// FirstAttemptAt is when the outbox first took the row to run it (claimRowSQL), nil until then.
+	// FirstAttemptAt is when the outbox first asked anyone to take the row: the commit that kept its
+	// first publish before it was sent (StampFirstAttempt). It is nil until then, and on a row that
+	// published before the column existed.
 	FirstAttemptAt *time.Time
 }
 

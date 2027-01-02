@@ -132,7 +132,7 @@ func TestEnvoysProgramRunsBesideAnOhMyPiAgentThatHasItsOwnLoginInAPodThatCanRunI
 		{name: "a launcher that cannot run it"},
 		{name: "no servers of Envoy", able: true, change: func(o *Options) { o.EnvoyURL, o.NATSURLs = "", nil }},
 		{name: "no login of its own", able: true, change: func(o *Options) { o.AgentSecrets = nil }},
-		{name: "servers that do not ask the broker", able: true, change: func(o *Options) { o.Pod.Env = nil }},
+		{name: "servers that do not ask the broker: nothing else brings the agent its messages", able: true, runs: true, change: func(o *Options) { o.Pod.Env = nil }},
 		{name: "servers of the native path, which the program does not know", able: true, change: func(o *Options) { o.NativeNATSURLs = []string{"wss://native.internal.example"} }},
 		{name: "Claude Code", able: true, spec: agentOrderSpec},
 		{name: "the controller, who must see every event", able: true, runs: true, spec: func(t *testing.T) runtime.SpawnSpec {
@@ -371,7 +371,7 @@ func TestTheStartOfAnOhMyPiRunOfTheNewWayOrdersOhMyPiItself(t *testing.T) {
 	if start.Agent == nil || !reflect.DeepEqual(*start.Agent, want) {
 		t.Errorf("the order is\n%+v\nwant\n%+v", start.Agent, want)
 	}
-	argv := append(slices.Clone(r.agent), "acp", "--extension", envoyPlugin, "--extension", legionPlugin)
+	argv := append(slices.Clone(r.agent), "acp")
 	if len(start.Argv) < len(argv) || !slices.Equal(start.Argv[len(start.Argv)-len(argv):], argv) || slices.Contains(start.Argv, "worker-shim") {
 		t.Errorf("the argv is %q, want it to end with %q and to have no shim", start.Argv, argv)
 	}

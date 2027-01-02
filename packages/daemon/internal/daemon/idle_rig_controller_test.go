@@ -131,7 +131,7 @@ func (r *idleWakeRig) controllerAsksForPodUpdate(session, secret string, issue i
 func (c *idleRigController) registerWithDaemon() string {
 	c.t.Helper()
 	status, body := c.rig.api.request(http.MethodPost, "/legion/v1/controller/secret",
-		api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
+		api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion}, true)
 	if status != http.StatusOK {
 		c.t.Fatalf("mint the controller's capability = %d %s", status, body)
 	}
@@ -141,7 +141,7 @@ func (c *idleRigController) registerWithDaemon() string {
 	}
 	status, body = c.rig.api.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: minted.Secret, SessionID: c.session, OmpSessionFile: "/sessions/" + c.session + ".jsonl",
-		AgentID: "idle-rig-controller", PluginContract: api.DaemonAPIVersion(),
+		AgentID: "idle-rig-controller", PluginContract: api.DaemonAPIVersion,
 	}, false)
 	if status != http.StatusOK {
 		c.t.Fatalf("register %s as the controller = %d %s", c.session, status, body)
@@ -325,15 +325,19 @@ func (c *idleRigController) given(summary string) int {
 }
 
 func (c *idleRigController) framesOf(summary string) int {
+	return len(c.eventsOf(summary))
+}
+
+func (c *idleRigController) eventsOf(summary string) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	n := 0
+	var events []string
 	for _, frame := range c.frames {
 		if frame.PayloadSummary == summary {
-			n++
+			events = append(events, frame.EventID)
 		}
 	}
-	return n
+	return events
 }
 
 func (c *idleRigController) summaries() string {

@@ -180,3 +180,21 @@ func FindMarkProjection(t *testing.T, database *store.Store, artifactID, markID 
 	}
 	return projection, true
 }
+
+func CommentCreatedEventOf(t *testing.T, handler http.Handler, issueKey, id string) model.Event {
+	t.Helper()
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read the events of %s: status=%d body=%s", issueKey, response.Code, response.Body.String())
+	}
+	var found []model.Event
+	for _, event := range DecodeBody[[]model.Event](t, response) {
+		if payload, _ := event.Payload.(map[string]any); event.Type == "comment.created" && payload["id"] == id {
+			found = append(found, event)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("the events of %s hold %d comment.created of %s, want one: %s", issueKey, len(found), id, response.Body.String())
+	}
+	return found[0]
+}

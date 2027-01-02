@@ -12,7 +12,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -143,10 +142,6 @@ func run(ctx context.Context, argv []string, stdout, stderr io.Writer) int {
 
 func runIn(ctx context.Context, argv []string, stdout, stderr io.Writer, ws workspaceProcess) int {
 	args := argv[1:]
-	if err := api.ContractRegistryError(); err != nil {
-		fmt.Fprintf(redact.Writer(stderr), "legion: %v\n", err)
-		return 1
-	}
 	root := newRoot(stdout, stderr, ws)
 	if message, moved := movedForm(args); moved {
 		fmt.Fprintln(root.ErrOrStderr(), message)

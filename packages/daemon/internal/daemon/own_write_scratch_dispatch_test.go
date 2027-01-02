@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -52,7 +51,7 @@ func TestARouteWritesEventTakesItsAskerAgainstScratchDispatch(t *testing.T) {
 	issue := createScratchDispatchIssue(t, baseURL)
 	dispatchCallAs(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which export keeps its header?"}, nil, asPerson)
 	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "done"}, nil, asPerson)
-	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
+	client := dispatch.New(baseURL, signedScratchDaemonTransport(t, "LEGION", nil))
 	ctx := context.Background()
 	closed, err := client.IssueRow(ctx, issue)
 	if err != nil || closed.Status != "done" {
@@ -147,7 +146,7 @@ func TestAHandOverAfterACommentTakesNoStaleAskerAgainstScratchDispatch(t *testin
 	records := record.NewStore()
 	issue := createScratchDispatchIssue(t, baseURL)
 	dispatchCallAs(t, baseURL, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": "in_progress", "labels": []string{"repo:x"}}, nil, asPerson)
-	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
+	client := dispatch.New(baseURL, signedScratchDaemonTransport(t, "LEGION", nil))
 	ctx := context.Background()
 	seedClosedTreeOf(t, pool, records, issue)
 
@@ -313,7 +312,7 @@ func TestTheOutboxFenceRejectsAStaleStatusWriteAgainstScratchDispatch(t *testing
 	records := record.NewStore()
 	seedClosedTreeOf(t, pool, records, issue)
 	requests := &requestLog{base: signedScratchDaemonTransport(t, "LEGION", nil)}
-	client := dispatch.New(base, api.DaemonAPIVersion(), requests)
+	client := dispatch.New(base, requests)
 	reading, err := client.IssueRow(t.Context(), issue)
 	if err != nil {
 		t.Fatal(err)

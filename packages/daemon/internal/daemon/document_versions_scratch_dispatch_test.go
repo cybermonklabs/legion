@@ -17,7 +17,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -74,7 +73,7 @@ func TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatc
 
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
-	client := dispatch.New(d.base, api.DaemonAPIVersion(), dispatch.BearerTransport(d.token, transport))
+	client := dispatch.New(d.base, dispatch.BearerTransport(d.token, transport))
 	for _, stored := range []struct{ what, artifact string }{
 		{what: "the file saved as JSON", artifact: jsonPlan},
 		{what: "the file saved as text", artifact: textPlan},

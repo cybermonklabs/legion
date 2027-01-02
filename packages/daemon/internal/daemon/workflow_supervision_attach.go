@@ -132,7 +132,6 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 		w.outbox.ownerStepWorkingCopy = func(ctx context.Context, issue record.Issue, owner supervise.Claim, task string) (string, ownerStepPlacement, error) {
 			return w.ownerStepWorkingCopy(ctx, owner, task)
 		}
-		supervision.olderPluginTasks = w.olderPluginTasks
 	}
 	w.outbox.catchUps = w.catchUps
 	if w.gatewayClassLane.Load() != nil {
@@ -140,9 +139,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	}
 	w.outboxWake.Store(w.outbox)
 	w.limits = supervision.supervisor.deps.Limits
-	supervision.supervisor.deps.RefreshHeld = w.noticeHeldRefresh
 	supervision.supervisor.OnDurableState(w.claimDurableState)
-	w.owedWorkerEvents = supervision.supervisor.writeOwedWorkerEvents
 	if w.pauses != nil {
 		w.outbox.refreshPause = w.pauses.service.Refresh
 	}

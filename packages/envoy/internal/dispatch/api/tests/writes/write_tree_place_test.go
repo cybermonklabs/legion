@@ -120,7 +120,7 @@ func newTreePlaceRig(t *testing.T) treePlaceRig {
 		},
 	}
 	for name, node := range treeNodes {
-		statement := `select id::text from ` + node.kind + `s where issue_key = '` + node.issue + `' and `
+		statement := `select id::text from ` + graphstore.PostKind(node.kind) + `s where issue_key = '` + node.issue + `' and `
 		switch {
 		case node.words == "":
 			statement += `deleted_at is not null`
@@ -175,7 +175,7 @@ var treePlaces = []treePlace{
 	{name: "after a node under another parent", places: map[string]string{"under": "top", "after": "reply"}, comment: treePlaceRefused, ask: treePlaceRefused},
 	{name: "responds to a node under another parent", places: map[string]string{"under": "top", "responds_to": "reply"},
 		comment: treePlaceRefused, ask: treePlaceRefused},
-	{name: "responds to a message", places: map[string]string{"responds_to": "message"}, comment: treePlaceRefused, ask: treePlaceRefused},
+	{name: "beside a message", places: map[string]string{"responds_to": "message"}, comment: treePlaceTaken, ask: treePlaceTaken},
 	{name: "responds to a reply under no node", places: map[string]string{"under": "missing", "responds_to": "reply"},
 		comment: treePlaceRefused, ask: treePlaceRefused},
 

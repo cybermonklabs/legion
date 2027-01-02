@@ -7,69 +7,49 @@ import { daemonContract } from "./daemon-contract";
 const scratch = mkdtempSync(join(tmpdir(), "daemon-contract-"));
 afterAll(() => rmSync(scratch, { force: true, recursive: true }));
 
-const RELEASED = [46, 48, 228, 232];
 const NO_FIELD = { name: "@sjawhar/pi-legion" };
 
-function checkout(name: string, released: unknown, entries: readonly string[] | null) {
+function checkout(name: string, version: string) {
   const root = join(scratch, name);
-  const fixtures = join(root, "packages", "contracts", "fixtures", "daemon-api");
-  const releasedFile = join(fixtures, "released-contracts.json");
-  mkdirSync(fixtures, { recursive: true });
-  writeFileSync(releasedFile, JSON.stringify(released));
-  if (entries !== null) {
-    mkdirSync(join(fixtures, "contracts"));
-    for (const entry of entries) writeFileSync(join(fixtures, "contracts", entry), "{}");
-  }
+  const api = join(root, "packages", "daemon", "internal", "api");
+  mkdirSync(api, { recursive: true });
+  const versionFile = join(api, "version.go");
+  writeFileSync(versionFile, version);
   const plugin = join(root, "packages", "pi-legion", "extensions");
   mkdirSync(plugin, { recursive: true });
-  return { plugin, releasedFile };
+  return { plugin, versionFile };
 }
 
 test("the manifest's field is the contract, wherever the code runs", () => {
-  const { plugin } = checkout("declared", RELEASED, ["20261125010101_probe.json"]);
+  const { plugin } = checkout("declared", "package api\n\nconst DaemonAPIVersion = 232\n");
   expect(daemonContract({ legion: { daemonApiVersion: 240 } }, plugin)).toBe(240);
   const installed = join(scratch, "declared-install", "pi-legion", "dist");
   mkdirSync(installed, { recursive: true });
   expect(daemonContract({ legion: { daemonApiVersion: 240 } }, installed)).toBe(240);
 });
 
-test("in a checkout a manifest with no field speaks L plus the count of entry fixtures", () => {
-  const entries = ["20261124235959_earlier.json", "20261125010101_later-one.json"];
-  expect(daemonContract(NO_FIELD, checkout("two-entries", RELEASED, entries).plugin)).toBe(234);
-  expect(daemonContract(NO_FIELD, checkout("no-directory", RELEASED, null).plugin)).toBe(232);
-});
-
-test("a name in contracts/ that is not <14-digit id>_<slug>.json is not counted", () => {
-  const entries = [
-    "20261125010101_probe.json",
-    "probe.json",
-    "2026112501010_short-id.json",
-    "20261125010102_.json",
-    "20261125010103_probe.yaml",
-    "README.md",
-  ];
-  expect(daemonContract(NO_FIELD, checkout("other-names", RELEASED, entries).plugin)).toBe(233);
+test("in a checkout a manifest with no field speaks the number of the checkout's daemon", () => {
+  const source = "package api\n\nconst DaemonAPIFloor = 481\n\nconst DaemonAPIVersion = 496\n";
+  expect(daemonContract(NO_FIELD, checkout("no-field", source).plugin)).toBe(496);
 });
 
 test("a directory that is no checkout, with a manifest that holds no field, refuses", () => {
   const installed = join(scratch, "install", "node_modules", "@sjawhar", "pi-legion", "dist");
   mkdirSync(installed, { recursive: true });
   expect(() => daemonContract(NO_FIELD, installed)).toThrow(
-    `the plugin's package.json holds no legion.daemonApiVersion, which every pack writes, and ${installed} is in no checkout: no directory from it up holds packages/contracts/fixtures/daemon-api/released-contracts.json`
+    `the plugin's package.json holds no legion.daemonApiVersion, which every pack writes, and ${installed} is in no checkout: no directory from it up holds packages/daemon/internal/api/version.go`
   );
 });
 
-test("a released-contracts.json that is not a list of integers in strictly ascending order refuses, naming it", () => {
-  for (const [name, released] of [
-    ["descending", [232, 48, 46]],
-    ["repeated", [46, 48, 48, 232]],
-    ["empty", []],
-    ["string", [46, "48", 232]],
-    ["object", { L: 232 }],
+test("a version.go that states no number refuses, naming it", () => {
+  for (const [name, source] of [
+    ["empty", ""],
+    ["computed", "package api\n\nvar DaemonAPIVersion = last + 1\n"],
+    ["indented", "const (\n\tDaemonAPIVersion = 496\n)\n"],
   ] as const) {
-    const { plugin, releasedFile } = checkout(`released-${name}`, released, null);
+    const { plugin, versionFile } = checkout(`version-${name}`, source);
     expect(() => daemonContract(NO_FIELD, plugin)).toThrow(
-      `${releasedFile} is not a list of contract numbers in strictly ascending order`
+      `${versionFile} holds no line \`const DaemonAPIVersion = <n>\``
     );
   }
 });

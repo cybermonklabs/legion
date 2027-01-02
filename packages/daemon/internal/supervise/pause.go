@@ -48,7 +48,7 @@ func (m *Machine) launchMet() bool { return m.wake != nil || m.relaunch != nil }
 func (m *Machine) pauseGate(ctx context.Context, waiting *wake, pause int64) error {
 	waiting.pause = pause
 	m.disarm(TimerWake)
-	m.arm(TimerPause, 0, "")
+	m.arm(TimerPause, 0)
 	m.log.Info("supervise: the project is paused; its gate holds this claim's launch",
 		"pause", pause, "kind", waiting.kind, "state", m.claim.State)
 	return m.waitOnMachine(ctx, waiting)
@@ -74,7 +74,7 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 		return m.letOutHeldLaunch(ctx)
 	}
 	waiting.pause = pause
-	m.arm(TimerPause, m.deps.Timeouts.Probe, "")
+	m.arm(TimerPause, m.deps.Timeouts.Probe)
 	return nil
 }
 
@@ -145,12 +145,12 @@ func resumePause(m *Machine, ctx context.Context, ev Event) error {
 	}
 	if w := m.wake; w != nil && w.pause == pause {
 		if _, holds := m.pauseHolds(); holds {
-			m.arm(TimerPause, 0, "")
+			m.arm(TimerPause, 0)
 		} else if err := m.letOutHeldLaunch(ctx); err != nil {
 			return err
 		}
 	}
-	return m.sendPending(ctx)
+	return nil
 }
 
 func (m *Machine) endKeptPlace() {

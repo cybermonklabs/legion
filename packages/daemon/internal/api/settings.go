@@ -1,12 +1,10 @@
 package api
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/url"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/consumernames"
@@ -18,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
 type Settings struct {
@@ -46,8 +43,6 @@ type Settings struct {
 	ControllerWakeIntervalSeconds           int                        `json:"controller_wake_interval_seconds"`
 	WorkerBootRegistrationDeadlineIntervals int                        `json:"worker_boot_registration_deadline_intervals"`
 	LaunchFailureLimit                      int                        `json:"launch_failure_limit"`
-	PromptFailureLimit                      int                        `json:"prompt_failure_limit"`
-	PromptRetireLimit                       int                        `json:"prompt_retire_limit"`
 	WorkerWakesPerMinute                    int                        `json:"worker_wakes_per_minute"`
 	WorkerWakeBurst                         int                        `json:"worker_wake_burst"`
 	EnvoyURL                                string                     `json:"envoy_url"`
@@ -74,27 +69,6 @@ type Settings struct {
 	RepositoryRenames                       []RepositoryRenameSettings `json:"repository_renames"`
 	Hooks                                   []HookSettings             `json:"hooks"`
 	RoleTypes                               []string                   `json:"role_types,omitempty"`
-	reviewRoundCapShown                     bool
-	blockerMergeEndsWaitShown               bool
-}
-
-func (s Settings) MarshalJSON() ([]byte, error) {
-	type wire Settings
-	type standIn struct {
-		wire
-		ReviewRoundCap       *int  `json:"review_round_cap,omitempty"`
-		BlockerMergeEndsWait *bool `json:"blocker_merge_ends_wait,omitempty"`
-	}
-	out := standIn{wire: wire(s)}
-	if s.reviewRoundCapShown {
-		reviewRoundCap := reviewRoundCapStandIn
-		out.ReviewRoundCap = &reviewRoundCap
-	}
-	if s.blockerMergeEndsWaitShown {
-		endsWait := blockerMergeEndsWaitStandIn
-		out.BlockerMergeEndsWait = &endsWait
-	}
-	return json.Marshal(out)
 }
 
 type RuntimeSettings struct {
@@ -118,7 +92,6 @@ type KubernetesSettings struct {
 	Resources        PodResourcesSettings    `json:"resources"`
 	SessionStore     string                  `json:"session_store"`
 	AgentSecrets     *AgentSecretsSettings   `json:"agent_secrets,omitempty"`
-	Plugins          *PluginsSettings        `json:"plugins,omitempty"`
 	Setup            []string                `json:"setup"`
 	TestPostgres     bool                    `json:"test_postgres"`
 	TestPostgresDisk string                  `json:"test_postgres_disk,omitempty"`
@@ -209,11 +182,6 @@ type AgentSecretsSettings struct {
 	Audience           string `json:"audience"`
 	TokenExpirySeconds int    `json:"token_expiry_seconds"`
 	ExchangeAudience   string `json:"exchange_audience,omitempty"`
-}
-
-type PluginsSettings struct {
-	PiLegion string `json:"pi_legion"`
-	PiEnvoy  string `json:"pi_envoy"`
 }
 
 type ProjectSettings struct {
@@ -334,8 +302,6 @@ func SettingsOf(cfg config.Config) Settings {
 		ControllerWakeIntervalSeconds:           seconds(cfg.ControllerWakeInterval),
 		WorkerBootRegistrationDeadlineIntervals: cfg.WorkerBootRegistrationDeadlineIntervals,
 		LaunchFailureLimit:                      cfg.LaunchFailureLimit,
-		PromptFailureLimit:                      cfg.PromptFailureLimit,
-		PromptRetireLimit:                       cfg.PromptRetireLimit,
 		WorkerWakesPerMinute:                    cfg.WorkerWakesPerMinute,
 		WorkerWakeBurst:                         cfg.WorkerWakeBurst,
 		EnvoyURL:                                endpointOf(cfg.EnvoyURL),
@@ -494,9 +460,6 @@ func kubernetesSettingsOf(block *config.Kubernetes) *KubernetesSettings {
 	if broker := block.AgentSecrets; broker != nil {
 		settings.AgentSecrets = &AgentSecretsSettings{URL: broker.URL, Audience: broker.Audience, TokenExpirySeconds: broker.TokenExpirySeconds, ExchangeAudience: broker.ExchangeAudience}
 	}
-	if plugins := block.Plugins; plugins != nil {
-		settings.Plugins = &PluginsSettings{PiLegion: PluginSourceOf(plugins.PiLegion), PiEnvoy: PluginSourceOf(plugins.PiEnvoy)}
-	}
 	if microVM := block.Sandbox.MicroVM; microVM != nil {
 		settings.Sandbox.MicroVM = &MicroVMSettings{
 			ComputeClass: microVM.ComputeClass, RuntimeClass: microVM.RuntimeClass, DefaultMemory: microVM.DefaultMemory,
@@ -569,34 +532,4 @@ func endpointOf(address string) string {
 		return u.Scheme + "://" + redact.URLWithCredentials + u.EscapedPath()
 	}
 	return u.Scheme + "://" + u.Host + u.EscapedPath()
-}
-
-func PluginSourceOf(source string) string {
-	u, err := url.Parse(source)
-	if err != nil || !u.IsAbs() || (u.Scheme != "http" && u.Scheme != "https") {
-		return source
-	}
-	if !scopedOnly(u) {
-		return endpointOf(source)
-	}
-	if u.User != nil {
-		return u.Scheme + "://" + redact.URLWithCredentials + u.EscapedPath()
-	}
-	return u.Scheme + "://" + u.Host + u.EscapedPath()
-}
-
-func scopedOnly(u *url.URL) bool {
-	if strings.Contains(u.RawQuery, "@") || strings.Contains(u.Fragment, "@") {
-		return false
-	}
-	scoped := false
-	for _, segment := range strings.Split(u.Path, "/") {
-		switch {
-		case segment == runtime.PluginScope:
-			scoped = true
-		case strings.Contains(segment, "@"):
-			return false
-		}
-	}
-	return scoped
 }

@@ -14,7 +14,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -107,7 +106,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, r
 			Connect: *connect, Sandbox: *sandbox, PodUID: *podUID, StopGrace: *stopGrace,
 			StreamCAFile: os.Getenv(transport.CAFileEnv),
 			Stdout:       stdout, Stderr: stderr, MicroVM: *microVM, Workspace: *workspace, Pool: *pool,
-			TestPostgresDisk: *testPostgresDisk, DispatchContract: api.DaemonAPIVersion(),
+			TestPostgresDisk: *testPostgresDisk,
 			SessionDatabase: ompsessions.Database{
 				Instance: *sessionInstance, Name: *sessionDatabase, User: *sessionUser, ImpersonateServiceAccount: *sessionAccount,
 				WriterAudience: *sessionWriterAudience,
@@ -201,7 +200,7 @@ func paneDispatch() (*dispatch.HTTPClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return dispatch.New(os.Getenv("DISPATCH_URL"), api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), nil
+	return dispatch.New(os.Getenv("DISPATCH_URL"), dispatch.BearerTransport(token, nil)), nil
 }
 
 func stopSignals(args []string) []os.Signal {

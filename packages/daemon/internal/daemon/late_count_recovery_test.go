@@ -8,7 +8,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -20,7 +19,7 @@ func TestTheDaemonReadsATakenRunOfItsHiddenProject(t *testing.T) {
 	issue := createScratchDispatchIssue(t, board.base, dispatch.LegionLabel)
 	setDispatchStatus(t, board.base, issue, "in_progress")
 	daemonOf := func(project string) *dispatch.HTTPClient {
-		return dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+		return dispatch.New(board.base, signedScratchDaemonTransport(t, project, nil))
 	}
 	client := daemonOf("LEGION")
 	if _, err := client.PutTaskPlan(ctx, issue, workflow.PlanID(issue, 1), dispatch.TaskPlanWrite{Generation: 1, Source: "default", Group: "owner",

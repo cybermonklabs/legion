@@ -67,7 +67,7 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 	none, p0 := api.PriorityView(record.NoPriority), api.PriorityView(record.P0)
 	want := map[string]api.WaitingLineView{
 		"LEGION-20": {Place: 1, Length: 5, Part: "starting", Kind: "queued_root", PartPlace: 1, PartLength: 1,
-			HoldsSlot: &waits, OwnRank: "A", RootKey: "LEGION-20", Priority: &p0, LegacyRootRank: "A",
+			HoldsSlot: &waits, OwnRank: "A", RootKey: "LEGION-20", Priority: &p0,
 			Reason: "It has not started. It waits at P0, its own priority. " +
 				"It is 1st of 1 issue at P0 that has not started, in Dispatch's delivery rank."},
 		"LEGION-10": {Place: 2, Length: 5, Part: "returned", Kind: "first_phase", PartPlace: 1, PartLength: 3,
@@ -89,7 +89,7 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 				"It is 3rd of 3 issues with no priority whose work came back. It already holds its admission slot, " +
 				"so it resumes at the next pass whatever the cap says."},
 		"LEGION-11": {Place: 5, Length: 5, Part: "starting", Kind: "first_phase", PartPlace: 1, PartLength: 1,
-			HoldsSlot: &waits, OwnRank: "N", RootKey: "LEGION-10", Priority: &none, LegacyRootRank: "M",
+			HoldsSlot: &waits, OwnRank: "N", RootKey: "LEGION-10", Priority: &none,
 			Reason: "It has not started. It has no priority, so it waits after every issue at P0 to P3. " +
 				"It is 1st of 1 issue with no priority that has not started, " +
 				"in Dispatch's delivery rank, and 3 issues with no priority whose work came back stand ahead of all of them."},

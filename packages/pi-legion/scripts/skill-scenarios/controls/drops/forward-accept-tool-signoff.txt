@@ -1,2 +1,0 @@
-Follow the architect's acceptance procedure if evidence is missing. It specifies who independently decides each check and what proof they need. " +
-        "Missing evidence alone needs no backward move.

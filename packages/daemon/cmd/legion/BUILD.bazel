@@ -53,11 +53,9 @@ go_library(
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/claudebridge",
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/clicmd",
         "//packages/daemon/internal/clikit",
-        "//packages/daemon/internal/codexbridge",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/control",
         "//packages/daemon/internal/daemon",
@@ -90,7 +88,6 @@ go_library(
         "//packages/daemon/internal/runtime/sandbox",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/tmux",
-        "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/stream/transport",
@@ -201,8 +198,6 @@ go_test(
         "//packages/daemon:docker/gh",  # keep
         "//packages/daemon:docker/jj",  # keep
         "//packages/daemon/cmd/legiond",  # keep
-        "//packages/daemon/cmd/legiond:legiond_plugin_fixture",  # keep
-        "//packages/daemon/internal/api:legion_invalid_contract_fixture",  # keep
         "//packages/daemon/internal/api:legion_release_fixture",  # keep
         "//packages/daemon/internal/leakguard:all_files",  # keep
     ],  # keep
@@ -211,11 +206,9 @@ go_test(
     env = {
         "LEGION_TEST_FIXTURE_CLI": "$(rlocationpath :legion_cli_fixture)",
         "LEGION_TEST_FIXTURE_DAEMON": "$(rlocationpath //packages/daemon/cmd/legiond)",
-        "LEGION_TEST_FIXTURE_DAEMON_PLUGINS": "$(rlocationpath //packages/daemon/cmd/legiond:legiond_plugin_fixture)",
         "LEGION_TEST_FIXTURE_GIT_CLOSER": "$(rlocationpath :git_closer_fixture)",
         "LEGION_TEST_FIXTURE_GIT_DESCRIPTOR": "$(rlocationpath :git_descriptor_fixture)",
         "LEGION_TEST_FIXTURE_GIT_HOST": "$(rlocationpath :git_host_fixture)",
-        "LEGION_TEST_FIXTURE_INVALID_CONTRACT": "$(rlocationpath //packages/daemon/internal/api:legion_invalid_contract_fixture)",
         "LEGION_TEST_FIXTURE_RELEASE": "$(rlocationpath //packages/daemon/internal/api:legion_release_fixture)",
     },  # keep
     services = ["postgres"],
@@ -243,10 +236,7 @@ go_test(
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/capabilities/capabilitiestest",
         "//packages/daemon/internal/claim",
-        "//packages/daemon/internal/claudebridge",
-        "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/clicmd",
-        "//packages/daemon/internal/codexbridge",
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/control",
         "//packages/daemon/internal/credential",
@@ -271,7 +261,6 @@ go_test(
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/platform/pg",
-        "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/programbound",
         "//packages/daemon/internal/projection",

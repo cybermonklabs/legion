@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
@@ -110,14 +109,13 @@ func (p *plan) gateOhMyPi(cfg config.Config, log *slog.Logger, providerEnvDir, i
 	if pane != nil {
 		probesIn = paneuser.PaneStateDir(cfg.StateDir)
 	}
-	gate := pluginGate{
+	gate := ompGate{
 		env:            env,
 		workDir:        probesIn,
 		invocation:     invocation,
 		prefix:         cfg.OmpLaunchPrefix,
 		timeout:        cfg.SlowCommandTimeout,
 		retry:          bootprobe.Daemon,
-		contract:       api.DaemonAPIVersion(),
 		roleReferences: p.roleReferences,
 		pane:           pane,
 		log:            log,

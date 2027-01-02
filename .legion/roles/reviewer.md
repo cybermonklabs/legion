@@ -9,7 +9,7 @@
   `merge-window:held` pauses pull request builds and tests.
   - Find a test's result by its Bazel label in the run's `bazel-bep-*` artifacts.
   - In Dispatch Verification, a `before_merge` `ci_check` names neither a test job nor a test leg such as `test-arm64 (3)`. It also does not name `ci-ok`.
-  - A Dispatch Verification check that needs an individual test result runs `bazel test` on its Bazel label at the commit under review. If the pod cannot run the test, use `"$LEGION_REMOTE_TEST"` as described below.
+  - A Dispatch Verification check that needs an individual test result names `ci_check="bazel://<package>:<target>#<TestCase>"` where the merge bot's build-service staging run supplies that result, and Dispatch takes no hand result for it. Otherwise it runs `bazel test` on its Bazel label at the commit under review. If the pod cannot run the test, use `"$LEGION_REMOTE_TEST"` as described below.
   - Report a smaller finding if the change adds a slow suite to pull request CI. Also report a smaller finding for a job that runs the same tests twice on one tree with the same inputs.
 
 - **Pull request title.** Check that the title follows the conventional commit subject format in `CONTRIBUTING.md` and contains no GitHub Actions skip directive.
@@ -34,7 +34,7 @@
   - If code layout or dependencies change, update the affected `paths`, `parent` and `depends_on` fields in the component's `.dispatch/architecture/<id>.md` note. The root `ARCHITECTURE.md`, "Component notes", says how to write `depends_on`.
   - Report a missing update. Delete new file inventories or lines that restate the code under the role's neutral-cleanup rules.
 
-- **Daemon API changes** add one contract entry and edit no contract number. See `CONTRIBUTING.md` for the entry and its fixture.
+- **Daemon API changes** raise `DaemonAPIVersion` only where an older `legion` can no longer talk to the daemon, and carry the fixture of each answer they change. See `CONTRIBUTING.md`.
 
 - **Edits of merged migrations.** Before you accept a change to a statement or a `-- pgmigrate:` line of a merged Dispatch migration, check that the migration has not run on a deployed database, or that it failed there.
   Where it has run on others but not in production, check that the edit keeps its first identity, that a later migration restores each such database, and that a test reaches the same end from every history.

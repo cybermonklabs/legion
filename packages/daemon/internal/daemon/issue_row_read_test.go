@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -45,7 +44,7 @@ func rowOnlyDispatch(t *testing.T, rows map[string]string) *rowOnlyServer {
 		}
 	}))
 	t.Cleanup(server.Close)
-	reads.client = dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", server.Client().Transport))
+	reads.client = dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", server.Client().Transport))
 	return reads
 }
 

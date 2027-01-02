@@ -81,7 +81,7 @@ func TestAWorkspaceRemovalRemovesTheReviewCloneWithIt(t *testing.T) {
 		remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil },
 	})
 	otherToken := mustClaimToken(t, "LEGION-209", claim.RoleImplementer)
-	other := liveClaim(2, otherToken, rig.sup.deps.PluginContract)
+	other := liveClaim(2, otherToken)
 	other.Token, other.Project, other.Tree, other.Issue, other.Role = otherToken, "legion", "LEGION-209", "LEGION-209", claim.RoleImplementer
 	other.State = supervise.StateIdle
 	machine, _, err := createPinnedForTest(t, rig.sup, t.Context(), other)

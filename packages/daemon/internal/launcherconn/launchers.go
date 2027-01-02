@@ -621,12 +621,6 @@ func (s *Session) TakesAgentRun(program string) bool {
 	return s.sendsReports && s.taskStart && slices.Contains(s.agentPrograms, program)
 }
 
-// LacksProgram reports whether the launcher of the claim in this pod is connected and takes no run of program.
-func (d *Launchers) LacksProgram(token claim.Token, podUID, program string) bool {
-	session := d.forPod(token, podUID)
-	return session != nil && !session.TakesAgentRun(program)
-}
-
 func (d *Launchers) CheckAgentRun(token claim.Token, session *Session, command shimwire.LauncherStart) error {
 	if command.Agent == nil {
 		return nil

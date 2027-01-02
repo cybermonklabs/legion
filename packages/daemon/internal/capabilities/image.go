@@ -31,7 +31,6 @@ type Image struct {
 	Prefix        []string
 	Env           []string
 	WorkDir       string
-	ClaudeRoot    string
 	ClaudeCodePin string
 	SkipBrowser   bool
 	PaneUser      *paneuser.Deployment
@@ -207,16 +206,7 @@ func lsp(_ context.Context, img Image) (string, bool) {
 
 func claudeCode(_ context.Context, img Image) (string, bool) {
 	var evidence, why []string
-	if img.ClaudeRoot == "" {
-		why = append(why, "no claude-envoy root was given to check")
-	} else if err := CheckClaudePlugin(img.ClaudeRoot); err != nil {
-		why = append(why, err.Error())
-	} else {
-		evidence = append(evidence, img.ClaudeRoot+" holds "+claudePluginEvidence)
-	}
-	if img.ClaudeCodePin == "" {
-		why = append(why, "no Claude Code pin was given to check")
-	} else if version, err := ReadClaudeCodePin(img.ClaudeCodePin); err != nil {
+	if version, err := ReadClaudeCodePin(img.ClaudeCodePin); err != nil {
 		why = append(why, err.Error())
 	} else {
 		evidence = append(evidence, fmt.Sprintf("%s pins %s %s with the sha512 integrity of %s", img.ClaudeCodePin, claudeCodePackage, version, claudeCodePlatformPackages[runtime.GOARCH]))
@@ -232,25 +222,8 @@ func claudeCode(_ context.Context, img Image) (string, bool) {
 	return strings.Join(evidence, "; "), true
 }
 
-const claudePluginEvidence = "dist/envoy-channel.js and legion/roles/<role>/<plugin>/.claude-plugin/plugin.json for every rebuilt role plugin"
-
 func ClaudePluginFiles() []string {
 	return claudelaunch.PluginFiles()
-}
-
-func CheckClaudePlugin(root string) error {
-	for _, name := range ClaudePluginFiles() {
-		file := filepath.Join(root, filepath.FromSlash(name))
-		info, err := os.Stat(file)
-		if err == nil && !info.Mode().IsRegular() {
-			err = fmt.Errorf("%s is not a regular file (mode %s)", file, info.Mode())
-		}
-		if err != nil {
-			return fmt.Errorf("the claude-envoy root %s holds no %s (%v): a worker on the `claude` backend loads it as Claude Code's plugin directory",
-				root, name, err)
-		}
-	}
-	return nil
 }
 
 const claudeCodePackage = "@anthropic-ai/claude-code"

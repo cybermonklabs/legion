@@ -1,42 +1,29 @@
 import { expect, test } from "bun:test";
-import { stallLimits } from "./stall-limits";
+import { integerSetting } from "./stall-limits";
 
-function readLimits(env: Record<string, string> = {}) {
+function read(value: string | undefined) {
   const warnings: string[] = [];
-  const limits = stallLimits(env, { warn: (message) => warnings.push(message) });
-  return { limits, warnings };
+  const setting = integerSetting(
+    value === undefined ? {} : { LEGION_STALL_CALL_BOUND_MS: value },
+    { warn: (message) => warnings.push(message) },
+    "LEGION_STALL_CALL_BOUND_MS",
+    3_600_000,
+    0
+  );
+  return { setting, warnings };
 }
 
-test("unset phase reminder settings keep the default delays and architect count", () => {
-  expect(readLimits()).toEqual({
-    limits: { reminderMs: 300_000, resumeMs: 120_000, architectAfter: 3 },
-    warnings: [],
-  });
+test("an unset setting keeps its default, and a whole number at or above the least is taken", () => {
+  expect(read(undefined)).toEqual({ setting: 3_600_000, warnings: [] });
+  expect(read("0")).toEqual({ setting: 0, warnings: [] });
+  expect(read("120000")).toEqual({ setting: 120_000, warnings: [] });
 });
 
-test("phase reminder delays accept zero and the architect count accepts two", () => {
-  expect(
-    readLimits({
-      LEGION_STALL_REMINDER_MS: "0",
-      LEGION_STALL_RESUME_MS: "0",
-      LEGION_STALL_ARCHITECT_AFTER: "2",
-    })
-  ).toEqual({
-    limits: { reminderMs: 0, resumeMs: 0, architectAfter: 2 },
-    warnings: [],
-  });
-});
-
-test("invalid phase reminder values keep their defaults and each name the setting", () => {
-  const { limits, warnings } = readLimits({
-    LEGION_STALL_REMINDER_MS: " ",
-    LEGION_STALL_RESUME_MS: "-1",
-    LEGION_STALL_ARCHITECT_AFTER: "1",
-  });
-  expect(limits).toEqual({ reminderMs: 300_000, resumeMs: 120_000, architectAfter: 3 });
-  expect(warnings).toEqual([
-    expect.stringContaining("LEGION_STALL_REMINDER_MS"),
-    expect.stringContaining("LEGION_STALL_RESUME_MS"),
-    expect.stringContaining("LEGION_STALL_ARCHITECT_AFTER"),
-  ]);
+test("an invalid value keeps the default and names the setting", () => {
+  for (const value of [" ", "-1", "1.5"]) {
+    expect(read(value)).toEqual({
+      setting: 3_600_000,
+      warnings: [expect.stringContaining("LEGION_STALL_CALL_BOUND_MS")],
+    });
+  }
 });

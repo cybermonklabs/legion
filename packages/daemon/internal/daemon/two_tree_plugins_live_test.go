@@ -21,12 +21,6 @@ import (
 
 type oldSubcase string
 
-const (
-	oldEarlyRetro       oldSubcase = "old-early-retro"
-	oldRetroBeforeMerge oldSubcase = "old-retro-before-merge"
-	oldHeldMerger       oldSubcase = "old-held-merger"
-)
-
 const oldTurnHoldLog = "supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share"
 
 type twoTreeOldTurn struct {
@@ -34,19 +28,6 @@ type twoTreeOldTurn struct {
 	held, idle    twoTreePane
 	turn          map[string]any
 	call          *paneCall
-}
-
-func (r *lateCompletionLive) armOldRetro() *paneCall {
-	if r.oldSubcase == "" {
-		return nil
-	}
-	summary := "The early retro is complete."
-	if r.twoTreeInputs.ViaSupport && r.twoTreeInputs.Old.Contract < 312 {
-		summary = "The retro before merge is complete."
-	}
-	return r.panes[r.token(claim.RoleImplementer)].arm("Phase: retro.", map[string]any{"op": "handoff_complete",
-		"summary": summary, "plan_rating": 5, "plan_reason": "The plan kept the review and merge on their own stored work."},
-		r.oldSubcase == oldEarlyRetro || r.oldSubcase == oldRetroBeforeMerge || r.twoTreeInputs.ViaSupport)
 }
 
 func (r *lateCompletionLive) swapOverOldRetro(retro *paneCall) *twoTreeOldTurn {
@@ -142,7 +123,7 @@ func (r *lateCompletionLive) upgradeOldPanes(midTurn claim.Role, call *paneCall)
 		got.ShimDigest != want.ShimDigest || got.BridgeDigest != want.BridgeDigest || !reflect.DeepEqual(got.PluginDigests, want.PluginDigests) {
 		r.t.Fatalf("old-plugins-retained-mid-turn: %s before %+v after %+v", token, want, got)
 	}
-	if got.Claim.PluginContract != old.Contract || !twoTreeClaimHeldIn(got.Claim, supervise.StateWorking) {
+	if !twoTreeClaimHeldIn(got.Claim, supervise.StateWorking) {
 		r.t.Fatalf("old-plugins-mid-turn-exemption: %s no longer holds its real OLD working claim: %+v", token, got.Claim)
 	}
 	return before
@@ -169,7 +150,7 @@ func (r *lateCompletionLive) finishOldPaneUpgrade(before *twoTreeOldTurn) {
 		}
 		r.await("the normal stale refusal/relaunch of "+string(token), 2*time.Minute, func() bool {
 			for _, c := range r.d.claims() {
-				if c.Token == token && c.PluginContract == current.Contract && c.Generation > previous.Claim.Generation && c.Locator != nil &&
+				if c.Token == token && c.Generation > previous.Claim.Generation && c.Locator != nil &&
 					c.Locator.Incarnation != previous.Claim.Locator.Incarnation && c.Session != "" {
 					return true
 				}
@@ -206,10 +187,10 @@ func (r *lateCompletionLive) finishOldPaneUpgrade(before *twoTreeOldTurn) {
 	if err := json.Unmarshal([]byte(result.text), &build); err != nil {
 		r.t.Fatalf("old-plugins-next-task: read_build is not its actual JSON response: %v: %s", err, result.text)
 	}
-	if build.PluginContract != current.Contract || build.DaemonContract == nil || *build.DaemonContract != h.currentServer.Contract {
+	if build.PluginContract != current.Contract || build.DaemonContract != nil && *build.DaemonContract != h.currentServer.Contract {
 		r.t.Fatalf("old-plugins-next-task: loaded plugin/server contracts %+v, want %d/%d: %s", build, current.Contract, h.currentServer.Contract, result.text)
 	}
-	r.note("the next task's real read_build reports loaded plugin contract %d and server contract %d: %s", build.PluginContract, *build.DaemonContract, result.text)
+	r.note("the next task's real read_build reports loaded plugin contract %d: %s", build.PluginContract, result.text)
 }
 
 func (h *twoTreeHarness) storeEvidence() map[string]any {
@@ -285,14 +266,14 @@ func (r *lateCompletionLive) upgradeOldViaSupport(role claim.Role, call *paneCal
 	before.turn, before.call = turn, call
 	h.observe("old-held-origin", map[string]any{"pane": twoTreePaneEvidence(before.held), "turn": turn,
 		"callID": call.id, "input": call.input, "task": call.task})
-	previousIdle := before.idle
+	previousIdle, from := before.idle, input.Old.Contract
 	for _, build := range []twoTreeBuild{input.Server, input.Client} {
 		h.stop()
 		r.d = h.boot(build, build, nil)
 		got := h.pane(token)
 		actualTurn := r.oldTurnEvidence(token)
 		if !sameOldPane(before.held, got) || !twoTreeClaimHeldIn(got.Claim, supervise.StateWorking) ||
-			got.Claim.PluginContract != input.Old.Contract || !reflect.DeepEqual(turn, actualTurn) {
+			!reflect.DeepEqual(turn, actualTurn) {
 			r.t.Fatalf("old-held-turn: original OLD process/session/run changed across %s: before %+v turn %v; after %+v turn %v",
 				build.Commit, before.held, turn, got, actualTurn)
 		}
@@ -303,7 +284,7 @@ func (r *lateCompletionLive) upgradeOldViaSupport(role claim.Role, call *paneCal
 		}
 		h.observe("old-held-retained", map[string]any{"before": twoTreePaneEvidence(before.held),
 			"after": twoTreePaneEvidence(got), "turn": actualTurn, "callID": call.id, "callHeld": true})
-		previousIdle = r.oldReplacement(previousIdle, build)
+		previousIdle, from = r.oldReplacement(previousIdle, from, build), build.Contract
 		r.oldRuntimeBuild(claim.RoleTester, build)
 	}
 	return before
@@ -323,11 +304,11 @@ func twoTreeClaimHeldIn(c api.OperatorClaim, want supervise.ClaimState) bool {
 	return claimHeldIn(c, want, nil) || c.State == string(want)
 }
 
-func (r *lateCompletionLive) oldReplacement(previous twoTreePane, build twoTreeBuild) twoTreePane {
+func (r *lateCompletionLive) oldReplacement(previous twoTreePane, from int, build twoTreeBuild) twoTreePane {
 	h, token := r.twoTree, previous.Claim.Token
 	h.await("the native idle replacement of "+string(token), func() bool {
 		for _, c := range r.d.claims() {
-			if c.Token == token && c.Session != "" && c.PluginContract == build.Contract && c.Locator != nil &&
+			if c.Token == token && c.Session != "" && c.Locator != nil &&
 				c.Generation > previous.Claim.Generation && c.Locator.Incarnation != previous.Claim.Locator.Incarnation &&
 				(twoTreeClaimHeldIn(c, supervise.StateIdle) || twoTreeClaimHeldIn(c, supervise.StateReady)) {
 				return true
@@ -344,9 +325,9 @@ func (r *lateCompletionLive) oldReplacement(previous twoTreePane, build twoTreeB
 	if !slices.ContainsFunc(daemonMessages(r.t, h.logs.String(), ""), func(line map[string]any) bool {
 		return line["claim"] == string(token) &&
 			line["msg"] == "supervise: the process speaks another plugin contract; relaunching it onto the current plugin" &&
-			line["pluginContract"] == float64(previous.Claim.PluginContract) && line["daemonApiVersion"] == float64(build.Contract)
+			line["pluginContract"] == float64(from) && line["daemonApiVersion"] == float64(build.Contract)
 	}) {
-		r.t.Fatalf("old-idle-replacement: %s lacks the native stale relaunch from %d to %d", token, previous.Claim.PluginContract, build.Contract)
+		r.t.Fatalf("old-idle-replacement: %s lacks the native stale relaunch from %d to %d", token, from, build.Contract)
 	}
 	h.observe("old-idle-replacement", map[string]any{"previous": twoTreePaneEvidence(previous), "replacement": twoTreePaneEvidence(got)})
 	return got
@@ -370,7 +351,7 @@ func (r *lateCompletionLive) oldRuntimeBuild(role claim.Role, build twoTreeBuild
 		pkg = before.Packages["claude-envoy"]
 	}
 	if answer.isError || !sameOldPane(before, after) || read.Plugin != pkg.Name || read.Version != pkg.Version ||
-		read.PluginContract != build.Contract || read.DaemonContract != build.Contract {
+		read.PluginContract != build.Contract || read.DaemonContract != 0 && read.DaemonContract != build.Contract {
 		r.t.Fatalf("old-runtime-build: before %+v after %+v response %+v tool-error %t", before, after, read, answer.isError)
 	}
 	h.observe("old-runtime-build", map[string]any{"pane": twoTreePaneEvidence(after), "input": map[string]any{"op": "read_build"},
@@ -382,7 +363,7 @@ func (r *lateCompletionLive) oldRuntimeBuild(role claim.Role, build twoTreeBuild
 }
 
 func (r *lateCompletionLive) finishOldViaSupport(before *twoTreeOldTurn) {
-	r.oldReplacement(before.held, r.twoTreeInputs.Client)
+	r.oldReplacement(before.held, r.twoTreeInputs.Old.Contract, r.twoTreeInputs.Client)
 	r.oldRuntimeBuild(before.held.Claim.Role, r.twoTreeInputs.Client)
 }
 

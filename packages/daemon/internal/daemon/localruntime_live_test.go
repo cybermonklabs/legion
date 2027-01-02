@@ -157,21 +157,6 @@ func (r *localRuntime) holding(token claim.Token) *localHold {
 	return r.held[token]
 }
 
-func (r *localRuntime) killProcessGroup(loc runtime.Locator) int {
-	r.t.Helper()
-	pane, ok := r.pane(loc)
-	if !ok {
-		r.t.Fatalf("this runtime records no process at %s for %s", loc.Incarnation, loc.Claim)
-	}
-	if err := syscall.Kill(-pane.pid, syscall.SIGKILL); err != nil {
-		r.t.Fatalf("kill the process group of %s (pid %d): %v", loc.Claim, pane.pid, err)
-	}
-	if !waitGone(pane, localStopGrace) {
-		r.t.Fatalf("the worker of %s (pid %d) did not end after SIGKILL; its log is %s", loc.Claim, pane.pid, pane.log)
-	}
-	return pane.pid
-}
-
 func (r *localRuntime) killEverything() {
 	r.mu.Lock()
 	r.stopped = true

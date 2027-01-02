@@ -17,7 +17,6 @@ const (
 	goneForgetLine       = "supervise: the recorded session is found nowhere"
 	notResumedForgetLine = "supervise: the pod's launcher cannot look the recorded session up by its id"
 	unchargedEndLine     = "supervise: a start that had Oh My Pi resume the recorded session by its id did not register"
-	rollEdgeLine         = "supervise: refused the registration of a process an earlier release started"
 )
 
 func (l *logRecords) prefixed(prefix string) []loggedRecord {
@@ -51,7 +50,7 @@ func wantNamesTheLaunch(t *testing.T, rec loggedRecord, session string, generati
 	}
 }
 
-func TestARefusedRegistrationOfAClaimWithNoFileIsChargedNothing(t *testing.T) {
+func TestTheEndOfAProcessThatRegisteredAsAnotherSessionIsCharged(t *testing.T) {
 	t.Parallel()
 	const failures = 2
 	limit := func(h *harness) { h.deps.Limits.LaunchFailures = 3 }
@@ -60,26 +59,15 @@ func TestARefusedRegistrationOfAClaimWithNoFileIsChargedNothing(t *testing.T) {
 		c.Budgets.LaunchFailures = failures
 		return c
 	}
-	refuse := func(r *byIDRig, contract int) {
+	refuse := func(r *byIDRig) {
 		r.t.Helper()
 		r.connect()
-		if err := r.registerAs(otherSession, otherSessionFile, contract); !errors.Is(err, claim.SameAgentRefusal) {
-			r.t.Fatalf("the registration as %s on contract %d = %v; want the same-agent refusal, 409", otherSession, contract, err)
+		if err := r.registerAs(otherSession, otherSessionFile); !errors.Is(err, claim.SameAgentRefusal) {
+			r.t.Fatalf("the registration as %s = %v; want the same-agent refusal, 409", otherSession, err)
 		}
 		if c := r.claim(); c.Session != idSession || c.SessionFile != "" {
 			r.t.Fatalf("the refused registration left the claim recording %q and %q; want %s and no file", c.Session, c.SessionFile, idSession)
 		}
-	}
-	wantRollEdgeLines := func(r *byIDRig, want int) {
-		r.t.Helper()
-		if lines := r.records.prefixed(rollEdgeLine); len(lines) != want {
-			r.t.Errorf("the refusal wrote %d lines starting %q; want %d", len(lines), rollEdgeLine, want)
-		}
-	}
-	wantUncharged := func(r *byIDRig) {
-		r.t.Helper()
-		r.wantBudgets(Budgets{LaunchFailures: failures})
-		r.wantNoFailure()
 	}
 	wantCharged := func(r *byIDRig) {
 		r.t.Helper()
@@ -87,67 +75,9 @@ func TestARefusedRegistrationOfAClaimWithNoFileIsChargedNothing(t *testing.T) {
 		r.wantBudgets(Budgets{LaunchFailures: 3})
 	}
 
-	t.Run("an earlier release's process dies, and the next launch finds the session", func(t *testing.T) {
+	t.Run("a process registers as another session and dies", func(t *testing.T) {
 		r := newByIDRig(t, adopted(), limit)
-		refuse(r, r.olderContract())
-		wantRollEdgeLines(r, 1)
-		from := len(r.rt.Calls())
-
-		r.observe(runtime.Gone)
-
-		wantUncharged(r)
-		r.wantFirstStartResumesByID(from)
-		r.connect()
-		if err := r.registerAs(idSession, idSessionFile, r.deps.PluginContract); err != nil {
-			t.Fatalf("the resumed agent's registration as %s = %v; want it accepted", idSession, err)
-		}
-		r.wantState(StateRegistered)
-		wantUncharged(r)
-		r.wantNothingLost()
-	})
-
-	t.Run("an earlier release's process dies, and the session is found nowhere", func(t *testing.T) {
-		r := newByIDRig(t, adopted(), limit)
-		r.rt.ScriptResume(fake.SpawnResult{Err: noSuchSession()})
-		refuse(r, r.olderContract())
-		wantRollEdgeLines(r, 1)
-		from := len(r.rt.Calls())
-
-		r.observe(runtime.Gone)
-
-		wantUncharged(r)
-		r.wantNoSpawnWhileRecorded()
-		if starts := r.starts(from); len(starts) != 2 || !resumedByID(starts[0]) || starts[1].Method != "Spawn" {
-			t.Fatalf("the next launch made %s; want a Resume of %s by its id, then one Spawn", startsText(starts), idSession)
-		}
-		r.wantLost(SessionLossGone)
-		if c := r.claim(); c.Abandoned.Session != idSession || c.Session != "" {
-			t.Errorf("the claim abandoned %q and records %q; want %s abandoned and no session", c.Abandoned.Session, c.Session, idSession)
-		}
-		r.connect()
-		if err := r.registerAs(newSession, newSessionFile, r.deps.PluginContract); err != nil {
-			t.Fatalf("the fresh agent's registration as %s = %v; want it accepted", newSession, err)
-		}
-		wantUncharged(r)
-		r.wantLost(SessionLossGone)
-	})
-
-	t.Run("an earlier release's process passes its registration deadline", func(t *testing.T) {
-		r := newByIDRig(t, adopted(), limit)
-		refuse(r, r.olderContract())
-		wantRollEdgeLines(r, 1)
-		from := len(r.rt.Calls())
-
-		r.advance(deadline)
-
-		wantUncharged(r)
-		r.wantFirstStartResumesByID(from)
-	})
-
-	t.Run("a process of this release registers as another session and dies", func(t *testing.T) {
-		r := newByIDRig(t, adopted(), limit)
-		refuse(r, r.deps.PluginContract)
-		wantRollEdgeLines(r, 0)
+		refuse(r)
 
 		r.observe(runtime.Gone)
 
@@ -159,8 +89,7 @@ func TestARefusedRegistrationOfAClaimWithNoFileIsChargedNothing(t *testing.T) {
 		r := newByIDRig(t, c, limit)
 		r.must(RequestSpawn{Claim: testToken})
 		r.wantFirstStartResumesByID(0)
-		refuse(r, r.deps.PluginContract)
-		wantRollEdgeLines(r, 0)
+		refuse(r)
 
 		r.observe(runtime.Gone)
 
@@ -243,21 +172,4 @@ func TestTheLaunchedLineNamesTheWayTheLaunchResumed(t *testing.T) {
 		wantNamesTheLaunch(t, ends[0], idSession, g)
 	})
 
-	t.Run("the roll edge's line", func(t *testing.T) {
-		r := newByIDRig(t, byIDClaim(StateLaunching, 3), nil)
-		r.connect()
-
-		if err := r.registerAs(otherSession, otherSessionFile, r.olderContract()); !errors.Is(err, claim.SameAgentRefusal) {
-			t.Fatalf("the registration as %s = %v; want the same-agent refusal", otherSession, err)
-		}
-
-		lines := r.records.prefixed(rollEdgeLine)
-		if len(lines) != 1 {
-			t.Fatalf("the refusal wrote %d lines starting %q; want one", len(lines), rollEdgeLine)
-		}
-		wantNamesTheLaunch(t, lines[0], idSession, 3)
-		if !lines[0].carries(otherSession) {
-			t.Errorf("the line %q carries %v; want it to name the registering session %s", lines[0].message, lines[0].attrs, otherSession)
-		}
-	})
 }

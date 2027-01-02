@@ -102,27 +102,19 @@ if [ -n "${TEST_SRCDIR:-}" ]; then
   mkdir -p "$head_bin"
   cp -L -- "$TEST_SRCDIR/${LEGION_EPOCH_BIN:?}" "$head_bin/legion"
   cp -L -- "$TEST_SRCDIR/${LEGION_EPOCH_DAEMON_BIN:?}" "$head_bin/legiond"
-  contracts=$("$head_bin/legion" version --contracts)
-  [ "$("$head_bin/legiond" version --contracts)" = "$contracts" ] ||
-    fail 'the declared launcher and daemon report different contracts'
-  read -r field head_contract <<<"$contracts"
-  [[ $field == contract && $head_contract =~ ^[1-9][0-9]*$ ]] ||
-    fail 'legion version --contracts did not report a positive contract number'
 else
   base_bin=$work/base-bin
   base_root=$work/base
   git -C "$root" archive "$base" | tar -x -C "$base_root"
   go -C "$root/packages/daemon" build -o "$head_bin/" ./cmd/legion ./cmd/legiond
   go -C "$base_root/packages/daemon" build -o "$base_bin/" ./cmd/legion ./cmd/legiond
-  head_contract=$(bash "$root/scripts/daemon-contract.sh")
-  base_contract=$(bash "$base_root/scripts/daemon-contract.sh")
 fi
-daemon_rig_plugin "$root" "$work/head-home" "$work/head-omp" "$work/operator-token" "$project" "$head_contract"
+daemon_rig_omp "$work/head-home" "$work/head-omp" "$work/operator-token" "$project"
 keep_port a_keeper a_port
 keep_port b_keeper b_port
 daemons=(a b)
 if [ -n "$base" ]; then
-  daemon_rig_plugin "$base_root" "$work/base-home" "$work/base-omp" "$work/base-token" "$project" "$base_contract"
+  daemon_rig_omp "$work/base-home" "$work/base-omp" "$work/base-token" "$project"
   keep_port old_keeper old_port
   daemons+=(old)
 fi

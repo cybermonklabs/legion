@@ -24,7 +24,6 @@ func (h *harness) registerFresh() {
 		Session:        replacingSession,
 		SessionFile:    replacingSessionFile,
 		CapabilityHash: []byte("capability"),
-		PluginContract: h.deps.PluginContract,
 	})
 	h.must(RequestReady{Claim: h.token, Generation: h.generation(), Session: replacingSession})
 }

@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -192,7 +191,7 @@ func (m *taskModelRig) executionPath(key claim.TaskLaunch) string {
 
 func (m *taskModelRig) sender(url string, now time.Time) *outbox {
 	return &outbox{pool: m.st.Pool(), records: record.NewStore(), dispatchProject: "LEGION", project: "legion",
-		log: quietLogger(), now: func() time.Time { return now }, dispatch: dispatch.New(url, api.DaemonAPIVersion(), http.DefaultTransport)}
+		log: quietLogger(), now: func() time.Time { return now }, dispatch: dispatch.New(url, http.DefaultTransport)}
 }
 
 func (m *taskModelRig) drain(sender *outbox) {

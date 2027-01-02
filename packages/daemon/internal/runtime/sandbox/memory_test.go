@@ -269,7 +269,7 @@ func TestAMovedOverlayOfExperimentsMemoryIsNamedByItsOwnKey(t *testing.T) {
 func TestTheImageProbeReadsEveryWorkflowRolesMemoryOverlays(t *testing.T) {
 	t.Parallel()
 	command := func(r *Runtime) []string {
-		return containerNamed(t, r.probeManifest("legion-probe", ImageProbe{Contract: 5, RoleReferences: testRoleReferences}, time.Time{}).Spec.PodTemplate.Spec, probeContainer).Command
+		return containerNamed(t, r.probeManifest("legion-probe", ImageProbe{RoleReferences: testRoleReferences}, time.Time{}).Spec.PodTemplate.Spec, probeContainer).Command
 	}
 	base := command(runtimeWithRoleFiles(t, nil))
 	if slices.Contains(base, bootprobe.RoleConfigFilesFlag) {

@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
@@ -58,7 +57,6 @@ type specs struct {
 	appOwners               func(appauth.AppRole) []string
 	owner                   func(ctx context.Context, project string, c supervise.Claim) (claim.Token, error)
 	runtimeName             string
-	plugins                 *runtime.PluginInstall
 	backendFor              func(claim.Role) runtime.Backend
 	hostWorkspaces          bool
 	ensureWorkspace         func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
@@ -117,7 +115,6 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	if part != "" {
 		spec.Prompt.RolePromptPaths = append(spec.Prompt.RolePromptPaths, part)
 	}
-	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
 	spec.AgentProgram = runtime.Backends[runtime.Of(spec.Backend)].AgentProgram
 	return spec, nil
 }
@@ -531,17 +528,6 @@ var stallLimitVariables = []string{
 	"LEGION_STALL_STEP_MS",
 }
 
-func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *runtime.PluginInstall {
-	if runtime.Of(backend) != runtime.BackendOmp || s.runtimeName != "kubernetes" || s.plugins == nil {
-		return nil
-	}
-	if (c.Session == "" || c.PluginContract == api.DaemonAPIVersion()) && c.SessionLost != supervise.SessionLossResumeDirectoryUnknown {
-		return nil
-	}
-	install := *s.plugins
-	return &install
-}
-
 func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
 	resolved, err := s.resolveRole(ctx, c)
 	if err != nil {
@@ -647,11 +633,6 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 	case supervise.SessionLossBackendChanged, supervise.SessionLossClaudeRoleChanged:
 		fragment += fmt.Sprintf(" The previous session %q does not match this backend or Claude Code role. "+
 			"This is a new session, and the old transcript was not deleted. ", c.Abandoned.Session) + readFirst
-	case supervise.SessionLossResumeDirectoryUnknown:
-		fragment += fmt.Sprintf(" The pod you run in, which an earlier release made on another worker image, cannot show that its Oh My Pi resumes a session in its launch directory, "+
-			"so the session %q this claim recorded was not resumed: it could have run in the directory it was saved in rather than this workspace. "+
-			"The session and the workspace's files are kept, but this is a new session: the turns, tool calls and subagents of your earlier work are not in it, "+
-			"and you know only what the workspace, your pushes and Dispatch hold. ", c.Abandoned.Session) + readFirst
 	default:
 		fragment += " The session this claim recorded was found in no session store, so this is a new session: " +
 			"the turns, tool calls and subagents of your earlier work are gone, and only what you pushed and committed survives. " + readFirst
@@ -659,9 +640,6 @@ func addressingFragment(project string, c supervise.Claim, architect claim.Token
 	if c.AgentResumeGeneration != 0 && c.AgentResumeGeneration == c.Generation {
 		issueBranch := claim.IssueBranch(c.Issue)
 		copies := fmt.Sprintf("the issue's working copy starts from %s on origin, or from the repository's default branch if origin lacks that branch.", issueBranch)
-		if branch := c.Pending.BranchOf(c.Issue); branch != issueBranch {
-			copies += fmt.Sprintf(" Your working copy of %s comes back when you run your brief's command for it.", branch)
-		}
 		fragment += fmt.Sprintf(" This launch has Oh My Pi resume the session %q by its id itself. The pod's launcher is older than this release and did not read "+
 			"when that session was last written, so its word that your workspace was not recreated was not checked: your workspace may have been recreated "+
 			"since the session last ran. If it was, %s If the disk went with the pod, work stored only on it is gone. "+

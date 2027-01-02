@@ -12,7 +12,7 @@ import (
 func operatorControllerGrant(t *testing.T, d *daemon) string {
 	t.Helper()
 	status, body := d.request(http.MethodPost, "/legion/v1/controller/secret",
-		api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, true)
+		api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion}, true)
 	if status != http.StatusOK {
 		t.Fatalf("the controller's secret = %d; body %s", status, body)
 	}
@@ -23,7 +23,7 @@ func operatorControllerGrant(t *testing.T, d *daemon) string {
 	const session = "ses_controller"
 	status, body = d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: capability.Secret, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion(),
+		AgentID: session, PluginContract: api.DaemonAPIVersion,
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register the controller = %d; body %s", status, body)

@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
@@ -44,7 +43,7 @@ func TestBothWorkerProtocolsResumeAtEachReleasedIssuesPushedRevision(t *testing.
 	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": project, "title": "Second issue", "labels": []string{"legion"}}, &second, asPerson)
 	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/LEGION", map[string]any{"default_repository": repo}, nil)
-	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+	client := dispatch.New(board.base, signedScratchDaemonTransport(t, project, nil))
 	db, err := pgx.Connect(ctx, board.database)
 	if err != nil {
 		t.Fatal(err)
@@ -180,7 +179,7 @@ func TestBothWorkerProtocolsResumeAtEachReleasedIssuesPushedRevision(t *testing.
 			session := "session-" + key + "-" + slot.ID
 			sup.deps.Conns.(*fake.Conns).Register(c.Token, fake.NewConn())
 			apply(m, supervise.RequestRegister{Claim: c.Token, Generation: c.Generation, Session: session,
-				SessionFile: "/sessions/" + session + ".jsonl", PluginContract: sup.deps.PluginContract})
+				SessionFile: "/sessions/" + session + ".jsonl"})
 			apply(m, supervise.RequestReady{Claim: c.Token, Generation: c.Generation, Session: session})
 			byIssue[key][slot.Key] = worker{launch: launch, claim: m.Claim()}
 		}
@@ -291,7 +290,6 @@ func controllerPodRetry(t *testing.T, r *backlogReopenRig) (string, func(string,
 		}
 		req := httptest.NewRequestWithContext(r.ctx, http.MethodPost, route, bytes.NewReader(data))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(dispatch.DaemonContractHeader, strconv.Itoa(api.DaemonAPIVersion()))
 		if bearer != "" {
 			req.Header.Set("Authorization", "Bearer "+bearer)
 		}
@@ -305,7 +303,7 @@ func controllerPodRetry(t *testing.T, r *backlogReopenRig) (string, func(string,
 		}
 	}
 	var capability api.ControllerSecretResponse
-	post("/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion()}, operator, &capability)
+	post("/legion/v1/controller/secret", api.ControllerSecretRequest{PluginContract: api.DaemonAPIVersion}, operator, &capability)
 	var grant api.GrantResponse
 	post("/legion/v1/grants", api.GrantRequest{Secret: capability.Secret}, "", &grant)
 	return grant.GrantID, post

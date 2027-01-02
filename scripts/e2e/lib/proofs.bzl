@@ -30,7 +30,6 @@ and tmux, plus libpq for the loopback guard, so it too builds nothing and reache
 
 load("//bazel:dispatch_release_recipe.bzl", "dispatch_release_recipe")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
-load("//packages/envoy/scripts:defs.bzl", "dispatch_release_member")
 load(":composed-readers.bzl", "composed_readers")
 load(":composed-upgrade.bzl", "UPGRADE_WRITERS", "composed_upgrade")
 
@@ -44,10 +43,6 @@ _ENVOY_COMMANDS = {
     "LEGION_TEST_BUILD_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "LEGION_TEST_BUILD_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
     "LEGION_TEST_BUILD_LISTENER": "//packages/envoy/cmd/listener:listener_test_plain",
-}
-
-_DAEMON_PROOF_ENVOY = {
-    "task-copies.sh": ["LEGION_TEST_BUILD_DISPATCH"],
 }
 
 def _runfile(label):
@@ -124,12 +119,6 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         **kwargs
     )
 
-DAEMON_PROOFS = {
-    "child-adoption.sh": "medium",
-    "sub-architect.sh": "small",
-    "task-copies.sh": "small",
-}
-
 _DEADLINES = {"large": 840, "medium": 280, "small": 60}
 
 PARENT_WAITS_PARTS = [
@@ -140,13 +129,6 @@ PARENT_WAITS_PARTS = [
     "stream-orders",
     "restart-orders",
     "listing-orders",
-]
-
-OWNER_STEPS_CLIENT_PARTS = [
-    "planned",
-    "cancelled",
-    "hosts",
-    "older",
 ]
 
 def fixture_proof_test(script, judges, fixtures, size, deadline, partitions = 1):
@@ -180,14 +162,6 @@ def fixture_proof_test(script, judges, fixtures, size, deadline, partitions = 1)
 
 def live_proofs():
     """Declares a test for each entry script of the lists above, and the two fixture judges."""
-    for script, size in DAEMON_PROOFS.items():
-        daemon_proof_test(
-            script = script,
-            size = size,
-            deadline = _DEADLINES[size],
-            envoy = _DAEMON_PROOF_ENVOY.get(script, []),
-            tools = ["gh", "git", "tmux"],
-        )
     for part in PARENT_WAITS_PARTS:
         daemon_proof_test(
             script = "parent-waits.sh",
@@ -224,47 +198,6 @@ def live_proofs():
         args = ["--cases", "readers,upgrade"],
         tags = ["x86_64"],
     )
-    owner_recipe = dispatch_release_recipe("dispatch_owner_source")
-    dispatch_release_member(
-        name = "owner_source_archive",
-        member = "source.tar",
-        recipe = owner_recipe,
-        source = "@dispatch_owner_source//:release",
-    )
-    dispatch_release_member(
-        name = "owner_node_modules_archive",
-        member = "node_modules.tar",
-        recipe = owner_recipe,
-        source = "@dispatch_owner_source//:release",
-    )
-    owner_archive = ":owner_source_archive"
-    owner_install = ":owner_node_modules_archive"
-    for part in OWNER_STEPS_CLIENT_PARTS:
-        data = []
-        env = {"OWNER_STEPS_CLIENT_DECLARED_PARTS": " ".join(OWNER_STEPS_CLIENT_PARTS)}
-        if part == "older":
-            data = [owner_archive, owner_install]
-            env.update({
-                "LEGION_E2E_PREVIOUS_ARCHIVE": _runfile(owner_archive),
-                "LEGION_E2E_PREVIOUS_INSTALL": _runfile(owner_install),
-            })
-        daemon_proof_test(
-            script = "owner-steps-client.sh",
-            size = "small",
-            deadline = 60,
-            envoy = ["LEGION_TEST_BUILD_DISPATCH"],
-            tools = ["gh", "git", "jq", "tmux"],
-            data = data + [
-                "e2e/owner-client.ts",
-                "//packages/claude-envoy:owner_client",
-                "//packages/contracts:daemon_api_fixtures",
-                "//packages/pi-legion:owner_client",
-                "//packages/pi-shared:srcs",
-            ],
-            env = env,
-            part = part,
-            cli = True,
-        )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
         judges = ["consumer-lag-judge.sh", "consumer-lag-sample.sh"],

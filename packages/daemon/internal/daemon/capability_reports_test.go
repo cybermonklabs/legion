@@ -29,12 +29,10 @@ func supervisorOf(t *testing.T, claims ...supervise.Claim) *supervisor {
 func supervisorOn(t *testing.T, on supervise.Deps, claims ...supervise.Claim) *supervisor {
 	t.Helper()
 	deps := supervise.Deps{
-		Clock:          on.Clock,
-		Runtime:        on.Runtime,
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: 24,
-		RefreshGate:    supervise.NewRefreshGate(0),
+		Clock:    on.Clock,
+		Runtime:  on.Runtime,
+		Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 	}
 	all := make([]*supervise.Machine, 0, len(claims))
 	for _, c := range claims {
@@ -51,7 +49,7 @@ func supervisorOn(t *testing.T, on supervise.Deps, claims ...supervise.Claim) *s
 
 func TestDeploymentWithoutASupervisorRendersNoSession(t *testing.T) {
 	t.Parallel()
-	s := &supervision{cfg: config.Config{Runtime: config.Runtime{Name: "tmux"}}, log: quietLogger(), refreshGate: supervise.NewRefreshGate(0)}
+	s := &supervision{cfg: config.Config{Runtime: config.Runtime{Name: "tmux"}}, log: quietLogger()}
 	if d := s.deployment(); d.Sessions != nil {
 		t.Fatalf("deployment sessions = %+v, want none", d.Sessions)
 	}

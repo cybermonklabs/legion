@@ -449,8 +449,6 @@ function customEventOrigin(message: Record<string, unknown>): string | undefined
       return undefined;
     case "async-result":
       return "Oh My Pi background result";
-    case "legion-workspace-recreated":
-      return "Legion workspace notice";
     case "tool-roster-notice":
       return "Oh My Pi tool roster notice";
     case "envoy-message":
@@ -523,14 +521,6 @@ function customEventOrigin(message: Record<string, unknown>): string | undefined
       return "Oh My Pi xdev mount notice";
     case "tool-command-mount-notice":
       return "Oh My Pi tool command mount notice";
-    case "legion-phase-reminder":
-      return "Legion phase reminder";
-    case "legion-cyber-policy-retry":
-      return "Legion cyber policy retry";
-    case "legion-stall-restart":
-      return "Legion stall restart";
-    case "legion-watched-workflows":
-      return "Legion watched workflows";
     case "additional-tools":
     case "anthropic-usage-wrap-up":
     case "autolearn-nudge":

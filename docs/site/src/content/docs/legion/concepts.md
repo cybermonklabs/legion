@@ -22,7 +22,7 @@ section can use the words without stopping to explain them.
   runtime (`worker_backends` in `legion.yaml`); it does the same work through the same `legion`
   tool and keeps its conversation the same way.
 - **[Dispatch](/legion/dispatch/)** is where people and agents meet: the issue, its spec, the
-  questions an agent asks you, the approvals, the messages and the status everyone reads. Legion
+  questions an agent asks you, the approvals, the comments and the status everyone reads. Legion
   never reads or writes a GitHub issue.
 - **GitHub** holds the code: the issue branch `legion/<KEY>`, the branches of its tasks, and its
   pull requests. Each issue targets one repository, the one Dispatch resolves for it (its
@@ -399,7 +399,7 @@ An issue gets the label in one of these ways:
 
 - **A person hands it over**, from the issue header in the Dispatch dashboard.
 
-- **A person asks the controller to**, in a message or the answer to one of its asks, and the
+- **A person asks the controller to**, in a comment or the answer to one of its asks, and the
   controller sets the label for them.
 
 - **A Legion agent reports a clear defect**, one whose fix needs no choice of
@@ -1005,7 +1005,7 @@ writes why into the issue's record, and `GET /legion/v1/issues/<key>/record` ret
 `claimLeft`: the holder, the reason and the time. The reason is one word, such as `person` (a
 person holds the claim), `other-tree` (a session of another tree holds it) or `held-an-hour`
 (Dispatch refused the release for an hour).
-[Contract entry 20261127202231 (claim-left)](https://github.com/cybermonklabs/legion/blob/main/packages/daemon/internal/api/contract_20261127202231_claim-left.go)
+`legionClaimLeft` in [`legion-api.ts`](https://github.com/cybermonklabs/legion/blob/main/packages/contracts/src/legion-api.ts)
 lists all eleven reasons.
 
 A launch failure that is charged is spaced from the next try by a backoff: 2 s after the first,

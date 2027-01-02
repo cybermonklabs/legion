@@ -508,10 +508,6 @@ deb_package(
     lock = "//bazel/deb:wget.lock.json",
 )
 
-biome_scope = use_repo_rule("//bazel/sh:biome_tree.bzl", "biome_scope")
-
-biome_scope(name = "biome_scope")
-
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
@@ -693,13 +689,16 @@ dispatch_release_sources.release(
     commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
 )
 dispatch_release_sources.release(
-    name = "dispatch_covered_migrations_source",
-    commit = "9e0815693078eba7e6fe1b0866ff832db26866f0",
+    name = "dispatch_release_one_source",
+    pin = "RELEASE_ONE_BASE_COMMIT",
 )
 dispatch_release_sources.release(
-    name = "dispatch_owner_source",
-    commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
-    include_pi_shared = True,
+    name = "dispatch_release_one_listener_source",
+    pin = "RELEASE_ONE_LISTENER_COMMIT",
+)
+dispatch_release_sources.release(
+    name = "dispatch_covered_migrations_source",
+    commit = "9e0815693078eba7e6fe1b0866ff832db26866f0",
 )
 dispatch_release_sources.release(
     name = "dispatch_upgrade_older_writer_source",
@@ -714,9 +713,10 @@ use_repo(
     "dispatch_composed_source",
     "dispatch_covered_migrations_source",
     "dispatch_earlier_page_release_source",
-    "dispatch_owner_source",
     "dispatch_previous_release_source",
     "dispatch_release_recipes",
+    "dispatch_release_one_listener_source",
+    "dispatch_release_one_source",
     "dispatch_rollback_floor_release_source",
     "dispatch_upgrade_older_writer_source",
     "dispatch_upgrade_newer_writer_source",
@@ -729,10 +729,6 @@ workspace_packages_repository(name = "legion_workspace_packages")
 vet_tags_repository = use_repo_rule("//bazel/go:vet_tags_repository.bzl", "vet_tags_repository")
 
 vet_tags_repository(name = "legion_vet_tags")
-
-owner_order = use_repo_rule("//packages/daemon/internal/daemon:owner_order.bzl", "owner_order")
-
-owner_order(name = "owner_order")
 
 pmdoc_comparison_proxy = use_repo_rule("//packages/envoy/internal/dispatch/pmdoc/gen:differential.bzl", "pmdoc_comparison_proxy")
 

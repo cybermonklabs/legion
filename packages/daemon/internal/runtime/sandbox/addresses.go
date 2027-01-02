@@ -447,7 +447,7 @@ func (r *Runtime) movedGhDirsOfKind(pod *corev1.Pod, role claim.Role) (movedAddr
 
 const builtAppAnnotation = "legion.dev/github-built-app"
 
-func (r *Runtime) slotGhOwnerDrift(ctx context.Context, pod *corev1.Pod, uid types.UID, role claim.Role, narrowed bool,
+func (r *Runtime) slotGhOwnerDrift(ctx context.Context, pod *corev1.Pod, uid types.UID, role claim.Role,
 	owners map[appauth.AppRole][]string, holders func() (map[slotKey]slotHolder, error)) (driftedFacet, error) {
 	projected, found := ghProjectionOf(pod, role)
 	if !found || (projected.secret && !projected.pairs) ||
@@ -490,11 +490,7 @@ func (r *Runtime) slotGhOwnerDrift(ctx context.Context, pod *corev1.Pod, uid typ
 	}
 	name, kind := projected.location(role), runtime.DriftGhOwner
 	built := appauth.AppRole(secret.Annotations[builtAppAnnotation])
-	switch {
-	case narrowed:
-		name += " of a pod made under narrowed-github-credentials, for the " + string(app) + " App,"
-		kind = runtime.DriftGhNarrowedOwner
-	case built != "" && built != app:
+	if built != "" && built != app {
 		name += " built for the " + string(built) + " App, now its role's " + string(app) + " App,"
 		kind = runtime.DriftGhNarrowedOwner
 	}

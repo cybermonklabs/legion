@@ -46,7 +46,7 @@ func (r *statusRecorder) PutTaskPlan(ctx context.Context, issue, id string, writ
 }
 
 func (r *statusRecorder) dispatchTaskPlans() *dispatch.HTTPClient {
-	return dispatch.New("http://dispatch.test", DaemonAPIVersion(), taskPlanRoutes{recorder: r})
+	return dispatch.New("http://dispatch.test", taskPlanRoutes{recorder: r})
 }
 
 type taskPlanRoutes struct{ recorder *statusRecorder }
@@ -170,25 +170,5 @@ func TestFilePinnedKeepsOnlyRepositoryRoles(t *testing.T) {
 	blocks := []plan.PlanRole{{Name: "critic", Type: plan.TypeTesting, Prompt: "Block critic"}}
 	if got, want := filePinned(recorded, blocks), map[string]plan.PlanRole{"fuzzer": fuzzer}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("filePinned = %+v, want %+v", got, want)
-	}
-}
-
-func TestRegisterPlanServesTaskRoleAgentAndModelFromTheirContract(t *testing.T) {
-	t.Parallel()
-	answer := PlanRegisterResponse{Plan: RegisteredPlan{Version: 1, Tasks: []RegisteredTask{
-		{ID: "work", Role: "implementer", Agent: "deep", Model: "opus", Steps: []string{}},
-	}}}
-	for _, tc := range []struct {
-		contract int
-		want     string
-	}{
-		{entryNumber(taskPlanRegistrationContract) - 1, `{"plan":{"version":1,"tasks":[{"id":"work","steps":[]}]}}`},
-		{DaemonAPIVersion(), `{"plan":{"version":1,"tasks":[{"id":"work","role":"implementer","agent":"deep","model":"opus","steps":[]}]}}`},
-	} {
-		shaped, _ := shapeAnswer(AnswerPlanRegister, answer, tc.contract, tc.contract)
-		body, err := json.Marshal(shaped)
-		if err != nil || string(body) != tc.want {
-			t.Errorf("register_plan for contract %d = %s, %v, want %s", tc.contract, body, err, tc.want)
-		}
 	}
 }

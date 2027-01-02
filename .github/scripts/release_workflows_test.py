@@ -434,12 +434,10 @@ case $program in
     esac ;;
   release-build-legion.sh)
     [ "$1" = build ]
-    event consume legion "$2" "$VERSION" "$PI_ENVOY_VERSION" "$PI_LEGION_VERSION"
-    event stamp legion "$2" "${LEGION_CONTRACT_ORDER:-}"
+    event consume legion "$2" "$VERSION"
     mkdir -p assets out; echo "$2" > out/target; echo "legion $2" > "assets/legion-${2/\//-}.tar.gz" ;;
   release-smoke-legion.sh)
-    event consume legion-smoke "$(<out/target)" "$VERSION" "$PI_ENVOY_VERSION" "$PI_LEGION_VERSION"
-    event stamp legion-smoke "$(<out/target)" "${LEGION_CONTRACT_ORDER:-}" ;;
+    event consume legion-smoke "$(<out/target)" "$VERSION" ;;
   release-pi-envoy-version.sh | release-pi-legion-version.sh | release-claude-envoy-version.sh | release-codex-envoy-version.sh | release-claude-envoy-check-packed.sh | release-codex-envoy-check-packed.sh | release-claude-envoy-manifest-repository.sh | release-pi-dispatch-manifest.sh | release-cipher-manifest.sh | release-dispatch-host-manifest.sh)
     event consume "$program" "$VERSION" ;;
   release-pack-decision.sh)
@@ -1286,9 +1284,6 @@ class WorkflowRun:
                     Path(destination).mkdir()
                 else:
                     Path(destination).write_bytes(oci_bytes(IMAGE_DIGEST))
-        elif key == "contract_order":
-            self.record("contract-stamp", job_id)
-            return True, {"stamp": "v1:fixture"}
         elif "run" in step and (kind != "build" or re.search(
             r"scripts/(release-(plan|build|smoke|resolve-version|check-daemon-rollback|rollback-target|\w+-\w+-(version|check-packed)|(pi-dispatch|cipher|dispatch-host)-manifest\.sh)|repo-paths|check-loadtest-image)"
             r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory|cmd/dispatch-grant|\bgh\b", step["run"]
@@ -2229,7 +2224,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
         self.assertEqual({name: content for files in run.artifacts.values() for name, content in files.items() if name.endswith("-grant.json")},
                          {"dispatch-grant.json": b"dispatch", "listener-grant.json": b"listeners"})
         self.assertEqual(Counter(row[1:] for row in run.ledger("consume")), Counter([
-            *(("legion", target, "11.2.3", "33.4.5", "44.5.6") for target in targets), ("legion-smoke", "linux/amd64", "11.2.3", "33.4.5", "44.5.6"),
+            *(("legion", target, "11.2.3") for target in targets), ("legion-smoke", "linux/amd64", "11.2.3"),
             ("release-pi-envoy-version.sh", "33.4.5"), ("release-pi-legion-version.sh", "44.5.6"), ("release-pi-dispatch-manifest.sh", "77.8.9"),
             ("release-claude-envoy-version.sh", "55.6.7"), ("release-claude-envoy-check-packed.sh", "55.6.7"),
             ("release-claude-envoy-version.sh", "56.7.8"), ("release-codex-envoy-check-packed.sh", "56.7.8"),
@@ -2238,25 +2233,16 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             ("agent-secrets", "legion-envoy-v22.3.4"), ("envoy-follow", "legion-envoy-v22.3.4"),
             *(("envoy-infra", "66.7.8", target) for target in infra_targets), ("envoy-infra-smoke", "linux/amd64", "66.7.8"),
         ]))
-        self.assertEqual(json.loads(run.results["plan_and_reserve"]["outputs"]["plan"]).get("contract_order"), "v1:fixture")
-        self.assertEqual(run.ledger("contract-stamp"), [("contract-stamp", "plan_releases")])
         checkouts = run.ledger("checkout")
         self.assertEqual({row[2] for row in checkouts if row[1] != "daemon_rollback"}, {"1"}, checkouts)
         self.assertEqual([row[2:] for row in checkouts if row[1] == "daemon_rollback"], [("0", "blob:none")] * 2, checkouts)
-        self.assertEqual(Counter(row[1:] for row in run.ledger("stamp")), Counter([
-            *(("legion", target, "v1:fixture") for target in targets), ("legion-smoke", "linux/amd64", "v1:fixture"),
-        ]))
         [worker] = run.ledger("worker-input")
-        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6",
-                          "PI_DISPATCH_VERSION=77.8.9",
-                          "org.opencontainers.image.version=11.2.3"} <= set(worker))
-        self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", worker)
+        self.assertTrue({"PI_DISPATCH_VERSION=77.8.9", "org.opencontainers.image.version=11.2.3"} <= set(worker))
         [dist] = run.ledger("dist-input")
         self.assertEqual(dist[1:3], (run.sha, run.sha))
         self.assertTrue(dist[3].startswith("worker-notice-sources="))
         self.assertIn(f"LEGION_REVISION={run.sha}", dist)
-        self.assertIn("LEGION_CONTRACT_ORDER=v1:fixture", dist)
-        self.assertTrue({"PI_ENVOY_VERSION=33.4.5", "PI_LEGION_VERSION=44.5.6", "PI_DISPATCH_VERSION=77.8.9"} <= set(dist))
+        self.assertIn("PI_DISPATCH_VERSION=77.8.9", dist)
         self.assertEqual(run.ledger("dist-archive"), [("dist-archive", run.sha, run.sha, "11.2.3")])
         rows = run.ledger()
         dist_tag = f"{DIST_IMAGE}:11.2.3"

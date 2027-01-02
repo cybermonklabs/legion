@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -48,7 +47,7 @@ func newStopFanoutBoard(t *testing.T) *stopFanoutBoard {
 	for _, project := range []string{stopRootProject, testpg.Project} {
 		dispatchCall(t, d.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": project}, nil)
 	}
-	return &stopFanoutBoard{t: t, d: d, client: dispatch.New(d.base, api.DaemonAPIVersion(), dispatch.BearerTransport(d.token, nil))}
+	return &stopFanoutBoard{t: t, d: d, client: dispatch.New(d.base, dispatch.BearerTransport(d.token, nil))}
 }
 
 // issue makes an issue as a person, in project, beneath parent, at status.

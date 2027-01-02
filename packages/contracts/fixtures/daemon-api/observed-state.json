@@ -66,10 +66,6 @@
           "token_expiry_seconds": 1800,
           "exchange_audience": "fixture-exchange-audience"
         },
-        "plugins": {
-          "pi_legion": "10.4.0",
-          "pi_envoy": "https://[a URL with credentials]/pi-envoy-10.4.0.tgz"
-        },
         "setup": [
           "/bin/sh",
           "-c",

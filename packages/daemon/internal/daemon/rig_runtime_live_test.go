@@ -30,7 +30,6 @@ import (
 	"github.com/sjawhar/envoy/testgo"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testport"
@@ -119,8 +118,6 @@ func rigSecretFiles(stateDir string, spec runtime.SpawnSpec) []runtime.SecretFil
 	}
 	return files
 }
-
-func killGroup(pid int) error { return syscall.Kill(-pid, syscall.SIGKILL) }
 
 type rigRelay struct {
 	address  string
@@ -311,29 +308,6 @@ func relayFrameOf(line []byte) relayFrame {
 	return relayFrame{at: time.Now(), typ: head.Type}
 }
 
-func (r *rigRelay) connsOf(bootToken string) []relayConn {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	var conns []relayConn
-	for _, c := range r.links {
-		if c.rec.bootToken == bootToken {
-			copied := c.rec
-			copied.toShim = slices.Clone(c.rec.toShim)
-			conns = append(conns, copied)
-		}
-	}
-	return conns
-}
-
-func (c relayConn) firstFrame(typ string) (relayFrame, bool) {
-	for _, f := range c.toShim {
-		if f.typ == typ {
-			return f, true
-		}
-	}
-	return relayFrame{}, false
-}
-
 type rigFront struct {
 	url   string
 	proxy *httputil.ReverseProxy
@@ -362,29 +336,7 @@ type rigRoleReset struct {
 	once         sync.Once
 }
 
-func (f *rigFront) resetRoleClaim(t *testing.T, role string) *rigRoleReset {
-	t.Helper()
-	reset := &rigRoleReset{role: role, remaining: 2, first: make(chan rigFrontRefusal, 1), release: make(chan struct{})}
-	t.Cleanup(reset.resume)
-	f.mu.Lock()
-	f.roleReset = reset
-	f.mu.Unlock()
-	return reset
-}
-
 func (r *rigRoleReset) resume() { r.once.Do(func() { close(r.release) }) }
-
-func (f *rigFront) resetCount(r *rigRoleReset) int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return r.closed
-}
-
-func (f *rigFront) conditionalClaims(r *rigRoleReset) []rigFrontRefusal {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(r.conditionals)
-}
 
 func newRigFront(t *testing.T, listenerURL string) *rigFront {
 	t.Helper()
@@ -485,34 +437,6 @@ func (f *rigFront) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	f.proxy.ServeHTTP(w, req)
 }
 
-func (f *rigFront) blockRegistrations(session string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.blocked[session] = true
-}
-
-func (f *rigFront) unblock(session string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	delete(f.blocked, session)
-}
-
-func (f *rigFront) blockRole(role claim.Token) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.blockedRoles[string(role)] = make(chan struct{})
-	delete(f.roleSeen, string(role))
-}
-
-func (f *rigFront) unblockRole(role claim.Token) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if held := f.blockedRoles[string(role)]; held != nil {
-		delete(f.blockedRoles, string(role))
-		close(held)
-	}
-}
-
 func (f *rigFront) unblockAllRoles() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -538,80 +462,4 @@ func (f *rigFront) refusals(session string) []rigFrontRefusal {
 		}
 	}
 	return out
-}
-
-//nolint:paralleltest // startRig restores the process environment for the live proof.
-func TestRoleClaimSurvivesLostAnswers(t *testing.T) {
-	r := startRig(t, rigOptions{script: "scripts/e2e/lib/live-rig.sh", model: rigModelStandin, headListener: true})
-	key := r.cfg.Project + "-1"
-	token := r.token(key, claim.RoleImplementer)
-	r.seed(rigSeed{issue: key, phase: phase.Implementing, role: claim.RoleImplementer, task: rigSmokeTask})
-	reset := r.front.resetRoleClaim(t, string(token))
-	r.boot()
-
-	var first rigFrontRefusal
-	select {
-	case first = <-reset.first:
-	case <-time.After(paneReady):
-		t.Fatal("the worker did not send its first role claim")
-	}
-	if first.session == "" {
-		t.Fatal("the first role claim named no session")
-	}
-	pane := r.rt.current(token)
-	if pane == nil || !pane.running() {
-		t.Fatal("the worker's first process was not running when its role claim arrived")
-	}
-	ompPID := rigChildRunning(pane.pid, r.omp)
-	if ompPID == 0 {
-		t.Fatalf("the worker shim %d had no live Oh My Pi child", pane.pid)
-	}
-	shimStart, shimRunning, shimErr := startTicks(pane.pid)
-	ompStart, ompRunning, ompErr := startTicks(ompPID)
-	if shimErr != nil || ompErr != nil || !shimRunning || !ompRunning {
-		t.Fatalf("read the worker processes: shim=%d running=%v err=%v, omp=%d running=%v err=%v", pane.pid, shimRunning, shimErr, ompPID, ompRunning, ompErr)
-	}
-	reset.resume()
-
-	var holder, state string
-	var roleErr error
-	observed := testwait.Holds(time.Minute, 250*time.Millisecond, func() bool {
-		if !pane.running() {
-			return true
-		}
-		holder, state, roleErr = r.roleHolder(token)
-		return roleErr == nil && holder == first.session
-	})
-	if !observed || !pane.running() {
-		out, _ := os.ReadFile(pane.log)
-		t.Fatalf("the original worker did not keep its process and claim its role: observed=%v running=%v resets=%d holder=%q state=%q err=%v\n%s",
-			observed, pane.running(), r.front.resetCount(reset), holder, state, roleErr, out)
-	}
-	held := r.claim(token)
-	if held.Session != first.session {
-		t.Fatalf("registered claim session %q differs from role request session %q", held.Session, first.session)
-	}
-	if _, found, err := r.sessionRow(first.session); err != nil || !found {
-		t.Fatalf("session %s was not registered with the listener: found=%v err=%v", first.session, found, err)
-	}
-	if current := r.rt.current(token); current != pane || current.pid != pane.pid {
-		t.Fatalf("the daemon replaced the original worker after the lost answers")
-	}
-	newShimStart, shimRunning, shimErr := startTicks(pane.pid)
-	newOmpStart, ompRunning, ompErr := startTicks(ompPID)
-	if shimErr != nil || ompErr != nil || !shimRunning || !ompRunning || newShimStart != shimStart || newOmpStart != ompStart || rigChildRunning(pane.pid, r.omp) != ompPID {
-		t.Fatalf("the worker process changed: shim %d running=%v err=%v, omp %d running=%v err=%v", pane.pid, shimRunning, shimErr, ompPID, ompRunning, ompErr)
-	}
-	refusals := r.front.refusals(first.session)
-	if len(refusals) != 2 || refusals[0].path != "/v1/roles/set" || (refusals[1].path != "/v1/roles/set" && refusals[1].path != "/v1/roles/set-if-holder") {
-		t.Fatalf("the front reset %v for %s, want the first two role-set attempts", refusals, first.session)
-	}
-	if got := r.front.resetCount(reset); got != 2 {
-		t.Fatalf("the front closed %d role-set connections, want two", got)
-	}
-	conditionals := r.front.conditionalClaims(reset)
-	if len(conditionals) == 0 || conditionals[0].session != first.session {
-		t.Fatalf("conditional claims %v did not include the original session %s", conditionals, first.session)
-	}
-	t.Logf("session %s held %s after two lost answers; shim %d and Oh My Pi %d remained running", first.session, token, pane.pid, ompPID)
 }

@@ -37,20 +37,6 @@ func (r *subArchitectRuntime) Resume(ctx context.Context, prev *runtime.Locator,
 	return r.Runtime.Resume(ctx, prev, spec)
 }
 
-func (r *subArchitectRuntime) refuseResumes(token claim.Token, err error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.refusals[token] = &resumeRefusal{err: err, armed: true}
-}
-
-func (r *subArchitectRuntime) allowResumes(token claim.Token) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if refusal := r.refusals[token]; refusal != nil {
-		refusal.armed = false
-	}
-}
-
 func (r *subArchitectRuntime) refused(token claim.Token) int {
 	r.mu.Lock()
 	defer r.mu.Unlock()

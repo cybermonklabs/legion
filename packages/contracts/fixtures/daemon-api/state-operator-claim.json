@@ -78,7 +78,6 @@
             "pane": "%1"
           }
         },
-        "pluginContract": 0,
         "updateState": "none",
         "launchProfile": "legacy"
       },
@@ -99,7 +98,6 @@
                 "pane": "%1"
               }
             },
-            "pluginContract": 0,
             "updateState": "none",
             "launchProfile": "legacy"
           }
@@ -110,7 +108,6 @@
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
   "wakesWaiting": [],
-  "claimsToRefresh": 0,
   "capabilities": [
     {
       "name": "subagents",
@@ -165,7 +162,7 @@
     {
       "name": "dispatch-envoy-tools",
       "status": "unchecked",
-      "detail": "no session has reported yet (dispatch://LEGION-663): reaches Dispatch through the `dispatch` command and Envoy through the pi-envoy tools"
+      "detail": "no session has reported yet (dispatch://LEGION-663): reaches Dispatch through the `dispatch` command and Envoy through its Envoy tools"
     },
     {
       "name": "github",

@@ -70,7 +70,6 @@ bun_test(
         "fixtures/envoy-native/*.json",
         "fixtures/historical-tree/*.json",
         "fixtures/launcher/*.json",
-        "testdata/entry-fixture-examples/**",
         "schemas/daemon-state/*.schema.json",
     ]) + [
         "fixtures/dispatch-events/check-state-changed.json",
@@ -83,6 +82,7 @@ bun_test(
         "scripts/openapi-files.ts",
         ":srcs",
         "//packages/daemon/internal/intake:reads_contracts",
+        "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",
         "//packages/envoy/internal/contracts:reads_contracts",
         "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
         "//packages/envoy/internal/dispatch/text:reads_contracts",
@@ -158,7 +158,10 @@ bun_build(
     srcs = [":srcs"],
     out_dir = "dist",
     script = "build",
-    visibility = ["//packages/dispatch:__pkg__"],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy-client:__pkg__",
+    ],
 )
 
 bun_script_test(
@@ -177,6 +180,7 @@ bun_script_test(
         "scripts/dispatch-frame-corpus.ts",
         "scripts/gen-envelope.ts",
         ":srcs",
+        "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",
     ] + _GO_READS,
     script = "check:go",
     tags = ["x86_64"],
@@ -223,7 +227,7 @@ genrule(
 
 filegroup(
     name = "daemon_api_fixtures",
-    srcs = glob(["fixtures/daemon-api/**"]),
+    srcs = glob(["fixtures/daemon-api/**"]) + ["//packages/daemon/internal/api:version.go"],
     visibility = ["//visibility:public"],
 )
 
@@ -236,13 +240,7 @@ filegroup(
 filegroup(
     name = "reads_claude_envoy",
     srcs = [
-        "fixtures/claude-pane/argv.json",
         "fixtures/claude-pane/moved-sources.ndjson",
-        "fixtures/codex-phase/hook-context.json",
-        "fixtures/codex-phase/observed-wait-7",
-        "fixtures/codex-phase/relay-consumption.json",
-        "fixtures/codex-phase/relay-consumption-zero.json",
-        "fixtures/codex-phase/wait-declaration-sequence",
         "fixtures/command-reply-outcomes.json",
         "fixtures/envelope-without-role.json",
         "fixtures/session-grant.json",
@@ -311,6 +309,7 @@ filegroup(
         "fixtures/github-named-only-follow.json",
         "fixtures/launcher/lines.json",
         "fixtures/native-session-grant.json",
+        "fixtures/no_route_answers.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/relayed-per-session-form-frames.json",
         "fixtures/session-grant.json",
@@ -542,18 +541,6 @@ filegroup(
 
 # keep
 exports_files(
-    [
-        "fixtures/codex-phase/hook-context.json",
-        "fixtures/codex-phase/observed-wait-7",
-        "fixtures/codex-phase/relay-consumption.json",
-        "fixtures/codex-phase/relay-consumption-zero.json",
-        "fixtures/codex-phase/wait-declaration-sequence",
-    ],
-    visibility = ["//packages/daemon/internal/codexbridge:__pkg__"],
-)
-
-# keep
-exports_files(
     ["fixtures/dispatch-event-body.json"],
     visibility = ["//packages/envoy/internal/dispatch/model:__pkg__"],
 )
@@ -738,11 +725,34 @@ exports_files(
 # keep
 exports_files(
     [
-        "fixtures/daemon-api/plan-rating-cases.json",
         "fixtures/dispatch-frame-verdicts.json",
     ],
     visibility = [
         "//packages/envoy/internal/contracts:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "fixtures/base-dispatch-frame-schema.json.txt",
+    ],
+    visibility = [
+        "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/dispatch/releaseonepin:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
+    name = "release_one_no_route_answers",
+    srcs = glob(
+        ["fixtures/no_route_answers.json"],
+        allow_empty = True,
+    ),
+    visibility = [
+        "//packages/daemon/internal/answerloop:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )
 
@@ -809,7 +819,6 @@ exports_files(
     [
         "fixtures/daemon-api/observed-state.json",
         "fixtures/daemon-api/state-events.json",
-        "fixtures/daemon-api/state-narrowed-repositories.json",
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/legion:__pkg__",
@@ -914,6 +923,7 @@ filegroup(
     ),
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/envoy-client:__pkg__",
     ],
 )
 
@@ -934,15 +944,6 @@ filegroup(
     srcs = glob(["fixtures/classification/**"]),
     visibility = [
         "//packages/daemon/internal/classify:__pkg__",
-    ],
-)
-
-# keep
-filegroup(
-    name = "files_fixtures_daemon_api_all",
-    srcs = glob(["fixtures/daemon-api/**"]),
-    visibility = [
-        "//packages/daemon/internal/api:__pkg__",
     ],
 )
 
@@ -1069,15 +1070,6 @@ filegroup(
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/outbox:__pkg__",
-    ],
-)
-
-# keep
-filegroup(
-    name = "files_testdata_entry_fixture_examples_any",
-    srcs = glob(["testdata/entry-fixture-examples/*"]),
-    visibility = [
-        "//packages/daemon/internal/api:__pkg__",
     ],
 )
 

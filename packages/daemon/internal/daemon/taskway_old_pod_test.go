@@ -448,7 +448,7 @@ func TestLostKeyedConfirmationRetainsTheOriginalProcessForRetirement(t *testing.
 	defer server.Close()
 	r := newOldPodRigWithRegistrar(t, onClaudeCode, testWorkerRegistrar(t, server), nil)
 	worker, expectedKey := r.startConvertedTaskWorker(func() {
-		if err := r.machine.StartTaskProcess(t.Context(), "", false, supervise.EndsWithIssue, nil); err != nil {
+		if err := r.machine.StartTaskProcess(t.Context(), "", "", false, supervise.EndsWithIssue, nil); err != nil {
 			t.Fatal(err)
 		}
 	})
@@ -494,7 +494,7 @@ func TestAWorkerLearnsTheBranchOfEachTaskThatItTakesByItsKey(t *testing.T) {
 			defer server.Close()
 			r := newOldPodRigWithRegistrar(t, onClaudeCode, testWorkerRegistrar(t, server), nil)
 			worker, expectedKey := r.startConvertedTaskWorker(func() {
-				if err := r.machine.StartTaskProcess(t.Context(), "", false, supervise.EndsWithIssue, nil); err != nil {
+				if err := r.machine.StartTaskProcess(t.Context(), "", "", false, supervise.EndsWithIssue, nil); err != nil {
 					t.Fatal(err)
 				}
 			})

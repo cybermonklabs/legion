@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -151,7 +150,7 @@ func TestTaskImportKeepsOnlyExactPositiveAncestry(t *testing.T) {
 				}
 			}))
 			t.Cleanup(dispatchServer.Close)
-			w := workflowRuntime{pool: st.Pool(), dispatch: dispatch.New(dispatchServer.URL, api.DaemonAPIVersion(), nil),
+			w := workflowRuntime{pool: st.Pool(), dispatch: dispatch.New(dispatchServer.URL, nil),
 				engine: new(workflow.Engine)}
 			err = w.prepareTaskWorkflow(t.Context(), ancestryImportIssue)
 			sent, checked, readbacks := observed()

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Envelope } from "@legion/contracts";
 import { renderInbound } from "../delivery";
-import { marksOf, personInputUuid } from "./card-correlation";
+import { marksOf } from "./card-correlation";
 import { frameIdentity } from "./frame-identity";
 import { decideDelivery, type HandledIdentity } from "./identity";
 import { computeLegacyTakeover, identityFromCard } from "./legacy-takeover";
@@ -576,24 +576,6 @@ test("the marks and input UUIDs that a shipped build stored keep their form", ()
   ];
   for (const [fields, marks] of cards)
     expect(marksOf(arrives(fields).identity, "secret-a").join(" ")).toBe(marks);
-
-  const inputs: readonly [Fields, words: string, card: string][] = [
-    [
-      personPost(null, "post-1"),
-      "2b7e13f5-59d6-833f-a028-dca49a18000c",
-      "4b2b96a4-c7fd-8771-92dc-62ac0aca4349",
-    ],
-    [
-      personPost("2026-12-27T12:01:00Z", "post-2"),
-      "c7d8334f-7fc8-8304-85f5-0d2642e4511a",
-      "7cc62fd2-2f86-8a4d-bbec-ded153fda79c",
-    ],
-    [mention(), "2000e37b-e40a-8ff4-83c8-68c2d6869c41", "300b24e4-c90d-85b8-b47a-c81bc4eff4aa"],
-  ];
-  for (const [fields, words, card] of inputs) {
-    const { identity } = arrives(fields);
-    expect([personInputUuid(identity), personInputUuid(identity, "card")]).toEqual([words, card]);
-  }
 });
 
 test.each([

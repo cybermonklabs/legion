@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolecaller"
+	"github.com/sjawhar/envoy/topology"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -277,8 +278,12 @@ func (r *realServiceRig) daemonCalls(t *testing.T, verb string) (heard func() []
 
 func (r *realServiceRig) wantStored(t *testing.T, when, text string, listener, mailbox int) {
 	t.Helper()
-	if l, m := r.stored(t, text), r.storedIn(t, native.RoleMailboxStream, text); l != listener || m != mailbox {
-		t.Fatalf("%s the listener's stream holds the message %d times and the role mailboxes %d times, want %d and %d", when, l, m, listener, mailbox)
+	inMailboxes := 0
+	for n := range topology.RoleMailStreams {
+		inMailboxes += r.storedIn(t, n.Name(), text)
+	}
+	if l := r.stored(t, text); l != listener || inMailboxes != mailbox {
+		t.Fatalf("%s the listener's stream holds the message %d times and the role mailboxes %d times, want %d and %d", when, l, inMailboxes, listener, mailbox)
 	}
 }
 
@@ -302,7 +307,7 @@ func TestAMessageSentAgainTheOtherWayReachesItsHolderOnce(t *testing.T) {
 		Kubernetes: &config.Kubernetes{AgentSecrets: &config.AgentSecretsConfig{ExchangeAudience: "https://broker.example"}}}}
 	getenv := getenvOf(map[string]string{cipherclient.BrokerURLVar: broker.URL, cipherclient.IdentityVar: cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar: tokenFile(t, broker.MintSubjectToken(t, ciphertest.DaemonExchangeAccount, "the-daemons-pod"))})
-	settled, err := settleCredentials(t.Context(), cfg, "", "", contractDeclarationEvery, getenv, quietLogger())
+	settled, err := settleCredentials(t.Context(), cfg, "", "", getenv, quietLogger())
 	if err != nil {
 		t.Fatalf("settle the credentials of a daemon with a broker token: %v", err)
 	}

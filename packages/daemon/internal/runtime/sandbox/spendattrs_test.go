@@ -54,7 +54,7 @@ func TestTheImageProbeIsToldTheOperatorsSpendAttributesAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	var carried []string
-	for _, entry := range r.probeManifest(probeSandboxName, ImageProbe{Contract: 3}, time.Now()).Spec.PodTemplate.Spec.Containers[0].Env {
+	for _, entry := range r.probeManifest(probeSandboxName, ImageProbe{}, time.Now()).Spec.PodTemplate.Spec.Containers[0].Env {
 		if entry.Name == runtime.SpendAttributesVariable {
 			carried = append(carried, entry.Value)
 		}

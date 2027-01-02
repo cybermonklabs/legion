@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `daemon-release-gate.sh --clients` judges a worker image by the commit that its `legion version`
+  names. Before, it also read the two Envoy plugins in the image and the plugin version that a
+  project's daemon installs, which a worker image no longer has.
+time: 2027-01-02T05:41:36Z
+custom:
+  Issue: INFRA-8609

@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -64,7 +63,7 @@ func TestABootThatRunsAgainCountsNothingAgain(t *testing.T) {
 	t.Cleanup(board.Close)
 	prepare := func() store.TaskWorkflowImportStage {
 		t.Helper()
-		w := workflowRuntime{pool: pool, dispatch: dispatch.New(board.URL, api.DaemonAPIVersion(), nil), outbox: &outbox{},
+		w := workflowRuntime{pool: pool, dispatch: dispatch.New(board.URL, nil), outbox: &outbox{},
 			engine: new(workflow.Engine), dispatchProject: "LEGION"}
 		if err := w.prepareTaskWorkflow(t.Context(), predecessorRunIssue); err != nil {
 			t.Fatalf("prepare predecessor import: %v", err)

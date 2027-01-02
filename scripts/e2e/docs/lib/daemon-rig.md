@@ -1,6 +1,4 @@
 # lib/daemon-rig.sh
 
-`daemon_rig_plugin ROOT HOME_DIR OMP_PATH TOKEN_PATH PROJECT CONTRACT` prepares the plugin-gate stand-in and operator token for a real daemon process proof that launches no agents.
-It reads the plugin manifests from `ROOT`.
-The caller passes the daemon contract for the binary it boots, so the rig can run without the checkout's contract script.
+`daemon_rig_omp HOME_DIR OMP_PATH TOKEN_PATH PROJECT` writes an operator token and an Oh My Pi that answers the daemon's boot gate, for a proof that runs a real daemon and launches no agents.
 The caller selects `HOME` and `LEGION_OMP_PATH` when it starts the daemon.

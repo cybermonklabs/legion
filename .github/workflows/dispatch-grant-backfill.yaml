@@ -323,11 +323,6 @@ jobs:
           persist-credentials: false
       - name: Read main history for release planning
         run: git fetch --quiet --no-tags --unshallow --filter=blob:none origin +refs/heads/main:refs/remotes/origin/main
-      - name: Read the contract entries' merge order
-        id: contract_order
-        run: |
-          stamp=$(bash scripts/daemon-contract-order.sh --stamp HEAD)
-          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
       - uses: ./.github/actions/install-changie
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -342,7 +337,6 @@ jobs:
         id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-          CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
         run: |
           test "$GITHUB_EVENT_NAME" = push
           test "$GITHUB_REF" = refs/heads/main
@@ -382,7 +376,6 @@ jobs:
           plan_family claude_code_dispatch claude-code-dispatch-v packages/claude-code-dispatch
           plan_family codex_dispatch codex-dispatch-v plugins/codex-dispatch
           record_plan envoy_infra env RUNNER_TEMP="$notes/envoy_infra" .github/scripts/release-plan-envoy-infra.sh
-          plans=$(jq -c --arg order "$CONTRACT_ORDER" '. + {contract_order: $order}' <<< "$plans")
           printf 'plan=%s\n' "$plans" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.plan.outputs.legion_notes == 'true'
@@ -530,9 +523,9 @@ jobs:
             fi
           done
           plan=$(jq -c '
-            .legion_embed_ready = ([.pi_envoy, .pi_legion, .pi_dispatch, .claude_envoy] |
-              all((.state == "reserved" or .state == "skipped") and
-                (.resolved_version | type == "string" and length > 0))) |
+            .legion_embed_ready = (.pi_dispatch |
+              (.state == "reserved" or .state == "skipped") and
+                (.resolved_version | type == "string" and length > 0)) |
             .worker_any_reserved = ((.legion.state == "reserved" and .legion_embed_ready) or
               ([.pi_envoy.state, .pi_legion.state, .pi_dispatch.state, .claude_envoy.state, .codex_envoy.state,
                 .pi_cipher.state, .claude_code_cipher.state, .codex_cipher.state,

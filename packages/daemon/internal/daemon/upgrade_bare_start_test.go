@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -54,7 +53,7 @@ func TestAnUpgradesBareStartAndTheBootsStartOfOneClaimLaunchItOnce(t *testing.T)
 				Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U"}
 			held := supervise.Claim{Token: architect, Project: "legion", Tree: key, Issue: key, Role: claim.RoleArchitect,
 				Generation: 1, ServingGeneration: 1, State: supervise.StateQueued, ProjectReleaseStopped: true,
-				PluginContract: api.DaemonAPIVersion(), Session: "ses_architect", SessionFile: filepath.Join(t.TempDir(), "architect.jsonl")}
+				Session: "ses_architect", SessionFile: filepath.Join(t.TempDir(), "architect.jsonl")}
 			records := record.NewStore()
 			bare, err := record.NewOutboxRow(key, record.SuperviseRequest{Op: "start", Tree: key, Role: claim.RoleArchitect, Generation: 1}, time.Now().UTC())
 			if err != nil {
@@ -77,11 +76,9 @@ func TestAnUpgradesBareStartAndTheBootsStartOfOneClaimLaunchItOnce(t *testing.T)
 			sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 			sup.deps = supervise.Deps{
 				Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
-				Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-				Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-				PluginContract: api.DaemonAPIVersion(),
-				RefreshGate:    supervise.NewRefreshGate(0),
-				Worker:         func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+				Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+				Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+				Worker:   func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 			}
 			t.Cleanup(sup.stop)
 			stored, err := sup.LiveClaims(ctx)
@@ -110,7 +107,7 @@ func TestAnUpgradesBareStartAndTheBootsStartOfOneClaimLaunchItOnce(t *testing.T)
 
 			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, trees: st,
 				tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), handlers: []intake.Handler{engine},
-				dispatch:  dispatch.New(board.url, api.DaemonAPIVersion(), nil),
+				dispatch:  dispatch.New(board.url, nil),
 				githubAPI: newBranchGitHub(t, nil, branchExists).url,
 				acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 					return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + key}, nil

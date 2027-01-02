@@ -4,9 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -22,31 +20,17 @@ var promptKinds = [len(promptrefs.Kinds)]promptKind{
 		noun:          "task agent",
 		namedBy:       "dispatched by",
 		consequence:   "a worker that calls one gets a tool result listing the agents it has, and carries on without it",
-		remedy:        "the " + pluginPackage + " and " + envoyPackage + " releases built from this daemon's commit ship every agent Legion's prompts dispatch; install both",
+		remedy:        "the role files built from this daemon's commit hold every agent that Legion's prompts dispatch: give this Oh My Pi those files",
 		discoveryName: "agent discovery",
 	},
 	promptrefs.Skills: {
 		noun:        "skill",
 		namedBy:     "loaded by",
 		consequence: "a worker told to load one reads `Unknown skill` and carries on without it",
-		remedy: "the " + pluginPackage + " and " + envoyPackage + " releases built from this daemon's commit ship every skill Legion's prompts load; install both, " +
+		remedy: "the role files built from this daemon's commit hold every skill that Legion's prompts load: give this Oh My Pi those files, " +
 			"and check that the settings this Oh My Pi reads (`disabledExtensions`, `skills`) neither disable nor filter it",
 		discoveryName: "skill discovery",
 	},
-}
-
-func promptReferences(manifest string, skills []string) (promptrefs.Names, error) {
-	names := promptrefs.New()
-	root := filepath.Dir(manifest)
-	for _, dir := range skills {
-		if err := names.Collect(root, filepath.Join(root, dir)); err != nil {
-			return names, fmt.Errorf("pi-legion at %s ships skills in %s, which the gate cannot read: %w", manifest, dir, err)
-		}
-	}
-	if err := names.Collect(root, filepath.Join(root, "agents")); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return names, fmt.Errorf("pi-legion at %s ships agents in agents/, which the gate cannot read: %w", manifest, err)
-	}
-	return names, nil
 }
 
 type promptCheck struct {

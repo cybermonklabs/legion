@@ -436,7 +436,7 @@ func defaultIssueWithOwnerPlan(t *testing.T, group string, answer http.HandlerFu
 	recordOutboxWrites(t, st.Pool())
 	server := httptest.NewServer(answer)
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: records, engine: engine, dispatch: client, dispatchProject: "LEGION", projectID: "legion"}

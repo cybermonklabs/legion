@@ -11,10 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
@@ -60,7 +58,6 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	s.noteBootRounds(claims)
 	sweep := s.beginPodUpdateSweep(now, byIssue)
 	s.forgetLaunchRounds(byIssue)
-	s.reviewRolePods.keepOnly(byIssue)
 	s.forgetBootRounds(byIssue)
 	var replacements []podReplacement
 	for _, issue := range issues {
@@ -138,6 +135,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	case walkOwnsSplitPods:
 		s.log.Info("supervise: the claims of this issue run in two pods; their update round waits for the replacement in flight",
 			"issue", issue)
+		s.endWaitsOnLeftPod(ctx, issue, group)
 		return nil
 	case walkOwnsPodlessRound:
 		return s.podlessRound(ctx, issue, group, openPodRound(group), waiting, clock)
@@ -176,8 +174,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	if open == "" && !drift.reasons.OpensRound() {
 		return nil
 	}
-	holds := s.reviewRolePods.held(issue, pod)
-	began := waitBegan(s.runtime, issue, pod, group, waiting, drift.plans, holds)
+	began := waitBegan(s.runtime, issue, pod, group, waiting, drift.plans)
 	awaited := !began.IsZero() || len(roundPodWaiters(group, round)) > 0
 	if open == "" && !awaited && !slices.Contains(drift.reasons.Kinds(), runtime.DriftRepository) {
 		return nil
@@ -209,7 +206,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		s.log.Info("supervise: the pod update round waits for the replacement repository cache before opening",
 			"issue", issue, "round", round, "pod", pod, "reason", step.cacheWait)
 	case step.held != "":
-		s.logLimitHeldWait(issue, pod, group, waiting, drift.plans, holds, step.held, step.heldSet, clock.now)
+		s.logLimitHeldWait(issue, pod, group, waiting, drift.plans, step.held, step.heldSet, clock.now)
 	case step.opened:
 		s.log.Info(roundOpensLine, "issue", issue, "round", round, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
 	}
@@ -288,7 +285,7 @@ func (s *supervision) forgetBootRounds(byIssue map[string][]supervise.Claim) {
 func (s *supervision) endRoundOverDrainingDrift(issue string, group []supervise.Claim, round, pod string, reasons runtime.DriftReasons) {
 	s.log.Info(roundEndsOverDrainingDriftLine, "issue", issue, "round", round, "pod", pod,
 		"kinds", reasons.Kinds(), "reasons", reasons.String(), "terms", roundReasons(group, round))
-	s.endPodUpdates(issue, group, round)
+	s.endPodUpdates(issue, round)
 }
 
 const restateRoundLine = "supervise: the update round open at the daemon's boot goes on over drift that breaks its pod; its reasons are written again with the marker of a drift that breaks"
@@ -475,8 +472,7 @@ func unfinishedTask(c supervise.Claim, runs *taskwayRuns, ends *taskEnds) bool {
 	if runs.ordered(c.Token, c.Generation) {
 		return runs.unfinishedTask(c, ends)
 	}
-	p := c.Pending
-	return p != nil && p.TaskLaunch != nil && p.Begun() && !ends.ended(*p.TaskLaunch)
+	return false
 }
 
 type roundClock struct {
@@ -804,7 +800,7 @@ func (s *supervision) roundReplaced(ctx context.Context, replace podReplacement,
 	default:
 		s.log.Info(podUpdateReplacedLine, line...)
 	}
-	s.endPodUpdates(issue, members, round)
+	s.endPodUpdates(issue, round)
 	return finish, true
 }
 
@@ -1121,10 +1117,8 @@ func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.Issu
 		return nil, err
 	}
 	reasons = reasons.Union(slotReasons...)
-	plans := s.readPodPlanRoles(ctx, issue, waiting, roles)
+	plans := s.readPodPlanRoles(ctx, issue, waiting)
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting, plans)...)
-	reasons = reasons.Union(reviewCommitsDrift(s.runtime, issue, pod, roles, plans)...)
-	reasons = reasons.Union(sha256ReviewHeadsDrift(s.runtime, issue, pod, group)...)
 	built := roundRepository(group, round)
 	recorded, read := s.recordedLeft(ctx, issue, built)
 	if !read && !reasons.OpensRound() {
@@ -1159,16 +1153,6 @@ func groupRoles(group []supervise.Claim) []claim.Role {
 	roles := make([]claim.Role, 0, len(group))
 	for _, c := range group {
 		roles = append(roles, c.Role)
-	}
-	return roles
-}
-
-func podClaimRoles(group []supervise.Claim) []claim.Role {
-	var roles []claim.Role
-	for _, c := range group {
-		if podLocator(c) != nil {
-			roles = append(roles, c.Role)
-		}
 	}
 	return roles
 }
@@ -1386,7 +1370,7 @@ func (s *supervision) settleBlockedPodRound(ctx context.Context, issue string, g
 	case runtime.IssuePodProcessAvailable:
 		s.log.Info("supervise: ended the blocked update round and kept the pod",
 			"issue", issue, "round", round, "pod", pod, "disk", departure.diskBlocked)
-		s.endPodUpdates(issue, group, round)
+		s.endPodUpdates(issue, round)
 		s.forgetPodUpdateOpening(issue, round)
 	case runtime.IssuePodProcessUnread:
 		s.log.Warn("supervise: the blocked update round stays open until its pod can be read",
@@ -1450,7 +1434,7 @@ func (s *supervision) endRoundWhosePodWent(ctx context.Context, issue string, gr
 		over = "supervise: the pod of the update round is still present but unavailable; its round is over"
 	}
 	s.log.Info(over, attrs...)
-	s.endPodUpdates(issue, group, round)
+	s.endPodUpdates(issue, round)
 }
 
 const (
@@ -1543,6 +1527,7 @@ func (s *supervision) endRoundOverAGonePod(ctx context.Context, issue string, gr
 	if round == "" {
 		s.log.Info("supervise: the pod this issue's claims record is not there, and no update round is open over it; nothing is decided of this issue",
 			"issue", issue, "pod", pod)
+		s.endWaitsOnLeftPod(ctx, issue, group)
 		return
 	}
 	s.endRoundWhosePodWent(ctx, issue, s.noticeGroup(group), round, pod, podNotThereOverLine, podDeparture{})
@@ -1628,16 +1613,51 @@ func (s *supervision) openPodUpdate(ctx context.Context, issue string, group []s
 	return reached
 }
 
-func (s *supervision) endPodUpdates(issue string, group []supervise.Claim, round string) {
+func (s *supervision) endPodUpdates(issue, round string) {
 	s.forgetLaunchRound(issue, round)
 	s.keepEndedRound(issue, round)
-	for _, c := range group {
-		if !memberOf(c, round) {
-			continue
+	for _, m := range s.supervisor.supervised() {
+		if c := m.View().Claim; c.Issue == issue && (memberOf(c, round) || !supervise.IsGone(c.State)) {
+			s.supervisor.post(c.Token, supervise.PodUpdateEnded{Claim: c.Token, Round: round})
 		}
-		s.supervisor.post(c.Token, supervise.PodUpdateEnded{Claim: c.Token, Round: round})
 	}
 }
+
+func (s *supervision) endWaitsOnLeftPod(ctx context.Context, issue string, group []supervise.Claim) {
+	if !slices.ContainsFunc(group, func(c supervise.Claim) bool { return c.Locator == nil && podOf(c.AwaitsPod) != "" }) {
+		return
+	}
+	pods, ok := s.runtime.(runtime.IssuePodReader)
+	if !ok {
+		return
+	}
+	live, read := pods.IssuePod(issue)
+	if !read || live == "" {
+		return
+	}
+	waits := slices.DeleteFunc(slices.Clone(group), func(c supervise.Claim) bool {
+		left := podOf(c.AwaitsPod)
+		return c.Locator != nil || left == "" || left == live || supervise.IsGone(c.State)
+	})
+	over := map[string]bool{}
+	for _, c := range waits {
+		round := supervise.PodRound(podOf(c.AwaitsPod))
+		if memberOf(c, round) && !over[round] {
+			over[round] = true
+			s.endRoundWhosePodWent(ctx, issue, group, round, live, podWentOverLine, podDeparture{})
+		}
+	}
+	for _, c := range waits {
+		left := podOf(c.AwaitsPod)
+		round := supervise.PodRound(left)
+		if _, held := s.supervisor.Machine(c.Token); held && !over[round] {
+			s.log.Info(leftPodWaitEndsLine, "issue", issue, "claim", c.Token, "pod", left, "live", live)
+			s.supervisor.post(c.Token, supervise.PodUpdateEnded{Claim: c.Token, Round: round})
+		}
+	}
+}
+
+const leftPodWaitEndsLine = "supervise: a start of this issue waits for a pod the issue's Sandbox no longer holds; that wait ends as a round's end would end it"
 
 func (s *supervision) keepEndedRound(issue, round string) {
 	s.podUpdateEndedMu.Lock()
@@ -1714,15 +1734,12 @@ func (s *supervision) groupDrift(ctx context.Context, issue string, group []supe
 		return podDrift{reading: podUnread}
 	}
 	reasons = reasons.Union(slotReasons...)
-	claimRoles := podClaimRoles(group)
-	plans := s.readPodPlanRoles(ctx, issue, waiting, claimRoles)
+	plans := s.readPodPlanRoles(ctx, issue, waiting)
 	if err := plans.err(); err != nil && ctx.Err() == nil {
 		s.log.Warn("supervise: read the plan's role of a start that waits on this issue's pod or of a claim on it; this sweep reads no reason that role decides, opens no round over drift that does not break and ends no round found open at the boot, and the next sweep reads the plan again",
 			"issue", issue, "error", err)
 	}
 	reasons = reasons.Union(s.waitingStartDrift(issue, pod, waiting, plans)...)
-	reasons = reasons.Union(reviewCommitsDrift(s.runtime, issue, pod, claimRoles, plans)...)
-	reasons = reasons.Union(sha256ReviewHeadsDrift(s.runtime, issue, pod, group)...)
 	repository, err := podRepository(ctx, s.runtime, slices.Values(group))
 	if err != nil {
 		if ctx.Err() == nil {
@@ -1766,54 +1783,12 @@ func waitReasons(rt runtime.Runtime, issue, pod string, start record.WaitingStar
 		judged, _ := plans.judged(start.Slot, start.Role)
 		reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Slot, judged, start.Role, lack, pod)})
 	}
-	if reason, waits := reviewCommitsLack(rt, issue, pod, start.Role, plans); waits {
-		reasons = append(reasons, reason)
-	}
 	return reasons
-}
-
-func reviewCommitsDrift(rt runtime.Runtime, issue, pod string, roles []claim.Role, plans podPlanRoles) runtime.DriftReasons {
-	var reasons runtime.DriftReasons
-	for _, role := range roles {
-		if reason, waits := reviewCommitsLack(rt, issue, pod, role, plans); waits {
-			reasons = reasons.Union(reason)
-		}
-	}
-	return reasons
-}
-
-func reviewCommitsLack(rt runtime.Runtime, issue, pod string, role claim.Role, plans podPlanRoles) (runtime.DriftReason, bool) {
-	podReviews, ok := rt.(runtime.IssuePodReviewCommits)
-	if !ok || !plans.reviews[role] {
-		return runtime.DriftReason{}, false
-	}
-	live, reason, lacks := podReviews.PodLacksReviewCommits(issue, role)
-	return reason, lacks && live == pod
-}
-
-func sha256ReviewHeadsDrift(rt runtime.Runtime, issue, pod string, group []supervise.Claim) runtime.DriftReasons {
-	var reasons runtime.DriftReasons
-	for _, c := range group {
-		if reason, waits := sha256ReviewHeadLack(rt, issue, pod, c); waits {
-			reasons = reasons.Union(reason)
-		}
-	}
-	return reasons
-}
-
-func sha256ReviewHeadLack(rt runtime.Runtime, issue, pod string, c supervise.Claim) (runtime.DriftReason, bool) {
-	heads, ok := rt.(runtime.IssuePodSHA256ReviewHeads)
-	if !ok || pod == "" || c.Locator != nil || podOf(c.AwaitsPod) != pod || commitid.FormatName(c.ReviewLaunchHead) != commitid.SHA256 {
-		return runtime.DriftReason{}, false
-	}
-	live, reason, lacks := heads.PodLacksSHA256ReviewHeads(issue)
-	return reason, lacks && live == pod
 }
 
 type podPlanRoles struct {
 	planned map[claim.Role]bool
 	unread  map[claim.Role]bool
-	reviews map[claim.Role]bool
 	errs    []error
 }
 
@@ -1828,47 +1803,20 @@ func (p podPlanRoles) err() error {
 	return errors.Join(p.errs...)
 }
 
-func (s *supervision) readPodPlanRoles(ctx context.Context, issue string, waiting []record.WaitingStart, claims []claim.Role) podPlanRoles {
-	plans := podPlanRoles{planned: map[claim.Role]bool{}, unread: map[claim.Role]bool{}, reviews: map[claim.Role]bool{}}
-	podReviews, _ := s.runtime.(runtime.IssuePodReviewCommits)
-	var deployment *stepplan.Deployment
-	read := func(role claim.Role, otherSlot bool) {
-		if _, asked := plans.planned[role]; asked || plans.unread[role] {
-			return
+func (s *supervision) readPodPlanRoles(ctx context.Context, issue string, waiting []record.WaitingStart) podPlanRoles {
+	plans := podPlanRoles{planned: map[claim.Role]bool{}, unread: map[claim.Role]bool{}}
+	for _, w := range waiting {
+		role := w.Role
+		if _, asked := plans.planned[role]; asked || plans.unread[role] || !runtime.OtherSlot(w.Slot, role) {
+			continue
 		}
-		gap := false
-		if podReviews != nil {
-			_, _, gap = podReviews.PodLacksReviewCommits(issue, role)
-		}
-		if !otherSlot && !gap {
-			return
-		}
-		row, found, err := s.planRole.of(ctx, issue, role)
+		_, found, err := s.planRole.of(ctx, issue, role)
 		if err != nil {
 			plans.unread[role] = true
 			plans.errs = append(plans.errs, fmt.Errorf("read whether the plan of %s defines the role %s: %w", issue, role, err))
-			return
+			continue
 		}
 		plans.planned[role] = found
-		if !gap {
-			return
-		}
-		var planned *stepplan.PlanRole
-		if found {
-			defined := row.PlanRole()
-			planned = &defined
-		}
-		if deployment == nil {
-			d := s.cfg.Deployment()
-			deployment = &d
-		}
-		plans.reviews[role] = deployment.ReviewsRecordedHead(role, planned)
-	}
-	for _, w := range waiting {
-		read(w.Role, runtime.OtherSlot(w.Slot, w.Role))
-	}
-	for _, role := range claims {
-		read(role, false)
 	}
 	return plans
 }
@@ -1887,7 +1835,7 @@ func startPodLack(rt any, issue, pod string, slot claim.Agent, role claim.Role, 
 	return runtime.PodLack{}
 }
 
-func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, holds reviewHolds) time.Time {
+func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles) time.Time {
 	var oldest time.Time
 	older := func(at time.Time) {
 		if !at.IsZero() && (oldest.IsZero() || at.Before(oldest)) {
@@ -1900,23 +1848,10 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 		}
 	}
 	for _, c := range group {
-		if c.Locator != nil {
-			if _, waits := reviewCommitsLack(rt, issue, pod, c.Role, plans); waits && podOf(c.Locator) == pod {
-				older(holds[c.Token])
-			}
+		if c.Locator != nil || podOf(c.AwaitsPod) != pod {
 			continue
 		}
-		if podOf(c.AwaitsPod) != pod {
-			continue
-		}
-		waits := startPodLack(rt, issue, pod, c.Slot(), c.Role, podPlanRoles{}).Any()
-		if !waits {
-			_, waits = reviewCommitsLack(rt, issue, pod, c.Role, plans)
-		}
-		if !waits {
-			_, waits = sha256ReviewHeadLack(rt, issue, pod, c)
-		}
-		if waits {
+		if startPodLack(rt, issue, pod, c.Slot(), c.Role, podPlanRoles{}).Any() {
 			older(c.AwaitsPodSince)
 		}
 	}

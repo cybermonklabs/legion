@@ -860,17 +860,6 @@ func TestTheImageProbeRequiresResumeInCWDWheneverARoleRunsOnOhMyPi(t *testing.T)
 	}
 }
 
-func TestTheResumeInCWDThresholdUsesTheTaskBranchImagePin(t *testing.T) {
-	t.Parallel()
-	contracts := sandboxContracts()
-	if want := api.DaemonAPITaskBranchAdoption(); contracts.ResumeInCWD != want {
-		t.Fatalf("resume threshold %d, want %d", contracts.ResumeInCWD, want)
-	}
-	if contracts.ResumeInCWD >= contracts.Floor {
-		t.Fatalf("the resume threshold %d is at or above the floor %d, so no pod alive at rollout below the floor resumes with the flag before its update round", contracts.ResumeInCWD, contracts.Floor)
-	}
-}
-
 func TestKubernetesSetupReachesTheSandboxRuntime(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{Project: "TEST", Projects: map[string]config.Project{"TEST": {}}}

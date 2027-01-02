@@ -15,6 +15,7 @@ import {
   type CodexInboxItem,
   codexInboxDirectory,
   inboxContext,
+  inputDigest,
   noteHookFinished,
   noteHookTake,
   putInbox,
@@ -29,7 +30,6 @@ import {
   writeCodexSessionRecord,
 } from "../src/codex/codex-session-record"
 import {
-  type CodexHandoffSpot,
   type CodexPlaces,
   codexWhereabouts,
   type Whereabouts,
@@ -167,23 +167,28 @@ async function world(scene: Scene, kind: Kind) {
   if (identity === undefined) throw new Error(`${kind} has no identity`)
 
   const queued = new Map<string, QueuedInput[]>()
-  const handoffs: CodexHandoffSpot[] = []
-  const unread = new Set<"queue" | "handoffs">()
-  const readOnce = <Value>(place: "queue" | "handoffs", value: Value): Value => {
-    if (unread.delete(place)) throw new Error(`the ${place} cannot be read`)
-    return value
-  }
+  const unread = new Set<"queue">()
   const adds = { running: new Set<string>(), over: new Set<string>(), refused: new Set<string>() }
   const queue: CodexPlaces["queue"] = {
-    list: async (of) => readOnce("queue", queued.get(of) ?? []),
+    list: async (of) => {
+      if (unread.delete("queue")) throw new Error("the queue cannot be read")
+      return queued.get(of) ?? []
+    },
   }
   const append = async (saved: HostRecord): Promise<void> => {
     expect((await records.append(binding, [saved])).kind).toBe("committed")
   }
   let threadReads = 0
   let beforeHooks = (): void => undefined
+  let looks = 0
+  let beforeSecondLook = (): void => undefined
   const read: CodexHostRecords = {
     ...records,
+    openInputs: async (...args) => {
+      looks += 1
+      if (looks === 2) beforeSecondLook()
+      return await records.openInputs(...args)
+    },
     nameThread: async () => {
       threadReads += 1
       if (threadReads === 2) beforeHooks()
@@ -191,8 +196,6 @@ async function world(scene: Scene, kind: Kind) {
     },
   }
   const stopping = new AbortController()
-  let looks = 0
-  let beforeSecondLook = (): void => undefined
   const places: CodexPlaces = {
     stateDirectory: home,
     records: () => read,
@@ -204,11 +207,6 @@ async function world(scene: Scene, kind: Kind) {
       }
     },
     queue,
-    handoffs: async () => {
-      looks += 1
-      if (looks === 2) beforeSecondLook()
-      return readOnce("handoffs", handoffs)
-    },
     process: () => ({ pid: process.pid }),
     adds: {
       isRunning: (id) => adds.running.has(id),
@@ -228,7 +226,6 @@ async function world(scene: Scene, kind: Kind) {
     clock,
     item,
     identity,
-    handoffs,
     unread,
     adds,
     whereIs: async (asked: HandledIdentity = identity) =>
@@ -257,9 +254,16 @@ async function world(scene: Scene, kind: Kind) {
       if (own === undefined) throw new Error("the item has no identity")
       const { clientId, process: by = { pid: process.pid } } = from
       if (own.person !== undefined) {
-        expect((await records.recordRun(own, of.content, clientId)).kind).toBe("found")
+        expect((await records.recordRun(own, of.content)).kind).toBe("found")
       }
-      const held = await records.recordHeld(own, of.content, thread, by, undefined, clientId)
+      if (clientId !== undefined) {
+        const digest = inputDigest(of.content)
+        const payload = { identity: own, thread, digest, process: by, clientId }
+        const saved = hostRecord(binding, "queued-input", payload, Date.now() - clock.behindMs)
+        await append(saved)
+        return saved.id
+      }
+      const held = await records.recordHeld(own, of.content, thread, by)
       if (held.kind !== "found") throw new Error(`the input was not saved: ${held.kind}`)
       return held.value
     },
@@ -438,7 +442,7 @@ const EVERYWHERE: readonly Row[] = [
     async ({ saves, rollout, item, unread }) => {
       await saves()
       rollout.append(...inputRows(item.content))
-      unread.add("queue").add("handoffs")
+      unread.add("queue")
     },
     "shown",
   ],
@@ -518,18 +522,6 @@ const UNREAD: readonly (readonly [
       await saves()
       queues(Bun.randomUUIDv7("hex", Date.now() - MINUTE + 1_000))
       unread.add("queue")
-      return () => undefined
-    },
-    "not known",
-    "queue",
-  ],
-  [
-    "the managed handoffs",
-    async ({ handoffs, unread, queues, thread }) => {
-      const clientId = Bun.randomUUIDv7()
-      handoffs.push({ clientId, thread, admission: "attempted" })
-      queues(clientId)
-      unread.add("handoffs")
       return () => undefined
     },
     "not known",
@@ -656,56 +648,6 @@ test.each([
     expect(await each.whereIs()).toBe(where)
   },
 )
-
-const HANDOFFS: readonly Row[] = [
-  [
-    "was tried and waits in the queue",
-    ({ handoffs, queues, thread }) => {
-      const clientId = Bun.randomUUIDv7()
-      handoffs.push({ clientId, thread, admission: "attempted" })
-      queues(clientId)
-    },
-    "queue",
-  ],
-  [
-    "was tried and is nowhere",
-    ({ handoffs, thread }) => {
-      handoffs.push({ clientId: Bun.randomUUIDv7(), thread, admission: "attempted" })
-    },
-    "nowhere",
-  ],
-  [
-    "was accepted and is nowhere",
-    ({ handoffs, thread }) => {
-      handoffs.push({ clientId: Bun.randomUUIDv7(), thread, admission: "accepted" })
-    },
-    "nowhere",
-  ],
-  [
-    "was accepted into the turn that goes on",
-    ({ handoffs, thread, rollout }) => {
-      handoffs.push({ clientId: Bun.randomUUIDv7(), thread, admission: "accepted" })
-      rollout.append(turnStarted)
-    },
-    "open turn",
-  ],
-  [
-    "was not tried, whatever its record says",
-    async ({ handoffs, thread, rollout, saves }) => {
-      const clientId = Bun.randomUUIDv7()
-      await saves(undefined, { clientId })
-      handoffs.push({ clientId, thread, admission: "prepared" })
-      rollout.append(turnStarted)
-    },
-    "nowhere",
-  ],
-]
-
-test.each([...HANDOFFS])("a managed handoff that %s", async (_name, make, where) => {
-  const each = await world("the running thread", "a person's message")
-  await make(each)
-  expect(await each.whereIs()).toBe(where)
-})
 
 test.each([...scenes])(
   "%s: an entry belongs to the newest equal message that was saved before it",

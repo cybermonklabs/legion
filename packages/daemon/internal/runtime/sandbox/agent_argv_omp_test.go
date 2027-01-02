@@ -25,12 +25,8 @@ func TestTheAgentArgvImportsTheRepositorysExtensionsHooksAndCommands(t *testing.
 	t.Parallel()
 	omp := testbin.OMP(t)
 	dir := testtmp.Without(t, "", "?\\")
-	envoy, plugin, repo, home := filepath.Join(dir, "envoy"), filepath.Join(dir, "plugin"), filepath.Join(dir, "repo"), filepath.Join(dir, "home")
+	repo, home := filepath.Join(dir, "repo"), filepath.Join(dir, "home")
 	for path, content := range map[string]string{
-		filepath.Join(envoy, "package.json"):                              `{"name":"envoy-test-plugin","version":"0.0.1","omp":{"extensions":["extension.js"]}}`,
-		filepath.Join(envoy, "extension.js"):                              importMarker("envoy"),
-		filepath.Join(plugin, "package.json"):                             `{"name":"legion-test-plugin","version":"0.0.1","omp":{"extensions":["extension.js"]}}`,
-		filepath.Join(plugin, "extension.js"):                             importMarker("plugin"),
 		filepath.Join(repo, ".omp", "extensions", "repository.ts"):        importMarker("extension"),
 		filepath.Join(repo, ".omp", "hooks", "pre", "repository.ts"):      importMarker("hook"),
 		filepath.Join(repo, ".omp", "commands", "repository", "index.ts"): importMarker("command"),
@@ -60,13 +56,6 @@ func TestTheAgentArgvImportsTheRepositorysExtensionsHooksAndCommands(t *testing.
 	environ := []string{"HOME=" + home, "OMP_PROFILE=legion", "PATH=/usr/local/bin:/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED=true"}
 
 	pod := withPromptFile(t, launch{}.agentArgv([]string{omp}), "The test's system prompt.")
-	for _, root := range []struct{ image, test string }{{envoyPlugin, envoy}, {legionPlugin, plugin}} {
-		at := slices.Index(pod, root.image)
-		if at < 0 {
-			t.Fatalf("agentArgv %q names no %s", pod, root.image)
-		}
-		pod[at] = root.test
-	}
 
 	marks := t.TempDir()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -88,7 +77,7 @@ func TestTheAgentArgvImportsTheRepositorysExtensionsHooksAndCommands(t *testing.
 		imported = append(imported, entry.Name())
 	}
 	slices.Sort(imported)
-	if want := []string{"command", "envoy", "extension", "hook", "plugin"}; !slices.Equal(imported, want) {
+	if want := []string{"command", "extension", "hook"}; !slices.Equal(imported, want) {
 		t.Errorf("omp %s imported %q, want %q", strings.Join(pod[1:], " "), imported, want)
 	}
 }

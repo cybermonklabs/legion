@@ -45,9 +45,6 @@ interface Given {
 
 function endOf(shown: Shown) {
   if (typeof shown !== "object") return undefined
-  if ("outcome" in shown) {
-    throw new Error(`the session gave this message back: ${shown.reason}`)
-  }
   if ("settlement" in shown) return shown.settlement
   return "end" in shown ? shown.end : undefined
 }
@@ -216,6 +213,7 @@ function createClaudeMailHarness(
       )
     },
     knowsHandOver: (identity) => openCard(identity) !== undefined,
+    isUnread: (line) => runtime.isUnread(line),
     async mayHaveSeen(identity) {
       if (runtime.mayBeRepeat(identity)) return true
       const take = openTake(await runtime.read(), identity, runtime.now())

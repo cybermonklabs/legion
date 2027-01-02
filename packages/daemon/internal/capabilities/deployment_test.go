@@ -131,7 +131,7 @@ func TestLiveRowsAreUncheckedUntilASessionReports(t *testing.T) {
 		WebSearch:            "no session has reported yet (dispatch://LEGION-663): searches the web through the web-search tool",
 		MCP:                  "no session has reported yet (dispatch://LEGION-663): reaches the MCP servers the deployment configures",
 		RepositoryExtensions: "no session has reported yet (dispatch://LEGION-629): loads the Oh My Pi extensions the repository it works carries",
-		DispatchEnvoyTools:   "no session has reported yet (dispatch://LEGION-663): reaches Dispatch through the `dispatch` command and Envoy through the pi-envoy tools",
+		DispatchEnvoyTools:   "no session has reported yet (dispatch://LEGION-663): reaches Dispatch through the `dispatch` command and Envoy through its Envoy tools",
 		GitHub:               "no session has reported yet (dispatch://LEGION-631): reads and writes GitHub through its plain `gh` and `git` on its role's App token file",
 	} {
 		if got := report[name]; got.Status != StatusUnchecked || got.Detail != want {
@@ -336,8 +336,8 @@ func TestDeploymentRowsArePresentDecidedOrOpen(t *testing.T) {
 		{"fallback off", Deployment{Runtime: "kubernetes", ModelFallback: bootprobe.ModelFallbackOff}, ModelFallback, StatusOpen, "retry.modelFallback is false under the pod's Oh My Pi settings (read by the probe)"},
 		{"fallback unread", Deployment{Runtime: "kubernetes"}, ModelFallback, StatusOpen, "not read: no probe has reported retry.modelFallback"},
 		{"fallback probe could not read it", Deployment{Runtime: "kubernetes", ModelFallback: bootprobe.ModelFallbackUnread}, ModelFallback, StatusOpen, "not read: the probe could not read retry.modelFallback under the pod's Oh My Pi settings (the probe pod's log says why)"},
-		{"fallback off on the host", Deployment{Runtime: "tmux", ModelFallback: bootprobe.ModelFallbackOff}, ModelFallback, StatusOpen, "retry.modelFallback is false under the host's Oh My Pi settings (read by the plugin gate)"},
-		{"fallback unread on the host", Deployment{Runtime: "tmux"}, ModelFallback, StatusOpen, "not read: the plugin gate could not read retry.modelFallback"},
+		{"fallback off on the host", Deployment{Runtime: "tmux", ModelFallback: bootprobe.ModelFallbackOff}, ModelFallback, StatusOpen, "retry.modelFallback is false under the host's Oh My Pi settings (read by the boot gate)"},
+		{"fallback unread on the host", Deployment{Runtime: "tmux"}, ModelFallback, StatusOpen, "not read: the boot gate could not read retry.modelFallback"},
 		{"a decided fallback gap", Deployment{Runtime: "kubernetes", ModelFallback: bootprobe.ModelFallbackOff, Decided: decided}, ModelFallback, StatusDecided, "retry.modelFallback is false under the pod's Oh My Pi settings (read by the probe)"},
 
 		{"tmux sets no limits", Deployment{Runtime: "tmux"}, ResourceLimits, StatusOpen, "the tmux runtime sets no requests or limits on a pane"},

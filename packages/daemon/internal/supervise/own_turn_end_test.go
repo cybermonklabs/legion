@@ -262,60 +262,36 @@ func TestATurnEndTheShimSendsAgainIsTakenOnceAndAcknowledgedEachTime(t *testing.
 	}
 }
 
-func TestTheFirstTurnEndOfAFreshShimEndsItsTurnAfterARelaunchTheTurnsOwnEndCaused(t *testing.T) {
-	t.Parallel()
-	h := updateHarness(t, podUpdateContract-2)
+// inATurnOfTheNextRun gives a claim whose run has ended its turn 1, whose process a repoint then
+// replaced, and whose new run is in a turn.
+func inATurnOfTheNextRun(t *testing.T) (h *harness, ran, fresh uint64) {
+	t.Helper()
+	h = newHarness(t)
 	h.reach(StateIdle)
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
-	h.m.deps.PluginContract = podUpdateContract
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-	if h.m.staleRelaunch == nil {
-		t.Fatal("no relaunch waits for the turn's end")
-	}
-	ran := h.generation()
-	h.oweNextTask()
-
+	ran = h.generation()
 	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
-
-	fresh := h.generation()
-	if fresh == ran {
-		t.Fatalf("the claim still runs generation %d, want the relaunch the turn's end caused to raise it", ran)
-	}
-	h.connect()
-	h.must(RequestRegister{Claim: h.token, Generation: fresh, Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: podUpdateContract})
-	h.must(RequestReady{Claim: h.token, Generation: fresh, Session: session})
-	h.must(StreamTurnStart{Claim: h.token})
-	h.wantState(StateWorking)
-
-	h.mustQuiet(StreamTurnEnd{Claim: h.token, Number: 1, Generation: fresh})
-
 	h.wantState(StateIdle)
-}
-
-func TestAFreshRunsTurnEndsAfterAStaleEndOfAnEarlierRunWasTakenUnderThatEarlierRun(t *testing.T) {
-	t.Parallel()
-	h := updateHarness(t, podUpdateContract-2)
-	h.reach(StateIdle)
-	h.must(StreamTurnStart{Claim: h.token})
-	h.wantState(StateWorking)
-	h.m.deps.PluginContract = podUpdateContract
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-	ran := h.generation()
-	h.oweNextTask()
-	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
-	fresh := h.generation()
+	h.observe(runtime.StaleAddress)
+	if fresh = h.generation(); fresh == ran {
+		t.Fatalf("the claim still runs generation %d, want the repoint to raise it", ran)
+	}
 	h.connect()
 	h.must(RequestRegister{Claim: h.token, Generation: fresh, Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: podUpdateContract})
+		CapabilityHash: []byte("capability")})
 	h.must(RequestReady{Claim: h.token, Generation: fresh, Session: session})
-
 	if took := h.m.turnEndTaken; took.generation != ran {
 		t.Fatalf("the end of run %d was taken under run %d, want the run that sent it", ran, took.generation)
 	}
 	h.must(StreamTurnStart{Claim: h.token})
 	h.wantState(StateWorking)
+	return h, ran, fresh
+}
+
+func TestAFreshRunsTurnEndsAfterAStaleEndOfAnEarlierRunWasTakenUnderThatEarlierRun(t *testing.T) {
+	t.Parallel()
+	h, ran, fresh := inATurnOfTheNextRun(t)
 
 	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
 
@@ -325,24 +301,10 @@ func TestAFreshRunsTurnEndsAfterAStaleEndOfAnEarlierRunWasTakenUnderThatEarlierR
 
 	h.wantState(StateIdle)
 }
+
 func TestAnUnseenTurnEndOfARunTheClaimHasLeftEndsNoTurnOfTheRunItRunsNow(t *testing.T) {
 	t.Parallel()
-	h := updateHarness(t, podUpdateContract-2)
-	h.reach(StateIdle)
-	h.must(StreamTurnStart{Claim: h.token})
-	h.wantState(StateWorking)
-	h.m.deps.PluginContract = podUpdateContract
-	h.must(StalePlugin{Claim: h.token, Trigger: "sweep"})
-	ran := h.generation()
-	h.oweNextTask()
-	h.must(StreamTurnEnd{Claim: h.token, Number: 1, Generation: ran})
-	fresh := h.generation()
-	h.connect()
-	h.must(RequestRegister{Claim: h.token, Generation: fresh, Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: podUpdateContract})
-	h.must(RequestReady{Claim: h.token, Generation: fresh, Session: session})
-	h.must(StreamTurnStart{Claim: h.token})
-	h.wantState(StateWorking)
+	h, ran, _ := inATurnOfTheNextRun(t)
 
 	h.must(StreamTurnEnd{Claim: h.token, Number: 2, Generation: ran})
 

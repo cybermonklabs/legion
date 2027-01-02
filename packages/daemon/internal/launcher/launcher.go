@@ -89,9 +89,6 @@ type Config struct {
 	// commands have the same one, and it lasts longer than a run. It is nil in a pod.
 	PaneDispatch func() (*dispatch.HTTPClient, error)
 
-	// DispatchContract is the version of the daemon's contract that each request to Dispatch names.
-	DispatchContract int
-
 	containerInit                                        func() bool
 	newMemoryGuard                                       func(memoryguard.Config) *memoryguard.Guard
 	newGuest                                             func(memoryguard.GuestConfig) *memoryguard.Guest

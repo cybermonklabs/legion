@@ -60,7 +60,7 @@ pane_user_box_provision() {
   export DEBIAN_FRONTEND=noninteractive
   apt-get update >>"$evidence/logs/apt.log" 2>&1 || fail "apt-get update failed; see $evidence/logs/apt.log"
   apt-get install -y --no-install-recommends tmux sudo postgresql postgresql-client python3 \
-    python3-yaml jq curl procps ca-certificates gh >>"$evidence/logs/apt.log" 2>&1 ||
+    python3-yaml curl procps ca-certificates gh >>"$evidence/logs/apt.log" 2>&1 ||
     fail "the packages this proof needs did not install; see $evidence/logs/apt.log"
   note "installed $(tmux -V), $(sudo --version | sed -n 1p), $(psql --version) and $(gh --version | sed -n 1p)"
   { read -r jj_url && read -r jj_member && read -r jj_digest; } < <(
@@ -114,10 +114,10 @@ EOF
 
   pane_home=$(pane_rig_home_of "$pane_account") || fail "the pane user's home could not be read: $pane_home"
   chmod 0750 "$pane_home" || fail "the pane user's home $pane_home could not be opened to its group"
-  pane_rig_write_plugin_manifests "$pane_home"
+  mkdir -p "$pane_home/.omp" || fail "the pane user's profile $pane_home/.omp could not be made"
   chown -R "$pane_account:$pane_group" "$pane_home/.omp" ||
     fail "the pane user's profile $pane_home/.omp could not be given to the pane user"
-  note "the pane user's profile is $pane_home/.omp, its own: $(find "$pane_home/.omp" -name package.json -printf '%p %u %M; ')"
+  note "the pane user's profile is $pane_home/.omp, its own: $(stat -c '%U %A' "$pane_home/.omp")"
 
   password=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
   sql=$(mktemp "/root/$slug-sql.XXXXXXXX")

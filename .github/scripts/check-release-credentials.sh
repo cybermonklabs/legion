@@ -236,7 +236,6 @@ NOT_DEPENDENCY_SCRIPTS = (
     ".github/scripts/release-publish-index.sh",
     ".github/scripts/release-registry-image.sh",
     ".github/scripts/repo-paths.sh",
-    "scripts/daemon-contract-order.sh",
 )
 WORKSPACE_ANCHORS = ("$GITHUB_WORKSPACE/", "${GITHUB_WORKSPACE}/")
 TRIPWIRE = f"{RELEASE_PUSH} no-credential"

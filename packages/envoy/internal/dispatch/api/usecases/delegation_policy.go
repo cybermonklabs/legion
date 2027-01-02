@@ -12,6 +12,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -109,6 +112,12 @@ func (s *Server) GateDelegatedWrite(route core.ApiRoute, decoder *V2Decoder, nex
 			next(w, r)
 			return
 		}
+		if route.Delegation == core.DelegationCommentReplyForAPI || route.Delegation == core.DelegationDirectReplyForAPI {
+			if followUp, err := conversations.FollowUpRequested(r); followUp || err != nil {
+				s.WriteHandlerError(w, r, core.DelegationRefusal("a follow-up is not a text answer of this operation"))
+				return
+			}
+		}
 		covers, err := s.CallerProject(r)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -181,27 +190,22 @@ func readDelegatedV1Body(r *http.Request, route core.ApiRoute) (any, error) {
 
 func (s *Server) listenedReplierRefusal(r *http.Request, actor model.Actor, delivery requestkit.DelegatedDelivery) error {
 	defer core.AuthTimeOf(r.Context()).Span()()
-	target := conversationkit.MessageTarget(delivery.Message.Target)
-	principal, err := (&conversations.Server{Server: s.Server}).CallerPrincipal(r)
+	principal, err := s.CallerPrincipal(r)
 	if err != nil {
 		return err
 	}
-	roleReply, err := (&conversations.Server{Server: s.Server}).LookUpRoleHolderReply(r.Context(), target, delivery.Session, actor, principal)
+	roleReply, err := s.LookUpRoleHolderReply(r.Context(), delivery.Target, delivery.Session, actor, principal)
 	if err != nil {
 		return err
 	}
-	if roleReply.Allows(target) {
+	if roleReply.Allows(delivery.Target) {
 		return nil
 	}
-	session := ""
-	if delivery.Session != nil {
-		session = *delivery.Session
-	}
-	kept, err := (&conversations.Server{Server: s.Server}).KeptMessageReplier(r.Context(), delivery.Message.ID, delivery.Attempt)
+	kept, err := (&conversations.Server{Server: s.Server}).KeptMentionReplier(r.Context(), delivery.Comment, delivery.Attempt, &delivery.Target)
 	if err != nil {
 		return err
 	}
-	if kept.Takes(target, session, delivery.State, actor.ID) {
+	if kept.Takes(delivery.Target, core.Deref(delivery.Session), delivery.State, actor.ID) {
 		return nil
 	}
 	return core.DelegationRefusal("the conversation delivery is not authorized for this subject")
@@ -215,6 +219,8 @@ func delegationV1Body(operation routing.DelegationWrite, data []byte) (any, erro
 		return requestkit.DelegationInputOf[core.CreateMessageInput](data)
 	case routing.DelegationMessageReply:
 		return requestkit.DelegationInputOf[conversations.MessageReplyInput](data)
+	case core.DelegationCommentReplyForAPI:
+		return requestkit.DelegationInputOf[conversations.CommentReplyInput](data)
 	}
 	return nil, nil
 }
@@ -226,10 +232,17 @@ func (s *Server) delegatedTargetRefusal(ctx context.Context, q core.Queryer, cov
 		return nil, s.delegatedCommentRefusal(ctx, q, covers, route.Delegation, path, body.(core.CommentInput))
 	case routing.DelegationIssueMessage:
 		if input := body.(core.CreateMessageInput); input.InReplyTo != nil {
-			return nil, requestkit.DelegatedTargetOutside(ctx, q, requestkit.MessageProject, covers, strings.TrimSpace(*input.InReplyTo))
+			return nil, requestkit.DelegatedTargetOutside(ctx, q, conversations.CommentProject, covers, strings.TrimSpace(*input.InReplyTo))
 		}
 	case routing.DelegationMessageReply:
-		return requestkit.Of(s.Server).DelegatedReplyRefusal(ctx, q, covers, subject, path.PathValue("id"), body.(conversations.MessageReplyInput).Attempt)
+		return s.delegatedReplyRefusal(ctx, q, covers, subject, path.PathValue("id"), body.(conversations.MessageReplyInput).Attempt, nil)
+	case routing.DelegationCommentReply, routing.DelegationDirectReply:
+		switch input := body.(type) {
+		case conversations.CommentReplyInput:
+			return s.delegatedReplyRefusal(ctx, q, covers, subject, path.PathValue("id"), input.Attempt, input.Target)
+		case conversations.DirectReplyInput:
+			return s.delegatedReplyRefusal(ctx, q, covers, subject, path.PathValue("id"), input.Attempt, input.Target)
+		}
 	}
 	return nil, nil
 }
@@ -274,4 +287,48 @@ func (s *Server) delegatedCommentRefusal(ctx context.Context, q core.Queryer, co
 		return outside
 	}
 	return nil
+}
+
+func (s *Server) delegatedReplyRefusal(
+	ctx context.Context, q core.Queryer, covers, subject, commentID string, attempt int, target *string,
+) (*requestkit.DelegatedDelivery, error) {
+	unresolved := core.DelegationRefusal("the comment does not resolve to a project or an authorized conversation delivery")
+	id, ok := access.CanonicalID(commentID)
+	if !ok {
+		return nil, unresolved
+	}
+	comment, err := conversationkit.Of(s.Server).LoadComment(ctx, q, id)
+	switch {
+	case core.Unaddressed(err):
+		return nil, unresolved
+	case err != nil:
+		return nil, err
+	case comment.IssueKey != nil:
+		return nil, requestkit.DelegatedTargetOutside(ctx, q, core.IssueProject, covers, *comment.IssueKey)
+	case comment.ArtifactID != nil:
+		return nil, requestkit.DelegatedTargetOutside(ctx, q, conversations.CommentProject, covers, comment.ID)
+	}
+	noDelivery := core.DelegationRefusal("the conversation reply names no delivery for this subject")
+	noDelivery.Input = "attempt"
+	if !core.FitsIntegerColumn(attempt) {
+		return nil, noDelivery
+	}
+	delivery := requestkit.DelegatedDelivery{Comment: comment.ID, Attempt: attempt}
+	err = q.QueryRow(ctx, `
+		select d.target, d.session_id, d.state
+		from comment_deliveries d
+		where d.comment_id = $1 and d.target = coalesce($2, d.target) and d.attempt = $3
+		order by d.target
+		limit 1
+	`, comment.ID, target, attempt).Scan(&delivery.Target, &delivery.Session, &delivery.State)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, noDelivery
+	}
+	if err != nil {
+		return nil, err
+	}
+	if delivery.Session != nil && *delivery.Session == subject {
+		return nil, nil
+	}
+	return &delivery, nil
 }

@@ -18,7 +18,7 @@ import {
   answerUntilWordsReachTheModel,
   COLD_PANE_GUARD_MS,
   createControllerFixture,
-  START_MESSAGE,
+  START_COMMAND,
 } from "../test/controller-start-omp-support";
 
 const { skip } = ompNatsGuard();
@@ -100,7 +100,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
     if (typeof fresh !== "string" || fresh === controller) {
       throw new Error(`the restart started no new session: ${String(fresh)}`);
     }
-    session.deliver(START_MESSAGE);
+    session.deliver(START_COMMAND);
     const handed = await session.until("the listener's hand-over of the person's message", () =>
       listener.handovers.find((each) => each.from === controller)
     );
@@ -122,7 +122,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     let unavailable = true;
-    let threadPath: string | undefined;
+    let storedPaths: ReadonlySet<string> = new Set();
     let refusedCalls = 0;
     const { session, live, listener, controller, taken } = await startDispatchController(
       outageDirectories,
@@ -133,7 +133,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
             port: 0,
             fetch(request) {
               const url = new URL(request.url);
-              if (unavailable && request.method === "GET" && url.pathname === threadPath) {
+              if (unavailable && request.method === "GET" && storedPaths.has(url.pathname)) {
                 refusedCalls += 1;
                 return Response.json(
                   { code: "UNAVAILABLE", message: "Dispatch restarting" },
@@ -155,7 +155,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
       `/api/v1/agents/${controller}/messages`,
       { body: words, delivery: "steer" }
     );
-    threadPath = `/api/v1/messages/${sent.id}`;
+    storedPaths = new Set([`/api/v1/messages/${sent.id}`, `/api/v1/comments/${sent.id}`]);
     const frame = await session.until(
       "Dispatch's stored delivery",
       () => listener.held(controller)[0]

@@ -108,7 +108,7 @@ func TestOutsideTaskTransferKeepsHeldGrant(t *testing.T) {
 		writeOutsideTaskTestJSON(t, w, dispatch.TaskGrant{Task: take.Task, Attempt: custodyTestAttempt, TeamRun: take.TeamRun})
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", log: quietLogger()}
 	queue, err := newTaskIssueQueue(work, client, nil)
 	if err != nil {
@@ -282,7 +282,7 @@ func TestRecordedOutsideTakeHoldsCapacityBeforeFirstReservation(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: records, admission: admission, engine: engine,
 		dispatch: client, dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
 	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
@@ -394,7 +394,7 @@ func TestRecordedOutsideTakeFencesResumeBeforeFirstReservation(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
 		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
 	var applied atomic.Int32
@@ -622,7 +622,7 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
 		dispatchProject: "LEGION", projectID: rig.project, outbox: &outbox{supervisor: rig.sup}, log: quietLogger(), now: time.Now}
 	queue, err := newTaskIssueQueue(work, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
@@ -822,7 +822,7 @@ func TestOutsideParkLeavesRetiredPredecessorToExactScopeSettlement(t *testing.T)
 		}
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	work := &workflowRuntime{bootStore: st, dispatch: client, dispatchProject: "LEGION"}
 	if err := work.releaseUnstartedOutsideTasks(ctx, client, custodyTestIssue, []store.SavedTaskLaunch{parked}); err != nil ||
 		handbacks.Load() != 1 || closes.Load() != 1 {
@@ -895,7 +895,7 @@ func checkOutsideTaskReopensAfterSourceClose(t *testing.T, closesDuringRelease b
 		}
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	work := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client,
 		dispatchProject: "LEGION", log: quietLogger(), now: time.Now, life: ctx}
 	reopened := make(chan struct{})

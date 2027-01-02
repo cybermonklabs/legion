@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/envoy/steprecord"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -283,7 +282,7 @@ func TestAStepRecordWaitsForADispatchThatHasNoRouteForIt(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"id": stepRecordID})
 	}))
 	t.Cleanup(server.Close)
-	rig.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("agent-token", nil))
+	rig.runner.dispatch = dispatch.New(server.URL, dispatch.BearerTransport("agent-token", nil))
 
 	const tries = waitWarnAttempts + 1
 	for try := 1; try <= tries; try++ {
@@ -424,7 +423,7 @@ func TestAStepRecordLandsWhileItsVariantWaitsForItsRoute(t *testing.T) {
 		board.ServeHTTP(w, req)
 	}))
 	t.Cleanup(server.Close)
-	rig.runner.dispatch = dispatch.New(server.URL, api.DaemonAPIVersion(), dispatch.BearerTransport("agent-token", nil))
+	rig.runner.dispatch = dispatch.New(server.URL, dispatch.BearerTransport("agent-token", nil))
 	held := func() map[string]any {
 		board.mu.Lock()
 		defer board.mu.Unlock()
@@ -599,7 +598,7 @@ func TestAMergeStepEndPublishesItsPullRequest(t *testing.T) {
 	rig := newStepRecordRigOf(t, start, nil)
 	var puts []map[string]json.RawMessage
 	path := "/api/v2/issues/" + stepIssue + "/steps/" + start.ID
-	rig.runner.dispatch = dispatch.New("https://dispatch.example", api.DaemonAPIVersion(), roundtrip.Func(func(req *http.Request) (*http.Response, error) {
+	rig.runner.dispatch = dispatch.New("https://dispatch.example", roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		defer req.Body.Close()
 		if req.Method != http.MethodPut || req.URL.Path != path {
 			t.Errorf("got %s %s, want PUT %s", req.Method, req.URL.Path, path)

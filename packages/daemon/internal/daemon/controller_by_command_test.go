@@ -168,7 +168,7 @@ func TestAControllerThatStartsAgainInItsConversationIsToldAndEndsTheLoginsBefore
 			handleAll(t, m,
 				supervise.StreamHello{Claim: token, Generation: generation},
 				supervise.RequestRegister{Claim: token, Generation: generation, Session: session, SessionFile: controllerSessionFile,
-					CapabilityHash: []byte("capability"), PluginContract: r.sup.deps.PluginContract},
+					CapabilityHash: []byte("capability")},
 				supervise.RequestReady{Claim: token, Generation: generation, Session: session})
 			if tc.working {
 				handleAll(t, m, supervise.StreamTurnStart{Claim: token, Generation: generation})
@@ -239,10 +239,10 @@ func TestTheKeeperLeavesTheRecordOfAControllerThatRegistersWhileItWaits(t *testi
 		token := claim.ControllerToken("legion")
 		m, _ := r.sup.Machine(token)
 		if err := m.Handle(ctx, supervise.RequestRegister{Claim: token, Generation: m.Claim().Generation, Session: later,
-			SessionFile: "/sessions/later.jsonl", CapabilityHash: controller.UnheldCapability(), PluginContract: api.DaemonAPIVersion()}); err != nil {
+			SessionFile: "/sessions/later.jsonl", CapabilityHash: controller.UnheldCapability()}); err != nil {
 			t.Fatalf("register the later controller: %v", err)
 		}
-		if _, err := api.RecordLaunchedController(ctx, r.records, "legion", later, controller.UnheldCapability(), api.DaemonAPIVersion(), func(uint64) {}); err != nil {
+		if _, err := api.RecordLaunchedController(ctx, r.records, "legion", later, controller.UnheldCapability(), api.DaemonAPIVersion, func(uint64) {}); err != nil {
 			t.Fatal(err)
 		}
 		registered, r.revoked = r.record().Generation, nil

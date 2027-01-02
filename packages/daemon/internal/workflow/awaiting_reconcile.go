@@ -346,8 +346,6 @@ func owed(run record.RoleRun) (string, bool) {
 		slices.Contains([]supervise.ClaimState{supervise.StateLaunching,
 			supervise.StateShimConnected, supervise.StateRegistered}, held.State):
 		return fmt.Sprintf("is still starting (%s)", held.State), true
-	case supervise.HoldsWork(held.Pending) && held.Pending.ConfirmedAt.IsZero():
-		return "has not taken its task yet", true
 	}
 	return "", false
 }

@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  The package no longer runs a Legion worker.
+  It has no plugins for a role (`legion/`), no `legion` tool, no claim at the Legion daemon, no reminder at the end of a phase, and no delivery through the inbox of a worker.
+  The Codex plugin has no role server and no tool that declares a wait.
+  A session that you start in a terminal works as before.
+time: 2027-01-02T05:12:00Z
+custom:
+  Issue: INFRA-8609

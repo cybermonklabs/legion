@@ -10,8 +10,8 @@ import {
 import { MOD_PLUGIN_NAME } from "../hooks/mod-protocol"
 import { rememberBoundedEntry } from "./bounded-set"
 import { writtenRow } from "./claude-rows"
+import { waitForTranscript } from "./claude-session"
 import { followTranscript, type TranscriptFollower } from "./codex/codex-transcript"
-import { waitForTranscript } from "./legion-claim"
 
 const SESSION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 

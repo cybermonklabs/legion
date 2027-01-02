@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -81,8 +80,8 @@ func (r *podUpdateRig) prompts() map[claim.Role]int {
 func TestPodUpdateAsksNoRoleOverTenSweeps(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
-		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateWorking, session: true, inPod: true, contract: api.DaemonAPIVersion()},
-		podUpdateRole{role: claim.RoleTester, state: supervise.StateIdle, session: true, inPod: true, contract: api.DaemonAPIVersion()},
+		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateWorking, session: true, inPod: true},
+		podUpdateRole{role: claim.RoleTester, state: supervise.StateIdle, session: true, inPod: true},
 		readyWorker(claim.RoleArchitect),
 	)
 	rig.drifts(podUpdateDrift)
@@ -140,7 +139,7 @@ func TestPodUpdateAsksNoRoleOverTenSweeps(t *testing.T) {
 func TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t,
-		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateWorking, session: true, inPod: true, contract: api.DaemonAPIVersion()},
+		podUpdateRole{role: claim.RoleImplementer, state: supervise.StateWorking, session: true, inPod: true},
 		readyWorker(claim.RoleTester))
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	rig.drifts(podUpdateDrift)
@@ -191,7 +190,7 @@ func TestAnUpdateRoundOverASpawnOfAnotherProjectsIssueAsksItNothing(t *testing.T
 		dispatchProject: "LEGION", log: rig.log}).enqueueOutbox
 	token := mustClaimToken(t, other, claim.RoleArchitect)
 	if _, err := rig.st.PutClaim(rig.ctx, supervise.Claim{Token: token, Project: podUpdateProject, Tree: other, Issue: other,
-		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateReady, PluginContract: api.DaemonAPIVersion(),
+		Role: claim.RoleArchitect, Generation: 1, State: supervise.StateReady,
 		Session: "ses_other", SessionFile: "/sessions/other.jsonl", Locator: podUpdateLocator(token, other, otherPod)}); err != nil {
 		t.Fatalf("seed the operator's spawn of %s: %v", other, err)
 	}

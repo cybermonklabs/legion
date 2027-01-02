@@ -75,7 +75,6 @@ import {
   reportUnkeptSources,
   SOURCES_READ_MS,
 } from "../src/transcript-sources"
-import { updateAnsweredMarked } from "../src/update-answered-marker"
 import { readUserTurnState, userTurnStateFile } from "../src/user-turn-state"
 import {
   awaitReader,
@@ -222,7 +221,6 @@ async function keepSources(
           claudeSession: input.session_id,
           configDir: dirname(dirname(dirname(transcript))),
           kept,
-          inPane: process.env["LEGION_CLAUDE_BRIDGE_SESSION"] === input.session_id,
           launch: () => commandLine(process.ppid),
           previous,
           readUntil: performance.now() + SOURCES_READ_MS,
@@ -453,7 +451,6 @@ async function stopOpenAsks(text: string): Promise<void> {
     if (thresholdSeconds === 0) return
     const session = podSession ?? input.session_id
     const stateDirectory = sessionDirectory(process.env, session)
-    if (updateAnsweredMarked(stateDirectory)) return
     const directory = claudeProjectDirectory(
       { CLAUDE_PROJECT_DIR: process.env["CLAUDE_PROJECT_DIR"] },
       input.cwd ?? process.cwd(),

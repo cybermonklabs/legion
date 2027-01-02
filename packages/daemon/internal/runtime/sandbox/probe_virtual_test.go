@@ -20,7 +20,7 @@ func TestTheImageProbeOfAVirtualDeploymentChecksItsJJ(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := sandboxRuntime(t, tc.sandbox)
-			command := containerNamed(t, r.probeManifest(probeSandboxName, ImageProbe{Contract: 5, RoleReferences: testRoleReferences}, time.Time{}).Spec.PodTemplate.Spec, probeContainer).Command
+			command := containerNamed(t, r.probeManifest(probeSandboxName, ImageProbe{RoleReferences: testRoleReferences}, time.Time{}).Spec.PodTemplate.Spec, probeContainer).Command
 			if got := slices.Contains(command, "--virtual-workspace"); got != tc.want {
 				t.Fatalf("the probe pod runs %q; --virtual-workspace there is %t, want %t", command, got, tc.want)
 			}
@@ -41,7 +41,7 @@ func TestTheBlockWorkProbeOfASeparateWorkerImageIsNotVirtual(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := sandboxRuntime(t, virtualSandbox(testVirtual()))
-			p := ImageProbe{Contract: 5, RoleReferences: testRoleReferences, blockWork: true, image: r.image}
+			p := ImageProbe{RoleReferences: testRoleReferences, blockWork: true, image: r.image}
 			if tc.separate {
 				p.image = testWorkDiskWorkerImage
 			}

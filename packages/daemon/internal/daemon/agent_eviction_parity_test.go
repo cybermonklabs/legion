@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -184,7 +183,6 @@ func operatorListEvictionOutcome(t *testing.T, keep bool, query string) agentEvi
 		OperatorToken: "operator", Pool: pool, Record: records, Trees: st, Log: log})
 	request := httptest.NewRequest(http.MethodGet, "/legion/v1/operator/claims"+query, nil)
 	request.Header.Set("Authorization", "Bearer operator")
-	request.Header.Set("Legion-Plugin-Contract", strconv.Itoa(api.DaemonAPIVersion()))
 	response := httptest.NewRecorder()
 	server.Handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK {
@@ -292,7 +290,7 @@ func overRegistrationOutcome(t *testing.T, keep bool, session string) (int, stri
 	server := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
 		BootTokens: api.NewBootTokens(st), Pool: pool, Record: record.NewStore(), Trees: st, Log: quietLogger()})
 	body, err := json.Marshal(claim.RegisterRequest{BootToken: bootToken, SessionID: session,
-		OmpSessionFile: "/sessions/stale.jsonl", AgentID: "agent", PluginContract: api.DaemonAPIVersion()})
+		OmpSessionFile: "/sessions/stale.jsonl", AgentID: "agent", PluginContract: api.DaemonAPIVersion})
 	if err != nil {
 		t.Fatal(err)
 	}

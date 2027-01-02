@@ -85,7 +85,7 @@ func TestAStalledResultCommittedAfterALaterPromptStillPairsBySend(t *testing.T) 
 	h.conns.Register(h.token, h.conn)
 	handle(StreamHello{Claim: h.token, Generation: h.generation()})
 	handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+		CapabilityHash: []byte("capability")})
 	handle(RequestReady{Claim: h.token, Generation: h.generation(), Session: session})
 	later := waitFor(t, "the later send's result", laterResult)
 	releaseStall()

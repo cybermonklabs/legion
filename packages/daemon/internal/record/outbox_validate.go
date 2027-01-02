@@ -105,9 +105,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if err := value.validateObligation(); err != nil {
 			return err
 		}
-		if value.HeldSince != nil {
-			return fmt.Errorf("a controller notice does not carry the start of a stale-plugin refresh hold")
-		}
 		if value.GoalCheck != nil {
 			return fmt.Errorf("a controller notice does not carry a goal opening")
 		}
@@ -122,9 +119,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if err := validAgentDecision(value.Kind, value.AgentDecision); err != nil {
 			return err
-		}
-		if value.Claim != "" {
-			return fmt.Errorf("a %s controller notice names a claim; no controller notice speaks for one claim", value.Kind)
 		}
 		if value.Decision != "" || value.Actor != "" || value.Ref != "" || value.Root != "" {
 			return fmt.Errorf("a %s controller notice carries a decision, an actor, a ref or a root; no controller notice does", value.Kind)
@@ -162,9 +156,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case SuperviseRequest:
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
-		}
-		if value.MinPluginContract < 0 || (value.MinPluginContract > 0 && (value.Op != "start" || value.Task == "")) {
-			return fmt.Errorf("a minimum plugin contract must be nonnegative and can be set only on a supervise start with a task")
 		}
 		if value.OwnerStep != nil && (value.Op != "start" || value.Task == "" || value.Role != claim.RoleArchitect) {
 			return fmt.Errorf("an owner step can be named only on a supervise start of an architect with a task")
@@ -527,16 +518,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 func validateNotice(issue string, value Notice) error {
 	if err := value.validateObligation(); err != nil {
 		return err
-	}
-	if value.Kind == RefreshHeldNotice {
-		if value.HeldSince == nil || value.HeldSince.IsZero() || !claim.IsRole(value.Role) || value.Reason == "" {
-			return fmt.Errorf("a refresh-held notice requires the hold's start, role and reason")
-		}
-		if err := namedClaim(value.Claim, issue); err != nil {
-			return err
-		}
-	} else if value.HeldSince != nil {
-		return fmt.Errorf("a %s notice carries the start of a stale-plugin refresh hold only when it is a refresh-held notice", value.Kind)
 	}
 	if (value.Kind == "catch-up") != (value.CatchUp != nil) {
 		return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)

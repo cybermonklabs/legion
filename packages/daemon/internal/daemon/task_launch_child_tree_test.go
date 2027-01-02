@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -229,7 +228,7 @@ func TestTheDaemonsStartPutsAChildsTaskWorkerIntoItsIssuesTree(t *testing.T) {
 	idle := func(token claim.Token, issue string, role claim.Role) supervise.Claim {
 		return supervise.Claim{Token: token, Project: project, Tree: root, Issue: issue, Role: role, Generation: 1,
 			State: supervise.StateIdle, Session: "ses_" + string(role), SessionFile: filepath.Join(cfg.StateDir, string(role)+".jsonl"),
-			PluginContract: api.DaemonAPIVersion(), Locator: workingPane(token)}
+			Locator: workingPane(token)}
 	}
 	seedWorkflowTree(t, cfg.PostgresDSN, project, startedAgainIssue(cfg, root, root, phase.Implementing), idle(architect, root, claim.RoleArchitect))
 	seedSlottedMember(t, cfg.PostgresDSN, startedAgainIssue(cfg, child, root, phase.Implementing), idle(implementer, child, claim.RoleImplementer))

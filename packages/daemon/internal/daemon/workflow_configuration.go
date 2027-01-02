@@ -8,7 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -82,7 +81,6 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		Project: cfg.Project, Steps: cfg.Gates.Steps(),
 		Linger:             cfg.Linger,
 		GoalCheckInterval:  cfg.GoalCheckInterval,
-		TaskPluginFloor:    api.TaskPluginFloor(),
 		LaunchFailureLimit: cfg.LaunchFailureLimit,
 		DefaultSteps:       project.RunsByDefault(),
 		Deployment:         cfg.Deployment(),
@@ -91,8 +89,6 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		RepositoryRenames:  cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
 		Experiments:  cfg.ExperimentsDeclared(),
 		WorkspaceDir: engineWorkspaceDir(cfg),
-
-		RecoverDeliveredEnds: true,
 	}
 }
 

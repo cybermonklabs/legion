@@ -27,6 +27,17 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The plugin finds the program at `ENVOY_AGENT_SOCKET`, and asks it for the topics, the role and the inbox of the agent.
   Codex gets no tool server for Envoy: it runs the command `envoy` in its shell, which finds the program in the same way.
 
+- A conversation of the harness has no launcher socket, so `envoy-agent` joins it at the harness's gateway instead (`-harness-gateway`, `-harness-token-file`, `-harness-session`): it registers the conversation's session ID at Envoy and submits each message with `_dev.theorem.legion/submit`, as the gateway's relay service `service:envoy`, which the gateway lets message a session and not read it.
+  The ID that the program gives a message, the same for each copy that Envoy stores, is the submit's delivery ID, so a message that Envoy sends again adds nothing.
+  The program acknowledges a message only after the gateway answers with the input's place in the conversation's log and no quarantine reason, or refuses it for good.
+  It keeps a message that the gateway cannot take now without holding up the later ones: a conversation set aside, `forbidden` (which the gateway also answers while the conversation's tree has no free slot), a gateway with no submit method, and a call with no answer in 30 seconds.
+  A message that stalls the gateway, or whose submit loses the connection a second time, goes behind the others and waits some seconds.
+  When the gateway refuses a message's pictures, as invalid or too large, the message goes again once with a line of text for each picture.
+  The program ends, and leaves the message to Envoy, when the gateway says the conversation has ended or holds no such conversation; it serves no `envoy` command socket, since that socket belongs to the agent that starts it.
+  A message that may wake starts a turn in an idle conversation, and goes into a running turn while that turn still takes input, else into the next one; a quiet one waits for the next turn.
+  An answer in Dispatch comes back to the conversation because the conversation wrote as its own session: where a tool's environment sets `DISPATCH_HOST`, the driver sets `DISPATCH_SESSION_ID` to the conversation's own ID, over any value of `--tool-env`, `--tool-secret-env` or the session's spec.
+  That is the environment a tool starts with, not a credential bound to the session: a tool can still change its own environment.
+
 - The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`, `codex`, `ohmypi`) and the agent's records on the disk (`journal`).
   The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_turn_ended` goes out on it and its answer comes back past the command loop.
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
@@ -478,9 +489,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - The leak guard runs the shared public leak check and keeps no visibility: the only visibility it reads is the one the shared check asks `legion gh` for, read fresh each time.
 
 - Go is the source of truth of the API: `packages/contracts/src/legion-api.ts` mirrors `internal/api`, and its golden fixture holds the two together.
-  A contract entry can hold a key or value it adds to the state back from a caller below that entry, so an older caller reads the shape it knows.
-  The state word of an operator claim answer, and whether it holds `inTurn`, follow only the contract its request states: a request that states none, or an invalid one, is answered the stored state and no `inTurn`, as before the claim words, because a `legion claims` of that time states none and refuses a key it does not know.
-  The current `legion` states its own contract on every request to an operator route, so it is answered the claim word and `inTurn`, the form the mirror declares.
+  An answer has one form, whatever release asks.
+  `DaemonAPIVersion` (`internal/api/version.go`) is the number of that form, and an update round replaces a pod made below `DaemonAPIFloor`.
   The state-contract exporter reflects the full state, observed state and state-lane message from their producer types, including their custom JSON representations.
   Dispatch selects its transport fields from those schemas without importing a daemon Go package.
 
@@ -509,10 +519,6 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - The daemon reads the typed blocks of a stored Dispatch document only from Dispatch's own reads of them, the version read with its blocks (`dispatch.Client.VersionBlocks`) and the changes read (`ArtifactChanges`), never by parsing the document's Markdown.
   The daemon and Dispatch deploy apart, so Dispatch's build can be newer than the daemon's, and a Markdown reader older than the Dispatch that wrote a version drops each block it cannot read and reports nothing.
 
-- The daemon declares its contract number to Dispatch on each request it sends (`dispatch.New`), at boot and every 5 minutes after, paused or idle (`declareContract`), with the boot's credential.
-  Dispatch's server reads no `Legion-Daemon-Contract` header and records no daemon's contract, so no Dispatch read is gated on the declaration.
-  The period is a fixed constant of the build.
-
 ## Decisions
 
 ### The workflow
@@ -533,6 +539,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The executor chooses no step: a refusal, a stale answer and a failed start are facts for the next decision.
   The checks right before a side effect (`taskLaunchHold`, `taskTreeHold` and Dispatch's confirmation) may refuse the step and never choose another one.
   An agent goes on in the session that its claim recorded, and the recorded file says only where that conversation lies.
+  A session keeps the role that it started with, so a task of another role, or of a model that the session did not run, starts in a new session in the role of the task.
+  A recovery notice speaks of the process of the session that is left, so it is dropped with that session.
 
 - An agent that takes its tasks by command is given its next task in its open turn (`inTurn` in `internal/core/taskgraph/start.go`).
   The report of its earlier task must be accepted first, and the running process and its session must fit the new task.
@@ -756,15 +764,6 @@ Where the disk lacks entries of that list and the transcript there holds no word
   This includes a launch recorded after Resume when an earlier stop cut the worker's start short.
   For a task worker, the roster reads the queued claim before starting the owed launch.
 
-- A phase worker between turns can ask for its task through its plugin (`POST /legion/v1/claims/task`).
-  The daemon answers with the task delivery the claim holds, the phase's resume task or an acceptance owner's owed task.
-  A phase worker, or a tree root's own architect, behind the entry it stands on is answered no task; its ask queues it that entry's start, which comes as a delivery.
-  So a phase worker's task names as its floor the plugin contract that asks; a session registered below that floor is never sent the task and does not fall back to the older plugin: the daemon relaunches it onto its own plugin, whose ready gets the task, and a session no relaunch can move (a Claude Code worker under Kubernetes runs its image's plugin) keeps the task owed.
-  At boot, a live claim below the floor that owes its step and runs no turn is given its recorded task with the floor the same way.
-  The floor refuses no registration: the task alone waits for a process on a plugin that meets its floor, and the stale-plugin rule still refuses, as before, the registration of a session whose launch installs a plugin other than the daemon's.
-  Silence alone sends no task.
-  An `owner-step` notice is an Envoy notice and carries no floor.
-
 - A declared wait belongs to the current task attempt and names what the worker waits for and when it wants to wake.
   The daemon checks the claim's session and secret and accepts a wake time up to 24 hours after it records the wait.
   A wake time that has passed is due immediately.
@@ -822,6 +821,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A refused message goes out again when the session registers, and every 30 seconds until Envoy takes it.
   Each message that Envoy takes has a line in the daemon's log, with the session, the launch and the cause.
   It sends nothing to an agent that has read its task, which Dispatch says.
+  It also sends nothing to an agent whose claim is in a tree that its issue has left, because the move ends that agent.
   Envoy's report `delivery_ready` says that messages reach a session again after they may not have, so a message from before it can be lost.
   The daemon then sends the message again at once, under a key that also carries the time of the report (`taskwayNotices.reached`).
   The message names the task's attempt and launch, so a second one brings no task a second time.
@@ -1404,8 +1404,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 `release.yaml` builds the worker image on a push to `main` or from a selected `source_commit` on manual dispatch from `main`.
 The same worker stages supply the distribution image's binaries, plugins, and runtimes for deployments that provide their own base.
 
-A daemon built with the Go build tag `legion_stagefault` is a staging candidate, and only such a build reads the two fault files; a release build ignores both variables.
-`LEGION_STAGE_FAULTS_FILE` names a JSON file (`internal/stagefault`) whose faults withhold the text of a task's first prompt, lose a send of a task on its way to the session, or pin the plugin pair that a launch installs.
+A daemon built with the Go build tag `legion_stagefault` is a staging candidate, and only such a build reads `OWNER_FAULTS_FILE`.
 `OWNER_FAULTS_FILE` names a file of lines (`internal/intake`): while a line `hold-wake <reader>` names one of the daemon's own wake readers by its durable name, the daemon keeps one wake of that reader unacknowledged.
 The reader's oldest unacknowledged message then ages.
 A hold takes only a wake newer than every wake of that reader that the daemon already chose to acknowledge.

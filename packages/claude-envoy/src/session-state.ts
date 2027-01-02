@@ -11,25 +11,6 @@ export async function writeAtomicStateFile(file: string, contents: string): Prom
   await rename(temporary, file)
 }
 
-export async function withStagedStateFile(
-  file: string,
-  contents: string,
-  use: (place: () => undefined) => void | Promise<void>,
-): Promise<void> {
-  await mkdir(dirname(file), { recursive: true, mode: 0o700 })
-  const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`
-  let placed = false
-  try {
-    await writeFile(temporary, contents, { mode: 0o600 })
-    await use(() => {
-      renameSync(temporary, file)
-      placed = true
-    })
-  } finally {
-    if (!placed) await rm(temporary, { force: true }).catch(() => undefined)
-  }
-}
-
 export async function touchStateFile(file: string): Promise<void> {
   const now = new Date()
   await utimes(file, now, now)

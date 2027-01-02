@@ -59,16 +59,6 @@ type ControllerRepository struct {
 	Skills []RepositorySkillFile
 }
 
-// WatchedWorkflow is an entry of the controller registration's `watchedWorkflows`, which no daemon
-// fills: shapeAnswer serves the key only to a caller between the watched-workflows entry and the
-// daemon-slack-and-watched-workflows-gone entry, whose records describe it.
-type WatchedWorkflow struct {
-	Owner    string   `json:"owner"`
-	Repo     string   `json:"repo"`
-	Workflow string   `json:"workflow"`
-	Events   []string `json:"events"`
-}
-
 type ControllerCredentialRequest struct {
 	Secret  string `json:"secret"`
 	Default string `json:"default,omitempty"`
@@ -94,13 +84,11 @@ type ControllerRename struct {
 }
 
 type ControllerRegisterResponse struct {
-	ClaimToken       claim.Token           `json:"claimToken"`
-	Role             claim.Role            `json:"role"`
-	Generation       uint64                `json:"generation"`
-	Secret           string                `json:"secret"`
-	Replaces         string                `json:"replaces,omitempty"`
-	WatchedWorkflows []WatchedWorkflow     `json:"watchedWorkflows,omitempty"`
-	RepositorySkills []RepositorySkillFile `json:"repositorySkills,omitempty"`
+	ClaimToken claim.Token `json:"claimToken"`
+	Role       claim.Role  `json:"role"`
+	Generation uint64      `json:"generation"`
+	Secret     string      `json:"secret"`
+	Replaces   string      `json:"replaces,omitempty"`
 }
 
 func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
@@ -119,16 +107,16 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 	if !s.readBody(w, r, &req, nil) {
 		return
 	}
-	if req.PluginContract != DaemonAPIVersion() {
+	if req.PluginContract != DaemonAPIVersion {
 		s.log.Warn("api: refused a controller secret: legion controller start holds the plugin to another daemon API contract",
-			"pluginContract", req.PluginContract, "daemonApiVersion", DaemonAPIVersion())
+			"pluginContract", req.PluginContract, "daemonApiVersion", DaemonAPIVersion)
 		named := "names no daemon API contract"
 		if req.PluginContract != 0 {
 			named = fmt.Sprintf("holds the controller's pi-legion to daemon API contract %d", req.PluginContract)
 		}
 		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
 			"legion controller start %s; this daemon requires %d: run legion controller start with legion and legiond from this daemon's release",
-			named, DaemonAPIVersion()))
+			named, DaemonAPIVersion))
 		return
 	}
 	var repository ControllerRepository
@@ -149,7 +137,7 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "controller secret failed: the daemon could not record it")
 		return
 	}
-	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps,
+	writeAnswer(w, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps,
 		RoleProfile: runtime.RebuiltRoleProfile, RepositoryRole: repository.Role, RepositorySkills: repository.Skills})
 }
 
@@ -249,7 +237,7 @@ func (s *server) controllerGitHubCredential(w http.ResponseWriter, r *http.Reque
 	}
 	answer.ExpiresAt = soonest.UTC().Format(timeFormat)
 	s.log.Info("api: controller github credential served", "app", answer.App, "expiresAt", soonest, "owners", bundle.DirNames(), "installed", installed)
-	s.writeUnparsedAnswer(w, r, http.StatusOK, answer)
+	writeAnswer(w, http.StatusOK, answer)
 }
 
 func (s *server) controllerCapabilityCurrent(r *http.Request, secret string) (bool, error) {
@@ -273,14 +261,14 @@ func (s *server) registerController(w http.ResponseWriter, r *http.Request, req 
 		return
 	}
 	if !found || subtle.ConstantTimeCompare(stored.CapabilityHash, capabilityHash(req.BootToken)) != 1 {
-		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
+		writeAnswer(w, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return
 	}
-	if req.PluginContract != DaemonAPIVersion() {
+	if req.PluginContract != DaemonAPIVersion {
 		s.log.Warn("api: refused a controller registration: its plugin speaks another daemon API contract",
-			"session", req.SessionID, "pluginContract", req.PluginContract, "daemonApiVersion", DaemonAPIVersion())
+			"session", req.SessionID, "pluginContract", req.PluginContract, "daemonApiVersion", DaemonAPIVersion)
 		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
-			"pi-legion speaks daemon API contract %d; this daemon requires %d", req.PluginContract, DaemonAPIVersion()))
+			"pi-legion speaks daemon API contract %d; this daemon requires %d", req.PluginContract, DaemonAPIVersion))
 		return
 	}
 	secret := rand.Text()
@@ -291,7 +279,7 @@ func (s *server) registerController(w http.ResponseWriter, r *http.Request, req 
 		return
 	}
 	if !registered {
-		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
+		writeAnswer(w, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return
 	}
 	token := claim.ControllerToken(s.project)
@@ -301,7 +289,7 @@ func (s *server) registerController(w http.ResponseWriter, r *http.Request, req 
 		s.controllerRegistered(ctx, supervise.Claim{Token: token, Project: s.project, Role: claim.RoleController,
 			Session: req.SessionID, SessionFile: req.OmpSessionFile})
 	}
-	s.writeAnswer(w, r, AnswerRegisterController, http.StatusOK, ControllerRegisterResponse{
+	writeAnswer(w, http.StatusOK, ControllerRegisterResponse{
 		ClaimToken: token,
 		Role:       claim.RoleController,
 		Generation: stored.Generation,
@@ -391,26 +379,12 @@ func controllerSecretHeld(stored controller.Record, secret string) bool {
 }
 
 func (s *server) refuseIfStaleController(w http.ResponseWriter, r *http.Request, stored controller.Record) bool {
-	if !s.controllerLaunched {
-		if stored.PluginContract == DaemonAPIVersion() {
-			return false
-		}
-		s.logStaleRefusal(r, "session", stored.Session, stored.PluginContract)
-		refusal := claim.StaleControllerContract(stored.PluginContract, DaemonAPIVersion())
-		s.writeFailure(w, r, http.StatusConflict, "STALE_PLUGIN_CONTRACT", refusal.Message)
-		return true
-	}
-	m, found := s.supervisor.Machine(claim.ControllerToken(s.project))
-	if !found {
+	if s.controllerLaunched || stored.PluginContract == DaemonAPIVersion {
 		return false
 	}
-	c := m.Claim()
-	got, stale := s.staleClaim(c)
-	if !stale {
-		return false
-	}
-	s.logStaleRefusal(r, "session", stored.Session, got)
-	refusal := claim.StalePluginContract(got, DaemonAPIVersion())
+	s.log.Warn("api: refused a call from a controller that a legion of another number started",
+		"route", r.URL.Path, "session", stored.Session, "pluginContract", stored.PluginContract, "daemonApiVersion", DaemonAPIVersion)
+	refusal := claim.StaleControllerContract(stored.PluginContract, DaemonAPIVersion)
 	s.writeFailure(w, r, http.StatusConflict, "STALE_PLUGIN_CONTRACT", refusal.Message)
 	return true
 }
@@ -431,5 +405,5 @@ func (s *server) writeControllerGrant(w http.ResponseWriter, r *http.Request, gr
 		s.writeFailure(w, r, http.StatusInternalServerError, "GRANT_MINT_FAILED", "could not mint grant")
 		return
 	}
-	s.writeAnswer(w, r, AnswerGrant, http.StatusOK, GrantResponse{GrantID: grant.ID, ExpiresAt: grant.ExpiresAt.UTC().Format(timeFormat)})
+	writeAnswer(w, http.StatusOK, GrantResponse{GrantID: grant.ID, ExpiresAt: grant.ExpiresAt.UTC().Format(timeFormat)})
 }

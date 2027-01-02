@@ -387,7 +387,6 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 		}
 		if entry.Part == record.PartStarting {
 			view.WaitingLine.OwnRank, view.WaitingLine.RootKey = entry.Issue.Rank, entry.Issue.Tree
-			view.WaitingLine.LegacyRootRank = listed[entry.Issue.Tree].boardRank
 		}
 		if !entry.Since.IsZero() {
 			since := entry.Since

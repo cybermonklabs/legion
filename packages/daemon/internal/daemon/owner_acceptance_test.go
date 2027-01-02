@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -120,7 +119,7 @@ func putOwnerClaim(t *testing.T, st *store.Store, token claim.Token, tree, issue
 	t.Helper()
 	if _, err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue,
 		Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: state,
-		Session: session, SessionFile: "/tmp/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()}); err != nil {
+		Session: session, SessionFile: "/tmp/" + session + ".jsonl"}); err != nil {
 		t.Fatalf("seed the claim of %s's own architect: %v", issue, err)
 	}
 }
@@ -285,7 +284,7 @@ func TestATakenOwnerStepTaskRecordsWhomTheStepReached(t *testing.T) {
 		}
 		run := supervise.OwnerStepRun{Task: r.task, Kind: "step", Place: 5, Starts: 1}
 		d := supervise.Delivery{ID: "outbox:9", Task: "Accept the widget.", Phase: phase.Accepting, Generation: 1, OwnerStep: &run,
-			MinPluginContract: 1, QueuedAt: base.Add(-time.Second), Kept: kept}
+			QueuedAt: base.Add(-time.Second), Kept: kept}
 		if confirmed {
 			d.ConfirmedAt = base
 		}
@@ -375,7 +374,7 @@ func TestALatePauseStopReplayKeepsTheNewerOwnerStepMark(t *testing.T) {
 
 	step := supervise.OwnerStepRun{Task: r.task, Kind: "step", Place: 5, Starts: 1}
 	olderWork := supervise.Delivery{ID: "outbox:9", Task: "Accept the widget.", Phase: phase.Accepting, Generation: 1, OwnerStep: &step,
-		MinPluginContract: 1, QueuedAt: base.Add(-2 * time.Minute), ConfirmedAt: base.Add(-time.Minute)}
+		QueuedAt: base.Add(-2 * time.Minute), ConfirmedAt: base.Add(-time.Minute)}
 	newer, newerWork := stopped, olderWork
 	newer.Generation, newer.State = 2, supervise.StateIdle
 	newer.Session, newer.SessionFile = "ses-fresh", "/tmp/ses-fresh.jsonl"

@@ -23,36 +23,14 @@ import {
   paneAttributionOptions,
   resolvedRepository,
   resolvedWorkspace,
-  sessionIdFromTranscript,
   userConfigChain,
 } from "./jj-attribution";
 
-const ROOT_TRANSCRIPT =
-  "/sessions/-legion-default/2026-08-30T03-47-40-329Z_01a050c7-b4a9-7000-a539-240e20271441.jsonl";
 const ROOT_ID = "01a050c7-b4a9-7000-a539-240e20271441";
 const OTHER_ID = ROOT_ID.replace("b4a9", "dead");
 const HOLDS_ROLE_LINE = 'trailers.any(|t| t.key() == "Legion-Role")';
 const JJ = Bun.which("jj");
 const ON_ACTIONS = process.env.GITHUB_ACTIONS === "true";
-
-describe("sessionIdFromTranscript", () => {
-  it("extracts the resumable id from a top-level transcript", () => {
-    expect(sessionIdFromTranscript(ROOT_TRANSCRIPT)).toBe(ROOT_ID);
-  });
-
-  it("rejects subagent transcripts named after their agent", () => {
-    expect(
-      sessionIdFromTranscript("/sessions/-x/2026-08-30T03-47-40-329Z_abc/EnvProbe.jsonl")
-    ).toBeUndefined();
-  });
-
-  // If this test fails because it is brittle, delete it.
-  it("rejects timestamped basenames whose id is not a UUID", () => {
-    expect(
-      sessionIdFromTranscript("/sessions/-x/2026-08-30T03-47-40-329Z_bad'id.jsonl")
-    ).toBeUndefined();
-  });
-});
 
 describe("exportJjSessionAttribution", () => {
   const dirs: string[] = [];

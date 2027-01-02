@@ -124,7 +124,7 @@ func (r *builderRig) live(tree, issue string, role claim.Role) supervise.Claim {
 	session, file := builderSession(issue, role)
 	return supervise.Claim{Token: token, Project: "legion", Tree: tree, Issue: issue, Role: role, Generation: 1,
 		State: supervise.StateReady, Session: session, SessionFile: file,
-		PluginContract: r.sup.deps.PluginContract, Locator: workingPane(token)}
+		Locator: workingPane(token)}
 }
 
 func (r *builderRig) suspended(tree, issue string, role claim.Role) supervise.Claim {

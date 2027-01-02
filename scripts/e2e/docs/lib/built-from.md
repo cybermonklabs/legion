@@ -1,7 +1,7 @@
 # lib/built-from.sh
 
 Prints what a stage proof ran, so a run can be tied to a commit after its scratch directory, and the binary in it, are gone.
-`claude-backend-tmux.sh` and `clean-session-stop-tmux.sh` print it, as does a direct run of `stage1-skeleton.sh`.
+`multi-task-release.sh`, `single-node-acceptance.sh` and `clean-session-stop-tmux.sh` print it, as does a direct run of `stage1-skeleton.sh`.
 The Bazel Stage 1 test uses its declared binary rather than checking a checkout revision.
 
 ```sh

@@ -132,19 +132,12 @@ func HeldNamesCapRefusal(max int) Refusal {
 		"this claim holds the most session names one claim may (%d), so it registers no new session: a session it records still resumes, but a new one waits until an operator frees the names of its other sessions (`legion claims release-names`, which the daemon's log names)", max)}
 }
 
-func staleContract(got, want int, remedy string) Refusal {
+func StaleControllerContract(got, want int) Refusal {
+	const remedy = "run legion controller start with legion and legiond from this daemon's release"
 	if got == 0 {
 		return Refusal{Status: http.StatusConflict, Message: fmt.Sprintf(
 			"pi-legion registered no daemon API contract; this daemon requires %d: %s", want, remedy)}
 	}
 	return Refusal{Status: http.StatusConflict, Message: fmt.Sprintf(
 		"pi-legion speaks daemon API contract %d; this daemon requires %d: %s", got, want, remedy)}
-}
-
-func StalePluginContract(got, want int) Refusal {
-	return staleContract(got, want, "the daemon is relaunching this process onto the current plugin")
-}
-
-func StaleControllerContract(got, want int) Refusal {
-	return staleContract(got, want, "run legion controller start with legion and legiond from this daemon's release")
 }

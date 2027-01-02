@@ -63,7 +63,7 @@ func TestTheStateRouteServesARootsArchitectHandshake(t *testing.T) {
 	t.Parallel()
 	queued := time.Date(2026, 11, 12, 9, 15, 0, 0, time.UTC)
 	confirmed := queued.Add(41 * time.Second)
-	body := stateFrom(t, architectHandshakeState(queued, confirmed), "10.1.24.9:4100", podClaims(DaemonAPIVersion()))
+	body := stateFrom(t, architectHandshakeState(queued, confirmed), "10.1.24.9:4100", podClaims())
 
 	entries := phaseEntriesServed(t, body)
 	times := entryTimesServed(t, body)

@@ -44,7 +44,6 @@ export function envoyPluginInterface(): EnvoyPluginInterface {
     roleClaim: {
       instances: [],
       managedSessions: new Set(),
-      regained: undefined,
       controllerProcess: false,
     },
     injectedUserTurns: new Map(),

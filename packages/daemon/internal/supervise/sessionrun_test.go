@@ -138,7 +138,6 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 
 	t.Run("e: the stale-plugin relaunch and the daemon's end of the session are not counted", func(t *testing.T) {
 		h := controllerUp(t)
-		h.deps.PluginRelaunchable = true
 		h.restart()
 		h.dies()
 		h.wantEnds(1)
@@ -146,7 +145,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		resumes, spawns := h.startsSoFar()
 		h.connect()
 		if err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-			CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract - 1}); err == nil {
+			CapabilityHash: []byte("capability")}); err == nil {
 			t.Fatal("the stale registration was accepted, want it refused and relaunched")
 		}
 		h.wantResumedSince(resumes, spawns, session)

@@ -21,20 +21,16 @@ If tmux on `PATH` is a mise shim, the script resolves the real binary before cha
 
 The daemon supervises its agents under tmux, and it refuses to start without what a launch needs
 — tmux on `PATH`, an `operator_token_file`, and an OMP to run
-— and before anything else its plugin gate holds the Oh My Pi plugin a pane would load to this daemon's contract (`packages/daemon/internal/daemon/bootgate.go`).
+— and before anything else its boot gate starts that Oh My Pi as a pane does (`packages/daemon/internal/daemon/bootgate.go`).
 The run supplies all of it: its `legion.yaml` names a 0600 operator token file in the work directory;
-`LEGION_OMP_PATH` points at a stub there that answers the gate's load probe (`omp models --extension <probe> --json`) as a pane loading both plugins does
-— `LEGION_PLUGIN_LOADED=yes` and, beside it, `LEGION_PLUGIN_LOADED_FROM=file://…/dist/legion.js` inside the `@sjawhar/pi-legion` package the gate read and `LEGION_PLUGIN_ENVOY_INTERFACE=1`, then `LEGION_ENVOY_INTERFACE=1` (one number on both lines, whatever the plugins' own version:
-the gate compares the two with each other, never with a constant) and `LEGION_ENVOY_LOADED_FROM=file://…/dist/envoy.js` inside an `@sjawhar/pi-envoy` package;
+`LEGION_OMP_PATH` points at a stub there that answers the gate's probe (`omp models --extension <probe> --json`) as an Oh My Pi that loaded the probe does
+— `LEGION_LAUNCH_PROBE=loaded`;
 `LEGION_PROMPT_AGENTS=resolved` and `LEGION_PROMPT_SKILLS=resolved` when the gate asks for the task agents and skills the role prompts name;
 and `LEGION_AGENT_MODELS=resolved` when it asks whether those agents' models resolve
 — answers `omp --help` with the `--resume-in-cwd` and `--session-id` lines, since the tmux boot gate refuses an Oh My Pi whose help lists no `--resume-in-cwd` (every pane resume carries it)
 — and exits 1 on anything else, because this proof launches no agent;
 and the daemon runs with `HOME=<work>/home` and no `OMP_PROFILE`/`PI_PROFILE`.
-The stub manifests use the real package names and versions.
-For the daemon API contract, the Bazel test reads `legion version --contracts`; a direct run reads `scripts/daemon-contract.sh` from the checkout.
-The Envoy manifest owns the file the stub says the Envoy plugin loaded from.
-The real gate against a real Oh My Pi is proven where a proof installs the plugins (`lib/install-plugin-profile.sh`); this one proves the skeleton.
+This proof shows the skeleton, not the gate against a real Oh My Pi.
 
 For a direct run, `LEGION_E2E_PG_DSN` names a PostgreSQL server that checks passwords.
 If it is unset, a direct run starts no server of its own and refuses, naming `bazel test //scripts:stage1_skeleton_test` and `LEGION_E2E_PG_DSN`:

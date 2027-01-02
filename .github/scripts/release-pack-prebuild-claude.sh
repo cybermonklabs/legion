@@ -30,14 +30,8 @@ if [ -f "$codex_manifest" ]; then
     '.version = $v | .repository.url = $u'
 fi
 
-contract=$(bash "$isolated/scripts/daemon-contract.sh")
-manifest="$isolated/$package_dir/package.json"
-stamp "$manifest" --argjson contract "$contract" \
-  '.legion.daemonApiVersion = $contract'
-
 build_out="$staging/build"
 (cd "$isolated/$package_dir" && bun scripts/build.ts --out "$build_out")
 
-rm -rf "$isolated/$package_dir/dist" "$isolated/$package_dir/legion"
+rm -rf "$isolated/$package_dir/dist"
 cp -r "$build_out/dist" "$isolated/$package_dir/dist"
-cp -r "$build_out/legion" "$isolated/$package_dir/legion"

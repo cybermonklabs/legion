@@ -12,23 +12,16 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { killProcess, processesWhere } from "@legion/test-fixtures/process-end";
 import { readStandinBody } from "@legion/test-fixtures/standin-body";
-import { LONGEST_TIMER_MS, settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
+import { LONGEST_TIMER_MS, settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
 import { z } from "zod";
 import { linkOmpNatives } from "./omp-natives";
 import { keepParseCache, keptParseCache, seedParseCache } from "./omp-parse-cache";
-import {
-  parseSendOrder,
-  SEND_ORDER_HEADER,
-  SEND_ORDER_LAUNCH_ENV,
-  type SendOrder,
-} from "./standin-send-order";
 import { ompScratch } from "./test-paths";
 
 export interface Request {
   readonly path: string;
   readonly body: Record<string, unknown>;
-  readonly sendOrder?: SendOrder;
 }
 
 export type Block =
@@ -99,20 +92,9 @@ export function serveStandin(
     ...options,
     fetch: keyedLayer(async (request: globalThis.Request) => {
       const url = new URL(request.url);
-      const sent = request.headers.get(SEND_ORDER_HEADER);
-      const sendOrder = sent === null ? undefined : parseSendOrder(sent);
-      if (sent !== null && sendOrder === undefined) {
-        const error = `the stand-in at ${url.origin} refused ${request.method} ${url.pathname}: its ${SEND_ORDER_HEADER} header ${JSON.stringify(sent)} is no send order`;
-        console.error(error);
-        return Response.json({ error }, { status: 400 });
-      }
       const { body, refusal } = await readStandinBody(request);
       if (refusal !== undefined) return refusal;
-      requests.push({
-        path: url.pathname,
-        body,
-        ...(sendOrder === undefined ? {} : { sendOrder }),
-      });
+      requests.push({ path: url.pathname, body });
       return answer(url, body, request);
     }),
   });
@@ -984,21 +966,15 @@ export function ompNatsGuard(): OmpNatsGuard {
   };
 }
 
-export type PaneStep = (requests: readonly Request[]) => Promise<void>;
-
 export interface LegionPaneOptions {
   readonly name: string;
   readonly nats: string;
-  readonly role: string;
-  readonly tree: string;
-  readonly issue: string;
-  readonly prompt: string | readonly (string | PaneStep)[];
+  readonly prompt: string | readonly string[];
   readonly legion?: boolean;
   readonly dispatch?: boolean;
   readonly env?: Readonly<Record<string, string>>;
   readonly args?: readonly string[];
   readonly extensions?: readonly string[];
-  readonly pluginDirectory?: string;
   readonly config?: readonly string[];
   readonly providers?: readonly StandinProvider[];
   readonly answer?: (
@@ -1006,23 +982,11 @@ export interface LegionPaneOptions {
     body: Record<string, unknown>
   ) => Response | Promise<Response> | undefined;
   readonly standinIdleTimeout?: number;
-  readonly prepare?: (paths: {
-    readonly workspace: string;
-    readonly bin: string;
-    readonly state: string;
-  }) => Promise<void>;
-  readonly settledWhen?: {
-    readonly what: string;
-    readonly done: (pane: LegionPaneProgress) => boolean;
-    readonly quiet?: { readonly ms: number; readonly why: string };
-  };
-  readonly selfCheck?: string;
+  readonly prepare?: (paths: { readonly workspace: string; readonly bin: string }) => Promise<void>;
   readonly skills?: boolean;
   readonly onFrame?: (frame: object) => void;
   readonly whileUp?: (rpc: Rpc) => Promise<void>;
 }
-
-export type LegionPaneProgress = Pick<LegionPane, "requests" | "turns" | "selfChecks">;
 
 export interface TranscriptRecord {
   readonly at: number;
@@ -1059,15 +1023,9 @@ export function transcriptRecordsIn(
 export interface LegionPane {
   readonly requests: Request[];
   readonly turns: () => Request[];
-  readonly selfChecks: () => Request[];
   readonly toolResults: () => ToolResult[];
   readonly transcript: () => Promise<unknown[]>;
   readonly transcriptEntries: (customType: string) => Promise<unknown[]>;
-  readonly transcriptRecords: (customType: string) => Promise<TranscriptRecord[]>;
-  readonly resume: (
-    replies: readonly Reply[],
-    prompt: string | readonly (string | PaneStep)[]
-  ) => Promise<void>;
   readonly workspace: string;
 }
 
@@ -1077,14 +1035,13 @@ export async function runLegionPane(
   options: LegionPaneOptions,
   cleanup: Cleanup
 ): Promise<LegionPane> {
-  const { name, role, tree, issue } = options;
-  const claimToken = `legion-${name}-${issue.toLowerCase()}-${role}`;
-  const bootToken = fixtureSecret("boot");
+  const { name } = options;
+  const controllerSecret = fixtureSecret("ctl");
   const claimSecret = fixtureSecret("claim");
   const dispatchToken = fixtureSecret("dsp");
   const registered: Record<string, unknown> = JSON.parse(
     await readFile(
-      path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/register.json"),
+      path.resolve(import.meta.dir, "../../contracts/fixtures/daemon-api/register-controller.json"),
       "utf8"
     )
   );
@@ -1093,9 +1050,8 @@ export async function runLegionPane(
   const bin = path.join(root, "bin");
   await mkdir(bin, { recursive: true });
   await mkdir(state, { recursive: true, mode: 0o700 });
-  await options.prepare?.({ workspace, bin, state });
+  await options.prepare?.({ workspace, bin });
 
-  const scripted: Reply[] = [...replies];
   let answered = 0;
   let selfChecks = 0;
   let grants = 0;
@@ -1106,12 +1062,12 @@ export async function runLegionPane(
       const request: Request = { path: url.pathname, body };
       if (isSelfCheck(request)) {
         selfChecks += 1;
-        const verdict = options.selfCheck ?? "PROCEEDING";
-        return new Response(messageStream([{ type: "text", text: verdict }], `btw_${selfChecks}`), {
-          headers: { "content-type": "text/event-stream" },
-        });
+        return new Response(
+          messageStream([{ type: "text", text: "PROCEEDING" }], `btw_${selfChecks}`),
+          { headers: { "content-type": "text/event-stream" } }
+        );
       }
-      const reply = scripted[answered];
+      const reply = replies[answered];
       answered += 1;
       if (reply === undefined) {
         return Response.json(
@@ -1128,18 +1084,10 @@ export async function runLegionPane(
       });
     }
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
+    if (url.pathname === "/healthz") return Response.json({ status: "ok", project: "legion" });
     if (url.pathname === "/legion/v1/claims/register") {
-      return Response.json({
-        ...registered,
-        claimToken,
-        tree,
-        issue,
-        role,
-        generation: 1,
-        secret: claimSecret,
-      });
+      return Response.json({ ...registered, generation: 1, secret: claimSecret });
     }
-    if (url.pathname === "/legion/v1/claims/ready") return new Response(null, { status: 204 });
     if (url.pathname === "/legion/v1/grants") {
       grants += 1;
       return Response.json({
@@ -1174,13 +1122,6 @@ export async function runLegionPane(
     requests.filter(
       (request) => request.path === "/anthropic/v1/messages" && !isSelfCheck(request)
     );
-  const selfCheckRequests = (): Request[] =>
-    requests.filter((request) => request.path === "/anthropic/v1/messages" && isSelfCheck(request));
-  const progress: LegionPaneProgress = {
-    requests,
-    turns: turnRequests,
-    selfChecks: selfCheckRequests,
-  };
   await writeStandinProfile(
     home,
     base,
@@ -1188,31 +1129,21 @@ export async function runLegionPane(
     options.providers === undefined ? {} : { providers: options.providers }
   );
 
-  let launches = 0;
+  const given = typeof options.prompt === "string" ? [options.prompt] : options.prompt;
+  const startMessage = given[0] ?? "";
   const live = async (
-    prompts: readonly (string | PaneStep)[],
+    prompts: readonly string[],
     args: readonly string[],
     whileUp?: (rpc: Rpc) => Promise<void>
   ): Promise<void> => {
     let runEnded = Promise.withResolvers<void>();
-    let endedAtTurns = -1;
-    const launch = launches;
-    launches += 1;
     const rpc = spawnRpc(
       binary,
       {
         extensions: [
-          path.resolve(import.meta.dir, "standin-send-order-extension.ts"),
           ...(options.extensions ?? []),
-          ...(options.pluginDirectory === undefined
-            ? [
-                path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
-                path.resolve(import.meta.dir, "../../pi-legion"),
-              ]
-            : [
-                path.join(options.pluginDirectory, "pi-envoy"),
-                path.join(options.pluginDirectory, "pi-legion"),
-              ]),
+          path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
+          path.resolve(import.meta.dir, "../../pi-legion"),
         ],
         home,
         workspace,
@@ -1226,18 +1157,15 @@ export async function runLegionPane(
           ...(options.dispatch ? { DISPATCH_URL: base, DISPATCH_TOKEN: dispatchToken } : {}),
           ...((options.legion ?? true)
             ? {
+                LEGION_CONTROLLER: "1",
                 LEGION_DAEMON_URL: base,
-                LEGION_ROLE: role,
-                LEGION_TREE: tree,
-                LEGION_ISSUE: issue,
-                LEGION_GENERATION: "1",
-                LEGION_BOOT_TOKEN: bootToken,
+                LEGION_PROJECT: "legion",
+                LEGION_CONTROLLER_SECRET: controllerSecret,
+                LEGION_CONTROLLER_START_MESSAGE: startMessage,
                 LEGION_STATE_DIR: state,
-                LEGION_WORKSPACE: workspace,
               }
             : {}),
           ...options.env,
-          [SEND_ORDER_LAUNCH_ENV]: String(launch),
         },
         onFrame: (frame) => {
           options.onFrame?.(frame);
@@ -1246,7 +1174,6 @@ export async function runLegionPane(
             frame.type === "agent_end" &&
             !("isTerminal" in frame && frame.isTerminal === false)
           ) {
-            endedAtTurns = turnRequests().length;
             runEnded.resolve();
           }
         },
@@ -1255,30 +1182,17 @@ export async function runLegionPane(
     );
     for (const prompt of prompts) {
       runEnded = Promise.withResolvers<void>();
-      endedAtTurns = -1;
-      if (typeof prompt === "string") rpc.send({ type: "prompt", message: prompt });
-      else await Promise.race([prompt(requests), rpc.closed]);
-      const settle = options.settledWhen;
-      if (settle !== undefined) {
-        await Promise.race([
-          until(
-            `${settle.what}, and the host to end a run after the last turn the gateway took`,
-            () => settle.done(progress) && endedAtTurns === turnRequests().length
-          ),
-          rpc.closed,
-        ]);
-        if (settle.quiet !== undefined) await span(settle.quiet.ms, settle.quiet.why);
-      } else {
-        await settled(
-          "the run the prompt started to settle",
-          Promise.race([runEnded.promise, rpc.closed])
-        );
-      }
+      rpc.send({ type: "prompt", message: prompt });
+      await settled(
+        "the run the prompt started to settle",
+        Promise.race([runEnded.promise, rpc.closed])
+      );
     }
     if (whileUp !== undefined) await Promise.race([whileUp(rpc), rpc.closed]);
     await rpc.end();
   };
-  const prompts = typeof options.prompt === "string" ? [options.prompt] : options.prompt;
+  const prompts =
+    (options.legion ?? true) ? ["/legion-controller-start", ...given.slice(1)] : given;
   await live(prompts, options.args ?? [], options.whileUp);
 
   const transcript = async (): Promise<unknown[]> => {
@@ -1293,7 +1207,6 @@ export async function runLegionPane(
   return {
     requests,
     turns: turnRequests,
-    selfChecks: selfCheckRequests,
     toolResults: () => {
       const seen = new Set<string>();
       const results: ToolResult[] = [];
@@ -1309,14 +1222,6 @@ export async function runLegionPane(
     transcript,
     transcriptEntries: async (customType) =>
       customEntriesIn(await transcript(), customType).map(({ data }) => data),
-    transcriptRecords: async (customType) => transcriptRecordsIn(await transcript(), customType),
-    resume: async (more, prompt) => {
-      scripted.push(...more);
-      await live(typeof prompt === "string" ? [prompt] : prompt, [
-        "--resume",
-        await resumeId(sessions),
-      ]);
-    },
     workspace,
   };
 }

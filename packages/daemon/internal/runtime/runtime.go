@@ -178,8 +178,6 @@ func (e *AwaitingPodRound) Unwrap() error { return ErrAwaitingPodRound }
 
 var ErrSessionLookupUnavailable = errors.New("the pod's launcher cannot look a session up by its id")
 
-var ErrResumeDirectoryUnknown = errors.New("the pod cannot show that its Oh My Pi takes --resume-in-cwd")
-
 const BreakingDrift = "[breaks the pod] "
 
 const CredentialRefreshCaller = "credential_refresh"
@@ -358,20 +356,6 @@ type PlanSlotsDrift interface {
 
 type WorkerImageReader interface {
 	WorkerImageReference(issue string) (image string, found bool)
-}
-
-type IssuePodReviewCommits interface {
-	PodLacksReviewCommits(issue string, role claim.Role) (pod string, reason DriftReason, lacks bool)
-}
-
-// IssuePodSHA256ReviewHeads names the issue's live pod where its role-init cannot prepare a review
-// of a SHA-256 repository's head, so a review launch at such a head waits for its round.
-type IssuePodSHA256ReviewHeads interface {
-	PodLacksSHA256ReviewHeads(issue string) (pod string, reason DriftReason, lacks bool)
-}
-
-type IssuePodMergedHeads interface {
-	PodLacksMergedHeads(issue string) (pod string, lacks bool)
 }
 
 func JudgedRole(planned bool, slot claim.Agent, role claim.Role) claim.Role {
@@ -819,8 +803,6 @@ type SpawnSpec struct {
 	ResumeSessionID    string
 	ResumeSession      string
 	ResumeByAgent      bool
-	Plugins            *PluginInstall
-	InPlaceOfResume    bool
 	Variants           []Variant
 	IssueTrailer       string
 	Backend            Backend
@@ -936,11 +918,6 @@ func RoleOverlayValues(role claim.Role, own []string, variants []Variant) []Role
 		distinct = append(distinct, value)
 	}
 	return distinct
-}
-
-type PluginInstall struct {
-	PiLegion, PiEnvoy string
-	Contract          int
 }
 
 const PluginScope = "@sjawhar"

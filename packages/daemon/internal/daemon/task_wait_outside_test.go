@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -130,7 +129,7 @@ func newOutsideWaitRig(t *testing.T, task string, declared bool, ownJob *bool) *
 	r.rig.conns.Register(first.Claim, fake.NewConn())
 	for _, ev := range []supervise.Event{
 		supervise.RequestRegister{Claim: first.Claim, Generation: first.ProcessGeneration, Session: session,
-			SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()},
+			SessionFile: "/sessions/" + session + ".jsonl"},
 		supervise.RequestReady{Claim: first.Claim, Generation: first.ProcessGeneration, Session: session},
 	} {
 		if err := m.Handle(ctx, ev); err != nil {

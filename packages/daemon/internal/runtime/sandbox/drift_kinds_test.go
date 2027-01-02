@@ -17,10 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-var shippedContracts = Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
+var shippedContracts = Contracts{Daemon: api.DaemonAPIVersion, Floor: api.DaemonAPIFloor}
 
-var testContracts = Contracts{Daemon: 1000, Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
-	GitHubNarrowed: api.DaemonAPINarrowedGitHub(), GitHubInstallationWide: api.DaemonAPIInstallationWideGitHub()}
+var testContracts = Contracts{Daemon: 1000, Floor: api.DaemonAPIFloor}
 
 type facetCase struct {
 	before, now func(*Options)
@@ -90,7 +89,7 @@ func facetCases() map[string]facetCase {
 			projectGhItems(t, g, r, loc.Sandbox.Name, ownerRoutedItems(staticDirs...))
 		}, kind: runtime.DriftGhNoPairs},
 		"a contract below the floor": {now: func(o *Options) {
-			o.Contracts = Contracts{Daemon: testContracts.Daemon + 20, Floor: testContracts.Daemon + 10, FirstFloor: api.DaemonAPIFirstFloor}
+			o.Contracts = Contracts{Daemon: testContracts.Daemon + 20, Floor: testContracts.Daemon + 10}
 		}, kind: runtime.DriftFloor},
 		"an agent the plan named since": {roles: []claim.Role{claim.RoleTester, "coder"}, kind: runtime.DriftRoles},
 	}
@@ -254,33 +253,6 @@ func TestTheNextPodAfterAReleaseTakesTheConfiguredShape(t *testing.T) {
 	}
 }
 
-func TestAnInstallingLaunchKeepsAPodOnAnOlderImage(t *testing.T) {
-	t.Parallel()
-	plugins := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
-	g := newRig(t, nil)
-	spec := workerSpec(t)
-	loc := g.spawn(spec)
-	r2 := restartedOver(t, g, loc, func(o *Options) { o.Image = nextImage })
-	if kinds := driftReasonsOf(t, g, r2, loc).Kinds(); !slices.Equal(kinds, []runtime.DriftKind{runtime.DriftImage}) {
-		t.Fatalf("PodDrift names kinds %v, want the image alone, or this case proves nothing", kinds)
-	}
-	spec.Generation, spec.BootToken, spec.ResumeSessionFile, spec.Plugins = 2, "boot-tester-g2", resumeSession, plugins
-	next, err := r2.Resume(g.ctx, &loc, spec)
-	if err != nil {
-		t.Fatalf("Resume the tester with the plugin pair: %v", err)
-	}
-	if next.Sandbox.PodUID != loc.Sandbox.PodUID {
-		t.Fatalf("the installing launch replaced the pod %s with %s, want it kept", loc.Sandbox.PodUID, next.Sandbox.PodUID)
-	}
-	start := startSent(t, g, spec.Generation)
-	argv := strings.Join(start.Argv, " ")
-	for _, want := range []string{"/bin/sh", "@sjawhar/pi-legion@" + plugins.PiLegion, "@sjawhar/pi-envoy@" + plugins.PiEnvoy} {
-		if !strings.Contains(argv, want) {
-			t.Errorf("the installing launch's argv %q does not carry %q", argv, want)
-		}
-	}
-}
-
 func TestPodDriftOfAnOldPodWithNoOtherDriftIsEmpty(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -341,11 +313,11 @@ func recordedAt(t *testing.T, contract string, contracts Contracts) (*rig, *Runt
 func TestANewPodRecordsItsMakersContract(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withOptions(func(o *Options) {
-		o.Contracts = Contracts{Daemon: api.DaemonAPIVersion() + 3, Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor}
+		o.Contracts = Contracts{Daemon: api.DaemonAPIVersion + 3, Floor: api.DaemonAPIFloor}
 	}))
 	loc := g.spawn(workerSpec(t))
 	held, recorded := g.sandbox(loc.Sandbox.Name).Spec.PodTemplate.Metadata.Annotations[contractAnnotation]
-	if want := strconv.Itoa(api.DaemonAPIVersion() + 3); !recorded || held != want {
+	if want := strconv.Itoa(api.DaemonAPIVersion + 3); !recorded || held != want {
 		t.Errorf("the new pod's Sandbox records its maker's contract %q (recorded %t), want %q", held, recorded, want)
 	}
 }
@@ -353,7 +325,7 @@ func TestANewPodRecordsItsMakersContract(t *testing.T) {
 func TestTheFloorKindMarksAPodBelowTheFloor(t *testing.T) {
 	t.Parallel()
 	const floor = 230
-	g, r2, loc := recordedAt(t, "225", Contracts{Daemon: 240, Floor: floor, FirstFloor: 219})
+	g, r2, loc := recordedAt(t, "225", Contracts{Daemon: 240, Floor: floor})
 	got := floorReasons(driftReasonsOf(t, g, r2, loc))
 	if len(got) != 1 || !strings.Contains(got[0].Text, "floor "+strconv.Itoa(floor)) {
 		t.Errorf("the floor's reasons of a pod recorded at 225 under the floor %d = %+v, want one naming the floor", floor, got)
@@ -362,41 +334,24 @@ func TestTheFloorKindMarksAPodBelowTheFloor(t *testing.T) {
 
 func TestAPodAboveTheDaemonHasNoFloorKind(t *testing.T) {
 	t.Parallel()
-	g, r2, loc := recordedAt(t, "250", Contracts{Daemon: 240, Floor: 230, FirstFloor: 219})
+	g, r2, loc := recordedAt(t, "250", Contracts{Daemon: 240, Floor: 230})
 	if got := floorReasons(driftReasonsOf(t, g, r2, loc)); len(got) > 0 {
 		t.Errorf("a pod recorded at 250 under a daemon at 240 gives %+v, want no floor kind", got)
 	}
 }
 
-func TestAnOldRecordReadsAsNoRecord(t *testing.T) {
+func TestAPodWithNoRecordIsBelowTheFloor(t *testing.T) {
 	t.Parallel()
-	g, r2, loc := recordedAt(t, "", Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFirstFloor, FirstFloor: api.DaemonAPIFirstFloor})
-	for _, reason := range driftReasonsOf(t, g, r2, loc) {
-		if reason.Kind == runtime.DriftFloor || reason.Kind == runtime.DriftUnreadableShape {
-			t.Errorf("a pod whose record carries no contract gives %+v, want neither the floor's kind nor the unreadable shape's", reason)
-		}
-	}
-}
-
-func TestAPodWithNoRecordCountsAsMadeAtTheFirstFloor(t *testing.T) {
-	t.Parallel()
-	g, r2, loc := recordedAt(t, "", Contracts{Daemon: 240, Floor: 219, FirstFloor: 219})
-	if got := floorReasons(driftReasonsOf(t, g, r2, loc)); len(got) > 0 {
-		t.Errorf("a pod with no record under the floor at the first floor gives %+v, want no floor kind", got)
-	}
-	g, r3, loc := recordedAt(t, "", Contracts{Daemon: 240, Floor: 220, FirstFloor: 219})
-	if got := floorReasons(driftReasonsOf(t, g, r3, loc)); len(got) != 1 {
-		t.Errorf("a pod with no record under a floor above the first floor gives %+v, want the floor kind", got)
+	g, r2, loc := recordedAt(t, "", Contracts{Daemon: 240, Floor: 1})
+	if got := floorReasons(driftReasonsOf(t, g, r2, loc)); len(got) != 1 {
+		t.Errorf("a pod with no record gives %+v, want the floor kind", got)
 	}
 }
 
 func TestAPodRecordedBelowTheShippedFloorGivesTheFloorKind(t *testing.T) {
 	t.Parallel()
-	floor := api.DaemonAPIFloor()
-	rows := map[string]bool{"": true, strconv.Itoa(floor - 1): true, strconv.Itoa(floor): false, strconv.Itoa(api.DaemonAPIVersion()): false}
-	if first := api.DaemonAPIFirstFloor; first < floor {
-		rows[strconv.Itoa(first)] = true
-	}
+	floor := api.DaemonAPIFloor
+	rows := map[string]bool{"": true, strconv.Itoa(floor - 1): true, strconv.Itoa(floor): false, strconv.Itoa(api.DaemonAPIVersion): false}
 	for contract, below := range rows {
 		g, r2, loc := recordedAt(t, contract, shippedContracts)
 		if got := floorReasons(driftReasonsOf(t, g, r2, loc)); (len(got) == 1) != below {
@@ -405,9 +360,29 @@ func TestAPodRecordedBelowTheShippedFloorGivesTheFloorKind(t *testing.T) {
 	}
 }
 
+// A pod that an earlier release made, whose launcher names no agent program, stands: no reason of it opens a round.
+func TestAPodOfAnEarlierReleaseOpensNoRoundUnderTheShippedFloor(t *testing.T) {
+	t.Parallel()
+	const made = "390"
+	for _, tc := range []struct {
+		name  string
+		floor int
+		opens bool
+	}{
+		{name: "the shipped floor", floor: api.DaemonAPIFloor},
+		{name: "a floor above the pod", floor: 481, opens: true},
+	} {
+		g, r2, loc := recordedAt(t, made, Contracts{Daemon: api.DaemonAPIVersion, Floor: tc.floor})
+		got := driftReasonsOf(t, g, r2, loc)
+		if got.OpensRound() != tc.opens || (len(floorReasons(got)) == 1) != tc.opens {
+			t.Errorf("%s: a pod made at %s gives %+v, want a reason that opens a round: %t", tc.name, made, got, tc.opens)
+		}
+	}
+}
+
 func TestAPodAtTheFloorHasNoFloorKind(t *testing.T) {
 	t.Parallel()
-	g, r2, loc := recordedAt(t, "230", Contracts{Daemon: 240, Floor: 230, FirstFloor: 219})
+	g, r2, loc := recordedAt(t, "230", Contracts{Daemon: 240, Floor: 230})
 	if got := floorReasons(driftReasonsOf(t, g, r2, loc)); len(got) > 0 {
 		t.Errorf("a pod recorded at the floor 230 gives %+v, want no floor kind", got)
 	}

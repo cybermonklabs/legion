@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -30,7 +29,7 @@ func TestTheSweepEndsNoWorkerForItsSilence(t *testing.T) {
 	}, supervise.Claim{
 		Token: token, Project: "legion", Tree: issue, Issue: issue, Role: claim.RoleImplementer, Generation: 1,
 		State: supervise.StateWorking, Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl",
-		PluginContract: api.DaemonAPIVersion(), Locator: pluginTestLocator(token),
+		Locator:       pluginTestLocator(token),
 		LastTurnStart: silent, LastTurnEnd: silent.Add(-time.Hour),
 	})
 	st, err := testpg.OpenStore(ctx, dsn)
@@ -46,10 +45,8 @@ func TestTheSweepEndsNoWorkerForItsSilence(t *testing.T) {
 	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: api.DaemonAPIVersion(),
-		RefreshGate:    supervise.NewRefreshGate(0),
+		Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 	}
 	t.Cleanup(sup.stop)
 	stored, err := sup.EveryClaimOfProject(ctx)
@@ -61,7 +58,7 @@ func TestTheSweepEndsNoWorkerForItsSilence(t *testing.T) {
 	}
 	s := &supervision{cfg: config.Config{Project: "legion"}, log: quietLogger(),
 		plan:    plan{clock: stillClock{}, project: "legion", orphanSweep: time.Hour},
-		runtime: rt, supervisor: sup, refreshGate: supervise.NewRefreshGate(0)}
+		runtime: rt, supervisor: sup}
 
 	for range 3 {
 		s.sweepOnce(ctx)

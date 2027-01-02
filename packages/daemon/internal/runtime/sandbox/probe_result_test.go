@@ -60,7 +60,7 @@ func TestProbeImageRequiresOneOrderedNATSCompanion(t *testing.T) {
 	const matching = "probe-image: nats-nkey-user=" + user + "\n"
 	const other = "probe-image: nats-nkey-user=UANOTHERUSERPUBLICKEY\n"
 	const malformed = "probe-image: nats-nkey-user=not a key\n"
-	ok := okLine(3) + "\n"
+	ok := okLine() + "\n"
 	for _, tc := range []struct {
 		name, log, want string
 		configured      bool

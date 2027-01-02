@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -256,7 +255,7 @@ func TestTaskAdmissionFallsBackOnlyWhenDispatchDoesNotServeWorkflow(t *testing.T
 				_, _ = io.WriteString(w, test.body)
 			}))
 			t.Cleanup(upstream.Close)
-			client := dispatch.New(upstream.URL, api.DaemonAPIVersion(), upstream.Client().Transport)
+			client := dispatch.New(upstream.URL, upstream.Client().Transport)
 			admission.UseTaskAdmission(client.WorkflowSnapshot, func(string) {})
 			ctx := admission.ReadTaskAdmission(t.Context(), []string{bootRoot})
 			if calls.Load() != 1 {

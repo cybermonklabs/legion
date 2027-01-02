@@ -140,7 +140,7 @@ func TestASnapshotOfADeliveredIssueAsksOneClose(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(current)
 			}))
 			t.Cleanup(s.Close)
-			client := dispatch.New(s.URL, 1, s.Client().Transport)
+			client := dispatch.New(s.URL, s.Client().Transport)
 			records := record.NewStore()
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 			w := &workflowRuntime{bootStore: st, pool: pool, records: records, engine: engine, dispatch: client, dispatchProject: "LEGION",

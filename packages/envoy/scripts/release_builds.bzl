@@ -140,47 +140,6 @@ dispatch_release_fetch = rule(
     doc = "A published archive of a Dispatch release's inputs, from the first of its URLs that serves the bytes of its SHA-256.",
 )
 
-_MEMBER_COMMAND = """
-set -euo pipefail
-bun=$(readlink -f "$1")
-archive=$2
-output=$3
-member=${output##*/}
-work=$output.work
-trap 'rm -rf -- "$work"' EXIT
-mkdir -p "$work"
-""" + UNPACK_RELEASE + """
-mv -- "$release/$member" "$output"
-"""
-
-def _dispatch_release_member_impl(ctx):
-    source = ctx.attr.source[DispatchReleaseSourceInfo]
-    if not source.archive.path.endswith(".tar.zst"):
-        path = source.archive.dirname + "/" + ctx.attr.member
-        return [DefaultInfo(files = depset([file for file in source.files.to_list() if file.path == path]))]
-    output = ctx.actions.declare_file(ctx.label.name + "/" + ctx.attr.member)
-    ctx.actions.run_shell(
-        command = _MEMBER_COMMAND,
-        arguments = [ctx.file._bun.path, source.archive.path, output.path],
-        inputs = [ctx.file._bun, source.archive],
-        outputs = [output],
-        env = {"PATH": "/usr/bin:/bin"},
-        mnemonic = "DispatchReleaseMember",
-        progress_message = "Unpacking %s for %%{label}" % ctx.attr.member,
-    )
-    return [DefaultInfo(files = depset([output]))]
-
-dispatch_release_member = rule(
-    implementation = _dispatch_release_member_impl,
-    attrs = {
-        "member": attr.string(mandatory = True, values = ["source.tar", "node_modules.tar"]),
-        "recipe": attr.label(),
-        "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo]),
-        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
-    },
-    doc = "One tar of a release's inputs, with its source preparation input visible to target selection.",
-)
-
 _RELEASE_COMMAND = """
 set -euo pipefail
 bun=$(readlink -f "$1")
@@ -246,6 +205,62 @@ dispatch_release_build = rule(
     },
     toolchains = ["@rules_go//go:toolchain"],
     doc = "build-dispatch-build.sh's directory for one commit, built offline: its server, web app, command bundle, test data and COMMIT.",
+)
+
+_LISTENER_COMMAND = """
+set -euo pipefail
+bun=$(readlink -f "$1")
+go=$(readlink -f "$2")
+build=$PWD/$3
+archive=$PWD/$4
+commit=$5
+output=$PWD/$6
+work=$output.work
+chmod -R u+w -- "$work" 2>/dev/null || true
+rm -rf -- "$work"
+mkdir -p "$work/bin" "$work/home" "$work/tmp"
+trap 'chmod -R u+w -- "$work" 2>/dev/null; rm -rf -- "$work"' EXIT
+ln -s "$go" "$work/bin/go"
+""" + UNPACK_RELEASE + """
+PATH="$work/bin:$PATH" HOME="$work/home" TMPDIR="$work/tmp" GOPATH="$work/gopath" GOCACHE="$work/gocache" \\
+  GOMODCACHE="$work/modcache" GOFLAGS="-trimpath -modcacherw" CGO_ENABLED=0 GOTOOLCHAIN=local \\
+  GOPROXY="file://$release/goproxy" GOSUMDB=off GONOSUMDB= GONOPROXY= GOPRIVATE= GOINSECURE= GOENV=off \\
+  DO_NOT_TRACK=1 NO_COLOR=1 \\
+  "$build" --listener --commit "$commit" --archive "$release/source.tar" --out "$work/out" >&2
+mkdir -p "$output"
+cp -R "$work/out/." "$output/"
+"""
+
+def _dispatch_release_listener_build_impl(ctx):
+    source = ctx.attr.source[DispatchReleaseSourceInfo]
+    if ctx.attr.commit and source.commit != ctx.attr.commit:
+        fail("%s: source pins %s, want %s" % (ctx.label, source.commit, ctx.attr.commit))
+    sdk = ctx.toolchains["@rules_go//go:toolchain"].sdk
+    output = ctx.actions.declare_directory(ctx.label.name)
+    ctx.actions.run_shell(
+        command = _LISTENER_COMMAND,
+        arguments = [ctx.file._bun.path, sdk.go.path, ctx.file._build_script.path, source.archive.path, source.commit, output.path],
+        inputs = depset(
+            [ctx.file._bun, ctx.file._build_script, sdk.go, sdk.root_file, sdk.package_list],
+            transitive = [source.files, sdk.tools, sdk.srcs, sdk.libs, sdk.headers],
+        ),
+        outputs = [output],
+        env = {"PATH": "/usr/bin:/bin"},
+        mnemonic = "DispatchReleaseListenerBuild",
+        progress_message = "Building the listener at %s for %%{label}" % source.commit,
+    )
+    return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
+
+dispatch_release_listener_build = rule(
+    implementation = _dispatch_release_listener_build_impl,
+    attrs = {
+        "commit": attr.string(doc = "Expected commit for the rolling pins, also visible on this target in the unconfigured graph."),
+        "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo], doc = "The pinned release repository's :release target."),
+        "_build_script": attr.label(default = "//packages/envoy/scripts:build-dispatch-build.sh", allow_single_file = True),
+        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
+    },
+    toolchains = ["@rules_go//go:toolchain"],
+    doc = "The listener and COMMIT for one commit, built offline from its held source.",
 )
 
 _TREE_COMMAND = """

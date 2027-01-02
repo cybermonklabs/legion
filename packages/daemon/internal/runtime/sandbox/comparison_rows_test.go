@@ -13,9 +13,8 @@ func TestANumberBelowOneIsNoContract(t *testing.T) {
 	}{{contract: 0, refused: true}, {contract: -1, refused: true}, {contract: 1}} {
 		t.Run(strconv.Itoa(tc.contract), func(t *testing.T) {
 			g := newProbeRig(t, nil)
-			g.succeeds(okLine(tc.contract) + "\n")
+			g.succeeds(okLine() + "\n")
 			p := probeOptionsToDeadline(t)
-			p.Contract = tc.contract
 
 			err := g.probe(p)
 

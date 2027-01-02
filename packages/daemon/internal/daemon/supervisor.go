@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -25,7 +24,6 @@ var _ api.Supervisor = (*supervisor)(nil)
 type supervisor struct {
 	ctx             context.Context
 	deps            supervise.Deps
-	reviewHolds     *reviewRolePods
 	store           *store.Store
 	project         string
 	dispatchProject string
@@ -35,7 +33,6 @@ type supervisor struct {
 	durableState    func(supervise.Claim, supervise.ClaimState)
 	beforeDecision  func(claim.Token, supervise.Event)
 	claimCall       func(ctx context.Context, call string) (context.Context, context.CancelFunc)
-	finals          pendingFinals
 
 	mu               sync.RWMutex
 	stopped          bool
@@ -105,17 +102,6 @@ func (s *supervisor) KeyHolders(thumbprint string) []claim.Token {
 		}
 	}
 	return holders
-}
-
-func (s *supervisor) sendHeldTasks() {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.stopped {
-		return
-	}
-	for token, member := range s.everyMember {
-		member.inbox.put(supervise.ProjectReleaseCleared{Claim: token})
-	}
 }
 
 func (s *supervisor) OnDurableState(callback func(supervise.Claim, supervise.ClaimState)) {
@@ -472,45 +458,6 @@ func (s *supervisor) drained(token claim.Token, done chan<- struct{}) {
 	m.inbox.mark(done)
 }
 
-const keepFinalBound = 30 * time.Second
-
-type pendingFinals struct {
-	mu     sync.Mutex
-	writes map[record.LaunchKey]*finalWrite
-}
-
-type finalWrite struct {
-	done         chan struct{}
-	begun, ended bool
-	observation  record.LaunchRead
-}
-
-type keptWrite struct {
-	key  record.LaunchKey
-	done <-chan struct{}
-}
-
-func (p *pendingFinals) covers(key record.LaunchKey, boundary time.Time) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	write := p.writes[key]
-	return write != nil && write.begun && write.observation.FinalCovers(boundary)
-}
-
-func (p *pendingFinals) underWay(agents []claim.Token) []keptWrite {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	var under []keptWrite
-	for key, write := range p.writes {
-		if write.begun && !write.ended && slices.Contains(agents, key.Claim) {
-			under = append(under, keptWrite{key: key, done: write.done})
-		}
-	}
-	return under
-}
-
-const streamDrainBound = 5 * time.Second
-
 func (s *supervisor) count() int {
 	return len(s.supervised())
 }
@@ -520,12 +467,6 @@ func (s *supervisor) supervised() []*supervise.Machine {
 		return slices.Clip(*held)
 	}
 	return nil
-}
-
-func (s *supervisor) writeOwedWorkerEvents(ctx context.Context) {
-	for _, m := range s.supervised() {
-		m.WriteOwedWorkerEvents(ctx)
-	}
 }
 
 func (s *supervisor) supervisedMachine(token claim.Token) (*supervise.Machine, bool) {
@@ -661,9 +602,6 @@ func (b *inbox) close() {
 	for _, item := range b.items {
 		if item.drained != nil {
 			close(item.drained)
-		}
-		if stale, ok := item.ev.(supervise.StalePlugin); ok {
-			stale.Credit.Release()
 		}
 	}
 	b.items = nil

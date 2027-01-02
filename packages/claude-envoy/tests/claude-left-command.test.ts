@@ -13,7 +13,7 @@ const LATER = personMail({ attempt: 7 }).replaceAll(MESSAGE, "77777777-7777-4777
 async function running() {
   const machine = await new Machine().create()
   const command = Promise.withResolvers<string>()
-  const process = await claudeProcess("a terminal", machine, { command: () => command.promise })
+  const process = await claudeProcess(machine, { command: () => command.promise })
   const raw = personMail({ body: "/cost", attempt: 1 })
   machine.dispatch.stores(raw)
   process.relay(raw)
@@ -75,7 +75,7 @@ test("while another terminal runs a command, each copy goes back, the log says o
   const raw = personMail({ body: "/cost", attempt: 1 })
   machine.dispatch.stores(raw)
   await machine.begun(raw, "queued", "started")
-  const { dispatch, ran, relay, settled } = await claudeProcess("a terminal", machine)
+  const { dispatch, ran, relay, settled } = await claudeProcess(machine)
 
   const logged: string[] = []
   const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {

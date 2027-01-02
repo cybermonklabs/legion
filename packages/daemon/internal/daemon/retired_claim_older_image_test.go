@@ -4,7 +4,6 @@ import (
 	"errors"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -12,16 +11,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemonsContract(t *testing.T) {
+func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackInThatPod(t *testing.T) {
 	t.Parallel()
-	pinned := config.PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "9.6.1"}
 	rig := newIdleWakeRigWith(t, idleRigOptions{
 		configure: func(cfg *config.Config) {
-			cfg.Runtime.Kubernetes.Plugins = &pinned
 			cfg.ProbeInterval = time.Second
 		},
 		Clock:       supervise.RealClock{},
@@ -38,7 +34,7 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 	var registered api.OperatorClaim
 	idleRigEventually(t, "the implementer of "+issue.key+" registered on this daemon's contract, its process handed the prompt of its task launch's delivery, which starts no turn", func() bool {
 		registered = rig.api.claim(token)
-		if registered.PluginContract != api.DaemonAPIVersion() || registered.Pending == nil {
+		if registered.Pending == nil {
 			return false
 		}
 		var launch bool
@@ -52,11 +48,10 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 		})
 	})
 
-	older := api.DaemonAPIVersion() - 1
+	older := api.DaemonAPIVersion - 1
 	if !rig.kube.madeByAnOlderDaemon(issue.pod, moveOlderImage) || !rig.kube.recordMakerContract(issue.pod, older) {
 		t.Fatalf("the API holds no Sandbox %s with a pod to make an older release's", issue.pod)
 	}
-	rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{ImageContract: older})
 	if retired, now := rig.logged("supervise: retired after prompt failures", map[string]string{"claim": string(token)}), rig.api.claim(token); retired != 0 || now.Generation != registered.Generation {
 		t.Fatalf("%s had logged %d retirements and stood at generation %d (registered at %d) when its pod became an older release's: its relaunch may have read the pod as this release's",
 			token, retired, now.Generation, registered.Generation)
@@ -78,19 +73,6 @@ func TestAClaimRetiredForPromptFailuresInAPodOnAnOlderImageComesBackOnTheDaemons
 	}
 	if starts := rig.pods.starts(issue.pod); starts != 1 {
 		t.Fatalf("%s's pod was started %d times, want once: the relaunch keeps the pod an older release made", issue.key, starts)
-	}
-	if relaunched.Contract != api.DaemonAPIVersion() {
-		t.Fatalf("the relaunched process (generation %d) registered on contract %d, want this daemon's %d: its agent command %q loads the older image's pi-legion, which declares %d",
-			relaunched.Generation, relaunched.Contract, api.DaemonAPIVersion(), relaunched.Agent, older)
-	}
-	agent := relaunched.Agent
-	if len(agent) < 3 || agent[0] != "/bin/sh" || agent[1] != "-c" {
-		t.Fatalf("the relaunched process's agent command is %q, want the start wrapper that installs the pinned pair", agent)
-	}
-	for _, source := range []string{runtime.PiLegionPackage + "@" + pinned.PiLegion, runtime.PiEnvoyPackage + "@" + pinned.PiEnvoy} {
-		if !strings.Contains(agent[2], source) {
-			t.Errorf("the relaunched process's start wrapper installs no %s:\n%s", source, agent[2])
-		}
 	}
 }
 

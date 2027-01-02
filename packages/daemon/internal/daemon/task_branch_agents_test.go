@@ -245,7 +245,7 @@ func (run *taskBranchRun) deliver(id string, launch store.SavedTaskLaunch) strin
 	generation, session := m.Claim().Generation, cmp.Or(m.Claim().Session, "ses-"+id)
 	for _, event := range []supervise.Event{
 		supervise.RequestRegister{Claim: launch.Claim, Generation: generation, Session: session,
-			SessionFile: "/sessions/" + session + ".jsonl", PluginContract: run.r.sup.deps.PluginContract},
+			SessionFile: "/sessions/" + session + ".jsonl"},
 		supervise.RequestReady{Claim: launch.Claim, Generation: generation, Session: session},
 	} {
 		if err := m.Handle(t.Context(), event); err != nil {

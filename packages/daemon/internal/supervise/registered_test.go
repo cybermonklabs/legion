@@ -24,7 +24,7 @@ func TestEveryRegistrationAndNothingElseIsToldToRegistered(t *testing.T) {
 	}
 	h.ready()
 	h.must(RequestRegister{Claim: testToken, Generation: h.generation(), Session: session, SessionFile: "/state/sessions/moved.jsonl",
-		CapabilityHash: []byte("capability-2"), PluginContract: h.deps.PluginContract})
+		CapabilityHash: []byte("capability-2")})
 	if len(told) != 2 || told[1].Session != session || told[1].SessionFile != "/state/sessions/moved.jsonl" {
 		t.Fatalf("told after the re-registration = %+v, want it told with the moved file", told)
 	}
@@ -63,7 +63,7 @@ func TestARegisteredThatNeverAnswersEndsAtTheClaimWriteBound(t *testing.T) {
 	h.reach(StateShimConnected)
 
 	registration := RequestRegister{Claim: testToken, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract}
+		CapabilityHash: []byte("capability")}
 	answered, done := make(chan error, 1), make(chan struct{})
 	t.Cleanup(func() { h.shutdown(); testwait.Receive(t, "the registration's goroutine after the stop", done) })
 	go func() {

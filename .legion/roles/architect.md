@@ -20,7 +20,7 @@
 
   - If the design changes the repository's design principles, require an update to the root `ARCHITECTURE.md` in the spec.
 
-- **Daemon API change** (`packages/daemon/internal/api`): Name the required contract entry by ID in the spec (`CONTRIBUTING.md`).
+- **Daemon API change** (`packages/daemon/internal/api`): Say in the spec whether a `legion` of an older release can still talk to the daemon (`CONTRIBUTING.md`).
   Give it a task in the plan.
 
 - **CI evidence:** When CI proves a check, set `ci_check` to the pull request check's name, not its run ID.
@@ -33,7 +33,8 @@
 
   - Find a test result by Bazel label in the run's `bazel-bep-*` artifacts, not by leg.
 
-  - For a test's own result, set `run` in the Verification check to `bazel test` on its label at the pull request head.
+  - For a test's own result, set `ci_check="bazel://<package>:<target>#<TestCase>"` where the merge bot's build-service staging run supplies that test's result (`docs/site/src/content/docs/dispatch/merge-bot.md`); Dispatch then takes no hand result for the check.
+    Otherwise set `run` in the Verification check to `bazel test` on its label at the pull request head.
     Use the configuration from `CONTRIBUTING.md`.
     Specify execution in the issue pod.
     If the pod cannot run the test, specify `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with its full pushed commit ID and Bazel label.

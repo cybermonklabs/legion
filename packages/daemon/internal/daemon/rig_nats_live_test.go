@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -278,46 +277,6 @@ func (n *rigNATS) provisionCopiedBuckets() {
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("fixturebuckets could not provision the rig's nats-server with the operator-managed buckets: %v\n%s", err, output)
 	}
-}
-
-type rigConnz struct {
-	Name string `json:"name"`
-	User string `json:"authorized_user"`
-}
-
-func (n *rigNATS) connections() []rigConnz {
-	n.t.Helper()
-	response, err := http.Get("http://" + net.JoinHostPort(n.host, strconv.Itoa(n.monitorPort)) + "/connz?auth=true&limit=1024")
-	if err != nil {
-		n.t.Fatalf("read /connz: %v", err)
-	}
-	defer response.Body.Close()
-	if response.StatusCode != http.StatusOK {
-		n.t.Fatalf("read /connz: %s", response.Status)
-	}
-	var connz struct {
-		Connections []rigConnz `json:"connections"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&connz); err != nil {
-		n.t.Fatalf("decode /connz: %v", err)
-	}
-	return connz.Connections
-}
-
-func (n *rigNATS) userOf(c rigConnz) string {
-	switch c.User {
-	case n.listenerPublic:
-		return "listener"
-	case n.daemonPublic:
-		return "daemon"
-	case n.adminPublic:
-		return "harness"
-	case n.sessionPublic:
-		return "members"
-	case "dispatch":
-		return "dispatch"
-	}
-	return "unknown(" + c.User + ")"
 }
 
 func (n *rigNATS) storedOn(subject string) []storedMessage {

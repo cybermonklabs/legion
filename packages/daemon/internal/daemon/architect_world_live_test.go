@@ -351,47 +351,6 @@ func (w *archWorld) keepJSON(name string, value any) {
 	writeProofFile(w.t, path, string(encoded)+"\n")
 }
 
-func (w *archWorld) setupModels(work string) {
-	t := w.t
-	agent := filepath.Join(w.home, ".omp", "profiles", w.profile, "agent")
-	models, err := os.ReadFile(filepath.Join(agent, "models.yml"))
-	if err != nil {
-		t.Fatalf("read the rig's models.yml: %v", err)
-	}
-	panes := append([]string{"worker"}, w.opts.panes...)
-	providers := w.stand.provider(archArchitectAPI, "architect")
-	for _, pane := range panes {
-		providers += w.stand.provider(archPaneAPI(pane), pane)
-	}
-	text := string(models)
-	w.architectModel = standinModel(archArchitectAPI)
-	writeProofFile(t, filepath.Join(agent, "models.yml"), text+providers)
-	enabled := "  - " + w.model + "\n  - " + standinModel(archArchitectAPI) + "\n"
-	for _, pane := range panes {
-		enabled += "  - " + standinModel(archPaneAPI(pane)) + "\n"
-	}
-	writeProofFile(t, filepath.Join(agent, "config.yml"), "# Written by architect_world_live_test.go.\nenabledModels:\n"+enabled+"startup:\n  setupWizard: false\n")
-	overlays := filepath.Join(work, "arch-overlays")
-	if err := os.MkdirAll(overlays, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	architect := filepath.Join(overlays, "architect.yml")
-	writeRoleOverlay(t, architect, w.architectModel)
-	files := map[string]string{}
-	for _, pane := range panes {
-		files[pane] = filepath.Join(overlays, pane+".yml")
-		writeRoleOverlay(t, files[pane], standinModel(archPaneAPI(pane)))
-	}
-	w.rt.overlays = func(token claim.Token) []string {
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		if pane, ok := w.routes[token]; ok {
-			return []string{files[pane]}
-		}
-		return []string{architect}
-	}
-}
-
 func archPaneAPI(pane string) string {
 	if pane == "worker" {
 		return archWorkerAPI

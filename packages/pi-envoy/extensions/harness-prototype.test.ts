@@ -9,11 +9,14 @@ import {
 } from "@legion/envoy-client/test/harness-scheduler";
 import { type Arrival, createListenerModel } from "@legion/envoy-client/test/listener-model";
 import { envoyPluginInterface } from "@legion/pi-shared/interface";
-import { hasUpdateAnswered, markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { recordEnvoySession, resolveEnvoySession } from "../src/envoy-session";
+import {
+  recordEnvoySession,
+  resetEnvoySessionsForTests,
+  resolveEnvoySession,
+} from "../src/envoy-session";
 import type { EnvoyModule } from "../test/envoy-module";
-import { useExtensionHarness, useListenerRetryDelay } from "../test/extension-harness";
+import { rowShutdown, useExtensionHarness, useListenerRetryDelay } from "../test/extension-harness";
 import { standInFetch } from "../test/listener-stand-in";
 import {
   act,
@@ -51,7 +54,7 @@ const refusal = (attempt: () => unknown): string => {
 };
 
 describe("the process seam", () => {
-  test("each simulated process keeps its own plugin interface, session records, stale asks and answered updates, apart from the others and from code outside every process", async () => {
+  test("each simulated process keeps its own plugin interface, session records and stale asks, apart from the others and from code outside every process", async () => {
     const processes = useSimProcesses(createListenerModel(), entry, { seed: 1 });
     const one = processes.start("one");
     const two = processes.start("two");
@@ -67,7 +70,6 @@ describe("the process seam", () => {
         hostRoster: () => [],
         owner: {},
       });
-      markUpdateAnswered("ses_one");
       globals[staleAsks] = marker;
     });
     const read = async () => ({
@@ -80,7 +82,6 @@ describe("the process seam", () => {
             | undefined
         )?.owners.size ?? 0,
       resolver: globals[Symbol.for("legion.pi-envoy.envoy-session.main-thread")] !== undefined,
-      answered: hasUpdateAnswered("ses_one"),
       staleAsks: globals[staleAsks] === marker,
     });
     const { scheduler } = processes;
@@ -89,7 +90,6 @@ describe("the process seam", () => {
       child: "",
       owners: 0,
       resolver: false,
-      answered: false,
       staleAsks: false,
     };
 
@@ -103,11 +103,40 @@ describe("the process seam", () => {
         child: "ses_one",
         owners: 1,
         resolver: true,
-        answered: true,
         staleAsks: true,
       },
       two: untouched,
       outside: untouched,
+    });
+  });
+
+  test("a session recorded outside every process between the ends of two process scopes stays recorded, with the one resolver it opened, once the row has ended both", () => {
+    const globals = globalThis as unknown as Record<symbol, unknown>;
+    const resolverKey = Symbol.for("legion.pi-envoy.envoy-session.main-thread");
+    let resolver: unknown;
+    useSimProcesses(createListenerModel(), entry, { seed: 14 }).scheduler.uninstall();
+    rowShutdown(() => {
+      recordEnvoySession({
+        previousKey: undefined,
+        sessionFile: "/sessions/outside.jsonl",
+        sessionID: "ses_outside",
+        hostRoster: () => [],
+        owner: {},
+      });
+      resolver = globals[resolverKey];
+    });
+    useSimProcesses(createListenerModel(), entry, { seed: 15 }).scheduler.uninstall();
+    rowShutdown(async () => {
+      try {
+        expect({
+          child: await resolveEnvoySession("/sessions/outside/child.jsonl", "ses_child"),
+          opened: resolver !== undefined,
+          kept: globals[resolverKey] === resolver,
+          routed: Object.getOwnPropertyDescriptor(globalThis, resolverKey)?.get !== undefined,
+        }).toEqual({ child: "ses_outside", opened: true, kept: true, routed: false });
+      } finally {
+        resetEnvoySessionsForTests();
+      }
     });
   });
 

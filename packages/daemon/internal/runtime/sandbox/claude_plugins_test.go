@@ -503,7 +503,7 @@ func TestClaudePluginSelectionRunsAfterSetup(t *testing.T) {
 	}
 	agent := l.claudeArgv()
 	setup := []string{"/bin/sh", "-c", `rm -rf -- "$1"`, "legion-test-setup", filepath.Join(root, "legion", "roles")}
-	argv := rolestart.StartArgv(filepath.Join(t.TempDir(), "state"), 3, nil, "", setup, agent, 0)
+	argv := rolestart.StartArgv(filepath.Join(t.TempDir(), "state"), 3, "", setup, agent, 0)
 	run := recorder.run(t, argv, nil)
 	if run.startErr != nil || run.exit != 0 || !run.ran || run.stdout != "" || run.stderr != "" {
 		t.Fatalf("start after setup: exit %d, recorder ran %t, start error %v, stdout %q, stderr %q",

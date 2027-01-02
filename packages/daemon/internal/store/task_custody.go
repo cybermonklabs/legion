@@ -657,19 +657,6 @@ func (s *Store) TaskProcessHeld(ctx context.Context, c supervise.Claim) (bool, e
 	})
 }
 
-func (s *Store) TaskSessionOwed(ctx context.Context, d supervise.Delivery) (bool, error) {
-	return ReadOnly(ctx, s.pool, "read whether the task's launch records its session", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		var owed bool
-		err := tx.QueryRow(ctx, `select exists (
-			select 1 from task_agent_launches
-			where issue = $1 and task_key = $2 and attempt = $3::uuid and launch = $4
-			  and team_run = $5::uuid and binding_id = $6::uuid and ended_at is null and session = ''
-		)`, d.TaskLaunch.Issue, d.TaskLaunch.Task, d.TaskLaunch.Attempt, d.TaskLaunch.Launch,
-			d.TaskLaunchProof.TeamRun, d.TaskLaunchProof.BindingID).Scan(&owed)
-		return owed, err
-	})
-}
-
 func TaskClaimHeld(ctx context.Context, pool *Pool, token claim.Token) (bool, error) {
 	return ReadOnly(ctx, pool, "read the claim’s task custody", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		var held bool
@@ -1135,44 +1122,6 @@ func (s *Store) ImportedLaunchOfAFailedClaim(ctx context.Context, saved SavedTas
 	})
 }
 
-// MarkTaskRecoveryNotice binds a reservation to the claim's pending standalone notice.
-// The preceding launch must either hold the claim's exact process end or have ended
-// without a process while carrying the same notice.
-func (s *Store) MarkTaskRecoveryNotice(ctx context.Context, saved SavedTaskLaunch, notice string) error {
-	if notice == "" || saved.Launch <= 1 {
-		return ErrTaskCustodyChanged
-	}
-	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `update task_agent_launches l set recovery_notice = $8
-			from claims c
-			  join pending_task_deliveries d on d.claim_token = c.token and d.delivery_id = $8 and d.task_launch is null
-			  join task_agent_launches prior on prior.claim_token = c.token
-			where c.token = l.claim_token and c.issue = l.issue and c.state = 'queued'
-			  and prior.issue = l.issue and prior.task_key = l.task_key and prior.attempt = l.attempt
-			  and prior.team_run = l.team_run and prior.launch = l.launch - 1
-			  and (c.locator is not null and c.process_ended_at is not null and c.process_ended_generation = c.generation
-			       and prior.ended_at = c.process_ended_at and prior.process_locator = c.locator
-			       and prior.process_locator->>'incarnation' = c.process_ended_incarnation
-			       and (prior.process_generation = c.generation
-			            or (prior.process_generation = 0 and prior.session = '' and prior.recovery_notice = $8
-			                and c.locator->>'runtime' = 'sandbox' and c.locator->>'claim' = c.token
-			                and c.locator#>'{sandbox,generation}' = to_jsonb(c.generation)
-			                and c.ended_work->>'death' = $9 and c.ended_work->'generation' = to_jsonb(c.generation)))
-			       or prior.recovery_notice = $8 and prior.ended_at is not null and prior.process_generation = 0
-			       and prior.process_locator is null and prior.session = '')
-			  and l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid and l.launch = $4 and l.binding_id = $5::uuid
-			  and l.team_run = $6::uuid and l.claim_token = $7
-			  and l.ended_at is null and l.process_generation = 0 and l.process_locator is null and l.session = ''
-			  and l.recovery_notice in ('', $8)`,
-			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, saved.TeamRun, saved.Claim, notice,
-			runtime.DeathMissingCheckout)
-		if err == nil && tag.RowsAffected() != 1 {
-			return ErrTaskCustodyChanged
-		}
-		return err
-	})
-}
-
 func (s *Store) RecordTaskProcessExit(ctx context.Context, saved SavedTaskLaunch) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `update task_agent_launches l set ended_at = coalesce(l.ended_at, c.process_ended_at)
@@ -1211,11 +1160,6 @@ func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bo
 	over, err := upsertClaimAndWork(ctx, tx, c)
 	if err != nil {
 		return false, err
-	}
-	if a := c.TaskModelAnswer; a != nil {
-		if err := recordTaskExecutionModel(ctx, tx, c.Token, *a); err != nil {
-			return false, err
-		}
 	}
 	if c.Locator == nil {
 		if binding := supervise.RefusedTaskStartBinding(ctx, c.Generation); binding != "" {
@@ -1267,25 +1211,6 @@ func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bo
 		}
 	}
 	return over, nil
-}
-
-func recordTaskExecutionModel(ctx context.Context, tx pgx.Tx, worker claim.Token, a supervise.TaskModelAnswer) error {
-	var teamIssue string
-	err := tx.QueryRow(ctx, `update task_agent_launches l set execution_model = $10
-		from task_issue_custody t where l.team_run = t.team_run
-		  and l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid and l.launch = $4
-		  and l.binding_id = $5::uuid and l.team_run = $6::uuid and l.claim_token = $7
-		  and l.session = $8 and l.session <> '' and l.process_generation = $9 and l.execution_model is null
-		  and l.process_locator->>'incarnation' = $11 returning t.issue`,
-		a.Issue, a.Task, a.Attempt, a.Launch, a.BindingID, a.TeamRun, worker, a.Session, a.Generation, a.Model, a.Incarnation).Scan(&teamIssue)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return queueTaskLaunchExecution(ctx, tx, teamIssue, workerevent.TaskLaunchExecution{SourceIssue: a.Issue, Attempt: a.Attempt, Launch: a.Launch,
-		Execution: report.LaunchExecution{BindingID: a.BindingID, TeamRun: a.TeamRun, ExecutionModel: &a.Model}})
 }
 
 func recordTaskExecutionEnd(ctx context.Context, tx pgx.Tx, worker claim.Token, session string, generation uint64, incarnation string, ended time.Time) error {

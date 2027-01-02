@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -115,7 +114,7 @@ func TestALostKeyedSessionStartsTheNextTaskFreshAndTellsTheArchitectOnce(t *test
 	r.conns.Register(worker, fresh)
 	for _, ev := range []supervise.Event{
 		supervise.RequestRegister{Claim: worker, Generation: launch.ProcessGeneration, Session: freshSession,
-			SessionFile: "/sessions/fresh-cd.jsonl", PluginContract: api.DaemonAPIVersion()},
+			SessionFile: "/sessions/fresh-cd.jsonl"},
 		supervise.RequestReady{Claim: worker, Generation: launch.ProcessGeneration, Session: freshSession},
 	} {
 		if err := m.Handle(ctx, ev); err != nil {

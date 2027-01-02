@@ -13,8 +13,7 @@ import (
 )
 
 const (
-	issueRetryPath            = "/legion/v1/issues/retry"
-	AnswerIssueRetry AnswerID = "issue-retry"
+	issueRetryPath = "/legion/v1/issues/retry"
 )
 
 // IssueRetryRequest names one issue whose pod the daemon stopped starting, or all of them.
@@ -31,7 +30,7 @@ type IssueRetryResponse struct {
 
 func (s *server) retryIssues(w http.ResponseWriter, r *http.Request) {
 	var req IssueRetryRequest
-	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}) {
+	if !s.readBody(w, r, &req, nil) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}) {
 		return
 	}
 	switch {
@@ -56,7 +55,7 @@ func (s *server) retryIssues(w http.ResponseWriter, r *http.Request) {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RETRY_FAILED", err.Error())
 		return
 	}
-	s.writeAnswer(w, r, AnswerIssueRetry, http.StatusOK, IssueRetryResponse{Issues: issues})
+	writeAnswer(w, http.StatusOK, IssueRetryResponse{Issues: issues})
 }
 
 func (s *server) letPodTriesGoOn(ctx context.Context, issue string, by supervise.Asker) ([]string, error) {

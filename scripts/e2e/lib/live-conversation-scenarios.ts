@@ -71,7 +71,6 @@ const piCustomSources: Record<(typeof piCustomKinds)[number], string> = {
   "skill-notice": "Oh My Pi skill notice",
   "session-persistence-error": "Oh My Pi session persistence error",
   "skill-prompt": "Oh My Pi skill prompt",
-  "legion-phase-reminder": "Legion phase reminder",
   advisor: "Oh My Pi advisor",
   "autoresearch-resume": "Oh My Pi autoresearch",
   "chillax-notice": "Oh My Pi chillax keyword",
@@ -79,8 +78,6 @@ const piCustomSources: Record<(typeof piCustomKinds)[number], string> = {
   "goal-continuation": "Oh My Pi goal mode",
   "goal-mode-context": "Oh My Pi goal mode",
   "image-attachment": "Oh My Pi image attachment notice",
-  "legion-cyber-policy-retry": "Legion cyber policy retry",
-  "legion-stall-restart": "Legion stall restart",
   "live-delegation": "Oh My Pi live voice delegation",
   "memory-recall": "Oh My Pi memory",
   "memory-recall-changes": "Oh My Pi memory",
@@ -115,7 +112,6 @@ const piCustomSources: Record<(typeof piCustomKinds)[number], string> = {
   "goal-budget-limit": "Oh My Pi runtime",
   "image-attachment-description": "Oh My Pi runtime",
   "interrupted-thinking": "Oh My Pi runtime",
-  "legion-watched-workflows": "Legion watched workflows",
   "per-call-model-notice": "Oh My Pi runtime",
   "plan-mode-context": "Oh My Pi runtime",
   "plan-mode-reference": "Oh My Pi runtime",
@@ -1120,13 +1116,6 @@ export async function scenarios(
       customBody
     ),
     event(
-      "workspace recreation notice",
-      "Pi /conversation-context and @file input",
-      "Legion workspace notice",
-      custom("legion-workspace-recreated"),
-      customBody
-    ),
-    event(
       "Dispatch ask reminder",
       "Pi /conversation-context and @file input",
       "Envoy Dispatch ask reminder",
@@ -2068,11 +2057,11 @@ export async function scenarios(
   ]);
 
   await arm("Claude Code followed Dispatch issue");
-  const ccFollowed = "Dispatch message.created on Claude Code's followed issue";
-  const issueMessage = "Reply CONVERSATION-CLAUDE-FOLLOWED-ACK only.\n  The blue kite stays here.";
-  let storedIssueMessageId = "";
+  const ccFollowed = "Dispatch comment.created on Claude Code's followed issue";
+  const issueComment = "Reply CONVERSATION-CLAUDE-FOLLOWED-ACK only.\n  The blue kite stays here.";
+  let storedIssueCommentId = "";
   const followedCard = (row: TranscriptRow): boolean => {
-    if (!storedIssueMessageId || !text(row.uuid) || row.type !== "user" || roleOf(row) !== "user") {
+    if (!storedIssueCommentId || !text(row.uuid) || row.type !== "user" || roleOf(row) !== "user") {
       return false;
     }
     const card = messageBody(row).join("\n");
@@ -2090,12 +2079,12 @@ export async function scenarios(
     return (
       envoy.from === "dispatch" &&
       /^dispatch-\d+$/.test(text(envoy.id)) &&
-      dispatch.type === "message.created" &&
+      dispatch.type === "comment.created" &&
       dispatch.owner === rig.issue &&
       actor.kind === "user" &&
       actor.id === rig.person &&
-      payload.id === storedIssueMessageId &&
-      payload.body === issueMessage
+      payload.id === storedIssueCommentId &&
+      payload.body === issueComment
     );
   };
   await attempt(ccFollowed, async () => {
@@ -2129,25 +2118,29 @@ export async function scenarios(
     );
     const stored = await post(
       rig.url,
-      `/api/v1/issues/${encodeURIComponent(rig.issue)}/messages`,
-      { body: issueMessage },
+      `/api/v1/issues/${encodeURIComponent(rig.issue)}/comments`,
+      { body: issueComment },
       signal,
       { "X-Dispatch-User": rig.person }
     );
     const id = text(stored.id);
     const author = fields(stored.author);
+    const mentions = stored.mentions ?? [];
     if (
       !id ||
       stored.issue_key !== rig.issue ||
-      stored.target !== null ||
-      stored.body !== issueMessage ||
+      !Array.isArray(mentions) ||
+      mentions.length !== 0 ||
+      stored.body !== issueComment ||
       author.kind !== "user" ||
       author.id !== rig.person
     ) {
-      throw new Error("Dispatch did not store the fixture person's exact untargeted issue message");
+      throw new Error(
+        "Dispatch did not store the fixture person's exact issue comment, with no mention"
+      );
     }
-    storedIssueMessageId = id;
-    await seen("the stored Dispatch issue message in Claude Code's journal", followedCard);
+    storedIssueCommentId = id;
+    await seen("the stored Dispatch issue comment in Claude Code's journal", followedCard);
     await idle(rig.cc);
   });
   await check([
@@ -2316,7 +2309,7 @@ export async function claudeCommandScenario(
       pickOperation = "Dispatch /model as the live view's model picker sends it";
       await post(
         rig.url,
-        `/api/v1/agents/${encodeURIComponent(runtime.id)}/messages`,
+        `/api/v2/agents/${encodeURIComponent(runtime.id)}/comments`,
         { body: "/model anthropic/haiku", connected_only: true, delivery: "steer" },
         signal,
         { "X-Dispatch-User": rig.person }

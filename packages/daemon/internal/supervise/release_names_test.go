@@ -31,7 +31,7 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 		h.connect()
 		registerFresh := func() error {
 			return h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: fresh, SessionFile: freshFile,
-				CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+				CapabilityHash: []byte("capability")})
 		}
 		var refusal claim.Refusal
 		if err := registerFresh(); !errors.As(err, &refusal) || refusal != claim.HeldNamesCapRefusal(MaxHeldNamesPerClaim) {
@@ -258,7 +258,7 @@ func TestAReleaseMarksTheSessionWhoseNamesItFrees(t *testing.T) {
 			h.must(RequestFreshSession{Claim: h.token, By: AskedByOperator})
 			h.connect()
 			h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: old, SessionFile: oldFile,
-				CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+				CapabilityHash: []byte("capability")})
 			h.must(RequestReady{Claim: h.token, Generation: h.generation(), Session: old})
 			if a := h.store.load(h.token).Abandoned; a.Session != earlier || !a.Released.IsZero() {
 				t.Fatalf("UNKNOWN: the claim left %+v behind, want %s with its names held, or this case tests nothing", a, earlier)
@@ -322,7 +322,7 @@ func TestAReleaseWhoseAnswerIsLostLeavesNoFreedNameCached(t *testing.T) {
 			}
 			h.reach(StateReady)
 			h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: second,
-				CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+				CapabilityHash: []byte("capability")})
 			attempted := 0
 			if lost {
 				attempted = counted.mark()
@@ -346,7 +346,7 @@ func TestAReleaseWhoseAnswerIsLostLeavesNoFreedNameCached(t *testing.T) {
 				t.Fatalf("another claim's hold of the freed %s = %v, %v; want it %s's", earlier.Name, holders, err, other)
 			}
 			err = h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-				CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+				CapabilityHash: []byte("capability")})
 			if refusal := (claim.Refusal{}); !errors.As(err, &refusal) {
 				t.Fatalf("the re-registration of %s, whose name %s now holds, = %v, want the hold's refusal", sessionFile, other, err)
 			}

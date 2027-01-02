@@ -5,7 +5,7 @@ import {
 } from "@legion/contracts";
 import { daemonContract } from "@legion/contracts/daemon-contract";
 import { scrub } from "@legion/contracts/held-secrets";
-import type { LegionControllerRegistration, LegionGrant } from "@legion/contracts/legion-api";
+import type { LegionGrant } from "@legion/contracts/legion-api";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   LegionDaemonApiError,
@@ -31,15 +31,7 @@ import {
 import { recordBootstrappedSession } from "@legion/pi-shared/subagent-session";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
-import {
-  classifySession,
-  launcherRunsProcess,
-  requiredControllerCapability,
-  requiredEnvironment,
-  requiredSecret,
-} from "./classify";
-import { daemonLaunchedController } from "./controller-process";
-import { exitAfterHostStop, type HostStopExit } from "./host-stop";
+import { classifySession, requiredControllerCapability, requiredEnvironment } from "./classify";
 
 const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 
@@ -50,8 +42,6 @@ type PersistedTranscript = (
 interface ClaimProgress {
   registered: boolean;
 }
-
-type ClaimStarter = "daemon" | "typed";
 
 export interface ControllerSession {
   readonly claim: (context: CommandContext | SessionContext) => Promise<void>;
@@ -70,17 +60,14 @@ const CLAIM_WIDGET = "legion-controller-claim";
 export const CONTROLLER_CLAIM_BUSY_ATTEMPTS = 5;
 
 function operatorLaunchedController(env: NodeJS.ProcessEnv): boolean {
-  return classifySession(env).kind === "controller" && !daemonLaunchedController(env);
+  return classifySession(env).kind === "controller";
 }
 
-export function createControllerSession(
-  deps: HostStopExit & {
-    readonly daemon: () => LegionDaemonClient;
-    readonly persistedTranscript: PersistedTranscript;
-    readonly pi: PiApi;
-    readonly repositorySkills?: (registration: LegionControllerRegistration) => void;
-  }
-): ControllerSession {
+export function createControllerSession(deps: {
+  readonly daemon: () => LegionDaemonClient;
+  readonly persistedTranscript: PersistedTranscript;
+  readonly pi: PiApi;
+}): ControllerSession {
   const { daemon, persistedTranscript, pi } = deps;
   let controllerSessionID: string | undefined;
   let controllerCapability: string | undefined;
@@ -95,7 +82,6 @@ export function createControllerSession(
   let claimWidget: { readonly session: string; readonly clear: () => void } | undefined;
   let startTurnSession: string | undefined;
   const waitNotices = new Set<string>();
-  const roleClaimGaveUp = new WeakSet<object>();
   const stopped = new AbortController();
   const retryFirstDelayMs = roleClaimRetryFirstDelayMs(process.env, logger);
 
@@ -109,7 +95,7 @@ export function createControllerSession(
   };
 
   const claim = (context: CommandContext | SessionContext): Promise<void> =>
-    queueClaim(context, { registered: false }, "typed");
+    queueClaim(context, { registered: false });
 
   const noteWait = (context: CommandContext | SessionContext): void => {
     if (claimsQueued > 0) {
@@ -122,54 +108,31 @@ export function createControllerSession(
 
   const queueClaim = (
     context: CommandContext | SessionContext,
-    progress: ClaimProgress,
-    startedBy: ClaimStarter
+    progress: ClaimProgress
   ): Promise<void> => {
     noteWait(context);
-    return serialised(() => claimOnce(context, progress, startedBy));
+    return serialised(() => claimOnce(context, progress));
   };
 
   const claimOnce = async (
     context: CommandContext | SessionContext,
-    progress: ClaimProgress,
-    startedBy: ClaimStarter
+    progress: ClaimProgress
   ): Promise<void> => {
-    const supervised = daemonLaunchedController(process.env);
-    if (!supervised) {
-      const claimed = context.sessionManager.getSessionId();
-      try {
-        await claimWith(context, false, progress, startedBy);
-      } catch (error) {
-        if (!startMessageSent && claimsQueued <= 1) clearStartupTurn(claimed);
-        throw error;
-      }
-      return;
-    }
+    const claimed = context.sessionManager.getSessionId();
     try {
-      await claimWith(context, true, progress, startedBy);
+      await claimWith(context, progress);
     } catch (error) {
-      if (stopped.signal.aborted) return;
-      if (startedBy === "typed" && error instanceof Error && roleClaimGaveUp.has(error))
-        throw error;
-      logger.error(
-        `[legion] the daemon-launched controller's claim failed; exiting so the daemon launches it again: ${messageFor(error)}`
-      );
-      await exitAfterHostStop(deps, 1);
+      if (!startMessageSent && claimsQueued <= 1) clearStartupTurn(claimed);
+      throw error;
     }
   };
 
   const claimWith = async (
     context: CommandContext | SessionContext,
-    supervised: boolean,
-    progress: ClaimProgress,
-    startedBy: ClaimStarter
+    progress: ClaimProgress
   ): Promise<void> => {
     const sessionID = context.sessionManager.getSessionId();
-    const capability =
-      controllerCapability ??
-      (supervised
-        ? await requiredSecret(process.env, "LEGION_BOOT_TOKEN")
-        : await requiredControllerCapability(process.env));
+    const capability = controllerCapability ?? (await requiredControllerCapability(process.env));
     controllerCapability = capability;
     const launched = classifySession(process.env).kind === "controller";
     const startMessage = operatorLaunchedController(process.env)
@@ -215,7 +178,6 @@ export function createControllerSession(
     controllerSessionID = sessionID;
     controllerTranscript = launched ? sessionFile : undefined;
     progress.registered = true;
-    if (supervised) deps.repositorySkills?.(registration);
     const envoyContext = "setInterval" in context ? context : undefined;
     if (startMessage !== undefined && !startMessageSent) {
       if (context.sessionManager.getSessionId() !== sessionID) {
@@ -278,27 +240,18 @@ export function createControllerSession(
             retryState
           ).catch(heardStop),
         roleClaimWords(registration.claimToken),
-        supervised && startedBy === "daemon"
-          ? {
-              log: (line, error) => {
-                logger.warn(`[legion] ${line}`);
-                showWaiting(line, error);
-              },
-              firstDelayMs: retryFirstDelayMs,
-              signal: stopped.signal,
-            }
-          : {
-              log: (line, error) => {
-                logger.warn(`[legion] ${line}`);
-                const notice = `legion: ${line}`;
-                waitNotices.add(notice);
-                ui.notify(notice, "info");
-                if (ui.setWidget !== undefined) showWaiting(line, error);
-              },
-              maxAttempts: CONTROLLER_CLAIM_BUSY_ATTEMPTS,
-              firstDelayMs: retryFirstDelayMs,
-              signal: stopped.signal,
-            }
+        {
+          log: (line, error) => {
+            logger.warn(`[legion] ${line}`);
+            const notice = `legion: ${line}`;
+            waitNotices.add(notice);
+            ui.notify(notice, "info");
+            if (ui.setWidget !== undefined) showWaiting(line, error);
+          },
+          maxAttempts: CONTROLLER_CLAIM_BUSY_ATTEMPTS,
+          firstDelayMs: retryFirstDelayMs,
+          signal: stopped.signal,
+        }
       );
     } catch (error) {
       if (waitShown && claimWidget?.session === sessionID) {
@@ -306,14 +259,12 @@ export function createControllerSession(
         claimWidget = undefined;
       }
       if (error instanceof Error && claimAgainReason(error) !== undefined) {
-        const gaveUp = claimStandsWithoutHandover(error)
+        throw claimStandsWithoutHandover(error)
           ? new Error(
               `this controller holds its Envoy role ${registration.claimToken}; only the handover of the session it replaces is missing, still not recorded after ${CONTROLLER_CLAIM_BUSY_ATTEMPTS} claims: ${messageFor(error)}`,
               { cause: error }
             )
           : error;
-        roleClaimGaveUp.add(gaveUp);
-        throw gaveUp;
       }
       throw error;
     }
@@ -327,37 +278,18 @@ export function createControllerSession(
       envoyContext,
       registration.claimToken
     ).catch(heardStop);
-    if (supervised) {
-      if (launcherRunsProcess(process.env)) clearStartupTurn(sessionID);
-      else markStartupTurnSent(sessionID);
-      startTurnSession = sessionID;
-      await client.ready({
-        claimToken: registration.claimToken,
-        sessionId: sessionID,
-        secret: registration.secret,
-        generation: registration.generation,
-      });
-    }
     claimComplete = true;
     claimWidget?.clear();
     claimWidget = undefined;
   };
 
   const handleSessionStart = async (context: SessionContext): Promise<void> => {
-    if (!daemonLaunchedController(process.env)) {
-      if (
-        operatorLaunchedController(process.env) &&
-        process.env.LEGION_CONTROLLER_START_MESSAGE &&
-        !startMessageSent
-      ) {
-        markStartupTurnPending(context.sessionManager.getSessionId());
-      }
-      return;
-    }
-    const sessionID = context.sessionManager.getSessionId();
-    if (controllerSessionID === undefined || controllerSessionID === sessionID) {
-      markStartupTurnPending(sessionID);
-      await queueClaim(context, { registered: false }, "daemon");
+    if (
+      operatorLaunchedController(process.env) &&
+      process.env.LEGION_CONTROLLER_START_MESSAGE &&
+      !startMessageSent
+    ) {
+      markStartupTurnPending(context.sessionManager.getSessionId());
     }
   };
 
@@ -366,7 +298,7 @@ export function createControllerSession(
     return serialised(async () => {
       if (!operatorLaunchedController(process.env) || claimComplete) {
         context.ui.notify(
-          "legion: nothing to do: the controller claim already succeeded in this process, or this session claims no controller from this command (a hand-started takeover, or the controller the daemon launched).",
+          "legion: nothing to do: the controller claim already succeeded in this process, or this session claims no controller from this command (a hand-started takeover).",
           "info"
         );
         return;
@@ -379,7 +311,7 @@ export function createControllerSession(
         return;
       }
       try {
-        await claimOnce(context, { registered: false }, "typed");
+        await claimOnce(context, { registered: false });
       } catch (error) {
         if (stopped.signal.aborted) return;
         const message = messageFor(error);
@@ -438,7 +370,7 @@ export function createControllerSession(
             "info"
           );
         }
-        await claimOnce(deferred, progress, "daemon");
+        await claimOnce(deferred, progress);
         landed = true;
       });
     } catch (error) {

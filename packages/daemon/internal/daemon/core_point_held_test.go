@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
@@ -219,7 +218,7 @@ func nativeCorePointReader(t *testing.T, w *workflowRuntime, issue string, unava
 		_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Revision: 9})
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	client := dispatch.New(server.URL, nil)
 	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		if observed != nil {
 			observed <- snapshot

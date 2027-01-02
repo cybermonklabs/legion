@@ -32,56 +32,8 @@ func (Admission) PrepareJSONSchema(schema *jsonschema.Schema) error {
 	return nil
 }
 
-func (RepositoriesView) JSONSchemaAnyOf() []any {
-	return []any{repositoriesAt152{}}
-}
-
 func (RepositoriesView) PrepareJSONSchema(schema *jsonschema.Schema) error {
 	stateWireNonNull(schema, "live", "withoutWebhookApp", "caches")
-	stateWireFirstForm(schema)
-	return nil
-}
-
-func (repositoriesAt152) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	stateWireNonNull(schema, "owners", "mapped", "refused", "withoutWebhookApp", "caches")
-	return nil
-}
-
-func (CloseWaitView) JSONSchemaAnyOf() []any {
-	return []any{closeWaitInFlight{}}
-}
-
-func (CloseWaitView) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	stateWireFirstForm(schema)
-	return nil
-}
-
-func (closeWaitInFlight) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	stateWireNonNull(schema, "inFlight")
-	schema.Properties["inFlight"].TypeObject.WithMinItems(1)
-	return nil
-}
-
-func (TaskCountsView) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	stateWireStandIn(schema, "rounds", roundsStandIn)
-	return nil
-}
-
-func (PhaseView) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	stateWireStandIn(schema, "rounds", roundsStandIn)
-	return nil
-}
-
-func (WaitingLineView) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	rootRank := jsonschema.Schema{}
-	rootRank.AddType(jsonschema.String)
-	schema.Properties["rootRank"] = rootRank.ToSchemaOrBool()
-	return nil
-}
-
-func (Settings) PrepareJSONSchema(schema *jsonschema.Schema) error {
-	stateWireStandIn(schema, "review_round_cap", reviewRoundCapStandIn)
-	stateWireStandIn(schema, "blocker_merge_ends_wait", blockerMergeEndsWaitStandIn)
 	return nil
 }
 
@@ -106,21 +58,4 @@ func stateWireNonNull(schema *jsonschema.Schema, names ...string) {
 
 func stateWireOptional(schema *jsonschema.Schema, names ...string) {
 	schema.Required = slices.DeleteFunc(schema.Required, func(name string) bool { return slices.Contains(names, name) })
-}
-
-func stateWireFirstForm(schema *jsonschema.Schema) {
-	form := *schema
-	form.AnyOf = nil
-	schema.AnyOf = append([]jsonschema.SchemaOrBool{form.ToSchemaOrBool()}, schema.AnyOf...)
-	schema.Properties = nil
-	schema.Required = nil
-	schema.AdditionalProperties = nil
-}
-
-func stateWireStandIn(schema *jsonschema.Schema, name string, value any) {
-	standIn := (&jsonschema.Schema{}).WithConst(value)
-	if schema.Properties == nil {
-		schema.Properties = map[string]jsonschema.SchemaOrBool{}
-	}
-	schema.Properties[name] = standIn.ToSchemaOrBool()
 }

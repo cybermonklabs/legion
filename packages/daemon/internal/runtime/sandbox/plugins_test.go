@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
@@ -17,64 +16,7 @@ import (
 
 const wantStartName = "legion-start"
 
-func testPlugins() *runtime.PluginInstall {
-	return &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
-}
-
-func TestAnInstallingLaunchWrapsTheAgentArgvInTheInstallScript(t *testing.T) {
-	t.Parallel()
-	opts := goldenOptions()
-	r, err := configure(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	spec := workerSpec(t)
-	spec.Plugins = testPlugins()
-	l, err := r.prepare(spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	start := launcherCommand(l, r)
-	i := slices.Index(start.Argv, "--")
-	if i < 0 {
-		t.Fatalf("argv %q carries no -- separator", start.Argv)
-	}
-	agent := start.Argv[i+1:]
-	if len(agent) < 5 || agent[0] != "/bin/sh" || agent[1] != "-c" || agent[3] != wantStartName || agent[4] != "0" {
-		t.Fatalf("an installing launch's agent command is %q, want /bin/sh -c <script> %s 0 ...", agent, wantStartName)
-	}
-	script := agent[2]
-	stateHome := launcher.RoleStateHome(string(claim.RoleTester))
-	genDir := rolestart.PluginGenDir(stateHome, spec.Generation)
-	for _, want := range []string{
-		spec.Plugins.PiLegion, spec.Plugins.PiEnvoy, genDir, "/g*",
-		"--backend=copyfile", "exec \"$@\"", ") 1>&2", "set -eu",
-		"cache=\"$BUN_INSTALL_CACHE_DIR\"", "mkdir -p -- \"$cache\"",
-		fmt.Sprintf("/usr/bin/flock -w %d -- \"$cache\" /usr/local/bin/bun add", rolestart.InstallLockWait(opts.BootTimeout, opts.RegistrationIntervals)),
-		"legion_install || legion_install",
-	} {
-		if !strings.Contains(script, want) {
-			t.Errorf("install script does not name %q:\n%s", want, script)
-		}
-	}
-	rest := agent[5:]
-	plain := l.agentArgv(r.agent)
-	envoy, legion := pluginRoots(genDir)
-	if !slices.Contains(rest, envoy) || !slices.Contains(rest, legion) {
-		t.Fatalf("the wrapped agent argv %q names no installed root (%s, %s)", rest, envoy, legion)
-	}
-	if slices.Contains(rest, envoyPlugin) || slices.Contains(rest, legionPlugin) {
-		t.Fatalf("the wrapped agent argv %q still names an image root", rest)
-	}
-	if !slices.Equal(rest, plain) {
-		t.Fatalf("the wrapped agent argv %q, want the plain launch's own %q with the installed roots", rest, plain)
-	}
-	if !strings.Contains(script, "\"$@\"") {
-		t.Fatal("the script never execs its positional parameters")
-	}
-}
-
-func TestAPlainLaunchCarriesNoInstallWrapperAndTheImagesRoots(t *testing.T) {
+func TestAPlainLaunchCarriesNoInstallWrapper(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
 	if err != nil {
@@ -90,9 +32,6 @@ func TestAPlainLaunchCarriesNoInstallWrapperAndTheImagesRoots(t *testing.T) {
 	agent := start.Argv[i+1:]
 	if agent[0] == "/bin/sh" {
 		t.Fatalf("a plain launch's argv %q carries an install wrapper", agent)
-	}
-	if !slices.Contains(agent, envoyPlugin) || !slices.Contains(agent, legionPlugin) {
-		t.Fatalf("a plain launch's argv %q names no image root", agent)
 	}
 }
 
@@ -141,7 +80,6 @@ func TestAnOhMyPiLaunchRendersNoClaudeCodeInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := workerSpec(t)
-	spec.Plugins = testPlugins()
 	start := launcherCommand(launchOf(t, r, spec), r)
 	agent := start.Argv[slices.Index(start.Argv, "--")+1:]
 	if agent[0] != "/bin/sh" {

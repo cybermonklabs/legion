@@ -216,7 +216,7 @@ func (d Deployment) measure(name Name) (bool, Source, string) {
 	case ModelFallback:
 		where, reader := "the pod's Oh My Pi settings (read by the probe)", "no probe has reported"
 		if tmux {
-			where, reader = "the host's Oh My Pi settings (read by the plugin gate)", "the plugin gate could not read"
+			where, reader = "the host's Oh My Pi settings (read by the boot gate)", "the boot gate could not read"
 		}
 		switch d.ModelFallback {
 		case bootprobe.ModelFallbackOn:

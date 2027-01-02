@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -264,18 +265,18 @@ func parkedOverItsProcess(t *testing.T, sup *supervisor, issue string, role clai
 	sup.deps.Clock = &heldClock{}
 	sup.deps.WakePace = parkedFor(sup.deps.Clock, time.Hour)
 	token := mustClaimToken(t, issue, role)
-	live := liveClaim(1, token, sup.deps.PluginContract-1)
+	live := liveClaim(1, token)
 	live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", issue, issue, role, supervise.StateIdle
 	machine, _, err := createPinnedForTest(t, sup, ctx, live)
 	if err != nil {
 		t.Fatalf("create the live %s's claim: %v", role, err)
 	}
-	if err := machine.Handle(ctx, supervise.StalePlugin{Claim: token, Trigger: "sweep", Credit: sup.deps.RefreshGate.Admit()}); err != nil {
-		t.Fatalf("raise the stale-plugin relaunch of the %s: %v", role, err)
+	if err := machine.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *live.Locator, Kind: runtime.StaleAddress, At: sup.deps.Clock.Now()}}); err != nil {
+		t.Fatalf("raise the relaunch of the %s: %v", role, err)
 	}
 	if held := machine.View(); held.State != supervise.StateIdle || held.Locator == nil ||
-		held.WakeWaiting == nil || held.WakeWaiting.Kind != supervise.WakePluginRefresh {
-		t.Fatalf("the %s is %s recording %+v with wake %+v, want it idle on its process under the stale-plugin relaunch the pacing parked",
+		held.WakeWaiting == nil || held.WakeWaiting.Kind != supervise.WakeLaunch {
+		t.Fatalf("the %s is %s recording %+v with wake %+v, want it idle on its process under the relaunch the pacing parked",
 			role, held.State, held.Locator, held.WakeWaiting)
 	}
 	return machine

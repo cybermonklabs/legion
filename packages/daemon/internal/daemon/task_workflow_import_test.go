@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -668,7 +667,7 @@ func TestTaskWorkflowImportRecoversAnExactPositionalReportReceipt(t *testing.T) 
 					Session: row.session, Launch: queued.Launch, Facts: row.facts, Status: report.Accepted})
 			}))
 			t.Cleanup(server.Close)
-			client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+			client := dispatch.New(server.URL, nil)
 			kept, err := existingLegacyReport(t.Context(), client, issue, queued, submitted, refusal)
 			if row.accept {
 				if err != nil || kept.ID != id {
@@ -771,7 +770,7 @@ func TestTaskWorkflowImportRecapturesEarlierWritesOnceAfterRollback(t *testing.T
 	t.Cleanup(server.Close)
 	boot := func() {
 		t.Helper()
-		w := workflowRuntime{pool: st.Pool(), engine: new(workflow.Engine), dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil)}
+		w := workflowRuntime{pool: st.Pool(), engine: new(workflow.Engine), dispatch: dispatch.New(server.URL, nil)}
 		if err := w.prepareTaskWorkflow(ctx, issue); err != nil {
 			t.Fatal(err)
 		}

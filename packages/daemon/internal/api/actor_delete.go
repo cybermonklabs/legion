@@ -70,6 +70,6 @@ func (s *server) operatorActorDelete(w http.ResponseWriter, r *http.Request) {
 		s.logRequestFailure(r, err, "api: delete the rescued issue's actor", "issue", req.Issue)
 		s.writeFailure(w, r, http.StatusInternalServerError, ActorDeleteFailed, "the daemon could not delete "+req.Issue+"'s actor: "+err.Error())
 	default:
-		s.writeAnswer(w, r, answerUnparsed, http.StatusOK, OperatorActorDeleteResponse{Issue: req.Issue, Deleted: true})
+		writeAnswer(w, http.StatusOK, OperatorActorDeleteResponse{Issue: req.Issue, Deleted: true})
 	}
 }

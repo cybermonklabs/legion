@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -49,6 +48,16 @@ func populatedState(t *testing.T) State {
 	return composedFixture(t, apifixture.Path("state.json"))
 }
 
+func pausedState(t *testing.T) State {
+	t.Helper()
+	return composedFixture(t, apifixture.Path("state-paused.json"))
+}
+
+func operatorClaimState(t *testing.T) State {
+	t.Helper()
+	return composedFixture(t, apifixture.Path("state-operator-claim.json"))
+}
+
 func composedFixture(t *testing.T, path string) State {
 	t.Helper()
 	written, err := os.ReadFile(path)
@@ -67,7 +76,6 @@ func composedFixture(t *testing.T, path string) State {
 	}
 	for key, issue := range state.Issues {
 		if line := issue.WaitingLine; line != nil && line.RootKey == key {
-			line.LegacyRootRank = line.OwnRank
 		}
 	}
 	withFixtureStoredStates(t, path, state)
@@ -106,7 +114,6 @@ func withFixtureStoredStates(t *testing.T, path string, state State) {
 			view.InTurn != nil && *view.InTurn != InTurn(held):
 			t.Fatalf("%s serves %s as %q, inTurn %v, which a claim fixtureStoredStates says is stored %s is not", path, at, view.State, view.InTurn, held)
 		}
-		view.stored = held
 		return view
 	}
 	for key, issue := range state.Issues {
@@ -153,16 +160,6 @@ func keepNullPriorities(t *testing.T, path string, written []byte, state State) 
 		}
 		state.Issues[key] = issue
 	}
-}
-
-func TestStateNarrowedRepositoriesGolden(t *testing.T) {
-	t.Parallel()
-	server := stateServer(t, populatedState(t), podClaims(repositoriesLiveContract-1))
-	body, taken := apifixture.WithoutContractMarks(t, stateStating(t, server, statePodAddr+":41000", repositoriesLiveContract-1), "daemon")
-	if want := map[string]int{"daemon": DaemonAPIVersion()}; !maps.Equal(taken, want) {
-		t.Errorf("the state served below repositoriesLiveContract has the daemon mark %v, want %v, this daemon's own contract", taken, want)
-	}
-	stateGolden(t, "state-narrowed-repositories.json", body)
 }
 
 func TestIssueRecordGolden(t *testing.T) {
@@ -392,10 +389,6 @@ func TestControllerCredentialResponseGolden(t *testing.T) {
 func TestErrorResponseGolden(t *testing.T) {
 	t.Parallel()
 	golden(t, "error.json", claim.SameAgentRefusal)
-	golden(t, "stale-plugin-refusals.json", map[string]claim.Refusal{
-		"stale":      claim.StalePluginContract(426, 427),
-		"unrecorded": claim.StalePluginContract(0, 427),
-	})
 }
 
 func operatorClaim() OperatorClaim {
@@ -464,7 +457,6 @@ func TestFailedOperatorClaimGolden(t *testing.T) {
 		SessionFile:     "/sessions/ses_architect.jsonl",
 		Budgets:         BudgetsView{LaunchFailures: 3},
 		UncertainStreak: 0,
-		PluginContract:  38,
 		Failure: &ClaimFailureView{
 			Cause:    supervise.CauseLaunchRefused,
 			Detail:   "launch failures ran out: resume the pane: the session table holds no such session",
@@ -542,14 +534,4 @@ func TestTask310RouteGoldens(t *testing.T) {
 		State:             string(ClaimFailedToStart),
 		PhaseNotRestarted: "legion-legion-legion-209-tester stays failed, and the start of its phase testing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state",
 	})
-}
-
-func TestAnswersGolden(t *testing.T) {
-	t.Parallel()
-	golden(t, "answers.json", frozenAnswers)
-}
-
-func TestEnumeratedFieldsGolden(t *testing.T) {
-	t.Parallel()
-	golden(t, "enumerated-fields.json", enumeratedFields())
 }

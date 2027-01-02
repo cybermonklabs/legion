@@ -1,7 +1,7 @@
 # Pi Shared architecture
 
 `@legion/pi-shared` is a private package, never published, holding what Legion's agent plugins must do alike.
-Two of the Oh My Pi plugins compile it in: `@sjawhar/pi-envoy`, which every session loads, and `@sjawhar/pi-legion`, which a Legion pane loads beside it; claude-envoy inlines it too.
+Two of the Oh My Pi plugins compile it in: `@sjawhar/pi-envoy`, which every session loads, and `@sjawhar/pi-legion`, which a controller's session loads beside it; claude-envoy inlines it too.
 This file owns the interface between those two plugins and the rules both follow.
 `AGENTS.md` has the rules for changing the interface.
 
@@ -9,31 +9,8 @@ This file owns the interface between those two plugins and the rules both follow
 
 - The plugin interface (`src/interface.ts`), below.
 
-- The Legion modules: the daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder.
-  pi-legion and claude-envoy's MCP server both run them, so each host is a thin adapter.
+- The Legion modules: the daemon client and the retry of a role claim (`src/legion-claim-core.ts`), which pi-legion runs.
   They read the daemon's answers through `@legion/contracts/legion-api` schemas, since the Go daemon owns that shape.
-  The goal context reader reads the selected plan and task states through the daemon and joins them with Dispatch's approved spec and last goal-check document.
-  A regular completion with the current task's report identity goes directly to Dispatch with the host's session credential.
-  The identity belongs to the task message, not to the claim or the session: a reused session can receive the next task before the previous turn ends.
-  A bound merger can send the head and merge commit of its protected delivery in the same report, which Dispatch checks against the recorded merge.
-  The task report sender saves the submission and its request key in the session's SQLite store so it can retry after a restart.
-  A conflict refusal gets a fresh key for the next send, so Dispatch can make a new decision.
-  After a conflict refusal, a call with the same text asks under the new key, and a call with other text saves a new report, also when the refused report was since accepted under its new key.
-  Once a newer report is saved for the same task identity, no older report of it is sent again, in the send loop or after a restart.
-  If Dispatch already holds different facts for the submission, the conflict ends the pending report.
-  When the report that Dispatch took is in the store with another verdict, the answer names that verdict and the issue's architect: only the issue's daemon can return a taken report.
-  When the store does not know the verdict that Dispatch took, a report with a verdict hears that, and to write to the architect if it is not its own.
-  An input refusal, an in-flight key response, or a send whose outcome is unknown keeps the same key for replay.
-  Startup replay includes an unanswered resend of a previously refused report.
-  When Dispatch takes a replayed report that it refused before, the sender tells the agent that the report now stands.
-  A delayed refusal notice leaves a newer send pending while its outcome is unknown.
-  Changing the pull request repository or number replaces the pending report under a new key.
-  An accepted response settles its own submission, and Dispatch decides which of two in-flight reports counts.
-  After ten minutes of waiting for Dispatch to confirm the pull request's identity, the sender uses the host's Envoy publisher to tell the architect and records the acknowledgment in SQLite.
-  The sender asks the daemon for the current architect at publication time and uses the root architect when the answer names no owner.
-  Notice attempts run separately from report retries.
-  The sender uses the saved request key to deduplicate a notice if the process stops after publishing it and before recording the acknowledgment.
-  A completion without a task report identity goes to the daemon, as do production checks.
 
 - The steps every host takes alike: a person's turn from Dispatch, the live view's session side, the commit trailers and the role skills.
 
@@ -147,10 +124,9 @@ This file owns the interface between those two plugins and the rules both follow
 
 - The session and role commit trailers come from a jj config overlay, never from the role, and a failure gives no trailer rather than a wrong one.
 
-- The claim boot takes the session's Envoy name at its first turn, or at a bound if no turn comes: the listener hands a role's kept lane over the moment the role is claimed, so a claim before the daemon's task would let that lane take the first turn, and a session given no task would stay unaddressable without the bound.
-  A claim is the session's registration at the listener and then the role itself.
-  It is made again (`claimRoleAgainOnBusy`) after 1, 2, 4, 8 and 16 s and then every 30 s, until it lands or the session stops, for each failure that an outage gives: a connection that was refused or reset, an answer that did not come in time, a 503, and a session with no relay subject yet.
-  Oh My Pi registers again at each try, and Claude Code and Codex register only until the listener has accepted a registration of the session.
+- A role claim is the session's registration at the listener and then the role itself.
+  It is made again (`claimRoleAgainOnBusy`) after 1, 2, 4 and 8 s, until it lands or the session stops, for each failure that an outage gives: a connection that was refused or reset, an answer that did not come in time, a 503, and a session with no relay subject yet.
+  Oh My Pi registers again at each try.
   Any other answer ends the claim, since the listener judged it, but after a 408 or a 5xx other than 503 `setRole` first asks again itself for up to 30 s.
   A credential that the secrets broker refuses ends the claim too, whatever the tries before it met: after a request without an answer, that failure is an `EnvoyCredentialError`.
   The failure can be the cause of another error, and the plugin that reads it is not the one that made it, so `claimAgainReason` reads the names of an error and of its causes.
@@ -161,21 +137,7 @@ This file owns the interface between those two plugins and the rules both follow
   A claim names as replaced only the session that the daemon gives, because the listener hands that session's messages over with the role.
   Where a repeat finds the role still with an earlier session of the same process, because handing it back failed in the outage, pi-envoy hands it back again and asks once more in that try.
   If handing it back fails again, the role stays with the earlier session: the try fails with that session's name and the reason, and the claim is made again like any claim that met that failure.
-  A claim that a person typed stops after five tries and shows its failure.
-  A role that the session held in an outage counts as regained at the first heartbeat that the listener answers again, and a Legion claim then sends `claims/ready` once more.
-  A role that the session took after the outage does not, since the outage took nothing from it.
-
-- The phase reminder stays quiet while the same confirmed wait stands and the session has had no ordinary news for it.
-  The daemon's owed answer normally establishes that wait.
-  When the host observes a daemon-confirmed declaration with a wake time during the current turn, settlement can use that declaration while the same wait still stands.
-  Resume and due checks use the daemon's owed answer.
-  Ordinary news ends the quiet before its report reaches the daemon, and news the session could not send is kept for the same wait after relaunch.
-  A tool call written as text still gets its correction during the wait, with no completion ask, and the architect's notice names that cause rather than an unanswered completion.
-
-- The phase reminder, not the daemon, wakes a claim that sits between turns: a due timer of a phase worker that owes its phase sends the task the daemon records for its step (`POST /legion/v1/claims/task`), an architect's timer sends the task the daemon records for it, a timer whose owed read fails asks again at the reminder's interval, and a turn closed with no `session_stop` pass arms a timer for the reminder it earned.
-  An empty answer does not end the asking: a timer that finds a worker owes nothing, or an architect's that finds no task, asks again at the reminder's interval and reports no wake, so the daemon's silence rule reads the claim's quiet as before.
-  The daemon keeps the record of each step and its task and sends no task because an agent is silent.
-  No task is read while a declared wait stands.
+  The controller's claim stops after five tries and shows its failure.
 
 - Shared real-host test caches publish under locks bounded by the test or proof's deadline.
   Which of the two forms a plugin's tests take follows from how its targets are cut:

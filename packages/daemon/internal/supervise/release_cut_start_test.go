@@ -153,7 +153,7 @@ func heldTaskStart(t *testing.T, h *harness, cut func(context.Context) error) (<
 		}
 	}
 	done := make(chan error, 1)
-	go func() { done <- h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil) }()
+	go func() { done <- h.m.StartTaskProcess(h.ctx, "", "", false, EndsWithIssue, nil) }()
 	testwait.Receive(t, "the task start to reach the runtime", entered)
 	return done, release
 }
@@ -387,7 +387,7 @@ func TestAProjectReleaseCutOfATaskStart(t *testing.T) {
 			t.Fatalf("ReleaseUnfinishedLaunchAt(1) = %t, %v, want the cut launch queued", released, err)
 		}
 		h.rt.OnSpawn = nil
-		if err := h.m.StartTaskProcess(h.ctx, "", false, EndsWithIssue, nil); err != nil {
+		if err := h.m.StartTaskProcess(h.ctx, "", "", false, EndsWithIssue, nil); err != nil {
 			t.Fatalf("the successor's start returned %v, want it started", err)
 		}
 		if got := h.m.Claim(); got.Generation != 2 || got.Locator == nil {
@@ -410,8 +410,6 @@ func TestAReleaseEndsAStartItCutWhileTheOldProcessStops(t *testing.T) {
 	const why = "the project release stops it to delete its pod"
 	h := newHarness(t)
 	h.launch()
-	h.m.deps.PluginContract = 24
-	h.m.deps.PluginRelaunchable = true
 	h.rt.OnSpawn = func(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return cutBeforeAnyProcess(ctx)
@@ -428,7 +426,7 @@ func TestAReleaseEndsAStartItCutWhileTheOldProcessStops(t *testing.T) {
 	})
 	answered, written, done := h.m.HandleAnswering(h.ctx, RequestRegister{
 		Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: 1,
+		CapabilityHash: []byte("capability"),
 	})
 	testwait.Receive(t, "the early answer", answered)
 	written()

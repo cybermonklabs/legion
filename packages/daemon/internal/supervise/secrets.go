@@ -2,6 +2,7 @@ package supervise
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -136,7 +137,7 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 		if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
 			var refusal claim.Refusal
 			if errors.As(err, &refusal) {
-				m.log.Error("supervise: agent-secrets: not enrolling a session this claim may not take; waiting for the shim's next hello", "incarnation", incarnation, "error", err)
+				m.log.Error("supervise: agent-secrets: not enrolling a session this claim may not take; waiting for the launcher's next hello", "incarnation", incarnation, "error", err)
 				m.identity = nil
 			} else {
 				m.logStoreFailure(ctx, err, slog.LevelWarn, enrollHoldUnanswered, "incarnation", incarnation)
@@ -160,7 +161,7 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 				m.log.Warn("supervise: agent-secrets: the broker found the pod token expired; keeping the key for a fresh token", "incarnation", incarnation, "error", err)
 				m.identity.PodToken = ""
 			case errors.As(err, &permanent) && permanent.Permanent():
-				m.log.Error("supervise: agent-secrets: enrollment refused; waiting for the shim's next hello", "incarnation", incarnation, "error", err)
+				m.log.Error("supervise: agent-secrets: enrollment refused; waiting for the launcher's next hello", "incarnation", incarnation, "error", err)
 				m.identity = nil
 			default:
 				m.log.Warn("supervise: agent-secrets: enrollment failed; retrying on the next observation", "incarnation", incarnation, "error", err)
@@ -194,7 +195,7 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 	err := conn.AgentSecretsEnrollment(sending, m.claim.Enrollment.ID)
 	cancel()
 	if err != nil {
-		m.log.Warn("supervise: agent-secrets: the shim did not take the enrollment; retrying on the next observation", "enrollment", m.claim.Enrollment.ID, "error", err)
+		m.log.Warn("supervise: agent-secrets: the launcher did not take the enrollment; retrying on the next observation", "enrollment", m.claim.Enrollment.ID, "error", err)
 		return nil
 	}
 	m.enrollmentSent = true
@@ -204,11 +205,11 @@ func (m *Machine) ensureEnrolled(ctx context.Context) error {
 var (
 	enrollHoldUnanswered = storeFailureLines{
 		failed:  "supervise: agent-secrets: the store did not hold the session; retrying on the next observation",
-		stopped: "supervise: agent-secrets: the daemon's stop cut short the hold of the session; the enrollment is tried again at the claim's next decision that enrolls, the shim's next hello at the latest",
+		stopped: "supervise: agent-secrets: the daemon's stop cut short the hold of the session; the enrollment is tried again at the claim's next decision that enrolls, the launcher's next hello at the latest",
 	}
 	handOverHoldUnanswered = storeFailureLines{
 		failed:  "supervise: agent-secrets: the store did not hold the session; handing the enrollment over at the next observation",
-		stopped: "supervise: agent-secrets: the daemon's stop cut short the hold of the session; the enrollment is handed over at the claim's next decision that enrolls, the shim's next hello at the latest",
+		stopped: "supervise: agent-secrets: the daemon's stop cut short the hold of the session; the enrollment is handed over at the claim's next decision that enrolls, the launcher's next hello at the latest",
 	}
 	registerHoldUnanswered = storeFailureLines{
 		failed:  "supervise: agent-secrets: the store did not hold the session; registering it at the next decision",
@@ -411,7 +412,7 @@ func (m *Machine) podToken(held string) func(ctx context.Context) (string, error
 		}
 		conn, ok := conns.Conn(token)
 		if !ok {
-			return "", errors.New("the claim's shim is not connected to read its projected token")
+			return "", errors.New("the claim's launcher is not connected to read its projected token")
 		}
 		return conn.AgentSecretsToken(ctx)
 	}
@@ -430,11 +431,11 @@ func (m *Machine) freshToken(ctx context.Context, incarnation string) bool {
 	cancel()
 	switch {
 	case errors.Is(err, runtime.ErrTokenRefused):
-		m.log.Error("supervise: agent-secrets: the shim did not read its projected token again; waiting for its next hello", "incarnation", incarnation, "error", err)
+		m.log.Error("supervise: agent-secrets: the launcher did not read its projected token again; waiting for its next hello", "incarnation", incarnation, "error", err)
 		m.identity = nil
 		return false
 	case err != nil:
-		m.log.Warn("supervise: agent-secrets: the shim did not answer for its projected token; retrying on the next observation", "incarnation", incarnation, "error", err)
+		m.log.Warn("supervise: agent-secrets: the launcher did not answer for its projected token; retrying on the next observation", "incarnation", incarnation, "error", err)
 		return false
 	}
 	m.identity.PodToken = token
@@ -494,4 +495,9 @@ func revokeEnrollmentAttempt(ctx context.Context, deps Deps, log *slog.Logger, e
 		return
 	}
 	deps.Clock.AfterFunc(revokeRetryDelay, func() { revokeEnrollmentAttempt(ctx, deps, log, e, attempt+1) })
+}
+
+func HashBootToken(token string) []byte {
+	sum := sha256.Sum256([]byte(token))
+	return sum[:]
 }

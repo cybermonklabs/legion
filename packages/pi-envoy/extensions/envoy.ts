@@ -279,6 +279,11 @@ import {
   sessionDispatchSettings,
   sessionSettings,
 } from "@legion/envoy-client/session-settings";
+import {
+  createCommandScope,
+  SHELL_COMMAND_LIMIT_MS as DEFAULT_SHELL_COMMAND_LIMIT_MS,
+  type RunningShellCommand,
+} from "@legion/envoy-client/shell-host";
 import { postSlackReply } from "@legion/envoy-client/slack-post";
 import { openAskAge, sanitizeAskQuestionHead } from "@legion/envoy-client/stale-asks";
 import {
@@ -431,7 +436,6 @@ import {
   type SessionIdentityContext,
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
-import { TaskReportStore } from "@legion/pi-shared/task-report-store";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import { connect } from "@nats-io/transport-node";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
@@ -515,7 +519,13 @@ import {
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
 import { FollowSaves } from "../src/follow-saves";
-import { cardIdentity, type HandledOutcome, isCardTag, newCardTag } from "../src/host-records";
+import {
+  cardIdentity,
+  type HandledOutcome,
+  isCardTag,
+  isUnreadRow,
+  newCardTag,
+} from "../src/host-records";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import {
   type ControllerWord,
@@ -533,6 +543,7 @@ import {
 import { hostJob } from "../src/omp-job-ends";
 import { ompToolDescriber, readToolStartsAhead } from "../src/omp-tool-kinds";
 import { opensAsk } from "../src/opens-ask";
+import { createPiShellAdapter } from "../src/pi-shell-adapter";
 import {
   PROGRAM_SOCKET_VAR,
   type ProgramBeside,
@@ -622,14 +633,9 @@ import {
 import { createTranscriptSources } from "../src/transcript-sources";
 import { TypedPictures } from "../src/typed-pictures";
 import {
-  runShellCommand,
-  shellCommandBusyReport,
   shellCommandMessage,
   shellCommandMovedReport,
-  shellCommandReport,
   shellCommandShutdownReport,
-  shellCommandStoppedReport,
-  shellCommandWithheldReport,
 } from "../src/typed-shell";
 import {
   type CardDelivery,
@@ -939,13 +945,7 @@ class SessionLeftError extends Error {}
 
 class RegistrationError extends Error {}
 
-class InboundError extends Error {
-  readonly decided: boolean;
-  constructor(message: string, decided: boolean, options?: ErrorOptions) {
-    super(message, options);
-    this.decided = decided;
-  }
-}
+class InboundError extends Error {}
 
 class RecordsUnavailableError extends LoggableError {}
 
@@ -1485,6 +1485,8 @@ function askNudgeSettingFor(): SessionSwitchSetting | Promise<SessionSwitchSetti
   const configFile = CONFIG_FILE.error === null ? CONFIG_FILE : null;
   return configFile === null ? { enabled: true, error: null } : askNudgeSetting(configFile.path);
 }
+
+const processCommands = new Map<string, RunningShellCommand>();
 
 export default async function envoyExtension(
   hostApi: PiApi,
@@ -2579,8 +2581,10 @@ function installCards(
   const cardWake = new CardWake({
     now: () => Date.now(),
     sendMessage: (message, options) => {
+      const session = hostSessionID();
+      const isLeft = (): boolean => vars.shuttingDown || hostSessionID() !== session;
       void admission
-        .admit(() => (vars.shuttingDown ? undefined : pi.sendMessage(message, options)))
+        .admit(() => (isLeft() ? undefined : pi.sendMessage(message, options)))
         .catch((error: unknown) =>
           logger.warn("envoy: Oh My Pi refused the wake for unread Envoy messages", {
             error: messageFor(error),
@@ -2968,17 +2972,10 @@ function installPersonTurns(
     }
   };
 
-  const SHELL_COMMAND_LIMIT_MS = Number(process.env.ENVOY_SHELL_COMMAND_LIMIT_MS ?? "") || 120_000;
+  const SHELL_COMMAND_LIMIT_MS =
+    Number(process.env.ENVOY_SHELL_COMMAND_LIMIT_MS ?? "") || DEFAULT_SHELL_COMMAND_LIMIT_MS;
 
-  const runningShellCommands = new Map<
-    string,
-    {
-      readonly command: string;
-      readonly finished: Promise<void>;
-      readonly stopStart: () => void;
-      stop: () => void;
-    }
-  >();
+  const shellScope = createCommandScope(processCommands);
 
   const sendCommandOutcome = async (
     delivery: DispatchDelivery,
@@ -3173,14 +3170,6 @@ function installPersonTurns(
     const { session, identity, records, messageID, line, command, closed, hasMoved, start } = turn;
     const before = closed();
     if (before !== undefined) return { report: before, outcome: "not_sent" };
-    const running = runningShellCommands.get(session);
-    if (running !== undefined) {
-      return { report: shellCommandBusyReport(line, running.command), outcome: "refused" };
-    }
-    const cwd = vars.sessionDirectory || process.cwd();
-    const finished = Promise.withResolvers<void>();
-    let started = false;
-    let stopped = false;
     let isLate = false;
     const wait = { since: Date.now(), waitedMs: 0 };
     const startAfterMove = async (error: unknown): Promise<void> => {
@@ -3190,78 +3179,71 @@ function installPersonTurns(
       await records.save("command-state", { identity, command: line, state: "started" });
       isLate = isStartLate(records.hold, wait);
     };
-    const claim = {
-      command,
-      finished: finished.promise,
-      stopStart: () => {
-        stopped = true;
+    const adapter = createPiShellAdapter(
+      {
+        sessionId: () => session,
+        isShuttingDown: () => vars.shuttingDown,
+        isSessionOpen: () => sessionOpen(session),
+        isSessionCurrent: () => closed() === undefined && !isLate,
+        workingDirectory: () => vars.sessionDirectory || process.cwd(),
       },
-      stop: () => {},
-    };
-    runningShellCommands.set(session, claim);
-    try {
-      await start(line)
-        .catch(startAfterMove)
-        .catch((error: unknown) => {
-          if (closed() === undefined || error instanceof StartRefusedError) throw error;
-        });
-      const notStarted = stopped ? shellCommandStoppedReport(line) : undefined;
-      const late = closed() ?? notStarted ?? (isLate ? COMMAND_LATE_REPLY : undefined);
-      if (late !== undefined) return { report: late, outcome: "not_sent" };
-      const result = await runShellCommand(command, {
-        cwd,
-        limitMs: SHELL_COMMAND_LIMIT_MS,
-        started: (stop) => {
-          started = true;
-          claim.stop = stop;
+      {
+        beforeExecute: async () => {
+          await start(line)
+            .catch(startAfterMove)
+            .catch((error: unknown) => {
+              if (closed() === undefined || error instanceof StartRefusedError) throw error;
+            });
         },
-      });
-      const handed = sessionOpen(session);
-      const printed = shellCommandReport(line, result);
-      const report = handed ? printed : shellCommandWithheldReport(printed);
-      if (session !== "") {
-        agentStreamOf(session).record(
-          agentStreamFramesSubject(session),
-          {
-            content: [{ text: report, type: "text" }],
-            role: "user",
-            tag: messageID,
-            timestamp: Date.now(),
-          },
-          false,
-          messageID,
-          undefined,
-          false
-        );
-      }
-      if (handed) {
-        try {
-          void pi.sendMessage(
+        onReport: (sid, report, mid) => {
+          if (sid !== "") {
+            agentStreamOf(sid).record(
+              agentStreamFramesSubject(sid),
+              {
+                content: [{ text: report, type: "text" }],
+                role: "user",
+                tag: mid,
+                timestamp: Date.now(),
+              },
+              false,
+              mid,
+              undefined,
+              false
+            );
+          }
+        },
+        warn: (message) => logger.warn(message),
+        onContextInject: async (_sid, report, mid) => {
+          await pi.sendMessage(
             {
               content: shellCommandMessage(report),
               customType: "envoy-message",
               details: {
                 ...LOCAL_ENVOY_NOTICE,
-                ...({ dispatchMessageId: messageID } satisfies DispatchMessageCardDetails),
+                ...({ dispatchMessageId: mid } satisfies DispatchMessageCardDetails),
               },
               display: true,
             },
             { deliverAs: "nextTurn", triggerTurn: false }
           );
-        } catch (error) {
-          logger.warn("envoy: the agent did not take a copy of a shell command report", {
-            error: messageFor(error),
-            messageID,
-          });
-        }
+        },
       }
-      return started
-        ? { report, outcome: "ran" }
-        : { report, outcome: "refused", failure: "the shell did not start" };
-    } finally {
-      if (runningShellCommands.get(session) === claim) runningShellCommands.delete(session);
-      finished.resolve();
+    );
+    const result = await shellScope.executeCommand(adapter, session, command, line, {
+      limitMs: SHELL_COMMAND_LIMIT_MS,
+      messageId: messageID,
+    });
+    if (result.refusal === "busy") return { report: result.report, outcome: "refused" };
+    if (result.refusal !== undefined) {
+      const late = isLate && result.refusal === "stale";
+      return {
+        report: closed() ?? (late ? COMMAND_LATE_REPLY : result.report),
+        outcome: "not_sent",
+      };
     }
+    return result.started
+      ? { report: result.report, outcome: "ran" }
+      : { report: result.report, outcome: "refused", failure: "the shell did not start" };
   };
 
   const answerShellCommand = async (
@@ -3292,7 +3274,7 @@ function installPersonTurns(
   ): Promise<HandledOutcome | undefined> => {
     const session = owner.sessionID;
     while (resumed === true && relayOpen(owner)) {
-      const running = runningShellCommands.get(session);
+      const running = shellScope.getRunning(session);
       if (running === undefined) break;
       await running.finished;
       if (inputWithdrawn({ input })) return undefined;
@@ -3765,7 +3747,8 @@ function installPersonTurns(
   return {
     btwEvents,
     noteBtw,
-    runningShellCommands,
+    shellScope,
+    stopRunningShellCommands: () => shellScope.stopAll(),
     answers,
     answerKey,
     answerOnce,
@@ -7387,7 +7370,7 @@ function installAgentStream(
     settleWritten,
     unwritten,
     tellUntold,
-    runningShellCommands,
+    shellScope,
     answers,
     answerKey,
     within,
@@ -8399,7 +8382,7 @@ function installAgentStream(
     const abortTurn = (): void => {
       const pending = abort.call(context);
       unwritten.unreadStopped(session);
-      runningShellCommands.get(session)?.stopStart();
+      shellScope.getRunning(session)?.stopStart();
       void pending
         ?.catch((error: unknown) => {
           stop.failure = abortFailure(error);
@@ -9522,6 +9505,11 @@ function installMailHarness(
       requireHere() {
         if (!later.sessionOpen(session)) throw withoutPath(vars);
       },
+      isUnread(row) {
+        const context = vars.activeSessionContext;
+        if (!later.sessionOpen(session) || context?.isIdle?.() !== true) return false;
+        return isUnreadRow(context.sessionManager.getBranch?.() ?? [], row);
+      },
       handOn(message) {
         const mail = native();
         if (mail === undefined) throw withoutPath(vars);
@@ -9917,7 +9905,15 @@ function installSessionWays(
       clockOffset: () => serverClock.offset(),
       log: (level, text) => logger[level](`envoy: ${text}`),
       startsFirst,
-      recordOf: (other) => recordBeside(manager.getSessionFile(), other),
+      recordOf: (other) =>
+        recordBeside(
+          {
+            sessionFile: manager.getSessionFile(),
+            storage: manager.getStorage?.(),
+            findSessionFiles: pi.pi?.findSessionFiles,
+          },
+          other
+        ),
       replacedBefore: async () => replacedSessionsIn(manager.getEntries(), sessionID),
       ...(takesPlaceOf === undefined
         ? {}
@@ -10178,21 +10174,14 @@ function installReconcile(
   const carriesSession: EnvoyExtensionLater["carriesSession"] = (...args) =>
     later.carriesSession(...args);
   let cancelHeartbeat: (() => void) | undefined;
-  let followReports: (() => void) | undefined;
   const stopHeartbeat = (): void => {
     cancelHeartbeat?.();
     cancelHeartbeat = undefined;
-    followReports = undefined;
     vars.extraTick = undefined;
   };
   const ensureHeartbeat = (context: SessionContext): void => {
-    if (vars.shuttingDown) return;
-    if (followReports !== undefined) {
-      followReports();
-      return;
-    }
+    if (vars.shuttingDown || cancelHeartbeat !== undefined) return;
     let stallNotified = false;
-    let heldInOutage: string | undefined;
     let healing = false;
     let refreshing = false;
     const writeHeartbeatTitle = dispatchTitleWriter();
@@ -10242,15 +10231,14 @@ function installReconcile(
       healing = true;
       const settleHeartbeat = registrations.heartbeatBegan();
       let registrationReachedNothing = false;
-      const settled = (decided: boolean) => {
-        if (decided) heldInOutage = undefined;
+      const settled = () => {
         stallNotified = false;
         settleHeartbeat();
       };
-      void reconcile(context, { heartbeat: true, heldInOutage })
+      void reconcile(context, { heartbeat: true })
         .then(
-          async (decided) => {
-            settled(decided);
+          async () => {
+            settled();
             if (pendingSubagentRemovals.size === 0) return;
             const parentID = vars.sessionID;
             const topics = [...pendingSubagentRemovals];
@@ -10265,9 +10253,8 @@ function installReconcile(
             );
           },
           (error: unknown) => {
-            if (error instanceof InboundError) return settled(error.decided);
+            if (error instanceof InboundError) return settled();
             if (taskWasAbandoned(error)) {
-              heldInOutage = registrationState.heldRole();
               noteStall(messageFor(error));
               return;
             }
@@ -10275,7 +10262,6 @@ function installReconcile(
               throw error;
             }
             if (error instanceof RegistrationError) {
-              heldInOutage = registrationState.heldRole();
               registrationReachedNothing = error.cause instanceof EnvoyUnreachedError;
             }
             throw error instanceof RegistrationError ? error.cause : error;
@@ -10296,70 +10282,17 @@ function installReconcile(
         });
     };
     const heartbeatMs = requireEnvoy().settings.heartbeatMs;
-    let reports:
-      | {
-          readonly session: string;
-          readonly store: TaskReportStore | undefined;
-          readonly unwatch: (() => void) | undefined;
-        }
-      | undefined;
-    let cancelTick: (() => void) | undefined;
-    let countsForReport: boolean | undefined;
     // The heartbeat keeps the registration fresh and owes nothing, so it runs on a plain timer that
-    // Oh My Pi's pendingWork() does not count. While a saved task report of the session can be
-    // replayed, its tick is owed: the registration recovers the role whose regain replays the
-    // report, so it counts then.
-    const schedule = (pending: boolean): void => {
-      if (countsForReport === pending) return;
-      const beat = (): void => {
-        update();
-        tick(false);
-      };
-      const stop = pending
-        ? countedInterval(context, beat, heartbeatMs)
-        : passiveInterval(beat, heartbeatMs, (error) =>
-            logger.warn("envoy: the registry heartbeat failed", {
-              sessionID: context.sessionManager.getSessionId(),
-              error: messageFor(error),
-            })
-          );
-      cancelTick?.();
-      cancelTick = stop;
-      countsForReport = pending;
-    };
-    const update = (): void => {
-      const session = context.sessionManager.getSessionId();
-      if (reports?.session !== session) {
-        reports?.unwatch?.();
-        let store: TaskReportStore | undefined;
-        try {
-          store = session === "" ? undefined : new TaskReportStore(process.env, session);
-        } catch (error) {
-          logger.warn("envoy: could not find the session's saved task reports", {
-            sessionID: session,
-            error: messageFor(error),
-          });
-        }
-        reports = { session, store, unwatch: store?.onPendingChange(update) };
-      }
-      let pending: boolean;
-      try {
-        pending = reports.store?.hasReplayablePending() ?? false;
-      } catch (error) {
-        logger.warn("envoy: could not read pending task reports", {
-          sessionID: session,
+    // Oh My Pi's pendingWork() does not count.
+    cancelHeartbeat = passiveInterval(
+      () => tick(false),
+      heartbeatMs,
+      (error) =>
+        logger.warn("envoy: the registry heartbeat failed", {
+          sessionID: context.sessionManager.getSessionId(),
           error: messageFor(error),
-        });
-        pending = true;
-      }
-      schedule(pending);
-    };
-    update();
-    cancelHeartbeat = () => {
-      reports?.unwatch?.();
-      cancelTick?.();
-    };
-    followReports = update;
+        })
+    );
     vars.extraTick = () => tick(true);
   };
   later.ensureHeartbeat = ensureHeartbeat;
@@ -10763,14 +10696,11 @@ function installReconcile(
 
   interface PassCause {
     readonly heartbeat?: boolean;
-    readonly heldInOutage?: string;
     readonly registeredSince?: number;
   }
 
-  const reconcile = (context: SessionContext, cause: PassCause = {}): Promise<boolean> =>
-    registrationState.passes
-      .run((handle) => reconcileNow(context, cause, handle))
-      .then((decided) => decided ?? false);
+  const reconcile = (context: SessionContext, cause: PassCause = {}): Promise<void> =>
+    registrationState.passes.run((handle) => reconcileNow(context, cause, handle));
 
   later.pathMoved = async (context) => {
     await reconcile(context, { heartbeat: true });
@@ -10780,8 +10710,8 @@ function installReconcile(
     context: SessionContext,
     cause: PassCause,
     handle: TaskHandle
-  ): Promise<boolean> => {
-    if (vars.shuttingDown) return false;
+  ): Promise<void> => {
+    if (vars.shuttingDown) return;
     const host = context.sessionManager.getSessionId();
     noteMove(host);
     if (vars.sessionID !== host) restoreLocalSessionState(context);
@@ -10806,7 +10736,7 @@ function installReconcile(
       forgetWay(host);
       handle.markEstablished(host);
       ensureHeartbeat(context);
-      return true;
+      return;
     }
     const way = brokerServers === undefined ? undefined : await wayFor(context, handle);
     const native = nativeOf(vars);
@@ -10814,7 +10744,7 @@ function installReconcile(
     if (way !== undefined && path === undefined) {
       sessionBack(host);
       ensureHeartbeat(context);
-      return false;
+      return;
     }
     if (inbound && ledger !== undefined && native === undefined && vars.relay?.sessionID !== host) {
       closeRelay();
@@ -10899,14 +10829,13 @@ function installReconcile(
       );
     if (registration !== undefined && stepWasRefused(registration.error)) throw registration.error;
     handle.check();
-    if (vars.shuttingDown) return false;
+    if (vars.shuttingDown) return;
     if (registration === undefined) handle.markEstablished(host);
     ensureHeartbeat(context);
 
     const moved = await registrationState.roleMoves.run((move) =>
       settleRole(context, host, cause, registration === undefined, move)
     );
-    const decided = moved?.decided ?? false;
     handle.check();
     await settleRoleTopics(
       handle,
@@ -10929,9 +10858,8 @@ function installReconcile(
       );
     }
     if (failureText !== undefined) {
-      throw new InboundError(failureText, decided, { cause: inboundFailure });
+      throw new InboundError(failureText, { cause: inboundFailure });
     }
-    return decided;
   };
 
   let unsettledPredecessor:
@@ -11343,23 +11271,11 @@ function installReconcile(
     ) {
       handle.markRoleSettled(host);
       if (cause.heartbeat !== true) return { decided: true, role: desired };
-      const checked = await handle.reassertRole(desired, cause.heldInOutage === desired);
-      const { regain, lostTo } = checked;
+      const checked = await handle.reassertRole(desired);
+      const { lostTo } = checked;
       if (vars.shuttingDown) return { decided: false, role: desired };
       if (lostTo !== undefined && nativeOf(vars) === undefined)
         sendNotice(lostRoleText(desired, lostTo));
-      const regained = regain === undefined ? undefined : legionRoleClaimBridge().regained;
-      if (regain !== undefined && regained !== undefined) {
-        void Promise.resolve()
-          .then(() => regained(desired, regain))
-          .catch((error: unknown) => {
-            logger.warn("envoy: role regain hook failed", {
-              role: desired,
-              reason: regain,
-              error: messageFor(error),
-            });
-          });
-      }
       return { decided: checked.decided, role: desired };
     }
     if (!inbound) {
@@ -12098,11 +12014,14 @@ function stopRuntimeSubscription(scope: { readonly vars: EnvoyExtensionState }):
 }
 
 function stopShellCommands(
-  scope: Pick<PersonTurnsPart, "returnedShells" | "cancelReturnedShell" | "runningShellCommands">
-): void {
-  const { returnedShells, cancelReturnedShell, runningShellCommands } = scope;
+  scope: Pick<
+    PersonTurnsPart,
+    "returnedShells" | "cancelReturnedShell" | "stopRunningShellCommands"
+  >
+): Promise<void> {
+  const { returnedShells, cancelReturnedShell, stopRunningShellCommands } = scope;
   for (const key of returnedShells.keys()) cancelReturnedShell(key);
-  for (const running of runningShellCommands.values()) running.stop();
+  return stopRunningShellCommands();
 }
 
 function moveClaimInstanceFirst(
@@ -12119,7 +12038,7 @@ function moveClaimInstanceFirst(
 
 function dispatchRepliesSettled(
   scope: Pick<DispatchTurnsAndAsksPart, "acceptingDispatchAttempts" | "movedSendReplies"> &
-    Pick<PersonTurnsPart, "movedBtwReplies" | "returnedCommandReplies">
+    Pick<PersonTurnsPart, "movedBtwReplies" | "returnedCommandReplies" | "answers">
 ): Promise<PromiseSettledResult<unknown>[]> {
   const { acceptingDispatchAttempts, movedSendReplies, movedBtwReplies, returnedCommandReplies } =
     scope;
@@ -12128,6 +12047,7 @@ function dispatchRepliesSettled(
       ...movedSendReplies,
       ...movedBtwReplies.values(),
       ...returnedCommandReplies,
+      ...scope.answers.values(),
     ])
   );
 }
@@ -12205,7 +12125,8 @@ function installSessionLifecycle(
     restoreLocalSessionState,
     bindDispatchSession,
     cardWake,
-    runningShellCommands,
+    answers,
+    stopRunningShellCommands,
     returnedCommandReplies,
     returnedShells,
     cancelReturnedShell,
@@ -12293,11 +12214,12 @@ function installSessionLifecycle(
     const began = registrations.sent();
     let failedAtRegistration = false;
     try {
-      const completed = await registrationState.passes.run((handle) => {
+      const completed = await registrationState.passes.run(async (handle) => {
         handle.onStartReleased(released);
-        return reconcileNow(context, {}, handle);
+        await reconcileNow(context, {}, handle);
+        return true;
       });
-      if (completed !== undefined || registrations.acceptedAfter(began)) return;
+      if (completed === true || registrations.acceptedAfter(began)) return;
       failedAtRegistration = true;
     } catch (error) {
       if (vars.shuttingDown || registrations.visit().session !== session) return;
@@ -12327,11 +12249,16 @@ function installSessionLifecycle(
         }
         attempting = true;
         void registrationState.passes
-          .run((handle) =>
-            reconcileNow(context, failedAtRegistration ? { registeredSince: began } : {}, handle)
-          )
+          .run(async (handle) => {
+            await reconcileNow(
+              context,
+              failedAtRegistration ? { registeredSince: began } : {},
+              handle
+            );
+            return true;
+          })
           .then((completed) => {
-            if (failedAtRegistration ? accepted() : completed !== undefined) {
+            if (failedAtRegistration ? accepted() : completed === true) {
               registered();
             }
           })
@@ -12570,10 +12497,10 @@ function installSessionLifecycle(
     settleAgentStreamTurn();
     tmuxPlaces.shutDown();
     cardWake.cancel();
-    stopShellCommands({
+    const shells = stopShellCommands({
       returnedShells,
       cancelReturnedShell,
-      runningShellCommands,
+      stopRunningShellCommands,
     });
     moveClaimInstanceFirst({ publishedInterface, claimInstance });
     vars.recordedSessionKey = recordEnvoySession({
@@ -12603,6 +12530,7 @@ function installSessionLifecycle(
         warn: (message, context) => scrubbedHostLogger.warn(message, context),
       });
       const replies = dispatchRepliesSettled({
+        answers,
         acceptingDispatchAttempts,
         movedSendReplies,
         movedBtwReplies,
@@ -12616,7 +12544,7 @@ function installSessionLifecycle(
       const heldEnded = (vars.way ?? vars.stoppedRelay)?.held.end();
       await Promise.all([
         deregistered,
-        Promise.race([Promise.all([replies, closed, heldEnded]), deadline.promise]),
+        Promise.race([Promise.all([shells, replies, closed, heldEnded]), deadline.promise]),
         saved,
       ]);
     } finally {

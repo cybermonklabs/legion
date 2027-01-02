@@ -72,11 +72,8 @@ refuse() { echo "FAIL $check: $*" >&2; exit 2; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
 build_daemon_driver() {
-  local api_package='' stamp=() race=()
-  if [ -n "${2:-}" ]; then
-    api_package=$(go -C "$root/packages/daemon" list -f '{{.ImportPath}}' ./internal/api) || return 1
-  fi
-  mapfile -t stamp < <(nats_server_stamp "$root/packages/envoy" ${2:+"-X $api_package.contractOrder=$2"})
+  local stamp=() race=()
+  mapfile -t stamp < <(nats_server_stamp "$root/packages/envoy")
   [ "${LEGION_E2E_RACE:-}" != 1 ] || race=(-race)
   go -C "$root/packages/daemon" test -c -tags e2e "${race[@]}" "${stamp[@]}" -o "$1" ./internal/daemon
 }
@@ -91,12 +88,6 @@ require_test_pg_dsn() {
   unset PGHOSTADDR PGSERVICE PGSERVICEFILE
   require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops a database there" ||
     refuse "$db_host"
-}
-
-clear_driver_env() {
-  unset LEGION_TEST_NATS_URLS LEGION_TEST_NATS_MONITOR_URLS
-  unset OMP_SESSION_ID OMP_SESSION_STORAGE OMP_SESSION_SQL_DSN OMP_SESSION_SQL_DSN_FILE OMP_CONFIG_ROOT OMP_PROFILE \
-    PI_PROFILE PI_SESSION_FILE PI_SESSION_ID PI_CONFIG_FILES PI_CONFIG_DIR PI_CODING_AGENT_DIR PI_SHELL_PREFIX PI_TOOL_CALL_ID
 }
 
 start_nats_broker() {
@@ -136,7 +127,7 @@ cleanup() {
 }
 
 live_daemon_proof() {
-  local slug=$2 test_name=$3 timeout=${5:-20m} handed=${6:-} stamp=${7:-} nats_bin missing
+  local slug=$2 test_name=$3 timeout=${5:-20m} handed=${6:-} nats_bin missing
   if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
     [ -n "$handed" ] || handed=$(runfile "$LEGION_E2E_DRIVER")
     export LEGION_E2E_CHECKOUT_ROOT="${LEGION_E2E_CHECKOUT_ROOT:-$root}"
@@ -169,12 +160,8 @@ live_daemon_proof() {
 
   begin driver
   if [ -z "$handed" ]; then
-    build_daemon_driver "$driver" "$stamp" || fail "the driver did not build"
-    if [ -n "$stamp" ]; then
-      note "built $(basename "$driver") from $root/packages/daemon with -tags e2e and the merge order $stamp"
-    else
-      note "built $(basename "$driver") from $root/packages/daemon with -tags e2e"
-    fi
+    build_daemon_driver "$driver" || fail "the driver did not build"
+    note "built $(basename "$driver") from $root/packages/daemon with -tags e2e"
   else
     note "the caller built $driver with -tags e2e and handed it over; this check builds nothing"
   fi

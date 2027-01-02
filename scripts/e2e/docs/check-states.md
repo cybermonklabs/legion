@@ -12,8 +12,8 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
 ```
 
 Runs on any Linux host with `go`, `git`, `tmux`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk`, and `python3` with libpq (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy)) — no Docker, no cluster.
-`LEGION_TEST_PG_DSN` is required and means what it means for [`handoff-records.sh`](./handoff-records.md#handoff-recordssh): the driver also creates Dispatch's own database on that server, so the DSN's role must be allowed to create databases and the server must offer `pgvector`, and its host must be loopback.
-The broker is the run's own, as for [`child-adoption.sh`](./child-adoption.md#child-adoptionsh).
+`LEGION_TEST_PG_DSN` is required and names a running PostgreSQL server: the driver creates the daemon's databases and Dispatch's own on that server, so the DSN's role must be allowed to create databases and the server must offer `pgvector`, and its host must be loopback.
+The broker is the run's own: a NATS server with JetStream on a loopback port.
 The four checks of the run are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s; its `driver` check builds the driver into the run's work directory, which the run removes, unless `CHECK_STATES_DRIVER` names one built with `-tags e2e`, which the run leaves as it is.
 The driver builds `./cmd/dispatch` (with `-tags testhooks`, the test server) and `./cmd/listener` from this checkout's `packages/envoy`, unless `CHECK_STATES_DISPATCH_BIN` and `CHECK_STATES_LISTENER_BIN` name binaries built from it, the Dispatch one with `go build -tags testhooks ./cmd/dispatch`.
 The driver's `-states.bound` prints the sum of the selected cases' bounds, with a minimum of 30 minutes; the `driver` check reads it once the driver exists (`driver_timeout_flag`) and runs the proof under it.

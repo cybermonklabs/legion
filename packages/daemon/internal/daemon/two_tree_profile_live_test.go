@@ -285,10 +285,6 @@ func (h *twoTreeHarness) observePaneProfile(pane *twoTreePane) {
 	if _, err := strconv.ParseUint(pane.HostStart, 10, 64); err != nil {
 		h.t.Fatalf("pane-identities: host PID %d start time: %v", pane.HostPID, err)
 	}
-	if pane.Claim.PluginContract != selected.build.Contract {
-		h.t.Fatalf("pane-identities: session %s registered contract %d, launch-selected source %s manifest/executable contract %d",
-			pane.Session, pane.Claim.PluginContract, selected.build.Commit, selected.build.Contract)
-	}
 	pane.Packages = map[string]twoTreePackage{}
 	pane.PluginPaths = map[string]string{}
 	pane.PluginDigests = map[string]string{"helper-legion": selected.build.Digests["legion"]}
@@ -439,7 +435,7 @@ func (h *twoTreeHarness) observeRegistration(token claim.Token, contract int) {
 				h.t.Fatalf("fresh-registration-pairing: observed refusal %v and relaunch generation %d process %+v; server %s contract %d / client %s contract %d did not accept the required fresh pane",
 					refusal, c.Generation, c.Locator, h.currentServer.Commit, h.currentServer.Contract, h.helper.Commit, h.helper.Contract)
 			}
-			if c.PluginContract == contract && c.Session != "" &&
+			if c.Session != "" &&
 				(twoTreeClaimHeldIn(c, supervise.StateWorking) || twoTreeClaimHeldIn(c, supervise.StateReady) || twoTreeClaimHeldIn(c, supervise.StateIdle)) {
 				if refusal != nil {
 					h.captureServerObservations()
@@ -451,7 +447,7 @@ func (h *twoTreeHarness) observeRegistration(token claim.Token, contract int) {
 				accepted := retained
 				for _, line := range lines {
 					if line["msg"] == "api: claim registered" && line["claim"] == string(token) &&
-						line["session"] == c.Session && line["generation"] == float64(c.Generation) && line["pluginContract"] == float64(c.PluginContract) {
+						line["session"] == c.Session && line["generation"] == float64(c.Generation) {
 						accepted = true
 					}
 				}
@@ -472,7 +468,7 @@ func (h *twoTreeHarness) observeRegistration(token claim.Token, contract int) {
 					h.t.Fatalf("registration-prediction: actual fresh acceptance contradicts %s for tmux server %s contract %d / client %s contract %d",
 						predicted, h.currentServer.Commit, h.currentServer.Contract, h.helper.Commit, h.helper.Contract)
 				}
-				fmt.Printf("   registration observed claim=%s session=%s contract=%d generation=%d outcome=%s\n", token, c.Session, c.PluginContract, c.Generation, outcome)
+				fmt.Printf("   registration observed claim=%s session=%s generation=%d outcome=%s\n", token, c.Session, c.Generation, outcome)
 				return true
 			}
 		}

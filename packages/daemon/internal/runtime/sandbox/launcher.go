@@ -453,7 +453,7 @@ func takesEnvoyProgram(l launch, env []string) bool {
 			return false
 		}
 	}
-	return shimwire.EnvValue(env, "NATS_AUTH") == "broker"
+	return true
 }
 
 func runEnvoyProgram(command *shimwire.LauncherStart, l launch, stateHome string) {
@@ -513,7 +513,7 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 	command := shimwire.LauncherStart{
 		ID: "start-" + fmt.Sprint(l.spec.Generation), Generation: l.spec.Generation, Claim: string(l.spec.Claim),
 		TaskScope: l.spec.TaskScope,
-		Argv: rolestart.StartArgv(stateHome, l.spec.Generation, l.spec.Plugins, claudeDir, r.setup,
+		Argv: rolestart.StartArgv(stateHome, l.spec.Generation, claudeDir, r.setup,
 			l.agentArgv(r.agent), rolestart.InstallLockWait(r.bootTimeout, r.registrationIntervals)),
 		Env: values, Files: files, Agent: agentOrder(l, r),
 		GitHubCredential: l.gitHubCredential,

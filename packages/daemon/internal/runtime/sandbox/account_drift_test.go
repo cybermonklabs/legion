@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"log/slog"
-	"slices"
 	"strings"
 	"testing"
 
@@ -26,22 +25,18 @@ func onAccount(account string) func(*corev1.Pod) {
 
 func TestALaunchKeepsAnAccountDriftedPodARoundCoversAndReplacesOneNoRoundCovers(t *testing.T) {
 	t.Parallel()
-	plugins := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: 24}
 	for name, tc := range map[string]struct {
 		spec     func(*testing.T) runtime.SpawnSpec
 		session  string
 		account  string
 		stored   func(*corev1.Pod)
-		plugins  *runtime.PluginInstall
 		replaced bool
 	}{
-		"an issue pod under a configuration naming another ServiceAccount":             {workerSpec, resumeSession, otherAccount, nil, nil, false},
-		"the controller's pod under a configuration naming another ServiceAccount":     {controllerSpec, controllerSession, otherAccount, nil, nil, true},
-		"an installing Resume keeps an issue pod on another ServiceAccount":            {workerSpec, resumeSession, otherAccount, nil, plugins, false},
-		"an installing Resume replaces the controller's pod on another ServiceAccount": {controllerSpec, controllerSession, otherAccount, nil, plugins, true},
-		"the controller's pod already on the configured ServiceAccount":                {controllerSpec, controllerSession, otherAccount, onAccount(otherAccount), nil, false},
-		"no configured ServiceAccount and the controller's pod on default":             {controllerSpec, controllerSession, "", onAccount(defaultServiceAccount), nil, false},
-		"no configured ServiceAccount and the controller's pod on another one":         {controllerSpec, controllerSession, "", onAccount(otherAccount), nil, true},
+		"an issue pod under a configuration naming another ServiceAccount":         {workerSpec, resumeSession, otherAccount, nil, false},
+		"the controller's pod under a configuration naming another ServiceAccount": {controllerSpec, controllerSession, otherAccount, nil, true},
+		"the controller's pod already on the configured ServiceAccount":            {controllerSpec, controllerSession, otherAccount, onAccount(otherAccount), false},
+		"no configured ServiceAccount and the controller's pod on default":         {controllerSpec, controllerSession, "", onAccount(defaultServiceAccount), false},
+		"no configured ServiceAccount and the controller's pod on another one":     {controllerSpec, controllerSession, "", onAccount(otherAccount), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			g := newRig(t, nil)
@@ -57,7 +52,7 @@ func TestALaunchKeepsAnAccountDriftedPodARoundCoversAndReplacesOneNoRoundCovers(
 				state, connected := r2.launchers.State(spec.Claim, loc.Sandbox.PodUID)
 				return connected && state.Child != nil
 			})
-			spec.Generation, spec.BootToken, spec.ResumeSessionFile, spec.Plugins = 2, "boot-g2", tc.session, tc.plugins
+			spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", tc.session
 			newLoc, err := r2.Resume(g.ctx, &loc, spec)
 			if err != nil {
 				t.Fatalf("Resume: %v", err)
@@ -74,19 +69,6 @@ func TestALaunchKeepsAnAccountDriftedPodARoundCoversAndReplacesOneNoRoundCovers(
 			if tc.replaced {
 				if account, drifted := accountDrift(g.pod(loc.Sandbox.Name), tc.account); drifted {
 					t.Fatalf("the pod the role runs in runs as %s, want the configured %s", account, serviceAccountOr(tc.account))
-				}
-			}
-			if tc.plugins != nil {
-				start := lastStart(t, g, spec.Claim)
-				i := slices.Index(start.Argv, "--")
-				if i < 0 || i+1 >= len(start.Argv) {
-					t.Fatalf("the installing Resume's argv %q names no command after --", start.Argv)
-				}
-				switch wrapped := start.Argv[i+1] == "/bin/sh"; {
-				case tc.replaced && wrapped:
-					t.Fatalf("a pod replaced for its ServiceAccount was started through the install wrapper, want a plain agent command: argv %q", start.Argv)
-				case !tc.replaced && !wrapped:
-					t.Fatalf("a pod kept for its own round to replace was started plain, want the install wrapper: argv %q", start.Argv)
 				}
 			}
 		})

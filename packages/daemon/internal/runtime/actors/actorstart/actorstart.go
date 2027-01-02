@@ -195,7 +195,7 @@ func (in Input) frame() (shimwire.LauncherStart, error) {
 		s.env = append(s.env, runtime.SystemPromptArmsVariable+"="+s.dir+"/"+name)
 	}
 	frame.Files = s.files
-	frame.Argv = rolestart.StartArgv(s.stateHome, spec.Generation, spec.Plugins, rolestart.ClaudeConfigDir(slot), in.Setup,
+	frame.Argv = rolestart.StartArgv(s.stateHome, spec.Generation, rolestart.ClaudeConfigDir(slot), in.Setup,
 		slices.Clone(agentAdapterArgv), rolestart.InstallLockWait(in.BootTimeout, in.RegistrationIntervals))
 	if frame.Agent, err = s.agentOrder(claude); err != nil {
 		return shimwire.LauncherStart{}, err

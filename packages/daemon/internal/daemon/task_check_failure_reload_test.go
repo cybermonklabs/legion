@@ -21,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -1057,6 +1056,7 @@ func testCIFailureWhileSending(t *testing.T, change string) {
 	case <-time.After(15 * time.Second):
 		t.Fatalf("the first send did not reach Envoy:\n%s", r.logs.String())
 	}
+	requireCIFailureReceiptCount(t, r, sessions, checker, 1)
 	releaseCIFailureClaim(t, sessions, checker)
 	switch change {
 	case "successor", "pass":
@@ -1315,6 +1315,19 @@ func requireCIFailureReceiptCount(t *testing.T, r *busRig, sessions *idleWakeRig
 	})
 	if got := worker.framesOf(ciFailureSummary(reloadFailureHead)); got != want {
 		t.Errorf("session %s received %d notices, want %d", worker.session, got, want)
+	}
+}
+
+func requireCIFailureEvents(t *testing.T, r *busRig, sessions *idleWakeRig, worker *idleRigController, want ...string) {
+	t.Helper()
+	summary := ciFailureSummary(reloadFailureHead)
+	testwait.Holds(15*time.Second, testwait.Poll, func() bool { return worker.framesOf(summary) >= len(want) })
+	requireCIFailureReceiptCount(t, r, sessions, worker, len(want))
+	got := worker.eventsOf(summary)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("session %s received the events %q, want %q, each once", worker.session, got, want)
 	}
 }
 
@@ -2246,9 +2259,9 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 		t.Fatal(err)
 	}
 	type observation struct {
-		topic, target, key string
-		status             int
-		duplicate          bool
+		topic, target, key, event string
+		status                    int
+		duplicate                 bool
 	}
 	sends := make(chan observation, 8)
 	releaseFirst := make(chan struct{})
@@ -2284,10 +2297,12 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 			forward.ServeHTTP(response, req)
 			got.status = response.Code
 			var body struct {
+				EventID   string `json:"event_id"`
 				Holder    string `json:"holder"`
 				Duplicate bool   `json:"duplicate"`
 			}
 			_ = json.Unmarshal(response.Body.Bytes(), &body)
+			got.event = body.EventID
 			got.target = body.Holder
 			got.duplicate = body.Duplicate
 		}
@@ -2331,9 +2346,10 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 	if first.topic != notify.RoleTopicPrefix+string(role) || forwarded && first.target != checker.session || first.key == "" || first.status != wantStatus || first.duplicate {
 		t.Fatalf("first send = %+v, want A with a key, status %d, and a new copy if forwarded", first, wantStatus)
 	}
-	if tc.launchBrief {
+	if forwarded && checker.reads {
 		requireCIFailureReceiptCount(t, r, sessions, checker, 1)
-	} else {
+	}
+	if !tc.launchBrief {
 		recordCIFailureSuccessor(t, r, launch, other.session)
 	}
 	releaseCIFailureClaim(t, sessions, checker)
@@ -2494,7 +2510,11 @@ func testCIFailureAfterLostReply(t *testing.T, tc ciFailureLostReplyCase) {
 		if replay.target != other.session || replay.key == "" || replay.key == first.key || replay.status != http.StatusOK || replay.duplicate {
 			t.Errorf("send after A ended = %+v, want B's own key and a new accepted copy for B", replay)
 		}
-		requireCIFailureReceiptCount(t, r, sessions, other, 1)
+		want := []string{replay.event}
+		if forwarded {
+			want = append(want, first.event)
+		}
+		requireCIFailureEvents(t, r, sessions, other, want...)
 	} else {
 		if replay.target != checker.session || replay.key != first.key || replay.status != http.StatusOK || replay.duplicate != forwarded {
 			t.Errorf("retry = %+v, want the original session and key, 200, duplicate=%t", replay, forwarded)
@@ -2566,7 +2586,7 @@ func launchCIFailureBriefAs(t *testing.T, r *busRig, snapshot dispatch.WorkflowS
 	rig.conns.Register(next.Claim, conn)
 	for _, event := range []supervise.Event{
 		supervise.RequestRegister{Claim: next.Claim, Generation: c.Generation, Session: session,
-			SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()},
+			SessionFile: "/sessions/" + session + ".jsonl"},
 		supervise.RequestReady{Claim: next.Claim, Generation: c.Generation, Session: session},
 	} {
 		if err := m.Handle(ctx, event); err != nil {

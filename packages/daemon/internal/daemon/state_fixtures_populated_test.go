@@ -398,9 +398,9 @@ func populatedClaims(s *seeding, rows populatedRows) {
 	for _, c := range []supervise.Claim{
 		{Token: token("LEGION-207", claim.RoleImplementer), Project: "legion", Tree: "LEGION-207", Issue: "LEGION-207", Role: claim.RoleImplementer,
 			Generation: 2, State: supervise.StateWorking, Session: "ses_implementer_207", LastTurnStart: at(22, 9, 14, 0),
-			Locator: populatedPodLocator(token("LEGION-207", claim.RoleImplementer), "LEGION-207", 2), PluginContract: api.ServingFloor},
+			Locator: populatedPodLocator(token("LEGION-207", claim.RoleImplementer), "LEGION-207", 2)},
 		{Token: architect208, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleArchitect, Generation: 3,
-			State: supervise.StateReady, Session: "ses_architect_208", Locator: populatedPodLocator(architect208, "LEGION-208", 4), PluginContract: api.ServingFloor,
+			State: supervise.StateReady, Session: "ses_architect_208", Locator: populatedPodLocator(architect208, "LEGION-208", 4),
 			GivenEntry: 2, LaunchProfile: "legacy", Handshake: supervise.EntryHandshake{Entry: 2, Generation: 3, QueuedAt: at(22, 8, 58, 14), ConfirmedAt: at(22, 8, 58, 51)},
 			Step: supervise.StepRecord{
 				At: at(22, 9, 16, 58), TurnStartedAt: at(22, 9, 16, 40), Tool: "read", CallID: "toolu_arch_3",
@@ -411,11 +411,11 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			LastStartFailure: "the pod was not ready within the worker boot timeout", LastStartFailureAt: at(22, 9, 15, 50),
 			UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked},
 		{Token: planner208, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RolePlanner, Generation: 3,
-			State: supervise.StateQueued, Session: "ses_planner_208", PluginContract: api.ServingFloor,
+			State: supervise.StateQueued, Session: "ses_planner_208",
 			UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked, UpdateSignalledAt: new(at(22, 9, 6, 30)),
 			UpdateHead: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"},
 		{Token: implementer208, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 3,
-			State: supervise.StateWorking, Session: "ses_implementer_208", Locator: implementerLocator, PluginContract: api.ServingFloor,
+			State: supervise.StateWorking, Session: "ses_implementer_208", Locator: implementerLocator,
 			ServingGeneration: 3, GivenEntry: 4, LaunchProfile: "rebuilt", UpdateRound: round, UpdateReasons: podUpdateReasons, UpdateTaskedAt: &tasked,
 			ProviderErrorRun: 2, Pending: &supervise.Delivery{ID: "outbox:" + strconv.FormatInt(rows.running208, 10), Task: populatedTask, Phase: phase.Implementing,
 				QueuedAt: at(22, 9, 16, 58), Generation: 3, Entry: 4},
@@ -438,7 +438,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			Budgets: supervise.Budgets{LaunchFailures: 4, Deaths: 1}},
 		{Token: token("LEGION-220", claim.RoleImplementer), Project: "legion", Tree: "LEGION-208", Issue: "LEGION-220", Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateWorking, Session: "ses_implementer_220", GivenEntry: 1,
-			Locator: populatedPodLocator(token("LEGION-220", claim.RoleImplementer), "LEGION-220", 1), PluginContract: api.ServingFloor,
+			Locator: populatedPodLocator(token("LEGION-220", claim.RoleImplementer), "LEGION-220", 1),
 			Pending: &supervise.Delivery{ID: "outbox:" + strconv.FormatInt(rows.owed220, 10), Task: populatedTask, Phase: phase.Implementing,
 				QueuedAt: at(22, 9, 17, 21), Generation: 1, Entry: 1}},
 		{Token: token("LEGION-212", claim.RoleTester), Project: "legion", Tree: "LEGION-212", Issue: "LEGION-212", Role: claim.RoleTester,
@@ -447,18 +447,18 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			Generation: 1, State: supervise.StateQueued, Session: "ses_architect_218"},
 		{Token: token("LEGION-218", claim.RoleImplementer), Project: "legion", Tree: "LEGION-218", Issue: "LEGION-218", Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateIdle, Session: "ses_implementer_218",
-			Locator: populatedPodLocator(token("LEGION-218", claim.RoleImplementer), "LEGION-218", 1), PluginContract: api.ServingFloor},
+			Locator: populatedPodLocator(token("LEGION-218", claim.RoleImplementer), "LEGION-218", 1)},
 		{Token: token("LEGION-218", claim.RoleReviewer), Project: "legion", Tree: "LEGION-218", Issue: "LEGION-218", Role: claim.RoleReviewer,
 			Generation: 1, State: supervise.StateIdle, Session: "ses_reviewer_218", GivenEntry: 1,
-			Locator: populatedPodLocator(token("LEGION-218", claim.RoleReviewer), "LEGION-218", 1), PluginContract: api.ServingFloor},
+			Locator: populatedPodLocator(token("LEGION-218", claim.RoleReviewer), "LEGION-218", 1)},
 		{Token: token("LEGION-219", claim.RoleArchitect), Project: "legion", Tree: "LEGION-219", Issue: "LEGION-219", Role: claim.RoleArchitect,
 			Generation: 2, State: supervise.StateQueued, Session: "ses_architect_219"},
 		{Token: token("LEGION-219", claim.RoleImplementer), Project: "legion", Tree: "LEGION-219", Issue: "LEGION-219", Role: claim.RoleImplementer,
 			Generation: 3, State: supervise.StateRegistered, Session: "ses_implementer_219", Budgets: supervise.Budgets{LaunchFailures: 1},
-			Locator: populatedPodLocator(token("LEGION-219", claim.RoleImplementer), "LEGION-219", 3), PluginContract: api.ServingFloor},
+			Locator: populatedPodLocator(token("LEGION-219", claim.RoleImplementer), "LEGION-219", 3)},
 		{Token: token("LEGION-219", claim.RoleReviewer), Project: "legion", Tree: "LEGION-219", Issue: "LEGION-219", Role: claim.RoleReviewer,
 			Generation: 3, State: supervise.StateIdle, Session: "ses_reviewer_219", GivenEntry: 2,
-			Locator: populatedPodLocator(token("LEGION-219", claim.RoleReviewer), "LEGION-219", 3), PluginContract: api.ServingFloor},
+			Locator: populatedPodLocator(token("LEGION-219", claim.RoleReviewer), "LEGION-219", 3)},
 		{Token: token("LEGION-241", populatedChecker), Project: "legion", Tree: "LEGION-241", Issue: "LEGION-241", Role: populatedChecker,
 			Generation: 1, State: supervise.StateFailed, Session: "ses_checker_241", GivenEntry: 1,
 			FailureCause: supervise.CauseDied, Failure: "launch failures ran out", FailedAt: at(22, 8, 12, 40),
@@ -540,7 +540,7 @@ func populatedDeployment(s *seeding) composition {
 	}
 	generation, err := s.st.MintController(s.ctx, "legion", []byte("controller-capability-hash"))
 	s.must("the controller's capability", err)
-	registered, err := s.st.RegisterController(s.ctx, "legion", generation, "ses_controller", []byte("controller-secret-hash"), at(22, 9, 16, 40), api.ServingFloor)
+	registered, err := s.st.RegisterController(s.ctx, "legion", generation, "ses_controller", []byte("controller-secret-hash"), at(22, 9, 16, 40), api.DaemonAPIVersion)
 	s.must("the controller's registration", err)
 	if !registered {
 		s.t.Fatal("seed the controller's registration: the store did not register it")
@@ -567,7 +567,7 @@ func populatedDeployment(s *seeding) composition {
 	return composition{
 		cfg: cfg, now: populatedReadAt, startedAt: at(22, 9, 15, 2),
 		wakes: []supervise.WaitingWake{
-			{Claim: s.token("LEGION", "LEGION-207", claim.RoleImplementer), Issue: "LEGION-207", Role: claim.RoleImplementer, Kind: supervise.WakePluginRefresh, At: at(22, 9, 17, 56)},
+			{Claim: s.token("LEGION", "LEGION-207", claim.RoleImplementer), Issue: "LEGION-207", Role: claim.RoleImplementer, Kind: supervise.WakeLaunch, At: at(22, 9, 17, 56)},
 			{Claim: s.token("LEGION", "LEGION-208", claim.RolePlanner), Issue: "LEGION-208", Role: claim.RolePlanner, Kind: supervise.WakeLaunch, At: at(22, 9, 18, 11)},
 		},
 		dispatchTokens: &sandbox.DispatchTokens{TransitionLaunches: 2, LastTransitionLaunch: at(22, 9, 17, 3), LiveLaunches: 3, Complete: true},

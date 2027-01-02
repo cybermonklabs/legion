@@ -1117,7 +1117,7 @@ describe("a role that a Claude session holds", () => {
               clientInstanceID: instance,
             })
             if (!answer.claimed) throw new Error(`held by ${answer.holder}`)
-            await session.rememberRole(role, undefined, answer.holderEpoch)
+            await session.rememberRole(role, answer.holderEpoch)
           }),
         )
         return await onItsClock(

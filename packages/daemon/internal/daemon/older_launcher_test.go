@@ -130,7 +130,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 		Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U",
 	}, supervise.Claim{
 		Token: token, Project: olderLauncherProject, Tree: olderLauncherIssue, Issue: olderLauncherIssue, Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateQueued, PluginContract: api.DaemonAPIVersion(), Session: olderLauncherSession,
+		Generation: 1, State: supervise.StateQueued, Session: olderLauncherSession,
 		Budgets:          supervise.Budgets{LaunchFailures: failures},
 		TurnOutcomes:     []supervise.TurnOutcome{{Generation: 1, Sequence: 1, Refused: true, Message: "overloaded"}},
 		ProviderErrorRun: 2,
@@ -163,13 +163,10 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 	sup := newSupervisor(ctx, st, olderLauncherProject, "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: st, Specs: r.specs, Clock: clock, Log: quietLogger(),
-		ClaimActivity:      st.ClaimActivity,
-		Limits:             supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:           supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract:     api.DaemonAPIVersion(),
-		PluginRelaunchable: true,
-		RefreshGate:        supervise.NewRefreshGate(0),
-		Worker:             func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+		ClaimActivity: st.ClaimActivity,
+		Limits:        supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts:      supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
+		Worker:        func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 		SessionLost: func(c supervise.Claim, cause supervise.SessionLoss, detail string) {
 			r.mu.Lock()
 			r.told = append(r.told, cause)
@@ -345,7 +342,7 @@ func (r *olderLauncherRig) registerAs(session, file string, contract int) error 
 	r.t.Helper()
 	generation := r.claim().Generation
 	r.must(supervise.StreamHello{Claim: r.token, Generation: generation})
-	return r.handle(supervise.RequestRegister{Claim: r.token, Generation: generation, Session: session, SessionFile: file, PluginContract: contract})
+	return r.handle(supervise.RequestRegister{Claim: r.token, Generation: generation, Session: session, SessionFile: file})
 }
 
 func (r *olderLauncherRig) toldCauses() []supervise.SessionLoss {
@@ -462,7 +459,7 @@ func (r *olderLauncherRig) wantForgotAtTheNextTry(from, failures int) {
 	r.awaitForgetTold(supervise.SessionLossNotResumedByID)
 	r.wantToldOnce()
 
-	if err := r.registerAs(olderLauncherFresh, olderLauncherFreshFile, api.DaemonAPIVersion()); err != nil {
+	if err := r.registerAs(olderLauncherFresh, olderLauncherFreshFile, api.DaemonAPIVersion); err != nil {
 		r.t.Fatalf("the fresh agent's registration as %s = %v; want it accepted", olderLauncherFresh, err)
 	}
 	if c := r.claim(); c.Session != olderLauncherFresh || c.SessionFile != olderLauncherFreshFile {
@@ -565,7 +562,7 @@ func TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession(t *testing.T) {
 				if err := r.spawnAfterBoot(); err != nil {
 					t.Fatalf("launch the first role: %v", err)
 				}
-				if err := r.registerAs(c.Session, tc.file, api.DaemonAPIVersion()); err != nil {
+				if err := r.registerAs(c.Session, tc.file, api.DaemonAPIVersion); err != nil {
 					t.Fatalf("register the first role's session: %v", err)
 				}
 				r.must(supervise.RequestReady{Claim: r.token, Generation: r.claim().Generation, Session: c.Session})
@@ -649,7 +646,7 @@ func TestAChangedWorkerBackendOrClaudeRoleStartsAFreshSession(t *testing.T) {
 				id = "33333333-2222-4333-8444-555555555555"
 				file = claudeDir + "/projects/-workspaces/" + id + ".jsonl"
 			}
-			if err := r.registerAs(id, file, api.DaemonAPIVersion()); err != nil || r.stored().Session != id {
+			if err := r.registerAs(id, file, api.DaemonAPIVersion); err != nil || r.stored().Session != id {
 				t.Fatalf("the fresh session %s did not register: %v", id, err)
 			}
 		})
@@ -676,7 +673,7 @@ func TestAnOlderLauncherResumesTheSessionByItsIDWithTheHandoffCommand(t *testing
 	if addressing := byAgent.Spec.Prompt.Addressing; !strings.Contains(addressing, olderLauncherSession) || !strings.Contains(addressing, handoff) {
 		t.Errorf("the prompt for the resume by session ID addresses the agent %q, want it to name %s and include %q", addressing, olderLauncherSession, handoff)
 	}
-	if err := r.registerAs(olderLauncherSession, olderLauncherSessionFile, api.DaemonAPIVersion()); err != nil {
+	if err := r.registerAs(olderLauncherSession, olderLauncherSessionFile, api.DaemonAPIVersion); err != nil {
 		t.Fatalf("the registration as %s on %s = %v; want it accepted", olderLauncherSession, olderLauncherSessionFile, err)
 	}
 	if stored := r.stored(); stored.Session != olderLauncherSession || stored.SessionFile != olderLauncherSessionFile || stored.AgentResumeGeneration != 0 {
@@ -717,7 +714,7 @@ func TestAnOlderLauncherStartThatDoesNotRegisterForgetsTheSessionAtTheNextTry(t 
 		{"a probe reports the process gone", func(r *olderLauncherRig, _ uint64) { r.gone() }},
 		{"the registration deadline passes", func(r *olderLauncherRig, _ uint64) { r.deadline() }},
 		{"the agent registers as another session, which is refused, and its process is gone", func(r *olderLauncherRig, _ uint64) {
-			if err := r.registerAs(olderLauncherOther, olderLauncherOtherFile, api.DaemonAPIVersion()-1); !errors.Is(err, claim.SameAgentRefusal) {
+			if err := r.registerAs(olderLauncherOther, olderLauncherOtherFile, api.DaemonAPIVersion-1); !errors.Is(err, claim.SameAgentRefusal) {
 				r.t.Fatalf("the registration as %s = %v; want the same-agent refusal, 409", olderLauncherOther, err)
 			}
 			r.gone()

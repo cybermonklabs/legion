@@ -15,9 +15,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -570,6 +570,7 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 	}
 	var replacement *idleRigController
 	if tc.lost {
+		assertCIFailureChoiceReceipts(t, publisher, summary, []*idleRigController{genericSession}, []int{1})
 		if status, body := sessions.listener.freeClaims(genericSession.session); status != http.StatusNoContent {
 			t.Fatalf("free the generic role held by the first receiver: %d %s", status, body)
 		}
@@ -786,7 +787,7 @@ func testCIFailureChoice(t *testing.T, tc ciFailureChoiceCase) {
 	generation := m.Claim().Generation
 	for _, event := range []supervise.Event{
 		supervise.RequestRegister{Claim: named, Generation: generation, Session: namedSession.session,
-			SessionFile: "/sessions/named-checker.jsonl", PluginContract: api.DaemonAPIVersion()},
+			SessionFile: "/sessions/named-checker.jsonl"},
 		supervise.RequestReady{Claim: named, Generation: generation, Session: namedSession.session},
 	} {
 		if err := m.Handle(ctx, event); err != nil {

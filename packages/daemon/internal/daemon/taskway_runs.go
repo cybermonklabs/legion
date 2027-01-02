@@ -97,7 +97,7 @@ func (o agentOpening) of(ev supervise.Event) supervise.Event {
 	case supervise.RequestRegister:
 		request.CapabilityHash = make([]byte, sha256.Size)
 		_, _ = rand.Read(request.CapabilityHash)
-		request.PluginContract, request.Accepted = api.DaemonAPIVersion(), o.registered
+		request.Accepted = o.registered
 		return request
 	case supervise.RequestReady:
 		request.Publish, request.Accepted = o.publish, o.ready
@@ -253,6 +253,8 @@ type taskwayRunRecorder interface {
 }
 
 type taskwayLaunchReader interface {
+	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
+	IssueTree(ctx context.Context, issue string) (string, error)
 	TaskProcessLaunches(ctx context.Context, token claim.Token, generation uint64) ([]store.SavedTaskLaunch, error)
 }
 

@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -176,10 +175,7 @@ func TestIssueBlockWorkImagesInInventoryAndResume(t *testing.T) {
 			other: testWorkDiskWorkerImage, expected: nextImage},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			before := sandboxRuntime(t, tc.before, func(o *Options) {
-				o.Contracts = resumeInCWDContracts
-				o.Contracts.Daemon = o.Contracts.ResumeInCWD - 1
-			})
+			before := sandboxRuntime(t, tc.before)
 			s := before.sandboxManifest(launchOf(t, before, spec))
 			s.UID = "sandbox-before-restart"
 			s.Spec.OperatingMode = modeRunning
@@ -207,7 +203,6 @@ func TestIssueBlockWorkImagesInInventoryAndResume(t *testing.T) {
 			g := newRig(t, []k8sruntime.Object{u, pod}, withoutController(), withLog(logs), withOptions(func(o *Options) {
 				o.Image = tc.projectImage
 				o.Sandbox = tc.after
-				o.Contracts = resumeInCWDContracts
 			}))
 			if hasIssueBlockWork(&pod.Spec) && slices.Contains([]string{initContainer, workDiskSeed, workDiskMounter, workDiskFill}, tc.changedContainer) {
 				g.r.warnPodDrift(u)
@@ -233,15 +228,6 @@ func TestIssueBlockWorkImagesInInventoryAndResume(t *testing.T) {
 			}
 			if got := g.r.shapeDrift(&s, l.shapeKey()).Kinds(); !slices.Equal(got, wantShapeDrift) {
 				t.Errorf("Pod shape drift = %v, want %v", got, wantShapeDrift)
-			}
-			err = g.r.resumeDirectoryUnknown(l, &s, pod)
-			if tc.other == "" || tc.changedContainer == workDiskMounter || tc.changedContainer == workDiskFill {
-				if err != nil {
-					t.Errorf("resume on the configured worker image was refused: %v", err)
-				}
-			} else if !errors.Is(err, runtime.ErrResumeDirectoryUnknown) ||
-				!strings.Contains(err.Error(), "runs image "+tc.other+", not the configured "+tc.expected) {
-				t.Errorf("resume compatibility = %v, want refusal naming worker image %s and configured image %s", err, tc.other, tc.expected)
 			}
 		})
 	}
@@ -339,7 +325,7 @@ func TestProbeImageChecksTheBlockWorkWorkerImageAgainstTheDaemonContract(t *test
 
 	t.Run("a worker image of its own", func(t *testing.T) {
 		g := newProbeRig(t, nil, withBlockWork(testWorkDiskWorkerImage))
-		g.succeeds(okLine(3) + "\n")
+		g.succeeds(okLine() + "\n")
 		if err := g.probe(probeOptions(t)); err != nil {
 			t.Fatalf("ProbeImage = %v, want a pass", err)
 		}
@@ -354,7 +340,7 @@ func TestProbeImageChecksTheBlockWorkWorkerImageAgainstTheDaemonContract(t *test
 
 	t.Run("the project image", func(t *testing.T) {
 		g := newProbeRig(t, nil, withBlockWork(""))
-		g.succeeds(okLine(3) + "\n")
+		g.succeeds(okLine() + "\n")
 		if err := g.probe(probeOptions(t)); err != nil {
 			t.Fatalf("ProbeImage = %v, want a pass", err)
 		}
@@ -366,11 +352,11 @@ func TestProbeImageChecksTheBlockWorkWorkerImageAgainstTheDaemonContract(t *test
 
 	t.Run("an older legion", func(t *testing.T) {
 		g := newProbeRig(t, nil, withBlockWork(testWorkDiskWorkerImage))
-		g.succeeds(okLine(3) + "\n")
+		g.succeeds(okLine() + "\n")
 		g.with(func() {
 			g.held = func(name string) bool {
 				if name == blockName {
-					g.log = okLine(2) + "\n"
+					g.log = okLine() + "\n"
 				}
 				return false
 			}
@@ -381,7 +367,7 @@ func TestProbeImageChecksTheBlockWorkWorkerImageAgainstTheDaemonContract(t *test
 
 	t.Run("no Block work", func(t *testing.T) {
 		g := newProbeRig(t, nil)
-		g.succeeds(okLine(3) + "\n")
+		g.succeeds(okLine() + "\n")
 		if err := g.probe(probeOptions(t)); err != nil {
 			t.Fatalf("ProbeImage = %v, want a pass", err)
 		}

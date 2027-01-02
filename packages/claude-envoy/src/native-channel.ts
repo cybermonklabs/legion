@@ -482,10 +482,10 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       replaced = { way: leaving, roles, left }
     },
     markStop(relayed) {
+      const ending = way
+      if (ending === undefined) return relayed()
       const current = standing()
       const own = current === undefined ? relayed() : undefined
-      const ending = current?.way ?? way
-      if (ending === undefined) return own ?? relayed()
       const marked: NativeStop = { runtime: ending.runtime, named: Promise.withResolvers() }
       stop = marked
       return {
@@ -496,9 +496,9 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
           return (await own?.ids?.()) ?? []
         },
         noteRefused: () => own?.noteRefused?.(),
-        finish(withdrawn, withdrawnInputs) {
+        finish(withdrawn) {
           marked.named.resolve(withdrawn)
-          return own?.finish(withdrawn, withdrawnInputs) ?? []
+          return own?.finish(withdrawn) ?? []
         },
       }
     },

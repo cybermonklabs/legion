@@ -103,7 +103,7 @@ func (a *Agents) Took(token claim.Token, state AgentState) []supervise.Event {
 	// A run that ends takes its turn with it, and the death of its process ends the claim's turn. An
 	// end here would say that the agent of the new run finished a turn it never ran.
 	if !newRun && held.Turn != "" && held.Turn != state.Turn {
-		events = append(events, supervise.StreamTurnEnd{Claim: token, Generation: state.Generation})
+		events = append(events, supervise.StreamTurnEnd{Claim: token})
 		a.owe(token, state.Generation, held.Turn, held.Unasked)
 	}
 	if again := !newRun && held.Turn == state.Turn; state.Turn != "" && (open || !again) {

@@ -19,9 +19,9 @@ fixture() {
   cat > "$root/packages/daemon/cmd/legion/main.go" <<'GO'
 package main
 
-var revision, release, piLegionVersion, piEnvoyVersion string
+var revision, release string
 
-func main() { println(revision, release, piLegionVersion, piEnvoyVersion) }
+func main() { println(revision, release) }
 GO
   for companion in legion-harness legion-toolwrap; do
     printf 'package main\n\nvar revision, release string\n\nfunc main() { println(revision, release) }\n' \
@@ -29,8 +29,8 @@ GO
   done
   cat > "$root/packages/daemon/internal/app/app.go" <<'GO'
 package app
-var revision, release, piLegionVersion, piEnvoyVersion string
-func Run() { println(revision, release, piLegionVersion, piEnvoyVersion) }
+var revision, release string
+func Run() { println(revision, release) }
 GO
   cat > "$root/packages/daemon/cmd/legiond/main.go" <<'GO'
 package main
@@ -50,21 +50,10 @@ SH
   echo "$root"
 }
 
-# The stamp the build cases give, in the form scripts/daemon-contract-order.sh --stamp prints.
-stamp='v1:entry-one,entry-two'
-
 run_build() {
   local root=$1 target=$2
-  local -a order=("LEGION_CONTRACT_ORDER=$stamp")
-  if [ $# -ge 3 ]; then
-    if [ "$3" = unset ]; then
-      order=(-u LEGION_CONTRACT_ORDER)
-    else
-      order=("LEGION_CONTRACT_ORDER=$3")
-    fi
-  fi
   set +e
-  out=$(cd "$root" && env "${order[@]}" VERSION=1.2.3 PI_LEGION_VERSION=0.4.0 PI_ENVOY_VERSION=0.5.0 \
+  out=$(cd "$root" && env VERSION=1.2.3 \
     GITHUB_SHA=0123456789abcdef0123456789abcdef01234567 GITHUB_WORKSPACE="$root" \
     .github/scripts/release-build-legion.sh build "$target" 2>&1)
   status=$?
@@ -75,8 +64,8 @@ run_mode() {
   local root=$1
   shift
   set +e
-  out=$(cd "$root" && env -u VERSION -u PI_LEGION_VERSION -u PI_ENVOY_VERSION -u GITHUB_SHA -u GITHUB_WORKSPACE \
-    -u LEGION_CONTRACT_ORDER .github/scripts/release-build-legion.sh "$@" 2>"$work/err")
+  out=$(cd "$root" && env -u VERSION -u GITHUB_SHA -u GITHUB_WORKSPACE \
+    .github/scripts/release-build-legion.sh "$@" 2>"$work/err")
   status=$?
   set -e
   err=$(<"$work/err")
@@ -99,8 +88,8 @@ for target in "${targets[@]}"; do
   info=$(go version -m "$root/out/$dir/legion" 2>&1)
   check "$target: the binary is built for $os/$arch without cgo" \
     "$(is "$(contains "$info" "GOOS=$os$")|$(contains "$info" "GOARCH=$arch$")|$(contains "$info" 'CGO_ENABLED=0$')" 'true|true|true')"
-  check "$target: the binary carries the release's version, its plugin pair and the contract-order stamp" \
-    "$(contains "$info" "-X main.revision=0123456789abcdef0123456789abcdef01234567 -X main.release=v1.2.3 -X main.piLegionVersion=0.4.0 -X main.piEnvoyVersion=0.5.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$stamp")"
+  check "$target: the binary carries the release's version" \
+    "$(contains "$info" "-X main.revision=0123456789abcdef0123456789abcdef01234567 -X main.release=v1.2.3")"
   for companion in legion-harness legion-toolwrap; do
     info=$(go version -m "$root/out/$dir/$companion" 2>&1)
     check "$target: $companion is built for $os/$arch without cgo" \
@@ -116,19 +105,7 @@ for target in "${targets[@]}"; do
     daemon_info=$(go version -m "$root/out/$dir/legiond" 2>&1)
   fi
   check "$target: legiond carries its release, revision and plugin pair" \
-    "$(contains "$daemon_info" '-X github.com/sjawhar/legion/daemon/internal/app.revision=0123456789abcdef0123456789abcdef01234567 -X github.com/sjawhar/legion/daemon/internal/app.release=v1.2.3 -X github.com/sjawhar/legion/daemon/internal/app.piLegionVersion=0.4.0 -X github.com/sjawhar/legion/daemon/internal/app.piEnvoyVersion=0.5.0')"
-done
-
-# The stamp numbers the daemon's contract entries; an unstamped binary numbers them by id instead,
-# so the build must not start without one, and must not pack the archives before it says so.
-for order in unset ''; do
-  echo "case: the build refuses to start when the contract-order stamp is ${order:-empty}"
-  root=$(fixture "build-no-stamp-${order:-empty}")
-  run_build "$root" linux/amd64 "$order"
-  check "exits non-zero" "$([ "$status" -ne 0 ] && echo true || echo false)"
-  check "names the variable and the command that prints it" \
-    "$(contains "$out" 'LEGION_CONTRACT_ORDER: is unset or empty: set it to the stamp scripts/daemon-contract-order.sh --stamp prints for this commit')"
-  check "writes neither out/ nor assets/" "$([ ! -e "$root/out" ] && [ ! -e "$root/assets" ] && echo true || echo false)"
+    "$(contains "$daemon_info" '-X github.com/sjawhar/legion/daemon/internal/app.revision=0123456789abcdef0123456789abcdef01234567 -X github.com/sjawhar/legion/daemon/internal/app.release=v1.2.3')"
 done
 
 echo "case: the build stops when it cannot read the targets"
@@ -225,7 +202,7 @@ SH
 chmod +x "$root/bin/go"
 CGO_ENABLED=1 GOOS=plan9 GOARCH=386 PATH="$root/bin:$PATH" run_mode "$root" link linux/amd64
 link_call=$(cat "$root/bin/go.calls" 2>/dev/null || true)
-placeholders='-X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0 -X main.piLegionVersion=0.0.0 -X main.piEnvoyVersion=0.0.0 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=v1:'
+placeholders='-X main.revision=0000000000000000000000000000000000000000 -X main.release=v0.0.0'
 check "exits 0" "$(is "$status" 0)"
 check "one go call, from the root: the build of ./cmd/legion in packages/daemon for linux/amd64 without cgo, with the placeholders, into /dev/null (got: $link_call)" \
   "$(is "$link_call" "dir=$(cd "$root" && pwd -P) CGO_ENABLED=0 GOOS=linux GOARCH=amd64 args=[-C][packages/daemon][build][-buildvcs=false][-ldflags][$placeholders][-o][/dev/null][./cmd/legion]")"
@@ -262,7 +239,7 @@ PATH="$root/bin:$PATH" run_mode "$root" linkd linux/amd64
 daemon_call=$(cat "$root/bin/go.calls" 2>/dev/null || true)
 check "linkd exits 0" "$(is "$status" 0)"
 check "linkd builds legiond with the app release and revision" \
-  "$(contains "$daemon_call" 'app.revision=0000000000000000000000000000000000000000.*app.release=v0.0.0.*app.piLegionVersion=0.0.0.*app.piEnvoyVersion=0.0.0.*api.contractOrder=v1:.*\[./cmd/legiond\]')"
+  "$(contains "$daemon_call" 'app.revision=0000000000000000000000000000000000000000.*app.release=v0.0.0.*\[./cmd/legiond\]')"
 
 echo "case: link with the real go links the command, and fails where the linker refuses an -X"
 root=$(fixture link-go)
@@ -273,48 +250,41 @@ root=$(fixture link-not-string)
 cat > "$root/packages/daemon/cmd/legion/main.go" <<'GO'
 package main
 
-var revision, release, piLegionVersion string
+var revision string
 
-var piEnvoyVersion any
+var release any
 
-func main() { println(revision, release, piLegionVersion, piEnvoyVersion) }
+func main() { println(revision, release) }
 GO
 run_mode "$root" link linux/amd64
-check "piEnvoyVersion declared any, which compiles: exits non-zero with the linker's refusal (got $status)" \
+check "release declared any, which compiles: exits non-zero with the linker's refusal (got $status)" \
   "$(is "$([ "$status" -ne 0 ] && echo failed)|$(contains "$err" 'cannot set with -X: not a var of type string')" 'failed|true')"
 
-echo "case: release-smoke-legion.sh checks both binaries' versions and contract ordering"
+echo "case: release-smoke-legion.sh checks both binaries' versions"
 root=$(fixture smoke)
 ln -s "$script_dir/release-smoke-legion.sh" "$root/.github/scripts/release-smoke-legion.sh"
-mkdir -p "$root/out/legion-linux-amd64" "$root/packages/contracts/fixtures/daemon-api"
-printf '[1]\n' > "$root/packages/contracts/fixtures/daemon-api/released-contracts.json"
+mkdir -p "$root/out/legion-linux-amd64"
 cat > "$root/out/legion-linux-amd64/legion" <<'SH'
 #!/usr/bin/env bash
 name=${0##*/}
-if [ "${2-}" = --contracts ]; then
-  if [ "$name" = legiond ] && [ "${BROKEN_DAEMON_CONTRACT-}" = 1 ]; then
-    printf 'contract 3\norder id\n10 2 first\n11 3 second\n'
-  else
-    printf 'contract 3\norder stamped\n10 2 first\n11 3 second\n'
-  fi
-else
-  printf '%s v1.2.3 commit abc\nplugins @sjawhar/pi-legion 0.4.0 @sjawhar/pi-envoy 0.5.0\n' "$name"
-fi
+release=v1.2.3
+[ "$name" != legiond ] || release=${DAEMON_RELEASE:-$release}
+printf '%s %s commit abc\n' "$name" "$release"
 SH
 chmod +x "$root/out/legion-linux-amd64/legion"
 cp "$root/out/legion-linux-amd64/legion" "$root/out/legion-linux-amd64/legiond"
 set +e
-out=$(cd "$root" && env VERSION=1.2.3 PI_LEGION_VERSION=0.4.0 PI_ENVOY_VERSION=0.5.0 \
-  GITHUB_SHA=abc LEGION_CONTRACT_ORDER=v1:10,11 .github/scripts/release-smoke-legion.sh 2>&1)
+out=$(cd "$root" && env VERSION=1.2.3 \
+  GITHUB_SHA=abc .github/scripts/release-smoke-legion.sh 2>&1)
 status=$?
 set -e
-check "matching versions and contracts pass" "$(is "$status" 0)"
+check "matching versions pass" "$(is "$status" 0)"
 set +e
-out=$(cd "$root" && env VERSION=1.2.3 PI_LEGION_VERSION=0.4.0 PI_ENVOY_VERSION=0.5.0 \
-  GITHUB_SHA=abc LEGION_CONTRACT_ORDER=v1:10,11 BROKEN_DAEMON_CONTRACT=1 .github/scripts/release-smoke-legion.sh 2>&1)
+out=$(cd "$root" && env VERSION=1.2.3 \
+  GITHUB_SHA=abc DAEMON_RELEASE=v1.2.2 .github/scripts/release-smoke-legion.sh 2>&1)
 status=$?
 set -e
-check "a mismatched daemon contract fails" "$([ "$status" -ne 0 ] && echo true || echo false)"
+check "a daemon of another version fails" "$([ "$status" -ne 0 ] && echo true || echo false)"
 
 echo "case: no mode, a mode it does not know, one without its target, or build or link given more than its target"
 root=$(fixture usage)

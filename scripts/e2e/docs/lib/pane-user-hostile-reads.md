@@ -12,9 +12,9 @@ Each subcommand reads one condition of the proof, prints the observed lines or v
 
   the lines logged from an offset holding every word, the longest line logged from an offset, the bounded named and counted entries of the workspaces row and of the credential fix-up, the records naming given paths, and the records naming nothing under given directories outside the fix-up's own lines
 
-- `version-held`, `launch-failure` and `gate-passed`
+- `answer-held` and `launch-failure`
 
-  how many bytes of the hostile manifest's long version a text holds, the failed-launch records holding that version in full with the bytes cut named, and the relayed gate-pass line holding it to its bounds
+  how many bytes of the long answer of the gate's probe a text holds, and the failed-launch records holding that answer in full with the bytes cut named
 
 - `standing`, `standing-without` and `planted`
 

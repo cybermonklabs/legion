@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimReady) (intake.Result, error) {
@@ -119,7 +118,6 @@ const (
 	ReadyNoTaskLingers       = "the tree lingers"
 	ReadyNoTaskPhaseFinished = "the phase's terminating fact has come"
 	ReadyNoTaskNoClaim       = "the daemon holds no claim row of the worker"
-	ReadyNoTaskHoldsWork     = "the claim holds work of the phase"
 	ReadyNoTaskQueuedRow     = "a queued start or stop covers the role"
 	ReadyNoTaskCompleted     = "this session completed the assignment"
 
@@ -166,16 +164,6 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if held == nil {
 		e.gaveNoTask(ctx, fact, at, ReadyNoTaskNoClaim)
 		return nil
-	}
-	if supervise.HoldsWork(held.Pending) {
-		ended, err := e.heldLookEnded(ctx, tx, issue, held.Role, *held.Pending)
-		if err != nil {
-			return err
-		}
-		if !ended {
-			e.gaveNoTask(ctx, fact, at, ReadyNoTaskHoldsWork)
-			return nil
-		}
 	}
 	if queuedRowCovers(run, *root, at) {
 		e.gaveNoTask(ctx, fact, at, ReadyNoTaskQueuedRow)
@@ -224,7 +212,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, startRequest(scope, role, worker, resume, entry.Entry.Entry,
-		startMarks{resumeTask: true, resend: true, roundNamed: named}, e.cfg.TaskPluginFloor)); err != nil {
+		startMarks{resumeTask: true, resend: true, roundNamed: named})); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a ready worker that holds its issue's phase with no work pending is given its phase's task",
@@ -281,17 +269,6 @@ func openStepIn(open []record.RunningStep, role claim.Role) (record.RunningStep,
 		return open[at], true
 	}
 	return record.RunningStep{}, false
-}
-
-func (e *Engine) heldLookEnded(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, pending supervise.Delivery) (bool, error) {
-	if pending.CheckLook.Look <= 0 {
-		return false, nil
-	}
-	check, err := e.store.ProductionCheckAt(ctx, tx, issue.Key, pending.CheckLook.OpenedAt)
-	if err != nil {
-		return false, err
-	}
-	return !record.LookHolds(&issue, check, role, pending.CheckLook, pending.LookID), nil
 }
 
 func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue) (record.CatchUpTree, string, error) {
@@ -381,9 +358,13 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 		reason = fmt.Sprintf("the issues under %s, which you own, at generation %d as the daemon records them now; start or resume your issue as your role says", issue.Key, issue.Generation)
 	}
 	if len(awaiting) > 0 {
-		reason += fmt.Sprintf("; in accepting, waiting for your acceptance, which no worker gives: %s (read the evidence, then sign_off or request_backward_move)", strings.Join(awaiting, ", "))
+		reason += awaitingAcceptanceWords(awaiting)
 	}
 	return catchUp, reason, nil
+}
+
+func awaitingAcceptanceWords(awaiting []string) string {
+	return fmt.Sprintf("; in accepting, waiting for your acceptance, which no worker gives: %s (read the evidence, then sign_off or request_backward_move)", strings.Join(awaiting, ", "))
 }
 
 func awaitingAcceptance(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, accepting []record.Issue) ([]string, error) {

@@ -28,9 +28,9 @@ func stepsServed(t *testing.T, body []byte) (calls []string, views int) {
 	return calls, views
 }
 
-func TestTheStateRouteServesAPodItsPluginContractsStallRecord(t *testing.T) {
+func TestTheStateRouteServesEachCallerTheStallRecord(t *testing.T) {
 	t.Parallel()
-	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(ServingFloor))
+	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims())
 	wantCalls, wantViews := stepsServed(t, full)
 	if len(wantCalls) == 0 || wantViews == 0 {
 		t.Fatalf("the fixture's state %s carries no claim view with a step record; this test proves nothing", full)
@@ -41,8 +41,8 @@ func TestTheStateRouteServesAPodItsPluginContractsStallRecord(t *testing.T) {
 		remote string
 		claims []supervise.Claim
 	}{
-		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0)},
-		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(ServingFloor)},
+		{name: "a pod", remote: statePodAddr + ":41000", claims: podClaims()},
+		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := stateFrom(t, populatedState(t), tc.remote, tc.claims)

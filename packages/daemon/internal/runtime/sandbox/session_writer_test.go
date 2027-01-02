@@ -459,7 +459,7 @@ func TestCheckPodRefusesTheSessionWriterTokensName(t *testing.T) {
 func TestTheImageProbeCarriesNoSessionWriterToken(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 9, 23, 12, 5, 30, 0, time.UTC)
-	probe := ImageProbe{Contract: 3, Resources: probeReservation(), RoleReferences: testRoleReferences}
+	probe := ImageProbe{Resources: probeReservation(), RoleReferences: testRoleReferences}
 	writer := storeRuntime(t, cloudSQLWriterStore).probeManifest(probeSandboxName, probe, at)
 	plain := storeRuntime(t, cloudSQLImpersonatingStore).probeManifest(probeSandboxName, probe, at)
 	checkNoSessionWriter(t, writer.Spec.PodTemplate.Spec)

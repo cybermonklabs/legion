@@ -199,7 +199,7 @@ A run that must show the review App acting as itself takes the broker route.
 
 - The `bun` first on `PATH`, which must be the Bun release this checkout's `.bun-version` pins: the run starts Dispatch's GitHub adapter and the GitHub relay on it, and refuses another release by name ([`pinned_bun`](lib/rig.md)).
 
-- The model route of the Oh My Pi agents, as [claude-backend-tmux.sh](claude-backend-tmux.md) takes it: `LEGION_E2E_MODEL_ROUTE` (`key-file`, or `gateway` with `LEGION_E2E_MODEL_GATEWAY_URL`), `LEGION_E2E_ANTHROPIC_KEY_FILE` and `LEGION_E2E_MODEL_BASE_URL`.
+- The model route of the Oh My Pi agents: `LEGION_E2E_MODEL_ROUTE` (`key-file`, or `gateway` with `LEGION_E2E_MODEL_GATEWAY_URL`), `LEGION_E2E_ANTHROPIC_KEY_FILE` and `LEGION_E2E_MODEL_BASE_URL`.
   The key reaches no argv and no pane's environment.
 
 - The role Apps, by one of two routes ([The GitHub route](#the-github-route)).

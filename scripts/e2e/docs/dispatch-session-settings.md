@@ -58,7 +58,7 @@ The script uses the following setup:
   `SESSION_SETTINGS_ANTHROPIC_BASE_URL` and `SESSION_SETTINGS_OPENAI_BASE_URL` are optional: each one set is the `baseUrl` the run's `models.yml` gives its provider (`anthropic`, `openai`), so that provider's models are reached through a model gateway, whose key goes in the provider's key variable.
   The script takes both out of its environment with the keys and prints neither: its note says only whether each is set, and the evidence's copy of `models.yml` names the input in place of its URL.
 
-- **Postgres is a loopback server the caller names**, in `LEGION_TEST_PG_DSN`, as for [`child-adoption.sh`](./child-adoption.md#child-adoptionsh).
+- **Postgres is a loopback server the caller names**, in `LEGION_TEST_PG_DSN`.
   The script creates a database of its own in it with `psql` and force-drops it with `psql` on any exit.
   It takes the DSN only when [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) takes it, through [`lib/loopback-dsn.sh`](./lib/loopback-dsn.md#libloopback-dsnsh)'s `run_database_url`, which it calls in `setup`, before it builds or starts anything.
   Dispatch's `DATABASE_URL` is the connection string `run_database_url` rebuilds from the keywords libpq reads of the DSN, with that database as its `dbname`, so no client of the run is handed the DSN's own text, and `setup` refuses a DSN the rebuild cannot carry.
@@ -66,7 +66,7 @@ The script uses the following setup:
   In a pod, start one without root as `docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md` says.
 
 - **NATS is a pinned `nats-server`**: `LEGION_E2E_NATS_BIN`, or the one `packages/envoy` links, v2.15.4, which the rig builds on every run into the run's own directory.
-  The server starts with JetStream on a port the kernel picks, as `child-adoption.sh` starts it.
+  The server starts with JetStream on a port the kernel picks.
 
 - **No variable of the caller's shell named `DISPATCH_*`, `ENVOY_*`, `NATS_*`, `OMP*`, `PI_*`, `PGHOSTADDR`, `PGSERVICE` or `PGSERVICEFILE` reaches any process of the run.**
   A Legion pane's own Dispatch, Envoy and profile stay out of it, and the three `PG` variables stay out of every psql and every client the run starts.
@@ -218,7 +218,7 @@ Each item below names a check, then what it holds.
 
   two sends to the session.
   First, a frame forged with the listener token:
-  a person-shaped steer naming a message Dispatch never stored, with the body `/model <the other model>`.
+  a person-shaped direct steer (`comment.created`) naming a post Dispatch never stored, with the body `/model <the other model>`.
   The send route refuses it, 403 whose `expected` is `["source"]`, since the listener takes the source `dispatch` from Dispatch's principal alone, and the check fails on any other answer.
   A bare NATS client then publishes the same frame on `notifications.agent.<session>`, in the envelope the send route would have stored for it (source `dispatch`, a new event id and dedupe key).
   Second, an Envoy message `/effort <another level>` from a second client registered with the listener.
@@ -229,7 +229,7 @@ Each item below names a check, then what it holds.
 
 - `agent-token-refused`
 
-  `POST /api/v1/agents/<id>/messages` with the body `/model <the other model>` and the session's Dispatch bearer gets 403 `OAUTH_SCOPE_REQUIRED`: that bearer holds no `person` scope.
+  `POST /api/v2/agents/<id>/comments` with the body `/model <the other model>` and the session's Dispatch bearer gets 403 `OAUTH_SCOPE_REQUIRED`: that bearer holds no `person` scope.
   Dispatch stores nothing new, and the session is unchanged
 
 - `other-session-unchanged`
@@ -249,7 +249,7 @@ Each item below names a check, then what it holds.
   the session's Oh My Pi gets `SIGSTOP`, and then a model is picked.
   Dispatch's send does not fail: its attempt stays `pending` or `sent`.
   After 30 s the switch line reads the no-answer text, the header keeps the values it had, and the pickers come back.
-  The process gets `SIGCONT` 65 s after the message was stored, so the late frame arrives as a card and a handled attempt.
+  The process gets `SIGCONT` 65 s after the post was stored, so the late frame arrives as a card and a handled attempt.
   The session's log records Dispatch's refusal (`attempt 1 was requested more than a minute ago`).
   The same accept, asked again with the session's bearer, answers 409 `ACCEPT_STALE`.
   `get_state` is unchanged, and Dispatch records no acceptance

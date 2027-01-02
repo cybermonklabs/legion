@@ -24,7 +24,7 @@ func TestTheStateOfALauncherTellsTheIdentityAndTheTurnsOfItsAgent(t *testing.T) 
 	hello := helloOf(7, "thumb", "token-1")
 	started, idle := supervise.StreamTurnStart{Claim: agentToken, Generation: 7}, supervise.StreamTurnStart{Claim: agentToken, Generation: 7, NoWork: true}
 	unasked := with(turn(login, "turn-1"), func(s *AgentState) { s.Unasked = true })
-	ended := supervise.StreamTurnEnd{Claim: agentToken, Generation: 7}
+	ended := supervise.StreamTurnEnd{Claim: agentToken}
 	open := with(login, func(s *AgentState) { s.Session, s.Conversation = "session-1", "conversation-1" })
 	registered := supervise.RequestRegister{Claim: agentToken, Generation: 7, Session: "session-1", Launcher: true}
 	ready := supervise.RequestReady{Claim: agentToken, Generation: 7, Session: "session-1", Launcher: true}

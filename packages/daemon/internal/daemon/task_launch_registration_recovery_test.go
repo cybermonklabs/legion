@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/listenerwire/native"
 
@@ -687,59 +688,4 @@ func (d placedRecoveryDispatch) ConfirmTaskLaunch(ctx context.Context, issue, at
 		confirmed.Placement.Repository = "acme/widgets"
 	}
 	return confirmed, err
-}
-
-func TestAStalePluginEndsTheExactTaskProcessBeforeRequestingAnotherLaunch(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	st := taskCustodyTestStore(t)
-	r := newIssueRig(t)
-	r.sup.store, r.sup.deps.Store = st, st
-	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
-	r.sup.deps.PluginRelaunchable = true
-	const task = "build"
-	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
-		t.Fatal(err)
-	}
-	client := &registrationRecoveryDispatch{store: st, team: take.TeamRun, task: task}
-	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
-	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
-		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun,
-			Definition: dispatch.WorkflowTask{ID: task, Role: "implementer"}, Current: true}}}
-	slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
-	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
-		t.Fatal(err)
-	}
-	launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
-	if err != nil || !found || launch.ProcessLocator == nil {
-		t.Fatalf("exact task launch = %+v, found %t, %v", launch, found, err)
-	}
-	m, unpin, found, err := r.sup.MachineOf(ctx, launch.Claim)
-	if err != nil || !found {
-		t.Fatalf("exact task machine found %t, %v", found, err)
-	}
-	defer unpin()
-	r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive}, fake.ProbeResult{Kind: runtime.Gone})
-	err = m.Handle(ctx, supervise.RequestRegister{Claim: launch.Claim, Generation: launch.ProcessGeneration,
-		Session: "ses-old-plugin", SessionFile: "/sessions/old-plugin.jsonl", PluginContract: r.sup.deps.PluginContract - 1})
-	if err == nil {
-		t.Fatal("registration with an old plugin succeeded")
-	}
-	c, found, err := st.ReadClaim(ctx, launch.Claim)
-	if err != nil || !found || c.State != supervise.StateQueued || c.ProcessEndedAt().IsZero() ||
-		c.ProcessEnded.Generation != launch.ProcessGeneration || c.ProcessEnded.Incarnation != launch.ProcessLocator.Incarnation ||
-		c.PluginRelaunchFor != r.sup.deps.PluginContract ||
-		c.Budgets.LaunchFailures != 0 || len(r.rt.CallsOf("Spawn")) != 1 {
-		t.Fatalf("old plugin recovery = %+v, found %t, %v; want the exact process ended, with its replacement still subject to Dispatch", c, found, err)
-	}
-	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
-		t.Fatal(err)
-	}
-	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 || !slices.Contains(client.denied, uint64(2)) {
-		t.Fatalf("the stale plugin could bypass the exact retry confirmation: spawns=%d refused=%v", len(calls), client.denied)
-	}
 }

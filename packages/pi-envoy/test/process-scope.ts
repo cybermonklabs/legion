@@ -183,7 +183,6 @@ const ROUTED_STORES: readonly symbol[] = [
   Symbol.for("legion.pi-envoy.envoy-session.record-owners"),
   Symbol.for("legion.pi-envoy.envoy-session.main-thread"),
   Symbol.for("legion.pi-envoy.stale-asks-stop.v1"),
-  Symbol.for("legion.pi-shared.update-answered-sessions"),
 ];
 
 type Stores = Map<symbol, unknown>;
@@ -291,13 +290,14 @@ export function useSimProcesses(
 
   rowShutdown(() => {
     scheduler.uninstall();
+    const current: Stores = new Map(ROUTED_STORES.map((key) => [key, globals[key]]));
     for (const key of ROUTED_STORES) delete globals[key];
     for (const { stores } of simulated.values()) {
       for (const key of ROUTED_STORES) globals[key] = stores.get(key);
       resetEnvoySessionsForTests();
     }
     for (const key of ROUTED_STORES) {
-      const value = outside.get(key);
+      const value = current.get(key);
       if (value === undefined) delete globals[key];
       else globals[key] = value;
     }

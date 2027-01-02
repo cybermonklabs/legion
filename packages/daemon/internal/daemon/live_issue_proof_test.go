@@ -210,7 +210,7 @@ func (p *liveIssueProof) register(role claim.Role, session string) *liveSession 
 	sh := dialShim(t, address, launch.BootToken)
 	status, body := p.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: session, PluginContract: api.DaemonAPIVersion(),
+		AgentID: session, PluginContract: api.DaemonAPIVersion,
 	}, false)
 	if status != http.StatusOK {
 		t.Fatalf("register %s = %d %s, want 200", token, status, body)
@@ -428,14 +428,6 @@ func (g *liveGitHub) write(w http.ResponseWriter, value any) {
 	if err := json.NewEncoder(w).Encode(value); err != nil {
 		g.t.Errorf("write the GitHub stand-in's answer: %v", err)
 	}
-}
-
-func firstLine(task string) string {
-	line, _, _ := strings.Cut(task, "\n")
-	if len(line) > 120 {
-		line = line[:120] + "…"
-	}
-	return line
 }
 
 func liveBatchQuery(req *http.Request) ([]int, bool) {

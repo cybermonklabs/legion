@@ -47,55 +47,16 @@ func ownClaim(issue record.Issue, role claim.Role, token claim.Token) bool {
 
 func (p completionPosition) claimServes(c supervise.Claim, role claim.Role, runEntry int64) (serving uint64, entry int64, notCurrent string) {
 	issue, at := p.issue, p.phase
-	if held := c.Pending; c.ServingGeneration == 0 && held != nil && held.ConfirmedAt.IsZero() && held.DeliveredAt.IsZero() &&
-		supervise.HoldsTaskOf(held, issue.Generation, at) && at == phase.Step {
-		step, found := record.StepOfPlace(p.steps, p.at)
-		if !found {
-			return 0, 0, fmt.Sprintf("the task this claim holds (%s) is the step phase's, and task %q of %s has no step at its current place",
-				held.ID, p.task, issue.Key)
-		}
-		if claim.Role(step.Role) != role {
-			return 0, 0, fmt.Sprintf("the task this claim holds (%s) is the step phase's, and step %d of task %q of %s is the %s's, not this claim's %s",
-				held.ID, p.at.Position, p.task, issue.Key, step.Role, role)
-		}
-	}
-	serving, entry = c.ServingAt(issue.Generation, at, role)
+	serving, entry = c.ServingAt(role)
 	if serving == 0 {
 		if role == claim.RoleMerger && at == phase.Verifying {
-			if run, held := c.ServingAt(issue.Generation, phase.Merging, role); run != 0 && !record.EntriesDiffer(held, runEntry) {
+			if run, held := c.ServingAt(role); run != 0 && !record.EntriesDiffer(held, runEntry) {
 				return run, held, ""
 			}
 		}
-		notCurrent = heldTaskNotCurrent(issue.Key, issue.Generation, at, role, runEntry, c.Pending)
+		notCurrent = fmt.Sprintf("this claim holds no task at all, and %s is on generation %d in %s", issue.Key, issue.Generation, at)
 	}
 	return serving, entry, notCurrent
-}
-
-func heldTaskNotCurrent(issue string, current uint64, p phase.Phase, role claim.Role, runEntry int64, pending *supervise.Delivery) string {
-	switch {
-	case !supervise.HoldsTask(pending):
-		if pending == nil {
-			return fmt.Sprintf("this claim holds no task at all, and %s is on generation %d in %s", issue, current, p)
-		}
-		return fmt.Sprintf("this claim holds no task, only the daemon's own delivery of what its relaunch ended (%s), and %s is on generation %d in %s",
-			pending.ID, issue, current, p)
-	case pending.Generation != current:
-		run := fmt.Sprintf("generation %d's", pending.Generation)
-		if pending.Generation == 0 {
-			run = "no run's (an operator's own task carries no generation)"
-		}
-		return fmt.Sprintf("the task this claim holds (%s) is %s, and %s is on generation %d", pending.ID, run, issue, current)
-	case role == claim.RoleMerger && p == phase.Verifying && pending.Phase == phase.Merging && record.EntriesDiffer(pending.Entry, runEntry):
-		return fmt.Sprintf("the task this claim holds (%s) is entry %d of the merging phase, and the merger's run of %s stands on entry %d",
-			pending.ID, pending.Entry, issue, runEntry)
-	case pending.Phase != p:
-		of := "names no phase"
-		if pending.Phase != "" {
-			of = fmt.Sprintf("is the %s phase's", pending.Phase)
-		}
-		return fmt.Sprintf("the task this claim holds (%s) %s, and %s is in %s", pending.ID, of, issue, p)
-	}
-	return ""
 }
 
 func servedRetroRun(c supervise.Claim, caller claim.Token, retro *record.RunRetro) uint64 {

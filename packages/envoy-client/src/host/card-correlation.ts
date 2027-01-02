@@ -1,13 +1,6 @@
-import { createHash, createHmac } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { readInboundCard } from "../inbound-card";
-import {
-  exactName,
-  type HandledIdentity,
-  type Held,
-  type Name,
-  namesOf,
-  wordsKey,
-} from "./identity";
+import { exactName, type HandledIdentity, type Held, type Name, namesOf } from "./identity";
 
 const MARKS_LINE = /^ {2}mark: ([0-9a-f]{24}(?: [0-9a-f]{24})*)$/;
 
@@ -57,20 +50,4 @@ export function readCardMarks(content: string): readonly string[] | undefined {
 
 export function heldByMarks(marks: readonly string[], secret: string, seenAt: number): Held {
   return { seenAt, holds: (name) => marks.includes(mark(name, secret)) };
-}
-
-export function personInputUuid(
-  identity: HandledIdentity,
-  form: "words" | "card" = "words"
-): string {
-  const words = wordsKey(identity);
-  if (words === undefined) throw new Error("Person input requires a person's message");
-  const name = form === "card" ? "envoy-person-card-v1" : "envoy-person-input-v1";
-  const bytes = createHash("sha256")
-    .update(JSON.stringify([name, words]))
-    .digest();
-  bytes[6] = ((bytes[6] ?? 0) & 0x0f) | 0x80;
-  bytes[8] = ((bytes[8] ?? 0) & 0x3f) | 0x80;
-  const hex = bytes.subarray(0, 16).toString("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }

@@ -27,7 +27,7 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		h.launch()
 		h.helloWithIdentity()
 		err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-			CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+			CapabilityHash: []byte("capability")})
 		var refusal claim.Refusal
 		if !errors.As(err, &refusal) || refusal != claim.SessionHeldRefusal(session) {
 			t.Fatalf("registering the tester's session = %v, want %v", err, claim.SessionHeldRefusal(session))
@@ -40,7 +40,7 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		}
 
 		h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: "ses_fresh", SessionFile: "/state/sessions/fresh.jsonl",
-			CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+			CapabilityHash: []byte("capability")})
 		if enrolled := broker.enrolled(); len(enrolled) != 1 || enrolled[0].Session != "ses_fresh" {
 			t.Fatalf("the admitted registration enrolled %+v, want one enrollment of ses_fresh", enrolled)
 		}
@@ -58,7 +58,7 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		h.launch()
 		h.helloWithIdentity()
 		err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-			CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+			CapabilityHash: []byte("capability")})
 		var refusal claim.Refusal
 		if !errors.As(err, &refusal) || refusal != claim.SessionHeldRefusal(session) {
 			t.Fatalf("registering the tester's session with no broker = %v, want %v", err, claim.SessionHeldRefusal(session))
@@ -76,7 +76,7 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		h.restart()
 		before := h.claim()
 		err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session,
-			SessionFile: "/state/sessions/again.jsonl", CapabilityHash: []byte("again"), PluginContract: h.deps.PluginContract})
+			SessionFile: "/state/sessions/again.jsonl", CapabilityHash: []byte("again")})
 		var refusal claim.Refusal
 		if !errors.As(err, &refusal) || refusal != claim.SessionHeldRefusal(session) {
 			t.Fatalf("re-registering the tester's session = %v, want %v", err, claim.SessionHeldRefusal(session))
@@ -241,7 +241,7 @@ func TestARefusedSessionIsNeverEnrolled(t *testing.T) {
 		h.launch()
 		h.helloWithIdentity()
 		registration := RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-			CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract}
+			CapabilityHash: []byte("capability")}
 		var refusal claim.Refusal
 		if err := h.handle(registration); !errors.As(err, &refusal) {
 			t.Fatalf("registering a session held for no claim = %v, want the refusal", err)
@@ -413,7 +413,7 @@ func TestAClaudeLaunchIsHeldToItsClaim(t *testing.T) {
 		h.launch()
 		h.helloWithIdentity()
 		err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: "22222222-3333-4444-8555-666666666666",
-			SessionFile: transcript, CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+			SessionFile: transcript, CapabilityHash: []byte("capability")})
 		var refusal claim.Refusal
 		if !errors.As(err, &refusal) || refusal != claim.SessionHeldRefusal(stolen) {
 			t.Fatalf("registering a transcript of %s's Claude session = %v, want %v", holder, err, claim.SessionHeldRefusal(stolen))
@@ -488,7 +488,7 @@ func TestATmuxResumeByNameIsHeldToItsClaim(t *testing.T) {
 			h.launch()
 			h.helloWithIdentity()
 			err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: "ses_fresh",
-				SessionFile: tc.file, CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+				SessionFile: tc.file, CapabilityHash: []byte("capability")})
 			var refusal claim.Refusal
 			if !errors.As(err, &refusal) || refusal != claim.SessionHeldRefusal(tc.refused.Name) {
 				t.Fatalf("registering %s = %v, want %v", tc.file, err, claim.SessionHeldRefusal(tc.refused.Name))
@@ -538,11 +538,11 @@ func TestATmuxResumeByNameIsHeldToItsClaim(t *testing.T) {
 		h.connect()
 		h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: "ses_own",
 			SessionFile:    "/pod/home/.omp/agent/sessions/--w--/2026-11-16T10-00-00-000Z_ses_own.jsonl",
-			CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+			CapabilityHash: []byte("capability")})
 		h.must(RequestReady{Claim: h.token, Generation: h.generation(), Session: "ses_own"})
 		h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: "ses_own",
 			SessionFile:    "/legion/state/sessions/--w--/2026-11-16T10-00-00-000Z_ses_own.jsonl",
-			CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+			CapabilityHash: []byte("capability")})
 		if c := h.claim(); c.SessionFile != "/legion/state/sessions/--w--/2026-11-16T10-00-00-000Z_ses_own.jsonl" {
 			t.Fatalf("the claim records %q, want its carried file", c.SessionFile)
 		}
@@ -583,7 +583,7 @@ func TestAClaimAtTheCapOfHeldNamesIsRefusedANewSession(t *testing.T) {
 	t.Parallel()
 	register := func(h *harness) error {
 		return h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-			CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+			CapabilityHash: []byte("capability")})
 	}
 	names := len(RecordedHolds(session, sessionFile))
 
@@ -669,7 +669,7 @@ func TestAForgottenSessionIsAskedOfTheStoreAgain(t *testing.T) {
 	h.helloWithIdentity()
 
 	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+		CapabilityHash: []byte("capability")})
 	var refusal claim.Refusal
 	if !errors.As(err, &refusal) || refusal.Status != http.StatusConflict {
 		t.Fatalf("registering the forgotten session, which %s now holds, = %v, want a 409 refusal", taker, err)
@@ -701,7 +701,7 @@ func TestASessionNamePastTheBoundIsRefused(t *testing.T) {
 			h.launch()
 			h.helloWithIdentity()
 			err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: tc.session, SessionFile: tc.file,
-				CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+				CapabilityHash: []byte("capability")})
 			var refusal claim.Refusal
 			if !errors.As(err, &refusal) || refusal != tc.want || refusal.Status != http.StatusBadRequest {
 				t.Fatalf("registering %s = %v, want %v", tc.name, err, tc.want)
@@ -721,7 +721,7 @@ func TestASessionNamePastTheBoundIsRefused(t *testing.T) {
 		h.connect()
 		atBound := strings.Repeat("s", claim.MaxSessionNameBytes)
 		h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: atBound,
-			SessionFile: "/state/sessions/" + atBound, CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+			SessionFile: "/state/sessions/" + atBound, CapabilityHash: []byte("capability")})
 		if c := h.claim(); c.Session != atBound {
 			t.Fatalf("the claim records %q, want the session at the bound", c.Session)
 		}
@@ -812,7 +812,7 @@ func TestAHoldsLinesNameTheClaimOnce(t *testing.T) {
 	h.launch()
 	h.helloWithIdentity()
 	if err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract}); err == nil {
+		CapabilityHash: []byte("capability")}); err == nil {
 		t.Fatal("the registration of another claim's session was admitted")
 	}
 	lines := h.logs.lines("refused a session another claim recorded first")

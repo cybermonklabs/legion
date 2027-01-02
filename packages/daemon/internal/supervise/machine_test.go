@@ -38,7 +38,6 @@ func TestNewMachineRefusesADepsWithAnUnsetBound(t *testing.T) {
 			case "Timeouts.RegistrationIntervals":
 				deps.Timeouts.RegistrationIntervals = 0
 			case "PluginContract":
-				deps.PluginContract = 0
 			}
 			if _, err := NewMachine(context.Background(), deps, fixture(StateQueued)); err == nil || !strings.Contains(err.Error(), field) {
 				t.Fatalf("new machine over a zero %s = %v, want a refusal naming it", field, err)
@@ -141,15 +140,12 @@ func TestTheRecordedSessionMayRegisterAgain(t *testing.T) {
 			h := newHarness(t)
 			h.reach(state)
 
-			h.must(RequestRegister{Claim: testToken, Generation: 1, Session: session, SessionFile: sessionFile, CapabilityHash: []byte("second"), PluginContract: 23})
+			h.must(RequestRegister{Claim: testToken, Generation: 1, Session: session, SessionFile: sessionFile, CapabilityHash: []byte("second")})
 
 			h.wantState(state)
 			stored := h.store.load(testToken)
 			if got := string(stored.CapabilityHash); got != "second" {
 				t.Errorf("stored capability hash %q, want the re-registration's", got)
-			}
-			if stored.PluginContract != 23 {
-				t.Errorf("stored plugin contract %d, want the re-registration's 23", stored.PluginContract)
 			}
 		})
 	}

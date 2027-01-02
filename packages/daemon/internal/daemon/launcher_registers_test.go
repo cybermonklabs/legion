@@ -17,7 +17,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -153,15 +152,13 @@ func (r *openedRig) boot(c supervise.Claim) {
 	r.sup = newSupervisor(t.Context(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	r.sup.deps = supervise.Deps{
 		Runtime: rt, Conns: taskway.Conns(registry, openedLauncher{conn: r.conn, turn: &r.turn}), Store: r.names, Specs: outboxSpecs{}, Clock: r.clock, Log: quietLogger(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 2, RPC: 5 * time.Second, Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: api.DaemonAPIVersion(),
+		Limits:   supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
+		Timeouts: supervise.Timeouts{Boot: time.Minute, RegistrationIntervals: 2, RPC: 5 * time.Second, Probe: time.Hour, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		TaskClaim: func(_ context.Context, token claim.Token) (bool, error) {
 			return r.task.Load() && token == r.token, nil
 		},
-		Secrets:     enrollsEveryPod{},
-		Registrar:   newRegistrar(secrets, &cipher.Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile, Log: quietLogger()}),
-		RefreshGate: supervise.NewRefreshGate(0),
+		Secrets:   enrollsEveryPod{},
+		Registrar: newRegistrar(secrets, &cipher.Client{URL: server.URL, HTTP: server.Client(), TokenFile: tokenFile, Log: quietLogger()}),
 	}
 	t.Cleanup(r.sup.stop)
 	var err error
@@ -245,7 +242,7 @@ func (r *openedRig) registers(session string) []byte {
 	r.t.Helper()
 	hash := sha256.Sum256([]byte("the plugin's secret"))
 	if err := r.machine.Handle(r.t.Context(), supervise.RequestRegister{Claim: r.token, Generation: r.machine.Claim().Generation,
-		Session: session, CapabilityHash: hash[:], PluginContract: api.DaemonAPIVersion()}); err != nil {
+		Session: session, CapabilityHash: hash[:]}); err != nil {
 		r.t.Fatalf("the plugin's registration: %v", err)
 	}
 	return hash[:]
@@ -616,7 +613,7 @@ func TestATurnThatEndedIsNotStartedByAStateThatTellsItAgain(t *testing.T) {
 	r := newOpenedRig(t, claim.RoleImplementer)
 	r.tells(openedPod, 1, "", "")
 	r.want(r.tells(openedPod, 1, conversation, "turn-1"), supervise.StateWorking, conversation)
-	if err := r.machine.Handle(t.Context(), supervise.StreamTurnEnd{Claim: r.token, Generation: 1}); err != nil {
+	if err := r.machine.Handle(t.Context(), supervise.StreamTurnEnd{Claim: r.token}); err != nil {
 		t.Fatal(err)
 	}
 	r.want(r.tells(openedPod, 1, conversation, "turn-1"), supervise.StateIdle, conversation)

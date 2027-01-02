@@ -8,7 +8,7 @@ var repositoryCorrectionKeys = []string{"repoBefore", "repoCorrectedAt", "repoCh
 
 func TestTheStateShowsARepositoryCorrectionAndAChangeStillToBeApplied(t *testing.T) {
 	t.Parallel()
-	body := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion()))
+	body := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims())
 	issues := issueViews(t, body)
 
 	corrected, shown := issues["LEGION-210"]
@@ -58,31 +58,6 @@ func TestTheStateShowsARepositoryCorrectionAndAChangeStillToBeApplied(t *testing
 	for _, field := range repositoryCorrectionKeys {
 		if value, carried := issues["LEGION-211"][field]; carried {
 			t.Errorf("LEGION-211, whose repository nothing changed, carries %s = %v", field, value)
-		}
-	}
-}
-
-func TestACallerBelowTheRepositoryCorrectionEntryIsServedNoneOfItsKeys(t *testing.T) {
-	t.Parallel()
-	added := entryNumber(repositoryCorrectionContract)
-	if added > DaemonAPIVersion() {
-		t.Fatalf("the repository correction's entry is numbered %d, above DaemonAPIVersion %d: no caller could be served the four keys",
-			added, DaemonAPIVersion())
-	}
-	handler := stateServer(t, populatedState(t), podClaims(ServingFloor))
-	behind := map[string][]byte{
-		"a caller stating the contract below": stateStating(t, handler, "192.0.2.1:41000", added-1),
-	}
-	for caller, body := range behind {
-		for key, view := range issueViews(t, body) {
-			for _, field := range repositoryCorrectionKeys {
-				if value, carried := view[field]; carried {
-					t.Errorf("the issue %s served to %s carries %s = %v", key, caller, field, value)
-				}
-			}
-			if view["repo"] == nil {
-				t.Errorf("the issue %s served to %s carries no repo; the strip takes the four keys and leaves the repository the issue works", key, caller)
-			}
 		}
 	}
 }

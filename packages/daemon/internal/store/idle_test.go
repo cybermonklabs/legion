@@ -49,7 +49,7 @@ func TestTheIdleViewReadsTheStoredActivityReportAndTheQueuedRows(t *testing.T) {
 	token := claim.Token("legion-legion-legion-208-implementer")
 	c := supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
 		Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1,
-		State: supervise.StateIdle, PluginContract: 47}
+		State: supervise.StateIdle}
 	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}

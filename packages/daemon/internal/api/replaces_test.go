@@ -3,34 +3,27 @@ package api
 import (
 	"encoding/json"
 	"net/http"
-	"strconv"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func (h *harness) registration(bootToken, session string, contract int) []byte {
+func (h *harness) registration(bootToken, session string) []byte {
 	h.t.Helper()
-	var header http.Header
-	sent := DaemonAPIVersion()
-	if contract != 0 {
-		header = http.Header{pluginContractHeader: {strconv.Itoa(contract)}}
-		sent = contract
-	}
 	recorder := h.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: bootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
-		AgentID: "agent-" + session, PluginContract: sent,
-	}, header)
+		AgentID: "agent-" + session, PluginContract: DaemonAPIVersion,
+	}, nil)
 	if recorder.Code != http.StatusOK {
 		h.t.Fatalf("register %s = %d, want 200; body %s", session, recorder.Code, recorder.Body)
 	}
 	return recorder.Body.Bytes()
 }
 
-func (h *harness) registeredRole(bootToken, session string, contract int) (claim.RegisterResponse, map[string]any) {
+func (h *harness) registeredRole(bootToken, session string) (claim.RegisterResponse, map[string]any) {
 	h.t.Helper()
-	body := h.registration(bootToken, session, contract)
+	body := h.registration(bootToken, session)
 	var registered claim.RegisterResponse
 	if err := json.Unmarshal(body, &registered); err != nil {
 		h.t.Fatalf("decode the registration of %s: %v; body %s", session, err, body)

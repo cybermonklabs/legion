@@ -5,15 +5,12 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -23,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -146,7 +142,7 @@ func brokerConfig(url string) config.Config {
 }
 
 func settledDispatch(ctx context.Context, cfg config.Config, getenv func(string) string, log *slog.Logger) (http.RoundTripper, error) {
-	settled, err := settleCredentials(ctx, cfg, "", "", contractDeclarationEvery, getenv, log)
+	settled, err := settleCredentials(ctx, cfg, "", "", getenv, log)
 	return settled.dispatch, err
 }
 
@@ -315,72 +311,6 @@ func TestTheDaemonsClientNamesTheSessionItsTokenProves(t *testing.T) {
 	}
 }
 
-func TestTheDaemonsClientStatesItsContractOnEveryRequest(t *testing.T) {
-	t.Parallel()
-	broker := newCredentialBroker(t, mintsTheDaemonsToken)
-	dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
-	cfg := brokerConfig(dispatchServer.URL)
-	transport, err := settledDispatch(t.Context(), cfg, getenvOf(podIdentity(t, broker.url)), quietLogger())
-	if err != nil {
-		t.Fatalf("dispatchCredential: %v", err)
-	}
-	client := daemonDispatchClient(cfg, transport, "")
-	ctx := context.Background()
-	_, _ = client.VersionBlocks(ctx, "doc-1", 2)
-	_, _ = client.Approval(ctx, "doc-1")
-	if err := client.PostComment(ctx, "EXAMPLE-1", "The daemon's notice.", ""); err != nil {
-		t.Fatalf("post a comment on EXAMPLE-1: %v", err)
-	}
-	want := strconv.Itoa(api.DaemonAPIVersion())
-	sent := map[string]bool{}
-	for _, request := range dispatchServer.received() {
-		sent[request.method+" "+request.target] = true
-		if got := request.header.Get(dispatch.DaemonContractHeader); got != want {
-			t.Errorf("%s %s states %s %q, want the daemon's contract %s", request.method, request.target, dispatch.DaemonContractHeader, got, want)
-		}
-	}
-	for _, request := range []string{"GET /api/v2/me", "GET /api/v2/projects/EXAMPLE/legion/daemon", "GET /api/v2/artifacts/doc-1/versions/2?include=blocks", "GET /api/v2/artifacts/doc-1", "POST /api/v2/issues/EXAMPLE-1/comments"} {
-		if !sent[request] {
-			t.Errorf("Dispatch received no %s; it received %v", request, slices.Sorted(maps.Keys(sent)))
-		}
-	}
-}
-
-func TestTheDaemonDeclaresItsContractAgainEachPeriod(t *testing.T) {
-	t.Parallel()
-	const period = 100 * time.Millisecond
-	broker := newCredentialBroker(t, mintsTheDaemonsToken)
-	dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
-	if _, err := settleCredentials(t.Context(), brokerConfig(dispatchServer.URL), "", "", period, getenvOf(podIdentity(t, broker.url)), quietLogger()); err != nil {
-		t.Fatalf("settle the daemon's credentials: %v", err)
-	}
-	testwait.Holds(50*period, period/10, func() bool { return len(dispatchServer.received()) >= 3 })
-	requests := dispatchServer.received()
-	if len(requests) < 3 {
-		t.Fatalf("Dispatch received %d requests in %s, want two boot reads and a repeated whoami", len(requests), 50*period)
-	}
-	want := strconv.Itoa(api.DaemonAPIVersion())
-	for i, request := range requests {
-		wantRequest := "GET /api/v2/me"
-		if i == 1 {
-			wantRequest = "GET /api/v2/projects/EXAMPLE/legion/daemon"
-		}
-		if request.method+" "+request.target != wantRequest {
-			t.Errorf("Dispatch request %d was %s %s, want %s", i, request.method, request.target, wantRequest)
-		}
-		if got := request.header.Get(dispatch.DaemonContractHeader); got != want {
-			t.Errorf("%s %s states %s %q, want the daemon's contract %s", request.method, request.target, dispatch.DaemonContractHeader, got, want)
-		}
-		if request.header.Get("Authorization") != "DPoP "+daemonBrokerToken || request.header.Get("DPoP") == "" {
-			t.Errorf("%s %s carried Authorization %q and DPoP %q, want the boot's broker token under DPoP beside a proof",
-				request.method, request.target, request.header.Get("Authorization"), request.header.Get("DPoP"))
-		}
-	}
-	if gap := requests[2].at.Sub(requests[0].at); gap < period {
-		t.Errorf("the second whoami came %s after the boot's, want one period, %s, or more", gap, period)
-	}
-}
-
 func TestTheDaemonNeverSendsTheTransitionToken(t *testing.T) {
 	t.Parallel()
 	const transitionToken = "shared-transition-token-3a9f"
@@ -404,7 +334,7 @@ func TestTheDaemonNeverSendsTheTransitionToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dispatchCredential: %v", err)
 	}
-	client := dispatch.New(cfg.DispatchURL, api.DaemonAPIVersion(), transport)
+	client := dispatch.New(cfg.DispatchURL, transport)
 	issue := cfg.Project + "-1"
 	if _, err := client.ListIssues(context.Background(), cfg.Project, nil); err != nil {
 		t.Fatalf("list the project's issues: %v", err)
@@ -504,7 +434,7 @@ func TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath(t *testing.T) {
 	due := make(chan time.Time, 1)
 	armed := make(chan time.Duration, 1)
 	renewals := make(chan string, 1)
-	settled, err := settleCredentials(t.Context(), brokerConfig(dispatchServer.URL), "", "", contractDeclarationEvery, getenvOf(env), quietLogger(), brokerRenewalHooks{
+	settled, err := settleCredentials(t.Context(), brokerConfig(dispatchServer.URL), "", "", getenvOf(env), quietLogger(), brokerRenewalHooks{
 		after: func(wait time.Duration) <-chan time.Time {
 			armed <- wait
 			return due
@@ -521,7 +451,7 @@ func TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath(t *testing.T) {
 		t.Fatalf("dispatchCredential: %v", err)
 	}
 	booted := time.Now()
-	client := dispatch.New(dispatchServer.URL, api.DaemonAPIVersion(), settled.dispatch)
+	client := dispatch.New(dispatchServer.URL, settled.dispatch)
 	presented := func() (string, time.Time) {
 		t.Helper()
 		sent := time.Now()
