@@ -29,7 +29,7 @@ func searchBM25Totals(projects searchProjectScope, kinds SearchKinds, p searchBM
     where not ` + fusedWithItem(meets) + `)`
 	return `counted as (select ` + count + ` as matched),
 totals as (
-  select least((select matched from counted), ` + strconv.Itoa(searchTotalCap) + `) + ` + unmatched + ` as total,
+  select least((select matched from counted), ` + strconv.Itoa(searchTotalCap) + `) + ` + unmatched + ` + 1 as total,
          (select count(*) from fused) as reachable,
          (select matched from counted) > ` + strconv.Itoa(searchTotalCap) + ` as capped
 ),
