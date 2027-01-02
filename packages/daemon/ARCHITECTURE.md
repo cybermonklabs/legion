@@ -1003,7 +1003,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   At a start the time of a row never goes back: a row that takes lines from a file, or takes the place of one that is only its beginning or is cut inside a line, gets that file's time where that is later.
   Where a file begins with exactly the bytes of its row, empty lines included, and holds no further line that the table can take, the row keeps its time: a start that put the file back and then failed does not make the conversation look newer than its workspace.
   The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
-  A bound file's name is part of ownership and cannot change; an older three-file opening can add the source-list path, and an opening that an older launcher stored can add the path of the writers' file, without weakening the other bindings.
+  A bound file's name is part of ownership and cannot change; where an older launcher bound no source list or no writers' file, a later opening adds its path.
 
 - A Claude Code launch that names no claim takes no ownership, and its session confirms a host record once the record is on local disk, which can be before the keeper's next save.
   So before the agent starts, its keeper syncs the directories on the path of each file that it restores or keeps, up to the session's root, the file's own directory included, after the rename where it writes the file; a restore with a claim syncs none, since that launch confirms each record against the session database.
