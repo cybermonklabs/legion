@@ -14,37 +14,6 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// A previous daemon that does not know an added column leaves it out of its inserts and never
-// sets it in its updates, so each row it inserts holds the column's default, or NULL where the
-// column has none. A CHECK that reads only that column then accepts those rows exactly when it is
-// true or unknown (SQL NULL) for that value. checkOnAddedColumn decides this from the migration's
-// text, or says why it cannot. It tracks the results each part can give, so an AND with a part that
-// is false for the default, or an OR whose parts are each false or failing, is false for it also
-// where the text cannot decide a part: PostgreSQL then finds it false or fails, and either way
-// rejects the row. classifyMigration refuses, with no finding, a later change of the default or type
-// of a column that the candidate adds with a CHECK.
-//
-// The text decides it only where PostgreSQL compares the column with a literal by a pg_catalog
-// operator for exactly the operand types: a smallint, integer or bigint column with an integer
-// literal, which PostgreSQL types as integer or bigint, and a text column with a text literal, which
-// takes the column's type. Each such pair has an exact operator in pg_catalog, and PostgreSQL
-// searches pg_catalog first unless the search path names it later, so no operator defined elsewhere
-// for the same types is chosen instead. A number literal that PostgreSQL types as numeric is
-// undecided, since an operator defined elsewhere for exactly that pair would be chosen before
-// pg_catalog's, which needs a cast; so is a comparison of two literals, two text literals having no
-// type until PostgreSQL chooses one from the operators it can find. The column's type must be
-// PostgreSQL's own: classifyMigration refuses a CHECK whose unqualified type name a relation or type
-// of the migration could take, and a CHECK after a refused statement that a record accepts refuses on
-// its own, with the finding of the statement that adds it, unless the evaluator decides it is false,
-// which no record can accept. A statement that changes the search path or writes a system catalog
-// refuses with no finding a record can list. What remains is the search path a migration's session
-// starts with, and what a record's audit shows of a statement the check cannot read, such as a DO
-// block.
-// Two settings can change how PostgreSQL reads a CHECK's text, and the parts they change are
-// undecided here: an = with a NULL operand, which transform_null_equals rewrites as IS NULL, and a
-// text literal with a backslash, which standard_conforming_strings reads. With that setting off, a
-// U&'' literal fails the migration itself, so it cannot reach a previous daemon's writes.
-
 type sqlTruth int
 
 const (
@@ -86,15 +55,13 @@ func or(args ...sqlTruth) sqlTruth {
 	return result
 }
 
-// sqlValue is a number or text value, or NULL. A NULL literal has no family; the added column's
-// value has the column's family when it is NULL too.
 type sqlValue struct {
-	family string // "number", "text", or "" for a NULL literal
+	family string
 	null   bool
 	number *big.Rat
 	text   string
 	shown  string
-	column bool // the added column's value, where a literal is not
+	column bool
 }
 
 func (v sqlValue) String() string {
@@ -104,14 +71,10 @@ func (v sqlValue) String() string {
 	return v.shown
 }
 
-// undecided is why the migration's text cannot decide a CHECK.
 type undecided string
 
 func (u undecided) Error() string { return string(u) }
 
-// outcomes is the set of results that PostgreSQL can give for a part of a CHECK: true, false, NULL,
-// or a failure while it evaluates the part. A part that the text decides has one result; a part it
-// cannot decide can have any.
 type outcomes uint8
 
 const (
@@ -132,7 +95,6 @@ func outcomeOf(t sqlTruth) outcomes {
 	return canNull
 }
 
-// combine is the set of results of op over each pair of a result of a and a result of b.
 func combine(a, b outcomes, op func(x, y outcomes) outcomes) outcomes {
 	var result outcomes
 	for x := canTrue; x <= canFail; x <<= 1 {
@@ -145,8 +107,6 @@ func combine(a, b outcomes, op func(x, y outcomes) outcomes) outcomes {
 	return result
 }
 
-// andOutcome is the AND of one result of each part. PostgreSQL can evaluate either part first and
-// stops at a false one, so a failing part beside a false one gives false or the failure.
 func andOutcome(x, y outcomes) outcomes {
 	switch {
 	case x|y == canFail|canFalse:
@@ -161,7 +121,6 @@ func andOutcome(x, y outcomes) outcomes {
 	return canTrue
 }
 
-// orOutcome is the OR of one result of each part; PostgreSQL stops at a true part.
 func orOutcome(x, y outcomes) outcomes {
 	switch {
 	case x|y == canFail|canTrue:
@@ -193,11 +152,6 @@ var integerBounds = map[string][2]int64{
 	"int8": {-1 << 63, 1<<63 - 1},
 }
 
-// checkOnAddedColumn returns why the CHECK expression on the added column c can reject a row that
-// the previous daemon inserts, or "" when it cannot. falseForDefault says the CHECK evaluator decides,
-// with PostgreSQL's built-in types and operators, that the CHECK cannot be true or NULL for the
-// column's default, also where it cannot decide a part of it; undecided says the evaluator cannot
-// decide it. Neither is set where the reason is what the CHECK's text shows it reads.
 func checkOnAddedColumn(c column, def *pgquery.ColumnDef, defaultExpr, expr *pgquery.Node) (problem string, falseForDefault, undecided bool) {
 	if expr == nil {
 		return "whose expression the rollback check cannot read", false, false
@@ -221,7 +175,6 @@ func checkOnAddedColumn(c column, def *pgquery.ColumnDef, defaultExpr, expr *pgq
 	return "whose result for its default the rollback check cannot decide: " + err.Error(), false, true
 }
 
-// otherColumnRead names a column, other than c, that expr reads.
 func otherColumnRead(c column, expr *pgquery.Node) string {
 	var other string
 	walkSQL(expr.ProtoReflect(), func(message protoreflect.ProtoMessage) {
@@ -265,8 +218,6 @@ func refersTo(ref *pgquery.ColumnRef, c column) bool {
 	return false
 }
 
-// effectiveDefault is the value that PostgreSQL gives the added column in a row whose insert
-// leaves it out: its literal default cast to the column's type, or NULL where it has no default.
 func effectiveDefault(def *pgquery.ColumnDef, expr *pgquery.Node) (sqlValue, error) {
 	family, bounds, err := columnFamily(def)
 	if err != nil {
@@ -294,9 +245,6 @@ func effectiveDefault(def *pgquery.ColumnDef, expr *pgquery.Node) (sqlValue, err
 	return value, nil
 }
 
-// columnFamily is "number", with the type's bounds, for smallint, integer and bigint, and "text"
-// for text without a COLLATE clause. Other types are undecided: the cast of a default to them, or
-// their comparisons, are not decided here.
 func columnFamily(def *pgquery.ColumnDef) (string, *[2]int64, error) {
 	typ := def.GetTypeName()
 	names := typ.GetNames()
@@ -330,9 +278,6 @@ func literalValue(literal *pgquery.A_Const) (sqlValue, error) {
 		number := val.Ival.GetIval()
 		return sqlValue{family: "number", number: big.NewRat(int64(number), 1), shown: strconv.FormatInt(int64(number), 10)}, nil
 	case *pgquery.A_Const_Fval:
-		// PostgreSQL types a decimal integer literal too large for integer as bigint where it fits,
-		// and a number with a fraction or an exponent, or too large for bigint, as numeric. Any
-		// number but a decimal integer within bigint is undecided, a base prefix or underscores too.
 		text := val.Fval.GetFval()
 		number, err := strconv.ParseInt(text, 10, 64)
 		if err != nil {
@@ -349,19 +294,11 @@ func literalValue(literal *pgquery.A_Const) (sqlValue, error) {
 	return sqlValue{}, undecided("it has a literal that is not a number, text or NULL")
 }
 
-// addedColumnCheck evaluates a CHECK on the added column, whose effective default is defaultValue.
 type addedColumnCheck struct {
 	column       column
 	defaultValue sqlValue
 }
 
-// possible is the set of results that a CHECK expression can give for the default, with why the
-// text cannot decide a part of it, or nil. It decides comparisons, IN, BETWEEN, IS [NOT] NULL, AND,
-// OR and NOT over the column and literals, and nothing else. AND, OR and NOT combine the results of
-// their parts, so an AND with a false part, or an OR whose parts are each false or failing, cannot
-// pass however an undecided part ends. BETWEEN is an AND of a >= and a <= comparison, each with its
-// own operator. IN resolves one operator for the whole list, from a common type of its values, so a
-// value it cannot decide leaves all of it undecided.
 func (e addedColumnCheck) possible(node *pgquery.Node) (outcomes, error) {
 	if expr := node.GetBoolExpr(); expr != nil && len(expr.GetArgs()) > 0 {
 		var results outcomes
@@ -423,7 +360,6 @@ func (e addedColumnCheck) possible(node *pgquery.Node) (outcomes, error) {
 	return outcomeOf(truth), nil
 }
 
-// truth decides a comparison, an IN or an IS [NOT] NULL, or says why it cannot.
 func (e addedColumnCheck) truth(node *pgquery.Node) (sqlTruth, error) {
 	switch {
 	case node.GetNullTest() != nil:
@@ -503,10 +439,6 @@ func (e addedColumnCheck) value(node *pgquery.Node) (sqlValue, error) {
 	return sqlValue{}, describe(node)
 }
 
-// compare applies a built-in comparison, which is strict: a NULL operand gives unknown. A NULL
-// literal takes the other operand's type. Text compares for equality alone, since its order
-// depends on the collation. One operand must be the column, since two literals can have no type
-// until PostgreSQL chooses an operator for them.
 func compare(left sqlValue, operator string, right sqlValue) (sqlTruth, error) {
 	if !slices.Contains([]string{"=", "<>", "<", "<=", ">", ">="}, operator) {
 		return truthUnknown, undecided("it has the operator " + operator)
