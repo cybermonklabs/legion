@@ -4,7 +4,6 @@ import type {
   AcceptSuggestionResponse,
   Actor,
   Advised,
-  ApprovalRequestResponse,
   Artifact,
   ArtifactBlock,
   ArtifactReview,
@@ -134,6 +133,7 @@ import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
 import {
   type AgentStateRow,
   type AnswerAskStateInput,
+  type ApprovalRequestV2,
   type ArchitectureSource,
   type ArtifactUploadV2,
   type ArtifactV2,
@@ -2535,10 +2535,10 @@ export class DispatchClient {
   async requestApproval(
     artifactID: string,
     input: { actor: Actor; summary: string; include_verification?: boolean }
-  ): Promise<WithWriteRecipients<ApprovalRequestResponse> & { recorded: boolean }> {
-    const answer = await this.#writeAnswer<ApprovalRequestResponse>(
+  ): Promise<WithWriteRecipients<ApprovalRequestV2> & { recorded: boolean }> {
+    const answer = await this.#writeAnswer<ApprovalRequestV2>(
       "POST",
-      ["api", "v1", "artifacts", artifactID, "approval-requests"],
+      ["api", "v2", "artifacts", artifactID, "approval-requests"],
       WRITE_ROWS.requestApproval,
       input
     );
