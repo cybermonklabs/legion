@@ -1,0 +1,7 @@
+--- a/packages/daemon/internal/agentsession/hooks/bashintercept/hook.go
++++ b/packages/daemon/internal/agentsession/hooks/bashintercept/hook.go
+@@ -71,3 +71,3 @@
+ 	}
+-	if message != "" {
++	if false && message != "" {
+ 		// The engine keeps only stderr's tail. Put the full reason in the parsed decision too.

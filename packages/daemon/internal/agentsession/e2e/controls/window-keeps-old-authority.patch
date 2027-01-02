@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/agentsession/driver/session.go
++++ b/packages/daemon/internal/agentsession/driver/session.go
+@@ -566,7 +566,6 @@
+ 		s.def, s.routes, s.reqHead, s.base = next.def, next.routes, next.reqHead, next.base
+ 		s.definitionLoaded = next.definitionLoaded
+ 		s.setupErr = next.setupErr
+-		s.extensionErr = s.resolveExtensions()
+ 	}
+ }
+ 

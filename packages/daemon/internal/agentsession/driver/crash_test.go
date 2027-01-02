@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/agentloop"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
@@ -89,13 +90,6 @@ func (l dyingLog) RecordSessionFault(ctx context.Context, sid uuid.UUID, epoch, 
 		return err
 	}
 	return l.Log.RecordSessionFault(ctx, sid, epoch, head, failedAt, unreadable, reason)
-}
-
-func (l dyingLog) RecordAgentDefinition(ctx context.Context, sid uuid.UUID, epoch int64, origin, digest string) error {
-	if err := l.gone(); err != nil {
-		return err
-	}
-	return l.Log.RecordAgentDefinition(ctx, sid, epoch, origin, digest)
 }
 
 type crashLog struct {
@@ -327,7 +321,7 @@ func TestAPoisonedCompactionIsStillSetAside(t *testing.T) {
 		_, stop := r.start(fmt.Sprintf("driver-%d", i), func(c *Config) {
 			c.Log = log
 			agents := c.Agents
-			c.Agents = func(name string) ([]byte, string, error) {
+			c.Agents = func(name string) (agentdef.Definition, error) {
 				log.dead.Store(true)
 				return agents(name)
 			}

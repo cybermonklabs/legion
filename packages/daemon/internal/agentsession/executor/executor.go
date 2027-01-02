@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -50,6 +51,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -93,22 +95,26 @@ type Config struct {
 	Poll                 time.Duration
 	FollowGiveUp         time.Duration
 	Logf                 func(format string, args ...any)
+	Logger               *slog.Logger
 	Activity             func(delta int)
 }
 
 // Run is the driver's command to run one planned call under the epoch of its lease. Deadline 0
 // sets none; Env is the tool process's whole environment.
 type Run struct {
-	Session   uuid.UUID         `json:"session"`
-	Call      string            `json:"call"`
-	Reply     int64             `json:"reply"`
-	Epoch     int64             `json:"epoch"`
-	Name      string            `json:"name"`
-	Args      json.RawMessage   `json:"args,omitempty"`
-	Dir       string            `json:"dir"`
-	Deadline  time.Duration     `json:"deadline"`
-	Env       map[string]string `json:"env,omitempty"`
-	SecretEnv []string          `json:"secret_env,omitempty"`
+	Session   uuid.UUID             `json:"session"`
+	Call      string                `json:"call"`
+	Reply     int64                 `json:"reply"`
+	Epoch     int64                 `json:"epoch"`
+	Name      string                `json:"name"`
+	Args      json.RawMessage       `json:"args,omitempty"`
+	Dir       string                `json:"dir"`
+	Deadline  time.Duration         `json:"deadline"`
+	Env       map[string]string     `json:"env,omitempty"`
+	SecretEnv []string              `json:"secret_env,omitempty"`
+	MCP       *mcpclient.ServerSpec `json:"mcp,omitempty"`
+	MCPTool   string                `json:"mcp_tool,omitempty"`
+	Meta      *mcpclient.Meta       `json:"meta,omitempty"`
 }
 
 // Kill stops the named call, or every call in the session when All is set.
@@ -148,6 +154,8 @@ var (
 	ErrRecordDirLost = errors.New("executor: the record directory was removed, replaced or damaged; restart the executor")
 	// ErrLiveTools means a retired executor's records name a live supervisor.
 	ErrLiveTools = errors.New("executor: a record of the directory names a live toolwrap")
+	// ErrWorkspace refuses a command not bound to the session's claimed workspace on this executor.
+	ErrWorkspace = errors.New("executor: the command does not match the session's claimed workspace")
 )
 
 const (
@@ -174,6 +182,7 @@ type Executor struct {
 	ctx             context.Context
 	cancel          context.CancelFunc
 	wg              sync.WaitGroup
+	mcp             *mcpclient.Manager
 	incarnation     string
 	namespaced      bool
 	namespaceNotice string
@@ -200,6 +209,7 @@ type session struct {
 	users  int
 	loaded bool
 	newest int64
+	mcp    map[string]context.CancelFunc
 }
 
 // New opens the executor's directory, which no other executor may hold, and resumes the calls its
@@ -235,6 +245,9 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 	}
 	if cfg.Logf == nil {
 		cfg.Logf = log.Printf
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
 	}
 	if err := supervisorPresent(cfg.Toolwrap); err != nil {
 		return nil, err
@@ -280,6 +293,11 @@ func newOnOS(cfg *Config, goos string) (*Executor, error) {
 			cfg.Logf("executor: %s", e.namespaceNotice)
 		}
 	}
+	opts := mcpclient.Options{Logger: cfg.Logger}
+	if u := cfg.User; u != nil {
+		opts.ToolCred = &syscall.Credential{Uid: u.UID, Gid: u.GID, Groups: u.Groups}
+	}
+	e.mcp = mcpclient.NewManager(opts)
 	if err := e.openRecords(); err != nil {
 		_ = e.Close()
 		return nil, err
@@ -390,14 +408,16 @@ func supervisorPresent(path string) error {
 	return nil
 }
 
-// Close stops following calls and frees the directory without stopping any tool.
-// The next executor reattaches to the live boundaries in the saved records.
+// Close stops following calls, closes this executor's MCP servers and frees the directory without
+// stopping any supervised tool. The next executor reattaches to the live boundaries in the saved
+// records.
 func (e *Executor) Close() error {
 	e.mu.Lock()
 	graceful := e.ctx.Err() == nil
 	e.cancel()
 	e.mu.Unlock()
 	e.wg.Wait()
+	e.mcp.Shutdown()
 	if graceful {
 		e.logLiveBoundaries()
 	}
@@ -539,6 +559,11 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 	if err := validCall(r.Call); err != nil {
 		return err
 	}
+	if r.MCP != nil {
+		if err := e.checkWorkdir(ctx, r.Session, r.Dir); err != nil {
+			return err
+		}
+	}
 	if err := e.observe(s, r.Session, r.Epoch); err != nil {
 		return err
 	}
@@ -547,6 +572,9 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		return err
 	} else if rec != nil {
 		return fmt.Errorf("%w: %s is %s", ErrHasRecord, r.Call, rec.State)
+	}
+	if r.MCP != nil {
+		return e.runMCP(ctx, s, r, path)
 	}
 	prog, err := e.cfg.Resolve(r.Name, r.Args)
 	if err != nil {
@@ -611,6 +639,21 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
 		e.cfg.Logf("executor: release %s: %v", r.Call, err)
 	}
 	e.follow(r.Session, r.Call, sup.exited)
+	return nil
+}
+
+// checkWorkdir refuses dir unless it is the workspace the session claims on this executor.
+func (e *Executor) checkWorkdir(ctx context.Context, sid uuid.UUID, dir string) error {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return ErrWorkspace
+	}
+	head, err := e.cfg.Log.Head(ctx, sid)
+	if err != nil {
+		return err
+	}
+	if ws := head.Spec.Workspace; ws == nil || ws.ExecutorID != e.cfg.ID || ws.Dir != dir {
+		return ErrWorkspace
+	}
 	return nil
 }
 
@@ -835,7 +878,14 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
 		return err
 	}
 	if k.All {
+		for _, cancel := range s.mcp {
+			cancel()
+		}
 		return e.stopScopes(k.Session)
+	}
+	if cancel := s.mcp[k.Call]; cancel != nil {
+		cancel()
+		return nil
 	}
 	path := recordPath(e.cfg.Dir, k.Session, k.Call)
 	rec, err := toolwrap.ReadRecord(path)
@@ -948,6 +998,9 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 		return out, err
 	}
 	if head.QuarantineReason != "" || head.State == sessionlog.StateEnded {
+		for _, cancel := range s.mcp {
+			cancel()
+		}
 		if err := e.stopScopes(r.Session); err != nil {
 			return out, err
 		}
@@ -955,6 +1008,10 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 	for _, call := range r.Calls {
 		if validCall(call) != nil {
 			out.Missing = append(out.Missing, call)
+			continue
+		}
+		if s.mcp[call] != nil {
+			out.Live = append(out.Live, call)
 			continue
 		}
 		rec, err := toolwrap.ReadRecord(recordPath(e.cfg.Dir, r.Session, call))

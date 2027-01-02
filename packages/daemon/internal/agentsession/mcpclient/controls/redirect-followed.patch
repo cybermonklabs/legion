@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/mcpclient/manager.go
++++ b/packages/daemon/internal/agentsession/mcpclient/manager.go
+@@ -572,7 +572,7 @@
+ 		}
+ 		t.OAuthHandler = h
+ 	}
+-	t.HTTPClient = &http.Client{Transport: captureTransport{base: rt}, CheckRedirect: refuseRedirect}
++	t.HTTPClient = &http.Client{Transport: captureTransport{base: rt}}
+ 	return t, st, nil
+ }
+ 

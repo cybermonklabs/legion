@@ -1,0 +1,17 @@
+--- a/packages/daemon/internal/agentsession/bundle/config.go
++++ b/packages/daemon/internal/agentsession/bundle/config.go
+@@ -139,12 +139,12 @@
+ 		serversJSON: jsonObject(c.MCPServers, serversField, problem),
+ 	}
+ 	if cached := c.prepared; cached != nil {
+-		if !bytes.Equal(p.hooksJSON, cached.hooksJSON) {
++		if false && !bytes.Equal(p.hooksJSON, cached.hooksJSON) {
+ 			problem.add(hooksField, "changed after Prepare")
+ 		}
+-		if !bytes.Equal(p.serversJSON, cached.serversJSON) {
++		if false && !bytes.Equal(p.serversJSON, cached.serversJSON) {
+ 			problem.add(serversField, "changed after Prepare")
+ 		}
+ 		return *cached, problem
+ 	}
+ 	src := hooks.Source{Kind: hooks.SourceDeployment, Name: hooks.SourceDeployment}

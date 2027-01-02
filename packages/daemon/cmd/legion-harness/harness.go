@@ -15,6 +15,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/access"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/bundle"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
@@ -49,15 +50,17 @@ func newHarnessRoot(stdout, stderr io.Writer) *cobra.Command {
 }
 
 type harnessFlags struct {
-	dsnFile     string
-	stdio       bool
-	stdioActor  string
-	listen      string
-	callerFlags []string
-	callers     []harnessCaller
-	operators   []string
-	agent       string
-	executorID  string
+	dsnFile          string
+	stdio            bool
+	stdioActor       string
+	listen           string
+	callerFlags      []string
+	callers          []harnessCaller
+	operators        []string
+	agent            string
+	executorID       string
+	bundleConfigPath string
+	bundleDirs       []string
 }
 
 func (f *harnessFlags) register(cmd *cobra.Command) {
@@ -167,7 +170,7 @@ func newHarnessGatewayCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.register(cmd)
 	var routes routeFlags
 	routes.register(cmd)
-	registerHarnessConfig(cmd, &routes.models, &flags)
+	registerHarnessConfig(cmd, &routes, &flags)
 	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarnessGateway(ctx, flags, routes, cmd.InOrStdin(), stdout, logger); err != nil && ctx.Err() == nil {
@@ -207,7 +210,8 @@ func runHarnessGateway(ctx context.Context, flags harnessFlags, routes routeFlag
 	defer stopRelease()
 	g, err := gateway.New(ctx, log, gateway.Options{
 		Agent: flags.agent, Executor: flags.executorID, Version: dispatchRelease(), StdioActor: endpoint.stdioActor, Logger: logger,
-		Agents: definitionsIn(routes.agentsDir), Deployment: deployment, SkillDirs: routes.skillDirs,
+		Agents: definitionSources(definitionsIn(routes.agentsDir)), Deployment: deployment, SkillDirs: routes.skillDirs,
+		BundleSkills:       bundle.InstalledSkillIndex(flags.bundleConfigPath, flags.bundleDirs),
 		ConnectionActivity: activity,
 	})
 	if err != nil {

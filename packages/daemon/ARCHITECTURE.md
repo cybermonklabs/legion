@@ -1264,6 +1264,14 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Oh My Pi can store that blob after the write, and a `gc` that reads the references in place of the transcripts can delete a stored blob that none of them names.
   The write locks the stored blobs that the session names or named before, since a `gc` locks a blob before it reads whether a reference names it.
 
+- Harness hooks receive a workspace tool's explicit launch variables as `legion_tool_env` on standard input, for path expansion.
+  These values never change the hook's own process environment.
+
+- An executor-side `PreToolUse` command hook can request `legionToolProcesses: true` for its `legion_tool_scripts` input.
+  Only the fixed read-only inspection process uses the tool user's filesystem credentials.
+  The hook and the inspection process keep the executor's real and effective user, so a tool cannot signal them or forge the inspection result by tracing them.
+  A failed probe refuses the call.
+
 ### Credentials, the controller and prompts
 
 - The daemon serves a repository once the reads of its installations find both role Apps installed there.

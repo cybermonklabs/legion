@@ -1,18 +1,19 @@
 """Build and test the live proofs' control patches.
 
-go_control_test: one control patch of a driver, applied to a copy of the Go package it mutates and
-compiled, with no run. A driver's control mutates a private copy of the tree and builds it before
+go_control_test: one control patch of a driver, applied to a copy of each Go package it mutates
+and compiled, with no run. A driver's control mutates a private copy of the tree and builds it before
 it runs the mutant, so a patch that no longer applies, or a mutant that no longer compiles, ends the
 driver's run at that control, after every step before it ran. This test makes the same apply and
 compile in the build graph, so a merge group whose change touches the patch, its driver, the
 package or anything the package's compile reads runs it, and fails, naming the control.
 
-The patch applies to a copy of the package's sources and embedded files, each at its path from the
-repository root, with `patch --batch --forward --fuzz=0 -p1`: no fuzz, as each driver applies its
-controls, and no reversal of a patch the package already holds. A patch that names a file the
-package does not hold, or that adds or removes a file, fails. The copy then compiles as the package
-does: the library's own GoInfo with the copied files in place of its own, against the archives of
-its dependencies that the graph already holds, so a run compiles the mutated package alone, not the
+The patch applies to a copy of the packages' sources and embedded files (the library and any
+additional_libraries), each at its path from the repository root, with
+`patch --batch --forward --fuzz=0 -p1`: no fuzz, as each driver applies its controls, and no
+reversal of a patch the packages already hold. A patch that names a file those packages do not
+hold, or that adds or removes a file, fails. Each copy then compiles as its package does: the
+library's own GoInfo with the copied files in place of its own, against the archives of its
+dependencies that the graph already holds, so a run compiles the mutated packages alone, not the
 binary the driver links.
 
 go_control_run_test: link a patched library into a test and its data binaries in a separate

@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/agentsession/executor/executor.go
++++ b/packages/daemon/internal/agentsession/executor/executor.go
+@@ -559,11 +559,6 @@
+ 	if err := validCall(r.Call); err != nil {
+ 		return err
+ 	}
+-	if r.MCP != nil {
+-		if err := e.checkWorkdir(ctx, r.Session, r.Dir); err != nil {
+-			return err
+-		}
+-	}
+ 	if err := e.observe(s, r.Session, r.Epoch); err != nil {
+ 		return err
+ 	}

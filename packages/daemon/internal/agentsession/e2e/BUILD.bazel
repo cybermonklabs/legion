@@ -2,6 +2,9 @@ load("//bazel:controls.bzl", "data_control_test", "go_control_run_test", "go_con
 load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
 load("//packages/daemon/internal/agentsession/credentialtest:defs.bzl", "CREDENTIAL_ENV", "CREDENTIAL_IMAGES")  # keep
 
+# devbox_guards_test.go is a live proof that only prove-devbox-guards.sh runs. It is built only with
+# its devboxguards tag, which is declared so the module's vets build it.
+# gazelle:build_tags devboxguards
 # gazelle:build_tags harnesslive
 
 # keep
@@ -70,6 +73,186 @@ MEMORY_PARTS = [
 # keep
 MEMORY_TESTS = [test for _, test in MEMORY_PARTS]
 
+# Run the extension cases separately from the inherited harness suite. The refusal
+# and in-flight cases have two independent subtest groups each.
+# keep
+EXTENSION_PARTS = [
+    (
+        "hook_refusal",
+        ["TestHookBlocks"],
+        "/" + anchored([
+            "run",
+            "split",
+        ]) + "/" + anchored([
+            "deny-path",
+            "crash",
+            "badjson",
+        ]),
+    ),
+    (
+        "hook_fail_open",
+        ["TestHookBlocks"],
+        "/" + anchored([
+            "run",
+            "split",
+        ]) + "/" + anchored([
+            "json-exit1",
+            "sleep",
+            "missing",
+        ]),
+    ),
+    (
+        "hook_context",
+        [
+            "TestHookAddsText",
+            "TestStopContinuesOnce",
+            "TestSessionStartContext",
+        ],
+        "",
+    ),
+    (
+        "hook_trust",
+        [
+            "TestHookPlacement",
+            "TestHookWorkspaceBinding",
+            "TestHookSources",
+            "TestHookInputCannotForgeInheritance",
+        ],
+        "",
+    ),
+    (
+        "hook_recovery",
+        [
+            "TestHookFactBeforeAct",
+            "TestChildKeepsParentHooks",
+        ],
+        "",
+    ),
+    (
+        "bash_interceptor",
+        ["TestBashInterceptorInSession"],
+        "",
+    ),
+    (
+        "mcp_request",
+        [
+            "TestMCPToolsInSession",
+            "TestMCPPlacement",
+            "TestMCPDefinitionEndsTurn",
+            "TestMCPMeta",
+            "TestMCPLargeResult",
+        ],
+        "",
+    ),
+    (
+        "mcp_client",
+        [
+            "TestACPClientServers",
+            "TestACPClientMCPConnectionErrorKeepsURLPrivate",
+            "TestMCPConnectionsBySettings",
+        ],
+        "",
+    ),
+    (
+        "mcp_children",
+        [
+            "TestChildMCPNarrowing",
+            "TestChildMCPServerSettings",
+            "TestChildMCPServerPrefix",
+        ],
+        "",
+    ),
+    (
+        "mcp_driver_recovery",
+        ["TestMCPCallMayHaveRun"],
+        "/" + anchored(["driver_side"]),
+    ),
+    (
+        "mcp_executor_recovery",
+        ["TestMCPCallMayHaveRun"],
+        "/" + anchored(["executor_side"]),
+    ),
+    (
+        "mcp_window",
+        ["TestMCPToolListAtWindowBoundary"],
+        "",
+    ),
+    (
+        "hook_fresh_child",
+        ["TestFreshChildKeepsBundleHooks"],
+        "",
+    ),
+    (
+        "bundle_admission",
+        [
+            "TestABundleSkillAppearsInTheFirstProviderRequest",
+            "TestBundleSkillAdmissionKeepsTheActorAndSizeChecks",
+        ],
+        "",
+    ),
+    (
+        "definition_reload",
+        ["TestDefinitionReloadPublishesItsOwnAuthority"],
+        "",
+    ),
+    (
+        "definition_reload_recovery",
+        ["TestDefinitionReloadRecoveryKeepsHookHistory"],
+        "",
+    ),
+    (
+        "definition_trust",
+        [
+            "TestBusyLegacyWindowDoesNotRecordDefinition",
+            "TestEmbeddedDefinitionDoesNotReloadDeploymentAuthority",
+        ],
+        "",
+    ),
+    (
+        "definition_discovery_failure",
+        ["TestFailedDefinitionReloadStopsDiscovery"],
+        "",
+    ),
+    (
+        "definition_setup_recovery",
+        ["TestDefinitionRecordedAfterSetupRecovers"],
+        "",
+    ),
+    (
+        "definition_compaction",
+        ["TestDefinitionRecoveryPreservesRequestedCompaction"],
+        "",
+    ),
+    (
+        "definition_pinned",
+        ["TestPinnedDefinitionKeepsMCPToolsAfterSetupRecovers"],
+        "",
+    ),
+    (
+        "definition_unreadable",
+        ["TestUnreadableDefinitionDoesNotOfferBundleMCP"],
+        "",
+    ),
+    (
+        "compaction_skip_replay",
+        ["TestReplayAnswersSkippedInitialCompaction"],
+        "",
+    ),
+    (
+        "compaction_retry_recovery",
+        ["TestRecoveryRetriesCompactionWithUnansweredInput"],
+        "",
+    ),
+]
+
+# The whole tests the extension parts run, and the subtests of each test that parts split. The
+# suite skips only what a part runs, so a subtest no part names still runs in the suite.
+# keep
+EXTENSION_TESTS = sorted({test: True for _, tests, suffix in EXTENSION_PARTS if not suffix for test in tests}.keys())
+
+# keep
+EXTENSION_SUBTESTS = [anchored(tests) + suffix for _, tests, suffix in EXTENSION_PARTS if suffix]
+
 # keep
 E2E_WITNESSES = {
     "accept-ineffective-shake": [
@@ -90,13 +273,46 @@ E2E_WITNESSES = {
         "TestActorsAcceptance/run\tthe peer must not read the owner's session",
         "TestActorsAcceptance/split\tthe peer must not read the owner's session",
     ],
+    "bash-interceptor-allows-denials": [
+        "TestBashInterceptorInSession/run\tthe model received the contents of the refused read",
+        "TestBashInterceptorInSession/run\tsed target holds \"b\\n\"",
+        "TestBashInterceptorInSession/split\tthe model received the contents of the refused read",
+        "TestBashInterceptorInSession/split\tsed target holds \"b\\n\"",
+    ],
+    "bash-interceptor-checks-piped-stdin": [
+        "TestBashInterceptorInSession/run\tpipeline did not run (hook=deny",
+        "TestBashInterceptorInSession/split\tpipeline did not run (hook=deny",
+    ],
+    "child-mcp-ignores-subset": [
+        "TestChildMCPNarrowing/run\ta child without parent authority was created",
+        "TestChildMCPNarrowing/split\ta child without parent authority was created",
+    ],
+    "child-mcp-offers-unnarrowed-tools": [
+        "TestChildMCPNarrowing/run\tchild MCP tools:",
+        "TestChildMCPNarrowing/split\tchild MCP tools:",
+    ],
     "driver-cost-grows-with-history": [
         "TestStepOverheadDeepRun\ta step must cost no more as the history grows",
         "TestStepOverheadDeepSplit\ta step must cost no more as the history grows",
     ],
+    "driver-drops-bundle-hooks": [
+        "TestFreshChildKeepsBundleHooks/run/no_bundle\tthe worker bypassed the bundle guard",
+        "TestFreshChildKeepsBundleHooks/split/no_bundle\tthe worker bypassed the bundle guard",
+    ],
+    "driver-drops-inherited-hooks": [
+        "TestChildKeepsParentHooks/run\tguarded/x.txt exists",
+        "TestChildKeepsParentHooks/split\tguarded/x.txt exists",
+    ],
     "driver-ignores-gone-executors": [
         "TestAnExecutorThatIsGoneEndsItsCalls/restarted_without_records\tthe call never ended",
         "TestAnExecutorThatIsGoneEndsItsCalls/replaced_by_a_new_id\tthe call never ended",
+    ],
+    "driver-ignores-hook-deny": [
+        "TestHookBlocks/run/deny-path\tguarded/x.txt exists",
+        "TestHookBlocks/split/deny-path\tguarded/x.txt exists",
+    ],
+    "driver-ignores-mcp-ends-turn-wildcard": [
+        "TestMCPDefinitionEndsTurn/mcp-stdio\tdid not end the turn after its result",
     ],
     "driver-ignores-record": [
         "TestExecutorReconcile/run/a_running_tool_is_attached\twant the tool's own result",
@@ -114,11 +330,30 @@ E2E_WITNESSES = {
         "TestDriverMemoryCheckpointHistorySplit/resume_bytes/200MiB\t200MiB: resume must read only from the newest checkpoint",
         "TestDriverMemoryCheckpointHistorySplit/resume_bytes/200MiB\tresume read an event from before the newest checkpoint",
     ],
+    "driver-loads-workspace-hooks": [
+        "TestHookSources/run\tworkspace bash call refused",
+        "TestHookSources/split\tworkspace bash call refused",
+    ],
     "driver-reads-whole-log": [
         "TestDriverMemoryA10/run\tthe bytes a resume reads must not grow with the history",
         "TestDriverMemoryA10/split\tthe bytes a resume reads must not grow with the history",
         "TestStepOverheadDeepRun\ta step must read no more as the history grows",
         "TestStepOverheadDeepSplit\ta step must read no more as the history grows",
+    ],
+    "driver-repeats-stop-hook": [
+        "TestStopContinuesOnce/run\tStop hook repeated",
+        "TestStopContinuesOnce/split\tStop hook repeated",
+    ],
+    "driver-reruns-hook": [
+        "TestHookFactBeforeAct/run\tthe hook ran twice",
+        "TestHookFactBeforeAct/split\tthe hook ran twice",
+    ],
+    "driver-resends-mcp-driver": [
+        "TestMCPCallMayHaveRun/driver_side/run\tthe server got 2 requests for one call (TestMCPCallMayHaveRun/driver_side/run)",
+        "TestMCPCallMayHaveRun/driver_side/split\tthe server got 2 requests for one call (TestMCPCallMayHaveRun/driver_side/split)",
+    ],
+    "driver-sends-http-mcp-to-executor": [
+        "TestMCPPlacement\texecutor received the driver's HTTP server",
     ],
     "executor-cost-grows-with-history": [
         "TestStepOverheadDeepRun\ta step's executor cost must not grow with the history",
@@ -127,11 +362,35 @@ E2E_WITNESSES = {
     "executor-ignores-lost-records": [
         "TestAnExecutorThatIsGoneEndsItsCalls/records_removed_while_running\tthe executor kept running without its records",
     ],
+    "executor-ignores-workspace": [
+        "TestHookWorkspaceBinding/run\tthe mismatched workspace let the tool run",
+        "TestHookWorkspaceBinding/split\tthe mismatched workspace let the tool run",
+    ],
     "fail-when-no-compaction-fits": [
         "TestAcceptedInputsStaySendable/run/no_compaction_fits_the_first_route\tprompt 2 ended context_overflow",
         "TestAcceptedInputsStaySendable/run/no_compaction_fits_the_first_route\tfound 1 checkpoints, want the opening and a compacted window",
         "TestAcceptedInputsStaySendable/split/no_compaction_fits_the_first_route\tprompt 2 ended context_overflow",
         "TestAcceptedInputsStaySendable/split/no_compaction_fits_the_first_route\tfound 1 checkpoints, want the opening and a compacted window",
+    ],
+    "failed-setup-starts-mcp": [
+        "TestDefinitionRecordedAfterSetupRecovers/run\tfailed setup started an MCP server in TestDefinitionRecordedAfterSetupRecovers/run",
+        "TestDefinitionRecordedAfterSetupRecovers/split\tfailed setup started an MCP server in TestDefinitionRecordedAfterSetupRecovers/split",
+    ],
+    "gateway-ignores-forged-hooks": [
+        "TestHookInputCannotForgeInheritance/run\tclient-sent inherited_hooks was not refused by session/prompt",
+        "TestHookInputCannotForgeInheritance/run\tclient-sent inherited_hooks was not refused by _session/steering",
+        "TestHookInputCannotForgeInheritance/run\tclient-sent inherited_hooks was not refused by _dev.theorem.legion/submit",
+        "TestHookInputCannotForgeInheritance/split\tclient-sent inherited_hooks was not refused by session/prompt",
+        "TestHookInputCannotForgeInheritance/split\tclient-sent inherited_hooks was not refused by _session/steering",
+        "TestHookInputCannotForgeInheritance/split\tclient-sent inherited_hooks was not refused by _dev.theorem.legion/submit",
+    ],
+    "gateway-ignores-workspace": [
+        "TestHookWorkspaceBinding/run\tsession/new accepted the wrong workspace",
+        "TestHookWorkspaceBinding/run\tworkspace method accepted the wrong workspace",
+        "TestHookWorkspaceBinding/run\tworkspace request appended 1 workspace_set events",
+        "TestHookWorkspaceBinding/split\tsession/new accepted the wrong workspace",
+        "TestHookWorkspaceBinding/split\tworkspace method accepted the wrong workspace",
+        "TestHookWorkspaceBinding/split\tworkspace request appended 1 workspace_set events",
     ],
     "ignore-anthropic-many-image-limit": [
         "TestAcceptedInputsStaySendable/run/Anthropic_many-image_history\timage 21 ended",
@@ -187,8 +446,44 @@ E2E_WITNESSES = {
         "TestActorsAcceptance/run\tthe peer must not read the owner's session",
         "TestActorsAcceptance/split\tthe peer must not read the owner's session",
     ],
+    "mcp-refreshes-tools-mid-window": [
+        "TestMCPToolListAtWindowBoundary/run\tthe tool list changed inside the same window",
+        "TestMCPToolListAtWindowBoundary/split\tthe tool list changed inside the same window",
+    ],
+    "mcp-result-skips-chunking": [
+        "TestMCPLargeResult/run\tmodel-visible bytes",
+        "TestMCPLargeResult/split\tmodel-visible bytes",
+    ],
     "measure-tail-by-index": [
         "TestMeteredSizeCountsInputCommittedDuringTheCall\tthe metering-gap request went to \"small\", want big",
+    ],
+    "opening-checkpoint-consumes-compaction": [
+        "TestDefinitionRecoveryPreservesRequestedCompaction/run\topening checkpoint made recovery skip the requested compaction in TestDefinitionRecoveryPreservesRequestedCompaction/run",
+        "TestDefinitionRecoveryPreservesRequestedCompaction/split\topening checkpoint made recovery skip the requested compaction in TestDefinitionRecoveryPreservesRequestedCompaction/split",
+        "TestDefinitionRecoveryPreservesRequestedCompaction/run\trecovered setup lost a requested compaction in TestDefinitionRecoveryPreservesRequestedCompaction/run: pending=true, compacted after restart=false",
+        "TestDefinitionRecoveryPreservesRequestedCompaction/split\trecovered setup lost a requested compaction in TestDefinitionRecoveryPreservesRequestedCompaction/split: pending=true, compacted after restart=false",
+    ],
+    "pinned-setup-hides-mcp": [
+        "TestPinnedDefinitionKeepsMCPToolsAfterSetupRecovers/run\trecovered pinned setup hid its MCP tool in TestPinnedDefinitionKeepsMCPToolsAfterSetupRecovers/run",
+        "TestPinnedDefinitionKeepsMCPToolsAfterSetupRecovers/split\trecovered pinned setup hid its MCP tool in TestPinnedDefinitionKeepsMCPToolsAfterSetupRecovers/split",
+    ],
+    "recovered-setup-omits-definition": [
+        "TestDefinitionRecordedAfterSetupRecovers/run\trecovered setup called the model without recording its definition in TestDefinitionRecordedAfterSetupRecovers/run",
+        "TestDefinitionRecordedAfterSetupRecovers/split\trecovered setup called the model without recording its definition in TestDefinitionRecordedAfterSetupRecovers/split",
+    ],
+    "recovery-skips-invalidated-compaction": [
+        "TestRecoveryRetriesCompactionWithUnansweredInput/run\trecovery skipped an invalidated compaction in TestRecoveryRetriesCompactionWithUnansweredInput/run: nothing_to_compact",
+        "TestRecoveryRetriesCompactionWithUnansweredInput/split\trecovery skipped an invalidated compaction in TestRecoveryRetriesCompactionWithUnansweredInput/split: nothing_to_compact",
+    ],
+    "replay-drops-skipped-compaction": [
+        "TestReplayAnswersSkippedInitialCompaction/run/no_prompt\treplay did not settle a skipped compaction in TestReplayAnswersSkippedInitialCompaction/run/no_prompt",
+        "TestReplayAnswersSkippedInitialCompaction/split/no_prompt\treplay did not settle a skipped compaction in TestReplayAnswersSkippedInitialCompaction/split/no_prompt",
+        "TestReplayAnswersSkippedInitialCompaction/run/compact_first\treplay did not settle a skipped compaction in TestReplayAnswersSkippedInitialCompaction/run/compact_first",
+        "TestReplayAnswersSkippedInitialCompaction/split/compact_first\treplay did not settle a skipped compaction in TestReplayAnswersSkippedInitialCompaction/split/compact_first",
+    ],
+    "request-prepends-hook-text": [
+        "TestHookAddsText/run\thook text broke the model request prefix",
+        "TestHookAddsText/split\thook text broke the model request prefix",
     ],
     "shallow-step-prefix": [
         "TestStepOverheadLong999Run\tstep window resumed at the wrong depth",
@@ -207,11 +502,30 @@ E2E_WITNESSES = {
         "TestAcceptedInputsStaySendable/run/summary_bounds_the_covered_transcript\tprompt 2 ended context_overflow\tno model wrote the summary: context_overflow\tTestAcceptedInputsStaySendable/run",
         "TestAcceptedInputsStaySendable/split/summary_bounds_the_covered_transcript\tprompt 2 ended context_overflow\tno model wrote the summary: context_overflow\tTestAcceptedInputsStaySendable/split",
     ],
+    "unreadable-definition-offers-bundle-mcp": [
+        "TestUnreadableDefinitionDoesNotOfferBundleMCP/run\tunreadable definition offered deployment MCP in TestUnreadableDefinitionDoesNotOfferBundleMCP/run: tools=[mcp__deployment__echo], servers=1",
+        "TestUnreadableDefinitionDoesNotOfferBundleMCP/split\tunreadable definition offered deployment MCP in TestUnreadableDefinitionDoesNotOfferBundleMCP/split: tools=[mcp__deployment__echo], servers=1",
+    ],
+    "window-keeps-old-authority": [
+        "TestDefinitionReloadPublishesItsOwnAuthority/run\treplacement window used stale hook authority in TestDefinitionReloadPublishesItsOwnAuthority/run",
+        "TestDefinitionReloadPublishesItsOwnAuthority/split\treplacement window used stale hook authority in TestDefinitionReloadPublishesItsOwnAuthority/split",
+    ],
+    "window-replays-old-hooks": [
+        "TestDefinitionReloadRecoveryKeepsHookHistory/run\trecovery replayed a settled hook in TestDefinitionReloadRecoveryKeepsHookHistory/run",
+        "TestDefinitionReloadRecoveryKeepsHookHistory/split\trecovery replayed a settled hook in TestDefinitionReloadRecoveryKeepsHookHistory/split",
+    ],
+    "window-switches-while-busy": [
+        "TestDefinitionReloadPublishesItsOwnAuthority/run\tbusy checkpoint switched deployment authority in TestDefinitionReloadPublishesItsOwnAuthority/run",
+        "TestDefinitionReloadPublishesItsOwnAuthority/split\tbusy checkpoint switched deployment authority in TestDefinitionReloadPublishesItsOwnAuthority/split",
+    ],
 }
 
 # keep
 TOOLUSER_TESTS = [
     "TestCredentialFilesUnreadableOnOneHost",
+    "TestDriverHostStdioCredential",
+    "TestMCPCredentialFaults",
+    "TestMCPServersCannotReadCredentials",
     "TestToolUserCannotReadRunCredentials",
 ]
 
@@ -225,6 +539,8 @@ E2E_DEADLINE = 60
 E2E_ENV = {
     "LEGION_HARNESS_E2E_HARNESS": "$(rlocationpath //packages/daemon/cmd/legion-harness)",
     "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
+    "LEGION_HARNESS_E2E_HOOKFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/hookfixture)",
+    "LEGION_HARNESS_E2E_MCPSERVER": "$(rlocationpath //packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver)",
     "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
     "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
 }
@@ -234,7 +550,9 @@ E2E_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/cmd/legion-harness",
     "//packages/daemon/cmd/legion-toolwrap",
     "//packages/daemon/internal/agentsession/e2e/historyfixture",
+    "//packages/daemon/internal/agentsession/e2e/hookfixture",
     "//packages/daemon/internal/agentsession/e2e/mockmodel",
+    "//packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver",
 ]
 
 # keep
@@ -256,7 +574,13 @@ go_test(
     srcs = [
         "acp_test.go",
         "actors_test.go",
+        "bundle_admission_test.go",
+        "devbox_guards_test.go",
         "footprint_test.go",
+        "hooks_test.go",
+        "interceptor_test.go",
+        "mcp_test.go",
+        "mcp_tooluser_test.go",
         "model_test.go",
         "recovery_test.go",
         "rig_test.go",
@@ -268,7 +592,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(PART_TESTS + MEMORY_TESTS + TOOLUSER_TESTS),
+        "|".join([anchored(PART_TESTS + MEMORY_TESTS + TOOLUSER_TESTS + EXTENSION_TESTS)] + EXTENSION_SUBTESTS),
     ],  # keep
     control_sources = True,  # keep
     data = E2E_DATA,  # keep
@@ -286,6 +610,9 @@ go_test(
         "//packages/daemon/internal/agentsession/e2e/credfixture",
         "//packages/daemon/internal/agentsession/e2e/internal/stepreport",
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/hooks",
+        "//packages/daemon/internal/agentsession/mcpclient/testserver",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/testpg/testdb",
@@ -309,7 +636,10 @@ filegroup(
 go_test(
     name = "e2e_tooluser_test",
     size = "small",
-    srcs = ["//packages/daemon/internal/agentsession/credentialtest:slice_a_test.go"],
+    srcs = [
+        "//packages/daemon/internal/agentsession/credentialtest:mcp_e2e_test.go",
+        "//packages/daemon/internal/agentsession/credentialtest:slice_a_test.go",
+    ],
     args = [
         "-test.run",
         anchored(["TestToolUserCannotReadRunCredentials"]),
@@ -328,6 +658,42 @@ go_test(
     ],
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
+
+# keep
+[
+    go_test_part(
+        name = "e2e_extension_" + part + "_test",
+        size = "small",
+        of = "e2e_test",
+        args = [
+            "-test.run",
+            anchored(tests) + suffix,
+        ],
+        deadline = 59,
+        shared = True,
+    )
+    for part, tests, suffix in EXTENSION_PARTS
+]
+
+# keep
+[
+    go_test_part(
+        name = "e2e_tooluser_" + part + "_test",
+        size = "small",
+        of = "e2e_tooluser_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for part, test in [
+        ("mcp_driver", "TestDriverHostStdioCredential"),
+        ("mcp_placements", "TestMCPServersCannotReadCredentials"),
+        ("mcp_faults", "TestMCPCredentialFaults"),
+    ]
+]
 
 # keep
 go_test_part(
@@ -488,6 +854,94 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_e2e_driver_drops_bundle_hooks",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-drops-bundle-hooks.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_drops_inherited_hooks",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-drops-inherited-hooks.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_resends_mcp_driver",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-resends-mcp-driver.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_ignores_hook_deny",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-ignores-hook-deny.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_bash_interceptor_allows_denials",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/hooks/bashintercept",
+    patch = "controls/bash-interceptor-allows-denials.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_bash_interceptor_checks_piped_stdin",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/hooks/bashintercept",
+    patch = "controls/bash-interceptor-checks-piped-stdin.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_resends_mcp_executor",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-resends-mcp-executor.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_loads_workspace_hooks",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-loads-workspace-hooks.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_repeats_stop_hook",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-repeats-stop-hook.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_reruns_hook",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-reruns-hook.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_gateway_ignores_forged_hooks",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/gateway",
+    patch = "controls/gateway-ignores-forged-hooks.patch",
+)
+
+# keep
+go_control_test(
     name = "control_e2e_accept_oversized_prompt",
     size = "small",
     driver = "controls.sh",
@@ -497,11 +951,27 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_e2e_gateway_ignores_workspace",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/gateway",
+    patch = "controls/gateway-ignores-workspace.patch",
+)
+
+# keep
+go_control_test(
     name = "control_e2e_ignore_route_image_limits",
     size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/modelcall",
     patch = "controls/ignore-route-image-limits.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_request_prepends_hook_text",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/reqctx",
+    patch = "controls/request-prepends-hook-text.patch",
 )
 
 # keep
@@ -560,11 +1030,27 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_e2e_executor_ignores_workspace",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/executor",
+    patch = "controls/executor-ignores-workspace.patch",
+)
+
+# keep
+go_control_test(
     name = "control_e2e_ignore_provider_image_budgets",
     size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/modelcall",
     patch = "controls/ignore-provider-image-budgets.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_executor_accepts_mcp_resend",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/executor",
+    patch = "controls/executor-accepts-mcp-resend.patch",
 )
 
 # keep
@@ -578,11 +1064,35 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_e2e_child_mcp_ignores_subset",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/tools",
+    patch = "controls/child-mcp-ignores-subset.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_child_mcp_offers_unnarrowed_tools",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/child-mcp-offers-unnarrowed-tools.patch",
+)
+
+# keep
+go_control_test(
     name = "control_e2e_fail_when_no_compaction_fits",
     size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/driver",
     patch = "controls/fail-when-no-compaction-fits.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_mcp_refreshes_tools_mid_window",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/mcp-refreshes-tools-mid-window.patch",
 )
 
 # keep
@@ -605,11 +1115,62 @@ go_control_test(
 
 # keep
 go_control_test(
+    name = "control_e2e_mcp_result_skips_chunking",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/executor",
+    patch = "controls/mcp-result-skips-chunking.patch",
+)
+
+# keep
+go_control_test(
     name = "control_e2e_ignore_fallback_image_tokens",
     size = "small",
     driver = "controls.sh",
     library = "//packages/daemon/internal/agentsession/modelcall",
     patch = "controls/ignore-fallback-image-tokens.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_tool_user_skips_start_check",
+    driver = "controls.sh",
+    library = "//packages/daemon/cmd/legion-harness:legion-harness_lib",
+    patch = "controls/driver-tool-user-skips-start-check.patch",
+)
+
+# keep
+go_control_run_test(
+    name = "control_e2e_driver_tool_user_skips_start_check_run",
+    size = "small",
+    deadline = 55,
+    env = {"LEGION_TEST_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)"},
+    filter = "TestDriverToolUserChecksAtStart/flag_overrides_config",
+    library = "//packages/daemon/cmd/legion-harness:legion-harness_lib",
+    message = "opened the log before the tool-user check",
+    patch = "controls/driver-tool-user-skips-start-check.patch",
+    services = ["postgres"],
+    tags = [
+        "cpu:2",
+        "nightly-harness-control",
+        "x86_64",
+    ],
+    test = "//packages/daemon/cmd/legion-harness:harness_cli_extensions_test",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_ignores_mcp_ends_turn_wildcard",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-ignores-mcp-ends-turn-wildcard.patch",
+)
+
+# keep
+go_control_test(
+    name = "control_e2e_driver_sends_http_mcp_to_executor",
+    driver = "controls.sh",
+    library = "//packages/daemon/internal/agentsession/driver",
+    patch = "controls/driver-sends-http-mcp-to-executor.patch",
 )
 
 # keep
@@ -800,6 +1361,85 @@ _RUN_CONTROLS = [
     for name, patch, library, test, witness, cases in _RUN_CONTROLS
 ]
 
+# Keep the native driver and Bazel runtime controls on the same named assertions: each control's
+# witnesses in E2E_WITNESSES name the subtest that reports the failure.
+# keep
+_EXTENSION_CONTROLS = [
+    ("bash-interceptor-allows-denials", "hooks/bashintercept", "bash_interceptor", "TestBashInterceptorInSession", ""),
+    ("bash-interceptor-checks-piped-stdin", "hooks/bashintercept", "bash_interceptor", "TestBashInterceptorInSession", ""),
+    ("child-mcp-ignores-subset", "tools", "mcp_children", "TestChildMCPNarrowing", ""),
+    ("child-mcp-offers-unnarrowed-tools", "driver", "mcp_children", "TestChildMCPNarrowing", ""),
+    ("driver-drops-bundle-hooks", "driver", "hook_fresh_child", "TestFreshChildKeepsBundleHooks", "/^(run|split)$/^no_bundle$"),
+    ("driver-drops-inherited-hooks", "driver", "hook_recovery", "TestChildKeepsParentHooks", ""),
+    ("driver-ignores-hook-deny", "driver", "hook_refusal", "TestHookBlocks", "/^(run|split)$/^deny-path$"),
+    ("driver-ignores-mcp-ends-turn-wildcard", "driver", "mcp_request", "TestMCPDefinitionEndsTurn", "/^mcp-stdio$"),
+    ("driver-loads-workspace-hooks", "driver", "hook_trust", "TestHookSources", ""),
+    ("driver-repeats-stop-hook", "driver", "hook_context", "TestStopContinuesOnce", ""),
+    ("driver-reruns-hook", "driver", "hook_recovery", "TestHookFactBeforeAct", ""),
+    ("driver-resends-mcp-driver", "driver", "mcp_driver_recovery", "TestMCPCallMayHaveRun", "/^driver_side$"),
+    ("driver-sends-http-mcp-to-executor", "driver", "mcp_request", "TestMCPPlacement", ""),
+    ("executor-ignores-workspace", "executor", "hook_trust", "TestHookWorkspaceBinding", ""),
+    ("gateway-ignores-forged-hooks", "gateway", "hook_trust", "TestHookInputCannotForgeInheritance", ""),
+    ("gateway-ignores-workspace", "gateway", "hook_trust", "TestHookWorkspaceBinding", ""),
+    ("mcp-refreshes-tools-mid-window", "driver", "mcp_window", "TestMCPToolListAtWindowBoundary", ""),
+    ("mcp-result-skips-chunking", "executor", "mcp_request", "TestMCPLargeResult", ""),
+    ("request-prepends-hook-text", "reqctx", "hook_context", "TestHookAddsText", ""),
+]
+
+# keep
+_DEFINITION_CONTROLS = [
+    ("window-keeps-old-authority", "definition_reload", "TestDefinitionReloadPublishesItsOwnAuthority"),
+    ("window-switches-while-busy", "definition_reload", "TestDefinitionReloadPublishesItsOwnAuthority"),
+    ("window-replays-old-hooks", "definition_reload_recovery", "TestDefinitionReloadRecoveryKeepsHookHistory"),
+    ("recovered-setup-omits-definition", "definition_setup_recovery", "TestDefinitionRecordedAfterSetupRecovers"),
+    ("opening-checkpoint-consumes-compaction", "definition_compaction", "TestDefinitionRecoveryPreservesRequestedCompaction"),
+    ("failed-setup-starts-mcp", "definition_setup_recovery", "TestDefinitionRecordedAfterSetupRecovers"),
+    ("replay-drops-skipped-compaction", "compaction_skip_replay", "TestReplayAnswersSkippedInitialCompaction"),
+    ("recovery-skips-invalidated-compaction", "compaction_retry_recovery", "TestRecoveryRetriesCompactionWithUnansweredInput"),
+    ("pinned-setup-hides-mcp", "definition_pinned", "TestPinnedDefinitionKeepsMCPToolsAfterSetupRecovers"),
+    ("unreadable-definition-offers-bundle-mcp", "definition_unreadable", "TestUnreadableDefinitionDoesNotOfferBundleMCP"),
+]
+
+# keep
+[
+    go_control_test(
+        name = "control_e2e_" + patch.replace("-", "_"),
+        driver = "controls.sh",
+        library = "//packages/daemon/internal/agentsession/driver",
+        patch = "controls/" + patch + ".patch",
+    )
+    for patch, _, _ in _DEFINITION_CONTROLS
+]
+
+# keep
+[
+    go_control_run_test(
+        name = "control_e2e_" + patch.replace("-", "_") + "_run",
+        size = "small",
+        deadline = 59,
+        env = E2E_ENV,
+        filter = witness,
+        library = "//packages/daemon/internal/agentsession/" + library,
+        message = E2E_WITNESSES[patch],
+        patch = "controls/" + patch + ".patch",
+        services = ["postgres"],
+        tags = [
+            "nightly-harness-control",
+            "x86_64",
+        ],
+        test = ":e2e_extension_" + part + "_test",
+        test_args = [
+            "-test.run=" + anchored([witness]) + suffix,
+            "-test.v",
+            "-test.count=1",
+        ],
+    )
+    for patch, library, part, witness, suffix in _EXTENSION_CONTROLS + [
+        (patch, "driver", part, witness, "")
+        for patch, part, witness in _DEFINITION_CONTROLS
+    ]
+]
+
 # keep
 exports_files(
     ["controls/driver-ignores-record.patch"],
@@ -902,9 +1542,27 @@ filegroup(
     visibility = ["//scripts:__pkg__"],
 )
 
+# The executor-resend control must rebuild both ends in one process tree.
+# The direct runner applies this pair together; Bazel compiles each patch independently.
+# keep
+_PAIRED_CONTROL_PATCHES = [
+    "controls/driver-resends-mcp-executor.patch",
+    "controls/executor-accepts-mcp-resend.patch",
+]
+
+# keep
+filegroup(
+    name = "paired_control_patches",
+    srcs = _PAIRED_CONTROL_PATCHES,
+    visibility = ["//scripts:__pkg__"],
+)
+
 # keep
 filegroup(
     name = "control_patches",
-    srcs = glob(["controls/*.patch"]),
+    srcs = glob(
+        ["controls/*.patch"],
+        exclude = _PAIRED_CONTROL_PATCHES,
+    ),
     visibility = ["//scripts:__pkg__"],
 )

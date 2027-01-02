@@ -12,6 +12,8 @@ _HARNESS_CLI_ATTRS = {"services": ["postgres"], "tags": ["cpu:2", "x86_64"], "en
 _E2E_ENV = {
     "LEGION_HARNESS_E2E_HARNESS": "$(rlocationpath %s)" % _LEGION_HARNESS,
     "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath %se2e/historyfixture)" % _HARNESS,
+    "LEGION_HARNESS_E2E_HOOKFIXTURE": "$(rlocationpath %se2e/hookfixture)" % _HARNESS,
+    "LEGION_HARNESS_E2E_MCPSERVER": "$(rlocationpath %smcpclient/testserver/mcptestserver)" % _HARNESS,
     "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath %se2e/mockmodel)" % _HARNESS,
     "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath %s)" % _LEGION_TOOLWRAP,
 }
@@ -52,6 +54,7 @@ _TESTS = {
         },
         images = CREDENTIAL_IMAGES,
     ),
+    "executor_core": struct(label = _HARNESS + "executor:executor_core_test_shard_1", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "executor_recovery": struct(label = _HARNESS + "executor:executor_recovery_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "filetool": struct(label = _HARNESS + "filetool:filetool_test", attrs = {}),
     "gateway": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"services": ["postgres"]}),

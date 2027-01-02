@@ -3,7 +3,7 @@
 # agentsessionTlc open with the same lines.
 --- a/tests/models/agentsession/agentsession.qnt
 +++ b/tests/models/agentsession/agentsession.qnt
-@@ -1102,17 +1102,17 @@ module agentsessionInd {
+@@ -1380,23 +1380,23 @@ module agentsessionInd {
    import bounds.*
    import protocol(DRIVERS = DRIVERS, CALLS = CALLS, DELIVERIES = DELIVERIES, MAX_SENDS = MAX_SENDS, MAX_EPOCH = MAX_EPOCH, MAX_CRASHES = MAX_CRASHES) as P from "./protocol"
  
@@ -20,5 +20,11 @@
    val NoStartAfterNewerReconcile = P::NoStartAfterNewerReconcile
    val NoStartAfterCancel = P::NoStartAfterCancel
    val NotStartedOnlyWithoutStart = P::NotStartedOnlyWithoutStart
+   val NoStartWithoutAllow = P::NoStartWithoutAllow
+   val DeniedNeverStarts = P::DeniedNeverStarts
+   val OneHookFact = P::OneHookFact
+   val NoMCPResend = P::NoMCPResend
+   val NoSendWithoutStarted = P::NoSendWithoutStarted
+   val ExecutorMayHaveRunOnlyAfterStart = P::ExecutorMayHaveRunOnlyAfterStart
  
    pure val EPOCHS = 0.to(MAX_EPOCH)

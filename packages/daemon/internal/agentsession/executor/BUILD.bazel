@@ -9,7 +9,11 @@ go_library(
         "executor.go",
         "file_state.go",
         "http.go",
+        "mcp.go",
+        "pdeathsig_linux.go",
+        "pdeathsig_other.go",
         "record.go",
+        "runhook.go",
         "scopes.go",
         "watch.go",
     ],
@@ -17,10 +21,13 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/hooks",
+        "//packages/daemon/internal/agentsession/mcpclient",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/procgroup",
         "@com_github_google_uuid//:uuid",
+        "@com_github_modelcontextprotocol_go_sdk//mcp",
         "@org_golang_x_sys//unix",
     ],
 )
@@ -62,7 +69,10 @@ go_test(
     srcs = ["//packages/daemon/internal/agentsession/credentialtest:slice_a_test.go"],
     args = [
         "-test.run",
-        anchored(["TestToolIdentity"]),
+        anchored([
+            "TestHookCredential",
+            "TestToolIdentity",
+        ]),
     ],
     data = [
         ":executor_credential_guest",
@@ -93,14 +103,17 @@ go_test(
         "follower_stop_test.go",
         "identity_test.go",
         "main_test.go",
+        "mcp_test.go",
         "pglog_test.go",
         "quarantine_scope_test.go",
+        "runhook_test.go",
         "scopes_test.go",
         "toolmask_test.go",
     ],
     args = [
         "-test.skip",
         anchored([
+            "TestHookCredential",
             "TestToolIdentity",
             BURST_TEST,
         ] + RECOVERY_TESTS),
@@ -112,9 +125,12 @@ go_test(
     services = ["postgres"],
     shards = 1,  # keep
     shared_inner = True,
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
     deps = [
         "//packages/daemon/internal/agentsession/credentialtest/identityprobe",
         "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/hooks",
+        "//packages/daemon/internal/agentsession/mcpclient",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/procgroup",
@@ -152,6 +168,14 @@ go_test_part(
     deadline = 60,
     shared = True,
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_executor_sends_before_start",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":executor",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/executor-sends-before-start.patch",
 )
 
 # keep

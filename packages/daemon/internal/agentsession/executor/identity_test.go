@@ -19,17 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A tool process runs as the identity legion-harness configures for the tool account
-// (toolwrap.NewIdentity over the account's UID, primary GID and groups). The kernel reports that
-// UID and GID as the tool's real, effective, saved and filesystem IDs and exactly the account's
-// groups; the tool sees the session's token; and it reads files by those IDs alone. In one run,
-// through the same identity path, it reads its own file and a file of each of its primary and
-// supplementary groups, and gets exactly "Permission denied" for the executor's credential and for
-// a root-group file. A read that fails for any other reason fails the test, so a broken probe
-// cannot pass as a refusal. The control runs the same probe as the executor's own user, which
-// must read every file. The executor runs as root in the test's container, which creates the tool
-// account with one supplementary group.
-func TestToolIdentity(t *testing.T) {
+// credentialToolIdentity resolves the identity legion-harness configures for the tool account the
+// container launcher created: toolwrap.NewIdentity over the account's UID, primary GID and groups.
+func credentialToolIdentity(t *testing.T) *toolwrap.Identity {
+	t.Helper()
 	name := os.Getenv("LEGION_TEST_TOOL_USER")
 	if name == "" {
 		t.Skip("run via the executor_test container launcher")
@@ -49,6 +42,21 @@ func TestToolIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the tool account %s: %v", name, err)
 	}
+	return identity
+}
+
+// A tool process runs as the identity legion-harness configures for the tool account
+// (toolwrap.NewIdentity over the account's UID, primary GID and groups). The kernel reports that
+// UID and GID as the tool's real, effective, saved and filesystem IDs and exactly the account's
+// groups; the tool sees the session's token; and it reads files by those IDs alone. In one run,
+// through the same identity path, it reads its own file and a file of each of its primary and
+// supplementary groups, and gets exactly "Permission denied" for the executor's credential and for
+// a root-group file. A read that fails for any other reason fails the test, so a broken probe
+// cannot pass as a refusal. The control runs the same probe as the executor's own user, which
+// must read every file. The executor runs as root in the test's container, which creates the tool
+// account with one supplementary group.
+func TestToolIdentity(t *testing.T) {
+	identity := credentialToolIdentity(t)
 	var supplementary []uint32
 	for _, g := range identity.Groups {
 		if g != identity.GID {
@@ -56,8 +64,10 @@ func TestToolIdentity(t *testing.T) {
 		}
 	}
 	if len(supplementary) == 0 {
-		t.Fatalf("the tool account %s has no supplementary group (groups %v), so a lost one would go unseen", name, identity.Groups)
+		t.Fatalf("the tool account %s has no supplementary group (groups %v), so a lost one would go unseen", os.Getenv("LEGION_TEST_TOOL_USER"), identity.Groups)
 	}
+	// Straight under the temporary root, which every user may cross: the directories t.TempDir
+	// makes are 0700, and the tool user enters this one as its working directory.
 	open, err := os.MkdirTemp("", "tool-identity-")
 	if err != nil {
 		t.Fatal(err)

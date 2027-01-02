@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/agentsession/mcpclient/manager.go
++++ b/packages/daemon/internal/agentsession/mcpclient/manager.go
+@@ -461,6 +461,7 @@
+ 		if res.IsError {
+ 			return Outcome{Status: StatusError, Result: res, Raw: result}, fmt.Errorf("%s answered %s with isError", s.Name, tool)
+ 		}
++		result, _ = json.Marshal(res)
+ 		return Outcome{Status: StatusOK, Result: res, Raw: result}, nil
+ 	case errorBody != nil:
+ 		return Outcome{Status: StatusError, Raw: errorBody}, err

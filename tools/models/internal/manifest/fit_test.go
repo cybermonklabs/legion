@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,10 +38,50 @@ func fixtureModel(t *testing.T, f *fixture) Model {
 	return m
 }
 
+// Keep the exact scheduling regressions on the pre-extension fixture. The live catalog
+// below checks the separate deep legs without tying those regressions to new properties.
+func fitAgentSessionBaseline(t *testing.T) Model {
+	t.Helper()
+	m := fitCatalogModel(t, "agentsession")
+	m.Properties = slices.DeleteFunc(m.Properties, func(p Property) bool {
+		switch p.Name {
+		case "NoStartWithoutAllow", "DeniedNeverStarts", "OneHookFact", "NoMCPResend",
+			"NoSendWithoutStarted", "ExecutorMayHaveRunOnlyAfterStart", "executorMayHaveRunWithRecord",
+			"executorMCPCancelInDoubt", "executorMCPRestartInDoubt":
+			return true
+		}
+		return false
+	})
+	m.Faults = slices.DeleteFunc(m.Faults, func(f Fault) bool {
+		return !slices.ContainsFunc(m.Properties, func(p Property) bool { return p.Name == f.Violates })
+	})
+	// Slice F checks this fault in the test stage; before it, the fault was a search.
+	for i := range m.Faults {
+		if m.Faults[i].Name == "reconcile-starting-as-missing" {
+			m.Faults[i].Tests = nil
+		}
+	}
+	m.Depths["deep"].Simulate.SimulateTimeout = 20 * time.Minute
+	return m
+}
+
+func TestFitAgentSessionDeepLegs(t *testing.T) {
+	m := fitCatalogModel(t, "agentsession")
+	legs := m.Depths["deep"].Legs
+	if len(legs) != 2 {
+		t.Fatalf("agentsession deep legs = %v, want safety-and-controls and witnesses", legs)
+	}
+	for _, leg := range legs {
+		if got := Fit(m, "deep", leg.Name, HostedRunner); !got.Fits {
+			t.Errorf("%s: Fit = %+v, want a fit", leg.Name, got)
+		}
+	}
+}
+
 // The serial cap includes 27 patch applications. Four slots keep the leg well within the hosted
 // time limit, even when the commands take their full caps.
 func TestFitReplacesSerialCap(t *testing.T) {
-	m := fitCatalogModel(t, "agentsession")
+	m := fitAgentSessionBaseline(t)
 	if serial := FitAt(m, "deep", "", HostedRunner, 1); serial.WorstMinutes != 536.25 {
 		t.Fatalf("W(1), the serial sum = %v minutes, want 536.25", serial.WorstMinutes)
 	}
@@ -104,7 +145,7 @@ func TestFitOrderSearchReleasesJavaAfterARequest(t *testing.T) {
 
 // Increasing just the simulate cap to 30m makes the leg exceed the hosted time limit.
 func TestFitRefusesOversizedLeg(t *testing.T) {
-	m := fitCatalogModel(t, "agentsession")
+	m := fitAgentSessionBaseline(t)
 	m.Depths["deep"].Simulate.SimulateTimeout = 30 * time.Minute
 	if at := FitAt(m, "deep", "", HostedRunner, 4); at.WorstMinutes != 292.5 || at.Fits {
 		t.Fatalf("FitAt(4) = %+v, want W 292.5 and no fit", at)
@@ -129,7 +170,7 @@ func TestFitRefusesOversizedLeg(t *testing.T) {
 
 // H(J) comes from the same schedule as W(J): the heaps of the JVMs that run at once.
 func TestFitMemoryFromTheSchedule(t *testing.T) {
-	m := fitCatalogModel(t, "agentsession")
+	m := fitAgentSessionBaseline(t)
 	for jobs, want := range map[int]float64{4: 10.5, 3: 9.25, 2: 6.25, 1: 6.25} {
 		if got := FitAt(m, "deep", "", HostedRunner, jobs).HeapGiB; got != want {
 			t.Errorf("H(%d) = %v GiB, want %v", jobs, got, want)

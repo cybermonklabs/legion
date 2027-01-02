@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/mcpclient/manager.go
++++ b/packages/daemon/internal/agentsession/mcpclient/manager.go
+@@ -186,7 +186,7 @@
+ 		return nil, errors.New("MCP manager is stopped")
+ 	}
+ 	c := m.conns[key]
+-	if c != nil && (c.gone.Load() || c.failed()) {
++	if c != nil && c.gone.Load() {
+ 		m.dropLocked(c)
+ 		c = nil
+ 	}

@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
@@ -22,25 +21,46 @@ type refusal struct{ err error }
 
 func (r *refusal) Error() string { return r.err.Error() }
 
-// StartChild validates the child's definition before recording a start. The fenced creation
-// commits the child, its pinned agent definition reference and its first wake input together.
+// StartChild validates the child's definition before recording a start: an agent bundled with this
+// session's definition, else the deployment's. The fenced creation commits the child, its pinned
+// agent definition reference, the hooks it inherits from this session and its first wake input
+// together.
 func (s *session) StartChild(ctx context.Context, c tools.Child, start func() error) (uuid.UUID, error) {
-	body, path, err := s.d.cfg.Agents(c.Agent)
-	if err == nil {
-		_, err = agentdef.Parse(body)
+	def, indexed := bundledAgent(s.bundleAgents, c.Agent)
+	if !indexed {
+		var err error
+		def, err = s.d.cfg.Agents(c.Agent)
+		if err != nil {
+			return uuid.Nil, &refusal{fmt.Errorf("agent %q: %w", c.Agent, err)}
+		}
 	}
-	if err != nil {
-		return uuid.Nil, &refusal{fmt.Errorf("agent %q: %w", c.Agent, err)}
+	if len(def.Raw) == 0 {
+		return uuid.Nil, &refusal{fmt.Errorf("agent %q has no definition body to pin", c.Agent)}
 	}
-	digest, err := s.log().PutAgentDefinition(ctx, c.Agent, body)
+	if err := s.checkChildMCPServers(def, c.Tools, c.NamedTools); err != nil {
+		return uuid.Nil, &refusal{err}
+	}
+	var models []string
+	if indexed && len(def.Models) == 0 {
+		models = s.def.Models
+		if len(models) == 0 {
+			return uuid.Nil, &refusal{fmt.Errorf("bundle agent %q has no model to inherit", c.Agent)}
+		}
+	}
+	digest, err := s.log().PutAgentDefinition(ctx, c.Agent, def.Raw)
 	if err != nil {
 		return uuid.Nil, fmt.Errorf("store agent %q: %w", c.Agent, err)
+	}
+	inheritedHooks, err := s.childHooks()
+	if err != nil {
+		return uuid.Nil, fmt.Errorf("encode hooks for child %q: %w", c.Agent, err)
 	}
 	parent := s.id
 	spec := sessionlog.SessionSpec{
 		Parent: &parent, Root: s.head.Spec.Root, Key: c.Key, Detached: c.Detached,
-		Agent: c.Agent, AgentDigest: digest, AgentOrigin: path, Workspace: s.workspace,
-		Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
+		Agent: c.Agent, AgentDigest: digest, AgentOrigin: def.Path, AgentModels: models,
+		Workspace: s.workspace, Depth: c.Depth, Tools: c.Tools, Env: s.head.Spec.Env,
+		TaskHooks: inheritedHooks,
 	}
 	if err := start(); err != nil {
 		return uuid.Nil, err

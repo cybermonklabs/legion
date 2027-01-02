@@ -47,6 +47,7 @@ type Log interface {
 	Range(ctx context.Context, sid uuid.UUID, from, to int64) ([]event.Event, error)
 	Follow(ctx context.Context, subscriber string) (<-chan sessionlog.Notice, error)
 	PutAgentDefinition(ctx context.Context, name string, body []byte) (digest string, err error)
+	ExecutorWorkdir(ctx context.Context, id string) (string, error)
 	InputAgent(ctx context.Context, sid uuid.UUID) (sessionlog.SessionSpec, []byte, *event.WindowHead, error)
 }
 
@@ -56,12 +57,14 @@ type Options struct {
 	Agents             func(name string) (body []byte, path string, err error)
 	Deployment         agentdef.Deployment
 	SkillDirs          []string
+	BundleSkills       func(def agentdef.Definition, workspace string, clientSupplied bool) ([]agentdef.Skill, error)
 	Rules              []string
 	Executor           string
 	Version            string
 	StdioActor         event.Actor
 	Logger             *slog.Logger
 	ConnectionActivity func(delta int)
+	LocalWorkdir       string
 }
 
 // Gateway serves sessions over ACP. Each connection, over stdio or a network listener, gets its
@@ -382,6 +385,12 @@ func (r *deliveryReader) rewrite(line []byte) []byte {
 	}
 	if meta == nil {
 		meta = map[string]json.RawMessage{}
+	}
+	if method == acp.AgentMethodSessionPrompt || method == legionacp.MethodSubmit || method == legionacp.MethodSteering {
+		// The SDK drops unknown prompt fields, so carry the refusal signal in its metadata.
+		if raw, ok := params[forbiddenInheritedHooks]; ok {
+			meta[forbiddenInheritedHooks] = raw
+		}
 	}
 	var err error
 	if ordered {

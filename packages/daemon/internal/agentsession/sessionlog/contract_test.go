@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -186,13 +188,22 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	const workdir = "/workspace"
+	servers := []mcpclient.ServerSpec{{Name: "client", Type: mcpclient.TypeHTTP, URL: "https://example.test/mcp", Headers: map[string]string{"X-Fixture-Key": "inert"}}}
 	sid, err := gw.Create(ctx, testOwner, SessionSpec{Agent: "implementer", AgentDigest: digest, Key: "session-new-1",
-		Workspace: &event.WorkspaceRef{ExecutorID: "exec-1", Dir: workdir}})
+		Workspace: &event.WorkspaceRef{ExecutorID: "exec-1", Dir: workdir}, MCPServers: servers})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got, err := drv.MCPServers(ctx, sid); err != nil || len(got) != 1 || got[0].Headers["X-Fixture-Key"] != "inert" {
+		t.Fatalf("driver did not read the ACP session's credential row: %v", err)
+	}
+	for role, l := range map[string]*PG{"gateway": gw, "executor": exe, "reader": rd} {
+		if _, err := l.MCPServers(ctx, sid); !isPermissionDenied(err) {
+			t.Fatalf("the %s login's read of MCP credentials: %v, want permission denied", role, err)
+		}
+	}
 	mustAppend(t, gw, sid, input(t, "d1", true, "do it"), AppendOpts{})
-	endpoint := Executor{ID: "exec-1", URL: "http://127.0.0.1:1", Token: "secret"}
+	endpoint := Executor{ID: "exec-1", URL: "http://127.0.0.1:1", Token: "secret", Workdir: "/executor-workspace"}
 	first, err := exe.RegisterExecutor(ctx, endpoint)
 	if err != nil || first == uuid.Nil {
 		t.Fatalf("the executor registered incarnation %s, %v", first, err)
@@ -200,6 +211,12 @@ func TestEachRoleDoesItsPartOfATurn(t *testing.T) {
 	incarnation, err := exe.RegisterExecutor(ctx, endpoint)
 	if err != nil || incarnation == uuid.Nil || incarnation == first {
 		t.Fatalf("the executor registered incarnation %s on restart, %v; want a new one", incarnation, err)
+	}
+	if dir, err := gw.ExecutorWorkdir(ctx, endpoint.ID); err != nil || dir != endpoint.Workdir {
+		t.Fatalf("the gateway read the executor workspace as %q, %v", dir, err)
+	}
+	if _, err := gw.ResolveExecutor(ctx, endpoint.ID); !isPermissionDenied(err) {
+		t.Fatalf("the gateway's read of an executor's token: %v, want permission denied", err)
 	}
 	ids := []string{"exec-1"}
 	if got, err := exe.ExecutorIncarnations(ctx, ids); err != nil || got["exec-1"] != incarnation {
@@ -476,6 +493,343 @@ func TestConcurrentMigratesFindTheLedgerThroughTheSearchPath(t *testing.T) {
 		if err != nil || len(recorded) != len(all) {
 			t.Errorf("round %d: recorded versions %v, %v; want all %d", round, recorded, err, len(all))
 		}
+	}
+}
+
+// The extension migrations upgrade a database that already holds sessions at the core schema.
+// Another change may widen the event kinds before they run, and hook_ran keeps that widening.
+func TestExtensionMigrationsUpgradeExistingSessions(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.Close)
+	all, err := loadMigrations(migrationFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const firstExtension = 20270102044222
+	cutoff := slices.IndexFunc(all, func(m migration) bool { return m.version == firstExtension })
+	hookRan := slices.IndexFunc(all, func(m migration) bool { return strings.HasSuffix(m.name, "_hook_ran.up.sql") })
+	if cutoff <= 0 || hookRan < cutoff {
+		t.Fatalf("extension migrations at %d and %d of %d", cutoff, hookRan, len(all))
+	}
+	if _, err := l.migrate(ctx, all[:cutoff]); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(query string, args ...any) error {
+		return l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+			_, err := tx.Exec(ctx, pg.Write(query, args...))
+			return err
+		})
+	}
+	kinds := func() []string {
+		t.Helper()
+		return eventKinds(t, l)
+	}
+	core := kinds()
+	if !slices.Contains(core, "tool_result") || slices.Contains(core, "hook_ran") {
+		t.Fatalf("core event kinds: %v", core)
+	}
+	// The other change writes its list as one array literal, which hook_ran must still read.
+	widened := append(slices.Clone(core), "rewind_requested")
+	if err := exec(fmt.Sprintf(`alter table events drop constraint events_kind_check,
+		add constraint events_kind_check check (kind = any ('{%s}'::text[]))`, strings.Join(widened, ","))); err != nil {
+		t.Fatal(err)
+	}
+	parent, child := uuid.New(), uuid.New()
+	const path = "/installed/roles/agents/worker.md"
+	if err := exec(`insert into sessions
+		(id, parent_id, root_id, depth, detached, agent, agent_digest, owner, ancestors, definition_origin, definition_digest)
+		values ($1, null, $1, 0, false, 'client', 'sha256:client', 'service:test', '{}', 'embedded:client', 'sha256:client'),
+		       ($2, $1, $1, 1, false, 'worker', 'sha256:worker', 'service:test', array[$1]::uuid[], $3, 'sha256:worker')`,
+		parent, child, path); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := l.migrate(ctx, all); err != nil || n != len(all)-cutoff {
+		t.Fatalf("applied %d extension migrations: %v; want %d", n, err, len(all)-cutoff)
+	}
+	want := append(slices.Clone(widened), "hook_ran")
+	slices.Sort(want)
+	if got := kinds(); !slices.Equal(got, want) {
+		t.Fatalf("event kinds after the upgrade: %v, want %v", got, want)
+	}
+	// Run again on its own output, hook_ran reads the list it wrote and changes nothing.
+	if err := exec(all[hookRan].sql); err != nil {
+		t.Fatal(err)
+	}
+	if got := kinds(); !slices.Equal(got, want) {
+		t.Fatalf("event kinds after hook_ran ran twice: %v, want %v", got, want)
+	}
+	if n, err := l.migrate(ctx, all); err != nil || n != 0 {
+		t.Fatalf("a second upgrade applied %d migrations: %v", n, err)
+	}
+	if err := exec(`update sessions set agent_models = '{fake/m1}' where id = $1`, child); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id             uuid.UUID
+		origin, digest string
+		client         bool
+		models         []string
+	}{
+		{parent, "embedded:client", "sha256:client", true, nil},
+		{child, path, "sha256:worker", false, []string{"fake/m1"}},
+	} {
+		snap, err := l.Load(ctx, tc.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := snap.Head
+		if h.Spec.AgentOrigin != tc.origin || h.DefinitionOrigin != tc.origin ||
+			h.DefinitionDigest != tc.digest || h.Spec.AgentDigest != tc.digest ||
+			h.Spec.HasClientDefinition() != tc.client || !slices.Equal(h.Spec.AgentModels, tc.models) {
+			t.Fatalf("wrong provenance for %v: %+v", tc.id, h)
+		}
+	}
+	// Only a child pinned to a deployment file may carry model selectors, and never an empty list.
+	for _, tc := range []struct {
+		id     uuid.UUID
+		models string
+	}{{parent, "{fake/m1}"}, {child, "{}"}} {
+		err := exec(`update sessions set agent_models = $2::text[] where id = $1`, tc.id, tc.models)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "sessions_agent_models_follow_pinned_definition" {
+			t.Fatalf("agent_models %s on %v: %v; want the pinned-definition check to refuse", tc.models, tc.id, err)
+		}
+	}
+}
+
+// eventKinds reads the kinds events_kind_check allows from the 'kind'::text literals PostgreSQL
+// shows for it, in a list or in a term another migration wrapped around it.
+func eventKinds(t *testing.T, l *PG) []string {
+	t.Helper()
+	var def string
+	if err := l.pool.Read(testwait.Context(t), pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select pg_catalog.pg_get_constraintdef(oid) from pg_catalog.pg_constraint
+			where conrelid = 'events'::regclass and conname = 'events_kind_check'`)).Scan(&def)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range regexp.MustCompile(`'([a-z_]+)'::text`).FindAllStringSubmatch(def, -1) {
+		got = append(got, m[1])
+	}
+	slices.Sort(got)
+	return slices.Compact(got)
+}
+
+// eventKindAllowed evaluates events_kind_check's own predicate for one kind.
+func eventKindAllowed(t *testing.T, l *PG, kind string) bool {
+	t.Helper()
+	var allowed *bool
+	if err := l.pool.Read(testwait.Context(t), pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		var def string
+		if err := tx.QueryRow(ctx, pg.Read(`select pg_catalog.pg_get_constraintdef(oid) from pg_catalog.pg_constraint
+			where conrelid = 'events'::regclass and conname = 'events_kind_check'`)).Scan(&def); err != nil {
+			return err
+		}
+		predicate, ok := strings.CutPrefix(strings.TrimSuffix(def, " NOT VALID"), "CHECK ")
+		if !ok {
+			return fmt.Errorf("events_kind_check is %q", def)
+		}
+		return tx.QueryRow(ctx, pg.Read("select "+predicate+" from (select $1::text as kind) as events", kind)).Scan(&allowed)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return allowed != nil && *allowed
+}
+
+// The branch slice's fork migration (INFRA-9156) adds rewind_requested by wrapping the kind check
+// it finds, and hook_ran rewrites the list it reads. Either may reach a database first, also after
+// a change that wrote the list as one array literal, and each keeps the kind the other added.
+func TestHookRanAndAWrappedKindApplyInEitherOrder(t *testing.T) {
+	t.Parallel()
+	// The kind-check statement of the branch slice's 20270102045706_fork_lineage migration, as it
+	// is written there.
+	const wrap = `do $$
+declare
+    current_check text;
+begin
+    select regexp_replace(regexp_replace(pg_get_constraintdef(c.oid), ' NOT VALID$', ''), '^CHECK ', '')
+    into strict current_check
+    from pg_constraint c where c.conrelid = 'public.events'::regclass and c.conname = 'events_kind_check';
+    execute format('alter table public.events drop constraint events_kind_check,
+        add constraint events_kind_check check (%s or kind = %L)', current_check, 'rewind_requested');
+end
+$$`
+	all, err := loadMigrations(migrationFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hookRan := slices.IndexFunc(all, func(m migration) bool { return strings.HasSuffix(m.name, "_hook_ran.up.sql") })
+	if hookRan <= 0 {
+		t.Fatalf("hook_ran at %d of %d migrations", hookRan, len(all))
+	}
+	for _, tc := range []struct {
+		name                    string
+		arrayLiteral, wrapFirst bool
+	}{
+		{"rewind_requested_first", false, true},
+		{"hook_ran_first", false, false},
+		{"wrapped_array_literal", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(l.Close)
+			if _, err := l.migrate(ctx, all[:hookRan]); err != nil {
+				t.Fatal(err)
+			}
+			core := eventKinds(t, l)
+			if !slices.Contains(core, "tool_result") || slices.Contains(core, "hook_ran") || slices.Contains(core, "rewind_requested") {
+				t.Fatalf("event kinds before either migration: %v", core)
+			}
+			exec := func(query string) {
+				t.Helper()
+				if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+					_, err := tx.Exec(ctx, pg.Write(query))
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.arrayLiteral {
+				exec(fmt.Sprintf(`alter table events drop constraint events_kind_check,
+					add constraint events_kind_check check (kind = any ('{%s}'::text[]))`, strings.Join(core, ",")))
+			}
+			if tc.wrapFirst {
+				exec(wrap)
+			}
+			if n, err := l.migrate(ctx, all); err != nil || n != len(all)-hookRan {
+				t.Fatalf("applied %d migrations from hook_ran on: %v; want %d", n, err, len(all)-hookRan)
+			}
+			if !tc.wrapFirst {
+				exec(wrap)
+			}
+			for _, kind := range append(slices.Clone(core), "hook_ran", "rewind_requested") {
+				if !eventKindAllowed(t, l, kind) {
+					t.Fatalf("a kind-check migration dropped a kind the other added: events_kind_check refuses %s", kind)
+				}
+			}
+			if eventKindAllowed(t, l, "not_a_kind") {
+				t.Fatal("events_kind_check allows an unknown kind")
+			}
+		})
+	}
+}
+
+// The branch slice's fork migration (INFRA-9156) makes sessions.agent_models and its check itself
+// when it reaches a database first. The agent_models migration then applies and keeps one check.
+func TestAgentModelsAppliesAfterTheForkMadeTheColumn(t *testing.T) {
+	t.Parallel()
+	all, err := loadMigrations(migrationFiles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(all, func(m migration) bool { return strings.HasSuffix(m.name, "_agent_models.up.sql") })
+	if at <= 0 {
+		t.Fatalf("agent_models at %d of %d migrations", at, len(all))
+	}
+	ctx := testwait.Context(t)
+	l, err := Open(ctx, testdb.Database(t, "legion_sessionlog"), Config{Log: slog.New(slog.NewTextHandler(new(testlog.Buffer), nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(l.Close)
+	if _, err := l.migrate(ctx, all[:at]); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
+		_, err := tx.Exec(ctx, pg.Write(`alter table sessions add column agent_models text[],
+			add constraint sessions_agent_models_follow_pinned_definition check (
+				agent_models is null or (cardinality(agent_models) > 0 and agent_digest <> ''
+					and definition_digest = agent_digest and definition_origin like '/%'))`))
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := l.migrate(ctx, all); err != nil || n != len(all)-at {
+		t.Fatalf("applied %d migrations from agent_models on: %v; want %d", n, err, len(all)-at)
+	}
+	var checks int
+	if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select count(*) from pg_catalog.pg_constraint
+			where conrelid = 'sessions'::regclass and conname = 'sessions_agent_models_follow_pinned_definition'`)).Scan(&checks)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if checks != 1 {
+		t.Fatalf("sessions has %d agent_models checks, want 1", checks)
+	}
+}
+
+func TestWindowDefinitionCheckpointGate(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	l := openLog(t, time.Minute)
+	body := []byte("---\nmodel: test\n---\nDefinition fixture.")
+	digest, err := l.PutAgentDefinition(ctx, "worker", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path = "/installed/agents/worker.md"
+	create := func(actor event.Actor, spec SessionSpec) uuid.UUID {
+		sid, err := l.Create(ctx, actor, spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sid
+	}
+	parent := create(event.Person("parent@example.com"), SessionSpec{Agent: "worker"})
+	client := create(event.Person("client@example.com"), SessionSpec{Agent: "worker", AgentDigest: digest, AgentOrigin: "embedded:worker"})
+	child := create(event.SessionActor(parent), SessionSpec{Parent: &parent, Agent: "worker", AgentDigest: digest, AgentOrigin: path, Depth: 1})
+	load := func(id uuid.UUID) Head {
+		s, err := l.Load(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.Head
+	}
+	appendWindow := func(id uuid.UUID, epoch int64, origin, digest string) ([]int64, error) {
+		return l.Write(ctx, id, epoch, mustEvent(t, event.KindCheckpoint, event.AuthorDriver, event.Checkpoint{
+			Method: event.MethodOpen, Definition: &event.WindowDefinition{Origin: origin, Digest: digest},
+		}))
+	}
+	epoch := acquire(t, l, parent, "driver")
+	clientEpoch := acquire(t, l, client, "driver")
+	childEpoch := acquire(t, l, child, "driver")
+	for _, tc := range []struct {
+		id             uuid.UUID
+		epoch          int64
+		origin, digest string
+	}{
+		{parent, epoch, path, "sha256:unstored"},
+		{parent, epoch, "relative.md", digest},
+		{client, clientEpoch, path, digest},
+		{child, childEpoch, path, digest},
+	} {
+		before := load(tc.id)
+		if _, err := appendWindow(tc.id, tc.epoch, tc.origin, tc.digest); !errors.Is(err, ErrWriter) {
+			t.Fatalf("accepted invalid definition checkpoint %+v: %v", tc, err)
+		}
+		if got := load(tc.id); got.DefinitionOrigin != before.DefinitionOrigin ||
+			got.DefinitionDigest != before.DefinitionDigest || got.CheckpointSeq != before.CheckpointSeq {
+			t.Fatalf("rejected window changed its head: before=%+v after=%+v", before, got)
+		}
+	}
+	seqs, err := appendWindow(parent, epoch, path, digest)
+	if err != nil || len(seqs) != 1 {
+		t.Fatalf("valid checkpoint: %v, %v", seqs, err)
+	}
+	if got := load(parent); got.DefinitionOrigin != path || got.DefinitionDigest != digest || got.CheckpointSeq != seqs[0] {
+		t.Fatalf("valid checkpoint did not advance provenance and checkpoint together: %+v", got)
 	}
 }
 
@@ -823,6 +1177,99 @@ func TestEachPlacementStartsItsOwnCalls(t *testing.T) {
 	mustWrite(t, l, sid, epoch, start("in-driver", event.AuthorDriver), start("in-executor", event.AuthorExecutor))
 	if _, err := l.Write(ctx, sid, epoch-1, start("in-driver", event.AuthorDriver)); !errors.Is(err, ErrFenced) {
 		t.Fatalf("a driver start at a stale epoch: %v, want ErrFenced", err)
+	}
+}
+
+func TestHookFactAndRefusalCommitTogether(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindToolPlanned, event.AuthorDriver,
+		event.ToolPlanned{Turn: 1, CallID: "blocked", Name: "write", Placement: event.PlacementExecutor}))
+	const hookRan event.Kind = "hook_ran"
+	fact, err := event.New(hookRan, event.AuthorDriver, map[string]any{
+		"hook_id": "guard", "call_id": "blocked", "verdict": "deny", "reason": "bad\x00byte",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := mustEvent(t, event.KindToolResult, event.AuthorDriver,
+		event.ToolResult{CallID: "blocked", Status: event.StatusError, Result: event.TextResult("guard denied", true)})
+	if _, err := l.Write(ctx, sid, epoch-1, fact, refusal); !errors.Is(err, ErrFenced) {
+		t.Fatalf("stale hook fact and refusal: %v, want ErrFenced", err)
+	}
+	executorFact := fact
+	executorFact.Author = event.AuthorExecutor
+	if _, err := l.Write(ctx, sid, epoch, executorFact); !errors.Is(err, ErrWriter) {
+		t.Fatalf("executor hook fact: %v, want ErrWriter", err)
+	}
+	seqs := mustWrite(t, l, sid, epoch, fact, refusal)
+	evs, err := l.Range(ctx, sid, seqs[0], seqs[1])
+	if err != nil || len(evs) != 2 || evs[0].Kind != hookRan || evs[1].Kind != event.KindToolResult {
+		t.Fatalf("hook fact and adjacent refusal: %v, %v", evs, err)
+	}
+	body, err := event.Decode[struct{ Reason string }](evs[0].Body)
+	if err != nil || body.Reason != "bad�byte" {
+		t.Fatalf("stored hook reason: %q, %v", body.Reason, err)
+	}
+}
+
+func TestOnlyImmediateDriverTaskCanSetInheritedHooks(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	parent := newSession(t, l)
+	actor := event.SessionActor(parent)
+	child, err := l.Create(ctx, actor, SessionSpec{Parent: &parent, Agent: "reviewer", Depth: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := event.Event{Kind: event.KindInput, Author: event.AuthorDriver,
+		Body: []byte(`{"delivery_id":"task","source":"parent","wake":true,"items":[],"inherited_hooks":[{"id":"parent-guard"}]}`)}
+	for _, tc := range []struct {
+		name   string
+		author event.Author
+		actor  event.Actor
+		opts   AppendOpts
+	}{
+		{"without the task option", event.AuthorDriver, actor, AppendOpts{}},
+		{"via relaying service", event.AuthorDriver, event.Actor{Kind: actor.Kind, ID: actor.ID, Via: "relay"}, AppendOpts{ParentTask: true}},
+		{"via gateway author", event.AuthorGateway, actor, AppendOpts{ParentTask: true}},
+	} {
+		in := task
+		in.Author = tc.author
+		if _, _, err := l.AppendInput(ctx, child, tc.actor, in, tc.opts); !errors.Is(err, ErrWriter) {
+			t.Fatal(tc.name, ": inherited hooks must be refused, got", err)
+		}
+	}
+	seq, dup, err := l.AppendInput(ctx, child, actor, task, AppendOpts{ParentTask: true})
+	if err != nil || seq != 1 || dup {
+		t.Fatalf("real parent task: seq %d duplicate %t, %v", seq, dup, err)
+	}
+	task.Body = []byte(`{"delivery_id":"later","source":"parent","wake":true,"items":[],"inherited_hooks":[]}`)
+	if _, _, err := l.AppendInput(ctx, child, actor, task, AppendOpts{ParentTask: true}); !errors.Is(err, ErrWriter) {
+		t.Fatalf("later parent input with inherited_hooks: %v, want ErrWriter", err)
+	}
+}
+
+func TestPinnedChildModelSelectorsStayInOrder(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	parent := newSession(t, l)
+	models := []string{"first/model", "@fallback:low"}
+	child, err := l.Create(ctx, event.SessionActor(parent), SessionSpec{
+		Parent: &parent, Agent: "roles:worker", AgentDigest: "sha256:fixture",
+		AgentOrigin: "/installed/roles/agents/worker.md", AgentModels: models, Depth: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, err := l.Load(ctx, child)
+	if err != nil || !slices.Equal(snap.Head.Spec.AgentModels, models) {
+		t.Fatalf("reloaded model selectors %v, %v; want %v", snap.Head.Spec.AgentModels, err, models)
 	}
 }
 

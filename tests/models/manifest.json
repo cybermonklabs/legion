@@ -230,6 +230,12 @@
         { "name": "NotStartedOnlyWithoutStart", "kind": "hold", "stage": "inductive" },
         { "name": "NoStartAfterNewerReconcile", "kind": "hold", "stage": "inductive" },
         { "name": "NoStartAfterCancel", "kind": "hold", "stage": "inductive" },
+        { "name": "NoStartWithoutAllow", "kind": "hold", "stage": "inductive" },
+        { "name": "DeniedNeverStarts", "kind": "hold", "stage": "inductive" },
+        { "name": "OneHookFact", "kind": "hold", "stage": "inductive" },
+        { "name": "NoMCPResend", "kind": "hold", "stage": "inductive" },
+        { "name": "NoSendWithoutStarted", "kind": "hold", "stage": "inductive" },
+        { "name": "ExecutorMayHaveRunOnlyAfterStart", "kind": "hold", "stage": "inductive" },
         { "name": "EndsTurnAfterAllResults", "kind": "hold", "stage": "simulate" },
         { "name": "Agrees", "kind": "hold", "stage": "simulate", "depths": ["deep"] },
         { "name": "duplicateAcknowledged", "kind": "witness" },
@@ -239,9 +245,18 @@
         { "name": "checkpointCoversCall", "kind": "witness" },
         { "name": "cancelKilledRunning", "kind": "witness" },
         { "name": "attachedWhileStarting", "kind": "witness", "depths": ["deep"] },
-        { "name": "notStartedReported", "kind": "witness" }
+        { "name": "notStartedReported", "kind": "witness" },
+        { "name": "executorMayHaveRunWithRecord", "kind": "witness" },
+        { "name": "executorMCPCancelInDoubt", "kind": "witness" },
+        { "name": "executorMCPRestartInDoubt", "kind": "witness" }
       ],
       "faults": [
+        {
+          "name": "reconcile-starting-as-missing",
+          "patch": "tests/models/agentsession/faults/reconcile-starting-as-missing.patch",
+          "violates": "MayHaveRunOnlyWithoutRecord",
+          "tests": ["heldToolwrapNeverStartsTest"]
+        },
         {
           "name": "end-after-first-result",
           "patch": "tests/models/agentsession/faults/end-after-first-result.patch",
@@ -302,11 +317,6 @@
           "violates": "MayHaveRunOnlyWithoutRecord"
         },
         {
-          "name": "reconcile-starting-as-missing",
-          "patch": "tests/models/agentsession/faults/reconcile-starting-as-missing.patch",
-          "violates": "MayHaveRunOnlyWithoutRecord"
-        },
-        {
           "name": "kill-running-as-not-started",
           "patch": "tests/models/agentsession/faults/kill-running-as-not-started.patch",
           "violates": "NotStartedOnlyWithoutStart"
@@ -315,6 +325,28 @@
           "name": "mark-may-have-run-after-result",
           "patch": "tests/models/agentsession/faults/mark-may-have-run-after-result.patch",
           "violates": "OneResultPerCall"
+        },
+        {
+          "name": "start-before-allow",
+          "patch": "tests/models/agentsession/faults/start-before-allow.patch",
+          "violates": "NoStartWithoutAllow"
+        },
+        {
+          "name": "hook-rerun-on-recovery",
+          "patch": "tests/models/agentsession/faults/hook-rerun-on-recovery.patch",
+          "violates": "OneHookFact",
+          "tests": ["hookNotRepeatedTest"]
+        },
+        {
+          "name": "mcp-resend-on-recovery",
+          "patch": "tests/models/agentsession/faults/mcp-resend-on-recovery.patch",
+          "violates": "NoMCPResend",
+          "tests": ["mcpNotResentTest"]
+        },
+        {
+          "name": "executor-may-have-run-without-start",
+          "patch": "tests/models/agentsession/faults/executor-may-have-run-without-start.patch",
+          "violates": "ExecutorMayHaveRunOnlyAfterStart"
         },
         {
           "name": "summary-drifts",
@@ -403,6 +435,19 @@
               ]
             },
             {
+              "name": "inductive-extensions",
+              "part": "inductive",
+              "obligation": "implies",
+              "members": [
+                "NoStartWithoutAllow",
+                "DeniedNeverStarts",
+                "OneHookFact",
+                "NoMCPResend",
+                "NoSendWithoutStarted",
+                "ExecutorMayHaveRunOnlyAfterStart"
+              ]
+            },
+            {
               "name": "witness-one",
               "part": "witness",
               "members": ["duplicateAcknowledged"]
@@ -410,15 +455,27 @@
             {
               "name": "witness-two",
               "part": "witness",
-              "members": ["staleDriverActive", "attachedAfterReconcile"]
+              "members": [
+                "staleDriverActive",
+                "attachedAfterReconcile",
+                "executorMayHaveRunWithRecord"
+              ]
             },
             {
               "name": "witness-three",
               "part": "witness",
               "members": ["mayHaveRunMarked", "checkpointCoversCall"]
             },
-            { "name": "witness-four", "part": "witness", "members": ["cancelKilledRunning"] },
-            { "name": "witness-five", "part": "witness", "members": ["notStartedReported"] },
+            {
+              "name": "witness-four",
+              "part": "witness",
+              "members": ["cancelKilledRunning", "executorMCPCancelInDoubt"]
+            },
+            {
+              "name": "witness-five",
+              "part": "witness",
+              "members": ["notStartedReported", "executorMCPRestartInDoubt"]
+            },
             { "name": "witness-six", "part": "witness" },
             {
               "name": "fault-fence",
@@ -444,9 +501,14 @@
               ]
             },
             {
-              "name": "fault-starting",
+              "name": "fault-extensions",
               "part": "faults",
-              "members": ["reconcile-starting-as-missing"]
+              "members": ["start-before-allow"]
+            },
+            {
+              "name": "fault-executor-mcp",
+              "part": "faults",
+              "members": ["executor-may-have-run-without-start"]
             }
           ]
         },
@@ -455,7 +517,7 @@
             "samples": 10000,
             "steps": 60,
             "trace_module": "agentsessionSim",
-            "timeout": "20m"
+            "timeout": "17m"
           },
           "exhaustive": {
             "module": "agentsessionTlc",
@@ -470,7 +532,49 @@
             "timeout": "4m",
             "heap": "3G",
             "faults": true
-          }
+          },
+          "legs": [
+            {
+              "name": "safety-and-controls",
+              "stages": ["typecheck", "test", "inductive", "simulate", "exhaustive"],
+              "properties": [
+                "NoLostInput",
+                "NoSecondStart",
+                "OneResultPerCall",
+                "FencedWrites",
+                "CheckpointKeepsPairs",
+                "MayHaveRunOnlyWithoutRecord",
+                "NotStartedOnlyWithoutStart",
+                "NoStartAfterNewerReconcile",
+                "NoStartAfterCancel",
+                "NoStartWithoutAllow",
+                "DeniedNeverStarts",
+                "OneHookFact",
+                "NoMCPResend",
+                "NoSendWithoutStarted",
+                "ExecutorMayHaveRunOnlyAfterStart",
+                "EndsTurnAfterAllResults",
+                "Agrees"
+              ]
+            },
+            {
+              "name": "witnesses",
+              "stages": ["simulate", "exhaustive"],
+              "properties": [
+                "duplicateAcknowledged",
+                "staleDriverActive",
+                "attachedAfterReconcile",
+                "mayHaveRunMarked",
+                "checkpointCoversCall",
+                "cancelKilledRunning",
+                "attachedWhileStarting",
+                "notStartedReported",
+                "executorMayHaveRunWithRecord",
+                "executorMCPCancelInDoubt",
+                "executorMCPRestartInDoubt"
+              ]
+            }
+          ]
         }
       },
       "inputs": []

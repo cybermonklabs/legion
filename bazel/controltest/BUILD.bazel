@@ -99,6 +99,8 @@ go_control_run_test(
     env = {
         "LEGION_HARNESS_E2E_HARNESS": "$(rlocationpath //packages/daemon/cmd/legion-harness)",
         "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
+        "LEGION_HARNESS_E2E_HOOKFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/hookfixture)",
+        "LEGION_HARNESS_E2E_MCPSERVER": "$(rlocationpath //packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver)",
         "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
         "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
     },
@@ -120,6 +122,8 @@ go_control_run_test(
     env = {
         "LEGION_HARNESS_E2E_HARNESS": "$(rlocationpath //packages/daemon/cmd/legion-harness)",
         "LEGION_HARNESS_E2E_HISTORYFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/historyfixture)",
+        "LEGION_HARNESS_E2E_HOOKFIXTURE": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/hookfixture)",
+        "LEGION_HARNESS_E2E_MCPSERVER": "$(rlocationpath //packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver)",
         "LEGION_HARNESS_E2E_MOCKMODEL": "$(rlocationpath //packages/daemon/internal/agentsession/e2e/mockmodel)",
         "LEGION_HARNESS_E2E_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
     },

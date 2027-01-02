@@ -55,7 +55,7 @@ func (b *logBuffer) String() string {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	return newRigWith(t, Options{Agent: "default", Executor: "local", Version: "test", StdioActor: event.Person(testOwner)}, sessionlog.Config{}, nil)
+	return newRigWith(t, Options{Agent: "default", Executor: "local", LocalWorkdir: "/work", Version: "test", StdioActor: event.Person(testOwner)}, sessionlog.Config{}, nil)
 }
 
 func newRigWith(t *testing.T, opts Options, cfg sessionlog.Config, wrap func(r *rig, log Log) Log) *rig {
@@ -154,6 +154,11 @@ func (*outsideBubbleLog) Follow(context.Context, string) (<-chan sessionlog.Noti
 
 func (l *outsideBubbleLog) PutAgentDefinition(_ context.Context, name string, body []byte) (digest string, err error) {
 	l.call(func() { digest, err = l.inner.PutAgentDefinition(l.ctx, name, body) })
+	return
+}
+
+func (l *outsideBubbleLog) ExecutorWorkdir(_ context.Context, id string) (dir string, err error) {
+	l.call(func() { dir, err = l.inner.ExecutorWorkdir(l.ctx, id) })
 	return
 }
 

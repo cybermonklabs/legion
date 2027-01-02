@@ -3,6 +3,8 @@ package gateway
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
@@ -35,20 +37,31 @@ func (g *Gateway) promptSize(ctx context.Context, sid uuid.UUID, in event.Input)
 		def = agentdef.Definition{Name: spec.Agent, Models: policy.Models}
 		system = policy.SystemPrompt
 	} else {
+		path := spec.AgentOrigin
 		if spec.AgentDigest == "" {
 			if g.opts.Agents == nil {
 				return fmt.Errorf("no definition reader for agent %q", spec.Agent)
 			}
-			body, _, err = g.opts.Agents(spec.Agent)
+			body, path, err = g.opts.Agents(spec.Agent)
 			if err != nil {
 				return err
 			}
 		}
-		def, err = agentdef.Parse(body)
+		parse := agentdef.Parse
+		if len(spec.AgentModels) != 0 {
+			parse = agentdef.ParseBundleAgent
+		}
+		def, err = parse(body)
 		if err != nil {
 			return err
 		}
+		if !clientDefinition(spec) {
+			def.Path = path
+		}
 		system = (reqctx.Head{Role: def.Prompt, Rules: g.opts.Rules}).System()
+	}
+	if len(spec.AgentModels) != 0 {
+		def.Models = spec.AgentModels
 	}
 	routes, err := g.opts.Deployment.Resolve(def)
 	if err != nil {
@@ -81,7 +94,7 @@ func (g *Gateway) promptSize(ctx context.Context, sid uuid.UUID, in event.Input)
 	}
 	ok, estimate, window := fits(system)
 	if ok && len(def.Skills) > 0 {
-		skills, err := agentdef.LoadSkills(g.opts.SkillDirs, def.Skills)
+		skills, err := g.inputSkills(def, spec)
 		if err != nil {
 			return fmt.Errorf("check prompt size: %w", err)
 		}
@@ -94,6 +107,28 @@ func (g *Gateway) promptSize(ctx context.Context, sid uuid.UUID, in event.Input)
 		Code: legionacp.ErrPromptTooLarge, SessionID: sid.String(),
 		Detail: fmt.Sprintf("no route can fit the prompt: smallest estimated input is %d tokens; largest window is %d", estimate, window),
 	})
+}
+
+func (g *Gateway) inputSkills(def agentdef.Definition, spec sessionlog.SessionSpec) ([]agentdef.Skill, error) {
+	var bundled []agentdef.Skill
+	if g.opts.BundleSkills != nil && slices.ContainsFunc(def.Skills, func(name string) bool {
+		return strings.Contains(name, ":")
+	}) {
+		workspace := ""
+		if spec.Workspace != nil {
+			workspace = spec.Workspace.Dir
+		}
+		var err error
+		bundled, err = g.opts.BundleSkills(def, workspace, clientDefinition(spec))
+		if err != nil {
+			return nil, err
+		}
+	}
+	return agentdef.LoadSkills(g.opts.SkillDirs, def.Skills, bundled...)
+}
+
+func clientDefinition(spec sessionlog.SessionSpec) bool {
+	return spec.AgentDigest != "" && spec.HasClientDefinition()
 }
 
 const unlistedContextWindow = 128_000

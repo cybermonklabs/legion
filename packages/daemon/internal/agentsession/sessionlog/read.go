@@ -100,10 +100,10 @@ func (l *PG) InputAgent(ctx context.Context, sid uuid.UUID) (SessionSpec, []byte
 	var body []byte
 	var window *event.WindowHead
 	err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
-		err := tx.QueryRow(ctx, pg.Read(`select s.agent, s.agent_digest, d.body, e.body -> 'window_head'
+		err := tx.QueryRow(ctx, pg.Read(`select s.agent, s.agent_digest, s.definition_origin, s.agent_models, s.workspace, d.body, e.body -> 'window_head'
 			from sessions s left join agent_definitions d on d.digest = s.agent_digest
 			left join events e on e.session_id = s.id and e.seq = s.checkpoint_seq where s.id = $1`, sid)).
-			Scan(&spec.Agent, &spec.AgentDigest, &body, &window)
+			Scan(&spec.Agent, &spec.AgentDigest, &spec.AgentOrigin, &spec.AgentModels, &spec.Workspace, &body, &window)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNoSession
 		}
@@ -342,12 +342,14 @@ func readHead(ctx context.Context, tx pg.Tx, sid uuid.UUID) (Head, error) {
 			agent_digest, workspace, tools, env, lease_owner, lease_epoch, lease_expires_at, head_seq, checkpoint_seq,
 			state, open_turn, pending_inputs, open_calls, child_end_published, compact_pending, close_pending, created_at, owner, ancestors,
 			definition_origin, definition_digest, case when quarantined then fault_reason else '' end, fault_count,
-			case when quarantined then coalesce(unreadable_at, 0) else 0 end
+			case when quarantined then coalesce(unreadable_at, 0) else 0 end, agent_models
 		from sessions where id = $1`, sid)).Scan(
 		&h.ID, &h.Spec.Parent, &h.Spec.Root, &h.Spec.Key, &h.Spec.Depth, &h.Spec.Detached, &h.Spec.Agent,
 		&h.Spec.AgentDigest, &workspace, &h.Spec.Tools, &env, &leaseOwner, &h.Epoch, &expires, &h.HeadSeq, &h.CheckpointSeq,
 		&state, &h.OpenTurn, &h.PendingInputs, &h.OpenCalls, &h.ChildEndPublished, &h.CompactPending, &h.ClosePending,
-		&h.CreatedAt, &owner, &h.Ancestors, &h.DefinitionOrigin, &h.DefinitionDigest, &h.QuarantineReason, &h.FaultCount, &h.UnreadableAt)
+		&h.CreatedAt, &owner, &h.Ancestors, &h.DefinitionOrigin, &h.DefinitionDigest, &h.QuarantineReason, &h.FaultCount, &h.UnreadableAt,
+		&h.Spec.AgentModels)
+	h.Spec.AgentOrigin = h.DefinitionOrigin
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Head{}, ErrNoSession
 	}

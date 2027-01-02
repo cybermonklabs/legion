@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/agentdef/agentdef.go
++++ b/packages/daemon/internal/agentsession/agentdef/agentdef.go
+@@ -475,8 +475,5 @@
+ 	if err != nil {
+ 		return Skill{}, fmt.Errorf("skill %s: %w", path, err)
+ 	}
+-	if fm.Hooks != nil {
+-		return Skill{}, fmt.Errorf("skill %s: hooks in a skill are not supported; declare them in hooks/hooks.json or in an agent definition", path)
+-	}
+ 	return Skill{Name: name, Description: strings.TrimSpace(fm.Description), Path: path}, nil
+ }

@@ -15,15 +15,16 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// mockModel serves a scenario and can record the requests it answers.
 type mockModel struct {
 	url    string
 	record string
 }
 
-func (r *rig) startMockModel(record bool) *mockModel {
+func (r *rig) startMockModel(scenarioFile string, record bool) *mockModel {
 	t, dir := r.t, r.dir
 	t.Helper()
-	scenario, err := filepath.Abs(filepath.Join("testdata", "scenario.yaml"))
+	scenario, err := filepath.Abs(filepath.Join("testdata", scenarioFile))
 	if err != nil {
 		t.Fatal(err)
 	}

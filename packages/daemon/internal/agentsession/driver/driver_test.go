@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reqctx"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/tools"
@@ -575,6 +576,10 @@ func (*unreachableExecutor) Kill(context.Context, executor.Kill) error {
 
 func (*unreachableExecutor) Reconcile(context.Context, executor.Reconcile) (executor.Reconciliation, error) {
 	return executor.Reconciliation{}, fmt.Errorf("reconcile: %w", executor.ErrUnreachable)
+}
+
+func (*unreachableExecutor) ListTools(context.Context, executor.ListTools) ([]mcpclient.ServerTools, error) {
+	return nil, executor.ErrUnreachable
 }
 
 func rotatingDirectory(t *testing.T, c executor.Commander) (*executor.Directory, *atomic.Bool, *atomic.Int32) {
@@ -1293,7 +1298,7 @@ func TestRunDropsExpiredForgottenRecords(t *testing.T) {
 		Log:      &wakeTestLog{lease: time.Minute, wakes: make(chan sessionlog.Notice)},
 		Executor: func(context.Context, string) (executor.Commander, error) { return nil, sessionlog.ErrNoExecutor },
 		Owner:    "driver",
-		Agents:   func(string) ([]byte, string, error) { return nil, "", errors.New("no agents") },
+		Agents:   func(string) (agentdef.Definition, error) { return agentdef.Definition{}, errors.New("no agents") },
 		Clock:    fake,
 	})
 	if err != nil {
@@ -1613,6 +1618,10 @@ func (notStarting) Kill(context.Context, executor.Kill) error { return nil }
 
 func (notStarting) Reconcile(context.Context, executor.Reconcile) (executor.Reconciliation, error) {
 	return executor.Reconciliation{}, nil
+}
+
+func (notStarting) ListTools(context.Context, executor.ListTools) ([]mcpclient.ServerTools, error) {
+	return nil, errors.New("notStarting has no MCP servers")
 }
 
 // A call its executor killed while it was starting ends not_started: the core closes the call, the
@@ -3709,7 +3718,7 @@ func TestChildWorkspaceConflictIsARefusal(t *testing.T) {
 	var pause sync.Once
 	r.start("driver", func(c *Config) {
 		load := c.Agents
-		c.Agents = func(name string) ([]byte, string, error) {
+		c.Agents = func(name string) (agentdef.Definition, error) {
 			if name == "worker" {
 				pause.Do(func() {
 					close(loading)
@@ -3765,6 +3774,69 @@ func TestChildWorkspaceConflictIsARefusal(t *testing.T) {
 	}
 	if children, err := r.log.Children(ctx, parent); err != nil || len(children) != 0 {
 		t.Fatalf("the refused task created children %v (%v), want none", children, err)
+	}
+}
+
+func TestWindowDefinitionRechecksWorkspaceWhenActivated(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, _ request) (agentloop.CallResult, error) {
+		return say("answered"), nil
+	}
+	dst := t.TempDir()
+	var armed atomic.Bool
+	loading, moved := make(chan struct{}), make(chan struct{})
+	var pause sync.Once
+	r.start("driver", func(c *Config) {
+		load := c.Agents
+		c.Agents = func(name string) (agentdef.Definition, error) {
+			def, err := load(name)
+			if armed.Load() {
+				pause.Do(func() {
+					close(loading)
+					select {
+					case <-moved:
+					case <-t.Context().Done():
+					}
+				})
+				def.Path = filepath.Join(dst, "coder.md")
+			}
+			return def, err
+		}
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Workspace: r.ws})
+	r.send(sid, "d1", "first")
+	r.await(sid, "turn 1 to end", turnEnded(1))
+	armed.Store(true)
+	ctx := testwait.Context(t)
+	request := mustEvent(t, event.KindCompactRequested, event.AuthorGateway,
+		event.CompactRequested{DeliveryID: "compact", Method: event.MethodShake})
+	if _, _, err := r.log.AppendInput(ctx, sid, testOwner, request, sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the candidate definition load", loading)
+	epoch := r.head(sid).Epoch
+	change := mustEvent(t, event.KindWorkspaceSet, event.AuthorGateway, event.WorkspaceSet{
+		DeliveryID: "move", Reason: event.WorkspacePause,
+		Workspace: &event.WorkspaceRef{ExecutorID: r.ws.ExecutorID, Dir: dst},
+	})
+	if _, _, err := r.log.AppendInput(ctx, sid, testOwner, change, sessionlog.AppendOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	r.send(sid, "d2", "second")
+	close(moved)
+	checkpoint := r.await(sid, "the replacement checkpoint", func(ev event.Event) bool {
+		return ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method != event.MethodOpen
+	})
+	if cp := decode[event.Checkpoint](t, checkpoint); checkpoint.Epoch != epoch ||
+		cp.Definition == nil || cp.Definition.Origin != filepath.Join(dst, "coder.md") {
+		t.Fatalf("workspace move lost or changed the replacement checkpoint: epoch=%d want=%d, definition=%+v",
+			checkpoint.Epoch, epoch, cp.Definition)
+	}
+	r.await(sid, "turn 2 to end", turnEnded(2))
+	if seen := r.model.seen(); len(seen) != 1 {
+		t.Fatalf("turn 2 called the model with a definition inside the workspace: %d requests, want 1", len(seen))
 	}
 }
 

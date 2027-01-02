@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/hooks/spec.go
++++ b/packages/daemon/internal/agentsession/hooks/spec.go
+@@ -215,7 +215,7 @@
+ 		switch {
+ 		case *h.Timeout <= 0:
+ 			refused = append(refused, fmt.Sprintf("timeout %v", *h.Timeout))
+-		case *h.Timeout < MaxTimeout.Seconds():
++		default:
+ 			s.Timeout = max(time.Duration(*h.Timeout*float64(time.Second)), time.Nanosecond)
+ 		}
+ 	}

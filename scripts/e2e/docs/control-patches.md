@@ -17,18 +17,29 @@ The test runs in the `ci` job of `ci.yaml`, which selects it from the graph like
 ## The tests
 
 - A Go control: `go_control_test` of [`bazel/controls.bzl`](../../../bazel/controls.bzl), `control_<driver>_<control>` beside the `go_library` the patch mutates.
-  It applies the patch to a copy of the package's sources and embedded files with `patch --batch --forward --fuzz=0 -p1`.
-  It takes no fuzz, as neither the drivers' `patch --fuzz=0` nor composed-workflows' `git apply` does, and `--forward`, which no driver passes, refuses a patch the package already holds rather than reversing it.
-  A patch that names a file the package does not hold, or that adds or removes a file, fails.
-  The copy compiles against the archives of the package's dependencies that the graph already holds, so a run compiles the mutated package alone, not the binary the driver links.
+  Use `additional_libraries` when the patch mutates more than one library, as `resend-mcp-call-executor` does.
+  The rule applies the patch once to the libraries' sources and embedded files with `patch --batch --forward --fuzz=0 --no-backup-if-mismatch -p1`.
+  `--fuzz=0` requires the patch context to match; `--forward` refuses a patch the sources already hold rather than reversing it.
+  A patch that names a file outside those libraries, or that adds or removes a file, fails.
+  Each copy compiles against its existing dependency archives.
+  This check does not link the binary the driver runs.
 
 A failure names the control: `control <driver>-<control>: ... does not apply`, or the compiler's error in the build of `control_<driver>_<control>`.
 
 ## Run tests
 
-A `go_control_run_test` of [`bazel/controls.bzl`](../../../bazel/controls.bzl) goes further: it links the patched library, or the patched sources of a `go_test` it names as its library (one that sets `control_sources = True`), into a test and that test's data binaries, runs the test, and passes only when the run fails and prints each of the control's message lines.
-Analysis refuses one whose tags, services or env differ from the test it runs; the end-to-end run tests also take their test's size and deadline (`E2E_SIZE`, `E2E_DEADLINE`).
-`//scripts:e2e_control_runs` holds every patch under `packages/daemon/internal/agentsession/e2e/controls/` to such a test: it fails for a patch with only an apply or compile test, and it fails unless it refuses a planted patch that no test runs.
+A `go_control_run_test` of [`bazel/controls.bzl`](../../../bazel/controls.bzl) links patched sources into a test and its data binaries.
+It passes only if the named test runs, fails, and prints every expected diagnostic.
+The target must mirror the clean test's services, environment, and placement.
+
+`//scripts:e2e_control_runs` requires a runtime target for each single-library harness patch under `packages/daemon/internal/agentsession/e2e/controls/`.
+Its planted control verifies that an unregistered patch is refused.
+`//scripts:e2e_paired_control_patches` covers the two executor-resend patches at compile time.
+Run them together with `bash packages/daemon/internal/agentsession/e2e/controls.sh driver-resends-mcp-executor`: the driver must attempt the resend and the executor must accept it before the real server can receive two requests.
+`//scripts:e2e_control_patches` checks the sendable-input controls; `//scripts:simulation_control_patches` checks the simulator controls.
+These inventories count patches actually applied by the named targets, not patches merely included as data.
+`//scripts:simulation_control_runs` requires a run target for each single-library simulator patch under `packages/daemon/internal/agentsession/sim/controls/`.
+`resend-mcp-call-executor` mutates both the driver and the executor, so `sim:paired_control_patches` holds it outside that inventory: its compile test covers both libraries, and `sim/controls/run.sh resend-mcp-call-executor` runs it.
 
 A control of a data file compiles nothing again.
 Any other control compiles and links again its test, and each Go command that the test's `data` holds, also a command that the patch does not touch.
@@ -53,6 +64,13 @@ A control that reaches its library through that module fails: with `the test pas
 | | `remove-issue` | `//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue` |
 | | `accept-dependency-cycle`, `access-bypass`, `drop-removal-notice`, `management-fence`, `parent-approval` | `//packages/envoy/internal/dispatch/api:control_composed_workflows_*` |
 | | `live-manager` | `//packages/envoy/internal/dispatch/workflowstore:control_composed_workflows_live_manager` |
+| [`sim/controls/run.sh`](../../../packages/daemon/internal/agentsession/sim/doc.go) | `ack-before-commit` | `//packages/daemon/internal/agentsession/gateway:control_simulation_ack_before_commit` |
+| | `fence-without-epoch` | `//packages/daemon/internal/agentsession/sessionlog:control_simulation_fence_without_epoch` |
+| | `executor-sends-before-start`, `start-without-fenced-write` | `//packages/daemon/internal/agentsession/executor:control_simulation_*` |
+| | `act-before-saving`, `driver-sends-before-start`, `resend-mcp-call`, `resend-mcp-call-executor`, `rerun-in-doubt` | `//packages/daemon/internal/agentsession/driver:control_simulation_*` |
+| | `result-after-cancel` | `//packages/daemon/internal/core/agentsession:control_simulation_result_after_cancel` |
+| [`harness controls.sh`](../../../packages/daemon/internal/agentsession/e2e/controls.sh) | Single-library harness controls | `//scripts:e2e_control_runs` lists their runtime targets |
+| | Executor resend pair | `//scripts:e2e_paired_control_patches` lists both compile targets; run the pair with `controls.sh driver-resends-mcp-executor` |
 
 ## The controls without a test
 

@@ -59,20 +59,23 @@ type Session interface {
 // narrowed to the parent's, its recursion limit, one less than the parent's, and whether it
 // outlives its parent's close.
 type Child struct {
-	Key      string
-	Agent    string
-	Task     string
-	Tools    []string
-	Depth    int
-	Detached bool
+	Key        string
+	Agent      string
+	Task       string
+	Tools      []string
+	NamedTools bool
+	Depth      int
+	Detached   bool
 }
 
-// Env is the session a driver-side call runs for: the tools it holds, its recursion limit, and the
-// logger that takes what a compiled-in call reports beside its result (nil is slog.Default()).
+// Env is the session a driver-side call runs for: the tools it holds, its recursion limit, each
+// held MCP tool's server selector by model name (MCPAliases), and the logger that takes what a
+// compiled-in call reports beside its result (nil is slog.Default()).
 type Env struct {
-	Tools  []string
-	Depth  int
-	Logger *slog.Logger
+	Tools      []string
+	Depth      int
+	MCPAliases map[string]string
+	Logger     *slog.Logger
 }
 
 const (
@@ -112,11 +115,11 @@ func (r *Registry) RunDriver(ctx context.Context, s Session, env Env, start func
 		if env.Depth <= 0 {
 			return refuse(fmt.Errorf("this session's recursion limit allows no subagent"))
 		}
-		granted, err := Narrow(env.Tools, a.Tools)
+		granted, err := narrow(env.Tools, a.Tools, env.MCPAliases)
 		if err != nil {
 			return refuse(err)
 		}
-		id, err := s.StartChild(ctx, Child{Key: callID, Agent: a.Agent, Task: a.Task, Tools: granted, Depth: env.Depth - 1, Detached: a.Detached}, start)
+		id, err := s.StartChild(ctx, Child{Key: callID, Agent: a.Agent, Task: a.Task, Tools: granted, NamedTools: a.Tools != nil, Depth: env.Depth - 1, Detached: a.Detached}, start)
 		if err != nil {
 			return DriverResult{}, err
 		}

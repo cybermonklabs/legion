@@ -72,6 +72,17 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
 )
 
+# keep
+EXTENSION_CASES = [
+    "driver_ok",
+    "driver_recovery",
+    "hook_refusal",
+    "hook_recovery",
+    "executor_cancel",
+    "executor_restart",
+    "executor_lost_response",
+]
+
 go_test(
     name = "sim_test",
     size = "small",  # keep
@@ -79,6 +90,7 @@ go_test(
         "check_test.go",
         "checkpoint_check_test.go",
         "checkpoint_invariant_test.go",
+        "extensions_test.go",
         "model_test.go",
         "random_test.go",
         "replay_test.go",
@@ -91,7 +103,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored([name for _, _, _, name in SIM_PART_TESTS]),
+        anchored([name for _, _, _, name in SIM_PART_TESTS]) + "|" + anchored(["TestSimulationExtensions"]) + "/" + anchored(EXTENSION_CASES),
     ],  # keep
     deadline = 59,  # keep
     embed = [":sim"],
@@ -102,11 +114,15 @@ go_test(
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/bundle",
         "//packages/daemon/internal/agentsession/driver",
         "//packages/daemon/internal/agentsession/event",
         "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/agentsession/filetool",
         "//packages/daemon/internal/agentsession/gateway",
+        "//packages/daemon/internal/agentsession/hooks",
+        "//packages/daemon/internal/agentsession/mcpclient",
+        "//packages/daemon/internal/agentsession/mcpclient/testserver",
         "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/toolwrap",
         "//packages/daemon/internal/core/agentsession",
@@ -147,6 +163,26 @@ go_test(
     for kind, part, count, test in SIM_PART_TESTS
 ]
 
+# Keep the seven fixed extension witnesses separate from the sampled core replay.
+# keep
+[
+    go_test_part(
+        name = "sim_extension_" + case + "_test",
+        size = "small",
+        of = "sim_test",
+        args = [
+            "-test.run",
+            anchored(["TestSimulationExtensions"]) + "/" + anchored([case]),
+        ],
+        data = QUINT_INPUTS,
+        deadline = 59,
+        services = ["postgres"],
+        shared = True,
+        tools = ["quint"],
+    )
+    for case in EXTENSION_CASES
+]
+
 # keep
 [
     go_control_run_test(
@@ -185,6 +221,34 @@ go_test(
     ]
 ]
 
+# resend-mcp-call-executor mutates the driver and the executor libraries together, which one
+# go_control_run_test cannot link, so it has no run test here.
+# keep
+[
+    go_control_run_test(
+        name = "control_sim_%s_run" % control.replace("-", "_"),
+        size = "small",
+        deadline = 59,
+        filter = "TestSimulationExtensions/%s" % case,
+        library = library,
+        message = message,
+        patch = "controls/%s.patch" % control,
+        services = ["postgres"],
+        tags = SIM_TAGS,
+        test = ":sim_extension_%s_test" % case,
+        test_args = [
+            "-test.run=^TestSimulationExtensions$/^%s$" % case,
+            "-test.v",
+            "-test.count=1",
+        ],
+    )
+    for control, library, case, message in [
+        ("resend-mcp-call", "//packages/daemon/internal/agentsession/driver", "driver_recovery", "NoMCPResend: server received 2 calls"),
+        ("driver-sends-before-start", "//packages/daemon/internal/agentsession/driver", "hook_recovery", "NoSendWithoutStarted: server received 1 calls before the replacement's fenced write"),
+        ("executor-sends-before-start", "//packages/daemon/internal/agentsession/executor", "executor_cancel", "NoSendWithoutStarted: the executor issued 1 requests before its fenced write returned"),
+    ]
+]
+
 # keep
 exports_files(
     glob(["controls/*.patch"]) + ["controls/run.sh"],
@@ -194,8 +258,24 @@ exports_files(
     ],
 )
 
+# resend-mcp-call-executor mutates the driver and the executor together. Its compile test patches
+# both libraries and controls/run.sh runs it, but one go_control_run_test patches one library, so
+# the run inventory does not hold it.
+# keep
+_PAIRED_CONTROL_PATCHES = ["controls/resend-mcp-call-executor.patch"]
+
+# keep
+filegroup(
+    name = "paired_control_patches",
+    srcs = _PAIRED_CONTROL_PATCHES,
+    visibility = ["//scripts:__pkg__"],
+)
+
 filegroup(
     name = "control_patches",
-    srcs = glob(["controls/*.patch"]),
+    srcs = glob(
+        ["controls/*.patch"],
+        exclude = _PAIRED_CONTROL_PATCHES,
+    ),
     visibility = ["//scripts:__pkg__"],
 )

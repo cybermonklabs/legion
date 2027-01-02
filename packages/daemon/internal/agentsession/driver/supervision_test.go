@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/clock/clocktest"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
@@ -223,7 +224,7 @@ func awaitWake(t *testing.T, clk *clocktest.Fake, at time.Time) {
 
 func unitDriver(cfg Config) (*Driver, error) {
 	cfg.Owner = "unit"
-	cfg.Agents = func(string) ([]byte, string, error) { return nil, "", nil }
+	cfg.Agents = func(string) (agentdef.Definition, error) { return agentdef.Definition{}, nil }
 	cfg.Executor = func(context.Context, string) (executor.Commander, error) { return nil, sessionlog.ErrNoExecutor }
 	return New(cfg)
 }

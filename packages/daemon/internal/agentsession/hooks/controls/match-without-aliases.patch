@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/hooks/toolnames.go
++++ b/packages/daemon/internal/agentsession/hooks/toolnames.go
+@@ -62,7 +62,7 @@
+ 	if !ok {
+ 		return []string{tool}
+ 	}
+-	names := append([]string{tool}, t.aliases...)
++	names := []string{tool}
+ 	if t.name != tool {
+ 		names = append(names, t.name)
+ 	}

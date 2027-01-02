@@ -2,6 +2,8 @@ package executor
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"syscall"
 	"testing"
@@ -12,6 +14,26 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+// A run of this test binary with LEGION_TEST_NONDUMPABLE_READY set is runhook_test.go's
+// nondumpable process: it makes itself not dumpable, creates the file the variable names, and
+// exits once its standard input closes. It runs before TestMain resolves the toolwrap binary.
+func init() {
+	ready := os.Getenv("LEGION_TEST_NONDUMPABLE_READY")
+	if ready == "" {
+		return
+	}
+	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if err := os.WriteFile(ready, nil, 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	_, _ = io.Copy(io.Discard, os.Stdin)
+	os.Exit(0)
+}
 
 func TestTheToolRunsOnlyAfterTheGoLine(t *testing.T) {
 	if err := unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0); err != nil {

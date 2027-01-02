@@ -74,6 +74,7 @@ const (
 	FlagUnprivileged   = "-u"
 	ModeNamespace      = "pid-namespace"
 	ModeProbeNamespace = "probe-pid-namespace"
+	ModeInspectScripts = "inspect-scripts"
 )
 
 // KillBound is how long a stop waits for the group to go after its SIGKILL.

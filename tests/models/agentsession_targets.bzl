@@ -15,6 +15,7 @@ _AGENTSESSION_PARTS = {
     "inductive-crash": ["cpu:2"],
     "inductive-log": ["cpu:2"],
     "inductive-start": ["cpu:2"],
+    "inductive-extensions": ["cpu:2"],
     "witness-one": ["cpu:2"],
     "witness-two": ["cpu:2"],
     "witness-three": ["cpu:2"],
@@ -24,7 +25,8 @@ _AGENTSESSION_PARTS = {
     "fault-fence": ["cpu:3"],
     "fault-log": ["cpu:3"],
     "fault-cancel": ["cpu:3"],
-    "fault-starting": ["cpu:2"],
+    "fault-extensions": ["cpu:2"],
+    "fault-executor-mcp": ["cpu:2"],
 }
 
 _CONTROL_SCRIPT = "agentsession/control-run.sh"

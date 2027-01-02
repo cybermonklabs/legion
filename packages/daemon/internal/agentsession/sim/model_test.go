@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/modelreplay"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 )
 
 const (
@@ -24,10 +25,11 @@ type entry struct {
 	Turn                   int64
 	Call, Status           string
 	Epoch, Covers          int64
+	Placement              event.Placement
 }
 
 func (e entry) String() string {
-	return fmt.Sprintf("{%s %s d=%q t=%d c=%q s=%q e=%d cov=%d}", e.Kind, e.Author, e.Delivery, e.Turn, e.Call, e.Status, e.Epoch, e.Covers)
+	return fmt.Sprintf("{%s %s d=%q t=%d c=%q s=%q e=%d cov=%d placement=%q}", e.Kind, e.Author, e.Delivery, e.Turn, e.Call, e.Status, e.Epoch, e.Covers, e.Placement)
 }
 
 type command struct {

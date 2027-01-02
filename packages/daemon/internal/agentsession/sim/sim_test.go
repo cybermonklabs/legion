@@ -30,13 +30,15 @@ func schedulePart(t *testing.T, plans int) (index, count int) {
 	return index, count
 }
 
+// schedulesDir is where internal/core/agentsession/leancopy's TestStepAgreesWithLean reads saved
+// schedules from.
 const schedulesDir = "../../core/agentsession/leancopy/testdata/schedules"
 
 const randomSchedules = 12
 
 func testSimulationQuint(t *testing.T) {
 	db := openDatabase(t, time.Hour)
-	replayQuint(t, db, modelreplay.RunOptions{Main: modelMain, Module: modelModule, Seed: "0x1234", Traces: 200, Samples: 200, Steps: 60})
+	replayQuint(t, db, modelreplay.RunOptions{Main: modelMain, Module: "agentsessionCoreReplay", Seed: "0x1234", Traces: 200, Samples: 200, Steps: 60})
 }
 
 func testSimulationSaved(t *testing.T) {

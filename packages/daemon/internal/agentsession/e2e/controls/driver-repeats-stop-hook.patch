@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/agentsession/driver/hooks.go
++++ b/packages/daemon/internal/agentsession/driver/hooks.go
+@@ -186,9 +186,6 @@
+ 		if err := s.restoreCoveredStop(turn); err != nil {
+ 			return hookPoint{}, nil, err
+ 		}
+-		if first := s.hookHistory.firstStop[turn]; first != 0 && first != ev.Seq {
+-			return hookPoint{}, nil, nil
+-		}
+ 		body, err := event.Decode[event.ModelReply](ev.Body)
+ 		if err != nil {
+ 			return hookPoint{}, nil, err

@@ -10,10 +10,11 @@ import (
 // Input is the body of KindInput. DeliveryID is unique within a session: the log keeps the first
 // input of each and answers a repeat with that input's seq.
 type Input struct {
-	DeliveryID string `json:"delivery_id"`
-	Source     Source `json:"source"`
-	Wake       bool   `json:"wake"`
-	Items      []Item `json:"items"`
+	DeliveryID     string          `json:"delivery_id"`
+	Source         Source          `json:"source"`
+	Wake           bool            `json:"wake"`
+	Items          []Item          `json:"items"`
+	InheritedHooks json.RawMessage `json:"inherited_hooks,omitempty"`
 }
 
 // Source is where an input came from.
@@ -104,12 +105,13 @@ const (
 )
 
 // ToolStarted records a start before the tool runs. Executor authors must name their live
-// registration and the claimed workspace; a driver starting a compiled tool only names the call.
+// registration and the claimed workspace; a driver starting a compiled tool or a driver-side
+// MCP call only names the call.
 type ToolStarted struct {
 	CallID              string `json:"call_id"`
 	ExecutorID          string `json:"executor_id"`
-	PID                 int    `json:"pid"`
-	PGID                int    `json:"pgid"`
+	PID                 int    `json:"pid,omitempty"`
+	PGID                int    `json:"pgid,omitempty"`
 	WorkspaceDir        string `json:"workspace_dir,omitempty"`
 	ExecutorIncarnation string `json:"executor_incarnation,omitempty"`
 	Namespace           bool   `json:"namespace,omitempty"`
@@ -125,6 +127,39 @@ type ToolResult struct {
 	ExitCode  *int           `json:"exit_code,omitempty"`
 	RunNS     int64          `json:"run_ns,omitempty"`
 	Refused   bool           `json:"refused,omitempty"`
+}
+
+type OutputPreview struct {
+	Head, Tail string
+	Omitted    int
+}
+
+// HookRan records a hook's outcome before the driver acts on it.
+type HookRan struct {
+	HookID      string     `json:"hook_id"`
+	Source      HookSource `json:"source"`
+	Event       string     `json:"event"`
+	Matcher     string     `json:"matcher"`
+	CallID      string     `json:"call_id,omitempty"`
+	Turn        int        `json:"turn"`
+	TriggerSeq  int64      `json:"trigger_seq,omitempty"`
+	Subject     string     `json:"subject,omitempty"`
+	Placement   Placement  `json:"placement"`
+	Status      string     `json:"status"`
+	Verdict     string     `json:"verdict"`
+	Reason      string     `json:"reason,omitempty"`
+	Context     string     `json:"context,omitempty"`
+	ExitCode    int        `json:"exit_code"`
+	DurationMS  int64      `json:"duration_ms"`
+	Stdout      string     `json:"stdout"`
+	StderrTail  string     `json:"stderr_tail"`
+	InputSHA256 string     `json:"input_sha256"`
+	Ignored     []string   `json:"ignored,omitempty"`
+}
+
+type HookSource struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
 }
 
 // ResultStatus is how a call ended. StatusNotStarted is the executor's, for a tool that never ran:
@@ -293,31 +328,44 @@ func (c TurnCode) Valid() bool { return slices.Contains(turnCodes, c) }
 // window so a definition or skill file changed mid-window leaves the prompt cache whole. Provider
 // names the provider call that wrote a remote compaction, whose item is the event's Raw.
 type Checkpoint struct {
-	Method            Method           `json:"method"`
-	CoversToSeq       int64            `json:"covers_to_seq"`
-	CoreStateVersion  int              `json:"core_state_version"`
-	CoreState         []byte           `json:"core_state"`
-	WindowHead        *WindowHead      `json:"window_head,omitempty"`
-	WindowItems       []Item           `json:"window_items"`
-	Provider          *ProviderRef     `json:"provider,omitempty"`
-	Attempts          []Attempt        `json:"attempts,omitempty"`
-	Turn              *CheckpointTurn  `json:"turn,omitempty"`
-	Totals            CheckpointTotals `json:"totals"`
-	Usage             Usage            `json:"usage"`
-	HistoryRefusalSeq int64            `json:"history_refusal_seq,omitempty"`
-	ChildEnd          *SessionEnded    `json:"child_end,omitempty"`
+	Method           Method            `json:"method"`
+	CoversToSeq      int64             `json:"covers_to_seq"`
+	CoreStateVersion int               `json:"core_state_version"`
+	CoreState        []byte            `json:"core_state"`
+	WindowHead       *WindowHead       `json:"window_head,omitempty"`
+	Definition       *WindowDefinition `json:"definition,omitempty"`
+	WindowItems      []Item            `json:"window_items"`
+	Provider         *ProviderRef      `json:"provider,omitempty"`
+	// Attempts records the tried methods whose result did not become this checkpoint.
+	Attempts []Attempt `json:"attempts,omitempty"`
+	// Turn is the turn open at CoversToSeq, else the last one that ended, with its served model and
+	// what it spent so far, compaction included.
+	Turn *CheckpointTurn `json:"turn,omitempty"`
+	// Totals are the session's sums up to CoversToSeq.
+	Totals CheckpointTotals `json:"totals"`
+	// Usage is what the method that wrote this checkpoint spent.
+	Usage             Usage         `json:"usage"`
+	HistoryRefusalSeq int64         `json:"history_refusal_seq,omitempty"`
+	ChildEnd          *SessionEnded `json:"child_end,omitempty"`
+}
+
+// WindowDefinition identifies the stored bytes that authorize a deployment window.
+type WindowDefinition struct {
+	Origin string `json:"origin"`
+	Digest string `json:"digest"`
 }
 
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the
 // hex SHA-256 of the JSON of both, which reqctx computes.
 type WindowHead struct {
-	SystemPrompt    string     `json:"system_prompt"`
-	Tools           []ToolSpec `json:"tools"`
-	Models          []string   `json:"models,omitempty"`
-	Compaction      []Method   `json:"compaction,omitempty"`
-	WorkspaceAtOpen bool       `json:"workspace_at_open,omitempty"`
-	WorkspaceTools  []string   `json:"workspace_tools,omitempty"`
-	Digest          string     `json:"digest"`
+	SystemPrompt    string            `json:"system_prompt"`
+	Tools           []ToolSpec        `json:"tools"`
+	Models          []string          `json:"models,omitempty"`
+	Compaction      []Method          `json:"compaction,omitempty"`
+	WorkspaceAtOpen bool              `json:"workspace_at_open,omitempty"`
+	WorkspaceTools  []string          `json:"workspace_tools,omitempty"`
+	Digest          string            `json:"digest"`
+	MCPServers      []MCPServerStatus `json:"mcp_servers,omitempty"`
 }
 
 // ToolSpec is one tool as a model request names it.
@@ -325,6 +373,24 @@ type ToolSpec struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
 	Schema      json.RawMessage `json:"schema"`
+	MCP         *MCPTool        `json:"mcp,omitempty"`
+}
+
+// MCPTool retains the server's original names without putting its credentials in a checkpoint.
+type MCPTool struct {
+	Server    string    `json:"server"`
+	Tool      string    `json:"tool"`
+	Placement Placement `json:"placement"`
+	Source    string    `json:"source"`
+}
+
+type MCPServerStatus struct {
+	Server    string    `json:"server"`
+	Placement Placement `json:"placement"`
+	Protocol  string    `json:"protocol,omitempty"`
+	Status    string    `json:"status"`
+	Error     string    `json:"error,omitempty"`
+	Omitted   []string  `json:"omitted,omitempty"`
 }
 
 // CheckpointTurn is a checkpoint's turn: its number, the model that served it and what it spent.
@@ -359,8 +425,8 @@ type ProviderRef struct {
 	Betas       []string `json:"betas"`
 }
 
-// Method is how a checkpoint was written: MethodOpen once at a session's start (covering seq 0),
-// else the compaction method that wrote it.
+// Method is how a checkpoint was written: MethodOpen opens a session's first window or
+// records its first usable definition without changing coverage; others are compaction methods.
 type Method string
 
 const (

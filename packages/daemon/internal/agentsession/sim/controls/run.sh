@@ -7,22 +7,30 @@ root=$(cd "$here/../../../../../.." && pwd)
 patch_file=$here/$control.patch
 
 case $control in
-ack-before-commit) kind=quint part=0 witness='trace_0\.itf\.json' want='answered before the model acknowledged' ;;
-fence-without-epoch) kind=quint part=0 witness='trace_0\.itf\.json' want='want ErrFenced' ;;
-start-without-fenced-write) kind=quint part=10 witness='witness_settleLostRun\.itf\.json' want='returned before its tool_started held' ;;
+# The core model chooses different traces when its action set changes. Search the
+# whole sampled archive for the named failure instead of tying the fault to a trace
+# index or to the part that holds a trace.
+ack-before-commit) kind=quint part=0 witness='trace_[0-9]+\.itf\.json' want='answered before the model acknowledged' ;;
+fence-without-epoch) kind=quint part=0 witness='trace_[0-9]+\.itf\.json' want='want ErrFenced' ;;
+start-without-fenced-write) kind=quint part=0 witness='witness_settleLostRun\.itf\.json' want='returned before its tool_started held' ;;
 act-before-saving) kind=saved part=0 witness=kill-during-tool want='SavedBeforeActed:' ;;
 rerun-in-doubt) kind=saved part=0 witness=lost-record want='NoSecondStart:' ;;
 result-after-cancel) kind=saved part=3 witness=cancel-running want='CancelEndsTurn:' ;;
+resend-mcp-call) kind=extensions part=0 witness=driver_recovery want='NoMCPResend: server received 2 calls' ;;
+resend-mcp-call-executor) kind=extensions part=0 witness=executor_restart want='NoMCPResend: the executor holds a new record of the call after recovery' ;;
+driver-sends-before-start) kind=extensions part=0 witness=hook_recovery want="NoSendWithoutStarted: server received 1 calls before the replacement's fenced write" ;;
+executor-sends-before-start) kind=extensions part=0 witness=executor_cancel want='NoSendWithoutStarted: the executor issued 1 requests before its fenced write returned' ;;
 *)
   echo "control $control: no such control" >&2
   exit 2
   ;;
 esac
 case $kind in
-quint) parts=24; limit=30m ;;
+quint) parts=1; limit=30m ;;
 saved) parts=4; limit=50s ;;
+extensions) parts=1; limit=50s ;;
 esac
-if [ -n "${LEGION_TEST_SIM_TRACES:-}" ]; then limit=50s; fi
+if [ "$kind" = quint ] && [ -n "${LEGION_TEST_SIM_TRACES:-}" ]; then limit=5m; fi
 run="^TestSimulation$/^$kind$/^$witness$"
 
 if [ -z "${LEGION_TEST_PG_DSN:-}" ]; then
@@ -31,6 +39,10 @@ if [ -z "${LEGION_TEST_PG_DSN:-}" ]; then
 fi
 if [ "$kind" = quint ] && [ -z "${LEGION_TEST_SIM_TRACES:-}" ] && ! command -v quint >/dev/null; then
   echo "control $control: set LEGION_TEST_SIM_TRACES or put the pinned Quint on PATH" >&2
+  exit 2
+fi
+if [ "$kind" = extensions ] && ! command -v quint >/dev/null; then
+  echo "control $control: put the pinned Quint on PATH" >&2
   exit 2
 fi
 

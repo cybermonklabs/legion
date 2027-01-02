@@ -8,7 +8,7 @@ archive=$4
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 mkdir "$scratch/random" "$scratch/lease" "$scratch/toolwrap"
-bounds=(--main=agentsession --n-traces=200 --max-samples=200 --max-steps=60)
+bounds=(--main=agentsessionCoreReplay --n-traces=200 --max-samples=200 --max-steps=60)
 sample() {
     "$quint" run "$model" "${bounds[@]}" --seed="$1" --mbt \
         --out-itf="$2/trace_{seq}.itf.json" --n-threads=1 --backend=rust --verbosity=0

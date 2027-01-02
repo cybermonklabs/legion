@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/hooks/parse.go
++++ b/packages/daemon/internal/agentsession/hooks/parse.go
+@@ -149,7 +149,7 @@
+ 	fail := func(status, detail string) Decision {
+ 		d.Status = status
+ 		if ev == PostToolUse && s.BlockOnFailure {
+-			d.Context = "failed: " + detail
++			d.Context = ""
+ 		}
+ 		return d
+ 	}

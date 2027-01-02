@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/mcpclient"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
@@ -21,6 +22,7 @@ type Commander interface {
 	Run(ctx context.Context, r Run) error
 	Kill(ctx context.Context, k Kill) error
 	Reconcile(ctx context.Context, r Reconcile) (Reconciliation, error)
+	ListTools(context.Context, ListTools) ([]mcpclient.ServerTools, error)
 }
 
 var (
@@ -46,6 +48,7 @@ const (
 	codeUnauthorized  = "unauthorized"
 	codeRecordDirLost = "record_dir_lost"
 	codeNotStarted    = "not_started"
+	codeWorkspace     = "workspace"
 )
 
 type failure struct {
@@ -53,7 +56,7 @@ type failure struct {
 	Error string `json:"error"`
 }
 
-// Handler serves c over HTTP: POST /run, /kill and /reconcile, each taking its command as JSON and
+// Handler serves executor commands over HTTP, each taking its command as JSON and
 // each refused with 401 unless it carries `Authorization: Bearer <token>`. A Run whose call's turn
 // was cancelled answers 410; any other refusal answers 409; each carries the code a Client reads.
 // If a call's record is gone but its start or result is in the log, the refusal carries the log's
@@ -66,7 +69,9 @@ func Handler(c Commander, token string) (http.Handler, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /run", serve(func(ctx context.Context, r Run) (any, error) { return nil, c.Run(ctx, r) }))
 	mux.HandleFunc("POST /kill", serve(func(ctx context.Context, k Kill) (any, error) { return nil, c.Kill(ctx, k) }))
+	mux.HandleFunc("POST /list-tools", serve(func(ctx context.Context, l ListTools) (any, error) { return c.ListTools(ctx, l) }))
 	mux.HandleFunc("POST /reconcile", serve(func(ctx context.Context, r Reconcile) (any, error) { return c.Reconcile(ctx, r) }))
+	registerHookRoute(mux, c)
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		bearer, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
 		got := sha256.Sum256([]byte(bearer))
@@ -110,6 +115,8 @@ func serve[T any](do func(context.Context, T) (any, error)) http.HandlerFunc {
 			f.Code = codeRecordDirLost
 		case errors.Is(err, ErrNotStarted):
 			f.Code = codeNotStarted
+		case errors.Is(err, ErrWorkspace):
+			f.Code = codeWorkspace
 		}
 		f.Error = err.Error()
 		status := http.StatusInternalServerError
@@ -208,6 +215,8 @@ func (c *Client) call(ctx context.Context, path string, cmd, out any) error {
 		return fmt.Errorf("%w: %s", ErrRecordDirLost, f.Error)
 	case codeNotStarted:
 		return fmt.Errorf("%w: %s", ErrNotStarted, f.Error)
+	case codeWorkspace:
+		return fmt.Errorf("%w: %s", ErrWorkspace, f.Error)
 	case codeUnauthorized:
 		return fmt.Errorf("%w (%s)", ErrUnauthorized, path)
 	}

@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/agentsession/bundle/bundle.go
++++ b/packages/daemon/internal/agentsession/bundle/bundle.go
+@@ -90,7 +90,6 @@
+ 			"agents", "hooks", "mcpServers", "lspServers", "outputStyles", "workflows",
+ 			"experimental", "themes", "monitors", "modules":
+ 		default:
+-			problem.add(manifestPath+"."+key, "unknown manifest key")
+ 		}
+ 	}
+ 	if !filepath.IsLocal(m.Name) || filepath.Base(m.Name) != m.Name || m.Name == "." || strings.Contains(m.Name, ":") {

@@ -1,0 +1,15 @@
+--- a/packages/daemon/internal/agentsession/mcpclient/manager.go
++++ b/packages/daemon/internal/agentsession/mcpclient/manager.go
+@@ -29,5 +29,4 @@
+ 
+ 	"github.com/sjawhar/legion/daemon/internal/agentsession/hooks"
+-	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
+ 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+ )
+@@ -642,5 +641,5 @@
+ 	p := &process{cmd: cmd, stdin: stdinW, stdout: stdoutR, stderr: &tailWriter{max: 4096}, exited: make(chan struct{}), pending: &pendingCalls{}}
+ 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdinR, stdoutW, p.stderr
+-	err = toolwrap.StartWithoutAmbient(cmd)
++	err = cmd.Start()
+ 	_ = stdinR.Close()
+ 	_ = stdoutW.Close()

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/bundle"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -26,7 +27,9 @@ type harnessConfig struct {
 	Renew           time.Duration        `yaml:"renew"`
 	Stop            time.Duration        `yaml:"stop"`
 	Driver          struct {
+		// Hook requests use their own deadline.
 		ExecutorCallTimeout time.Duration `yaml:"executor_call_timeout"`
+		ToolUser            string        `yaml:"tool_user"`
 	} `yaml:"driver"`
 	ToolEnv              map[string]string `yaml:"tool_env"`
 	ToolSecretEnv        []string          `yaml:"tool_secret_env"`
@@ -57,7 +60,7 @@ type harnessConfig struct {
 		Callers    []harnessCaller `yaml:"callers"`
 		ExecutorID string          `yaml:"executor_id"`
 	} `yaml:"gateway"`
-	Extensions yaml.Node `yaml:"extensions"`
+	Extensions bundle.Config `yaml:"extensions"`
 }
 
 type harnessCaller struct {
@@ -65,7 +68,7 @@ type harnessCaller struct {
 	TokenFile string `yaml:"token_file"`
 }
 
-func registerHarnessConfig(cmd *cobra.Command, models **agentdef.ModelTable, gateway *harnessFlags) {
+func registerHarnessConfig(cmd *cobra.Command, routes *routeFlags, gateway *harnessFlags) {
 	var path string
 	cmd.Flags().StringVar(&path, "config", "", "the harness's configuration file (keys under harness:); a flag given here wins over the file")
 	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
@@ -76,14 +79,26 @@ func registerHarnessConfig(cmd *cobra.Command, models **agentdef.ModelTable, gat
 		if err != nil {
 			return err
 		}
-		if models != nil && cfg.Models != nil {
-			*models = cfg.Models
+		if routes != nil {
+			routes.models = cfg.Models
+			routes.extensions = cfg.Extensions
+			if cmd.Name() == "driver" && !cmd.Flags().Changed("tool-user") {
+				routes.toolUserSetting = "harness.driver.tool_user"
+			}
+		}
+		if gateway != nil {
+			gateway.bundleConfigPath = cfg.Extensions.Path
+			gateway.bundleDirs = cfg.Extensions.Bundles
 		}
 		return applyHarnessConfig(cmd, cfg, gateway)
 	}
 }
 
 func loadHarnessConfig(path string) (harnessConfig, error) {
+	path, err := bundle.CheckSource(path, "")
+	if err != nil {
+		return harnessConfig{}, fmt.Errorf("--config: %w", err)
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return harnessConfig{}, fmt.Errorf("--config: %w", err)
@@ -112,12 +127,17 @@ func loadHarnessConfig(path string) (harnessConfig, error) {
 		}
 		*bound.value = &limit
 	}
+	file.Harness.Extensions.Path = path
 	return file.Harness, nil
 }
 
 func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessFlags) error {
 	if gateway != nil && !cmd.Flags().Changed("caller") {
 		gateway.callers = cfg.Gateway.Callers
+	}
+	toolUser := cfg.Executor.ToolUser
+	if cmd.Name() == "driver" {
+		toolUser = cfg.Driver.ToolUser
 	}
 	values := []struct {
 		flag   string
@@ -141,7 +161,7 @@ func applyHarnessConfig(cmd *cobra.Command, cfg harnessConfig, gateway *harnessF
 		{"record-dir", cfgString(cfg.RecordDir)},
 		{"output-dir", cfgString(cfg.OutputDir)},
 		{"workdir", cfgString(cfg.Executor.Workdir)},
-		{"tool-user", cfgString(cfg.Executor.ToolUser)},
+		{"tool-user", cfgString(toolUser)},
 		{"toolwrap", cfgString(cfg.Toolwrap)},
 		{"executor-listen", cfgString(cfg.Executor.Listen)},
 		{"executor-url", cfgString(cfg.Executor.URL)},

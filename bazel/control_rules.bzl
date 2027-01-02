@@ -19,35 +19,42 @@ ControlPatchInfo = provider(
 )
 
 def _go_control_test_impl(ctx):
-    info = ctx.attr.library[GoInfo]
+    libraries = [ctx.attr.library] + ctx.attr.additional_libraries
     control = ctx.file.patch.basename.removesuffix(".patch")
     source_repo = ctx.attr.library.label.repo_name if ctx.attr.historical_source else ""
     if ctx.attr.historical_source and not source_repo:
         fail("%s: historical_source requires an external library" % ctx.label)
-    patched = apply_control(ctx, ctx.file.patch, info.srcs + info.embedsrcs, source_repo = source_repo)
-    fields = {name: getattr(info, name) for name in dir(info) if name not in ("to_json", "to_proto")}
-    fields.update(
-        label = ctx.label,
-        name = ctx.label.name,
-        srcs = [patched[f] for f in info.srcs],
-        embedsrcs = [patched[f] for f in info.embedsrcs],
-        cover = depset(),
-    )
-    go = go_context(ctx, importpath = info.importpath, importmap = info.importmap)
-    archive = go.archive(go, GoInfo(**fields))
+    if ctx.attr.historical_source and ctx.attr.additional_libraries:
+        fail("%s: historical_source takes one library and no additional_libraries" % ctx.label)
+    files = depset([f for lib in libraries for f in lib[GoInfo].srcs + lib[GoInfo].embedsrcs]).to_list()
+    patched = apply_control(ctx, ctx.file.patch, files, source_repo = source_repo)
+    archives = []
+    for i, lib in enumerate(libraries):
+        info = lib[GoInfo]
+        fields = {name: getattr(info, name) for name in dir(info) if name not in ("to_json", "to_proto")}
+        fields.update(
+            label = ctx.label,
+            name = "%s_%d" % (ctx.label.name, i) if i else ctx.label.name,
+            srcs = [patched[f] for f in info.srcs],
+            embedsrcs = [patched[f] for f in info.embedsrcs],
+            cover = depset(),
+        )
+        go = go_context(ctx, importpath = info.importpath, importmap = info.importmap)
+        archives.append(go.archive(go, GoInfo(**fields)).data.file)
     script = ctx.actions.declare_file(ctx.label.name + ".sh")
     ctx.actions.write(
         script,
-        "#!/usr/bin/env bash\necho %s\n" % _quote("control %s: %s applies to %s and the mutant compiles" % (control, ctx.file.patch.short_path, ctx.attr.library.label)),
+        "#!/usr/bin/env bash\necho %s\n" % _quote("control %s: %s applies to %s and the mutant compiles" % (control, ctx.file.patch.short_path, ", ".join([str(lib.label) for lib in libraries]))),
         is_executable = True,
     )
-    runfiles = ctx.runfiles(files = [archive.data.file, ctx.file.patch] + ctx.files.driver + ctx.files.data)
+    runfiles = ctx.runfiles(files = archives + [ctx.file.patch] + ctx.files.driver + ctx.files.data)
     return [DefaultInfo(executable = script, runfiles = runfiles), ControlPatchInfo(patch = ctx.file.patch)]
 
 _go_control_test = go_rule(
     _go_control_test_impl,
     attrs = {
         "library": attr.label(mandatory = True, providers = [GoInfo], doc = "The go_library the patch mutates."),
+        "additional_libraries": attr.label_list(providers = [GoInfo], doc = "Other Go packages the same patch also mutates."),
         "historical_source": attr.bool(doc = "Apply the control at its paths inside the external library's pinned historical source."),
         "patch": attr.label(
             mandatory = True,
@@ -66,7 +73,7 @@ _go_control_test = go_rule(
         "_go_context_data": attr.label(default = Label("@rules_go//:go_context_data")),
     },
     test = True,
-    doc = "A control patch applied to a copy of the Go package it mutates, and the copy compiled.",
+    doc = "A control patch applied to a copy of each Go package it mutates, and each copy compiled.",
 )
 
 def _data_control_test_impl(ctx):
