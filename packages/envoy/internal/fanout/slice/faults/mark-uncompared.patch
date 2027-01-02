@@ -16,4 +16,4 @@ diff --git a/packages/envoy/internal/fanout/slice/compare.go b/packages/envoy/in
 -	}
  	for _, list := range s.Lists {
  		if list.Entry.StoredAt > 0 {
- 			addAbove(readMessage{Known: look.Known{LogID: id, Seq: list.ownSeq(), StoredAt: list.Entry.StoredAt, Write: list.Entry.WriteID}})
+ 			addAbove(readMessage{Known: look.Known{LogID: id, Seq: list.Entry.Seq, StoredAt: list.Entry.StoredAt, Write: list.Entry.WriteID}})
