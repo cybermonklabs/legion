@@ -1,0 +1,29 @@
+import subprocess, re, sys, os
+dsn = re.sub(r'(://[^/]*)/[^?]*', r'\1/talks_perf', os.environ['LEGION_TEST_PG_DSN'])
+marks = """with marks as materialized (select coalesce(m.session_id, c.session_id) session_id, greatest(m.read_through, c.cleared_before) at
+ from (select session_id, read_through from user_agent_read where login='alice') m full join (select session_id, cleared_before from user_agent_state where login='alice') c on c.session_id=m.session_id)"""
+mine = "c.direct_session_id is not null and c.reply_to is null and c.author->>'kind'='user' and lower(c.author->>'id')='alice'"
+notin = "and not exists (select 1 from user_agent_reply_read l where l.login='alice' and l.reply_id = {r})"
+conv = ", conversation_marks as materialized (select thread_id, read_through, dismissed_at from user_threads where login='alice' and agent_session_id is not null)"
+facts = """ join lateral (with thread as (select w.id, w.author, w.created_at, w.body from comments w where w.reply_to = r.root_id),
+ root as (select body, direct_session_id session_id from comments where id = r.root_id), mark as (select {mark} at),
+ replies as (select t.id, t.created_at, t.body, t.created_at > (select at from mark) """ + notin.format(r='t.id') + """ unread from thread t where t.author->>'kind'='session')
+ select (select session_id from root) session_id, (select max(created_at) from replies) replied_at, (select count(*) from replies where unread) unread_count, n.id, n.body from (select id, body, created_at from replies order by created_at desc, id desc limit 1) n) agent on true"""
+am = "(select at from marks where marks.session_id = {s})"
+q = {}
+q['unread roots', 'old'] = marks + ", dismissed_roots as materialized (select comment_id from user_agent_comment_thread_dismissed where login='alice'), roots as (select c.id root_id from comments c cross join lateral (select coalesce(" + am.format(s='c.direct_session_id') + ",'-infinity') at) mark where " + mine + " and not c.id in (select comment_id from dismissed_roots) and exists (select 1 from comments t where t.reply_to=c.id and t.author->>'kind'='session' and t.created_at > mark.at " + notin.format(r='t.id') + ")) select count(*), sum(unread_count) from roots r" + facts.format(mark="coalesce(" + am.format(s='(select session_id from root)') + ",'-infinity')")
+q['unread roots', 'new'] = marks + conv + ", roots as (select c.id root_id, held.read_through from comments c left join conversation_marks held on held.thread_id = c.id cross join lateral (select coalesce(greatest(" + am.format(s='c.direct_session_id') + ", held.read_through),'-infinity') at) mark where " + mine + " and held.dismissed_at is null and exists (select 1 from comments t where t.reply_to=c.id and t.author->>'kind'='session' and t.created_at > mark.at " + notin.format(r='t.id') + ")) select count(*), sum(unread_count) from roots r" + facts.format(mark="coalesce(greatest(" + am.format(s='(select session_id from root)') + ", r.read_through),'-infinity')")
+q['inbox roots', 'old'] = marks + ", dismissed_roots as materialized (select comment_id from user_agent_comment_thread_dismissed where login='alice'), roots as (select c.id root_id from comments c where " + mine + " and not c.id in (select comment_id from dismissed_roots)) select count(*), sum(unread_count) from roots r" + facts.format(mark="coalesce(" + am.format(s='(select session_id from root)') + ",'-infinity')")
+q['inbox roots', 'new'] = marks + conv + ", roots as (select c.id root_id, held.read_through from comments c left join conversation_marks held on held.thread_id = c.id where " + mine + " and held.dismissed_at is null) select count(*), sum(unread_count) from roots r" + facts.format(mark="coalesce(greatest(" + am.format(s='(select session_id from root)') + ", r.read_through),'-infinity')")
+state = marks + "{conv}, direct_roots as (select c.id root_id, c.direct_session_id session_id from comments c where " + mine + "), direct_thread as (select c.id, c.author, c.created_at, direct_roots.* from comments c join direct_roots on c.reply_to = direct_roots.root_id) select session_id, count(*) from (select t.session_id from direct_thread t left join marks on marks.session_id=t.session_id {join} where t.author->>'kind'='session' and t.created_at > coalesce({at},'-infinity') " + notin.format(r='t.id') + ") u group by 1"
+q['agent state', 'old'] = state.format(conv='', join='', at='marks.at')
+q['agent state', 'new'] = state.format(conv=conv, join='left join conversation_marks held on held.thread_id = t.root_id', at='greatest(marks.at, held.read_through)')
+head = "select count(*), sum(unread_count) from roots r" + facts
+q['dismissed page', 'old'] = marks + ", roots as (select comment_id root_id, dismissed_at from user_agent_comment_thread_dismissed where login='alice' order by dismissed_at desc, comment_id desc limit 51) " + head.format(mark="coalesce(" + am.format(s='(select session_id from root)') + ",'-infinity')")
+q['dismissed page', 'new'] = marks + ", roots as (select thread_id root_id, dismissed_at, read_through from user_threads where login='alice' and agent_session_id is not null and dismissed_at is not null order by dismissed_at desc, thread_id desc limit 51) " + head.format(mark="coalesce(greatest(" + am.format(s='(select session_id from root)') + ", r.read_through),'-infinity')")
+for k, s in q.items():
+    sql = "select md5(string_agg(x::text, ',' order by x::text)) from (" + s + ") x;\n" + ("explain (analyze, timing off, summary on) " + s + ";\n") * 4
+    out = subprocess.run(['psql', dsn, '-XAtq'], input=sql, capture_output=True, text=True)
+    if out.stderr: print(k, out.stderr[:400]); continue
+    print('%-16s %s answer %s  ms %s' % (k[0], k[1], out.stdout.split('\n')[0][:8], re.findall(r'Execution Time: ([\d.]+)', out.stdout)))
+    if '-v' in sys.argv and k[1] == 'new': print(out.stdout.split('Execution Time')[1][:2500])
