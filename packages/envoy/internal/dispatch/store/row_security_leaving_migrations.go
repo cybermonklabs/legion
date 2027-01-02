@@ -55,7 +55,7 @@ func leavingMigrations() ([]RowSecurityMigration, error) {
 
 // RowSecurityLeavingSQL renders the migration with which the tables that name it in Leaving leave the key fill.
 func RowSecurityLeavingSQL(migration string) (string, error) {
-	earlier, later := contentLeftThrough(RowSecurityClasses, migration), contentLeftThrough(RowSecurityClasses, migration)
+	earlier, later := leavingClasses(migration), leavingClasses(migration)
 	var leaving, ends []string
 	for _, name := range slices.Sorted(maps.Keys(later)) {
 		if table := earlier[name]; table.Leaving == migration {

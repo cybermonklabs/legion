@@ -17,10 +17,11 @@ const keptDeliveryForwardsKeysHead = `-- 20270102123008_kept_delivery_forwards_k
 --
 -- The stamp of the table comes first, because it locks no table. A comment and a message pass their keys on to the table
 -- from 20270102123009_kept_delivery_forwards_passes, since 20270101125500_insert_pass,
--- 20270101140020_direct_post_stamps and 20270102002800_comment_act_tables, files that main holds, write their functions
--- again without it. The rest locks kept_delivery_forwards alone, which the outbox writes when it reads a forward
--- notice, so the outbox waits no longer than the lock_timeout. It ends with the table's row security, which
--- 20261229080407_content_policy_other, a file that main holds, does not give it.
+-- 20270101140020_direct_post_stamps, 20270102002800_comment_act_tables and
+-- 20270102034217_thread_follows_leave_the_key_fill, files that main holds, write their functions again without it. The
+-- rest locks kept_delivery_forwards alone, which the outbox writes when it reads a forward notice, so the outbox waits no
+-- longer than the lock_timeout. It ends with the table's row security, which 20261229080407_content_policy_other, a file
+-- that main holds, does not give it.
 set local lock_timeout = '500ms';
 `
 
@@ -28,14 +29,15 @@ const keptForwardsPassesMigration = "20270102123009_kept_delivery_forwards_passe
 
 const keptForwardsPassesHead = `-- 20270102123009_kept_delivery_forwards_passes.up.sql: a comment and a message pass their keys on to their rows of
 -- kept_delivery_forwards, which files that main holds leave out of their functions: 20270101125500_insert_pass out of
--- both, and 20270101140020_direct_post_stamps and 20270102002800_comment_act_tables out of the comment's. A row of the
--- table is written after its post, so an insert passes nothing on to it, and an update of the post passes the keys on.
+-- both, and 20270101140020_direct_post_stamps, 20270102002800_comment_act_tables and
+-- 20270102034217_thread_follows_leave_the_key_fill out of the comment's. A row of the table is written after its post,
+-- so an insert passes nothing on to it, and an update of the post passes the keys on.
 -- This changes the text of two functions. It changes no trigger, and it locks no table.
 `
 
 const keptForwardsPassesDownHead = `-- Writes the functions by which a comment and a message pass their keys on as files that main holds made them, without
--- kept_delivery_forwards: the comment's as 20270102002800_comment_act_tables made it, and the message's as
--- 20270101125500_insert_pass made it.
+-- kept_delivery_forwards: the comment's as 20270102034217_thread_follows_leave_the_key_fill made it, and the message's
+-- as 20270101125500_insert_pass made it.
 `
 
 const keptDeliveryForwardsIndex = `-- A changed post must find its forwards without scanning the forwards of other posts. The table is new in this release,
@@ -80,6 +82,14 @@ func RowSecurityKeptForwardsSQL() (string, error) {
 
 func beforeKeptForwards(classes RowSecurityList) RowSecurityList {
 	classes[keptDeliveryForwards] = RowSecurityTable{Class: RowSecurityOpen}
+	return classes
+}
+
+func leavingClasses(migration string) RowSecurityList {
+	classes := contentLeftThrough(RowSecurityClasses, migration)
+	if migration < keptForwardsPassesMigration {
+		return beforeKeptForwards(classes)
+	}
 	return classes
 }
 

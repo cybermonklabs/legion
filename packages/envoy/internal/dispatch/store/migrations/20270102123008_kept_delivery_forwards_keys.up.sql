@@ -7,10 +7,11 @@
 --
 -- The stamp of the table comes first, because it locks no table. A comment and a message pass their keys on to the table
 -- from 20270102123009_kept_delivery_forwards_passes, since 20270101125500_insert_pass,
--- 20270101140020_direct_post_stamps and 20270102002800_comment_act_tables, files that main holds, write their functions
--- again without it. The rest locks kept_delivery_forwards alone, which the outbox writes when it reads a forward
--- notice, so the outbox waits no longer than the lock_timeout. It ends with the table's row security, which
--- 20261229080407_content_policy_other, a file that main holds, does not give it.
+-- 20270101140020_direct_post_stamps, 20270102002800_comment_act_tables and
+-- 20270102034217_thread_follows_leave_the_key_fill, files that main holds, write their functions again without it. The
+-- rest locks kept_delivery_forwards alone, which the outbox writes when it reads a forward notice, so the outbox waits no
+-- longer than the lock_timeout. It ends with the table's row security, which 20261229080407_content_policy_other, a file
+-- that main holds, does not give it.
 set local lock_timeout = '500ms';
 create or replace function public.kept_delivery_forwards_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$

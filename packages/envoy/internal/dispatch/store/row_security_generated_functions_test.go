@@ -316,7 +316,6 @@ func generatedStatements(t *testing.T) []string {
 		},
 		RowSecurityMilestoneEventsSQL,
 		RowSecurityCommentActTablesSQL,
-		RowSecurityKeptForwardsPassesSQL,
 	} {
 		text, err := render()
 		if err != nil {
@@ -331,6 +330,11 @@ func generatedStatements(t *testing.T) []string {
 	for _, migration := range leaving {
 		texts = append(texts, migration.Up)
 	}
+	passes, err := RowSecurityKeptForwardsPassesSQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts = append(texts, passes)
 	var statements []string
 	for _, text := range texts {
 		statements = append(statements, statedFunctions(t, text)...)
