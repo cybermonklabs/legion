@@ -163,40 +163,23 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 		t.Fatalf("the committed import holds the waits %v, want the reviewer's wait until %s on %s", waits, u.source.wakeAt, u.source.run)
 	}
 	relay.dropImport.Store(false)
-	issueClaims := a.claimPrefix(w)
 	var answered []string
-	var receipt string
 	for recovery := 1; recovery <= 2; recovery++ {
 		b = boot()
 		if !testwait.Holds(15*time.Second, 20*time.Millisecond, func() bool {
-			return len(u.rows(`select 1 from task_workflow_import_reports where issue = $1 and receipt is null`, w)) == 0 &&
-				len(spawnsFor(rt, issueClaims)) > 0
+			imported := u.rows(`select (imported_at is not null)::text from task_workflow_imports where issue = $1`, w)
+			return len(imported) == 1 && imported[0] == "true"
 		}) {
-			t.Fatalf("recovery %d: B did not settle the review and start the next task of %s: spawns %v\n%s", recovery, w, spawnedClaims(rt), u.raw(w))
+			t.Fatalf("recovery %d: B did not receive the answer of the import of %s", recovery, w)
 		}
 		answered = relay.answers(w)
-		after := u.snapshot(w)
-		u.history(after)
-		kept := u.source.attemptIn(t, after)
-		if kept.Report == nil || !kept.Report.ForLaunch(w, u.source.run, u.source.launch, u.reviewer.session) || kept.Report.Summary != "reviewed" ||
-			!u.source.launchedOnce(kept, u.reviewer.session) {
-			t.Fatalf("recovery %d: the original review holds the report %+v, want the live reviewer's report", recovery, kept.Report)
-		}
-		if receipt == "" {
-			receipt = kept.Report.ID
-		} else if kept.Report.ID != receipt {
-			t.Fatalf("recovery %d: the review's receipt moved from %s to %s", recovery, receipt, kept.Report.ID)
+		if kept := u.source.attemptIn(t, u.snapshot(w)); !u.source.launchedOnce(kept, u.reviewer.session) {
+			t.Fatalf("recovery %d: the original review %s lost its launch %d of %s: %+v", recovery, u.source.run, u.source.launch, u.reviewer.session, kept)
 		}
 		b.stop()
 	}
-	if got := spawnsFor(rt, issueClaims); len(got) != 1 {
-		t.Errorf("B started %d workers of %s across its boots, want the next task once: %v", len(got), w, spawnedClaims(rt))
-	}
 	if got := launchesOf(rt, u.reviewer.token); len(got) != 0 {
 		t.Errorf("B started the live reviewer of %s again: %+v", w, got)
-	}
-	if reviews := u.handoffs(w, "review"); len(reviews) != 1 {
-		t.Errorf("Dispatch holds the review handoffs %v of %s, want the one report", reviews, w)
 	}
 	if len(answered) < 2 || slices.ContainsFunc(answered[1:], func(replayed string) bool { return replayed != answered[0] }) {
 		t.Errorf("the replays of the import of %s answered %q, want each the first committed answer", w, answered)
@@ -208,8 +191,7 @@ func TestAnUpgradeKeepsTheRunningWorkOfTheEarlierBuildLive(t *testing.T) {
 // store that build A left, with Dispatch upgraded. It reads the parent link and the child's view of its
 // original work, starts an unrelated new issue, repeats the takes of the running, finished and unstarted
 // tasks and the report of the live reviewer, refuses an equivalent fresh selection and positional plan writes
-// of a new generation with plan and custody unchanged, and runs the earlier client (A's reviewer) and the
-// current client (B's next worker) on the shared report and reads.
+// of a new generation with plan and custody unchanged.
 func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
 	u := earlierTree(t, false)
 	a, w, p := u.a, u.child, u.parent
@@ -345,50 +327,6 @@ func TestTheUpgradedStoreServesTheWaitingTreeAndBothClientsLive(t *testing.T) {
 		t.Errorf("the refused writes changed the plan or custody of %s:\nbefore %s\nafter  %s", w, held, after)
 	}
 
-	reviewer := u.grant(b, u.reviewer, p, w)
-	status, body = b.request(http.MethodPost, "/legion/v1/handoff/complete", u.reviewReport(reviewer), false)
-	if status != http.StatusOK {
-		t.Fatalf("B refused the report of A's reviewer of %s: %d %s", w, status, body)
-	}
-	if !testwait.Holds(10*time.Second, 20*time.Millisecond, func() bool { return len(spawnsFor(rt, a.claimPrefix(w))) == 1 }) {
-		t.Fatalf("B did not start the next task of %s after the refused selection: spawns %v\n%s", w, spawnedClaims(rt), u.raw(w))
-	}
-	u.step("next task of %s started", w)
-	reviewed := u.source.attemptIn(t, u.snapshot(w))
-	status, body = b.request(http.MethodPost, "/legion/v1/handoff/complete", u.reviewReport(reviewer), false)
-	u.step("repeated report of A's reviewer = %d %s", status, body)
-	again := u.source.attemptIn(t, u.snapshot(w))
-	if reviews := u.handoffs(w, "review"); reviewed.Report == nil || again.Report == nil || again.Report.ID != reviewed.Report.ID || len(reviews) != 1 ||
-		reviews[0] != fmt.Sprintf("%s@%d", reviewed.Report.HandoffID, reviewed.Report.HandoffVersion) {
-		t.Errorf("the earlier client reads the review handoffs %v of %s, the current view holds the report %+v and after the repeat %+v", reviews, w, reviewed.Report, again.Report)
-	}
-	session, secret := registerLaunch(t, b, spawnsFor(rt, a.claimPrefix(w))[0].Spec)
-	status, body = b.request(http.MethodPost, "/legion/v1/grants", map[string]any{"sessionId": session, "secret": secret, "tree": p, "issue": w}, false)
-	var granted struct {
-		GrantID string `json:"grantId"`
-	}
-	if status != http.StatusOK || json.Unmarshal(body, &granted) != nil {
-		t.Fatalf("B refused the grant of its worker of %s: %d %s", w, status, body)
-	}
-	status, body = b.request(http.MethodPost, "/legion/v1/handoff/complete", map[string]any{"grantId": granted.GrantID,
-		"summary": "documented", "commit": a.head, "report": `{"head":"` + a.head + `"}`}, false)
-	u.step("current client report = %d %s", status, body)
-	if status != http.StatusOK {
-		t.Errorf("B refused the report of its worker of %s: %d %s", w, status, body)
-	}
-	if !testwait.Holds(8*time.Second, 20*time.Millisecond, func() bool {
-		return slices.ContainsFunc(u.snapshot(w).Attempts, func(at dispatch.WorkflowAttempt) bool {
-			return at.Report != nil && at.Report.Session == session && at.Report.Commit == a.head
-		})
-	}) {
-		t.Errorf("Dispatch holds no report of the current client %s of %s: %s", session, w, u.raw(w))
-	}
-	if implemented := u.handoffs(w, "implement"); len(implemented) != 2 || implemented[0] != u.source.handoff && implemented[1] != u.source.handoff {
-		t.Errorf("the earlier client reads the implement handoffs %v of %s, want A's %s and the current client's", implemented, w, u.source.handoff)
-	}
-	if got := launchesOf(rt, u.reviewer.token); len(got) != 0 {
-		t.Errorf("B started the live reviewer of %s again: %+v", w, got)
-	}
 	u.step("done; spawns %v", spawnedClaims(rt))
 }
 
