@@ -9,7 +9,7 @@ import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloade
 import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { type HeldSend, type HeldSends, heldSends, useHeldSendsTo } from "./held-sends";
 import { agentKey, agentSend, heldOf, request, verdict } from "./held-sends-fixture";
 import { requestFor, SendMovedError, type SentRequest } from "./send-request";
@@ -40,8 +40,8 @@ function watchAddresses(): { reached: string[]; restore: () => void } {
     return {} as never;
   };
   const spies = [
-    spyOn(api, "createAgentMessage").mockImplementation((session, input) =>
-      reach(`session ${session}`, input.in_reply_to)
+    spyOn(api, "createDirectPost").mockImplementation((session, input) =>
+      reach(`session ${session}`, input.reply_to)
     ),
     spyOn(api, "createComment").mockImplementation((issue, input) =>
       reach(`issue ${issue}`, input.reply_to)
@@ -218,7 +218,7 @@ const STOPPED_AS_DIRECT_MESSAGE =
 test("a stopped send carried away goes on under a new key, and carried back is its own again", async () => {
   const tab = keptTab();
   await onFakeClock(async () => {
-    const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
+    const createDirectPost = spyOn(api, "createDirectPost").mockRejectedValue(
       new ApiError(503, { code: "UNAVAILABLE", error: "down" })
     );
     const { held } = heldOf(tab);
@@ -256,7 +256,7 @@ test("a stopped send carried away goes on under a new key, and carried back is i
         new SendStoppedError().message
       );
     } finally {
-      createAgentMessage.mockRestore();
+      createDirectPost.mockRestore();
       tab.close();
     }
   });
@@ -326,6 +326,89 @@ test("a stopped reply carried into another composer goes on there under a new ke
 
 const composeKey: MutationKey = ["margin-composer", "core-1-spec"];
 const asideKey: MutationKey = ["margin-composer-kept", "core-1-spec"];
+
+test("a stopped margin comment switched to a suggestion retries under a new key", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const { held, writes } = heldOf(tab);
+    const path = "/api/v1/issues/CORE-1/comments";
+    const sent: SentRequest = {
+      ...request,
+      anchor: { artifact: "core-1-spec", mark_id: "mark-1", quote: "original words" },
+      draft: { body: "Keep this note", replacement: "Better words" },
+      sendKey: "send-margin-mark-1",
+    };
+    const fetch = spyOn(globalThis, "fetch")
+      .mockRejectedValue(new Error("Unexpected fetch"))
+      .mockResolvedValueOnce(
+        Response.json(
+          { code: "KEY_IN_FLIGHT", error: "still running" },
+          { headers: { "Idempotency-Key": sent.sendKey, "Retry-After": "60" }, status: 409 }
+        )
+      );
+    try {
+      expect(held.send(composeKey, sent)).toBe(true);
+      await settle();
+      const [, first] = fetch.mock.calls[0] ?? [];
+      const firstBody = {
+        body: "Keep this note",
+        anchor: { artifact: "core-1-spec", mark_id: "mark-1" },
+      };
+      expect(new Headers(first?.headers).get("Idempotency-Key")).toBe(sent.sendKey);
+
+      jest.advanceTimersByTime(SEND_DEADLINE_MS);
+      await settle();
+      expect(held.stop(composeKey)).toBe(true);
+      await settle();
+      jest.advanceTimersByTime(60_000);
+      await settle();
+
+      const stopped = held.get(composeKey);
+      if (stopped?.status !== "refused" || !(stopped.refusal instanceof SendStoppedError)) {
+        throw new Error("The margin comment must be stopped before switching its kind.");
+      }
+      expect(writes.requestOf(stopped.id)).toMatchObject({ body: firstBody, method: "POST", path });
+
+      const anchor = { artifact: "core-1-spec", mark_id: "mark-2", quote: "original words" };
+      held.readdress(composeKey, { ...stopped.request, anchor, kind: "suggestion" });
+      const switched = held.get(composeKey);
+      if (switched?.status !== "refused") throw new Error("The suggestion must be ready to Retry.");
+      expect(switched.request).toMatchObject({ anchor, kind: "suggestion" });
+
+      fetch.mockResolvedValueOnce(Response.json({ id: "switched-suggestion" }, { status: 201 }));
+      held.retry(composeKey);
+      await settle();
+
+      expect(fetch).toHaveBeenCalledTimes(2);
+      const [retryPath, retry] = fetch.mock.calls[1] ?? [];
+      const retryKey = new Headers(retry?.headers).get("Idempotency-Key");
+      expect({
+        body: retry?.body,
+        key: retryKey,
+        method: retry?.method,
+        path: retryPath,
+        reusedOriginalKey: retryKey === sent.sendKey,
+      }).toEqual({
+        body: JSON.stringify({
+          body: "Keep this note",
+          suggestion: { replace_with: "Better words" },
+          anchor: { artifact: "core-1-spec", mark_id: "mark-2" },
+        }),
+        key: expect.any(String),
+        method: "POST",
+        path,
+        reusedOriginalKey: false,
+      });
+      expect(retryKey).toBe(switched.request.sendKey);
+      expect(switched.refusal).toBeInstanceOf(SendMovedError);
+      expect(held.get(composeKey)).toBeUndefined();
+    } finally {
+      writes.clear();
+      tab.close();
+      fetch.mockRestore();
+    }
+  });
+});
 
 const quoteSend: SentRequest = {
   ...request,

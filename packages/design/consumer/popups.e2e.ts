@@ -27,8 +27,7 @@ async function expectNoSeriousAxeFindingOpen(
 ) {
   for (const [role, name, openPopup] of popups) {
     const trigger = page.getByRole(role, { name, exact: true });
-    if (name.startsWith("Search ")) await trigger.press("ArrowDown");
-    else await activate(trigger);
+    await activate(trigger);
     await expect(openPopup, name).toBeVisible();
     expect(await seriousAxeFindings(page), `${name} open`).toEqual([]);
     await page.keyboard.press("Escape");
@@ -57,6 +56,61 @@ async function expectTooltipLink(trigger: Locator, tooltip: Locator) {
     (await tooltip.getAttribute("id")) ?? ""
   );
 }
+
+for (const key of ["Space", "Enter"]) {
+  test(`${key} held down on a menu item acts once and leaves the menu shut`, async ({ page }) => {
+    await open(page, 1440);
+    const trigger = button(page, "Actions");
+    const menu = page.getByRole("menu", { name: "Actions" });
+    await activate(trigger);
+    await expect(menu.getByRole("menuitem", { name: "Assign" })).toBeFocused();
+    await page.keyboard.down(key);
+    await expect(page.getByLabel("Last action")).toHaveText("Assign");
+    await expect(trigger).toBeFocused();
+    await page.keyboard.down(key);
+    await page.keyboard.down("Shift");
+    await page.keyboard.down(key);
+    await page.keyboard.up("Shift");
+    await page.keyboard.down(key);
+    await page.keyboard.up(key);
+    await nextFrames(page);
+    await expect(menu).toBeHidden();
+    await page.keyboard.press(key);
+    await expect(menu, "a new press opens it").toBeVisible();
+  });
+}
+
+test("the row of a menu with the focus is the highlighted row after the rows change", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const menu = page.getByRole("menu", { name: "Rows" });
+  const change = async (...rows: string[]) => {
+    await page.evaluate(
+      (detail) => window.dispatchEvent(new CustomEvent("menu-rows", { detail })),
+      rows
+    );
+    await nextFrames(page);
+  };
+  const expectRow = async (name: string) => {
+    await expect(menu.getByRole("menuitem", { exact: true, name })).toBeFocused();
+    await expect(menu.locator("[data-highlighted]")).toHaveText([name]);
+  };
+  await activate(button(page, "Rows"));
+  await expectRow("Read");
+  await change("View", "Done", "Read", "Mute", "Last");
+  await expectRow("Read");
+  await page.keyboard.press("ArrowDown");
+  await expectRow("Mute");
+  await change("Mute", "Last");
+  await expectRow("Mute");
+  await page.keyboard.press("ArrowDown");
+  await expectRow("Last");
+  await change("View", "Last", "Done");
+  await expectRow("Last");
+  await page.keyboard.press("Home");
+  await expectRow("View");
+});
 
 for (const width of [1440, 390]) {
   test.describe(`${width} px`, () => {
@@ -120,8 +174,8 @@ for (const width of [1440, 390]) {
       });
     }
 
-    for (const surface of ["Menu", "Select", "Combobox"]) {
-      test(`a letter typed in an open menu runs no page shortcut: ${surface}`, async ({ page }) => {
+    for (const surface of ["Menu", "Select", "Picker", "AlertDialog"]) {
+      test(`a letter in an open popup runs no page shortcut: ${surface}`, async ({ page }) => {
         await open(page, width);
         const presses = page.getByTestId("page-shortcuts");
         await button(page, "Page target").focus();
@@ -135,15 +189,18 @@ for (const width of [1440, 390]) {
           await activate(page.getByRole("combobox", { name: "Priority" }));
           await nextFrames(page);
           await expect(page.getByRole("option", { name: "Normal" })).toBeFocused();
+        } else if (surface === "Picker") {
+          await activate(button(page, "Labels"));
+          await expect(page.getByRole("combobox", { name: "Search labels" })).toBeFocused();
         } else {
-          const input = page.getByRole("combobox", { name: "Search labels" });
-          await input.press("ArrowDown");
-          await expect(page.getByRole("listbox")).toBeVisible();
-          await expect(input).toBeFocused();
+          await activate(button(page, "Remove project"));
+          const alert = page.getByRole("alertdialog", { name: "Remove project?" });
+          await nextFrames(page);
+          await expect(button(alert, "Cancel")).toBeFocused();
         }
         await page.keyboard.press("j");
         await expect(presses, `${surface} leaked j to the document shortcut`).toHaveText("1");
-        if (surface === "Combobox") {
+        if (surface === "Picker") {
           await expect(page.getByRole("combobox", { name: "Search labels" })).toHaveValue("j");
         }
         await page.keyboard.press("Escape");
@@ -317,38 +374,26 @@ for (const width of [1440, 390]) {
       await expectTooltipLink(trigger, tooltip);
     });
 
-    test("the multiple combobox picks, removes and keeps the active option through a result change", async ({
+    test("a picker's words narrow its rows, the arrows mark one, Enter picks it and the list stays open", async ({
       page,
     }) => {
       await open(page, width);
+      await activate(button(page, "Labels"));
       const input = page.getByRole("combobox", { name: "Search labels" });
       const option = (name: string) => page.getByRole("option", { name, exact: true });
-      await input.fill("lime");
-      await expect(option("Lime")).toBeVisible();
-      await input.press("ArrowDown");
-      await input.press("Enter");
-      const remove = button(page, "Remove Lime");
-      await expect(remove).toBeVisible();
-      await remove.click();
-      await expect(remove).toBeHidden();
-
-      await input.fill("re");
-      await expect(option("Red")).toBeVisible();
-      await input.press("ArrowDown");
       await expectActiveOption(input, option("Red"));
+      await input.fill("re");
+      await expect(page.getByRole("option")).toHaveText(["Red", "Green"]);
       await input.press("ArrowDown");
       await expectActiveOption(input, option("Green"));
-      await button(page, "Refresh results").click();
-      await expect(option("Brick red")).toBeVisible();
-      await expect(page.getByRole("option").first()).toHaveText("Green");
-      await expect(input).toHaveValue("re");
-      await expectActiveOption(input, option("Green"));
       await input.press("Enter");
-      await expect(button(page, "Remove Green")).toBeVisible();
-      await expect(button(page, "Remove Red")).toBeHidden();
+      await expect(option("Green")).toHaveAttribute("aria-selected", "true");
+      await expect(option("Red")).toHaveAttribute("aria-selected", "false");
+      await button(page, "Clear labels").click();
+      await expect(option("Green")).toHaveAttribute("aria-selected", "false");
     });
 
-    test("Select matches the first typed key; tabs link to the caller's panel ids", async ({
+    test("Select matches the first typed key; an arrow moves the focus between tabs, a press selects, and tabs link to the caller's panel ids", async ({
       page,
     }) => {
       await open(page, width);
@@ -364,47 +409,51 @@ for (const width of [1440, 390]) {
       );
       await overview.press("ArrowRight");
       await expect(notes).toBeFocused();
+      await expect(notes).toHaveAttribute("aria-selected", "false");
+      await expect(overview).toHaveAttribute("aria-selected", "true");
+      await notes.press("Enter");
       await expect(notes).toHaveAttribute("aria-selected", "true");
       await expect(notes).toHaveAttribute("aria-controls", "example-notes");
       await expect(page.getByRole("tabpanel", { name: "Notes" })).toHaveAttribute(
         "id",
         "example-notes"
       );
-    });
+      await overview.evaluate((tab) => {
+        tab.addEventListener("click", () => {
+          tab.setAttribute("data-presses", `${tab.getAttribute("data-presses") ?? ""}|`);
+        });
+      });
+      await notes.press("ArrowLeft");
+      await expect(overview).toBeFocused();
+      await page.keyboard.down("Space");
+      await expect(overview, "Space selects as it goes down").toHaveAttribute(
+        "aria-selected",
+        "true"
+      );
+      await page.keyboard.down("Space");
+      await page.keyboard.up("Space");
+      await expect(overview, "a held Space is one press").toHaveAttribute("data-presses", "|");
 
-    test("an open typeable combobox leaves outside controls exposed and tabbable", async ({
-      page,
-    }) => {
-      await open(page, width);
-      const labels = page.getByRole("combobox", { name: "Search labels" });
-      const list = page.getByRole("listbox", { name: "Labels" });
-      const priority = page.getByRole("combobox", { name: "Priority" });
-      await expect(priority).toBeVisible();
-      await labels.press("ArrowDown");
-      await expect(list).toBeVisible();
-      await expect(labels).toBeFocused();
-      expect(
-        await page
-          .locator('[aria-label="Priority"]')
-          .evaluate((node) => node.closest('[aria-hidden="true"]') === null),
-        "Priority has no aria-hidden ancestor while Search labels is open"
-      ).toBe(true);
-      await expect(priority).toBeVisible();
-      await page.keyboard.press("Shift+Tab");
-      await expect(priority).toBeFocused();
-      await expect(list).toBeHidden();
-    });
-
-    test("the single combobox fills its input and closes after a choice", async ({ page }) => {
-      await open(page, width);
-      const single = page.getByRole("combobox", { name: "Search assignee" });
-      await single.press("ArrowDown");
-      const list = page.getByRole("listbox", { name: "Assignees" });
-      await expect(list).toBeVisible();
-      await list.getByRole("option", { name: "Jo" }).click();
-      await expect(single).toHaveValue("Jo");
-      await expect(list).toBeHidden();
-      await expect(single).toBeFocused();
+      const stays = async (refused: string) => {
+        for (const [how, press] of [
+          ["a press", () => notes.click({ force: true })],
+          ["Enter", () => notes.press("Enter")],
+          ["Space", () => notes.press("Space")],
+        ] as const) {
+          await overview.click();
+          await press();
+          await expect
+            .soft(overview, `${how} on a tab ${refused}`)
+            .toHaveAttribute("aria-selected", "true");
+        }
+      };
+      await notes.evaluate((button) => button.setAttribute("aria-disabled", "true"));
+      await stays("with aria-disabled");
+      await notes.evaluate((button) => {
+        button.removeAttribute("aria-disabled");
+        button.addEventListener("click", (event) => event.preventDefault());
+      });
+      await stays("whose press is prevented");
     });
 
     for (const scheme of SCHEMES) {
@@ -416,8 +465,7 @@ for (const width of [1440, 390]) {
         await expectNoSeriousAxeFindingOpen(page, [
           ["button", "Actions", page.getByRole("menu", { name: "Actions" })],
           ["combobox", "Priority", page.getByRole("listbox")],
-          ["combobox", "Search labels", page.getByRole("listbox")],
-          ["combobox", "Search assignee", page.getByRole("listbox")],
+          ["button", "Labels", page.getByRole("listbox")],
         ]);
         expect(await seriousAxeFindings(page), "after the listboxes").toEqual([]);
       });
@@ -431,6 +479,125 @@ for (const width of [1440, 390]) {
           ["button", "Open dialog", page.getByRole("dialog", { name: "Preferences" })],
           ["button", "Remove project", page.getByRole("alertdialog", { name: "Remove project?" })],
         ]);
+      });
+    }
+  });
+}
+
+test.describe("with a touch screen", () => {
+  test.use({ hasTouch: true });
+
+  for (const width of [1440, 1024, 390]) {
+    test(`at ${width} px each row of a Menu and a Select is 44 px high`, async ({ page }) => {
+      await open(page, width);
+      const heights = (rows: Locator) =>
+        rows.evaluateAll((all) =>
+          all.map((row) => (row instanceof HTMLElement ? row.offsetHeight : 0))
+        );
+      const expectTall = async (rows: Locator, surface: string) => {
+        await expect(rows.first(), surface).toBeVisible();
+        const read = await heights(rows);
+        expect(read, surface).toEqual(read.map(() => 44));
+        await page.keyboard.press("Escape");
+        await expect(rows, surface).toHaveCount(0);
+      };
+      await activate(button(page, "Actions"));
+      await expectTall(page.getByRole("menuitem"), "Menu");
+      await activate(page.getByRole("combobox", { name: "Priority" }));
+      await expectTall(page.getByRole("option"), "Select");
+    });
+  }
+
+  test("a menu row whose words take several lines keeps its height in a low window", async ({
+    page,
+  }) => {
+    await open(page, 390);
+    await activate(button(page, "Actions"));
+    const menu = page.getByRole("menu", { name: "Actions" });
+    const row = menu.getByRole("menuitem").first();
+    await row.evaluate((entry) => {
+      entry.textContent = "Assign this issue ".repeat(12);
+    });
+    const height = () => row.evaluate((entry) => entry.getBoundingClientRect().height);
+    const whole = await height();
+    expect(whole, "the words fit in one row of 44 px").toBeGreaterThan(44);
+    await page.setViewportSize({ height: 140, width: 390 });
+    await expect
+      .poll(() => menu.evaluate((list) => list.scrollHeight > list.clientHeight), {
+        message: "the menu does not scroll",
+      })
+      .toBe(true);
+    expect(await height(), "the row lost height to the low window").toBe(whole);
+  });
+});
+
+for (const [pointer, hasTouch] of [
+  ["mouse", false],
+  ["touch screen", true],
+] as const) {
+  test.describe(`the closed box of a list beside a ${pointer}`, () => {
+    test.use({ hasTouch });
+
+    for (const [width, height] of [
+      [1440, 28],
+      [390, 36],
+    ] as const) {
+      test(`at ${width} px is ${height} px high for a Select and a PickerTrigger, and a long value ends before the arrow`, async ({
+        page,
+      }) => {
+        await open(page, width);
+        const value = "Version 2 - the plan after the second review";
+        const plan = button(page, `Plan: ${value}`);
+        const boxes = { plan, priority: page.getByRole("combobox", { name: "Priority" }) };
+        const look = (trigger: Locator) =>
+          trigger.evaluate((box) => {
+            const { backgroundColor, borderColor, borderRadius, fontSize, paddingLeft } =
+              getComputedStyle(box);
+            return {
+              backgroundColor,
+              borderColor,
+              borderRadius,
+              fontSize,
+              height: box.getBoundingClientRect().height,
+              paddingLeft,
+            };
+          });
+        const drawn = await look(boxes.plan);
+        expect(drawn.height).toBe(height);
+        expect(await look(boxes.priority), "the Select's box").toEqual(drawn);
+        for (const [name, trigger] of Object.entries(boxes)) {
+          await trigger.scrollIntoViewIfNeeded();
+          const pressedAbove = await trigger.evaluate((box) => {
+            const { left, top, width, height } = box.getBoundingClientRect();
+            const hit = document.elementFromPoint(left + width / 2, top + height / 2 - 21);
+            return box.contains(hit);
+          });
+          expect(pressedAbove, `${name}: a press 21 px above its middle`).toBe(hasTouch);
+        }
+        const cut = await plan.getByTitle(value).evaluate((words) => ({
+          arrow: words.nextElementSibling?.getBoundingClientRect().left ?? 0,
+          cut: words.scrollWidth > words.clientWidth,
+          end: words.getBoundingClientRect().right,
+        }));
+        expect(cut.cut, "the value fits, so nothing is measured").toBe(true);
+        expect(cut.end).toBeLessThanOrEqual(cut.arrow);
+
+        const head = button(page, "Snooze");
+        await head.scrollIntoViewIfNeeded();
+        const press = await head.evaluate((box) => {
+          const { height, left, top, width } = box.getBoundingClientRect();
+          const middle = { x: left + width / 2, y: top + height / 2 };
+          return {
+            height,
+            takes: [-21, 21].map((by) =>
+              box.contains(document.elementFromPoint(middle.x, middle.y + by))
+            ),
+          };
+        });
+        expect(press, "the trigger in a card's head, and a press 21 px from its middle").toEqual({
+          height: hasTouch ? 36 : 28,
+          takes: [hasTouch, hasTouch],
+        });
       });
     }
   });

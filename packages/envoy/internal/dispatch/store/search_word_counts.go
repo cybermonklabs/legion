@@ -25,11 +25,9 @@ const SearchWordCountsFillBatch = 1000
 // SearchWordCountsFillBatchTarget is how long one batch of the walk may hold the search items lock
 // before the next batch reads fewer rows, for the reason BM25CountsFillBatchTarget is that fill's.
 // A batch's size is set from the batch before it, so a batch runs past the target by as much as
-// its rows cost more than the last batch's, and on a seeded database of 390,486 rows walked under
-// writes at thirteen times production's mean rate, a walk sized against 250 ms held the lock
-// 288.6 ms at p95 over 6,722 batches, 1.15 times the target. At 150 ms the same overrun lands
-// near 175 ms, inside 250 ms, the bound a hold of the lock has at p95, at the cost of more
-// batches, each paying the fixed costs above.
+// its rows cost more than the last batch's. The target leaves that overrun its room below 250 ms,
+// the bound a hold of the lock has at p95, at the cost of more batches, each paying the fixed
+// costs above.
 const SearchWordCountsFillBatchTarget = 150 * time.Millisecond
 
 const searchWordCountsWalkProgressEvery = 30 * time.Second
@@ -45,7 +43,7 @@ const searchWordCountsOwedQuery = `
 	select coalesce(bool_or(listed), false), coalesce(sum(relists), 0) from search_word_projects`
 
 const searchWordCountsListedProjectsQuery = `
-	select project_key, relists, coalesce(relisted_word, '') from search_word_projects where listed order by project_key`
+	select project_key, relists from search_word_projects where listed order by project_key`
 
 // SearchWordCountsOwed answers, from one statement, whether a project is on the list the walk has
 // not filled yet, so a walk is owed, and how many times in all a statement listed a project again
@@ -71,13 +69,14 @@ func (s *Store) SearchWordCountsOwed(ctx context.Context) (listed bool, relists 
 // the table. A walk with no project listed runs one read and writes nothing.
 //
 // What it logs: one line that it began, with the projects listed; one for each project that a
-// statement listed again for a count it found wrong, with how many times (relists) and the count it
-// found wrong the last time (relisted_word, "" for the item count), as the walk begins or, for a
-// relist while it runs, after the next batch; one every searchWordCountsWalkProgressEvery while it
-// runs with the rows and batches so far and the size of the next batch; and one that it finished,
-// with the rows, the batches, how long it took and, as relisted, each project it took off the list
-// that a statement ever listed again, with the same two, since a warning in the server's log is no
-// count a reader of the deployment can rely on.
+// statement listed again for a count it found wrong, with how many times (relists), as the walk
+// begins or, for a relist while it runs, after the next batch; one every
+// searchWordCountsWalkProgressEvery while it runs with the rows and batches so far and the size of
+// the next batch; and one that it finished, with the rows, the batches, how long it took and, as
+// relisted, each project it took off the list that a statement ever listed again, with the same
+// number, since a warning in the server's log is no count a reader of the deployment can rely on.
+// No line names the count that was wrong: it is a word of the project's text, and the row keeps it
+// (relisted_word).
 //
 // warned holds, by project, the relists the caller's walks have warned of, and the walk adds its
 // own: a project is warned of again only once its relists have grown, so a recount by hand, which
@@ -131,8 +130,7 @@ func warnOfRelists(projects []searchWordProject, warned map[string]int) {
 			continue
 		}
 		warned[project.key] = project.relists
-		slog.Warn(searchWordCountsWalkRelistedLine, "project", project.key, "relists", project.relists,
-			"relisted_word", project.relistedWord)
+		slog.Warn(searchWordCountsWalkRelistedLine, "project", project.key, "relists", project.relists)
 	}
 }
 
@@ -173,9 +171,9 @@ const (
 	unlistSearchWordProjectsQuery = `
 	with unlisted as (
 	  update search_word_projects set listed = false where listed
-	  returning project_key, relists, relisted_word
+	  returning project_key, relists
 	)
-	select project_key, relists, coalesce(relisted_word, '') from unlisted where relists > 0 order by project_key`
+	select project_key, relists from unlisted where relists > 0 order by project_key`
 )
 
 type searchWordCountsBatchResult struct {
@@ -239,14 +237,14 @@ func (s *Store) fillSearchWordCountsBatch(ctx context.Context, limit int) (searc
 func describeRelists(projects []searchWordProject) []string {
 	described := []string{}
 	for _, project := range projects {
-		described = append(described, fmt.Sprintf("%s relists=%d relisted_word=%q", project.key, project.relists, project.relistedWord))
+		described = append(described, fmt.Sprintf("%s relists=%d", project.key, project.relists))
 	}
 	return described
 }
 
 type searchWordProject struct {
-	key, relistedWord string
-	relists           int
+	key     string
+	relists int
 }
 
 func readSearchWordProjects(ctx context.Context, q Queryer, query string) ([]searchWordProject, error) {
@@ -258,7 +256,7 @@ func readSearchWordProjects(ctx context.Context, q Queryer, query string) ([]sea
 	var projects []searchWordProject
 	for rows.Next() {
 		var project searchWordProject
-		if err := rows.Scan(&project.key, &project.relists, &project.relistedWord); err != nil {
+		if err := rows.Scan(&project.key, &project.relists); err != nil {
 			return nil, err
 		}
 		projects = append(projects, project)

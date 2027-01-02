@@ -1,7 +1,5 @@
 package asof
 
-import "slices"
-
 func artifactsShadow(cut string) string {
 	return `select a.id as id,
 		a.issue_key as issue_key,
@@ -24,15 +22,28 @@ func artifactsShadow(cut string) string {
 			when retirement.artifact_id is null then a.role
 			when retirement.retired_at <= ` + cut + ` then null
 			else (select nullif(e.payload->>'role', '') from ` + documentRetiredOnOwner("", "seq") + `
-				order by e.seq limit 1) end as role
+				order by e.seq limit 1) end as role,
+		a.subject_project, a.owner, a.parties,
+		a.writer_project, a.writer_person, a.writer_recorded, a.writer_decides,
+		a.writer_project_known, a.writer_origin, a.recipient_project
 	from public.artifacts a
 	left join public.artifact_retirements retirement on retirement.artifact_id = a.id
-	where a.created_at <= ` + cut
+	where a.created_at <= ` + cut + `
+		or (` + DocumentMayStand("a", cut) + `
+			and (select v.created_at from public.artifact_versions v where v.artifact_id = a.id and v.number = 1) <= ` + cut + `)`
+}
+
+// DocumentMayStand is a condition on a row of public.artifacts under the name document. It holds for
+// each document that the artifacts view answers at the cut and for some made in the hour after it: a
+// document's row can be dated later than its first version. A read that starts from many documents
+// joins the table on it, which PostgreSQL can do in one pass, where it opens the view once for each
+// document. Of the rows it keeps, take from the view the ones that it answers, and the name, last_seq and
+// role, which are the document's at the cut. The view passes each other column on as the table holds it.
+func DocumentMayStand(document, cut string) string {
+	return document + `.created_at <= ` + cut + ` + ` + rowClockMargin
 }
 
 var artifactDeletedTypes = []string{"artifact.removed", "artifact.restored"}
-
-func ArtifactDeletedTypes() []string { return slices.Clone(artifactDeletedTypes) }
 
 var artifactDeletedList = sqlList(artifactDeletedTypes)
 
@@ -41,7 +52,8 @@ func artifactDeletionsShadow(cut string) string {
 		case when mark.type = 'artifact.removed' then mark.created_at end as deleted_at,
 		case when mark.type = 'artifact.removed' then mark.actor end as deleted_by,
 		(select count(*) from public.events e where e.type = 'artifact.removed'
-			and e.payload->'artifact'->>'id' = d.artifact_id::text and e.created_at <= ` + cut + `) as delete_count
+			and e.payload->'artifact'->>'id' = d.artifact_id::text and e.created_at <= ` + cut + `) as delete_count,
+		d.subject_project, d.owner, d.parties
 	from public.artifact_deletions d
 	cross join lateral (
 		select e.type, e.created_at, e.actor from public.events e
@@ -66,7 +78,8 @@ func artifactRetirementsShadow(cut string) string {
 		case when r.last_retired_at <= ` + cut + ` then r.last_retired_at else coalesce(latest.created_at, r.retired_at) end as last_retired_at,
 		case when r.last_retired_at <= ` + cut + ` then r.updates_through end as updates_through,
 		case when r.last_retired_at <= ` + cut + ` then r.versions_through
-			else (latest.payload->>'versions_through')::bigint end as versions_through
+			else (latest.payload->>'versions_through')::bigint end as versions_through,
+		r.project_key, r.owner, r.parties
 	from public.artifact_retirements r
 	join public.artifacts a on a.id = r.artifact_id
 	left join lateral (

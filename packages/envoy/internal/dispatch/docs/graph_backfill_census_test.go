@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const backfilledDocuments = 25
@@ -36,6 +37,7 @@ type blockState struct {
 func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 
 	documents := make([]string, 0, backfilledDocuments)
@@ -87,10 +89,11 @@ func TestTheBlockParentCensusReachesZeroAfterTheBackfill(t *testing.T) {
 		t.Fatalf("the backfill wrote %#v, want every one of the %d blocks, %d documents marked owed and the cutover complete",
 			blocks, len(before), len(documents))
 	}
-	if blocks.Tuples != 4*blocks.Rows {
-		t.Errorf("the backfill reports %d tuples for %d blocks, want %d: one in_document and three base attributes a block",
-			blocks.Tuples, blocks.Rows, 4*blocks.Rows)
+	if blocks.Tuples != 2*blocks.Rows {
+		t.Errorf("the backfill reports %d tuples for %d blocks, want %d: one in_document and one base attribute, the state, a block",
+			blocks.Tuples, blocks.Rows, 2*blocks.Rows)
 	}
+	requireBlocksToStateTheirStateAlone(t, database, blocks.Rows)
 	requireOneInDocumentPerBlock(t, database)
 
 	afterBackfill := blockStates(t, database)
@@ -178,6 +181,7 @@ func drainBlockIndex(t *testing.T, service *Service, what string) int {
 		cursor = tick.Cursor.Documents
 		t.Logf("%s: tick %d indexed %d document(s), %d owed after it", what, ticks, tick.Documents, tick.OwedDocuments)
 		if tick.Documents == 0 && tick.OwedDocuments == 0 {
+			reconcileObjectNodes(t, service)
 			return ticks
 		}
 	}
@@ -257,6 +261,21 @@ func currentBlockParent(t *testing.T, database *store.Store, address string) (st
 	return "", false
 }
 
+func requireBlocksToStateTheirStateAlone(t *testing.T, database *store.Store, blocks int64) {
+	t.Helper()
+	var stating, others int64
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(distinct from_id) filter (where kind = $2), count(*) filter (where kind <> $2)
+		from graph_tuples where from_kind = $1 and to_kind = $3
+	`, refs.BlockNodeKind, graphstore.AttributeState, graphstore.KindValue).Scan(&stating, &others); err != nil {
+		t.Fatalf("read which attributes the blocks state: %v", err)
+	}
+	if stating != blocks || others != 0 {
+		t.Errorf("after the backfill %d of %d blocks state their state, and blocks state %d other attributes, want each block and none",
+			stating, blocks, others)
+	}
+}
+
 func requireOneInDocumentPerBlock(t *testing.T, database *store.Store) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
@@ -277,7 +296,7 @@ func requireOneInDocumentPerBlock(t *testing.T, database *store.Store) {
 	}
 	for _, block := range members {
 		held, err := graphstore.CurrentOut(context.Background(), database.Pool,
-			refs.BlockNodeKind, block.address, []string{refs.TupleInDocument})
+			refs.BlockNodeKind, block.address, []string{graphstore.TupleInDocument})
 		if err != nil {
 			t.Fatalf("read the document %s is in: %v", block.address, err)
 		}
@@ -290,7 +309,7 @@ func requireOneInDocumentPerBlock(t *testing.T, database *store.Store) {
 
 func takeStoreCensus(t *testing.T, database *store.Store) *graphcensus.StoreReport {
 	t.Helper()
-	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString(), false, ReturnDeclined)
+	report, err := graphcensus.StoreCensus(context.Background(), database.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("take the store census: %v", err)
 	}

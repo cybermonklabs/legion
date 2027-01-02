@@ -33,6 +33,18 @@
 -- migration, drops it. Run the way back below with every daemon of the database stopped, before
 -- the earlier image is pinned. Each row it drops is a notice the architect is not sent: read
 -- those rows and tell each architect first.
+-- With every daemon stopped,
+-- before the ways back, read those rows with select issue, pod_uid,
+-- record from pod_replacements and tell each issue's architect, through Dispatch, what the row's
+-- read found: the daemon writes a row until it stops, and the read and the Dispatch message need no
+-- daemon.
+-- The grouped transaction that the inner comment of the way back below
+-- names, and its full-crossing and partial-crossing rules, are in the header of
+-- 20261123050533_idle_release_keeps_no_workspace.up.sql.
+-- The inner comment below reads "contract 217" as a target that holds 20261123050533 but not
+-- 20261125023041, the target that header names for that exception, which its first condition
+-- already leaves out. The contract 217 merge, #4273 at 8aec7bfa3f87, holds none of these
+-- migrations, so a rollback to it is past 20261123050533 and runs this block in the group.
 -- It deletes this migration's version row, so a roll forward runs it again.
 --
 -- -- Only past 20261123050533, or when the target holds 20261125023041 but not this migration.

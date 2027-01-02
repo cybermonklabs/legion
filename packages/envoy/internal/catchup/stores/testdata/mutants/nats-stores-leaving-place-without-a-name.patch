@@ -1,0 +1,14 @@
+# nats-stores-leaving-place-without-a-name: the group of names that leave can name a place behind the last name.
+# package: ./internal/catchup/stores/
+# must fail: TestAMalformedLeavingGroupIsRefused
+--- a/packages/envoy/internal/catchup/stores/session.go
++++ b/packages/envoy/internal/catchup/stores/session.go
+@@ -133,7 +133,7 @@
+ 	}
+ 	next := 0
+ 	for _, place := range group.At {
+-		if place < next || place >= names {
++		if place < next {
+ 			return errors.New("stores: the names that leave are malformed")
+ 		}
+ 		next = place + 1

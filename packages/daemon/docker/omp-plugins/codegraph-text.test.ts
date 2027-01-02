@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
@@ -10,8 +10,10 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   utimesSync,
   writeFileSync,
   writeSync,
@@ -51,6 +53,15 @@ const {
 const { format_output: format } = await import(join(pluginSrc, "output.ts"));
 const { render_result: render } = await import(join(pluginSrc, "render.ts"));
 const { UNSUPPORTED } = await import(join(pluginSrc, "unsupported.ts"));
+const { BUILD_GATE } = await import(join(pluginSrc, "build_gate.ts"));
+// A full build passes the plugin's build gate. Text rows must not wait on the runner's free memory, as in the session
+// image's check, and the gate runs flock(1) from PATH: the rows that set PATH link the flock(1) on this test's own.
+BUILD_GATE.headroom_bytes = 0;
+const flock = Bun.which("flock");
+if (!flock)
+  throw new Error("flock(1) is not on this test's PATH, and the plugin's build gate runs it.");
+// init and index refuse a project_path that is not an existing directory.
+const projectDir = mkdtempSync(join(process.env.TMPDIR || tmpdir(), "cg-project."));
 
 type Params = Record<string, unknown>;
 type Result = { content: { text: string }[]; details: Record<string, unknown> };
@@ -117,6 +128,73 @@ function* strings(
   }
 }
 
+describe("F rules catch the plugin's own maintenance advice", () => {
+  // Planted control: each line names maintenance a session must not run, and the rule beside it must catch it.
+  for (const [line, id] of [
+    [
+      "Error: CodeGraph is not initialized in linked worktree /w. Run the CodeGraph tool's init action for this worktree.",
+      6,
+    ],
+    ["CodeGraph found a stale index lock. Run its unlock action, then retry.", 6],
+    ["CodeGraph found a stale index lock. Run its unlock action, then retry.", 7],
+    [
+      "CodeGraph did not start the index: another build holds the lock. Retry once that build ends.",
+      7,
+    ],
+    ["Retry (once the lock is free).", 7],
+    ['Use the "unlock" action.', 6],
+    [
+      "Waiting for the pod's CodeGraph build lock /l: PID 42 has run codegraph index of /w for 5 s.",
+      1,
+    ],
+    [
+      "CodeGraph's build lock /l was replaced during this init: another build may have run at the same time. Re-run index if the results look wrong.",
+      3,
+    ],
+    ["Use init on this project first.", 8],
+    ["Run the CodeGraph tool's init action in this worktree.", 8],
+    ["Call initialize before you query the graph.", 8],
+    ["If it is stale, delete /p/.codegraph/codegraph.lock.", 9],
+    ["rm -f /p/.codegraph/codegraph.lock", 9],
+    ["CodeGraph found a stale index lock. Run its unlock action.", 9],
+    ["Delete /p/.codegraph/writer.pid, then start the index.", 9],
+  ] as const)
+    test(`F${id} fires on: ${line}`, () => {
+      expect(findForbiddenMatches(line).map(({ id }) => id)).toContain(id);
+    });
+  // Each rule reads an instruction, not a report of what a process did or could not do, a word inside a path, or a
+  // word in the next sentence.
+  for (const [line, id] of [
+    ["PID 42 has run CodeGraph's init action on /p/fix-init-race for 2 min.", 8],
+    ["PID 42 has already run init on /p.", 8],
+    ["Run the tests in /p/fix-init-race.", 8],
+    ["Use the file init.py in /p.", 8],
+    ["CodeGraph not initialized in /w/run init.", 8],
+    ['The runner prints "Run finished." Init was skipped.', 8],
+    ["The warm-up has run unlock on /p.", 9],
+    ["Delete nothing. The index holds a lock while it builds.", 9],
+    ["Lock file: /work/remove-lock/.codegraph/codegraph.lock.", 9],
+    ["CodeGraph could not remove the lock file: Permission denied.", 9],
+  ] as const)
+    test(`F${id} does not fire on: ${line}`, () => {
+      expect(findForbiddenMatches(line).map(({ id }) => id)).not.toContain(id);
+    });
+  for (const line of [
+    LEGION_CODEGRAPH_RULE,
+    NO_INDEX,
+    BUILD_RUNNING,
+    MAINTENANCE_ONLY,
+    "CodeGraph index busy: PID 1, action index, age 1.0s.",
+    "CodeGraph index is not initialized in this project.",
+    "Removed stale lock file from the CodeGraph index.",
+    "Waiting for the pod's CodeGraph build lock /l: PID 42 has been building the CodeGraph index of /w for 5 s.",
+    "3\texport function retry() { return 1; }",
+  ])
+    test(`no rule fires on: ${line.slice(0, 60)}`, () => {
+      expect(findForbiddenMatches(line)).toEqual([]);
+    });
+});
+
 describe("A — registered tool and prompt", () => {
   // If this test fails because it is brittle, delete it.
   test("A1 — all registered strings pass F and guidelines contain the rule", () => {
@@ -151,6 +229,20 @@ describe("A — registered tool and prompt", () => {
     expect(hook({ systemPrompt: `original\n\n${marker}` })).toBeUndefined();
     expect(hook({ systemPrompt: ["original", marker, "last"] })).toBeUndefined();
   });
+  test("A5 — the warm-up rule stops only local calls; a call with a nonempty repo or ref stays allowed", async () => {
+    const { tool } = registration();
+    const help = textOf(await route({ action: "help" }));
+    for (const [where, text] of [
+      ["guidelines", tool.promptGuidelines.join("\n")],
+      ["help", help],
+    ] as const) {
+      expect(text, where).toContain("make no local `codegraph` call");
+      expect(text, where).toContain(
+        "A call with a nonempty `repo` or `ref` asks the hosted CodeGraph service, not this index, so the warm-up does not stop it."
+      );
+      expect(text, where).not.toContain("make no `codegraph` call");
+    }
+  });
 });
 
 // If this test fails because it is brittle, delete it.
@@ -168,6 +260,7 @@ test("B — help documents all 14 actions without maintenance examples", async (
 
 let scratch: string;
 let stubDir: string;
+let toolDir: string;
 let argvLog: string;
 
 beforeAll(() => {
@@ -179,12 +272,17 @@ beforeAll(() => {
     join(stubDir, "codegraph"),
     `#!/bin/sh
 printf '%s\\n' "$@" >> "$CG_TEST_ARGV"
+[ -z "$CG_TEST_HANDOFF" ] || printf '%s\\n%s\\n' "\${CODEGRAPH_BUILD_LOCK_FD-unset}" "$("$CG_TEST_STAT" -L -c 3:%d:%i /proc/self/fd/3 2>/dev/null || echo 'no descriptor 3')" > "$CG_TEST_HANDOFF"
 printf '%s' "$CG_TEST_STDOUT"
 printf '%s' "$CG_TEST_STDERR" >&2
 exit "\${CG_TEST_EXIT:-0}"
 `,
     { mode: 0o755 }
   );
+  symlinkSync(flock, join(stubDir, "flock"));
+  toolDir = join(scratch, "tools");
+  mkdirSync(toolDir);
+  symlinkSync(flock, join(toolDir, "flock"));
 });
 
 async function withEnv<T>(
@@ -265,6 +363,11 @@ describe("C — guards refuse without invoking the CLI", () => {
   }
   const guards: [string, Params, string][] = [
     ["search no query", { action: "search" }, 'missing the required "query" parameter'],
+    [
+      "unlock without an index",
+      { action: "unlock", project_path: projectDir },
+      "CodeGraph index is not initialized in this project.",
+    ],
     ["node no file or symbol", { action: "node" }, 'requires at least one of "file" or "symbol"'],
     ["unknown action", { action: "not-an-action" }, 'Unknown codegraph action: "not-an-action"'],
     ["missing action", {}, 'Unknown codegraph action: "(missing action)"'],
@@ -375,16 +478,57 @@ describe("D — CLI argv remains unchanged", () => {
         "--quiet",
       ],
     ],
-    ["init", { project_path: "/p", verbose: true }, ["init", "/p", "-v"]],
-    ["index", { project_path: "/p", force: true }, ["index", "/p", "-f"]],
-    ["sync", { project_path: "/p", quiet: true }, ["sync", "/p", "-q"]],
-    ["unlock", {}, ["unlock"]],
+    ["init", { project_path: projectDir, verbose: true }, ["init", projectDir, "-v"]],
+    ["index", { project_path: projectDir, force: true }, ["index", projectDir, "-f"]],
+    // The plugin drops a write action's quiet flag (the quiet sync row below); unlock runs no CLI (C).
+    ["sync", { project_path: "/p" }, ["sync", "/p"]],
   ];
   for (const [action, params, args] of cases)
     test(action, async () => {
       const { result, argv } = await stub({ action, ...params }, { stdout: "stub ran" });
       expect(argv).toEqual(args);
       expect(textOf(result)).toBe("stub ran");
+    });
+  test("sync with quiet", async () => {
+    const { result, argv } = await stub(
+      { action: "sync", project_path: "/p", quiet: true },
+      { stdout: "stub ran" }
+    );
+    expect(argv).toEqual(["sync", "/p"]);
+    expect(textOf(result)).toBe("");
+    expect(result.details.exit_code).toBe(0);
+  });
+});
+
+describe("D — a full build names its lock descriptor for the image's codegraph", () => {
+  // gVisor lists no flock(2) lock in fdinfo, so the image's codegraph takes its caller's lock only on the descriptor
+  // that CODEGRAPH_BUILD_LOCK_FD names, as FD:DEVICE:INODE. The stub records the variable beside the device and inode
+  // of its own descriptor 3. A stale variable in the plugin's environment does not reach the CLI.
+  const stat = Bun.which("stat");
+  for (const [action, params, holds] of [
+    ["index", { action: "index", project_path: projectDir, force: true }, true],
+    ["status", { action: "status", project_path: "/p" }, false],
+  ] as const)
+    test(`${action} ${holds ? "names the lock on descriptor 3" : "names none"}`, async () => {
+      if (!stat)
+        throw new Error("stat(1) is not on this test's PATH; the stub reads its descriptor 3.");
+      // The gate reads its lock path when the plugin loads.
+      const lock = BUILD_GATE.lock_path;
+      const seen = join(scratch, "handoff-seen");
+      rmSync(seen, { force: true });
+      const { result } = await withEnv(
+        { CODEGRAPH_BUILD_LOCK_FD: "9:1:1", CG_TEST_HANDOFF: seen, CG_TEST_STAT: stat },
+        () => stub(params, { stdout: "stub ran" })
+      );
+      expect(textOf(result)).toBe("stub ran");
+      const [named, held] = readFileSync(seen, "utf8").trimEnd().split("\n");
+      if (holds) {
+        const { dev, ino } = statSync(lock, { bigint: true });
+        expect(named).toBe(`3:${dev}:${ino}`);
+        expect(held).toBe(named);
+      } else {
+        expect(named).toBe("unset");
+      }
     });
 });
 
@@ -409,6 +553,10 @@ const rebuildNotice =
 const rebuiltPart = "This answer comes from the part of the index it has rebuilt so far.";
 const fileRecord = "  CodeGraph not initialized in /example.ts";
 const fileParams = { action: "files", format: "flat", no_metadata: true };
+// The F rows name the empty project: without it the plugin reads the
+// cwd, and from a linked worktree with no index it refuses before the
+// stub CLI runs.
+const streamArgs = { ...fileParams, project_path: projectDir };
 const theme = { fg: (_style: string, text: string) => text };
 
 function truncationPath(result: Result, kind: string) {
@@ -454,13 +602,13 @@ describe("F — streams and saved output", () => {
     },
   ])
     test(row.label, async () => {
-      const { result } = await stub(fileParams, row);
+      const { result } = await stub(streamArgs, row);
       expect(textOf(result)).toBe(row.expected);
       expect(formatted({ ...row, action: "files" })).toBe(row.expected);
     });
   for (const glyph of ["⚠", "[!]"])
     test(`success puts filtered ${glyph} stderr before stdout`, async () => {
-      const { result } = await stub(fileParams, {
+      const { result } = await stub(streamArgs, {
         stdout: "normal output",
         stderr: `${glyph} ${rebuildNotice}`,
       });
@@ -472,7 +620,7 @@ describe("F — streams and saved output", () => {
     });
   test("cancellation via AbortSignal", async () => {
     const controller = new AbortController();
-    const pending = stub(fileParams, { signal: controller.signal });
+    const pending = stub(streamArgs, { signal: controller.signal });
     controller.abort();
     const { result } = await pending;
     expect(textOf(result)).toBe("CodeGraph execution was cancelled.");
@@ -480,7 +628,7 @@ describe("F — streams and saved output", () => {
   test("CLI unavailable on PATH", async () => {
     const missing = join(scratch, "no-cli");
     mkdirSync(missing);
-    const result = await withEnv({ PATH: missing, TMPDIR: scratch }, () => route(fileParams));
+    const result = await withEnv({ PATH: missing, TMPDIR: scratch }, () => route(streamArgs));
     expect(textOf(result)).toStartWith("CodeGraph CLI is unavailable on PATH:");
   });
   for (const [kind, lines] of [
@@ -489,13 +637,13 @@ describe("F — streams and saved output", () => {
   ] as const) {
     const stdout = ["stdout-start.ts", fileRecord, ...lines, "stdout-end.ts", ""].join("\n");
     test(`${kind} truncation saves all stdout and rewrites stderr`, async () => {
-      const { result } = await stub(fileParams, {
+      const { result } = await stub(streamArgs, {
         stdout,
         stderr: `✗ CodeGraph not initialized in /proj\n⚠ ${rebuildNotice}\n`,
         exit: 1,
       });
       const path = truncationPath(result, kind);
-      const rendered = render(result, { expanded: true }, theme, fileParams).render(256).join("\n");
+      const rendered = render(result, { expanded: true }, theme, streamArgs).render(256).join("\n");
       const saved = readFileSync(path, "utf8");
       clean(saved, "saved output");
       expect(saved).toEndWith(stdout);
@@ -508,7 +656,7 @@ describe("F — streams and saved output", () => {
     });
     for (const glyph of ["⚠", "[!]"])
       test(`${kind} truncation keeps ${glyph} warning at the front`, async () => {
-        const { result } = await stub(fileParams, {
+        const { result } = await stub(streamArgs, {
           stdout,
           stderr: `${glyph} ${rebuildNotice}\n`,
         });
@@ -550,6 +698,150 @@ describe("G — returned data is not advice", () => {
     test(label, () => {
       expect(formatted({ action, stdout })).toBe(stdout);
     });
+});
+
+describe("I — hosted answers and refusals carry no maintenance advice", () => {
+  // repo and ref send a read action to the hosted query service. A local server stands in for the service and the
+  // plugin's credential seam gives a fixed token, so these rows run no git and reach no network.
+  const repo = "github.com/cybermonklabs/legion";
+  const ref = "pr:1";
+  const commit = "a".repeat(40);
+  const hostedArgs = { action: "callers", symbol: "main", repo: "cybermonklabs/legion", ref };
+  const header = `Hosted CodeGraph answer for ${repo} at ${commit.slice(0, 12)} (ref ${ref}).`;
+  const stderr = `✗ CodeGraph not initialized in /proj\n⚠ ${rebuildNotice}\n`;
+  let reply: { status: number; body: Record<string, unknown> } = { status: 500, body: {} };
+  let url = "";
+  let stopServer = () => {};
+  beforeAll(async () => {
+    // The plugin's path comes from CODEGRAPH_PLUGIN at run time, as for every plugin module here.
+    const { HOSTED } = await import(join(pluginSrc, "hosted.ts"));
+    HOSTED.read_token = async () => "hosted-test-token";
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => Response.json(reply.body, { status: reply.status }),
+    });
+    url = `http://127.0.0.1:${server.port}`;
+    stopServer = () => void server.stop(true);
+  });
+  afterAll(() => stopServer());
+  function ask(status: number, body: Record<string, unknown>) {
+    reply = { status, body };
+    return withEnv(
+      {
+        CODEGRAPH_QUERY_URL: url,
+        TMPDIR: scratch,
+        HTTP_PROXY: undefined,
+        http_proxy: undefined,
+      },
+      () => route(hostedArgs)
+    );
+  }
+  const answered = (fields: Record<string, unknown>) => ({
+    state: "answered",
+    repo,
+    ref,
+    commit,
+    requestedCommit: commit,
+    stdout: "",
+    stderr: "",
+    exitCode: 0,
+    ...fields,
+  });
+  test("an answer rewrites the CLI's advice as a local run does", async () => {
+    const text = textOf(
+      await ask(200, answered({ stdout: "main  src/main.ts:1", stderr, exitCode: 1 }))
+    );
+    clean(text, "hosted answer");
+    expect(text).toStartWith(`${header}\nmain  src/main.ts:1`);
+    includes(text, `/proj. ${NO_INDEX}`, "hosted answer");
+    includes(text, BUILD_RUNNING, "hosted answer");
+    // The build stops only local calls: a hosted answer must not tell the agent to stop hosted calls too.
+    includes(text, "make no local `codegraph` call until it ends", "hosted answer");
+    expect(text).not.toContain("make no `codegraph` call");
+  });
+  test("a truncated answer saves filtered output", async () => {
+    const stdout = Array.from({ length: 3100 }, (_, i) => `caller${i}  src/c${i}.ts:1`).join("\n");
+    const result = await ask(200, answered({ stdout, stderr, exitCode: 1 }));
+    clean(textOf(result), "truncated hosted answer");
+    const path = String(result.details.output_path);
+    expect(dirname(path)).toBe(scratch);
+    const saved = readFileSync(path, "utf8");
+    clean(saved, "hosted saved output");
+    expect(saved).toStartWith("caller0  src/c0.ts:1\n");
+    includes(saved, "caller3099  src/c3099.ts:1", "hosted saved output");
+    includes(saved, `/proj. ${NO_INDEX}`, "hosted saved error");
+    includes(saved, BUILD_RUNNING, "hosted saved warning");
+  });
+  for (const [label, status, body, expected] of [
+    [
+      "preparing",
+      202,
+      { state: "preparing", requestedCommit: commit, etaSeconds: 30 },
+      `The hosted CodeGraph service is indexing ${repo} at ${commit.slice(0, 12)} (ref ${ref}); ask again in about 30 seconds.`,
+    ],
+    [
+      "no credential",
+      401,
+      { state: "refused", reason: "no credential" },
+      `The hosted CodeGraph service refused to answer about ${repo}: no credential.`,
+    ],
+    [
+      "refused",
+      403,
+      { state: "refused", reason: `the caller's GitHub credential cannot clone ${repo}` },
+      `The hosted CodeGraph service refused to answer about ${repo}: the caller's GitHub credential cannot clone ${repo}.`,
+    ],
+    [
+      "missing ref",
+      404,
+      { state: "error", reason: "the ref does not exist in the repository" },
+      `The hosted CodeGraph service has no answer for ${repo} (ref ${ref}): the ref does not exist in the repository.`,
+    ],
+    [
+      "bad ref",
+      400,
+      { state: "error", reason: "the ref is not a branch name, pr:<N> or a 40-hex commit" },
+      "The hosted CodeGraph service refused these arguments: the ref is not a branch name, pr:<N> or a 40-hex commit.",
+    ],
+    [
+      "busy",
+      503,
+      { state: "busy", retryAfterSeconds: 5 },
+      "The hosted CodeGraph service is busy; ask again in 5 seconds.",
+    ],
+    [
+      "failed build",
+      500,
+      { state: "error", reason: "the index build of this commit failed" },
+      "The hosted CodeGraph service failed with HTTP 500: the index build of this commit failed.",
+    ],
+  ] as const)
+    test(`${label} reply`, async () => {
+      const text = textOf(await ask(status, body));
+      clean(text, `hosted ${label} reply`);
+      expect(text).toBe(expected);
+    });
+  for (const action of maintenance)
+    test(`${action} with repo runs nothing`, async () => {
+      const { result, argv } = await stub({
+        action,
+        project_path: projectDir,
+        repo: "cybermonklabs/legion",
+      });
+      expect(argv).toEqual([]);
+      const text = textOf(result);
+      clean(text, `${action} with repo`);
+      includes(text, "runs on the local checkout only", `${action} with repo`);
+    });
+  test("a call whose repo and ref are empty runs the local CLI, so the rule says a nonempty repo or ref", async () => {
+    const { result, argv } = await stub(
+      { action: "impact", symbol: "target", depth: 3, project_path: "/p", repo: "", ref: "" },
+      { stdout: "stub ran" }
+    );
+    expect(argv).toEqual(["impact", "target", "--depth", "3", "--path", "/p"]);
+    expect(textOf(result)).toBe("stub ran");
+  });
 });
 
 const originalWal =
@@ -1051,7 +1343,7 @@ describe("E — exact diagnostic rewrites", () => {
   ])
     test(`E19 daemon-stop failure via runner: ${label}`, async () => {
       const { result } = await stub(
-        { action: "index", project_path: "/p" },
+        { action: "index", project_path: projectDir },
         { stderr: `✗ Failed to index: ${original}\n`, exit: 1 }
       );
       const text = textOf(result);
@@ -1184,7 +1476,6 @@ async function holdWalReader(project: string, env: Env, work: () => Promise<void
 
 for (const { label, warning, ...terminal } of terminalModes)
   describe(`H — pinned CLI ${label}`, () => {
-    const timeout = 35_000;
     let base: string;
     let root: string;
     let env: Env;
@@ -1211,7 +1502,7 @@ for (const { label, warning, ...terminal } of terminalModes)
         XDG_CONFIG_HOME: fresh("config"),
         XDG_CACHE_HOME: fresh("cache"),
         XDG_DATA_HOME: fresh("data"),
-        PATH: `${cliBin}:/usr/bin:/bin`,
+        PATH: `${cliBin}:${toolDir}:/usr/bin:/bin`,
         GIT_CONFIG_NOSYSTEM: "1",
         GIT_CONFIG_GLOBAL: "/dev/null",
         GIT_DIR: undefined,
@@ -1279,7 +1570,7 @@ for (const { label, warning, ...terminal } of terminalModes)
           ]
         ),
         [{ action: "index" }, dir, "CodeGraph not initialized", NO_INDEX, 1],
-        [{ action: "unlock" }, dir, "CodeGraph not initialized", NO_INDEX, 0],
+        [{ action: "unlock" }, "CodeGraph index is not initialized in this project.", NO_INDEX],
       ]);
     }, 35_000);
     test("02 indexed and clean", () => probe(base, readerProbes), 35_000);
@@ -1318,7 +1609,12 @@ for (const { label, warning, ...terminal } of terminalModes)
       const dir = copy("live-lock");
       const lock = join(indexDir(dir), "codegraph.lock");
       writeFileSync(lock, String(process.pid));
-      await probe(dir, [[{ action: "sync" }, `PID ${process.pid}`, lock], ...readerProbes]);
+      // The plugin waits for the lock's live holder, then names it, before the CLI runs.
+      await probe(dir, [
+        [{ action: "sync" }, `PID ${process.pid}`, BUILD_RUNNING],
+        ...readerProbes.filter(([params]) => params.action !== "init"),
+        [{ action: "init" }, `PID ${process.pid}`, BUILD_RUNNING],
+      ]);
     }, 35_000);
     test("06 unlock removes a stale file lock", async () => {
       const dir = copy("stale-lock");
@@ -1326,7 +1622,7 @@ for (const { label, warning, ...terminal } of terminalModes)
       writeFileSync(lock, "2147483647");
       const unlocked = textOf(await live(dir, { action: "unlock" }));
       clean(unlocked, "stale lock");
-      includes(unlocked, "Removed stale lock artifacts.", "unlock");
+      includes(unlocked, "Removed stale lock file from the CodeGraph index.", "unlock");
       expect(unlocked).not.toContain("You can now run indexing again.");
       expect(existsSync(lock)).toBe(false);
     }, 35_000);
@@ -1355,8 +1651,12 @@ for (const { label, warning, ...terminal } of terminalModes)
         JSON.stringify({ pid: process.pid, mode: "rebuild", startedAt: Date.now(), ready: false })
       );
       await probe(dir, [
-        ...readerProbes.map(([params, ...facts]): Probe => [params, ...facts, BUILD_RUNNING]),
-        [{ action: "index" }, "Failed to index:", BUILD_RUNNING],
+        ...readerProbes
+          .filter(([params]) => params.action !== "init")
+          .map(([params, ...facts]): Probe => [params, ...facts, BUILD_RUNNING]),
+        // The plugin names the running build before the CLI runs.
+        [{ action: "init" }, `PID ${process.pid}`, "action index", BUILD_RUNNING],
+        [{ action: "index" }, `PID ${process.pid}`, "action index", BUILD_RUNNING],
       ]);
     }, 35_000);
     for (const [state, fact] of states)
@@ -1457,9 +1757,8 @@ for (const { label, warning, ...terminal } of terminalModes)
       }
       await probe(dir, [[{ action: "status" }, path, "SQLITE_CORRUPT", INCOMPLETE_INDEX]]);
     }, 35_000);
-    test("18 linked Git worktree shares parent index", async () => {
-      const dir = fresh("git-main");
-      writeSources(dir);
+    test("18 linked Git worktree without its own index", async () => {
+      const dir = copy("git-main");
       git(dir, "init", "-q");
       git(dir, "add", "src");
       git(
@@ -1474,34 +1773,18 @@ for (const { label, warning, ...terminal } of terminalModes)
         "-qm",
         "Fixture"
       );
-      init(dir);
+      expect(existsSync(indexDir(dir))).toBe(true);
       const linked = join(dir, "linked");
       git(dir, "worktree", "add", "--detach", linked);
       expect(existsSync(indexDir(linked))).toBe(false);
+      // The plugin answers from no other working tree's index.
+      const refusal = `CodeGraph is not initialized in linked worktree ${realpathSync(linked)}.`;
       await probe(linked, [
-        [
-          { action: "status" },
-          `Running in: ${linked}`,
-          `Index from: ${dir}`,
-          "often a different branch",
-          NO_INDEX,
-        ],
-        [
-          { action: "explore", query: "fixtureTarget" },
-          `(${linked})`,
-          `(${dir})`,
-          "may reflect another branch",
-          NO_INDEX,
-        ],
-        [
-          { action: "node", file: "src/a.ts" },
-          `(${linked})`,
-          `(${dir})`,
-          "may reflect another branch",
-          NO_INDEX,
-        ],
+        [{ action: "status" }, refusal, NO_INDEX],
+        [{ action: "explore", query: "fixtureTarget" }, refusal, NO_INDEX],
+        [{ action: "node", file: "src/a.ts" }, refusal, NO_INDEX],
       ]);
-    }, 35_000);
+    });
     test("19 watching disabled for fresh non-Git project", async () => {
       const dir = fresh("no-watch");
       writeSources(dir);
@@ -1531,6 +1814,7 @@ for (const { label, warning, ...terminal } of terminalModes)
     for (const action of maintenance)
       test(`21 Commander help: ${action}`, async () => {
         await probe(base, [[{ action, project_path: "--help" }, MAINTENANCE_ONLY]]);
+        expect(existsSync(join(base, "--help"))).toBe(false);
       }, 35_000);
   });
 

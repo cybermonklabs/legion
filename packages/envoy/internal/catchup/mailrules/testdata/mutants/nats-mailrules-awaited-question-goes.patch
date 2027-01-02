@@ -1,0 +1,15 @@
+# nats-mailrules-awaited-question-goes: of too many questions the one at which the page waits goes with the lowest, so the page waits for ever.
+# package: ./internal/catchup/mailrules/
+# must fail: TestOfTooManyQuestionsTheLowestGo/the_page_waits_at_the_lowest
+# must fail: TestOfTooManyQuestionsTheLowestGo/the_page_comes_to_wait_at_the_lowest
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -35,7 +35,7 @@
+ 	if over <= 0 {
+ 		return asked
+ 	}
+-	waits := numbers[len(numbers)-1]
++	var waits uint64
+ 	mayGo := slices.DeleteFunc(slices.Clone(asked), func(question CopyQuestion) bool { return question.Seq == waits })
+ 	slices.SortFunc(mayGo, func(a, b CopyQuestion) int { return cmp.Compare(a.Seq, b.Seq) })
+ 	last := mayGo[over-1].Seq

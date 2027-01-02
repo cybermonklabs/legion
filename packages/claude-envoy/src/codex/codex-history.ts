@@ -6,16 +6,17 @@ import {
   type AgentStreamHistorySource,
   agentStreamKey,
 } from "@legion/pi-shared/agent-stream"
+import type { CodexAgentStream } from "./codex-agent-stream"
+import { type CodexDeliveries, recordFollowing, viewDeliveries } from "./codex-inbox"
 import {
-  type CodexAgentStream,
+  type CodexItemRowEvent,
   type CodexRow,
   type CodexRowContext,
   type CodexRowEvent,
   type CodexRowMessage,
   type CodexRowTranscriptEvent,
   codexRow,
-} from "./codex-agent-stream"
-import { inboxDeliveries } from "./codex-inbox"
+} from "./codex-rows"
 import {
   attachmentNote,
   type CodexNoteCandidate,
@@ -47,6 +48,7 @@ export interface CodexRowSource {
   readonly user?: { readonly read: RolloutRead; readonly id: string }
   readonly context: CodexRowContext
   readonly toolName?: string
+  readonly failed?: true
 }
 
 interface DrawnRow extends CodexRowSource {
@@ -76,6 +78,8 @@ const DRAWS_ROWS: Readonly<Record<CodexTranscriptEvent["kind"], boolean>> = {
   settings: false,
   subagent: false,
   "tool-call": true,
+  "tool-failed": false,
+  "tool-item": false,
   "tool-result": true,
   "turn-ended": false,
   "turn-started": false,
@@ -106,8 +110,13 @@ async function lineAt(file: FileHandle, line: RolloutLine): Promise<string> {
 function picked(
   events: readonly CodexTranscriptEvent[],
   pick: RowPick,
-): CodexRowTranscriptEvent | CodexNoteCandidate | undefined {
+): CodexRowTranscriptEvent | CodexItemRowEvent | CodexNoteCandidate | undefined {
   for (const event of events) {
+    if (pick.kind === "item-call" || pick.kind === "item-result") {
+      const { call } = event.kind === "tool-item" && event.callId === pick.id ? event : {}
+      if (call !== undefined) return { call, callId: pick.id, kind: pick.kind }
+      continue
+    }
     for (const item of event.kind === "attachment-notes" ? event.items : [event]) {
       if (item.kind !== pick.kind) continue
       switch (item.kind) {
@@ -132,7 +141,7 @@ function picked(
 
 export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry, CodexRowMessage> {
   readonly path: string
-  readonly #inboxDirectory: string
+  readonly #deliveries: CodexDeliveries
   readonly #warn: (text: string) => void
   readonly #withFile: TranscriptFollower["withFile"]
   #file: { readonly dev: number; readonly ino: number } | undefined
@@ -143,12 +152,12 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
 
   constructor(
     path: string,
-    inboxDirectory: string,
+    deliveries: CodexDeliveries,
     warn: (text: string) => void,
     withFile: TranscriptFollower["withFile"],
   ) {
     this.path = path
-    this.#inboxDirectory = inboxDirectory
+    this.#deliveries = deliveries
     this.#warn = warn
     this.#withFile = withFile
   }
@@ -165,7 +174,9 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     }
     if (this.#changed !== undefined) return undefined
     this.#end = at.start + at.body.length + 1
-    if (!events.some((event) => DRAWS_ROWS[event.kind])) return undefined
+    const draws = (event: CodexTranscriptEvent): boolean =>
+      DRAWS_ROWS[event.kind] || (event.kind === "tool-item" && event.call !== undefined)
+    if (!events.some(draws)) return undefined
     return { line: { bytes: at.body.length, digest: digestOf(at.body), start: at.start } }
   }
 
@@ -266,7 +277,7 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
     file: FileHandle,
     dispatchMessageIds: WeakMap<CodexRowMessage, string>,
   ): (entry: CodexHistoryEntry) => Promise<CodexRowMessage> {
-    const reader = transcriptReader(inboxDeliveries(this.#inboxDirectory))
+    const reader = transcriptReader(this.#deliveries)
     let last: { readonly line: RolloutLine; readonly events: CodexTranscriptEvent[] } | undefined
     const eventsAt = async ({ line }: RolloutRead): Promise<CodexTranscriptEvent[]> => {
       if (last === undefined || last.line !== line) {
@@ -289,7 +300,7 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
       const row =
         event === undefined
           ? undefined
-          : codexRow(event, drawn.timestamp, drawn.context, drawn.toolName)
+          : codexRow(event, drawn.timestamp, drawn.context, drawn.toolName, drawn.failed === true)
       if (
         row === undefined ||
         row.message.role !== entry.role ||
@@ -309,21 +320,43 @@ export class CodexRollout implements AgentStreamHistorySource<CodexHistoryEntry,
 
 export interface RolloutFollowing {
   readonly path: string
+  readonly codexHome?: string
   readonly inboxDirectory: string
+  readonly isReminder?: (clientId: string) => boolean
   readonly stream: CodexAgentStream | undefined
   readonly onEvent?: (event: CodexTranscriptEvent) => void
   readonly warn: (text: string) => void
   readonly pollMs?: number
 }
 
+function recordedFollowing(directory: string, warn: (text: string) => void): () => void {
+  const notRecorded = (error: unknown): void =>
+    warn(`the times of following a Codex session are not recorded: ${messageFor(error)}`)
+  try {
+    const end = recordFollowing(directory)
+    return () => {
+      try {
+        end()
+      } catch (error) {
+        notRecorded(error)
+      }
+    }
+  } catch (error) {
+    notRecorded(error)
+    return () => undefined
+  }
+}
+
 export function followRollout(options: RolloutFollowing): TranscriptFollower {
   const { path, stream, warn } = options
-  const read = transcriptReader(inboxDeliveries(options.inboxDirectory))
+  const endFollowing = recordedFollowing(options.inboxDirectory, warn)
+  const deliveries = viewDeliveries(options.inboxDirectory, options.isReminder)
+  const read = transcriptReader(deliveries)
   let rollout: CodexRollout | undefined
   let caughtUp: (() => void) | undefined
   if (stream !== undefined) {
-    rollout = new CodexRollout(path, options.inboxDirectory, warn, (use) => follower.withFile(use))
-    caughtUp = stream.attachRollout(rollout)
+    rollout = new CodexRollout(path, deliveries, warn, (use) => follower.withFile(use))
+    caughtUp = stream.attachRollout(rollout, options.codexHome)
   }
   const follower = followTranscript(
     path,
@@ -341,5 +374,11 @@ export function followRollout(options: RolloutFollowing): TranscriptFollower {
       ...(caughtUp === undefined ? {} : { caughtUp }),
     },
   )
-  return follower
+  return {
+    ...follower,
+    stop() {
+      follower.stop()
+      endFollowing()
+    },
+  }
 }

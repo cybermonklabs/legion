@@ -1,7 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
-
+import type { DisplayTree, GraphEdge, GraphReferences, ReferenceTarget } from "@legion/contracts";
 import { graphNode } from "../../../__tests__/graph-fixture";
-import type { DisplayTree, GraphEdge, GraphReferences, ReferenceTarget } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { buildDispatchReference } from "../../refs/routes";
 import type { LineNames } from "../one-line";
@@ -58,7 +57,6 @@ function commentWords(
   return issueItemWords({
     asks: undefined,
     comments: Object.entries(comments).map(([id, tree]) => ({ body_tree: tree, id })),
-    messages: undefined,
   });
 }
 
@@ -206,6 +204,19 @@ test("a tuple of the model names the row over a mention, and keeps the mention's
     "block:p-8 needs",
     "comment:c-1 mentions",
   ]);
+});
+
+test("an issue that needs the row reads as blocked by it under either name of the link", () => {
+  const needed = (kind: GraphEdge["kind"]) =>
+    referenceRows(
+      NO_WORDS,
+      [edge({ id: "LAY-3", kind, nodeKind: "issue", ref: "dispatch://LAY-3" })],
+      NO_TARGETS,
+      NO_KNOWN,
+      undefined
+    );
+  expect(needed("needs").map((row) => row.kind)).toEqual(["blocked_by"]);
+  expect(needed("needs")).toEqual(needed("blocked_by"));
 });
 
 test("a node outside this issue's items carries no line of the read's text", () => {
@@ -529,12 +540,10 @@ test("a block of a comment, a message or a question that mentions the row is tha
   const comment = { id: "c-1", kind: "comment", ref: "dispatch://LAY-2/comment/c-1" };
   const words = issueItemWords({
     asks: [{ id: "a-1", question_tree: reading("Which statement is this about?") }],
-    comments: [{ body_tree: reading("It names the row here.", "And here again."), id: "c-1" }],
-    messages: [
-      {
-        message: { body_tree: reading("The thread opens."), id: "m-1" },
-        replies: [{ body_tree: reading("Its reply names the row."), id: "m-2" }],
-      },
+    comments: [
+      { body_tree: reading("It names the row here.", "And here again."), id: "c-1" },
+      { body_tree: reading("The thread opens."), id: "m-1" },
+      { body_tree: reading("Its reply names the row."), id: "m-2" },
     ],
   });
   const rows = referenceRows(

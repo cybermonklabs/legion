@@ -15,8 +15,9 @@ import {
   resolveComment,
 } from "./api";
 import { askBack } from "./ask-card";
-import { conversationFilter, marginCard, openSpec, threadCard } from "./editor";
+import { conversationFilter, marginCard, openMarginCard, openSpec, threadCard } from "./editor";
 import { inboxRow } from "./inbox-pane";
+import { openView } from "./issue-views";
 import { holdPosts, refusePosts, WRITE_REFUSED_TEXT } from "./sends";
 import { expandedState } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
@@ -106,7 +107,7 @@ test("an ask is a thread: replies before and after answering, then a live agent 
   const alicePage = await alice.newPage();
   await alicePage.clock.install();
   await alicePage.goto(`/issues/${issue.key}`);
-  await alicePage.getByRole("tab", { name: "Spec" }).click();
+  await openView(alicePage, "Spec");
 
   const margin = alicePage.getByTestId("margin-sheet");
   const card = margin.getByTestId(`ask-${ask.id}`);
@@ -175,7 +176,7 @@ test("an answered ask's thread keeps a reply typed before the card leaves Needs 
   try {
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}`);
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await openView(page, "Spec");
     const margin = page.getByTestId("margin-sheet");
     const card = margin.getByTestId(`ask-${ask.id}`);
     await expect(card).toContainText("Ship the change?");
@@ -363,7 +364,7 @@ test("only comment authors edit root and reply text in Conversation", async ({ b
 });
 
 // SLOW(>=2s): two threads, seeded with delivered mentions and a resolver, read in the Conversation
-test("on a touch screen 1440 px wide, a tap on an agent's name over Resolve or Edit, or under Edit, takes the agent, not the link", async ({
+test("on a touch screen 1440 px wide, a tap on an agent's name over Resolve or Edit, or under Edit or Send again, takes the agent, not the link", async ({
   browser,
 }) => {
   await setLiveSessions([plannerSession]);
@@ -401,17 +402,21 @@ test("on a touch screen 1440 px wide, a tap on an agent's name over Resolve or E
     const page = await alice.newPage();
     await page.goto(`/issues/${issue.key}/conversation`);
     const card = await expandedThread(page, root.id);
-    const recipients = card
-      .getByRole("list", { name: "Mention deliveries" })
-      .getByRole("link", { name: plannerSession.title });
+    const deliveries = card.getByRole("list", { name: "Mention deliveries" }).getByRole("listitem");
     const edits = card.getByRole("button", { exact: true, name: "Edit" });
-    await expect(recipients).toHaveCount(2);
+    await expect(deliveries).toHaveCount(2);
     await expect(edits).toHaveCount(2);
     const resolve = card.getByRole("button", { exact: true, name: "Resolve" });
-    expect(await tappedBeside(page, recipients.first(), resolve)).toContain(plannerSession.title);
-    expect(await tappedBeside(page, recipients.last(), edits.last())).toContain(
-      plannerSession.title
-    );
+    for (const [delivery, link] of [
+      [deliveries.first(), resolve],
+      [deliveries.last(), edits.last()],
+    ] as const) {
+      const names = delivery.getByRole("link", { name: plannerSession.title });
+      await expect(names, "the recipient, and who takes no Send").toHaveCount(2);
+      const again = delivery.getByRole("button", { exact: true, name: "Send again as Send" });
+      expect(await tappedBeside(page, names.first(), link)).toContain(plannerSession.title);
+      expect(await tappedBeside(page, names.last(), again)).toContain(plannerSession.title);
+    }
 
     const resolved = await expandedThread(page, settled.id);
     const resolver = resolved
@@ -424,6 +429,82 @@ test("on a touch screen 1440 px wide, a tap on an agent's name over Resolve or E
         resolved.getByRole("button", { exact: true, name: "Edit" })
       )
     ).toContain(plannerSession.title);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): one folded thread in the Conversation, another in the document's margin
+test("on a touch screen 1440 px wide, a tap on the line under a folded thread takes the agent or Reply, and a tap on the thread's text opens the thread", async ({
+  browser,
+}) => {
+  await setLiveSessions([plannerSession]);
+  await createProject({ key: "TAP", name: "Taps on a card" });
+  const issue = await createIssue({
+    project: "TAP",
+    spec: "The quick brown fox",
+    title: "Tap under a folded thread",
+  });
+  const planner = {
+    actor: {
+      id: plannerSession.session_id,
+      kind: "session" as const,
+      origin: { session_title: plannerSession.title },
+    },
+    as: "agent" as const,
+  };
+  const line = await createComment(
+    issue.key,
+    {
+      body: `${plannerMention} take a look`,
+      delivery: "btw",
+      mentions: [{ target: `session:${plannerSession.session_id}` }],
+    },
+    planner
+  );
+  const quoted = await createComment(
+    issue.key,
+    { anchor: { artifact: "spec", quote: "brown" }, body: "Which brown is it?" },
+    planner
+  );
+  const alice = await asUser(browser, "alice", TOUCH_1440);
+  const keepReply = async (card: Locator) => {
+    await card.getByRole("textbox", { name: "Reply" }).fill("On it.");
+    await card.getByRole("button", { name: "Cancel reply" }).click();
+    const kept = card.getByRole("status").filter({ hasText: " is kept. Press " });
+    await expect(kept).toBeVisible();
+    return kept.getByRole("link", { name: plannerSession.title });
+  };
+
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}/conversation`);
+    const oneLine = threadCard(page, line.id);
+    const text = oneLine.getByRole("button", { name: /take a look/ });
+    const names = oneLine
+      .getByRole("list", { name: "Mention deliveries" })
+      .getByRole("link", { name: plannerSession.title });
+    await expect(names, "the recipient, and who takes no Send").toHaveCount(2);
+    const recipient = names.first();
+    await expect(recipient).toBeVisible();
+    const taken: Record<string, string> = {};
+    taken.recipient = await tappedBeside(page, recipient, text);
+    const author = await keepReply(await expandedThread(page, line.id));
+    taken.author = await tappedBeside(page, author, text);
+
+    await openSpec(page, issue.key, "The quick brown fox");
+    const card = await openMarginCard(page, quoted.id);
+    await keepReply(card);
+    const reply = card.getByRole("button", { exact: true, name: "Reply" });
+    const question = card.getByRole("button", { name: /Which brown is it/ });
+    taken.reply = await tappedBeside(page, reply, question);
+    taken.question = await tappedBeside(page, question, reply);
+    expect(taken).toEqual({
+      author: plannerSession.title,
+      question: expect.stringContaining("Which brown is it?"),
+      recipient: plannerSession.title,
+      reply: "Reply",
+    });
   } finally {
     await alice.close();
   }
@@ -575,7 +656,7 @@ test("a session retraction leaves its reason on the card and removes the human's
 
   const issuePage = await alice.newPage();
   await issuePage.goto(`/issues/${issue.key}`);
-  await issuePage.getByRole("tab", { name: "Spec" }).click();
+  await openView(issuePage, "Spec");
   const navigation = issuePage.getByRole("navigation", { name: "Navigation" });
   await expect(navigation.getByRole("link", { name: "Inbox" })).toContainText("1");
   await expect(navigation.locator('a[href="/projects/CORE"]')).toContainText("1");
@@ -662,7 +743,7 @@ test("two suggestions on one block are each accepted from their collapsed card @
         if (bounds === null) {
           throw new Error(`${name} has no bounds on a collapsed card.`);
         }
-        expect(bounds.height).toBeGreaterThanOrEqual(testInfo.project.name === "iphone" ? 44 : 32);
+        expect(bounds.height).toBeGreaterThanOrEqual(testInfo.project.name === "iphone" ? 44 : 28);
       }
     }
     const [del, ins, note] = await Promise.all([

@@ -143,6 +143,7 @@ test("dialChannelNats keeps the broker token renewed until it is stopped", async
       natsServersSetting: "ENVOY_NATS_URL",
       natsCredential: { kind: "broker", broker: credential },
     },
+    () => "ses_channel",
     "claude-envoy-channel-ses_channel",
     (text) => warnings.push(text),
     fake.dial,
@@ -221,6 +222,7 @@ test("a pod session registered past the trade deadline still comes up, admitted"
       natsServersSetting: "ENVOY_NATS_URL",
       natsCredential: { kind: "broker", broker: credential },
     },
+    () => SESSION,
     `claude-envoy-channel-${SESSION}`,
     () => {},
     fake.dial,
@@ -325,6 +327,7 @@ test("a channel server's start waits through a broker that drops every connectio
         natsServersSetting: "ENVOY_NATS_URL",
         natsCredential: { kind: "broker", broker: credential },
       },
+      () => SESSION,
       `claude-envoy-channel-${SESSION}`,
       () => {},
       fake.dial,
@@ -377,6 +380,8 @@ test("a first dial whose broker token the hub refuses twice drops it, presents t
   const dial = async (options: ConnectionOptions): Promise<NatsConnection> => {
     if (refusals < 2) {
       refusals += 1
+      const authenticator = options.authenticator as Authenticator
+      authenticator("nonce")
       throw new errors.AuthorizationError("Authorization Violation")
     }
     return fake.dial(options)
@@ -388,6 +393,7 @@ test("a first dial whose broker token the hub refuses twice drops it, presents t
       natsServersSetting: "ENVOY_NATS_URL",
       natsCredential: { kind: "broker", broker: credential },
     },
+    () => "ses_channel_refused_twice",
     "claude-envoy-channel-ses_channel_refused_twice",
     (text) => warnings.push(text),
     dial,
@@ -411,6 +417,7 @@ test("dialChannelNats runs no keeper and no follow for a connection with no brok
         natsServersSetting: "ENVOY_NATS_URL",
         natsCredential: { kind: "none" },
       },
+      () => "ses_plain",
       "claude-envoy-channel-ses_plain",
       () => {},
       fake.dial,
@@ -441,6 +448,7 @@ test("a failed dial names its servers by their setting, never by any part of the
   ]
   const failure = await dialChannelNats(
     { natsUrls: servers, natsServersSetting: "ENVOY_NATS_URL", natsCredential: { kind: "none" } },
+    () => "ses_redact",
     "claude-envoy-channel-ses_redact",
     () => {},
     refused,
@@ -471,6 +479,7 @@ test("a credential pasted as a bare server address is never named", async () => 
       natsServersSetting: "envoy.natsUrls in /home/u/.claude/envoy.json",
       natsCredential: { kind: "none" },
     },
+    () => "ses_seed",
     "claude-envoy-channel-ses_seed",
     () => {},
     refused,
@@ -499,6 +508,7 @@ test("a token holding an unencoded / is named by none of its segments", async ()
       natsServersSetting: "ENVOY_NATS_URL",
       natsCredential: { kind: "none" },
     },
+    () => "ses_slash",
     "claude-envoy-channel-ses_slash",
     () => {},
     refused,
@@ -529,6 +539,7 @@ test("a stop ends the wait for the token and for the dial, and closes a connecti
       natsServersSetting: "ENVOY_NATS_URL",
       natsCredential: { kind: "none" },
     },
+    () => "ses_stop",
     "claude-envoy-channel-ses_stop",
     () => {},
     () => {
@@ -558,6 +569,7 @@ test("a stop ends the wait for the token and for the dial, and closes a connecti
       natsServersSetting: "ENVOY_NATS_URL",
       natsCredential: { kind: "broker", broker },
     },
+    () => "ses_trade",
     "claude-envoy-channel-ses_trade",
     () => {},
     async () => {
@@ -592,6 +604,7 @@ test("dialChannelNats dials again: a dial refused twice then answered comes up, 
       natsServersSetting: "ENVOY_NATS_URL",
       natsCredential: { kind: "none" },
     },
+    () => "ses_redial",
     "claude-envoy-channel-ses_redial",
     (text) => warnings.push(text),
     dial,
@@ -622,6 +635,7 @@ test("dialChannelNats dials again until it stops: a stop during a wait ends the 
       natsServersSetting: "ENVOY_NATS_URL",
       natsCredential: { kind: "none" },
     },
+    () => "ses_stop",
     "claude-envoy-channel-ses_stop",
     () => stopping.abort(),
     dial,
@@ -677,6 +691,7 @@ test("the connection name the server sees ends with the channel's build", async 
         natsServersSetting: "ENVOY_NATS_URL",
         natsCredential: { kind: "none" },
       },
+      () => "ses_build",
       row.name,
       () => {},
       async (options: ConnectionOptions): Promise<NatsConnection> => {

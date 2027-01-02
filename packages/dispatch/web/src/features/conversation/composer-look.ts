@@ -3,23 +3,20 @@ import type { MutationKey } from "@tanstack/react-query";
 import {
   calloutInfoBg,
   calloutInfoBorder,
-  focusBorder,
+  overPageBoxLimit,
   pageComposer,
   pageFailedText,
-  pageHairBorder,
-  pagePaperBg,
 } from "../../theme/classes";
 import {
   borderDefault,
   dangerText,
-  pageInkText,
   pageMutedText,
   pageQuietText,
   surfaceBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
-import type { ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
+import type { ComposerKind, ComposerOwner } from "./composer-model";
 import { composerNameOf } from "./composer-names";
 import {
   COMPOSER_WORDS,
@@ -31,9 +28,8 @@ import type { HeldSend } from "./held-sends";
 import type { OfferedDraft } from "./useKeptDrafts";
 
 export const TONES = {
-  main: { field: undefined, foot: textMutedOnSurfaceMuted, label: undefined },
+  main: { foot: textMutedOnSurfaceMuted, label: undefined },
   page: {
-    field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
     foot: pageQuietText,
     label: `block text-sm font-medium ${pageMutedText}`,
   },
@@ -109,13 +105,11 @@ export function composerTitle(editing: boolean, kind: ComposerKind): string {
 export function composerWrites(
   editing: boolean,
   kind: ComposerKind,
-  owner: ComposerOwner,
-  replyTo: Pick<ReplyTarget, "parentKind"> | null
+  owner: ComposerOwner
 ): DispatchWriting {
   if (editing) return "comment-edit";
   if (kind === "ask" || kind === "suggestion") return kind;
-  if (owner.kind === "session") return "agent-message";
-  return replyTo?.parentKind === "message" ? "message-reply" : "comment";
+  return owner.kind === "session" ? "direct-post" : "comment";
 }
 
 export function composerPickerScope(owner: ComposerOwner) {
@@ -150,7 +144,8 @@ export function composerSendBusy(
 export function composerFormClass(compact: boolean, docked: boolean, pickerOpen: boolean): string {
   if (compact) return "space-y-2";
   if (docked) {
-    return `${pickerOpen ? "z-20" : "z-[8]"} fixed inset-x-0 bottom-16 space-y-2 border-t px-4 py-2 sm:sticky sm:top-0 sm:z-20 sm:-mx-2 sm:border-b sm:px-2 ${borderDefault} ${surfaceBg}`;
+    // biome-ignore lint/plugin/literal-style: on a phone this box stays under the shade of the comments sheet, and over the closed sheet while its own list is open, all below the popup layer
+    return `${pickerOpen ? "z-20" : "z-[8]"} fixed inset-x-0 bottom-16 space-y-2 border-t ${overPageBoxLimit} px-4 py-2 max-sm:[--picker-limit:min(13rem,35dvh)] sm:sticky sm:top-0 sm:z-20 sm:-mx-2 sm:border-b sm:px-2 ${borderDefault} ${surfaceBg}`;
   }
   return `space-y-3 rounded-xl border p-3 ${calloutInfoBorder} ${calloutInfoBg}`;
 }

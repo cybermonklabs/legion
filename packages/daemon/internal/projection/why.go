@@ -60,7 +60,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 		case waiting:
 			reason := view.WaitingLine.Reason
 			if held {
-				waitsOn := blockers.Holds(rows, issue)
+				waitsOn := blockers.ShownHolds(rows, issue, facts)
 				if len(waitsOn) == 0 {
 					waitsOn = blocked[issue.Key]
 				}
@@ -77,7 +77,7 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 					break
 				}
 			}
-			links := blockers.Holds(rows, issue)
+			links := blockers.ShownHolds(rows, issue, facts)
 			why = &api.WhyView{State: api.WhyBlocked, Reason: blockedReason(cycle, facts.ChildWaits[issue.Key], links)}
 		default:
 			if _, placed := active[issue.Key]; placed {
@@ -190,7 +190,7 @@ var heldSentences = map[record.HeldReason]heldSentence{
 
 	record.HeldTaskStopped: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
 		return "Its task was stopped, by its owner or by a failed step that had no step to return to, so no step of the task runs " +
-			"until a later version of its plan changes the task (register_plan) or, on a root, a person sets it todo; a retry of its hold starts none."
+			"until a later version of its plan changes the task (register_plan, or `dispatch plan register` by command) or, on a root, a person sets it todo; a retry of its hold starts none."
 	}},
 	record.HeldAtWork: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
 		return "It stands in a phase that keeps no admission slot, and the waiting line does not carry it: " +

@@ -3,13 +3,13 @@
 # must fail: TestARestoreAdmitsNobodyAndStillLearnsOfEachSession
 --- a/packages/envoy/internal/cipher/sessionpath/store.go
 +++ b/packages/envoy/internal/cipher/sessionpath/store.go
-@@ -290,9 +290,6 @@
- // that has its time and is not committed, and no login keeps a lock that the next change waits for.
- // Postgres logs that lock, which need not outlive a crash, so the statement does not wait for the disk.
+@@ -446,9 +446,6 @@
+ // age and then waited for a change's lock would keep a path that lapsed meanwhile, since Postgres asks
+ // again only where the row was changed, and the change has answered that the session has no path.
  func (s Store) Admit(ctx context.Context, rules Rules, l Login) (Admission, *Refused, error) {
 -	if rules.Offer == Restoring {
 -		return Admission{}, &Refused{Code: RefusedTryAgain}, nil
 -	}
  	programs := l.programs()
  	for {
- 		stored, found, err := s.storedPath(ctx, s.Pool, l.Session, sharedLock)
+ 		stored, found, err := s.askForThePath(ctx, l.Session)

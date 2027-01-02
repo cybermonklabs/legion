@@ -1,8 +1,8 @@
 import { useLocation } from "react-router-dom";
-
+import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
+import { useConversationHere } from "../conversation-tree/tree-here";
 import { type MarginDrawer, useMarginDrawer } from "../issue-page/margin-slot";
 import { routeHasMargin } from "../refs/page-routes";
-import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
 import { clampMarginWidth, DEFAULT_MARGIN_WIDTH } from "./margin-width";
 
 export const MARGIN_COLUMN_CLASS = "xl:relative xl:order-3 xl:block xl:shrink-0";
@@ -27,11 +27,12 @@ export function useMarginLayout({
   const isCompactViewport = useMediaQuery(COMPACT_VIEWPORT_QUERY);
   const { pathname, search } = useLocation();
   const drawer = useMarginDrawer();
-  const hasMargin = routeHasMargin(pathname, search);
+  const treeHere = useConversationHere(pathname, search).tree && drawer === undefined;
+  const hasMargin = routeHasMargin(pathname, search, treeHere);
   const desktopMargin = drawer === undefined && !isCompactViewport && hasMargin;
   return {
     columnShown: hasMargin && !collapsed,
-    draws: drawer !== undefined || isCompactViewport || hasMargin,
+    draws: drawer !== undefined || hasMargin || (isCompactViewport && !treeHere),
     drawer,
     hasMargin,
     isCompactViewport,

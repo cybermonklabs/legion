@@ -37,12 +37,26 @@ import {
   type TranscriptSources,
 } from "@legion/contracts";
 import { actorName } from "@legion/contracts/actor-label";
-import type { AgentStreamBackgroundJob } from "@legion/contracts/agent-stream";
+import {
+  type AgentStreamBackgroundJob,
+  type AgentStreamEventKind,
+  type AgentStreamFailure,
+  readAgentStreamEventKind,
+  readAgentStreamFailure,
+} from "@legion/contracts/agent-stream";
+import {
+  AGENT_STREAM_TOOL_LIMITS,
+  type AgentStreamToolChild,
+  readAgentStreamToolEnd,
+} from "@legion/contracts/agent-stream-tools";
+import { cutText } from "@legion/contracts/text-cut";
 import { readInboundCard } from "@legion/envoy-client/inbound-card";
 import type { ContextUsage } from "@legion/pi-shared/pi-types";
 import {
   type AgentStreamHistoryRead,
   type AgentStreamHistorySource,
+  agentStreamFrameWithFailure,
+  agentStreamFrameWithoutTools,
   buildHistoryPage,
   ConversationOrder,
   type ConversationRow,
@@ -57,17 +71,57 @@ import {
   readHistoryCursor,
   selectHistoryPage,
   selectRestoreTail,
+  splitAgentStreamFailure,
   type TranscriptEntry,
   TranscriptRows,
   type UncountedRows,
 } from "./agent-stream-history";
+import {
+  countedImages,
+  describeImages,
+  heldImageData,
+  type ImagePlace,
+  imageCursor,
+  imageData,
+  imagePiece,
+  isImageCursor,
+  type ListedImages,
+  listEventImages,
+  listImages,
+  listRowImages,
+  type MintImageCursor,
+  readImageCursor,
+  rowImages,
+  withoutCardPictures,
+  withoutMadePictures,
+} from "./agent-stream-images";
 import { toolCallTitle } from "./agent-stream-tool-title";
+import {
+  type AgentStreamHostJob,
+  type AgentStreamToolDescriber,
+  type AgentStreamToolFrames,
+  type AgentStreamToolOutcome,
+  type AgentStreamWork,
+  type AgentStreamWorkCall,
+  type AgentStreamWorkEnd,
+  describedCall,
+  describedResult,
+  noteWork,
+  noteWorkEnd,
+  resultChildren,
+  TOOL_STARTS_KEPT,
+  toolCallIds,
+  WAITING_RESULTS_KEPT,
+  waitedWork,
+  workState,
+} from "./agent-stream-tools";
 import { contentText } from "./card-content";
 import { LoopSlice } from "./loop-slice";
 import { storedFacts, storedTag, stringField } from "./read-once";
 
 export type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-stream-history";
 export { conversationPlace } from "./agent-stream-history";
+export { type SizedImage, sizedImage } from "./agent-stream-images";
 
 export interface AgentStreamEvent {
   readonly role: "event";
@@ -75,7 +129,9 @@ export interface AgentStreamEvent {
   readonly timestamp: number | undefined;
   readonly origin: string;
   readonly readBackgroundJobs?: () => readonly AgentStreamBackgroundJob[];
+  readonly readWorkEnds?: () => readonly AgentStreamWorkEnd[];
   readonly content?: unknown;
+  readonly eventKind?: AgentStreamEventKind;
 }
 
 export interface AgentStreamPosition {
@@ -104,6 +160,8 @@ interface HostMessage {
   readonly id?: unknown;
   readonly origin?: unknown;
   readonly readBackgroundJobs?: AgentStreamEvent["readBackgroundJobs"];
+  readonly readWorkEnds?: AgentStreamEvent["readWorkEnds"];
+  readonly eventKind?: unknown;
   readonly delivered?: unknown;
 }
 
@@ -138,22 +196,40 @@ interface RingEntry extends OrderedHistoryEntry {
   readonly supersedes?: readonly string[];
 }
 
+interface WaitingCall {
+  entry: RingEntry;
+  readonly work: AgentStreamWorkCall;
+  state: string;
+}
+
+export type AgentStreamFailureDescriber = (reply: unknown) => AgentStreamFailure | undefined;
+
 export interface AgentStreamPublisherDeps {
   readonly publish: (subject: string, payload: string) => void;
   readonly now: () => number;
   readonly transcriptSources: () => TranscriptSources;
   readonly journalOrder?: boolean;
-  readonly failed?: (error: unknown) => void;
+  readonly failed?: (error: unknown, work: "ordering" | "starts") => void;
+  readonly describeTools?: AgentStreamToolDescriber;
+  readonly describeFailure?: AgentStreamFailureDescriber;
+  readonly schedule?: (run: () => void, ms: number) => void;
 }
 
 const ORDER_UNSLICED_MESSAGES = 1_024;
+
+interface ImageRead {
+  readonly data: string | undefined;
+  readonly transcriptSources?: TranscriptSources;
+}
 
 interface AttachedHistory {
   readonly framesSubject: string;
   readonly sessionID: string;
   readonly readPage: (boundary: HistoryBoundary) => Promise<AgentStreamHistoryPage | undefined>;
+  readonly readImage: (place: ImagePlace) => Promise<ImageRead | undefined>;
   readonly hasEarlier: () => boolean;
   readonly secret: Uint8Array;
+  readonly cursorPrefix: string;
   unwatchedThrough: number;
   announcedUnwatchedThrough: number | undefined;
 }
@@ -326,7 +402,7 @@ export function agentStreamKey(raw: unknown): string | null {
 }
 
 function retainedText(text: string, max: number): string {
-  return text.length <= max ? text : Buffer.from(text.slice(0, max), "utf16le").toString("utf16le");
+  return text.length <= max ? text : Buffer.from(cutText(text, max), "utf16le").toString("utf16le");
 }
 
 function detachedEvent(host: HostMessage): HostMessage {
@@ -352,14 +428,18 @@ function detachedEvent(host: HostMessage): HostMessage {
     }
     kept = parts;
   }
-  return {
+  const detachedHost = {
     role: host.role,
     id: host.id,
     origin: host.origin,
     timestamp: host.timestamp,
     readBackgroundJobs: host.readBackgroundJobs,
+    readWorkEnds: host.readWorkEnds,
     content: kept,
+    ...(host.eventKind !== undefined && { eventKind: host.eventKind }),
   };
+  describeImages(detachedHost, content);
+  return detachedHost;
 }
 
 function detached(raw: unknown): unknown {
@@ -407,7 +487,11 @@ function renderArguments(value: unknown): string {
   }
 }
 
-function conversationParts(content: unknown): AgentStreamPart[] {
+function conversationParts(
+  content: unknown,
+  tools?: AgentStreamToolFrames,
+  unanswered?: (toolCallId: string) => boolean
+): AgentStreamPart[] {
   const { partChars, toolChars } = AGENT_STREAM_LIMITS;
   if (typeof content === "string") {
     return content === "" ? [] : [{ text: capAgentStreamText(content, partChars), type: "text" }];
@@ -423,12 +507,19 @@ function conversationParts(content: unknown): AgentStreamPart[] {
       parts.push({ text: capAgentStreamText(part.thinking, partChars), type: "reasoning" });
     } else if (part.type === "toolCall" && typeof part.id === "string") {
       const title = toolCallTitle(part.arguments);
+      const name = typeof part.name === "string" ? part.name : "tool";
       parts.push({
         argsText: capAgentStreamText(renderArguments(part.arguments), toolChars),
         toolCallId: part.id,
-        toolName: typeof part.name === "string" ? part.name : "tool",
+        toolName: name,
         type: "tool-call",
         ...(title === undefined ? {} : { title }),
+        ...describedCall(
+          tools,
+          part,
+          { arguments: part.arguments, id: part.id, name },
+          unanswered?.(part.id) === true
+        ),
       });
     } else if (typeof part.type === "string") {
       parts.push({ text: blockPlaceholder(part.type), type: "text" });
@@ -518,6 +609,12 @@ function* eventTexts(heading: string, readContent: () => unknown): Iterable<stri
 const TEXT_PART_BYTES = jsonBytes({ text: "", type: "text" });
 const TRUNCATION_BYTES = jsonBytes(AGENT_STREAM_TRUNCATION_SUFFIX) - 2;
 
+function listingBytes(listed: ListedImages): number {
+  return listed.images === undefined && listed.imagesOmitted === undefined
+    ? 0
+    : jsonBytes(listed) - 1;
+}
+
 type EventTextPart = Extract<AgentStreamPart, { type: "text" }>;
 
 function jsonCharacterBytes(code: number): number {
@@ -605,13 +702,49 @@ function fitBackgroundJobs(
   return { backgroundJobs: kept };
 }
 
+function describedFailure(
+  describe: AgentStreamFailureDescriber | undefined,
+  reply: unknown
+): AgentStreamFailure | undefined {
+  if (describe === undefined) return undefined;
+  try {
+    return readAgentStreamFailure(describe(reply));
+  } catch {
+    return undefined;
+  }
+}
+
+function fitsHistory(frame: AgentStreamFrame): boolean {
+  return jsonBytes(frame) + JSON_ARRAY_BYTES <= AGENT_STREAM_LIMITS.historyBytes;
+}
+
+interface CallEnds {
+  readonly through: number;
+  readonly answered: (toolCallId: string) => boolean;
+}
+
 interface FramePresentation {
   readonly byteLimit?: number;
+  readonly tools?: AgentStreamToolFrames | undefined;
+  readonly describeFailure?: AgentStreamFailureDescriber | undefined;
   readonly remainingBytes?: number | undefined;
   readonly hasHistory?: boolean;
   readonly after?: number;
   readonly publishedAt?: number | undefined;
   readonly page?: "replay" | "earlier" | undefined;
+  readonly images?: MintImageCursor | undefined;
+  readonly ended?: CallEnds | undefined;
+}
+
+function toolOutcome(message: ReadableMessage, toolCallId: string): AgentStreamToolOutcome {
+  return {
+    content: message.host.content,
+    details: message.host.details,
+    isError: message.isError,
+    timestamp: message.host.timestamp,
+    toolCallId,
+    toolName: message.toolName ?? "tool",
+  };
 }
 
 function frameFor(
@@ -619,35 +752,47 @@ function frameFor(
   cleared?: ConversationCleared,
   {
     byteLimit,
+    tools,
+    describeFailure,
     remainingBytes,
     hasHistory = false,
     after = 0,
     publishedAt,
     page,
+    images,
+    ended,
   }: FramePresentation = {}
 ): Extract<AgentStreamFrame, { kind: "message" | "tool-result" }> | null | undefined {
   const conversationSeq = entry.seq === AGENT_STREAM_TRANSCRIPT_SEQ ? undefined : cleared?.seq;
   const superseding = entry.supersedes === undefined ? {} : { supersedes: entry.supersedes };
   const { dispatchMessageId, message } = entry;
   if (message.role === "toolResult" && message.toolCallId !== undefined) {
+    const content = message.host.content;
+    const { toolCallId } = message;
+    const children = resultChildren(tools, toolCallId);
     return {
       kind: "tool-result",
       result: {
         at: entry.at,
+        ...describedResult(tools, message.host, () => toolOutcome(message, toolCallId)),
+        ...(children !== undefined && { view: children }),
         isError: message.isError,
-        output: capAgentStreamText(
-          contentText(message.host.content),
-          AGENT_STREAM_LIMITS.toolChars
-        ),
+        output: capAgentStreamText(contentText(content), AGENT_STREAM_LIMITS.toolChars),
         toolCallId: message.toolCallId,
         toolName: message.toolName ?? "tool",
+        ...listRowImages(message.host, content, historyTie(entry), images),
       },
       seq: entry.seq,
       ...(conversationSeq !== undefined && { conversationSeq }),
       v: AGENT_STREAM_PROTOCOL,
     };
   }
-  const blocks = message.role === "custom" ? splitCardBlocks(message.host.content) : undefined;
+  let bodyRead: { value: unknown } | undefined;
+  const eventContent = (): unknown => {
+    bodyRead ??= { value: message.host.content };
+    return bodyRead.value;
+  };
+  const blocks = message.role === "custom" ? splitCardBlocks(eventContent()) : undefined;
   const card = blocks?.first === undefined ? undefined : agentStreamCard(blocks.first);
   const cardMessageId =
     card?.message === undefined
@@ -665,6 +810,8 @@ function frameFor(
   if (message.role === "custom" || message.role === "event" || delivered !== undefined) {
     if (entry.key.length > AGENT_STREAM_LIMITS.historyBytes) return undefined;
     const parts: EventTextPart[] = [];
+    const eventKind =
+      message.role === "event" ? readAgentStreamEventKind(message.host.eventKind) : undefined;
     const frame = {
       kind: "message",
       message: {
@@ -677,6 +824,7 @@ function frameFor(
         parts,
         role: "user",
         ...(delivered === undefined ? {} : { sender: delivered.message.sender }),
+        ...(eventKind === undefined ? {} : { eventKind }),
         streaming: false,
       },
       seq: entry.seq,
@@ -694,25 +842,32 @@ function frameFor(
           ? 0
           : jsonBytes(cleared) + 1);
     const frameBytes = jsonBytes(frame);
-    const room = budget - frameBytes;
+    let room = budget - frameBytes;
     const preserveWhole =
       readJobs !== undefined &&
       (publishedAt !== undefined || (page === "replay" && budget < historyLimit));
     if (room < 0 && !preserveWhole) return undefined;
+    const whole = listEventImages(message.host, eventContent(), historyTie(entry), images);
+    const wholeBytes = listingBytes(whole);
+    const listed = room - wholeBytes < 0 ? countedImages(whole) : whole;
+    const listedBytes = listed === whole ? wholeBytes : listingBytes(listed);
+    const shown = listed.images !== undefined || listed.imagesOmitted !== undefined;
+    room -= listedBytes;
+    const shownFrame = shown ? { ...frame, message: { ...frame.message, ...listed } } : frame;
     let texts: Iterable<string>;
     if (message.role === "event") {
       const heading = `${message.host.origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}`;
       if (readJobs === undefined) {
-        texts = eventTexts(heading, () => message.host.content);
+        texts = eventTexts(heading, eventContent);
       } else {
-        const content = message.host.content;
+        const content = eventContent();
         const readContent = () => content;
         if (
           remainingBytes !== undefined &&
           !fillEventParts(
             parts,
             eventTexts(heading, readContent),
-            remainingBytes - frameBytes,
+            remainingBytes - frameBytes - listedBytes,
             false
           )
         ) {
@@ -731,9 +886,16 @@ function frameFor(
           noticeBytes = TEXT_PART_BYTES + 1 + textBytes;
         }
         const stampBytes = publishedAt === undefined ? 0 : jsonBytes({ publishedAt }) - 1;
-        const jobs = preserveWhole ? readJobs() : undefined;
+        const readJobsAndEnds = () => {
+          const work = tools?.work;
+          if (work !== undefined) {
+            for (const end of message.host.readWorkEnds?.() ?? []) noteWorkEnd(work, end);
+          }
+          return readJobs();
+        };
+        const jobs = preserveWhole ? readJobsAndEnds() : undefined;
         if (jobs !== undefined) {
-          const standaloneRoom = historyLimit - frameBytes;
+          const standaloneRoom = historyLimit - frameBytes - listedBytes;
           const completeFacts = fitBackgroundJobs(jobs, standaloneRoom - sourceBytes - noticeBytes);
           if (
             !completeFacts.backgroundJobsTruncated &&
@@ -744,14 +906,14 @@ function frameFor(
               false
             )
           ) {
-            return { ...frame, message: { ...frame.message, ...completeFacts } };
+            return { ...shownFrame, message: { ...shownFrame.message, ...completeFacts } };
           }
           parts.length = 0;
           if (room < 0) return undefined;
         }
         const reserved = room - stampBytes - sourceBytes - noticeBytes;
         if (byteLimit !== undefined && reserved < BACKGROUND_JOBS_BYTES) return null;
-        const facts = fitBackgroundJobs(jobs ?? readJobs(), reserved);
+        const facts = fitBackgroundJobs(jobs ?? readJobsAndEnds(), reserved);
         const factsBytes = jsonBytes(facts) - 1;
         if (byteLimit !== undefined && factsBytes > reserved) return null;
         if (
@@ -759,7 +921,7 @@ function frameFor(
         ) {
           return undefined;
         }
-        return { ...frame, message: { ...frame.message, ...facts } };
+        return { ...shownFrame, message: { ...shownFrame.message, ...facts } };
       }
     } else if (delivered !== undefined) {
       texts = formatAgentStreamDeliveredMessage(delivered.message);
@@ -773,21 +935,32 @@ function frameFor(
       ];
     }
     if (!fillEventParts(parts, texts, room)) return undefined;
-    return frame;
+    return shownFrame;
   }
+  const content = message.host.content;
+  const failure =
+    message.role === "assistant" ? describedFailure(describeFailure, message.host) : undefined;
   return {
     kind: "message",
     message: {
       at: entry.at,
       id: entry.key.slice(2),
       ...(hasHistory && { historyTie: historyTie(entry) }),
-      parts: conversationParts(message.host.content),
+      parts: conversationParts(
+        content,
+        tools,
+        ended !== undefined && entry.at <= ended.through
+          ? (toolCallId) => !ended.answered(toolCallId)
+          : undefined
+      ),
       role: message.role === "assistant" ? "assistant" : "user",
       streaming: entry.streaming,
       ...(dispatchMessageId === undefined ? {} : { dispatchMessageId }),
       ...(message.role === "assistant" && message.model !== undefined
         ? { model: message.model }
         : {}),
+      ...listImages(content, historyTie(entry), images),
+      ...(failure !== undefined && { failure }),
     },
     ...(conversationSeq !== undefined && { conversationSeq }),
     ...superseding,
@@ -815,7 +988,7 @@ function workEntry({
 }
 
 function workSubagent(subagent: AgentStreamSubagent): AgentStreamSubagent {
-  const { activity, agent, endedAt, startedAt, toolCount, transcriptCursor } = subagent;
+  const { activity, agent, endedAt, startedAt, toolCallId, toolCount, transcriptCursor } = subagent;
   return {
     id: workText(subagent.id),
     title: workText(subagent.title),
@@ -826,15 +999,36 @@ function workSubagent(subagent: AgentStreamSubagent): AgentStreamSubagent {
     ...(endedAt !== undefined && { endedAt }),
     ...(toolCount !== undefined && { toolCount }),
     ...(isAgentStreamHistoryCursor(transcriptCursor) && { transcriptCursor }),
+    ...(toolCallId !== undefined && toolCallId !== "" && { toolCallId: workText(toolCallId) }),
   };
 }
 
-function keptSubagents(subagents: readonly AgentStreamSubagent[]): AgentStreamSubagent[] {
+function toolChild(subagent: AgentStreamSubagent, seq: number): AgentStreamToolChild {
+  const { agent, id, state, title, transcriptCursor } = workSubagent(subagent);
+  return {
+    id,
+    seq,
+    title,
+    state,
+    ...(agent !== undefined && { agent }),
+    ...(transcriptCursor !== undefined && { transcriptCursor }),
+  };
+}
+
+export function activeSubagentsFirst(
+  subagents: readonly AgentStreamSubagent[]
+): AgentStreamSubagent[] {
   const active = subagents.filter((subagent) => !agentStreamSubagentEnded(subagent));
   const ended = subagents
     .filter(agentStreamSubagentEnded)
     .sort((left, right) => (right.endedAt ?? 0) - (left.endedAt ?? 0));
-  const kept = new Set([...active, ...ended].slice(0, AGENT_STREAM_WORK_LIMITS.subagents));
+  return [...active, ...ended];
+}
+
+function keptSubagents(subagents: readonly AgentStreamSubagent[]): AgentStreamSubagent[] {
+  const kept = new Set(
+    activeSubagentsFirst(subagents).slice(0, AGENT_STREAM_WORK_LIMITS.subagents)
+  );
   return subagents.filter((subagent) => kept.has(subagent));
 }
 
@@ -871,10 +1065,31 @@ export class AgentStreamPublisher {
   #planJson: string | undefined;
   #subagents: AgentStreamSubagentsFrame | undefined;
   #subagentsJson: string | undefined;
+  readonly #toolStarts = new Map<string, number>();
+  readonly #toolEnds = new Set<string>();
+  #endedThrough: number | undefined;
+  readonly #children = new Map<
+    string,
+    { readonly listed: Map<string, AgentStreamToolChild>; omitted: number }
+  >();
+  readonly #childrenDue = new Set<string>();
+  readonly #tools: AgentStreamToolFrames;
+  readonly #startsDue = new Map<string, string>();
+  readonly #work: AgentStreamWork = { calls: new WeakMap(), ends: new Map() };
+  readonly #waiting = new Map<string, WaitingCall>();
 
   constructor(deps: AgentStreamPublisherDeps) {
     this.#deps = deps;
     this.#seq = Math.trunc(deps.now()) * SEQ_PER_MS;
+    this.#tools = {
+      calls: new WeakMap(),
+      children: this.#children,
+      describer: deps.describeTools,
+      ended: this.#toolEnds,
+      results: new WeakMap(),
+      started: this.#toolStarts,
+      work: this.#work,
+    };
   }
 
   noteViewer(): void {
@@ -957,7 +1172,8 @@ export class AgentStreamPublisher {
     sessionID: string,
     source: AgentStreamHistorySource<M, Body>,
     hasEarlier: () => boolean = () => false,
-    secret: Uint8Array = randomBytes(32)
+    secret: Uint8Array = randomBytes(32),
+    cursorPrefix = ""
   ): void {
     this.#seq += 1;
     const history: AttachedHistory = {
@@ -972,6 +1188,16 @@ export class AgentStreamPublisher {
         if (page === undefined || transcript.transcriptSources === undefined) return page;
         return { ...page, transcriptSources: transcript.transcriptSources() };
       },
+      readImage: async (place) => {
+        const transcript = await source.read();
+        if (transcript === undefined || this.#attachedHistory() !== history || !this.watched) {
+          return undefined;
+        }
+        const data = await this.#transcriptImage(history, place, transcript);
+        if (data === undefined || transcript.transcriptSources === undefined) return { data };
+        return { data, transcriptSources: transcript.transcriptSources() };
+      },
+      cursorPrefix,
       secret,
       sessionID,
       unwatchedThrough: this.#seq,
@@ -1030,6 +1256,8 @@ export class AgentStreamPublisher {
     this.#planJson = undefined;
     this.#subagents = undefined;
     this.#subagentsJson = undefined;
+    this.#children.clear();
+    this.#childrenDue.clear();
   }
 
   replaceConversation(
@@ -1053,6 +1281,8 @@ export class AgentStreamPublisher {
     this.#pendingOrder = undefined;
     this.#ordering = undefined;
     this.#pageIndex = undefined;
+    this.#endedThrough = undefined;
+    this.#waiting.clear();
   }
 
   publishReplacement(subject: string): void {
@@ -1075,6 +1305,7 @@ export class AgentStreamPublisher {
     for (const [key, entry] of held) this.#history.set(key, entry);
     this.#evict();
     this.#publishHistory(subject, before);
+    this.#resend(subject);
   }
 
   #publishHistory(subject: string, after: number): void {
@@ -1189,38 +1420,104 @@ export class AgentStreamPublisher {
     this.#fitCommands(subject);
   }
 
-  setPlan(subject: string, entries: readonly AgentStreamPlanEntry[]): void {
-    const kept = entries.slice(0, AGENT_STREAM_WORK_LIMITS.planEntries).map(workEntry);
-    const omitted = entries.length - kept.length;
-    const json = JSON.stringify([kept, omitted]);
+  setPlan(subject: string, entries: readonly AgentStreamPlanEntry[], kept = false): void {
+    const listed = entries.slice(0, AGENT_STREAM_WORK_LIMITS.planEntries).map(workEntry);
+    const omitted = entries.length - listed.length;
+    const json = JSON.stringify([listed, omitted]);
     if (json === this.#planJson) return;
     this.#planJson = json;
     this.#seq += 1;
     this.#plan = {
-      entries: kept,
+      entries: listed,
       kind: "plan",
       ...(omitted > 0 && { omitted }),
+      ...(kept && { kept }),
       seq: this.#seq,
       v: AGENT_STREAM_PROTOCOL,
     };
     if (this.watched) this.#publishState(subject, this.#plan);
   }
 
-  setSubagents(subject: string, subagents: readonly AgentStreamSubagent[]): void {
-    const kept = keptSubagents(subagents).map(workSubagent);
-    const omitted = subagents.length - kept.length;
-    const json = JSON.stringify([kept, omitted]);
-    if (json === this.#subagentsJson) return;
-    this.#subagentsJson = json;
-    this.#seq += 1;
-    this.#subagents = {
-      kind: "subagents",
-      ...(omitted > 0 && { omitted }),
-      seq: this.#seq,
-      subagents: kept,
-      v: AGENT_STREAM_PROTOCOL,
-    };
-    if (this.watched) this.#publishState(subject, this.#subagents);
+  noteSubagents(subagents: readonly AgentStreamSubagent[]): void {
+    const extra = new Map<string, number>();
+    for (const subagent of subagents) {
+      const { toolCallId } = subagent;
+      if (toolCallId === undefined || toolCallId === "") continue;
+      const child = toolChild(subagent, this.#seq + 1);
+      let children = this.#children.get(toolCallId);
+      const known = children?.listed.get(child.id);
+      if (
+        known !== undefined &&
+        JSON.stringify(known) === JSON.stringify({ ...child, seq: known.seq })
+      ) {
+        continue;
+      }
+      if (children === undefined) {
+        children = { listed: new Map(), omitted: 0 };
+        this.#children.set(toolCallId, children);
+        if (this.#children.size > TOOL_STARTS_KEPT) {
+          const oldest = this.#children.keys().next().value ?? toolCallId;
+          this.#children.delete(oldest);
+          this.#childrenDue.delete(oldest);
+        }
+      }
+      if (known === undefined && children.listed.size >= AGENT_STREAM_TOOL_LIMITS.tasks) {
+        extra.set(toolCallId, (extra.get(toolCallId) ?? 0) + 1);
+        continue;
+      }
+      this.#seq += 1;
+      children.listed.set(child.id, child);
+      this.#childrenDue.add(toolCallId);
+    }
+    for (const [toolCallId, count] of extra) {
+      const children = this.#children.get(toolCallId);
+      if (children === undefined || count <= children.omitted) continue;
+      children.omitted = count;
+      this.#childrenDue.add(toolCallId);
+    }
+  }
+
+  subagentsEnded(subject: string, subagents: readonly AgentStreamSubagent[]): void {
+    this.workEnded(
+      subject,
+      subagents.flatMap(({ endedAt, id, state }) => {
+        const status = readAgentStreamToolEnd(state);
+        return status === undefined || endedAt === undefined
+          ? []
+          : [{ at: endedAt, endedAt, id, status }];
+      })
+    );
+  }
+
+  setSubagents(subject: string, subagents: readonly AgentStreamSubagent[], kept = false): void {
+    this.noteSubagents(subagents);
+    this.subagentsEnded(subject, subagents);
+    const listed = keptSubagents(subagents).map(workSubagent);
+    const omitted = subagents.length - listed.length;
+    const json = JSON.stringify([listed, omitted]);
+    if (json !== this.#subagentsJson) {
+      this.#subagentsJson = json;
+      this.#seq += 1;
+      this.#subagents = {
+        kind: "subagents",
+        ...(omitted > 0 && { omitted }),
+        ...(kept && { kept }),
+        seq: this.#seq,
+        subagents: listed,
+        v: AGENT_STREAM_PROTOCOL,
+      };
+      if (this.watched) this.#publishState(subject, this.#subagents);
+    }
+    const due = [...this.#childrenDue];
+    this.#childrenDue.clear();
+    for (const toolCallId of due) {
+      const key = `t:${toolCallId}`;
+      const previous = this.#history.get(key);
+      if (previous === undefined || previous.streaming) continue;
+      const entry = { ...previous, seq: ++this.#seq };
+      this.#history.set(key, entry);
+      this.#show(subject, entry);
+    }
   }
 
   #fitCommands(subject: string): void {
@@ -1298,8 +1595,171 @@ export class AgentStreamPublisher {
     );
     for (const draft of moved) this.#show(subject, draft);
     if (entry === undefined) return false;
+    this.#noteEnd(entry.message);
+    if (entry.message.role === "toolResult" || entry.message.host.readWorkEnds !== undefined) {
+      this.#resend(subject);
+    }
     this.#show(subject, entry, entry.streaming);
     return true;
+  }
+
+  #noteEnd(message: ReadableMessage): void {
+    if (this.#deps.describeTools === undefined || message.role !== "toolResult") return;
+    if (message.toolCallId === undefined || !this.#toolStarts.has(message.toolCallId)) return;
+    this.#toolEnds.add(message.toolCallId);
+    if (this.#toolEnds.size > TOOL_STARTS_KEPT) {
+      this.#toolEnds.delete(this.#toolEnds.values().next().value ?? message.toolCallId);
+    }
+  }
+
+  toolStarted(subject: string, toolCallId: string): void {
+    if (this.#deps.describeTools === undefined || this.#toolStarts.has(toolCallId)) return;
+    const previous = [...this.#history.values()].findLast(
+      ({ message }) =>
+        message.role === "assistant" && toolCallIds(message.host.content).includes(toolCallId)
+    );
+    if (previous === undefined) return;
+    this.#toolStarts.set(toolCallId, this.#deps.now());
+    if (this.#toolStarts.size > TOOL_STARTS_KEPT) {
+      this.#toolStarts.delete(this.#toolStarts.keys().next().value ?? toolCallId);
+    }
+    if (previous.streaming) return;
+    const armed = this.#startsDue.size > 0;
+    this.#startsDue.set(previous.key, subject);
+    if (armed) return;
+    (this.#deps.schedule ?? setTimeout)(() => {
+      try {
+        this.#sendStarts();
+      } catch (error) {
+        this.#deps.failed?.(error, "starts");
+      }
+    }, AGENT_STREAM_LIMITS.snapshotIntervalMs);
+  }
+
+  #sendStarts(): void {
+    const due = [...this.#startsDue];
+    this.#startsDue.clear();
+    for (const [key, subject] of due) {
+      const previous = this.#history.get(key);
+      if (previous === undefined || previous.streaming) continue;
+      const entry = { ...previous, seq: ++this.#seq };
+      this.#history.set(key, entry);
+      this.#show(subject, entry);
+    }
+  }
+
+  turnEnded(subject: string, through = this.#newestPlace()): void {
+    const before = this.#endedThrough;
+    if (through === undefined || (before !== undefined && through <= before)) return;
+    this.#endedThrough = through;
+    if (this.#deps.describeTools === undefined) return;
+    for (const previous of [...this.#history.values()]) {
+      if (
+        previous.streaming ||
+        previous.message.role !== "assistant" ||
+        previous.at > through ||
+        (before !== undefined && previous.at <= before) ||
+        toolCallIds(previous.message.host.content).every((id) => this.#answered(id))
+      ) {
+        continue;
+      }
+      const entry = { ...previous, seq: ++this.#seq };
+      this.#history.set(previous.key, entry);
+      this.#show(subject, entry);
+    }
+  }
+
+  workEnded(subject: string, ends: Iterable<AgentStreamWorkEnd>): void {
+    for (const end of ends) noteWorkEnd(this.#work, end);
+    this.#resend(subject);
+  }
+
+  hostJobs(
+    subject: string,
+    read: () => readonly AgentStreamHostJob[],
+    restore = false,
+    at = this.#deps.now()
+  ): void {
+    const waited = new Set(
+      [...this.#waiting.values()].flatMap(({ work }) => waitedWork(this.#work, work))
+    );
+    if (!restore && waited.size === 0) return;
+    const jobs = read();
+    if (restore) {
+      this.#work.listed = { at, jobs };
+    }
+    this.workEnded(
+      subject,
+      jobs.flatMap(({ endedAt = at, id, startedAt, status }) =>
+        status === "in_progress" || !(restore || waited.has(id))
+          ? []
+          : [{ at, endedAt, id, startedAt, status }]
+      )
+    );
+  }
+
+  endWork(subject: string): void {
+    const at = this.#deps.now();
+    this.workEnded(
+      subject,
+      [...this.#waiting.values()].flatMap(({ work }) =>
+        waitedWork(this.#work, work).map((id) => ({
+          at,
+          endedAt: at,
+          id,
+          inferred: true as const,
+          status: "incomplete" as const,
+        }))
+      )
+    );
+  }
+
+  #noteFacts(entry: RingEntry): void {
+    const { message } = entry;
+    for (const end of message.host.readWorkEnds?.() ?? []) noteWorkEnd(this.#work, end);
+    const { toolCallId } = message;
+    const work =
+      message.role === "toolResult" && toolCallId !== undefined
+        ? noteWork(this.#tools, message.host, () => toolOutcome(message, toolCallId))
+        : undefined;
+    if (work === undefined) return;
+    this.#waiting.delete(entry.key);
+    this.#waiting.set(entry.key, { entry, state: workState(this.#work, work), work });
+    if (this.#waiting.size <= WAITING_RESULTS_KEPT) return;
+    const ended = [...this.#waiting].find(([, call]) => !call.state.startsWith("in_progress"));
+    this.#waiting.delete(ended?.[0] ?? this.#waiting.keys().next().value ?? entry.key);
+  }
+
+  #resend(subject?: string): void {
+    for (const [key, call] of this.#waiting) {
+      const state = workState(this.#work, call.work);
+      if (state === call.state) continue;
+      call.state = state;
+      if (subject === undefined) continue;
+      call.entry = { ...(this.#history.get(key) ?? call.entry), seq: ++this.#seq };
+      if (this.#history.has(key)) this.#history.set(key, call.entry);
+      this.#show(subject, call.entry);
+    }
+  }
+
+  #newestPlace(): number | undefined {
+    let newest: number | undefined;
+    for (const { at } of this.#history.values()) {
+      if (newest === undefined || at > newest) newest = at;
+    }
+    return newest;
+  }
+
+  #answered(toolCallId: string, rows?: TranscriptRows): boolean {
+    const key = `t:${toolCallId}`;
+    return this.#history.has(key) || rows?.has(key) === true;
+  }
+
+  #callEnds(rows?: TranscriptRows): CallEnds | undefined {
+    const through = this.#endedThrough;
+    return through === undefined
+      ? undefined
+      : { answered: (toolCallId) => this.#answered(toolCallId, rows), through };
   }
 
   reposition(subject: string, key: string, position: AgentStreamPosition): void {
@@ -1355,12 +1815,25 @@ export class AgentStreamPublisher {
       entry.message.role === "event" && entry.message.host.readBackgroundJobs !== undefined
         ? this.#deps.now()
         : undefined;
-    const frame = frameFor(entry, this.#cleared, {
-      hasHistory: this.#attachedHistory(subject) !== undefined,
+    const history = this.#attachedHistory(subject);
+    const shown = frameFor(entry, this.#cleared, {
+      describeFailure: this.#deps.describeFailure,
+      ended: this.#callEnds(),
+      hasHistory: history !== undefined,
+      images: this.#images(history),
+      tools: this.#tools,
       publishedAt,
     });
-    if (frame === undefined || frame === null) return;
-    const timed = JSON.stringify({ ...frame, publishedAt: publishedAt ?? this.#deps.now() });
+    if (shown === undefined || shown === null) return;
+    const { failure, frame: described } = splitAgentStreamFailure(shown);
+    const fitted =
+      this.#tools.describer !== undefined && !fitsHistory(described)
+        ? agentStreamFrameWithoutTools(described)
+        : described;
+    const stamp = { publishedAt: publishedAt ?? this.#deps.now() };
+    const failed = failure === undefined ? undefined : agentStreamFrameWithFailure(fitted, failure);
+    const frame = failed !== undefined && fitsHistory({ ...failed, ...stamp }) ? failed : fitted;
+    const timed = JSON.stringify({ ...frame, ...stamp });
     const omitStamp =
       publishedAt !== undefined &&
       encoder.encode(timed).length + JSON_ARRAY_BYTES > AGENT_STREAM_LIMITS.historyBytes;
@@ -1450,7 +1923,7 @@ export class AgentStreamPublisher {
       try {
         this.#continueOrdering(true);
       } catch (error) {
-        this.#deps.failed?.(error);
+        this.#deps.failed?.(error, "ordering");
       }
     }, 0);
     return false;
@@ -1616,6 +2089,7 @@ export class AgentStreamPublisher {
     }
     for (const [key, entry] of held) this.#history.set(key, entry);
     this.#evict();
+    this.#resend();
   }
 
   #kindOf(written: boolean, committed: boolean): ConversationRow {
@@ -1686,6 +2160,8 @@ export class AgentStreamPublisher {
     if (firstCommit && previous !== undefined && !previous.streaming) kept = previous.message;
     else if (message.role === "event") kept = { ...message, host: detachedEvent(message.host) };
     else if (firstCommit && unplaced) kept = { ...message, host: detached(raw) as HostMessage };
+    if (kept.role === "toolResult") kept = { ...kept, host: withoutMadePictures(kept.host) };
+    else if (kept.role === "custom") kept = { ...kept, host: withoutCardPictures(kept.host) };
     let at: number;
     const moved: RingEntry[] = [];
     if (given !== undefined) {
@@ -1730,6 +2206,7 @@ export class AgentStreamPublisher {
     this.#history.set(key, entry);
     if (!stillStreaming) this.#settled.add(key);
     this.#evict();
+    this.#noteFacts(entry);
     return { entry, moved };
   }
 
@@ -1753,7 +2230,7 @@ export class AgentStreamPublisher {
       return { frames: [], session_id: sessionID, transcriptSources, v: AGENT_STREAM_PROTOCOL };
     }
     const history = this.#attachedHistory(agentStreamFramesSubject(sessionID));
-    return { ...this.#replay(sessionID, history), transcriptSources };
+    return { ...this.#replay(sessionID, history), seq: this.#seq, transcriptSources };
   }
 
   #replay(
@@ -1764,6 +2241,7 @@ export class AgentStreamPublisher {
     const ordered = [...this.#history.values()].sort(
       history === undefined ? (left, right) => left.at - right.at : compareHistory
     );
+    const ended = this.#callEnds();
     const tail: AgentStreamFrame[] = [];
     const clear = this.#cleared === undefined ? 0 : jsonBytes(this.#cleared) + 1;
     if (this.#turn !== undefined) tail.push(this.#turn);
@@ -1776,33 +2254,59 @@ export class AgentStreamPublisher {
       tail.reduce((bytes, frame, index) => bytes + jsonBytes(frame) + (index === 0 ? 0 : 1), 0);
     const replayFrameBytes = AGENT_STREAM_LIMITS.historyBytes - used - (tail.length > 0 ? 1 : 0);
     const frames: AgentStreamFrame[] = [];
+    const described: { at: number; frame: AgentStreamFrame; grow: number }[] = [];
+    const failed: { at: number; failure: AgentStreamFailure }[] = [];
     let cut = false;
     let first: RingEntry | undefined;
     for (let index = ordered.length - 1; index >= 0; index -= 1) {
       const entry = ordered[index];
       if (entry === undefined) continue;
       const separator = frames.length > 0 || tail.length > 0 ? 1 : 0;
-      const frame = frameFor(entry, this.#cleared, {
+      const shown = frameFor(entry, this.#cleared, {
         after: after ?? 0,
         byteLimit: replayFrameBytes,
+        describeFailure: this.#deps.describeFailure,
+        ended,
         hasHistory: history !== undefined,
+        images: this.#images(history),
+        tools: this.#tools,
         page: history !== undefined && after === undefined ? "replay" : undefined,
         remainingBytes:
           first === undefined ? undefined : AGENT_STREAM_LIMITS.historyBytes - used - separator,
       });
-      if (frame === undefined) continue;
-      if (frame === null) {
+      if (shown === undefined) continue;
+      if (shown === null) {
         cut = true;
         break;
       }
-      const cost = jsonBytes(frame) + separator;
+      const { failure, frame } = splitAgentStreamFailure(shown);
+      const plain = agentStreamFrameWithoutTools(frame);
+      const cost = jsonBytes(plain) + separator;
       if (used + cost > AGENT_STREAM_LIMITS.historyBytes) {
         cut = true;
         break;
       }
       used += cost;
       first = entry;
-      frames.push(frame);
+      if (plain !== frame) {
+        described.push({ at: frames.length, frame, grow: jsonBytes(frame) + separator - cost });
+      }
+      if (failure !== undefined) failed.push({ at: frames.length, failure });
+      frames.push(plain);
+    }
+    for (const { at, frame, grow } of described) {
+      if (used + grow > AGENT_STREAM_LIMITS.historyBytes) continue;
+      used += grow;
+      frames[at] = frame;
+    }
+    for (const { at, failure } of failed) {
+      const held = frames[at];
+      if (held === undefined) continue;
+      const withFailure = agentStreamFrameWithFailure(held, failure);
+      const grow = jsonBytes(withFailure) - jsonBytes(held);
+      if (used + grow > AGENT_STREAM_LIMITS.historyBytes) continue;
+      used += grow;
+      frames[at] = withFailure;
     }
     frames.reverse();
     if (this.#cleared !== undefined) frames.unshift(this.#cleared);
@@ -1840,6 +2344,7 @@ export class AgentStreamPublisher {
         transcriptSources: this.#deps.transcriptSources(),
       };
     }
+    if (isImageCursor(before)) return this.#imagePiece(history, before);
     const boundary = readHistoryCursor(history.secret, before);
     if (boundary === undefined) return undefined;
 
@@ -1859,7 +2364,15 @@ export class AgentStreamPublisher {
     const selection = selectHistoryPage(this.#history.values(), boundary);
     if (selection === undefined) return undefined;
     return buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) =>
-      frameFor(entry, this.#cleared, { hasHistory: true, page: "earlier", remainingBytes })
+      frameFor(entry, this.#cleared, {
+        describeFailure: this.#deps.describeFailure,
+        ended: this.#callEnds(),
+        hasHistory: true,
+        images: this.#images(history),
+        page: "earlier",
+        remainingBytes,
+        tools: this.#tools,
+      })
     );
   }
 
@@ -1913,7 +2426,15 @@ export class AgentStreamPublisher {
     if (selection === undefined) return undefined;
     return transcript.withMessageBodies((materialize) =>
       buildHistoryPage(history.sessionID, history.secret, selection, (entry, remainingBytes) => {
-        const presentation = { hasHistory: true, page: "earlier" as const, remainingBytes };
+        const presentation = {
+          describeFailure: this.#deps.describeFailure,
+          ended: this.#callEnds(index.rows),
+          hasHistory: true,
+          images: this.#images(history),
+          page: "earlier" as const,
+          remainingBytes,
+          tools: this.#tools,
+        };
         if (!("position" in entry)) {
           return frameFor(entry, this.#cleared, presentation);
         }
@@ -1940,5 +2461,70 @@ export class AgentStreamPublisher {
         });
       })
     );
+  }
+
+  #images(history: AttachedHistory | undefined): MintImageCursor | undefined {
+    if (history === undefined) return undefined;
+    return (tie, part, digest) =>
+      `${history.cursorPrefix}${imageCursor(history.secret, { digest, offset: 0, part, tie })}`;
+  }
+
+  #heldByTie(tie: string): RingEntry | undefined {
+    for (const entry of this.#history.values()) {
+      if (historyTie(entry) === tie) return entry;
+    }
+    return undefined;
+  }
+
+  async #imagePiece(
+    history: AttachedHistory,
+    before: string
+  ): Promise<AgentStreamHistoryPage | undefined> {
+    const place = readImageCursor(history.secret, before);
+    if (place === undefined) return undefined;
+    const held = this.#heldByTie(place.tie);
+    const inRing = held === undefined ? undefined : heldImageData(held.message.host, place);
+    const read: ImageRead | undefined =
+      inRing === undefined ? await history.readImage(place) : { data: inRing };
+    if (read?.data === undefined || this.#attachedHistory() !== history || !this.watched) {
+      return undefined;
+    }
+    const piece = imagePiece(
+      history.sessionID,
+      read.data,
+      place,
+      (offset) =>
+        `${history.cursorPrefix}${imageCursor(history.secret, { ...place, offset } satisfies ImagePlace)}`
+    );
+    return (
+      piece && {
+        ...piece,
+        transcriptSources: read.transcriptSources ?? this.#deps.transcriptSources(),
+      }
+    );
+  }
+
+  async #transcriptImage<M, Body>(
+    history: AttachedHistory,
+    place: ImagePlace,
+    transcript: AgentStreamHistoryRead<M, Body>
+  ): Promise<string | undefined> {
+    const index = await this.#indexed(history, transcript.messages, transcript.positionOf);
+    if (index === undefined) return undefined;
+    const slice = new LoopSlice();
+    while (index.rows.tieNext()) {
+      if (!slice.spent) continue;
+      await slice.next();
+      if (this.#attachedHistory() !== history || !this.watched) return undefined;
+    }
+    const position = index.rows.positionOfTie(place.tie);
+    const raw = position === undefined ? undefined : transcript.messages[position];
+    if (raw === undefined) return undefined;
+    return transcript.withMessageBodies(async (materialize) => {
+      const body: unknown = await materialize(raw);
+      return typeof body === "object" && body !== null && "content" in body
+        ? imageData(rowImages(body, body.content), place)
+        : undefined;
+    });
   }
 }

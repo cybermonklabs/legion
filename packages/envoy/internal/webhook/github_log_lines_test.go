@@ -257,6 +257,24 @@ func (r *perPRCIRecorder) Record(_ context.Context, o contracts.CIObservation) (
 	return decision, nil
 }
 
+func (r *perPRCIRecorder) RecordSuite(ctx context.Context, o contracts.CIObservation) (cistore.Decision, error) {
+	return r.Record(ctx, o)
+}
+
+type notingCIRecorder struct{ perPRCIRecorder }
+
+func (r *notingCIRecorder) RecordSuiteEvent(ctx context.Context, o contracts.SuiteEventObservation) (cistore.Decision, error) {
+	return r.Record(ctx, contracts.CIObservation{Number: o.Number})
+}
+
+func (r *notingCIRecorder) NoteDroppedRun(ctx context.Context, o contracts.CIObservation) (cistore.Decision, error) {
+	return r.Record(ctx, o)
+}
+
+func (r *notingCIRecorder) NoteJobAttempt(ctx context.Context, _ contracts.JobAttempt) (cistore.Decision, error) {
+	return r.Record(ctx, contracts.CIObservation{})
+}
+
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestGitHubCheckRunLineUsesHighestRecordDecisionInEitherPullRequestOrder(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Listener, "record-decisions", time.Hour)
@@ -325,8 +343,7 @@ func TestGitHubCheckRunLineKeepsRecordObservationSeparateFromPublicationsAndErro
 		wantPublished       int
 		result, observation string
 	}{
-		{"readiness_and_copy", ciCopyStatusApp, true, 3, "stored", "redelivery"},
-		{"copy_only", "5341240", true, 2, "stored", "redelivery"},
+		{"copies_on", ciCopyStatusApp, true, 2, "stored", "redelivery"},
 		{"copies_off", ciCopyStatusApp, false, 0, "duplicate", "redelivery"},
 	} {
 		t.Run(setting.name, func(t *testing.T) {
@@ -400,8 +417,15 @@ func TestGitHubCheckRunLineKeepsRecordObservationSeparateFromPublicationsAndErro
 		for _, call := range recorder.calls {
 			recorded = append(recorded, call.Number)
 		}
-		if !slices.Equal(recorded, []string{"42", "43"}) || len(publisher.published) != 0 {
-			t.Fatalf("Record calls = %v, published = %d, want [42 43] and no publish", recorded, len(publisher.published))
+		if !slices.Equal(recorded, []string{"42", "43"}) {
+			t.Fatalf("Record calls = %v, want [42 43]", recorded)
+		}
+		var topics []string
+		for _, item := range publisher.published {
+			topics = append(topics, item.Topic)
+		}
+		if want := []string{"envoy.ci.copies.example-org.example-repo.check_run.completed", "envoy.ci.receipts.example-org.example-repo.check_run.completed"}; !slices.Equal(topics, want) {
+			t.Fatalf("published on %q, want the delivery's copy and receipt alone, %q", topics, want)
 		}
 		var got []map[string]any
 		for _, entry := range lines.Entries(t) {

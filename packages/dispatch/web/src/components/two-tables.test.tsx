@@ -13,8 +13,8 @@ import {
 import { ColumnsMenu } from "./ColumnsMenu";
 import {
   DataTable,
-  DataTableCells,
   type DataTableNames,
+  DataTableRow,
   type RowNoun,
   useDataTable,
 } from "./DataTable";
@@ -172,14 +172,19 @@ function PrefixedTable({
         onOpenFilterChange={setOpenFilter}
         openFilter={openFilter}
         pager={pager}
-        renderGroup={() => null}
-        renderRow={({ row, index, measure }) => (
-          <tr data-index={index} ref={measure} tabIndex={-1} {...{ [names.rowAttribute]: row.id }}>
-            <DataTableCells row={row} />
-          </tr>
-        )}
         scrollTestId={`${layoutKey}-scroll`}
-      />
+      >
+        {({ row, index, measure }) =>
+          row === undefined ? null : (
+            <DataTableRow
+              index={index}
+              measure={measure}
+              row={row}
+              {...{ [names.rowAttribute]: row.id }}
+            />
+          )
+        }
+      </DataTable>
     </section>
   );
 }

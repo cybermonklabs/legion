@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -20,7 +21,7 @@ import (
 
 const rollbackFloorBuildVariable = "DISPATCH_ROLLBACK_FLOOR_BUILD"
 
-const rollbackFloorRelease = "d9a8040c67e03d302c1708da78c58fb7deea8205"
+const rollbackFloorRelease = "328134a6d8647e883f0ed6560cbe0c73fed35528"
 
 func openRollbackFloorBuild(t *testing.T) previousBuild {
 	t.Helper()
@@ -52,10 +53,13 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 		if len(before) != 1 {
 			t.Fatalf("registry before migration = %v, want only the earlier build", before)
 		}
+		earlyStart := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Minute)
+		issue := seedLaneStepIssue(t, old, earlyStart.Add(time.Minute))
+		requireLaneStepReads(t, old, issue, laneRunBeforeMigration)
 
 		unlock := holdReleaseAssetLock(t, b.database)
 		page := lanePage(t)
-		step := startLaneMigrate(t, b.executable, b.databaseURL(t), page)
+		step := startLaneMigrate(t, b.executable, b.databaseURL(t), page, nil)
 		waitForReleaseLock(t, b.database, "advisory", "%pg_advisory_xact_lock_shared%", 1, step.Process)
 		getJSON(t, old, laneReadProjects, nil)
 		old.createProject(t, "ROLL", "Written during migrate")
@@ -64,6 +68,8 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 		if got := laneRegistry(t, b.database); !slices.Equal(got, before) {
 			t.Fatalf("migrate changed the serving registry from %v to %v", before, got)
 		}
+		requireLaneStepReads(t, old, issue, laneRunBeforeMigration)
+		writeLaneRun(t, old, issue, laneRunAfterMigration, earlyStart)
 
 		current := b.startCurrent(t, nil)
 		if got := laneRegistry(t, b.database); len(got) != 2 || !slices.Contains(got, before[0]) {
@@ -73,6 +79,7 @@ func TestTheCandidatesStepMigratesBesideThePreviousBuildAndBothServe(t *testing.
 			if _, err := readLaneProjects(p, "Written during migrate"); err != nil {
 				t.Errorf("%s: %v", b.buildName(p), err)
 			}
+			requireLaneStepReads(t, p, issue, laneRunAfterMigration, laneRunBeforeMigration)
 		}
 	})
 }
@@ -82,6 +89,8 @@ func TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated(t *testi
 	forEachEarlierBuild(t, func(t *testing.T, earlier previousBuild) {
 		b := unmigratedPair(t, earlier)
 		old := b.startPrevious(t, nil)
+		earlyStart := time.Now().UTC().Truncate(time.Second).Add(-2 * time.Minute)
+		issue := seedLaneStepIssue(t, old, earlyStart.Add(time.Minute))
 		stop(t, old)
 		b.migrateLane(t, b.executable)
 		current := b.startCurrent(t, nil)
@@ -94,6 +103,11 @@ func TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated(t *testi
 		if _, err := readLaneProjects(old, "Written by the candidate"); err != nil {
 			t.Fatalf("restarted earlier build: %v", err)
 		}
+		requireLaneStepReads(t, old, issue, laneRunBeforeMigration)
+		writeLaneRun(t, old, issue, laneRunAfterMigration, earlyStart)
+		for _, p := range []*dispatchProcess{old, current} {
+			requireLaneStepReads(t, p, issue, laneRunAfterMigration, laneRunBeforeMigration)
+		}
 		old.createProject(t, "UNDO", "Written by the restarted build")
 		if _, err := readLaneProjects(current, "Written by the restarted build"); err != nil {
 			t.Errorf("candidate: %v", err)
@@ -102,6 +116,73 @@ func TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated(t *testi
 			t.Errorf("registry after rollback = %v, want restarted earlier build beside %v", got, before)
 		}
 	})
+}
+
+type laneRun struct {
+	ID     string `json:"id"`
+	Result string `json:"result"`
+}
+
+var (
+	laneRunBeforeMigration = laneRun{ID: "0222c585-0989-4895-998b-416a52f57e84", Result: "passed"}
+	laneRunAfterMigration  = laneRun{ID: "f8aafcf0-621a-4061-9c72-6b5027d41389", Result: "failed"}
+)
+
+func seedLaneStepIssue(t *testing.T, p *dispatchProcess, started time.Time) string {
+	t.Helper()
+	p.createProject(t, seedProject, "Workflow steps across migration")
+	issue, _ := p.createIssueIn(t, seedProject, "The issue whose steps survive migration", "# Steps\n")
+	writeLaneRun(t, p, issue, laneRunBeforeMigration, started)
+	return issue
+}
+
+func writeLaneRun(t *testing.T, p *dispatchProcess, issue string, run laneRun, started time.Time) {
+	t.Helper()
+	seedAgentCall(t, p, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+run.ID, map[string]any{
+		"actor": seedSession("legion-daemon:" + seedProject),
+		"task":  "default", "step": 2, "kind": "step", "role": "implementer", "type": "implementation", "generation": 1,
+		"started_at": started, "ended_at": started.Add(time.Second), "result": run.Result,
+	}, http.StatusOK)
+}
+
+func requireLaneStepReads(t *testing.T, p *dispatchProcess, issue string, want ...laneRun) {
+	t.Helper()
+	check := func(path, countMember string, count *int, got []laneRun) {
+		t.Helper()
+		if count == nil {
+			t.Fatalf("GET %s for %s omitted %s", path, issue, countMember)
+		}
+		if *count != len(want) || !slices.Equal(got, want) {
+			t.Fatalf("GET %s for %s gave %s=%d and runs %+v, want %d and %+v", path, issue, countMember, *count, got, len(want), want)
+		}
+	}
+
+	detailPath := "/api/v2/issues/" + issue + "/steps"
+	var detail struct {
+		Total *int      `json:"total"`
+		Items []laneRun `json:"items"`
+	}
+	getJSON(t, p, detailPath, &detail)
+	check(detailPath, "total", detail.Total, detail.Items)
+
+	for _, path := range []string{
+		"/api/v2/issues?project=" + seedProject + "&include=steps",
+		"/api/v2/projects/" + seedProject + "/issues?include=steps",
+	} {
+		var list struct {
+			Items []struct {
+				Key       string    `json:"key"`
+				Steps     []laneRun `json:"steps"`
+				StepCount *int      `json:"step_count"`
+			} `json:"items"`
+		}
+		getJSON(t, p, path, &list)
+		if len(list.Items) != 1 || list.Items[0].Key != issue {
+			t.Fatalf("GET %s listed %+v, want only %s", path, list.Items, issue)
+		}
+		row := list.Items[0]
+		check(path, "step_count", row.StepCount, row.Steps)
+	}
 }
 
 func laneRegistry(t *testing.T, db *store.Store) []string {
@@ -200,10 +281,4 @@ func candidateWithLaneMigration(t *testing.T, name, sql string) twoBuildExecutab
 	}
 	candidate.path = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Flags: []string{"-tags", serverTag, "-overlay", overlay}})
 	return candidate
-}
-
-func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) {
-	t.Helper()
-	page := lanePage(t)
-	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page))
 }

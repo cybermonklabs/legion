@@ -12,7 +12,7 @@
 import { expect, type Page } from "@playwright/test";
 
 import { peekTrigger } from "./inbox-drawer";
-import { inboxList, inboxPane, selectedRow } from "./inbox-pane";
+import { expectMarkSquare, inboxList, inboxPane, selectedRow } from "./inbox-pane";
 import {
   ADDED_WORD,
   ANCHOR_QUOTE,
@@ -29,7 +29,7 @@ import {
   seedInbox,
   WINDOW_ANCHOR,
 } from "./inbox-reading-pane";
-import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
+import { hasReadingPane, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
@@ -37,18 +37,38 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/80b8c9cb-0ba7-4f18-aeac-9a1e775b0f93",
+    request: "GET //stub/api/v1/artifacts/{uuid}",
     row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/38d93266-0cba-4532-8189-98ca5045b885",
+    request: "GET //stub/api/v2/artifacts/{uuid}",
     row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/38d93266-0cba-4532-8189-98ca5045b885/versions/3",
+    request: "GET //stub/api/v2/artifacts/{uuid}?include=text&version=3",
     row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/artifacts/{uuid}",
+    row: "below the split width the Inbox reads the row it opens in place of the list, and the drawer keeps the card; a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone @pr",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v2/artifacts/{uuid}",
+    row: "below the split width the Inbox reads the row it opens in place of the list, and the drawer keeps the card; a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone @pr",
+  },
+  {
+    project: "stub-phone",
+    request: "GET //stub/api/v1/artifacts/{uuid}",
+    row: "below the split width the Inbox reads the row it opens in place of the list, and the drawer keeps the card; a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone @pr",
+  },
+  {
+    project: "stub-phone",
+    request: "GET //stub/api/v2/artifacts/{uuid}",
+    row: "below the split width the Inbox reads the row it opens in place of the list, and the drawer keeps the card; a short row's checkbox takes a press anywhere in a 44 px square, beside the column and below it @phone @pr",
   }
 );
 
@@ -172,41 +192,6 @@ async function belowTheSplitWidth(page: Page, scene: Seed): Promise<void> {
   await expect(diff.locator('[data-change="removed"] del')).toHaveText([RETIRED_BLOCK]);
 }
 
-async function markSquare(page: Page, askId: string) {
-  return page
-    .locator(`[data-inbox-row="${askId}"] input[type="checkbox"]`)
-    .evaluate((box: HTMLInputElement) => {
-      box.scrollIntoView({ block: "center" });
-      const label = box.closest("label");
-      const rect = box.getBoundingClientRect();
-      const x = Math.round(rect.left + rect.width / 2);
-      const y = Math.round(rect.top + rect.height / 2);
-      const takes = (atX: number, atY: number) => {
-        const hit = document.elementFromPoint(atX, atY);
-        return hit !== null && label?.contains(hit) === true;
-      };
-      if (!takes(x, y)) return { covered: false, height: 0, width: 0 };
-      const reach = (dx: number, dy: number) => {
-        let step = 0;
-        while (step < 60 && takes(x + (step + 1) * dx, y + (step + 1) * dy)) step += 1;
-        return step;
-      };
-      const left = reach(-1, 0);
-      const right = reach(1, 0);
-      const up = reach(0, -1);
-      const down = reach(0, 1);
-      let covered = true;
-      for (let column = 0; column <= 4; column += 1) {
-        for (let line = 0; line <= 4; line += 1) {
-          const atX = x - left + ((left + right) * column) / 4;
-          const atY = y - up + ((up + down) * line) / 4;
-          covered &&= takes(Math.round(atX), Math.round(atY));
-        }
-      }
-      return { covered, height: up + down + 1, width: left + right + 1 };
-    });
-}
-
 async function markSquares(page: Page, scene: Seed): Promise<void> {
   for (const size of [
     { height: 900, width: 1440 },
@@ -215,10 +200,13 @@ async function markSquares(page: Page, scene: Seed): Promise<void> {
     await page.setViewportSize(size);
     await page.goto(INBOX);
     await expect(page.locator(`[data-inbox-row="${scene.plainAskId}"]`)).toBeVisible();
-    const square = await markSquare(page, scene.plainAskId);
-    expect(square.width, `the square's width at ${size.width} px`).toBeGreaterThanOrEqual(44);
-    expect(square.height, `the square's height at ${size.width} px`).toBeGreaterThanOrEqual(44);
-    expect(square.covered, `every point of the square at ${size.width} px`).toBe(true);
+    if (hasReadingPane(page)) {
+      await expect(
+        inboxPane(page).getByTestId(`ask-${scene.decisionAskId}`).locator("[data-ask-answer]"),
+        "the answer box of the column's decision, which its document's read brings"
+      ).toBeVisible();
+    }
+    await expectMarkSquare(page, scene.plainAskId, `at ${size.width} px`);
   }
 }
 

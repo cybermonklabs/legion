@@ -1,13 +1,12 @@
 import { expect, test } from "bun:test";
+import type { IssueDetails, UserIssueState } from "@legion/contracts";
 import { type RenderResult, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
-
 import { KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
-import type { IssueDetails, UserIssueState } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { useDialog } from "../../hooks/useDialog";
 import { issue as marginIssue } from "../margin/margin-fixture";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useDialog } from "../shell/useDialog";
 import { BlockedByControl } from "./BlockedByControl";
 import { blockedByControlName } from "./details-names";
 import { type IssueField, IssueFieldForms } from "./IssueFieldForms";

@@ -7,14 +7,19 @@ Usage:
 
 shared prints each path changed between BASE and HEAD that shapes how every test builds or runs
 while no target declares it, so a change to it must select every target: any *.bazelrc and the
-files .bazelrc imports, .bazelversion, tools/bazel, WORKSPACE files, REPO.bazel, MODULE.bazel,
-MODULE.bazel.lock and module includes (toolchain registration can change the compiler without
-changing a target's hash), go.work (the Go SDK version), the workflows that run the tests and
-the files their steps read outside Bazel: the setup-bazel action, the CI tool pins' reader, the
-platform identity, the isolated test Docker, the staged change base, the selector helpers and the
-division of main's selection into parts. The CI tool pins count where a row that those steps fetch,
+files .bazelrc imports, .bazelversion, tools/bazel, WORKSPACE files, REPO.bazel, module includes,
+MODULE.bazel.lock, go.work (the Go SDK version), the workflows that run the tests and the scripts
+their steps run in place of a run: block (.github/scripts/ci-steps), and the files their steps read
+outside Bazel: the setup-bazel action, the CI tool pins' reader, the platform identity, the isolated
+test Docker, the staged change base, the selector helpers and the division of main's selection into
+parts. The CI tool pins count where a row that those steps fetch,
 or a key beside the row lists, differs: Bazel-diff follows the file itself to every target that
 holds it or uses a tool that a repository rule fetches by it.
+MODULE.bazel counts where one of its statements changes, and not where only its comments or layout
+change (module_statements; a carriage return or another spelling of a literal counts). Bazel-diff
+cannot follow a changed statement to every test it reaches: its query does not show which
+toolchain a test resolves, and a registered toolchain's implementation can read any repository, so
+a new definition of one repository can change a test that names no label of it.
 Imports and includes are followed at both commits, so a path that either commit reads counts.
 
 run-under prints the label of each program HEAD's .bazelrc (and the files it imports) runs tests
@@ -41,7 +46,7 @@ SHARED_FILES = {
     '.bazelrc',
     '.bazelversion',
     'tools/bazel',
-    'MODULE.bazel',
+    # MODULE.bazel counts where a statement changes (module_statements), its includes whole.
     'MODULE.bazel.lock',
     'REPO.bazel',
     'WORKSPACE',
@@ -52,15 +57,19 @@ SHARED_FILES = {
     '.github/workflows/ci-full.yaml',
     '.github/workflows/main-cache.yaml',
     CI_TOOLS,
+    '.github/scripts/build-service.sh',
     '.github/scripts/ci-build-and-test.sh',
+    '.github/scripts/ci-disk-floor.py',
     '.github/scripts/ci-selection-inputs.py',
     CI_TOOLS_READER,
     '.github/scripts/main-cache-parts.py',
+    '.github/scripts/main-cache-base.sh',
+    '.github/scripts/ci-larger-parts.py',
     'bazel/sh/platform-identity.sh',
     'bazel/tools/test-docker.sh',
     'bazel/stage-change-base.py',
 }
-SHARED_DIRECTORIES = ('.github/actions/setup-bazel/',)
+SHARED_DIRECTORIES = ('.github/actions/setup-bazel/', '.github/scripts/ci-steps/')
 
 # In a shell script: a call of CI_TOOLS_READER, and a whole word that is a literal or one variable.
 CI_TOOLS_CALL = re.compile(r'\bci_tools_\w+[ \t]*')
@@ -160,14 +169,34 @@ def module_includes(text):
 
 
 def module_files(commit):
-    """MODULE.bazel and its transitive includes."""
-    seen, pending = set(), ['MODULE.bazel']
+    """MODULE.bazel and its transitive includes, each path with its text."""
+    files, pending = {}, ['MODULE.bazel']
     while pending:
         path = pending.pop()
-        if path not in seen:
-            seen.add(path)
-            pending.extend(module_includes(read_config(commit, path)))
-    return seen
+        if path not in files:
+            files[path] = read_config(commit, path)
+            pending.extend(module_includes(files[path]))
+    return files
+
+
+def module_statements(text):
+    """The statements of a module file without its comments and layout, for a comparison.
+
+    Python's parser reads some text differently from Bazel's, so these count as a change too: a
+    carriage return anywhere (it ends a comment for Python and not for Bazel, and Python drops it
+    from a string), and another spelling of a literal (Python decodes an escape such as \\303 to a
+    code point, where Bazel takes a byte).
+    """
+    if '\r' in text:
+        return [text]
+    module = ast.parse(text)
+    try:
+        statements = [ast.dump(module)]
+    except RecursionError:
+        # The module wrapper can exhaust Python's stack before a statement does.
+        statements = [ast.dump(statement) for statement in module.body]
+    return statements + [ast.get_source_segment(text, node) for node in ast.walk(module)
+                         if isinstance(node, ast.Constant)]
 
 
 def rc_lines(text):
@@ -348,8 +377,14 @@ def shared(base, head):
         names = ci_tools_step_rows(head)
         if ci_tools_step_pins(base, names) == ci_tools_step_pins(head, names):
             paths.remove(CI_TOOLS)
-    named = (SHARED_FILES | module_files(base) | module_files(head)
-             | rc_files(base).keys() | rc_files(head).keys())
+    before, after = module_files(base), module_files(head)
+    named = SHARED_FILES | rc_files(base).keys() | rc_files(head).keys()
+    if ('MODULE.bazel' in paths and 'MODULE.bazel' not in named
+            and module_statements(before['MODULE.bazel']) == module_statements(after['MODULE.bazel'])):
+        paths.remove('MODULE.bazel')
+    # A module include counts whole: a test that reads one through @registry_head_bazel declares
+    # MODULE.bazel alone (tools/moves/registry/BUILD.bazel).
+    named |= before.keys() | after.keys()
     return sorted(
         path for path in paths
         if path in named or path.endswith('.bazelrc') or path.startswith(SHARED_DIRECTORIES)

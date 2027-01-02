@@ -8,7 +8,16 @@ import {
 import type { z } from "zod";
 import { ADDED, captured } from "../../test/approval-readers";
 import { keyedLayer } from "../../test/keyed-layer";
-import { answerErrors, answersOf, instance, onRoute, routeAnswer } from "../../test/route-answers";
+import {
+  answerErrors,
+  answersOf,
+  type DeclaredAnswer,
+  type Extent,
+  instance,
+  milestonePatchBody,
+  onRoute,
+  routeAnswer,
+} from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import {
   DISPATCH_ANSWER_LOST,
@@ -30,50 +39,54 @@ const carry = {
   carried_from: "c9".repeat(20),
   reason: "Only an unrelated guide changed.",
 };
+const PATCH_ISSUE = "PATCH /api/v2/issues/{key}";
+const ISSUE_UPDATE_ANSWER = "IssuePatchAnswerWithWriteAdvice";
+const milestoneId = "first-eval";
+const milestoneFields = { name: "First evaluation" };
 
 interface WriteRowCase {
   readonly method: keyof typeof WRITE_ROWS;
   readonly route: string;
   readonly call: (client: DispatchClient) => Promise<unknown>;
   readonly never?: { readonly status: number; readonly branch: number; readonly why: string };
-  readonly noRouteFirst?: string;
+  readonly answerComponent?: string;
+  readonly milestone?: typeof milestoneFields | null;
   readonly variant?: string;
+  readonly always?: Readonly<Record<string, unknown>>;
 }
 
 const READS_NOTHING: Partial<Record<WriteRowCase["method"], true>> = {
   deliveryReply: true,
-  nameArtifactVersion: true,
   dryRunStatusChange: true,
 };
 
 const CASES: readonly WriteRowCase[] = [
   {
     method: "issue",
-    route: "POST /api/v1/issues",
+    route: "POST /api/v2/issues",
     call: (client) => client.issue({ project: "ACME", title: "A title", actor }),
   },
   {
     method: "markdownRoundTrip",
-    route: "POST /api/v1/markdown/round-trip",
+    route: "POST /api/v2/markdown-round-trips",
     call: (client) => client.markdownRoundTrip("# A heading\n"),
   },
   {
     method: "fileRoundTrip",
-    route: "POST /api/v1/markdown/file-round-trip",
+    route: "POST /api/v2/markdown-file-round-trips",
     call: (client) => client.fileRoundTrip(new TextEncoder().encode("# A heading\n")),
   },
   {
     method: "related",
-    route: "POST /api/v1/projects/{key}/related",
+    route: "POST /api/v2/projects/{key}/related-searches",
     call: (client) => client.related("ACME", { title: "A title" }),
   },
   {
     method: "dryRunResult",
-    route: "POST /api/v1/issues/{key}/results/dry-run",
+    route: "POST /api/v2/issues/{key}/results/dry-run",
     call: (client) =>
       client.dryRunResult("ACME-1", {
         check: "k1",
-        role: "implementer",
         verdict: "pass",
         commit: "1".repeat(40),
         actor,
@@ -81,87 +94,110 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "dryRunCarryResult",
-    route: "POST /api/v1/issues/{key}/result-carries/dry-run",
+    route: "POST /api/v2/issues/{key}/result-carries/dry-run",
     call: (client) => client.dryRunCarryResult("ACME-1", carry),
   },
   {
     method: "updateIssue",
-    route: "PATCH /api/v1/issues/{key}",
+    route: PATCH_ISSUE,
+    answerComponent: ISSUE_UPDATE_ANSWER,
     call: (client) => client.updateIssue("ACME-1", { status: "todo", actor }),
   },
   {
     method: "updateIssueComponents",
-    route: "PATCH /api/v1/issues/{key}",
+    route: PATCH_ISSUE,
+    answerComponent: ISSUE_UPDATE_ANSWER,
     variant: "writing components",
     call: (client) =>
       client.updateIssue("ACME-1", { components: { mode: "explicit", ids: ["web"] }, actor }),
   },
   {
     method: "changeIssueStatus",
-    route: "POST /api/v1/issues/{key}/status-change",
-    call: (client) => client.changeIssueStatus("ACME-1", { status: "in_progress", actor }),
+    route: PATCH_ISSUE,
+    answerComponent: "StatusChangeAnswer",
+    call: (client) =>
+      client.changeIssueStatus("ACME-1", { status: "in_progress", include_children: true, actor }),
   },
   {
     method: "dryRunStatusChange",
-    route: "POST /api/v1/issues/{key}/status-change",
+    route: PATCH_ISSUE,
+    answerComponent: "StatusChangeAnswer",
     call: (client) =>
       client.dryRunStatusChange("ACME-1", { status: "done", include_children: true, actor }),
   },
   {
+    method: "putMilestone",
+    route: PATCH_ISSUE,
+    answerComponent: "IssueMilestoneAnswer",
+    milestone: milestoneFields,
+    call: (client) => client.putMilestone("ACME-1", milestoneId, { ...milestoneFields, actor }),
+  },
+  {
+    method: "removeMilestone",
+    route: PATCH_ISSUE,
+    answerComponent: "IssueMilestoneAnswer",
+    milestone: null,
+    call: (client) => client.removeMilestone("ACME-1", milestoneId, { actor }),
+  },
+  {
     method: "claimIssue",
-    route: "POST /api/v1/issues/{key}/claim",
+    route: "PUT /api/v2/issues/{key}/claim",
     call: (client) => client.claimIssue("ACME-1", { actor }),
   },
   {
+    method: "releaseIssueClaim",
+    route: "DELETE /api/v2/issues/{key}/claim",
+    call: (client) => client.releaseIssueClaim("ACME-1", { actor }),
+  },
+  {
     method: "ask",
-    route: "POST /api/v1/issues/{key}/asks",
+    route: "POST /api/v2/issues/{key}/asks",
     call: (client) => client.ask("ACME-1", { question: "Which?", actor }),
+    never: {
+      status: 200,
+      branch: 0,
+      why: "the verdict of a dry run, which only compareAsk asks for",
+    },
   },
   {
     method: "createProject",
-    route: "POST /api/v1/projects",
+    route: "POST /api/v2/projects",
     call: (client) => client.createProject({ key: "ACME", name: "Acme" }),
   },
   {
     method: "syncArchitectureSources",
-    route: "POST /api/v1/projects/{key}/architecture-sources/sync",
+    route: "POST /api/v2/projects/{key}/architecture-syncs",
     call: (client) => client.syncArchitectureSources("ACME"),
   },
   {
     method: "syncArchitectureSources",
-    route: "POST /api/v1/projects/{key}/architecture-source/sync",
-    noRouteFirst: "POST /api/v1/projects/{key}/architecture-sources/sync",
-    call: (client) => client.syncArchitectureSources("ACME"),
-  },
-  {
-    method: "syncArchitectureSource",
-    route: "POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync",
-    call: (client) => client.syncArchitectureSource("ACME", "acme/arch"),
+    route: "POST /api/v2/projects/{key}/architecture-syncs",
+    call: (client) => client.syncArchitectureSources("ACME", "acme/arch"),
   },
   {
     method: "resolveAsk",
-    route: "POST /api/v1/asks/{id}/resolve",
-    call: (client) => client.resolveAsk("ask-1", { kind: "resolved", reason: "done", actor }),
+    route: "PUT /api/v2/asks/{id}/state",
+    call: (client) => client.resolveAsk("ask-1", { state: "resolved", reason: "done", actor }),
   },
   {
     method: "answerAsk",
-    route: "POST /api/v1/asks/{id}/answer",
+    route: "PUT /api/v2/asks/{id}/state",
     call: (client) =>
       client.answerAsk("ask-1", { selected: ["Ship"], expected_edited_at: null, actor }),
   },
   {
     method: "requestApproval",
-    route: "POST /api/v1/artifacts/{id}/approval-requests",
+    route: "POST /api/v2/artifacts/{id}/approval-requests",
     call: (client) => client.requestApproval("doc-1", { actor, summary: "Approve it" }),
   },
   {
     method: "planApprove",
-    route: "POST /api/v1/artifacts/{id}/plan-reviews",
+    route: "POST /api/v2/artifacts/{id}/plan-reviews",
     call: (client) => client.planApprove("doc-1", { actor, version: 2 }),
   },
   {
     method: "recordDeploy",
-    route: "POST /api/v1/deploys",
+    route: "POST /api/v2/deploys",
     call: (client) =>
       client.recordDeploy({
         repo: "acme/widgets",
@@ -172,34 +208,34 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "reviewArtifact",
-    route: "POST /api/v1/artifacts/{id}/versions/{number}/reviews",
+    route: "POST /api/v2/artifacts/{id}/reviews",
     call: (client) => client.reviewArtifact("doc-1", 2, { state: "approved" }),
   },
   {
     method: "recordResult",
-    route: "POST /api/v1/issues/{key}/results",
+    route: "POST /api/v2/issues/{key}/results",
     call: (client) =>
       client.recordResult("ACME-1", {
         actor,
         check: "probe",
-        role: "tester",
         verdict: "pass",
         commit: "c8".repeat(20),
-      } as Parameters<DispatchClient["recordResult"]>[1]),
+      }),
   },
   {
     method: "carryResult",
-    route: "POST /api/v1/issues/{key}/result-carries",
+    route: "POST /api/v2/issues/{key}/result-carries",
     call: (client) => client.carryResult("ACME-1", carry),
   },
   {
     method: "retractResult",
-    route: "POST /api/v1/results/{id}/retract",
+    route: "PUT /api/v2/results/{id}/state",
+    always: { retracted: { reason: "wrong commit", actor, created_at: "2026-11-17T01:00:00Z" } },
     call: (client) => client.retractResult("result-1", { actor, reason: "wrong commit" }),
   },
   {
     method: "recordSpecCheckResult",
-    route: "POST /api/v1/projects/{key}/results",
+    route: "POST /api/v2/projects/{key}/spec-check-results",
     call: (client) =>
       client.recordSpecCheckResult("ACME", {
         commit: "c8".repeat(20),
@@ -209,7 +245,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "editAsk",
-    route: "PATCH /api/v1/asks/{id}",
+    route: "PATCH /api/v2/asks/{id}",
     call: (client) => client.editAsk("ask-1", { question: "Which one?", actor }),
   },
   {
@@ -219,8 +255,13 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "artifactAsk",
-    route: "POST /api/v1/artifacts/{id}/asks",
+    route: "POST /api/v2/artifacts/{id}/asks",
     call: (client) => client.artifactAsk("doc-1", { question: "Which?", actor }),
+    never: {
+      status: 200,
+      branch: 0,
+      why: "the verdict of a dry run, which only compareAsk asks for",
+    },
   },
   {
     method: "suggest",
@@ -234,12 +275,12 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "artifactComment",
-    route: "POST /api/v1/artifacts/{id}/comments",
+    route: "POST /api/v2/artifacts/{id}/comments",
     call: (client) => client.artifactComment("doc-1", { body: "A comment", actor }),
   },
   {
     method: "artifactSuggest",
-    route: "POST /api/v1/artifacts/{id}/comments",
+    route: "POST /api/v2/artifacts/{id}/comments",
     call: (client) =>
       client.artifactSuggest("doc-1", {
         anchor: { artifact: "doc-1", quote: "old" },
@@ -249,13 +290,18 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "message",
-    route: "POST /api/v1/issues/{key}/messages",
+    route: "POST /api/v2/issues/{key}/messages",
     call: (client) => client.message("ACME-1", { body: "A message", actor }),
   },
   {
     method: "agentMessage",
-    route: "POST /api/v1/agents/{session_id}/messages",
+    route: "POST /api/v2/agents/{session_id}/messages",
     call: (client) => client.agentMessage("session-2", { body: "Hello", delivery: "queue" }),
+  },
+  {
+    method: "agentComment",
+    route: "POST /api/v2/agents/{session_id}/comments",
+    call: (client) => client.agentComment("session-2", { body: "Hello", delivery: "aside" }),
   },
   {
     method: "messageReply",
@@ -270,8 +316,13 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "editMessage",
-    route: "PATCH /api/v1/messages/{id}",
+    route: "PATCH /api/v2/messages/{id}",
     call: (client) => client.editMessage("message-1", { body: "Corrected.", actor }),
+  },
+  {
+    method: "deleteMessage",
+    route: "DELETE /api/v2/messages/{id}",
+    call: (client) => client.deleteMessage("message-1", actor),
   },
   {
     method: "deliveryReply",
@@ -292,19 +343,29 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "docEdit",
-    route: "POST /api/v1/artifacts/{id}/edits",
+    route: "POST /api/v2/artifacts/{id}/edits",
     call: (client) =>
       client.docEdit("doc-1", { ops: [{ op: "insert", markdown: "More.", after: "end" }], actor }),
   },
   {
-    method: "nameArtifactVersion",
-    route: "POST /api/v1/artifacts/{id}/versions",
-    call: (client) => client.nameArtifactVersion("doc-1", { summary: "Named", actor }),
+    method: "renameArtifact",
+    route: "PATCH /api/v2/artifacts/{id}",
+    call: (client) => client.renameArtifact("doc-1", { name: "Notes.md", actor }),
   },
   {
-    method: "renameArtifact",
-    route: "PATCH /api/v1/artifacts/{id}",
-    call: (client) => client.renameArtifact("doc-1", { name: "Notes.md", actor }),
+    method: "deleteArtifact",
+    route: "DELETE /api/v2/artifacts/{id}",
+    call: (client) => client.deleteArtifact("doc-1", actor),
+  },
+  {
+    method: "followAsk",
+    route: "PUT /api/v2/asks/{id}/followers/{session_id}",
+    call: (client) => client.followAsk("ask-1", "session-1", actor),
+  },
+  {
+    method: "unfollowAsk",
+    route: "DELETE /api/v2/asks/{id}/followers/{session_id}",
+    call: (client) => client.unfollowAsk("ask-1", "session-1", actor),
   },
   {
     method: "resolveComment",
@@ -344,17 +405,17 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "writeHandoff",
-    route: "POST /api/v1/issues/{key}/handoffs/{phase}",
+    route: "POST /api/v2/issues/{key}/handoffs",
     call: (client) => client.writeHandoff("ACME-1", "implement", { actor, body: "{}" }),
   },
   {
     method: "projectArtifact",
-    route: "POST /api/v1/projects/{key}/artifacts",
+    route: "POST /api/v2/projects/{key}/artifacts",
     call: (client) => client.projectArtifact("ACME", content),
   },
   {
     method: "projectArtifact",
-    route: "POST /api/v1/projects/{key}/artifacts",
+    route: "POST /api/v2/projects/{key}/artifacts",
     variant: "a file, as multipart",
     call: (client) =>
       client.projectArtifact("ACME", {
@@ -365,94 +426,24 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "agentArtifact",
-    route: "POST /api/v1/agents/{session_id}/artifacts",
+    route: "POST /api/v2/agents/{session_id}/artifacts",
     call: (client) => client.agentArtifact("session-rows", content),
   },
   {
     method: "artifact",
-    route: "POST /api/v1/issues/{key}/artifacts",
+    route: "POST /api/v2/issues/{key}/artifacts",
     call: (client) => client.artifact("ACME-1", content),
   },
   {
     method: "restoreArtifact",
-    route: "POST /api/v1/artifacts/{id}/restores",
+    route: "POST /api/v2/artifacts/{id}/restores",
     call: (client) => client.restoreArtifact("doc-1", actor),
-  },
-  {
-    method: "invokeLens",
-    route: "POST /api/v1/issues/{key}/lenses",
-    call: (client) =>
-      client.invokeLens("ACME-1", { actor, on: "dispatch://ACME-1/spec", kind: "pre-mortem" }),
-  },
-  {
-    method: "addLensFinding",
-    route: "POST /api/v1/issues/{key}/nodes/{id}/findings",
-    call: (client) =>
-      client.addLensFinding("ACME-1", "lens/00000000-0000-4000-8000-000000000001", {
-        actor,
-        text: "A finding.",
-      }),
-  },
-  {
-    method: "writeRisk",
-    route: "POST /api/v1/issues/{key}/risks",
-    call: (client) =>
-      client.writeRisk("ACME-1", {
-        actor,
-        lens: "dispatch://lens/00000000-0000-4000-8000-000000000001",
-        heading: "Timeout",
-        early_warning: "Slow responses",
-        prevention: "Bound statements",
-      }),
-  },
-  {
-    method: "writeConstraint",
-    route: "POST /api/v1/issues/{key}/constraints",
-    call: (client) =>
-      client.writeConstraint("ACME-1", {
-        actor,
-        standard: "RFC 9110",
-        reference: "section 15",
-      }),
-  },
-  {
-    method: "writePointer",
-    route: "POST /api/v1/issues/{key}/nodes/{id}/pointers",
-    call: (client) =>
-      client.writePointer("ACME-1", "risk/00000000-0000-4000-8000-000000000001", {
-        actor,
-        kind: "prevented_by",
-        action: "append",
-        to: "dispatch://ACME-1/spec#b-k1",
-      }),
-  },
-  {
-    method: "writeNodeState",
-    route: "POST /api/v1/issues/{key}/nodes/{id}/state",
-    call: (client) =>
-      client.writeNodeState("ACME-1", "ACME-1/spec#r1", { actor, state: "proposed" }),
-  },
-  {
-    method: "settleNode",
-    route: "POST /api/v1/issues/{key}/nodes/{id}/settle",
-    call: (client) => client.settleNode("ACME-1", "ACME-1/spec#r1", { actor }),
-  },
-  {
-    method: "convertPremortem",
-    route: "POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert",
-    call: (client) =>
-      client.convertPremortem("ACME-1", "premortem", {
-        actor,
-        prevented_by: [],
-        dry_run: true,
-      }),
   },
 ];
 
 type Echo = "this" | "none" | "other";
 
 function dispatchAnswering(
-  row: WriteRowCase,
   status: number,
   type: string,
   body: string,
@@ -475,13 +466,6 @@ function dispatchAnswering(
     const request = new Request(input, init);
     const path = new URL(request.url).pathname;
     sent.push(`${request.method} ${path}`);
-    const [, firstPath] = (row.noRouteFirst ?? " ").split(" ");
-    if (row.noRouteFirst !== undefined && onRoute(firstPath as string, path)) {
-      return Response.json(
-        { code: "NOT_FOUND", error: `no route for ${request.method} ${path}` },
-        { status: 404 }
-      );
-    }
     return routed(request);
   }) as typeof fetch;
   const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
@@ -498,7 +482,7 @@ async function outcome(
   echo: Echo,
   extra: Readonly<Record<string, string>> = {}
 ) {
-  const { sent, client } = dispatchAnswering(row, status, type, body, echo, extra);
+  const { sent, client } = dispatchAnswering(status, type, body, echo, extra);
   try {
     return { sent, answered: await row.call(client) };
   } catch (error) {
@@ -519,6 +503,14 @@ function noAnswer(
 ): { landed?: DispatchLandedCode; unknown?: boolean; missing?: string } {
   if (!rowStores(WRITE_ROWS[row.method])) return { missing: DISPATCH_ANSWER_LOST };
   return echo === "this" ? { landed: DISPATCH_ANSWER_LOST } : { unknown: true };
+}
+
+function answerOf(row: WriteRowCase, answer: DeclaredAnswer, extent: Extent): unknown {
+  if (row.milestone !== undefined) {
+    return milestonePatchBody(answer, extent, "ACME-1", milestoneId, row.milestone);
+  }
+  const declared = instance(answer.schema, extent, 0, answer.held);
+  return row.always === undefined ? declared : { ...(declared as object), ...row.always };
 }
 
 function strictPaths(schema: z.core.$ZodType, at: string): string[] {
@@ -611,12 +603,12 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     for (const row of rows) {
       const [answer] = answersOf(row.route);
       if (answer === undefined) throw new Error(`${row.route} declares no 2xx`);
-      const original = instance(answer.schema, "most") as Record<string, unknown>;
+      const original = instance(answer.schema, "most", 0, answer.held) as Record<string, unknown>;
       let body: Record<string, unknown>;
       if (row.method === "acceptMessageDelivery") {
         body = { ...original, withdrawn_at: withdrawnAt };
       } else {
-        const [delivery] = original.deliveries as Record<string, unknown>[];
+        const [delivery] = original["deliveries"] as Record<string, unknown>[];
         expect(delivery).toBeDefined();
         body = { ...original, deliveries: [{ ...delivery, withdrawn_at: withdrawnAt }] };
       }
@@ -632,10 +624,10 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
   });
 
   test("an issue update whose advance and link carry a member the row does not name is its answer", async () => {
-    const [patched] = answersOf("PATCH /api/v1/issues/{key}");
-    if (patched === undefined) throw new Error("PATCH /api/v1/issues/{key} declares no 2xx");
+    const [patched] = answersOf(PATCH_ISSUE, ISSUE_UPDATE_ANSWER);
+    if (patched === undefined) throw new Error(`${PATCH_ISSUE} declares no issue update answer`);
     const answered = {
-      ...(instance(patched.schema, "most") as Record<string, unknown>),
+      ...(instance(patched.schema, "most", 0, patched.held) as Record<string, unknown>),
       advances: [{ id: "ship-the-daemon", inherited: false, title: "Ship the daemon" }],
       external_links: [{ url: "https://example.com/pr/1", kind: "pr", title: "The pull request" }],
     };
@@ -658,8 +650,8 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
   test("review and approval answers retain unknown additive members", async () => {
     const answers = captured("write-answers.json") as Record<string, Record<string, unknown>>;
     for (const { method, answer, status } of [
-      { method: "reviewArtifact", answer: "v1_version_reviews", status: 201 },
-      { method: "planApprove", answer: "v1_plan_reviews", status: 201 },
+      { method: "reviewArtifact", answer: "v2_reviews", status: 201 },
+      { method: "planApprove", answer: "v2_plan_reviews", status: 201 },
       { method: "requestApproval", answer: "v1_approval_requests_open", status: 201 },
       { method: "requestApproval", answer: "v1_approval_requests_standing", status: 200 },
     ] as const) {
@@ -668,7 +660,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       if (row === undefined || body === undefined) {
         throw new Error(`the table drives no ${method}, or no ${answer} was captured`);
       }
-      const approval = body.approval as Record<string, unknown> | undefined;
+      const approval = body["approval"] as Record<string, unknown> | undefined;
       const withAdded = {
         ...body,
         ...ADDED,
@@ -687,14 +679,16 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
   test("an issue create and an issue update answered with a due date, with null and without due_date are the call's answer", async () => {
     for (const method of ["issue", "updateIssue"] as const) {
       const row = CASES.find((written) => written.method === method);
-      const [answer] = row === undefined ? [] : answersOf(row.route);
+      const [answer] = row === undefined ? [] : answersOf(row.route, row.answerComponent);
       if (row === undefined || answer === undefined) {
         throw new Error(`the table drives no ${method}`);
       }
-      const { due_date: _, ...withoutDueDate } = instance(answer.schema, "least") as Record<
-        string,
-        unknown
-      >;
+      const { due_date: _, ...withoutDueDate } = instance(
+        answer.schema,
+        "least",
+        0,
+        answer.held
+      ) as Record<string, unknown>;
       const day = "2026-12-03";
       for (const [reading, body, expected] of [
         ["a day", { ...withoutDueDate, due_date: day }, { answered: true, due_date: day }],
@@ -722,7 +716,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
           {
             answered: answered !== undefined,
             ...(answered !== undefined && "due_date" in answered
-              ? { due_date: answered.due_date }
+              ? { due_date: answered["due_date"] }
               : {}),
             ...(got.landed === undefined ? {} : { landed: got.landed }),
             ...(got.thrown === undefined ? {} : { thrown: got.thrown }),
@@ -736,14 +730,14 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
   for (const row of CASES) {
     const label = `${row.method} (${row.route}${row.variant === undefined ? "" : `, ${row.variant}`})`;
     const [verb, template] = row.route.split(" ") as [string, string];
-    const answers = answersOf(row.route).filter(
+    const answers = answersOf(row.route, row.answerComponent).filter(
       (answer) => !(row.never?.status === answer.status && row.never.branch === answer.branch)
     );
     for (const answer of answers) {
       for (const extent of ["least", "most"] as const) {
         const which = `${extent} ${answer.status} answer${answer.branch === 0 ? "" : ` (branch ${answer.branch})`}`;
         test(`${label}: the ${which} is the call's answer`, async () => {
-          const answered = instance(answer.schema, extent);
+          const answered = answerOf(row, answer, extent);
           expect(answerErrors(row.route, answer.status, answered)).toEqual([]);
           const body = JSON.stringify(answered);
           const got = await outcome(row, answer.status, "application/json", body, "this");
@@ -768,7 +762,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
     const first = answers[0];
     if (first === undefined) throw new Error(`${row.route} declares no 2xx answer`);
     const status = first.status;
-    const least = instance(first.schema, "least");
+    const least = answerOf(row, first, "least");
     test(`${label}: the least ${status} answer naming no key back is not the call's answer`, async () => {
       const got = await outcome(row, status, "application/json", JSON.stringify(least), "none");
       expect({ landed: got.landed, unknown: got.unknown, missing: got.missing }).toEqual({

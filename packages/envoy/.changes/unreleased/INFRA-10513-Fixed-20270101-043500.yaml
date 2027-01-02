@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A link from a comment to a session that follows its thread does not change the comment's
+  revision. A move that names the revision read before such a link is taken, and not refused with
+  `NODE_CHANGED`. The same link of a question still changes the question's revision.
+time: 2027-01-01T04:35:00Z
+custom:
+    Issue: INFRA-10513

@@ -7,22 +7,27 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const previousBuildVariable = "DISPATCH_PREVIOUS_BUILD"
+
+const releaseOneRelease = "42f3fd732fbc027913c1fac3ba204dd153ce5044"
 
 var previousBuildParts = []struct {
 	path string
@@ -42,6 +47,7 @@ type previousBuild struct {
 	dir      string
 	commit   string
 	variable string
+	earlier  bool
 }
 
 func openPreviousBuild(t *testing.T) previousBuild {
@@ -88,11 +94,12 @@ func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 		t.Fatalf("%s=%s is not a complete build. It has no %s. Build it again with packages/envoy/scripts/build-dispatch-build.sh %s.",
 			variable, dir, strings.Join(missing, ", "), buildArguments)
 	}
-	commit, err := os.ReadFile(filepath.Join(dir, "COMMIT"))
+	raw, err := os.ReadFile(filepath.Join(dir, "COMMIT"))
 	if err != nil {
 		t.Fatalf("read the previous build's COMMIT: %v", err)
 	}
-	return previousBuild{dir: dir, commit: strings.TrimSpace(string(commit)), variable: variable}
+	commit := strings.TrimSpace(string(raw))
+	return previousBuild{dir: dir, commit: commit, variable: variable, earlier: !isCurrentCommit(t, commit)}
 }
 
 func (b previousBuild) path(parts ...string) string {
@@ -103,6 +110,7 @@ type twoBuilds struct {
 	*dispatchPair
 	build      previousBuild
 	executable twoBuildExecutable
+	heartbeat  time.Duration
 }
 
 func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecutable) *store.Store { //nolint:unused,nolintlint // used by the twobuild rows
@@ -176,15 +184,17 @@ type laneStep struct { //nolint:unused,nolintlint // used by the twobuild rows
 
 func migrateInOrder(t *testing.T, dsn string, steps ...laneStep) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
-	runLaneSteps(t, dsn, false, steps)
+	runLaneSteps(t, dsn, nil, nil, steps)
 }
 
 func migrateLaneDatabase(t *testing.T, dsn string, earlier, later twoBuildExecutable) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
-	runLaneSteps(t, dsn, true, []laneStep{{earlier, "boot"}, {later, "migrate"}})
+	runLaneSteps(t, dsn, func(t *testing.T, p *dispatchProcess, dsn string) {
+		seedThroughTheEarlierBuild(t, p, dsn)
+	}, nil, []laneStep{{earlier, "boot"}, {later, "migrate"}})
 }
 
-func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nolint:unused,nolintlint // used by the twobuild rows
+func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchProcess, dsn string), seedEnv map[string]string, steps []laneStep) { //nolint:unused,nolintlint // used by the twobuild and twobuild_release_one rows
 	t.Helper()
 	db, err := store.Open(testwait.Context(t), dsn)
 	if err != nil {
@@ -199,12 +209,16 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 		var commit string
 		if step.step == "migrate" {
 			page := lanePage(t)
-			p := startLaneMigrate(t, step.binary, dsn, page)
+			p := startLaneMigrate(t, step.binary, dsn, page, nil)
 			commit = requireLaneMigrate(t, db, page, p)
 		} else {
 			_, nats := multiprocessNATS(t)
+			declareClickHouseDurable(t, nats)
 			page := writeLanePage(t, "/assets/index-twobuild-earlier.js")
 			options := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: page}
+			if seed != nil && i == 0 {
+				options.Env = seedEnv
+			}
 			var p *dispatchProcess
 			if step.binary.input == (twoBuildInput{}) {
 				options.Binary = step.binary.path
@@ -217,13 +231,46 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 			var health struct{ Commit string }
 			getJSON(t, p, "/healthz", &health)
 			commit = health.Commit
-			if seed && i == 0 {
-				seedThroughTheEarlierBuild(t, p, dsn)
+			if seed != nil && i == 0 {
+				seed(t, p, dsn)
 			}
 			stop(t, p)
 			releaseProcessExit(t, p.Process, 0)
+			for _, hold := range endLiveHolds(t, db) {
+				if step.binary.earlier {
+					t.Logf("the stopped earlier build %s left a live hold, which ends here: %s", commit, hold)
+				} else {
+					t.Errorf("the stopped build %s left a live hold: %s; want none, so that the next server can take it at once", commit, hold)
+				}
+			}
 		}
 		migrateSQL(t, db, `insert into twobuild_harness.lane_steps values ($1, $2, $3)`, i+1, commit, step.step)
+	}
+}
+
+func endLiveHolds(t *testing.T, db *store.Store) []string { //nolint:unused,nolintlint // used by the twobuild rows
+	t.Helper()
+	rows, err := db.Pool.Query(testwait.Context(t), `
+		update duty_holds held set expires_at = now()
+		from (select name, expires_at - now() as remaining from duty_holds where expires_at > now()) live
+		where held.name = live.name
+		returning live.name || ', with ' || live.remaining || ' left'`)
+	if err != nil {
+		t.Fatalf("end the live holds: %v", err)
+	}
+	ended, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the live holds that ended: %v", err)
+	}
+	return ended
+}
+
+func declareClickHouseDurable(t *testing.T, natsURL string) { //nolint:unused,nolintlint // used by the twobuild rows
+	t.Helper()
+	_, js := streamCheckBus(t, natsURL)
+	durable := envoybustest.ClickHouseDurableConfig()
+	if _, err := js.AddConsumer(testnatsstream.NotificationsStream, &durable); err != nil {
+		t.Fatalf("declare ClickHouse's durable: %v", err)
 	}
 }
 
@@ -233,18 +280,16 @@ type laneMigrate struct { //nolint:unused,nolintlint // used by the twobuild row
 	file   *twoBuildFile
 }
 
-func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist string, fixtureEnv ...string) *laneMigrate { //nolint:unused,nolintlint // used by the twobuild rows
+func startLaneMigrate(t *testing.T, binary twoBuildExecutable, dsn, webDist string, fixtureEnv map[string]string) *laneMigrate { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
-	cmd := exec.CommandContext(testwait.Context(t), binary.path, "migrate")
-	cmd.Dir = t.TempDir()
-	cmd.Env = []string{
-		"HOME=" + cmd.Dir, "XDG_CONFIG_HOME=" + cmd.Dir, "XDG_DATA_HOME=" + cmd.Dir,
-		"DATABASE_URL=" + dsn, "DISPATCH_WEB_DIST=" + webDist,
-		"DISPATCH_AGENT_TOKEN=" + dispatchTestAgentToken, "DISPATCH_IDENTITY=header:X-Dispatch-User",
-		"DISPATCH_IDENTITY_HEADER_TRUSTED=1", "DISPATCH_NATS_DISABLED=1",
-		"GOMAXPROCS=2",
+	environment := map[string]string{
+		"DATABASE_URL": dsn, "DISPATCH_WEB_DIST": webDist,
+		"DISPATCH_AGENT_TOKEN": dispatchTestAgentToken, "DISPATCH_IDENTITY": "header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1", "DISPATCH_NATS_DISABLED": "1",
+		"GOMAXPROCS": "2",
 	}
-	cmd.Env = append(cmd.Env, fixtureEnv...)
+	maps.Copy(environment, fixtureEnv)
+	cmd := dispatchCommand(t, binary.path, environment, "migrate")
 	step := &laneMigrate{binary: binary}
 	if binary.input != (twoBuildInput{}) {
 		step.file = openTwoBuildCommand(t, binary, cmd)
@@ -322,6 +367,18 @@ func requireEarlierBuildFirst(t *testing.T, db *store.Store, earlierCommit strin
 	}
 }
 
+func requireEarlierBuildAlone(t *testing.T, db *store.Store, earlierCommit string) { //nolint:unused,nolintlint // used by the twobuild and twobuild_release_one rows
+	t.Helper()
+	var steps []string
+	if err := db.Pool.QueryRow(testwait.Context(t), `select coalesce(array_agg(seq || ' ' || build_commit || ' ' || step order by seq), '{}')
+		from twobuild_harness.lane_steps`).Scan(&steps); err != nil {
+		t.Fatalf("read the two-build order witness: %v", err)
+	}
+	if want := []string{"1 " + earlierCommit + " boot"}; !slices.Equal(steps, want) {
+		t.Fatalf("two-build order witness = %q; want %q alone, the earlier build's first boot", steps, want)
+	}
+}
+
 func earlierBuildFirst(ctx context.Context, db *store.Store, earlierCommit string) error { //nolint:unused,nolintlint // used by the twobuild rows
 	type record struct {
 		Seq         int
@@ -344,15 +401,25 @@ func earlierBuildFirst(ctx context.Context, db *store.Store, earlierCommit strin
 }
 
 func (b *twoBuilds) options(env map[string]string) dispatchOptions {
+	if b.heartbeat > 0 {
+		quick := map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": b.heartbeat.String()}
+		maps.Copy(quick, env)
+		env = quick
+	}
 	return dispatchOptions{NATSURL: b.nats, SkipProvision: true, SigningKey: multiprocessSigningKey, Env: env}
 }
 
 func (b *twoBuilds) startPrevious(t *testing.T, env map[string]string) *dispatchProcess {
 	t.Helper()
+	waitTwoBuildHealthy(t, b.launchPrevious(t, env))
+	return b.a
+}
+
+func (b *twoBuilds) launchPrevious(t *testing.T, env map[string]string) *dispatchProcess {
+	t.Helper()
 	options := b.options(env)
 	options.WebDist = b.build.path("web")
 	b.a = b.build.executable().start(t, b.databaseURL(t), options)
-	waitTwoBuildHealthy(t, b.a)
 	return b.a
 }
 
@@ -371,6 +438,12 @@ func (b *twoBuilds) launchCurrent(t *testing.T, dsn string, env map[string]strin
 	options := b.options(values)
 	options.WebDist = lanePage(t)
 	return b.executable.start(t, dsn, options)
+}
+
+func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) { //nolint:unused,nolintlint // used by the twobuild and twobuild_release_one rows
+	t.Helper()
+	page := lanePage(t)
+	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page, nil))
 }
 
 func waitTwoBuildReady(t *testing.T, process *dispatchProcess) { //nolint:unused,nolintlint // used by the twobuild rows
@@ -404,7 +477,7 @@ func shortCommit(commit string) string {
 
 func getJSON(t *testing.T, p *dispatchProcess, path string, into any) []byte {
 	t.Helper()
-	answer, err := tryGetJSON(context.Background(), p, path, into)
+	answer, err := tryGetJSON(p.requestContext(), p, path, into)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,4 +532,42 @@ func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *d
 		return readWith(protocols, process.Output), one
 	})
 	return registered.read[0]
+}
+
+func blockAskOf(t *testing.T, p *dispatchProcess, issueKey, blockID string) string {
+	t.Helper()
+	return listedAskOf(t, p, "/api/v1/issues/"+issueKey+"/asks?state=all", blockID)
+}
+
+func listedAskOf(t *testing.T, p *dispatchProcess, listing, blockID string) string {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	var id string
+	testwait.Until(t, fmt.Sprintf("GET %s to list an ask of the block %s", listing, blockID), func() (string, bool) {
+		var asks []blockAsk
+		if _, err := tryGetJSON(reading, p, listing, &asks); err != nil {
+			failOnAnswer(t, err)
+			return err.Error(), false
+		}
+		for _, ask := range asks {
+			if ask.BlockID != nil && *ask.BlockID == blockID {
+				id = ask.ID
+				return "", true
+			}
+		}
+		return fmt.Sprintf("%+v", asks), false
+	})
+	return id
+}
+
+type blockAsk struct {
+	ID      string  `json:"id"`
+	BlockID *string `json:"block_id"`
+}
+
+func (a blockAsk) String() string {
+	if a.BlockID == nil {
+		return a.ID + " from no block"
+	}
+	return a.ID + " from block " + *a.BlockID
 }

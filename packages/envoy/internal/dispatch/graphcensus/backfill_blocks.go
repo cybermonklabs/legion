@@ -165,7 +165,8 @@ func writeBlockBatch(ctx context.Context, database *store.Store, batch []blockRo
 		blockIDs = append(blockIDs, row.blockID)
 		artifacts = append(artifacts, row.artifactID)
 	}
-	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
+	appended, err := graphstore.WriteCounted(ctx, tx, nodes, tuples)
+	if err != nil {
 		return nil, 0, fmt.Errorf("write the nodes of a block batch: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `
@@ -184,7 +185,7 @@ func writeBlockBatch(ctx context.Context, database *store.Store, batch []blockRo
 	if err := tx.Commit(ctx); err != nil {
 		return nil, 0, fmt.Errorf("commit a block batch: %w", err)
 	}
-	return held, int64(len(tuples)) + statedOf(nodes), nil
+	return held, appended, nil
 }
 
 var BlockBatchMarkStatement = `

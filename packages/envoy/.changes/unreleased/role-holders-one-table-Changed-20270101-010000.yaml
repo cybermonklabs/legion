@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Dispatch reads and writes an issue's role holders in `issue_role_session_holders` alone. It no
+  longer reads `issue_role_holders` to decide whether a publication changes the set, and no longer
+  writes it, so the rows of that table go out of date. What the role-holder routes answer, their
+  revisions and their events stay the same, also beside a server of the release before. The table
+  stays until a later migration drops it. Read `issue_role_session_holders` in a query of your own.
+time: 2027-01-01T01:00:00Z
+custom:
+    Issue: role-holders-one-table

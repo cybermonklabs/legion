@@ -1,0 +1,14 @@
+# nats-proof-passes-a-reading-that-the-time-cut-off: the comparison gives no error where the time ends in a reading in which every server names the file.
+# package: ./natsproof/
+# must fail: TestLiveAccountsAreNotProvedByAReadingThatTheTimeCutsOff/where_a_server_named_another_file_before
+--- a/packages/envoy/natsproof/natsproof.go
++++ b/packages/envoy/natsproof/natsproof.go
+@@ -170,7 +170,7 @@
+ 		}
+ 		cutOff := ctx.Err() != nil && errors.Is(failure, ctx.Err())
+ 		if cutOff && len(readings) > 0 {
+-			next.cause = cmp.Or(readings[len(readings)-1].cause, next.cause)
++			next.cause = readings[len(readings)-1].cause
+ 		}
+ 		now, err := hub.File(ctx)
+ 		if err == nil && !bytes.Equal(now, file) {

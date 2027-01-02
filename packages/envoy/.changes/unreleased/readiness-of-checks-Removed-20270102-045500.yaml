@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The listener sends no message on `notifications.github.<owner>.<repo>.readiness` for a check run or
+  a commit status any more, also while `ENVOY_GITHUB_CI_COPIES` is on. Dispatch has read these checks
+  from GitHub and from its CI record, and only acknowledged the messages. A changed branch ruleset
+  still sends one. A session that follows `….readiness` gets the rulesets alone; for checks, follow
+  `notifications.github.<owner>.<repo>.ci.>`.
+time: 2027-01-02T04:55:00Z
+custom:
+  Issue: INFRA-7179

@@ -12,6 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
+// The branch and the merge bot the recorded week fixtures were taken with.
+const goalMainBranch = "main"
+
+const goalBotMerger = "legion-implementer[bot]"
+
 var goalWeekStart = time.Date(2026, 12, 9, 5, 0, 0, 0, time.UTC)
 
 func goalAt(d time.Duration) time.Time { return goalWeekStart.Add(d) }
@@ -44,9 +49,9 @@ type goalBuild struct {
 func newGoalBuild() *goalBuild {
 	return &goalBuild{
 		r: goalRecord{
-			Repo: "acme/widgets", From: goalWeekStart, Days: 7, MergedBefore: []int{},
+			Repo: "acme/widgets", Branch: goalMainBranch, BotLogin: goalBotMerger, From: goalWeekStart, Days: 7,
 			Groups: []groupRecord{{ID: "prior", PassAt: goalAt(-29 * time.Hour), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}}},
-			Runs:   []workflowRun{{ID: 1, Event: "merge_group", Status: "completed", Conclusion: "success", CreatedAt: goalAt(time.Hour)}},
+			Runs:   []workflowRun{{ID: 1, Event: "merge_group", Path: ".github/workflows/ci.yaml", Status: "completed", Conclusion: "success", CreatedAt: goalAt(time.Hour)}},
 		},
 		ranks: map[int]*goalRank{},
 	}
@@ -147,9 +152,6 @@ func (b *goalBuild) record() *goalRecord {
 	}
 	r.Merged = []int{}
 	history := &goalHistory{Ref: "origin/main", Tip: r.end().Add(time.Hour), Commits: []goalCommit{goalBoundaryCommit(r.From)}}
-	for i, number := range r.MergedBefore {
-		history.Commits = append(history.Commits, goalMergeCommit(number, "main", fmt.Sprintf("%040d", number), r.From.Add(-goalWeek+time.Duration(i+1)*time.Minute)))
-	}
 	for _, pr := range r.PullRequests {
 		if !goalMerged(pr, r.From, r.end()) {
 			continue
@@ -176,7 +178,11 @@ func goalBoundaryCommit(from time.Time) goalCommit {
 }
 
 func goalReport(r *goalRecord) string {
-	out := checkGoal(r, options{})
+	actions := r.Actions
+	if actions == nil {
+		actions = &stagingConfig{Workflow: "ci.yaml", SingleJob: "ci", VerdictJob: "ci-ok", BuildStep: "Build and test"}
+	}
+	out := checkGoal(r, options{actions: actions})
 	lines := slices.Clone(out.summary)
 	for _, failure := range out.failures {
 		lines = append(lines, "FAIL: "+failure)
@@ -187,33 +193,14 @@ func goalReport(r *goalRecord) string {
 	return strings.Join(lines, "\n")
 }
 
-func goalJobMinutesFor(r *goalRecord, edit func(*goalJobMinutesDoc)) json.RawMessage {
-	window := func(name string, from, to time.Time, runs, minutes int64) goalJobMinutesWindow {
-		w := goalJobMinutesWindow{Name: name, From: from, To: to, Runs: &runs, JobMinutes: &minutes}
-		for day := from.UTC().Truncate(24 * time.Hour); day.Before(to); day = day.AddDate(0, 0, 1) {
-			w.Days = append(w.Days, goalJobMinutesDay{Day: day.Format(time.DateOnly), Complete: true})
-		}
-		return w
-	}
-	doc := goalJobMinutesDoc{Repo: r.Repo, Windows: []goalJobMinutesWindow{
-		window("the week before", r.From.Add(-goalWeek), r.From, 20, 600),
-		window("the window", r.From, r.end(), 30, 900),
-	}}
-	if edit != nil {
-		edit(&doc)
-	}
-	b, err := json.Marshal(doc)
-	if err != nil {
-		panic(err)
-	}
-	return b
-}
-
+// goalTopStarvedRecord is a week of 70 groups of 10 that the build service tested, each merged
+// 50 minutes after its judgement with a run of main that passed, while #1, the top-ranked pull
+// request, stays ready and not merged.
 func goalTopStarvedRecord() *goalRecord {
 	const batches, size = 70, 10
 	starved := goalLeftOut{Number: 1, Head: goalHead(1), Reason: "beyond_size", Rank: goalRankOf(1, 1, "a0")}
 	r := &goalRecord{
-		Repo: "acme/widgets", From: goalWeekStart, Days: 7, FirstGroupAt: goalAt(-29 * time.Hour),
+		Repo: "acme/widgets", Branch: goalMainBranch, BotLogin: goalBotMerger, From: goalWeekStart, Days: 7, FirstGroupAt: goalAt(-29 * time.Hour),
 		PullRequests: []pullRequest{{Number: 1, Head: goalHead(1), Base: "main", CreatedAt: goalAt(-time.Hour)}},
 		Groups: []groupRecord{
 			{ID: "prior", PassAt: goalAt(-29 * time.Hour), Judgement: 1, Members: []goalMember{}, LeftOut: []goalLeftOut{}},
@@ -221,20 +208,12 @@ func goalTopStarvedRecord() *goalRecord {
 		},
 		Stagings: []stagingRead{},
 	}
-	for n := 2000; n < 2350; n++ {
-		r.MergedBefore = append(r.MergedBefore, n)
-	}
-	var publications []recordPublication
-	if err := json.Unmarshal([]byte(`[{"publication":{"ID":701,"CreatedAt":"2026-12-09T00:00:00Z","Workflow":".github/workflows/ci-main-record.yaml","Branch":"main","HeadRepository":"acme/widgets","Conclusion":"success","Expired":false},
-		"data":{"version":1,"repository":"acme/widgets","read_from":"2026-12-01T00:00:00Z","read_through":"2026-12-08T23:59:00Z","complete":true,"confirmed_flaky":[],"failing_on_main":[]}}]`), &publications); err != nil {
-		panic(err)
-	}
 	for k := range batches {
 		pass := goalAt(30*time.Minute + time.Duration(k)*2*time.Hour)
 		merged := pass.Add(50 * time.Minute)
-		tree, ci := fmt.Sprintf("tree-%02d", k), int64(1000+k)
 		group := groupRecord{ID: fmt.Sprintf("batch-%02d", k), PassAt: pass, Judgement: int64(3 + k), LeftOut: []goalLeftOut{starved}}
-		staging := stagingRead{ID: fmt.Sprintf("staging-%02d", k), SHA: fmt.Sprintf("staged-%02d", k), Tree: tree, StartedAt: pass.Add(time.Minute), Pushes: []stagingPushRead{{N: 1, Run: ci}}}
+		staging := stagingRead{ID: fmt.Sprintf("staging-%02d", k), SHA: fmt.Sprintf("staged-%02d", k), Tree: fmt.Sprintf("tree-%02d", k), StartedAt: pass.Add(time.Minute), Tester: "build",
+			Pushes: []stagingPushRead{{N: 1, IntendedAt: pass.Add(5 * time.Minute), Build: goalServiceRun("passed")}}}
 		last, previous := "", "main-before"
 		for j := range size {
 			n := 100 + k*size + j
@@ -248,23 +227,11 @@ func goalTopStarvedRecord() *goalRecord {
 				Layers: []goalJournalLayer{{Number: n, Head: goalHead(n), Commit: last}}})
 			previous = last
 		}
+		staging.MainRuns = []buildMainRead{{Commit: last, IntendedAt: new(merged.Add(time.Minute)), Build: goalServiceRun("passed")}}
 		r.Groups = append(r.Groups, group)
 		r.Stagings = append(r.Stagings, staging)
-		run := workflowRun{ID: int64(3000 + k), Event: "merge_group", HeadSHA: staging.SHA, Attempt: 1, Status: "completed", Conclusion: "success", CreatedAt: pass.Add(5 * time.Minute)}
-		r.Runs = append(r.Runs, run)
-		r.Landed = append(r.Landed, landedRecord{
-			Commit: last, Tree: tree, MergedAt: merged, Staging: staging.ID, EvidenceTree: tree, Publications: publications,
-			Evidence: runEvidence{
-				Run:           workflowRun{ID: ci, Event: "push", HeadSHA: staging.SHA, Attempt: 1, Status: "completed", Conclusion: "success"},
-				Jobs:          []job{{ID: int64(5000 + k), Name: "test-x86_64 (2)", Status: "completed", Conclusion: "success"}},
-				FailedTargets: map[string]*mergebot.FailedTargetsFile{},
-			},
-		})
 	}
 	r.MainHistory = &goalHistory{Ref: "origin/main", Tip: r.end().Add(time.Hour), Commits: []goalCommit{goalBoundaryCommit(r.From)}}
-	for i, n := range r.MergedBefore {
-		r.MainHistory.Commits = append(r.MainHistory.Commits, goalMergeCommit(n, "main", fmt.Sprintf("%040d", n), r.From.Add(-goalWeek+time.Duration(i+1)*time.Minute)))
-	}
 	for _, pr := range r.PullRequests[1:] {
 		r.MainHistory.Commits = append(r.MainHistory.Commits, goalMergeCommit(pr.Number, "main", pr.MergeCommitSHA, *pr.MergedAt))
 	}
@@ -272,10 +239,36 @@ func goalTopStarvedRecord() *goalRecord {
 	return r
 }
 
+// goalServiceRun is a build-service run whose result has outcome, recorded three hours into the week.
+func goalServiceRun(outcome string) *buildService {
+	return &buildService{
+		Jobs:   []buildJob{{Name: "mbb-plan", Run: "mbb-plan", Role: "plan", ManagerUID: "uid-plan", End: "complete", Objects: []buildObject{}}},
+		Result: &buildResult{Outcome: outcome, RecordedAt: new(goalAt(3 * time.Hour))},
+	}
+}
+
 func goalWeekRecord(t *testing.T) *goalRecord {
 	t.Helper()
 	r := readFixture[goalRecord](t, "goal", "week")
+	r.Actions = fixtureActions(t)
+	r.Branch, r.BotLogin = goalMainBranch, goalBotMerger
+	r.MainRecordWorkflow = ".github/workflows/ci-main-record.yaml"
 	return &r
+}
+
+// goalBuildWeekRecord is the week with its one group tested by the build service: its push ran on
+// the build service and passed, and the build service's run of main at landed-c, the commit of the
+// group's last merge, launched 30 seconds after that merge and passed. GitHub ran no group run, and
+// the record holds no landed record, which goal reads only for a group GitHub tested.
+func goalBuildWeekRecord(t *testing.T) *goalRecord {
+	t.Helper()
+	r := goalWeekRecord(t)
+	s := &r.Stagings[0]
+	s.Tester = "build"
+	s.Pushes = []stagingPushRead{{N: 1, IntendedAt: goalAt(66 * time.Minute), Build: goalServiceRun("passed")}}
+	s.MainRuns = []buildMainRead{{Commit: "landed-c", IntendedAt: new(goalAt(2*time.Hour + 30*time.Second)), Build: goalServiceRun("passed")}}
+	r.Runs, r.Landed = nil, nil
+	return r
 }
 
 func goalNoneReady(*testing.T) *goalRecord {
@@ -303,6 +296,8 @@ func goalAddCommit(r *goalRecord, c goalCommit) {
 	slices.SortStableFunc(r.MainHistory.Commits, func(a, b goalCommit) int { return b.CommittedAt.Compare(a.CommittedAt) })
 }
 
+// goalMergedAt moves every merge of the week to at; a build-service run of main moves with it, to
+// 30 seconds after at.
 func goalMergedAt(at time.Time) func(*goalRecord) {
 	return func(r *goalRecord) {
 		for i := range r.PullRequests {
@@ -319,22 +314,13 @@ func goalMergedAt(at time.Time) func(*goalRecord) {
 		for i := range r.Journal {
 			r.Journal[i].IntendedAt, r.Journal[i].PostedAt, r.Journal[i].ConfirmedAt = posted, new(posted), new(at)
 		}
-		r.Landed[0].MergedAt = at
-	}
-}
-
-func goalWeekBefore(gap time.Duration, numbers ...int) func(*goalRecord) {
-	return func(r *goalRecord) {
-		start := r.From.Add(-goalWeek)
-		r.MergedBefore = numbers
-		r.MainHistory.Commits = slices.DeleteFunc(r.MainHistory.Commits, func(c goalCommit) bool {
-			return len(c.Pulls) == 1 && !c.Pulls[0].MergedAt.Before(start) && c.Pulls[0].MergedAt.Before(r.From)
-		})
-		for i, number := range numbers {
-			merged := start.Add(time.Duration(i+1) * time.Minute)
-			c := goalMergeCommit(number, goalMainBranch, fmt.Sprintf("%040d", number), merged)
-			c.CommittedAt = merged.Add(-gap)
-			goalAddCommit(r, c)
+		for i := range r.Landed {
+			r.Landed[i].MergedAt = at
+		}
+		for i := range r.Stagings {
+			for j := range r.Stagings[i].MainRuns {
+				r.Stagings[i].MainRuns[j].IntendedAt = new(at.Add(30 * time.Second))
+			}
 		}
 	}
 }
@@ -359,18 +345,6 @@ func goalDropped(number int, at time.Time) func(*goalRecord) {
 		}
 		r.Groups = append(r.Groups, groupRecord{ID: "dropped", PassAt: at, Judgement: int64(len(r.Groups) + 1), Members: []goalMember{}, LeftOut: []goalLeftOut{row}})
 	}
-}
-
-func goalReadyThenDropped(number int, base string, stack *goalStack) func(*goalRecord) {
-	return func(r *goalRecord) {
-		r.PullRequests = append(r.PullRequests, pullRequest{Number: number, Head: goalHead(number), Base: base, Stack: stack, StackRead: base != goalMainBranch, CreatedAt: goalAt(45 * time.Minute)})
-		r.Groups[1].Members = append(r.Groups[1].Members, goalMember{Number: number, Head: goalHead(number), Rank: goalRankOf(number, 2, "a3")})
-		goalDropped(number, goalAt(3*time.Hour))(r)
-	}
-}
-
-func goalBelowFloor(gap time.Duration) func(*goalRecord) {
-	return goalEdits(goalWaiting, goalDropped(4, goalAt(25*time.Hour)), goalWeekBefore(gap, 90, 91, 92, 93, 94))
 }
 
 func goalWithoutReceipt(number int) func(*goalRecord) {
@@ -415,7 +389,7 @@ func goalFastForward(r *goalRecord) {
 var goalNewTestKey = strings.Repeat("1", 64)
 
 func goalFailedTargets(keys ...string) *mergebot.FailedTargetsFile {
-	return &mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: true, GlobalNames: []string{}, GlobalSuffixes: []string{}, GlobalDirs: []string{},
+	return &mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: true, GlobalNames: []string{"MODULE.bazel"}, GlobalSuffixes: []string{}, GlobalDirs: []string{},
 		Packages: []string{"tests"}, Targets: []mergebot.FailedTarget{{Label: "//tests:new", Status: "FAILED", Inputs: []string{"tests/new.go"}, FailedInputKeys: keys}}}
 }
 
@@ -443,10 +417,34 @@ func goalMainRecord(edit func(*mergebotgithub.MainRecord)) func(*goalRecord) {
 	}
 }
 
+// goalFixOwner is the owner of a failure's fix that the fixtures' main records name.
+const goalFixOwner = "ACME-9"
+
+// goalOnMainRecord adds a failure to the main record of the week's landing, with the owner of its
+// fix when owner is not empty. mergebotgithub.MainRecord holds no owner, so the row is written
+// into the record's JSON.
+func goalOnMainRecord(target, key, owner string) func(*goalRecord) {
+	return func(r *goalRecord) {
+		publication := &r.Landed[0].Publications[0]
+		var data map[string]any
+		if err := json.Unmarshal(publication.Data, &data); err != nil {
+			panic(err)
+		}
+		row := map[string]any{"target": target, "input_key": key, "since_run": 190}
+		if owner != "" {
+			row["owner"] = owner
+		}
+		rows, _ := data["failing_on_main"].([]any)
+		data["failing_on_main"] = append(rows, row)
+		var err error
+		if publication.Data, err = json.Marshal(data); err != nil {
+			panic(err)
+		}
+	}
+}
+
 func goalFailingOnMain(key string) func(*goalRecord) {
-	return goalMainRecord(func(m *mergebotgithub.MainRecord) {
-		m.FailingOnMain = append(m.FailingOnMain, mergebotgithub.MainFailure{Target: "//tests:new", InputKey: key, SinceRun: 190})
-	})
+	return goalOnMainRecord("//tests:new", key, goalFixOwner)
 }
 
 func goalKnownFailure(r *goalRecord) { goalEdits(goalFailedTest, goalFailingOnMain(goalNewTestKey))(r) }

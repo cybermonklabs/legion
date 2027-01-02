@@ -1,15 +1,16 @@
 diff --git a/packages/dispatch/web/src/features/issue-page/IssueMargin.tsx b/packages/dispatch/web/src/features/issue-page/IssueMargin.tsx
+index c5e19ec572532..4536987cb7d4d 100644
 --- a/packages/dispatch/web/src/features/issue-page/IssueMargin.tsx
 +++ b/packages/dispatch/web/src/features/issue-page/IssueMargin.tsx
-@@ -60,6 +60,7 @@
-   STATUS_ROW_GLYPH,
-   useListPages,
- } from "./details-leaves";
+@@ -51,6 +51,7 @@ import {
+   UPRIGHT_BAR,
+ } from "./details-icons";
+ import { IssueList, PropertySection, Row, STATUS_ROW_GLYPH, useListPages } from "./details-leaves";
 +import { StepHistory } from "../steps/StepsTab";
  import { DetailsFocusedNode, DetailsHistory, DetailsPeople } from "./details-more";
- import { blockedByControlName, referencedByControlName } from "./details-names";
+ import { blockedByControlName } from "./details-names";
  import { detailsEditor, detailsOpener } from "./details-rows";
-@@ -724,6 +725,9 @@
+@@ -696,6 +697,9 @@ export function IssueMarginPanel({
          issueKey={issue.key}
        />
        <DetailsHistory issue={issue} state={state} />

@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -19,21 +20,33 @@ import (
 
 // StoreSource serves one issue for one reader and a single database snapshot.
 type StoreSource struct {
-	q          store.Queryer
-	issue      string
-	actor      any
-	reads      model.Viewer
-	viewer     []byte
-	beforeTime *time.Time
-	beforeID   string
-	window     *CommentWindow
+	q              store.Queryer
+	issue          string
+	actor          any
+	reads          model.Viewer
+	viewer         []byte
+	beforeTime     *time.Time
+	beforeID       string
+	window         *CommentWindow
+	artifactOrders map[string]string
+	placed         map[branchOwner]bool
 }
+
+type branchOwner struct{ kind, id string }
 
 func NewStoreSource(q store.Queryer, issue string, who model.Actor, viewer model.Viewer) *StoreSource {
-	return &StoreSource{q: q, issue: issue, actor: refs.VisibilityArg(who), reads: viewer, viewer: access.VisibilityArgument(viewer)}
+	return &StoreSource{q: q, issue: issue, actor: refs.VisibilityArg(who), reads: viewer, viewer: access.VisibilityArgument(viewer),
+		placed: map[branchOwner]bool{}}
 }
 
-// Visibility or retirement may change after a page, but its checkpoint must keep its place.
+func (s *StoreSource) ArtifactOrderID(order string) (string, bool) {
+	id, ok := s.artifactOrders[order]
+	return id, ok
+}
+
+// ResolveArtifactOrder answers the place in the issue's order of the document a cursor names. A
+// caller can write a cursor by hand, so a document the reader may not see answers as one the issue
+// does not hold. One retired or marked deleted since the page keeps its place.
 func (s *StoreSource) ResolveArtifactOrder(ctx context.Context, artifactID string) (string, bool, error) {
 	id, err := uuid.Parse(artifactID)
 	if err != nil {
@@ -41,7 +54,9 @@ func (s *StoreSource) ResolveArtifactOrder(ctx context.Context, artifactID strin
 	}
 	var order string
 	err = s.q.QueryRow(ctx, `select '3' || a.created_at::text || '/' || a.ref_key
-		from artifacts a where a.id=$1::uuid and a.issue_key=$2 and a.kind='doc'`, id.String(), s.issue).Scan(&order)
+		from artifacts a where a.id=$1::uuid and a.issue_key=$2 and a.kind='doc'
+		and `+refs.VisibleKind("artifact", "a.ref_key", "$3")+` and `+access.DocumentClause("a", "$4"),
+		id.String(), s.issue, s.actor, s.viewer).Scan(&order)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}
@@ -120,27 +135,16 @@ func (s *StoreSource) LoadCommentWindow(ctx context.Context) (*CommentWindow, er
 func (s *StoreSource) UseCommentWindow(window *CommentWindow) { s.window = window }
 
 func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, error) {
-	row := s.q.QueryRow(ctx, `with recursive placed(kind,id) as (
-		select n.kind,n.id from graph_nodes n where n.id=$1 and n.state<>'gone'
-		  and `+refs.VisibleNode("n.kind", "n.id", "$3")+`
-		union
-		select edge.to_kind,edge.to_id from placed p
-		cross join lateral (`+graphstore.CurrentTupleRead(`t.to_kind,t.to_id`, `t.to_kind,t.to_id,t.asserted`,
-		`t.from_kind=p.kind and t.from_id=p.id and t.kind='part_of' and t.to_kind<>'value'`)+`) edge
-		where edge.asserted and `+refs.VisibleNode("edge.to_kind", "edge.to_id", "$3")+`
-	)
+	row := s.q.QueryRow(ctx, `
 	select k.kind from (
-		select 'comment' kind from comments c where c.id::text=$1 and c.issue_key=$2 and c.deleted_at is null and `+refs.VisibleKind("comment", "c.id::text", "$3")+`
-		union all select 'ask' from asks a where a.id::text=$1 and a.issue_key=$2 and `+refs.VisibleKind("ask", "a.id::text", "$3")+`
-		union all select 'message' from messages m where m.id::text=$1 and m.issue_key=$2 and m.deleted_at is null and `+refs.VisibleKind("message", "m.id::text", "$3")+`
-		union all select 'artifact' from artifacts a where a.ref_key=$1 and a.issue_key=$2 and `+visibleDocumentWith("a", "$3", "$4")+`
-		union all select 'block' from document_blocks d join artifacts a on a.id=d.artifact_id
-		  where d.node_id=$1 and a.issue_key=$2 and `+visibleDocumentWith("a", "$3", "$4")+` and `+refs.VisibleKind("block", "d.node_id", "$3")+`
-		union all select `+graphstore.AddressKindSQL("n.kind", "n.id")+` from graph_nodes n where n.id=$1 and n.state<>'gone'
-		  and `+access.ProjectClause("n.project_key", "$4")+`
-		  and n.kind not in ('artifact','ask','block','comment','message','issue') and `+refs.VisibleNode("n.kind", "n.id", "$3")+`
-		  and exists(select from placed p where p.kind='issue' and p.id=$2)
-	) k order by k.kind limit 1`, id, s.issue, s.actor, s.viewer)
+		select 'comment' kind from comments c where c.id=`+store.CanonicalUUID("$1")+`
+		union all select 'ask' from `+askrows.Judged(askrows.ID, askrows.IssueKey)+` a where a.id=`+store.CanonicalUUID("$1")+`
+		union all select 'artifact' from artifacts a where a.ref_key=$1
+		union all select 'block' from document_blocks d where d.node_id=$1
+		union all select `+graphstore.AddressKindSQL("n.kind", "n.id")+` from graph_nodes n where n.id=$1
+		  and n.kind not in ('artifact','ask','block','comment','message','issue')
+	) k where `+visiblePlacement("k.kind", "$1", "$2", "$3", "$4")+`
+	order by k.kind limit 1`, id, s.issue, s.actor, s.viewer)
 	var kind string
 	if err := row.Scan(&kind); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -148,7 +152,52 @@ func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, e
 		}
 		return Position{}, err
 	}
+	s.placed[branchOwner{kind, id}] = true
 	return Position{Kind: kind, ID: id}, nil
+}
+
+var placedIssue = `select exists(select from issues i where i.key=$1 and ` + VisibleIssue("i", "$2", "$3") + `)`
+
+var placedOwners = `select p.kind,p.id from unnest($1::text[],$2::text[]) p(kind,id) where ` + visiblePlacement("p.kind", "p.id", "$3", "$4", "$5")
+
+// place decides, once for the source's snapshot, whether each position stands in the reader's
+// visible tree. A row that a placed branch lists is placed by that listing. Children answers a
+// position that is not placed with no rows, and arguments sends it with no kind, which no arm of
+// candidates reads.
+func (s *StoreSource) place(ctx context.Context, positions []Position) error {
+	defer access.Span(ctx)()
+	var kinds, ids []string
+	for _, p := range positions {
+		owner := branchOwner{p.Kind, p.ID}
+		if _, known := s.placed[owner]; known {
+			continue
+		}
+		if p.Kind == "issue" && p.ID == s.issue {
+			var placed bool
+			if err := s.q.QueryRow(ctx, placedIssue, s.issue, s.actor, s.viewer).Scan(&placed); err != nil {
+				return fmt.Errorf("read the visible issue of a tree: %w", err)
+			}
+			s.placed[owner] = placed
+			continue
+		}
+		s.placed[owner] = false
+		kinds, ids = append(kinds, p.Kind), append(ids, p.ID)
+	}
+	if len(kinds) == 0 {
+		return nil
+	}
+	rows, err := s.q.Query(ctx, placedOwners, kinds, ids, s.issue, s.actor, s.viewer)
+	if err != nil {
+		return fmt.Errorf("read the visible branches of a tree: %w", err)
+	}
+	var owner branchOwner
+	if _, err := pgx.ForEachRow(rows, []any{&owner.kind, &owner.id}, func() error {
+		s.placed[owner] = true
+		return nil
+	}); err != nil {
+		return fmt.Errorf("read the visible branches of a tree: %w", err)
+	}
+	return nil
 }
 
 func (s *StoreSource) Documents(ctx context.Context) (*displaymodel.IssueTreeDocuments, []displaymodel.IssueTreeDocumentNode, error) {
@@ -176,7 +225,7 @@ func (s *StoreSource) Documents(ctx context.Context) (*displaymodel.IssueTreeDoc
 			roles.Verification = &doc.ArtifactID
 		case role == "plan" || doc.Slug == "plan-md":
 			roles.Plan = &doc.ArtifactID
-		case role == "decisions" || doc.Slug == "decisions-md":
+		case role == "decisions" || doc.Slug == refs.RetiredDecisionsSlug:
 		default:
 			list = append(list, doc)
 		}
@@ -184,15 +233,139 @@ func (s *StoreSource) Documents(ctx context.Context) (*displaymodel.IssueTreeDoc
 	return roles, list, rows.Err()
 }
 
+var treeIndexOwed = `with behind as materialized (
+	select a.id,a.issue_key,a.slug,a.ref_key,true as named
+	from artifacts a where a.issue_key=$1 and a.kind='doc' and ` + visibleDocumentWith("a", "$2", "$3") + ` and ` + refs.BlockIndexBehind("a.id") + `
+)
+select ` + refs.IndexOwed(`(
+	select * from behind where $4='issue' or behind.ref_key=split_part($5,'#',1) or `+refs.MayHoldBlocks("behind.id", "array['check','requirement']")+`
+)`)
+
+// IndexOwed names the documents that the branch at position draws blocks from, or their counts, and
+// whose newest version the block index does not hold yet. Beside the branch's own document those are
+// the documents with checks or requirements, because a check stands under a requirement only
+// while it serves no other one.
+func (s *StoreSource) IndexOwed(ctx context.Context, position Position) (*displaymodel.IndexOwed, error) {
+	switch position.Kind {
+	case "issue", "artifact", "block":
+	default:
+		return nil, nil
+	}
+	if s.beforeTime != nil {
+		return nil, nil
+	}
+	return s.indexOwed(ctx, treeIndexOwed, s.issue, s.actor, s.viewer, position.Kind, position.ID)
+}
+
+func (s *StoreSource) indexOwed(ctx context.Context, statement string, args ...any) (*displaymodel.IndexOwed, error) {
+	var owed *displaymodel.IndexOwed
+	if err := s.q.QueryRow(ctx, statement, args...).Scan(&owed); err != nil {
+		return nil, fmt.Errorf("read the documents of the tree that the block index is behind of: %w", err)
+	}
+	return owed, nil
+}
+
 func visibleDocument(a string) string {
 	return visibleDocumentWith(a, "$4", "$5")
 }
 
-const typedBlock = `('requirement','check','plan_task','decision','ask','criteria','criterion','reading','result','callout','constraint','risk','finding','lens')`
-const roleDocument = `(a.is_primary or a.role in ('verification','plan','decisions') or a.slug in ('verification-md','plan-md','decisions-md'))`
+var typedBlock = `(` + store.QuoteLiterals(refs.IssueTreeBlockTypes) + `)`
 
-var candidates = `
-	select 'comment' as kind,c.id::text as id, '1' || c.created_at::text || '/' || c.id::text as order_key
+const roleDocument = `(a.is_primary or coalesce(a.role,'') in ('verification','plan','decisions') or a.slug in ('verification-md','plan-md','` + refs.RetiredDecisionsSlug + `'))`
+
+func eligibleBlock(alias, actor string) string {
+	return fmt.Sprintf("octet_length(%s.node_id)<=%d and ", alias, graphstore.MaxAddressBytes) +
+		refs.VisibleKind("block", alias+".node_id", actor)
+}
+
+// VisibleIssue is the SQL test that a reader may see the issue row alias: actor and viewer name the
+// parameters that hold the reader and the projects they see.
+func VisibleIssue(alias, actor, viewer string) string {
+	return refs.VisibleKind("issue", alias+".key", actor) + ` and ` + access.ProjectClause(alias+".project_key", viewer)
+}
+
+func visibleTreePosition(position, issue, actor, viewer string) string {
+	kind, id := position+".kind", position+".id"
+	return `(case ` + kind + `
+		when 'issue' then exists (
+			select from issues placement_issue where placement_issue.key=` + id + ` and placement_issue.key=` + issue + `
+			and ` + VisibleIssue("placement_issue", actor, viewer) + `)
+		when 'artifact' then exists (
+			select from artifacts placement_document
+			where placement_document.ref_key=` + id + ` and placement_document.issue_key=` + issue + `
+			and ` + visibleDocumentWith("placement_document", actor, viewer) + `)
+		when 'block' then exists (
+			select from document_blocks placement_block join artifacts placement_document on placement_document.id=placement_block.artifact_id
+			where placement_block.node_id=` + id + ` and placement_document.issue_key=` + issue + ` and placement_document.kind='doc'
+			and ` + refs.VisibleKind("block", "placement_block.node_id", actor) + `
+			and ` + visibleDocumentWith("placement_document", actor, viewer) + `)
+		when 'comment' then exists (
+			select from comments placement_comment where placement_comment.id=` + store.CanonicalUUID(id) + ` and placement_comment.issue_key=` + issue + `
+			and placement_comment.deleted_at is null and ` + refs.VisibleKind("comment", "placement_comment.id::text", actor) + `)
+		when 'ask' then exists (
+			select from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` placement_ask where placement_ask.id=` + store.CanonicalUUID(id) + ` and placement_ask.issue_key=` + issue + `
+			and ` + refs.VisibleKind("ask", "placement_ask.id::text", actor) + `)
+		else exists (
+			select from graph_nodes placement_node where placement_node.kind=` + kind + ` and placement_node.id=` + id + `
+			and placement_node.state<>'gone' and ` + refs.VisibleNode("placement_node.kind", "placement_node.id", actor) + `
+			and ` + access.ProjectClause("placement_node.project_key", viewer) + `)
+		end)`
+}
+
+func visiblePlacement(kind, id, issue, actor, viewer string) string {
+	return `exists (
+		with recursive placed(kind,id) as (
+			select initial.kind,initial.id from (values ((` + kind + `)::text,(` + id + `)::text)) initial(kind,id)
+			where ` + visibleTreePosition("initial", issue, actor, viewer) + `
+			union
+			select placement_parent.kind,placement_parent.id from placed child
+			cross join lateral (
+				select ` + graphstore.PostKindSQL("edge.to_kind") + ` as kind,edge.to_id as id
+				from (` + graphstore.CurrentTupleRead(`t.to_kind,t.to_id`, `t.to_kind,t.to_id,t.asserted`,
+		`t.from_kind=child.kind and t.from_id=child.id and t.kind='part_of' and t.to_kind<>'value'
+		and child.kind not in ('issue','artifact','block','comment','ask','message')`) + `) edge
+				where edge.asserted
+				union all
+				select 'issue',a.issue_key from artifacts a where child.kind='artifact' and a.ref_key=child.id
+				union all
+				select case when d.parent_block_id is null then 'artifact' else 'block' end,
+					case when d.parent_block_id is null then a.ref_key else parent.node_id end
+				from document_blocks d join artifacts a on a.id=d.artifact_id
+				left join document_blocks parent on parent.artifact_id=d.artifact_id and parent.block_id=d.parent_block_id
+				where child.kind='block' and d.node_id=child.id
+				union all
+				select 'issue',c.issue_key from comments c where child.kind='comment' and c.id=` + store.CanonicalUUID("child.id") + `
+				union all
+				select 'issue',a.issue_key from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` a where child.kind='ask' and a.id=` + store.CanonicalUUID("child.id") + `
+			) placement_parent
+			where ` + visibleTreePosition("placement_parent", issue, actor, viewer) + `
+		)
+		select from placed where kind='issue' and id=` + issue + `)`
+}
+
+var selectedRequirementParent = `(select min(eligible.node_id)
+	from block_refs same
+	join document_blocks eligible on eligible.node_id=same.to_id and eligible.type='requirement'
+	join artifacts governing on governing.id=eligible.artifact_id
+	where d.type='check' and d.parent_block_id is null
+		and same.artifact_id=d.artifact_id and same.block_id=d.block_id
+		and same.kind='serves' and same.to_kind='block'
+		and governing.issue_key=$6 and ` + visibleDocument("governing") + `
+		and ` + eligibleBlock("eligible", "$4") + `
+		and exists (
+			with recursive chain(block_id,parent_block_id) as (
+				select eligible.block_id,eligible.parent_block_id
+				union
+				select ancestor.block_id,ancestor.parent_block_id
+				from chain join document_blocks ancestor
+				  on ancestor.artifact_id=eligible.artifact_id and ancestor.block_id=chain.parent_block_id
+				where ancestor.type in ` + typedBlock + ` and ` + eligibleBlock("ancestor", "$4") + `
+			)
+			select from chain where parent_block_id is null
+		)
+	having count(distinct eligible.node_id)=1)`
+
+var candidates = `select 'comment' as kind,c.id::text as id, '1' || c.created_at::text || '/' || c.id::text as order_key
 	from comments c where p.kind='issue' and c.issue_key=p.id and ` + liveRootComment + `
 	and ` + visible("comment", "c.id::text") + `
 	and ($7::timestamptz is null or (c.created_at,c.id)<($7,$8::uuid))
@@ -210,13 +383,7 @@ var candidates = `
 	from comments c where p.kind='ask' and c.issue_key=$6 and c.deleted_at is null and c.answers is null and c.reply_to is null and c.ask_id::text=p.id and ` + visible("comment", "c.id::text") + `
 	union all
 	select 'ask',a.id::text,'1' || a.created_at::text || '/' || a.id::text
-	from asks a where $7::timestamptz is null and p.kind='issue' and a.issue_key=p.id and ` + visible("ask", "a.id::text") + `
-	union all
-	select 'message',m.id::text,'1' || m.created_at::text || '/' || m.id::text
-	from messages m where $7::timestamptz is null and p.kind='issue' and m.issue_key=p.id and m.deleted_at is null and m.in_reply_to is null and ` + visible("message", "m.id::text") + `
-	union all
-	select 'message',m.id::text,'1' || m.created_at::text || '/' || m.id::text
-	from messages m where p.kind='message' and m.issue_key=$6 and m.deleted_at is null and m.in_reply_to::text=p.id and ` + visible("message", "m.id::text") + `
+	from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.CreatedAt) + ` a where $7::timestamptz is null and p.kind='issue' and a.issue_key=p.id and ` + visible("ask", "a.id::text") + `
 	union all
 	select 'artifact',a.ref_key,'3' || a.created_at::text || '/' || a.ref_key
 	from artifacts a where $7::timestamptz is null and p.kind='issue' and a.issue_key=p.id and a.kind='doc' and not ` + roleDocument + ` and ` + visibleDocument("a") + `
@@ -224,40 +391,30 @@ var candidates = `
 	select 'block',d.node_id,'2/' || (case when a.is_primary then '0' when a.role='verification' then '1' when a.role='plan' then '2' else '3' end) || '/' || a.id::text || '/' || lpad(coalesce(d.position,0)::text,10,'0') || '/' || d.node_id
 	from artifacts a join document_blocks d on d.artifact_id=a.id
 	where $7::timestamptz is null and p.kind='issue' and a.issue_key=p.id and a.kind='doc' and ` + roleDocument + ` and d.parent_block_id is null
-	and d.type in ` + typedBlock + ` and ` + visibleDocument("a") + ` and ` + visible("block", "d.node_id") + `
-	and (d.type<>'check' or 1<>(
-		select count(distinct target.node_id) from block_refs r join document_blocks target on target.node_id=r.to_id and target.type='requirement'
-		join artifacts spec on spec.id=target.artifact_id
-		where r.artifact_id=d.artifact_id and r.block_id=d.block_id and r.kind='serves' and r.to_kind='block'
-		and spec.issue_key=$6 and ` + visibleDocument("spec") + ` and ` + visible("block", "target.node_id") + `
-	))
+	and d.type in ` + typedBlock + ` and ` + visibleDocument("a") + ` and ` + eligibleBlock("d", "$4") + `
+	and ` + selectedRequirementParent + ` is null
 	union all
 	select 'block',d.node_id,'2/' || lpad(coalesce(d.position,0)::text,10,'0') || '/' || d.node_id
 	from artifacts a join document_blocks d on d.artifact_id=a.id
 	where p.kind='artifact' and a.ref_key=p.id and a.issue_key=$6 and d.parent_block_id is null
-	and d.type in ` + typedBlock + ` and ` + visibleDocument("a") + ` and ` + visible("block", "d.node_id") + `
+	and d.type in ` + typedBlock + ` and ` + visibleDocument("a") + ` and ` + eligibleBlock("d", "$4") + `
+	and ` + selectedRequirementParent + ` is null
 	union all
 	select 'block',d.node_id,'2/' || lpad(coalesce(d.position,0)::text,10,'0') || '/' || d.node_id
 	from document_blocks parent join document_blocks d on d.artifact_id=parent.artifact_id and d.parent_block_id=parent.block_id
 	join artifacts a on a.id=d.artifact_id
 	where p.kind='block' and parent.node_id=p.id and a.issue_key=$6 and d.type in ` + typedBlock + `
-	and ` + visibleDocument("a") + ` and ` + visible("block", "d.node_id") + `
+	and ` + visibleDocument("a") + ` and ` + eligibleBlock("d", "$4") + `
 	union all
 	select 'block',d.node_id,'2/' || a.id::text || '/' || lpad(coalesce(d.position,0)::text,10,'0') || '/' || d.node_id
 	from block_refs r join document_blocks d on d.artifact_id=r.artifact_id and d.block_id=r.block_id join artifacts a on a.id=d.artifact_id
 	where p.kind='block' and r.to_kind='block' and r.to_id=p.id and r.kind='serves' and d.type='check'
-	and d.parent_block_id is null and a.issue_key=$6 and ` + visibleDocument("a") + ` and ` + visible("block", "d.node_id") + `
-	and p.id=(select min(eligible.node_id)
-		from block_refs same
-		join document_blocks eligible on eligible.node_id=same.to_id and eligible.type='requirement'
-		join artifacts governing on governing.id=eligible.artifact_id
-		where same.artifact_id=d.artifact_id and same.block_id=d.block_id and same.kind='serves' and same.to_kind='block'
-			and governing.issue_key=$6 and ` + visibleDocument("governing") + ` and ` + visible("block", "eligible.node_id") + `
-		having count(distinct eligible.node_id)=1)
+	and d.parent_block_id is null and a.issue_key=$6 and ` + visibleDocument("a") + ` and ` + eligibleBlock("d", "$4") + `
+	and p.id=` + selectedRequirementParent + `
 	union all
 	select ` + graphstore.AddressKindSQL("n.kind", "n.id") + `,n.id,'4' || n.made_at::text || '/' || n.kind || '/' || n.id
 	from (` + graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
-	`t.to_kind=p.kind and t.to_id=p.id and t.kind='part_of' and t.to_kind<>'value'`) + `) edge
+	`t.to_kind=any(`+graphstore.PostKindsSQL("p.kind")+`) and t.to_id=p.id and t.kind='part_of' and t.to_kind<>'value'`) + `) edge
 	join graph_nodes n on n.kind=edge.from_kind and n.id=edge.from_id
 	where not ($7::timestamptz is not null and p.kind='issue')
 	  and edge.asserted and n.state<>'gone' and n.kind not in ('artifact','ask','block','comment','issue','message')
@@ -270,27 +427,34 @@ var countTreeSource = `select p.position, count(k.kind), count(k.kind) filter(wh
 	group by p.position order by p.position`
 
 var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
-	coalesce(c.body,m.body,ask.question,bt.text,a.name,n.attributes->>'text',n.attributes->>'heading',n.attributes->>'verdict',''),
+	coalesce(c.body,ask.question,bt.text,a.name,n.attributes->>'text',n.attributes->>'heading',n.attributes->>'verdict',''),
 	coalesce(d.type,n.supertag,k.kind),coalesce(n.state,'live'),coalesce(n.visibility,'project'),
-	coalesce(n.made_at,c.created_at,m.created_at,ask.created_at,a.created_at),
-	coalesce(n.made_by,c.author,m.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
-	d.block_id,d.artifact_id::text,da.slug,d.position,c.author
+	coalesce(n.made_at,c.created_at,ask.created_at,a.created_at),
+	coalesce(n.made_by,c.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
+	d.block_id,d.artifact_id::text,da.slug,d.position,stands.version,a.id::text,c.author
 	from ` + parentsInput + `
 	cross join lateral (select * from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $14) k
 	left join graph_nodes n on n.kind=case when k.kind='lens_block' then 'block' else k.kind end and n.id=k.id
 	left join comments c on k.kind='comment' and c.id::text=k.id
-	left join messages m on k.kind='message' and m.id::text=k.id
-	left join asks ask on k.kind='ask' and ask.id::text=k.id
+	left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Author, askrows.CreatedAt) + ` ask on k.kind='ask' and ask.id::text=k.id
 	left join artifacts a on k.kind='artifact' and a.ref_key=k.id
 	left join document_blocks d on k.kind='block' and d.node_id=k.id
+	left join document_block_versions indexed on indexed.artifact_id=d.artifact_id
+	left join lateral (select ` + refs.BlockTextVersion("d", "indexed") + ` as version) stands on true
 	left join artifacts da on da.id=d.artifact_id
-	left join lateral (select t.text from document_block_history t where t.artifact_id=d.artifact_id and t.block_id=d.block_id order by t.version desc limit 1) bt on true
+	left join lateral (
+		select t.text from document_block_history t
+		where t.artifact_id=d.artifact_id and t.block_id=d.block_id and t.version<=stands.version
+		order by t.version desc limit 1
+	) bt on true
 	order by p.position,k.order_key collate "C"`
 
 func (s *StoreSource) arguments(positions []Position) []any {
 	kinds, ids, after := make([]string, len(positions)), make([]string, len(positions)), make([]string, len(positions))
 	for i, p := range positions {
-		kinds[i], ids[i], after[i] = p.Kind, p.ID, p.After
+		if s.placed[branchOwner{p.Kind, p.ID}] {
+			kinds[i], ids[i], after[i] = p.Kind, p.ID, p.After
+		}
 	}
 	var before any
 	if s.beforeTime != nil {
@@ -326,6 +490,9 @@ func (s *StoreSource) counts(ctx context.Context, positions []Position, answers 
 
 func (s *StoreSource) Children(ctx context.Context, positions []Position, limit int) ([]Children, error) {
 	result := make([]Children, len(positions))
+	if err := s.place(ctx, positions); err != nil {
+		return nil, err
+	}
 	if err := s.counts(ctx, positions, result); err != nil {
 		return nil, err
 	}
@@ -341,11 +508,18 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 		var child Child
 		var actor, attrs, commentAuthor []byte
 		var block, document, slug *string
-		var position *int
+		var artifactID *string
+		var position, textVersion *int
 		var made *time.Time
 		n := &child.Node
-		if err := rows.Scan(&i, &n.Kind, &n.ID, &child.Order, &n.Text, &n.Supertag, &n.State, &n.Visibility, &made, &actor, &attrs, &block, &document, &slug, &position, &commentAuthor); err != nil {
+		if err := rows.Scan(&i, &n.Kind, &n.ID, &child.Order, &n.Text, &n.Supertag, &n.State, &n.Visibility, &made, &actor, &attrs, &block, &document, &slug, &position, &textVersion, &artifactID, &commentAuthor); err != nil {
 			return nil, fmt.Errorf("read tree node: %w", err)
+		}
+		if n.Kind == "artifact" && artifactID != nil {
+			if s.artifactOrders == nil {
+				s.artifactOrders = make(map[string]string)
+			}
+			s.artifactOrders[child.Order] = *artifactID
 		}
 		p := positions[i-1]
 		n.MadeAt, n.Role = made, "tree"
@@ -373,7 +547,7 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 			return nil, err
 		}
 		for key, value := range values {
-			if key == "text" || key == "rank" {
+			if key == "text" || key == "rank" || key == graphstore.AttributePlace {
 				continue
 			}
 			var text string
@@ -383,11 +557,11 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 			n.Attributes[key] = text
 		}
 		if block != nil && document != nil && slug != nil {
-			if position == nil {
+			if position == nil || textVersion == nil {
 				return nil, ErrDocumentOrderOwed
 			}
 			n.BlockID = *block
-			n.Document = &displaymodel.IssueTreeDocument{ArtifactID: *document, Slug: *slug, Position: *position}
+			n.Document = &displaymodel.IssueTreeDocument{ArtifactID: *document, Slug: *slug, Position: *position, TextVersion: *textVersion}
 		}
 		result[i-1].Rows = append(result[i-1].Rows, child)
 	}
@@ -398,6 +572,7 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 	for i := range result {
 		for j := range result[i].Rows {
 			n := &result[i].Rows[j].Node
+			s.placed[branchOwner{n.Kind, n.ID}] = true
 			next = append(next, Position{Kind: n.Kind, ID: n.ID})
 			loaded = append(loaded, n)
 		}

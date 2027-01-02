@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
-load(":stores.bzl", "backup_stores")
 
 # gazelle:build_tags clickhouselive
 
@@ -16,14 +15,15 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/eventstore",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/eventstoreaccess",
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/dispatch/telemetry/reader",
     ],
 )
 
 _EVENTSTORE_TEST_DEPS = [
     ":eventstore",
+    "//packages/envoy/eventstoreaccess",
     "//packages/envoy/infra/core",
     "//packages/envoy/internal/testnats",
     "//packages/envoy/internal/testport",
@@ -33,7 +33,6 @@ _EVENTSTORE_TEST_DEPS = [
 ]
 
 _CLICKHOUSE_LIVE_TEST_DEPS = [
-    "//packages/envoy/infra/eventstore/eventstoretest",
     "//packages/envoy/internal/dispatch/telemetry",
 ]
 
@@ -53,14 +52,11 @@ go_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_test.tsv",
     data = glob(["testdata/**"]),
+    shards = 1,  # keep
     deps = _EVENTSTORE_TEST_DEPS + select({
         ":clickhouselive": _CLICKHOUSE_LIVE_TEST_DEPS,
         "//conditions:default": [],
     }),  # keep
-)
-
-backup_stores(
-    name = "backup_stores",
 )
 
 # keep
@@ -69,8 +65,8 @@ go_tagged_test(
     size = "medium",
     timeout = "moderate",
     of = "eventstore_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/infra/eventstore/eventstore_clickhouselive_test.tsv",
     data = [
-        ":backup_stores",
         "//bazel/clickhouse",
         "//bazel/clickhouse:wget",
         "//packages/envoy/internal/dispatch/telemetry:testdata",
@@ -78,7 +74,6 @@ go_tagged_test(
     deadline = 180,
     env = {
         "EVENTSTORE_CLICKHOUSE_RUNFILE": "$(rlocationpath //bazel/clickhouse)",
-        "EVENTSTORE_STORES_RUNFILE": "$(rlocationpath :backup_stores)",
         "EVENTSTORE_WGET_RUNFILE": "$(rlocationpath //bazel/clickhouse:wget)",
     },
     tag = "clickhouselive",

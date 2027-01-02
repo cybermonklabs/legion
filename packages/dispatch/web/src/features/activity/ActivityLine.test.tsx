@@ -1,9 +1,17 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import {
+  type Artifact,
+  type DispatchEvent,
+  IssueClaimEventPayloadSchema,
+  type IssueDetails,
+  IssueReleasedEventPayloadSchema,
+  IssueRoleHoldersChangedEventPayloadSchema,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { api } from "../../api/client";
-import type { Artifact, DispatchEvent, IssueDetails } from "../../api/types";
+import { eventDescription } from "../issue/event-description";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { ActivityLine } from "./ActivityLine";
@@ -404,5 +412,323 @@ test("an agent the line names links to its live conversation", () => {
     );
   } finally {
     cleanup();
+  }
+});
+
+const sessionEvents = [
+  {
+    activity: "Unsubscribe requested for an agent",
+    description: "Unsubscribe requested for an agent",
+    publicActivity: "Unsubscribe requested for session:session-…",
+    publicDescription: "Unsubscribe requested for session:session-…",
+    payload: { by: base.actor, topics: [] },
+    type: "subscription.remove_requested",
+  },
+  {
+    activity: "Unsubscribe requested for an agent",
+    description: "Unsubscribe requested for an agent",
+    publicActivity: "Unsubscribe requested for session:session-…",
+    publicDescription: "Unsubscribe requested for session:session-…",
+    payload: { by: base.actor, topics: [] },
+    type: "subscription.removed",
+  },
+  {
+    activity: "Unsubscribed an agent",
+    description: "Unsubscribed an agent",
+    publicActivity: "Unsubscribed session:session-…",
+    publicDescription: "Unsubscribed session:session-…",
+    payload: { by: base.actor, reported: true, topics: [] },
+    type: "subscription.removed",
+  },
+  {
+    activity: "added an agent to an ask's followers",
+    description: "an agent follows an ask",
+    publicActivity: "added session:session-… to an ask's followers",
+    publicDescription: "session:session-… follows an ask",
+    payload: { ask_id: "ask-1", by: base.actor },
+    type: "ask.follower_added",
+  },
+  {
+    activity: "removed an agent from an ask's followers",
+    description: "an agent unfollowed an ask",
+    publicActivity: "removed session:session-… from an ask's followers",
+    publicDescription: "session:session-… unfollowed an ask",
+    payload: { ask_id: "ask-1", by: base.actor },
+    type: "ask.follower_removed",
+  },
+  {
+    activity: "added an agent to a thread's followers",
+    description: "an agent follows a thread",
+    publicActivity: "added session:session-… to a thread's followers",
+    publicDescription: "session:session-… follows a thread",
+    payload: { by: base.actor, comment_id: "comment-1" },
+    type: "thread.follower_added",
+  },
+  {
+    activity: "removed an agent from a thread's followers",
+    description: "an agent left a thread",
+    publicActivity: "removed session:session-… from a thread's followers",
+    publicDescription: "session:session-… left a thread",
+    payload: { by: base.actor, comment_id: "comment-1" },
+    type: "thread.follower_removed",
+  },
+] as const;
+
+test.each([...sessionEvents])(
+  "$type, $description: renders missing and empty sessions without links and keeps its public session reference",
+  (kind) => {
+    for (const sessionId of [undefined, "", "session-visible"]) {
+      const payload =
+        sessionId === undefined ? kind.payload : { ...kind.payload, session_id: sessionId };
+      const event = { ...base, id: 8, payload, seq: 8, type: kind.type } as DispatchEvent;
+      for (const [description, expected] of [
+        [activityDescription(event), sessionId ? kind.publicActivity : kind.activity],
+        [eventDescription(event), sessionId ? kind.publicDescription : kind.description],
+      ] as const) {
+        const line = renderLine(event, description);
+        try {
+          expect(line.view.container.textContent).toBe(expected);
+          if (sessionId) {
+            expect(screen.getByRole("link").getAttribute("href")).toBe(
+              "/agents/session-visible/live"
+            );
+          } else {
+            expect(screen.queryByRole("link")).toBeNull();
+          }
+        } finally {
+          line.cleanup();
+        }
+      }
+    }
+  }
+);
+
+const hiddenClaim = {
+  actor: { id: "dispatch", kind: "system" },
+  at: "2026-09-14T00:00:00Z",
+} as const;
+const publicClaim = {
+  actor: {
+    id: "session-visible",
+    kind: "session",
+    origin: { session_title: "Implementer" },
+  },
+  at: hiddenClaim.at,
+} as const;
+const claimPayload = {
+  key: "OPS-52",
+  status: "in_progress",
+  repo: null,
+  resolved_repo: null,
+  claim: null,
+} as const;
+
+const sessionClaimEvents = [
+  {
+    name: "a takeover from a hidden session",
+    activity: "took the claim from dispatch",
+    description: "Claim taken from dispatch",
+    event: {
+      ...base,
+      id: 10,
+      seq: 10,
+      type: "issue.claimed",
+      payload: IssueClaimEventPayloadSchema.parse({
+        ...claimPayload,
+        claim: { actor: base.actor, at: base.created_at },
+        previous_claim: hiddenClaim,
+        reason: "takeover",
+      }),
+    },
+    link: null,
+  },
+  {
+    name: "a takeover with everything public",
+    activity: "took the claim from Implementer",
+    description: "Claim taken from Implementer",
+    event: {
+      ...base,
+      id: 10,
+      seq: 10,
+      type: "issue.claimed",
+      payload: IssueClaimEventPayloadSchema.parse({
+        ...claimPayload,
+        claim: { actor: base.actor, at: base.created_at },
+        previous_claim: publicClaim,
+        reason: "takeover",
+      }),
+    },
+    link: "/agents/session-visible/live",
+  },
+  {
+    name: "a person's release of a hidden session's claim",
+    activity: "released dispatch's claim",
+    description: "Claim released",
+    event: {
+      ...base,
+      actor: { id: "alice", kind: "user" },
+      id: 11,
+      seq: 11,
+      type: "issue.released",
+      payload: IssueReleasedEventPayloadSchema.parse({
+        ...claimPayload,
+        previous_claim: hiddenClaim,
+        reason: "released",
+      }),
+    },
+    link: null,
+  },
+  {
+    name: "a person's release with everything public",
+    activity: "released Implementer's claim",
+    description: "Claim released",
+    event: {
+      ...base,
+      actor: { id: "alice", kind: "user" },
+      id: 11,
+      seq: 11,
+      type: "issue.released",
+      payload: IssueReleasedEventPayloadSchema.parse({
+        ...claimPayload,
+        previous_claim: publicClaim,
+        reason: "released",
+      }),
+    },
+    link: "/agents/session-visible/live",
+  },
+  ...[
+    { name: "a hidden session", claim: hiddenClaim },
+    { name: "a public session", claim: publicClaim },
+  ].flatMap(({ name, claim }) => [
+    {
+      name: `${name} releasing its own claim`,
+      activity: "released the claim",
+      description: "Claim released",
+      event: {
+        ...base,
+        actor: claim.actor,
+        id: 12,
+        seq: 12,
+        type: "issue.released" as const,
+        payload: IssueReleasedEventPayloadSchema.parse({
+          ...claimPayload,
+          previous_claim: claim,
+          reason: "released",
+        }),
+      },
+      link: null,
+    },
+    {
+      name: `${name}'s claim released on close`,
+      activity: "released the claim with the close",
+      description: "Claim released on close",
+      event: {
+        ...base,
+        id: 13,
+        seq: 13,
+        type: "issue.released" as const,
+        payload: IssueReleasedEventPayloadSchema.parse({
+          ...claimPayload,
+          status: "done",
+          previous_claim: claim,
+          reason: "closed",
+        }),
+      },
+      link: null,
+    },
+  ]),
+] satisfies readonly {
+  name: string;
+  activity: string;
+  description: string;
+  event: DispatchEvent;
+  link: string | null;
+}[];
+
+test.each(sessionClaimEvents)("$name renders in both event views", (kind) => {
+  for (const [description, expected, link] of [
+    [activityDescription(kind.event), kind.activity, kind.link],
+    [
+      eventDescription(kind.event),
+      kind.description,
+      kind.event.type === "issue.claimed" ? kind.link : null,
+    ],
+  ] as const) {
+    const line = renderLine(kind.event, description);
+    try {
+      expect(line.view.container.textContent).toBe(expected);
+      if (link === null) {
+        expect(screen.queryByRole("link")).toBeNull();
+      } else {
+        expect(screen.getByRole("link", { name: "Implementer" }).getAttribute("href")).toBe(link);
+      }
+    } finally {
+      line.cleanup();
+    }
+  }
+});
+
+test.each([
+  {
+    name: "no role holders left in the canonical outsider form",
+    holders: [],
+    previous_holders: [],
+    activity: "cleared the role holders",
+    description: "Role holders cleared",
+  },
+  {
+    name: "a visible role holder beside removed hidden holders",
+    holders: [{ role: "reviewer", session: "session-visible", recorded_at: base.created_at }],
+    previous_holders: [
+      { role: "architect", session: "session-earlier", recorded_at: hiddenClaim.at },
+    ],
+    activity: "gave the roles to reviewer session-visible",
+    description: "Roles given: reviewer session-visible",
+  },
+  {
+    name: "a role holder whose session the reader may not see",
+    holders: [
+      { role: "tester", session: "", recorded_at: base.created_at },
+      { role: "reviewer", session: "session-visible", recorded_at: base.created_at },
+    ],
+    previous_holders: [{ role: "tester", session: "", recorded_at: hiddenClaim.at }],
+    activity: "gave the roles to tester an agent, reviewer session-visible",
+    description: "Roles given: tester an agent, reviewer session-visible",
+  },
+  {
+    name: "role holders with everything public",
+    holders: [
+      { role: "reviewer", session: "session-visible", recorded_at: base.created_at },
+      { role: "implementer", session: "session-private", recorded_at: base.created_at },
+    ],
+    previous_holders: [
+      { role: "architect", session: "session-earlier", recorded_at: hiddenClaim.at },
+    ],
+    activity: "gave the roles to reviewer session-visible, implementer session-private",
+    description: "Roles given: reviewer session-visible, implementer session-private",
+  },
+])("$name renders in both event views", (kind) => {
+  const event: DispatchEvent = {
+    ...base,
+    id: 14,
+    seq: 14,
+    type: "issue.role_holders_changed",
+    payload: IssueRoleHoldersChangedEventPayloadSchema.parse({
+      key: "OPS-52",
+      holders: kind.holders,
+      previous_holders: kind.previous_holders,
+    }),
+  };
+  for (const [description, expected] of [
+    [activityDescription(event), kind.activity],
+    [eventDescription(event), kind.description],
+  ] as const) {
+    const line = renderLine(event, description);
+    try {
+      expect(line.view.container.textContent).toBe(expected);
+      expect(screen.queryByRole("link")).toBeNull();
+    } finally {
+      line.cleanup();
+    }
   }
 });

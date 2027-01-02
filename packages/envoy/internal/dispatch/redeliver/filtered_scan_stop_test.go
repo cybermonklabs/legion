@@ -11,7 +11,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -32,7 +32,7 @@ func TestAContinuousSweepWaitsForItsFilteredScanStopBeforeItReturns(t *testing.T
 		defer conn.Close()
 		const bucket = "filtered_stop"
 		_, err = conn.Subscribe("$JS.API.STREAM.INFO.KV_"+bucket, func(m *natsgo.Msg) {
-			if err := m.Respond([]byte(`{"config":{"name":"KV_filtered_stop"},"created":"2026-01-01T00:00:00Z","total":0,"state":{"messages":0,"first_seq":0,"last_seq":0,"subjects":{}},"cluster":{"leader":"empty-stream"}}`)); err != nil {
+			if err := m.Respond([]byte(`{"type":"io.nats.jetstream.api.v1.stream_info_response","config":{"name":"KV_filtered_stop"},"created":"2026-01-01T00:00:00Z","total":0,"state":{"messages":0,"first_seq":0,"last_seq":0,"subjects":{}},"cluster":{"leader":"empty-stream"}}`)); err != nil {
 				t.Errorf("answer the empty stream read: %v", err)
 			}
 		})
@@ -55,10 +55,10 @@ func TestAContinuousSweepWaitsForItsFilteredScanStopBeforeItReturns(t *testing.T
 		var releasing sync.Once
 		release := func() { releasing.Do(func() { close(watch.release) }) }
 		defer release()
-		state := bus.NewKeyValue(noSweepCursor{bucket: bucket}, watch, streams)
+		state := envoybustest.NewKeyValue(noSweepCursor{bucket: bucket}, watch, streams)
 		sweeper := &redeliver.Sweeper{
 			GitHub: noSweepDeliveries{}, Logger: slog.Default(),
-			Open: func(context.Context) (bus.KeyValue, error) { return state, nil },
+			Open: func(context.Context) (envoybustest.KeyValue, error) { return state, nil },
 		}
 		done := make(chan error, 1)
 		go func() {

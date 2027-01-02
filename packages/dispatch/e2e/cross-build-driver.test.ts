@@ -1,10 +1,16 @@
 import { expect, test } from "bun:test";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { runWithPrivateStack } from "./cross-build-driver";
+import {
+  requireExecutedCases,
+  requireOneTerminalCase,
+  runWithPrivateStack,
+  withTransformCache,
+} from "./cross-build-driver";
+import { procStat } from "./harness-reaper";
 
 const protocol = fileURLToPath(new URL("./cross-build-channel.ts", import.meta.url));
 const driver = fileURLToPath(new URL("./cross-build-driver.ts", import.meta.url));
@@ -81,6 +87,166 @@ test.each([
   }
 });
 
+async function expectGone(pid: number): Promise<void> {
+  const limit = Date.now() + 3_000;
+  while (procStat(pid)?.ended === false) {
+    if (Date.now() >= limit) throw new Error(`process ${pid} still runs`);
+    await sleep(10);
+  }
+}
+
+const staysAfterItsExitEvent = `
+  import { writeFileSync } from "node:fs";
+  const { receivePrivateStack } = await import(process.argv[1]);
+  writeFileSync(process.argv[2], String(process.pid));
+  await receivePrivateStack(["TEST_CONTROL_PORT"]);
+  process.on("SIGINT", () => {});
+  process.on("exit", () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0));
+  process.exit(Number(process.argv[3]));
+`;
+
+test.each([
+  ["passed", 0, false],
+  ["failed", 1, true],
+] as const)(
+  "a browser command that %s and then does not close ends the run with its own exit code",
+  async (_name, exitCode, expectedKeepLogs) => {
+    const temporary = await mkdtemp(join(tmpdir(), "cross-build-supervisor-"));
+    const pidFile = join(temporary, "browser-pid");
+    let stopped: boolean | undefined;
+    try {
+      const status = await runWithPrivateStack(
+        [
+          "node",
+          "--input-type=module",
+          "-e",
+          staysAfterItsExitEvent,
+          protocol,
+          pidFile,
+          String(exitCode),
+        ],
+        async () => ({
+          index: 0,
+          env: { DATABASE_URL: "the private database", TEST_CONTROL_PORT: "14033" },
+        }),
+        async (keepLogs) => {
+          stopped = keepLogs;
+        }
+      );
+      expect(status).toBe(exitCode);
+      expect(stopped).toBe(expectedKeepLogs);
+      const pid = Number(await readFile(pidFile, "utf8"));
+      expect(pid).toBeGreaterThan(0);
+      await expectGone(pid);
+    } finally {
+      await rm(temporary, { recursive: true, force: true });
+    }
+  },
+  15_000
+);
+
+test("a stack stop that fails fails the run after its browser command passed", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "cross-build-supervisor-"));
+  const started = join(temporary, "browser-started");
+  try {
+    const run = runWithPrivateStack(
+      ["node", "--input-type=module", "-e", client, protocol, started],
+      async () => {
+        const limit = Date.now() + 3_000;
+        while (!(await stat(started).catch(() => undefined))) {
+          if (Date.now() >= limit) throw new Error("browser did not start first");
+          await sleep(10);
+        }
+        return {
+          index: 0,
+          env: { DATABASE_URL: "the private database", TEST_CONTROL_PORT: "14033" },
+        };
+      },
+      async () => {
+        throw new Error("planted: the stack's database did not stop");
+      }
+    );
+    await expect(run).rejects.toThrow("planted: the stack's database did not stop");
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
+function messagesOf(failure: unknown): string[] {
+  return failure instanceof AggregateError
+    ? failure.errors.map((error: unknown) => String((error as Error).message))
+    : [String((failure as Error).message)];
+}
+
+test("the transform cache removal runs after a failed stack stop, and the run throws both, the stop first", async () => {
+  const temporary = await mkdtemp(join(tmpdir(), "cross-build-supervisor-"));
+  const started = join(temporary, "browser-started");
+  const cache = join(temporary, "cache");
+  const removed: string[] = [];
+  try {
+    const failure = await withTransformCache(
+      cache,
+      () =>
+        runWithPrivateStack(
+          ["node", "--input-type=module", "-e", client, protocol, started],
+          async () => {
+            const limit = Date.now() + 3_000;
+            while (!(await stat(started).catch(() => undefined))) {
+              if (Date.now() >= limit) throw new Error("browser did not start first");
+              await sleep(10);
+            }
+            return {
+              index: 0,
+              env: { DATABASE_URL: "the private database", TEST_CONTROL_PORT: "14033" },
+            };
+          },
+          async () => {
+            throw new Error("planted: the stack's database did not stop");
+          }
+        ),
+      (path) => {
+        removed.push(path);
+        throw new Error("planted: the transform cache was not removed");
+      }
+    ).then(
+      () => undefined,
+      (error: unknown) => error
+    );
+    expect(removed).toEqual([cache]);
+    expect(failure).toBeInstanceOf(AggregateError);
+    const messages = messagesOf(failure);
+    expect(messages).toHaveLength(2);
+    expect(messages[0]).toContain("planted: the stack's database did not stop");
+    expect(messages[1]).toContain("planted: the transform cache was not removed");
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
+test("a browser command that cannot start fails the run with its own error first, then the stack stop's", async () => {
+  let stopped = false;
+  const failure = await runWithPrivateStack(
+    ["/nonexistent/cross-build-browser-command"],
+    async (signal) => {
+      await untilAborted(signal);
+      throw new Error("startup aborted");
+    },
+    async () => {
+      stopped = true;
+      throw new Error("planted: the stack's bus did not stop");
+    }
+  ).then(
+    () => undefined,
+    (error: unknown) => error
+  );
+  expect(stopped).toBe(true);
+  expect(failure).toBeInstanceOf(AggregateError);
+  const messages = messagesOf(failure);
+  expect(messages).toHaveLength(2);
+  expect(messages[0]).toContain("ENOENT");
+  expect(messages[1]).toContain("planted: the stack's bus did not stop");
+});
+
 test("a browser command that exits early cancels private stack startup", async () => {
   let canceled = false;
   let stopped: boolean | undefined;
@@ -98,6 +264,30 @@ test("a browser command that exits early cancels private stack startup", async (
   expect(status).toBe(7);
   expect(canceled).toBe(true);
   expect(stopped).toBe(true);
+});
+
+test("a successful browser exit cannot hide a skipped required case", () => {
+  expect(() => requireExecutedCases({ expected: 0, skipped: 1 })).toThrow();
+  expect(() => requireExecutedCases({ expected: 1, skipped: 2 })).toThrow();
+  expect(() => requireExecutedCases({ expected: 0, skipped: 0 })).toThrow();
+  requireExecutedCases({ expected: 3, skipped: 0 });
+});
+
+test("a terminal-case target runs exactly one case exactly once", () => {
+  const spec = (title: string, ...results: number[]) => ({
+    title,
+    tests: results.map((count) => ({ results: Array.from({ length: count }, () => ({})) })),
+  });
+  expect(() => requireOneTerminalCase([])).toThrow();
+  expect(() => requireOneTerminalCase([{ specs: [spec("returning tab")] }])).toThrow();
+  expect(() => requireOneTerminalCase([{ specs: [spec("returning tab", 0)] }])).toThrow();
+  expect(() => requireOneTerminalCase([{ specs: [spec("returning tab", 2)] }])).toThrow();
+  expect(() =>
+    requireOneTerminalCase([
+      { specs: [spec("returning tab", 1)], suites: [{ specs: [spec("a later case", 1)] }] },
+    ])
+  ).toThrow(/a later case/);
+  requireOneTerminalCase([{ specs: [], suites: [{ specs: [spec("returning tab", 1)] }] }]);
 });
 
 test("a zero exit without reading the stack cannot pass", async () => {
@@ -124,16 +314,22 @@ test("a failing stack interrupts and reaps the waiting browser command", async (
   const temporary = await mkdtemp(join(tmpdir(), "cross-build-supervisor-"));
   const pidFile = join(temporary, "browser-pid");
   const waiting = `
-    require("node:fs").writeFileSync(process.argv[1], String(process.pid));
+    const fs = require("node:fs");
+    fs.writeFileSync(process.argv[1] + ".part", String(process.pid));
     process.on("message", () => {});
     process.send("dispatch-cross-build-stack");
+    fs.renameSync(process.argv[1] + ".part", process.argv[1]);
   `;
+  const readPid = async (): Promise<number> => {
+    const text = await readFile(pidFile, "utf8").catch(() => "");
+    return /^[1-9][0-9]*$/.test(text) ? Number(text) : 0;
+  };
   try {
     const status = await runWithPrivateStack(
       ["node", "-e", waiting, pidFile],
       async (signal) => {
         const limit = Date.now() + 3_000;
-        while (!(await stat(pidFile).catch(() => undefined))) {
+        while ((await readPid()) === 0) {
           if (Date.now() >= limit || signal.aborted) throw new Error("browser did not start first");
           await sleep(10);
         }
@@ -144,7 +340,7 @@ test("a failing stack interrupts and reaps the waiting browser command", async (
       }
     );
     expect(status).toBe(1);
-    const pid = Number(await Bun.file(pidFile).text());
+    const pid = await readPid();
     expect(pid).toBeGreaterThan(0);
     expect(() => process.kill(pid, 0)).toThrow();
   } finally {

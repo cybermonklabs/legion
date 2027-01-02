@@ -22,7 +22,6 @@ import (
 const (
 	loaderComments       = 2000
 	loaderAsks           = 2000
-	loaderMessages       = 2000
 	loaderIssues         = 300
 	loaderDocuments      = 300
 	loaderOtherDocuments = 600
@@ -34,7 +33,7 @@ const (
 
 func itemTriggers(action string) string {
 	var statements strings.Builder
-	for _, table := range []string{"issues", "comments", "asks", "messages", "graph_nodes"} {
+	for _, table := range []string{"issues", "comments", "asks", "graph_nodes"} {
 		statements.WriteString("alter table " + table + " " + action + " trigger user;")
 	}
 	return statements.String()
@@ -91,18 +90,12 @@ func seedLoaderReads(t *testing.T, ctx context.Context, pool *store.Pool) {
 					'documents', jsonb_build_array(jsonb_build_object('artifact_id', document.id::text, 'name', 'doc', 'version', 1, 'requested_version', 1))) end
 			from generate_series(1, ` + strconv.Itoa(loaderAsks) + `) n cross join lateral (
 				select owner, md5(owner || n % 4)::uuid as id from (select case when n % 3 = 0 then 'opn-doc-' else 'ldr-doc-' end) owned (owner)) document`},
-		{"write the messages, a third of them the public project's", `
-			insert into messages (id, issue_key, author, body)
-			select md5('ldr-message-' || n)::uuid, case when n % 3 = 0 then 'OPN-1' else 'LDR-1' end, '{"kind":"user","id":"alice"}', 'Message ' || n
-			from generate_series(1, ` + strconv.Itoa(loaderMessages) + `) n`},
-		{"write other comments, asks and messages", `
+		{"write other comments and asks", `
 			with numbered as (select n, md5('ldr-other-item-' || n)::uuid as id from generate_series(1, ` + strconv.Itoa(loaderOtherItems) + `) n),
-			commented as (insert into comments (id, issue_key, author, body) select id, 'LDR-2', '{"kind":"user","id":"alice"}', 'Other comment ' || n from numbered),
-			asked as (insert into asks (id, issue_key, author, question) select id, 'LDR-2', '{"kind":"user","id":"alice"}', 'Other ask ' || n from numbered)
-			insert into messages (id, issue_key, author, body) select id, 'LDR-2', '{"kind":"user","id":"alice"}', 'Other message ' || n from numbered`},
+			commented as (insert into comments (id, issue_key, author, body) select id, 'LDR-2', '{"kind":"user","id":"alice"}', 'Other comment ' || n from numbered)
+			insert into asks (id, issue_key, author, question) select id, 'LDR-2', '{"kind":"user","id":"alice"}', 'Other ask ' || n from numbered`},
 		{"store the comments' nodes", node("comment", `md5('ldr-comment-' || n)::uuid::text`, `generate_series(1, `+strconv.Itoa(loaderComments)+`) n`)},
 		{"store the asks' nodes", node("ask", `md5('ldr-ask-' || n)::uuid::text`, `generate_series(1, `+strconv.Itoa(loaderAsks)+`) n`)},
-		{"store the messages' nodes", node("message", `md5('ldr-message-' || n)::uuid::text`, `generate_series(1, `+strconv.Itoa(loaderMessages)+`) n`)},
 		{"store the issues' nodes", node("issue", `'LDR-' || n`, `generate_series(2, `+strconv.Itoa(loaderIssues+1)+`) n`)},
 		{"store the public project's issues' nodes", node("issue", `'OPN-' || n`, `generate_series(1, `+strconv.Itoa(loaderSeenIssues)+`) n`)},
 		{"store the documents' nodes", node("artifact", `a.ref_key`, `(
@@ -151,7 +144,6 @@ func readCostLists(t *testing.T, ctx context.Context, pool *store.Pool) []readCo
 	return []readCostList{
 		list("every comment of a document", "comment", `select id::text from comments where artifact_id is not null`, frozen.Comment),
 		list("every ask of a document", "ask", `select id::text from asks where artifact_id is not null`, frozen.Ask),
-		list("every message of LDR-1 and OPN-1", "message", `select id::text from messages where issue_key in ('LDR-1', 'OPN-1')`, frozen.Message),
 		list("every issue but LDR-1", "issue", `select key from issues where key <> 'LDR-1'`, frozen.Issue),
 		list("every document of LDR-1 and OPN-1", "artifact", `select ref_key from artifacts where issue_key in ('LDR-1', 'OPN-1')`, frozen.ArtifactMany),
 		byUUID,
@@ -197,7 +189,7 @@ const (
 	listedStoredNodeAlias   = "listed_stored_node"
 )
 
-var growingTables = []string{"artifacts", "artifact_versions", "asks", "comments", "graph_nodes", "issues", "messages"}
+var growingTables = []string{"artifacts", "artifact_versions", "asks", "comments", "graph_nodes", "issues"}
 
 func withItsListShown(t *testing.T, sql string) string {
 	t.Helper()
@@ -220,7 +212,7 @@ func TestEachLoaderReadsThroughAnIndexAndTheStoreOncePerList(t *testing.T) {
 			t.Helper()
 			recorder := &statementRecorder{Queryer: database.Pool}
 			nodes := map[[2]string]resolvedNode{}
-			if err := nodeRegistry[list.kind].load(ctx, recorder, who, list.kind, !list.byUUID, scopes, list.ids, nodes); err != nil {
+			if err := loadNodes(ctx, recorder, nodeRegistry[list.kind].load, who, list.kind, !list.byUUID, scopes, list.ids, nodes); err != nil {
 				t.Fatalf("load %s: %v", list.name, err)
 			}
 			if len(recorder.statements) != 1 {
@@ -259,7 +251,7 @@ func TestEachLoaderReadsThroughAnIndexAndTheStoreOncePerList(t *testing.T) {
 			tb.Helper()
 			var faults []string
 			for _, read := range explaintest.ScanReads(t, plan) {
-				if read.Relation == "graph_nodes" && !slices.Contains(ownRowRuleAliases, planAlias(read.Node)) && (read.Node.Loops > 1 || read.Node.Index != storedUnlikeAbsentIndex && read.Node.Type != "Bitmap Heap Scan") {
+				if read.Relation == "graph_nodes" && !slices.Contains(ownRowRuleAliases, planAlias(read.Node)) && (read.Node.Loops > 1 || read.Node.Loops == 1 && read.Node.Index != storedUnlikeAbsentIndex && read.Node.Type != "Bitmap Heap Scan") {
 					faults = append(faults, fmt.Sprintf("  %s ran %.0f times through %q", read.Node, read.Node.Loops, read.Node.Index))
 				}
 			}
@@ -372,7 +364,7 @@ func TestTheCommentLoaderReadsEachReplyOfAChainAFewTimes(t *testing.T) {
 		}
 	}
 	recorder := &statementRecorder{Queryer: database.Pool}
-	if err := loadCommentNodes(ctx, recorder, openOutsider, "comment", false, allScopes, ids, map[[2]string]resolvedNode{}); err != nil {
+	if err := loadNodes(ctx, recorder, loadCommentNodes, openOutsider, "comment", false, allScopes, ids, map[[2]string]resolvedNode{}); err != nil {
 		t.Fatalf("load the replies: %v", err)
 	}
 	if len(recorder.statements) != 1 {
@@ -429,7 +421,7 @@ func requireStoredRowsAnswered(t *testing.T, ctx context.Context, pool *store.Po
 		t.Fatal(err)
 	}
 	alices := map[[2]string]resolvedNode{}
-	if err := nodeRegistry[list.kind].load(ctx, pool, alice, list.kind, list.kind == "artifact", noScopes, list.ids, alices); err != nil {
+	if err := loadNodes(ctx, pool, nodeRegistry[list.kind].load, alice, list.kind, list.kind == "artifact", noScopes, list.ids, alices); err != nil {
 		t.Fatalf("load %s for alice: %v", list.name, err)
 	}
 	counts := map[string]int{}
@@ -469,7 +461,6 @@ func requireUnusualRowsWithheld(t *testing.T, ctx context.Context, pool *store.P
 		"artifact": `(select a.project_key from artifacts a where a.ref_key = g.id)`,
 		"comment":  `(select a.project_key from comments c join artifacts a on a.id = c.artifact_id where c.id::text = g.id)`,
 		"ask":      `(select a.project_key from asks k join artifacts a on a.id = k.artifact_id where k.id::text = g.id)`,
-		"message":  `(select i.project_key from messages m join issues i on i.key = m.issue_key where m.id::text = g.id)`,
 	}[list.kind]
 	rows, err := pool.Query(ctx, `
 		select g.id, g.state, g.visibility, `+project+` from graph_nodes g
@@ -485,7 +476,7 @@ func requireUnusualRowsWithheld(t *testing.T, ctx context.Context, pool *store.P
 	}
 	for _, reader := range heldLoaderReaders("LDR", "OPN") {
 		nodes := map[[2]string]resolvedNode{}
-		if err := nodeRegistry[list.kind].load(ctx, pool, reader.who, list.kind, list.kind == "artifact", noScopes, list.ids, nodes); err != nil {
+		if err := loadNodes(ctx, pool, nodeRegistry[list.kind].load, reader.who, list.kind, list.kind == "artifact", noScopes, list.ids, nodes); err != nil {
 			t.Fatalf("load %s for %s: %v", list.name, reader.name, err)
 		}
 		counts := map[string]int{}

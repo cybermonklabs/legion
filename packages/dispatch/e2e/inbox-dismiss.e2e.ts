@@ -1,6 +1,10 @@
 /** @stack real dismiss and restore writes, bulk requests, refusals and reloads */
-import { INBOX_DISMISSED_PAGE, type InboxDismissSeen, inboxThreadRow } from "@legion/contracts";
-import type { MyRepliesResponse } from "../web/src/api/types";
+import {
+  INBOX_DISMISSED_PAGE,
+  type InboxDismissSeen,
+  inboxThreadRow,
+  type MyRepliesResponse,
+} from "@legion/contracts";
 import { GROUP_PAGE } from "../web/src/features/inbox/InboxGroups";
 
 import { setLiveSessions } from "./agents";
@@ -252,9 +256,11 @@ test("on a phone a row is marked from its short row, a thread's reply keeps it a
     await selectRow(page, agentRowId(seeded.agent));
     await page.mouse.move(0, 0);
     await expect(page.getByRole("toolbar", { name: "Selected rows" })).toContainText("1 selected");
-    await expect(readingView(page).getByRole("button", { exact: true, name: "More" })).toHaveCount(
-      0
-    );
+    await expect(readingView(page).locator("[data-inbox-reading-bar]")).toHaveCount(0);
+    const more = readingView(page).getByRole("button", { exact: true, name: "More" });
+    await expect(more).toHaveCount(1);
+    await expect(readingView(page).locator("[data-ask-card-head] [data-ask-more]")).toHaveCount(1);
+    await expect(more).toHaveAttribute("data-ask-more", "");
     await paneScroller(page).focus();
     const sent = nextDismiss(page);
     await page.keyboard.press("e");

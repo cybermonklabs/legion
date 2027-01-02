@@ -20,6 +20,26 @@ filegroup(
 )
 
 bun_test(
+    name = "staging_stop_resume_check_test",
+    size = "small",
+    srcs = [
+        "staging-stop-resume-check.test.ts",
+        "staging-stop-resume-evidence.test.ts",
+    ],
+    bun_args = [
+        "scripts/e2e/lib/staging-stop-resume-check.test.ts",
+        "scripts/e2e/lib/staging-stop-resume-evidence.test.ts",
+    ],
+    data = [
+        "staging-stop-resume-check.ts",
+        "staging-stop-resume-evidence.ts",
+    ],
+    directory = "",
+    install = False,
+    script = None,
+)
+
+bun_test(
     name = "bun_test_module_reader_overlays",
     size = "small",
     srcs = ["module-reader-overlays.test.ts"],
@@ -30,6 +50,7 @@ bun_test(
         "broker-boot-recovery-preflight.go.txt",
         "live-daemon-proof.sh",
         "module-reader-fixture.ts",
+        "nats-server.sh",
         "script-functions.ts",
         "two-tree-completion.sh",
         ":target_go",
@@ -97,6 +118,71 @@ bun_test(
     ],
 )
 
+bun_test(
+    name = "bun_test_tmux_proof_github",
+    size = "small",
+    srcs = ["tmux-proof-github.test.ts"],
+    bun_args = ["scripts/e2e/lib/tmux-proof-github.test.ts"],
+    data = [
+        "rig.sh",
+        "script-functions.ts",
+        "tmux-proof.sh",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
+bun_test(
+    name = "bun_test_tmux_proof_plan",
+    size = "small",
+    srcs = ["tmux-proof-plan.test.ts"],
+    bun_args = ["scripts/e2e/lib/tmux-proof-plan.test.ts"],
+    data = [
+        "script-functions.ts",
+        "tmux-proof.sh",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
+bun_test(
+    name = "bun_test_tmux_proof_review_setting",
+    size = "small",
+    srcs = ["tmux-proof-review-setting.test.ts"],
+    bun_args = ["scripts/e2e/lib/tmux-proof-review-setting.test.ts"],
+    data = [
+        "script-functions.ts",
+        "tmux-proof.sh",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
+bun_test(
+    name = "bun_test_tmux_proof_tree_close",
+    size = "small",
+    srcs = ["tmux-proof-tree-close.test.ts"],
+    bun_args = ["scripts/e2e/lib/tmux-proof-tree-close.test.ts"],
+    data = [
+        "script-functions.ts",
+        "tmux-proof.sh",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+    tags = ["block-network"],
+    tools = ["jq"],
+)
+
 tool_harness_test(
     name = "loopback_dsn_test",
     size = "small",
@@ -118,21 +204,35 @@ tool_harness_test(
 )
 
 harness_test(
-    name = "parent_waits_junit_test",
+    name = "driver_junit_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "scripts/e2e/lib",
-        "parent_waits_junit_test",
+        "driver_junit_test",
     ],
     data = [
-        "parent-waits-junit.py",
-        "parent_waits_junit_test.py",
+        "driver-junit.py",
+        "driver_junit_test.py",
+    ],
+)
+
+harness_test(
+    name = "sign_in_waves_judge_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "sign_in_waves_judge_test",
+    ],
+    data = [
+        "sign-in-waves-judge.py",
+        "sign_in_waves_judge_test.py",
     ],
 )
 
 exports_files(
-    ["parent-waits-junit.py"],
+    ["driver-junit.py"],
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -141,7 +241,10 @@ bun_test(
     size = "small",
     srcs = ["dispatch-request-line.test.ts"],
     bun_args = ["scripts/e2e/lib/dispatch-request-line.test.ts"],
-    data = ["dispatch-request-line.ts"],
+    data = [
+        "dispatch-log-line.ts",
+        "dispatch-request-line.ts",
+    ],
     directory = "",
     install = False,
     script = None,
@@ -153,10 +256,12 @@ bun_test(
     srcs = ["dispatch-access-consumers.test.ts"],
     bun_args = ["scripts/e2e/lib/dispatch-access-consumers.test.ts"],
     data = glob(["live-conversation*.ts"]) + [
+        "delivery-mode.ts",
         "dispatch-log-line.ts",
         "dispatch-request-line.ts",
         "live-socket.ts",
         "tsconfig.json",
+        "//:.claude-code-pin",
         "//packages/contracts:srcs",
         "//packages/dispatch:reads_scripts_e2e_lib",
         "//packages/pi-shared:srcs",
@@ -179,6 +284,17 @@ harness_test(
         "//packages/dispatch:e2e/tools/reference/prof.py",
         "//scripts:e2e_files",
     ],
+)
+
+bun_test(
+    name = "bun_test_agent_run",
+    size = "small",
+    srcs = ["agent-run.test.ts"],
+    bun_args = ["scripts/e2e/lib/agent-run.test.ts"],
+    data = ["agent-run.sh"],
+    directory = "",
+    script = None,
+    tools = ["jq"],
 )
 
 bun_test(
@@ -221,6 +337,20 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_dispatch_thread_pages",
+    size = "small",
+    srcs = ["dispatch-thread-pages.test.ts"],
+    bun_args = ["scripts/e2e/lib/dispatch-thread-pages.test.ts"],
+    data = [
+        "dispatch-thread-pages.ts",
+        "//packages/contracts:srcs",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_report_port",
     size = "small",
     srcs = ["report-port.test.ts"],
@@ -238,6 +368,41 @@ bun_test(
     directory = "",
     script = None,
     tools = ["jq"],
+)
+
+# The rows of test_held_port.py run in two targets. Each row starts several Pythons one after
+# another, and on a loaded host each start can take about a second, so one target for every row
+# took more than half of its 60 s limit. OlderKeeper's one row runs with Resets, the shorter class.
+# A class of test_held_port.py that neither target names runs in no test.
+harness_test(
+    name = "held_port_keeps_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "test_held_port.Keeps",
+    ],
+    data = [
+        "held-port.py",
+        "test_held_port.py",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+harness_test(
+    name = "held_port_resets_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "test_held_port.Resets",
+        "test_held_port.OlderKeeper",
+    ],
+    data = [
+        "held-port.py",
+        "test_held_port.py",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
 harness_test(
@@ -271,6 +436,75 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_leftovers",
+    size = "small",
+    srcs = ["leftovers.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/leftovers.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_rig_containers",
+    size = "small",
+    srcs = ["rig-containers.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/rig-containers.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/envoy/internal/testnats:nats.go",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_rig_docker",
+    size = "small",
+    srcs = ["rig-docker.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/rig-docker.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/envoy/scripts:reads_scripts_e2e_lib",
+        "//packages/test-fixtures:srcs",
+        "//scripts:e2e_files",
+    ],
+    directory = "",
+    script = None,
+    tools = ["loopback_libpq"],
+)
+
+bun_test(
+    name = "bun_test_rig_services",
+    size = "small",
+    srcs = ["rig-services.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/rig-services.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/envoy/internal/testnats:nats.go",
+        "//packages/test-fixtures:srcs",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_single_node_dispatch_github",
     size = "small",
     srcs = ["single-node-dispatch-github.test.ts"],
@@ -279,6 +513,16 @@ bun_test(
         "single-node-dispatch-github.ts",
         "//packages/test-fixtures:srcs",
     ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
+    name = "bun_test_scripted_model",
+    size = "small",
+    srcs = ["scripted-model.test.ts"],
+    bun_args = ["scripts/e2e/lib/scripted-model.test.ts"],
+    data = ["scripted-model.ts"],
     directory = "",
     script = None,
 )
@@ -373,6 +617,23 @@ _CHECKOUT_ROWS = "every start of an e2e script keeps its secrets out of its argu
 ]
 
 bun_test(
+    name = "bun_test_single_node_docker",
+    size = "small",
+    srcs = ["single-node-docker.test.ts"],
+    bun_args = [
+        "--timeout=45000",
+        "scripts/e2e/lib/single-node-docker.test.ts",
+    ],
+    data = [
+        ":all_files",
+        "//packages/test-fixtures:srcs",
+        "//scripts:e2e_files",
+    ],
+    directory = "",
+    script = None,
+)
+
+bun_test(
     name = "bun_test_worker_tar",
     size = "small",
     srcs = ["worker-tar.test.ts"],
@@ -416,6 +677,7 @@ tool_harness_test(
         "git",
         "jq",
         "pyyaml",
+        "tar",
     ],
 )
 
@@ -483,6 +745,7 @@ bun_script_test(
         "scripts/e2e/lib",
     ],
     data = glob(["**"]) + [
+        "//packages/claude-envoy:owner_client",
         "//packages/claude-envoy:reads_scripts_e2e_lib",
         "//packages/contracts:api_documents",
         "//packages/contracts:srcs",
@@ -490,6 +753,7 @@ bun_script_test(
         "//packages/dispatch:e2e_files",
         "//packages/pi-envoy:package.json",
         "//packages/pi-envoy:reads_scripts_e2e_lib",
+        "//packages/pi-legion:owner_client",
         "//packages/pi-legion:package.json",
         "//packages/pi-legion:reads_scripts_e2e_lib",
         "//packages/pi-shared:test_support",
@@ -536,6 +800,20 @@ filegroup(
 )
 
 filegroup(
+    name = "bounded_docker_runner",
+    srcs = [
+        "docker-call.py",
+        "docker-call.sh",
+        "docker-path/docker",
+        "docker-path/docker-compose",
+    ],
+    visibility = [
+        "//packages/pi-legion:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+filegroup(
     name = "dispatch_credential_settings",
     srcs = ["dispatch-compose-credential.sh"],
     visibility = ["//scripts:__pkg__"],
@@ -566,6 +844,20 @@ filegroup(
         "process-tree.sh",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
+)
+
+filegroup(
+    name = "sign_in_files",
+    testonly = True,
+    srcs = [
+        "dispatch-read.sh",
+        "model-endpoint.sh",
+        "operator-dispatch.sh",
+        "role-namespaces.sh",
+        "tmux-deployment.sh",
+        "tmux-proof.sh",
+    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 filegroup(
@@ -620,9 +912,12 @@ filegroup(
 )
 
 filegroup(
-    name = "reads_scripts_search_measure",
-    srcs = ["held-port.py"],
-    visibility = ["//scripts/search-measure:__pkg__"],
+    name = "reads_composed_upgrade",
+    srcs = glob(["two-tree-seed*.go.txt"]) + [
+        "two-tree-completion.sh",
+        ":target_go",
+    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 filegroup(
@@ -671,6 +966,11 @@ filegroup(
     name = "reads_judge_policy",
     testonly = True,
     srcs = [
+        "anthropic-key.sh",
+        "docker-call.py",
+        "docker-call.sh",
+        "docker-path/docker",
+        "docker-path/docker-compose",
         "install-key-file-model-route.sh",
         "loopback-dsn.sh",
         "model-endpoint.sh",
@@ -706,6 +1006,7 @@ exports_files(
     [
         "dispatch-request-line.ts",
         "dispatch-results-rig.ts",
+        "scoped-sessions.ts",
     ],
     visibility = ["//scripts:__pkg__"],
 )
@@ -722,6 +1023,7 @@ exports_files(
     [
         "dispatch-read.sh",
         "host-tools.sh",
+        "operator-dispatch.sh",
         "pack-plugin.sh",
         "plugin_pack.bzl",
         "step-models-check.ts",
@@ -731,11 +1033,20 @@ exports_files(
         "//packages/pi-envoy:__pkg__",
         "//packages/pi-legion:__pkg__",
         "//plugins/pi-dispatch:__pkg__",
+        "//scripts:__pkg__",
     ],
 )
 
 exports_files(
     ["dispatch-time.ts"],
+    visibility = ["//scripts:__pkg__"],
+)
+
+exports_files(
+    [
+        "kind-broker.sh",
+        "kind-sandbox.sh",
+    ],
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -755,7 +1066,10 @@ exports_files(
 # keep
 exports_files(
     ["dispatch-log-line.ts"],
-    visibility = ["//packages/envoy-client:__pkg__"],
+    visibility = [
+        "//packages/envoy-client:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 # keep

@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import type { DisplayTree } from "../../api/types";
+import type { DisplayTree } from "@legion/contracts";
+import { storedReading } from "../decision-card/stored-reading";
 import { nameOf } from "../issue-page/projection-fixture";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { WHOLE_TEXT } from "./task-comments";
-import { firstWordedBlock, wordsOf } from "./tree-fragment";
+import { firstWordedBlock, linkedWordsOf, sameDisplayTree, wordsOf } from "./tree-fragment";
 
 function run(text: string, marks: readonly string[] = []): DisplayTree {
   return marks.length === 0
@@ -14,6 +15,38 @@ function run(text: string, marks: readonly string[] = []): DisplayTree {
 function holding(type: string, content: readonly DisplayTree[]): DisplayTree {
   return { content: [...content], type };
 }
+
+test("tree equality compares attribute shapes and values without depending on key order", () => {
+  const tree: DisplayTree = {
+    type: "doc",
+    content: [{ type: "paragraph", attrs: { align: "left", flags: [true, null] } }],
+  };
+  const reordered: DisplayTree = {
+    content: [{ attrs: { flags: [true, null], align: "left" }, type: "paragraph" }],
+    type: "doc",
+  };
+  expect(sameDisplayTree(tree, reordered)).toBe(true);
+  expect(
+    sameDisplayTree(tree, {
+      type: "doc",
+      content: [{ type: "paragraph", attrs: { align: "left", flags: [true, false] } }],
+    })
+  ).toBe(false);
+  expect(
+    sameDisplayTree(tree, {
+      type: "doc",
+      content: [{ type: "paragraph", attrs: { align: "left", flags: { 0: true, 1: null } } }],
+    })
+  ).toBe(false);
+  expect(
+    sameDisplayTree(tree, {
+      type: "doc",
+      content: [{ type: "paragraph", attrs: { align: "left", other: [true, null] } }],
+    })
+  ).toBe(false);
+  expect(sameDisplayTree(undefined, { type: "doc", content: [] })).toBe(false);
+  expect(sameDisplayTree({ type: "doc", content: [] }, { type: "doc" })).toBe(false);
+});
 
 test("the words of a reading hold no formatting symbol, and one space where two runs are apart", () => {
   const reading = holding("doc", [
@@ -93,4 +126,12 @@ test("a chip naming a block that opens with a list reads the first item alone", 
       ref: "dispatch://CORE-1/artifact/plan-md#b-t1",
     })
   ).toBe("Keep the old page");
+});
+
+test("a block's words hold no more than 500 characters of the address of each link without words", () => {
+  const address = `https://example.com/${"x".repeat(60_000)}`;
+  const reading = storedReading(`${"[ ][long] ".repeat(500)}end\n\n[long]: ${address}`);
+  const words = linkedWordsOf(reading);
+  expect(words.startsWith(`${address.slice(0, 500)} `) && words.endsWith("end")).toBe(true);
+  expect(words.length).toBeLessThan(500 * 510);
 });

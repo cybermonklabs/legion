@@ -1,6 +1,11 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
+exports_files(
+    ["golangci.go"],
+    visibility = ["//packages/envoy/loadtest:__pkg__"],
+)
+
 go_library(
     name = "tools",
     srcs = [
@@ -146,6 +151,7 @@ go_test(
         "QUALITY_NPM_CACHE": "$(rlocationpath @quality_npm_cache//:cache.tar)",
         "QUALITY_REQUIRE_TOOLS": "1",
     },  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["block-network"],  # keep
     target_compatible_with = ["@platforms//os:linux"],  # keep

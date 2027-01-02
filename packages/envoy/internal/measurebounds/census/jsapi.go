@@ -26,7 +26,7 @@ type programModule struct {
 }
 
 var programModules = []programModule{
-	{"packages/envoy", "github.com/sjawhar/envoy", []string{"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver"}},
+	{"packages/envoy", "github.com/sjawhar/envoy", []string{"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver", "./cmd/role-service"}},
 	{"packages/daemon", "github.com/sjawhar/legion/daemon", []string{"./cmd/legion", "./cmd/legiond"}},
 }
 
@@ -48,6 +48,14 @@ var jsapiLeftOut = []string{
 	keyOf(natsModule+"/jetstream", "Consumer", "Consume"),
 	keyOf(natsModule+"/jetstream", "MessagesContext", "Next"),
 	keyOf(natsModule, "Subscription", "Unsubscribe"),
+}
+
+var forwarders = []helper{
+	{pkg: busPackage, name: "readStreamServed"},
+	{pkg: busPackage, name: "updateStreamAllowingBatches"},
+	{pkg: busPackage, recv: "KeyReader", name: "Get"},
+	{pkg: busPackage, recv: "KeyValue", name: "leaderMessage"},
+	{pkg: "github.com/sjawhar/envoy/internal/dispatch/redeliver", recv: "bucket", name: "Get"},
 }
 
 const eventlinePackage = "github.com/sjawhar/envoy/eventline"
@@ -380,7 +388,7 @@ func (m *moduleCalls) read(c *census, checked *checked, keep bool) {
 				function = declName(decl)
 				if fn, ok := checked.info.Defs[decl.Name].(*types.Func); ok {
 					key = funcKey(fn)
-					if own = helperOf(fn) != nil || isWrapperMethod(fn); own {
+					if own = carriesRequest(fn); own {
 						m.helpers[key] = true
 					}
 					helperBody = isLineHelper(fn)
@@ -416,7 +424,7 @@ func (m *moduleCalls) read(c *census, checked *checked, keep bool) {
 							break
 						}
 						m.noteAnonymous(fn)
-						if called[node] || isNats(fn) || helperOf(fn) != nil || isWrapperMethod(fn) || m.isInterfaceMethod(fn) {
+						if called[node] || isNats(fn) || carriesRequest(fn) || m.isInterfaceMethod(fn) {
 							m.joins[key] = append(m.joins[key], funcKey(fn))
 						}
 					}
@@ -457,7 +465,7 @@ func (m *moduleCalls) read(c *census, checked *checked, keep bool) {
 					if own || !ok {
 						break
 					}
-					s := candidate{pos: node.Pos(), pkg: path, function: function, key: funcKey(fn), helper: helperOf(fn) != nil || isWrapperMethod(fn), iface: m.isInterfaceMethod(fn), raw: raw[node]}
+					s := candidate{pos: node.Pos(), pkg: path, function: function, key: funcKey(fn), helper: carriesRequest(fn), iface: m.isInterfaceMethod(fn), raw: raw[node]}
 					if !isNats(fn) && !s.helper && !s.iface && !s.raw {
 						break
 					}
@@ -471,6 +479,10 @@ func (m *moduleCalls) read(c *census, checked *checked, keep bool) {
 			})
 		}
 	}
+}
+
+func carriesRequest(fn *types.Func) bool {
+	return helperOf(fn) != nil || isWrapperMethod(fn) || helperAmong(forwarders, fn) != nil
 }
 
 func (m *moduleCalls) reads(fn *types.Func) bool {

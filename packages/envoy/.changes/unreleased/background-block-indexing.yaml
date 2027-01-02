@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  Dispatch holds an issue's lock for less time while it indexes the blocks of a large document. It reads and compares the document first, and writes a large index in batches, so edits go on between them.
+
+  - A background pass writes the index of these versions, and starts as soon as the write commits:
+    - an edit that changes over 500 blocks and links, or any edit of a document of over 2,000 blocks whose index is already owed;
+    - an upload or a saved version that holds over 2,000 blocks, or that changes over 4,000 blocks and links.
+  - Until the pass is done, issue coverage, the issue's decisions, the answer to an approval request and the issue tree name the documents that are behind, in the optional field `index_owed`. An open issue page reads its coverage, results, references and decisions again when the pass is done.
+  - While the index is owed, a recorded pass counts for a check only where the words of the check did not change. Before this change, an upload of over 2,000 blocks could let an issue close on a pass that was recorded for earlier words.
+  - While the index is owed, a result recorded without a version, for a check whose words changed, returns `409 BLOCK_INDEX_OWED`. Before this change it was taken and never counted.
+  - While the index is owed and the server cannot read the document's newest version, a result for a check named by its block id alone returns `409 BLOCK_INDEX_OWED` with the references to use. Before this change it could go to another document's check of the same id.
+  - `GET /api/v2/issues/{key}/tree` returns `409 BLOCK_INDEX_OWED` for a `branch` at a block that the index does not hold, where it was 404. Once the pass is done, a block that no version holds is a 404 again.
+  - A list whose marker alone changed, such as `-` to `*`, keeps its index row. A list added above others used to write each of them again.
+  - A document write that names a block which an owed index may still hold returns `409 BLOCK_INDEX_OWED` with `Retry-After: 90`, where it was 30. A write that also holds a fault which no retry mends returns the fault.
+  - Two metrics count this: `envoy_dispatch_block_index_left_total`, each index left to the pass by what wrote the version, why and who, and `envoy_dispatch_block_index_owed_seconds`, how long each index was owed.
+time: 2026-12-29T01:40:00Z

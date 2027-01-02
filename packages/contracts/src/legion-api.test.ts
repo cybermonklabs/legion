@@ -20,6 +20,7 @@ import {
   LEGION_RELEASED_CLAIM_ENDS,
   LegionActivityRequest,
   LegionAgentActionResponse,
+  LegionCancelTurnResponse,
   LegionCapabilityReport,
   LegionCheckRescheduleResponse,
   LegionClaimRequest,
@@ -41,6 +42,7 @@ import {
   LegionEscalateRequest,
   LegionFreshSessionResponse,
   LegionGateRegisterRequest,
+  LegionGoalStateResponse,
   LegionGrantRequest,
   LegionGrantResponse,
   LegionHandoffCompleteRequest,
@@ -52,6 +54,7 @@ import {
   LegionIntakeReplayRequest,
   LegionIntakeReplayResponse,
   LegionIssueRecordResponse,
+  LegionIssueRetryResponse,
   LegionObservedStateResponse,
   LegionOperatorClaimResponse,
   LegionOperatorClaimsResponse,
@@ -64,6 +67,7 @@ import {
   LegionPhaseBackwardRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
+  LegionPodDeleteResponse,
   LegionPodUpdateRequest,
   LegionPodUpdateResponse,
   LegionProjectP0BoundRequest,
@@ -75,7 +79,6 @@ import {
   LegionReadyForUpdateRequest,
   LegionReadyRequest,
   LegionRegisterResponse,
-  LegionRepositoryVisibilityResponse,
   LegionReviewSubmitResponse,
   LegionRootCloseRequest,
   LegionSessionActivity,
@@ -187,6 +190,48 @@ const stateEventsGolden = z.strictObject({
     .min(1),
 });
 
+const stateProjectionHistoryRow = z.strictObject({
+  commit: z.number().int().nonnegative(),
+  issue: z.string(),
+  at: LegionInstant,
+});
+
+const stateProjectionGolden = z.strictObject({
+  initial: z.strictObject({ at: LegionInstant, state: LegionObservedStateResponse }),
+  commits: z
+    .array(
+      z.strictObject({
+        name: z.string().min(1),
+        at: LegionInstant,
+        messages: z.array(EnvelopeSchema).min(1),
+        state: LegionObservedStateResponse,
+      })
+    )
+    .min(1),
+  final: LegionObservedStateResponse,
+  history: z
+    .array(
+      z.union([
+        stateProjectionHistoryRow.extend({
+          field: z.literal("admission"),
+          value: LegionObservedStateResponse.shape.admission,
+        }),
+        stateProjectionHistoryRow.extend({
+          field: z.literal("settings"),
+          value: LegionObservedStateResponse.shape.settings,
+        }),
+        stateProjectionHistoryRow.extend({
+          field: z
+            .string()
+            .min(1)
+            .refine((field) => field !== "admission" && field !== "settings"),
+          value: legionStateMessage.shape.events.element.options[0].shape.changes.element.shape.new,
+        }),
+      ])
+    )
+    .min(1),
+});
+
 const nonEmptyAt152 = z.string().min(1);
 const timestampAt152 = z.iso.datetime({ offset: true });
 const cacheViewAt152 = z.object({
@@ -240,6 +285,7 @@ const schemas: Record<string, z.ZodType> = {
   "state-last-pause.json": LegionStateResponse,
   "state-controller-claim.json": LegionStateResponse,
   "state-events.json": stateEventsGolden,
+  "state-projection.json": stateProjectionGolden,
   "state-narrowed-repositories.json": stateWithRepositoriesAt152,
   "issue-record.json": LegionIssueRecordResponse,
   "issue-task-record.json": LegionIssueRecordResponse,
@@ -265,7 +311,6 @@ const schemas: Record<string, z.ZodType> = {
   "claim-task.json": LegionClaimTaskResponse,
   "wait.json": LegionWaitResponse,
   "wait-news.json": LegionWaitNewsResponse,
-  "repository-visibility.json": LegionRepositoryVisibilityResponse,
   "register-controller.json": LegionControllerRegisterResponse,
   "controller-notice.json": LegionControllerNoticeResponse,
   "controller-secret.json": LegionControllerSecretResponse,
@@ -288,7 +333,6 @@ const schemas: Record<string, z.ZodType> = {
   "agent-stop.json": LegionAgentActionResponse,
   "agent-retry.json": LegionAgentActionResponse,
   "issue-pod-update.json": LegionPodUpdateResponse,
-  "gate-register.json": LegionEmptyResponse,
   "phase-backward.json": LegionEmptyResponse,
   "signoff.json": LegionEmptyResponse,
   "root-close.json": LegionEmptyResponse,
@@ -476,6 +520,34 @@ test("a served issue whose starts are bare roles still parses", () => {
   ]);
 });
 
+test("the goal read's state schema reads each issue's tree, goal, plan, no-plan mark and task fields as the state schema does", () => {
+  const defined = (value: Readonly<Record<string, unknown>>) =>
+    Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined));
+  let inTurn = 0;
+  for (const name of ["state.json", "state-paused.json", "state-tasks.json"]) {
+    const file = fixture(name);
+    const full = LegionStateResponse.parse(file);
+    const narrow = LegionGoalStateResponse.parse(file);
+    expect(Object.keys(narrow.issues), name).toEqual(Object.keys(full.issues));
+    for (const [key, issue] of Object.entries(full.issues)) {
+      const { tree, goal, plan, noPlanSelected } = issue;
+      const tasks = issue.tasks?.map(({ id, state, workerInTurn, lastMovedAt }) =>
+        defined({ id, state, workerInTurn, lastMovedAt })
+      );
+      expect(narrow.issues[key], `${name} ${key}`).toEqual(
+        defined({ tree, goal, plan, noPlanSelected, tasks })
+      );
+      inTurn += (issue.tasks ?? []).filter((task) => task.workerInTurn !== undefined).length;
+    }
+  }
+  expect(inTurn, "no fixture task carries workerInTurn, so this test reads none").toBeGreaterThan(
+    0
+  );
+  // The plain state never carries the goal view's mark, so the goal read schema is shown to keep it.
+  const marked = { issues: { "LEGION-209": { tree: "LEGION-208", noPlanSelected: true } } };
+  expect(LegionGoalStateResponse.parse(marked)).toEqual(marked);
+});
+
 test("every message of a Go-written run parses to a value equal to its payload, and every state to the state", () => {
   let messages = 0;
   for (const [name, schema] of Object.entries(messageSchemas)) {
@@ -539,6 +611,9 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "empty-object": [LegionEmptyResponse],
   "fresh-session": [LegionFreshSessionResponse],
   compact: [LegionCompactResponse],
+  "cancel-turn": [LegionCancelTurnResponse],
+  "issue-retry": [LegionIssueRetryResponse],
+  "pod-delete": [LegionPodDeleteResponse],
   "turn-outcome": [LegionTurnOutcomeResponse],
   refusal: [LegionErrorResponse, LegionPauseFailureResponse],
   "project-pause": [LegionProjectPauseResponse],
@@ -596,6 +671,7 @@ const CENSUS_LEAF_KINDS: Record<string, true> = {
   boolean: true,
   enum: true,
   literal: true,
+  never: true,
   number: true,
   string: true,
   unknown: true,
@@ -852,8 +928,12 @@ test("the build's table serves no answer on a route an entry removed", () => {
 
 test("the pod release routes and records are retired without losing their contract history", () => {
   const build = daemonApiRecords(fixtureDir);
-  const added = build.entries.find((entry) => entry.name.endsWith("_workspace-release-confirmation"));
-  const retired = build.entries.find((entry) => entry.name.endsWith("_round-and-close-read-nothing"));
+  const added = build.entries.find((entry) =>
+    entry.name.endsWith("_workspace-release-confirmation")
+  );
+  const retired = build.entries.find((entry) =>
+    entry.name.endsWith("_round-and-close-read-nothing")
+  );
   if (added === undefined || retired === undefined) {
     throw new Error("the daemon contract history must contain the consent and removal entries");
   }
@@ -1799,7 +1879,11 @@ const CLOSE_WAIT = {
     { repo: "acme/gadgets", number: 8, hold: "open", since: "2026-12-05T09:00:00Z" },
   ],
   inFlight: [
-    { task: "default", head: "8f0ecfb8a1ee42b3e6378561532842befd2946a3", since: "2026-12-25T17:20:08Z" },
+    {
+      task: "default",
+      head: "8f0ecfb8a1ee42b3e6378561532842befd2946a3",
+      since: "2026-12-25T17:20:08Z",
+    },
   ],
   nextChanges: 1,
   unapproved: { checks: ["c-removed"], since: "2026-11-27T06:00:00Z" },
@@ -1952,27 +2036,12 @@ test("what a claim owes may name its work by a workId, and only owed work carrie
 test("the state goldens carry the pause that stands and the last pause, and both keys may be absent", () => {
   const paused = LegionStateResponse.parse(fixture("state-paused.json"));
   const asked = "2126-09-22T09:18:00Z";
-  const stop = (issue: string, role: "architect" | "implementer" | "reviewer") => ({
-    claim: `legion-legion-${issue.toLowerCase()}-${role}`,
-    issue,
-    role,
-    askedAt: asked,
-  });
   expect(paused.paused).toEqual({
     id: 1,
     since: asked,
     by: { kind: "controller", session: "ses_controller" },
     reason: "the model provider is refusing every turn",
-    waitsOn: [
-      stop("LEGION-207", "implementer"),
-      stop("LEGION-208", "architect"),
-      stop("LEGION-208", "implementer"),
-      stop("LEGION-218", "implementer"),
-      stop("LEGION-218", "reviewer"),
-      stop("LEGION-219", "implementer"),
-      stop("LEGION-219", "reviewer"),
-      stop("LEGION-220", "implementer"),
-    ],
+    waitsOn: [],
     held: [
       {
         id: 4,
@@ -2361,6 +2430,32 @@ test("a state message carries a change, an admission block and a boot", () => {
     const alone = { ...message, firstSeq: event.seq, seq: event.seq, events: [event] };
     expect(legionStateMessage.safeParse(alone).error?.issues ?? [], event.kind).toEqual([]);
     expect<unknown>(legionStateMessage.parse(alone)).toEqual(alone);
+  }
+});
+
+test("an admission event names no issue, and drops a member it does not name", () => {
+  const { admission } = fixture("state.json") as { admission: unknown };
+  const admissionMessage = (event: Record<string, unknown>) => ({
+    ...stateMessage(),
+    firstSeq: 42,
+    seq: 42,
+    events: [event],
+  });
+  const event = { seq: 42, kind: "admission", admission };
+  const accepted = admissionMessage(event);
+  expect(legionStateMessage.safeParse(accepted).error?.issues ?? []).toEqual([]);
+  expect<unknown>(legionStateMessage.parse(accepted)).toEqual(accepted);
+
+  const later = legionStateMessage.safeParse(admissionMessage({ ...event, laterMember: 1 }));
+  expect(later.error?.issues ?? []).toEqual([]);
+  expect<unknown>(later.data).toEqual(accepted);
+
+  for (const issue of ["INFRA", "INFRA-12", "", null]) {
+    const refused = legionStateMessage.safeParse(admissionMessage({ ...event, issue }));
+    expect(
+      refused.error?.issues.map(({ code, path }) => ({ code, path })),
+      JSON.stringify(issue)
+    ).toEqual([{ code: "invalid_type", path: ["events", 0, "issue"] }]);
   }
 });
 

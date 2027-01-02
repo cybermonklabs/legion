@@ -36,6 +36,8 @@ func (r *Runtime) join(loc runtime.Locator) {
 func (r *Runtime) launcherReported(token claim.Token) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	close(r.launcherChanged)
+	r.launcherChanged = make(chan struct{})
 	if r.observer != nil {
 		r.observer.mark(token)
 	}

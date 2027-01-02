@@ -14,7 +14,7 @@ import {
   dashboardOrigin,
   unfollowAsk,
 } from "./api";
-import { openAskRecipients } from "./ask-card";
+import { shownCardRecipients } from "./ask-card";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue, marginShell, openDetails } from "./issue-page";
 import { historyEntries } from "./issue-page-m";
@@ -41,7 +41,7 @@ const REQUESTED = "Unsubscribe requested";
 const REQUESTED_LINE = "Unsubscribe requested for Worker (e2e)";
 const REPORTED_LINE = "Unsubscribed Worker (e2e)";
 const NOTE =
-  "Unsubscribe requested. No released agent program can confirm this yet, so it stays here even after the agent has stopped listening. If messages from here still reach the agent, tell it to unsubscribe. If the agent never comes back, you need do nothing.";
+  "Unsubscribe requested: the agent's program has not confirmed it yet. If this stays, restart the agent with an up-to-date plugin. A plugin that can confirm requests acts on yours when it starts. If it still stays, ask the agent. If the agent never comes back, you need do nothing.";
 const LOST = "Your unsubscribe request may have been saved.";
 const NOT_TAKEN = "Could not request the unsubscribe.";
 const SAME_KEY =
@@ -154,7 +154,7 @@ async function openDocument(page: Page, { at }: Subscription): Promise<View> {
 }
 
 const openQuestionPanel = (page: Page, { askId }: Subscription) =>
-  openAskRecipients(page.getByTestId(`ask-${askId}`));
+  shownCardRecipients(page.getByTestId(`ask-${askId}`));
 
 async function openQuestion(page: Page, seeded: Subscription): Promise<View> {
   await page.goto(seeded.at);
@@ -661,16 +661,21 @@ for (const { drawn, place } of [
   });
 }
 
-// SLOW(>=2s): a question's page load, and a dialog read before and after another person's request.
-test("the dialog that unfollows an agent with an open request says that answers can still reach it", async ({
-  browser,
-}) => {
+async function seedFollowedQuestion(): Promise<QuestionSubscription> {
   const seeded = await seedQuestion();
   await createComment(
     seeded.owner.key,
     { ask_id: seeded.askId, body: "The tests are green." },
     { actor: { id: WORKER.session_id, kind: "session" }, as: "agent" }
   );
+  return seeded;
+}
+
+// SLOW(>=2s): a question's page load, and a dialog read before and after another person's request.
+test("the dialog that unfollows an agent with an open request says that answers can still reach it", async ({
+  browser,
+}) => {
+  const seeded = await seedFollowedQuestion();
   await withAlice(browser, async (page) => {
     const { list } = await openQuestion(page, seeded);
     const unfollow = workerIn(list).getByRole("button", { exact: true, name: "Unfollow" });
@@ -686,10 +691,87 @@ test("the dialog that unfollows an agent with an open request says that answers 
   });
 });
 
-const UNFOLLOW_LOST =
-  "Dispatch has not confirmed the unfollow: it may have been made. A Retry sends the same change again, which is the same however often it is made.";
+test("the dialog that unfollows an agent with a wider subscription too says that answers still reach it, before a request, during it and after its report", async ({
+  browser,
+}) => {
+  const seeded = await seedFollowedQuestion();
+  const everyIssue = "notifications.dispatch.issue.CORE.>";
+  const both = [{ session_id: WORKER.session_id, topics: [seeded.topic, everyIssue] }];
+  await withAlice(browser, async (page) => {
+    const expectStillReached = async (): Promise<void> => {
+      const { list } = await openQuestion(page, seeded);
+      await workerIn(list).getByRole("button", { exact: true, name: "Unfollow" }).click();
+      await expect(
+        page.getByRole("dialog", { exact: true, name: "Unfollow" }).locator("p")
+      ).toHaveText(
+        "Unfollow Worker (e2e) from this ask? Its answer and replies still reach them through a subscription that also covers other issues and documents. They will be told."
+      );
+    };
+    await setInterests(both);
+    await expectStillReached();
 
-for (const ending of ["its repeat is refused", "the reader stops it"] as const) {
+    await requestElsewhere(seeded.owner, WORKER.session_id);
+    await setInterests(both);
+    await expectStillReached();
+
+    await reportUnsubscribeRequest(WORKER.session_id);
+    await setInterests([{ session_id: WORKER.session_id, topics: [everyIssue] }]);
+    await expectStillReached();
+  });
+});
+
+// SLOW(>=2s): the page tries a failed read three times, half a second apart, before it says so.
+test("the dialog that unfollows an agent says that answers may still reach it until the page has read who is subscribed", async ({
+  browser,
+}) => {
+  const seeded = await seedFollowedQuestion();
+  await withAlice(browser, async (page) => {
+    const held = Promise.withResolvers<void>();
+    let failing = true;
+    let heldReads = 0;
+    await page.route(
+      (url) => url.pathname.endsWith(`/issues/${seeded.owner.key}/subscribers`),
+      async (route) => {
+        if (failing) {
+          return route.fulfill({
+            json: { code: "ENVOY_UNAVAILABLE", error: "Envoy listener unreachable" },
+            status: 503,
+          });
+        }
+        heldReads += 1;
+        await held.promise;
+        return route.fallback();
+      }
+    );
+    const { list } = await openQuestion(page, seeded);
+    const dialog = page.getByRole("dialog", { exact: true, name: "Unfollow" });
+    const openDialog = () =>
+      workerIn(list).getByRole("button", { exact: true, name: "Unfollow" }).click();
+    const unread =
+      "Unfollow Worker (e2e) from this ask? Its answer and replies may still reach them: this page has not read who is subscribed. They will be told.";
+    await expect(list.getByRole("alert")).toContainText("Subscribers unavailable");
+    await openDialog();
+    await expect(dialog.locator("p")).toHaveText(unread);
+    await dialog.getByRole("button", { exact: true, name: "Cancel" }).click();
+
+    failing = false;
+    await list.getByRole("button", { exact: true, name: "Retry" }).click();
+    await expect.poll(() => heldReads, "the page reads the list again").toBe(1);
+    await openDialog();
+    await expect(dialog.locator("p")).toHaveText(unread);
+
+    held.resolve();
+    await expect(dialog.locator("p")).toHaveText(
+      "Unfollow Worker (e2e) from this ask? Its answer and replies still reach them through the issue subscription. They will be told."
+    );
+  });
+});
+
+for (const { ending, says } of [
+  { ending: "its repeat is refused", says: ` Dispatch's last answer: "refused".` },
+  { ending: "the reader stops it", says: "" },
+] as const) {
+  const lost = `Dispatch has not confirmed the unfollow: it may have been made.${says} A Retry sends the same change again, which is the same however often it is made.`;
   // SLOW(>=2s): a page loads twice, and it waits before it repeats a send that got no answer.
   test(`an unfollow of a question's one follower that got no answer says that it may have been made once ${ending}, also after a reload, until its Retry`, async ({
     browser,
@@ -725,11 +807,11 @@ for (const ending of ["its repeat is refused", "the reader stops it"] as const) 
         await pendingWrites(page).getByRole("button", { exact: true, name: "Stop trying" }).click();
         list = await openQuestionPanel(page, seeded);
       }
-      await expect(list.getByRole("alert")).toContainText(UNFOLLOW_LOST);
+      await expect(list.getByRole("alert")).toContainText(lost);
       await expect(list.getByRole("button", { exact: true, name: "Unfollow" })).toHaveCount(0);
 
       ({ list } = await openQuestion(page, seeded));
-      await expect(list.getByRole("alert")).toContainText(UNFOLLOW_LOST);
+      await expect(list.getByRole("alert")).toContainText(lost);
       await expect(pendingWrites(page).getByRole("listitem")).toHaveCount(1);
 
       await page.unrouteAll({ behavior: "ignoreErrors" });

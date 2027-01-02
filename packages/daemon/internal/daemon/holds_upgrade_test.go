@@ -157,7 +157,7 @@ func heldEntryWithPhasesRow(t *testing.T, completed bool) {
 	const work = "Implement the revised behavior."
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
-	pool, records := st.Pool(), record.NewStore()
+	pool := st.Pool()
 	token := mustClaimToken(t, key, role)
 	now := time.Now().UTC()
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
@@ -187,8 +187,8 @@ func heldEntryWithPhasesRow(t *testing.T, completed bool) {
 		}
 		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: task,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: "in_progress", HandedOver: true}
-		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Implementing}); err != nil {
+			Status: "in_progress", HandedOver: true, Phase: phase.Implementing}
+		if err := putHeldPredecessorIssue(ctx, tx, issue); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason=''
@@ -323,7 +323,7 @@ func stoppedTaskCopy(t *testing.T, heldFrom phase.Phase, reason string, bAtStep 
 	const generation, entry = 1, 2
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
-	pool, records := st.Pool(), record.NewStore()
+	pool := st.Pool()
 	implementer := mustClaimToken(t, key, claim.RoleImplementer)
 	tester := mustClaimToken(t, key, claim.RoleTester)
 	now := time.Now().UTC()
@@ -354,8 +354,8 @@ func stoppedTaskCopy(t *testing.T, heldFrom phase.Phase, reason string, bAtStep 
 		}
 		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two tasks",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: "in_progress", HandedOver: true}
-		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Implementing}); err != nil {
+			Status: "in_progress", HandedOver: true, Phase: phase.Implementing}
+		if err := putHeldPredecessorIssue(ctx, tx, issue); err != nil {
 			return err
 		}
 		if err := putLegacyStepRun(ctx, tx, version, aBranch, legacyStepRun{
@@ -454,7 +454,7 @@ func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 	const generation = 1
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
-	pool, records := st.Pool(), record.NewStore()
+	pool := st.Pool()
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
 		ArtifactID: "two-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 	tasks := []record.PlanTask{
@@ -478,8 +478,8 @@ func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 		}
 		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two tasks",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: "in_progress", HandedOver: true, OwnState: record.IssueAdmitted}
-		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Admitted}); err != nil {
+			Status: "in_progress", HandedOver: true, OwnState: record.IssueAdmitted, Phase: phase.Admitted}
+		if err := putHeldPredecessorIssue(ctx, tx, issue); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `update plan_tasks set state='stopped', stopped_reason='the owner stopped task a', hold_origin_unknown=$3
@@ -532,7 +532,8 @@ func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
 func heldUpgradeStartSnapshot(t *testing.T, pool *store.Pool, id int64) string {
 	t.Helper()
 	var snapshot string
-	if err := pool.QueryRow(t.Context(), `select (jsonb_build_object('refusals', 0, 'send_fault', null) || (to_jsonb(o) - 'write_mark'))::text from outbox o where id=$1`, id).Scan(&snapshot); err != nil {
+	if err := pool.QueryRow(t.Context(), `select (jsonb_build_object('refusals', 0, 'send_fault', null, 'first_reading', null, 'task_check_failure', null, 'first_attempt_at', null) ||
+		(to_jsonb(o) - 'write_mark'))::text from outbox o where id=$1`, id).Scan(&snapshot); err != nil {
 		t.Fatalf("read start %d: %v", id, err)
 	}
 	return snapshot
@@ -604,7 +605,7 @@ func unenteredHeldStep(t *testing.T, place int, at phase.Phase, role claim.Role)
 	const generation = 1
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
-	pool, records := st.Pool(), record.NewStore()
+	pool := st.Pool()
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
 		ArtifactID: "one-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 	tasks := []record.PlanTask{{Issue: key, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Make the change.",
@@ -620,8 +621,8 @@ func unenteredHeldStep(t *testing.T, place int, at phase.Phase, role claim.Role)
 		}
 		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "one task",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: status, DispatchStatus: status, HandedOver: true, OwnState: record.IssueAdmitted}
-		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Admitted}); err != nil {
+			Status: status, DispatchStatus: status, HandedOver: true, OwnState: record.IssueAdmitted, Phase: phase.Admitted}
+		if err := putHeldPredecessorIssue(ctx, tx, issue); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason=''
@@ -656,14 +657,25 @@ func unenteredHeldStep(t *testing.T, place int, at phase.Phase, role claim.Role)
 	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
 		t.Fatalf("the migration queued %d starts for %s; want the step's start held for its agent", len(starts), key)
 	}
-	bootAndHandOnAgents(t, pool, key, time.Now().UTC())
-	starts := entryStartRows(t, pool, key)
-	if len(starts) != 1 {
-		t.Fatalf("after the migration, the boot and the hand-on of its free agent, %s has %d ordinary queued starts; want one start of the %s's step %d",
-			key, len(starts), role, place)
+	standing := func() string {
+		t.Helper()
+		var row string
+		if err := pool.QueryRow(ctx, `select row(t.state, t.running_kind, t.step_wait, t.step_wait_since, t.agent_wait_effect, i.phase)::text
+			from plan_tasks t join issues i on (i.key, i.generation) = (t.issue, t.generation)
+			where t.issue=$1 and t.task=$2`, key, task).Scan(&row); err != nil {
+			t.Fatalf("read where task %s of %s stands: %v", task, key, err)
+		}
+		return row
 	}
-	if start := starts[0].request; start.Role != role || start.PlanTask != task || start.Phase != at || start.Entry < 1 {
-		t.Fatalf("the queued start is %+v; want the %s's fresh start of step %d of task %s at an entry of its own", start, role, place, task)
+	requireStagedTaskImport(t, pool, key)
+	migrated := standing()
+	bootAndHandOnAgents(t, pool, key, time.Now().UTC())
+	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
+		t.Fatalf("after the migration, the boot and the hand-on of its free agent, %s has %d ordinary queued starts, the first %+v; want no start of the %s's step %d: Dispatch starts the agents of an issue its import holds",
+			key, len(starts), starts[0].request, role, place)
+	}
+	if got := standing(); got != migrated {
+		t.Fatalf("the boot and the hand-on moved task %s of %s from %s to %s; want it where the migration left it", task, key, migrated, got)
 	}
 }
 
@@ -674,7 +686,7 @@ func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t
 	const work = "Test the change."
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
-	pool, records := st.Pool(), record.NewStore()
+	pool := st.Pool()
 	token := mustClaimToken(t, key, role)
 	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
 		ArtifactID: "one-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
@@ -689,8 +701,8 @@ func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "a held agent wait",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
-			Status: status, DispatchStatus: status, HandedOver: true, OwnState: record.IssueAdmitted}
-		if err := records.PutStanding(ctx, tx, issue, record.PhaseCopy{Phase: phase.Admitted}); err != nil {
+			Status: status, DispatchStatus: status, HandedOver: true, OwnState: record.IssueAdmitted, Phase: phase.Admitted}
+		if err := putHeldPredecessorIssue(ctx, tx, issue); err != nil {
 			return err
 		}
 		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
@@ -762,14 +774,15 @@ func TestAHeldAgentWaitAfterACompletedVisitGetsItsHeldStartThroughTheMigration(t
 	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
 		t.Fatalf("after the migration, %s has %d ordinary queued starts; want none before its agent is handed on", key, len(starts))
 	}
+	requireImportKeepsAgentWait(t, pool, key, task, subject, episode)
 	bootAndHandOnAgents(t, pool, key, time.Now().UTC())
-	starts := entryStartRows(t, pool, key)
-	if len(starts) != 1 {
-		t.Fatalf("after the boot and the hand-on of its free agent, %s has %d ordinary queued starts; want one start of the %s's step %d",
-			key, len(starts), role, place)
+	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
+		t.Fatalf("after the boot and the hand-on of its free agent, %s has %d ordinary queued starts, the first %+v; want no start of the %s's step %d: Dispatch starts the agents of an issue its import holds",
+			key, len(starts), starts[0].request, role, place)
 	}
-	if start := starts[0].request; start.Role != role || start.PlanTask != task || start.Phase != phase.Testing || start.Entry < 1 {
-		t.Fatalf("the queued start is %+v; want the %s's start of step %d of task %s", start, role, place, task)
+	if after, afterWait, afterEffect, afterEpisode, _, _ := read(); after != "running" || afterWait != "agent" || afterEffect != effect || afterEpisode != episode {
+		t.Fatalf("after the boot and the hand-on, task %s is %s waiting for %q with mark %d on episode %d; want it running on the captured wait for its agent, mark %d on episode %d",
+			task, after, afterWait, afterEffect, afterEpisode, effect, episode)
 	}
 }
 
@@ -830,5 +843,27 @@ func heldEntryOfNextChange(t *testing.T, next bool) {
 	want := record.StartAt{Bookmark: claim.IssueBranch(key), Base: base}
 	if start.StartAt == nil || *start.StartAt != want {
 		t.Fatalf("after the migration, the resend of %s on its next change names the start %+v; want %+v", key, start.StartAt, want)
+	}
+}
+
+func requireStagedTaskImport(t *testing.T, pool *store.Pool, issue string) {
+	t.Helper()
+	var staged int
+	if err := pool.QueryRow(t.Context(), `select count(*) from task_workflow_imports m
+		join issues i on (i.key, i.project) = (m.issue, m.project) where m.issue = $1`, issue).Scan(&staged); err != nil || staged != 1 {
+		t.Fatalf("%s has %d task workflow imports in its own project (%v), want the one the upgrade stages", issue, staged, err)
+	}
+}
+
+func requireImportKeepsAgentWait(t *testing.T, pool *store.Pool, issue, task, subject string, episode int64) {
+	t.Helper()
+	requireStagedTaskImport(t, pool, issue)
+	var keptWait, keptStart bool
+	if err := pool.QueryRow(t.Context(), `select
+		coalesce(bool_or(m.legacy->'tasks' @> jsonb_build_array(jsonb_build_object('task', $2::text, 'step_wait', 'agent', 'agent_wait_effect', $4::bigint))), false),
+		coalesce(bool_or(m.legacy->'live_obligations' @> jsonb_build_array(jsonb_build_object('kind', 'start', 'subject', $3::text, 'episode', $4::bigint))), false)
+		from task_workflow_imports m join issues i on (i.key, i.project) = (m.issue, m.project) where m.issue = $1`,
+		issue, task, subject, episode).Scan(&keptWait, &keptStart); err != nil || !keptWait || !keptStart {
+		t.Fatalf("the import of %s captured %s's agent wait %t and its start %s at episode %d %t (%v), want both", issue, task, keptWait, subject, episode, keptStart, err)
 	}
 }

@@ -200,12 +200,23 @@
       "type": "string"
     },
     "state": {
+      "enum": [
+        "open",
+        "answered",
+        "resolved"
+      ],
       "type": "string"
     },
     "thread": {
       "$ref": "#/components/schemas/AskThread"
     },
     "urgency": {
+      "enum": [
+        "low",
+        "med",
+        "high",
+        "blocking"
+      ],
       "type": "string"
     },
     "waiting_on": {
@@ -222,10 +233,6 @@
     "block_id",
     "author",
     "kind",
-    "question",
-    "options",
-    "multiple",
-    "urgency",
     "anchor",
     "state",
     "answer",

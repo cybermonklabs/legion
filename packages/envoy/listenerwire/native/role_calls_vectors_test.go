@@ -4,6 +4,7 @@ package native_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -163,7 +164,18 @@ func plainHolders(a native.RoleHoldersAnswer) map[string]any {
 		holder["session"], holder["client_instance_id"] = h.Session, h.ClientInstanceID
 		holders = append(holders, holder)
 	}
+	group := func(g native.RoleGroupState) map[string]any {
+		return map[string]any{"side": g.Side, "number": g.Number}
+	}
 	fields["next"], fields["listener_serves_all"], fields["holders"] = orNull(a.Next), a.ListenerServesAll, holders
+	fields["groups"] = map[string]any{"small": group(a.Small), "rest": group(a.Rest)}
+	if a.Unreadable != nil {
+		unreadable := []map[string]any{}
+		for _, role := range a.Unreadable {
+			unreadable = append(unreadable, map[string]any{"project": role.Project, "role": role.Role})
+		}
+		fields["unreadable"] = unreadable
+	}
 	return fields
 }
 
@@ -306,5 +318,23 @@ func TestARoleCallEncoderRefusesWhatItsDecoderRefuses(t *testing.T) {
 		if err == nil {
 			t.Errorf("%s was written", name)
 		}
+	}
+}
+
+func TestAPageOfHoldersNamesAtMost100UnreadableRoles(t *testing.T) {
+	t.Parallel()
+	roles := make([]native.RoleName, native.RoleHoldersMaxUnreadable+1)
+	for i := range roles {
+		roles[i] = native.RoleName{Project: "ACME", Role: fmt.Sprintf("role-%03d", i)}
+	}
+	page := func(unreadable []native.RoleName) native.RoleHoldersAnswer {
+		group := native.RoleGroupState{Side: native.RoleGroupSideService, Number: 9}
+		return native.RoleHoldersAnswer{Result: native.RoleHoldersResultPage, Small: group, Rest: group, Unreadable: unreadable}
+	}
+	if _, err := native.EncodeRoleHoldersAnswer(page(roles[1:])); err != nil {
+		t.Errorf("100 unreadable roles are refused: %v", err)
+	}
+	if _, err := native.EncodeRoleHoldersAnswer(page(roles)); err == nil || !strings.HasSuffix(err.Error(), "101 unreadable roles, more than 100") {
+		t.Errorf("101 unreadable roles are refused with %v", err)
 	}
 }

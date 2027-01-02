@@ -107,6 +107,10 @@ case $1 in
   *) echo "stand-in crane: $*" >&2; exit 64 ;;
 esac
 `,
+  go: `#!/bin/bash
+echo "stand-in go: $*" >&2
+exit 64
+`,
   bun: `#!/bin/bash
 set -u
 case "\${1:-} \${2:-}" in
@@ -392,26 +396,22 @@ describe.concurrent("release-smoke.sh", () => {
     rowLimit("short")
   );
 
-  test(
-    "the server has no test hooks and embeds by itself, whatever the caller's shell asks of the harness",
-    async () => {
-      const asked = await smoke([tag, row], {
-        shell: {
-          DISPATCH_E2E_EMBEDDER: "fake",
-          DISPATCH_E2E_IDENTITY: "iap",
-          DISPATCH_E2E_SIGNIN: "oidc",
-        },
-      });
-      expect(verdict(asked), asked.stderr).toMatchObject({ code: 0, result: "PASS" });
-      expect(asked.harness).toMatchObject({
-        DISPATCH_E2E_EMBEDDER: "1",
-        DISPATCH_E2E_NO_TEST_HOOKS: "1",
-      });
-      expect(asked.harness).not.toHaveProperty("DISPATCH_E2E_IDENTITY");
-      expect(asked.harness).not.toHaveProperty("DISPATCH_E2E_SIGNIN");
-    },
-    20_000
-  );
+  test("the server has no test hooks and embeds by itself, whatever the caller's shell asks of the harness", async () => {
+    const asked = await smoke([tag, row], {
+      shell: {
+        DISPATCH_E2E_EMBEDDER: "fake",
+        DISPATCH_E2E_IDENTITY: "iap",
+        DISPATCH_E2E_SIGNIN: "oidc",
+      },
+    });
+    expect(verdict(asked), asked.stderr).toMatchObject({ code: 0, result: "PASS" });
+    expect(asked.harness).toMatchObject({
+      DISPATCH_E2E_EMBEDDER: "1",
+      DISPATCH_E2E_NO_TEST_HOOKS: "1",
+    });
+    expect(asked.harness).not.toHaveProperty("DISPATCH_E2E_IDENTITY");
+    expect(asked.harness).not.toHaveProperty("DISPATCH_E2E_SIGNIN");
+  }, 20_000);
 
   test(
     "a release with no version tag wants the digest of its commit tag",
@@ -632,6 +632,36 @@ describe.concurrent("release-smoke.sh", () => {
     },
     rowLimit("short")
   );
+
+  test("with --earlier, a machine without Go is refused before any read, unless a bus is given", async () => {
+    const withoutGo = mkdtempSync(join(fixtures, "without-go-"));
+    for (const name of ["crane", "bun", "bunx"]) {
+      symlinkSync(join(bin, name), join(withoutGo, name));
+    }
+    const tools =
+      "awk bash cat cmp curl dirname git grep jq mkdir mktemp rm sha256sum tar timeout tr";
+    for (const name of tools.split(" ")) {
+      const found = Bun.which(name);
+      if (found === null) throw new Error(`this row needs ${name} on PATH`);
+      symlinkSync(found, join(withoutGo, name));
+    }
+    const refusal = "the command go is needed";
+    const args = [tag, earlierRow, "--earlier", earlier];
+    const refused = await smoke(args, { shell: { PATH: withoutGo } });
+    expect(refused).toMatchObject({
+      code: 2,
+      stdout: "",
+      stderr: expect.stringContaining(refusal),
+    });
+    const buses: Record<string, string>[] = [
+      { DISPATCH_E2E_BROKER_BIN_DIR: bin },
+      { DISPATCH_E2E_NATS_URLS: "nats://127.0.0.1:4222" },
+    ];
+    for (const bus of buses) {
+      const given = await smoke(args, { shell: { ...bus, PATH: withoutGo } });
+      expect(given.stderr).not.toContain(refusal);
+    }
+  }, 50_000);
 
   test(
     "a call without a row, or with a row that names no spec, is refused before any read",

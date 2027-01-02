@@ -547,7 +547,7 @@ func TestABackwardMoveAndASignOffOfAWaitingParentAreRefused(t *testing.T) {
 				}
 				return
 			}
-			for _, want := range []string{"Act on the children.", "register its plan with register_plan, then set it to todo in Dispatch.", architectAdvice,
+			for _, want := range []string{"Act on the children.", "register its plan, then add its own legion label and set it to todo in Dispatch.", architectAdvice,
 				"A child of another project is not yours to end:", "its own architect or a person moves it.", testChildCloseAdvice, testChildStatusDeliveryAdvice} {
 				if !strings.Contains(message, want) {
 					t.Errorf("the architect's refusal %q does not say %q", message, want)

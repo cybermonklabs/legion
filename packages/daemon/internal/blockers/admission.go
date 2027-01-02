@@ -25,11 +25,15 @@ type AdmissionJudgement struct {
 func JudgeAdmission(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
 	slots []record.Slot, cap int, now time.Time,
 ) (AdmissionJudgement, error) {
-	return JudgeAdmissionUnder(ctx, tx, store, project, steps, record.SlotRule{}, slots, cap, now)
+	return JudgeAdmissionUnder(ctx, tx, store, project, steps, record.SlotRule{}, slots, cap, now, nil)
 }
 
+// ChildWaits removes from the facts the waits on open children that admission does not judge, as
+// admit.Admission.SuppressImplicitChildWaits does. A nil ChildWaits keeps every wait the facts read.
+type ChildWaits func(context.Context, *record.LineFacts, []record.Issue)
+
 func JudgeAdmissionUnder(ctx context.Context, tx pgx.Tx, store record.Store, project string, steps []record.DesignStep,
-	rule record.SlotRule, slots []record.Slot, cap int, now time.Time,
+	rule record.SlotRule, slots []record.Slot, cap int, now time.Time, childWaits ChildWaits,
 ) (AdmissionJudgement, error) {
 	issues, err := store.LiveIssues(ctx, tx, project)
 	if err != nil {
@@ -39,8 +43,11 @@ func JudgeAdmissionUnder(ctx context.Context, tx pgx.Tx, store record.Store, pro
 	if err != nil {
 		return AdmissionJudgement{}, fmt.Errorf("judge the admission of %s: %w", project, err)
 	}
+	if childWaits != nil {
+		childWaits(ctx, &facts, issues)
+	}
 	own := record.OwnSlots(issues, slots)
-	rows, facts, line, dropped, err := JudgeLine(ctx, tx, store, project, issues, own, facts, nil, now)
+	rows, facts, line, dropped, err := judgeLine(ctx, tx, store, project, issues, own, facts, nil, now, nil, true)
 	if err != nil {
 		return AdmissionJudgement{}, fmt.Errorf("judge the admission of %s: %w", project, err)
 	}
@@ -78,10 +85,10 @@ func showStoppedQueue(ctx context.Context, tx pgx.Tx, store record.Store, projec
 	if err != nil {
 		return err
 	}
-	for _, key := range keys {
-		judged.Block.Waiting = append(judged.Block.Waiting, key)
-		if waits := Unfinished(rows, key); len(waits) > 0 {
-			judged.Block.Blocked = append(judged.Block.Blocked, record.BlockedIssue{Issue: key, BlockedBy: waits})
+	for _, issue := range stopped {
+		judged.Block.Waiting = append(judged.Block.Waiting, issue.Key)
+		if waits := shownLinks(rows, issue, judged.Facts); len(waits) > 0 {
+			judged.Block.Blocked = append(judged.Block.Blocked, record.BlockedIssue{Issue: issue.Key, BlockedBy: waits})
 		}
 	}
 	slices.SortFunc(judged.Block.Blocked, func(a, b record.BlockedIssue) int { return strings.Compare(a.Issue, b.Issue) })
@@ -107,7 +114,7 @@ func AdmissionOf(issues []record.Issue, slots []record.Slot, rows map[string]Row
 			Active:    active,
 			Waiting:   waiting,
 			Trees:     slices.Sorted(maps.Keys(live)),
-			Blocked:   Blocked(rows, issues, line, facts),
+			Blocked:   ShownBlocked(rows, issues, slots, line, facts),
 			Held:      record.HeldList(issues, slots, line, dropped, facts),
 			Rank:      admissionRank(facts, waiting),
 		},

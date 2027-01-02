@@ -7,6 +7,7 @@ import { until } from "@legion/test-fixtures/wait";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { NatsConnectionImpl } from "@nats-io/nats-core/internal";
 import { connect } from "@nats-io/transport-node";
+import { natsFailureReason } from "../errors";
 import {
   BROKER_REDIAL_CAP_MS,
   BROKER_REDIAL_FIRST_MS,
@@ -39,7 +40,9 @@ function handled(draw: () => number) {
   let session = "ses_a";
   let presented = true;
   let admissions: NatsAdmissions = { count: 0, dialedAt: undefined };
+  let listDiffers: string | undefined;
   const credential: RedialCredential = {
+    listDiffers: () => listDiffers,
     needsReconnect: () => !presented,
     tokenGeneration: () => generation,
     tokenSession: () => session,
@@ -59,6 +62,9 @@ function handled(draw: () => number) {
       generation = next;
       session = forSession;
       presented = false;
+    },
+    anotherList(differs: string | undefined) {
+      listDiffers = differs;
     },
     admit(dialedMs?: number) {
       admissions = {
@@ -120,6 +126,35 @@ describe("brokerRedialDelays", () => {
 
   test("and its highest at the highest draw", () => {
     expect(gaps(plannedDials(() => 1 - 1e-12, 6))).toEqual([4_000, 8_000, 16_000, 20_000, 20_000]);
+  });
+
+  test("a refusal for another list in the middle of a longer wait ends that wait 4 s after the last dial", () => {
+    const clock = handled(() => 1 - 1e-12);
+    for (const at of [0, 4_000, 12_000]) expect(clock.ask(at)).toBe(0);
+    clock.hold(2);
+    expect(clock.ask(15_000)).toBe(0);
+    clock.hold(undefined);
+    clock.anotherList("projects");
+    expect(clock.ask(15_030)).toBe(1_030);
+    expect(clock.ask(16_030)).toBe(2_030);
+    expect(clock.ask(18_900)).toBe(4_000);
+    for (const at of [19_000, 23_000, 27_000]) expect(clock.ask(at), `at ${at}`).toBe(0);
+    clock.anotherList(undefined);
+    expect(clock.ask(31_000)).toBe(0);
+    expect(clock.ask(35_000)).toBeGreaterThan(0);
+  });
+
+  test("while the token is of another list each wait is 4 s at most, and the next refusal for another cause waits longer again", () => {
+    const highest = () => 1 - 1e-12;
+    const clock = handled(highest);
+    for (const at of [0, 4_000, 12_000]) expect(clock.ask(at)).toBe(0);
+    clock.anotherList("");
+    expect(clock.ask(28_000)).toBe(0);
+    for (let at = 32_000; at < 72_000; at += 4_000) expect(clock.ask(at), `at ${at}`).toBe(0);
+    clock.anotherList(undefined);
+    expect(clock.ask(72_000)).toBe(0);
+    expect(clock.ask(76_000)).toBeGreaterThan(0);
+    expect(clock.ask(80_000)).toBe(0);
   });
 
   test("each wait reads a draw of its own, placed across its own range", () => {
@@ -245,6 +280,7 @@ const untraded = {
     tokenGeneration: () => 0,
     tokenSession: () => "ses_a",
     admissions: () => ({ count: 0, dialedAt: undefined }),
+    listDiffers: () => undefined,
   } as unknown as BrokerNatsCredential,
 } as const;
 
@@ -524,6 +560,7 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
     tokenGeneration: () => 0,
     tokenSession: () => "",
     admissions: () => ({ count: 0, dialedAt: undefined }),
+    listDiffers: () => undefined,
   };
   const switchingBlind = await dial("redial-switch-blind", (options) => ({
     ...options,
@@ -553,6 +590,7 @@ async function runOutage(fixture: OutageFixture, time: OutageClock): Promise<Out
         tokenGeneration: () => credential.tokenGeneration(),
         tokenSession: () => "",
         admissions: () => ({ count: 0, dialedAt: undefined }),
+        listDiffers: () => credential.listDiffers(),
       },
       highest,
       clock
@@ -756,53 +794,86 @@ describe("broker-token sessions a hub refuses three times each and then admits, 
 });
 
 describe("a broker-token session's first dials refused by its hub", () => {
-  test("drop the token at its second refusal and present the next one, once for the session across passes", async () => {
-    const hub = startAuthHub();
-    hub.refuseAndDrop();
-    const broker = stubBroker(600);
-    const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_first_dial");
-    await credential.ready();
-    const presenting = { kind: "broker", broker: credential } as const;
-    const pass = async (dials: number) => {
-      let began = 0;
-      const error = await connectNats(
-        (options) => {
-          began += 1;
-          return connect(options);
-        },
-        natsConnectionOptions({ servers: [hub.url], name: "first-dial", credential: presenting }),
-        { ...NATS_DIAL_PLAN, budgetMs: Number.POSITIVE_INFINITY },
-        {
-          credential: presenting,
-          random: () => 0,
-          delay: () => credential.ready(),
-          stopped: () => began >= dials,
-        }
-      ).then(
-        () => undefined,
-        (failed: unknown) => failed
-      );
-      const refused = error as { name?: unknown; message?: unknown } | undefined;
-      return [refused?.name, refused?.message];
-    };
-    try {
-      const first = await pass(5);
-      const second = await pass(3);
-      const trace = JSON.stringify(hub.answered);
-      expect(first, trace).toEqual(["AuthorizationError", "Authorization Violation"]);
-      expect(second, trace).toEqual(["AuthorizationError", "Authorization Violation"]);
-      expect(
-        hub.answered.map((one) => one.token),
-        trace
-      ).toEqual([1, 1, 2, 2, 2, 2, 2, 2]);
-      expect(broker.state.minted.length, trace).toBe(2);
-    } finally {
-      hub.stop();
-    }
-  }, 30_000);
+  for (const [token, pathProblem, listDiffers, said] of [
+    ["the token", "", "", "Authorization Violation"],
+    [
+      "the token of another list",
+      "another_list",
+      "projects access",
+      "Authorization Violation: another connection of this session holds another list of projects, which differs in: projects, access",
+    ],
+    [
+      "the token of another list, whose parts are not known",
+      "another_list",
+      "words\nof a newer broker",
+      "Authorization Violation: another connection of this session holds another list of projects",
+    ],
+  ] as const) {
+    test(`drop ${token} at its second refusal and present the next one, once for the session until the hub admits it`, async () => {
+      const hub = startAuthHub();
+      hub.refuseAndDrop();
+      const broker = stubBroker(600);
+      Object.assign(broker.state, { pathProblem, listDiffers });
+      const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_first_dial");
+      await credential.ready();
+      const presenting = { kind: "broker", broker: credential } as const;
+      const failures: unknown[] = [];
+      const pass = (dials: number) => {
+        let began = 0;
+        return connectNats(
+          (options) => {
+            began += 1;
+            return connect(options);
+          },
+          natsConnectionOptions({ servers: [hub.url], name: "first-dial", credential: presenting }),
+          { ...NATS_DIAL_PLAN, budgetMs: Number.POSITIVE_INFINITY },
+          {
+            credential: presenting,
+            random: () => 0,
+            delay: () => credential.ready(),
+            stopped: () => began >= dials,
+            onRetry: (error) => failures.push(error),
+          }
+        );
+      };
+      const refusedPass = async (dials: number) => {
+        const error = await pass(dials).then(
+          () => undefined,
+          (failed: unknown) => failed
+        );
+        failures.push(error);
+        const refused = error as { name?: unknown; message?: unknown } | undefined;
+        return [refused?.name, refused?.message];
+      };
+      let connection: NatsConnection | undefined;
+      try {
+        const first = await refusedPass(5);
+        const second = await refusedPass(3);
+        hub.admit();
+        connection = await pass(1);
+        const trace = JSON.stringify(hub.answered);
+        expect(first, trace).toEqual(["AuthorizationError", said]);
+        expect(second, trace).toEqual(["AuthorizationError", said]);
+        expect(
+          hub.answered.map((one) => one.token),
+          trace
+        ).toEqual([1, 1, 2, 2, 2, 2, 2, 2, 2]);
+        expect(broker.state.minted.length, trace).toBe(2);
+        expect(failures.map(natsFailureReason)).toEqual(Array.from({ length: 8 }, () => said));
+      } finally {
+        await connection?.close();
+        hub.stop();
+      }
+    });
+  }
 
-  async function roundsRefused(servers: readonly string[], rounds: number) {
+  async function roundsRefused(
+    servers: readonly string[],
+    rounds: number,
+    told: { pathProblem?: string; listDiffers?: string } = {}
+  ) {
     const broker = stubBroker(600);
+    Object.assign(broker.state, told);
     const credential = brokerNatsCredential(podEnvironment(broker.url), "ses_two_servers");
     await credential.ready();
     const presenting = { kind: "broker", broker: credential } as const;
@@ -849,6 +920,20 @@ describe("a broker-token session's first dials refused by its hub", () => {
       expect(run.dropped).toEqual([
         [2, expect.objectContaining({ message: "Authorization Violation" })],
       ]);
+    } finally {
+      hub.stop();
+    }
+  });
+
+  test("wait as after the first one each time, while the token is of another list", async () => {
+    const hub = startAuthHub();
+    hub.refuseAndDrop();
+    try {
+      const run = await roundsRefused([hub.url], 5, {
+        pathProblem: "another_list",
+        listDiffers: "projects",
+      });
+      expect(run.waits).toEqual([2_000, 2_000, 2_000, 2_000]);
     } finally {
       hub.stop();
     }

@@ -13,9 +13,11 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -34,7 +36,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate/sqlstatetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -89,8 +93,24 @@ type fakeSource struct {
 	treeShaFollowsCommit bool
 	holdArchBlobs        bool
 	holdInstallations    bool
+	mintStatus           int
+	mintFailures         int
+
+	// blobShaFollowsContent names each note's blob by its content too, as GitHub does, so a note a
+	// commit changes has a blob of another SHA; else a note's blob is named by its name alone.
+	blobShaFollowsContent bool
+	// dispatchPadding adds that many files that no read takes (pad0000.txt and on) to each
+	// .dispatch listing, so that a test can list a directory of more than maxKeptEntries entries.
+	dispatchPadding int
+
+	// history holds, by repository and commit, the notes and CI checks map the repository held at
+	// that commit when GitHub last answered a request of it there, so that GitHub answers a tree at
+	// a commit the branch left, and a blob by its SHA after the branch moves, as GitHub does: an
+	// object GitHub stored stays readable.
+	history map[string]map[string]fakeSnapshot
 
 	mu                sync.Mutex
+	mints             int
 	installationReads int
 	headReads         int
 	treeReads         int
@@ -150,20 +170,73 @@ type fakeRepo struct {
 	holdBlobs          bool
 }
 
+// fakeSnapshot is what a repository held at a commit: its notes and its CI checks map.
+type fakeSnapshot struct {
+	files    map[string]string
+	ciChecks *string
+}
+
+// repo answers the repository r names, and records what it holds at its commit (history).
 func (f *fakeSource) repo(r *http.Request) (fakeRepo, bool) {
 	name := r.PathValue("owner") + "/" + r.PathValue("repo")
+	var repo fakeRepo
 	if strings.EqualFold(name, archRepo) {
-		return fakeRepo{
+		repo = fakeRepo{
 			commit: f.commit, files: f.files, ciChecks: f.ciChecks, branchMissing: f.branchMissing,
 			treeFailure: f.treeFailure, treeStatus: f.treeStatus, blobStatus: f.blobStatus,
 			ciChecksBlobStatus: f.ciChecksBlobStatus, ciChecksSize: f.ciChecksSize, holdBlobs: f.holdArchBlobs,
-		}, true
+		}
+	} else {
+		held, ok := f.repos[name]
+		if !ok {
+			return fakeRepo{}, false
+		}
+		repo = *held
 	}
-	repo, ok := f.repos[name]
-	if !ok {
-		return fakeRepo{}, false
+	if repo.commit != "" && !repo.branchMissing {
+		snapshot := fakeSnapshot{files: maps.Clone(repo.files)}
+		if repo.ciChecks != nil {
+			snapshot.ciChecks = new(*repo.ciChecks)
+		}
+		f.mu.Lock()
+		if f.history == nil {
+			f.history = map[string]map[string]fakeSnapshot{}
+		}
+		key := strings.ToLower(name)
+		if f.history[key] == nil {
+			f.history[key] = map[string]fakeSnapshot{}
+		}
+		f.history[key][repo.commit] = snapshot
+		f.mu.Unlock()
 	}
-	return *repo, true
+	return repo, true
+}
+
+// atCommit answers repo as it was at commit, where GitHub answered a request at that commit before:
+// GitHub lists a tree at a commit the branch left.
+func (f *fakeSource) atCommit(r *http.Request, repo fakeRepo, commit string) fakeRepo {
+	if commit == repo.commit {
+		return repo
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if snapshot, ok := f.history[strings.ToLower(r.PathValue("owner")+"/"+r.PathValue("repo"))][commit]; ok {
+		repo.files, repo.ciChecks = snapshot.files, snapshot.ciChecks
+	}
+	return repo
+}
+
+// snapshots answers what the repository r names held at each commit GitHub answered a request at,
+// in the order of the commits: GitHub answers a blob by its SHA after the branch moves.
+func (f *fakeSource) snapshots(r *http.Request) []fakeSnapshot {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	held := f.history[strings.ToLower(r.PathValue("owner")+"/"+r.PathValue("repo"))]
+	snapshots := make([]fakeSnapshot, 0, len(held))
+	for _, commit := range slices.Sorted(maps.Keys(held)) {
+		snapshots = append(snapshots, held[commit])
+	}
+	return snapshots
 }
 
 func archTreeSHA(commit string, files map[string]string, followsCommit bool) string {
@@ -187,7 +260,16 @@ func ciChecksBlobSHA(content string) string {
 	return "blob-cichecks-" + hex.EncodeToString(sum[:])[:12]
 }
 
-func dispatchTree(t *testing.T, w http.ResponseWriter, subSHA, mapSHA string, mapSize int) {
+// noteBlobSHA is the SHA of the blob of the note name holding content.
+func noteBlobSHA(name, content string, followsContent bool) string {
+	if !followsContent {
+		return "blob-" + name
+	}
+	sum := sha256.Sum256([]byte(content))
+	return "blob-" + name + "-" + hex.EncodeToString(sum[:])[:8]
+}
+
+func dispatchTree(t *testing.T, w http.ResponseWriter, subSHA, mapSHA string, mapSize, padding int) {
 	digest := sha256.New()
 	_, _ = fmt.Fprintf(digest, "%s\x00%s\x00", archSubdirName, subSHA)
 	entries := []map[string]any{{"path": archSubdirName, "mode": "040000", "type": "tree", "sha": subSHA}}
@@ -196,6 +278,11 @@ func dispatchTree(t *testing.T, w http.ResponseWriter, subSHA, mapSHA string, ma
 		entries = append(entries, map[string]any{
 			"path": cichecks.FileName, "mode": "100644", "type": "blob", "sha": mapSHA, "size": mapSize,
 		})
+	}
+	for n := range padding {
+		name := fmt.Sprintf("pad%04d.txt", n)
+		_, _ = fmt.Fprintf(digest, "%s\x00", name)
+		entries = append(entries, map[string]any{"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + name, "size": 1})
 	}
 	if err := json.NewEncoder(w).Encode(map[string]any{
 		"sha": "dispatch-" + hex.EncodeToString(digest.Sum(nil))[:12], "truncated": false, "tree": entries,
@@ -214,6 +301,12 @@ func (f *fakeSource) lookups() (installations, heads int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.installationReads, f.headReads
+}
+
+func (f *fakeSource) mintCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.mints
 }
 
 func (f *fakeSource) repositoryReadCount() int {
@@ -251,6 +344,14 @@ func (f *fakeSource) handler() http.Handler {
 		}
 	})
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
+		f.mu.Lock()
+		f.mints++
+		failed := f.mintStatus != 0 && f.mints <= f.mintFailures
+		f.mu.Unlock()
+		if failed {
+			writeStatus(w, f.mintStatus)
+			return
+		}
 		w.WriteHeader(http.StatusCreated)
 		if err := json.NewEncoder(w).Encode(map[string]any{
 			"token": "ghs_fake_source", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339),
@@ -313,13 +414,14 @@ func (f *fakeSource) handler() http.Handler {
 			writeStatus(w, repo.treeStatus)
 			return
 		}
+		repo = f.atCommit(r, repo, commit)
 		subSHA := archTreeSHA(commit, repo.files, f.treeShaFollowsCommit)
 		if dir == dispatchDir {
 			mapSHA, mapSize := "", 0
 			if repo.ciChecks != nil {
 				mapSHA, mapSize = ciChecksBlobSHA(*repo.ciChecks), cmp.Or(repo.ciChecksSize, len(*repo.ciChecks))
 			}
-			dispatchTree(f.t, w, subSHA, mapSHA, mapSize)
+			dispatchTree(f.t, w, subSHA, mapSHA, mapSize, f.dispatchPadding)
 			return
 		}
 		names := make([]string, 0, len(repo.files))
@@ -330,7 +432,7 @@ func (f *fakeSource) handler() http.Handler {
 		entries := []map[string]any{}
 		for _, name := range names {
 			entries = append(entries, map[string]any{
-				"path": name, "mode": "100644", "type": "blob", "sha": "blob-" + name, "size": len(repo.files[name]),
+				"path": name, "mode": "100644", "type": "blob", "sha": noteBlobSHA(name, repo.files[name], f.blobShaFollowsContent), "size": len(repo.files[name]),
 			})
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{
@@ -357,12 +459,16 @@ func (f *fakeSource) handler() http.Handler {
 				writeStatus(w, repo.blobStatus)
 				return
 			}
-			if repo.ciChecks == nil || ciChecksBlobSHA(*repo.ciChecks) != blobSHA {
+			held := slices.Concat([]fakeSnapshot{{ciChecks: repo.ciChecks}}, f.snapshots(r))
+			at := slices.IndexFunc(held, func(snapshot fakeSnapshot) bool {
+				return snapshot.ciChecks != nil && ciChecksBlobSHA(*snapshot.ciChecks) == blobSHA
+			})
+			if at < 0 {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
 			if err := json.NewEncoder(w).Encode(map[string]any{
-				"content": base64.StdEncoding.EncodeToString([]byte(*repo.ciChecks)), "encoding": "base64",
+				"content": base64.StdEncoding.EncodeToString([]byte(*held[at].ciChecks)), "encoding": "base64",
 			}); err != nil {
 				f.t.Errorf("encode ci-checks blob: %v", err)
 			}
@@ -372,7 +478,17 @@ func (f *fakeSource) handler() http.Handler {
 			writeStatus(w, repo.blobStatus)
 			return
 		}
-		content, ok := repo.files[strings.TrimPrefix(blobSHA, "blob-")]
+		content, ok := "", false
+		for _, snapshot := range slices.Concat([]fakeSnapshot{{files: repo.files}}, f.snapshots(r)) {
+			for name, file := range snapshot.files {
+				if noteBlobSHA(name, file, f.blobShaFollowsContent) == blobSHA {
+					content, ok = file, true
+				}
+			}
+			if ok {
+				break
+			}
+		}
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -564,6 +680,9 @@ func TestSyncProjectsComponentsDependenciesAndSnapshot(t *testing.T) {
 	if got := projectEvents(t, database); !reflect.DeepEqual(got, []string{"architecture.synced " + commitOne}) {
 		t.Fatalf("events = %#v", got)
 	}
+	payloadcases.RequireNewest(t, database.Pool, "../model/testdata/event_payloads/architecture.synced-writer.json", map[string]any{
+		"repo": archRepo, "commit": commitOne,
+	})
 }
 
 func TestImportKeepsTheRuntimeEdgeWhenBuildEdgesChange(t *testing.T) {
@@ -793,6 +912,9 @@ func TestSyncInvalidSetKeepsThePreviousProjection(t *testing.T) {
 	if got := projectEvents(t, database); len(got) != 2 || !strings.HasPrefix(got[1], "architecture.sync_failed ") {
 		t.Fatalf("events = %#v", got)
 	}
+	payloadcases.RequireNewest(t, database.Pool, "../model/testdata/event_payloads/architecture.sync_failed-writer.json", map[string]any{
+		"repo": archRepo, "error": *source.LastError,
+	})
 }
 
 func TestSyncRepeatedIdenticalFailureEmitsOneEventAndRecoveryEmitsSynced(t *testing.T) {
@@ -852,48 +974,6 @@ func TestSyncRemovedFileRetiresItsComponent(t *testing.T) {
 		"architecture.synced " + commitOne, "architecture.synced " + commitTwo,
 	}) {
 		t.Fatalf("events = %#v", got)
-	}
-}
-
-func TestTwoConcurrentImportsOfOneSourceShareOneGitHubSync(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	files := validFiles()
-	fake := &fakeSource{t: t, files: files, holdInstallations: true}
-	importer, database := newImporterFixture(t, fake)
-	taken := countFlightsTaken(importer)
-
-	started := syncInBackground(importer)
-	fake.installations.waitHeld(t)
-	joined := joinInBackground(t, importer, taken, archRepo)
-	fake.installations.releaseHeld(t)
-
-	for _, caller := range []struct {
-		who      string
-		answered <-chan syncAnswer
-	}{
-		{"the caller that started the flight", started},
-		{"the caller that joined it", joined},
-	} {
-		answer := waitForSync(t, caller.answered, caller.who)
-		if answer.err != nil || answer.source.LastCommit == nil || *answer.source.LastCommit != commitOne {
-			t.Fatalf("%s answered %+v (err %v); want the row at %s with no error",
-				caller.who, answer.source, answer.err, commitOne)
-		}
-	}
-
-	installations, heads := fake.lookups()
-	trees, blobs := fake.reads()
-	if installations != 1 || heads != 1 || trees != 2 || blobs != len(files) {
-		t.Fatalf("two callers of one source cost %d installation lookups, %d head lookups, %d tree reads and %d blob reads; want 1, 1, 2 and %d",
-			installations, heads, trees, blobs, len(files))
-	}
-	var snapshots int
-	if err := database.Pool.QueryRow(ctx, `select count(*) from architecture_snapshots`).Scan(&snapshots); err != nil || snapshots != 1 {
-		t.Fatalf("snapshots = %d err %v, want 1", snapshots, err)
-	}
-	if got := projectEvents(t, database); !reflect.DeepEqual(got, []string{"architecture.synced " + commitOne}) {
-		t.Fatalf("two callers of one source emitted %#v, want one architecture.synced", got)
 	}
 }
 
@@ -967,98 +1047,35 @@ func TestCloseWaitsForTheSyncItLeftRunning(t *testing.T) {
 	}
 }
 
-func TestSyncAcrossProcessesSerializesOnTheSourceRow(t *testing.T) {
+// A person's sync waits for a read claimed before its mark, whose head may be older than the
+// person's call: that read keeps its claim and stores the older head it downloaded, and then the
+// person's sync reads the head again. So the person's sync answers the head after its call, and
+// the older head is downloaded once.
+func TestAPersonsSyncWaitsForAReadClaimedBeforeItsMarkAndReadsTheHeadAgain(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	files := map[string]string{}
-	for n := range 2 {
-		files[fmt.Sprintf("c%d.md", n)] = fmt.Sprintf("---\ntitle: C%d\n---\nprose", n)
-	}
-	fake := &fakeSource{t: t, files: files, treeShaFollowsCommit: true}
-	var heads atomic.Int64
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
-		writeCommit(w, r, fmt.Sprintf("%040x", heads.Add(1)))
-	})
-	mux.Handle("/", fake.handler())
-	client := newGitHubClient(t, mux)
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `
-		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
-		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
-		values ('CORE', 'legion/arch', 'main', 11, '{"kind":"user","id":"alice"}');
-	`); err != nil {
-		t.Fatalf("seed: %v", err)
-	}
-	a, b := NewImporter(database, client, events.NewBroker()), NewImporter(database, client, events.NewBroker())
-	t.Cleanup(a.Close)
-	t.Cleanup(b.Close)
-	held := make(chan pgx.Tx, 1)
-	release := make(chan struct{})
-	letGo := sync.OnceFunc(func() { close(release) })
-	t.Cleanup(letGo)
-	var dropped atomic.Int64
-	var locks atomic.Int32
-	for _, process := range []*Importer{a, b} {
-		process.afterFailureSuperseded = func() { dropped.Add(1) }
-		process.afterSourcesLocked = func(tx pgx.Tx) {
-			if locks.Add(1) == 1 {
-				held <- tx
-			}
-			<-release
-		}
-	}
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
+	branch.holdBlobs(commitOne)
+	a, b, database := twoProcesses(t, branch)
 
 	answeredA := syncInBackground(a)
-	holder := testwait.Receive(t, "process A's projection to hold the lock of the source rows", held)
+	branch.waitHeld(t)
+	branch.moveHead(commitTwo)
+	held := claimAndMarksOf(t, database)
 	answeredB := syncInBackground(b)
-	met := testwait.Until(t, "process B's projection to queue behind A's lock of the source rows (what was last read)", func() (string, bool) {
-		select {
-		case answer := <-answeredB:
-			t.Fatalf("process B's sync answered %+v (err %v) while A held the lock of the source rows; want it queued behind that lock",
-				answer.source, answer.err)
-		default:
-		}
-		if locks.Load() >= 2 {
-			t.Fatalf("process B's projection passed the lock of the source rows while A held it: the projection takes no lock")
-		}
-		waiters, err := storetest.LockWaiters(ctx, holder)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return fmt.Sprintf("%d backends queued behind A's lock", waiters), waiters >= 1
-	})
-	t.Logf("as A held the lock of the source rows: %s", met)
-	letGo()
+	awaitTheMarkBesideTheClaim(t, database, held, "process B's sync")
+	select {
+	case early := <-answeredB:
+		t.Fatalf("process B answered %+v (err %v) while A's read was held; want it to wait for that read", early.source, early.err)
+	default:
+	}
+	branch.releaseHeld()
 	answerA := waitForSync(t, answeredA, "process A's sync")
-	answerB := waitForSync(t, answeredB, "process B's sync")
-	if answerA.err != nil || answerB.err != nil {
-		t.Fatalf("process A answered err %v, process B err %v; want both syncs to succeed", answerA.err, answerB.err)
+	if answerA.err != nil || answerA.source.LastCommit == nil || *answerA.source.LastCommit != commitOne {
+		t.Fatalf("process A answered %+v (err %v); want the row at %s, the head its read looked up", answerA.source, answerA.err, commitOne)
 	}
-
-	var components, snapshotsInUse int
-	var lastCommit, projectedCommit string
-	var componentIDs []string
-	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from components where project_key = 'CORE'),
-		       (select count(distinct snapshot_id) from components where project_key = 'CORE'),
-		       (select array_agg(id order by id) from components where project_key = 'CORE'),
-		       (select last_commit from architecture_sources where project_key = 'CORE'),
-		       (select s.commit from architecture_snapshots s
-		          where s.id = (select max(snapshot_id) from components where project_key = 'CORE'))
-	`).Scan(&components, &snapshotsInUse, &componentIDs, &lastCommit, &projectedCommit); err != nil {
-		t.Fatalf("read projection: %v", err)
-	}
-	if components != 2 || snapshotsInUse != 1 || lastCommit != projectedCommit {
-		t.Fatalf("components=%d snapshots in use=%d last_commit=%s projected=%s; want 2 components from one snapshot at last_commit",
-			components, snapshotsInUse, lastCommit, projectedCommit)
-	}
-	if want := []string{"c0", "c1"}; !reflect.DeepEqual(componentIDs, want) {
-		t.Fatalf("component IDs = %#v, want %#v", componentIDs, want)
-	}
-	if got := dropped.Load(); got != 0 {
-		t.Fatalf("%d failures were dropped as superseded: a projection failed under a sync the other process committed, which the source row's lock is there to prevent; want none", got)
-	}
+	requireSettledAtTheNewerHead(t, database, waitForSync(t, answeredB, "process B's sync"), commitTwo, infraComponents,
+		[]string{"architecture.synced " + commitOne, "architecture.synced " + commitTwo})
+	requireNothingOwed(t, database, "B's read of the newer head")
 }
 
 func TestSyncAbortsWhenTheSourceMovedMidFetch(t *testing.T) {
@@ -1370,31 +1387,41 @@ func TestSyncRecordsAReResolvedInstallation(t *testing.T) {
 	}
 }
 
-func TestTheScheduleListsEnabledSourcesInProjectAndSourceOrder(t *testing.T) {
+// Claims take the enabled owed sources, oldest mark first, then by project and source; neither a
+// disabled source nor one whose retry time has not come, nor one another claim holds.
+func TestClaimsTakeTheEnabledOwedSourcesOldestMarkFirst(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	importer, database := newImporterFixture(t, &fakeSource{t: t, files: validFiles()})
 	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('OPS', 'Operations', 'alice'), ('OLD', 'Retired', 'alice');
-		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
-		values ('OPS', 'legion/ops', 'main', 1, '{"kind":"user","id":"alice"}'),
-		       ('OLD', 'legion/old', 'main', 1, '{"kind":"user","id":"alice"}'),
-		       ('CORE', 'acme/infra', 'main', 1, '{"kind":"user","id":"alice"}');
+		insert into architecture_sources (project_key, repo, branch, installation_id, created_by, read_owed_at)
+		values ('OPS', 'legion/ops', 'main', 1, '{"kind":"user","id":"alice"}', now() - interval '3 minutes'),
+		       ('OLD', 'legion/old', 'main', 1, '{"kind":"user","id":"alice"}', now() - interval '9 minutes'),
+		       ('CORE', 'acme/infra', 'main', 1, '{"kind":"user","id":"alice"}', now() - interval '3 minutes'),
+		       ('CORE', 'acme/later', 'main', 1, '{"kind":"user","id":"alice"}', now() - interval '5 minutes'),
+		       ('CORE', 'acme/held', 'main', 1, '{"kind":"user","id":"alice"}', now() - interval '8 minutes');
 		update architecture_sources set enabled = false where project_key = 'OLD';
+		update architecture_sources set read_owed_at = now() - interval '7 minutes' where repo = 'legion/arch';
+		update architecture_sources set read_retry_at = now() + interval '1 minute' where repo = 'acme/later';
+		update architecture_sources set read_claim = 'another', read_claim_until = now() + interval '1 minute' where repo = 'acme/held';
 	`); err != nil {
 		t.Fatalf("seed sources: %v", err)
 	}
-	sources, err := importer.scheduledSources(ctx)
-	if err != nil {
-		t.Fatalf("list the sources due an import: %v", err)
+	var claimed []string
+	for {
+		claim, err := importer.claimOwed(ctx)
+		if err != nil {
+			t.Fatalf("claim an owed source: %v", err)
+		}
+		if claim == nil {
+			break
+		}
+		claimed = append(claimed, claim.project+" "+claim.repo)
 	}
-	want := []scheduledSource{
-		{EnabledSource{"CORE", archRepo}, true},
-		{EnabledSource{"CORE", "acme/infra"}, true},
-		{EnabledSource{"OPS", "legion/ops"}, true},
-	}
-	if !reflect.DeepEqual(sources, want) {
-		t.Fatalf("enabled sources = %#v\nwant %#v", sources, want)
+	want := []string{"CORE " + archRepo, "CORE acme/infra", "OPS legion/ops"}
+	if !reflect.DeepEqual(claimed, want) {
+		t.Fatalf("claims took %#v\nwant %#v", claimed, want)
 	}
 }
 
@@ -1736,24 +1763,14 @@ func TestSyncDeadlineIsRecordedOnTheRow(t *testing.T) {
 	}
 }
 
+// Two processes' syncs of one unchanged head, asked at once, append one architecture.synced event
+// and store one snapshot: only the read that holds the source's claim stores, and a sync whose read
+// stored nothing answers with the other's answer, or finds the head the other stored.
 func TestSyncAcrossProcessesEmitsOneEventForOneHead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne}
-	var arrived sync.WaitGroup
-	arrived.Add(2)
-	var lookups atomic.Int64
-	mux := http.NewServeMux()
-	fetches := fake.handler()
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
-		if lookups.Add(1) <= 2 {
-			arrived.Done()
-			arrived.Wait()
-		}
-		fetches.ServeHTTP(w, r)
-	})
-	mux.Handle("/", fetches)
-	client := newGitHubClient(t, mux)
+	client := newGitHubClient(t, fake.handler())
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
@@ -2099,7 +2116,7 @@ func TestACollisionRacedAcrossProcessesFailsOneSourceByName(t *testing.T) {
 	}
 	want := `component id "shared" is already a component of CORE from ` + repos[winner]
 	if err := failures[loser]; !strings.Contains(err.Error(), want) ||
-		store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) || store.TextNamesSQLState(err.Error(), pgerrcode.UniqueViolation) {
+		store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) || sqlstatetest.InText(err.Error(), pgerrcode.UniqueViolation) {
 		t.Fatalf("%s failed with %v, want %q and no primary-key error", repos[loser], err, want)
 	}
 	var lastError *string
@@ -2380,7 +2397,7 @@ func (b *movingBranch) handler() http.Handler {
 			if hasMap {
 				mapSHA = ciChecksBlobSHA(mapYAML)
 			}
-			dispatchTree(b.t, w, subSHA, mapSHA, len(mapYAML))
+			dispatchTree(b.t, w, subSHA, mapSHA, len(mapYAML), 0)
 			return
 		}
 		names := make([]string, 0, len(files))
@@ -2476,27 +2493,14 @@ func syncProjectInBackground(process *Importer, project, repo string) <-chan syn
 	return answer
 }
 
-func countFlightsTaken(process *Importer) *atomic.Int32 {
-	taken := &atomic.Int32{}
-	process.afterFlightTaken = func() { taken.Add(1) }
-	return taken
-}
-
-func joinInBackground(t *testing.T, process *Importer, taken *atomic.Int32, repo string) <-chan syncAnswer {
-	t.Helper()
-	answer := syncProjectInBackground(process, "CORE", repo)
-	testwait.Until(t, "the later caller to hold the flight already running", func() (int32, bool) {
-		held := taken.Load()
-		return held, held >= 2
-	})
-	return answer
-}
-
 func waitForSync(t *testing.T, answered <-chan syncAnswer, who string) syncAnswer {
 	t.Helper()
 	return testwait.Receive(t, who+" to return", answered)
 }
 
+// requireSettledAtTheNewerHead checks the row, the components and the events at head, and the held
+// sync's answer: the row at head with no error. A held person's sync whose read stored nothing, since
+// another read took the source, answers with that read's answer, which covers its mark.
 func requireSettledAtTheNewerHead(t *testing.T, database *store.Store, held syncAnswer, head string, wantComponents, wantEvents []string) {
 	t.Helper()
 	text := func(value *string) string {
@@ -2527,6 +2531,16 @@ func requireSettledAtTheNewerHead(t *testing.T, database *store.Store, held sync
 
 var infraComponents = []string{archRepo + " infra", archRepo + " infra-db", archRepo + " infra-dns"}
 
+// lapseClaims ends every claim of a source, as a stopped process's claim ends 5 minutes after it
+// was taken, so another process may claim the source while the read that held it is still held.
+func lapseClaims(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(),
+		`update architecture_sources set read_claim_until = now() - interval '1 second' where read_claim is not null`); err != nil {
+		t.Fatalf("let the held read's claim lapse: %v", err)
+	}
+}
+
 func TestAProcessHeldAtAnOlderHeadNeverProjectsItOverTheNewer(t *testing.T) {
 	t.Parallel()
 	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
@@ -2535,6 +2549,7 @@ func TestAProcessHeldAtAnOlderHeadNeverProjectsItOverTheNewer(t *testing.T) {
 
 	held := syncInBackground(a)
 	branch.waitHeld(t)
+	lapseClaims(t, database)
 	branch.moveHead(commitTwo)
 	if _, err := b.Sync(context.Background(), "CORE", archRepo); err != nil {
 		t.Fatalf("the second process's sync: %v", err)
@@ -2555,6 +2570,7 @@ func TestAStaleUnchangedHeadNeverRecordsTheOlderCommit(t *testing.T) {
 	branch.holdNextHeadLookup()
 	held := syncInBackground(a)
 	branch.waitHeld(t)
+	lapseClaims(t, database)
 	branch.moveHead(commitTwo)
 	if _, err := b.Sync(context.Background(), "CORE", archRepo); err != nil {
 		t.Fatalf("the second process's sync: %v", err)
@@ -2581,6 +2597,7 @@ func TestAFailureMetBeforeAnotherProcessesImportNeverMarksTheSourceFailed(t *tes
 	branch.holdBlobs(commitBroken)
 	held := syncInBackground(a)
 	branch.waitHeld(t)
+	lapseClaims(t, database)
 	branch.moveHead(commitTwo)
 	if _, err := b.Sync(context.Background(), "CORE", archRepo); err != nil {
 		t.Fatalf("the second process's sync: %v", err)
@@ -2588,28 +2605,5 @@ func TestAFailureMetBeforeAnotherProcessesImportNeverMarksTheSourceFailed(t *tes
 	branch.releaseHeld()
 
 	requireSettledAtTheNewerHead(t, database, <-held, commitTwo, infraComponents,
-		[]string{"architecture.synced " + commitOne, "architecture.synced " + commitTwo})
-}
-
-func TestACallerAfterTheHeadWasReadIsNotToldTheOlderHead(t *testing.T) {
-	t.Parallel()
-	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
-	branch.holdBlobs(commitOne)
-	process, _, database := twoProcesses(t, branch)
-	taken := countFlightsTaken(process)
-
-	beforeThePush := syncInBackground(process)
-	branch.waitHeld(t)
-	branch.moveHead(commitTwo)
-	afterThePush := joinInBackground(t, process, taken, archRepo)
-	branch.releaseHeld()
-
-	older := waitForSync(t, beforeThePush, "the caller that asked before the push")
-	if older.err != nil || older.source.LastCommit == nil || *older.source.LastCommit != commitOne {
-		t.Fatalf("the caller that asked before the push answered %+v (err %v); want the row at %s with no error",
-			older.source, older.err, commitOne)
-	}
-	requireSettledAtTheNewerHead(t, database,
-		waitForSync(t, afterThePush, "the caller that asked after the push"), commitTwo, infraComponents,
 		[]string{"architecture.synced " + commitOne, "architecture.synced " + commitTwo})
 }
