@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch lets a task start from the unchanged result it depends on. An issue with separately
+  merging tasks can close verified when all of its work is unchanged. The close releases tasks
+  that wait for the whole issue.
+time: 2027-01-02T12:43:11Z
+custom:
+  Issue: INFRA-3570

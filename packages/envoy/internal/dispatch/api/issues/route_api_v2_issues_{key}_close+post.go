@@ -45,11 +45,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Under the lock, Dispatch answers already_closed for a done issue, then checks the rules in order. " +
 			"A changed revision gives CLOSE_REVISION_STALE. An open child gives CLOSE_CHILD_OPEN. An open attributed pull request " +
 			"gives CLOSE_PULL_REQUEST_OPEN. A non-cancelled task that merges separately gives CLOSE_DELIVERY_MISSING until it " +
-			"delivers, and the refusal names the undelivered task IDs. A task merges separately when merges is true. If merges " +
+			"delivers or has a standing pass that names no pull request and no commit beyond its recorded base. " +
+			"The refusal names the undelivered task IDs. A task merges separately when merges is true. If merges " +
 			"is omitted, a task that produces work merges separately when no other task that produces work lists it in needs. " +
 			"A task with merges set to false does not merge separately. Delivery requires a merge commit into the repository's " +
 			"recorded default branch. " +
-			"Without a qualifying merge, document-only work needs at least one eligible check. " +
+			"An issue with a separately merging task can close without a merge or a Verification check when all its work is unchanged. " +
+			"Otherwise, without a qualifying merge, document-only work needs at least one eligible check. " +
 			"A check with a standing failure gives CLOSE_CHECK_FAILED. A check with no standing pass gives " +
 			"CLOSE_CHECK_PENDING. For verified close of an issue with a task plan, each after_merge or default_branch check needs a pass for each applicable delivered merge. " +
 			"The tested build must contain that merge in the same repository. " +

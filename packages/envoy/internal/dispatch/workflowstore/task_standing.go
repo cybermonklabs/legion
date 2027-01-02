@@ -624,7 +624,7 @@ func (w *TaskWorkflow) CurrentInputs(task PlanTask) ([]AttemptInput, bool) {
 		if !w.reviewReadyForSuccessor(a) {
 			return false
 		}
-		if w.needsTaskDelivery(task, *p) && !a.Delivered {
+		if w.needsTaskDelivery(task, *p) && !a.Delivered && !UnchangedTaskResult(*p, a) {
 			return false
 		}
 		if i := slices.IndexFunc(inputs, func(in AttemptInput) bool { return in.Attempt == a.ID }); i >= 0 {

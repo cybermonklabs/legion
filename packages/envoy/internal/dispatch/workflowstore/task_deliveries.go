@@ -65,6 +65,20 @@ func (w *TaskWorkflow) AttemptDeliveryMerge(attempt *TaskAttempt) string {
 	return ""
 }
 
+// UnchangedTaskResult reports whether a standing pass has no pull request and no commit beyond the base recorded at launch.
+func UnchangedTaskResult(task PlanTask, attempt *TaskAttempt) bool {
+	if attempt == nil || !attempt.PassStands || attempt.Report == nil ||
+		task.PullRequest != 0 || attempt.Definition.PullRequest != 0 || ResultPullRequest(attempt) != nil {
+		return false
+	}
+	commit := attempt.Report.Commit
+	if commit == "" {
+		return true
+	}
+	launch := reportingTaskLaunch(attempt)
+	return launch != nil && commit == launch.ReviewBase && commitid.Valid(commit) && !commitid.Zero(commit)
+}
+
 // TaskCloseMerge returns the selected task's delivering merge for verified close.
 // An attributed join uses the terminal issue's finalization as judged by DeliveryReady.
 func (w *TaskWorkflow) TaskCloseMerge(slot *TaskSlot) string {

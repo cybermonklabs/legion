@@ -1805,14 +1805,25 @@ func TestPlanDependencyOnlyUnchangedWorkWaitsForTheVerifiedClose(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // The fixture enables the qualified plan writer for the process.
 func TestAnIssueWithOnlyUnchangedWorkMeetsItsWaiterOnVerifiedClose(t *testing.T) {
 	tour := testserver.NewRouteTour(t)
 	w := newProtectedMergeWaiters(t, tour)
 	writer := apitest.GraphTask("first")
 	writer["role"], writer["merges"] = "writer", true
 	apitest.WantStatus(t, "select one merging writer", tour.Serve(w.producer.Selection(t, uuid.NewString(), 3, writer)), http.StatusOK)
+	named := testserver.NewDependencyPlanIssue(t, tour, "work")
+	apitest.WantStatus(t, "select a task waiting on the writer's result", tour.Serve(named.Selection(t, uuid.NewString(), 2,
+		apitest.GraphTask("work", w.producer.Need("first")))), http.StatusOK)
+	w.Check(t, named)
 	w.passWithoutCommit(t, "first")
 	w.requireWaiting(t)
+	namedSlot := testserver.ReadDependencyWorkflow(t, named.TaskWorkflowRig).Tasks[0]
+	source := testserver.ReadDependencyWorkflow(t, w.producer.TaskWorkflowRig).Tasks[0]
+	if !namedSlot.Ready || len(namedSlot.DependencyInputs) != 1 || namedSlot.DependencyInputs[0].Issue != w.producer.Issue.Key ||
+		namedSlot.DependencyInputs[0].Attempt == "" || namedSlot.DependencyInputs[0].Attempt != source.Attempt {
+		t.Errorf("named waiter = %+v before close, want the writer's result %s", namedSlot, source.Attempt)
+	}
 
 	close := testserver.CloseRig{RouteTour: tour, Issue: w.producer.Issue.Key, Daemon: w.producer.Daemon}
 	requestID := uuid.NewString()
@@ -1837,6 +1848,11 @@ func TestAnIssueWithOnlyUnchangedWorkMeetsItsWaiterOnVerifiedClose(t *testing.T)
 		if waiter.Issue.Key == w.whole.Issue.Key && (!current.Admission.Eligible || len(current.Admission.BlockedBy) != 0) {
 			t.Fatalf("%s admission = %+v after verified close, want eligible", waiter.Issue.Key, current.Admission)
 		}
+		key := testserver.SelectedDependencyTaskPath(t, waiter, "work")
+		take := apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), slot.ReadinessRevision)
+		take["dependency_inputs"] = slot.DependencyInputs
+		apitest.WantStatus(t, "take the task waiting for the verified close", waiter.Call(t, http.MethodPost,
+			"/tasks/"+key+"/take", waiter.Daemon, take), http.StatusOK)
 	}
 }
 

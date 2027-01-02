@@ -197,7 +197,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 		}
 		blocks = append(blocks, closeBlock{code: apicode.ClosePullRequestOpen, keys: open, reason: reason})
 	}
-	missing, deliveryReasons := undeliveredPlannedMerges(workflow)
+	missing, deliveryReasons, unchanged := undeliveredPlannedMerges(workflow)
 	var deliveryBlock *closeBlock
 	switch {
 	case len(missing) > 0:
@@ -211,7 +211,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 			deliveryBlock.reason = fmt.Sprintf("%s stays open: %s have no recorded merge commit into their repositories' default branches.",
 				before.Key, strings.Join(unprotected, ", "))
 		}
-	case len(checks) == 0:
+	case len(checks) == 0 && !unchanged:
 		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing,
 			reason: fmt.Sprintf("%s stays open: no pull request of it merged into its repository's default branch with a merge commit, "+
 				"and it has no Verification check that can deliver document-only work.", before.Key)}
@@ -276,22 +276,32 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 	return blocks, nil
 }
 
-func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, reasons []string) {
+func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, reasons []string, unchanged bool) {
 	if !workflow.Plan.TaskForm() {
 		missing = workflow.UndeliveredPositionalMerges()
 		if len(missing) > 0 {
 			reasons = []string{fmt.Sprintf("Its planned steps %s have no verified delivery.", strings.Join(missing, ", "))}
 		}
-		return missing, reasons
+		return missing, reasons, false
 	}
 	var absent []string
+	onlyUnchanged := true
 	for _, task := range workflow.Plan.Tasks {
-		if !workflow.EffectiveSeparatelyMerges(task) {
+		merges := workflow.EffectiveSeparatelyMerges(task)
+		if !merges && !task.ProducesWork() {
 			continue
 		}
 		slot := workflow.Slot(task.TaskKey())
+		if slot != nil && slot.Cancelled {
+			continue
+		}
 		attempt := workflow.TaskResultAttempt(slot)
-		if slot != nil && slot.Cancelled || workflow.TaskCloseMerge(slot) != "" {
+		if workflowstore.UnchangedTaskResult(task, attempt) && (!merges || slot.DeliveryReady != nil && *slot.DeliveryReady) {
+			unchanged = unchanged || merges
+			continue
+		}
+		onlyUnchanged = false
+		if !merges || workflow.TaskCloseMerge(slot) != "" {
 			continue
 		}
 		missing = append(missing, task.ID)
@@ -328,7 +338,7 @@ func undeliveredPlannedMerges(workflow *workflowstore.TaskWorkflow) (missing, re
 		reasons = append(reasons, fmt.Sprintf("Its tasks %s have no delivered pull request merge into the default branch with a merge commit.",
 			strings.Join(absent, ", ")))
 	}
-	return missing, reasons
+	return missing, reasons, unchanged && onlyUnchanged
 }
 
 func readCloseJoinProjects(ctx context.Context, q core.Queryer, joins []core.CloseDeliveryJoin) error {

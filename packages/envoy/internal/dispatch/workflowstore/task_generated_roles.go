@@ -356,6 +356,9 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
 	if source.Delivered {
 		return inputs, duty.role == generatedRetro
 	}
+	if UnchangedTaskResult(*task, source) {
+		return nil, false
+	}
 	pull := w.ReportedPull(source)
 	if pull == nil && replayMerger {
 		pull = w.DeliveryPull(source)

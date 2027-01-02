@@ -463,8 +463,7 @@ func (r *dependencyResultsReader) issueDelivery(ctx context.Context, issue strin
 			if attempt == nil || attempt.Report == nil {
 				return nil, nil
 			}
-			if attempt.PassStands && attempt.Report.Commit == "" &&
-				ResultPullRequest(attempt) == nil && task.PullRequest == 0 {
+			if UnchangedTaskResult(task, attempt) {
 				stands, err := r.attemptInputsStand(ctx, workflow, attempt)
 				if err != nil {
 					return nil, err
@@ -503,8 +502,7 @@ func (w *TaskWorkflow) readSelectedDeliveryReadiness(ctx context.Context, q stor
 		if attempt == nil || attempt.Report == nil {
 			continue
 		}
-		if attempt.PassStands && attempt.Report.Commit == "" &&
-			ResultPullRequest(attempt) == nil && task.PullRequest == 0 {
+		if UnchangedTaskResult(task, attempt) {
 			stands, err := reader.attemptInputsStand(ctx, w, attempt)
 			if err != nil {
 				return err
@@ -644,7 +642,7 @@ func (r *dependencyResultsReader) taskResult(ctx context.Context, issue, key str
 	if launch := attempt.LatestLaunch(); launch != nil && launch.Placement != nil {
 		result.Repository = strings.ToLower(launch.Placement.Repository)
 	}
-	if needsDelivery && workflow.sourceSeparatelyMerges(*task) {
+	if needsDelivery && workflow.sourceSeparatelyMerges(*task) && !UnchangedTaskResult(*task, attempt) {
 		pull, err := r.taskDeliveryPull(ctx, workflow, attempt)
 		if err != nil || pull == nil {
 			return nil, err
