@@ -17,9 +17,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -250,4 +252,96 @@ func TestThePullRequestWaitsForItsOwnCIWhileItsSuiteRuns(t *testing.T) {
 
 	reads("the workflow starts again", at(attempt(2, "in_progress", "null")), false)
 	reads("ci runs again", at(check(contracts.CIJob, 905, "queued", "")), true)
+}
+
+// sevenReadiness is #7's readiness read as the window holds it, and the time an event last made
+// #7's facts unread.
+func sevenReadiness(t *testing.T, r *WindowReconcile) (*mergewindow.GitHubReadiness, *time.Time) {
+	t.Helper()
+	var o *mergewindow.GitHubReadiness
+	var invalidated *time.Time
+	if err := r.pool.QueryRow(t.Context(), `select github_readiness, github_readiness_invalidated_at from pull_request_window_facts
+		where repo = 'acme/widgets' and number = 7`).Scan(&o, &invalidated); err != nil {
+		t.Fatal(err)
+	}
+	return o, invalidated
+}
+
+func ciOKRunAtSevensHead(o *mergewindow.GitHubReadiness, conclusion string) bool {
+	return o != nil && o.Head == "head-7" && o.HeadChecks != nil && o.HeadChecks.Commit == "head-7" &&
+		slices.ContainsFunc(o.HeadChecks.Contexts, func(g mergewindow.GitHubCheckEvidence) bool {
+			return g.Name == "ci-ok" && g.Run == 831 && strings.EqualFold(g.Conclusion, conclusion)
+		})
+}
+
+// #7's readiness was read while its required check ci-ok was queued. GitHub then reports that
+// ci-ok's run 831 passed, and the CI lane records that run for #7's head. In the transaction of that
+// record, the lane makes #7's readiness read unread and wakes the readiness repair, which reads #7
+// again and records ci-ok's success for #7 at the same head. No readiness sweep runs in the test, so
+// only the lane's wake can bring that read.
+//
+// Fails where the lane's write of the head's checks leaves #7's readiness read owed nothing: the
+// repair sleeps, and #7's readiness keeps ci-ok queued until the next sweep, up to five minutes on.
+func TestTheCILanesRecordOfAPassedRequiredCheckWakesTheReadinessRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	pull := readinessTestPull("MERGEABLE", "base")
+	pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "QUEUED", "", 831)
+	fake.pulls = []map[string]any{pull}
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+	primeReadiness(t, r)
+	primed, _ := sevenReadiness(t, r)
+	if !ciOKRunAtSevensHead(primed, "") {
+		t.Fatalf("setup: #7's readiness read %+v, want ci-ok's run 831 queued at head-7", primed)
+	}
+	lane := newCIRig(t, cievents.Default(), ciRigOptions{pool: r.pool})
+	startWindowIntake(lane, CIWindow{Repos: []string{"acme/widgets"}})
+
+	listen, stopListening := context.WithCancel(ctx)
+	hub := &pglisten.Hub{Owner: "ci-lane-readiness-wake-test", Dial: r.pool.Listener}
+	wake := hub.Wake(MergeWindowRefreshChannel)
+	hubDone := make(chan struct{})
+	go func() { defer close(hubDone); hub.Run(listen) }()
+	t.Cleanup(func() {
+		stopListening()
+		testwait.Receive(t, "the readiness hub's return", hubDone)
+	})
+	testwait.Receive(t, "the readiness hub's LISTEN", wake)
+	idle := make(chan struct{}, 1)
+	setWaitingReadiness(t, r, func() {
+		select {
+		case idle <- struct{}{}:
+		default:
+		}
+	})
+	clock := startReadinessLoop(t, r, windowReadinessRepairLease, func(ctx context.Context, leases duty.Leases) {
+		r.splitReadinessWake(ctx, leases, wake)
+	})
+	testwait.Receive(t, "the readiness repair idle after its first pass", idle)
+	clock.Advance(2 * windowWakeGap)
+	reads := readinessReadsOfSeven(fake)
+	fake.mu.Lock()
+	pull["statusCheckRollup"] = readinessCheckRollup("head-7", "ci-ok", "COMPLETED", "SUCCESS", 831)
+	fake.mu.Unlock()
+
+	lane.publish(windowLaneEnvelope(t, windowLaneRun{repo: "acme/widgets", sha: "head-7", name: "ci-ok", id: 831, app: 15368,
+		status: "completed", conclusion: "success"}, "ci-ok-831-completed"))
+	testwait.Until(t, "the CI lane's view of ci-ok's run 831 passed at #7's head", func() (cievents.WindowChecks, bool) {
+		view, held := windowViewRow(t, ctx, r.pool, "acme/widgets", 7, "head-7")
+		return view, held && slices.ContainsFunc(view.AppRuns, func(run cievents.RunRef) bool {
+			return run.Name == "ci-ok" && run.ID == 831 && run.Conclusion == "success"
+		})
+	})
+	if _, invalidated := sevenReadiness(t, r); invalidated == nil || !invalidated.After(primed.ReadAt) {
+		t.Fatalf("the CI lane recorded ci-ok's success at head-7 and left #7's readiness, read at %s with ci-ok queued, owed no read: made unread at %v",
+			primed.ReadAt.Format(time.RFC3339Nano), invalidated)
+	}
+	testwait.Until(t, "the readiness repair's read of #7 with ci-ok's success at head-7", func() (*mergewindow.GitHubReadiness, bool) {
+		o, _ := sevenReadiness(t, r)
+		return o, ciOKRunAtSevensHead(o, "SUCCESS")
+	})
+	if readinessReadsOfSeven(fake) == reads {
+		t.Fatal("#7's readiness holds ci-ok's success at head-7, and GitHub answered no read of #7 after the lane's record")
+	}
 }

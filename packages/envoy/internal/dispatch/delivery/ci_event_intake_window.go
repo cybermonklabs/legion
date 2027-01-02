@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
@@ -51,6 +52,10 @@ func (c *CIIntake) recordWindow(ctx context.Context, results []cievents.Result) 
 // it, for each open pull request whose current head sha is (pull_request_heads): the view of the
 // record reader holds of the head (readWindowView's), each in its own transaction from pool
 // (recordWindowObservation), and the journal's rows of its check runs (journalWindowCheckRuns).
+// The transaction of each view it writes also makes that pull request's readiness read unread
+// where the read is behind the view, and wakes the readiness repair (invalidateWindowReadiness),
+// as a checks event of the main intake does: a required check that passes at the head is read
+// again at once, not at the next readiness sweep.
 func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cievents.Reader, repo, sha string) error {
 	rows, err := pool.Query(ctx, `
 		select number from pull_request_heads where lower(repo) = lower($1) and head_sha = $2 and state = 'open' order by number`, repo, sha)
@@ -68,7 +73,13 @@ func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cieve
 	ctx = withWindowReadAt(ctx, windowObservedAt(ctx))
 	var errs []error
 	for _, number := range numbers {
-		if _, err := recordWindowObservation(ctx, pool, repo, number, sha, view, nil); err != nil {
+		checks := windowSource{repo: repo, p: map[string]string{"kind": "checks", "number": strconv.Itoa(number), "sha": sha}}
+		if _, err := recordWindowObservation(ctx, pool, repo, number, sha, view, func(tx pgx.Tx) error {
+			if err := invalidateWindowReadiness(ctx, tx, checks); err != nil {
+				return fmt.Errorf("mark the readiness read of %s#%d at %s unread: %w", repo, number, sha, err)
+			}
+			return nil
+		}); err != nil {
 			errs = append(errs, fmt.Errorf("record the window's view of %s#%d at %s: %w", repo, number, sha, err))
 		}
 		if err := journalWindowCheckRuns(ctx, pool, repo, number, sha, record); err != nil {
