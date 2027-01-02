@@ -1188,7 +1188,7 @@ export async function collect(args: CollectArgs): Promise<void> {
     for (const day of unfinished) unknown.push({ project, day });
     let issues: { key: string }[] = [];
     try {
-      await requireProjects((address) => dispatch.get(address), [project]);
+      await requireProjects((address) => returnDispatch.get(address), [project]);
       issues = await listIssues(dispatch, project, args.from);
     } catch (error) {
       cannotRead(project, `the issues were not read: ${messageOf(error)}`);

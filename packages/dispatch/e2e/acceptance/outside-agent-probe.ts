@@ -741,6 +741,9 @@ async function main(): Promise<void> {
         );
         key = named === undefined ? undefined : Reflect.get(named, "key");
         address = Reflect.get(page, "next");
+        if (typeof address === "string" && !address.startsWith("/")) {
+          throw new Unreadable(`the list of issues names ${address} as its next page`);
+        }
       } while (typeof key !== "string" && typeof address === "string");
       print({ ...flat(answer), key: typeof key === "string" ? key : null });
       return;

@@ -57,6 +57,10 @@ while read -r project; do
     get "$page" "$work/body"
     jq -r '.items[].key' "$work/body" >>"$work/issues"
     page="$(jq -r '.next // empty' "$work/body")"
+    if [[ -n "$page" && "$page" != /* ]]; then
+      printf 'the list of issues names %s as its next page\n' "$page" >&2
+      exit 1
+    fi
   done
   while read -r issue; do
     get "/api/v1/issues/$(q "$issue")/artifacts" "$work/body"

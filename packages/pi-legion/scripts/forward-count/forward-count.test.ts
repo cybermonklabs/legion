@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -421,11 +421,13 @@ function taskWithFailedRetro(task: string) {
   };
 }
 
+const listedProjects = () =>
+  Response.json({ items: [{ key: "DEMO" }], total: 1, limit: 200, offset: 0 });
+
 async function collected(
   tasksOfRead: (read: number) => readonly object[],
   asked: readonly string[] = ["DEMO"],
-  projectList: () => Response = () =>
-    Response.json({ items: [{ key: "DEMO" }], total: 1, limit: 200, offset: 0 })
+  projectList: () => Response = listedProjects
 ) {
   const stepReads: string[] = [];
   using server = Bun.serve({
@@ -519,8 +521,10 @@ test.each([
 ])(
   "the window of a project that passed reads %s with the projects %j",
   async (verdict, asked, missing) => {
-    const { lastStepsPassed, returns, unknown } = await collected(passedRetro, asked);
+    const projectList = mock(listedProjects);
+    const { lastStepsPassed, returns, unknown } = await collected(passedRetro, asked, projectList);
 
+    expect(projectList).toHaveBeenCalledTimes(1);
     expect(returns).toEqual([]);
     expect(unknown).toEqual(missing);
     expect(
