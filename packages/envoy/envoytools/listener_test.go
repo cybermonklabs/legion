@@ -25,6 +25,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/sjawhar/envoy/envoyops/envoyopstest"
 	"github.com/sjawhar/envoy/envoytools"
+	"github.com/sjawhar/envoy/envoytools/envoytoolstest"
 	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -106,6 +107,25 @@ func TestPublishResultsKeepTodaysMembers(t *testing.T) {
 			r.Listener.Script(http.MethodPost, "/v1/messages/publish", listenerclienttest.Answer{Status: tc.status, Body: tc.answer})
 			topic := decoded(t, []byte(tc.answer))["topic"].(string)
 			membersBesideTheMessage(t, "envoy_publish", succeed(t, open(t, r), "envoy_publish", map[string]any{"topic": topic, "message": "the worker is stalled"}), tc.want)
+		})
+	}
+}
+
+func TestAKeyTakenWriteSaysTodaysText(t *testing.T) {
+	for _, tc := range []struct {
+		tool, route, topic string
+		args               map[string]any
+	}{
+		{"envoy_send", "/v1/messages/send", "notifications.agent." + sessionB, map[string]any{"session_id": sessionB, "message": "hi"}},
+		{"envoy_publish", "/v1/messages/publish", "notifications.team.example", map[string]any{"topic": "notifications.team.example", "message": "hi"}},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+			r.Listener.Script(http.MethodPost, tc.route, listenerclienttest.Answer{Body: `{"event_id":"held-by-another","topic":"` + tc.topic + `","source":"","payload_summary":"","duplicate":true}`})
+			got := decoded(t, []byte(succeed(t, open(t, r), tc.tool, tc.args)))["message"]
+			if want := envoytoolstest.KeyTakenText(t, "held-by-another", tc.tool); got != want {
+				t.Errorf("%s: a taken key says %q, want today's %q", tc.tool, got, want)
+			}
 		})
 	}
 }

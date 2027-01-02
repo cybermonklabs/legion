@@ -48,12 +48,14 @@ var Added = []string{"envoy_broadcast"}
 var Local = []string{"envoy_subscribe", "envoy_unsubscribe", "envoy_list", "envoy_inbox", "envoy_role_set"}
 
 var (
-	specPattern     = regexp.MustCompile(`(?s)\n    name: "([a-z_]+)",(.*?)\n    operation: EnvoyToolOperation\.(\w+),`)
-	namePattern     = regexp.MustCompile(`(?m)^    name: "`)
-	operationEntry  = regexp.MustCompile(`(?m)^  readonly (\w+): `)
-	argumentPattern = regexp.MustCompile(`readonly (\w+)(\??): `)
-	exportedValue   = regexp.MustCompile(`(?m)^export const (\w+) = (\[[^\n]*\]|-?\d+)(?: as const)?;`)
-	identifier      = regexp.MustCompile(`^[A-Za-z_]\w*`)
+	specPattern             = regexp.MustCompile(`(?s)\n    name: "([a-z_]+)",(.*?)\n    operation: EnvoyToolOperation\.(\w+),`)
+	namePattern             = regexp.MustCompile(`(?m)^    name: "`)
+	operationEntry          = regexp.MustCompile(`(?m)^  readonly (\w+): `)
+	argumentPattern         = regexp.MustCompile(`readonly (\w+)(\??): `)
+	exportedValue           = regexp.MustCompile(`(?m)^export const (\w+) = (\[[^\n]*\]|-?\d+)(?: as const)?;`)
+	identifier              = regexp.MustCompile(`^[A-Za-z_]\w*`)
+	keyTakenAgainPattern    = regexp.MustCompile(`(?m)^  (\w+): ("(?:[^"\\]|\\.)*"),$`)
+	keyTakenTemplatePattern = regexp.MustCompile("\\n  return `([^`]*)`;")
 )
 
 const zodSafeInteger = 1<<53 - 1
@@ -140,6 +142,32 @@ func Names(tools []Tool) []string {
 		names = append(names, tool.Name)
 	}
 	return names
+}
+
+// KeyTakenText is the text that keyTakenText of today's tool contract gives tool when the message
+// eventID already holds the call's idempotency key.
+func KeyTakenText(t testing.TB, eventID, tool string) string {
+	t.Helper()
+	again := map[string]string{}
+	for _, match := range keyTakenAgainPattern.FindAllStringSubmatch(between(t, toolContractCopy, toolContract, "const KEY_TAKEN_AGAIN = {", "} as const;"), -1) {
+		text, err := strconv.Unquote(match[2])
+		if err != nil {
+			t.Fatalf("%s: KEY_TAKEN_AGAIN's %s is %s: %v: UNKNOWN", toolContractCopy, match[1], match[2], err)
+		}
+		again[match[1]] = text
+	}
+	if _, ok := again[tool]; !ok {
+		t.Fatalf("%s: KEY_TAKEN_AGAIN names no %s, only %v: UNKNOWN", toolContractCopy, tool, again)
+	}
+	template := keyTakenTemplatePattern.FindStringSubmatch(between(t, toolContractCopy, toolContract, "export function keyTakenText(", "\n}\n"))
+	if template == nil {
+		t.Fatalf("%s: keyTakenText returns no template literal: UNKNOWN", toolContractCopy)
+	}
+	text := strings.NewReplacer("${result.keyTaken.eventId}", eventID, "${KEY_TAKEN_AGAIN[tool]}", again[tool]).Replace(template[1])
+	if strings.Contains(text, "${") {
+		t.Fatalf("%s: keyTakenText's template %q holds a placeholder this reader does not know: UNKNOWN", toolContractCopy, template[1])
+	}
+	return text
 }
 
 func between(t testing.TB, path, source, start, end string) string {
