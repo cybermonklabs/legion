@@ -21,7 +21,6 @@ import {
 } from "react-router-dom";
 import { isReadRefusal } from "../../api/client";
 import { issueCoverageQuery, issueQuery } from "../../api/queries";
-import { useFailedRead } from "../../api/query-client";
 import { EmptyState } from "../../components/EmptyState";
 import { KeptPanel } from "../../components/KeptPanel";
 import { LoadingLine } from "../../components/LoadingLine";
@@ -58,7 +57,7 @@ import {
   treeRowPath,
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
-import { standsFailed } from "../refs/reference-target";
+import { standsFailed, useReadFailure } from "../refs/reference-target";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { type KeyBinding, takesPageKeys, useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
@@ -289,6 +288,7 @@ function RoleDocumentPanel({
               firstTextTiming={PANEL_CONTENT}
               onEditorHandle={onEditorHandle}
               onFirstText={setDocumentHasWords}
+              ItemMatches={ItemMatchList}
               isClosed={isClosed}
               owner={{ key: issueKey, kind: "issue" }}
               paragraphsActive={active}
@@ -307,7 +307,10 @@ function SpecDocument({
   besideTree,
   issueKey,
   ...documentProps
-}: Omit<ComponentProps<typeof ArtifactDocument>, "requirementCoverage"> & {
+}: Omit<
+  Extract<ComponentProps<typeof ArtifactDocument>, { owner: { kind: "issue" } }>,
+  "requirementCoverage"
+> & {
   besideTree: boolean;
   issueKey: string;
 }): ReactNode {
@@ -565,7 +568,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   }
   const documentsDrawn = useDocumentsDrawn(conversationPage, drawn, activatedTabs);
   const issueRead = issueQuery(route.key);
-  const failedIssue = useFailedRead(issueRead.queryKey);
+  const issueFailure = useReadFailure(issueRead.queryKey, issue);
   const documentAddresses = useQuery({
     ...issueRead,
     select: documentAddressesOf,
@@ -583,7 +586,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     return (
       <IssueLoadError
         elementTiming={PAGE_ERROR}
-        error={failedIssue?.error ?? issue.error ?? state.error}
+        error={issueFailure?.error ?? state.error}
         issueKey={route.key}
         onRetry={() => Promise.all([issue.refetch(), state.refetch()])}
         retrying={issue.isFetching || state.isFetching}
@@ -820,6 +823,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             besideTree={documentsDrawn.treeShown}
             commentId={commentId}
             highlightTerm={highlightTerm}
+            ItemMatches={ItemMatchList}
             isClosed={isClosed}
             issueKey={issueKey}
             onToolbarChange={handleSpecToolbarChange}
@@ -942,6 +946,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             firstTextTiming={PANEL_CONTENT}
             onFirstText={setRouteDocumentHasWords}
             highlightTerm={highlightTerm}
+            ItemMatches={ItemMatchList}
             isClosed={isClosed}
             onToolbarChange={handleArtifactToolbarChange}
             owner={{ key: issueKey, kind: "issue" }}

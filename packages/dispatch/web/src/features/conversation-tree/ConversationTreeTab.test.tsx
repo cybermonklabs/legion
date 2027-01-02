@@ -1421,7 +1421,9 @@ test("a later read of the tree that fails keeps every row and says so in one lin
     );
     const reads = given.reads;
     given.refuseRead = undefined;
-    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(line.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(screen.queryByText(TREE_WORDS.refreshFailed)).toBeNull());
     expect(given.reads).toBe(reads + 1);
     expect(
@@ -1447,7 +1449,9 @@ test("an open question whose answer box could not be read says so where the box 
     });
     expect(question.querySelector("[data-tree-answering]")).toBeNull();
     given.refuseAsks = false;
-    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(line.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(question.querySelector("[data-tree-answering]")).not.toBeNull());
     expect(within(question).queryByText(TREE_WORDS.answerFailed)).toBeNull();
   });
@@ -1477,7 +1481,9 @@ test("an open question that came after the questions were read says so where its
       return found;
     });
     given.refuseAsks = false;
-    await user.click(within(line).getByRole("button", { name: "Retry" }));
+    await user.click(
+      within(line.parentElement as HTMLElement).getByRole("button", { name: "Retry" })
+    );
     await waitFor(() => expect(question.querySelector("[data-tree-answering]")).not.toBeNull());
     expect(within(question).queryByText(TREE_WORDS.answerFailed)).toBeNull();
   });

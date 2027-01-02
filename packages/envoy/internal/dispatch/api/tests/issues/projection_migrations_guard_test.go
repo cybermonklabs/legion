@@ -3,9 +3,8 @@
 package issues_test
 
 import (
+	"fmt"
 	"io/fs"
-	"maps"
-	"slices"
 	"strings"
 	"testing"
 
@@ -24,7 +23,6 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 	type migration struct{ name, sql string }
 	var suspects []migration
 	var texts []string
-	searchBodies := map[string]string{}
 	for _, entry := range entries {
 		if entry.IsDir() {
 			t.Errorf("unexpected subdirectory in migrations: %s", entry.Name())
@@ -47,9 +45,6 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 		} else if strings.HasSuffix(entry.Name(), ".down.sql") {
 			downCount++
 		}
-		if slices.Contains(searchReadFiles, entry.Name()) {
-			maps.Copy(searchBodies, functionBodies(string(body)))
-		}
 		if couldWriteAProjection(string(body)) {
 			suspects = append(suspects, migration{entry.Name(), string(body)})
 			texts = append(texts, string(body))
@@ -70,9 +65,12 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 			}
 			t.Errorf("migration %s writes %s: %s", name, write.table, write.clause)
 		}
-		judged, refused := judgeDynamicSQL(name, suspect.sql, unresolvedDynamicSQL(migrationsReadByHand[name], suspect.sql, report), searchBodies)
-		dynamicInventory = append(dynamicInventory, judged...)
-		for _, unresolved := range refused {
+		statements := unresolvedDynamicSQL(migrationsReadByHand[name], suspect.sql, report)
+		for i, unresolved := range statements {
+			if changesRolesOfARequest(name, suspect.sql, statements, i) {
+				dynamicInventory = append(dynamicInventory, fmt.Sprintf("%s: rights and policies of dispatch_open (%s)", name, unresolved))
+				continue
+			}
 			t.Errorf("migration %s holds unresolved dynamic SQL: %s", name, unresolved)
 		}
 	}
