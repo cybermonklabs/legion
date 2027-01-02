@@ -2711,6 +2711,82 @@ module agentsession {
     .then(reserveLaunch(""))
     .expect(log[log.length() - 1] == { ...NO_ENTRY, kind: "launch_reserved", author: "executor",
       epoch: 2, inc: 1, generation: 1, instance: 1 } and Agrees)
+
+  action launchEndingToolInFirstGeneration = init
+    .then(acquire("d1"))
+    .then(clientSend("u1"))
+    .then(gwCommit("u1"))
+    .then(startTurn("d1"))
+    .then(replyWithEnding("d1", Set("c1"), "c1"))
+    .then(sendRun("d1", "c1"))
+    .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+    .then(exStart)
+
+  action finishTurnThenLoseReaper = procExit("c1")
+    .then(exCollect("c1"))
+    .expect(oStatuses("c1") == Set("ok") and oTurnEnded(1) and oRunning == 0 and
+      P::gen.get(1) == 1 and P::reaperAlive.get(1) and not(P::stopPending) and
+      P::reservedLaunch != Set() and P::reservedLaunch == P::closedLaunch and Agrees)
+    .then(reaperDies(1))
+    .expect(not(P::reaperAlive.get(1)) and P::gen.get(1) == 1 and
+      P::lost == Set() and P::reportsSent == Set() and Agrees)
+
+  run replacementAfterClosedTurnStillRequiresFenceTest =
+    launchEndingToolInFirstGeneration
+      .then(finishTurnThenLoseReaper)
+      .then(processesLost(1))
+      .expect(not(P::stopPending) and P::lost == Set({ inc: 1, generation: 1, instance: 1 }) and
+        countIn(log, r => r.kind == "processes_lost" and r.inc == 1 and r.generation == 1 and r.request == 0) == 1 and Agrees)
+      .then(clientSend("u2"))
+      .then(gwCommit("u2"))
+      .then(startTurn("d1"))
+      .then(replyWith("d1", Set("c2")))
+      .then(sendRun("d1", "c2"))
+      .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }))
+      .then(exStart)
+      .expect(P::currentInc == 1 and P::gen.get(1) == 2 and P::reaperAlive.get(1) and
+        P::physicalLive.contains({ call: "c2", inc: 1, generation: 2, instance: 1 }) and Agrees)
+      .then(stopRequest)
+      .then(cancelForStop("d1"))
+      // A shared scope cannot supply cgroup evidence for generation 1.
+      .expect(P::stopPending and P::reaperAlive.get(1) and P::lost == Set({ inc: 1, generation: 1, instance: 1 }) and
+        not(P::exitEvidence) and not(P::settledIn(1)) and P::reportsSent == Set() and P::cgroupAccepted == Set() and Agrees)
+      .then(fenceExecutor("d1", 1))
+      .expect(P::fenced.contains(1) and P::physicalLive == Set() and P::exitEvidence and
+        not(P::reaperAlive.get(1)) and P::reportsDelivered == Set() and Agrees)
+      .then(childrenComplete)
+      .then(tryComplete("d1"))
+      .then(completeStop("d1", 1))
+      .expect(not(P::stopPending) and P::stopCompletedAfterFence and P::NoLiveProcessAtStopComplete and Agrees)
+
+  run crashBeforeReaperLossRecordedStillRequiresFenceTest =
+    launchEndingToolInFirstGeneration
+      // A pending Reconcile lets the executor crash after the result commits and the reaper dies.
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(finishTurnThenLoseReaper)
+      .expect(P::inbox.contains({ kind: "reconcile", call: "", calls: Set("c1"), epoch: 2, driver: "d2" }))
+      .then(exCrashWith(false, Set()))
+      .expect(P::currentInc == 2 and not(P::reaperAlive.get(1)) and not(P::reaperAlive.get(2)) and
+        P::gen.get(2) == 0 and P::lost == Set() and P::reportsSent == Set() and Agrees)
+      .then(resendReconcile("d2"))
+      .then(exReconcile({ kind: "reconcile", call: "", calls: Set(), epoch: 2, driver: "d2" }))
+      .then(markMayHaveRun("d2"))
+      .expect(P::drvPhase.get("d2") == "active" and P::results.get("c1") == 1 and Agrees)
+      .then(stopRequest)
+      .expect(P::stopPending and not(P::reaperAlive.get(1)) and P::lost == Set() and not(P::exitEvidence))
+      // This is the durable loss record written by the next executor's coverLost path.
+      .then(processesLost(1))
+      .expect(P::lost == Set({ inc: 1, generation: 1, instance: 1 }) and
+        countIn(log, r => r.kind == "processes_lost" and r.inc == 1 and r.generation == 1 and r.request == 1) == 1 and
+        P::reportsSent == Set() and P::cgroupAccepted == Set() and not(P::exitEvidence) and Agrees)
+      .then(childrenComplete)
+      .expect(P::quiescent and not(P::completionReady("d2")))
+      .then(fenceExecutor("d2", 1))
+      .expect(P::fenced.contains(1) and P::physicalLive == Set() and P::exitEvidence and P::results.get("c1") == 1 and Agrees)
+      .then(tryComplete("d2"))
+      .then(completeStop("d2", 1))
+      .expect(not(P::stopPending) and P::stopCompletedAfterFence and P::NoLiveProcessAtStopComplete and Agrees)
 }
 
 // The module of the sampled runs: the witnesses, the holds again on Quint's evaluator, and the
