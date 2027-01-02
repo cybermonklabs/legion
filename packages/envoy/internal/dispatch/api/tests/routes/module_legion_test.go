@@ -61,6 +61,14 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "a key of no project, whose daemon the caller cannot prove: the caller rule refuses before the project is read",
 			Change: refusalPath("key", "NOPE"), Code: apicode.RunReportForbidden},
 	},
+	apitest.HeldTasksReadRow: {
+		{Name: "another project's proven daemon", Change: func(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+			request.As = testserver.OutageByItsDaemon(t, tour, tour.Project(t), nil).As
+			return request
+		}, Code: apicode.RunReportForbidden},
+		{Name: "a key of no project, whose daemon the caller cannot prove: the caller rule refuses before the project is read",
+			Change: refusalPath("key", "NOPE"), Code: apicode.RunReportForbidden},
+	},
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {
 		{Name: "a key of no issue, whose project's daemon the caller cannot prove: the caller rule refuses before the issue is read",
 			Change: refusalPath("key", "NOPE-404"), Code: apicode.RunReportForbidden},
