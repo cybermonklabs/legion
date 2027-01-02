@@ -113,8 +113,8 @@ func parseTrigger(event string, body map[string]any) (webhookTrigger, bool) {
 const receiptWorkLimit = 2 * time.Second
 
 // receiptReserve is the part of a delivery's remaining time that its optional receipt work leaves
-// to what the delivery needs: the note of a base push or the record of a pull request, and the
-// webhook's answer to GitHub.
+// to what the delivery needs: the record of a pull request and the webhook's answer to GitHub. The
+// receipt work of a base push runs only once its note is stored (observePush).
 const receiptReserve = 5 * time.Second
 
 // receiptTime bounds the optional receipt work of a delivery: receiptWorkLimit from now, and no
@@ -159,6 +159,9 @@ func (l *Listener) Observe(ctx context.Context, delivery, event string, body map
 		return nil
 	}
 	now := l.now()
+	if trigger.pull.Number == "" {
+		return l.observePush(ctx, delivery, now, trigger)
+	}
 	receipts, stop := receiptTime(ctx)
 	defer stop()
 	token := ""
@@ -171,20 +174,42 @@ func (l *Listener) Observe(ctx context.Context, delivery, event string, body map
 	}
 	var reached bool
 	var err error
-	switch {
-	case trigger.pull.Number == "":
-		// A base push is noted and answered at once, and its pull requests owe their reads when the
-		// note is worked (WorkPushes), which knows no delivery: the delivery's receipt, written once
-		// the note is stored, is what keeps a repeat of it from noting the push again.
-		err = l.notePush(ctx, trigger.pull.Owner, trigger.pull.Repo, trigger.base)
-		reached = err == nil
-	case trigger.closed:
+	if trigger.closed {
 		reached, err = l.closePushed(receipts, token, now, trigger.pull, trigger.base, trigger.merged)
-	default:
+	} else {
 		reached, err = l.headPushed(receipts, token, now, trigger.pull, trigger.base)
 	}
 	if err != nil || !reached || token == "" {
 		return err
+	}
+	l.receive(receipts, token, now)
+	return nil
+}
+
+// observePush notes a base push first, with the whole of ctx, as main's Observe noted it at once
+// (main listener.go:115-116). No receipt work runs before the note, so a bucket that answers a
+// receipt late cannot make a note that fits main's time miss the webhook's deadline. The receipt
+// work then runs in what is left (receiptTime). The note is worked when WorkPushes takes it, which
+// knows no delivery, so the receipt is what keeps a repeat of the delivery from noting the push
+// again: a repeat whose receipt exists takes its note out again (unnotePush), puts back the notes
+// it replaced, and renews the receipt.
+func (l *Listener) observePush(ctx context.Context, delivery string, now time.Time, trigger webhookTrigger) error {
+	note, replaced, err := l.notePush(ctx, trigger.pull.Owner, trigger.pull.Repo, trigger.base)
+	if err != nil {
+		return err
+	}
+	receipts, stop := receiptTime(ctx)
+	defer stop()
+	if delivery == "" || !l.keepsReceipts(receipts) {
+		l.notedPush(note)
+		return nil
+	}
+	token := deliveryToken(delivery)
+	if !l.received(receipts, token, now) {
+		l.notedPush(note)
+	} else if err := l.unnotePush(receipts, note, replaced); err != nil {
+		l.log().Warn("merge state may work the note of a repeated push: the note cannot be taken out",
+			slog.String("key", note.key()), slog.String("error", err.Error()))
 	}
 	l.receive(receipts, token, now)
 	return nil
