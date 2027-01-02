@@ -163,6 +163,8 @@ type step3Bench struct {
 	unsaved  []string
 	server   string
 	gone     bool
+	asks     *store.Pool
+	counts   *os.File
 }
 
 func (b *step3Bench) exec(what, sql string, args ...any) {
@@ -485,25 +487,50 @@ func (b *step3Bench) held() int64 {
 	return step3One[int64](b, "the pages in the cache", `select buffers_used::bigint from pg_buffercache_summary()`)
 }
 
-// empty drops the database's pages from PostgreSQL's cache and then from the operating system's. The command is fixed, and its
-// file names come from pg_relation_filepath alone.
+// step3Apart names what one form reads and the other does not: today's long lists beside their rows, and the folded form's sections and
+// lists of pieces. Production seldom reads old versions, so before a cold search these pages leave the memory. What both forms read
+// alike stays there, since from disk it would add the same time to both and hide a part of the difference.
+const step3Apart = `with own as (select c.reltoastrelid as r from pg_class c where c.oid = 'public.artifact_versions'::regclass
+		union all select unnest(array[c.oid, nullif(c.reltoastrelid, 0)]) from pg_class c
+			where c.oid = 'public.artifact_version_forms'::regclass or c.relnamespace = (select oid from pg_namespace where nspname = 'proof') and c.relname ~ '^pack_[0-9]+$' and c.relkind = 'r'),
+		apart as (select r from own where r is not null union all select i.indexrelid from own join pg_index i on i.indrelid = own.r)`
+
+// step3Alike brings into memory what both forms read: the rows, the lists of the other tables, and the indexes.
+const step3Alike = step3Apart + `,
+		tables (name, heap, lists) as (values ('artifact_versions', true, false), ('artifacts', true, true), ('document_search', true, true), ('search_text_versions', true, true),
+			('search_text_versions_spec', true, true), ('issues', true, true), ('messages', true, true), ('projects', true, true), ('comments', true, false), ('events', false, false)),
+		named as (select c.oid, c.reltoastrelid, heap, lists from tables join pg_class c on c.oid = to_regclass('public.' || name)),
+		alike as (select oid as r from named where heap union all select reltoastrelid from named where lists and reltoastrelid <> 0
+			union all select i.indexrelid from named join pg_index i on i.indrelid = named.oid or lists and i.indrelid = named.reltoastrelid)
+		select coalesce(sum(pg_prewarm(r::regclass)), 0)::bigint >> 7 from alike where r not in (select r from apart)`
+
+func (b *step3Bench) alike() {
+	b.t.Helper()
+	if b.quick {
+		b.t.Logf("%d MB that both forms read alike are in memory", step3One[int64](b, "bring what both forms read alike into memory", step3Alike))
+	}
+}
+
+// empty takes the pages that only one form reads out of PostgreSQL's cache and then out of the operating system's. The command is fixed,
+// and its file names come from pg_relation_filepath alone.
 func (b *step3Bench) empty() {
 	b.t.Helper()
 	if !b.quick && !b.slow {
 		return
 	}
-	b.exec("empty PostgreSQL's cache", `select pg_buffercache_evict_all()`)
 	if b.slow {
+		b.exec("empty PostgreSQL's cache", `select pg_buffercache_evict_all()`)
 		b.exec("read more than the machine's memory", `select pg_prewarm($1::regclass, 'read')`, b.flood)
 		return
 	}
+	b.exec("empty PostgreSQL's cache", step3Apart+` select pg_buffercache_evict_relation(r::regclass) from apart`)
 	b.exec("write the changed pages to disk", `checkpoint`)
 	b.exec("empty the operating system's cache", `do $$
 		declare files text;
 		begin
+		  `+step3Apart+`
 		  select string_agg('if=' || pg_relation_filepath(c.oid) || case when part = 0 then '' else '.' || part end, ' ') into files
-		    from pg_class c cross join lateral generate_series(0, (pg_relation_size(c.oid) - 1) / 1073741824) part
-		   where c.relkind in ('r', 'i', 't', 'm') and not c.relisshared and pg_relation_size(c.oid) > 65536 and pg_relation_filepath(c.oid) is not null;
+		    from pg_class c join apart on apart.r = c.oid cross join lateral generate_series(0, (pg_relation_size(c.oid) - 1) / 1073741824) part where pg_relation_size(c.oid) > 0;
 		  execute format('copy pg_temp.dropped from program %L', 'echo ' || files || ' | xargs -n 1 -P 8 dd iflag=nocache count=0 2>/dev/null');
 		end $$`)
 }
@@ -512,15 +539,63 @@ func (search step3Search) in(form step3Form) string {
 	return fmt.Sprintf("search %d of %s, failed in production %t, in %s", search.n, search.row, search.failed, form.name)
 }
 
+// step3Pages is how often PostgreSQL has been asked so far for a page of each part of each table: found in its cache, and not found.
+type step3Pages map[string][2]int64
+
+// pages reads the counts. A connection reports its own at the latest after ten idle seconds, so each one that the server holds is told to
+// report now.
+func (b *step3Bench) pages() step3Pages {
+	b.t.Helper()
+	for _, conn := range b.asks.AcquireAllIdle(b.t.Context()) {
+		_, err := conn.Exec(b.t.Context(), `select pg_stat_force_next_flush()`)
+		conn.Release()
+		if err != nil {
+			b.t.Fatalf("report the pages: %v", step3Told(err))
+		}
+	}
+	rows, err := b.pool.Query(b.t.Context(), `select relname || ' ' || part, coalesce(hit, 0), coalesce(read, 0) from pg_statio_user_tables
+			cross join lateral (values ('rows', heap_blks_hit, heap_blks_read), ('indexes', idx_blks_hit, idx_blks_read), ('lists', toast_blks_hit, toast_blks_read), ('index of the lists', tidx_blks_hit, tidx_blks_read)) parts (part, hit, read)
+			where hit + read > 0
+		union all select 'every read with its microseconds', (1000 * blk_read_time)::bigint, blks_read from pg_stat_database where datname = current_database()`)
+	if err != nil {
+		b.t.Fatalf("the pages of each table: %v", step3Told(err))
+	}
+	counts, part, one := step3Pages{}, "", [2]int64{}
+	if _, err := pgx.ForEachRow(rows, []any{&part, &one[0], &one[1]}, func() error { counts[part] = one; return nil }); err != nil {
+		b.t.Fatalf("the pages of each table: %v", step3Told(err))
+	}
+	return counts
+}
+
+// count writes down what was asked for since before. n is the search, or the group where several searches ran at a time. A round that was
+// asked again after a break has its lines twice, and the later ones hold.
+func (b *step3Bench) count(before step3Pages, unit step3Unit, form step3Form) {
+	b.t.Helper()
+	after, lines := b.pages(), strings.Builder{}
+	for _, part := range slices.Sorted(maps.Keys(after)) {
+		if hit, read := after[part][0]-before[part][0], after[part][1]-before[part][1]; hit+read > 0 {
+			fmt.Fprintf(&lines, "%t,%d,%d,%d,%s,%s,%d,%d\n", unit.cold, unit.together, unit.turn, unit.of, form.name, part, hit, read)
+		}
+	}
+	if lines.Len() == 0 {
+		b.t.Errorf("no page was counted for %s", b.at)
+	}
+	if _, err := b.counts.WriteString(lines.String()); err != nil {
+		b.t.Fatal(step3Told(err))
+	}
+}
+
 func (b *step3Bench) cold(search step3Search, form step3Form, turn int) (read int64) {
 	b.t.Helper()
 	b.at = search.in(form)
-	b.running(step3Unit{true, 1, turn, search.n}, form)
+	unit := step3Unit{true, 1, turn, search.n}
+	b.running(unit, form)
 	b.empty()
-	before := b.held()
+	before, pages := b.held(), b.pages()
 	searchkit.UseStep3Form(form.form)
 	run := b.ask(search, form)
 	run.cold, run.turn, run.read = true, turn, b.held()-before
+	b.count(pages, unit, form)
 	b.keep(run)
 	return run.read
 }
@@ -536,9 +611,6 @@ const step3OlderFrom = 1000
 // step3BatchFrom is how far apart the numbers of two batches of searches lie, and step3AddedFrom is the number after which the
 // added searches are counted, whichever batches ran.
 const step3BatchFrom, step3AddedFrom, step3BatchGroups = 500, 400, 100
-
-// step3FewPages is less than any search reads once the cache is empty: its indexes alone are more.
-const step3FewPages = 50
 
 // step3Ordered is the order of the forms for one search in one round. Half of each row's searches begin with today's form, and
 // every round turns the order around.
@@ -636,10 +708,13 @@ func (b *step3Bench) alone(searches []step3Search, round int) {
 		}
 		for _, form := range step3Ordered(search, round) {
 			b.at = search.in(form)
-			b.running(step3Unit{false, 1, round, search.n}, form)
+			unit := step3Unit{false, 1, round, search.n}
+			b.running(unit, form)
+			pages := b.pages()
 			searchkit.UseStep3Form(form.form)
 			if run := b.ask(search, form); round >= 0 {
 				run.turn = round
+				b.count(pages, unit, form)
 				b.keep(run)
 			}
 		}
@@ -650,17 +725,14 @@ func (b *step3Bench) alone(searches []step3Search, round int) {
 
 func (b *step3Bench) aloneCold(searches []step3Search, round int) {
 	b.t.Helper()
-	started, pages, few := time.Now(), map[string][]float64{}, 0
+	b.alike()
+	started, pages := time.Now(), map[string][]float64{}
 	for _, search := range searches {
 		if b.done[step3Unit{true, 1, round, search.n}] {
 			continue
 		}
 		for _, form := range step3Ordered(search, round) {
-			read := b.cold(search, form, round)
-			pages[form.name] = append(pages[form.name], float64(read))
-			if read < step3FewPages {
-				few++
-			}
+			pages[form.name] = append(pages[form.name], float64(b.cold(search, form, round)))
 		}
 		b.save()
 	}
@@ -671,15 +743,15 @@ func (b *step3Bench) aloneCold(searches []step3Search, round int) {
 	for _, form := range step3Forms {
 		b.t.Logf("  %s: pages read by a search, fewest %.0f, middle %.0f, most %.0f", form.name, slices.Min(pages[form.name]), step3Middle(pages[form.name]), slices.Max(pages[form.name]))
 	}
-	if few > 0 {
-		b.t.Errorf("cold round %d: %d searches read fewer than %d pages, so their cache was not empty", round, few, step3FewPages)
-	}
 }
 
 // eight asks group after group, eight searches at a time, each group in all forms one right after the other. Searches of one
 // group disturb each other, so the group is what one form has in common with the other. A round below 0 doesn't count.
 func (b *step3Bench) eight(searches []step3Search, round int, cold bool, only ...int) {
 	b.t.Helper()
+	if cold {
+		b.alike()
+	}
 	started, before, running := time.Now(), len(b.runs), time.Duration(0)
 	from := step3BatchGroups * (searches[0].n / step3BatchFrom)
 	for at, group := range b.groups(searches) {
@@ -751,10 +823,12 @@ func (b *step3Bench) again(searches []step3Search, together int, cold bool) {
 func (b *step3Bench) together(searches []step3Search, form step3Form, round, group, workersAtOnce int, cold bool) time.Duration {
 	b.t.Helper()
 	b.at = fmt.Sprintf("group %d with all rows, in %s", group, form.name)
-	b.running(step3Unit{cold, workersAtOnce, round, group}, form)
+	unit := step3Unit{cold, workersAtOnce, round, group}
+	b.running(unit, form)
 	if cold {
 		b.empty()
 	}
+	pages := b.pages()
 	searchkit.UseStep3Form(form.form)
 	started, work, mu, workers := time.Now(), make(chan step3Search), sync.Mutex{}, sync.WaitGroup{}
 	for range workersAtOnce {
@@ -776,7 +850,11 @@ func (b *step3Bench) together(searches []step3Search, form step3Form, round, gro
 	}
 	close(work)
 	workers.Wait()
-	return time.Since(started)
+	took := time.Since(started)
+	if round >= 0 {
+		b.count(pages, unit, form)
+	}
+	return took
 }
 
 // five asks all searches five at a time, in one form and then in the other, each round from another place in the list. A cold round
@@ -2397,6 +2475,11 @@ func step3Measure(t *testing.T) (address string) {
 		t.Fatal(step3Told(err))
 	}
 	defer b.out.Close()
+	if b.counts, err = os.OpenFile(filepath.Join(directory, "pages.csv"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err != nil {
+		t.Fatal(step3Told(err))
+	}
+	defer b.counts.Close()
+	b.asks = database.Pool
 	if name := os.Getenv("STEP3_KEEP"); name != "" {
 		b.goOn(name, sum, batches)
 	}
@@ -2550,21 +2633,10 @@ func step3Measure(t *testing.T) (address string) {
 		if first := searches[0].n / step3BatchFrom; first > 0 {
 			of = fmt.Sprintf("batch %d: ", first+1)
 		}
-		round(of+"the first check of the empty cache", func() { b.warmThenCold(searches) })
+		round(of+"the first check of the empty cache", b.emptied)
 		searches = step3Mixed(searches)
 		batches[at] = searches
-		cold := searches
-		if b.slow {
-			cold = cold[:min(20, len(cold))]
-		}
-		if empties {
-			for turn := range coldRounds {
-				round(of+fmt.Sprintf("cold, round %d", turn), func() { b.aloneCold(cold, turn) })
-			}
-			round(of+"cold, asked again", func() { b.again(cold, 1, true) })
-			round(of+"the second check of the empty cache", func() { b.warmThenCold(searches) })
-		}
-		if b.left(searches, 1, false, setting("STEP3_WARM_ROUNDS", 3)) {
+		if b.left(searches, 1, false, setting("STEP3_WARM_ROUNDS", 3)) || empties && (b.left(searches, 1, true, coldRounds) || b.left(searches, 8, true, setting("STEP3_EIGHT_COLD_ROUNDS", 4))) {
 			round(of+"warm, not counted", func() { b.alone(searches, -1) })
 		}
 		for turn := range setting("STEP3_WARM_ROUNDS", 3) {
@@ -2572,10 +2644,19 @@ func step3Measure(t *testing.T) (address string) {
 		}
 		round(of+"warm, asked again", func() { b.again(searches, 1, false) })
 		if empties {
+			cold := searches
+			if b.slow {
+				cold = cold[:min(20, len(cold))]
+			}
+			for turn := range coldRounds {
+				round(of+fmt.Sprintf("cold, round %d", turn), func() { b.aloneCold(cold, turn) })
+			}
+			round(of+"cold, asked again", func() { b.again(cold, 1, true) })
 			for turn := range setting("STEP3_EIGHT_COLD_ROUNDS", 4) {
 				round(of+fmt.Sprintf("eight at a time, cold, round %d", turn), func() { b.eight(searches, turn, true) })
 			}
 			round(of+"eight at a time, cold, asked again", func() { b.again(searches, 8, true) })
+			round(of+"the second check of the empty cache", b.emptied)
 		}
 		if b.left(searches, 8, false, setting("STEP3_EIGHT_WARM_ROUNDS", 4)) {
 			round(of+"eight at a time, warm, not counted", func() { b.eight(searches, -1, false) })
@@ -2650,54 +2731,43 @@ func step3Measure(t *testing.T) (address string) {
 	return address
 }
 
-// warmThenCold shows that a warm search reads next to nothing, and that after empty each page comes from the disk: it takes
-// much longer than a page that only PostgreSQL's cache lacks. The counts are those of the whole database, where others read
-// too, so the quietest of three readings stands for the warm search and for the one with the system's cache full.
-func (b *step3Bench) warmThenCold(searches []step3Search) {
+// emptied shows that empty takes what only one form reads out of both caches, and that what both read alike stays. A page that left
+// the system's cache too takes far longer to read than one that is there.
+func (b *step3Bench) emptied() {
 	b.t.Helper()
-	if !b.quick && !b.slow {
-		b.t.Log("no cold runs: the login can't empty the cache")
+	if !b.quick {
+		b.t.Log("nothing to show: the login can't empty the cache, or it is emptied in another way")
 		return
 	}
-	for _, form := range step3Forms {
-		b.at = searches[0].in(form)
-		searchkit.UseStep3Form(form.form)
-		b.ask(searches[0], form)
-		read, readMS := b.disk()
-		type reading struct {
-			ms    float64
-			pages int64
-			each  float64
+	b.alike()
+	inMemory := func(name string) int64 {
+		return step3One[int64](b, "the pages in PostgreSQL's cache", `select count(*) from pg_buffercache where relfilenode = pg_relation_filenode($1::regclass) and reldatabase = (select oid from pg_database where datname = current_database())`, name)
+	}
+	names := step3List[string](b, "what only one form reads", step3Apart+` select r::regclass::text from apart where pg_relation_size(r::regclass) >= 64 * 8192 order by pg_relation_size(r::regclass) desc`)
+	if len(names) == 0 {
+		b.t.Error("no table that only one form reads is large enough to show that it leaves the memory")
+	}
+	for _, name := range names {
+		pages := step3One[int64](b, "its pages", `select pg_relation_size($1::regclass) / 8192`, name)
+		read := func(way string) float64 {
+			started := time.Now()
+			b.exec("read up to 500 of its pages", `select sum(pg_prewarm($1::regclass, $2, 'main', page, page)) from generate_series($3::bigint - 1, 0, -greatest(1, $3::bigint / 500)) page`, name, way, pages)
+			return float64(time.Since(started).Microseconds()) / 1000
 		}
-		ask := func(prepare func()) (one reading) {
-			if prepare != nil {
-				prepare()
-				read, readMS = b.disk()
-			}
-			one.ms = b.ask(searches[0], form).ms
-			after, afterMS := b.disk()
-			one.pages, one.each = after-read, 1000*(afterMS-readMS)/max(1, float64(after-read))
-			read, readMS = after, afterMS
-			return one
+		read("buffer")
+		held := inMemory(name)
+		b.empty()
+		left, disk := inMemory(name), read("read")
+		memory := min(read("read"), read("read"), read("read"))
+		b.t.Logf("%s, %d pages: %d in PostgreSQL's cache before it was emptied, %d after; some of them read from disk in %.1f ms, and from the system's cache in %.1f ms", name, pages, held, left, disk, memory)
+		if held == 0 || left > 0 || disk < 2*memory {
+			b.t.Errorf("%s: its pages did not leave the memory", name)
 		}
-		warm, half := ask(nil), ask(func() { b.exec("empty PostgreSQL's cache alone", `select pg_buffercache_evict_all()`) })
-		for range 2 {
-			if again := ask(nil); again.pages < warm.pages {
-				warm = again
-			}
-			if again := ask(func() { b.exec("empty PostgreSQL's cache alone", `select pg_buffercache_evict_all()`) }); again.each < half.each {
-				half = again
-			}
-		}
-		cold := ask(b.empty)
-		b.t.Logf("search %d in %s: warm %.1f ms, %d pages read; PostgreSQL's cache empty %.1f ms, %d pages, %.1f us each; both empty %.1f ms, %d pages, %.1f us each", searches[0].n, form.name,
-			warm.ms, warm.pages, half.ms, half.pages, half.each, cold.ms, cold.pages, cold.each)
-		if 10*warm.pages > half.pages {
-			b.t.Errorf("search %d in %s reads %d pages when warm", searches[0].n, form.name, warm.pages)
-		}
-		if cold.pages < step3FewPages || cold.each < 2*half.each {
-			b.t.Errorf("search %d in %s: after empty it reads %d pages, and each takes %.1f us, against %.1f us from the system's cache", searches[0].n, form.name, cold.pages, cold.each, half.each)
-		}
+	}
+	rows, stay := step3One[int64](b, "the pages of the versions' rows", `select pg_relation_size('public.artifact_versions') / 8192`), inMemory("public.artifact_versions")
+	b.t.Logf("the rows of artifact_versions: %d of %d pages stay in PostgreSQL's cache", stay, rows)
+	if 10*stay < 9*rows {
+		b.t.Error("what both forms read alike left the memory too")
 	}
 }
 
