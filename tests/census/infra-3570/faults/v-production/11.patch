@@ -1,0 +1,15 @@
+Fault: After Dispatch closes the settled issue, the daemon asks for the close a second time under a new request ID.
+Expect: closed 1 times with disposition "verified" and [1-9][0-9]* close requests after it closed
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 045455dabd18..4452ad0a4b58 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -3810,6 +3810,8 @@ func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot
+ 	}
+ 	_, err := w.requestClose(ctx, snapshot.Issue, request)
+ 	if err == nil {
++		request.RequestID = uuid.NewString()
++		_, _ = w.requestClose(ctx, snapshot.Issue, request)
+ 		return nil
+ 	}
+ 	var refusal *dispatch.Error

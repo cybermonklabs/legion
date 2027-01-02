@@ -1,0 +1,15 @@
+Fault: the check step does not run under the agent its task assigns, so another actor stands in for the assigned checker and signs its pass.
+Expect: the pass of merge-verify was recorded by \S+ \(proven true\), want the signed session
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 298b2c5ceb00..ef905bd2071a 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -348,7 +348,7 @@ func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot) {
+ }
+ 
+ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) string {
+-	key := taskAgentIdentity(attempt.Definition.Agent)
++	key := ""
+ 	if attempt.Definition.Role == string(claim.RoleArchitect) {
+ 		if attempt.Definition.Check == nil {
+ 			return string(claim.RoleArchitect)

@@ -1,0 +1,22 @@
+Fault: The daemon reads the retired production setting and holds the close of every delivery while it is set, so a delivery whose plan names no check never closes.
+Expect: the delivery of \S+, whose plan names no check, stayed open \S+ under the retired production setting
+diff --git a/packages/daemon/internal/daemon/workflow.go b/packages/daemon/internal/daemon/workflow.go
+index eab7c0e826e2..d895ba8e4535 100644
+--- a/packages/daemon/internal/daemon/workflow.go
++++ b/packages/daemon/internal/daemon/workflow.go
+@@ -249,8 +249,14 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
+ 		return nil, fmt.Errorf("the GitHub App token source cannot drop a token GitHub refused, which a review's reads mint again")
+ 	}
+ 	client := daemonDispatchClient(cfg, dispatchTransport, release)
++	requestClose := client.RequestClose
++	if cfg.Projects[cfg.Project].ProductionCheck != "" {
++		requestClose = func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error) {
++			return dispatch.CloseRecord{}, errors.New("the production check setting holds the close")
++		}
++	}
+ 	w = &workflowRuntime{
+-		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, requestClose: client.RequestClose, closeState: client.ReadCloseState, repositories: repos,
++		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, requestClose: requestClose, closeState: client.ReadCloseState, repositories: repos,
+ 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log,
+ 		failed:     make(chan error, 1),
+ 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1),
