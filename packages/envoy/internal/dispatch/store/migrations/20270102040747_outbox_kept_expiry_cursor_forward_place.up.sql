@@ -1,4 +1,4 @@
--- 20270102022904_outbox_kept_expiry_cursor_forward_place.up.sql
+-- 20270102040747_outbox_kept_expiry_cursor_forward_place.up.sql
 --
 -- The place of the outbox's read of the listener's forward notices (bus.KeptCopyForwarded, read in
 -- internal/dispatch/outbox/role_forward_notices.go) in Envoy's stream, in the one row that holds the
