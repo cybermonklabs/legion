@@ -169,8 +169,10 @@ func (d *RenderedDocument) UnitRange(place UnitPlace) (from, to int, ok bool) {
 	return unit.from, unit.to, true
 }
 
-func rowRanges(table string) []textSpan {
-	var rows []textSpan
+type unitSpan struct{ from, to int }
+
+func rowRanges(table string) []unitSpan {
+	var rows []unitSpan
 	line := 0
 	for from := 0; from <= len(table); line++ {
 		to := len(table)
@@ -183,7 +185,7 @@ func rowRanges(table string) []textSpan {
 			}
 			rows[0].to = to
 		} else {
-			rows = append(rows, textSpan{from, to})
+			rows = append(rows, unitSpan{from, to})
 		}
 		from = to + 1
 	}
@@ -193,8 +195,8 @@ func rowRanges(table string) []textSpan {
 	return rows
 }
 
-func childRanges(markdown string, start int, offsets []BlockOffset, block *Node) []textSpan {
-	var children []textSpan
+func childRanges(markdown string, start int, offsets []BlockOffset, block *Node) []unitSpan {
+	var children []unitSpan
 	end := 0
 	for index, offset := range offsets {
 		from, to := offset.From-start, offset.To-start
@@ -208,7 +210,7 @@ func childRanges(markdown string, start int, offsets []BlockOffset, block *Node)
 		if strings.Trim(between, "\n") != "" || block != nil && (len(children) >= len(block.Children) || block.Children[len(children)].ID() != offset.ID) {
 			return nil
 		}
-		children, end = append(children, textSpan{from, to}), to
+		children, end = append(children, unitSpan{from, to}), to
 	}
 	if strings.Trim(markdown[end:], "\n:") != "" {
 		return nil
@@ -222,13 +224,13 @@ func childRanges(markdown string, start int, offsets []BlockOffset, block *Node)
 // another one, where its first paragraph is empty, and where cells of a table span others.
 func KeepsItsFrame(block *Node, markdown string) bool {
 	if block.Type == "table" {
-		return plainTable(block)
+		return plainTable(block, nil)
 	}
 	if _, typed := typedBlock(block.Type); !typed {
 		return true
 	}
 	colons := len(markdown) - len(strings.TrimLeft(markdown, ":"))
-	if len(block.Children) == 0 || colons < typedFence(block, 0) || opensWithAParagraph(block.Type) && leavesOutItsFirst(block.Children) {
+	if len(block.Children) == 0 || colons < typedFence(block, 0) || opensWithAParagraph(block.Type) && leavesOutItsFirst(block) {
 		return false
 	}
 	var markers listMarkers
