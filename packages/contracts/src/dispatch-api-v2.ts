@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type {
+  paths,
   Receipt,
   Submission,
   WriteRecipient,
@@ -31,6 +32,11 @@ export {
   VerifiedCloseStateSchema,
 } from "./dispatch-verified-close";
 export { type WorkflowSnapshot, WorkflowSnapshotFactsSchema } from "./dispatch-workflow-snapshot";
+
+export type ProjectRead =
+  paths["/api/v2/projects/{key}"]["get"]["responses"][200]["content"]["application/json"];
+
+export type ProjectSource = NonNullable<ProjectRead["sources"]>[number];
 
 export type WorkflowRunReportInput = Omit<Submission, "session"> & { readonly session?: never };
 

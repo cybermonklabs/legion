@@ -65,8 +65,8 @@ const server = Bun.serve({
   fetch(request) {
     const url = new URL(request.url);
     if (request.method === "POST") return writes(request);
-    if (url.pathname === "/api/v2/projects/DSP/architecture-sources") {
-      return Response.json(pageOf([], url));
+    if (url.pathname === "/api/v2/projects/DSP") {
+      return Response.json({ key: "DSP", sources: [] });
     }
     if (request.method !== "GET") return Response.json({ error: "unexpected" }, { status: 500 });
     if (asksWhoami(url.pathname)) return Response.json(WHOAMI_NO_CUT);

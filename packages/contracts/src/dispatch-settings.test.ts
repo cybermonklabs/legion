@@ -10,6 +10,14 @@ const OMITTED: Record<string, string> = {
     "The address of an earlier release; dispatch config writes new_issue of /api/v2/settings.",
   "DELETE /api/v2/settings/new-issue":
     "The address of an earlier release; dispatch config writes new_issue of /api/v2/settings.",
+  "PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}":
+    "The address of an earlier release; dispatch config writes the source at /api/v2/projects/{key}/sources/{owner}/{repo}.",
+  "DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}":
+    "The address of an earlier release; dispatch config writes the source at /api/v2/projects/{key}/sources/{owner}/{repo}.",
+  "PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo}":
+    "The address of an earlier release; dispatch config writes the source at /api/v2/projects/{key}/sources/{owner}/{repo}.",
+  "DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}":
+    "The address of an earlier release; dispatch config writes the source at /api/v2/projects/{key}/sources/{owner}/{repo}.",
   "GET /api/v2/settings/delivery":
     "No command and no page reads these settings; the route answers those of an earlier release.",
   "PUT /api/v2/settings/delivery":

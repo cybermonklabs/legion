@@ -8,7 +8,7 @@ import { GATED_STEPS } from "./legion-roles";
 type SettingBase = {
   readonly scope: "project" | "deployment";
   readonly read: string;
-  readonly list?: "projects" | "sources";
+  readonly list?: "projects";
 };
 type WritableSetting = SettingBase & {
   readonly write: string;
@@ -23,8 +23,8 @@ export type DispatchSetting =
     })
   | (WritableSetting & {
       readonly shape: "source";
-      readonly list: "sources";
-      readonly field: string;
+      readonly list?: never;
+      readonly part: "architecture" | "spec";
     })
   | (WritableSetting & {
       readonly shape: "boolean";
@@ -104,21 +104,18 @@ export const DISPATCH_SETTINGS = {
   },
   "architecture-sources": {
     scope: "project",
-    read: "/api/v2/projects/{key}/architecture-sources",
-    list: "sources",
-    write: "/api/v2/projects/{key}/architecture-sources/{owner}/{repo}",
+    read: "/api/v2/projects/{key}?include=sources",
+    write: "/api/v2/projects/{key}/sources/{owner}/{repo}",
     shape: "source",
-    field: "branch",
+    part: "architecture",
     noContentOnDelete: true,
   },
   "spec-sources": {
     scope: "project",
-    read: "/api/v2/projects/{key}/spec-sources",
-    list: "sources",
-    write: "/api/v2/projects/{key}/spec-sources/{owner}/{repo}",
+    read: "/api/v2/projects/{key}?include=sources",
+    write: "/api/v2/projects/{key}/sources/{owner}/{repo}",
     shape: "source",
-    field: "branch",
-    sessionQuery: "unset",
+    part: "spec",
     noContentOnDelete: true,
   },
   "new-issue": {
