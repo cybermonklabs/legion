@@ -907,11 +907,53 @@ func TestGitHubUnsubscribeRemovesOnlyTheTargetSessionsRegistryTopics(t *testing.
 			if hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
 				t.Errorf("hidden replay = %d %s, missing session = %d %s", hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
 			}
+			alias := remove(contracts.TaskSubagentPrefix + targetID + "~1")
+			if alias.Code != missing.Code || alias.Body.String() != missing.Body.String() {
+				t.Errorf("task subagent alias = %d %s, missing session = %d %s", alias.Code, alias.Body.String(), missing.Code, missing.Body.String())
+			}
 			if len(observed.askers) != 1 {
 				t.Errorf("listener removal calls = %d, want one after the first accepted request", len(observed.askers))
 			}
 			rig.requireRequests(t, place, targetID, requested)
 		})
+	}
+}
+
+func TestGitHubUnsubscribeRemovesATopicInALargeHTTPBatch(t *testing.T) {
+	t.Parallel()
+	const session, prefix = "ses_github_large_batch", "notifications.github.example.widgets.pr.13."
+	const following = prefix + "checks"
+	server := listenerservertest.Start(t, listenerservertest.WithDispatchEndpoints())
+	client := envoy.New(server.URL, envoy.WithAccountTokenFile(server.AccountTokenFile(t)))
+	server.RegisterRequest(t, listenerwire.SubscribeRequest{SessionID: session, Dir: "/work/" + session, Title: session, Topics: []string{following}})
+	rig := newUnsubscribeRig(t, testserver.TestServerOptions{EnvoyDirectory: func(*envoy.Client) envoy.Directory { return client }})
+	place := rig.removals[0]
+	suffix := strings.Repeat("&", contracts.SubjectMaxBytes-len(prefix)-3)
+	topics := make([]string, 0, 191)
+	for index := range 190 {
+		topics = append(topics, fmt.Sprintf("%s%03d%s", prefix, index, suffix))
+	}
+	topics = append(topics, following)
+	var body strings.Builder
+	encoder := json.NewEncoder(&body)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(map[string]any{"topics": topics}); err != nil {
+		t.Fatal(err)
+	}
+	target := place.removePath + "/" + session + "/github-unsubscribe"
+	request := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body.String()))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-User", "alice")
+	request.Header.Set(contracts.IdempotencyKeyHeader, "github-large-batch")
+	response := httptest.NewRecorder()
+	rig.handler.ServeHTTP(response, request)
+	if response.Code != http.StatusAccepted {
+		t.Fatalf("unsubscribe request = %d, want 202", response.Code)
+	}
+	rig.requireRequests(t, place, session, topics)
+	row, err := client.Interest(t.Context(), session, "")
+	if err != nil || slices.Contains(row.Topics, following) {
+		t.Fatalf("registry topics %v, %v, want %q removed", row.Topics, err, following)
 	}
 }
 
@@ -1009,6 +1051,49 @@ func TestGitHubUnsubscribeDirectLookupCanFailWithoutRecording(t *testing.T) {
 			}
 			if got, want := sessions.Asked(), []string{"read " + listenerwire.ResolveReadSend + "," + session}; !slices.Equal(got, want) {
 				t.Errorf("listener calls = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestGitHubUnsubscribeRechecksSightAfterTheListenerLookup(t *testing.T) {
+	t.Parallel()
+	const session, topic = "ses_github_lookup_race", "notifications.github.example.widgets.pr.12.checks"
+	for _, check := range []struct {
+		name     string
+		listener error
+	}{
+		{name: "known session owned by another person"},
+		{name: "listener unavailable", listener: &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: io.ErrUnexpectedEOF}},
+	} {
+		t.Run(check.name, func(t *testing.T) {
+			sessions := &apitest.EnvoySessions{}
+			rig := newUnsubscribeRig(t, testserver.TestServerOptions{EnvoyDirectory: testserver.Direct(sessions, nil)})
+			place := rig.removals[0]
+			apitest.WantStatus(t, "create a project", apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/projects",
+				map[string]string{"key": "HIDDEN", "name": "Hidden"}, "alice"), http.StatusCreated)
+			apitest.SeedExec(t, rig.database, "give Alice the session and make her project private", `
+				update projects set owner = 'alice', visibility = 'private' where key = 'HIDDEN';
+				insert into session_owners (session_id, login) values ('ses_github_lookup_race', 'alice');
+				insert into session_projects_filled default values`)
+			token := testserver.PersonalTokenOwnedBy(t, rig.database, "bob", model.ScopePerson)
+			target := place.removePath + "/" + session + "/github-unsubscribe"
+			body := map[string]any{"topics": []string{topic}}
+			missing := apitest.TokenRequest(t, rig.handler, http.MethodPost, target, body, token, "")
+			apitest.WantAccess(t, "unknown session", missing, http.StatusNotFound, apicode.SubscriberNotFound)
+			sessions.Found = func(id string) (listenerwire.ResolvedSession, error) {
+				apitest.SeedExec(t, rig.database, "move the session into the private project",
+					`insert into session_projects (session_id, project_key) values ($1, 'HIDDEN')`, id)
+				return listenerwire.ResolvedSession{SessionID: id, State: envoy.StateStopped}, check.listener
+			}
+			hidden := apitest.TokenRequest(t, rig.handler, http.MethodPost, target, body, token, "")
+			if hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
+				t.Errorf("session hidden during lookup = %d %s, want the unknown session answer %d %s",
+					hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
+			}
+			read := "read " + listenerwire.ResolveReadSend + "," + session
+			if events, calls := rig.Stored(t, place, session), sessions.Asked(); len(events) != 0 || !slices.Equal(calls, []string{read, read}) {
+				t.Fatalf("refused requests wrote %d events and made listener calls %v, want two lookups", len(events), calls)
 			}
 		})
 	}
