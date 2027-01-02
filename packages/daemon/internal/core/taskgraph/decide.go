@@ -216,7 +216,7 @@ func decideReturn(issue Issue, id string) *Retry {
 	}
 	retry := Retry{CI: issue.CIFailures[id]}
 	for _, round := range issue.FailureRounds {
-		if round.Superseded || !slices.Contains(round.Failed, id) {
+		if round.Superseded || slices.Contains(round.Failed, id) || !slices.Contains(round.Members, id) {
 			continue
 		}
 		retry.Round = round.ID
@@ -227,7 +227,7 @@ func decideReturn(issue Issue, id string) *Retry {
 					return nil
 				}
 			}
-			if result.Decision == "fail" && slices.Contains(result.Failed, id) &&
+			if result.Decision == "fail" &&
 				slices.Contains(round.Reports, result.Receipt) && !slices.Contains(retry.Findings, result.Receipt) {
 				retry.Findings = append(retry.Findings, result.Receipt)
 			}
