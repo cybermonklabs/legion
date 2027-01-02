@@ -36,6 +36,18 @@ create table verification_owed (
 );
 create index verification_owed_due on verification_owed (due_at, id);
 
+create table verification_owed_heads (
+    id bigint generated always as identity primary key,
+    repo text not null,
+    head_sha text not null,
+    gen bigint not null default 1,
+    due_at timestamptz not null default now(),
+    -- squawk-ignore prefer-bigint-over-int
+    failures integer not null default 0 check (failures >= 0),
+    unique (repo, head_sha)
+);
+create index verification_owed_heads_due on verification_owed_heads (due_at, id);
+
 create table verification_owed_pending (
     xact_id xid8 not null default pg_current_xact_id(),
     issue_key text not null
@@ -79,6 +91,7 @@ do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
     grant select (id, issue_key, gen, xact_id, due_at, failures) on verification_owed to dispatch_reader;
+    grant select (id, repo, head_sha, gen, due_at, failures) on verification_owed_heads to dispatch_reader;
     grant select (xact_id, issue_key) on verification_owed_pending to dispatch_reader;
     grant select (id, app_id, repos, origin, prepared_at) on verification_writer_scope to dispatch_reader;
     grant select (revision, repo, number, head_sha, issue_key, pass, legion_pr, counted, missing, decided_at)
@@ -628,10 +641,9 @@ revoke all on function verification_owe_on_workflow_task_pull_requests() from pu
 -- verification_published answers the confirmed Dispatch verification check run at a head: its run
 -- id, conclusion, the revision of the decision it posted, its GitHub App and when it was posted.
 -- posted is true only where the run is of the GitHub App that the writer's recorded scope names, the
--- repository is in that scope, and no issue that owns a pull request open at that head holds an
--- owed mark, due or in its backoff: a run outside the scope is one no writer keeps, and a mark says
--- that the issue's inputs moved and the writer has not decided it again. No row where no confirmed
--- run stands at the head under the writer's canonical lower-case repository name.
+-- repository is in that scope, the head is not owed, and no issue that owns a pull request open
+-- at that head holds an owed mark, due or in its backoff. No row where no confirmed run stands at
+-- the head under the writer's canonical lower-case repository name.
 create function verification_published(p_repo text, p_head text)
 returns table (check_run_id bigint, conclusion text, revision bigint, app_id bigint, completed_at timestamptz, posted boolean)
 language sql stable as $$
@@ -639,6 +651,7 @@ language sql stable as $$
          exists (
            select from verification_writer_scope s
            where s.app_id = v.app_id and lower(p_repo) = any(s.repos))
+         and not exists (select from verification_owed_heads h where h.repo = v.repo and h.head_sha = v.head_sha)
          and not exists (
            select from pull_request_heads h
            join verification_owed o on o.issue_key = verification_pr_issue(h.repo, h.number)

@@ -1464,7 +1464,7 @@ func (e *Evaluator) post(p *publication, c change) {
 		p.stop(time.Time{})
 		return
 	}
-	if j.named() && c.verdict.Conclusion == "success" {
+	if j.named() && c.current != nil {
 		current, err := c.current(ctx, lease)
 		if err != nil || !current {
 			restoreErr := j.refusePublication(ctx, lease, reservation, repo, c.verdict.Head, invalidate, c.row.confirmed)
