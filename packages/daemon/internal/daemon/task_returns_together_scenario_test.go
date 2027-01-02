@@ -1,8 +1,14 @@
 package daemon
 
 import (
+	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -36,7 +42,8 @@ The change builds.
 // attempts and heads at the launches the runtime started, keeps the CI build passing at the tested heads
 // except where a build failure starts the repair, runs the affected checks again on the corrected attempt,
 // and asks Dispatch to close the issue while its pull request is open, first without and then with the
-// corrected results. Cases 1 and 4 then record the protected merge and wait for Dispatch to confirm it.
+// corrected results. Each case then has the daemon's merger land the pull request through a signed GitHub
+// webhook, records the build and the check at the protected merge, and closes the issue as verified.
 func TestReturnedWorkAndItsChecksUnderTheDaemon(t *testing.T) {
 	t.Parallel()
 	t.Run("case1", func(t *testing.T) {
@@ -381,6 +388,14 @@ Review the work on the reviewed base.
 	s.manual(h2, "pass")
 	s.requireBuildPasses(h2, "yes")
 	s.closeRefused("with passing checks before the delivery", false)
+	s.awaitPlan("a new attempt of the first attempt's check on the returned attempt", func(view dispatch.WorkflowSnapshot) bool {
+		id := typedPlanSlot(t, view, "old").Attempt
+		return id != "" && id != old.start.Run
+	})
+	recheck := s.take("old", claim.RoleReviewer, h2, 0, s.pull)
+	s.requirePinned(readTypedPlan(t, client, r.key), recheck.start.Run, h2, a2.Run)
+	s.requireStanding(s.pass(recheck, h2), h2, a2.Run)
+	s.deliver("work", workBranch, h2)
 }
 
 func returnsTogetherOverlap(t *testing.T) {
@@ -562,6 +577,7 @@ Check C.
 	}
 	t.Logf("the corrected join %s of %s replaced %s", rejoined.ID, h2, joined.ID)
 	s.closeRefused("with passing checks before the delivery", false)
+	s.deliver("j", joinBranch, h2)
 }
 
 func returnsTogetherCIRepair(t *testing.T) {
@@ -646,19 +662,27 @@ Review the work.
 }
 
 type returnsScenario struct {
-	r         *tasksRig
-	client    *dispatch.HTTPClient
-	provider  *pgx.Conn
-	base      string
-	pull      int
-	runs      int
-	delivered bool
+	r        *tasksRig
+	client   *dispatch.HTTPClient
+	provider *pgx.Conn
+	listener *idleRigListener
+	base     string
+	pull     int
+	runs     int
 }
 
 func newReturnsScenario(t *testing.T) *returnsScenario {
 	t.Helper()
-	r, client := newAttestationRig(t)
-	s := &returnsScenario{r: r, client: client, provider: attestationProvider(r), base: r.repo.Head(t, "main")}
+	var listener *idleRigListener
+	r, client := newConfiguredAttestationRig(t, func(r *tasksRig) {
+		listener = startIdleRigListener(t, r.cfg.NatsURLs[0], "returns-together", "ENVOY_WEBHOOKS=github",
+			"ENVOY_GITHUB_WEBHOOK_SECRET="+findingWebhookSecret, "ENVOY_REVIEWER_APP_ID=1")
+		r.cfg.EnvoyURL = listener.url
+		r.githubApp.mu.Lock()
+		r.githubApp.exactMints = true
+		r.githubApp.mu.Unlock()
+	})
+	s := &returnsScenario{r: r, client: client, provider: attestationProvider(r), listener: listener, base: r.repo.Head(t, "main")}
 	if _, err := s.provider.Exec(t.Context(), `insert into ci_lane_controls
 		(generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, serving, backfill_completed_at)
 		values (1, 'activate', 'event-fixture', 'event-fixture', now() - interval '1 hour', 0, 0, 'lane-control:1:event-fixture', '{}', true, now())`); err != nil {
@@ -822,7 +846,7 @@ func (s *returnsScenario) awaitCheck(check, head, state, reason, ci string) disp
 	var observed dispatch.WorkflowCheckSet
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, fmt.Sprintf("check %s at %s to report %s", check, head, state), func() bool {
 		for _, set := range readTypedPlan(t, s.client, s.r.key).Checks {
-			if set.Repository != liveRepo || set.Head != head || !set.Current && !s.delivered || set.Serial == 0 {
+			if set.Repository != liveRepo || set.Head != head || !set.Current || set.Serial == 0 {
 				continue
 			}
 			if slices.ContainsFunc(set.Checks, func(c dispatch.WorkflowCheck) bool {
@@ -862,7 +886,7 @@ func (s *returnsScenario) requireBuildPasses(head, manual string) {
 	t.Helper()
 	view := readTypedPlan(t, s.client, s.r.key)
 	for _, set := range view.Checks {
-		if set.Repository != liveRepo || set.Head != head || !set.Current && !s.delivered {
+		if set.Repository != liveRepo || set.Head != head || !set.Current {
 			continue
 		}
 		build := slices.ContainsFunc(set.Checks, func(c dispatch.WorkflowCheck) bool {
@@ -970,20 +994,28 @@ func (s *returnsScenario) closeRefused(stage string, missing bool) {
 func (s *returnsScenario) deliver(task, branch, head string) {
 	t := s.r.t
 	t.Helper()
-	merged := mergeAttestationInput(s.r, "main", branch)
-	if _, err := s.provider.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())
-		on conflict (repo) do update set default_branch = excluded.default_branch, base_sha = excluded.base_sha,
-			required_checks = excluded.required_checks, read_at = excluded.read_at`,
-		liveRepo, merged); err != nil {
-		t.Fatalf("record main's tip %s: %v", merged, err)
+	served := typedPlanSlot(t, readTypedPlan(t, s.client, s.r.key), task).Key
+	var merging dispatch.WorkflowTaskSlot
+	s.awaitPlan("the merger of "+task+" after its checks pass", func(view dispatch.WorkflowSnapshot) bool {
+		i := slices.IndexFunc(view.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+			return slot.Role == string(claim.RoleMerger) && slot.Serves != nil && *slot.Serves == served && !slot.Cancelled
+		})
+		if i >= 0 {
+			merging = view.Tasks[i]
+		}
+		return i >= 0 && (merging.Attempt != "" || merging.LaunchReady)
+	})
+	merger := s.take(merging.ID, claim.RoleMerger, head, s.pull)
+	merged := s.land(branch, head)
+	if before, err := s.client.ReadCloseState(t.Context(), s.r.key); err == nil {
+		t.Logf("after the protected merge %s and before any result at it, Dispatch holds %s %s: blockers %+v", merged, s.r.key, before.State, before.Blockers)
 	}
-	tag, err := s.provider.Exec(t.Context(), `update pull_request_heads
-		set state = 'merged', merge_commit_sha = $4, merged_at = now(), event_at = now(), checked_at = now(), verified_repository_event_at = now()
-		where repo = $1 and number = $2 and head_sha = $3 and base_ref = 'main'`, liveRepo, s.pull, head, merged)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("record the protected merge of pull #%d at %s: %d rows (%v)", s.pull, head, tag.RowsAffected(), err)
-	}
+	s.runs++
+	recordRetroCI(t, s.provider, s.r.key, merged, "main", s.runs, "success")
+	recordAttestationCheck(s.r, merged, "pass")
+	receipt := merger.submit(t, s.client, report.Facts{Summary: "Merged the change.", Commit: head,
+		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: s.pull, MergeCommit: merged}})
+	merger.worker.endTurn()
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to confirm the delivery of "+task+" by pull #"+fmt.Sprint(s.pull), func() bool {
 		view := readTypedPlan(t, s.client, s.r.key)
 		a, found := taskAttemptOf(view, typedPlanSlot(t, view, task).Attempt)
@@ -991,6 +1023,144 @@ func (s *returnsScenario) deliver(task, branch, head string) {
 			return p.Number == s.pull && p.State == "merged" && p.Protected && p.Merge == merged
 		})
 	})
-	s.delivered = true
-	t.Logf("Dispatch confirmed the delivery of %s by pull #%d at %s as merge %s", task, s.pull, head, merged)
+	t.Logf("Dispatch confirmed the delivery of %s by pull #%d at %s as merge %s, reported by merger %s in %s", task, s.pull, head, merged, merger.start.Run, receipt.ID)
+	s.closeVerified(merged)
+}
+
+func (s *returnsScenario) land(branch, head string) string {
+	r := s.r
+	t := r.t
+	t.Helper()
+	pullPath := fmt.Sprintf("/repos/%s/pulls/%d", liveRepo, s.pull)
+	var pull map[string]any
+	r.hub("merge", http.MethodGet, pullPath, nil, http.StatusOK, &pull)
+	merged := mergeAttestationInput(r, "main", branch)
+	r.hub("merge", http.MethodPatch, pullPath, map[string]string{"state": "closed"}, http.StatusOK, nil)
+	r.githubMu.Lock()
+	r.merged[s.pull] = merged
+	r.githubMu.Unlock()
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	pull["state"], pull["merged"], pull["merge_commit_sha"] = "closed", true, merged
+	pull["merged_at"], pull["closed_at"], pull["updated_at"] = now, now, now
+	pull["user"] = map[string]any{"login": "fixture-worker", "type": "User"}
+	payload, err := json.Marshal(map[string]any{
+		"action": "closed", "number": s.pull, "pull_request": pull,
+		"repository": map[string]any{"id": attestationRepositoryID, "full_name": liveRepo,
+			"name": "widgets", "default_branch": "main", "owner": map[string]string{"login": "acme"}},
+		"installation": map[string]int{"id": 77}, "sender": map[string]string{"login": "fixture-worker", "type": "User"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, []byte(findingWebhookSecret))
+	mac.Write(payload)
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, s.listener.url+"/webhook/github", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-GitHub-Event", "pull_request")
+	request.Header.Set("X-GitHub-Delivery", "land-"+uuid.NewString())
+	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(response.Body)
+		t.Fatalf("the signed webhook of merged %s#%d = %d %s", liveRepo, s.pull, response.StatusCode, body)
+	}
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to record the protected merge of pull #"+fmt.Sprint(s.pull)+" from the webhook", func() bool {
+		for _, event := range scratchEventsOf(t, r.dispatch.base, r.key) {
+			if event.Type != "pull_request.finalized" {
+				continue
+			}
+			var final struct {
+				Number    int    `json:"number"`
+				Head      string `json:"head"`
+				Merge     string `json:"merge"`
+				Protected bool   `json:"protected"`
+			}
+			if err := json.Unmarshal(event.Payload, &final); err != nil {
+				t.Fatal(err)
+			}
+			if final.Number == s.pull && final.Head == head && final.Merge == merged && final.Protected {
+				t.Logf("Dispatch recorded the protected merge of pull #%d at %s as merge %s in event %d", s.pull, head, merged, event.ID)
+				return true
+			}
+		}
+		return false
+	})
+	return merged
+}
+
+func (s *returnsScenario) closeVerified(merged string) {
+	t := s.r.t
+	t.Helper()
+	var state dispatch.CloseState
+	var asked string
+	var record dispatch.CloseRecord
+	var refusal error
+	if !testwait.Holds(20*time.Second, testwait.Poll, func() bool {
+		var err error
+		state, err = s.client.ReadCloseState(t.Context(), s.r.key)
+		if err != nil {
+			t.Fatalf("read the close of %s: %v", s.r.key, err)
+		}
+		if state.State != "open" || len(state.Blockers) != 0 {
+			return state.State == "closed"
+		}
+		id := uuid.NewString()
+		answer, err := s.client.RequestClose(t.Context(), s.r.key, dispatch.CloseRequest{RequestID: id, ExpectedRevision: state.Revision})
+		var refused *dispatch.Error
+		switch {
+		case err == nil:
+			asked, record = id, answer
+		case errors.As(err, &refused) && refused.Status == http.StatusConflict:
+			refusal = err
+		default:
+			t.Fatalf("request the close of %s at revision %d: %v", s.r.key, state.Revision, err)
+		}
+		return false
+	}) {
+		t.Fatalf("Dispatch did not close %s after merge %s: close %+v, last refusal %v; %s", s.r.key, merged, state, refusal, s.describe())
+	}
+	if state.Issue != s.r.key || state.Disposition != "verified" || state.Request == nil || state.Request.Issue != s.r.key ||
+		state.Request.Outcome != "closed" || asked != "" && (record.Outcome != "closed" || state.Request.RequestID != asked) {
+		t.Fatalf("Dispatch did not record %s closed and verified after merge %s: close %+v, request %+v, asked %q answered %+v",
+			s.r.key, merged, state, state.Request, asked, record)
+	}
+	t.Logf("Dispatch closed %s as verified at revision %d after merge %s: request %+v (asked by the test: %t), verification %+v",
+		s.r.key, state.Revision, merged, state.Request, asked != "", state.Verification)
+}
+
+func (s *returnsScenario) awaitPlan(what string, ready func(dispatch.WorkflowSnapshot) bool) {
+	t := s.r.t
+	t.Helper()
+	if !testwait.Holds(15*time.Second, testwait.Poll, func() bool { return ready(readTypedPlan(t, s.client, s.r.key)) }) {
+		t.Fatalf("Dispatch never showed %s: %s", what, s.describe())
+	}
+}
+
+func (s *returnsScenario) describe() string {
+	t := s.r.t
+	view := readTypedPlan(t, s.client, s.r.key)
+	var b strings.Builder
+	for _, slot := range view.Tasks {
+		serves := ""
+		if slot.Serves != nil {
+			serves = *slot.Serves
+		}
+		fmt.Fprintf(&b, "slot %s key=%s role=%s serves=%s ready=%t launch=%t attempt=%s state=%s cancelled=%t; ",
+			slot.ID, slot.Key, slot.Role, serves, slot.Ready, slot.LaunchReady, slot.Attempt, slot.State, slot.Cancelled)
+	}
+	for _, a := range view.Attempts {
+		if a.Current {
+			fmt.Fprintf(&b, "attempt %s of %s delivered=%t notpassed=%v %s; ", a.ID, a.TaskKey, a.Delivered, a.ChecksNotPassed, attemptFacts(a))
+		}
+	}
+	state, err := s.client.ReadCloseState(t.Context(), s.r.key)
+	fmt.Fprintf(&b, "close %+v (%v); pulls %+v", state, err, view.PullRequests)
+	return b.String()
 }

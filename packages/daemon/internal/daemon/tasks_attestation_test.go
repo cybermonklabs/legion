@@ -1557,6 +1557,7 @@ func newAttestationRigOn(t *testing.T, nats string, configure func(*tasksRig), o
 
 	repository := "/repos/" + liveRepo
 	app := newRigGitHubCore(t, r.repo.Head(t, "main"))
+	r.githubApp = app
 	routes := http.NewServeMux()
 	app.registerRoutes(routes, repository)
 	roleContents := repository + "/contents/" + repositoryRolesDir
