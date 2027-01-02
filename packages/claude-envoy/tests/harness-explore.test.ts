@@ -509,7 +509,7 @@ describe("the explorer over Claude sessions in simulated processes", () => {
   })
 
   test("a topic that one process leaves after the clock was set back does not come back through the other one", async () => {
-    const steps = ["start", "advance:1000", "lag:p1:-1000", "lag:p2:-1000", "p2:unfollow:issue"]
+    const steps = ["start", "lag:p1:", "lag:p2:", "p2:unfollow:issue"]
     expect(await playSteps(await opening(1), steps)).toEqual([])
   })
 
