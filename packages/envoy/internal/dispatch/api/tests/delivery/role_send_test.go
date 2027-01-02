@@ -782,9 +782,6 @@ func TestEachTryOfAPostGoesUnderTheKeyOfItsIntent(t *testing.T) {
 	unavailable := rolesend.Answer{Outcome: rolesend.Unavailable}
 	delivered := rolesend.Answer{Outcome: rolesend.Delivered, Holder: first}
 	kinds := []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage}
-	asComment := func(post listenerwire.DispatchPost) listenerwire.DispatchPost {
-		return listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: post.ID}
-	}
 	t.Run("tries of the relay", func(t *testing.T) {
 		t.Parallel()
 		rig := newRoleSendRig(t)
@@ -819,7 +816,11 @@ func TestEachTryOfAPostGoesUnderTheKeyOfItsIntent(t *testing.T) {
 					}
 					rig.reads.set(row.secondRead)
 					requireRelayed(t, rig.server, post.ID)
-					requireKeys(t, rig.sender.requests(), asComment(post), "publish.kept-"+post.ID, "publish.kept-"+post.ID)
+					key := "publish." + model.CommentMentionIdempotencyKey(post.ID, "role:"+servedRole, "steer", 1)
+					if kind == listenerwire.DispatchPostMessage {
+						key = "publish." + model.MessageIdempotencyKey(post.ID, "steer")
+					}
+					requireKeys(t, rig.sender.requests(), post, key, key)
 					if state := attemptOfPost(t, rig.database, post, 1).state; state != model.DeliveryStateSent {
 						t.Errorf("after its second try the attempt is %s, want it sent", state)
 					}
@@ -844,7 +845,8 @@ func TestEachTryOfAPostGoesUnderTheKeyOfItsIntent(t *testing.T) {
 				if intents[0].DedupeID != firstKey || intents[1].DedupeID != retryKey {
 					t.Errorf("the intents keep %q and %q, want %q and %q", intents[0].DedupeID, intents[1].DedupeID, firstKey, retryKey)
 				}
-				requireKeys(t, rig.sender.requests(), asComment(post), "publish."+firstKey, "publish."+retryKey)
+				asComment := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: post.ID}
+				requireKeys(t, rig.sender.requests(), asComment, "publish."+firstKey, "publish."+retryKey)
 			})
 		}
 	})

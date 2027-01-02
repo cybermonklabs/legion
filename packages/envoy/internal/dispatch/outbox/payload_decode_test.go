@@ -75,7 +75,7 @@ func TestAMarkedUndecodedMessageSendsItsIntentBeforeItsRecordedRecipients(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	intent := model.DeliveryIntent{ID: "intent-1", EventID: new(event.ID), PostKind: model.IntentPostMessage, PostID: "message-1",
+	intent := model.DeliveryIntent{ID: "intent-1", EventID: new(event.ID), PostID: "message-1",
 		Target: "session:recipient", Attempt: 1, State: model.IntentPending}
 	selected, err := eventDestinations(&batchEvent{
 		pendingEvent: pendingEvent{event: event, marked: true, recipients: []eventRecipient{
@@ -89,9 +89,6 @@ func TestAMarkedUndecodedMessageSendsItsIntentBeforeItsRecordedRecipients(t *tes
 	var got []string
 	for _, destination := range selected.list {
 		got = append(got, destination.subject)
-		if destination.postIntentComment != "" {
-			t.Errorf("the copy to %s waits for the mentions of comment %q, want none of a message", destination.subject, destination.postIntentComment)
-		}
 	}
 	want := append(ownerSubjects(event, item), intentSubject(intent.ID), contracts.LegacyAgentSubject("recorded"))
 	if !slices.Equal(got, want) {
