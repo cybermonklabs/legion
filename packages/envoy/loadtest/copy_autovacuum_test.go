@@ -59,8 +59,8 @@ func TestAutovacuumIsOffWhileReplicasAreWritten(t *testing.T) {
 		t.Errorf("in the first replica autovacuum may run on %q, want %q alone", on, want)
 	}
 
-	for _, statement := range read(`select format('alter table public.%I reset (autovacuum_enabled)', relname) from pg_class
-		where relnamespace = 'public'::regnamespace and relkind = 'r' and 'autovacuum_enabled=false' = any (reloptions)`) {
+	for _, statement := range read(`select format('alter table public.%I reset (autovacuum_enabled)', jsonb_array_elements_text(record))
+		from public.loadtest_copy_progress where step = 'autovacuum off'`) {
 		exec(statement)
 	}
 	exec(`delete from public.loadtest_copy_progress where step = 'autovacuum off'`)
