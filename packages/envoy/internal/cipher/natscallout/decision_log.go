@@ -154,7 +154,7 @@ func labelsHash(labels []string) (hash, link, list string) {
 }
 
 func hashOf(value any) string {
-	encoded, _ := json.Marshal(value)
+	encoded, _ := json.Marshal([]any{value})
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:])[:32]
 }
