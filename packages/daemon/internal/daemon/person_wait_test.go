@@ -511,12 +511,12 @@ func TestAPersonsAnswerReachesAnArchitectThatWorksAnotherRolesTask(t *testing.T)
 	if !found {
 		t.Fatal("the architect has no claim")
 	}
-	if err := m.EndIncompatibleTaskSession(r.ctx, m.Claim(), claim.RoleImplementer, "the next task has another role"); err != nil {
+	if err := m.EndIncompatibleTaskSession(r.ctx, m.Claim(), supervise.EndsWithIssue, claim.RoleImplementer, "the next task has another role"); err != nil {
 		t.Fatalf("end the architect's session for its implementer task: %v", err)
 	}
 	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 	r.sup.deps.Conns.(*fake.Conns).Register(r.token, r.conn)
-	if err := m.StartTaskProcess(r.ctx, "", nil); err != nil {
+	if err := m.StartTaskProcess(r.ctx, "", false, supervise.EndsWithIssue, nil); err != nil {
 		t.Fatalf("start the process of the implementer's task: %v", err)
 	}
 	answerLaunch(t, r.ctx, m, r.token, "ses-implementer")
