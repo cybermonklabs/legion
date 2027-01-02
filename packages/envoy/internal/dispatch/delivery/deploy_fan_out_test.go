@@ -311,7 +311,7 @@ func owesDeploys(t *testing.T, ctx context.Context, q store.Queryer) bool {
 	return owed
 }
 
-func fanOutOf(t *testing.T, ctx context.Context, pool *store.Pool, program string, commit int) map[string]int {
+func deployFanOutOf(t *testing.T, ctx context.Context, pool *store.Pool, program string, commit int) map[string]int {
 	t.Helper()
 	before := deployEventsOf(t, ctx, pool)
 	if _, _, err := RecordDeploy(ctx, pool, events.NewBroker(), routeDeploy(program, commit)); err != nil {
@@ -415,7 +415,7 @@ func TestADeployReachesAnOpenIssueThatWaitsForItsFirstLiveResult(t *testing.T) {
 	names[otherResult], want[otherResult] = "a result of another program and a waiting check", 1
 
 	seedMerge(t, ctx, pool, "acme/widgets", deployed, mergedAt(deployed), nil)
-	got := fanOutOf(t, ctx, pool, "renderer", deployed)
+	got := deployFanOutOf(t, ctx, pool, "renderer", deployed)
 	for issue, count := range want {
 		if got[issue] != count {
 			t.Errorf("%s (%s) heard the deploy %d times, want %d", issue, names[issue], got[issue], count)
@@ -438,20 +438,20 @@ func TestAWaitingIssueHearsTheFirstDeployThatHoldsItsNewestMerge(t *testing.T) {
 		{"another program's deploy of the merge", "worker", 2, 0},
 		{"the first deploy of the merge", "renderer", 2, 1},
 	} {
-		if got := fanOutOf(t, ctx, pool, deploy.program, deploy.commit)[issue]; got != deploy.want {
+		if got := deployFanOutOf(t, ctx, pool, deploy.program, deploy.commit)[issue]; got != deploy.want {
 			t.Fatalf("%s: %s heard it %d times, want %d", deploy.name, issue, got, deploy.want)
 		}
 	}
 
 	seedMerge(t, ctx, pool, "acme/widgets", 3, mergedAt(3), nil)
-	if got := fanOutOf(t, ctx, pool, "renderer", 3)[issue]; got != 0 {
+	if got := deployFanOutOf(t, ctx, pool, "renderer", 3)[issue]; got != 0 {
 		t.Fatalf("%s heard a second deploy of the same merge %d times, want none", issue, got)
 	}
 
 	again := time.Now().Add(time.Minute)
 	seedMerge(t, ctx, pool, "acme/widgets", 4, again, &issue)
 	seedMerge(t, ctx, pool, "acme/widgets", 5, again.Add(time.Second), nil)
-	if got := fanOutOf(t, ctx, pool, "renderer", 5)[issue]; got != 1 {
+	if got := deployFanOutOf(t, ctx, pool, "renderer", 5)[issue]; got != 1 {
 		t.Fatalf("%s heard the first deploy after its next merge %d times, want 1", issue, got)
 	}
 }
@@ -469,7 +469,7 @@ func TestADeployAtNoStoredMergeTellsNoWaitingIssueAndIsLoggedOnce(t *testing.T) 
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
 
-	got := fanOutOf(t, ctx, pool, "renderer", 2)
+	got := deployFanOutOf(t, ctx, pool, "renderer", 2)
 	if got[waiting] != 0 || len(got) != heard {
 		t.Fatalf("a deploy at a commit that is no stored merge reached %d issues, %s %d times: want the %d with a result alone", len(got), waiting, got[waiting], heard)
 	}
@@ -480,7 +480,7 @@ func TestADeployAtNoStoredMergeTellsNoWaitingIssueAndIsLoggedOnce(t *testing.T) 
 
 	logged.Reset()
 	seedMerge(t, ctx, pool, "acme/widgets", 3, mergedAt(3), nil)
-	if got := fanOutOf(t, ctx, pool, "renderer", 3)[waiting]; got != 1 {
+	if got := deployFanOutOf(t, ctx, pool, "renderer", 3)[waiting]; got != 1 {
 		t.Fatalf("%s heard the next deploy, which holds its merge, %d times, want 1", waiting, got)
 	}
 	if strings.Contains(logged.String(), "commit=") {
@@ -495,7 +495,7 @@ func TestTheFanOutPassesABatchWhereNoIssueWaitsForTheProgram(t *testing.T) {
 		seedWaitingIssue(t, ctx, pool, 1000+number, 1+number, "Set `program=\"renderer\"` on the check.\n")
 	}
 	last := seedWaitingIssue(t, ctx, pool, 1000+DeployFanOutBatch, 1+DeployFanOutBatch, checkText(waitsForRenderer))
-	if got := fanOutOf(t, ctx, pool, "renderer", 1+DeployFanOutBatch); len(got) != 1 || got[last] != 1 {
+	if got := deployFanOutOf(t, ctx, pool, "renderer", 1+DeployFanOutBatch); len(got) != 1 || got[last] != 1 {
 		t.Fatalf("the deploy reached %v, want %s alone, after a batch of %d documents that hold no such check", got, last, DeployFanOutBatch)
 	}
 	var owed int
@@ -511,13 +511,13 @@ func TestAnOlderDeployThatAnIssueHeardDoesNotHideTheFirstThatHoldsItsNewestMerge
 		pool, ctx := deliveryTestPool(t)
 		issue := seedWaitingIssue(t, ctx, pool, 1, 1, checkText(waitsForRenderer))
 		seedMerge(t, ctx, pool, "acme/widgets", 2, mergedAt(2), nil)
-		if got := fanOutOf(t, ctx, pool, "renderer", 1)[issue]; got != 1 {
+		if got := deployFanOutOf(t, ctx, pool, "renderer", 1)[issue]; got != 1 {
 			t.Fatalf("%s heard the deploy of its first merge %d times, want 1", issue, got)
 		}
 		if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1 where number = 2`, issue); err != nil {
 			t.Fatal(err)
 		}
-		if got := fanOutOf(t, ctx, pool, "renderer", 2)[issue]; got != 1 {
+		if got := deployFanOutOf(t, ctx, pool, "renderer", 2)[issue]; got != 1 {
 			t.Errorf("%s heard the first deploy that holds its second merge %d times, want 1", issue, got)
 		}
 	})
@@ -528,11 +528,11 @@ func TestAnOlderDeployThatAnIssueHeardDoesNotHideTheFirstThatHoldsItsNewestMerge
 		seedVerification(t, ctx, pool, issue, checkText(waitsForRenderer))
 		seedMerge(t, ctx, pool, "acme/widgets", 1, mergedAt(1), nil)
 		seedMerge(t, ctx, pool, "acme/widgets", 2, mergedAt(2), &issue)
-		if got := fanOutOf(t, ctx, pool, "renderer", 1)[issue]; got != 1 {
+		if got := deployFanOutOf(t, ctx, pool, "renderer", 1)[issue]; got != 1 {
 			t.Fatalf("with its result, %s heard the deploy from before its merge %d times, want 1", issue, got)
 		}
 		retractResults(t, ctx, pool, issue)
-		if got := fanOutOf(t, ctx, pool, "renderer", 2)[issue]; got != 1 {
+		if got := deployFanOutOf(t, ctx, pool, "renderer", 2)[issue]; got != 1 {
 			t.Errorf("%s heard the first deploy that holds its merge %d times, want 1", issue, got)
 		}
 	})
@@ -546,11 +546,11 @@ func TestAnOlderDeployThatAnIssueHeardDoesNotHideTheFirstThatHoldsItsNewestMerge
 		if _, err := pool.Exec(ctx, `update pull_request_heads set merged_at = null where number = 1`); err != nil {
 			t.Fatal(err)
 		}
-		if got := fanOutOf(t, ctx, pool, "renderer", 1)[issue]; got != 1 {
+		if got := deployFanOutOf(t, ctx, pool, "renderer", 1)[issue]; got != 1 {
 			t.Fatalf("with its result, %s heard the deploy at the merge with no time %d times, want 1", issue, got)
 		}
 		retractResults(t, ctx, pool, issue)
-		if got := fanOutOf(t, ctx, pool, "renderer", 2)[issue]; got != 1 {
+		if got := deployFanOutOf(t, ctx, pool, "renderer", 2)[issue]; got != 1 {
 			t.Errorf("%s heard the first deploy that holds its merge %d times, want 1", issue, got)
 		}
 	})
@@ -572,10 +572,10 @@ func TestAWaitingIssueHearsOneDeployOfAMergeThatGitHubsClockPutsAheadOfTheDataba
 	ahead := time.Now().Add(20 * time.Minute)
 	seedMerge(t, ctx, pool, "acme/widgets", 1, ahead, &issue)
 	seedMerge(t, ctx, pool, "acme/widgets", 2, ahead.Add(time.Minute), nil)
-	if got := fanOutOf(t, ctx, pool, "renderer", 1)[issue]; got != 1 {
+	if got := deployFanOutOf(t, ctx, pool, "renderer", 1)[issue]; got != 1 {
 		t.Fatalf("%s heard the deploy of its merge %d times, want 1", issue, got)
 	}
-	if got := fanOutOf(t, ctx, pool, "renderer", 2)[issue]; got != 0 {
+	if got := deployFanOutOf(t, ctx, pool, "renderer", 2)[issue]; got != 0 {
 		t.Errorf("%s heard a second deploy of the same merge %d times, want none", issue, got)
 	}
 }

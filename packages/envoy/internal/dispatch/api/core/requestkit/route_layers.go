@@ -71,11 +71,7 @@ func (s *Server) JudgeCallerRule(_ context.Context, _ core.Queryer, caller core.
 func (*Server) JudgeCallerRuleLate(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (LayerJudgement, error) {
 	rule := step.Route.Caller
 	if rule.Kind == routing.CallerIssueCloser {
-		var input core.IssueCloseInput
-		if step.Decoded != nil {
-			input, _ = step.Decoded.Body.(core.IssueCloseInput)
-		}
-		if core.IssueCloserRefuses(caller, step.Path.PathValue("key"), input) {
+		if core.IssueCloserRefuses(caller, step.Path.PathValue("key")) {
 			return LayerJudgement{Refusal: core.Errorf(core.CallerRuleRefusalCode(rule), "%s", core.CallerKindFactsOf(rule.Kind).Message)}, nil
 		}
 		return LayerJudgement{}, nil
