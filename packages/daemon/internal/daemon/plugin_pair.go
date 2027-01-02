@@ -23,8 +23,6 @@ func ResolvedPlugins(cfg config.Config) (*runtime.PluginInstall, string) {
 	var pair *config.PluginsConfig
 	var fromBinary bool
 	switch {
-	case cfg.Runtime.Actors != nil:
-		pair, fromBinary = cfg.Runtime.Actors.Plugins, cfg.Runtime.Actors.PluginsFromBinary
 	case cfg.Runtime.Kubernetes != nil:
 		pair, fromBinary = cfg.Runtime.Kubernetes.Plugins, cfg.Runtime.Kubernetes.PluginsFromBinary
 	}

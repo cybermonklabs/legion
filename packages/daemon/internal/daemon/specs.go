@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -585,7 +584,7 @@ var stallLimitVariables = []string{
 }
 
 func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *runtime.PluginInstall {
-	if runtime.Of(backend) != runtime.BackendOmp || s.runtimeName != "kubernetes" && s.runtimeName != config.RuntimeActors || s.plugins == nil {
+	if runtime.Of(backend) != runtime.BackendOmp || s.runtimeName != "kubernetes" || s.plugins == nil {
 		return nil
 	}
 	if (c.Session == "" || c.PluginContract == api.DaemonAPIVersion()) && c.SessionLost != supervise.SessionLossResumeDirectoryUnknown {
