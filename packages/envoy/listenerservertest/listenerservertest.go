@@ -520,6 +520,9 @@ func (s *Server) removePresence(t testing.TB, sessionID string) {
 		t.Fatalf("list the presence records: %v", err)
 	}
 	for _, key := range keys {
+		if key == native.ListenersKey || key == native.ReadServiceKey {
+			continue
+		}
 		stored, err := records.Get(key)
 		if err != nil {
 			t.Fatalf("read the presence record %s: %v", key, err)

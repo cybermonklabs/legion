@@ -243,6 +243,7 @@ type answersWrite struct {
 	prepare func(t *testing.T, rig *answersRig, session, body string) *answersRequest
 	golden  map[string]string
 	retried map[string]string
+	repeats bool
 }
 
 func (write answersWrite) Answer(t *testing.T, golden map[string][]byte, session string, attempt int) []byte {
@@ -250,7 +251,7 @@ func (write answersWrite) Answer(t *testing.T, golden map[string][]byte, session
 	if write.retried == nil {
 		return answersGoldenAttempt(t, golden[write.golden[session]], attempt, session)
 	}
-	return answersGoldenAnswer(t, golden[write.retried[session]], session, attempt)
+	return answersGoldenAnswer(t, golden[write.retried[session]], session, attempt, write.repeats)
 }
 
 func (write answersWrite) pendingAnswer(t *testing.T, pending []byte) []byte {
@@ -325,7 +326,7 @@ func answersWrites() []answersWrite {
 				body:  body, post: comment, target: target, attempt: 2,
 			}
 		}},
-		{name: "a Retry of a message", golden: messageRows, retried: answersRetried(false), prepare: func(t *testing.T, rig *answersRig, session, body string) *answersRequest {
+		{name: "a Retry of a message", golden: messageRows, retried: answersRetried(false), repeats: true, prepare: func(t *testing.T, rig *answersRig, session, body string) *answersRequest {
 			message := rig.DirectMessage(t, body, session, nil)
 			testserver.IntentsOf(t, rig.database, message)
 			testserver.RequireRelay(t, rig.served)
@@ -507,13 +508,18 @@ func answersGoldenAttempt(t *testing.T, entry []byte, attempt int, session strin
 	return encodeReadAsBefore(t, element)
 }
 
-func answersGoldenAnswer(t *testing.T, entry []byte, session string, attempt int) []byte {
+func answersGoldenAnswer(t *testing.T, entry []byte, session string, attempt int, repeats bool) []byte {
 	t.Helper()
 	var held readAsBeforeShape
 	if err := json.Unmarshal(entry, &held); err != nil || len(held.Body) == 0 {
 		t.Fatalf("the golden entry %s holds no answer (%v)", entry, err)
 	}
-	return encodeReadAsBefore(t, json.RawMessage(bytes.Replace(held.Body, fmt.Appendf(nil, `"envelope-%s-%d"`, session, attempt), fmt.Appendf(nil, `"%032x"`, 1), 1)))
+	recorded, stored := fmt.Appendf(nil, `"envelope-%s-%d"`, session, attempt), fmt.Appendf(nil, `"%032x"`, 1)
+	if !repeats {
+		return encodeReadAsBefore(t, json.RawMessage(bytes.Replace(held.Body, recorded, stored, 1)))
+	}
+	repeated := bytes.Replace(held.Body, recorded, []byte("null"), 1)
+	return encodeReadAsBefore(t, json.RawMessage(bytes.Replace(repeated, []byte(`"duplicate": false`), []byte(`"duplicate": true`), 1)))
 }
 
 func (rig *answersRig) attemptRead(t *testing.T, request *answersRequest) []byte {
