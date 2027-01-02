@@ -156,6 +156,7 @@ import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
 import {
   blockSchemaPlugins,
+  breaksAtTheEndLeftOutSchemas,
   codeBlockSchemaExt,
   configureDispatchLinks,
   coveredCellsWrittenSchema,
@@ -622,6 +623,7 @@ async function theConstruction(
     .use(blockIdPlugins)
     .use(sublistOnMarkerLineSchema)
     .use(coveredCellsWrittenSchema)
+    .use(breaksAtTheEndLeftOutSchemas)
     .use(liveTableCellSchemas)
     .use(noneInHeaderCells)
     .use(history)

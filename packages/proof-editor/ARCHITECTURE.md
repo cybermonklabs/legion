@@ -37,7 +37,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - The live editor and the headless engine take their remark plugins from one list (`src/remark-plugins.ts`), so a body reads alike wherever it is parsed.
 
-- The editor and the headless engine share one spec object for each node and mark of Dispatch's own (`src/editor/schema/`, `src/block-schema.ts`, `src/dispatch-marks.ts`, `src/empty-list-paragraph.ts`, `src/covered-cells.ts`); the editor wraps them in `src/milkdown-plugins.ts`.
+- The editor and the headless engine share one spec object for each node and mark of Dispatch's own (`src/editor/schema/`, `src/block-schema.ts`, `src/dispatch-marks.ts`, `src/empty-list-paragraph.ts`, `src/covered-cells.ts`, `src/breaks-at-the-end.ts`); the editor wraps them in `src/milkdown-plugins.ts`.
   The headless engine's copies of the Milkdown preset specs (`src/editor/schema/headless-schemas.ts`) must equal the presets, which `tests/headless-schemas.test.ts` checks.
 
 - A reader matches the references of a footnote with its definition by the characters that spell the name in the Markdown, before it decodes them.
@@ -52,9 +52,12 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   The tables of one document grow by at most 10,000 cells in all, because a longer text holds the page for seconds.
   A table past one of these limits is written without the empty cells, where the Go writer fills cells until its budget ends.
 
+- Markdown has no form for a line break at the end of a paragraph or a heading.
+  The writer leaves out all of them, as the Go writer does (`src/breaks-at-the-end.ts`).
+
 - Markdown has no form for some line breaks in code and in a comment: in a heading of level 3 to 6, in a table cell, in a comment that opens a heading, and in code that would open a code fence.
   The writer puts a space there, as the Go writer does, so both copies read one document with all its words (`src/literal-line-breaks.ts`).
-  Elsewhere it keeps each break, and it reads the written block where a line starts with a character that can open another block.
+  Elsewhere it keeps each break, and it reads the written block where a line can open another block.
   If the block does not read back, the writer joins such a line of code with a space, and puts four spaces before such a line of a comment.
   It reads a whole block at a time, because a reading for each line takes seconds for long code.
 

@@ -87,7 +87,7 @@ function safeName(name: string, constructs: State["stack"], state: State): strin
 const spelledBesideWords: Spelling = (name, state) =>
   safeName(name, ["phrasing", "reference"], state);
 
-const spelledAlone: Spelling = (name, state) =>
+const spelledAsLabel: Spelling = (name, state) =>
   safeName(name, ["label"], state).replace(/&(?:#\w+|\w+);/g, (code) =>
     state.associationId({ identifier: code }) === code ? code : `\\${code}`
   );
@@ -95,7 +95,7 @@ const spelledAlone: Spelling = (name, state) =>
 function spelledWithSameSignsEscaped(names: ReadonlySet<string>, state: State): Spelling {
   const escaped = new Set("\\");
   for (const name of names) {
-    for (const spell of [spelledBesideWords, spelledAlone]) {
+    for (const spell of [spelledBesideWords, spelledAsLabel]) {
       for (const [, sign = ""] of spell(name, state).matchAll(/\\([!-/:-@[-`{-~])/g))
         escaped.add(sign);
     }
@@ -105,16 +105,16 @@ function spelledWithSameSignsEscaped(names: ReadonlySet<string>, state: State): 
 }
 
 function spellingOf({ names, referred }: Naming, state: State): Spelling {
-  if (!referred) return spelledAlone;
+  if (!referred) return spelledAsLabel;
   const findsEachName = (spell: Spelling) =>
     new Set([...names].map((name) => referringKey(spell(name, state)))).size === 1;
   return (
-    [spelledBesideWords, spelledAlone].find(findsEachName) ??
+    [spelledBesideWords, spelledAsLabel].find(findsEachName) ??
     spelledWithSameSignsEscaped(names, state)
   );
 }
 
-export function noteFootnoteReferences(root: Parent, state: State): void {
+export function noteFootnoteNames(root: Parent, state: State): void {
   const namings = new Map<string, Naming>();
   const visit = (node: Written, inCell: boolean): void => {
     if (node.type === "footnoteReference" || node.type === "footnoteDefinition") {
@@ -162,14 +162,22 @@ function isAloneInSpacedItem(parent: Written): boolean {
   return parent.type === "listItem" && parent.spread === true && parent.children.length === 1;
 }
 
+function holdsFootnoteAloneInSpacedItem(node: Written): boolean {
+  return definitionsIn(node).some(([, parent]) => isAloneInSpacedItem(parent));
+}
+
 export function noteFootnotesThatSpaceItems<Root extends Parent>(
   root: Root,
   written: (part: Root) => string
 ): void {
   for (const block of root.children) {
-    const part: Root = { ...root, children: [block] };
+    if (!holdsFootnoteAloneInSpacedItem(block)) continue;
+    const tried =
+      block.type === "list"
+        ? { ...block, children: block.children.filter(holdsFootnoteAloneInSpacedItem) }
+        : block;
+    const part: Root = { ...root, children: [tried] };
     const definitions = definitionsIn(part);
-    if (!definitions.some(([, parent]) => isAloneInSpacedItem(parent))) continue;
     const read = definitionsIn(engineReader.parse(written(part)) as Parent);
     if (read.length !== definitions.length) continue;
     for (const [index, [definition, parent]] of definitions.entries()) {
@@ -184,7 +192,7 @@ export function noteFootnotesThatSpaceItems<Root extends Parent>(
 function spelledIn(state: State, name: string): Spelled {
   const spelled = spelledByName.get(state)?.get(referringKey(name));
   if (spelled === undefined) {
-    throw new Error("A footnote is written before noteFootnoteReferences read its document");
+    throw new Error("A footnote is written before noteFootnoteNames read its document");
   }
   return spelled;
 }

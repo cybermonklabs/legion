@@ -69,12 +69,12 @@ function coveredGrid(table: ProseMirrorNode, left: CellsLeft): Place[][] | undef
         for (let offset = 0; offset < across; offset++) below.set(column + offset, cell);
       }
     }
+    if ((places.length - width) * table.childCount > left.added) return undefined;
     grid.push(places);
   }
-  const added = (widestOf(grid) - width) * table.childCount;
-  if (covered === 0 || added > left.added) return undefined;
+  if (covered === 0) return undefined;
   left.covered -= covered;
-  left.added -= added;
+  left.added -= (widestOf(grid) - width) * table.childCount;
   return grid;
 }
 

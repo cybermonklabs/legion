@@ -25,17 +25,15 @@ interface TreeNode {
 const ENCODED_SPACE = "&#x20;";
 const LEADING_BLANKS = /^[\t ]+/;
 const BAR_IN_CELL = /(?<!\\)((?:\\\\)*)\|/g;
-const INDENTING_CONTAINERS: readonly string[] = ["blockquote", "footnoteDefinition", "listItem"];
+const TAB_WIDTH = 4;
 
-const STARTS_WITH_MARKER = /^[\t ]*(?:$|[-#*_=`~<|[+>:\d])/;
 const MAY_OPEN_BLOCK =
   /^(?:$|#{1,6}(?:[\t ]|$)|[-*+](?:[\t ]|$)|[-*_=|][-*_=:|\t ]*$|`{3}|~{3}|>|:|\[\^|0*1[.)](?:[\t ]|$)|<\/?meta)/i;
-const OPENS_BLOCK = /^(?:$|#{1,6}[\t ]|>|[-*+][\t ]+[^\t ]|0*1[.)][\t ]+[^\t ])/;
-
-const ATTEMPTS = ["every line", "safe lines", "plain lines"] as const;
+const OPENS_BLOCK = /^(?:#{1,6}[\t ]|>|[-*+][\t ]+[^\t ]|1[.)][\t ]+[^\t ])/;
 
 interface Writing {
-  readonly keeps: (typeof ATTEMPTS)[number];
+  readonly keepsUnsafe: boolean;
+  readonly column: number;
   doubtful: boolean;
   broken: boolean;
 }
@@ -47,23 +45,28 @@ function isSafe(line: string): boolean {
   return !MAY_OPEN_BLOCK.test(bare) && !opensHtmlBlock(bare);
 }
 
-function opensBlock(line: string, state: State): boolean {
-  if (isSafe(line)) return false;
+function withBlanksAsSpaces(line: string, column: number): string {
+  const [blanks = ""] = LEADING_BLANKS.exec(line) ?? [];
+  let end = column;
+  for (const blank of blanks) end += blank === "\t" ? TAB_WIDTH - (end % TAB_WIDTH) : 1;
+  return " ".repeat(end - column) + line.slice(blanks.length);
+}
+
+function opensBlock(line: string, column: number): boolean {
   const bare = line.replace(LEADING_BLANKS, "");
-  return line.slice(0, line.length - bare.length).includes("\t")
-    ? state.stack.some((construct) => INDENTING_CONTAINERS.includes(construct))
-    : OPENS_BLOCK.test(bare) || opensHtmlBlock(bare);
+  if (bare === "") return true;
+  return (
+    !withBlanksAsSpaces(line, column).startsWith(PAST_ANY_BLOCK) &&
+    (OPENS_BLOCK.test(bare) || opensHtmlBlock(bare))
+  );
 }
 
 function keepsLine(line: string, state: State): boolean {
   const writing = writingOf.get(state);
-  if (writing === undefined || !STARTS_WITH_MARKER.test(line)) return true;
-  if (writing.keeps === "plain lines" || (writing.keeps === "safe lines" && !isSafe(line))) {
-    return false;
-  }
+  if (writing === undefined || isSafe(line)) return true;
   writing.doubtful = true;
-  writing.broken ||= opensBlock(line, state);
-  return true;
+  writing.broken ||= opensBlock(line, writing.column);
+  return writing.keepsUnsafe;
 }
 
 function withoutFence(value: string): string {
@@ -99,12 +102,13 @@ function inlineCodeHandler(...args: Parameters<typeof writtenCode>): string {
 }
 inlineCodeHandler.peek = () => "`";
 
-function holdsWords(parent: Parent | undefined): boolean {
+function startsHtmlBlock(html: string): boolean {
+  if (opensHtmlBlock(html)) return true;
+  const [first = "", ...later] = html.split(LINE_BREAK);
   return (
-    parent?.type === "paragraph" &&
-    (parent.children ?? []).some(
-      (child) => child.type !== "html" && !(child.type === "text" && child.value.trim() === "")
-    )
+    later.length > 0 &&
+    first.trimEnd().endsWith(">") &&
+    engineReader.parse(first).children[0]?.type === "html"
   );
 }
 
@@ -114,9 +118,11 @@ function htmlHandler(node: Html, parent: Parent | undefined, state: State, info:
     return state.stack.includes("tableCell") ? line.replace(BAR_IN_CELL, "$1\\|") : line;
   }
   const written = hardBreakHandlers.html(node, parent, state, info);
-  if (startsLine(node, info) && !holdsWords(parent)) return written;
+  const isHtmlBlock =
+    parent?.children.length === 1 && startsLine(node, info) && startsHtmlBlock(node.value);
+  if (isHtmlBlock) return written;
   const quoted = state.stack.includes("blockquote");
-  const [first = "", ...later] = written.split("\n");
+  const [first = "", ...later] = written.split(LINE_BREAK);
   return later.reduce((above, line, index) => {
     const followsBreak = index === 0 && first === "";
     if (followsBreak || keepsLine(line, state)) return `${above}\n${line}`;
@@ -128,17 +134,23 @@ function htmlHandler(node: Html, parent: Parent | undefined, state: State, info:
 htmlHandler.peek = hardBreakHandlers.html.peek;
 
 function literalsIn(node: TreeNode): string[] {
-  const value = node.value ?? "";
-  if (node.type === "inlineCode") return [breaksAsSpaces(value)];
-  if (node.type === "html") return LINE_BREAK.test(value) ? [value.replace(/\s+/g, " ")] : [];
-  return (node.children ?? []).flatMap(literalsIn);
+  return node.type === "inlineCode" || node.type === "html"
+    ? [(node.value ?? "").replace(/\s+/g, " ")]
+    : (node.children ?? []).flatMap(literalsIn);
 }
 
-function readsWithItsLiterals(written: string, node: TreeNode, quoted: boolean): boolean {
-  const indent = quoted ? /^ {0,3}/ : LEADING_BLANKS;
-  const [, ...later] = written.split("\n").map((line) => line.replace(indent, ""));
+function readsWithItsLiterals(
+  written: string,
+  node: TreeNode,
+  column: number,
+  quoted: boolean
+): boolean {
+  const [opening = "", ...below] = written.split("\n");
+  const lines = below.map((line) => withBlanksAsSpaces(line, column));
+  const later = lines.map((line) => line.replace(quoted ? /^ {0,3}/ : LEADING_BLANKS, ""));
   if (later.some((line) => TYPED_OPENING.test(line) || readsAsDirective(line))) return false;
-  const [block, ...rest] = engineReader.parse(written).children as TreeNode[];
+  const [block, ...rest] = engineReader.parse([opening, ...lines].join("\n"))
+    .children as TreeNode[];
   return (
     block?.type === node.type &&
     rest.length === 0 &&
@@ -148,19 +160,20 @@ function readsWithItsLiterals(written: string, node: TreeNode, quoted: boolean):
 
 function keepingLiterals(write: Handle): Handle {
   return (node, parent, state, info) => {
+    const column = info.lineShift;
+    const writing: Writing = { keepsUnsafe: true, column, doubtful: false, broken: false };
+    writingOf.set(state, writing);
+    const written = write(node, parent, state, info);
+    if (!writing.doubtful) return written;
     const first = node.children?.[0];
     const opening = first === undefined || startsLine(first, info) ? "" : "a ";
-    let written = "";
-    for (const keeps of ATTEMPTS) {
-      const writing: Writing = { keeps, doubtful: false, broken: false };
-      writingOf.set(state, writing);
-      if (keeps !== "every line") forgetWrittenHtml(state);
-      written = write(node, parent, state, info);
-      const reads = () =>
-        readsWithItsLiterals(opening + written, node, state.stack.includes("blockquote"));
-      if (!writing.doubtful || (!writing.broken && reads())) break;
+    const quoted = state.stack.includes("blockquote");
+    if (!writing.broken && readsWithItsLiterals(opening + written, node, column, quoted)) {
+      return written;
     }
-    return written;
+    writingOf.set(state, { ...writing, keepsUnsafe: false });
+    forgetWrittenHtml(state);
+    return write(node, parent, state, info);
   };
 }
 
@@ -173,7 +186,7 @@ function headingHandler(
   info: Info
 ): string {
   const first = node.children?.[0];
-  return node.depth < 3 && first?.type === "html" && opensHtmlBlock(first.value)
+  return node.depth < 3 && first?.type === "html" && startsHtmlBlock(first.value)
     ? writeHeading({ ...node, depth: 3 }, parent, state, info).slice(3 - node.depth)
     : writeHeading(node, parent, state, info);
 }
@@ -181,12 +194,12 @@ function headingHandler(
 const paragraphHandler = keepingLiterals((...args) => {
   const [node, , , info]: [Paragraph, unknown, State, Info] = args;
   const first = node.children?.[0];
-  const hidesWords =
+  const readsAsHtmlBlock =
     first?.type === "html" &&
-    opensHtmlBlock(first.value) &&
+    node.children.length > 1 &&
     startsLine(first, info) &&
-    holdsWords(node);
-  return (hidesWords ? ENCODED_SPACE : "") + directiveLikeLineHandlers.paragraph(...args);
+    startsHtmlBlock(first.value);
+  return (readsAsHtmlBlock ? ENCODED_SPACE : "") + directiveLikeLineHandlers.paragraph(...args);
 });
 
 export const literalLineBreakHandlers = {

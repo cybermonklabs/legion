@@ -3,10 +3,18 @@ import type { Ctx, MilkdownPlugin } from "@milkdown/ctx";
 import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { RemarkPluginRaw } from "@milkdown/kit/transformer";
 import { $markSchema, $nodeSchema, $prose, $remark } from "@milkdown/kit/utils";
-import { imageAttr, imageSchema, linkAttr, linkSchema } from "@milkdown/preset-commonmark";
+import {
+  headingSchema,
+  imageAttr,
+  imageSchema,
+  linkAttr,
+  linkSchema,
+  paragraphSchema,
+} from "@milkdown/preset-commonmark";
 import { extendListItemSchemaForTask, tableSchema } from "@milkdown/preset-gfm";
 import type { Schema } from "@milkdown/prose/model";
 import { type BlockSchema, type HostBlockRenderer, typedBlockSpecs } from "./block-schema";
+import { breaksAtTheEndLeftOut } from "./breaks-at-the-end";
 import { coveredCellsWritten } from "./covered-cells";
 import { dispatchHref, dispatchHrefAttribute } from "./dispatch-links";
 import { dispatchAskSpec } from "./dispatch-marks";
@@ -45,6 +53,13 @@ export const sublistOnMarkerLineSchema = extendListItemSchemaForTask.extendSchem
 
 export const coveredCellsWrittenSchema = tableSchema.extendSchema(
   (previous) => (ctx) => coveredCellsWritten(withBlockIdSpec(previous(ctx)))
+);
+
+export const breaksAtTheEndLeftOutSchemas: MilkdownPlugin[] = [
+  paragraphSchema,
+  headingSchema,
+].flatMap((schema) =>
+  schema.extendSchema((previous) => (ctx) => breaksAtTheEndLeftOut(withBlockIdSpec(previous(ctx))))
 );
 
 export function linkedImageSchemas(nativePath?: NativeLinkPath): MilkdownPlugin[] {

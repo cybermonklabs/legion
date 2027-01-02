@@ -88,6 +88,7 @@ const TEXTS: Record<string, readonly string[]> = {
     "a `b\n=c` d",
     "a `b\n2. c` d",
     "a `b\n1)c` d",
+    "a `b\n01) c` d",
     "a ``b\n`c`` d",
     "a `b\n~c` d",
     "a `b\n<c` d",
@@ -96,6 +97,7 @@ const TEXTS: Record<string, readonly string[]> = {
     "a `b\n+\nc` d",
     "a `b\n1.\nc` d",
     "a `b\n\t- c` d",
+    "a `b\n\tc\n| - |\nd` e",
     "a `b\n:::\nc` d",
     "a `b\n--c\n-d` e",
     "- a `b\n  --c` d",
@@ -112,6 +114,9 @@ const TEXTS: Record<string, readonly string[]> = {
     "x <!-- a\n    # b --> y\n===",
     "> x <!-- a\n>     # b -->",
     "> x <!-- a\n>     :x{b} -->",
+    "<b c='a\n    # b'>",
+    "> - <b c='a\n>       # b'>",
+    "<b c='a\n    # b'>\n===",
   ],
   "blank-code-line": [
     "[^f]:\n       ```\n     ",
@@ -178,7 +183,6 @@ test("break-in-code: a line that opens a block joins the line above it", () => {
     "* c",
     "+ c",
     "1. c",
-    "01) c",
     "> c",
     "<div>",
     "<!-- c",
@@ -226,7 +230,8 @@ test("break-in-code: ordinary lines cost no reading, and a paragraph at most one
     for (const [line, readings] of [
       ["word ", 0],
       ["# ", 0],
-      ["--", 1],
+      ["--", 0],
+      [":", 1],
     ] as const) {
       parse.mockClear();
       engine.serializeMarkdown(docOf("paragraph", null, codeOver(...lines(line))));
@@ -242,6 +247,8 @@ test("a break that Markdown has no form for is written as a space", async () => 
   const comment = (value: string) => schema.node("html", { value });
   const words = (text: string) => schema.text(text);
   const code = (text: string) => codeOver(text);
+  const quoted = (...inside: ProseMirrorNode[]) =>
+    docOf("blockquote", null, schema.node("paragraph", null, inside));
   const cell = (type: string, ...inside: ProseMirrorNode[]) =>
     schema.node(type, null, [schema.node("paragraph", null, inside)]);
   const table = (...inside: ProseMirrorNode[]) =>
@@ -285,6 +292,18 @@ test("a break that Markdown has no form for is written as a space", async () => 
       docOf("paragraph", null, words("x "), comment("<!-- a\n\nb\n:c{d} -->")),
       docOf("paragraph", null, words("x "), comment("<!-- a \nb :c{d} -->")),
     ],
+    [
+      docOf("paragraph", null, comment("<!-- a\n:b{c} -->"), words(" x "), code("d\n--e")),
+      docOf(
+        "paragraph",
+        null,
+        words(" "),
+        comment("<!-- a :b{c} -->"),
+        words(" x "),
+        code("d\n--e")
+      ),
+    ],
+    [quoted(words("x "), code("a\n\tb\n| - |\nc")), quoted(words("x "), code("a\n\tb | - |\nc"))],
   ] as const) {
     await expectReadsBack(written, reads);
   }
@@ -306,12 +325,47 @@ test("words after a comment that opens the paragraph stay words", async () => {
   await expectReadsBack(docOf("paragraph", null, comment("<!-- a\n\n# b -->")));
 });
 
+test("breaks at the end of a block are left out, as many as they are", async () => {
+  const { schema } = engine;
+  const bold = [schema.mark("strong")];
+  for (const marks of [[], bold]) {
+    const ended = (breaks: number) => [
+      schema.text("x", marks),
+      ...Array.from({ length: breaks }, () => schema.node("hardbreak", null, null, marks)),
+    ];
+    for (const level of [0, 1, 4]) {
+      const type = level === 0 ? "paragraph" : "heading";
+      const attrs = level === 0 ? null : { level };
+      for (const breaks of [1, 2, 3]) {
+        await expectReadsBack(
+          docOf(type, attrs, ...ended(breaks)),
+          docOf(type, attrs, ...ended(0))
+        );
+      }
+    }
+  }
+});
+
+test("a line of a second comment, or after a carriage return, opens no block", async () => {
+  const { schema } = engine;
+  const comment = (value: string) => schema.node("html", { value });
+  await expectReadsBack(
+    docOf("paragraph", null, comment("<!-- a -->"), comment("<!-- b\n# c -->")),
+    docOf("paragraph", null, schema.text(" "), comment("<!-- a -->"), comment("<!-- b\n# c -->"))
+  );
+  await expectReadsBack(
+    docOf("paragraph", null, schema.text("x "), comment("<!-- a\r# b -->")),
+    docOf("paragraph", null, schema.text("x "), comment("<!-- a\n# b -->"))
+  );
+});
+
 test("a text that reads back already keeps its bytes", async () => {
   for (const text of [
     "* [x] ```x\n  a``b`c```\n",
     "t ```x\na``b`c```\n",
     "x `a\nb`\n==\n",
     "x <!-- a\nb -->\n=====\n",
+    "x <!-- a\n01) b -->\n",
     "| h                  |\n| ------------------ |\n| <!-- a\\\\\\|b\\|c --> |\n",
     "1.\n   | - | - |\n   | - | - |\n",
     "* a\n  | - | - |\n  | - | - |\n",
