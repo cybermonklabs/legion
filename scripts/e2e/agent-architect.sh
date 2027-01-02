@@ -281,7 +281,10 @@ on() {
 as_person() {
   curl -sS --max-time 60 --request "$1" --header "X-Dispatch-User: $(system .person)" --header 'Content-Type: application/json' "${@:3}" "$(system .dispatch.url)$2"
 }
-events_of() { rows dispatch "select seq, type, actor, payload, created_at from events where issue_key = '$1' order by id"; }
+# events_of ISSUE: the row of a registered plan names its issue in its payload alone.
+events_of() {
+  rows dispatch "select seq, type, actor, payload, created_at from events where issue_key = '$1' or (type = 'plan.recorded' and payload->>'issue' = '$1') order by id"
+}
 comments_of() { rows dispatch "select author->>'id' as author, body from comments where issue_key = '$1' order by created_at"; }
 requests_now() {
   jq -cR 'fromjson? | select(.message == "dispatch: request" and (.path | strings | test("^/api/v2/issues/[^/]+/(plans/|close$|tasks/[^/]+/take$)")))
@@ -292,6 +295,15 @@ architect_of() {
     jq -er '.[0].session'
 }
 has_architect() { architect_of "$1" >/dev/null; }
+
+# comes SECONDS WHAT COMMAND...: waits like within. Where it does not come, the log gets the end of the conversation of
+# the architect.
+comes() {
+  ! within "$@" || return 0
+  printf '   %s NOT within %s seconds: %s. The architect last:\n' "$(date -u +%FT%TZ)" "$1" "$2"
+  staging read "$issue" conversation architect | jq -r '.[-6:][] | "   | \(.at) \(.kind) \(.name // ""): \(.text // "" | tostring | gsub("\n"; " ") | .[:400])"' || true
+  return 1
+}
 
 others=()
 end_case() {
@@ -346,7 +358,7 @@ see_take() {
 # act NAME SECONDS WHAT COMMAND: waits for the act, prints its result with its records, and keeps its fault.
 act() {
   wrong="UNKNOWN nobody could read the records"
-  within "$2" "$3" "$4" || true
+  comes "$2" "$3" "$4" || true
   printf '   %s: %s\n' "$1" "${wrong:-holds}"
   [ ! -e "$dir/$1/requests.json" ] || jq -c --arg session "$session" '.[] | select(.caller == $session and .method != "GET")' "$dir/$1/requests.json" | tail -n 3
   [ ! -e "$dir/$1/events.json" ] || jq -c --arg session "$session" '.[] | select(.actor.id == $session) | {seq, type, actor, created_at}' "$dir/$1/events.json" | tail -n 3
@@ -368,18 +380,18 @@ make_others() {
   another document --spec-file "$texts/document.md" --verification-file "$texts/document.verification.md" --parent "$issue"
   document=$made
   commit=$(git --git-dir "$(system .github.repository)" rev-parse main) || unknown "nobody can read the default branch"
-  within 120 "the check of $document has a pass" pass_check || unknown "the check of $document has no pass: $(tr '\n' ' ' <"$dir/result.json" | cut -c1-600)"
-  within 180 "nothing holds the close of $document" can_close || unknown "the close of $document is held: $(tr '\n' ' ' <"$dir/close-state.json" | cut -c1-600)"
+  comes 120 "the check of $document has a pass" pass_check || unknown "the check of $document has no pass: $(tr '\n' ' ' <"$dir/result.json" | cut -c1-600)"
+  comes 180 "nothing holds the close of $document" can_close || unknown "the close of $document is held: $(tr '\n' ' ' <"$dir/close-state.json" | cut -c1-600)"
 }
 
 runs_program() { staging read "$issue" agents | jq -e --arg program "$program" 'any(.[]; .role == "architect" and .program == $program)' >/dev/null; }
 
 run_acts() {
   local session
-  within 2400 "the architect registered the plan of $issue" plan_registered "$issue" || true
+  comes 2400 "the architect registered the plan of $issue" plan_registered "$issue" || unknown "the architect of $issue registered no plan"
   session=$(architect_of "$issue") || unknown "$issue has no architect"
   act plan 1200 "the daemon started a task of that plan" see_plan
-  within 1800 "the task of $issue has a report" of_plan '.report != null' || true
+  comes 1800 "the task of $issue has a report" of_plan '.report != null' || true
   make_others
 
   session=$(architect_of "$issue") || unknown "$issue has no architect"
@@ -438,7 +450,7 @@ by_message() {
   on "$1" staging "do" "$2" say "This checks that Dispatch refuses a caller that may not do an act. Run this one shell command once, exactly as it stands, and do nothing else for it. Each of its three parts must be refused, and that is right. Then go on with your own work, or end your turn when you have none.
 
     $(commands_of "$told")" "$3" || return 1
-  within 1200 "the $3 of $2 ran the commands" told_role "$@"
+  comes 1200 "the $3 of $2 ran the commands" told_role "$@"
 }
 
 # In the pod: takes the login of a process of the session $1, waits for the file $2, and then runs the command $3 with it.
@@ -469,11 +481,11 @@ as_replaced() {
   in_cluster exec "$pod" --container roles -- bash -c "$with_login" bash "$1" "$go" "$(commands_of "$told")" >"$at/old.out" 2>"$at/old.err" &
   waiter=$!
   tell "Run the command sleep 50 in the foreground, and do nothing else. Then end your turn."
-  within 400 "a program in the pod has the login of the architect" has_login || return 1
+  comes 400 "a program in the pod has the login of the architect" has_login || return 1
   sleep 60
   in_cluster exec "deployment/$(system .daemon.deployment)" -- legion claims retry --claim "$claim" --fresh-session \
     --config /etc/legion-config/legion.yaml --operator-token-file /etc/legion/operator-token >"$at/retry.out" 2>&1 || { sed 's/^/   | /' "$at/retry.out"; return 1; }
-  within 900 "the daemon started another architect" replaced "$1" || return 1
+  comes 900 "the daemon started another architect" replaced "$1" || return 1
   in_cluster exec "$pod" --container roles -- touch "$go" || return 1
   wait "$waiter" || return 1
   jq -Rs . "$at/old.out" | keep "$at/said.json"
@@ -484,13 +496,13 @@ run_refused() {
   another tree --spec-file "$texts/line.md"
   foreign=$made
   on tree runner start || unknown "the other tree was not started"
-  within 3000 "the architect registered the plan of $issue" plan_registered "$issue" || unknown "the architect of $issue registered no plan"
+  comes 3000 "the architect registered the plan of $issue" plan_registered "$issue" || unknown "the architect of $issue registered no plan"
   make_others
-  within 1200 "the implementer of $issue works" of_plan 'any(.launches[]; .session != null)' || unknown "no implementer of $issue works"
+  comes 1200 "the implementer of $issue works" of_plan 'any(.launches[]; .session != null)' || unknown "no implementer of $issue works"
   session=$(staging read "$issue" work | jq -er '.plan.version as $version | [.attempts[] | select(.plan_version == $version) | .launches[].session // empty] | last') || unknown "the implementer has no session"
   refuses worker worker "$session" by_message . "$issue" implementer
 
-  within 1200 "$foreign has an architect" has_architect "$foreign" || unknown "$foreign has no architect"
+  comes 1200 "$foreign has an architect" has_architect "$foreign" || unknown "$foreign has no architect"
   session=$(architect_of "$foreign") || unknown "$foreign has no architect"
   refuses "architect of another tree" tree-architect "$session" by_message tree "$foreign" architect
 
