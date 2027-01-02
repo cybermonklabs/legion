@@ -57,7 +57,7 @@ function reachPart(
   const inside = TAKES_FOCUS[part];
   const takes = inside === undefined ? found : (found.querySelector<HTMLElement>(inside) ?? found);
   landing.abort();
-  if (leaveOn === undefined || (takes !== found && (focusOnDocument() || focusIsLeftToOpening()))) {
+  if (leaveOn === undefined) {
     leaveOn?.(takes);
     takes.focus({ preventScroll: true });
   }
