@@ -175,6 +175,9 @@ Where GitHub names the default branch as the pull request's base and its compari
 A test merge on a commit outside that history, as one that GitHub kept from the branch that a retargeted pull request left, gives no result, and neither does one where the comparison fails.
 A member of a staging that passed has no such exception: it is about to land, so it counts only at the tip that its read saw, and the readiness repair reads it again at once.
 On another base branch, a test merge of an older commit gives no result either.
+A `CONFLICTING` answer is a conflict result only where GitHub computed it on the tip that the read saw: GitHub names that commit as `baseRefOid`, or as the first parent of a test merge of the current head.
+Any other `CONFLICTING` answer reads as `UNKNOWN`, since GitHub can keep a conflict from a commit that the branch has left.
+The read takes the rules and the head checks of a conflicting pull request as it takes those of any other approved one, since the merge bot judges a staged member by them where its own merge of the head is clean.
 An `UNKNOWN` answer replaces the last result and leaves that pull request’s conflict result unread.
 Where nothing else that GitHub answers keeps the pull request out, the readiness repair asks GitHub again 5 seconds later, and then later each time, at most 5 minutes apart, until GitHub answers.
 While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`, and its write of that reason replaces the reason of a row already there, a real one too.
@@ -265,12 +268,14 @@ A queue cap alone does not make a pull request wait whose queue move waits for a
 When the last queue read names a pull request whose move still awaits a read, the cap counts it as settled for the stack above it only if its head has a confirmed `success` and no unresolved check write.
 GitHub answers the queue in pages, so a queue that moves between two of them can be read torn: an order that disagrees with GitHub's positions counts as unread.
 
-While each fact that a head's verdict lacks has been missing for less than 15 minutes (`mergewindow.GitHubReadBound`), a pass writes nothing to that head's `merge-window` check run: a posted run stays, except a confirmed give-way (below), and a head with none gets none.
-A posted `Not judged` means a fact it names stayed unread for 15 minutes, except where it replaced a give-way.
-The time counts for each fact, not for each head: a head whose facts go missing one after another can keep its check run for longer than 15 minutes.
-It stands in the repository's pass row (`merge_window_passes.missing_facts`), because replicas take the passes in turn, and a pass that cannot read the merge bot's facts, or the repository, leaves the times of the other facts as they are.
+While each fact that a head's verdict lacks has been missing for less than 15 minutes (`mergewindow.GitHubReadBound`), a pass writes nothing to a `merge-window` check run posted at that head: it stays, except a confirmed give-way (below).
+A head with no posted run waits so for at most 15 minutes in a row, whichever facts it lacks: once passes have found it lacking facts for 15 minutes, counted from the first pass of that unbroken run, its `Not judged` run is due, which names the fact missing now.
+A queue stay still withholds it, and the check-write budget can delay it; so does a run the window may have created there whose answer it has not read, which keeps the time for each fact.
+A posted `Not judged` means a fact it names stayed unread for 15 minutes, or that the head had no run and lacked facts for 15 minutes, except where it replaced a give-way.
+For a head with a posted run the time counts for each fact, not for each head: a head whose facts go missing one after another can keep its check run for longer than 15 minutes, as on a busy repository a different peer has just been pushed at each pass.
+Both times stand in the repository's pass row (`merge_window_passes.missing_facts`, by fact under `since` and by head under `heads`), because replicas take the passes in turn, and a pass that cannot read the merge bot's facts, or the repository, leaves the times of the other facts and of every head as they are.
 Times whose last judgement is more than 30 minutes old are dropped, as after a time with the window off.
-A pass that cannot read those times counts each fact from then, a pass that cannot write them counts each new fact from then, and both have the repository judged again within a minute.
+A pass that cannot read those times counts each fact and each head from then, a pass that cannot write them counts each new fact and head from then, and both have the repository judged again within a minute.
 A hold is posted at once, also while another fact of the verdict is missing, where Dispatch can tell that no missing fact of the pull request, its stack or its head would lift it.
 That is so where the hold is the same for each value that the missing facts could have, which a pass tries for up to four facts and up to 64 readings of them, or where the pull request is alone at its head and every fact of it, of its lower layers and of the layers above it is read.
 A missing fact of the holder can still end such a hold, as it can end one whose verdict names no missing fact.

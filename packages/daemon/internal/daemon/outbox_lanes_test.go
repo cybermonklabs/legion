@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -1026,6 +1028,78 @@ func TestRunReturnsOnlyAfterItsLanesAndSettlesTheRowAStopInterrupted(t *testing.
 	if got := client.count(); got != 1 {
 		t.Fatalf("status writes = %d, want the one the stop interrupted", got)
 	}
+}
+
+func TestAStopWhileARowsEndIsWrittenLeavesNoLeaseForTheNextDaemonToWaitOut(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		fail error
+		left int
+	}{
+		{name: "the finish of a row that ran"},
+		{name: "the retry of a row that failed", fail: errors.New("dispatch: no answer"), left: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			clock := microClock()
+			client := &blockingDispatch{issue: dispatch.Issue{Key: "LEGION-208", Status: "todo"}, fail: tc.fail}
+			writing, stopped := make(chan struct{}), make(chan struct{})
+			log := slog.New(&pausingHandler{Handler: slog.NewTextHandler(io.Discard, nil), msg: "outbox row failed",
+				reached: writing, release: stopped, once: new(sync.Once)})
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, now: clock.Now, clock: clock, log: log, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: clock.Now}
+			runner.failFinish = func(record.OutboxRow) error {
+				close(writing)
+				<-stopped
+				return nil
+			}
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-208", record.OrdinaryStatusWrite("in_progress", "todo", ""), clock.Now()))
+			id := outboxIDs(t, pool)[0]
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan struct{})
+			go func() {
+				runner.Run(ctx)
+				close(done)
+			}()
+			testwait.Receive(t, "the lane to begin to write the row's end", writing)
+			cancel()
+			close(stopped)
+			testwait.Receive(t, "Run to return", done)
+			if got := outboxRows(t, pool); got != tc.left {
+				t.Fatalf("the stop left %d rows, want %d", got, tc.left)
+			}
+			if tc.left == 0 {
+				return
+			}
+			if row := rowStateOf(t, pool, id); row.leaseToken != "" || row.leaseUntil != nil || row.attempts != 1 {
+				t.Fatalf("the stop left the row leased %q until %v with %d attempts, want it unleased with its one attempt", row.leaseToken, row.leaseUntil, row.attempts)
+			}
+		})
+	}
+}
+
+func TestTheWriteOfARowsEndIsBoundedFromTheStopAlone(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, stop := context.WithCancel(t.Context())
+		settling, settled := settleContext(ctx)
+		defer settled()
+		time.Sleep(time.Hour)
+		stop()
+		time.Sleep(outboxSettleTimeout - time.Nanosecond)
+		synctest.Wait()
+		if err := settling.Err(); err != nil {
+			t.Fatalf("just before %s after the stop the write is cut: %v", outboxSettleTimeout, err)
+		}
+		time.Sleep(time.Nanosecond)
+		synctest.Wait()
+		if settling.Err() == nil {
+			t.Fatalf("%s after the stop the write still runs, want it cut", outboxSettleTimeout)
+		}
+	})
 }
 
 func heldWarnings(t *testing.T, logged string) [][2]int64 {

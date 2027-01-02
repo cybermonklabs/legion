@@ -522,6 +522,12 @@ A step can still end an automatic one in two moments, and a later poll then sees
 
 After 30 minutes in which a process has left one index to them, a WARNING line `dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items` names the index and how long ago the process first found one of them there, which need not be the same one all that time.
 
+Run a `VACUUM` of `search_items` by hand as `PGOPTIONS='-c statement_timeout=0' psql -c 'vacuum (parallel 0) public.search_items'`.
+It can take minutes, and the limit of the server's login for one statement would end it after 30 seconds.
+Where a session sets `max_parallel_maintenance_workers` above 0, a `VACUUM` without `PARALLEL 0` starts parallel workers, and pg_textsearch 1.5.1 then keeps the segments whose rows are all dead, so a bm25 index goes on growing.
+An automatic `VACUUM` starts no parallel workers.
+The table sets `vacuum_index_cleanup = on`, because by default a `VACUUM` skips the indexes where dead rows stand on fewer than 2% of the table's pages.
+
 A join has at most 15 minutes (`store.SearchIndexStepTimeout`), and a step holds a snapshot all that time.
 Meanwhile nothing that was deleted or updated after the step began can be vacuumed, so each read and each update of the small busy tables (`issue_facts_cursor`, `backlink_pending`, `check_states_owed`, `search_coverage_deltas`, `dpop_proofs`) passes over the dead rows too, and takes the longer the longer the step runs.
 A concurrent build of an index of any table waits for that snapshot, each kind for as long as it may:
@@ -590,7 +596,7 @@ The processes whose roles include `worker` write every bm25 index of `search_ite
 A step takes up to 15 minutes, and the notes of all saves gather meanwhile.
 pg_textsearch ends such a write-out with a join where one is due, unless the index has the option below.
 Each statement of a write-out has 4 minutes (`store.searchIndexWriteOutTimeout`), so that join can be cut off, and no process ends it for an index build that waits.
-With `steps` the job `search index write-out` (`search.RunSearchIndexWriteOut`) does it beside the steps, at 1,000 notes, under the lease `search-index-write-out`.
+With `steps` the job `search index write-out` (`search.RunSearchIndexWriteOut`) does it beside the steps, at 250 notes, under the lease `search-index-write-out`.
 Before each of its passes the job `search index compaction` then sets the option `compaction` to `manual` on each bm25 index that lacks it, under the lease of the steps, so an index that was built anew gets it without a hand. Until then nothing is written out.
 Back at `writes` the option stays, and the steps make every join. A person takes it off with `alter index <name> reset (compaction)`.
 A server of an earlier release, from `legion-envoy-v74.1.0` on, leaves the option as it is and joins by its steps; an older one takes such an index for another one and builds it again, so reset the option before a roll that far back.
@@ -765,6 +771,7 @@ On a table that is closed to requests, `dispatch_other_roles` therefore names `d
 
 PostgreSQL tests a condition ahead of a policy only where it knows that the condition cannot disclose a hidden row, and only such a condition can search an index: a leakproof operator, as `=` on text is, between the column and another column, a parameter or a value that is already computed.
 `issues.key = coalesce(a.issue_key, b.issue_key)` and `issues.key = payload->>'issue'` are not such conditions and can read every issue: compute the value first, in a subquery with `offset 0`, and compare the column with that.
+A `case` over columns of a row that is already read is such a condition, where `coalesce` over the same columns is not: `root.id = case when post.reply_to is null then post.id else post.reply_to end`.
 A text match (`search @@ query`) is not leakproof in any form, so a statement of a request pool finds issues by text through `dispatch_issue_search_keys()`, which searches as the owner and returns only the keys of issues that the viewer can read.
 Declare a function `parallel safe` where it and each function that it calls only read, if a policy or a request pool's statement calls it: PostgreSQL takes a function with no parallel word as unsafe, and then runs no part of such a statement in parallel.
 

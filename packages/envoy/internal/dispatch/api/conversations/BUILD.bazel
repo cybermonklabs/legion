@@ -24,6 +24,7 @@ go_library(
         "comment_list_warm.go",
         "comment_projection.go",
         "comment_queries.go",
+        "comment_receipt_settle.go",
         "definition_run.go",
         "definitions.go",
         "delivery_intents.go",

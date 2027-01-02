@@ -156,7 +156,7 @@ func TestAResultsOnlyCredentialRefusesAndLogsANamedRole(t *testing.T) {
 		t.Fatalf("refusal log count for a results-only credential = %d, want 1", len(lines))
 	}
 	want := roleRefusalLog{
-		Project: apitest.SpecResultsProject, Route: "POST /api/v1/projects/{key}/results",
+		Project: apitest.SpecResultsProject, Route: "POST " + testserver.SpecCheckResultsPath("{key}"),
 		Session: "ci-results:" + apitest.SpecResultsRepository + "/.github/workflows/ci-results.yaml",
 	}
 	if lines[0] != want {

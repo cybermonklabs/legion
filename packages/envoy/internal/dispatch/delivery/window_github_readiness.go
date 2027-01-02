@@ -305,7 +305,7 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 	out := &mergewindow.GitHubReadiness{Head: p.Head, BaseRef: p.BaseRef, Base: base,
 		Review: windowReviewDecision(p.ReviewDecision), Conflict: "UNKNOWN", ReadAt: started,
 		NonCandidate: !repo.candidate(p)}
-	if p.Mergeable != "CONFLICTING" || p.ReadinessBaseOID == base {
+	if !p.conflictAtReadBase() || p.ReadinessBaseOID == base {
 		out.RepositoryID, out.PullID = p.readinessPullIDs()
 	}
 	if p.ReviewRequests != nil {
@@ -331,11 +331,11 @@ func (r *WindowReconcile) githubReadiness(ctx context.Context, repo windowReadin
 		out.MergeCommit = merge.OID
 	}
 	switch {
-	case p.Mergeable == "CONFLICTING" || p.Mergeable == "MERGEABLE" && mergeMatches:
+	case p.conflictAtReadBase() || p.Mergeable == "MERGEABLE" && mergeMatches:
 		out.Conflict = p.Mergeable
 	case mergeOfOlderTrunk:
 		out.Conflict, out.Base, out.MergeCommit, out.BaseBehindRead = p.Mergeable, merge.Parents.Nodes[0].OID, merge.OID, true
-	case p.Mergeable == "UNKNOWN":
+	case p.Mergeable == "UNKNOWN" || p.Mergeable == "CONFLICTING":
 		out.MergeabilityPending = true
 	case p.Mergeable == "MERGEABLE":
 		staleBase := mergeRead && merge.Parents.Nodes[0].OID == p.ReadinessBaseOID && merge.Parents.Nodes[1].OID == p.Head
@@ -438,6 +438,18 @@ func (p windowGitHubPull) readinessPullIDs() (int64, int64) {
 		return 0, 0
 	}
 	return repositoryID, pullID
+}
+
+func (p windowGitHubPull) conflictAtReadBase() bool {
+	if p.Mergeable != "CONFLICTING" || p.ReadinessBase == nil || p.ReadinessBase.Target.OID == "" {
+		return false
+	}
+	base := p.ReadinessBase.Target.OID
+	if p.ReadinessBaseOID == base {
+		return true
+	}
+	merge := p.ReadinessMerge.commit
+	return merge != nil && len(merge.Parents.Nodes) == 2 && merge.Parents.Nodes[0].OID == base && merge.Parents.Nodes[1].OID == p.Head
 }
 
 func readinessChecksNotBehind(checks *mergewindow.GitHubReadinessChecks, rules *mergewindow.GitHubReadinessRules, settlement, view []byte) bool {
