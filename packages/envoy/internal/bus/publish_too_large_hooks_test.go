@@ -5,7 +5,6 @@ package bus
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -13,8 +12,10 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -27,10 +28,39 @@ func (c sizeAcknowledgementClock) WithTimeout(parent context.Context, _ time.Dur
 
 func TestASessionCopyLeavesRoomWhenItsConnectionLearnsASmallerLimit(t *testing.T) {
 	t.Parallel()
-	for _, background := range []bool{false, true} {
-		t.Run(fmt.Sprintf("background=%t", background), func(t *testing.T) {
+	const subject, msgID, smaller = "notifications.agent.ses_falling_room", "falling-room", 16384
+	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
+	enrolled := listenerwire.DirectSend{MessageID: "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a", Attempt: 1}
+	direct := msgIDHeader(msgID)
+	direct.Set(FirstHandlingHeader, epoch)
+	direct.Set(directSendAttemptHeader, "1")
+	direct.Set(directSendMessageHeader, enrolled.MessageID)
+	direct.Set(directSendEventHeader, sizeEnvelope(subject, "").EventID)
+	type send = func(context.Context, *Client, contracts.Envelope) error
+	sessionCopy := send(func(ctx context.Context, c *Client, item contracts.Envelope) error {
+		_, err := c.PublishSessionCopy(ctx, subject, item, msgID)
+		return err
+	})
+	for _, row := range []struct {
+		name       string
+		background bool
+		header     nats.Header
+		send       send
+	}{
+		{"background=false", false, msgIDHeader(msgID), sessionCopy},
+		{"background=true", true, msgIDHeader(msgID), sessionCopy},
+		{"a first copy of Dispatch's", false, msgIDHeader(msgID), func(ctx context.Context, c *Client, item contracts.Envelope) error {
+			_, err := c.PublishFirstCopy(ctx, subject, item, msgID)
+			return err
+		}},
+		{"a direct message that records its first handling", false, direct, func(ctx context.Context, c *Client, item contracts.Envelope) error {
+			_, err := c.PublishEnrolledDirectSend(ctx, subject, item, msgID, enrolled, epoch)
+			return err
+		}},
+	} {
+		background := row.background
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			const subject, msgID, smaller = "notifications.agent.ses_falling_room", "falling-room", 16384
 			config := "max_payload: 65536\njetstream {}\n"
 			if background {
 				config = "max_payload: 16384\njetstream {}\n"
@@ -66,13 +96,10 @@ func TestASessionCopyLeavesRoomWhenItsConnectionLearnsASmallerLimit(t *testing.T
 					})
 				}
 			}
-			header := MessageBytes(&nats.Msg{Header: msgIDHeader(msgID)})
-			item := sizeEnvelope(subject, sizedPayload(t, subject, smaller-native.OriginHeaderRoomBytes-header+1))
+			room := smaller - native.OriginHeaderRoomBytes - MessageBytes(&nats.Msg{Header: row.header})
+			item := sizeEnvelope(subject, sizedPayload(t, subject, room+1))
 			result := make(chan error, 1)
-			go func() {
-				_, err := client.PublishSessionCopy(testnats.Context(t), subject, item, msgID)
-				result <- err
-			}()
+			go func() { result <- row.send(testnats.Context(t), client, item) }()
 			if background {
 				testwait.Receive(t, "the publish waiting for its first connection", reached)
 				server.Start(t)

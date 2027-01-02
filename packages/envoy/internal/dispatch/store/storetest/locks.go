@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
@@ -36,9 +37,9 @@ func OwnerLockWaiters(t testing.TB, database *store.Store) (waiting, holdingXid 
 		select count(*), count(*) filter (where backend_xid is not null)
 		from pg_stat_activity
 		where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`
-		  and query like '%owner_lock%' and pid <> pg_backend_pid()
+		  and (query = $1 or query like '%owner_lock%') and pid <> pg_backend_pid()
 		  and not starts_with(application_name, 'dispatch-settlement')
-	`).Scan(&waiting, &holdingXid); err != nil {
+	`, store.OwnerLockStatement).Scan(&waiting, &holdingXid); err != nil {
 		t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
 	}
 	return waiting, holdingXid
@@ -106,6 +107,40 @@ func WaitForLockWaiters(t testing.TB, holder pgx.Tx, want int) int {
 		}
 		return got, got.Err == nil && got.Waiting >= want
 	}).Waiting
+}
+
+// ReleaseInTurn rolls holders back one after another, each heldFor after a backend queued behind it,
+// and fails t unless writer answered nil before the last of them let go. The pass under test queues
+// behind each holder in turn, and writer, a channel with room for its answer, waits for what the pass
+// held first: a pass that keeps its first lock through all its waits lets the writer through after
+// the last holder alone. A single holder stays until the writer has answered. The order of the two
+// decides, and no time does, so a slow machine fails no pass that lets go.
+func ReleaseInTurn(t testing.TB, holders []pgx.Tx, heldFor time.Duration, writer <-chan error) {
+	t.Helper()
+	const answer = "the writer behind the pass's first lock to end"
+	var err error
+	answered := len(holders) == 1
+	if answered {
+		err = testwait.Receive(t, answer, writer)
+	}
+	for index, holder := range holders {
+		if len(holders) > 1 {
+			WaitForLockWaiters(t, holder, 1)
+			time.Sleep(heldFor)
+		}
+		if last := index == len(holders)-1; last && !answered && len(writer) == 0 {
+			t.Errorf("the writer still waits for the pass's first lock when the last of %d holders lets go", len(holders))
+		}
+		if err := holder.Rollback(testwait.ReadingContext(t)); err != nil {
+			t.Fatalf("let go of holder %d: %v", index+1, err)
+		}
+	}
+	if !answered {
+		err = testwait.Receive(t, answer, writer)
+	}
+	if err != nil {
+		t.Errorf("the writer behind the pass's first lock: %v", err)
+	}
 }
 
 func LockWaiters(ctx context.Context, holder pgx.Tx) (int, error) {
