@@ -173,7 +173,6 @@ begin
       old.pull_repository_id, old.pull_request_id) owner;
   end if;
   if tg_op <> 'DELETE' then
-    perform verification_owe(owner) from verification_pull_owners(new.repo, new.number) owner;
     perform verification_owe(owner) from verification_landed_owners(new.repo, new.number, new.head_sha, new.base_ref,
       new.pull_repository_id, new.pull_request_id) owner;
   end if;
