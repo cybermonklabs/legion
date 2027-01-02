@@ -209,23 +209,15 @@ var lookups = [...]string{
 	reply: `
 		left join lateral (` + NewestReply + `) lr on true`,
 	blockDocument:   documentLookup(`ba`, `a.block_artifact_id`),
-	anchorDocument:  writtenDocumentLookup(`aa`, store.CastableUUID(`a.anchor->>'artifact_id'`)),
-	requestDocument: writtenDocumentLookup(`pa`, `(a.approval->>'artifact_id')::uuid`),
+	anchorDocument:  documentLookup(`aa`, store.CastableUUID(`a.anchor->>'artifact_id'`)),
+	requestDocument: documentLookup(`pa`, `(a.approval->>'artifact_id')::uuid`),
 }
 
 func documentLookup(alias, id string) string {
-	return documentWhere(alias, `where ar.id = `+id)
-}
-
-func writtenDocumentLookup(alias, id string) string {
-	return documentWhere(alias, `join (select `+id+` as id offset 0) written on ar.id = written.id`)
-}
-
-func documentWhere(alias, found string) string {
 	return `
 		left join lateral (
 			select ar.id, ar.issue_key, ar.project_key, ar.slug, ar.name, ar.is_primary from artifacts ar
-			` + found + ` limit 1
+			join (select ` + id + ` as id offset 0) written on ar.id = written.id limit 1
 		) ` + alias + ` on true`
 }
 

@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  Reads at a past time (`as_of`) keep their indexes once their routes read as the caller: an ask, a comment, a delivery, a document's name and deletion, and an issue's children and blockers are found by their own events, and no longer among every event.
+  Reads at a past time (`as_of`) keep their indexes once their routes read as the caller: an ask, a comment, a delivery, a document's name and deletion, and an issue's children and blockers are found by their own events, and no longer among every event. The document of a decision block is found by its id, and no longer among every document.
 time: 2027-01-02T08:45:00Z
 custom:
   Issue: INFRA-7181
