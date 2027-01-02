@@ -7,6 +7,7 @@ import { delivered } from "../../test/delivered";
 import { consumerDelivery } from "../../test/subscribe-answer";
 import type { RequestCredential } from "../bearer";
 import { brokerCredential } from "../broker-credential";
+import { bindCodexCredential } from "../codex-pane";
 import {
   createEnvoyClient,
   EnvoyApiError,
@@ -208,6 +209,17 @@ describe("a token that the broker ended", () => {
       SESSION,
       SESSION,
     ]);
+  });
+
+  test("is dropped for the thread of a Codex pane", async () => {
+    const broker = stubBroker(900);
+    const { url, asked } = listener(dead);
+    const pane = brokerCredential(podEnvironment(broker.url, url), "ses-host");
+
+    await settled("the claim", claim(clientOf(url, bindCodexCredential(pane, SESSION))));
+
+    expect(asked.map(({ token }) => token)).toEqual(broker.trades.map(({ token }) => token));
+    expect(broker.trades.map(({ form }) => form.get("session"))).toEqual([SESSION, SESSION]);
   });
 
   test("takes one repeat for each call: a second refusal is the call's answer", async () => {

@@ -22,7 +22,6 @@ import (
 
 const clientBundle = "ENVOY_CLIENT_BUNDLE"
 
-// Each call has a session of its own, so each meets the token that its session held before the switch.
 const clientCalls = `
 const module = (name) => import(process.env.CLIENT + "/" + name + process.env.CLIENT_MODULES);
 const { createEnvoyClient } = await module("transport");

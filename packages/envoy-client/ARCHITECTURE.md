@@ -2051,3 +2051,9 @@ A `test.failing` row is a loss that a host still has.
 ## Component notes
 
 - `.dispatch/architecture/envoy-client.md` at the repository root: the Envoy client.
+
+- The secrets broker ends each token that names a project when the project turns private, and the Envoy listener answers a call with such a token `401 BROKER_TOKEN_NOT_ACTIVE` before it does anything for the call.
+  The listener client then tells the credential to drop that token and sends the same call once more with a new one, so an agent that keeps access sees no refusal.
+  It does so at most once for each call, also for a call with `retry: false`, inside the same try and the time that the try has left.
+  It sends nothing where the credential gives the same token again or no token, or where the stop has begun.
+  `src/token-not-live.ts` reads this answer for the listener client, for the Dispatch client and for `dispatch proxy`.
