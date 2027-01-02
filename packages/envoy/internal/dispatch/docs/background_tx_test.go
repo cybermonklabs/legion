@@ -759,7 +759,7 @@ func (r *backgroundWireTrace) connections(t testing.TB, statements []storetest.S
 			counts[sql]++
 		}
 		matches := make(map[string][]int)
-		var observed, wired []int
+		var sent, wired []int
 		for i := call.first; i < call.end; i++ {
 			if statements[i].Connection != call.wire {
 				continue
@@ -767,15 +767,16 @@ func (r *backgroundWireTrace) connections(t testing.TB, statements []storetest.S
 			wired = append(wired, i)
 			if sql := statements[i].SQL; counts[sql] != 0 {
 				matches[sql] = append(matches[sql], i)
-				observed = append(observed, i)
 			} else if sql := backgroundSQL(sql); sql == backgroundLiftIn || sql == backgroundLiftOut {
 				if lifts[i] == nil {
 					lifts[i] = make(map[*pgx.Conn]bool)
 				}
 				lifts[i][call.conn] = true
+				continue
 			}
+			sent = append(sent, i)
 		}
-		stopped := call.failed && skippedAfterFailure(statements, observed, call.sql)
+		stopped := call.failed && skippedAfterFailure(statements, sent, call.sql)
 		for _, i := range clockReadsBeforeBegin(statements, wired, counts) {
 			beforeBegin[i] = true
 		}
@@ -939,6 +940,58 @@ func TestTheCensusExcusesAClockReadOnlyWhereItsConnectionsNextStatementIsABeginO
 			}
 			if refused := len(clock) != 0; refused != c.refused {
 				t.Errorf("the census refused the read of the server's clock: %t (%q), want %t; all its errors: %q", refused, clock, c.refused, recorder.messages)
+			}
+		})
+	}
+}
+
+func TestTheCensusExcusesAShortFailedCallOnlyWhenItsConnectionSentAPrefixOfItsQueue(t *testing.T) {
+	t.Parallel()
+	on := func(wire int, sql string, failed bool) storetest.SentStatement {
+		return storetest.SentStatement{SQL: sql, Connection: wire, Failed: failed}
+	}
+	conn := new(pgx.Conn)
+	queued := []string{"select 1", "select 2", "select 3"}
+	for _, c := range []struct {
+		name    string
+		wire    []storetest.SentStatement
+		refused bool
+	}{
+		{
+			"the statements after the failed one are missing",
+			[]storetest.SentStatement{on(1, "select 1", false), on(1, "select 2", true)},
+			false,
+		},
+		{
+			"a pool ping on the call's connection comes before the failed statement",
+			[]storetest.SentStatement{on(1, "select 1", false), on(1, storetest.PoolPing, false), on(1, "select 2", true)},
+			true,
+		},
+		{
+			"a pool ping on another connection comes before the failed statement",
+			[]storetest.SentStatement{on(1, "select 1", false), on(2, storetest.PoolPing, false), on(1, "select 2", true)},
+			false,
+		},
+		{
+			"a statement failed before the last one",
+			[]storetest.SentStatement{on(1, "select 1", true), on(1, "select 2", true)},
+			true,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			recorder := &backgroundCensusRecorder{T: t}
+			trace := &backgroundWireTrace{calls: []backgroundTraceCall{{conn: conn, wire: 1, first: 0, end: len(c.wire), sql: queued, failed: true}}}
+			connections, beforeBegin := trace.connections(recorder, c.wire, 0)
+			checkBackgroundStatements(recorder, c.wire, connections, beforeBegin, 0)
+			var missing []string
+			for _, message := range recorder.messages {
+				if strings.Contains(message, "cannot assign") {
+					missing = append(missing, message)
+				}
+			}
+			if refused := len(missing) != 0; refused != c.refused {
+				t.Errorf("the census refused the short failed call: %t (%q), want %t; all its errors: %q", refused, missing, c.refused, recorder.messages)
 			}
 		})
 	}
