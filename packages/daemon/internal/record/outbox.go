@@ -438,9 +438,6 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
-		value.Gates = slices.DeleteFunc(value.Gates, func(gate DesignGateDocument) bool {
-			return !gate.Step.Valid() // kept for one release: design-gate-rows
-		})
 		payload = value
 	case OutboxKindRoleHoldersPublish:
 		value := RoleHoldersPublish{}

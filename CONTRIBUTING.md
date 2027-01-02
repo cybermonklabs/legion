@@ -269,6 +269,12 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - A compiled-in record in `packages/daemon/cmd/migration-rollback-check/accepted.go` accepts only the refusals it lists for the one migration it names, each once,
   printing each with the record's reason, only at its recorded SHA-256 and against the previous releases its audit read.
+  A record can also list the `words` its audit looked for in those releases, such as the tables a migration deletes rows from and each check that passes over such a row.
+  It then applies against a later release too, while each line of the daemon's Go and SQL files, outside tests and `testdata`, that holds one of the words is the same as in the newest release its audit read.
+  The check prints how many lines it compared, or refuses and prints each line that is only in one of the two.
+  The comparison does not see a later release that treats these rows differently without adding, removing or changing a line that holds one of the words, so choose words that every such line has.
+  The reviewer of the record judges its words once: would each line that reads or sends such a row hold one of them?
+  The check refuses a word that neither the migration nor the audited release holds.
   Each refusal a record can accept prints its finding on a `record finding:` line: `CREATE TRIGGER <name> ON <table>`, `FOREIGN KEY <table> REFERENCES <table> (<columns>)`, or, for any other refused statement, its syntax kind and the SHA-256 of its exact text, such as `DO sha256:<64 hex>` (`SET` covers `RESET` too).
   A statement's text runs from the byte after the semicolon before it, or from the file's first byte, through its own semicolon, less the spaces, tabs and line breaks at either end, so the first statement holds the file's header comment unless an empty statement comes first.
   For a release of main, whose reserved `legion-v*` tag points at the candidate, a record whose file the candidate lacks fails the check, even when the candidate adds no migration.

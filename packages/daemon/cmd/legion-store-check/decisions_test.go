@@ -44,14 +44,14 @@ insert into dispatch_issues (key, project, status, blockers, dispatch_seq, paren
 		sql  string
 		says []string
 	}{
-		"the task's own approval":               {`delete from design_gates where issue = 'FIX-1';`, []string{"design_gates deleted", "FIX-1"}},
-		"an approval that nobody gave":          {`update design_gates set approved_version = 2 where issue = 'FIX-1';`, []string{"design_gates changed [approved_version]", "FIX-1"}},
-		"an open child of the issue":            {`delete from dispatch_issues where key = 'FIX-7';`, []string{"dispatch_issues deleted", "FIX-7"}},
-		"a child that no longer has its parent": {`update dispatch_issues set parent = '' where key = 'FIX-7';`, []string{"dispatch_issues changed [parent]", "FIX-7"}},
+		"the task's own approval":               {`delete from design_gates where issue = 'FIX-1';`, []string{"design_gates deleted", "FIX-1", "hold (design_gates.decisions): The rows do not prove what this entry says of them"}},
+		"an approval that nobody gave":          {`update design_gates set approved_version = 2 where issue = 'FIX-1';`, []string{"design_gates changed [approved_version]", "FIX-1", "no reviewed change explains"}},
+		"an open child of the issue":            {`delete from dispatch_issues where key = 'FIX-7';`, []string{"dispatch_issues deleted", "FIX-7", "no reviewed change explains"}},
+		"a child that no longer has its parent": {`update dispatch_issues set parent = '' where key = 'FIX-7';`, []string{"dispatch_issues changed [parent]", "FIX-7", "no reviewed change explains"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			requireRefused(t, rehearse(t, seed(t), losing(c.sql), "diff"), "diff", append(c.says, "no reviewed change explains")...)
+			requireRefused(t, rehearse(t, seed(t), losing(c.sql), "diff"), "diff", c.says...)
 		})
 	}
 }

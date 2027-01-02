@@ -36,6 +36,7 @@ func Open(ctx context.Context, dsn string, opts ...Option) (*Pool, error) {
 		return nil, err
 	}
 	config.ConnConfig.Tracer = o.tracer
+	config.ConnConfig.OnNotice = logMigrationWarning(o.log)
 	if _, named := config.ConnConfig.RuntimeParams[idleBoundParam]; !named {
 		config.ConnConfig.RuntimeParams[idleBoundParam] = strconv.FormatInt(idleBound.Milliseconds(), 10)
 	}

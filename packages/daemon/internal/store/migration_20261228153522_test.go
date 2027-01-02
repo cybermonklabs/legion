@@ -196,9 +196,7 @@ func TestThePublishedNoticePayloadWayBackRunsOnAnEmptyStore(t *testing.T) {
 	}
 }
 
-// payloadMigrationStores is a store migrated to the release before the payload's migration, with
-// that migration, and a second store on the same database for the writers beside it.
-func payloadMigrationStores(t *testing.T) (*Store, migrations.Migration, *Store) {
+func storesBeforeMigration(t *testing.T, version int) (*Store, migrations.Migration, *Store) {
 	t.Helper()
 	ctx := context.Background()
 	dsn := emptyDatabase(t)
@@ -212,12 +210,12 @@ func payloadMigrationStores(t *testing.T) (*Store, migrations.Migration, *Store)
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == publishedNoticePayloadVersion })
+	at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version == version })
 	if at < 0 {
-		t.Fatalf("no embedded migration is version %d", publishedNoticePayloadVersion)
+		t.Fatalf("no embedded migration is version %d", version)
 	}
 	if _, err := st.migrate(ctx, all[:at]); err != nil {
-		t.Fatalf("migrate to the release before the payload: %v", err)
+		t.Fatalf("migrate to the release before version %d: %v", version, err)
 	}
 	other, err := Open(ctx, dsn)
 	if err != nil {
@@ -298,7 +296,7 @@ func churnProcessedEvents(t *testing.T, other *Store) (stop func() time.Duration
 func TestThePublishedNoticePayloadMigrationWaitsOutAWriterWithinItsBudget(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	st, migration, other := payloadMigrationStores(t)
+	st, migration, other := storesBeforeMigration(t, publishedNoticePayloadVersion)
 	writer := holdProcessedEvents(t, other)
 	writerPID := int32(writer.Conn().PgConn().PID())
 	type outcome struct {
@@ -353,7 +351,7 @@ func TestThePublishedNoticePayloadMigrationWaitsOutAWriterWithinItsBudget(t *tes
 func TestThePublishedNoticePayloadMigrationGivesUpWhenItsBudgetIsSpent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, migration, other := payloadMigrationStores(t)
+	st, migration, other := storesBeforeMigration(t, publishedNoticePayloadVersion)
 	writer := holdProcessedEvents(t, other)
 	start := time.Now()
 	ran, err := st.apply(ctx, migration)
@@ -383,7 +381,7 @@ func TestThePublishedNoticePayloadMigrationGivesUpWhenItsBudgetIsSpent(t *testin
 func TestThePublishedNoticePayloadMigrationAppliesBesideWritersThatKeepWriting(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	st, migration, other := payloadMigrationStores(t)
+	st, migration, other := storesBeforeMigration(t, publishedNoticePayloadVersion)
 	stop := churnProcessedEvents(t, other)
 	time.Sleep(200 * time.Millisecond)
 	start := time.Now()

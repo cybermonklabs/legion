@@ -88,44 +88,6 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 	}
 }
 
-func TestABaselineTakesNoVersionOfAnEarlierReleasesDecisionsRow(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	root := issueFixture("LEGION-310")
-	child := issueFixture("LEGION-311")
-	child.Tree = root.Key
-	at := time.Date(2026, 11, 13, 21, 0, 0, 0, time.UTC)
-	inTx(t, st, func(tx pgx.Tx) {
-		for _, issue := range []Issue{root, child} {
-			seedAt(t, tx, issue, issue.Phase)
-		}
-		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
-		if _, err := tx.Exec(ctx, `insert into design_gates (issue, step, artifact_id, latest_version, approved_version)
-			values ($1, 'decisions', 'doc-decisions', 2, 2)`, root.Key); err != nil {
-			t.Fatalf("store the decisions row of %s as an earlier release wrote it: %v", root.Key, err)
-		}
-		must(t, records.BaselineTold(ctx, tx, root.Key, root.Key, at))
-		must(t, records.BaselineAgentTold(ctx, tx, child.Key, ToldAgent{}, root.Key, at))
-	})
-	var rows []DesignTold
-	inTx(t, st, func(tx pgx.Tx) {
-		var err error
-		rows, err = records.TreeTold(ctx, tx, root.Key)
-		must(t, err)
-	})
-	for _, row := range []struct {
-		issue    string
-		audience DesignAudience
-	}{{root.Key, AudienceArchitect}, {child.Key, AudienceHolder}} {
-		if got, want := ToldRow(rows, row.issue, row.audience, ""), (DesignTold{Issue: row.issue, Audience: row.audience,
-			Versions: map[DesignStep]int{DesignStepSpec: 3}, ToldAt: at}); !reflect.DeepEqual(got, want) {
-			t.Fatalf("%s's %s baseline = %+v, want %+v: the spec's version alone, and none of the decisions row", row.issue, row.audience, got, want)
-		}
-	}
-}
-
 func TestEachSettlementOfTheOpeningMovesItsNumber(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

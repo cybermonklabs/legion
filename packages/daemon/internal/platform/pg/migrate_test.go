@@ -1,8 +1,11 @@
 package pg
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -294,5 +297,41 @@ func wantRecorded(ctx context.Context, t *testing.T, round int, pool *Pool, set 
 	}
 	if !slices.Equal(recorded, want) {
 		t.Errorf("round %d: public.schema_version records %v, want %v", round, recorded, want)
+	}
+}
+
+// A warning that a migration raises reaches the daemon's log under the migration's file name. A notice of the migration
+// and a warning of any other statement do not.
+func TestMigrateLogsTheWarningsOfAMigrationAlone(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	var logged bytes.Buffer
+	pool, err := Open(ctx, testdb.Database(t, "legion_pg_migrate"), WithLog(slog.New(slog.NewTextHandler(&logged, nil))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	warn := func(level, text string) string {
+		return "do $$ begin raise " + level + " '" + text + "'; end $$"
+	}
+	set := append(firstMigrations(t), migrations.Migration{
+		Version: 29991231235958,
+		Name:    "29991231235958_counts.up.sql",
+		SQL:     warn("warning", "removed 3 rows") + "; " + warn("notice", "a notice"),
+	}, migrations.Migration{
+		Version: 29991231235959,
+		Name:    "29991231235959_silent.up.sql",
+		SQL:     "select 1",
+	})
+	if _, err := pool.Migrate(ctx, set); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.ExecText(ctx, warn("warning", "another statement")); err != nil {
+		t.Fatal(err)
+	}
+	log := logged.String()
+	if strings.Count(log, "\n") != 1 || !strings.Contains(log, "level=WARN") ||
+		!strings.Contains(log, "migration=29991231235958_counts.up.sql") || !strings.Contains(log, `warning="removed 3 rows"`) {
+		t.Fatalf("the daemon logged %q, want one warning that names the migration and its words", log)
 	}
 }

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The migration `20270102031700_decisions_step_gone` deletes what an earlier daemon stored for the
+  removed design-gate step `decisions`: its rows in `design_gates` and `readmitted_approvals`, its
+  entry in each queued publication of an issue's design gates, and its name on an issue in
+  `ready_pending_step`. The daemon no longer passes over such a row. The migration waits at most half
+  a second at a time for a row that another daemon holds, and tries again for 15 seconds. The daemon
+  logs each warning that a migration raises, so its log says how many rows went, also where none did.
+time: 2027-01-02T03:17:00Z
+custom:
+  Issue: INFRA-10507

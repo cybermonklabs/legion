@@ -1,7 +1,6 @@
 ["TestABackfilledHandoffRaisedWithinAMillisecondStaysListed"]	300
 ["TestABackfilledHandoffStaysListedPastAnotherTasksEarlierCompletion"]	300
 ["TestABareProjectRowStaysInItsProjectsScope"]	300
-["TestABaselineTakesNoVersionOfAnEarlierReleasesDecisionsRow"]	300
 ["TestABasisOpeningTakesTheRegistrationsMomentInTheLine"]	300
 ["TestABoardRowClaimedWhileItsIssuesLifecycleClaimIsUncommittedIsLeasedAtOnce"]	300
 ["TestACarriedCatchUpIsPublishedWithCarriedTrue"]	300
@@ -101,7 +100,6 @@
 ["TestAPullRequestKeepsASkippedRunAndItsWordThroughTheStore"]	300
 ["TestAPullRequestOfTheSetHoldsTheClose"]	300
 ["TestAQueueOfTheNewsLeavesTheWaitingReconcilesBackoff"]	300
-["TestAQueuedDesignGatesPublishLeavesTheDecisionsStepOut"]	300
 ["TestAReadingThatCarriesNoValueIsRefused"]	300
 ["TestAReadmissionAfterANextChangeTakesNoNameTheGenerationsBeforeTheChangeGave"]	300
 ["TestAReadmittedApprovalIsKeptUntilTheStartThatNamedItIsDelivered"]	300

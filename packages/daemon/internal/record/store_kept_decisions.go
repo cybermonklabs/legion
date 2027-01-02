@@ -76,10 +76,6 @@ func (s *Postgres) UnclaimedKept(ctx context.Context, tx pgx.Tx, tree string) ([
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, KeptApproval{}, fmt.Errorf("read the approval kept for %s: %w", tree, err)
 	}
-	// kept for one release: design-gate-rows
-	if err == nil && !approval.Step.Valid() {
-		approval = KeptApproval{}
-	}
 	return decisions, approval, nil
 }
 
