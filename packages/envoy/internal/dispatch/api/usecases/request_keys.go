@@ -460,7 +460,7 @@ func (s *Server) answerHeldKey(
 		held.NoteChargedSession(r.Context())
 		return true
 	}
-	answered := state == core.KeyRecovered || state == core.KeyCommitted || state == core.KeyAnswered
+	answered := state == core.KeyCommitted || state == core.KeyAnswered
 	if answered && !s.seesKept(w, r, mounted, route, held, state) {
 		held.NoteChargedSession(r.Context())
 		return true
