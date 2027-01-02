@@ -20,7 +20,7 @@ It is also over when the issue is closed, unless the slot is a retro, is marked 
 
 The default selection is due when the issue is runnable and admitted, has no selected plan, and nothing blocks the default.
 
-The failed work of a slot is due back when the issue's own team run holds the slot, its work is not over, and the issue is runnable and admitted, or is closed and the slot is a retro or is marked to continue after the close.
+The failed work of a slot is due back when the slot has a key, the issue's own team run holds the slot, its work is not over, and the issue is runnable and admitted, or is closed and the slot is a retro or is marked to continue after the close.
 The attempt of the slot must also have a current result that is not delivered, that no merger holds, and whose inputs have not changed.
 The first round that names the attempt and is not superseded must have an id and give a reason: a finding against the attempt, or a failed CI check of it.
 Findings are a reason only when each member of the round is settled.
