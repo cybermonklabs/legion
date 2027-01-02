@@ -21,12 +21,14 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts met ISSUE
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
   agent-staging.ts do ISSUE end-pod|lose-pod|lose-saved
+  agent-staging.ts do ISSUE pause-pod
   agent-staging.ts do ISSUE copy-saved agent|daemon
   agent-staging.ts do ISSUE say TEXT [ROLE]
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
   agent-staging.ts read ISSUE work|pod|agents|conversation|saved|sent|published|log|setting [ROLE]
   agent-staging.ts read ISSUE starts|reports|daemon
+  agent-staging.ts read ISSUE daemon-pods|pods|claims
   agent-staging.ts read ISSUE records CLAIM
   agent-staging.ts read ISSUE commit SHA
   agent-staging.ts project roles [set [ROLE...] [--lose ISSUE]|immovable ROLE...]
@@ -40,6 +42,7 @@ const largestBody = 32 << 20;
 const longestFault = 3 * 60 * 60 * 1000;
 const mostKept = 20_000;
 const nobody = "NOBODY-1";
+const positionRead = /-probe(-leader)?$/;
 const stateDir = "/legion/scratch/state";
 const repositories = ["/legion/repos", "/legion/workspaces"];
 const configDir = "/etc/legion-config";
@@ -182,49 +185,53 @@ function unpacked(answer: Buffer, encoding: string | undefined): string {
   return (encoding === "gzip" ? gunzipSync(answer) : answer).toString("utf8");
 }
 
-type Frame = { bytes: Buffer; message?: { subject: string; reply: string; payload: string } };
+type Message = { subject: string; sid: string; reply: string; payload: string };
+type Frame = { bytes: Buffer; message?: Message };
+type Reader = { socket: net.Socket; address: string; toNats: Transform };
 
-// framesIn reads what a NATS server writes. The servers that INFO names would lead a client around the door.
 function framesIn(data: Buffer): { frames: Frame[]; left: Buffer } {
   const frames: Frame[] = [];
   let start = 0;
   for (let end = data.indexOf("\r\n"); end >= 0; end = data.indexOf("\r\n", start)) {
     const line = data.toString("utf8", start, end);
-    const [verb = "", subject = "", , ...rest] = line.split(" ");
+    const words = line.split(" ");
+    const [verb] = words;
     let next = end + 2;
     if (verb === "INFO") {
       const { connect_urls: _others, ...info } = JSON.parse(line.slice(5));
       if (info.tls_required) throw new Error("the door nats cannot read TLS");
       frames.push({ bytes: Buffer.from(`INFO ${JSON.stringify(info)}\r\n`) });
-    } else if (verb === "MSG" || verb === "HMSG") {
-      const size = Number(rest.pop());
-      const headers = verb === "HMSG" ? Number(rest.pop()) : 0;
+    } else if (/^H?(MSG|PUB)$/.test(verb)) {
+      const size = Number(words.pop());
+      const headers = verb.startsWith("H") ? Number(words.pop()) : 0;
       if (!(size >= headers)) throw new Error(`a message of NATS has no size: ${line}`);
       const payload = next + headers;
       next += size + 2;
       if (data.length < next) break;
+      const [, subject = "", sid = "", reply = ""] = words;
       frames.push({
         bytes: data.subarray(start, next),
-        message: {
-          subject,
-          reply: rest[0] ?? "",
-          payload: data.toString("utf8", payload, next - 2),
-        },
+        message: { subject, sid, reply, payload: data.toString("utf8", payload, next - 2) },
       });
-    } else if (["PING", "PONG", "+OK", "-ERR"].includes(verb))
+    } else if (["PING", "PONG", "+OK", "-ERR", "CONNECT", "SUB", "UNSUB"].includes(verb))
       frames.push({ bytes: data.subarray(start, next) });
-    else throw new Error(`no server of NATS writes ${JSON.stringify(line.slice(0, 40))}`);
+    else throw new Error(`this is not NATS: ${JSON.stringify(line.slice(0, 40))}`);
     start = next;
   }
   return { frames, left: data.subarray(start) };
 }
 
-// storedAs names a message by its stream and its number there, which stay when the stream sends it again.
 function storedAs(reply: string): string {
   if (!reply.startsWith("$JS.ACK.")) return "";
   const words = reply.split(".");
-  const [stream, , , number] = words.slice(words.length === 9 ? 2 : 4);
-  return `${stream} ${number}`;
+  const [stream, consumer, , number] = words.slice(words.length === 9 ? 2 : 4);
+  return positionRead.test(consumer) ? "" : `${stream} ${consumer} ${number}`;
+}
+
+function emptyAnswer({ subject, sid }: Message): string {
+  const status =
+    "NATS/1.0 408 Request Timeout\r\nNats-Pending-Messages: 1\r\nNats-Pending-Bytes: 0\r\n\r\n";
+  return `HMSG ${subject} ${sid} ${status.length} ${status.length}\r\n${status}\r\n`;
 }
 
 class PassThrough {
@@ -313,7 +320,7 @@ class PassThrough {
 
   off(owner: string, only?: string) {
     this.end(
-      ({ owner: of, door, action }) => of === owner && (!only || [door, action].includes(only))
+      ({ owner: of, door, action }) => of === owner && (!only || only === door || only === action)
     );
   }
 
@@ -425,14 +432,17 @@ class PassThrough {
     return this.faults.some((fault) => fault.door === door && fault.answer !== undefined);
   }
 
-  private messages(socket: net.Socket, address: string): Transform {
+  private frames(
+    socket: net.Socket,
+    take: (frame: Frame, onward: Transform) => Promise<void> | void
+  ): Transform {
     let left = Buffer.alloc(0);
     const onward: Transform = new Transform({
       transform: async (chunk: Buffer, _encoding, done) => {
         try {
           const read = framesIn(Buffer.concat([left, chunk]));
           left = Buffer.from(read.left);
-          for (const frame of read.frames) await this.message(frame, socket, address, onward);
+          for (const frame of read.frames) await take(frame, onward);
           done();
         } catch (error) {
           done(error as Error);
@@ -447,15 +457,14 @@ class PassThrough {
 
   private async message(
     { bytes, message }: Frame,
-    socket: net.Socket,
-    address: string,
+    { socket, address, toNats }: Reader,
     onward: Transform
   ) {
     const name = storedAs(message?.reply ?? "");
     const kept = this.kept.get(name);
-    if (!message || (!kept && !this.faults.some(({ door }) => door === "nats")))
+    if (!message || !name || (!kept && !this.faults.some(({ door }) => door === "nats")))
       return void onward.push(bytes);
-    const { subject: path, payload: body } = message;
+    const { subject: path, payload: body, reply } = message;
     const pod = await this.podAt("nats", address);
     const seen: Seen = { door: "nats", method: "MSG", path, body, pod };
     const pass = () => {
@@ -466,15 +475,18 @@ class PassThrough {
       onward.push(bytes);
     };
     if (pod) return pass();
-    if (kept && !kept.socket.destroyed) return;
     const fault =
       kept?.fault ??
       strongest(
         this.faults.filter((one) => one.action !== "count" && !spent(one) && meets(one, seen))
       );
     if (!fault) return pass();
+    if (socket.destroyed) return;
+    onward.push(emptyAnswer(message));
+    if (fault.action === "lose") toNats.push(`PUB ${reply} 4\r\n+ACK\r\n`);
+    if (kept && !kept.socket.destroyed) return;
     if (!kept) note(fault, seen, undefined);
-    if (name) this.kept.set(name, { fault, socket });
+    this.kept.set(name, { fault, socket });
     if (fault.action === "hold")
       fault.waiting.add(() => {
         this.kept.delete(name);
@@ -513,9 +525,14 @@ class PassThrough {
         if (this.hears(door))
           this.meet({ ...connecting(door, pod), answer: answer.toString("latin1") });
       });
-      socket.pipe(onward);
-      if (door === "nats") onward.pipe(this.messages(socket, address)).pipe(socket);
-      else onward.pipe(socket);
+      if (door !== "nats") {
+        socket.pipe(onward).pipe(socket);
+        return;
+      }
+      const toNats = this.frames(socket, ({ bytes }, to) => void to.push(bytes));
+      const reader = { socket, address, toNats };
+      socket.pipe(toNats).pipe(onward);
+      onward.pipe(this.frames(socket, (frame, to) => this.message(frame, reader, to))).pipe(socket);
     });
     return server.listen(listen);
   }
@@ -671,7 +688,7 @@ async function serve() {
   const through = new PassThrough(entrances, async () => {
     const found = (await podsWith("")).filter((pod) => pod.ip !== "");
     found.sort((a, b) => Number(a.live) - Number(b.live));
-    return new Map(found.map((pod) => [pod.ip, pod]));
+    return new Map(found.map((pod) => [pod.ip, senderOf(pod)]));
   });
   setInterval(() => through.tick(), 1000);
   through.listen();
@@ -735,12 +752,20 @@ type PodItem = {
     uid: string;
     labels?: Record<string, string>;
     deletionTimestamp?: string;
+    deletionGracePeriodSeconds?: number;
   };
-  spec?: { nodeName?: string };
+  spec?: {
+    nodeName?: string;
+    containers?: {
+      name: string;
+      readinessProbe?: { periodSeconds?: number; failureThreshold?: number };
+    }[];
+  };
   status?: {
     podIP?: string;
     phase?: string;
     containerStatuses?: { name: string; ready: boolean; restartCount: number }[];
+    conditions?: { type: string; status: string; lastTransitionTime?: string }[];
   };
 };
 type Pod = {
@@ -753,6 +778,7 @@ type Pod = {
   starts: number;
   ip: string;
   issue: string;
+  role: string;
   live: boolean;
 };
 function podFrom(item: PodItem): Pod {
@@ -767,14 +793,36 @@ function podFrom(item: PodItem): Pod {
     starts: (item.status?.containerStatuses ?? []).reduce((sum, one) => sum + one.restartCount, 0),
     ip: item.status?.podIP ?? "",
     issue: item.metadata.labels?.["legion.dev/issue"] ?? "",
+    role: item.metadata.labels?.["legion.dev/role"] ?? "",
     live:
       item.metadata.deletionTimestamp === undefined &&
       !["Succeeded", "Failed"].includes(item.status?.phase ?? ""),
   };
 }
+function senderOf({ name, issue, role }: Pod): Sender {
+  return { name, issue: issue || role };
+}
+async function itemsWith(selector: string): Promise<PodItem[]> {
+  return JSON.parse(await kubectl("get", "pods", "--selector", selector, "--output", "json")).items;
+}
 async function podsWith(selector: string): Promise<Pod[]> {
-  const list = JSON.parse(await kubectl("get", "pods", "--selector", selector, "--output", "json"));
-  return (list.items as PodItem[]).map(podFrom);
+  return (await itemsWith(selector)).map(podFrom);
+}
+
+function lookAt(item: PodItem) {
+  const { name, uid, node, phase, ready, restarts } = podFrom(item);
+  const probe = item.spec?.containers?.find((each) => each.name === "roles")?.readinessProbe;
+  const answers = item.status?.conditions?.find(({ type }) => type === "ContainersReady");
+  const { deletionTimestamp: gone = "", deletionGracePeriodSeconds: grace = 0 } = item.metadata;
+  return {
+    ...{ name, uid, node, phase, ready, restarts },
+    probe: probe ? { period: probe.periodSeconds, failures: probe.failureThreshold } : null,
+    unready:
+      !ready && answers?.status === "False"
+        ? Date.parse(answers.lastTransitionTime ?? "") / 1000
+        : null,
+    ending: gone === "" ? null : Date.parse(gone) / 1000 - grace,
+  };
 }
 
 async function podOf(issue: string): Promise<Pod | undefined> {
@@ -1131,6 +1179,8 @@ type Claim = {
   inTurn: boolean;
   session: string;
   sessionFile?: string;
+  lastDeathCause?: string;
+  lastStartFailure?: string;
   locator?: { sandbox?: { podUid: string } };
 };
 const findConfig = `f=''; for c in /proc/[0-9]*/cmdline; do a=$(tr '\\0' '\\n' 2>/dev/null <"$c") || continue
@@ -1144,6 +1194,16 @@ function operator(...words: string[]): Promise<string> {
 }
 async function claimsOf(...only: string[]): Promise<Claim[]> {
   return JSON.parse(await operator("claims", "list", "--json", ...only)).claims;
+}
+
+function claimSaid(claim: Claim) {
+  const { token, role, state, generation } = claim;
+  return {
+    ...{ agent: token, role, state, generation },
+    pod: claim.locator?.sandbox?.podUid ?? null,
+    died: claim.lastDeathCause ?? null,
+    failed: claim.lastStartFailure ?? null,
+  };
 }
 
 function slotOf(claim: Claim, issue: string): string | undefined {
@@ -1264,6 +1324,51 @@ async function startsOf(issue: string) {
 
 function freeze(pids: string, seconds = 30): string {
   return `{ sleep ${seconds}; kill -CONT ${pids}; } >/dev/null 2>&1 & kill -STOP ${pids}`;
+}
+
+function pauseTree(top: number) {
+  const { readdirSync, readFileSync } = require("node:fs") as typeof import("node:fs");
+  const stopped = new Set<number>();
+  const running = () => {
+    const found = new Map<number, { parent: number; state: string; name: string }>();
+    for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name)))
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+        const end = stat.lastIndexOf(")");
+        const [state, parent] = stat.slice(end + 2).split(" ");
+        const name = stat.slice(stat.indexOf("(") + 1, end);
+        found.set(Number(pid), { parent: Number(parent), state, name });
+      } catch {}
+    const tree = [top];
+    for (const pid of tree)
+      for (const [child, { parent }] of found) if (parent === pid) tree.push(child);
+    return tree.flatMap((pid) => {
+      const { state = "X", name = "" } = found.get(pid) ?? {};
+      if (state === "T") stopped.add(pid);
+      return "TZX".includes(state) ? [] : [{ pid, name }];
+    });
+  };
+  let left = running();
+  for (let tries = 0; left.length > 0 && tries < 100; tries++) {
+    for (const { pid } of left)
+      try {
+        process.kill(pid, "SIGSTOP");
+      } catch {}
+    Bun.sleepSync(50);
+    left = running();
+  }
+  console.log(JSON.stringify({ stopped: stopped.size, left }));
+}
+function pausing(top: number): string {
+  return `(${pauseTree})(${top})`;
+}
+type Paused = { stopped: number; left: { pid: number; name: string }[] };
+function pausedOf({ stopped, left }: Paused): number {
+  if (stopped === 0 || left.length > 0)
+    throw new Error(
+      `not each process of the pod is paused: ${left.map(({ pid, name }) => `${pid} (${name})`).join(", ") || "none was found"}`
+    );
+  return stopped;
 }
 
 async function restart(issue: string, token: string, generation: number) {
@@ -1774,6 +1879,10 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       const { name, uid, node, phase, ready, restarts } = pod;
       return { name, uid, node, phase, ready, restarts };
     }
+    case "pods":
+      return (await itemsWith(`legion.dev/issue=${issue}`)).map(lookAt);
+    case "claims":
+      return (await claimsOf("--issue", issue)).map(claimSaid);
     case "agents": {
       const [pod, work] = await Promise.all([podOf(issue), workOf(issue)]);
       if (!pod) return [];
@@ -1839,6 +1948,10 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       return reportsOf(issue);
     case "daemon":
       return daemonNow();
+    case "daemon-pods":
+      return (await podsWith(selectorOf(await deploymentOfDaemon())))
+        .filter(({ live }) => live)
+        .map(({ uid }) => uid);
     case "records":
       return recordsOf(issue, role);
     case "commit":
@@ -2002,6 +2115,8 @@ async function call(argv: string[]): Promise<unknown> {
         if (!/^[1-9]\d*$/.test(role)) throw new Error("restart wants the number of a start");
         return restart(issue, who, Number(role));
       }
+      if (what === "pause-pod")
+        return pausedOf(JSON.parse(await inPod(await needPod(issue), "bun", "-e", pausing(1))));
       if (what !== "end-pod" && what !== "lose-pod") throw new Error(`nothing is called ${what}`);
       const at = what === "lose-pod" ? ["--grace-period=0", "--force"] : [];
       await kubectl("delete", "pod", (await needPod(issue)).name, "--wait=false", ...at);
@@ -2110,6 +2225,18 @@ async function selfTest() {
     ["taken", "refused", "refused", "refused", "refused", "taken"]
   );
 
+  const labelled = (labels: Record<string, string>) =>
+    senderOf(podFrom({ metadata: { name: "p", uid: "u", labels } })).issue;
+  same(
+    "whose pod it is",
+    [
+      labelled({ "legion.dev/issue": "T-1" }),
+      labelled({ "legion.dev/role": "controller" }),
+      labelled({ app: "legion-daemon" }),
+    ],
+    ["T-1", "controller", ""]
+  );
+
   const upstream = http.createServer(async (request, response) => {
     let body = "";
     for await (const chunk of request) body += chunk;
@@ -2121,9 +2248,13 @@ async function selfTest() {
   });
   const echo = net.createServer((socket) => socket.pipe(socket));
   const natsSockets: net.Socket[] = [];
+  let toldNats = "";
   const nats = net.createServer((socket) => {
     natsSockets.push(socket);
     socket.on("error", () => {});
+    socket.on("data", (data) => {
+      toldNats += data;
+    });
     socket.write('INFO {"server_id":"s","connect_urls":["10.0.0.9:4222"]}\r\n');
   });
   const listening = async (server: net.Server) => {
@@ -2451,9 +2582,25 @@ async function selfTest() {
     same("the servers that NATS names", await has("\r\n"), 'INFO {"server_id":"s"}\r\n');
     return { socket, ended, has, from: natsSockets[natsSockets.length - 1] };
   };
-  const event = (number: number, text: string, again = 1, issue = "T-1") => {
-    const reply = `$JS.ACK._.hash.EVENTS.daemon.${again}.${number}.${number}.1.0.x`;
-    return `MSG notifications.dispatch.issue.T.${issue}.changed 1 ${reply} ${text.length}\r\n${text}\r\n`;
+  const event = (
+    number: number,
+    text: string,
+    again = 1,
+    issue = "T-1",
+    consumer = "daemon"
+  ) => {
+    const reply = `$JS.ACK._.hash.EVENTS.${consumer}.${again}.${number}.${number}.1.0.x`;
+    return `MSG notifications.dispatch.issue.T.${issue}.changed 1${number} ${reply} ${text.length}\r\n${text}\r\n`;
+  };
+  const nothing = (number: number) =>
+    `HMSG notifications.dispatch.issue.T.T-1.changed 1${number} 81 81\r\nNATS/1.0 408 Request Timeout\r\nNats-Pending-Messages: 1\r\nNats-Pending-Bytes: 0\r\n\r\n\r\n`;
+  const acknowledged = (number: number, again = 1) =>
+    `PUB $JS.ACK._.hash.EVENTS.daemon.${again}.${number}.${number}.1.0.x 4\r\n+ACK\r\n`;
+  const natsHeard = async () => {
+    await Bun.sleep(20);
+    const said = toldNats;
+    toldNats = "";
+    return said;
   };
   const daemonReads = await reads("127.0.0.2");
   const podReads = await reads("127.0.0.1");
@@ -2466,10 +2613,16 @@ async function selfTest() {
   const foreign = event(1, "backlog", 1, "T-2");
   same("another issue's message", await tells(foreign), foreign);
   same("the message of an issue's pod", await tells(event(2, "x"), podReads), event(2, "x"));
-  same("a lost message", await tells(event(2, "backlog")), "");
+  const asks = "PUB $JS.API.CONSUMER.MSG.NEXT.EVENTS.daemon _INBOX.a 11\r\n{\"batch\":1}\r\n";
+  daemonReads.socket.write(asks.slice(0, 62));
+  same("half of what the daemon writes", await natsHeard(), "");
+  same("a lost message", await tells(event(2, "backlog")), nothing(2));
+  daemonReads.socket.write(asks.slice(62));
+  same("what NATS hears of it", await natsHeard(), `${acknowledged(2)}${asks}`);
   same("the next one", await tells(event(3, "backlog")), event(3, "backlog"));
   through.off("T-1", "lose");
-  same("the lost message comes again", await tells(event(2, "backlog", 2)), "");
+  same("the lost message comes again", await tells(event(2, "backlog", 2)), nothing(2));
+  same("and NATS hears it again", await natsHeard(), acknowledged(2, 2));
   const repeated = event(2, "backlog");
   same("the same message for a pod", await tells(repeated, podReads), repeated);
   same("what the daemon heard", met(), [
@@ -2479,24 +2632,40 @@ async function selfTest() {
   const headed =
     "HMSG T-1.x 1 $JS.ACK.EVENTS.daemon.1.4.4.1.0 24 28\r\nNATS/1.0\r\nbacklog: 1\r\n\r\ntodo\r\n";
   same("a message with headers", await tells(headed), headed);
-  same("a held message", await tells(event(5, "backlog")), "");
-  same("the held message comes again", await tells(event(5, "backlog", 2)), "");
+  const position = event(5, "backlog", 1, "T-1", "daemon-probe");
+  same("a read of the daemon's position", await tells(position), position);
+  const unasked = "MSG _INBOX.a.b 3 3\r\nT-1\r\n";
+  same("an answer of NATS", await tells(unasked), unasked);
+  same("a held message", await tells(event(5, "backlog")), nothing(5));
+  same("the held message comes again", await tells(event(5, "backlog", 2)), nothing(5));
+  const neighbours = event(5, "todo", 1, "T-1", "handoff");
+  same("the same message for another reader", await tells(neighbours), neighbours);
   same("one after it", await tells(event(6, "todo")), event(6, "todo"));
   same("before the end", met()[0].requests, 1);
   through.off("T-1", "hold");
   same("after the end", await daemonReads.has("\r\n"), event(5, "backlog"));
   same("and counted", met()[0].requests, 2);
+  same("what NATS hears of a held message", await natsHeard(), "");
   const halves = event(7, "backlog backlog");
   daemonReads.from.write(halves.slice(0, 70));
   await Bun.sleep(20);
   same("a message in two pieces", await tells(halves.slice(70)), halves);
   await fault("nats hold");
-  same("a message held again", await tells(event(8, "x")), "");
+  const second = await reads("127.0.0.3");
+  same("two messages held", await tells(event(9, "a") + event(10, "b")), nothing(9) + nothing(10));
+  same("on a second connection", await tells(event(9, "a", 2), second), nothing(9));
+  through.off("T-1", "hold");
+  same("their order", await daemonReads.has(event(10, "b")), event(9, "a") + event(10, "b"));
+  same("and the second connection", await tells("", second), "");
+  second.socket.destroy();
+  await fault("nats hold");
+  same("a message held again", await tells(event(8, "x")), nothing(8));
   daemonReads.socket.destroy();
   await daemonReads.ended;
   const later = await reads("127.0.0.2");
-  same("the lost message on the next connection", await tells(event(2, "backlog", 3), later), "");
-  same("the same on the next connection", await tells(event(8, "x", 2), later), "");
+  const lostAgain = await tells(event(2, "backlog", 3), later);
+  same("the lost message on the next connection", lostAgain, nothing(2));
+  same("the same on the next connection", await tells(event(8, "x", 2), later), nothing(8));
   through.off("T-1", "hold");
   same("where it goes on", await later.has("\r\n"), event(8, "x", 2));
   await fault("nats refuse", { instead: nobody });
@@ -2665,6 +2834,123 @@ async function selfTest() {
   same("and stops the other", await stopped(true), true);
   same("which goes on by itself", await stopped(false), false);
   stays.kill("SIGKILL");
+
+  const parent = Bun.spawn(["sh", "-c", "sleep 900 & sleep 900 & wait"], { detached: true });
+  const beside = await asleep({});
+  const family = async () => {
+    const listed = processesIn(await run(["bun", "-e", listing]));
+    return listed.filter((each) => [each.pid, each.parent].includes(parent.pid));
+  };
+  while ((await family()).filter(({ name }) => name === "sleep").length < 2) await Bun.sleep(10);
+  const states = async () =>
+    [...(await family()).map(({ pid }) => pid), beside.pid].map(
+      (pid) => readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1][0] === "T"
+    );
+  const pause = async (top: number) => JSON.parse(await run(["bun", "-e", pausing(top)]));
+  same("a pause", await pause(parent.pid), { stopped: 3, left: [] });
+  same("who is paused", await states(), [true, true, true, false]);
+  for (const { pid } of await family()) process.kill(pid, "SIGKILL");
+  await parent.exited;
+  beside.kill();
+  same("a pause of nobody", await pause(parent.pid), { stopped: 0, left: [] });
+  same("a whole pause", pausedOf({ stopped: 3, left: [] }), 3);
+  for (const half of [
+    { stopped: 0, left: [] },
+    { stopped: 2, left: [{ pid: 1, name: "legion" }] },
+  ])
+    try {
+      pausedOf(half);
+      same("a pause in part", "taken", "refused");
+    } catch {}
+
+  const item = (more: Partial<PodItem>): PodItem => ({
+    metadata: { name: "p", uid: "u" },
+    spec: {
+      nodeName: "n",
+      containers: [
+        { name: "other", readinessProbe: { periodSeconds: 1, failureThreshold: 1 } },
+        { name: "roles", readinessProbe: { periodSeconds: 10, failureThreshold: 30 } },
+      ],
+    },
+    status: {
+      phase: "Running",
+      containerStatuses: [{ name: "roles", ready: true, restartCount: 1 }],
+      conditions: [
+        { type: "ContainersReady", status: "True", lastTransitionTime: "1970-01-01T00:01:00Z" },
+      ],
+    },
+    ...more,
+  });
+  const well = { name: "p", uid: "u", node: "n", phase: "Running", ready: true, restarts: 1 };
+  const probe = { period: 10, failures: 30 };
+  same("a pod that answers", lookAt(item({})), { ...well, probe, unready: null, ending: null });
+  same(
+    "a pod that the daemon ends",
+    lookAt(
+      item({
+        metadata: {
+          name: "p",
+          uid: "u",
+          deletionTimestamp: "1970-01-01T00:02:10Z",
+          deletionGracePeriodSeconds: 30,
+        },
+        status: {
+          phase: "Running",
+          containerStatuses: [{ name: "roles", ready: false, restartCount: 1 }],
+          conditions: [
+            { type: "Ready", status: "False", lastTransitionTime: "1970-01-01T00:00:01Z" },
+            {
+              type: "ContainersReady",
+              status: "False",
+              lastTransitionTime: "1970-01-01T00:01:30Z",
+            },
+          ],
+        },
+      })
+    ),
+    { ...well, ready: false, probe, unready: 90, ending: 100 }
+  );
+  same("a pod without a probe", lookAt(item({ spec: {} })).probe, null);
+
+  const agent = {
+    token: "x-t-1-implementer",
+    role: "implementer",
+    generation: 2,
+    state: "running",
+  };
+  same(
+    "the claims",
+    [
+      {
+        ...agent,
+        inTurn: true,
+        session: "s",
+        lastDeathCause: "no answer",
+        locator: { sandbox: { podUid: "u" } },
+      },
+      { ...agent, inTurn: false, session: "", lastStartFailure: "no pod" },
+    ].map(claimSaid),
+    [
+      {
+        agent: agent.token,
+        role: "implementer",
+        state: "running",
+        generation: 2,
+        pod: "u",
+        died: "no answer",
+        failed: null,
+      },
+      {
+        agent: agent.token,
+        role: "implementer",
+        state: "running",
+        generation: 2,
+        pod: null,
+        died: null,
+        failed: "no pod",
+      },
+    ]
+  );
   const tree = (
     pid: number,
     parent: number,

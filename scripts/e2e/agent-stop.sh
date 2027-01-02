@@ -74,6 +74,8 @@ first_after() {
     min // empty' --args "${@:2}"
 }
 
+lost_one() { jq -e 'any(.[]; .action == "lose" and .most > 0)' >/dev/null; }
+
 lines_between() { awk -v from="$1" -v to="$2" '$1 > from && $1 <= to { n++ } END { print n + 0 }'; }
 
 # started_once prints what shows that the work did not start once again, from Dispatch's workflow before and after.
@@ -110,7 +112,9 @@ went_on() {
     if $was == [] then "UNKNOWN nobody saw the agent \($agent) before the stop"
     elif any($was[]; .conversation == null) then "UNKNOWN Dispatch had no conversation of the agent \($agent) before the stop"
     elif $is == [] then "the agent \($agent) ended too"
-    elif $is != $was then "the agent \($agent) was started again"
+    elif ($is | map(del(.conversation))) != ($was | map(del(.conversation))) then "the agent \($agent) was started again"
+    elif any($is[]; .conversation == null) then "UNKNOWN Dispatch had no conversation of the agent \($agent) after the stop"
+    elif $is != $was then "the agent \($agent) has another conversation"
     elif $now - $last > 60 then "the agent \($agent) wrote nothing in the last \($now - $last | floor) seconds"
     else empty end'
 }
@@ -196,7 +200,7 @@ self_test() {
   same "its conversation is not known" "$(went_on turn "$(one 1 null)" "$(one 1 null)" 100.5 101.5)" "UNKNOWN Dispatch had no conversation of the agent turn before the stop"
   same "the other agent ended" "$(went_on turn "$was" '[]' 100.5 101.5)" "the agent turn ended too"
   same "the other agent is a new one" "$(went_on turn "$was" "$(one 2 '"b"')" 100.5 101.5)" "the agent turn was started again"
-  same "the other agent has a new conversation" "$(went_on turn "$was" "$(one 1 '"c"')" 100.5 101.5)" "the agent turn was started again"
+  same "the other agent has a new conversation" "$(went_on turn "$was" "$(one 1 '"c"')" 100.5 101.5)" "the agent turn has another conversation"
   same "the other agent writes no more" "$(went_on turn "$was" "$was" 100.5 190.7)" "the agent turn wrote nothing in the last 90 seconds"
   local stands="{$attempts,\"tasks\":[{\"key\":\"k2\",\"cancelled\":false}]}" gone="{$attempts,\"tasks\":[{\"key\":\"k2\",\"cancelled\":true}]}"
   local agents='[{"role":"architect","agent":"architect","generation":1,"pids":[3]},{"role":"implementer","agent":"place-1","generation":1,"pids":[8]},{"role":"implementer","agent":"place-2","generation":1,"pids":[9]}]'
@@ -480,6 +484,7 @@ goes_on() {
 stop_said='(status|cause)\\*": *\\*"backlog'
 met() { staging met "$issue" >"$evidence/met" 2>>"$evidence/errors" || unknown "nobody can read what came through the pass-through; see $evidence/errors"; }
 stop_arrived() { met && [ -n "$(first_after "$stopped" nats <"$evidence/met")" ]; }
+stop_was_lost() { met && lost_one <"$evidence/met"; }
 met_any() { met && jq -e --arg action "$1" 'any(.[]; .action == $action and .requests > 0)' "$evidence/met" >/dev/null; }
 
 fault_begins() {
@@ -494,7 +499,7 @@ fault_begins() {
       ;;
     pod-cut) staging on "$issue" daemon refuse ;;
     envoy-cut) staging on "$issue" nats refuse ;;
-    event-lost) staging on "$issue" nats lose ;;
+    event-lost) staging on "$issue" nats lose --body "$stop_said" && staging on "$issue" nats lose ;;
     late-stop) staging on "$issue" nats hold --body "$stop_said" --times 1 ;;
   esac
 }
@@ -520,7 +525,7 @@ fault_ended() {
 
 # after_fault waits until the daemon had the stop and could reach the pod again, and counts from the later of the two.
 after_fault() {
-  local heard='' reached='' until now there_now
+  local heard='' reached='' until now there_now left
   case $kind in
     daemon-down | back-while-down) pause 20 ;;
     pod-cut) pause 180 ;;
@@ -528,7 +533,7 @@ after_fault() {
   esac
   case $kind in
     pod-cut | envoy-cut) met_any refuse || unknown "the cut met no connection, so the run shows nothing" ;;
-    event-lost) met_any lose || unknown "the event of the stop did not come to the door, so the run shows nothing" ;;
+    event-lost) stop_was_lost || unknown "the event of the stop did not come to the door, so the run shows nothing" ;;
   esac
   met
   [ -n "$(first_after "$stopped" dispatch nats <"$evidence/met")" ] || files_grow ||
@@ -545,7 +550,10 @@ after_fault() {
       envoy-cut | event-lost) reached=$stopped ;;
       *) reached=$(first_after "$stopped" daemon <"$evidence/met") ;;
     esac
-    [ -z "$heard" ] || [ -n "$reached" ] || [ -n "$(processes "${seen[@]}")" ] || reached=$heard
+    if [ -n "$heard" ] && [ -z "$reached" ]; then
+      left=$(processes "${seen[@]}")
+      [ -n "$left" ] || reached=$heard
+    fi
     [ -z "$heard" ] || [ -z "$reached" ] || break
     [ "$SECONDS" -lt "$until" ] || {
       [ -n "$heard" ] || fail "the daemon did not hear of the stop in the 10 minutes after the fault"
@@ -596,11 +604,11 @@ else
   know_pod || unknown "nobody can read the pod $pod; see $evidence/errors"
 fi
 
-judged=(turn job) stays='' seen_files=("$turn" "$job" ${written:+"$written"}) fault='' newer=''
+judged=(turn job) what=issue stays='' seen_files=("$turn" "$job" ${written:+"$written"}) fault='' newer=''
 case $kind in
   one-task)
     [ "$turn_home" != "$job_home" ] || unknown "both writers belong to the agent of $job_home, so no stop of one task can be seen"
-    judged=(job) stays=${turn_home##*/} whose="^$job_home\$" seen_files=("$job" "$written")
+    judged=(job) what=task stays=${turn_home##*/} whose="^$job_home\$" seen_files=("$job" "$written")
     echo "the agent turn runs as ${turn_home##*/}, and the agent job as ${job_home##*/}"
     ;;
   back-while-down)
@@ -702,7 +710,7 @@ sleep 2
 following
 
 [ -z "$fault" ] || within 600 "the fault has ended" fault_ended || unknown "the fault did not end; see $evidence/errors"
-[ "$kind" != event-lost ] || [ -n "$fault" ] || met_any lose || unknown "the event of the stop did not come to the door, so the run shows nothing"
+[ "$kind" != event-lost ] || [ -n "$fault" ] || stop_was_lost || unknown "the event of the stop did not come to the door, so the run shows nothing"
 
 upto=9e99
 [ -z "$newer" ] || [ -z "$ended" ] || upto=$(awk -v a="$stopped" -v b="$began" -v c="$ended" 'BEGIN { printf "%.3f", a + c - b }')
@@ -733,7 +741,7 @@ else
     fi
     if [ -n "$started" ]; then
       printf '%s\n' "$started" >"$evidence/processes-after"
-      failed="$failed; an agent started on the stopped issue"
+      failed="$failed; an agent started on the stopped $what"
       break
     fi
     sleep 5
@@ -748,7 +756,7 @@ fi
 
 if [ -n "$control" ]; then
   gone=here
-  if pod_is_gone; then gone=gone; fi
+  if [ "$kind" = one-task ] && pod_is_gone; then gone=gone; fi
   said=$(control_verdict "${failed#; }" "$gone")
   case $said in
     PASS*) echo "$said" ;;
