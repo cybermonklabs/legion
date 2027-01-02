@@ -188,7 +188,7 @@ const (
 
 // textEditionsMigrations give a schema that is older than text_editions that table and the queue of the marks.
 var textEditionsMigrations = []int{
-	20270101054000, 20270102062100, 20270102062102, 20270102062103, 20270102062104, 20270102062105, 20270102075000,
+	20270101054000, 20270101140001, 20270102062100, 20270102062101, 20270102062102, 20270102062103, 20270102062104, 20270102062105, 20270102075000,
 	20270102083001, 20270102083002, 20270102083003, 20270102083004, 20270102083005, 20270102083006, 20270102083007, 20270102083008,
 }
 
@@ -298,8 +298,14 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	}
 	membershipExec(t, database, `drop table document_version_totals`)
 	membershipExec(t, database, `alter table artifact_version_forms drop column schema_digest`)
+	if err := storetest.MigrateToMovedPostsCopy(ctx, database); err != nil {
+		t.Fatalf("run the migrations of the release before after the one that stops the triggers: %v", err)
+	}
+	if err := storetest.CopiesCompared(ctx, database); err != nil {
+		t.Fatalf("compare the copies as the release before does: %v", err)
+	}
 	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("run the migrations after the one that stops the triggers: %v", err)
+		t.Fatalf("run this release's migrations: %v", err)
 	}
 	if left := membershipReasons(t, database); len(left) == 0 {
 		t.Fatal("no owner waits for the repair when the older upkeep goes")

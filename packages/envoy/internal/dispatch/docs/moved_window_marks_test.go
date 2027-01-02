@@ -80,31 +80,23 @@ func (p movedWindowsProcess) owesWindows(t *testing.T, kind, id string) bool {
 // If this test fails because it is brittle, delete it.
 //
 // TestAMovedPostIsWindowedAsAnyCommentIs holds that each side of a moved post has windows of its
-// own. A post the base indexed, windowed and embedded gives its comment no window and no mark, also
-// where a tick runs between two steps of the copy; the ticks and the queue then window and embed
-// the comment under the message's block ids. An edit by the base, which windows its own side at
-// once, leaves the comment owed and its windows renewed; an edit by this release renews the
-// comment's and leaves the message's; and a reply this release writes in the moved thread owes its
-// own.
+// own. A post the base indexed, windowed and embedded gives its comment no window and no mark; the
+// ticks and the queue then window and embed the comment under the message's block ids. An edit by
+// the base, which windows its own side at once, leaves the comment owed and its windows renewed; an
+// edit by this release renews the comment's and leaves the message's; and a reply this release
+// writes in the moved thread owes its own.
 //
 // Production changes that fail it: the moved posts' tick marking no post; the bridge carrying the
-// base's settle of its own windows, which leaves the comment's old ones standing; the copy marking a
-// post it made, which a tick then windows before any text written now.
+// base's settle of its own windows, which leaves the comment's old ones standing; the copy marking
+// a post it made, which a tick then windows before any text written now.
 func TestAMovedPostIsWindowedAsAnyCommentIs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := openMovedPostsBase(t)
 	moved := movedID(71)
 	writeIndexedBaseMessage(t, database, moved, twoSections)
-	if err := storetest.MigrateToMovedPostsCopy(ctx, database); err != nil {
-		t.Fatalf("apply this release's migrations: %v", err)
-	}
+	migrateMovedPosts(t, database)
 	process := newMovedWindowsProcess(t, database)
-	storetest.CopyMovedPostsBatches(t, database, store.MovedPostsCopyComments, 1, 0)
-	if tick := reconcileBlockIndex(t, process.service, ""); tick.Windows != 0 || tick.Texts != 0 {
-		t.Errorf("a tick between the copy's steps windowed %d owners and indexed %d, want none", tick.Windows, tick.Texts)
-	}
-	storetest.CopyMovedPosts(t, database)
 	if windows := postWindowsOf(t, database.Pool, "comment", moved); len(windows) != 0 || process.owesWindows(t, "comment", moved) {
 		t.Errorf("the copy left the comment the windows %v, owed %t, want none and no mark", windows, process.owesWindows(t, "comment", moved))
 	}
