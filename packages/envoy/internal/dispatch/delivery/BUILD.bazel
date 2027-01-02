@@ -540,7 +540,7 @@ go_test(
     env = {"DUCKDB": "$(rlocationpath //bazel/tools:duckdb)"},  # keep
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 32,  # keep
+    shards = 44,  # keep
     tags = [
         "cpu:3",
         "resources:memory:1600",
