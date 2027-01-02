@@ -848,20 +848,20 @@ test("an Undo of a paste whose every stored row the person wrote in takes nothin
     expect(deletes(server)).toEqual([]);
   }));
 
-test("an Undo of a row the reader made, once someone wrote under it, keeps that row and says why", () =>
+test("an Undo of a post the reader made takes it back even once someone wrote under it, unlike a paste", () =>
   withPage(async ({ openLine, rows, server, tree, user }) => {
     await openLine();
     await user.keyboard("Mine.{Escape}");
     await waitFor(() => expect(rows()).toEqual(["comment Mine."]));
     const mine = server.nodes.find(({ text }) => text === "Mine.") as ConversationNode;
-    const id = storedRow(server, "Mine.");
     server.nodes.push(treeNode({ id: nodeId(902), kind: "comment", text: "A reply." }, mine));
     await act(() => tree().client.refetchQueries({ queryKey: conversationTreeKey(KEY) }));
     await user.keyboard("{Control>}z{/Control}");
-    await rest(SHORT_MS * 5);
-    expect(rows()).toEqual(["comment Mine.", "  comment A reply."]);
-    expect(deletes(server)).toEqual([]);
-    await waitFor(() => expect(noteOf(tree().row(id))).toBe(TREE_WORDS.notes.undoChanged));
+    await waitFor(() =>
+      expect(deletes(server).map(({ request }) => request.path)).toEqual([
+        expect.stringContaining(`/comments/${mine.id}`),
+      ])
+    );
   }));
 
 test("the options of a pasted question not saved yet are drawn as they are once it is saved", () =>
