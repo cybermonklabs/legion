@@ -723,6 +723,9 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 	err := d.sides.atSide(ctx, rolelease.ActMessage, role, record.handedOver(),
 		func() error {
 			return begin(func() {
+				if vouched == nil {
+					send.stamp()
+				}
 				if !counted {
 					send.countTooLarge(r)
 					counted = true
@@ -738,14 +741,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 }
 
 func (send *roleSend) toHolder(ctx context.Context, retention bus.Keep, receiptProject string) {
-	d, record, item, sender, role, vouched, arrived := send.d, send.record, send.item, send.sender, send.role, send.vouched, send.arrived
-	if vouched == nil {
-		named := item.SourceSession
-		if record.handedOver() && sender.daemon {
-			named = sender.tokenSession
-		}
-		send.item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, named, contracts.SubjectProjects(item.Topic)...)
-	}
+	d, item, role, vouched, arrived := send.d, send.item, send.role, send.vouched, send.arrived
 	if err := d.tooLargeToPublish(send.item, bus.StoredMsgID(send.item), d.client.TooLargeToPublishAs); err != nil {
 		send.refused(err)
 		return

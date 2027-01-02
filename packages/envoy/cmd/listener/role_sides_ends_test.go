@@ -245,7 +245,11 @@ func sidesScope() native.CanonicalScope {
 // asksAsSession makes a call at the role service itself, as a session on the new path does.
 func asksAsSession[Q, A any](t *testing.T, r *sidesRig, sessionID, verb string, call Q, encode func(Q) ([]byte, error), decode func([]byte) (A, error)) A {
 	t.Helper()
-	scope := sidesScope()
+	return asksInScope(t, r, sidesScope(), sessionID, verb, call, encode, decode)
+}
+
+func asksInScope[Q, A any](t *testing.T, r *sidesRig, scope native.CanonicalScope, sessionID, verb string, call Q, encode func(Q) ([]byte, error), decode func([]byte) (A, error)) A {
+	t.Helper()
 	contextID, err := scope.ContextID(sessionID)
 	if err != nil {
 		t.Fatal(err)
