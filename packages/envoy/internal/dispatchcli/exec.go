@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"reflect"
@@ -45,6 +46,9 @@ type commandExec struct {
 	records       []stepRecord
 	writes        []clikit.Step
 	notices       []string
+	stdout        io.Writer
+	writtenLine   string
+	writtenErr    error
 	identity      func() (Identity, error)
 	subscriptions func() ([]string, bool)
 }

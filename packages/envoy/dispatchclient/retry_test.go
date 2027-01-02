@@ -146,6 +146,49 @@ func TestRetryDeadline(t *testing.T) {
 	}
 }
 
+func TestRetryWithoutDeadlineStopsBeforeLongWait(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name   string
+		delays []string
+		pauses []time.Duration
+	}{
+		{"seconds", []string{"3600"}, nil},
+		{"http date", []string{"date"}, nil},
+		{"remaining budget", []string{"20", "15"}, []time.Duration{20 * time.Second}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			clock := &retryClock{now: time.Now().Truncate(time.Second)}
+			delays := slices.Clone(test.delays)
+			if delays[0] == "date" {
+				delays[0] = clock.now.Add(time.Hour).UTC().Format(http.TimeFormat)
+			}
+			var attempts atomic.Int32
+			const problem = `{"code":"RATE_LIMITED","detail":"Wait before retrying."}`
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempt := int(attempts.Add(1))
+				if attempt > len(delays) {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				w.Header().Set("Retry-After", delays[attempt-1])
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, problem)
+			}))
+			defer server.Close()
+			req, err := http.NewRequest(http.MethodGet, server.URL, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, body := retryAnswer(t, context.WithoutCancel(t.Context()), server.Client(), clock, req)
+			if status != http.StatusTooManyRequests || body != problem || int(attempts.Load()) != len(delays) || !slices.Equal(clock.pauses, test.pauses) {
+				t.Errorf("response %d %q, exchanges %d, waits %v", status, body, attempts.Load(), clock.pauses)
+			}
+		})
+	}
+}
+
 func TestRetryLostResponse(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

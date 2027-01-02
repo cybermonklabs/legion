@@ -60,6 +60,33 @@ func TestReadHistoricalDocumentBlocksAndCount(t *testing.T) {
 	}
 }
 
+func TestReadDocumentTrailerOrderWithBlocks(t *testing.T) {
+	const metadata = `{"id":"` + readTestArtifact + `","issue_key":"DSP-1","slug":"notes","kind":"doc","markdown":"Selected text\n\nNode: from the text\n","version_count":5,"token":"sha256:draft","delete_count":0,"selected_version":{"number":2,"sha256":"chosen"},"approval":{"state":"approved","version":2,"by":{"kind":"user","id":"alice"}},"asks":[{"block_id":"b-ask","state":"resolved"}],"blocks":[{"id":"b-fix","type":"check"}]}`
+	x := documentReadFixture("list-issue-artifact", metadata)
+	x.Replies["list-issue-ask"][0].Body = []byte(`{"items":[{"id":"ask-5","state":"open","anchor":{"artifact_id":"` + readTestArtifact + `","quote":"Selected text"},"question":"Still open?"}],"total":1}`)
+	if err := runReadLeaf(t, x, addRead, "read", "DSP-1/artifact/notes@v2", "--blocks"); err != nil {
+		t.Fatal(err)
+	}
+	if len(x.Calls) != 6 || x.Calls[1].In.Query.Encode() != "include=text%2Cblocks&version=2" || x.Calls[4].In.Query.Get("state") != "open" {
+		t.Fatalf("requests = %+v, want selected text and blocks, reference counts and open threads", x.Calls)
+	}
+	if len(x.Printed) != 1 {
+		t.Fatalf("printed %d results, want one", len(x.Printed))
+	}
+	text := x.Printed[0].Text
+	const footer = "Versions: 5\nLinks: 0\nReferenced by: 0\nNode: artifact dispatch://DSP-1/artifact/notes · made by nobody recorded · changed by nobody recorded · part of dispatch://DSP-1\n"
+	if !strings.HasSuffix(text, footer) {
+		t.Errorf("footer of %q should be %q", text, footer)
+	}
+	for _, line := range []string{"Selected text\n\nNode: from the text\n", "Document token: sha256:draft\n", "Delete count: 0\n", "Content: sha256:chosen\n", "Approval: approved v2 by alice\n", "Ask \"b-ask\" resolved.\n", "Open anchored threads:\n", "Question: Still open?\n", "Document version: 2\n", footer} {
+		i := strings.Index(text, line)
+		if i < 0 {
+			t.Fatalf("missing or out of order: %q, remaining output %q", line, text)
+		}
+		text = text[i+len(line):]
+	}
+}
+
 func TestReadFileContentComesLast(t *testing.T) {
 	for _, tc := range []struct{ name, ref, listStep string }{
 		{"issue", "DSP-1/artifact/notes", "list-issue-artifact"},
