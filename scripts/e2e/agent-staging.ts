@@ -1435,7 +1435,8 @@ function conversationIn(files: [string, string][]): Line[] {
   const known = new Set<string>();
   const tools = new Map<string, string>();
   const lines: Line[] = [];
-  for (const entry of files.flatMap(([, text]) => text.split("\n").map(entryOf))) {
+  const kept = files.filter(([path]) => !path.split("/").at(-1)?.startsWith("."));
+  for (const entry of kept.flatMap(([, text]) => text.split("\n").map(entryOf))) {
     if (!entry?.uuid || known.has(entry.uuid) || entry.isSidechain) continue;
     known.add(entry.uuid);
     const at = entry.timestamp ? Date.parse(entry.timestamp) / 1000 : null;
@@ -3045,6 +3046,17 @@ async function selfTest() {
     { at: 9.5, id: "t", kind: "result", name: "Bash", text: "a" },
     { at: null, id: "5", kind: "message", name: "", text: "more" },
   ]);
+  same(
+    "a conversation beside the rows that Claude Code's Envoy plugin keeps",
+    conversationIn([
+      [
+        "./task-1f/claude/projects/.s.envoy-stream.jsonl",
+        JSON.stringify({ at: 1, uuid: "1", visible: true }),
+      ],
+      ...files,
+    ]),
+    conversationIn(files)
+  );
   same(
     "the agents of a role",
     agentsIn(
