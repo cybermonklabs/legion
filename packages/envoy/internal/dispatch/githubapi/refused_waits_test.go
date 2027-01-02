@@ -138,7 +138,7 @@ func (l busyLimits) Wait(ctx context.Context, _ string) (time.Duration, time.Tim
 	lookup := connwait.SharedOf(ctx)
 	lookup.Begin(connwait.DefaultBounds)
 	_, _, err := l.stallingLimits.Wait(ctx, "")
-	lookup.End(err == nil)
+	lookup.End()
 	return 0, time.Time{}, err
 }
 

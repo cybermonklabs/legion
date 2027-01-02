@@ -7,6 +7,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 )
@@ -116,23 +117,20 @@ func TestHorizonARequestThatWaitsForItIsRefusedByWhatItHasDone(t *testing.T) {
 		},
 	}
 	for name, read := range reads {
-		for _, connected := range []bool{false, true} {
+		for _, started := range []bool{false, true} {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				synctest.Test(t, func(t *testing.T) {
 					db, _, _ := waitingHorizonDB()
 					ctx, want := requestOf(t.Context()), waitBounds.First
-					if connected {
-						var earlier connwait.Shared
-						_, leave := earlier.Join(ctx)
-						earlier.Connected()
-						leave()
+					if started {
+						accesslog.TimingOf(ctx).NoteStart()
 						want = waitBounds.Later
 					}
 					began := time.Now()
 					refused, ok := connwait.Refused(read(ctx, NewHorizon(db)))
-					if !ok || refused.Later != connected || time.Since(began) != want {
-						t.Fatalf("%s of a request (connected before: %t) was refused %+v (%t) after %s; want a refusal after %s", name, connected, refused, ok, time.Since(began), want)
+					if !ok || refused.Later != started || time.Since(began) != want {
+						t.Fatalf("%s of a request (started before: %t) was refused %+v (%t) after %s; want a refusal after %s", name, started, refused, ok, time.Since(began), want)
 					}
 				})
 			})
