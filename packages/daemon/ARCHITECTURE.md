@@ -253,6 +253,32 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
 
+- A pass of admission gives a starting slot only to an issue that it has read at Dispatch.
+  Two passes read the waiting issues, the owed pass and the pass over a listing.
+  Each also reads the project's order there, last and right before its transaction (`readOrderForPass`), because the event that carries the order can come after the event that freed the slot.
+  So the order is never older than what the pass knows of the issues, and no transaction waits for Dispatch.
+  The pass over the listing at the daemon's start reads the order after its transaction, because that transaction marks the stored order as unread.
+  For a session's `todo` of a child, a pass reads the child's parent alone, and it can give the parent a slot by the order the daemon has.
+
+- A read of the order that fails or takes too long holds no slot back: the daemon writes a warning, and the pass goes by the order it has.
+  The owed pass waits for the order at most `owedPassOrderLimit`, and a listing at most `listingOrderLimit`.
+  The listing's limit is shorter, because an issue is in the line only after its listing and the listings run one after another.
+  No issue that is new to the daemon waits behind the owed pass, but a changed status of an issue it has can wait for it.
+  A Dispatch without the route has no order to give, so there the daemon writes no warning.
+
+- Three cases can cost an issue its place for one slot.
+  Nothing else is lost, but the issue can then wait long, because a slot is held for the whole run of a tree.
+  A slot that comes free between the read of the order and the transaction goes by the order that was read.
+  An issue that goes to `todo` is not in the line until its listing has read the order, and the listing that runs before it: at most about two seconds, however many issues wait, because one listing takes all of them.
+  A slot that comes free in that time can go to an issue below it.
+  An issue that becomes ready after the owed pass has read the issues, by a person's answer or because its blocker ended, can be passed over by that pass.
+
+- An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass.
+  The listing that records the issue is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
+  Where no other pass ran meanwhile, the owed pass stops at the first issue in the line that it has not read, gives nothing below it, and wakes a listing of that issue.
+
+- Four kinds of event are held back until the daemon has read the order: `workflow.task.dependency_changed`, `plan.recorded`, `pull_request.finalized` and `issue.pull_request_attribution_changed`.
+
 - When reconciliation records a changed open status for an existing native workflow, the current Dispatch read advances its lifecycle revision only through a complete event range whose changes the read applies.
   The issue worker applies events with separate workflow effects.
 
@@ -467,6 +493,13 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An architect's `close_root` request and the phase workflow's completion path use the same Dispatch close route.
   Dispatch decides verified close from its own evidence and commits the issue status.
   The daemon takes the closed state from Dispatch.
+
+- One function decides what happens next for a task that the daemon starts: `taskgraph.NextStart`, in `internal/core/taskgraph/start.go`.
+  It says what an earlier launch left to settle, which fact to read, what to wait for, and which session or new process serves the task.
+  Its executor (`taskStart` in `internal/daemon/task_start.go`) reads the facts, carries out the one step that the function names, and asks again.
+  The executor chooses no step: a refusal, a stale answer and a failed start are facts for the next decision.
+  The checks right before a side effect (`taskLaunchHold`, `taskTreeHold` and Dispatch's confirmation) may refuse the step and never choose another one.
+  An agent goes on in the session that its claim recorded, and the recorded file says only where that conversation lies.
 
 - When Dispatch shows an issue done, its task reconcile releases each task the issue's team holds, and so stops the process the task's launch runs.
   It keeps a retro's task.
@@ -723,11 +756,18 @@ Where the disk lacks entries of that list and the transcript there holds no word
   So the issue gets back the admission slot that it gave up for the wait, and the start of the retry, which lifts the stop, can need that slot.
   The word of a wait that ended just before the stop stays in the outbox until then.
 
+- A new session gives a blocked issue no leave to start: a stopped or ended worker whose step needs an admission slot, and that is retried in a fresh session, waits until its issue holds one, as a retry in its own session does.
+  A worker whose step needs no slot, or that has no open step, starts at once.
+  The retry leaves the old session behind at once, so the new session hears nothing of a wait that the old one declared.
+
 - A turn is no work of the agent when it is a compaction or when its program asks the model nothing in it, such as `/context`, which Claude Code answers itself.
   The agent hears nothing of such a turn, so a declared wait stands and still wakes the agent, and the time since which the issue is quiet goes on.
   The launcher says so with `unasked` in its state and in the end of the turn, and says the state again without it at the first request to the model.
   A turn that a person stopped is work, also before its first request: its end never says `unasked`, so it ends the wait.
   A launcher that does not send the field counts each turn except a compaction as work.
+  Each later state names the last turn that the launcher sent as `unasked` or as a compaction (`lastUnasked`), so a daemon that starts again knows which turn ran when the daemon before it stopped.
+  When that turn has asked the model meanwhile and the store has no time of work for it, the daemon saves one at the launcher's first state or at the end of the turn.
+  A later turn that first asks the model while no daemon runs gets none.
 
 - An agent that takes its tasks by command gets one message for each launch, and the daemon repeats none on a timer (`taskwayNotices`).
   The idempotency key names the issue, the attempt and the launch, and Envoy gives a message whose key it knows to nobody a second time.
@@ -1262,8 +1302,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The state lane's message, a direct message to a session and an alert are no role sends, and keep their keys.
 
 - A saved publication (`outbox.first_publish`) wins as a whole, including its key, message and payload, before notice-key retention, controller read-back retention and publication.
-  A decoded saved publication with no key, no message or no valid JSON payload remains pending before any executor exit or publish, with its saved record unchanged and a durable row-and-field diagnostic that includes no payload bytes.
-  It sends nothing and borrows no fields from a new composition; later notices for that architect wait behind it until its saved field is repaired.
+  A saved publication the row cannot use remains pending before any executor exit or publish, with its saved record unchanged and a durable row-and-field diagnostic that includes no payload bytes: one with no key, no message or no valid JSON payload, one on a notice row whose payload does not decode as a notice, and a `first_publish` whose JSON does not have the shape of a saved publication.
+  A read of outbox rows reads past such a `first_publish` to the rows beside it.
+  The row sends nothing and borrows no fields from a new composition; it is retried on its own until its saved field is repaired, and later notices for that architect go past it while it holds the same bytes.
   An earlier release that queued a copy of an older id-only notice key recorded that origin in `processed_events`, under its own source and keyed by the physical copy row, in the transaction that queued it.
   Without a saved publication, that copy keeps the exact id-only key before its first recorded refusal; afterward its key names the original row, the copy's stable database `created_at` and the refusal count.
   That first refusal changes a legacy copy's base once; a timestamped copy retains the base of the attempt it copies.
@@ -1327,6 +1368,19 @@ When the daemon sees the `max-deliver-one` line gone after it set the limit, it 
 A release build opens its wake readers with no delivery limit, even where a test build left one, and never sets one.
 Each of these two lines does this to one wake, and to another only after the daemon has seen the line gone and then back.
 Like a hold, each takes only a wake newer than every wake of that reader that the daemon already chose to acknowledge.
+While a line `hold-all-wakes <reader>` names one of the daemon's own wake readers, the daemon holds every wake of that reader that it would acknowledge, each apart from the others, and reports each in progress (`+WPI`) at once and at each heartbeat.
+Like a hold, it takes only a wake newer than every wake of that reader that the daemon already chose to acknowledge, and while it is in the file the one-wake lines of that reader take no wake.
+A cue line `answer-wake <reader> <wake> <answer> [<time>]` gives one of these held wakes its answer.
+`<wake>` is the wake's stream sequence, or `first`: the reader's oldest held wake.
+A `first` cue answers one wake, and another only after the daemon has seen the line gone and then back, so the reader's next wake stays held while the cue stays.
+`<answer>` is `+ACK`, `+OK`, `empty`, `+NXT`, `+TERM`, `-NAK` or `+WPI`, sent on the wake's reply subject.
+The daemon sends `+ACK` and `+TERM` as it does for its own acknowledgement and give-up, and publishes the other payloads itself, because `jetstream.Msg` sends no `+OK`, empty payload or `+NXT`, and after its `Nak` it refuses the acknowledgement that ends the hold.
+`+ACK`, `+OK`, an empty payload, `+NXT` and `+TERM` settle the wake, and the daemon does nothing more with it; the `+NXT` names no reply subject, so no next message goes to one.
+After `-NAK` the daemon ignores the wake's deliveries again and sends it nothing more, and a `+WPI` cue keeps the wake in progress, also after the `hold-all-wakes` line goes.
+A `-NAK` cue first sets the reader's delivery limit to 1 while a `max-deliver-one` line of that reader is in the file, and the daemon lifts the limit when that line goes, as for `max-deliver-one` alone.
+`<time>` is an RFC 3339 time, such as `2027-01-02T01:09:00Z`: the cue names no wake before it, so the daemon gives the answer at the first heartbeat at or after it, and at once where the time is past or absent.
+When no `hold-all-wakes` line and no cue holds a held wake, the daemon acknowledges it.
+A test changes the file in one step, as a ConfigMap update does, so that no read sees it half written.
 
 `cmd/legion-store-check` rehearses a project's move to this build on a dump of its store.
 It restores the dump on the scratch PostgreSQL server that `SCRATCH_DSN` names, runs the build's migration and the store-only part of its boot on copies, and compares every row before and after.

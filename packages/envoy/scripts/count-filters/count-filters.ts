@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { INBOX_THREAD_KINDS } from "@legion/contracts";
+import { type Actor, INBOX_THREAD_KINDS, type InboxRow } from "@legion/contracts";
 import { SQL } from "bun";
 
 import {
@@ -12,7 +12,6 @@ import {
   type Result,
   routeUrl,
 } from "../../../dispatch/web/src/api/paths";
-import type { Actor, InboxRow } from "../../../dispatch/web/src/api/types";
 import { sessionIssueKeys } from "../../../dispatch/web/src/features/agents/agent-search";
 import { tallyBySession } from "../../../dispatch/web/src/features/agents/ask-tally";
 import { waitingOnYou } from "../../../dispatch/web/src/features/inbox/BlockedOnYou";

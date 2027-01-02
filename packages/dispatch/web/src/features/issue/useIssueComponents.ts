@@ -1,15 +1,10 @@
+import type { IssueComponents, IssueComponentsInput, IssueDetails } from "@legion/contracts";
+import type { ArchitectureTree } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
-
 import { issuePatchRequest } from "../../api/client";
-import type {
-  ArchitectureTree,
-  IssueComponents,
-  IssueComponentsInput,
-  IssueDetails,
-} from "../../api/types";
 import { componentsWritten } from "../../api/write-events";
+import type { IssueStatus } from "../../lib/issue-status";
 import { predictTree } from "../architecture/logic/architecture-model";
-import type { IssueStatus } from "../project/board-model";
 import { doubtedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 
