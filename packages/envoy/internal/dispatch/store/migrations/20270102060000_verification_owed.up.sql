@@ -547,7 +547,10 @@ create function verification_published(p_repo text, p_head text)
 returns table (check_run_id bigint, conclusion text, revision bigint, app_id bigint, completed_at timestamptz, posted boolean)
 language sql stable as $$
   select v.check_run_id, v.conclusion, v.decision_revision, v.app_id, v.posted_at,
-         true
+         not exists (
+           select from pull_request_heads h
+           join verification_owed o on o.issue_key = verification_pr_issue(h.repo, h.number)
+           where lower(h.repo) = lower(p_repo) and h.head_sha = p_head and h.state = 'open')
   from check_run_verdicts v
   where v.repo in (p_repo, lower(p_repo)) and v.head_sha = p_head and v.check_name = 'Dispatch verification' and v.confirmed
   order by (v.repo = p_repo) desc, v.repo collate "C"
