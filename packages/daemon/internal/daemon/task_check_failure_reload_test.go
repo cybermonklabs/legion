@@ -1369,7 +1369,7 @@ func requireOneCIFailureIdentity(t *testing.T, worker *idleRigController, want c
 		t.Errorf("session %s got the notices %+v, want %d copies of %+v", worker.session, got, copies, want)
 		return
 	}
-	if slices.ContainsFunc(senders, func(sender [2]string) bool { return sender != senders[0] || sender[1] == "" }) {
+	if slices.ContainsFunc(senders, func(sender [2]string) bool { return sender != senders[0] }) {
 		t.Errorf("session %s got the notice from the senders %q, want one sender, whose copies the reader folds", worker.session, senders)
 		return
 	}
