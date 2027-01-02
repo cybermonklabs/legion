@@ -243,8 +243,8 @@ const server = Bun.serve({
     }
     if (pathname === "/api/v1/issues/DSP-1/events") return Response.json([]);
     if (pathname === "/api/v1/issues/DSP-1/coverage") return Response.json({ gaps: [] });
-    if (pathname === "/api/v1/issues/DSP-1/references" || pathname === "/api/v1/references") {
-      return Response.json({ node: { kind: "issue", id: "DSP-1" }, edges: [], members: [] });
+    if (pathname === "/api/v2/references") {
+      return Response.json({ node: { kind: "issue", id: "DSP-1" }, items: [], total: 0 });
     }
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   }),

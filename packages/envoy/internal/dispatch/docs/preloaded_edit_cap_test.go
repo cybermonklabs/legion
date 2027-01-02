@@ -41,17 +41,6 @@ func appendStructsUpTo(t *testing.T, persist *PgVersioned, artifactID string, wa
 	appendUpdates(t, persist, artifactID, capFiller(), unmergeableStructs("top-up", want-capFillerStructs-base.Doc.StructCount()))
 }
 
-func appendKeystrokes(t *testing.T, persist *PgVersioned, artifactID string, strokes int) {
-	t.Helper()
-	typist := crdt.New()
-	run := typist.GetText("keystrokes")
-	for range strokes {
-		before := typist.StateVector()
-		typist.Transact(func(txn *crdt.Transaction) { run.Insert(txn, run.Len(), "x", nil) })
-		appendUpdates(t, persist, artifactID, crdt.EncodeStateAsUpdateV1(typist, before))
-	}
-}
-
 //nolint:paralleltest // it holds a million-struct document open; TestAnUndecodableHistoryLoadsAsDocumentUnloadable measures 543 MB of HeapInuse for one such history without the race detector.
 func TestALoadJoinsTextThatWasStoredLetterByLetter(t *testing.T) {
 	const strokes = 32
@@ -69,6 +58,60 @@ func TestALoadJoinsTextThatWasStoredLetterByLetter(t *testing.T) {
 	}
 	if got := storedMarkdown(t, database, artifactID); got != preloadedText {
 		t.Errorf("a load reads %q, want %q", got, preloadedText)
+	}
+}
+
+//nolint:paralleltest // it holds a million-struct document open and its copy; TestAnUndecodableHistoryLoadsAsDocumentUnloadable measures 543 MB of HeapInuse for one such history without the race detector.
+func TestAnEditsItemsAreCountedAsTheNextLoadCountsThem(t *testing.T) {
+	const strokes = 32
+	typed := strings.Repeat("x", strokes)
+	for _, row := range []struct {
+		name         string
+		pageTakesOut bool
+		op           model.EditOp
+		want         string
+	}{
+		{name: "the edit takes out what a page typed", op: model.EditOp{Op: "replace", Find: "paragraph." + typed, With: "paragraph."}, want: preloadedText},
+		{name: "the page took out what it typed", pageTakesOut: true, op: model.EditOp{Op: "replace", Find: "Bravo", With: "Baker"}, want: strings.Replace(preloadedText, "Bravo", "Baker", 1)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			service, database, loads, artifactID := newPreloadService(t, preloadedText)
+			service.leaveOwedOnStop = true
+			appendStructsUpTo(t, loads.VersionedStore.(*PgVersioned), artifactID, maxUpdateItems-strokes/2)
+			live := openByRead(t, service, artifactID)
+			text := firstPageText(t, elementOfType(t, live.GetXmlFragment(fragmentName), "paragraph"))
+			start := text.Len()
+			for range strokes {
+				live.Transact(func(txn *crdt.Transaction) { text.Insert(txn, text.Len(), "x", nil) })
+				waitForLandedAppends(t, service, artifactID)
+			}
+			if row.pageTakesOut {
+				live.Transact(func(txn *crdt.Transaction) { text.Delete(txn, start, strokes) })
+				waitForLandedAppends(t, service, artifactID)
+			}
+			if !needsDecodeCapCheck(live) {
+				t.Fatalf("the open document holds %d structs, want it past the cap of %d, so nothing was joined", live.StructCount(), maxUpdateItems)
+			}
+			loaded, err := loadEdit(context.Background(), service, artifactID)
+			if err != nil {
+				t.Fatalf("copy the open document before the lock: %v", err)
+			}
+			if err := joinedWriteContext(loaded, service, func(joined context.Context) error {
+				_, err := service.ApplyOps(joined, artifactID, []model.EditOp{row.op}, preloadedAgent, nil)
+				return err
+			}); err != nil {
+				t.Fatalf("the edit: %v", err)
+			}
+			if err := service.Evict(context.Background(), artifactID); err != nil {
+				t.Fatalf("close the document: %v", err)
+			}
+			if reopened := openByRead(t, service, artifactID); reopened.StructCount() > maxUpdateItems-strokes/2+8 {
+				t.Errorf("the document opened again with %d structs, want the typed text joined into one beside the other %d", reopened.StructCount(), maxUpdateItems-strokes/2)
+			}
+			if got := storedMarkdown(t, database, artifactID); got != row.want {
+				t.Errorf("a load after the edit reads %q, want %q", got, row.want)
+			}
+		})
 	}
 }
 

@@ -197,33 +197,6 @@ func insertRecipientRows(rowsOfEvents string) string {
 		on conflict (event_id, addressee_kind, md5(addressee)) do nothing`
 }
 
-type unrecordedCopy struct {
-	kind, subject, reason, copied string
-}
-
-func unrecordedCopies(event *batchEvent) []unrecordedCopy {
-	if !model.PersonWordsEvent(event.event.Actor.Kind, event.event.Type) {
-		return nil
-	}
-	var copies []unrecordedCopy
-	for _, dest := range event.destinationsOf {
-		if len(dest.subject) <= model.MaxRecordedSubjectBytes || !slices.Contains(event.outcome.reached, dest.subject) {
-			continue
-		}
-		left := unrecordedCopy{kind: model.RecipientKindSession, subject: dest.subject, reason: dest.reason, copied: "sent"}
-		if dest.role != "" {
-			left.kind = model.RecipientKindRole
-		}
-		if dest.forward != nil && dest.forward.skip != "" {
-			left.copied = "not sent: " + dest.forward.skip
-		} else if dest.forward != nil && (dest.forward.keptFor != "" || dest.forward.storedByRoleService()) {
-			left.copied = "kept for the role's next holder"
-		}
-		copies = append(copies, left)
-	}
-	return copies
-}
-
 // Role rows name roles, not holders; resolveRoleHolders chooses the holder at delivery.
 func (d *destinations) addRecipients(event model.Event, rows []eventRecipient) {
 	comment, _ := commentOf(event)

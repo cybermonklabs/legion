@@ -97,6 +97,7 @@ type bootConfig struct {
 	deploysBootConfig
 	documentsBootConfig
 	versionsBootConfig
+	tableCopiesBootConfig
 	githubBootConfig
 	checksBootConfig
 	redeliverBootConfig
