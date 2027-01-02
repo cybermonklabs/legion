@@ -21,12 +21,16 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -625,7 +629,10 @@ func (k *takeRun) boot() {
 	binary, _ := scratchDispatchClone(t, root)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{binary: binary, database: copyDatabase(t, "upg_"+row.store+"_dispatch")})
 	r := &ownerStepsRig{stepRecordsRig: &stepRecordsRig{liveProof: proof, dispatch: board, github: newStepRecordsGitHub(t),
-		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16)}, specs: map[string]string{}}
+		claims: map[claim.Token]*stepClaimant{}, waits: make(chan claim.Token, 16), tune: upgradeRuntimeTune}, specs: map[string]string{}}
+	if os.Getenv("UPGRADE_PROVES_ABSENCE") != "" {
+		k.note("RUNTIME a search that finds no process proves that none runs, as the tmux runtime says")
+	}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1421,4 +1428,24 @@ func copyDatabase(t *testing.T, from string) string {
 		t.Fatal(err)
 	}
 	return dsn
+}
+
+type absenceProvingRuntime struct{ *fake.Runtime }
+
+func (absenceProvingRuntime) TaskProcessMissProvesAbsence() bool { return true }
+
+func upgradeRuntimeTune(o *overrides) {
+	if os.Getenv("UPGRADE_PROVES_ABSENCE") == "" {
+		return
+	}
+	build := o.runtime
+	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
+		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository,
+		held func() bool) (runtime.Runtime, error) {
+		rt, err := build(ctx, listener, address, apps, roleApps, repository, st, cached, held)
+		if f, ok := rt.(*fake.Runtime); ok {
+			return absenceProvingRuntime{f}, err
+		}
+		return rt, err
+	}
 }
