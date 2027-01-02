@@ -407,7 +407,11 @@ func (d *statesDoneRun) edited() {
 	d.readCheck(d.issue, "k2", "no", "fail", 72, d.merged.head, true)
 	d.readCheck(d.issue, "k6", "yes", "", 72, d.merged.head, true)
 	d.close("edited-before-removal", d.issue, d.person, false, false, http.StatusConflict, statesDoneNotPassing, "k2 (no, fail)")
-	d.write("owner-removes-check", "doc-edit", "--issue", d.issue.key, "--artifact", "verification-md", "--ops-json", `[{"op":"delete","block":"k2"}]`)
+	read := d.write("owner-reads-checks", "doc-read", "--issue", d.issue.key, "--artifact", "verification-md")
+	_, trailer, _ := strings.Cut(read, "\nDocument token: ")
+	token, _, _ := strings.Cut(trailer, "\n")
+	d.write("owner-removes-check", "doc-edit", "--issue", d.issue.key, "--artifact", "verification-md",
+		"--ops-json", `[{"op":"delete","block":"k2"}]`, "--precondition-json", fmt.Sprintf(`{"document":%q}`, token))
 	if _, found := statesAppCheck(d.appResults(d.issue), "k2"); found {
 		d.fail("owner-removes-check", "%s still lists k2 after the edit", d.issue.key)
 	}

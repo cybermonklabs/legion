@@ -48,7 +48,7 @@ func TestEveryNodeTypeSaysWhatItIs(t *testing.T) {
 	}
 	for _, row := range []struct{ name, change, want string }{
 		{"a type with no statement", newType("parcel"), "node/parcel has no line"},
-		{"a type with the name of a kind", newType("step"), "node/step is only a kind"},
+		{"a type with the name of a kind", newType("handoff"), "node/handoff is only a kind"},
 		{"a type with the name of a kind that only the lines of its types give", newType("artifact"), "node/artifact is only a kind"},
 		{"a type that is gone", `delete from graph_nodes where kind = 'supertag' and id = 'callout'`, "node/callout is a type"},
 	} {
