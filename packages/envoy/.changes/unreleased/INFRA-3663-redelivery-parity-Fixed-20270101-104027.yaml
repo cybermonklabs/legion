@@ -38,7 +38,12 @@ body: |-
   that fails and whose clean-up writes the index notes its pages again. A save whose index write
   answers an error that may have landed, and whose clean-up writes no index, does not note its
   pages again: it keeps them aside, and its next save puts them first only where the index has not
-  changed since, so a page that write placed does not go first again. Named limit: a page read
+  changed since, so a page that write placed does not go first again. Named limit: where the write
+  did not land, a stop of the listener before that save leaves them where the last save put them,
+  at most 1 charged full GET per such page at its next read, only where the byte bound or the count
+  evicts it before then, on the listing's App JWT; per hour, at most the pages one failed save
+  takes, once per failed save, with no finite hourly maximum since no code bounds how often the
+  listener stops. Named limit: a page read
   less than 10 seconds before its listener stops or stalls without a write of it before the hook's
   lease passes on (a kill; a write that fails; or a stall past the lease's 5 minutes, in which
   another process takes the lease and saves first), and, past 32,767 pages read since the last save,
