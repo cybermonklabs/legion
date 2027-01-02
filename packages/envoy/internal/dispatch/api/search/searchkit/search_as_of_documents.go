@@ -2,7 +2,6 @@ package searchkit
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -15,13 +14,16 @@ const searchAsOfPhrase = `(
           select found[1]
             from q cross join lateral regexp_matches(querytree(q.tsq), '''(?:[^'']|'''')*''(?: <(?:-|[0-9]+)> ''(?:[^'']|'''')*'')+', 'g') found
            where regexp_replace(querytree(q.tsq), '''(?:[^'']|'''')*''', '', 'g') !~ '\|'
-           order by regexp_count(found[1], ' <'), found[1] limit 1)`
+           order by regexp_count(found[1], ' <') limit 1)`
 
 func searchAsOfWordsOf(query string) string {
 	return `array(
           select distinct replace(replace(found[1], '''''', ''''), '\\', '\')
             from q cross join lateral regexp_matches(` + query + `, '''((?:[^'']|'''')*)''', 'g') found)`
 }
+
+const searchAsOfRowsWords = `string_agg('''' || replace(replace(w.word, '\', '\\'), '''', '''''') || ''''
+                                || case when w.places = '' then '' else ':' || w.places end, ' ')::tsvector`
 
 func searchAsOfNewestDocuments(cut, filters string) string {
 	return `
@@ -40,25 +42,21 @@ func searchAsOfNewestDocuments(cut, filters string) string {
          where w.word = any(` + searchAsOfWordsOf(searchAsOfPhrase) + `)
            and w.no = any(array(select hits.no from hits where hits.no is not null))
          group by w.no
-        having ` + store.SearchOfDocumentWords("w") + ` @@ ` + searchAsOfPhrase + `::tsquery
+        having ` + searchAsOfRowsWords + ` @@ ` + searchAsOfPhrase + `::tsquery
       )
-      select hits.artifact_id, hits.created_at, hits.search from hits where hits.no is null
-      union all
-      select any_value(r.artifact_id), any_value(r.created_at), ` + store.SearchOfDocumentWords("r") + `
-        from (select hits.no, hits.artifact_id, hits.created_at, null::text as word, null::text as places
-                from hits where hits.no is not null
-              union all
-              select w.no, null, null, w.word, w.places
-                from document_words w
-               where w.word = any(` + searchAsOfWordsOf("q.tsq::text") + `)
-                 and w.no = any(case when ` + searchAsOfPhrase + ` is null then array(select hits.no from hits where hits.no is not null)
-                                     else array(select holders.no from holders) end)) r
-       group by r.no`
+      select hits.artifact_id, hits.created_at, coalesce(hits.search, found.search) as search
+        from hits
+        left join (select w.no, ` + searchAsOfRowsWords + ` as search
+                     from document_words w
+                    where w.word = any(` + searchAsOfWordsOf("q.tsq::text") + `)
+                      and w.no = any(case when ` + searchAsOfPhrase + ` is null then array(select hits.no from hits where hits.no is not null)
+                                          else array(select holders.no from holders) end)
+                    group by w.no) found on found.no = hits.no`
 }
 
 func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged string, filters func(status, author string) string) string {
 	return columns + `
-    from (` + searchAsOfNewestDocuments(cut, filters(searchAsOfIssueStatusOf("a.issue_key", cut), "a.created_by")) + `) v
+    from (` + searchAsOfNewestDocuments(cut, filters(`(select of_it.status from issues of_it where of_it.key = a.issue_key)`, "a.created_by")) + `) v
     join artifacts a on a.id = v.artifact_id` + issue + `
     join projects p on p.key = a.project_key, q
    where v.search @@ q.tsq
