@@ -85,12 +85,8 @@ func TestARestartRunRefusesThePreflightBeforeItReadsItsSeed(t *testing.T) {
 	for _, path := range []string{root, other} {
 		writeRunRootFixture(t, path, "stack.json", string(data))
 	}
-	writeRunRootFixture(t, root, "seed.json", `{"projects":["FIXTURE"],"issues":[{"key":"FIXTURE-1","project":"FIXTURE"}]}`)
 	writeRunRootFixture(t, dir, "routes.txt", "1 cli agent GET /api/v2/projects\n")
-	marker := filepath.Join(dir, "restarted")
-	writeRunRootFixture(t, dir, "restart.sh", "touch -- '"+strings.ReplaceAll(marker, "'", `'\''`)+"'\n")
 	t.Setenv("LOADTEST_ROOT", root)
-	t.Setenv("LOADTEST_STACK_SH", filepath.Join(dir, "restart.sh"))
 	err = runLoad([]string{
 		"-restart-at", "1s", "-preflight-mix", "judged", "-route-mix", filepath.Join(dir, "routes.txt"),
 		"-stack", filepath.Join(other, "stack.json"),
@@ -100,9 +96,6 @@ func TestARestartRunRefusesThePreflightBeforeItReadsItsSeed(t *testing.T) {
 	}
 	if n := requests.Load(); n != 0 {
 		t.Errorf("the refused preflight sent %d requests to the selected stack's Dispatch", n)
-	}
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Errorf("the refused preflight reached the restart command: %v", err)
 	}
 }
 

@@ -6,8 +6,9 @@ body: |-
   each bucket's increase from one in-window scrape to the next. A step's `summary.json` records
   each lock whose waits or holds moved under `advisory_locks`, by its registry row's name, and
   `TABLES.md` gives a row per step and lock in its Advisory locks table. The timers cover each
-  lock that Dispatch's Go code takes through the registry; a lock taken in SQL, or by a Go caller
-  that still sends `pg_advisory_*` itself, has no series.
+  lock that Dispatch's Go code takes through the registry; a lock taken in SQL, by a Go caller
+  that still sends `pg_advisory_*` itself, or through store's helpers (`store.LockAdvisory`,
+  `ExecLockWait`, `QueueLockWait`) has no series.
   A step with `-restart-at` counts the waits the old Dispatch timed up to its last scrape before
   the restart and those the new one timed from its start, even where the restart ends
   before the window's second scrape that worked or its stack metadata records no PID.

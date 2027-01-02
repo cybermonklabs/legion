@@ -472,12 +472,14 @@ Advisory locks
 
 Dispatch's advisory-lock registry (internal/dispatch/store/advisorystore) times each lock that its
 Go code takes through the registry, and serves two histograms on /metrics, labelled by the lock's
-registry row alone: envoy_dispatch_advisory_lock_wait_seconds, from the take's start to its grant,
-as the registry times it (internal/dispatch/store/advisorystore/README.md), and
+registry row alone: envoy_dispatch_advisory_lock_wait_seconds, from the take's start to its answer
+(its grant, a lone try's refusal or the take's failure), as the registry times it
+(internal/dispatch/store/advisorystore/README.md), and
 envoy_dispatch_advisory_lock_hold_seconds, from the grant to the end of its transaction, to the
 rollback of the savepoint it was taken under, to the unlock of a session lock, or to the close of
-its connection. A lock taken in SQL (in a database function or trigger), or by a Go caller that
-still sends pg_advisory_* itself, has no series. For each lock whose waits or holds moved, the
+its connection. A lock taken in SQL (in a database function or trigger), by a Go caller that
+still sends pg_advisory_* itself, or through store's helpers (store.LockAdvisory, ExecLockWait,
+QueueLockWait) has no series. For each lock whose waits or holds moved, the
 table reads the increase of the two histograms over the in-window scrapes that worked: the sum of
 each bucket's increase from one such scrape to the next, which needs two such scrapes, or one after
 a restart. A restarted Dispatch's histograms count from 0: each series counts whole in the first
@@ -578,7 +580,8 @@ The target names the lock:
   * row_wait, for a transactionid lock: a wait for a row that another transaction locked.
   * <classid>:<objid>, for an advisory lock. The locks that Dispatch's Go code takes through the
     registry are named, with their waits and holds, in the Advisory locks table (above); a lock
-    taken in SQL, or by a Go caller that still sends pg_advisory_* itself, is not.
+    taken in SQL, by a Go caller that still sends pg_advisory_* itself, or through store's helpers
+    (store.LockAdvisory, ExecLockWait, QueueLockWait) is not.
   * The ids of the lock, joined by :, for any other lock.
 
 For each wait, the sampler records the waiter's statement and the statement of its first blocker.
