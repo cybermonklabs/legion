@@ -1301,12 +1301,19 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 
 // treeStops answers the separate trees beneath a stop's issue that it reaches and the keys it marks
 // there. A root the stop reaches, held by another stop or not, takes the claim, and the stop goes
-// into its tree only on a won claim: a lost one means this stop already reached that tree.
+// into its tree only on a won claim: a lost one means this stop already reached that tree. A root
+// the stop leaves as it stands (stopJoinedKeys) takes no claim and no mark, and the stop still goes
+// into its tree: an issue beneath it can have stood there, open, when the stop was made.
 func (e *Engine) treeStops(ctx context.Context, tx pgx.Tx, roots []record.Issue, in record.StopInput) ([]treeStop, []string, error) {
-	roots = stopLeavesJoined(ctx, in.Issue, roots)
 	reaches, err := e.walkReaches(ctx, tx, roots...)
 	if err != nil {
 		return nil, nil, err
+	}
+	joined := stopJoinedKeys(ctx, in.Issue)
+	for _, below := range roots {
+		if joined[below.Key] {
+			reaches[below.Key] = stopDoesNotReach
+		}
 	}
 	trees := make([]treeStop, 0, len(roots))
 	var keys []string
@@ -1371,9 +1378,9 @@ type stopNoticeHistory struct {
 	after int64
 }
 
-// WithStopNoticeHistory records that no move away from done waits before this notice: the issue
-// worker found none through the event before it, starting at the record's cursor, or the recipient is
-// a root without its legion label, which no such move starts.
+// WithStopNoticeHistory records that no move that could start the recipient waits before this notice:
+// the issue worker found none through the event before it, starting at the record's cursor, or the
+// recipient is a root that Dispatch shows without its legion label.
 func WithStopNoticeHistory(ctx context.Context, notice intake.StopReached, after int64) context.Context {
 	history := stopNoticeHistory{issue: notice.Issue, seq: notice.Seq, after: after}
 	return context.WithValue(ctx, stopNoticeHistoryKey{}, history)
@@ -1387,6 +1394,11 @@ func (e *Engine) stopReached(ctx context.Context, tx pgx.Tx, fact intake.StopRea
 	if issue == nil {
 		e.logOnCommit(ctx, "workflow: a stop names an issue this project does not record",
 			"issue", fact.Issue, "by", fact.By, "cause", string(fact.Cause))
+		return intake.Result{}, nil
+	}
+	if fact.OlderThan(issue.ReadmittedSeq) {
+		e.logOnCommit(ctx, "workflow: a stop is older than the start of its issue, which committed while the stop waited; it applies nothing",
+			"issue", fact.Issue, "by", fact.By, "bySeq", fact.BySeq, "seq", fact.Seq, "started", issue.ReadmittedSeq)
 		return intake.Result{}, nil
 	}
 	if parkedHere(*issue) {
