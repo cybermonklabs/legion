@@ -282,7 +282,8 @@ test.each(["compact", "framed"] as const)(
       expect(within(second).getByRole("cell", { name: "South" })).toBeInTheDocument();
       expect(archived.getByText("west", { selector: "strong" })).toBeInTheDocument();
       expect(archived.getByText("south", { selector: "strong" })).toBeInTheDocument();
-      const header = (table: HTMLElement) => within(table).getByRole("columnheader", { name: /^Check/u });
+      const header = (table: HTMLElement) =>
+        within(table).getByRole("columnheader", { name: /^Check/u });
       await user.click(within(first).getByRole("button", { name: "Sort by Check" }));
       await waitFor(() => expect(header(first)).toHaveAttribute("aria-sort", "ascending"));
       await afterFrameAndTasks();

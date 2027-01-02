@@ -1161,8 +1161,9 @@ test("keyboard reaches search, sort and the scrolling table in an earlier docume
       `Tab reaches Sort by ${heading}`
     ).toBeFocused();
     await page.keyboard.press(index % 2 === 0 ? "Enter" : "Space");
-    await expect(frame.getByRole("columnheader", { name: new RegExp(`^${heading}\\b`, "u") }))
-      .toHaveAttribute("aria-sort", "ascending");
+    await expect(
+      frame.getByRole("columnheader", { name: new RegExp(`^${heading}\\b`, "u") })
+    ).toHaveAttribute("aria-sort", "ascending");
     await expect(frame.locator("th[aria-sort]")).toHaveCount(1);
   }
 });
@@ -2850,10 +2851,13 @@ test("keyboard skips table links beyond the first page in an issue row", async (
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Keyboard table with pages" });
   const linkName = "Manifest on page 2";
-  const grid = tableMarkdown(["Record"], [
-    ...Array.from({ length: 50 }, (_, index) => [`Record ${index + 1}`]),
-    [`[${linkName}](https://example.invalid/page-2)`],
-  ]);
+  const grid = tableMarkdown(
+    ["Record"],
+    [
+      ...Array.from({ length: 50 }, (_, index) => [`Record ${index + 1}`]),
+      [`[${linkName}](https://example.invalid/page-2)`],
+    ]
+  );
   const comment = await createComment(issue.key, { body: `${KEYBOARD_LEAD}\n\n${grid}` });
   const context = await asUser(browser, READER, { viewport: PLACE_VIEWPORT });
   try {

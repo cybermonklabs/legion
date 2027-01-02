@@ -1,4 +1,8 @@
-import { type Ask, DISPATCH_READING_SURFACES, type DispatchReadingSurface } from "@legion/contracts";
+import {
+  type Ask,
+  DISPATCH_READING_SURFACES,
+  type DispatchReadingSurface,
+} from "@legion/contracts";
 
 import { pinnedItemMarker } from "../web/src/features/issue/pins";
 import { agentRow, setLiveSessions } from "./agents";
@@ -60,7 +64,13 @@ import {
 import { asSession, replyRowId } from "./inbox-threads";
 import { issueFootReferences } from "./issue-details";
 import { blockNode, focusRow, nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
-import { daemonOf, handoffFieldsOf, handoffLineOf, historyItem, historyPanel } from "./issue-page-m";
+import {
+  daemonOf,
+  handoffFieldsOf,
+  handoffLineOf,
+  historyItem,
+  historyPanel,
+} from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { modKey } from "./keyboard-palette";
 import { frontLiveView } from "./live-views";
@@ -394,7 +404,9 @@ const READING_MOUNTS: Partial<
       "margin-comment-body (Conversation root)",
       "margin-comment-body (Conversation targeted comment)"
     ),
-    "features/margin/ThreadCard.tsx CommentBody #2": body("margin-comment-body (Conversation reply)"),
+    "features/margin/ThreadCard.tsx CommentBody #2": body(
+      "margin-comment-body (Conversation reply)"
+    ),
   },
   "margin-decision-passage": {
     "features/margin/DecisionCard.tsx DecisionCard": inline(
@@ -757,7 +769,12 @@ export async function visitBlockPlaces(
     }
     const handoff =
       group === "conversation" || group === "issue-page" || group === "posts"
-        ? await createHandoff(key, "implement", { phase: "implement", summary: markdown }, AGENT.actor)
+        ? await createHandoff(
+            key,
+            "implement",
+            { phase: "implement", summary: markdown },
+            AGENT.actor
+          )
         : undefined;
     const openAgentPost = async (id: string) => {
       const row = await openAgentRow();
@@ -969,11 +986,7 @@ export async function visitBlockPlaces(
         });
         const recipient = sent.recipients?.[0];
         if (recipient === undefined) throw new Error("the broadcast reached no recipient");
-        await replyToDirectPost(
-          recipient.message.id,
-          { attempt: 1, body: markdown },
-          AGENT.actor
-        );
+        await replyToDirectPost(recipient.message.id, { attempt: 1, body: markdown }, AGENT.actor);
         await page.goto(`/agents/broadcasts/${sent.id}`);
         return page
           .getByRole("region", { name: "Broadcast" })
@@ -1299,7 +1312,11 @@ export async function visitBlockPlaces(
                           ...row,
                           rewrite: {
                             ...row.rewrite,
-                            original: { ...row.rewrite.original, body: markdown, body_tree: undefined },
+                            original: {
+                              ...row.rewrite.original,
+                              body: markdown,
+                              body_tree: undefined,
+                            },
                           },
                         }
                   ),
