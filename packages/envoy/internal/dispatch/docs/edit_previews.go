@@ -60,7 +60,7 @@ func (s *Service) previewSuggestion(ctx context.Context, artifactID, quote, repl
 	if tree == nil {
 		return "", "", "", &ErrInvalidOp{Field: "quote", Reason: "the document has no live content"}
 	}
-	valid, err := pmdoc.ValidateDocument(tree, "EncodeTokenJSON")
+	valid, err := pmdoc.ValidateDocument(tree, "the preview of a suggestion")
 	if err != nil {
 		return "", "", "", err
 	}

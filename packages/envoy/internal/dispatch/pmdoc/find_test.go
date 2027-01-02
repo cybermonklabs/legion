@@ -1125,8 +1125,8 @@ func TestMatchesListsEveryMatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(all, want) {
-		t.Fatalf("Matches(brown) = %v, want Find's %v in it", all, want)
+	if all[one] != want {
+		t.Fatalf("Matches(brown) = %v, want Find's %v at index %d", all, want, one)
 	}
 	if _, err := finder.Matches("purple"); err != ErrTargetNotFound {
 		t.Fatalf("Matches(purple) = %v, want ErrTargetNotFound itself", err)

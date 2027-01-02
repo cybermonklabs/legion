@@ -14,8 +14,13 @@ The package needs inputs of the session records.
 `records` gives `Entries`, `ListOrigin` and `Wakes.Records` in the program.
 `Start.Lists` has to hold each name of another slice whose replacement chain can lead into this one, because the loop does not look such a name up.
 It also has to hold each name to which a handover of the slice's own sessions leads, since a chain that leads nowhere leaves the mail with the session that handed over.
-A handover that the loop itself reads can lead to a name whose list lies below the start.
-The loop then asks `History` for that name before it routes the next message, and waits at that message while the lists cannot be read.
+A handover that the loop itself reads can lead to a name whose list lies below the start, or bring a session of the slice names that led elsewhere at the start.
+The loop then asks `History.At` for the session that handed over before it routes the next message, and waits at that message while a store gives no answer.
+It does not ask for the successor, whose record already names every session that hands over to it next: with a thousand of them each handover would read all thousand.
+A handover that is written again leads nobody anew, so the loop asks nothing.
+Where a list, a row or a record stands and cannot be read, the loop goes on, and the session at the end of the chain gets one `chain_not_readable`.
+Where that end is not known, the session that handed over gets it.
+A record that the server lists and does not return counts as one that cannot be read, since a slice that asked again would wait for good.
 The old-log pass hears of each mark through `Dependencies.Marked` and gives the owed copies through `Owed` and `CaughtUp`.
 The pass decides its own order and pace.
 `Dependencies.Renew` is the owning process's own renewal of the claim.
@@ -42,6 +47,12 @@ A row can name a list that `Entries` does not give: then `Take` looks for it at 
 If it stands nowhere, that is a sign of loss like one at the place, unless it ended by its age or the row names another log or other session records.
 If it is a handover, `Take` also asks `History` for the lists of the names to which it leads.
 A session record from before the session records came back can name an older list than the log, so `records` takes the newest one that the log or the row names instead.
+It does the same for a session whose record is gone, as after a loss of the session records.
+Such records also lack the name of each session that was replaced since, so mail to it would reach nobody.
+Until the read service has compared the lists for the present session records (`done_for` of its duty `lists`), a slice that starts therefore finds the handovers in the log: one pass for each process reads the newest entry of every session, and goes back from there to the lowest place of a slice, or to the lowest mark of a session that is behind where that is lower.
+After that it reads only the sessions that the duty names in `open`.
+A duty whose record cannot be read counts as one that has not compared them.
+A list that a session record has only begun counts once the log holds it, since its writer can end before the record names it.
 A list that `Entries` cannot read ends nothing: its session gets one `chain_not_readable`.
 A slice without a place starts where `look` says, and its place gets a new `began`.
 Each owner logs the number at which it begins with the log's last number, and its own number once it has first read to the log's end.
@@ -138,8 +149,8 @@ Both clocks of the process count, and the later one decides.
 ## Copies and rows
 
 The core gives the copy writer one copy of a session at a time and keeps the later ones itself.
-The writer takes no number from `Known` or `Recover` while it still ends the session's last copy.
-The slice then calls `Known` again before the session's next copy, and `Recover` after it has judged the session's own copy once more.
+The writer takes no number from `Known` or `Recover` while a copy of the session has no result, which can be one of an earlier run of the slice in the same process.
+The slice then sends that session nothing and calls `Known` again after a pause, and `Recover` after it has judged the session's own copy once more.
 Nothing is written behind a later stay, so what an earlier stay owed is skipped once the row names a copy of a later one of the same log.
 The slice does not check whether such a message has its own copy.
 A row of an earlier stay covers nothing that a later one owes.

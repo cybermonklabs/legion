@@ -29,6 +29,9 @@ func (w *sightWalk) refusals(route core.ApiRouteForTest) {
 			continue
 		}
 		for _, reader := range w.some(w.restricted, w.outsider) {
+			if closedToLimitedMembers(route, reader.login) {
+				continue
+			}
 			rule := answersEveryBrowserItsRule(route)
 			if !rule && !sightWalkWant(route, reader.login, true) {
 				continue
@@ -51,7 +54,7 @@ func (w *sightWalk) refusals(route core.ApiRouteForTest) {
 			switch {
 			case rule:
 			case route.Sight == core.SightProjectSettingsForTest && reader.login == apitest.SightRestricted:
-				same = same && response.Code == http.StatusForbidden && apitest.GateRefusalOf(response).Code == apicode.RestrictedMember.Name()
+				same = same && refusedAsLimitedMember(response)
 			case route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest:
 				same = same && (api.ServerHeldByTheHiddenTargetCheckForTest(w.f.Rig.Served, route) || testserver.RefusedByTheGate(route, response))
 			default:
@@ -61,6 +64,51 @@ func (w *sightWalk) refusals(route core.ApiRouteForTest) {
 				w.t.Errorf("%s (%s) at %s as %s answered %d %v %.600s, and at a row nobody holds (%s) %d %v %.600s; want one refusal for both",
 					name, route.Sight, call.Target, reader.who, response.Code, response.Header(), hidden, missingCall.Target, missing.Code, missing.Header(), absent)
 			}
+		}
+	}
+}
+
+func (w *sightWalk) closedToLimited(route core.ApiRouteForTest) {
+	w.t.Helper()
+	for _, reader := range w.some(w.restricted, w.outsider) {
+		if closedToLimitedMembers(route, reader.login) {
+			w.oneRefusal(route, reader)
+		}
+	}
+}
+
+func (w *sightWalk) wantOneRefusal(route core.ApiRouteForTest, reader sightCaller, call apitest.SightCall, response *httptest.ResponseRecorder) {
+	w.t.Helper()
+	if !refusedAsLimitedMember(response) {
+		w.t.Errorf("%s (full members only) at %s as %s answered %d %.600s; want 403 RESTRICTED_MEMBER",
+			sightRouteName(route), call.Target, reader.who, response.Code, response.Body)
+	}
+}
+
+func (w *sightWalk) oneRefusal(route core.ApiRouteForTest, reader sightCaller) {
+	w.t.Helper()
+	name := sightRouteName(route)
+	ask := func(call apitest.SightCall) *httptest.ResponseRecorder {
+		response := w.f.Serve(route, call, reader.login)
+		w.sound(name)
+		w.judge.answer(route, reader.who, call, response)
+		w.wantOneRefusal(route, reader, call, response)
+		return response
+	}
+	refusal := ""
+	for _, call := range w.f.Calls(route, w.f.Hidden) {
+		missingCall := w.f.MissingCall(route, call)
+		hidden, missing := ask(call), ask(missingCall)
+		refusal = missing.Body.String()
+		if hidden.Body.String() != refusal || !apitest.SightSameHeaders(hidden.Header(), call, missing.Header(), missingCall) {
+			w.t.Errorf("%s (full members only) at %s as %s answered %v %.600s, and at a row nobody holds (%s) %v %.600s; want one refusal for both",
+				name, call.Target, reader.who, hidden.Header(), hidden.Body, missingCall.Target, missing.Header(), missing.Body)
+		}
+	}
+	for _, call := range w.f.Calls(route, w.f.Seen) {
+		if seen := ask(call); seen.Body.String() != refusal {
+			w.t.Errorf("%s (full members only) at %s as %s answered %.600s, and at a row nobody holds %.600s; want one refusal for both",
+				name, call.Target, reader.who, seen.Body, refusal)
 		}
 	}
 }
@@ -147,6 +195,7 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 		w.judge.witness(route, sightMember, one.call, one.member)
 		if one.hiddenAgent != nil {
 			w.judge.witness(route, sightHiddenAgentReader, one.call, one.hiddenAgent)
+			w.judge.gets.gives(route, w.hiddenAgent, one.call, one.member, one.hiddenAgent)
 		}
 		if taken(one.member) {
 			answered++
@@ -159,6 +208,9 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 			}
 			reader := readers[at]
 			w.judge.answer(route, reader.who, one.call, response)
+			if !one.atHidden {
+				w.judge.gets.gives(route, reader, one.call, one.member, response)
+			}
 			if one.nobodys[at] != nil {
 				here, there := response, *one.nobodys[at]
 				// The readers ask side by side at one made-up name, and a read of one of them can give that
@@ -169,6 +221,10 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 					here, there = w.read(reader, route, one.call, one.headers), w.read(reader.atNobodys(), route, w.f.NobodysCall(one.call), one.headers)
 				}
 				w.judge.tells(route, reader.who, one.call, here, there)
+			}
+			if w.closedTo(route, reader) {
+				w.wantOneRefusal(route, reader, one.call, response)
+				continue
 			}
 			if reader.refusedElsewhere && response.Code < http.StatusInternalServerError {
 				continue

@@ -131,7 +131,7 @@ func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) 
 	if !slices.Equal(declared, want) {
 		t.Fatalf("declared deploy operation inventory = %v, want %v; caller introspection must not add DeploysScope", declared, want)
 	}
-	testserver.WalkTheMountedServerWith(t, deploysLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable())
+	testserver.WalkTheMountedServerWith(t, deploysLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable(), apptest.VisitsOfEntries(t, true, apptest.EveryRoute).Add)
 }
 
 func TestDeployRecorderPolicyRefusesInvalidAndDuplicateRows(t *testing.T) {
@@ -330,7 +330,7 @@ func TestADeployIsHeldToItsRecordersGrantBeforeItsInputs(t *testing.T) {
 			}
 			contract.HoldStatusOrDefault(t, *route, response)
 			if each.status != http.StatusCreated {
-				refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+				refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 				if refusal.Code != each.code || refusal.Error != each.message {
 					t.Errorf("mounted deploy refusal = %+v, want %s %q", refusal, each.code, each.message)
 				}

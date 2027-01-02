@@ -57,13 +57,30 @@ func TestACaseOfAWriteIsSentTheWriteOfItsEntry(t *testing.T) {
 	written := testserver.RegisteredRow(&core.Server{}, http.MethodPost, "/issues/{key}/handoffs")
 	row := core.RouteRowForTest{
 		Method: http.MethodPost, Pattern: "/made-up-handoffs", Versions: written.Versions, Body: written.Body,
-		Shape: written.Shape, Refusals: written.Refusals, RefusalForm: written.RefusalForm,
+		Shape: written.Shape, Refusals: written.Refusals,
 		Cases: core.Cases{"issue": {Entry: written, Path: map[string]string{"key": "issue"}}},
 	}
 	cases := callerfixture.CallerMountsOf(requestkit.MountRowForTest(row)[0])
 	requests := callerfixture.CallerRequests(t, append(callerfixture.CallerMounts(t), cases...))
 	if len(cases) != 1 || requests["POST /api/v2/made-up-handoffs (issue)"] == nil {
 		t.Errorf("the mounts %v of a write with one case have no request", cases)
+	}
+}
+
+// A request that stands under the name of an entry is the one of its case, also where no address serves
+// that entry. A name that neither a mount nor an entry has is a stray.
+func TestARequestUnderTheNameOfAnEntryIsNoStray(t *testing.T) {
+	t.Parallel()
+	request := callerfixture.CallerRequest(func(*testing.T, *callerfixture.CallerWorld, callerfixture.CallerMount) func(*testing.T) callerfixture.CallerBuilt {
+		return nil
+	})
+	requests := map[string]callerfixture.CallerRequest{"DELETE /api/v2/issues/{key}/claim": request, "DELETE /api/v2/issues/{key}/claims": request}
+	missing, stray := callerfixture.DealCallerRequests(requests, callerHoldMounts(t, &core.Server{}))
+	if requests["DELETE /api/v2/made-up-holds (claim)"] == nil || !slices.Equal(missing, []string{"DELETE /api/v2/made-up-holds (subscription)"}) {
+		t.Errorf("the mounts %q have no request, want the case subscription alone: no request stands under its entry's name", missing)
+	}
+	if !slices.Equal(stray, []string{"DELETE /api/v2/issues/{key}/claims"}) {
+		t.Errorf("the strays are %q, want the one name that no entry has", stray)
 	}
 }
 
@@ -126,7 +143,7 @@ func TestADaemonsWriteThatIsACaseIsSentAKeyOfNoIssue(t *testing.T) {
 	}
 	table := requestkit.MountRowForTest(core.RouteRowForTest{
 		Method: http.MethodPost, Pattern: "/made-up-comments", Versions: core.OnlyV2ForAPI, Shape: core.RouteShape{Status: http.StatusCreated, Response: core.ClaimAnswer{}},
-		By: core.CaseChoice{Value: "kind"}, RefusalForm: core.RefusalProblem,
+		By: core.CaseChoice{Value: "kind"},
 		Cases: core.Cases{
 			"note":   entry("/issues/{key}/made-up-comments", routing.CallerSignedIn),
 			"notice": entry("/issues/{key}/made-up-notices", routing.CallerLegionDaemon),

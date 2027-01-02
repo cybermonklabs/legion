@@ -276,7 +276,7 @@ func startCutShortWhoseEndFailsOnceStartsAgain(t *testing.T, task, retryBeforeRe
 
 	started := make(chan error, 1)
 	if task {
-		go func() { started <- r.machine.StartTaskProcess(r.ctx, "", nil) }()
+		go func() { started <- r.machine.StartTaskProcess(r.ctx, "", false, supervise.EndsWithIssue, nil) }()
 		var early error
 		answered := false
 		reached := testwait.Holds(pauseWakeWait, testwait.Poll, func() bool {

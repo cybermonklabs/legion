@@ -15,12 +15,16 @@ import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { wholeText } from "../../__tests__/whole-text";
 import { ApiError, api } from "../../api/client";
 import { myInboxCountQuery, whoAmIQuery } from "../../api/queries";
-import { APP_QUERY_DEFAULTS, askSignInAgain, DispatchQueryClient } from "../../api/query-client";
+import {
+  APP_QUERY_DEFAULTS,
+  askSignInAgain,
+  DispatchQueryClient,
+  signedInLogin,
+} from "../../api/query-client";
 import type { AuthenticatedUser, InboxRow } from "../../api/types";
 import { renderApp } from "../../app-sign-out-fixture";
 import { answerDraft, setAnswerDraft } from "../inbox/answer-drafts";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { signedInLogin } from "../writes/write-store";
 import { enablePush, pushDeviceQuery } from "./browser-push";
 import { PushBrowser } from "./PushBrowser";
 import "../margin/Margin";

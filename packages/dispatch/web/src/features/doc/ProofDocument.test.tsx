@@ -3,6 +3,8 @@ import { type EditorView, type ProseMirrorNode, Schema, Y } from "@legion/proof-
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+import { Link } from "react-router-dom";
+
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -1838,6 +1840,33 @@ test("ProofDocument focuses nothing for a short block id two blocks of the docum
   }
 });
 
+test("a link that names the whole block brings a document opened by the short one back to it", async () => {
+  const originalHash = window.location.hash;
+  window.history.replaceState(null, "", `#b-${SHORT_BLOCK}`);
+  const { editors, sync, view } = renderProofDocument({
+    fake: runtimeWithBlocks([WHOLE_BLOCK]),
+    wrapPage: (page) => (
+      <>
+        {page}
+        <Link to={`#b-${WHOLE_BLOCK}`}>Source document</Link>
+      </>
+    ),
+  });
+
+  try {
+    await sync();
+    await waitFor(() => expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK]));
+    const link = within(view.container).getByRole("link", { name: "Source document" });
+    await userEvent.click(link);
+    expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK, WHOLE_BLOCK]);
+    await userEvent.click(link);
+    expect(editors[0]?.focusedBlocks).toEqual([WHOLE_BLOCK, WHOLE_BLOCK, WHOLE_BLOCK]);
+  } finally {
+    window.history.replaceState(null, "", originalHash || "/");
+    view.unmount();
+  }
+});
+
 test("a hash change on the page already open focuses the block it names, whole and short", async () => {
   const originalHash = window.location.hash;
   window.history.replaceState(null, "", "/");
@@ -1848,6 +1877,7 @@ test("a hash change on the page already open focuses the block it names, whole a
   const follow = async (fragment: string) => {
     await act(async () => {
       window.history.replaceState(null, "", fragment);
+      window.dispatchEvent(new PopStateEvent("popstate"));
       window.dispatchEvent(new Event("hashchange"));
     });
   };

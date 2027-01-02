@@ -137,6 +137,146 @@ class DroppedRequiredTest(RequiredFixture):
                 packages = tuple(f'//{package}:' for package in readers)
                 self.assertEqual(expected, [label for label in labels if label.startswith(packages)])
 
+    ENVOYS, OWN = 'packages/envoy/internal/dispatch', 'dispatch/internal'
+
+    def write_dispatch(self, tree):
+        """Packages of Dispatch in tree that the selector names, beside those of Envoy's module that read them."""
+        envoy = 'packages/envoy'
+        names = {
+            tree + '/api/core': [], tree + '/going': [], tree + '/store': [],
+            tree + '/architecture/notes': ['notes_front_matter_test'],
+            tree + '/api/tests/issues': ['issue_key_census_test', 'source_guards_test'],
+            tree + '/api/tests/routes': ['no_database_test'],
+            tree + '/api/tests/sight': [f'{world}_walk_{part}_test' for world in ('sight', 'limited') for part in range(1, 13)],
+            tree + '/legion/fencemodel': ['formal_model_dispatch_fence'],
+            tree + '/pgchannels': ['pgchannels_test'],
+            envoy + '/checks/dead-code': ['deadcode_test', 'unused_test'],
+            envoy + '/checks/subject-order': ['subject_order_test'],
+            envoy + '/internal/textcheck': ['textcheck_test'],
+            envoy + '/scripts': ['airlock_mutants_apply_part_1_test'],
+            'docs/site': ['broker_reference_test', 'broker_refusals_test'],
+        }
+        self.query_bazel({package: [['go_test', name, []] for name in ('own_test', *tests)] for package, tests in names.items()})
+        for package in (*names, tree, envoy):
+            self.write(package + '/BUILD.bazel')
+        if tree == self.OWN:
+            self.write(tree + '/go.mod', 'module example.com/dispatch\n')
+        module = '../../dispatch/internal' if tree == self.OWN else './internal/dispatch'
+        self.write(tree + '/going/testdata/mutants/one.patch',
+                   f'# package: {module}/going/checks/\n--- a/{tree}/going/named.go\n+++ b/{tree}/going/named.go\n')
+        for path in ('api/core/reads.go', 'going/named.go', 'going/unnamed.go', 'going/checks/only_test.go',
+                     'pgchannels/channels_test.go', 'store/migrations/0001_first.up.sql'):
+            self.write(f'{tree}/{path}')
+        self.write(f'{tree}/api/testdata/issue_key_census_inputs.txt', f'{tree}/going\n')
+        self.write('.dispatch/architecture/envoy.md')
+
+    def test_a_change_in_dispatchs_module_selects_what_it_selects_in_envoys(self):
+        cases = {
+            ('api/core/reads.go', 'required'): ('api/tests/sight:sight_walk_12_test', 'api/tests/routes:no_database_test',
+                                                'legion/fencemodel:formal_model_dispatch_fence',
+                                                'pgchannels:pgchannels_test', 'api/tests/issues:issue_key_census_test'),
+            ('api/core/reads.go', 'larger'): ('api/tests/routes:own_test',),
+            ('going/named.go', 'required'): ('pgchannels:pgchannels_test', 'api/tests/issues:issue_key_census_test'),
+            ('going/unnamed.go', 'required'): ('pgchannels:pgchannels_test',),
+            ('going/checks/only_test.go', 'required'): ('pgchannels:pgchannels_test',),
+            ('store/migrations/0001_first.up.sql', 'required'): ('api/tests/issues:source_guards_test',),
+            ('.dispatch/architecture/envoy.md', 'required'): ('architecture/notes:notes_front_matter_test',),
+        }
+        selected = {}
+        for tree in (self.ENVOYS, self.OWN):
+            self.write_dispatch(tree)
+            self.base = self.commit()
+            heads = {}
+            for path, _ in cases:
+                self.git('checkout', '-q', '--detach', self.base)
+                if path == 'going/checks/only_test.go':
+                    (self.root / tree / path).unlink()
+                else:
+                    self.write(path if path.startswith('.dispatch/') else f'{tree}/{path}', 'changed')
+                heads[path] = self.commit()
+            workspace = self.comparison('')
+            for path, mode in cases:
+                self.git('checkout', '-qf', '--detach', heads[path])
+                labels = self.select(heads[path], mode=(mode,)).stdout.splitlines()
+                selected[tree, path, mode] = {label.replace(f'//{tree}/', '//') for label in labels}
+            self.git('worktree', 'remove', '--force', str(workspace))
+            self.git('checkout', '-qf', '--detach', self.base)
+            self.git('rm', '-qr', tree)
+        mutants = '//packages/envoy/scripts:airlock_mutants_apply_part_1_test'
+        for (path, mode), named in cases.items():
+            with self.subTest(path=path, mode=mode):
+                labels = selected[self.ENVOYS, path, mode]
+                vets = mode == 'required' and not path.startswith('.dispatch/')
+                own_vets = {f'//{self.OWN}:go_vet_darwin', f'//{self.OWN}:go_vet_linux'} if vets else set()
+                self.assertEqual(labels | own_vets, selected[self.OWN, path, mode])
+                self.assertLessEqual({f'//{label}' for label in named}, labels)
+                if mode == 'required' and path.startswith('going/'):
+                    self.assertEqual(path != 'going/unnamed.go', mutants in labels)
+                    self.assertLessEqual({'//packages/envoy:go_vet_linux', '//packages/envoy/checks/dead-code:unused_test',
+                                          '//packages/envoy/checks/subject-order:subject_order_test'}, labels)
+
+    def test_a_package_that_moves_to_dispatchs_module_takes_its_named_test_along(self):
+        self.write_dispatch(self.ENVOYS)
+        self.base = self.commit()
+        named = f'//{self.ENVOYS}/pgchannels:pgchannels_test'
+        cases = (
+            ('moved', ['own_test', 'pgchannels_test'], None),
+            ('moved without its test', ['own_test'], 'Removed or renamed a required test that the selector names: '
+                                                     f'{named}, now //{self.OWN}/pgchannels:pgchannels_test'),
+            ('deleted', None, f'The change removes the package of {named}'),
+        )
+        heads = {}
+        for case, tests, _ in cases:
+            self.git('checkout', '-q', '--detach', self.base)
+            rules = json.loads((self.root / 'bazel-rules.fixture').read_text())
+            del rules[self.ENVOYS + '/pgchannels']
+            if tests:
+                self.write(self.OWN + '/go.mod', 'module example.com/dispatch\n')
+                self.write(self.OWN + '/BUILD.bazel')
+                self.git('mv', self.ENVOYS + '/pgchannels', self.OWN + '/pgchannels')
+                rules[self.OWN + '/pgchannels'] = [['go_test', name, []] for name in tests]
+            else:
+                self.git('rm', '-qr', self.ENVOYS + '/pgchannels')
+            self.query_bazel(rules)
+            heads[case] = self.commit()
+        workspace = self.comparison('')
+        for case, _, refusal in cases:
+            with self.subTest(case=case):
+                self.git('checkout', '-qf', '--detach', heads[case])
+                result = self.select(heads[case], fails=bool(refusal))
+                if refusal:
+                    self.assertIn(refusal, result.stderr)
+                    continue
+                labels = set(result.stdout.splitlines())
+                self.assertLessEqual({f'//{self.OWN}/pgchannels:own_test', f'//{self.OWN}/pgchannels:pgchannels_test',
+                                      f'//{self.OWN}:go_vet_linux', '//packages/envoy:go_vet_linux'}, labels)
+                self.assertNotIn(named, labels)
+                self.assertNotIn('Removed or renamed', result.stderr)
+        with self.subTest(case='moved back'):
+            self.git('worktree', 'remove', '--force', str(workspace))
+            self.base, head = heads['moved'], self.base
+            self.comparison('')
+            self.git('checkout', '-qf', '--detach', head)
+            labels = self.select(head).stdout.splitlines()
+            self.assertIn(named, labels)
+            self.assertEqual([], [label for label in labels if label.startswith(f'//{self.OWN}')])
+
+    def test_a_test_of_a_package_at_both_places_cannot_be_dropped(self):
+        for tree, other in ((self.ENVOYS, self.OWN), (self.OWN, self.ENVOYS)):
+            with self.subTest(tree=tree):
+                for package in (tree, other):
+                    self.write(package + '/BUILD.bazel')
+                rules = {tree: [['go_test', 'layout_test', []]], other: [['go_test', 'other_test', []]]}
+                self.query_bazel(rules)
+                self.base = self.commit()
+                self.write(tree + '/BUILD.bazel', 'changed')
+                self.query_bazel(rules | {tree: [['go_test', 'layout_test', ['manual']]]})
+                head = self.commit()
+                workspace = self.comparison('')
+                self.assertIn(f'Required test is no longer small and nonmanual: //{tree}:layout_test\n',
+                              self.select(head, fails=True).stderr)
+                self.git('worktree', 'remove', '--force', str(workspace))
+
     def test_renaming_the_test_of_the_previous_release_is_refused_even_when_no_migration_changed(self):
         server = 'packages/envoy/cmd/dispatch'
         scripts = [['sh_test', 'broker_role_inputs_test', []], ['sh_test', 'proof_selection_test', []]]
@@ -198,12 +338,12 @@ class DroppedRequiredTest(RequiredFixture):
 
     def test_a_change_of_an_api_package_takes_the_larger_tests_of_its_subject_in_a_larger_run_alone(self):
         api = 'packages/envoy/internal/dispatch/api'
-        names = ('conversations', 'issuelists', 'issues', 'issuestate', 'projects', 'routes')
+        names = ('closes', 'conversations', 'issuelists', 'issues', 'issuestate', 'projects', 'routes')
         rules = {f'{api}/tests/{name}': [['go_test', f'{name}_test', []]] for name in names}
         rules[f'{api}/tests/issues'].append(['go_test', 'issue_key_census_test', []])
         rules[f'{api}/tests/routes'].append(['go_test', 'no_database_test', []])
         cases = {'conversations': ['conversations'], 'core': ['routes'],
-                 'issues/issuekit': ['issuelists', 'issues', 'issuestate', 'projects']}
+                 'issues/issuekit': ['closes', 'issuelists', 'issues', 'issuestate', 'projects']}
         for package in (*rules, *(f'{api}/{package}' for package in cases)):
             self.write(package + '/BUILD.bazel')
         self.query_bazel(rules)
@@ -296,7 +436,11 @@ class DroppedRequiredTest(RequiredFixture):
         target = f'//{fence}:formal_model_dispatch_fence'
         for package in (fence, 'tests/models'):
             self.write(package + '/BUILD.bazel')
-        self.query_bazel({fence: [['sh_test', 'other_test', []]], 'tests/models': [['sh_test', 'model_test', []]]})
+        self.query_bazel({
+            fence: [['sh_test', 'other_test', []]],
+            'tests/models': [['sh_test', 'model_test', []]],
+            'scripts': [['sh_test', 'check_biome_tree_rest', []]],
+        })
         self.base = self.commit()
         self.write('tests/models/manifest.json', 'changed')
         head = self.commit()
@@ -336,7 +480,7 @@ class DroppedRequiredTest(RequiredFixture):
     def query_bazel(self, rules):
         self.write('bazel', QUERY_BAZEL)
         (self.root / 'bazel').chmod(0o755)
-        self.write('bazel-rules.json', json.dumps(rules))
+        self.write('bazel-rules.fixture', json.dumps(rules))
 
     def test_a_guide_change_that_removes_the_scripts_package_fails(self):
         target = '//scripts:bun_test_semantic_line_breaks_guides'

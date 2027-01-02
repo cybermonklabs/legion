@@ -46,6 +46,10 @@ func (p podsReadFrom) Read(ctx context.Context, _ []podview.Session) ([]podview.
 	return nil, p.ask(ctx)
 }
 
+func (podsReadFrom) StoredBindings() (map[string]podview.Binding, bool) { return nil, false }
+
+func (podsReadFrom) StoredReadings([]podview.Session) ([]podview.Reading, bool) { return nil, false }
+
 func (p podsReadFrom) ask(ctx context.Context) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url, nil)
 	if err != nil {

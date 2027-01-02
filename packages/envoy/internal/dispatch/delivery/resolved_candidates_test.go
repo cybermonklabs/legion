@@ -17,7 +17,7 @@ func resolvedCandidatesQuery() string {
 			from unnest($1::text[], $2::int[]) as given(repo, number)
 			join delivery_pull_requests pr on pr.repo = given.repo and pr.number = given.number
 			where pr.attribution_title_keys is not null
-		), ` + attributionRowTerms(attributionSubjects) + `
+		), stored as (select null::text as key where false), ` + attributionRowTerms() + `
 		select c.pr_repo, c.pr_number, c.key, i.project_key, coalesce(repo.owned, ''),
 			coalesce(lower(repo.owned) = lower(c.pr_repo), false),
 			` + refs.IssueRepoTooDeep + `,

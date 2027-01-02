@@ -9,6 +9,7 @@ import type { LegionSetting } from "../../api/types";
 import { armHeldClick, heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { PageError } from "../../components/PageError";
+import { NoProjectPicked, ProjectSelect } from "../../components/ProjectSelect";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import {
@@ -30,7 +31,6 @@ import {
 } from "../../theme/shell-classes";
 import { stoppedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 import { useLegionDaemons } from "./useLegionDaemons";
 
 interface DaemonInput {

@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/api/inbox/BUILD.bazel b/packages/envoy/internal/dispatch/api/inbox/BUILD.bazel
+index c80ffa1072cda5a270d61ab0ef59b48a3ca1ba08..bcc234f545fb0cc6e7e7bd99f3be9ccf6254386c 100644
+--- a/packages/envoy/internal/dispatch/api/inbox/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/inbox/BUILD.bazel
+@@ -23,6 +23,9 @@ go_library(
+         "inbox_queries.go",
+         "inbox_read.go",
+         "inbox_scope.go",
++        "mark_reads.go",
++        "mark_write_plans.go",
++        "mark_writes.go",
+         "me_inbox.go",
+         "replies.go",
+         "replies_agent.go",

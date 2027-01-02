@@ -1,12 +1,10 @@
 --- a/packages/envoy/internal/dispatch/store/migration_set.go
 +++ b/packages/envoy/internal/dispatch/store/migration_set.go
-@@ -10,3 +10,13 @@
- var embeddedMigrations = sync.OnceValues(func() ([]pgmigrate.Migration, error) {
--	return loadMigrations(migrationFiles, "migrations")
-+	set, err := loadMigrations(migrationFiles, "migrations")
-+	if err != nil {
-+		return nil, err
-+	}
+@@ -14,5 +14,11 @@
+ 	if err := pgmigrate.RecordEarlierTexts(set, pgmigrate.EarlierTexts{FirstText: true}); err != nil {
+ 		return nil, err
+ 	}
+-	return set, nil
 +	const sql = `update agent_tokens set scopes = array_append(scopes, 'issue-create') where not ('issue-create' = any(scopes));`
 +	return append(set, pgmigrate.Migration{
 +		Version:  99991231235959,

@@ -32,7 +32,7 @@ import {
   useDrawn,
   useKeyedWrite,
 } from "../writes/useKeyedWrite";
-import { plainWrite, type WriteKind } from "../writes/write-store";
+import { plainWrite, type WriteKind } from "../writes/write-kind";
 import {
   type AskPress,
   type AskRetryRefusals,

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A session is told of each message that expires after it was told that older messages are missing.
+  Where the relay's first message to a returning session said that, and another message expired while
+  the session registered, the listener counted the new loss to the notice that the session already
+  had. The session's confirmation of that notice then cleared the new loss, and the session was
+  never told of it.
+time: 2027-01-01T05:30:00Z
+custom:
+  Issue: INFRA-9352

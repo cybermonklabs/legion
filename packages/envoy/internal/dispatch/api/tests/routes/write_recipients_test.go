@@ -794,6 +794,43 @@ func TestWriteRecipientsLeaveOutASessionThatGetsNoCopyOfALimitedMembersWrite(t *
 	}
 }
 
+func TestWriteRecipientsLeaveOutAFollowerWhosePersonMayNotSeeTheProject(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	const ofMember, ofOutsider = "of-a-member", "of-an-outsider"
+	apitest.SeedExec(t, f.db, "say where each session worked", `insert into session_projects (session_id, project_key) select unnest($1::text[]), 'RECIP' on conflict do nothing`,
+		[]string{"recipient", ofMember, ofOutsider})
+	apitest.SeedExec(t, f.db, "tie two sessions to their people", `insert into session_owners (session_id, login) values ($1, 'alice'), ($2, 'bob')`, ofMember, ofOutsider)
+	f.mu.Lock()
+	f.interests = map[string][]string{
+		ofMember:   {"notifications.dispatch.issue." + f.issue + ".>"},
+		ofOutsider: {"notifications.dispatch.issue." + f.issue + ".>"},
+	}
+	f.mu.Unlock()
+	for _, row := range []struct {
+		name, change string
+		want         []string
+	}{
+		{"while everybody sees the project", `select 1`, []string{ofMember, ofOutsider, "recipient"}},
+		{"once it is private", `update projects set visibility = 'private', owner = 'alice' where key = 'RECIP'`, []string{ofMember, "recipient"}},
+		{"once bob is on its list", `insert into project_access (project_key, principal_kind, principal, added_by) values ('RECIP', 'person', 'bob', '{"kind":"user","id":"alice"}')`,
+			[]string{ofMember, ofOutsider, "recipient"}},
+	} {
+		apitest.SeedExec(t, f.db, row.name, row.change)
+		answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{"body": "Who gets this?"}, false, uuid.NewString(), false))
+		var sessions []string
+		for _, item := range answer.Items {
+			if item.Kind == "session" {
+				sessions = append(sessions, item.ID)
+			}
+		}
+		slices.Sort(sessions)
+		if !slices.Equal(sessions, row.want) {
+			t.Errorf("%s the answer names the sessions %q, want %q", row.name, sessions, row.want)
+		}
+	}
+}
+
 // Unmarked events use the current route on replay, not the route at commit.
 func TestWriteRecipientsReplayUsesStoredEventAndCurrentRoute(t *testing.T) {
 	t.Parallel()

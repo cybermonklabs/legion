@@ -342,7 +342,7 @@ func (w *mailWire) program(u *mailUser, name string) *mailProgram {
 	})
 	p.svc, p.config.Session, p.config.Rights = u.svc, u.svc.session, u.rights
 	p.starts = 10 * len(w.programs)
-	p.config.Times = nativeclient.Times{Repeat: time.Minute, RepeatMost: time.Minute, End: 5 * time.Second, Farewell: 5 * time.Second}
+	p.config.Times = nativeclient.Times{Repeat: time.Minute, RepeatList: time.Minute, RepeatMost: time.Minute, End: 5 * time.Second, Farewell: 5 * time.Second}
 	dial := nativeclient.NATS(nativeclient.NATSConfig{Servers: []string{p.proxy.URL()}, Session: p.config.Session, Name: p.name, Drops: &p.drops})
 	p.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
 		live := events.Live

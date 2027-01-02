@@ -12,6 +12,7 @@ import { pressOfWrite } from "../../components/focus-place";
 import { armHeldClick, heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { PageError } from "../../components/PageError";
+import { NoProjectPicked, ProjectSelect } from "../../components/ProjectSelect";
 import { QueryError } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import {
@@ -34,7 +35,6 @@ import {
 } from "../../theme/shell-classes";
 import { writeFailure } from "../writes/keyed-write";
 import { refusedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
-import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 
 interface SourceKey {
   readonly project: string;

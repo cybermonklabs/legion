@@ -1,4 +1,4 @@
-import type { DispatchEvent } from "@legion/contracts";
+import type { AuthenticatedUser, DispatchEvent } from "@legion/contracts";
 import {
   IDEMPOTENCY_KEY_TTL_MS,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
@@ -634,6 +634,10 @@ export function signInToldAt(client: QueryClient): number {
 export function askAfterSignInNews(client: QueryClient): Promise<void> {
   signInNews.set(client, Date.now());
   return askSignInAgain(client);
+}
+
+export function signedInLogin(client: QueryClient): string | undefined {
+  return client.getQueryData<AuthenticatedUser>(["whoami"])?.login;
 }
 
 export async function askSignInAgain(client: QueryClient): Promise<void> {

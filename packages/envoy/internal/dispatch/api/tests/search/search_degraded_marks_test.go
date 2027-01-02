@@ -117,7 +117,7 @@ func TestADegradedAnswerNamesTheFirstCauseOfItsReasonInOrder(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			registry := metrics.New()
-			served.SearchDegraded = search.RegisterSearchDegradedForTest(registry)
+			served.SearchDegraded = search.RegisterSearchDegraded(registry)
 			before := searchDegradedCounts(t, registry)
 			trace := searchkit.NewSearchTrace()
 			searchkit.SearchTraceTakeForTest(trace, directSearchOrigin(), searchkit.SearchParameters{Text: "lighthouse " + row.name, Limit: searchkit.SearchDefaultLimit, VectorArms: row.vectorArms, Versions: row.versions})
@@ -159,7 +159,7 @@ func TestADegradedPageLostToALaterReadIsNotCounted(t *testing.T) {
 	}
 	api.ServerDetachedForTest(served).Wait()
 	record := searchRecordThroughAPI(t, handler, oneSearchRecord(t, database, "words = $1", "lighthouse").ID)
-	if record.Status != core.SearchOutcomeFailedForTest || core.DerefForTest(record.Degraded) != "embedder_unavailable" || core.DerefForTest(record.DegradedCause) != "no_embedder" {
+	if record.Status != core.SearchOutcomeFailed || core.DerefForTest(record.Degraded) != "embedder_unavailable" || core.DerefForTest(record.DegradedCause) != "no_embedder" {
 		t.Errorf("the lost search's record holds status %q, degraded %q and cause %q, want failed, embedder_unavailable and no_embedder",
 			record.Status, core.DerefForTest(record.Degraded), core.DerefForTest(record.DegradedCause))
 	}
@@ -252,7 +252,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			case "meaning timeout":
 				(*api.ServerSearchBoundForTest(served)) = armsBoundForTest
 				(*api.ServerSearchFallbackBudgetForTest(served)) = apitest.PastTheRun
-				served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
+				served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeen) []string {
 					return []string{`select pg_sleep(60)`}
 				}
 			case "meaning timeout with the arms off":
@@ -269,7 +269,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 			case "cold issue share":
 				apitest.SeedExec(t, database, "forget HOME's issue graph", `delete from public.meaning_vectors_residency where graph_oid = to_regclass($1)`, "public."+store.MeaningGraphName("meaning_vectors_p_home", "issue"))
 				served.MeaningColdBudget = -1
-				served.Hooks.BeforeMeaningItem = func(_ context.Context, item core.MeaningItemSeenForTest) []string {
+				served.Hooks.BeforeMeaningItem = func(_ context.Context, item core.MeaningItemSeen) []string {
 					if core.MeaningItemSeenColdForTest(&item) {
 						return []string{fmt.Sprintf("select pg_sleep(%.3f)", (core.MeaningItemSeenShareForTest(&item) + time.Second).Seconds())}
 					}
@@ -283,7 +283,7 @@ func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 					kind.L, kind.OneProjectDepth, kind.D = filteredDepth, filteredDepth, filteredMergeDepth
 					return kind
 				}
-				served.Hooks.MeaningFilteredTuning = func(graph string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+				served.Hooks.MeaningFilteredTuning = func(graph string, budget core.MeaningFilteredBudget) core.MeaningFilteredBudget {
 					(*core.MeaningFilteredBudgetAllowanceForTest(&budget)), (*core.MeaningFilteredBudgetPassRowsForTest(&budget)), (*core.MeaningFilteredBudgetExactWindowsForTest(&budget)) = searchkit.SearchStatementBoundForAPI, filteredAmpleRows, filteredAmpleRows
 					if graph == "comment" {
 						(*core.MeaningFilteredBudgetExactWindowsForTest(&budget)) = 1
@@ -370,7 +370,7 @@ func holdDegradedGraphSwap[A any](t *testing.T, served *api.ServerForTest, datab
 	var once sync.Once
 	release := sync.OnceFunc(func() { close(proceed) })
 	testcleanup.Add(t, release)
-	served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeenForTest) []string {
+	served.Hooks.BeforeMeaningItem = func(context.Context, core.MeaningItemSeen) []string {
 		once.Do(func() { close(taken) })
 		<-proceed
 		return nil
