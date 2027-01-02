@@ -365,9 +365,9 @@ func (p sightPlanter) plantPublicActs() (acted, undone, replied apitest.ProjectF
 		act("planted84repliedmessage", "replied to a message", http.MethodPost, "/api/v1/messages/"+of.ID+"/reply", map[string]any{"attempt": 1, "body": "It is."}, created)
 	}
 
-	act("planted85edited", "edited the document", http.MethodPost, "/api/v1/artifacts/"+issue.Document+"/edits", map[string]any{
+	act("planted85edited", "edited the document", http.MethodPost, "/api/v2/artifacts/"+issue.Document+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "replace", "find": "A closing passage.", "with": "A closing passage, edited."}}, "summary": "An edit."}, http.StatusOK)
-	act("planted86version", "named a version of the document", http.MethodPost, "/api/v1/artifacts/"+issue.Document+"/versions", map[string]any{"summary": "A version."}, created)
+	act("planted86version", "named a version of the document", http.MethodPost, "/api/v2/artifacts/"+issue.Document+"/versions", map[string]any{"summary": "A version."}, created)
 	p.settled(issue.Document)
 	act("planted87handoff", "recorded a handoff", http.MethodPost, on+"/handoffs/"+apitest.SightHandoffPhase, map[string]any{"body": `{"plan":"A visible plan."}`}, created)
 	act("planted88moved", "moved the issue", http.MethodPatch, on, map[string]any{"status": "in_progress"}, http.StatusOK)
