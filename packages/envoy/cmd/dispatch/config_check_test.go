@@ -277,8 +277,6 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_CLOSE_PULL_REQUESTS":               {"invalid-secret", nil},
 	"DISPATCH_SESSION_COPY_FORM":                 {"invalid-secret", nil},
 
-	"DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS": {"invalid-secret", nil},
-
 	"DISPATCH_REVIEWER_RULES":                         {"invalid-secret", nil},
 	"DISPATCH_REWRITE_DEFINE_MODEL_KIND":              {"invalid-secret", nil},
 	"DISPATCH_REWRITE_DEFINE_MODEL_ENDPOINT":          {"http://outside.example", groupWithout(anthropicGroup(rewriteDefineModel, nil), rewriteDefineModel+"ENDPOINT")},
