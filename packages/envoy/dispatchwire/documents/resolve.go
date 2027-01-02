@@ -16,6 +16,13 @@ type ArtifactAddress struct {
 	LatestVersion *int    `json:"latest_version"`
 }
 
+// AttributedAddress adds to a document's address the actor that deleted it, as the v2 document
+// rows carry it beside the address. DeletedBy is nil for a live document.
+type AttributedAddress[Actor any] struct {
+	ArtifactAddress
+	DeletedBy *Actor `json:"deleted_by,omitempty"`
+}
+
 // LookupQuery selects an artifact or a page of candidate artifacts.
 type LookupQuery struct {
 	AsOf, Slug, Issue, Reference string
