@@ -41,6 +41,7 @@ paths:
   - packages/envoy/internal/dispatch/api/core/server_documents_testhooks.go
   - packages/envoy/internal/dispatch/api/apitest/testserver_documents.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_documents.go
+  - packages/envoy/dispatchops/artifacts
   - packages/envoy/dispatchwire/documents
   - packages/envoy/internal/dispatch/api/apitest/module_documents.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_documents.go
