@@ -48,27 +48,26 @@ func Bindings(hooks routing.Hooks) []routing.Binding {
 }
 
 func readPaint(_ context.Context, in *scratchops.ReadPaintInput) (*scratchops.PaintOutput, error) {
-	paint, err := find(in.Path("name"), in.Query(), in.Version(), in.Callers())
-	return output(http.StatusOK, paint, err)
+	return output(find(in))
 }
 
 func readPaintRow(w http.ResponseWriter, r *http.Request) {
 	request, _ := routing.RequestOf(r.Context())
-	paint, err := find(request.PathValue("name"), request.Query.(scratchops.PaintQuery), request.Version, request.Callers)
+	paint, err := find(scratchops.ReadPaint.Input(request))
 	write(w, r, http.StatusOK, paint, err)
 }
 
 func createPaint(_ context.Context, in *scratchops.CreatePaintInput) (*scratchops.PaintOutput, error) {
-	paint, err := mix(in.Body(), in.Version(), in.Callers())
+	paint, err := mix(in)
 	if err != nil {
 		return nil, huma.ErrorWithHeaders(err, http.Header{"Cache-Control": {"no-store"}})
 	}
-	return output(http.StatusCreated, paint, nil)
+	return output(paint, nil)
 }
 
 func createPaintRow(w http.ResponseWriter, r *http.Request) {
 	request, _ := routing.RequestOf(r.Context())
-	paint, err := mix(request.Body.(scratchops.NewPaint), request.Version, request.Callers)
+	paint, err := mix(scratchops.CreatePaint.Input(request))
 	if err != nil {
 		w.Header().Set("Cache-Control", "no-store")
 	}
@@ -77,12 +76,12 @@ func createPaintRow(w http.ResponseWriter, r *http.Request) {
 
 func createVarnish(w http.ResponseWriter, r *http.Request) {
 	request, _ := routing.RequestOf(r.Context())
-	paint, err := mix(request.Body.(scratchops.NewPaint), request.Version, request.Callers)
+	paint, err := mix(scratchops.CreateVarnish.Input(request))
 	write(w, r, http.StatusCreated, paint, err)
 }
 
 func stripPaints(_ context.Context, in *scratchops.StripPaintsInput) (*scratchops.PaintOutput, error) {
-	return output(http.StatusOK, bare(in.Version()), nil)
+	return output(bare(in.Version()), nil)
 }
 
 func stripPaintsRow(w http.ResponseWriter, r *http.Request) {
@@ -90,11 +89,11 @@ func stripPaintsRow(w http.ResponseWriter, r *http.Request) {
 	write(w, r, http.StatusOK, bare(request.Version), nil)
 }
 
-func output(status int, paint scratchops.Paint, err error) (*scratchops.PaintOutput, error) {
+func output(paint scratchops.Paint, err error) (*scratchops.PaintOutput, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &scratchops.PaintOutput{Status: status, Body: paint}, nil
+	return &scratchops.PaintOutput{Body: paint}, nil
 }
 
 func write(w http.ResponseWriter, r *http.Request, status int, answer any, err error) {
@@ -105,17 +104,17 @@ func write(w http.ResponseWriter, r *http.Request, status int, answer any, err e
 	routing.WriteJSON(w, status, answer)
 }
 
-func find(name string, query scratchops.PaintQuery, version int, callers routing.Callers) (scratchops.Paint, error) {
-	by, err := sender(callers)
-	return scratchops.Paint{Name: name, Shade: query.Shade, Version: version, By: by}, err
+func find(in *scratchops.ReadPaintInput) (scratchops.Paint, error) {
+	by, err := sender(in.Callers())
+	return scratchops.Paint{Name: in.Name, Shade: in.Shade, Version: in.Version(), By: by}, err
 }
 
-func mix(paint scratchops.NewPaint, version int, callers routing.Callers) (scratchops.Paint, error) {
-	if paint.Name == "" {
+func mix(in *scratchops.CreatePaintInput) (scratchops.Paint, error) {
+	if in.Body.Name == "" {
 		return scratchops.Paint{}, apicode.Refuse(apicode.InvalidBody, "a paint has a name")
 	}
-	by, err := sender(callers)
-	return scratchops.Paint{Name: paint.Name, Finish: paint.Finish, Version: version, By: by}, err
+	by, err := sender(in.Callers())
+	return scratchops.Paint{Name: in.Body.Name, Finish: in.Body.Finish, Version: in.Version(), By: by}, err
 }
 
 func bare(version int) scratchops.Paint { return scratchops.Paint{Name: "bare", Version: version} }

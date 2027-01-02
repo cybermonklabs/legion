@@ -256,9 +256,11 @@ type recipients struct {
 func operationOf(method string, body routing.RequestBody, answers routing.AnswerSet) []routing.OperationFacts {
 	set := routing.NewSet("notes", routing.Policy{NoSession: true})
 	routing.Declare(set, routing.Operation[struct{}, struct{}]{
-		Huma: huma.Operation{Method: method, Path: "/notes", Description: "Notes."}, Body: body, Answers: answers,
+		Huma: huma.Operation{Method: method, Path: "/notes", Description: "Notes."},
 	})
-	return set.Operations()
+	facts := set.Operations()
+	facts[0].Body, facts[0].Answers = body, answers
+	return facts
 }
 
 func TestAMemberThatTheDocumentStatesOtherwiseIsNamed(t *testing.T) {

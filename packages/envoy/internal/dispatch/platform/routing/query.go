@@ -94,6 +94,17 @@ type QueryRefusal struct {
 	Message string
 }
 
+// QueryKeyUnknownError refuses a query key that the route does not declare. Declared are the keys that
+// it does, in order.
+type QueryKeyUnknownError struct {
+	Key      string   `json:"-" dispatch:"private"`
+	Declared []string `json:"-" dispatch:"private"`
+}
+
+func (e *QueryKeyUnknownError) Error() string {
+	return fmt.Sprintf("this route does not declare the query key %q; it declares %s", e.Key, strings.Join(e.Declared, ", "))
+}
+
 type QuerySchema struct {
 	Type      reflect.Type
 	Fields    []QueryField
@@ -203,6 +214,8 @@ func compileQueryField(field reflect.StructField, tag string) (QueryField, error
 		return compiled, nil
 	case typ == querySortType() || key == "sort":
 		return compileQuerySort(compiled, field)
+	case reflect.PointerTo(typ).Implements(reflect.TypeFor[optionalParameter]()):
+		compiled.Kind, compiled.Scalar = QueryOptional, parameterType(typ)
 	case reflect.PointerTo(typ).Implements(queryFilterPartsType()):
 		compiled.Kind = QueryFilterValue
 		_, _, value := reflect.New(typ).Interface().(queryFilterParts).FilterParts()
@@ -402,6 +415,14 @@ func (field QueryField) Decode(values []string, present bool, into reflect.Value
 	}
 	switch field.Kind {
 	case QueryOptional:
+		if optional, ok := into.Addr().Interface().(optionalParameter); ok {
+			set, value := optional.optionalParts()
+			*set = true
+			if err := field.parse(values[0], value); err != nil {
+				return nil, err
+			}
+			break
+		}
 		value := reflect.New(field.Scalar)
 		if err := field.parse(values[0], value.Elem()); err != nil {
 			return nil, err

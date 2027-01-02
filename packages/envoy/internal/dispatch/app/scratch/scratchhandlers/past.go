@@ -10,7 +10,7 @@ import (
 )
 
 func recallPaint(ctx context.Context, in *scratchops.RecallPaintInput) (*scratchops.RecallOutput, error) {
-	return &scratchops.RecallOutput{Status: http.StatusOK, Body: recall(ctx, in.Path("key"))}, nil
+	return &scratchops.RecallOutput{Body: recall(ctx, in.Project)}, nil
 }
 
 func recallPaintRow(w http.ResponseWriter, r *http.Request) {

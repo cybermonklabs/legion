@@ -34,9 +34,11 @@ type Operation struct {
 }
 
 // Inputs are what Build states. Names are the schema names that a type's own name method and name do
-// not give, and Sets the schema sets of the document built.
+// not give, and Sets the schema sets of the document built. Decodes is the server's own
+// (routing.Layer), so that the document states each parameter as its reader reads it.
 type Inputs struct {
 	Operations []Operation
+	Decodes    func(routing.OperationFacts) bool
 	Names      map[reflect.Type]string
 	Sets       routing.SchemaSets
 }
@@ -66,19 +68,20 @@ func (silent) ServeHTTP(http.ResponseWriter, *http.Request) {}
 func Build(version int, inputs Inputs) (Part, error) {
 	registry := routing.NewRegistry(inputs.Names)
 	config := humaconfig.New(registry)
+	config.FieldsOptionalByDefault = false
 	config.AllowAdditionalPropertiesByDefault = version == 1
 	document := huma.NewAPI(config, silent{})
 	b := &builder{registry: registry, version: version}
 
 	served := make([]Operation, 0, len(inputs.Operations))
 	for _, operation := range inputs.Operations {
-		registered, ok := operation.Facts.Registration(operation.Version)
+		facts, ok := operation.Facts.At(operation.Version, inputs.Decodes)
 		if !ok {
 			continue
 		}
-		operation.Facts.Huma = registered
+		operation.Facts = facts
 		if err := b.register(document, operation); err != nil {
-			return Part{}, fmt.Errorf("%s %s: %w", registered.Method, registered.Path, err)
+			return Part{}, fmt.Errorf("%s %s: %w", facts.Huma.Method, facts.Huma.Path, err)
 		}
 		served = append(served, operation)
 	}
@@ -129,25 +132,33 @@ type builder struct {
 	plain      map[string]any
 }
 
+// register states the parameters of a request that Huma reads from the operation's input, as Huma
+// registers it, and those of any other from the decoder's read of the same input.
 func (b *builder) register(document huma.API, operation Operation) error {
 	facts, registered := operation.Facts, operation.Facts.Huma
-	registered.Parameters = routing.PathParameters(registered.Path)
-	if facts.Query != nil {
+	byHuma := facts.Reader == routing.ReadByHuma
+	registered.Parameters = nil
+	if !byHuma {
+		registered.Parameters = routing.PathParameters(registered.Path)
+	}
+	if facts.Query != nil && !byHuma {
 		query, err := b.queryParameters(facts)
 		if err != nil {
 			return fmt.Errorf("its Query: %w", err)
 		}
 		registered.Parameters = append(registered.Parameters, query...)
 	}
-	if operation.Keyed {
-		registered.Parameters = append(registered.Parameters, routing.KeyedWriteParameters(facts.Policy.RequiresRequestKey)...)
-	}
-	if !facts.Policy.NoSession {
-		registered.Parameters = append(registered.Parameters, routing.SessionParameter())
-	}
 	registered.Extensions = operation.Extensions
 	registered.RequestBody = nil
-	facts.Register(document, registered)
+	facts.Huma = registered
+	facts.Register(document, facts)
+	stated := routing.RegisteredOperation(document, registered)
+	if operation.Keyed {
+		stated.Parameters = append(stated.Parameters, routing.KeyedWriteParameters(facts.Policy.RequiresRequestKey)...)
+	}
+	if !facts.Policy.NoSession {
+		stated.Parameters = append(stated.Parameters, routing.SessionParameter())
+	}
 
 	b.hold(facts.Body.Type)
 	for _, arm := range facts.Body.Arms {
