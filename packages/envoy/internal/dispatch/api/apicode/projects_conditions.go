@@ -67,8 +67,8 @@ var (
 	MemberStillOwns = Condition{"member still owns a project or a group"}
 	// AccessAccountMissing is an access answer read by a caller that is no verified service
 	// account DISPATCH_ACCESS_ACCOUNTS names.
-	AccessAccountMissing   = Condition{"caller no access account"}
-	PrivacyStoreMissing    = Condition{"caller is not a listed privacy store"}
+	AccessAccountMissing = Condition{"caller no access account"}
+	PrivacyStoreMissing  = Condition{"caller is not a listed privacy store"}
 	// AccessPersonMissing is a read of a person's access answer that names no person.
 	AccessPersonMissing = Condition{"access answer names no person"}
 )

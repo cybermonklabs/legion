@@ -622,6 +622,9 @@ func TestARemovalWaitsForNoRemovalOfAnEarlierRelease(t *testing.T) {
 	removed := httptest.NewRecorder()
 	f.Handler.ServeHTTP(removed, removal.WithContext(ctx))
 	apitest.WantAccess(t, "the owner takes the restricted member off SECRET", removed, http.StatusOK, apicode.Code{})
+	if err := earlier.Commit(ctx); err != nil {
+		t.Errorf("the removal answered only once the server had ended the earlier release's transaction: %v", err)
+	}
 	if secret, other := read("SECRET"), read("OTHER"); secret != http.StatusNotFound || other != http.StatusOK {
 		t.Errorf("the person taken off SECRET reads its issue with %d and OTHER's with %d, want 404 and 200", secret, other)
 	}

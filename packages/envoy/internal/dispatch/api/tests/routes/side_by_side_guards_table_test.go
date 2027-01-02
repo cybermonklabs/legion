@@ -139,7 +139,6 @@ var sideBySideGuards = map[string][]sideBySideGuard{
 			},
 			later: func(t *testing.T, g *guarding) { t.Helper(); publishController(t, g, 2) },
 		},
-		},
 		{
 			at: []string{"PUT /issues/{key}/runs/{run}/launches/{number}"}, caller: "daemon", ready: guardedTasks(launchedOnAPull),
 			read: func(t *testing.T, g *guarding) map[string]any {

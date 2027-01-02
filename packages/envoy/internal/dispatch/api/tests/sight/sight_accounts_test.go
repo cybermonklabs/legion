@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -28,14 +27,14 @@ type sightListedRoute struct {
 }
 
 var sightListedRoutes = map[string]sightListedRoute{
-	"GET /api/v1/access/person":                             {account: apitest.TourAccessAccount, query: "?person=", reason: "the secrets broker asks what kind of member a person is, and no project is named"},
-	"GET /api/v2/access/person":                             {account: apitest.TourAccessAccount, query: "?person=", reason: "the secrets broker asks what kind of member a person is, and no project is named"},
-	"GET /api/v1/projects/{key}/membership":                 {account: apitest.TourAccessAccount, query: "?person=", shows: []string{"project"}, reason: "the secrets broker asks who may see a project before it hands out a credential for it"},
-	"GET /api/v2/projects/{key}/membership":                 {account: apitest.TourAccessAccount, query: "?person=", shows: []string{"project"}, reason: "the secrets broker asks who may see a project before it hands out a credential for it"},
-	"GET /api/v2/access/projects/{key}/repositories":        {account: apitest.ProjectRepositoryReader, shows: []string{"project", "repositories[]"}, reason: "the secrets broker tells an edge listener the repositories of a project that is the listener's"},
-	"GET /api/v2/projects/{key}/privacy-state":              {account: apitest.PrivacyTestStoreSubject, shows: []string{"project"}, reason: "a store asks whether it has to hold the project back"},
-	"POST /api/v2/session-moves/consume":                    {account: apitest.SessionMoveWatch, body: map[string]any{"session_id": sightUUIDSession, "sandbox_uid": sightMovedSandbox, "person": apitest.SightControl}, reason: "the watch of the workspaces asks whose session moves into its sandbox, and gets the session and person that it named"},
-	"POST /api/v2/session-moves/assign":                     {account: apitest.SessionMoveWatch, body: map[string]any{"session_id": sightBothUUIDSession, "sandbox_uid": sightNextSandbox, "person": apitest.SightControl, "generation": time.Now().UTC().Format(time.RFC3339Nano)}, reason: "the watch of the workspaces says which sandbox a session moves to next, and gets the session and person that it named"},
+	"GET /api/v1/access/person":                      {account: apitest.TourAccessAccount, query: "?person=", reason: "the secrets broker asks what kind of member a person is, and no project is named"},
+	"GET /api/v2/access/person":                      {account: apitest.TourAccessAccount, query: "?person=", reason: "the secrets broker asks what kind of member a person is, and no project is named"},
+	"GET /api/v1/projects/{key}/membership":          {account: apitest.TourAccessAccount, query: "?person=", shows: []string{"project"}, reason: "the secrets broker asks who may see a project before it hands out a credential for it"},
+	"GET /api/v2/projects/{key}/membership":          {account: apitest.TourAccessAccount, query: "?person=", shows: []string{"project"}, reason: "the secrets broker asks who may see a project before it hands out a credential for it"},
+	"GET /api/v2/access/projects/{key}/repositories": {account: apitest.ProjectRepositoryReader, shows: []string{"project", "repositories[]"}, reason: "the secrets broker tells an edge listener the repositories of a project that is the listener's"},
+	"GET /api/v2/projects/{key}/privacy-state":       {account: apitest.PrivacyTestStoreSubject, shows: []string{"project"}, reason: "a store asks whether it has to hold the project back"},
+	"POST /api/v2/session-moves/consume":             {account: apitest.SessionMoveWatch, body: map[string]any{"session_id": sightUUIDSession, "sandbox_uid": sightMovedSandbox, "person": apitest.SightControl}, reason: "the watch of the workspaces asks whose session moves into its sandbox, and gets the session and person that it named"},
+	"POST /api/v2/session-moves/assign":              {account: apitest.SessionMoveWatch, body: map[string]any{"session_id": sightBothUUIDSession, "sandbox_uid": sightNextSandbox, "person": apitest.SightControl, "generation": time.Now().UTC().Format(time.RFC3339Nano)}, reason: "the watch of the workspaces says which sandbox a session moves to next, and gets the session and person that it named"},
 }
 
 func (w *sightWalk) accounts(route core.ApiRouteForTest) {

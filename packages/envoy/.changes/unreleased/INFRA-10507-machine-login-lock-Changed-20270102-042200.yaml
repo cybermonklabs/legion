@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Taking a person off a project's list, and making a member restricted, no longer wait for an approval of
+  that person's machine login, and are never refused with `409 MACHINE_LOGIN_APPROVAL_IN_FLIGHT`. Dispatch
+  has sent no such approval since the secrets broker took them over, so nothing was left to wait for.
+time: 2027-01-02T04:22:00Z
+custom:
+    Issue: INFRA-10507
