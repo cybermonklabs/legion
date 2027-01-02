@@ -125,7 +125,7 @@ func (s *Session) hearsOfCopies(answer native.HeartbeatAnswer) {
 	s.mu.Unlock()
 	switch {
 	case is && !was:
-		s.log.Warn("a newer process of the session runs, so this one has to stand back", "newer_id", id)
+		s.log.Info("a newer process of the session runs, so this one has to stand back", "newer_id", id)
 	case was && !is:
 		s.log.Info("no newer process of the session runs any more, so this one can go on", "newer_id", id)
 	}

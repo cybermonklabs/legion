@@ -62,16 +62,16 @@ func Start(t testing.TB, s Settings, private string) (stopReading func()) {
 	}
 
 	ownmail.CompareLists(t, s.Admin)
-	return Read(t, s, clock.Real())
+	return Read(t, s.Servers, s.ReadToken, clock.Real())
 }
 
 // Read starts the read service with the clock c, on the stores that Start made, until stop is called or the test ends.
 // It returns once the service reads old mail, which one that follows another does after 10 seconds: a session that asks
-// before gets a random wait of up to 30.
-func Read(t testing.TB, s Settings, c clock.Clock) (stop func()) {
+// before gets a wait of up to 30.
+func Read(t testing.TB, servers []string, tokenFile string, c clock.Clock) (stop func()) {
 	t.Helper()
 	log := logged(t, "the read service")
-	reads := catchup.New(catchup.Values{NATSURLs: s.Servers, TokenFile: s.ReadToken, OldMailBytes: 1 << 30}, slog.New(slog.NewJSONHandler(log, nil)), c)
+	reads := catchup.New(catchup.Values{NATSURLs: servers, TokenFile: tokenFile, OldMailBytes: 1 << 30}, slog.New(slog.NewJSONHandler(log, nil)), c)
 	stop = ownmail.Run(t, "the read service", reads.Run, reads.Handler())
 	logtest.AwaitLogged(t, log, "the read service to read old mail", `"duty":"backlog"`)
 	return stop

@@ -111,8 +111,8 @@ func TestTopicList_ARestartChangesTheServicesListOnce(t *testing.T) {
 	}
 	wantsReport(t, "after the answer", l, []string{pushes, team}, nil)
 	l.takes(nativeclient.SessionNews{
-		List: listOf(dropped), TakenOff: []nativeclient.TopicNotice{{Topic: pushes, Reason: "changed_elsewhere"}, {Topic: team, Reason: "changed_elsewhere"}},
-		TakenOn: []nativeclient.TopicNotice{{Topic: dropped, Reason: "changed_elsewhere"}},
+		List: listOf(dropped), TakenOff: []nativeclient.TopicNotice{{Topic: pushes, Reason: nativeclient.ChangedElsewhere}, {Topic: team, Reason: nativeclient.ChangedElsewhere}},
+		TakenOn: []nativeclient.TopicNotice{{Topic: dropped, Reason: nativeclient.ChangedElsewhere}},
 	})
 	if l.isSettled() || !l.isDue() {
 		t.Errorf("after another copy's change the list is settled: %v, and wants a change: %v", l.isSettled(), l.isDue())

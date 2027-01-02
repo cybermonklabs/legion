@@ -7,6 +7,18 @@
 //
 // It holds no rule on topics: what Envoy answers says which of them count.
 //
+// Each time a topic of its own comes onto the list, the program gets a gap after it: what was sent on the topic before
+// did not come, also while another copy of the program had taken the topic off. Where Envoy has no list of the program
+// and asks for the whole one, as at the first start, it brings that gap itself. The command's is kept nowhere, so a
+// command that ends before the program has taken it hands it on no more.
+//
+// A message of a topic that is not its own, as the list of another version leaves it, waits until the list no longer
+// holds that topic. Once such a message is confirmed, the version that follows the topic does not get it. So that
+// version has to find the topic off the list and bring its gap. The command hears of another copy's list up to two
+// minutes late, and a message names the list under which it came. So one of a newer list than the command knows waits
+// too, until the answer to the question for a newer copy has brought that list along. A gap passes such a message,
+// since the library says nothing new of the list until the program has taken the gap.
+//
 // One copy of a program does the work at a time: the one that started last. Each asks Envoy for a newer one before each
 // POST and before each change of the list, since what an older copy confirmed would never reach the newer one. A copy
 // that has heard of a newer one hands on nothing until it hears that the newer one has ended, and ends itself after ten

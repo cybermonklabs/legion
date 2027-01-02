@@ -30,6 +30,7 @@ type item struct {
 	putOffs                 uint64
 	isAlone                 bool
 	isOwn                   bool
+	isHeld                  func() bool
 	handled                 func()
 	putOff                  func() uint64
 }
@@ -40,6 +41,8 @@ func (i *item) String() string {
 	}
 	return i.eventID + " of " + i.topic
 }
+
+func (i *item) waitsForTheList() bool { return i.isHeld != nil && i.isHeld() }
 
 type handover struct {
 	address string
@@ -83,7 +86,10 @@ func (h *handover) insert(i *item, isNext bool) {
 	at := len(h.queue)
 	if isNext {
 		at = 0
-		if h.endTry != nil {
+		if h.endTry != nil && h.queue[0].waitsForTheList() {
+			h.endTry()
+			h.endTry = nil
+		} else if h.endTry != nil {
 			at = 1
 		}
 	}
@@ -178,7 +184,7 @@ func (h *handover) close() {
 func (h *handover) handOver(ctx context.Context, i *item) (isTaken bool) {
 	pause, named := firstPause, time.Time{}
 	for tries := 1; ; tries++ {
-		for !h.mayPost(ctx, i.isOwn) {
+		for !h.mayPost(ctx, i.isOwn) || i.waitsForTheList() {
 			if h.clock.Sleep(ctx, askedEvery) != nil {
 				return false
 			}

@@ -42,6 +42,8 @@ type topicList struct {
 	made      int
 	open      map[string]nativeclient.TopicChange
 	isKnown   bool
+	isWhole   bool
+	at        nativeclient.ListAt
 	followed  []string
 	leavesOut map[string][]string
 	not       map[string]string
@@ -77,8 +79,19 @@ func CheckTopics(topics []string) error {
 }
 
 func (l *topicList) names(subject string) bool {
-	return slices.ContainsFunc(l.wants, func(topic string) bool {
-		return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return contracts.FilterCovers(form, subject) })
+	return slices.ContainsFunc(l.wants, func(topic string) bool { return covers(topic, subject) })
+}
+
+func (l *topicList) mayBelongToAnotherCopy(mail native.SessionMailCopy) bool {
+	isNewer := mail.LogID == l.at.LogID && mail.ListSeq > l.at.ListSeq
+	return !l.isKnown || isNewer || slices.ContainsFunc(l.followed, func(topic string) bool {
+		return !slices.Contains(l.wants, topic) && !l.stays[topic] && covers(topic, mail.OriginSubject)
+	})
+}
+
+func covers(topic, subject string) bool {
+	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool {
+		return strings.Count(form, ".") <= strings.Count(subject, ".") && contracts.FilterCovers(form, subject)
 	})
 }
 
@@ -90,7 +103,7 @@ func (l *topicList) change(topic string, ends bool) nativeclient.TopicChange {
 }
 
 func (l *topicList) whole() (changes []nativeclient.TopicChange) {
-	l.isKnown = true
+	l.isKnown, l.isWhole = true, true
 	clear(l.open)
 	for _, topic := range l.wants {
 		if l.not[topic] == "" {
@@ -100,7 +113,8 @@ func (l *topicList) whole() (changes []nativeclient.TopicChange) {
 	return changes
 }
 
-func (l *topicList) takes(n nativeclient.SessionNews) {
+func (l *topicList) takes(n nativeclient.SessionNews) (hasBegun bool) {
+	wasKnown, before := l.isKnown && !l.isWhole, l.followed
 	for _, c := range n.Changes {
 		l.open[c.ID] = c
 	}
@@ -123,7 +137,8 @@ func (l *topicList) takes(n nativeclient.SessionNews) {
 		}
 	}
 	if n.List != nil {
-		l.isKnown = true
+		l.isKnown, l.isWhole = true, false
+		l.at = n.List.At
 		l.followed, l.leavesOut = slices.Clone(n.List.Topics), maps.Clone(n.List.LeavesOut)
 		for topic, reason := range n.List.TakenOff {
 			l.not[topic] = wordsFor(notFollowedSince, reason)
@@ -143,6 +158,9 @@ func (l *topicList) takes(n nativeclient.SessionNews) {
 			l.not[c.Topic] = "Envoy does not say why"
 		}
 	}
+	return wasKnown && slices.ContainsFunc(l.followed, func(topic string) bool {
+		return slices.Contains(l.wants, topic) && !slices.Contains(before, topic)
+	})
 }
 
 func (l *topicList) lacks() (follows, ends []string) {
@@ -194,6 +212,9 @@ func (l *topicList) report(name string) string {
 	fmt.Fprintf(&out, "following as %s\n", name)
 	for _, topic := range l.followed {
 		fmt.Fprintf(&out, "  %s\n", topic)
+		if l.stays[topic] {
+			out.WriteString("    is not in the command: Envoy keeps it on the list all the same, so its messages come too\n")
+		}
 		if gaps := l.leavesOut[topic]; len(gaps) > 0 {
 			said := make([]string, len(gaps))
 			for i, gap := range gaps {
