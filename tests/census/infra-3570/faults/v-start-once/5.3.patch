@@ -1,0 +1,47 @@
+Fault: An admission pass that sees a released child again starts its architect again: the todo guard on the child's first start is gone, so a second worker starts for work already granted
+Expect: (?:the daemon holds ([3-9]|[1-9][0-9]+) launches of the children's architects .*, want 2: \[.*(Spawn|Resume) architect of .* at generation ([2-9]|[1-9][0-9]+) with boot token .*\])|(?:the \S+ child \S+ was launched \[.*(Spawn|Resume) architect of .* at generation ([2-9]|[1-9][0-9]+) with boot token .*\] and admitted .*, want one spawn after one admission by the daemon)
+diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
+index fcaab0fa84ef..60d1ffb3ab04 100644
+--- a/packages/daemon/internal/admit/admit.go
++++ b/packages/daemon/internal/admit/admit.go
+@@ -3050,7 +3050,7 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
+ 				}
+ 				opened = opened || facts.MembersEnter(issue.Tree)
+ 			case record.LineFirstPhase:
+-				if issue.Key != issue.Tree && (issue.Status == "todo" || statusAlreadyMoved) && (takes || candidate.Holds) {
++				if issue.Key != issue.Tree && (takes || candidate.Holds) {
+ 					issue.Status = "in_progress"
+ 					if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
+ 						return admitted, released, fmt.Errorf("record admitted child %s: %w", issue.Key, err)
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index 2efa0df986d8..88c12dd8d129 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -4575,6 +4575,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
+ 			}
+ 			readmission := readmissionOf(payload)
+ 			releasedHold = !current.Readmissions.Took(readmission) && machine.Claim().Readmissions.Took(readmission)
++		case supervise.StateReady, supervise.StateIdle:
++			if childArchitectFirstStart(issue, payload) && !payload.RuleResume {
++				if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token, Start: work}); err != nil {
++					brought = fmt.Errorf("start claim %s: %w", token, err)
++				}
++			}
+ 		case supervise.StateFailed, supervise.StateExhausted:
+ 			if payload.RuleResume {
+ 				r.log.Info("outbox boot rule-resume finished: its claim spent the launch budget", "row", row.ID, "issue", issue.Key, "role", payload.Role)
+diff --git a/packages/daemon/internal/supervise/table.go b/packages/daemon/internal/supervise/table.go
+index c8fd27c156e6..cb799420bae0 100644
+--- a/packages/daemon/internal/supervise/table.go
++++ b/packages/daemon/internal/supervise/table.go
+@@ -854,8 +854,8 @@ func fillTable(t *builder) {
+ 	t.ignore(onPodUpdateSignalled, "a claim with no registered agent cannot have signalled", StateLaunching, StateShimConnected)
+ 	t.ignore(onPodUpdateSignalled, "the claim failed; the process that would have signalled is gone", StateFailed)
+ 
+-	t.row(onSpawn, "launch, resuming the session the claim records unless the start is another agent's", spawn, []ClaimState{StateLaunching, StateFailed, StateQueued}, StateQueued)
+-	t.ignore(onSpawn, "the claim is already launched", live...)
++	t.row(onSpawn, "launch, resuming the session the claim records unless the start is another agent's", spawn, []ClaimState{StateLaunching, StateFailed, StateQueued}, StateQueued, StateReady, StateIdle)
++	t.ignore(onSpawn, "the claim is already launched", StateLaunching, StateShimConnected, StateRegistered, StateWorking)
+ 	t.ignore(onSpawn, failedClaim, StateFailed)
+ 
+ 	t.row(onRegister, "the agent registered", register, []ClaimState{StateRegistered, StateLaunching, StateFailed, StateQueued}, booting...)

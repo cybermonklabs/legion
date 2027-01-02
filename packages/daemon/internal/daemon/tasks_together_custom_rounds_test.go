@@ -348,10 +348,21 @@ Review E.
 	}
 	holder := takeAttestationTask(r, client, "h", claim.RoleReviewer, "", 0)
 	e := takeAttestationTask(r, client, "e", claim.RoleImplementer, base, 0)
+	launchedBeforeE, _ := r.podLaunches()
 	resultE := e.submit(t, client, report.Facts{Summary: "Implemented E.", Commit: headE, Body: "{}"})
 	e.worker.endTurn()
 	roles := map[string]claim.Role{"c1": claim.RoleTester, "c2": claim.RoleReviewer}
 	key := holder.worker.token
+	var turnOfH time.Time
+	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "the daemon to record H's open turn on key k", func() bool {
+		held, found, err := r.st.ReadClaim(t.Context(), key)
+		if err != nil || !found {
+			t.Fatalf("read key k's claim %s: found %v, %v", key, found, err)
+		}
+		var open bool
+		turnOfH, open = held.OpenTurn()
+		return open
+	})
 	attach := func() bool {
 		if held := r.claims[key]; lastLaunch(t, r.rt, key).BootToken != held.bootToken && !r.ended[key] {
 			r.ended[key] = true
@@ -372,19 +383,74 @@ Review E.
 		}
 		return slices.ContainsFunc(queued, func(p shimwire.Prompt) bool { return strings.HasPrefix(p.Message, "Work on task ") })
 	}
-	if started := testwait.Holds(1500*time.Millisecond, 100*time.Millisecond, func() bool {
+	startsOfE := func(snapshot dispatch.WorkflowSnapshot, onlyBeside bool) string {
+		var seen []string
+		launches, _ := r.podLaunches()
+		for _, l := range launches[len(launchedBeforeE):] {
+			if !onlyBeside || l.claim != key {
+				seen = append(seen, fmt.Sprintf("the pod launch %s %s", l.method, l.claim))
+			}
+		}
+		for _, slot := range snapshot.Tasks {
+			if slot.ID != "c1" && slot.ID != "c2" || slot.Attempt == "" {
+				continue
+			}
+			saved, found, err := r.st.LatestTaskLaunch(t.Context(), r.key, slot.Key, slot.Attempt)
+			if err != nil {
+				t.Fatalf("read the daemon's launch of %s: %v", slot.ID, err)
+			}
+			if found && saved.Claim != key {
+				seen = append(seen, fmt.Sprintf("launch %d of %s on claim %s", saved.Launch, slot.ID, saved.Claim))
+			}
+			if !onlyBeside && confirmed(snapshot, slot.ID) {
+				seen = append(seen, "a confirmed launch of "+slot.ID)
+			}
+		}
+		return strings.Join(seen, "; ")
+	}
+	failWhileHHolds := func(started string) {
+		t.Fatalf("a check of E started on key k while H still held it: %s; c1 %+v, c2 %+v", started, taskAttempts(view(), "c1"), taskAttempts(view(), "c2"))
+	}
+	var started string
+	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "Dispatch to open both checks of E", func() bool {
 		attach()
 		snapshot := view()
-		return confirmed(snapshot, "c1") || confirmed(snapshot, "c2")
-	}); started {
-		t.Fatalf("a check of E started on key k while H still held it: c1 %+v, c2 %+v", taskAttempts(view(), "c1"), taskAttempts(view(), "c2"))
+		started = startsOfE(snapshot, false)
+		return started != "" || len(taskAttempts(snapshot, "c1")) != 0 && len(taskAttempts(snapshot, "c2")) != 0
+	})
+	if started == "" {
+		testwait.Holds(1500*time.Millisecond, 100*time.Millisecond, func() bool {
+			attach()
+			started = startsOfE(view(), false)
+			return started != ""
+		})
+	}
+	if started != "" {
+		failWhileHHolds(started)
 	}
 	holder.submit(t, client, report.Facts{Summary: "The setup is sound.", Verdict: "pass", Body: "{}"})
 	holder.worker.endTurn()
+	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "the daemon to record the end of H's turn on key k", func() bool {
+		attach()
+		started = startsOfE(view(), true)
+		held, _, err := r.st.ReadClaim(t.Context(), key)
+		if err != nil {
+			t.Fatalf("read key k's claim %s: %v", key, err)
+		}
+		turn, open := held.OpenTurn()
+		holds := open && turn.Equal(turnOfH)
+		if started != "" && holds {
+			failWhileHHolds(started)
+		}
+		return !holds
+	})
 	var first, second string
 	testwait.WithinPolling(t, 20*time.Second, testwait.Poll, "one check of E to start after H ended", func() bool {
 		prompted := attach()
 		snapshot := view()
+		if beside := startsOfE(snapshot, true); beside != "" {
+			t.Fatalf("a check of E started beside key k's claim %s after H ended: %s", key, beside)
+		}
 		switch {
 		case confirmed(snapshot, "c1"):
 			first, second = "c1", "c2"
