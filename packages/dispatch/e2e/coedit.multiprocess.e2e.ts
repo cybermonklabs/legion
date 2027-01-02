@@ -11,6 +11,7 @@ import {
   typeAtEnd,
 } from "./editor";
 import { type DispatchProcess, processPinCookie } from "./harness-processes";
+import { startProcess } from "./process-control";
 import type { ProxiedSocket } from "./round-robin-proxy";
 import { type Browser, type BrowserContext, expect, type Page, test } from "./test";
 import { signIn } from "./users";
@@ -18,6 +19,8 @@ import { signIn } from "./users";
 const liveWithin = 1000;
 
 const samplingInterval = 100;
+
+const productionSettleDelayMs = 2_000;
 
 const spec = "Use SQLite for the cache.\n\nEnd of spec.\n";
 
@@ -110,9 +113,12 @@ async function watchConnection(page: Page): Promise<{ stop(): Promise<Connection
   };
 }
 
+// SLOW(>=2s): both servers started with production's pause before a version, two browsers.
 test("two people on two processes see each other's typing and cursor within a second, on one socket each that stays connected", async ({
   browser,
 }) => {
+  await startProcess("a", { settleDelayMs: productionSettleDelayMs });
+  await startProcess("b", { settleDelayMs: productionSettleDelayMs });
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", spec, title: "Cache decision" });
   const alice = await pinnedUser(browser, "alice", "a");

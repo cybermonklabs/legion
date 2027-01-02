@@ -77,6 +77,9 @@ func (data Loaded) inRankOrder(keys []string) []string {
 	return ordered
 }
 
+// SortKey is the Admission.SortKey of key, which is one of the issues that data was loaded for.
+func (data Loaded) SortKey(key string) string { return data.admission(key).SortKey() }
+
 func (data Loaded) admission(key string) Admission {
 	return Admission{Ranked: data.ranked[key], Standing: data.standing[key]}
 }
