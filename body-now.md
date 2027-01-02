@@ -1,0 +1,109 @@
+**Outcome:** each thing in Dispatch has one name on its screens, in the help and the output of `dispatch`, in the server's refusals, in the skills, in the role prompts and on the docs site.
+
+**Why:** "Needs you", "Blocked on you" and "Waiting on me" were three names for one thing, and "Needs you" itself meant three things. A link between two issues had five names, and "priority" meant both P0 to P3 and a goal of the company. Somebody new had to learn which names are the same (INFRA-10508).
+
+**Change:**
+- **Your turn:** a group or a list of what is your turn is "Waiting on you". A count of the asks in it is "Asks waiting on you". Asks that can wait on anyone are "Open asks".
+- **Between issues and in a spec:** an issue "needs" another and is "needed by" it. What a spec says must be true is a "statement", on the label of its block too. The `- [ ]` lines of a document are a "checklist", P0 to P3 is the "priority level", and a question put to a person is an "ask". No command, flag, field of `--json`, address, code or stored value changed, and the block in a document is still `:::requirement`.
+- **The server's refusals** say the same words. Their codes did not change. The refusal that `dispatch ask` gives for a repeated ask, new since #17374, says "ask" too.
+- **Small repairs:** "All versions" starts at the left edge of the menu Version and the arrow keys reach it. On a phone, "Download" names its version. "No priority level" wraps on a narrow screen with large letters, where it pushed the page wider than the screen. A card of the Board says "1 open ask", not "1 open asks". A done issue with a long key still shows its checklist count at 1440 px, where the longer word pushed it out.
+- **The docs page Documents** has five corrections. Two are steps of the repair of a broken document, where a person could lose text. The picture of the Inbox on the broker's walkthrough is new, and `docs/site/media/broker/rig.sh`, which takes those pictures, starts again.
+
+**Proven by:** a seeded Dispatch of this branch, where three readers who did not write the change looked for an old word, and a program listed every line of 61 addresses at two widths that holds one. One read its pages at 1440 px and most of them at 390 px, one read the help of all 74 commands and 26 outputs (both at `c96e072949ac`), and one read what the joins of `main` added (at `d7398a330416`). I read the shared Filter panel of the Board and the List myself, at `a8282bc550a1` and both widths. What they found is fixed here, except in the places that **Verification** names. An agent wrote a spec with one statement and its check from the changed skill alone, and `dispatch spec-form` found no fault in it.
+
+**Lands with it:** sjawhar/proof-sdk#5 at `aebfeaff24f4`, one line: the name of a checkbox in a document. `packages/proof-editor` pins that commit, and the pull request is merged after the review.
+
+**Not proven:**
+
+- Four videos of the docs site still show old words. A pull request of their own replaces them: #22092.
+- On the docs page Documents, one correction says that the saved file keeps a short table row as it was. That is read from `artifact_versions.go` and `pmdoc/table.go`, and my trial shows only the padded row on the page.
+
+## Verification
+
+Old words stay in three places on purpose: today's issue page, which INFRA-1196 replaces; the conversation tree, which #21079 changes; and the words for follow and subscribe, which INFRA-10505 changes. An agent with no title still shows its identifier, `session:…`. An address such as `?section=needs-you` stays too, because links to it exist. The pages about Legion keep "waiting line", because `legion state` prints that name and its JSON holds it as `waitingLine`.
+
+A long key such as `WAREHOUSE-10498` in the Issues list, which this issue also asked for, stays on one line since #21711.
+
+In the editor's Insert menu the block is now "Checklist", so `/check` finds it and `/task` does not.
+
+This is new to read since `ef28347cfafe`:
+
+- **The join at e63bc97123e4** (the shared badge buttons, #21647, and the divided Agents page): `components/design-controls.tsx`, `components/list/priority.tsx`, `features/issue/badge-select.ts`, `features/agents/AgentsPage.tsx`, `AgentRow.tsx`, `ui/AskCountPill.tsx` and `packages/design/src/ui/PickerTrigger.tsx`. Solved by hand: they have `main`'s form and our words. The button in `PickerTrigger.tsx` can grow in height, so that "No priority level" still wraps on a narrow screen with large letters.
+- **The join at b558856c552a** (#21168, #21874 and the links that open a row of the conversation): solved by hand in `conversation.ts` of the command, `for-agents.md` and `issues-and-projects.md`.
+- **The join at 8da8ba15a22f** (the card that leads with its answer, #21536): no conflict, and no old word in its text.
+- **The join at b06f1d51fd79** (the Inbox's Labels filter, #21818): solved by hand in `inbox-and-asks.md`, `inbox/grouping.ts`, `agents/AgentRow.tsx`, `agents/agent-groups.ts` and `agent-view/use-session-switch.ts`. They have `main`'s form and our words.
+- **The join at `c49cd642ce7a`** (the shared list pane, #21424, and the role prompts with the word `task_by_command`, #20648): solved by hand in `architect.md`, `controller.md`, `agents.md` of the docs, `agent-view/AgentConversationPage.tsx` with its test, `agent-view/send-status.ts`, `issue-threads/ThreadsTab.tsx`, `dispatch-execute.ts` and `document-targets.ts` of `packages/envoy-client`, and the imports of `Inbox.tsx`, `CommentsTab.tsx`, `PlanTab.tsx`, `board-model.ts` and `requirement-slots.test.ts`. They have `main`'s form and our words. In `list-pane/useListKeys.ts` the key's label says "Pick an option of the open ask". `e2e/inbox-filter-view.e2e.ts` opens the filter by its new name. The fixture `my-answers-head-v2.json` got the field `labels`, which #22032 added to the answer and left out of the fixture. The recorded answer in `dispatch-v2.test.ts` of `packages/pi-legion` lacked the same field and has it now.
+- **The join at `fcb281e9559d`** (the card header's shared priority list, #21998): solved by hand in `CardHeader.tsx` of `packages/design` and in its browser test. They have `main`'s form and our words, so the list on a card says "Search priority levels" and "No priority level matches that." The comparison pictures that both sides had changed are taken again.
+- **The join at `1615465ca05f`** (the shared line of a failed read, #21366): no conflict. Three of its new tests looked for the old words, in `DocumentList.test.tsx`, `failed-read-retry.e2e.ts` and `agent-view-history.e2e.ts`. They look for the new ones now.
+- **The join at `d18753870036`** (the issue's timeline, #22343, and the sign-in and message pages in files of their own): solved by hand in `issues-and-projects.md`, `web/src/app.tsx`, `inbox/head-more.tsx`, `issue-page/page-words.ts` and `plan-filter/PlanFilterBody.test.tsx`. They have `main`'s form and our words. The timeline says the same words as the rest now: a task "needs" another, a milestone is "waiting on you", and its questions are "Asks".
+- **The join at `a1cba3df4b16`** (the Inbox divided into six more files, #22279, and the rule for a second approval, #22451): solved by hand in `architect.md`, `architect-child.md`, `approved-specs.md` and the imports of `Inbox.tsx`. They have `main`'s form and our words, so a person approves a spec again "only when the wording of a statement changes".
+- **The later joins of `main`**, up to `6b8ce1623e3a`: solved by hand in `merge-bot-shadow.ts` and `NodeRow.tsx` (imports alone) and in `issues/nodes/node_state.go`. #22024 moved that file's functions to a package of their own, and our words in its refusals moved with them. `gen-go.ts` wrote `dispatch_tool_dispatch_api_generated.go` again. Three pictures of the Inbox are taken again, because `main` gave the row under the mouse a grey ground (#21724). Each differs from `main`'s by our words alone.
+- **The timeline's browser test** (shard 1076) did not start on `main`: #22343 added its file of plans with no entry in `e2e/browser-reads.bzl`. The entry is here, because this change edits the words that the test reads.
+- **Text that an older release saved:** two programs find their own text by its words, and this change had changed those words. Without the repair, a resumed session of the Claude Code plugin printed a message that it had taken already, and an architect's notice held its guidance two times. Both find the older words too now, `sessionAnswersList` in `session-answers.ts` and `WithOwnerAcceptanceGuidance` in `effects_tasks.go`, and a test holds the older sentence of each.
+- **The review of an outside reader and of the tester:** the broker's judge reads the part `Statements` of a spec, the sentence of a declined ask speaks of the ask, and the daemon's tasks, the command's results, two helps and the docs site lost their last old words.
+- **The label of a statement in a document:** it was still "Requirement", under the heading "Statements". It is "Statement" now in the editor, in the Inbox, in a comment and in a preview, from one line of `typed-block-drawing.ts`.
+- **Three lines that said something false or old:** the empty list of Threads under "Waiting on you" says "No unread reply is waiting on you.", since it holds unread replies alone. The link above a document counts "2 open asks", where it said "2 open decisions". The list of credential requests says "No agent named."
+- **A decision that a person kept** says "Agreed" where no name follows, in Spec and in Details, where it ended with "Agreed by". Where a name follows, it is "Agreed by alice" as before.
+- **Why a delivery failed:** the pages and `dispatch read` say "no live agent …" and "no agent confirmed in time that it read it". The stored causes keep their text, because the servers compare it. `deliveryCauseText` of `packages/contracts` makes the exchange in one place, and `--json` shows the stored text. An issue's thread and a row of Conversation drew the stored cause as it was. They say the same words now, and `ThreadRecord.test.tsx` holds it.
+- **Who acted for a person:** an answer that an agent gave for a person says "alice, acting through agent …" in the Inbox, in Search, in the activity list and in the command. It said "session". The identifier is the same and still fits `--session`. `session-answers.ts` compares a saved list with a new one, so it reads the older line of a list that an older release saved as the new one. `session-answers-takes.test.ts` holds it: it fails without the repair.
+- **Two notes in the server's guides,** which move here from #21927: when a statement that takes an array of keys needs its plan measured (`packages/envoy/AGENTS.md`), and how to lay out an answer type that replaces a JSON field of an embedded model (`packages/envoy/cmd/dispatch/AGENTS.md`).
+
+**Passed on this head, in the pod:** the web app's types, the format of `NodeRow.tsx`, and the generators, which change no file. The other files edited since `f91ba5ddd16b` had their format checked at the commit that edited them. At `596578d40720`, where the sources are the same but for `main`'s own changes: 2,148 web tests of the Inbox, the agent's page and the activity list, 200 of the command, 11 of the names, and the tests of the role prompts.
+
+**Passed on the heads before it, on the remote route.** This head holds each commit of the table, except the two throwaway merges named below it. What ran again is what the next join or repair reaches.
+
+|Commit|What ran|Result|
+|---|---|---|
+|`f91ba5ddd16b`|251 web, command, contract, docs, type and lint targets|250 passed. `//packages/pi-legion:bun_test` failed and is repaired|
+|`f91ba5ddd16b`|22 browser shards|20 passed. Shards 1010 and 2004 passed in the next run|
+|`f91ba5ddd16b`|73 Go targets|68 passed. The five others are below|
+|`8e33e5c32b1a`|32 browser and design shards|All passed|
+|`9104f5397d5e`|The picture comparison `//packages/dispatch:e2e_visual`, with 26 new pictures|Passed. Each new picture differs from the old one by the words alone|
+|`9104f5397d5e`|`artifacts_test_shard_2`, `asks_test_shard_1` and `asks_test_shard_2`|Passed. They had run out of time beside other tests|
+|`c75e58a1f19d`|34 browser shards: what the last two joins and the last repair reach|33 passed. Shard 1076, the timeline, did not start, because its file of plans was missing. It is the next row|
+|`c75e58a1f19d`|The two checks of the API documents, `merge-bot-check_test` and `dispatch_issue_rls_previous_test`|All four passed|
+|`956e065f315e`|Shard 1076, the timeline|Passed|
+|`b5e78fb19fcf`|The picture comparison, after `main` changed the row under the mouse (#21724)|26 of 28 passed. The other two are the Inbox, whose three pictures this head takes from that run|
+|`d0945b9d4855`|`graph_test`, which reads the refusals of `node_state.go` at their new place|Passed|
+|`d0945b9d4855`|The picture comparison again, with the three new pictures|Passed|
+|`f43f2ab57415`|In the pod: the generators, which change no file, the three type checks of the web app and the tests of `NodeRow.tsx`|73 tests passed, the types are clean|
+
+`c75e58a1f19d` is a throwaway merge of our `596578d40720` with #22486. `main` had two migrations with one version from 05:14Z to 05:45Z, so no Dispatch server of it started, and #22486 repaired that. `b5e78fb19fcf` is the same kind of merge with `32c49440a90c`. Between `596578d40720` and this head, our own edits are the three pictures of the Inbox, the two guide notes, the generated file, the entry of the timeline's plans, one line of a test's layout and the three files solved by hand. The rest is `main`'s, and `ci` tests it here.
+
+**Whole suites:** all 256 shards of `//packages/dispatch:e2e_full` and the whole list of web, command, contracts, prompt, docs and Go targets ran on the head before these joins; after each join the targets that it changed ran again.
+
+**Red tests.** At `f91ba5ddd16b`, `ci` failed in six targets:
+- `check_biome_tree_daemon`, `_dispatch_server`, `_envoy` and `_rest`: this change had added one line to `biome.json`, which makes `ci` check the whole tree, and `main`'s own tree has format errors. The line is gone, so `ci` checks the changed files alone.
+- `dispatch_issue_rls_previous_test`: not from this change. It failed the same way on another branch (run 53248761895), and #22390 repaired it on `main` at 05:07Z.
+- `smoke_role_takeover_handbacks`: "client did not re-register within 20s" in `ci`. It passed on the remote route at `8e33e5c32b1a`, and when the tester ran it once more at `f91ba5ddd16b`.
+
+The two other Go targets of `f91ba5ddd16b`:
+- `dispatch_twobuild_previous_test` ran out of time in seven shards of a busy run ("context deadline exceeded"). It passed at `8e33e5c32b1a`.
+- `//scripts:composed_workflows_test`: it failed at `8e33e5c32b1a` in `TestTaskWorkflowImportContinuesAnIdleImplementerLive`, which reached its own time limit beside another test on one runner. It passed at `c75e58a1f19d` with a runner to itself.
+
+- **Left to CI at this head:** `bun_test_controller_p0_t36`, `_t38` and `_texts`, `bun_test_judge_docker`, `bun_test_judge_fallback`, `bun_test_launch_network` and `bun_test_visible_world` of `packages/pi-legion`. They need user namespaces, which neither the pod nor the remote route gives.
+
+The design rules and the format ran in the pod, and the Bazel targets on the remote route.
+
+## Contract change census
+
+What changed for a reader is the text of an answer. The list of each old and new line, for the Go command of INFRA-3469, is the artifact [changed-output.md](dispatch://INFRA-10508/artifact/changed-output-md).
+
+| What | Who writes it | Who reads it | What each reader needs |
+| --- | --- | --- | --- |
+| The text of `dispatch read`, `issues`, `inbox`, `open-asks`, `requirement`, `check`, `issue blocker` and the others in the list | `packages/envoy-client/src/dispatch-commands` | `packages/dispatch/e2e/acceptance/create-document.sh` read `Documents:` | It reads `Artifacts:` now |
+| The same | the same | `superfans/scanners/slotwait.py` in `theorem-labs/agent-infra` reads `Key:` and `Status:`; `packages/bet-eval` in `theorem-labs/proof-evals` reads `Assignee:` | Nothing: these lines did not change |
+| The same | the same | `skills/morning/SKILL.md` in `theorem-labs/aengus-claude-config` tells an agent that `dispatch inbox` prints "Needs you N" | Its owner can write "Asks waiting on you N". Until then the agent finds the line by its count |
+| The messages of refusals | `packages/envoy/internal/dispatch` | The pages and `dispatch` print them. Each program that acts on a refusal reads its `code` | Nothing |
+| The heading `## Statements` of a spec, `## Requirements` before | `skills/dispatch-writing-specs/SKILL.md` | `packages/envoy/internal/cipher/judge/spec.go`, which gives the judge of a secret request the Summary and this part | It takes both names |
+| The name `proof-sdk-upstream` | sjawhar/proof-sdk#5, one line: the label of a checkbox | `packages/proof-editor` | The raised pin is in this pull request |
+| The briefs that an older daemon saved with the old sentence of a spec view | `packages/daemon/internal/workflow` | `legacyViewSentence` in the same package | It still finds the old sentence, so a saved brief gets its new input commits |
+| The notice of an acceptance that an older daemon saved | the same | `WithOwnerAcceptanceGuidance` in the same package | It puts today's guidance in place of the older one |
+| The list of what people wrote to a session, in the file that an older plugin left | `packages/envoy-client/src/session-answers.ts` | `recoverSessionAnswersSnapshot` there, and `hooks/session-hook.ts` of `packages/claude-envoy` | They take the older first line too, and print today's |
+
+Searches: `rg` over this repository for each old line of the list, and GitHub code search over `cybermonklabs`, `theorem-labs` and `sjawhar` for "Needs you", "Waiting on human", "marks no requirements", `dispatch inbox`, `dispatch open-asks`, and `blocked_by` beside `dispatch read`.
+
+**Rollout:** no order. The command prints its own words, whichever server answers. An older command against the new server prints the new messages of refusals. The broker reads the part `Statements` of a new spec when it judges a request for a secret, and the older name `Requirements` too. A broker older than this change reads only the Summary of a spec in the new outline, so it can refuse a secret that a statement allows until it is deployed.
+
+Checks: `dispatch results --issue INFRA-10508` at f43f2ab57415eb4872f73c0e868519b10805e119
+
