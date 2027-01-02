@@ -463,6 +463,7 @@ function describe(
     case "check_in.reminded":
     case "step.recorded":
     case "plan.recorded":
+    case "milestone.recorded":
       return `recorded event ${event.type}`;
   }
 }

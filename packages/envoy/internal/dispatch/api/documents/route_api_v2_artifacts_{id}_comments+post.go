@@ -29,8 +29,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:      core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
 		Delegation: routing.DelegationDocumentComment,
 		Scope:      routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
-		IDs:         documentkit.V2DocumentIDs(),
-		Refusals:    conversationkit.CommentWriteRefusals(core.ProjectDocumentRefusals(core.AnchorDocumentMissingRefusal, core.AnchorBlockChangedRefusal)...),
-		RefusalForm: routing.RefusalProblem,
+		IDs:      documentkit.V2DocumentIDs(),
+		Refusals: conversationkit.CommentWriteRefusals(core.ProjectDocumentRefusals(core.AnchorDocumentMissingRefusal, core.AnchorBlockChangedRefusal)...),
 	}
 })

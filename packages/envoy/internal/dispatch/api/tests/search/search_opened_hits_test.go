@@ -351,10 +351,7 @@ func TestAnOpenedHitSentAtBothItsAddressesIsStoredOnce(t *testing.T) {
 			t.Errorf("the hit %s, first at the internal address: %t, answered %d %s (replayed: %t), want 201", hit.id, hit.firstInternal, first.Code, first.Body.String(), apitest.Replayed(first))
 		}
 		for _, internal := range []bool{hit.firstInternal, !hit.firstInternal} {
-			if repeat := opens(hit.token, internal, hit.id, key); repeat.Code != http.StatusCreated || !apitest.Replayed(repeat) || repeat.Body.String() != first.Body.String() {
-				t.Errorf("the hit %s again, at the internal address: %t, answered %d %s (replayed: %t), want the first answer: %s",
-					hit.id, internal, repeat.Code, repeat.Body.String(), apitest.Replayed(repeat), first.Body.String())
-			}
+			apitest.RequireAnswerAgain(t, fmt.Sprintf("the hit %s again, at the internal address: %t,", hit.id, internal), first, opens(hit.token, internal, hit.id, key))
 		}
 	}
 	requireOpenedHits(t, rig.Database, "two hits, each sent at both addresses", search,

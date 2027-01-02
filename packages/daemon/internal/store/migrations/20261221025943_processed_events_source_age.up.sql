@@ -2,7 +2,7 @@
 -- keys reads.
 --
 -- Before each publish attempt of an architect's notice the outbox deletes the keys of the source
--- outbox-notice-published kept longer than 72 hours (store.KeepPublishedNoticeKey). Over
+-- outbox-notice-published kept longer than 7 days (store.PublishedNoticeKeyRetention). Over
 -- processed_events_source_age that delete is a range scan of the keys past the retention alone; over
 -- the primary key, (source, event_id), it reads every key kept under the source.
 -- The create index blocks writes to processed_events while it builds, in this migration's

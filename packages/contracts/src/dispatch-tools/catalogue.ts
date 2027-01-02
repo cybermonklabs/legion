@@ -30,6 +30,7 @@ import { dispatch_issues } from "./dispatch_issues";
 import { dispatch_limits } from "./dispatch_limits";
 import { dispatch_merge_bot_shadow } from "./dispatch_merge_bot_shadow";
 import { dispatch_merge_bot_staging } from "./dispatch_merge_bot_staging";
+import { dispatch_milestone } from "./dispatch_milestone";
 import { dispatch_next_issue } from "./dispatch_next_issue";
 import { dispatch_open_asks } from "./dispatch_open_asks";
 import { dispatch_parent_approve } from "./dispatch_parent_approve";
@@ -115,6 +116,7 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(
       dispatch_deploys(),
       dispatch_merge_bot_shadow(),
       dispatch_merge_bot_staging(),
+      dispatch_milestone(),
       dispatch_results(),
       dispatch_artifact(),
       dispatch_artifact_delete(),

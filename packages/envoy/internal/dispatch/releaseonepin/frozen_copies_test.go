@@ -22,7 +22,7 @@ const (
 	pinsFile         = "packages/envoy/scripts/dispatch-build-pins.txt"
 	pinName          = "RELEASE_ONE_BASE_COMMIT"
 	baseSchemaFile   = "packages/envoy/internal/contracts/dispatch_frame_generated.go"
-	frozenSchemaFile = "packages/contracts/fixtures/base-dispatch-frame-schema.json"
+	frozenSchemaFile = "packages/contracts/fixtures/base-dispatch-frame-schema.json.txt"
 	baseReaderFile   = "packages/envoy/internal/contracts/dispatch_frame.go"
 	basePackages     = "packages/envoy/internal/dispatch/"
 	baseSendersFile  = basePackages + "model/posts_model.go"

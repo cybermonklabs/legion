@@ -327,6 +327,55 @@ test("the issue read answers the page's query from the world's state, and Close 
   expect(await report(running)).toEqual({ checked: 6, offContract: [], unanswered: [] });
 });
 
+test("the stock issue read serves the count-free query without the document and version projections", async () => {
+  const { running } = shell();
+  const path = "/api/v1/issues/CORE-12";
+  const read = await call(running, "GET", `${path}?referenced_by_count=none`);
+
+  expect(read.status).toBe(200);
+  expect(read.body).toMatchObject({
+    key: "CORE-12",
+    primary_artifact_id: "019a2c01-0000-7000-8000-00000000d012",
+    referenced_by_count: null,
+    artifacts: [
+      {
+        id: "019a2c01-0000-7000-8000-00000000d012",
+        versions: [{ number: 1 }],
+      },
+    ],
+  });
+  expect(read.body).not.toHaveProperty("artifact_count");
+  const issue = read.body as Result<"/api/v1/issues/{key}", "get">;
+  expect(issue.artifacts?.[0]).not.toHaveProperty("version_count");
+  expect(await report(running)).toEqual({ checked: 1, offContract: [], unanswered: [] });
+});
+
+test("the count-free issue read reports missing fixtures and unsupported queries", async () => {
+  const { running } = shell();
+  const requests = [
+    ["/api/v1/issues/CORE-999999?referenced_by_count=none", "issue absent from the fixture"],
+    [
+      "/api/v1/issues/CORE-12?referenced_by_count=none&artifacts=documents",
+      "expected referenced_by_count=none alone or with artifacts=documents and versions=latest",
+    ],
+    [
+      "/api/v1/issues/CORE-12?referenced_by_count=none&unsupported=1",
+      "unmodelled query: unsupported",
+    ],
+  ] as const;
+  for (const [path, reason] of requests) {
+    expect(await call(running, "GET", path)).toEqual({
+      body: { code: "FAKE_UNANSWERED", error: `GET ${path}: ${reason}` },
+      status: 501,
+    });
+  }
+  expect(await report(running)).toEqual({
+    checked: 0,
+    offContract: [],
+    unanswered: requests.map(([path, reason]) => `GET ${path}: ${reason}`),
+  });
+});
+
 test("the status write is refused as Dispatch refuses a blank status and one outside the lifecycle, and leaves other fields unmodelled", async () => {
   const { running } = shell();
 
@@ -354,7 +403,7 @@ test("the status write is refused as Dispatch refuses a blank status and one out
     unanswered: [
       "PATCH /api/v1/issues/CORE-12: unmodelled issue field: title",
       "PATCH /api/v1/issues/CORE-12: expected status as a string",
-      "GET /api/v1/issues/CORE-12: expected artifacts=documents, versions=latest and referenced_by_count=none",
+      "GET /api/v1/issues/CORE-12: expected referenced_by_count=none alone or with artifacts=documents and versions=latest",
     ],
   });
 });
