@@ -9,6 +9,7 @@ go_library(
         "document_lookup.go",
         "issue_read.go",
         "issue_write.go",
+        "milestone.go",
         "patch.go",
         "state.go",
     ],

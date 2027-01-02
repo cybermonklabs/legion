@@ -11,4 +11,5 @@ func Add(r dispatchcli.Registrar) {
 	addIssueCreate(r, issue)
 	addIssueClaim(r, issue)
 	addIssueRelease(r, issue)
+	addMilestone(r)
 }
