@@ -19,6 +19,7 @@ import {
 } from "./engine-piece.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "./lib-headless.js";
 import { LAST, type Part, type PartReading, readPart } from "./part-reading.js";
+import { withoutUnwrittenMarks } from "./read-back.js";
 import { ServerWriting } from "./server-writing.js";
 import { withNamedBlocks } from "./written-blocks.js";
 
@@ -164,7 +165,8 @@ export class EngineHost {
     if (blocks.length === 0) {
       return { markdown: "", lines: [], content: [], open: false, same: true };
     }
-    const doc = this.#docOf(blocks);
+    const plain = blocks.map(withoutUnwrittenMarks);
+    const doc = this.#docOf(plain);
     const write = () => {
       const written = this.write(doc);
       step("write");
@@ -174,8 +176,8 @@ export class EngineHost {
       const back = this.#readPart({ ...part, markdown });
       const same =
         !back.open &&
-        back.blocks.length === blocks.length &&
-        blocks.every((block, index) => sameTree(block, back.blocks[index] as ProseMirrorNode));
+        back.blocks.length === plain.length &&
+        plain.every((block, index) => sameTree(block, back.blocks[index] as ProseMirrorNode));
       step("read back");
       return same;
     };
@@ -274,14 +276,15 @@ export class EngineHost {
     const doc = this.#docOf([documentFromJSON(this.#engine.schema, given.block)]);
     step("take");
     const changes = this.#inserted(doc, given);
+    const plain = withoutUnwrittenMarks(doc);
     step("read");
     const cuts = given.uncut
       ? undefined
-      : cutsOf(changes, (change) => pieceOfEdit(markdown, doc, change));
+      : cutsOf(changes, (change) => pieceOfEdit(markdown, plain, change));
     step("cut");
     if (cuts !== undefined) {
       const paragraphs = cuts.map(({ piece, changes: own }) => {
-        const { content } = piece.textblock;
+        const { content } = doc.resolve(piece.start).parent;
         let edited = Fragment.empty;
         let at = piece.inner.from;
         for (const change of own) {
@@ -292,10 +295,11 @@ export class EngineHost {
         }
         return this.#cut(piece, edited.append(content.cut(at, piece.inner.to)));
       });
-      const texts = this.#writtenLines(paragraphs);
+      const unmarked = paragraphs.map(withoutUnwrittenMarks);
+      const texts = this.#writtenLines(unmarked);
       step("write");
       const back = texts.length === cuts.length ? this.#paragraphs(texts, footnotes) : undefined;
-      const same = back?.every((line, index) => sameTree(paragraphs[index] as typeof line, line));
+      const same = back?.every((line, index) => sameTree(unmarked[index] as typeof line, line));
       step("read back");
       const written = same ? this.#piecesWritten(cuts, paragraphs, texts) : undefined;
       if (written !== undefined) return written;
@@ -314,7 +318,9 @@ export class EngineHost {
 
   uploadBlock(given: ChangedBlock, step: (name: string) => void): WrittenBlock {
     const { changes, footnotes, markdown } = given;
-    const doc = this.#docOf([documentFromJSON(this.#engine.schema, given.block)]);
+    const doc = this.#docOf([
+      withoutUnwrittenMarks(documentFromJSON(this.#engine.schema, given.block)),
+    ]);
     step("take");
     const textblocks = textblocksOf(doc);
     const cuts = given.uncut
@@ -364,7 +370,12 @@ export class EngineHost {
       case "read":
         return { doc: this.read(request.markdown).toJSON(), steps };
       case "write":
-        return { ...this.write(documentFromJSON(this.#engine.schema, request.doc)), steps };
+        return {
+          ...this.write(
+            withoutUnwrittenMarks(documentFromJSON(this.#engine.schema, request.doc))
+          ),
+          steps,
+        };
       case "upload":
         return { parts: request.parts.map((part) => this.upload(part, step)), steps };
       case "edit blocks":

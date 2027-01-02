@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/prose/model";
+import { Transform } from "@milkdown/prose/transform";
 import { type DocumentJSON, documentFromJSON } from "../src/document-json.js";
 import {
   type Change,
@@ -10,6 +11,7 @@ import {
 } from "../src/engine-host.js";
 import type { Range } from "../src/engine-piece.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
+import { withoutUnwrittenMarks } from "../src/read-back.js";
 import { serverBlockSchema } from "./block-schema-fixture";
 
 const ids = Array.from({ length: 64 }, (_, index) => `b-new-${index}`);
@@ -153,6 +155,29 @@ function changesIn(within: Range, count: number, pick: Pick, random: () => numbe
   });
 }
 
+const UNWRITTEN = ["proofComment", "proofSuggestion", "proofAuthored", "dispatchAsk"];
+
+function textblocksIn(doc: ProseMirrorNode): Range[] {
+  const found: Range[] = [];
+  doc.descendants((node, position) => {
+    if (node.isTextblock) found.push({ from: position + 1, to: position + 1 + node.content.size });
+  });
+  return found;
+}
+
+function withUnwrittenMark({ markdown, doc }: Stored, name: string, { from, to }: Range): Stored {
+  const mark = editor.schema.marks[name].create({ id: `${name}-${from}` });
+  return { markdown, doc: new Transform(doc).addMark(from, to, mark).doc };
+}
+
+function withBlockIds({ markdown, doc }: Stored): Stored {
+  const named = new Transform(doc);
+  doc.descendants((node, position) => {
+    if ("blockId" in node.attrs) named.setNodeAttribute(position, "blockId", `b-${position}`);
+  });
+  return { markdown, doc: named.doc };
+}
+
 function either(run: () => Written): Written | string {
   try {
     return run();
@@ -206,11 +231,7 @@ describe("a piece of a block", () => {
     const counts: [number, number, number] = [0, 0, 0];
     for (let round = 0; round < 70; round++) {
       const on = stored(blockOf(pick, mark));
-      const textblocks: { from: number; to: number }[] = [];
-      on.doc.descendants((node, position) => {
-        if (node.isTextblock)
-          textblocks.push({ from: position + 1, to: position + 1 + node.content.size });
-      });
+      const textblocks = textblocksIn(on.doc);
       for (let turn = 0; turn < 3; turn++) {
         const within = pick(textblocks);
         const edits = changesIn(within, pick([1, 1, 2, 3]), pick, random);
@@ -233,6 +254,65 @@ describe("a piece of a block", () => {
     }
     expect(counts[1]).toBeGreaterThan(100);
     expect(counts[2]).toBeGreaterThan(20);
+  });
+});
+
+describe("the marks that Markdown does not hold", () => {
+  test("change neither the text nor the pieces, and stay", () => {
+    const random = generator(8402);
+    const pick: Pick = (items) =>
+      items[Math.floor(random() * items.length)] as (typeof items)[number];
+    let marks = 0;
+    let pieces = 0;
+    for (let round = 0; round < 60; round++) {
+      const plain = stored(blockOf(pick, () => `m${++marks}`));
+      const within = pick(textblocksIn(plain.doc));
+      const edits = changesIn(within, pick([1, 1, 2]), pick, random);
+      const on = [edits[0], ...changesIn(within, 2, pick, random)].reduce(
+        (marked, { from, to }) =>
+          withUnwrittenMark(marked, pick(UNWRITTEN), { from, to: Math.min(to + 3, within.to) }),
+        plain
+      );
+      const uploads = changesIn({ from: 0, to: plain.markdown.length }, 1, pick, random);
+      for (const [op, changes] of [
+        ["edit blocks", edits],
+        ["upload blocks", uploads],
+      ] as const) {
+        const about = `${op} ${JSON.stringify(changes)} in ${plain.markdown}`;
+        const want = either(() => change(op, plain, changes));
+        const got = either(() => change(op, on, changes));
+        if (typeof want === "string" || typeof got === "string") {
+          expect({ about, got }).toEqual({ about, got: want });
+          continue;
+        }
+        const same = sameTree(withoutUnwrittenMarks(got.block), want.block);
+        expect({ about, ...got, block: same }).toEqual({ about, ...want, block: true });
+        pieces += got.pieces;
+        if (op === "upload blocks") continue;
+        const whole = change(op, on, changes, { uncut: true });
+        expect({ about, same: sameTree(got.block, whole.block) }).toEqual({ about, same: true });
+      }
+    }
+    expect(pieces).toBeGreaterThan(40);
+  });
+
+  test.each([
+    "- same words here\n- same words here",
+    "| a | b |\n| --- | --- |\n| same words here | same words here |",
+  ])("stay with the one of two equal paragraphs that holds them: %j", (markdown) => {
+    const plain = withBlockIds(stored(markdown));
+    const [first, second] = textblocksIn(plain.doc).filter(
+      ({ from, to }) => plain.doc.textBetween(from, to) === "same words here"
+    );
+    const on = withUnwrittenMark(plain, "proofComment", first);
+    for (const { from } of [first, second]) {
+      const at = { from: from + 5, to: from + 10 };
+      const { block } = change("edit blocks", on, [{ ...at, with: "letters" }]);
+      const marks = on.doc.resolve(at.from + 1).marks();
+      const letters = editor.schema.text("letters", marks);
+      const want = new Transform(on.doc).replaceWith(at.from, at.to, letters).doc.child(0);
+      expect(block.toJSON()).toEqual(want.toJSON());
+    }
   });
 });
 
