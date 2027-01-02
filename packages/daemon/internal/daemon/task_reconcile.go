@@ -5069,7 +5069,7 @@ func (w *workflowRuntime) reopenedRootCloseWaits(ctx context.Context, snapshot d
 	if readmitted == nil || readmitted.Seq <= 0 {
 		return false, nil
 	}
-	if (root.ClosedOnChecksAt == nil || !record.OnNextChange(*root)) && (verifiedClose == nil || verifiedClose.Seq >= readmitted.Seq) {
+	if (root.ClosedOnChecksAt == nil || !record.OnNextChange(*root)) && verifiedClose == nil {
 		return false, nil
 	}
 	if plan := snapshot.Plan; plan != nil && plan.Source == record.PlanSourceOwner && plan.Generation == int64(root.Generation) {
