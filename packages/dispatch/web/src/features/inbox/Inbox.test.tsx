@@ -128,6 +128,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { idlePriorityWrite } from "../issue-page/shared-controls-fixture";
 import { MarginProvider } from "../margin/margin-context";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
+import { WAITING_PLANS_NOT_LOADED } from "../refs/InboxPlansSection";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { replyRow } from "../threads/replies-fixture";
 import {
@@ -779,6 +780,35 @@ test("a command-bar plan that waits is listed above the list and counted by the 
   } finally {
     unmount();
     getPlans.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("while the command-bar plans that wait are not read, the Blocked on you control draws no number", async () => {
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
+  const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
+    dispatch_sign_in: false,
+    machine_code_page: false,
+  });
+  const realGet = api.get.bind(api) as (...args: unknown[]) => Promise<unknown>;
+  const getPlans = spyOn(api, "get").mockImplementation(((pattern: string, ...rest: unknown[]) =>
+    pattern === "/api/v2/going-conversations"
+      ? Promise.reject(new ApiError(500, { code: "INTERNAL", error: "the store did not answer" }))
+      : realGet(pattern, ...rest)) as typeof api.get);
+  const { unmount } = renderInbox();
+  try {
+    await screen.findByRole("link", { name: /Secret request.*DEMO_API_KEY/s });
+    await screen.findByText(WAITING_PLANS_NOT_LOADED);
+    expect(
+      screen.queryByRole("button", { name: /^Blocked on you: / }),
+      "a number that counts the unread plans as none"
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Blocked on you" })).toBeTruthy();
+  } finally {
+    unmount();
+    getPlans.mockRestore();
+    getCredentialCapabilities.mockRestore();
     getInbox.mockRestore();
   }
 });
