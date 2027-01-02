@@ -233,7 +233,7 @@ function standIn(
       await over.promise;
       return snapshot(state.asOf);
     }
-    if (/^\/api\/v1\/agents\/[^/]+\/answers$/.test(url.pathname)) {
+    if (/^\/api\/v2\/agents\/[^/]+\/answers$/.test(url.pathname)) {
       return Response.json(
         {
           code: "NOT_FOUND",

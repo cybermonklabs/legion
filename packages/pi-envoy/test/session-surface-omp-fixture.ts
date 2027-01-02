@@ -212,13 +212,16 @@ async function startSession(
     }
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
     if (url.pathname === "/api/v1/asks/open") return new Response("unavailable", { status: 503 });
-    const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname);
+    const answers = /^\/api\/v2\/agents\/([^/]+)\/answers$/.exec(url.pathname);
     if (answers !== null) {
       return Response.json({
         session_id: decodeURIComponent(answers[1] ?? ""),
-        since: new Date(Date.now() - 72 * 3_600_000).toISOString(),
-        total: 0,
+        from: new Date(Date.now() - 72 * 3_600_000).toISOString(),
+        to: null,
         items: [],
+        total: 0,
+        limit: 200,
+        offset: 0,
       });
     }
     const accept = url.pathname.match(/^\/api\/v1\/messages\/([^/]+)\/deliveries\/(\d+)\/accept$/);

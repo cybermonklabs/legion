@@ -24,7 +24,7 @@ export async function answersCommand(
   if (!sessionId) throw new Error("host session id is required for dispatch answers");
   const cut = reading.cut;
   const response = await dispatchClient()
-    .sessionAnswers(sessionId, { commandOutcomes: true, targetedComments: true }, cut)
+    .sessionAnswers(sessionId, { commandOutcomes: true }, cut)
     .catch((error: unknown) => {
       if (answeredByOlderBuild(error)) {
         throw new Error(
@@ -36,12 +36,12 @@ export async function answersCommand(
   if (cut !== undefined && sessionAnswersWereLeftOut(response, cut)) {
     return {
       text: `People's answers for this session were ${leftOutWords(cut.asOf)}.`,
-      details: { session: sessionId, since: response.since },
+      details: { session: sessionId, since: response.from },
     };
   }
   return {
     text: renderSessionAnswersList(response.items ?? [], readTime(cut)),
-    details: { session: sessionId, since: response.since, total: response.total },
+    details: { session: sessionId, since: response.from, total: response.total },
   };
 }
 
