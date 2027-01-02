@@ -125,7 +125,7 @@ func (c *RoleServiceClient) request(topic, message string, payload any, dedupeKe
 		return nil, err
 	}
 	envelope, err := json.Marshal(listenerwire.Envelope{
-		EventID: uuid.NewString(), Source: "agent", SourceSession: c.session,
+		EventID: uuid.NewString(), Source: "agent", SourceSession: "",
 		SourceEventID: uuid.NewString(), TraceID: uuid.NewString(),
 		Topic: topic, DedupeKey: dedupeKey, IssuedAt: time.Now().UnixMilli(),
 		PayloadSummary: rolecaller.OneLineSummary(message), Payload: string(encoded),
