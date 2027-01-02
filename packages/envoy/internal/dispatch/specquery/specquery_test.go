@@ -100,11 +100,19 @@ func (f *fixture) tuple(fromKind, fromID, kind, toKind, toID string, who model.A
 }
 
 func (f *fixture) requirementWrite(id, state string, who model.Actor) ([]graphstore.Node, []graphstore.Tuple) {
-	node := f.node(graphstore.KindRequirement, id, state, who)
+	return f.commentedWrite(graphstore.KindRequirement, id, state, who, "Writes keep their order.")
+}
+
+func (f *fixture) criterionWrite(id, state string, who model.Actor) ([]graphstore.Node, []graphstore.Tuple) {
+	return f.commentedWrite(graphstore.KindCriterion, id, state, who, "Every reader sees one order.")
+}
+
+func (f *fixture) commentedWrite(kind, id, state string, who model.Actor, words string) ([]graphstore.Node, []graphstore.Tuple) {
+	node := f.node(kind, id, state, who)
 	return []graphstore.Node{node}, []graphstore.Tuple{
-		f.tuple(graphstore.KindRequirement, id, graphstore.TupleOfIssue, graphstore.KindIssue, f.issue(1), who),
-		f.tuple(graphstore.KindRequirement, id, graphstore.TuplePartOf, graphstore.KindComment, f.source, who),
-		f.tuple(graphstore.KindRequirement, id, graphstore.AttributeText, graphstore.KindValue, "Writes keep their order.", who),
+		f.tuple(kind, id, graphstore.TupleOfIssue, graphstore.KindIssue, f.issue(1), who),
+		f.tuple(kind, id, graphstore.TuplePartOf, graphstore.KindComment, f.source, who),
+		f.tuple(kind, id, graphstore.AttributeText, graphstore.KindValue, words, who),
 	}
 }
 
@@ -316,6 +324,98 @@ func TestAProposalAdvancesTheHeadButLeavesItsDigest(t *testing.T) {
 	}
 }
 
+func TestEachWriteOfACriterionAdvancesTheHeadAndEachWriteOfASettledOneChangesItsDigest(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	requirement := f.requirement(graphstore.StateSettled, person)
+	f.check(requirement, graphstore.StateSettled, person)
+	specOnly := f.answer(f.issue(1))
+	requireHead(t, f, "a settled requirement and its check", 2, specOnly)
+	first := uuid.NewString()
+	if err := f.write(f.criterionWrite(first, graphstore.StateSettled, person)); err != nil {
+		t.Fatalf("a person's settled criterion: %v", err)
+	}
+	query := f.query(f.issue(1))
+	if len(query.Requirements) != 1 || len(query.Checks) != 1 || len(query.Criteria) != 1 || query.Criteria[0].ID != first ||
+		query.Criteria[0].Supertag != graphstore.KindCriterion || len(query.Criteria[0].Values) != 0 {
+		t.Fatalf("the query holds the requirements %+v, the criteria %+v and the checks %+v; want one of each, the criterion %s with no recorded value",
+			query.Requirements, query.Criteria, query.Checks, first)
+	}
+	record := string(specquery.Record(query))
+	places := []int{
+		strings.Index(record, query.Requirements[0].Address()),
+		strings.Index(record, query.Criteria[0].Address()),
+		strings.Index(record, query.Checks[0].Address()),
+	}
+	if places[0] < 0 || places[0] >= places[1] || places[1] >= places[2] {
+		t.Errorf("the record holds the requirement, the criterion and the check at %v, want each once in that order:\n%q", places, record)
+	}
+	withFirst := specquery.Digest([]byte(record))
+	if withFirst == specOnly {
+		t.Fatalf("a settled criterion leaves the digest of the requirement and its check")
+	}
+	requireHead(t, f, "a person's settled criterion", 3, withFirst)
+
+	const edited, deleted, restored = "a person's edit of the settled proposal", "a delete of the settled proposal", "a restore of the deleted proposal"
+	proposal, withdrawn := uuid.NewString(), uuid.NewString()
+	steps := []struct {
+		name    string
+		write   func() error
+		changes bool
+	}{
+		{"an agent's proposed criterion", func() error {
+			return f.write(f.criterionWrite(proposal, graphstore.StateProposed, agent))
+		}, false},
+		{"the agent's edit of its proposed criterion", func() error {
+			return f.write(nil, []graphstore.Tuple{f.tuple(graphstore.KindCriterion, proposal, graphstore.AttributeText, graphstore.KindValue, "Every reader sees the one order.", agent)})
+		}, false},
+		{"a settle of the proposed criterion", func() error {
+			return f.moved(graphstore.KindCriterion, proposal, graphstore.StateSettled, person)
+		}, true},
+		{edited, func() error {
+			return f.write(nil, []graphstore.Tuple{f.tuple(graphstore.KindCriterion, proposal, graphstore.AttributeText, graphstore.KindValue, "Every reader sees one order, first to last.", person)})
+		}, true},
+		{"an unsettle of the first criterion", func() error {
+			return f.moved(graphstore.KindCriterion, first, graphstore.StateProposed, person)
+		}, true},
+		{"a reject of the unsettled criterion", func() error {
+			return f.moved(graphstore.KindCriterion, first, graphstore.StateGone, person)
+		}, false},
+		{deleted, func() error {
+			return f.moved(graphstore.KindCriterion, proposal, graphstore.StateGone, person)
+		}, true},
+		{restored, func() error {
+			return f.moved(graphstore.KindCriterion, proposal, graphstore.StateSettled, person)
+		}, true},
+		{"an agent's second proposed criterion", func() error {
+			return f.write(f.criterionWrite(withdrawn, graphstore.StateProposed, agent))
+		}, false},
+		{"the agent's withdrawal of its second proposal", func() error {
+			return f.moved(graphstore.KindCriterion, withdrawn, graphstore.StateGone, agent)
+		}, false},
+	}
+	revision, before := int64(3), withFirst
+	digests := map[string]string{}
+	for _, step := range steps {
+		if err := step.write(); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		revision++
+		digest := f.answer(f.issue(1))
+		if changed := digest != before; changed != step.changes {
+			t.Errorf("%s changes the record's digest: %t, want %t", step.name, changed, step.changes)
+		}
+		requireHead(t, f, step.name, revision, digest)
+		digests[step.name], before = digest, digest
+	}
+	if digests[deleted] != specOnly {
+		t.Errorf("%s leaves the digest %s, want that of the requirement and its check alone, %s", deleted, digests[deleted], specOnly)
+	}
+	if digests[restored] != digests[edited] {
+		t.Errorf("%s leaves the digest %s, want the one before the delete, %s", restored, digests[restored], digests[edited])
+	}
+}
+
 type statements struct {
 	mu   sync.Mutex
 	sent []string
@@ -479,5 +579,53 @@ func TestTheRecordWritesEachSettledNodeByTheLengthOfEachField(t *testing.T) {
 	}
 	if got := specquery.Digest(specquery.Record(specquery.Query{})); got != emptyDigest {
 		t.Errorf("the digest of a record with no node is %s, want sha256: and the SHA-256 of its definition field, %s", got, emptyDigest)
+	}
+}
+
+func TestTheRecordWritesEachSettledCriterionAfterTheRequirementsAndBeforeTheChecks(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	first, second := at.Add(time.Minute), at.Add(2*time.Minute)
+	requirement := specquery.Node{
+		Kind: "requirement", ID: "r1", State: "settled", Supertag: "requirement", ParentKind: "comment", ParentID: "c1",
+		Place: "n", Text: "Keep it.", Created: at,
+	}
+	check := specquery.Node{
+		Kind: "check", ID: "k1", State: "settled", Supertag: "check", ParentKind: "requirement", ParentID: "r1",
+		Text: "Run it.", Values: []specquery.Value{{Name: "surface", Value: "cli"}, {Name: "run", Value: "go test"}},
+		Serves: []string{"r1"}, Created: at.Add(time.Minute),
+	}
+	later := specquery.Node{
+		Kind: "criterion", ID: "q1", State: "settled", Supertag: "criterion", ParentKind: "comment", ParentID: "c1",
+		Place: "o", Text: "Say it.", Created: at, ParentCreated: &second,
+	}
+	earlier := later
+	earlier.ID, earlier.ParentKind, earlier.ParentID, earlier.Place, earlier.Text, earlier.ParentCreated = "q2", "ask", "a1", "p", "Say it first.", &first
+	proposed := later
+	proposed.ID, proposed.State = "q3", "proposed"
+	held := func(nodes ...specquery.Node) []specquery.Held {
+		each := make([]specquery.Held, len(nodes))
+		for index, node := range nodes {
+			each[index] = specquery.Held{Node: node}
+		}
+		return each
+	}
+	without := "12 spec-query/1" +
+		"25 dispatch://requirement/r111 requirement21 dispatch://comment/c11 n1 08 Keep it.1 0" +
+		"19 dispatch://check/k15 check25 dispatch://requirement/r10 1 23 run7 go test7 surface3 cli7 Run it.1 125 dispatch://requirement/r1"
+	if got := string(specquery.Record(specquery.Query{Issue: "SPEC-1", Requirements: held(requirement), Checks: held(check)})); got != without {
+		t.Errorf("the record of a query with no criterion is\n%q\nwant the bytes it had before criteria,\n%q", got, without)
+	}
+	if got := string(specquery.Record(specquery.Query{Issue: "SPEC-1", Requirements: held(requirement), Criteria: held(proposed), Checks: held(check)})); got != without {
+		t.Errorf("a proposed criterion changes the record to\n%q\nwant it as it was,\n%q", got, without)
+	}
+	want := "12 spec-query/1" +
+		"25 dispatch://requirement/r111 requirement21 dispatch://comment/c11 n1 08 Keep it.1 0" +
+		"23 dispatch://criterion/q29 criterion17 dispatch://ask/a11 p1 013 Say it first.1 0" +
+		"23 dispatch://criterion/q19 criterion21 dispatch://comment/c11 o1 07 Say it.1 0" +
+		"19 dispatch://check/k15 check25 dispatch://requirement/r10 1 23 run7 go test7 surface3 cli7 Run it.1 125 dispatch://requirement/r1"
+	query := specquery.Query{Issue: "SPEC-1", Requirements: held(requirement), Criteria: held(later, proposed, earlier), Checks: held(check)}
+	if got := string(specquery.Record(query)); got != want {
+		t.Errorf("the record is\n%q\nwant\n%q", got, want)
 	}
 }

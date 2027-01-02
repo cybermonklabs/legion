@@ -35,9 +35,9 @@ type Value struct {
 	Value string `json:"value"`
 }
 
-// Node is one settled or proposed requirement or check of an issue, in one version: its state and
-// supertag, the node it stands under, its order key among its siblings (the place a write gave
-// it, else the place its time of making gives it, graphstore.SiblingPlaceSQL), its text, the
+// Node is one settled or proposed requirement, criterion or check of an issue, in one version: its
+// state and supertag, the node it stands under, its order key among its siblings (the place a write
+// gave it, else the place its time of making gives it, graphstore.SiblingPlaceSQL), its text, the
 // values of its supertag's attributes other than serves, by name, and the requirements it serves,
 // by id. Created is the time of its of_issue tuple, which never changes, and ParentCreated the time
 // its parent was made, nil where the store keeps none.
@@ -77,13 +77,15 @@ type Held struct {
 // Settled reports whether a person's word holds the version in force.
 func (h Held) Settled() bool { return h.State == graphstore.StateSettled }
 
-// Query is an issue's settled and proposed requirement and check nodes, in Values' order: the
-// requirements by their parent's creation time, the parent's id, their order key and their id; the
-// checks under the first requirement they serve, by creation time and id, and then the checks
-// that serve none of Requirements, by the least address they serve, their order key and their id.
+// Query is an issue's settled and proposed requirement, criterion and check nodes, in Values'
+// order: the requirements, and then the criteria, by their parent's creation time, the parent's id,
+// their order key and their id; the checks under the first requirement they serve, by creation time
+// and id, and then the checks that serve none of Requirements, by the least address they serve,
+// their order key and their id.
 type Query struct {
 	Issue        string
 	Requirements []Held
+	Criteria     []Held
 	Checks       []Held
 }
 
@@ -95,6 +97,7 @@ type specKind struct {
 
 var specKinds = []specKind{
 	{kind: graphstore.KindRequirement, held: func(query *Query) *[]Held { return &query.Requirements }, order: sortUnderParents},
+	{kind: graphstore.KindCriterion, held: func(query *Query) *[]Held { return &query.Criteria }, order: sortUnderParents},
 	{kind: graphstore.KindCheck, held: func(query *Query) *[]Held { return &query.Checks }, order: sortChecks},
 }
 
@@ -334,13 +337,13 @@ func sortChecks(checks, requirements []Held) {
 
 // Record is the canonical record of the query's settled nodes (Values, "The digest's record"):
 // the definition, then each node once in its version in force: each settled requirement in the
-// query's order; each settled check that serves a settled requirement, under the first such
-// requirement, by creation time and id; and each other settled check, by the least address it
-// serves, its order key and its id. No proposal and no change that waits moves a settled node's
-// place or bytes. A node writes its address, its supertag, its parent's address, its order key,
-// the number of its values and each as its name and its value, its text, and the number of the
-// requirements it serves and the address of each. A field is its length in bytes, one space and
-// its bytes.
+// query's order; each settled criterion in the query's order; each settled check that serves a
+// settled requirement, under the first such requirement, by creation time and id; and each other
+// settled check, by the least address it serves, its order key and its id. No proposal and no
+// change that waits moves a settled node's place or bytes. A node writes its address, its
+// supertag, its parent's address, its order key, the number of its values and each as its name
+// and its value, its text, and the number of the requirements it serves and the address of each.
+// A field is its length in bytes, one space and its bytes.
 func Record(query Query) []byte {
 	record := appendField(nil, Definition)
 	var requirements []Held

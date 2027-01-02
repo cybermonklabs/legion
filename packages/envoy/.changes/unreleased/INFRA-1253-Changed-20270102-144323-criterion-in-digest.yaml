@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The record `spec-query/1` of an issue's spec digest holds each settled criterion: after the
+  settled requirements and before the settled checks, in the order of the requirements (its post's
+  time of making, the post's id, its order key, its id), with the fields a requirement writes and
+  the supertag `criterion`. Each write of a criterion node (create, edit, move, settle, unsettle,
+  delete, restore) advances the issue's `spec_revision`; a settled one before or after the write
+  can change `spec_digest`, and a proposal leaves it. The record of an issue with no settled
+  criterion keeps its bytes.
+time: 2027-01-02T14:43:23Z
+custom:
+  Issue: INFRA-1253
