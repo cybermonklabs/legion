@@ -20,7 +20,9 @@ const filteredBefore = "it said so when this list was made"
 var filteredSights = map[string]string{
 	"GET /api/internal/design-gate-changes":           "it answers a page of what GET /api/v2/design-gate-changes answers, by the same statement",
 	"GET /api/internal/workflow-changes":              "it answers a page of what GET /api/v2/workflow-changes answers, by the same statement",
+	"GET /api/v2/agents/{session_id}/comments":        "it gives the conversation with their own agent, and with another that they may write to the threads they wrote in",
 	"GET /api/v2/agents/{session_id}/messages":        "it gives the conversation with their own agent, and with another that they may write to the threads they wrote in",
+	"POST /api/v2/agents/{session_id}/comments":       "it sends to the agents that they may write to, and answers for every other id as for one that nobody knows",
 	"POST /api/v2/agents/{session_id}/messages":       "it sends to the agents that they may write to, and answers for every other id as for one that nobody knows",
 	"GET /api/v2/agents/{session_id}/stream/history":  "the handler asks who may read the agent's conversation, before it asks the agent and again after",
 	"GET /api/v2/ci-verification":                     filteredBefore,
