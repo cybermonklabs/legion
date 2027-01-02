@@ -102,10 +102,7 @@ func readVersionTableWrites(ctx context.Context, tx pgx.Tx) (versionTableWrites,
 	return versionTableWrites{forms, versions}, nil
 }
 
-type Form struct {
-	schema        formSchema
-	taskRunStarts bool
-}
+type Form struct{ schema formSchema }
 
 type formSchema uint8
 
@@ -115,9 +112,9 @@ const (
 	headSchema
 )
 
-var errUnsetForm = errors.New("versions: the zero Form names no schema. Use HeadForm, BaseForm or the Form ReadForm answers")
+var errUnsetForm = errors.New("versions: the zero Form names no schema. Use HeadForm or BaseForm")
 
-var HeadForm = Form{schema: headSchema, taskRunStarts: true}
+var HeadForm = Form{schema: headSchema}
 
 var BaseForm = Form{schema: baseSchema}
 
@@ -132,29 +129,6 @@ func (f Form) head() bool {
 }
 
 func (f Form) HasTextForm() bool { return f.head() }
-
-func ReadForm(ctx context.Context, q Querier) (Form, error) {
-	var has, taskRunStarts bool
-	err := q.QueryRow(ctx, `
-		select exists (
-			select 1
-			  from pg_class
-			 where oid = to_regclass($1)
-			   and relkind in ('r', 'p')
-		), exists (
-			select 1
-			  from pg_attribute
-			 where attrelid = to_regclass($1)
-			   and attname = 'task_run_starts' and attnum > 0 and not attisdropped
-		)`, "artifact_version_forms").Scan(&has, &taskRunStarts)
-	if err != nil {
-		return Form{}, fmt.Errorf("read artifact_version_forms from catalog: %w", err)
-	}
-	if has {
-		return Form{schema: headSchema, taskRunStarts: taskRunStarts}, nil
-	}
-	return BaseForm, nil
-}
 
 func colPrefix(alias string) string {
 	if alias == "" {
@@ -439,6 +413,34 @@ func Newest(ctx context.Context, q Querier, artifactID string) (metadata Metadat
 	return metadata, stored, docUpdateVersion, nil
 }
 
+// NewestTexts reads the newest stored version of each named artifact in one statement.
+func NewestTexts(ctx context.Context, q Querier, artifactIDs []string) (map[string]Stored, error) {
+	if len(artifactIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `
+		select `+storedColumns+`, v.artifact_id::text
+		from unnest($1::uuid[]) wanted(id)
+		cross join lateral (
+			select id, artifact_id, number, markdown, renderer_version
+			from artifact_versions where artifact_id = wanted.id order by number desc limit 1
+		) v`, artifactIDs)
+	if err != nil {
+		return nil, wrapReadError(err)
+	}
+	defer rows.Close()
+	stored := make(map[string]Stored, len(artifactIDs))
+	for rows.Next() {
+		var id string
+		version, err := scanStored(rows, &id)
+		if err != nil {
+			return nil, err
+		}
+		stored[id] = version
+	}
+	return stored, wrapReadError(rows.Err())
+}
+
 const MatchStatement = `
 		select (select v.number
 		          from artifact_versions v
@@ -456,7 +458,6 @@ type InsertParams struct {
 	With          string
 	Columns       string
 	Values        string
-	From          string
 	Returning     string
 	Args          []any
 	Markdown      string
@@ -492,27 +493,17 @@ func Insert(p InsertParams) (string, []any, error) {
 	}
 	statement.WriteString(insertedVersion + " as (\ninsert into artifact_versions (")
 	statement.WriteString(p.Columns)
-	statement.WriteString(", markdown)\n")
-	if p.From == "" {
-		statement.WriteString("values (")
-		statement.WriteString(p.Values)
-		statement.WriteString(markdown)
-		statement.WriteString(")")
-	} else {
-		statement.WriteString("select ")
-		statement.WriteString(p.Values)
-		statement.WriteString(markdown)
-		statement.WriteString(" from ")
-		statement.WriteString(p.From)
-	}
+	statement.WriteString(", markdown)\nvalues (")
+	statement.WriteString(p.Values)
+	statement.WriteString(markdown)
 	form := "insert into public.artifact_version_forms (version_id, schema_version, task_run_starts, schema_digest)\nselect id, " +
 		schemaVersion + ", " + taskRunStarts + "::jsonb, " + schemaDigest + " from " + insertedVersion
 	if p.Returning == "" {
-		statement.WriteString("\nreturning id\n)\n")
+		statement.WriteString(")\nreturning id\n)\n")
 		statement.WriteString(form)
 		return statement.String(), args, nil
 	}
-	statement.WriteString("\nreturning *\n), " + insertedVersionForm + " as (\n")
+	statement.WriteString(")\nreturning *\n), " + insertedVersionForm + " as (\n")
 	statement.WriteString(form)
 	statement.WriteString("\n)\nselect ")
 	statement.WriteString(p.Returning)

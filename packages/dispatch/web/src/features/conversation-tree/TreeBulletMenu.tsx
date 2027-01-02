@@ -6,7 +6,6 @@ import {
   MenuItem,
   MenuPopup,
   PaletteScope,
-  useFocusShown,
 } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
@@ -48,7 +47,6 @@ export function TreeBulletMenu({
 }): ReactNode {
   const [popup, setPopup] = useState<HTMLDivElement | null>(null);
   const rowElement = useRef<HTMLElement | null>(null);
-  useFocusShown(popup);
   useLayoutEffect(() => {
     rowElement.current = document.querySelector(`[data-tree-row="${CSS.escape(row)}"]`);
     popup?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });

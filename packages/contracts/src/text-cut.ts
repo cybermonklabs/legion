@@ -30,6 +30,18 @@ export function characterStart(text: string, at: number): number {
   return at;
 }
 
+export function tailStart(text: string, at: number): number {
+  if (
+    at > 0 &&
+    at < text.length &&
+    isHighSurrogate(text.charCodeAt(at - 1)) &&
+    isLowSurrogate(text.charCodeAt(at))
+  ) {
+    return at + 1;
+  }
+  return at;
+}
+
 export function stepCharacters(text: string, from: number, count: number): number {
   let at = Math.min(text.length, Math.max(0, Math.trunc(from)));
   if (count > 0) {

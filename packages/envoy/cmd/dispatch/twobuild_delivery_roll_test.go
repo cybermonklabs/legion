@@ -62,41 +62,49 @@ var rollMaintenancePassLine = logLine("dispatch duty: leased pass ran", "lease",
 
 const rollSeedPersonsComments = `
 	with said as (
-		insert into events (seq, type, actor, payload, notify, created_at, published_at, published_destinations,
+		insert into events (seq, type, actor, payload, notify, created_at,
 			owner, parties, target_project_keys, target_owner_required, target_parties,
 			copied_project_keys, copied_owner_required, copied_parties,
 			writer_person, writer_recorded, writer_decides, writer_project_known, writer_origin)
-		select 0, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', gen_random_uuid()), true, at, at,
-			array(select 'notifications.agent.seeded-' || (n + k) % $3 from generate_series(1, case when n <= $2 - $1 then 2 else 1 end) k),
+		select 0, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', gen_random_uuid()), true, at,
 			'person:alice', '{person:alice}', '{*}', false, '{}', '{}', false, '{}', 'alice', false, true, true, 'owner'
 		from generate_series(1, $1::int) n, lateral (select now() - interval '3 days' + n * interval '1 second' as at) times
 		order by n
-		returning id, created_at, published_at, published_destinations
+		returning id, created_at
+	), sent as (
+		select id, created_at, array(select 'notifications.agent.seeded-' || (n + k) % $3 from generate_series(1, case when n <= $2 - $1 then 2 else 1 end) k) as destinations
+		from (select id, created_at, row_number() over (order by id) as n from said) numbered
+	), delivered as (
+		insert into event_delivery_state (id, published_at, published_destinations) select id, created_at, destinations from sent
 	), caught_up as (
 		insert into event_recipients_catch_up (published_at, event_id)
-		select published_at, id from said order by published_at desc, id desc limit 1
+		select created_at, id from said order by created_at desc, id desc limit 1
 		on conflict (one) do update set published_at = excluded.published_at, event_id = excluded.event_id
 	)
 	insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
-	select said.id, 'session', substr(sent.subject, length('notifications.agent.') + 1), 'published', sent.place, true, false, said.created_at
-	from said, unnest(said.published_destinations) with ordinality as sent(subject, place)`
+	select sent.id, 'session', substr(copy.subject, length('notifications.agent.') + 1), 'published', copy.place, true, false, sent.created_at
+	from sent, unnest(sent.destinations) with ordinality as copy(subject, place)`
 
 const rollSeedAgentsComments = `
 	with said as (
-		insert into events (seq, type, actor, payload, notify, created_at, published_at, published_destinations,
+		insert into events (seq, type, actor, payload, notify, created_at,
 			target_project_keys, target_owner_required, target_parties,
 			copied_project_keys, copied_owner_required, copied_parties,
 			writer_recorded, writer_project_known, writer_origin)
-		select 0, 'comment.created', '{"kind":"session","id":"seeded-writer"}', jsonb_build_object('id', gen_random_uuid()), true, at, at,
-			array['notifications.agent.seeded-' || n % $2],
+		select 0, 'comment.created', '{"kind":"session","id":"seeded-writer"}', jsonb_build_object('id', gen_random_uuid()), true, at,
 			'{*}', false, '{}', '{}', false, '{}', false, true, 'conversation'
 		from generate_series(1, $1::int) n, lateral (select now() - interval '12 hours' + n * interval '1 second' as at) times
 		order by n
-		returning id, created_at, published_destinations
+		returning id, created_at
+	), sent as (
+		select id, created_at, 'seeded-' || row_number() over (order by id) % $2 as session from said
+	), delivered as (
+		insert into event_delivery_state (id, published_at, published_destinations)
+		select id, created_at, array['notifications.agent.' || session] from sent
 	)
 	insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at)
-	select id, 'session', substr(published_destinations[1], length('notifications.agent.') + 1), 'route', 1, false, false, created_at
-	from said`
+	select id, 'session', session, 'route', 1, false, false, created_at
+	from sent`
 
 type rollListener struct {
 	intentListener
@@ -241,7 +249,7 @@ func (r *deliveryRoll) seedSentEvents(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("write the recipients of events that are sent already: %v", err)
 	}
-	if _, err := r.database.Pool.Exec(ctx, `analyze events, event_recipients`); err != nil {
+	if _, err := r.database.Pool.Exec(ctx, `analyze events, event_delivery_state, event_recipients`); err != nil {
 		t.Fatalf("analyze the seeded tables: %v", err)
 	}
 	r.counted(t, "seeded_recipients", rollPersonRecipients+rollAgentRecipients)
@@ -297,7 +305,7 @@ func (r *deliveryRoll) awaitSent(t *testing.T) {
 	ctx := testwait.Context(t)
 	untilWithin(t, rollWaitWithin, testwait.Poll, "no event to be left unsent and no mention to be left owed", func() (string, bool) {
 		var unsent, owed int
-		if err := r.database.Pool.QueryRow(ctx, `select (select count(*) from events where `+unpublishedEventPredicate+`),
+		if err := r.database.Pool.QueryRow(ctx, `select (select count(*) from event_delivery where `+unpublishedEventPredicate+`),
 			(select count(*) from delivery_intents where state = 'pending')`).Scan(&unsent, &owed); err != nil {
 			t.Fatalf("count the unsent events and the owed mentions: %v", err)
 		}
@@ -793,7 +801,7 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 		if row.Kind != model.RecipientKindSession || !slices.Contains(readers[event.Comment], row.Addressee) {
 			strangers = append(strangers, fmt.Sprintf("%s, %s of comment %s, want the sessions %v", at, event.Type, event.Comment, readers[event.Comment]))
 		}
-		if words := event.ByPerson && model.PersonWordsEvent("user", event.Type); row.Words != words {
+		if words := event.ByPerson && strings.Contains(model.PersonWordsEventTypesSQL, "'"+event.Type+"'"); row.Words != words {
 			misjudged = append(misjudged, fmt.Sprintf("%s, %s: person_words %t, want %t", at, event.Type, row.Words, words))
 		}
 		switch {

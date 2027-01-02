@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -163,7 +165,7 @@ func newDeltaRig(t *testing.T) *deltaRig {
 	database := storetest.Open(t)
 	apitest.AddVersionFormTable(t, database)
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, TestHooks: true})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, TestHooks: true, Register: apptest.RegisterModules})
 	return &deltaRig{handler: handler, database: database, served: served}
 }
 
@@ -477,9 +479,6 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 		add(chain.row, "/api/v1/search/results?"+keywords, false, "")
 		add(chain.row, "/api/v2/search-results?"+url.Values{"q": {word}}.Encode(), false, "")
 	}
-	add("the related terms", project+"/related?"+url.Values{
-		"title": {"Keep the " + deltaEarlierWord}, "text": {"The " + deltaEarlierWord + " and the " + deltaLaterWord + " of the chain."},
-	}.Encode(), false, "")
 
 	later := map[string]bool{}
 	for _, a := range w.artifacts {
@@ -487,13 +486,16 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 			later[a.id+"/"+strconv.Itoa(version.number)] = version.created.After(w.cut.Time())
 		}
 	}
-	answers := testserver.DeclaredReads(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
+	answersAsOf := map[string]bool{}
+	for _, route := range apptest.Table(true) {
+		answersAsOf[apptest.RouteName(route)] = testserver.RowAnswersAsOf(route)
+	}
 	refused := map[string]bool{}
 	reads := slices.Clone(present)
 	for _, read := range present {
 		route := deltaRouteOf(mux, read.target)
 		switch {
-		case answers[route].AsOf == core.AsOfAnswersForTest:
+		case answersAsOf[route]:
 			atCut := read
 			atCut.atCut = true
 			switch {
@@ -525,6 +527,23 @@ func (w *deltaWorld) Read(t *testing.T, rig *deltaRig, read deltaRead) apitest.A
 		target = testserver.WithAsOf(t, target, w.cut)
 	}
 	return rig.get(t, target, read.trees)
+}
+
+const deltaReadsAtOnce = 4
+
+func (w *deltaWorld) ReadAll(t *testing.T, rig *deltaRig, reads []deltaRead) []apitest.AsOfAnswer {
+	t.Helper()
+	answers := make([]apitest.AsOfAnswer, len(reads))
+	var reading sync.WaitGroup
+	for first := range deltaReadsAtOnce {
+		reading.Go(func() {
+			for index := first; index < len(reads); index += deltaReadsAtOnce {
+				answers[index] = w.Read(t, rig, reads[index])
+			}
+		})
+	}
+	reading.Wait()
+	return answers
 }
 
 type deltaVolatile struct {
@@ -691,10 +710,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	reads := world.Reads(t, mux)
 
 	rig.Settle(t)
-	whole := make([]apitest.AsOfAnswer, len(reads))
-	for index, read := range reads {
-		whole[index] = world.Read(t, rig, read)
-	}
+	whole := world.ReadAll(t, rig, reads)
 	rig.Settle(t)
 	ids := make([]string, 0, len(world.artifacts))
 	for _, artifact := range world.artifacts {
@@ -853,6 +869,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		}
 	})
 
+	delta := world.ReadAll(t, rig, reads)
 	byRoute := map[string][]int{}
 	for index, read := range reads {
 		route := deltaRouteOf(mux, read.target)
@@ -875,7 +892,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 						read.row, name, whole[index].Status, apitest.AbbreviateAnswer(whole[index].Body), read.want)
 					continue
 				}
-				if difference := deltaDifference(route, whole[index], world.Read(t, rig, read)); difference != "" {
+				if difference := deltaDifference(route, whole[index], delta[index]); difference != "" {
 					t.Errorf("%s: %s %s", read.row, name, difference)
 				}
 			}

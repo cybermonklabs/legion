@@ -139,7 +139,7 @@ func githubCIReceiptSubject(owner, repo string) string {
 
 func (r GitHubCIReceipt) validate(subject string) error {
 	owner, repo, split := strings.Cut(r.Repository.FullName, "/")
-	_, kind := githubCICopyActions[r.Kind]
+	_, kind := githubCICopyOf(r.Kind)
 	matchesTopic := strings.EqualFold(subject, githubCIReceiptSubject(owner, repo))
 	if r.RawStream == cievidence.CopiesStream {
 		matchesTopic = matchesTopic || IsGitHubCIReceiptSubject(subject) &&
@@ -181,14 +181,46 @@ const (
 	GithubWorkflowRun = "workflow_run"
 )
 
-var githubCICopyActions = map[string][]string{
-	GithubWorkflowJob: nil,
-	GithubWorkflowRun: nil,
-	"check_run":       nil,
-	"check_suite":     nil,
-	"status":          nil,
-	"merge_group":     nil,
-	"pull_request":    {"enqueued", "dequeued"},
+// GitHubCICopyKind is a GitHub event the listener copies, and who reads its copies.
+type GitHubCICopyKind struct {
+	Event string
+	// Actions are the actions copied, nil where every one is.
+	Actions []string
+	// Recorded is set where Dispatch's CI record applies the copy. Only the sessions that follow the copy's subject
+	// read the others: Dispatch takes those events from their envelopes outside the CI kind.
+	Recorded bool
+}
+
+// The recorded events come in the order of DispatchCIFilterSubjects.
+var githubCICopyKinds = []GitHubCICopyKind{
+	{Event: GithubWorkflowJob, Recorded: true},
+	{Event: GithubWorkflowRun, Recorded: true},
+	{Event: GithubCheckRun, Recorded: true},
+	{Event: GithubCheckSuite, Recorded: true},
+	{Event: GithubStatusKind, Recorded: true},
+	{Event: "merge_group"},
+	{Event: "pull_request", Actions: []string{"enqueued", "dequeued"}},
+}
+
+// GitHubCICopyKinds are the events the listener copies. Each call returns a fresh slice.
+func GitHubCICopyKinds() []GitHubCICopyKind { return slices.Clone(githubCICopyKinds) }
+
+func githubCICopyOf(event string) (GitHubCICopyKind, bool) {
+	i := slices.IndexFunc(githubCICopyKinds, func(kind GitHubCICopyKind) bool { return kind.Event == event })
+	if i < 0 {
+		return GitHubCICopyKind{}, false
+	}
+	return githubCICopyKinds[i], true
+}
+
+// GitHubCICopyRecorded reports whether the listener copies event with token, its action or a status's state, and
+// whether Dispatch's CI record applies that copy.
+func GitHubCICopyRecorded(event, token string) (recorded, copied bool) {
+	kind, ok := githubCICopyOf(event)
+	if !ok || token == "" || kind.Actions != nil && !slices.Contains(kind.Actions, token) {
+		return false, false
+	}
+	return kind.Recorded, true
 }
 
 // GithubCICopySubject is the subject of the copy of a delivery of event from owner/repo:
@@ -237,8 +269,8 @@ func GitHubCICopyReferenceStreamSubject(subject string) string {
 }
 
 // GitHubCICopyReceiptSubject is where the notification stream holds the receipt of the copy whose
-// reference is on subject. subject has the repository's current name, since no receipt is stored
-// under a former one. A subject that is no copy's has none.
+// reference is on subject. subject has the name that the reference gives its repository, since no
+// receipt is stored under another one. A subject that is no copy's has none.
 func GitHubCICopyReceiptSubject(subject string) string {
 	owner, repo, _, ok := githubCICopySubjectParts(subject)
 	if !ok {
@@ -429,21 +461,16 @@ func githubWildcardFilters(topic string, namedOnly bool) []string {
 }
 
 func githubCICopyToken(event string, body map[string]any) string {
-	actions, carried := githubCICopyActions[event]
-	if !carried {
+	token := stringValue(body["action"])
+	if event == GithubStatusKind {
+		token = stringValue(body["state"])
+	} else if _, ok := body[event].(map[string]any); !ok {
 		return ""
 	}
-	if event == "status" {
-		return stringValue(body["state"])
-	}
-	if _, ok := body[event].(map[string]any); !ok {
+	if _, copied := GitHubCICopyRecorded(event, token); !copied {
 		return ""
 	}
-	action := stringValue(body["action"])
-	if actions != nil && !slices.Contains(actions, action) {
-		return ""
-	}
-	return action
+	return token
 }
 
 // GithubCICopyDedupeKey distinguishes a raw CI copy from the normalized envelope of the same

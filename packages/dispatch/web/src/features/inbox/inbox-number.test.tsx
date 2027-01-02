@@ -83,7 +83,7 @@ function renderShellAt(width: number): void {
   api.listCommentThreads = async () => commentThreadPage([]);
   api.listAgents = async () => [];
   api.listAgentStates = statesOf(() => []);
-  api.getIssueSubscribers = async () => [];
+  api.getIssueSubscribers = async () => ({ rows: [] });
   api.listProjectArchitectureSources = async () => [];
 
   const queryClient = new QueryClient({

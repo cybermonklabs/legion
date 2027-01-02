@@ -132,6 +132,59 @@ func (s *wavesSide) prepare(t *testing.T, kind string) {
 	}
 }
 
+func (s *wavesSide) eachEndedTable(t *testing.T, use func(conn *pgx.Conn, table string) error) {
+	t.Helper()
+	for _, at := range []struct{ table, url string }{{"nats_ended", s.loginURL}, {"service_ends", s.mainURL}} {
+		conn, err := pgx.Connect(t.Context(), at.url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var has bool
+		if err = conn.QueryRow(t.Context(), `select to_regclass($1) is not null`, at.table).Scan(&has); err == nil && has {
+			err = use(conn, at.table)
+		}
+		if err := errors.Join(err, conn.Close(context.Background())); err != nil {
+			t.Fatalf("%s: %s: %v", s.name, at.table, err)
+		}
+	}
+}
+
+func (s *wavesSide) storeEndedRows(t *testing.T, count int) {
+	t.Helper()
+	s.eachEndedTable(t, func(conn *pgx.Conn, table string) error {
+		if _, err := conn.Exec(t.Context(), `insert into `+table+` (kind, record, ended_at, reason, ended_by)
+			select (array['pod', 'service'])[1 + n % 2], 'waves-' || n, now(), 'a load', 'waves' from generate_series(1, $1::int) n`, count); err != nil {
+			return err
+		}
+		_, err := conn.Exec(t.Context(), `vacuum analyze `+table)
+		return err
+	})
+}
+
+func (s *wavesSide) endedRows(t *testing.T) map[string]int {
+	t.Helper()
+	counts := map[string]int{}
+	s.eachEndedTable(t, func(conn *pgx.Conn, table string) error {
+		var count int
+		err := conn.QueryRow(t.Context(), `select count(*) from `+table).Scan(&count)
+		counts[table] = count
+		return err
+	})
+	return counts
+}
+
+const wavesCutTold = "NATS connection cut"
+
+func (s *wavesSide) cutStates() []any {
+	states := make([]any, len(s.brokers))
+	for i, broker := range s.brokers {
+		for _, record := range recordsWith(broker.Log(), wavesCutTold, nil) {
+			states[i] = record["state"]
+		}
+	}
+	return states
+}
+
 func (s *wavesSide) withoutAPath(t *testing.T) (missing int) {
 	t.Helper()
 	conn, err := pgx.Connect(t.Context(), s.loginURL)
@@ -206,6 +259,7 @@ func wavesListenDrops(t *testing.T) (drops int) {
 func (s *wavesSide) measured(t *testing.T, server *wavesServer, kind string, turn int, hang time.Duration) {
 	t.Helper()
 	s.prepare(t, kind)
+	endedRows, cutStates := s.endedRows(t), s.cutStates()
 	reasons, drops, before := s.reasons(t), wavesListenDrops(t), server.counters(t)
 	s.hubLost()
 	var stop wavesStop
@@ -223,6 +277,7 @@ func (s *wavesSide) measured(t *testing.T, server *wavesServer, kind string, tur
 	after := server.counters(t)
 	row["kind"], row["side"], row["wave"], row["turn"], row["hang_ms"] = "wave", s.name, kind, turn, hang.Milliseconds()
 	row["sessions"], row["reasons"], row["without_a_path"] = len(s.sessions), why, s.withoutAPath(t)
+	row["ended_rows"], row["connection_cut"] = endedRows, cutStates
 	row["hub_lost"], row["listen_drops"] = s.hubLost(), wavesListenDrops(t)-drops
 	row["slow_commits_ms"], row["longest_commit_ms"] = server.slowCommits(began, stop).Milliseconds(), server.longestCommit(began, time.Now()).Milliseconds()
 	row["stopped_at_ms"] = 0

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"go/format"
 	"io/fs"
+	"math"
 	"slices"
 	"strings"
 
@@ -25,7 +26,7 @@ type effects struct {
 
 // Read gives the class of each SQL function that the migrations of dir leave defined, by its name
 // without its schema: a name of several functions has the class of the one that does the most. It
-// passes over a baseline, whose functions the files that it names define.
+// reads what an empty database runs: the newest baseline, and then the files that it does not cover.
 func Read(fsys fs.FS, dir string) (map[string]sqlclass.Class, error) {
 	classes, err := ReadExact(fsys, dir)
 	for name, class := range classes {
@@ -44,10 +45,11 @@ func ReadExact(fsys fs.FS, dir string) (map[string]sqlclass.Class, error) {
 		return nil, err
 	}
 	definitions := make(map[signature]effects)
-	for _, m := range migrations {
-		if m.Baseline != nil {
-			continue
-		}
+	plan := pgmigrate.PlanRun(migrations, nil, pgmigrate.Through(math.MaxInt))
+	if plan.Baseline != nil {
+		plan.Steps = slices.Insert(plan.Steps, 0, *plan.Baseline)
+	}
+	for _, m := range plan.Steps {
 		if err := readMigration(m.SQL, definitions); err != nil {
 			return nil, fmt.Errorf("%s: %w", m.Name, err)
 		}

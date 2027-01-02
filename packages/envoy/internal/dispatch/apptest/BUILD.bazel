@@ -4,6 +4,7 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "apptest",
+    testonly = True,  # keep
     srcs = [
         "apptest.go",
         "modules_testhooks.go",
@@ -12,6 +13,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/auth",

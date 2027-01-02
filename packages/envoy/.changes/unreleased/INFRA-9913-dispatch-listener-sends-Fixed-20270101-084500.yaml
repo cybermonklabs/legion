@@ -7,8 +7,9 @@ body: |-
   `403`. The grant now allows those subjects and still denies every other family of that lane.
   Release the auth service first. Only then set `DISPATCH_SESSION_COPY_FORM=on` for a stack whose
   listener has such an entry, or give the listener that entry where the setting is on. Go back in the
-  other order. The listener gets the new grant when it next signs in, within 15 minutes, or at once
-  after a restart.
+  other order. With `ENVOY_LISTENER_SOURCE_CHECK` on, each send of Dispatch to a session is refused with
+  `400` once the setting is off, so read `sourceCheck` in `infra/docs/gcp-dispatch-inputs.md` first. The
+  listener gets the new grant when it next signs in, within 15 minutes, or at once after a restart.
   In `listener-grant.json` nine denies of `dispatch-listener` take the place of one. Each lies inside the
   one that it replaces, so none withdraws a right, but a comparison of two releases that reads each new
   deny as a right withdrawn reports them. The other kinds keep their grants.

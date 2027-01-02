@@ -54,7 +54,7 @@ const ciLaneWait = 2 * time.Minute
 const ciLanePoll = 200 * time.Millisecond
 
 func ciLane(ctx context.Context, args []string, env settingValues, out, errOut io.Writer) int {
-	return runCILane(ctx, args, env, os.Stdin, out, errOut, ciLaneHooks{}, nil)
+	return runCILane(ctx, args, env, os.Stdin, out, errOut, ciLaneHooks{}, slog.Default())
 }
 
 func runCILane(ctx context.Context, args []string, env settingValues, stdin io.Reader, out, errOut io.Writer, hooks ciLaneHooks, natsLog *slog.Logger) int {
