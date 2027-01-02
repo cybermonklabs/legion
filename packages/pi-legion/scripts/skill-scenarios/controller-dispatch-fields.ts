@@ -674,7 +674,10 @@ const SCOPED_BODY = [
   {
     match: routes([["POST", "/api/v2/going-requests"]]),
     fields: exclusions(
-      ["context.block context.path context.project", "unused context inputs on this route"],
+      [
+        "context.block context.blocks.[] context.issues.[] context.path context.project context.selection context.session",
+        "unused context inputs on this route",
+      ],
       [
         "context.issue",
         "current-page context hint, only presence affects answer validation, not stored or displayed prose",
@@ -700,8 +703,12 @@ const SCOPED_BODY = [
     match: routes([["POST", "/api/v2/going-runs"]]),
     fields: exclusions(
       [
-        "continues context.block context.issue context.path context.project",
-        "references to other records (the run it follows, and the page, project, issue and block it was asked from)",
+        "continues context.block context.blocks.[] context.issue context.issues.[] context.path context.project context.session",
+        "references to other records (the run it follows, and the page, project, issues, blocks and agent session it was asked from)",
+      ],
+      [
+        "context.selection",
+        "existing text and positions used to address a passage (the text the person selected in context.blocks)",
       ],
       ["level line mode", "state or routing tags"]
     ),
