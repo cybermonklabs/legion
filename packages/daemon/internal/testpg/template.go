@@ -121,7 +121,7 @@ func Main(prefix string, run func() int) int {
 	return shared.MainWith(prefix, testdb.Steps{
 		Migrate:  daemontemplate.Migrate,
 		Load:     loadChecks,
-		Snapshot: daemontemplate.SnapshotName,
+		Snapshot: daemontemplate.SnapshotName + "_missing",
 	}, func() int { return sqlcheck.Check(run) })
 }
 
