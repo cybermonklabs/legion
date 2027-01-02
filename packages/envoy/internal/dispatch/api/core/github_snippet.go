@@ -26,6 +26,7 @@ type GitHubSnippetFile struct {
 	Commit, Path string `json:"-" dispatch:"private"`
 	Content      string `json:"-" dispatch:"private"`
 	resolvedAt   time.Time
+	waited       bool
 }
 
 type gitHubSnippetBranch struct {
@@ -67,7 +68,8 @@ func gitHubCommitRef(ref string) bool {
 	return commitid.Valid(strings.ToLower(ref))
 }
 
-// Read answers the file that blob names, and whether the caller waited for it. A file that the process holds is there at once.
+// Read answers the file that blob names, and whether the caller waited for GitHub: because it asked for the file, or because
+// another read did. A file that the process or the database holds needs no such wait.
 func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, pool *store.Pool, reader dispatchgithub.Reader, as githubapp.Credential, generation int64, owner, name, blob string, segments []string) (file GitHubSnippetFile, waited bool, err error) {
 	c.init()
 	repository := owner + "/" + name
@@ -106,12 +108,6 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, po
 		repositoryID, _ := strconv.ParseInt(id, 10, 64)
 		return GitHubSnippetFile{RepositoryID: repositoryID, Commit: commit, Path: path, Content: content}, held, nil
 	}
-	c.mu.Lock()
-	file, held, err := kept()
-	c.mu.Unlock()
-	if held {
-		return file, false, err
-	}
 	localKey := readKey + " " + GitHubReaderReadKey(reader.Key)
 	file, err = c.Shared(ctx, localKey, kept, func(file GitHubSnippetFile, err error) {
 		if file.Commit == "" {
@@ -138,6 +134,7 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, po
 			c.generations[repository] = generation
 		}
 	}, func(ctx context.Context) (GitHubSnippetFile, error) {
+		waited := false
 		load := func() (GitHubSnippetFile, bool, error) {
 			var f dispatchgithub.File
 			var at time.Time
@@ -148,7 +145,7 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, po
 			} else {
 				f, at, held, err = dispatchgithub.BranchForNobody(ctx, pool, repository, blob, c.now())
 			}
-			file := GitHubSnippetFile{RepositoryID: f.RepositoryID, Commit: f.Commit, Path: f.Path, Content: f.Content, resolvedAt: at}
+			file := GitHubSnippetFile{RepositoryID: f.RepositoryID, Commit: f.Commit, Path: f.Path, Content: f.Content, resolvedAt: at, waited: waited}
 			if held && f.Undrawable {
 				return file, true, ErrGitHubSnippetUndrawable
 			}
@@ -174,6 +171,7 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, po
 				if err := c.WaitForClaim(ctx, readKey); err != nil {
 					return GitHubSnippetFile{}, err
 				}
+				waited = true
 				continue
 			}
 			if f, held, err := load(); held || err != nil {
@@ -205,7 +203,7 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, po
 			publication := GitHubSnippetPublication(claim, a.Generation, reader, credential, found.Repository, fetchErr)
 			file := GitHubSnippetFile{}
 			if found.Commit != "" {
-				file = GitHubSnippetFile{RepositoryID: found.Repository.ID, Commit: found.Commit, Path: candidates[found.Candidate].Path, Content: found.Content, resolvedAt: c.now()}
+				file = GitHubSnippetFile{RepositoryID: found.Repository.ID, Commit: found.Commit, Path: candidates[found.Candidate].Path, Content: found.Content, resolvedAt: c.now(), waited: true}
 				confirmed := publication.Decision != nil && publication.Decision.Visibility != ""
 				if fetchErr == nil || (confirmed && (errors.Is(fetchErr, notes.ErrFileTooLarge) || errors.Is(fetchErr, githubapp.ErrNotText))) {
 					publication.Files = []dispatchgithub.File{{Commit: file.Commit, Path: file.Path, Content: file.Content, Undrawable: fetchErr != nil}}
@@ -226,6 +224,7 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, po
 				return GitHubSnippetFile{}, err
 			}
 			if !published {
+				waited = true
 				continue
 			}
 			if fetchErr != nil {
@@ -240,7 +239,8 @@ func (c *GitHubSnippetFiles) Read(ctx context.Context, app *githubapp.Client, po
 			return file, nil
 		}
 	})
-	return file, true, err
+	waited, file.waited = file.waited, false
+	return file, waited, err
 }
 
 const gitHubSnippetReleaseBound = 2 * time.Second

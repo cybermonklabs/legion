@@ -12,10 +12,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 	githubrows "github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -158,4 +162,49 @@ func TestASnippetAnswersByWhatItsCallerSeesAfterEachWait(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestASnippetReadWaitsOnlyWhereGitHubIsAsked reads a file in two processes while GitHub holds its answer: the first asks for it,
+// and the second waits for the first one's answer. Both waited. Afterwards the process's memory and the database hold the file,
+// and no reader of either waits.
+func TestASnippetReadWaitsOnlyWhereGitHubIsAsked(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PUBLIC")
+	authority, err := dispatchgithub.Authority(t.Context(), rig.database.Pool, apitest.SnippetRepository, dispatchgithub.Reader{})
+	if err != nil {
+		t.Fatalf("read the repository's authority: %v", err)
+	}
+	owner, name, _ := strings.Cut(apitest.SnippetRepository, "/")
+	read := func(process int, path string) string {
+		served, blob := rig.servers[process], apitest.SnippetCommit+"/"+path
+		file, waited, err := api.ServerGithubSnippetsForTest(served).Read(t.Context(), served.Deps.GitHub, rig.database.Pool, dispatchgithub.Reader{}, githubapp.Credential{},
+			authority.Generation, owner, name, blob, strings.Split(blob, "/"))
+		return fmt.Sprintf("lines %t, waited %t, error %v", file.Content != "", waited, err)
+	}
+	want := func(what, got string, waited bool) {
+		t.Helper()
+		if want := fmt.Sprintf("lines true, waited %t, error <nil>", waited); got != want {
+			t.Errorf("%s: %s; want %s", what, got, want)
+		}
+	}
+	losing := make(chan struct{}, 1)
+	(*core.GitHubSnippetFilesLostForTest(api.ServerGithubSnippetsForTest(rig.servers[1]))) = func(string) {
+		select {
+		case losing <- struct{}{}:
+		default:
+		}
+	}
+	arrived, release := rig.github.Hold("*")
+	defer release()
+	first, second := make(chan string, 1), make(chan string, 1)
+	go func() { first <- read(0, "main.go") }()
+	testwait.Receive(t, "the first process to ask GitHub", arrived)
+	go func() { second <- read(1, "main.go") }()
+	testwait.Receive(t, "the second process to wait for the first one", losing)
+	release()
+	want("the process that asked GitHub", testwait.Receive(t, "the first process's file", first), true)
+	want("the process that waited for it", testwait.Receive(t, "the second process's file", second), true)
+	want("the memory of the process that asked", read(0, "main.go"), false)
+	want("GitHub, for another file", read(0, "other.go"), true)
+	want("the database, for a process that never asked", read(1, "other.go"), false)
 }
