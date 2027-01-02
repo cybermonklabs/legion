@@ -44,5 +44,11 @@ alone agent-tasks.sh --program omp --case lost-daemon --spec-file agent-tasks-te
 alone agent-tasks.sh --program claude-code --case lost-daemon --spec-file agent-tasks-texts/lost.md
 agent-tasks.sh --program omp --case lost-both --spec-file agent-tasks-texts/lost-both.md
 agent-tasks.sh --program claude-code --case lost-both --spec-file agent-tasks-texts/lost-both.md
+agent-tasks.sh --program omp --case lost-job --spec-file agent-tasks-texts/lost-job.md
+agent-tasks.sh --program claude-code --case lost-job --spec-file agent-tasks-texts/lost-job.md
+agent-tasks.sh --program omp --case lost-model --spec-file agent-tasks-texts/lost-both.md
+agent-tasks.sh --program claude-code --case lost-model --spec-file agent-tasks-texts/lost-both.md
+agent-tasks.sh --program omp --case lost-retro --spec-file agent-tasks-texts/lost-retro.md
+agent-tasks.sh --program claude-code --case lost-retro --spec-file agent-tasks-texts/lost-retro.md
 agent-tasks.sh --program omp --case busy-v1 --spec-file agent-tasks-texts/busy-v1.md
 agent-tasks.sh --program claude-code --case busy-v1 --spec-file agent-tasks-texts/busy-v1.md

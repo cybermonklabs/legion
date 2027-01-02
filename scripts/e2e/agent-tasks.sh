@@ -6,10 +6,10 @@
 #
 # CASE is killed-before, killed-after, launcher-killed, one-message, ten-pods, no-report, task-start, busy, busy-held,
 # next-task, told-by-others, cancelled, pause, pause-kept, live-child, live-child-unseen, idle, idle-dropped, start-other,
-# start-taken, lost-sent, lost-daemon, lost-both or busy-v1; the guide scripts/e2e/docs/agent-tasks.md says what each does.
-# task-start and lost-daemon stop the daemon of the project, and pause and pause-kept pause the project, so each of them
-# must be the only run there. busy-v1 needs a project without the role implementer in acp_roles. Only the conversations of
-# Oh My Pi and of Claude Code can be read.
+# start-taken, lost-sent, lost-daemon, lost-both, lost-job, lost-model, lost-retro or busy-v1; the guide
+# scripts/e2e/docs/agent-tasks.md says what each does. task-start and lost-daemon stop the daemon of the project, and pause
+# and pause-kept pause the project, so each of them must be the only run there. busy-v1 needs a project without the role
+# implementer in acp_roles. Only the conversations of Oh My Pi and of Claude Code can be read.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 #
@@ -340,7 +340,7 @@ self_test() {
       child) said=$(judge_child "$work/run") ;;
       idle-first) said=$(judge_idle "$work/run" 0) ;;
       idle-second) said=$(judge_idle "$work/run" 1) ;;
-      other | taken | v1) said=$("judge_$judge" "$work/run") ;;
+      other | taken | v1 | job | model | retro) said=$("judge_$judge" "$work/run") ;;
       lost-sent | lost-daemon) said=$(judge_sent "$judge" "$work/run") ;;
       lost-both) said=$(judge_both "$work/run" mark-1) ;;
       *) said=$(judge_message "$judge" "$work/run" mark-1) ;;
@@ -607,7 +607,7 @@ case $case in
   killed-before | killed-after | launcher-killed | one-message | ten-pods | no-report | task-start) ;;
   busy | busy-held | next-task | told-by-others | cancelled | pause | pause-kept) ;;
   live-child | live-child-unseen | idle | idle-dropped) ;;
-  start-other | start-taken | lost-sent | lost-daemon | lost-both | busy-v1) ;;
+  start-other | start-taken | lost-sent | lost-daemon | lost-both | lost-job | lost-model | lost-retro | busy-v1) ;;
   *) unknown "case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
