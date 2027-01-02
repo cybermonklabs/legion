@@ -351,30 +351,29 @@ func TestDispatchSendsToRolesWithoutTheOldStores(t *testing.T) {
 		ofPost = `select i.state, i.attempt_count, i.last_error from delivery_intents i join comments c on c.id = i.post_id where c.body = $1`
 	)
 	var writes []written
-	askRecipients := agentBearer()
+	askRecipients := asUser(dispatchTestLogin)
 	askRecipients.Set("Prefer", routing.RecipientPreference)
-	for _, role := range []struct{ name, holder, settled string }{{"reviewer", "ses_holder", "sent"}, {"nobody", "", "queued"}} {
+	for _, role := range []struct{ name, recipient, settled string }{
+		{"reviewer", `"state":"routed","session_id":"ses_holder"`, "sent"},
+		{"nobody", `"state":"will_keep"`, "queued"},
+	} {
 		issue, _ := p.createIssueIn(t, project, "For the role "+role.name, "Text.")
 		path, target := "/api/v1/issues/"+issue, "role:"+roleOf(role.name)
 		byPerson, byAgent, toRole := "A person writes to "+role.name, "An agent writes to "+role.name, "A message for "+role.name
 		p.call(t, http.MethodPatch, path, fmt.Sprintf(`{"route":%q}`, target), http.StatusOK)
-		p.call(t, http.MethodPost, path+"/comments", fmt.Sprintf(`{"body":%q}`, byPerson), http.StatusCreated)
-		answer := p.send(t, http.MethodPost, path+"/comments",
-			fmt.Sprintf(`{"body":%q,"mentions":[{"target":%q}],"actor":{"kind":"session","id":"ses_writer"}}`, byAgent, target), askRecipients)
+		answer := p.send(t, http.MethodPost, path+"/comments", fmt.Sprintf(`{"body":%q}`, byPerson), askRecipients)
 		var named struct {
 			Recipients model.WriteRecipients `json:"write_recipients"`
 		}
 		if err := json.Unmarshal(answer.body, &named); err != nil || answer.status != http.StatusCreated {
-			t.Fatalf("the agent's comment: %v: %s", err, answer)
+			t.Fatalf("the person's comment: %v: %s", err, answer)
 		}
-		holder := ""
-		for _, recipient := range named.Recipients.Items {
-			if recipient.Kind == "role" && recipient.SessionID != nil {
-				holder = *recipient.SessionID
-			}
+		if got, want := censusBody(t, named.Recipients.Items), fmt.Sprintf(`[{"kind":"role","id":%q,%s}]`, roleOf(role.name), role.recipient); got != want {
+			t.Errorf("the API names the recipients %s of the person's comment, want %s", got, want)
 		}
-		if !named.Recipients.Known || holder != role.holder {
-			t.Errorf("the API names %q as the holder of %s, want %q: %s", holder, target, role.holder, answer)
+		if answer := p.send(t, http.MethodPost, path+"/comments",
+			fmt.Sprintf(`{"body":%q,"mentions":[{"target":%q}],"actor":{"kind":"session","id":"ses_writer"}}`, byAgent, target), agentBearer()); answer.status != http.StatusCreated {
+			t.Fatalf("the agent's comment: %s", answer)
 		}
 		p.call(t, http.MethodPost, path+"/messages", fmt.Sprintf(`{"body":%q,"target":%q,"delivery":"steer"}`, toRole, target), http.StatusCreated)
 		writes = append(writes, written{byPerson, ofComment, "published"}, written{byAgent, ofComment, "published"},
