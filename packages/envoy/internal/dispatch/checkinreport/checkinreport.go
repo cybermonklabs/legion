@@ -371,16 +371,16 @@ func Parse(text string) (Report, error) {
 		r.Doing, err = parts.items()
 	}
 	if err == nil {
-		_, err = parts.labelled()
-	}
-	if err == nil && parts.list() {
-		r.Blocked, err = readItems(parts.next(), blockedItem)
+		err = parts.blocked(&r)
 	}
 	if err == nil {
 		r.FromYou, err = parts.items()
 	}
 	if err == nil && len(parts.blocks) > 0 && !parts.list() {
-		_, err = parts.labelled()
+		var said string
+		if said, err = parts.labelled(); err == nil && (strings.TrimSpace(said) != "" || !parts.list()) {
+			err = fmt.Errorf("%w: a part after From you that is not the label of the task lines over their list", ErrNotAReport)
+		}
 	}
 	if err == nil && parts.list() {
 		r.Tasks, err = readItems(parts.next(), taskItem)
@@ -441,6 +441,22 @@ func (p *reader) items() ([]string, error) {
 		return []string{value}, err
 	}
 	return readItems(p.next(), plain)
+}
+
+// blocked reads Blocked: its label alone over its list, or its label and the word nothing.
+func (p *reader) blocked(r *Report) error {
+	said, err := p.labelled()
+	said = strings.TrimSpace(said)
+	switch {
+	case err != nil:
+		return err
+	case said == "" && p.list():
+		r.Blocked, err = readItems(p.next(), blockedItem)
+		return err
+	case said == nothing && !p.list():
+		return nil
+	}
+	return fmt.Errorf("%w: Blocked holds neither its list nor %q alone", ErrNotAReport, nothing)
 }
 
 func readItems[T any](list *pmdoc.Node, read func([]*pmdoc.Node) (T, error)) ([]T, error) {

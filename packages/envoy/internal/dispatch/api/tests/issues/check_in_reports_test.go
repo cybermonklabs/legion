@@ -528,6 +528,10 @@ func TestAReportsAnswersReadItsFieldsFromTheBodyTheyCarry(t *testing.T) {
 	if got.Fields == nil || !reportsEqual(*got.Fields, rewritten) {
 		t.Fatalf("the edit's answer holds the fields %+v, want the new text's %+v", got.Fields, rewritten)
 	}
+	if got := answered("the session adds a part of its own after its report", f.send(t, http.MethodPatch, target,
+		map[string]any{"body": checkinreport.Text(f.Issue, rewritten, nil) + "\n\n**Note:** Separate work is blocked."}, apitest.AnswersSession)); got.Fields != nil {
+		t.Fatalf("the edit with a part of its own answers the fields %+v, want none", got.Fields)
+	}
 	if got := answered("the session edits its report into plain words", f.send(t, http.MethodPatch, target,
 		map[string]any{"body": "I take this back."}, apitest.AnswersSession)); got.Fields != nil {
 		t.Fatalf("the edit into plain words answers the fields %+v, want none", got.Fields)
