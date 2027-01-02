@@ -122,7 +122,7 @@ func (s *Server) seenAgents(ctx context.Context, w http.ResponseWriter, roster c
 	if len(sessionIDs) == 0 {
 		return ctx, nil, nil
 	}
-	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, sessionIDs, nil)
+	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, sessionIDs, false)
 	if err != nil {
 		return ctx, nil, err
 	}
@@ -263,7 +263,7 @@ func (s *Server) listAgentStates(w http.ResponseWriter, r *http.Request) {
 	for index, session := range matched {
 		matchedIDs[index] = session.SessionID
 	}
-	ctx, visibility, err := s.AgentRosterVisibility(r.Context(), w, matchedIDs, nil)
+	ctx, visibility, err := s.AgentRosterVisibility(r.Context(), w, matchedIDs, false)
 	if err == nil && ctx != r.Context() {
 		matched, err = matching(ctx)
 	}

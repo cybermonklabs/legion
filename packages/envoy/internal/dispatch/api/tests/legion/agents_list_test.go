@@ -16,10 +16,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
@@ -221,28 +223,26 @@ func TestTheAgentsListRefusesABadQuery(t *testing.T) {
 	}
 }
 
-// eventfulPodReader runs atBindings and atSeries once, each inside its read.
-type eventfulPodReader struct {
-	apitest.FakePodReader
-	atBindings, atSeries func()
-	bindingReads         int
+type listedSessions struct {
+	envoy.Directory
+	sessions []envoy.Session
 }
 
-func (reader *eventfulPodReader) Bindings(ctx context.Context) (map[string]podview.Binding, error) {
-	reader.bindingReads++
-	runOnce(&reader.atBindings)
-	return reader.FakePodReader.Bindings(ctx)
+func (listener listedSessions) Sessions(context.Context) ([]envoy.Session, error) {
+	return listener.sessions, nil
 }
 
-func (reader *eventfulPodReader) Read(ctx context.Context, sessions []podview.Session) ([]podview.Reading, error) {
-	runOnce(&reader.atSeries)
-	return reader.FakePodReader.Read(ctx, sessions)
-}
-
-func runOnce(event *func()) {
-	if run := *event; run != nil {
-		*event = nil
-		run()
+func TestTheAgentsListAnswersADelegatedToken(t *testing.T) {
+	t.Parallel()
+	const session = "session-of-ACME-0001"
+	rig := testserver.NewDelegationAPIRigOn(t, nil, testserver.TestServerOptions{})
+	deps := api.ServerDepsForTest(rig.Served)
+	deps.Envoy = listedSessions{deps.Envoy, []envoy.Session{{SessionID: session, State: envoy.StateLive}}}
+	testserver.CreateTestIssue(t, rig.Handler, "ACME", "An issue of the project of the token")
+	apitest.SeedExec(t, rig.Database, "place the session in ACME", `insert into session_projects (session_id, project_key) values ($1, 'ACME')`, session)
+	answer := agentsListOf(t, "GET /api/v2/agents with a delegated token", rig.Send(t, http.MethodGet, "/api/v2/agents", nil, ""))
+	if len(answer.Items) != 1 || answer.Items[0]["session_id"] != session {
+		t.Errorf("GET /api/v2/agents with a delegated token answers %+v, want %s alone", answer, session)
 	}
 }
 

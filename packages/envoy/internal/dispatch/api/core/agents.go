@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -55,9 +54,9 @@ type RosterVisibility struct {
 
 // AgentRosterVisibility says which of ids the caller of ctx sees. It decides by the pod bindings that the reader has in
 // memory. Where that has none, it asks for them where a pod can show one more of ids to be the caller's own, or the caller sees
-// one of podsOf, the sessions whose pods the answer brings. After that wait it decides again, and the context that it returns
+// one of them and the answer brings their pods (withPods). After that wait it decides again, and the context that it returns
 // carries the caller's projects as they stand then, for all that the answer reads next.
-func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWriter, ids, podsOf []string) (context.Context, RosterVisibility, error) {
+func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWriter, ids []string, withPods bool) (context.Context, RosterVisibility, error) {
 	var stored RosterVisibility
 	if s.Deps.PodView != nil {
 		stored.Bindings, stored.bindingsRead = s.Deps.PodView.StoredBindings()
@@ -66,7 +65,7 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWrite
 	if err != nil || stored.bindingsRead {
 		return ctx, result, err
 	}
-	answersWithPods := s.Deps.PodView != nil && slices.ContainsFunc(podsOf, func(id string) bool { return result.Seen[id] })
+	answersWithPods := withPods && s.Deps.PodView != nil && len(result.Seen) > 0
 	if !podCanAdd && !answersWithPods {
 		return ctx, result, nil
 	}
@@ -129,7 +128,7 @@ func (s *Server) decideRoster(ctx context.Context, ids []string, before RosterVi
 // SeesAgent is whether the caller of ctx sees session, by the rule of the list of agents, and the context to go on
 // with (AgentRosterVisibility).
 func (s *Server) SeesAgent(ctx context.Context, w http.ResponseWriter, session string) (context.Context, bool, error) {
-	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, []string{session}, nil)
+	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, []string{session}, false)
 	return ctx, visibility.Seen[session], err
 }
 
@@ -140,7 +139,7 @@ func (s *Server) SeesAgentsAfterWait(ctx context.Context, w http.ResponseWriter,
 	if err != nil {
 		return ctx, nil, err
 	}
-	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, sessions, nil)
+	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, sessions, false)
 	return ctx, visibility.Seen, err
 }
 
