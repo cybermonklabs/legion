@@ -29,18 +29,23 @@ func provenanceSessions(t *testing.T, r *rig, addr net.Addr) (dispatch *client, 
 	return dispatch, root, child
 }
 
-// planCall commits the plan of a driver-placed call, as a driver does before the call starts.
-func (r *rig) planCall(sid uuid.UUID, call string) {
+// planCall commits the plan of a driver-placed read call, as a driver does before the call starts.
+func (r *rig) planCall(sid uuid.UUID, call string) { r.planTool(sid, call, "read") }
+
+func (r *rig) planTool(sid uuid.UUID, call, tool string) {
 	r.t.Helper()
 	r.write(sid, mustEvent(r.t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{
-		Turn: 1, CallID: call, Name: "read", Args: json.RawMessage(`{"path":"notes.md"}`), Placement: event.PlacementDriver,
+		Turn: 1, CallID: call, Name: tool, Args: json.RawMessage(`{"path":"notes.md"}`), Placement: event.PlacementDriver,
 	}))
 }
 
-// startCall commits the plan and the start of a driver-placed call under the rig's lease of sid.
-func (r *rig) startCall(sid uuid.UUID, call string) {
+// startCall commits the plan and the start of a driver-placed read call under the rig's lease of
+// sid.
+func (r *rig) startCall(sid uuid.UUID, call string) { r.startTool(sid, call, "read") }
+
+func (r *rig) startTool(sid uuid.UUID, call, tool string) {
 	r.t.Helper()
-	r.planCall(sid, call)
+	r.planTool(sid, call, tool)
 	r.write(sid, mustEvent(r.t, event.KindToolStarted, event.AuthorDriver, event.ToolStarted{CallID: call}))
 }
 
@@ -50,17 +55,30 @@ func provenanceOf(c *client, sid uuid.UUID, call string) legionacp.ProvenanceRes
 }
 
 // The owner of a session asks about a call whose start committed under the session's live lease:
-// the answer names the session, its root and the call, says the start is in the log and live, and
-// names no MCP server for a call that is not an MCP call.
+// the answer names the session, its root, the call and the tool its plan names, says the start is
+// in the log and live, and names no MCP server or MCP tool for a call that is not an MCP call.
+// Two calls of one session name different tools, and the same call id names a third tool in the
+// root, so each answer's tool is its own call's.
 func TestProvenanceOfACommittedCall(t *testing.T) {
 	t.Parallel()
 	r := newRigWith(t, Options{Agent: "default"}, sessionlog.Config{}, nil)
 	dispatch, root, child := provenanceSessions(t, r, r.serveActors())
-	r.startCall(child, provenanceCall)
-	r.startCall(root, provenanceCall)
-	for _, sid := range []uuid.UUID{child, root} {
-		got := provenanceOf(dispatch, sid, provenanceCall)
-		want := legionacp.ProvenanceResult{SessionID: sid.String(), RootSessionID: root.String(), ToolCallID: provenanceCall, Started: true, LiveEpoch: true}
+	const other = "t1s1_toolu_other"
+	r.startTool(child, provenanceCall, "read")
+	r.startTool(child, other, "glob")
+	r.startTool(root, provenanceCall, "write")
+	for _, c := range []struct {
+		sid        uuid.UUID
+		call, tool string
+	}{{child, provenanceCall, "read"}, {child, other, "glob"}, {root, provenanceCall, "write"}} {
+		got := provenanceOf(dispatch, c.sid, c.call)
+		if got.ToolName != c.tool || got.Server != "" || got.MCPTool != "" {
+			t.Fatalf("provenance of a committed call named tool %q on MCP server %q as %q, want tool %q and no MCP server",
+				got.ToolName, got.Server, got.MCPTool, c.tool)
+		}
+		want := legionacp.ProvenanceResult{
+			SessionID: c.sid.String(), RootSessionID: root.String(), ToolCallID: c.call, ToolName: c.tool, Started: true, LiveEpoch: true,
+		}
 		if got != want {
 			t.Fatalf("provenance of a committed call named %+v, want %+v", got, want)
 		}

@@ -7,5 +7,5 @@
 -		RootSessionID: start.Root.String(),
 +		RootSessionID: sid.String(),
  		ToolCallID:    p.ToolCallID,
+ 		ToolName:      start.Tool,
  		Started:       start.Started,
- 		LiveEpoch:     start.Live,

@@ -466,7 +466,13 @@ audit_control(
             "provenance-root-is-session",
             _HARNESS + "gateway",
             "TestProvenanceOfACommittedCall",
-            "provenance of a committed call named",
+            "provenance of a committed call named {",
+        ),
+        (
+            "provenance-tool-from-start",
+            _HARNESS + "sessionlog",
+            "TestProvenanceOfACommittedCall",
+            "provenance of a committed call named tool",
         ),
         (
             "provenance-ignores-epoch",

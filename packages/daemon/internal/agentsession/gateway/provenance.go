@@ -13,7 +13,7 @@ import (
 // provenance answers MethodProvenance for an actor with the Read right on the session, from the
 // log's record of the call's start and the session's lease. The gateway says only whether the call
 // is a current call of the session; the server that asks keeps its own grants and checks them.
-// Server stays empty: this harness calls no MCP server yet.
+// Server and MCPTool stay empty: this harness calls no MCP server yet.
 func (c *conn) provenance(ctx context.Context, actor event.Actor, p legionacp.ProvenanceParams) (legionacp.ProvenanceResult, error) {
 	sid, err := sessionID(acp.SessionId(p.SessionID))
 	if err != nil {
@@ -33,6 +33,7 @@ func (c *conn) provenance(ctx context.Context, actor event.Actor, p legionacp.Pr
 		SessionID:     sid.String(),
 		RootSessionID: start.Root.String(),
 		ToolCallID:    p.ToolCallID,
+		ToolName:      start.Tool,
 		Started:       start.Started,
 		LiveEpoch:     start.Live,
 	}, nil

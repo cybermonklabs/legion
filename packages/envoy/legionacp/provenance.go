@@ -19,17 +19,24 @@ type ProvenanceParams struct {
 }
 
 // ProvenanceResult answers MethodProvenance. RootSessionID is the session's root, the session
-// itself for a root. Server names the MCP server the call went to, and is empty for a call that is
-// not an MCP call. Started says the log holds the call's tool_started in this session; a call it
-// does not hold answers false, not an error. LiveEpoch says the call started under the session's
-// live lease: the lease epoch of its tool_started is the session's lease epoch, that lease has not
-// run out by the harness database's clock, and the session is open and not set aside. A call
-// whose driver lost or let go its lease answers false, and so does every call of an ended session.
+// itself for a root. Started says the log holds the call's tool_started in this session; a call it
+// does not hold answers false, not an error, and names no tool. ToolName is the tool that the
+// call's committed tool_planned names, as the model called it. For an MCP tool that is the
+// harness's model name, mcp__<server>__<tool> with each character outside [A-Za-z0-9_-] made _,
+// which does not give the names back; Server and MCPTool do: the MCP server the call went to and
+// the tool's own name on that server. Both are empty for a call that is not an MCP call, and for
+// every call of a harness that calls no MCP server. LiveEpoch says the call started under the
+// session's live lease: the lease epoch of its tool_started is the session's lease epoch, that
+// lease has not run out by the harness database's clock, and the session is open and not set
+// aside. A call whose driver lost or let go its lease answers false, and so does every call of an
+// ended session.
 type ProvenanceResult struct {
 	SessionID     string `json:"sessionId"`
 	RootSessionID string `json:"rootSessionId"`
 	ToolCallID    string `json:"toolCallId"`
+	ToolName      string `json:"toolName,omitempty"`
 	Server        string `json:"server,omitempty"`
+	MCPTool       string `json:"mcpTool,omitempty"`
 	Started       bool   `json:"started"`
 	LiveEpoch     bool   `json:"liveEpoch"`
 }
