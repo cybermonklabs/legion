@@ -26,7 +26,7 @@ func TestExactTaskGrantsKeepTheOfferAndSettlementFromSharedSessions(t *testing.T
 	require.NoError(t, err)
 	sessionGrant, err := natsgrant.Session(target)
 	require.NoError(t, err)
-	grants := []natsgrant.Permissions{natsgrant.Listener("test-hub"), ownGrant, foreignGrant, natsgrant.Host("legacy-host"), sessionGrant}
+	grants := []natsgrant.Permissions{natsgrant.Listener("test-hub", storeWords), ownGrant, foreignGrant, natsgrant.Host("legacy-host"), sessionGrant}
 	users := make([]testnats.StaticUser, len(grants))
 	seeds := make([]string, len(grants))
 	for i, grant := range grants {

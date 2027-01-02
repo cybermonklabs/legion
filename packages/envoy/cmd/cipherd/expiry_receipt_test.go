@@ -66,7 +66,7 @@ func (r *receiptListener) received() []listenerwire.SendRequest {
 	return slices.Clone(r.sends)
 }
 
-func askAsPod(t *testing.T, pods podclient.Pods, launcher podclient.Launcher, base, runtimeID, enrolledSession, claim, target string) string {
+func askAsPod(t *testing.T, pods podclient.Pods, launcher podclient.Launcher, base, runtimeID, enrolledSession, claim, target string) (podclient.Pod, string) {
 	t.Helper()
 	key := proofKey(t)
 	thumbprint, err := proof.Thumbprint(&key.PublicKey)
@@ -101,7 +101,7 @@ func askAsPod(t *testing.T, pods podclient.Pods, launcher podclient.Launcher, ba
 	if status != http.StatusOK || json.Unmarshal(answer, &reply) != nil || reply.State != "pending" || reply.RequestID == "" {
 		t.Fatalf("the broker did not create a pending request for %s: %d %s", runtimeID, status, answer)
 	}
-	return reply.RequestID
+	return pod, reply.RequestID
 }
 
 // A broker that loses a listener's answer sends the wake again, so the test compares the distinct
@@ -131,7 +131,8 @@ func TestBrokerSweepSendsEachExpiryReceiptToTheSessionThatMadeTheRequest(t *test
 	ctx := testwait.Context(t)
 	ask := func(runtimeID, enrolledSession, claim, target string) string {
 		t.Helper()
-		return askAsPod(t, pods, launcher, public.URL, runtimeID, enrolledSession, claim, target)
+		_, id := askAsPod(t, pods, launcher, public.URL, runtimeID, enrolledSession, claim, target)
+		return id
 	}
 
 	controllersOwn := ask("headless-controller-pod", controller, "legion-demo-controller", "")
