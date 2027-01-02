@@ -5,7 +5,7 @@ package store
 import "strings"
 
 func beforeAgreements(source RowSecurityList) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
+	classes := withEditQueue(source)
 	answers, decisions := classes["answer_agreements"], classes["decision_keeps"]
 	answers.Class, answers.View, answers.Parents = RowSecurityProject, false, from{askOf("ask_id")}
 	answers.Surface, answers.Activated = "content", true
@@ -22,7 +22,7 @@ func contentBeforeAgreements() RowSecurityList {
 
 // RowSecurityAgreementsSQL renders the keys of agreements: its stamp and the two functions that pass keys on to it.
 func RowSecurityAgreementsSQL() (stamp, asks, artifacts string, err error) {
-	classes := contentNewestRegistry()
+	classes := withEditQueue(contentNewestRegistry())
 	if stamp, err = classes.stampSQL("agreements"); err != nil {
 		return
 	}

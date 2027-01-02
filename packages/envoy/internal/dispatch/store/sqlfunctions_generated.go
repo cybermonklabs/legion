@@ -372,7 +372,6 @@ var lockingSQLFunctions = map[string]struct{}{
 	"doc_ask_block_authors_row_security_stamp":      {},
 	"doc_checkpoints_row_security_stamp":            {},
 	"doc_closed_edit_sources_row_security_stamp":    {},
-	"doc_conditional_edit_queue_row_security_stamp": {},
 	"doc_guarded_ranges_row_security_stamp":         {},
 	"doc_pending_authors_row_security_stamp":        {},
 	"doc_refused_clients_row_security_stamp":        {},

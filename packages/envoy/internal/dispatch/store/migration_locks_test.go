@@ -107,6 +107,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"workflow_nodes":  {"ShareRowExclusiveLock"},
 			"workflow_tuples": {"ShareRowExclusiveLock"},
 		},
+		"20270101142004_drop_repo_projects": {
+			"projects":      {"AccessExclusiveLock"},
+			"repo_projects": {"AccessExclusiveLock"},
+		},
 		"20270101082500_drop_search_queue_notifications": {
 			"search_items_queue": {"AccessExclusiveLock"},
 		},
