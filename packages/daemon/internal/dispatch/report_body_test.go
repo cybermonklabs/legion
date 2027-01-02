@@ -48,7 +48,7 @@ func TestARawReportGoesOutByteForByte(t *testing.T) {
 	if sent.body != body {
 		t.Fatalf("Dispatch got the body %q, want the caller's bytes %q", sent.body, body)
 	}
-	if want := "/api/v2/issues/ACME-7/runs/" + reportRun + "/reports"; sent.method != http.MethodPut || sent.path != want {
+	if want := "/api/internal/issues/ACME-7/runs/" + reportRun + "/reports"; sent.method != http.MethodPost || sent.path != want {
 		t.Fatalf("Dispatch got %s %s, want PUT %s", sent.method, sent.path, want)
 	}
 	for name, want := range map[string]string{

@@ -144,7 +144,7 @@ func composedOutsideGrantDeliversVerifiedClose(t *testing.T) {
 	}
 	var snapshot dispatch.WorkflowSnapshot
 	snapshotBody := f.callWith(f.clients[f.home], "owner-workflow-before-required-check", http.MethodGet,
-		"/api/v2/issues/"+source.Key+"/workflow", nil, http.StatusOK)
+		"/api/internal/issues/"+source.Key+"/workflow", nil, http.StatusOK)
 	if err := json.Unmarshal(snapshotBody, &snapshot); err != nil || snapshot.Issue != source.Key || snapshot.Project != f.home.cfg.Project {
 		t.Fatalf("read the owner's workflow for %s: %s (%v)", source.Key, snapshotBody, err)
 	}
@@ -365,7 +365,7 @@ func raceComposedOutsideCloseTakes(t *testing.T, f *composedOutside, issue strin
 		denial.Code != "TASK_TAKE_REFUSED" || denial.Error != want {
 		t.Fatalf("the losing daemon did not report the original task's Dispatch conflict: HTTP %d %s, want %s", lost.status, lost.body, want)
 	}
-	path := "/api/v2/issues/" + issue + "/tasks/" + url.PathEscape(task.Key) + "/take"
+	path := "/api/internal/issues/" + issue + "/tasks/" + url.PathEscape(task.Key) + "/take"
 	var grants, conflicts int
 	for _, reply := range f.proxy.since(t, mark) {
 		if reply.Method != http.MethodPost || reply.Route != path || reply.Scheme != "DPoP" {

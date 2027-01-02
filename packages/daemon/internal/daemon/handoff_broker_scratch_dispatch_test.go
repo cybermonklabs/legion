@@ -77,13 +77,13 @@ func TestAPlannerTaskWaitsForDispatchToConfirmDurableReportBinding(t *testing.T)
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch req.Method + " " + req.URL.Path {
-		case "GET /api/v2/openapi":
-			route := "/api/v2/issues/{key}/runs/{run}/report"
+		case "GET /api/internal/openapi":
+			method := "get"
 			if advertiseDurable.Load() {
-				route = "/api/v2/issues/{key}/runs/{run}/reports"
+				method = "post"
 			}
-			_, _ = fmt.Fprintf(w, `{"paths":{%q:{"put":{}}}}`, route)
-		case "PUT /api/v2/issues/" + issue + "/runs/" + attempt + "/launches/1":
+			_, _ = fmt.Fprintf(w, `{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{%q:{}}}}`, method)
+		case "PUT /api/internal/issues/" + issue + "/runs/" + attempt + "/launches/1":
 			binds.Add(1)
 			if req.URL.RawQuery != "report_write_route=reports" {
 				t.Errorf("the task confirmation did not request durable reports: %s", req.URL)

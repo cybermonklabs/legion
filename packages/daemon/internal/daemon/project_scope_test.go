@@ -727,11 +727,11 @@ func TestTheBootSweepLeavesAMergedIssueOfAnotherProjectWhereItStands(t *testing.
 			t.Errorf("the daemon asked Dispatch about %s, another project's issue: %s %s", theirIssue.Key, req.Method, req.URL.RequestURI())
 		}
 		switch {
-		case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+own+"/tasks/"+production+"/take":
+		case req.Method == http.MethodPost && req.URL.Path == "/api/internal/issues/"+own+"/tasks/"+production+"/take":
 			t.Errorf("the daemon requested another take of an existing production attempt: %s", req.URL.Path)
 			w.WriteHeader(http.StatusConflict)
 			return true
-		case req.Method == http.MethodPut && strings.HasPrefix(req.URL.Path, "/api/v2/issues/"+own+"/runs/"+checking+"/launches/"):
+		case req.Method == http.MethodPut && strings.HasPrefix(req.URL.Path, "/api/internal/issues/"+own+"/runs/"+checking+"/launches/"):
 			t.Errorf("the daemon sent a launch PUT for %s's unlaunched production attempt %s: %s", own, checking, req.URL.Path)
 			answerRefusal(w, http.StatusConflict, "RUN_REPORT_CONFLICT", "the run or launch is not current")
 			return true

@@ -106,7 +106,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	r.enqueue(X, record.HookPrompt{Hook: "back-to-planning", Role: claim.RolePlanner, From: phase.Implementing, To: phase.Planning,
 		Count: 1, Counts: map[string]int{phase.Pair(phase.Implementing, phase.Planning): 1}, Prompt: "Read the thread first."})
 	work.give(X, claim.RoleImplementer)
-	xWorkflow := "/api/v2/issues/" + X + "/workflow"
+	xWorkflow := "/api/internal/issues/" + X + "/workflow"
 	r.board.startCountingReads()
 	work.notifyTaskChanged(X)
 	r.eventually("the daemon to read X's workflow on Dispatch's notification while the pause holds X", func() bool {
