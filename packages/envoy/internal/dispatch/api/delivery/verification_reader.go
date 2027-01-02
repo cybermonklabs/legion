@@ -105,7 +105,7 @@ func standingResults(block displaymodel.CheckBlock) []verification.CheckResult {
 			item.Source = result.Actor.Kind + " " + result.Actor.ID
 		}
 		if result.CarriedFrom != nil {
-			item.CarriedFrom = *result.CarriedFrom
+			continue
 		}
 		standing = append(standing, item)
 	}
