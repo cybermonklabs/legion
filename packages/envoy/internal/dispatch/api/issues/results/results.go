@@ -447,7 +447,7 @@ func (s *Server) recordResultWithFreshWords(ctx context.Context, request *result
 			return s.resolveResultRequestCommit(ctx, request, checkResolution{indexedCheck: basis, Attributes: attributes})
 		},
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
-			var carry resultCarryRange
+			var carry resultCarryProof
 			input := request.input
 			if input.CarriedFrom != nil {
 				check := request.check
@@ -524,7 +524,7 @@ func (s *Server) refreshResultPin(ctx context.Context, request *resultRequest, p
 
 func (s *Server) recordResultUnderOwnerLocks(
 	ctx context.Context, issueKey string, callerProject core.ProjectTie, check CheckBlockRef, resolved checkResolution,
-	input checkkit.ResultWrite, actor model.Actor, carry resultCarryRange,
+	input checkkit.ResultWrite, actor model.Actor, carry resultCarryProof,
 ) (recordedCheckResult, error) {
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if carry.pull.Number > 0 {
@@ -578,10 +578,10 @@ func (s *Server) recordResultUnderOwnerLocks(
 		if err != nil {
 			return recordedCheckResult{}, err
 		}
-		if currentRange != carry {
+		if currentRange != carry.resultCarryRange {
 			return recordedCheckResult{}, core.ErrStaleResolution
 		}
-		resolved.commitRepo, err = s.prepareResultCarry(ctx, tx, issueKey, actor, current, carry, &input)
+		resolved.commitRepo, err = s.prepareResultCarry(ctx, tx, issueKey, actor, current, carry.resultCarryRange, &input, carry.containsHistoricalCommit)
 		if err != nil {
 			return recordedCheckResult{}, err
 		}

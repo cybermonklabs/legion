@@ -89,6 +89,18 @@ type resultCarryRange struct {
 	base       string
 }
 
+type resultCarryProof struct {
+	resultCarryRange
+	unreachableAuthorCommits map[string]bool
+}
+
+func (p resultCarryProof) containsHistoricalCommit(commit string) (bool, error) {
+	if p.unreachableAuthorCommits[commit] {
+		return false, nil
+	}
+	return false, core.ErrStaleResolution
+}
+
 func (s *Server) readResultCarryRange(ctx context.Context, q core.Queryer, issue, from, head string) (resultCarryRange, error) {
 	pulls, err := s.Deps.Attributor.CurrentPullRequestsForCarry(ctx, q, issue, from, head)
 	if err != nil {
@@ -124,31 +136,42 @@ func (s *Server) readResultCarryRange(ctx context.Context, q core.Queryer, issue
 	return r, err
 }
 
-func (s *Server) confirmResultCarry(ctx context.Context, q core.Queryer, issue string, actor model.Actor, check ResolvedCheck, input *checkkit.ResultWrite, recording bool) (resultCarryRange, error) {
+func (s *Server) confirmResultCarry(ctx context.Context, q core.Queryer, issue string, actor model.Actor, check ResolvedCheck, input *checkkit.ResultWrite, recording bool) (resultCarryProof, error) {
 	if err := refuseUncarryableCheck(check, input.Commit); err != nil {
-		return resultCarryRange{}, err
+		return resultCarryProof{}, err
 	}
 	from, head := *input.CarriedFrom, input.Commit
 	r, err := s.readResultCarryRange(ctx, q, check.IssueKey, from, head)
 	if err != nil {
-		return resultCarryRange{}, err
+		return resultCarryProof{}, err
 	}
-	if _, err := s.prepareResultCarry(ctx, q, issue, actor, check, r, input); err != nil {
-		return resultCarryRange{}, err
+	proof := resultCarryProof{resultCarryRange: r, unreachableAuthorCommits: make(map[string]bool)}
+	contains := func(commit string) (bool, error) {
+		if proof.unreachableAuthorCommits[commit] {
+			return false, nil
+		}
+		reaches, err := s.carrySourceContains(ctx, r.pull, commit, from)
+		if err == nil && !reaches {
+			proof.unreachableAuthorCommits[commit] = true
+		}
+		return reaches, err
+	}
+	if _, err := s.prepareResultCarry(ctx, q, issue, actor, check, r, input, contains); err != nil {
+		return resultCarryProof{}, err
 	}
 	if recording {
 		recordingOpen, checkOpen, err := IssuesOpenForResult(ctx, q, issue, check.IssueKey)
 		if err != nil {
-			return resultCarryRange{}, err
+			return resultCarryProof{}, err
 		}
 		if err := RefuseResultOnClosedIssue(recordingOpen, checkOpen, check.BlockID, check.Attributes.When); err != nil {
-			return resultCarryRange{}, err
+			return resultCarryProof{}, err
 		}
 	}
 	if err := RefuseMissingNegativeControl(check.BlockID, *input); err != nil {
-		return resultCarryRange{}, err
+		return resultCarryProof{}, err
 	}
-	return r, s.confirmDestinationMerges(ctx, r, from, head)
+	return proof, s.confirmDestinationMerges(ctx, r, from, head)
 }
 
 func (s *Server) confirmDestinationMerges(ctx context.Context, r resultCarryRange, from, head string) error {
@@ -197,6 +220,23 @@ func (s *Server) confirmDestinationMerges(ctx context.Context, r resultCarryRang
 	return nil
 }
 
+func (s *Server) carrySourceContains(ctx context.Context, pull report.ResultPullRequest, commit, source string) (bool, error) {
+	unreadable := core.Errorf(apicode.CarryRangeNotConfirmed, "cannot confirm whether the earlier report at %s contributed work to %s", commit, source)
+	owner, repo, err := refs.SplitGitHubRepo(pull.Repository)
+	if err != nil || !commitid.Valid(commit) || commitid.Zero(commit) || s.Deps.GitHub == nil {
+		return false, unreadable
+	}
+	token, _, err := s.Deps.GitHub.RepositoryContentsToken(ctx, owner, repo)
+	if err != nil {
+		return false, unreadable
+	}
+	base, err := s.Deps.GitHub.MergeBase(ctx, token, owner, repo, commit, source)
+	if err != nil || commitid.Zero(base) {
+		return false, unreadable
+	}
+	return strings.EqualFold(base, commit), nil
+}
+
 func refuseUncarryableCheck(check ResolvedCheck, commit string) error {
 	if docs.CarriesCICheck(check.Attributes) {
 		return core.Errorf(apicode.CheckProvedByCI, "check %s names CI job %q, so its pass does not carry; obtain a new result at %s", check.BlockID, check.Attributes.CICheck, commit)
@@ -207,7 +247,9 @@ func refuseUncarryableCheck(check ResolvedCheck, commit string) error {
 	return nil
 }
 
-func (s *Server) prepareResultCarry(ctx context.Context, q core.Queryer, issueKey string, actor model.Actor, check ResolvedCheck, r resultCarryRange, input *checkkit.ResultWrite) (*string, error) {
+func (s *Server) prepareResultCarry(ctx context.Context, q core.Queryer, issueKey string, actor model.Actor, check ResolvedCheck, r resultCarryRange,
+	input *checkkit.ResultWrite, containsHistoricalCommit func(string) (bool, error),
+) (*string, error) {
 	from := *input.CarriedFrom
 	repo := r.resultRepo
 	if repo == "" {
@@ -250,7 +292,7 @@ func (s *Server) prepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 		return nil, core.Errorf(apicode.CarrySourceHasNoPass,
 			"check %s has no standing pass at %s for its current revision (state %s: %s)", check.BlockID, from, state.Answer, state.Reason)
 	}
-	if err := refuseCarryByItsImplementer(ctx, q, []string{issueKey, check.IssueKey}, r.pull, from, core.SessionOf(actor)); err != nil {
+	if err := refuseCarryByItsImplementer(ctx, q, []string{issueKey, check.IssueKey}, r.pull, from, core.SessionOf(actor), containsHistoricalCommit); err != nil {
 		return nil, err
 	}
 	var source *displaymodel.CheckResult
@@ -277,7 +319,9 @@ func (s *Server) prepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 	return nil, nil
 }
 
-func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []string, pull report.ResultPullRequest, from, session string) error {
+func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []string, pull report.ResultPullRequest, from, session string,
+	containsHistoricalCommit func(string) (bool, error),
+) error {
 	if session == "" {
 		return nil
 	}
@@ -304,7 +348,8 @@ func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []s
 			if a.Report == nil {
 				continue
 			}
-			if !strings.EqualFold(a.Report.Commit, from) && !slices.Contains(carried, a.Report.ID) {
+			historical := !strings.EqualFold(a.Report.Commit, from) && !slices.Contains(carried, a.Report.ID)
+			if historical {
 				reported := w.RecordedResultPull(a)
 				if reported == nil || !sameReportedCarryPull(*reported, pull) {
 					continue
@@ -316,6 +361,15 @@ func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []s
 			}
 			if !same {
 				continue
+			}
+			if historical {
+				contains, err := containsHistoricalCommit(a.Report.Commit)
+				if err != nil {
+					return err
+				}
+				if !contains {
+					continue
+				}
 			}
 			return core.Errorf(apicode.CarryByImplementer,
 				"session %s belongs to the agent that may have delivered %s in attempt %s of task %s, so it cannot carry a pass over that work; an independent agent decides",
@@ -329,8 +383,13 @@ func sameReportedCarryPull(reported, current report.ResultPullRequest) bool {
 	if current.Number <= 0 {
 		return false
 	}
-	if reported.RepositoryID > 0 && reported.PullID > 0 && current.RepositoryID > 0 && current.PullID > 0 {
-		return reported.RepositoryID == current.RepositoryID && reported.PullID == current.PullID
+	knownRepo := reported.RepositoryID > 0 && current.RepositoryID > 0
+	knownPull := reported.PullID > 0 && current.PullID > 0
+	if knownRepo && reported.RepositoryID != current.RepositoryID || knownPull && reported.PullID != current.PullID {
+		return false
+	}
+	if knownRepo && knownPull {
+		return true
 	}
 	return reported.Number == current.Number && strings.EqualFold(reported.Repository, current.Repository)
 }

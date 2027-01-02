@@ -137,6 +137,49 @@ func TestPossibleAuthorCannotCarryFromAnotherSession(t *testing.T) {
 		f.Call(t, http.MethodPost, "/result-carries", independent, carry), http.StatusCreated)
 }
 
+func TestUnrelatedHistoricalAuthorCanCarryAResult(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		sameHistory bool
+	}{
+		{name: "force_push_removed_the_contribution"},
+		{name: "known_pull_ids_disagree", sameHistory: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newApprovalCommitRig(t)
+			f := r.f
+			r.useRangeWorkerForResultWrites()
+			parent := r.base
+			if tc.sameHistory {
+				parent = r.reported
+				apitest.SeedExec(t, f.Database, "a historical report names a different pull ID without a repository ID", `
+					update workflow_run_reports set pull_repository_id = 0, pull_request_id = pull_request_id + 1
+					where issue_key = $1 and id = $2`, f.Issue.Key, r.receipt)
+			}
+			source := r.h.Origin.Commit(t, r.worktree, parent, "Replace the contribution", map[string]string{"replacement.txt": "independent work\n"})
+			if contains := r.git(t, "merge-base", r.reported, source) == r.reported; contains != tc.sameHistory {
+				t.Fatalf("the replacement has original work in its ancestry=%t, want %t", contains, tc.sameHistory)
+			}
+			r.readHead(t, source, "main")
+			r.prove(t, source)
+			base := r.h.Origin.Commit(t, r.worktree, r.base, "Advance main", map[string]string{"destination.txt": "destination work\n"})
+			tree := r.git(t, "merge-tree", "--write-tree", source, base)
+			head := r.git(t, "commit-tree", tree, "-p", source, "-p", base, "-m", "Merge main into the replacement")
+			r.h.Origin.Push(t, r.worktree, base, head)
+			r.readHead(t, head, "main")
+			r.setRangeBase(t, base)
+			caller := sessionToken(t, f, "session-approval-joiner")
+			carry := map[string]any{"check": "proof", "commit": head, "carried_from": source, "reason": "The destination merge leaves the check's inputs unchanged."}
+			apitest.WantStatus(t, "preview a carry by the independent historical author", f.Call(t, http.MethodPost, "/result-carries/dry-run", caller, carry), http.StatusOK)
+			r.requireRangeResultCount(t, head, 0)
+			apitest.WantStatus(t, "record a carry by the independent historical author", f.Call(t, http.MethodPost, "/result-carries", caller, carry), http.StatusCreated)
+			r.requireRangeResultCount(t, head, 1)
+		})
+	}
+}
+
 // sessionToken is a second broker token of the rig's agent session: the rig keeps none of the
 // callers it made for the joiner and the tester, and a token answers for one DPoP key alone.
 func sessionToken(t *testing.T, f testserver.TaskSettlementFixture, session string) testserver.TourCaller {

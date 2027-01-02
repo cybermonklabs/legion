@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
@@ -265,7 +266,7 @@ func (w *TaskWorkflow) deriveHeldTaskSlot(slot *TaskSlot, held *TaskAttempt) {
 	slot.TeamRun = held.TeamRun
 	slot.LaunchReady = w.LaunchAllowed(held)
 	slot.ReleaseRequired = w.RevokedByFold(held)
-	if held.Decision == report.TaskStale && w.boundPullCheckPlacement(held) != nil {
+	if held.Decision == report.TaskStale && w.reportedPullCheckPlacement(held) != nil {
 		latest := held.LatestLaunch()
 		slot.ReleaseRequired = slot.ReleaseRequired ||
 			latest != nil && !latest.Retired && latest.EndedAt == nil && latest.ScopeEndedAt == nil
@@ -545,21 +546,13 @@ func (w *TaskWorkflow) BoundPullChecker(key, boundTask string, pull *TaskPull) (
 }
 
 func (w *TaskWorkflow) boundPullCheckPlacement(a *TaskAttempt) *report.Placement {
+	p := w.reportedPullCheckPlacement(a)
 	selected := w.Plan.TaskByKey(a.TaskKey)
-	if selected == nil || a.Report == nil ||
-		!w.ProducerFreePullCheck(a) {
+	if p == nil || selected == nil {
 		return nil
 	}
 	task := selected.withRoleTypeFrom(a)
 	if !(task.Checking() || task.ReviewsWork()) || task.ProducesWork() || task.Joins() {
-		return nil
-	}
-	launch := reportingTaskLaunch(a)
-	if launch == nil || launch.Placement == nil {
-		return nil
-	}
-	p := launch.Placement
-	if p.RepositoryID <= 0 || p.PullID <= 0 || (a.Report.Commit != "" && p.Revision != a.Report.Commit) {
 		return nil
 	}
 	if task.PullRequest > 0 {
@@ -572,6 +565,21 @@ func (w *TaskWorkflow) boundPullCheckPlacement(a *TaskAttempt) *report.Placement
 			!opening.MatchesIdentity(p.RepositoryID, p.PullID) {
 			return nil
 		}
+	}
+	return p
+}
+
+func (w *TaskWorkflow) reportedPullCheckPlacement(a *TaskAttempt) *report.Placement {
+	if a.Report == nil || !commitid.Valid(checkedCommit(a)) || !w.ProducerFreePullCheck(a) {
+		return nil
+	}
+	launch := reportingTaskLaunch(a)
+	if launch == nil || launch.Placement == nil {
+		return nil
+	}
+	p := launch.Placement
+	if p.PullRequest <= 0 || p.RepositoryID <= 0 || p.PullID <= 0 || (a.Report.Commit != "" && p.Revision != a.Report.Commit) {
+		return nil
 	}
 	if result := a.Report.PullRequest; result != nil && (result.Number != p.PullRequest || !strings.EqualFold(result.Repository, p.Repository) ||
 		!result.MatchesIdentity(p.RepositoryID, p.PullID)) {

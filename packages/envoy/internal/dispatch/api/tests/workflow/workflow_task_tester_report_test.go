@@ -1438,6 +1438,41 @@ func TestTaskTesterPassWithoutACommitStandsOnTheTestedCommit(t *testing.T) {
 	}
 }
 
+func TestStaleTesterReceiptCannotPassAfterPullReassignment(t *testing.T) {
+	t.Parallel()
+	const repo, pull, head = apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead
+	f := testserver.NewTaskSettlementFixture(t)
+	task := func(number int) map[string]any {
+		return map[string]any{"id": "test", "role": "tester", "repository": repo, "pull_request": number}
+	}
+	f.SetPlan(t, task(pull))
+	attempt := f.Take(t, "test", f.Team)
+	worker := f.Worker(t, "session-reassigned-tester")
+	binding := f.ConfirmAt(t, attempt, worker, head)
+	passing := func(version int) apidelivery.CheckStateAtForTest {
+		return *apidelivery.NewCheckStateAtForTest(apidelivery.CheckStateAtFieldsForTest{Check: "proof", State: "yes", Version: version})
+	}
+	f.PublishAt(t, head, nil, passing(1))
+	receipt := f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Ran the first pull's checks", Body: "{}"})
+	f.RequireStoredDecision(t, receipt.ID, "pass")
+	apitest.SeedExec(t, f.Database, "retain the stale tester receipt after an ordinary push",
+		`update workflow_run_reports set task_decision = 'stale' where issue_key = $1 and id = $2`, f.Issue.Key, receipt.ID)
+	f.ServeTaskPullIdentity(repo, pull+1)
+	apitest.WriteHead(t, f.Database, repo, pull+1, apitest.LifecycleNextHead, "open", f.Issue.Key)
+	apitest.VerifyFixturePullRepository(t, f.Database, repo, pull+1)
+	apitest.WantStatus(t, "assign the held task to the second pull", f.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), f.Daemon,
+		map[string]any{"source": "default", "generation": 2, "tasks": []map[string]any{task(pull + 1)}}), http.StatusOK)
+	if slot := apitest.TaskSlotIn(t, f.Workflow(t), "test"); slot.Attempt != attempt {
+		t.Fatalf("reassignment must keep the held attempt for this case: %+v", slot)
+	}
+	f.PublishAt(t, head, nil, passing(2))
+	f.RequireStoredDecision(t, receipt.ID, "stale")
+	if old := apitest.TaskAttemptIn(t, f.Workflow(t), attempt); old.Report == nil || old.Report.ID != receipt.ID ||
+		old.Report.Commit != "" || old.TestedCommit != head || old.PassStands {
+		t.Fatalf("the old pull's pass republished after reassignment: %+v", old)
+	}
+}
+
 // R7 and v-testing-all-applicable: while an applicable check has no decisive state the task stays in
 // testing, even though other checks failed; once the states decide, the failure names every applicable
 // non-CI check that did not pass at the tested commit, and no other check. Control: fail at the first
