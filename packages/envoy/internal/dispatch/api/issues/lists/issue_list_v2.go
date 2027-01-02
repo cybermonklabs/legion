@@ -212,10 +212,11 @@ type v2IssueFilterSet struct {
 	Key          bool
 	ChangedAfter bool
 	ProjectScan  bool
+	Planned      bool
 }
 
 func (f v2IssueFilterSet) hasFilter() bool {
-	return f.Ancestor || f.Key || f.ChangedAfter
+	return f.Ancestor || f.Key || f.ChangedAfter || f.Planned
 }
 
 type v2IssueFilterTerms struct {
@@ -372,6 +373,8 @@ var issueListParentFilterV2 = `($3 = '' or i.parent_key = (select named_parent.k
 const issueBoardFiltersV2Parameters = 6
 
 const issueListFiltersV2WithAccessParameters = issueListFiltersV2Parameters + 1 + issueBoardFiltersV2Parameters
+
+const issuePlannedParameters = 4
 
 func issueQArmV2(q, viewer string, walk bool) string {
 	needle := `(select lower(` + q + ` collate "und-x-icu"))`
@@ -542,6 +545,19 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 					}
 				}
 			}
+		}
+	}
+	planned := v2IssueFilterSet{Planned: true}
+	texts[v2IssueListTextKey{filters: planned, count: true}] = issueFilteredCountV2Query(planned, false)
+	for _, order := range v2Orders {
+		for _, key := range []v2IssueListTextKey{{}, {behind: true}, {routes: true}} {
+			key.filters, key.order = planned, order
+			texts[key] = issueFilteredListingV2Query(key)
+		}
+		for _, routes := range []bool{false, true} {
+			terms := v2IssueFilterTerms{Priority: true, Advances: true}
+			texts[v2IssueListTextKey{filters: planned, order: order, routes: routes, continued: true, terms: terms}] =
+				issueContinuedListingV2Query(planned, false, terms, routes, order)
 		}
 	}
 	texts[v2IssueListTextKey{continued: true, keptKeys: true}] = issueRouteStatusContinuedV2Query()

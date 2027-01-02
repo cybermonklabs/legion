@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const issueFilteredCandidateColumns = `key, project_key, parent_key, status, priority, rank, labels, repo, route, updated_at, created_at, closed_at, title, claimed_by, last_seq`
@@ -33,6 +34,34 @@ func issueLastEventIDColumn(alias string) string {
 
 const issueFilteredRouteColumns = apiissues.IssueOrderedColumns + `, i.route`
 
+func issueAncestorWalkTerm(anchorParam string, seen func(alias string) string) string {
+	return fmt.Sprintf(`ancestor_walk as (
+		select %[3]s,
+		       0 as depth
+		from issues i
+		where i.key = %[1]s and %[5]s
+		union
+		select %[4]s,
+		       w.depth + 1
+		from ancestor_walk w
+		join issues c on c.parent_key = w.key
+		where w.depth < %[2]s and c.key <> %[1]s and %[6]s
+	)`, anchorParam, core.ParentDepthCapSQL, issueFilteredCandidateColumnsOf("i"), issueFilteredCandidateColumnsOf("c"), seen("i"), seen("c"))
+}
+
+func issuePlannedStartTerms(seen func(alias string) string) string {
+	param := NextParameters(issueListFiltersV2WithAccessParameters)
+	anchor, keys, login, visible := param(), param(), param(), param()
+	return issueAncestorWalkTerm(anchor, seen) + `, candidates as not materialized (
+		select ` + issueFilteredCandidateColumnsOf("i") + `
+		from issues i
+		where (` + anchor + `::text is null or i.key in (select w.key from ancestor_walk w where w.depth > 0))
+		  and (` + keys + `::text[] is null or i.key = any(` + keys + `::text[]))
+		  and (` + login + `::text is null or i.key in (select s.issue_key from user_issue_state s where s.login = ` + login + ` and s.pinned))
+		  and (` + workflowstore.PlannedOrRated("i.key", "i.project_key", visible) + `)
+	)`
+}
+
 func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam, viewerParam string, chain bool) (terms string, chainTerm func(chain, from string) string) {
 	seen := issueSeenV2(viewerParam)
 	byKey := func(chain, from string) string {
@@ -45,6 +74,8 @@ func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam, viewerPa
 		return ",\n\t\t       " + issueLastEventIDColumn(alias)
 	}
 	switch {
+	case f.Planned:
+		return issuePlannedStartTerms(seen), byKey
 	case f.Ancestor:
 		candidateWhere := ""
 		if f.Key {
@@ -53,24 +84,12 @@ func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam, viewerPa
 		overAncestorNodes := func(chain, from string) string {
 			return refs.IssueChainTermOver(chain, from, "ancestor_nodes", seen)
 		}
-		walk := fmt.Sprintf(`ancestor_walk as (
-		select %[3]s,
-		       0 as depth
-		from issues i
-		where i.key = %[1]s and %[6]s
-		union
-		select %[4]s,
-		       w.depth + 1
-		from ancestor_walk w
-		join issues c on c.parent_key = w.key
-		where w.depth < %[2]s and c.key <> %[1]s and %[7]s
-	), ancestor_all as materialized (
-		select distinct on (w.key) %[5]s
+		walk := issueAncestorWalkTerm(anchorParam, seen) + `, ancestor_all as materialized (
+		select distinct on (w.key) ` + issueFilteredCandidateColumns + `
 		from ancestor_walk w
 		where w.depth > 0
 		order by w.key, w.depth
-	)`, anchorParam, core.ParentDepthCapSQL, issueFilteredCandidateColumnsOf("i"), issueFilteredCandidateColumnsOf("c"),
-			issueFilteredCandidateColumns, seen("i"), seen("c"))
+	)`
 		candidates := fmt.Sprintf(`candidates as materialized (
 		select %s%s
 		from ancestor_all w%s
@@ -367,8 +386,15 @@ func issueFilteredListingV2Query(k v2IssueListTextKey) string {
 `
 }
 
+func (f v2IssueFilterSet) startParameters() int {
+	if f.Planned {
+		return issueListFiltersV2WithAccessParameters + issuePlannedParameters
+	}
+	return issueListFiltersV2WithAccessParameters
+}
+
 func issueFilteredParameters(f v2IssueFilterSet, pinned bool) (param func() string, anchorParam, keyParam, pinnedJoin string) {
-	param = NextParameters(issueListFiltersV2WithAccessParameters)
+	param = NextParameters(f.startParameters())
 	if f.Ancestor {
 		anchorParam = param()
 	}
@@ -401,7 +427,7 @@ func issueFilteredTermsV2(f v2IssueFilterSet, pinned, routes bool) (terms string
 	startTerms, chainTerm := issueFilteredStartTerms(f, anchorParam, keyParam, "$19", true)
 	terms = startTerms + `, ` +
 		issueFilteredMatchTerms("candidates i", pinnedJoin, chainTerm, routes, issueFilteredRouteColumns, "", true, true)
-	last = issueListFiltersV2WithAccessParameters
+	last = f.startParameters()
 	for _, taken := range []bool{f.Ancestor, f.Key, pinned} {
 		if taken {
 			last++
@@ -423,6 +449,7 @@ type v2IssueListRead struct {
 	projects      []string
 	statuses      []string
 	viewer        []byte
+	visible       []string
 	moved         bool
 	pinned        bool
 	login         string
@@ -436,6 +463,7 @@ type v2IssueListRead struct {
 
 func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model.Viewer, error) {
 	ctx, viewer, err := listedIssueSnapshotViewer(r, tx, read.common, &read.viewer)
+	read.visible = core.SeenProjects(ctx, nil)
 	if err != nil || read.ref == nil {
 		return ctx, viewer, err
 	}
@@ -451,18 +479,40 @@ func (read *v2IssueListRead) snapshotViewer(r *http.Request, tx pgx.Tx) (context
 	return ctx, viewer, nil
 }
 
+func (read v2IssueListRead) textKey() v2IssueListTextKey {
+	if read.filters.Planned {
+		return v2IssueListTextKey{filters: v2IssueFilterSet{Planned: true}, order: read.order}
+	}
+	return v2IssueListTextKey{filters: read.filters, order: read.order, pinned: read.pinned}
+}
+
 func (read v2IssueListRead) text(routes bool) (string, error) {
-	return v2IssueListText(v2IssueListTextKey{
-		filters: read.filters, order: read.order, pinned: read.pinned, routes: routes, behind: !routes && read.window.After != nil,
-	})
+	key := read.textKey()
+	key.routes, key.behind = routes, !routes && read.window.After != nil
+	return v2IssueListText(key)
 }
 
 func (read v2IssueListRead) countText() (string, error) {
-	return v2IssueListText(v2IssueListTextKey{filters: read.filters, pinned: read.pinned, count: true})
+	key := read.textKey()
+	key.order, key.count = v2OrderStatus, true
+	return v2IssueListText(key)
 }
 
-func (read v2IssueListRead) arguments(routes bool, cursor, horizon int64) []any {
-	arguments := slices.Grow(slices.Clone(read.common), 6)
+func (read v2IssueListRead) filterArguments(cursor, horizon int64) []any {
+	if read.filters.Planned {
+		arguments := [issuePlannedParameters]any{3: read.visible}
+		if read.filters.Ancestor {
+			arguments[0] = read.anchor
+		}
+		if read.filters.Key {
+			arguments[1] = append([]string{}, read.keys...)
+		}
+		if read.pinned {
+			arguments[2] = read.login
+		}
+		return arguments[:]
+	}
+	var arguments []any
 	if read.filters.Ancestor {
 		arguments = append(arguments, read.anchor)
 	}
@@ -475,6 +525,11 @@ func (read v2IssueListRead) arguments(routes bool, cursor, horizon int64) []any 
 	if read.pinned {
 		arguments = append(arguments, read.login)
 	}
+	return arguments
+}
+
+func (read v2IssueListRead) arguments(routes bool, cursor, horizon int64) []any {
+	arguments := append(slices.Clone(read.common), read.filterArguments(cursor, horizon)...)
 	switch {
 	case routes:
 	case read.filters.ChangedAfter:
@@ -514,11 +569,15 @@ func readPageSummaries(ctx context.Context, q core.Queryer, viewer []byte, moved
 
 func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead) {
 	ctx := r.Context()
+	inSnapshot := s.Deps.Store.Pool.InSnapshot
+	if read.filters.Planned {
+		inSnapshot = s.InPlainReadSnapshot
+	}
 	var next *string
 	if read.routeStatus == "" {
 		var items []issueListItemV2
 		var total int
-		err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		err := inSnapshot(ctx, func(tx pgx.Tx) error {
 			var err error
 			ctx, _, err = read.snapshotViewer(r, tx)
 			if err != nil {
@@ -557,7 +616,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	}
 
 	var total int
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.Deps.Store.Pool.InSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, inSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			var err error
 			ctx, _, err = read.snapshotViewer(r, tx)

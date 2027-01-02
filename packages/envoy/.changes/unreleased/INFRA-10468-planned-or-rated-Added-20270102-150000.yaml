@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` take `planned_or_rated=true`, which keeps the issues that have a plan or at least one rating, by the rule of `GET /api/v2/projects/{key}/plans`. It works beside the other filters, and `total` counts what it keeps. Beside `changed_after` it is `400 INVALID_QUERY`, and with `as_of` `400 AS_OF_NOT_SERVED`.
+time: 2027-01-02T15:00:00Z
+custom:
+  Issue: INFRA-10468

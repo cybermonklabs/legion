@@ -28,7 +28,7 @@ const IssueListAtACutText = "At a cut the route lists the issues that existed th
 	"issue made after the cut is in no page. What the reader may read is what they may read now, at every " +
 	"cut. A project made after the cut lists nothing. last_event_id " +
 	"is absent, since it is the cursor of changed_after, which reads the present alone. Each of these is 400 " +
-	"AS_OF_NOT_SERVED at a cut, and the refusal names it: route_status, claim=takeable, pinned=true, unread=true, " +
+	"AS_OF_NOT_SERVED at a cut, and the refusal names it: route_status, claim=takeable, pinned=true, unread=true, planned_or_rated=true, " +
 	"changed_after, continuation=true, the page_token of a continued list, include=steps, include=plan_facts, " +
 	"include=billing_owner_email, include=check_in, check_in, q, open_asks=true, roots=true, claim=unclaimed and ancestor."
 
@@ -64,6 +64,7 @@ func RefuseIssueListAtCut(w http.ResponseWriter, r *http.Request, filters IssueF
 		refuse(slices.Contains(filters.Include, "billing_owner_email"), "include=billing_owner_email", "a project's default assignee keeps no history"),
 		refuse(slices.Contains(filters.Include, "check_in"), "include=check_in", "a check-in keeps only its newest state"),
 		refuse(filters.CheckIn != nil, "check_in", "a check-in keeps only its newest state, so a list at a past time cannot filter by it"),
+		refuse(filters.PlannedOrRated, "planned_or_rated", "a run's record is rewritten in place, so no record says which issues had a plan or a rating at a past time"),
 		refuse(strings.TrimSpace(filters.Q) != "", "q", notFiltered),
 		refuse(filters.OpenAsks, "open_asks", notFiltered),
 		refuse(filters.Roots, "roots", notFiltered),

@@ -89,7 +89,7 @@ func issuesTourSteps() []TourStep {
 					"label": {"tour"}, "priority": {"1", "none"}, "advances": {"none"}, "open": {"true"}, "moved": {"true"},
 					"updated_from": {"2026-01-01T00:00:00Z"}, "updated_to": {"2099-01-01T00:00:00Z"},
 					"closed_from": {"2026-01-01T00:00:00Z"}, "closed_to": {"2099-01-01T00:00:00Z"},
-					"limit": {"10"}, "offset": {"0"},
+					"planned_or_rated": {"true"}, "limit": {"10"}, "offset": {"0"},
 				}, As: alice}
 			},
 		},

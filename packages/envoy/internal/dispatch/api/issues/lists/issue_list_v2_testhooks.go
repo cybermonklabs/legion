@@ -12,7 +12,7 @@ func (f v2IssueFilterSet) prefix() string {
 	for _, part := range []struct {
 		set  bool
 		name string
-	}{{f.Ancestor, "ancestor"}, {f.Key, "key"}, {f.ChangedAfter, "changed_after"}, {f.ProjectScan, "project"}} {
+	}{{f.Ancestor, "ancestor"}, {f.Key, "key"}, {f.ChangedAfter, "changed_after"}, {f.ProjectScan, "project"}, {f.Planned, "planned"}} {
 		if part.set {
 			parts = append(parts, part.name)
 		}
