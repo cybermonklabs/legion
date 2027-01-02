@@ -504,6 +504,10 @@ accounts {
       {"accounts": ["INTAKE"], "service": "$O.envoy_intake_bodies.C.>"}
       {"accounts": ["INTAKE"], "service": "$O.envoy_intake_bodies.M.>"}
       {"accounts": ["MOVETOOL"], "service": "$KV.envoy_transfers.>"}
+      {"accounts": ["MOVETOOL", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout"}
+      {"accounts": ["MOVETOOL", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}
+      {"accounts": ["MOVETOOL", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_records"}
+      {"accounts": ["MOVETOOL", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}
       {"accounts": ["CLICKHOUSE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci"}
       {"accounts": ["CLICKHOUSE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.clickhouse-ci"}
       {"accounts": ["CLICKHOUSE"], "service": "$JS.ACK.ENVOY_CI_EVENTS.clickhouse-ci.>"}
@@ -530,12 +534,8 @@ accounts {
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.loss.log"}
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout.loss.mailboxes"}
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout_liveness.*"}
-      {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout"}
-      {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout_liveness"}
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"}
-      {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_records"}
-      {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_role_outcomes"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_groups"}
       {"accounts": ["ROLE"], "service": "$JS.API.STREAM.PURGE.KV_envoy_role_groups_copy"}
@@ -1206,6 +1206,10 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_interests"}}
       {"service": {"account": "LEGACY", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_records"}}
+      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}}
     ]
   }
   # The diagnostic readers of JETSTREAM's streams, which import only that store account's read requests, so a reader reaches no other account's streams.

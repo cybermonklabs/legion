@@ -88,6 +88,10 @@ accounts {
       {"accounts": ["MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"}
       {"accounts": ["MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_interests"}
       {"accounts": ["MOVETOOL"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions"}
+      {"accounts": ["MOVETOOL", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout"}
+      {"accounts": ["MOVETOOL", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}
+      {"accounts": ["MOVETOOL", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_records"}
+      {"accounts": ["MOVETOOL", "FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}
       {"accounts": ["CLICKHOUSE"], "service": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications"}
       {"accounts": ["CLICKHOUSE"], "response_type": "stream", "service": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.clickhouse-notifications"}
       {"accounts": ["CLICKHOUSE"], "service": "$JS.ACK.ENVOY_NOTIFICATIONS.clickhouse-notifications.>"}
@@ -151,14 +155,10 @@ accounts {
       {"accounts": ["FANOUT"], "service": "$KV.envoy_fanout_liveness.*"}
       {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"}
       {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"}
-      {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout"}
-      {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout_liveness"}
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout_liveness"}
       {"accounts": ["FANOUT", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_private_projects"}
       {"accounts": ["FANOUT", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"}
-      {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_records"}
-      {"accounts": ["FANOUT", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}
       {"accounts": ["FANOUT", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_presence"}
       {"accounts": ["FANOUT", "ROLE", "CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_presence"}
       {"accounts": ["FANOUT"], "service": "$JS.API.STREAM.INFO.KV_legion_agents"}
@@ -606,6 +606,10 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_interests"}}
       {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_records"}}
+      {"service": {"account": "JETSTREAM", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}}
     ]
   }
 }

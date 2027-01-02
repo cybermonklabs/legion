@@ -478,3 +478,32 @@ func finishReopenMerge(r *tasksRig, listener *idleRigListener, client *dispatch.
 	merger.worker.endTurn()
 	return merged
 }
+
+func TestTheRigDefersARefusedBootTokenOnlyForALaunchThatEndedBeforeItAsked(t *testing.T) {
+	t.Parallel()
+	const bootToken = "boot-token"
+	asked := time.Now()
+	retired := supervise.Claim{State: supervise.StateQueued, Generation: 2, BootTokenHash: supervise.HashBootToken(bootToken),
+		EndCause: supervise.EndCause{Kind: supervise.EndRequested, Generation: 2, At: asked.Add(-time.Millisecond)}}
+	for _, tc := range []struct {
+		name   string
+		change func(*supervise.Claim)
+		want   bool
+	}{
+		{"its launch was ended before it asked", func(*supervise.Claim) {}, true},
+		{"its launch goes on", func(c *supervise.Claim) { c.State, c.EndCause = supervise.StateLaunching, supervise.EndCause{} }, false},
+		{"its launch goes on after an earlier one was ended", func(c *supervise.Claim) { c.State, c.Generation = supervise.StateLaunching, 3 }, false},
+		{"its launch was ended only after it asked", func(c *supervise.Claim) { c.EndCause.At = asked.Add(time.Millisecond) }, false},
+		{"its launch failed and nobody ended it", func(c *supervise.Claim) { c.EndCause.Kind = supervise.EndFailedStart }, false},
+		{"its claim waits for a start, and the end was of an earlier launch", func(c *supervise.Claim) { c.Generation = 3 }, false},
+		{"its claim holds the token of another launch", func(c *supervise.Claim) { c.BootTokenHash = supervise.HashBootToken("another") }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			held := retired
+			tc.change(&held)
+			if got := launchRetiredBefore(asked, held, bootToken); got != tc.want {
+				t.Errorf("deferred=%t, want %t", got, tc.want)
+			}
+		})
+	}
+}

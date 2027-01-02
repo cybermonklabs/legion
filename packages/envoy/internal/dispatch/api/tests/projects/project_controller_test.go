@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -184,7 +185,8 @@ func TestProjectControllerGrantsP0ToProvenSession(t *testing.T) {
 func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	t.Parallel()
 	listener := apitest.NewRoleRouteListener(t)
-	rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL, Settle: time.Hour})
+	preflight := &apitest.StatementHook{Request: "the close", SQL: core.ControllerP0SessionSelect}
+	rig := testserver.NewControllerAPIRig(t, testserver.TestServerOptions{EnvoyURL: listener.Server.URL, Settle: time.Hour, Tracer: preflight})
 	const project = apitest.BrokerTestProject
 	const replacement = "replacement-controller-session"
 	const replacementRevision int64 = 2
@@ -385,12 +387,9 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 	t.Run("clear-between-preflight-and-commit", func(t *testing.T) {
 		issue := rig.Issue(t, project, "Open issue for preflight revocation", map[string]any{"priority": 2})
 		before := apitest.ReadP0Issue(t, rig.Database, issue.Key)
-		ran := false
-		(*api.ServerAfterIssueLoadForTest(rig.Served)) = func(_ context.Context, key string) {
-			if key != issue.Key || ran {
-				return
-			}
-			ran = true
+		opened := false
+		(*api.ServerAfterIssueLoadForTest(rig.Served)) = func(_ context.Context, key string) { opened = opened || key == issue.Key }
+		preflight.After = sync.OnceFunc(func() {
 			cleared := rig.AsPerson(t, http.MethodPut, path, map[string]any{"session": nil})
 			apitest.RequireTaken(t, "clear by a person", cleared, http.StatusOK)
 			record := apitest.DecodeBody[apitest.ControllerAPIRecord](t, cleared)
@@ -399,10 +398,11 @@ func TestProjectControllerRefusesUnauthorizedP0(t *testing.T) {
 			}
 			requireControllerRecord(t, record, nil, record.WrittenAt, new(int64(4)))
 			requireControllerRecord(t, rig.ReadController(t, project), nil, record.WrittenAt, new(int64(4)))
-		}
+		})
 		defer func() { (*api.ServerAfterIssueLoadForTest(rig.Served)) = nil }()
-		refused := rig.Send(t, "replacement", http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "done", "priority": 0})
-		if !ran {
+		closing := rig.Caller.Presenting(t, http.MethodPatch, "/api/v1/issues/"+issue.Key, "replacement", map[string]any{"status": "done", "priority": 0})
+		refused := rig.Serve(closing.WithContext(apitest.CrossRankMark(closing.Context(), preflight.Request)))
+		if !opened {
 			t.Fatalf("the close did not pass preflight: status=%d body=%s", refused.Code, refused.Body.String())
 		}
 		apitest.RequireP0Refusal(t, refused)

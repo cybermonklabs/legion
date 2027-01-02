@@ -969,10 +969,10 @@ test("a refusal recorded without the original caller input requires confirmation
 });
 
 test.each([
-  ["BAD_REQUEST", 400],
-  ["RUN_REPORT_FORBIDDEN", 403],
-  ["RUN_REPORT_CONFLICT", 409],
-] as const)("%s preserves the first bound report bytes", async (code, status) => {
+  ["BAD_REQUEST", "the first bound report bytes", 400],
+  ["RUN_REPORT_FORBIDDEN", "the first bound report bytes", 403],
+  ["RUN_REPORT_CONFLICT", "a new report", 409],
+] as const)("after %s, a call with other text sends %s", async (code, sends, status) => {
   const { ops } = runtime({ ...implementer, role: "tester" });
   const run = "00000000-0000-4000-8000-000000000151";
   const binding = "00000000-0000-4000-8000-000000000152";
@@ -1021,7 +1021,14 @@ test.each([
     summary: "Tests passed.",
     binding_id: binding,
   });
-  expect(sent).toEqual([sent[0], sent[0]]);
+  if (sends === "a new report") {
+    expect(JSON.parse(sent[1] ?? "null")).toMatchObject({
+      summary: "Changed after the generic refusal.",
+      binding_id: binding,
+    });
+  } else {
+    expect(sent).toEqual([sent[0], sent[0]]);
+  }
 });
 
 test("a tester that gives a verdict gets Dispatch's notice in the tool's answer", async () => {

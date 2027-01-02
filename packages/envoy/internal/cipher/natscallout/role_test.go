@@ -763,13 +763,16 @@ const (
 
 var handOvers = []string{native.RolePassSubject, native.RolePassReadSubject}
 
-type listenerCaller struct{ name, account, identity, contextID, another string }
+type listenerCaller struct {
+	name, account, identity, contextID, another string
+	holdsMail                                   bool
+}
 
 var listenerCallers = []listenerCaller{
-	{"listener", listenerAccount, "example-hub", hubContext, hubStatesPRIV},
-	{"webhook-listener", webhookListenerAccount, "example-webhook", webhookContext, hubContext},
-	{"edge-listener", edgeAccount, "example-edge", edgeContext, edgeStatesAll},
-	{"dispatch-listener", dispatchListenerAccount, "example-dispatch", dispatchListenerContext, hubContext},
+	{"listener", listenerAccount, "example-hub", hubContext, hubStatesPRIV, true},
+	{"webhook-listener", webhookListenerAccount, "example-webhook", webhookContext, hubContext, true},
+	{"edge-listener", edgeAccount, "example-edge", edgeContext, edgeStatesAll, true},
+	{"dispatch-listener", dispatchListenerAccount, "example-dispatch", dispatchListenerContext, hubContext, false},
 }
 
 func TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone(t *testing.T) {
@@ -791,7 +794,8 @@ func TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone(t *testing.T) {
 					for _, verb := range []string{"send", "claim", "release", "read", "holders", "catchup", "receipt", "refuse"} {
 						under := "envoy.roles.v1." + verb + ".listener."
 						own := under + caller.identity + "." + caller.contextID
-						require.True(t, hub.publishes(t, conn, own), "its own %s", verb)
+						holds := row.reaches || caller.holdsMail || !slices.Contains([]string{"catchup", "receipt", "refuse"}, verb)
+						require.Equal(t, holds, hub.publishes(t, conn, own), "its own %s", verb)
 						for _, target := range []roleTarget{
 							{"stating-another-scope", under + caller.identity + "." + caller.another},
 							{"another-listener", under + "other-listener." + caller.contextID},
