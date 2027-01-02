@@ -166,7 +166,7 @@ func LensInvocationRefusal(kind, on string, findings []string) error {
 	}
 	for index, text := range findings {
 		if issuekit.BlankText(text) {
-			return core.Errorf(apicode.LensInput, "finding %d holds no text", index+1)
+			return core.InputErrorf("findings", apicode.LensInput, "finding %d holds no text", index+1)
 		}
 	}
 	return nil
@@ -253,7 +253,7 @@ func (s *Server) storeFinding(
 ) (issuekit.LensFinding, error) {
 	input.Text = lineending.ToLF(input.Text)
 	if issuekit.BlankText(input.Text) {
-		return issuekit.LensFinding{}, core.Errorf(apicode.FindingInput, "text is required: the finding's text")
+		return issuekit.LensFinding{}, core.InputErrorf("text", apicode.FindingInput, "text is required: the finding's text")
 	}
 	if _, err := graphstore.VisibilityFor(input.Visibility, caller.Proving); err != nil {
 		return issuekit.LensFinding{}, err
@@ -340,7 +340,7 @@ func (s *Server) storeRisk(
 		{"early_warning", input.EarlyWarning}, {"prevention", input.Prevention},
 	} {
 		if issuekit.BlankText(required.value) {
-			return issuekit.RiskWritten{}, core.Errorf(apicode.RiskInput, "%s is required: a risk names the pre-mortem lens it stands under (lens), the failure (heading), the sign it is seen coming by (early_warning) and what keeps it from happening (prevention)", required.name)
+			return issuekit.RiskWritten{}, core.InputErrorf(required.name, apicode.RiskInput, "%s is required: a risk names the pre-mortem lens it stands under (lens), the failure (heading), the sign it is seen coming by (early_warning) and what keeps it from happening (prevention)", required.name)
 		}
 	}
 	if _, err := graphstore.VisibilityFor(input.Visibility, caller.Proving); err != nil {

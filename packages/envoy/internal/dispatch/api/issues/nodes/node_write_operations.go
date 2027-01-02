@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -50,7 +51,7 @@ func (h nodeHandlers) write(ctx context.Context, in *nodes.WriteInput) (*nodes.A
 	if err := refuseMembersOfAnotherKind(input); err != nil {
 		return nil, err
 	}
-	recorded, err := writerOf(in.Callers(), input.Actor)
+	recorded, err := issuekit.WriterOf(in.Callers(), input.Actor)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +59,7 @@ func (h nodeHandlers) write(ctx context.Context, in *nodes.WriteInput) (*nodes.A
 	if err != nil {
 		return nil, err
 	}
-	node, err := s.storeNode(ctx, caller, input, wantsTrees(ctx))
+	node, err := s.storeNode(ctx, caller, input, issuekit.WantsTrees(ctx))
 	if err != nil {
 		return nil, s.nodeRefusal(ctx, caller.Reader, input, err)
 	}
@@ -101,19 +102,6 @@ func admittedCaller(callers routing.Callers) (model.Actor, error) {
 	return actor.(model.Actor), nil
 }
 
-func writerOf(callers routing.Callers, supplied *model.Actor) (model.Actor, error) {
-	actor, err := callers.From(supplied)
-	if err != nil {
-		return model.Actor{}, err
-	}
-	return actor.(model.Actor), nil
-}
-
-func wantsTrees(ctx context.Context) bool {
-	request, _ := routing.RequestOf(ctx)
-	return texttrees.WantedBy(request.Headers)
-}
-
 func (s *Server) admitIssueInBody(ctx context.Context, headers http.Header, caller model.Actor, key string) error {
 	pool, err := s.ReadyPool()
 	if err != nil {
@@ -124,8 +112,7 @@ func (s *Server) admitIssueInBody(ctx context.Context, headers http.Header, call
 		return err
 	}
 	tie := core.ProjectOfCaller(headers, caller)
-	switch {
-	case tie.Tied():
+	if tie.Tied() {
 		apiaccess.HoldListedProject(ctx, caller.Credential, viewer, tie.Key())
 		project, private, err := core.IssueProject(ctx, pool, key)
 		if err != nil {
@@ -134,16 +121,8 @@ func (s *Server) admitIssueInBody(ctx context.Context, headers http.Header, call
 		if project == "" || !access.CredentialCovers(tie.Credential(viewer, caller.Credential), project, private) {
 			return core.OutsideScopeRefusal(tie, false)
 		}
-	case !access.SeesEveryRow(viewer):
-		var route core.ApiRoute
-		route.ProjectOf = routing.ProjectPathIssue
-		refusal, err := apiaccess.SightRowRefusal(ctx, pool, route, core.StepPath{"key": key}, viewer)
-		if err != nil {
-			return err
-		}
-		if refusal != nil {
-			return refusal
-		}
+	} else if err := (&apiaccess.Server{Server: s.Server}).RefuseUnseenRow(ctx, routing.ProjectPathIssue, core.StepPath{"key": key}); err != nil {
+		return err
 	}
 	return core.IssueNotFoundOf(core.RefuseMissingIssue(ctx, pool, key), key)
 }
@@ -247,7 +226,7 @@ func (s *Server) storeKind(
 			Standard: core.Deref(input.Standard), Reference: core.Deref(input.Reference),
 			Measurement: core.Deref(input.Measurement), Value: core.Deref(input.Value), TakenWhere: core.Deref(input.TakenWhere),
 			Visibility: input.Visibility,
-		}, trees, func(err error) error { return core.IssueNotFoundOf(err, input.Issue) }, read)
+		}, trees, read)
 		return constraintNode(written), err
 	case nodes.KindLens:
 		if issuekit.BlankText(core.Deref(input.LensKind)) {
@@ -300,13 +279,11 @@ func (s *Server) nodeRefusal(ctx context.Context, reader model.Actor, input node
 		return err
 	}
 	switch refused.Code {
-	case apicode.ConstraintInput, apicode.RiskInput, apicode.FindingInput:
-		return apicode.RefuseInput(refused.Input, apicode.InvalidInput, "%s", refused.Message)
-	case apicode.LensInput:
-		if refused.Input == "" {
-			return refuseNodeMember("findings", refused.Message)
+	case apicode.ConstraintInput, apicode.LensInput, apicode.RiskInput, apicode.FindingInput:
+		if strings.HasPrefix(refused.Message, refused.Input) {
+			return apicode.RefuseInput(refused.Input, apicode.InvalidInput, "%s", refused.Message)
 		}
-		return apicode.RefuseInput(refused.Input, apicode.InvalidInput, "%s", refused.Message)
+		return refuseNodeMember(refused.Input, refused.Message)
 	case apicode.InvalidPointer:
 		member := "lens"
 		if input.Kind == nodes.KindLens {
