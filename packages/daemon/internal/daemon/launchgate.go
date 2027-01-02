@@ -122,7 +122,7 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 			if err != nil {
 				return fmt.Errorf("read parentage before starting the architect of %s: %w: %w", issue.Key, supervise.ErrLaunchWaits, err)
 			}
-			if native && row.LastSeq != revision {
+			if native && row.LastSeq < revision {
 				return fmt.Errorf("the architect of %s waits for a matching Dispatch eligibility and parentage revision (workflow %d, parentage %d): %w",
 					issue.Key, revision, row.LastSeq, supervise.ErrLaunchWaits)
 			}
