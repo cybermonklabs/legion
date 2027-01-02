@@ -1,0 +1,11 @@
+//go:build testhooks
+
+package store
+
+import "testing"
+
+func zzWalksItsTable(fill keyFill) bool { return fill.statement == "" && fill.places == "" }
+
+func zzRendered(*testing.T, keyFill) []string { return nil }
+
+var zzPasses = []string{}
