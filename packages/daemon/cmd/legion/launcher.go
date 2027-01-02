@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -201,8 +202,14 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, r
 	return cmd
 }
 
-// paneDispatch is Dispatch with the one login that the environment of a tmux pane has for Claude Code.
-func paneDispatch() (*dispatch.HTTPClient, error) {
+func paneDispatch(session string) (*dispatch.HTTPClient, error) {
+	if strings.TrimSpace(os.Getenv(cipherclient.IdentityVar)) == cipherclient.IdentityPane {
+		client, err := cipherclient.NewMachineClient(os.Getenv, session)
+		if err != nil {
+			return nil, err
+		}
+		return dispatch.New(os.Getenv("DISPATCH_URL"), api.DaemonAPIVersion(), cipherclient.NewTokenTransport(client, nil)), nil
+	}
 	token, err := config.ReadSecretPointer("DISPATCH_TOKEN_FILE", os.Getenv("DISPATCH_TOKEN_FILE"))
 	if err != nil {
 		return nil, err

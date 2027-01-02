@@ -51,19 +51,33 @@ func resolveLaunchers(cfg config.Config, lookup func(string) (string, bool), get
 	return reads, nil
 }
 
-func resolveOmp(cfg config.Config, _ func(string) (string, bool), getenv func(string) string) (launchReads, error) {
+func resolveOmp(cfg config.Config, lookupEnv func(string) (string, bool), getenv func(string) string) (launchReads, error) {
 	invocation, err := omplaunch.Resolve(cfg.OmpInvocation, getenv)
 	if err != nil {
 		return launchReads{}, err
 	}
+	resolved := []any{"invocation", invocation.Words}
+	var skillInstaller string
+	if slices.ContainsFunc(cfg.ACPRoles, func(role claim.Role) bool { return cfg.BackendFor(role) == runtime.BackendOmp }) {
+		if skillInstaller, err = resolveTool(lookupEnv, cfg.StateDir, skillInstallerTool); err != nil {
+			return launchReads{}, err
+		}
+		if skillInstaller == "" {
+			return launchReads{}, fmt.Errorf("acp_roles names a role on Oh My Pi, and boot is missing %s (set %s to an absolute executable path)",
+				skillInstallerTool, toolEnv(skillInstallerTool))
+		}
+		resolved = append(resolved, "skill_installer", skillInstaller)
+	}
 	return launchReads{
-		launcher:   tmux.NewOmpAgentLauncher(cfg.OmpLaunchPrefix, invocation.Words, invocation.File),
+		launcher:   tmux.NewOmpAgentLauncher(cfg.OmpLaunchPrefix, invocation.Words, invocation.File, skillInstaller),
 		invocation: invocation.Words,
 		log: func(log *slog.Logger) {
-			log.Info("legion daemon resolved OMP invocation for boot probes and panes", "invocation", invocation.Words)
+			log.Info("legion daemon resolved OMP invocation for boot probes and panes", resolved...)
 		},
 	}, nil
 }
+
+const skillInstallerTool = "activate-role"
 
 const claudePluginDirEnv = "LEGION_CLAUDE_PLUGIN_DIR"
 
@@ -73,7 +87,7 @@ func resolveClaude(cfg config.Config, lookupEnv func(string) (string, bool), _ f
 	var missing []string
 	tools := map[string]*string{"claude": &launch.Binary, "bun": &launch.Bun}
 	if len(cfg.ACPRoles) > 0 {
-		tools["claude-agent-acp"], tools["activate-role"] = &adapter, &launch.SkillInstaller
+		tools["claude-agent-acp"], tools[skillInstallerTool] = &adapter, &launch.SkillInstaller
 	}
 	for tool, into := range tools {
 		found, err := resolveTool(lookupEnv, cfg.StateDir, tool)
@@ -119,7 +133,7 @@ func resolveClaude(cfg config.Config, lookupEnv func(string) (string, bool), _ f
 const codexGatewayTokenSetting = "runtime.tmux.pane_env." + runtime.CodexTokenFileVariable
 
 func codexGatewayTokenFile(cfg config.Config) string {
-	if cfg.Runtime.Tmux == nil || cfg.BackendFor(claim.RoleImplementer) != runtime.BackendCodex {
+	if cfg.Runtime.Tmux == nil || !slices.Contains(cfg.Backends(), runtime.BackendCodex) {
 		return ""
 	}
 	return cfg.Runtime.Tmux.PaneEnv[runtime.CodexTokenFileVariable]
@@ -129,28 +143,51 @@ func resolveCodex(cfg config.Config, lookupEnv func(string) (string, bool), _ fu
 	if err := cfg.CheckCodex(); err != nil {
 		return launchReads{}, err
 	}
+	onCodex := func(role claim.Role) bool { return cfg.BackendFor(role) == runtime.BackendCodex }
+	launched := slices.ContainsFunc(cfg.ACPRoles, onCodex)
+	bridged := onCodex(claim.RoleImplementer) && !cfg.ACPRole(claim.RoleImplementer)
+	reason := "worker_backends.implementer runs on codex"
+	if !bridged {
+		reason = "acp_roles names a role on codex"
+	}
 	var install runtime.CodexInstall
-	for _, tool := range []struct {
+	var adapter, skillInstaller string
+	type needed struct {
 		name string
 		dest *string
-	}{{"codex", &install.Binary}, {"bun", &install.Bun}} {
+	}
+	tools := []needed{{"codex", &install.Binary}}
+	if bridged {
+		tools = append(tools, needed{"bun", &install.Bun})
+	}
+	if launched {
+		tools = append(tools, needed{"codex-acp", &adapter}, needed{"activate-role", &skillInstaller})
+	}
+	for _, tool := range tools {
 		found, err := resolveTool(lookupEnv, cfg.StateDir, tool.name)
 		if err != nil {
 			return launchReads{}, err
 		}
 		if found == "" {
-			return launchReads{}, fmt.Errorf("worker_backends.implementer runs on codex: set %s to an absolute executable path or install %s on PATH", toolEnv(tool.name), tool.name)
+			return launchReads{}, fmt.Errorf("%s: set %s to an absolute executable path or install %s on PATH", reason, toolEnv(tool.name), tool.name)
 		}
 		*tool.dest = found
 	}
-	install.Plugin, _ = lookupEnv(runtime.CodexPluginVariable)
-	roleBundle, _ := lookupEnv(claudePluginDirEnv)
-	if !filepath.IsAbs(install.Plugin) || !filepath.IsAbs(roleBundle) {
-		return launchReads{}, fmt.Errorf("worker_backends.implementer runs on codex: set %s and %s to absolute package directories", runtime.CodexPluginVariable, claudePluginDirEnv)
+	resolved := []any{"codex", install.Binary}
+	if bridged {
+		install.Plugin, _ = lookupEnv(runtime.CodexPluginVariable)
+		roleBundle, _ := lookupEnv(claudePluginDirEnv)
+		if !filepath.IsAbs(install.Plugin) || !filepath.IsAbs(roleBundle) {
+			return launchReads{}, fmt.Errorf("worker_backends.implementer runs on codex: set %s and %s to absolute package directories", runtime.CodexPluginVariable, claudePluginDirEnv)
+		}
+		install.RoleEntry = filepath.Join(roleBundle, runtime.CodexRoleEntry)
+		if err := install.Validate(); err != nil {
+			return launchReads{}, err
+		}
+		resolved = append(resolved, "plugin", install.Plugin)
 	}
-	install.RoleEntry = filepath.Join(roleBundle, runtime.CodexRoleEntry)
-	if err := install.Validate(); err != nil {
-		return launchReads{}, err
+	if launched {
+		resolved = append(resolved, "adapter", adapter, "skill_installer", skillInstaller)
 	}
 	env := cfg.Runtime.Tmux.PaneEnv
 	tokenFile := codexGatewayTokenFile(cfg)
@@ -167,9 +204,9 @@ func resolveCodex(cfg config.Config, lookupEnv func(string) (string, bool), _ fu
 		}
 	}
 	return launchReads{
-		launcher: tmux.NewCodexLauncher(install, env[runtime.CodexURLVariable], env[runtime.CodexModelVariable], tokenFile),
+		launcher: tmux.NewCodexAgentLauncher(install, env[runtime.CodexURLVariable], env[runtime.CodexModelVariable], tokenFile, adapter, skillInstaller),
 		log: func(log *slog.Logger) {
-			log.Info("legion daemon resolved Codex for the implementer", "codex", install.Binary, "plugin", install.Plugin)
+			log.Info("legion daemon resolved Codex for the roles worker_backends puts on codex", resolved...)
 		},
 	}, nil
 }

@@ -90,7 +90,7 @@ type Config struct {
 
 	// PaneDispatch gives Dispatch with the login of the tmux pane that the launcher runs in. The agent's own
 	// commands have the same one, and it lasts longer than a run. It is nil in a pod.
-	PaneDispatch func() (*dispatch.HTTPClient, error)
+	PaneDispatch func(session string) (*dispatch.HTTPClient, error)
 
 	// DispatchContract is the version of the daemon's contract that each request to Dispatch names.
 	DispatchContract int

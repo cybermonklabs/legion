@@ -172,6 +172,31 @@ func TestACPRolesRunsEachRoleOnCodexWithoutAMicroVM(t *testing.T) {
 	}
 }
 
+// Under tmux the launcher of a pane runs Codex, and Codex reads the key of the model gateway from the file of the panes.
+func TestACPRolesRunsEachRoleOnCodexUnderTmux(t *testing.T) {
+	const token = "      LEGION_CODEX_TOKEN_FILE: /var/run/operator/token\n"
+	const gateway = "runtime:\n  tmux:\n    pane_env:\n      LEGION_CODEX_BASE_URL: https://models.example/v1\n" +
+		"      LEGION_CODEX_MODEL: codex-example\n"
+	const roles = "controller: daemon\nacp_roles: [architect, planner, implementer, tester, reviewer, merger, controller]\n"
+	const backends = "worker_backends: {architect: codex, planner: codex, implementer: codex, tester: codex, reviewer: codex, merger: codex, controller: codex}\n"
+	cfg, err := LoadForValidation(writeConfigFile(t, minimalFile+gateway+token+roles+backends), noEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range claim.RolesByCommand {
+		if !cfg.ACPRole(role) || cfg.BackendFor(role) != runtime.BackendCodex {
+			t.Errorf("the %s runs %s, acp %t, want Codex over ACP", role, cfg.BackendFor(role), cfg.ACPRole(role))
+		}
+	}
+	if cfg.PanesUseOnlyTheBroker() {
+		t.Error("PanesUseOnlyTheBroker() = true, want the token of dispatch_token_file for the launchers of the panes")
+	}
+	_, err = LoadForValidation(writeConfigFile(t, minimalFile+gateway+roles+backends), noEnv)
+	if err == nil || !strings.Contains(err.Error(), "LEGION_CODEX_TOKEN_FILE") {
+		t.Errorf("without the token file of the gateway: %v, want a refusal that names LEGION_CODEX_TOKEN_FILE", err)
+	}
+}
+
 func TestACPRolesTakesAModelKeyFromACommand(t *testing.T) {
 	const command = "cat /etc/model-key"
 	for name, file := range map[string]string{"Kubernetes": kubernetesFile + exchangeAudienceBlock, "tmux": minimalFile} {
@@ -223,11 +248,6 @@ func TestACPRolesRefusesWhatTheFirstVersionCannotRun(t *testing.T) {
 		"a Kubernetes role without an exchange audience": {
 			kubernetesFile + strings.Replace(exchangeAudienceBlock, "      exchange_audience: legion-broker-exchange\n", "", 1) + claudeImplementer, "implementer",
 			"runtime.kubernetes.agent_secrets.exchange_audience",
-		},
-		"a role on Codex under tmux": {
-			minimalFile + "runtime:\n  tmux:\n    pane_env:\n      LEGION_CODEX_BASE_URL: https://models.example/v1\n" +
-				"      LEGION_CODEX_MODEL: codex-example\n      LEGION_CODEX_TOKEN_FILE: /var/run/operator/token\n" +
-				"worker_backends: {implementer: codex}\n", "implementer", "runtime.kubernetes",
 		},
 		"issues that run Codex": {
 			brokeredCodexKubernetes + scopedCodexMicroVM + scopedCodexPod + scopedCodexIssues, "implementer",

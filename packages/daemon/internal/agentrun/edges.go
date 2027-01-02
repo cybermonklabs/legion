@@ -74,6 +74,7 @@ type Settings struct {
 	Run            string
 	Conversation   string
 	NewWorkspace   time.Time
+	CutTurn        bool
 	Directory      string
 	Environment    []string
 	SkillInstaller string
@@ -160,6 +161,7 @@ type State struct {
 	EndsUnsent   bool
 	Compacting   bool
 	Unasked      bool
+	Stopped      bool
 }
 
 // Daemon is the agent's daemon. A call can fail at any time, also for hours, and the runner then
@@ -296,10 +298,26 @@ type Settler interface {
 	Settle(ctx context.Context) error
 }
 
+// Renamer is a Program that sends a message again under another ID than the one under which the runner sent it, and
+// that can leave the runner's ID out of the update. SentAt reads the conversation, as the program keeps it on the disk,
+// and gives the runner's IDs of the messages that stand there, each under the cursor that the program names behind the
+// message (legionacp.UpdateCursor). The runner asks no more than once while the program sends a conversation again, and
+// only when such a cursor comes behind a message without the runner's ID.
+type Renamer interface {
+	SentAt(conversation string) (map[string]string, error)
+}
+
 // Compacter is a Program that shows a compaction only in its conversation, and sends no update of it.
 // Compacted says whether the turn of the last Ending compacted the conversation.
 type Compacter interface {
 	Compacted() bool
+}
+
+// Unanswerer is a Program that leaves a tool call without an answer out of the conversation that it sends again. Unanswered
+// gives those of the last turn, as the program keeps the conversation on the disk. The runner calls it before Open, when
+// that turn was interrupted.
+type Unanswerer interface {
+	Unanswered(conversation string) ([]journal.Call, error)
 }
 
 // Forker is a Program whose conversation can be copied for a side question. Fork gives a copy that can

@@ -71,7 +71,8 @@ type SessionAdopter interface {
 	PrepareSessionAdoption(context.Context, SessionAdoption) (func(context.Context) error, error)
 }
 
-// SessionAdoption names the recorded launch and the session it asks the claim to adopt.
+// SessionAdoption names the recorded launch and the session it asks the claim to adopt. Launcher says that the
+// launcher of the run opened the session and registers it, so no file names it.
 type SessionAdoption struct {
 	Locator             Locator
 	Backend             Backend
@@ -79,6 +80,7 @@ type SessionAdoption struct {
 	Session             string
 	SessionFile         string
 	PreviousSessionFile string
+	Launcher            bool
 }
 
 type RepositoryCacheSweeper interface {
@@ -446,8 +448,8 @@ func (u UnsentReports) Keeps(podUID string) string {
 // is away.
 const UnknownReportsBound = 5 * time.Minute
 
-// UnansweredReportReader reads what the launcher of an ended process said of the reports that the process left
-// and that Dispatch has not answered. known is false while that launcher can still tell and has not.
+// UnansweredReportReader reads what the launcher of an ended process said of the reports and the declared waits that the
+// process left and that Dispatch has not answered. known is false while that launcher can still tell and has not.
 type UnansweredReportReader interface {
 	UnansweredReports(loc Locator) (count int, known bool)
 }
@@ -850,6 +852,7 @@ type SpawnSpec struct {
 	PhaseCommits PhaseCommits
 
 	AgentProgram string
+	CutTurn      bool
 
 	CodexFreshGeneration uint64
 	CodexHomeGeneration  uint64
