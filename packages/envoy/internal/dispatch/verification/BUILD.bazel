@@ -6,6 +6,7 @@ go_library(
     name = "verification",
     srcs = [
         "decide.go",
+        "published.go",
         "repos.go",
         "task_evidence.go",
         "writer.go",
@@ -36,6 +37,7 @@ go_test(
     timeout = "short",
     srcs = [
         "decide_test.go",
+        "main_test.go",
         "repos_test.go",
         "writer_test.go",
         "writer_text_test.go",
