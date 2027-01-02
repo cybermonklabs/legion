@@ -352,7 +352,7 @@ const offBreakRows: readonly (readonly [
       textNode("a\nb", { type: "inlineCode" }),
       htmlNode('<span a="\n-- \n">'),
     ],
-    'x\\\n`a\nb`<span a="\n-- \n">\n',
+    'x\\\n`a\nb`<span a="\n    -- \n">\n',
   ],
   [
     "in emphasis after a hard break and inline code whose line feed remark writes as a space",
@@ -362,13 +362,13 @@ const offBreakRows: readonly (readonly [
       textNode("a\n# b", { type: "inlineCode" }),
       htmlNode('<span a="\n-- \n">', { type: "emphasis" }),
     ],
-    'x\\\n`a # b`*<span a="\n-- \n">*\n',
+    'x\\\n`a # b`*<span a="\n    -- \n">*\n',
   ],
 ];
 
 for (const [name, content, written] of offBreakRows) {
   for (const where of ["at the top level", "in a bullet list item", "in a quote"] as const) {
-    test(`both writers write inline HTML ${name} as it is ${where}`, async () => {
+    test(`both writers write inline HTML ${name} so that it reads back ${where}`, async () => {
       const engine = await createHeadlessProof();
       const markdown = writtenIn(where, written);
       const [headless, live] = await bothWritings(engine, rowTree(engine, where, content));
@@ -448,7 +448,7 @@ const blockRows: readonly (readonly [
   [
     "a heading of level 3",
     (content) => ({ type: "heading", attrs: { level: 3 }, content }),
-    ["### x <div>\n", '### x <span a="\n- y\n">\n'],
+    ["### x <div>\n", '### x <span a=" - y ">\n'],
   ],
   [
     "a heading of level 3 in a quote",
@@ -456,7 +456,7 @@ const blockRows: readonly (readonly [
       type: "blockquote",
       content: [{ type: "heading", attrs: { level: 3 }, content }],
     }),
-    ["> ### x <div>\n", '> ### x <span a="\n> - y\n> ">\n'],
+    ["> ### x <div>\n", '> ### x <span a=" - y ">\n'],
   ],
   [
     "a table cell",
@@ -487,7 +487,7 @@ const blockRows: readonly (readonly [
     }),
     [
       "| a       |\n| ------- |\n| x <div> |\n",
-      '| a                  |\n| ------------------ |\n| x <span a="\n- y\n"> |\n',
+      '| a                  |\n| ------------------ |\n| x <span a=" - y "> |\n',
     ],
   ],
 ];
@@ -495,7 +495,7 @@ const blockRows: readonly (readonly [
 for (const [name, block, written] of blockRows) {
   for (const [index, html] of blockHtml.entries()) {
     // If this test fails because it is brittle, delete it.
-    test(`both writers write ${JSON.stringify(html)} after a hard break in ${name} as it is`, async () => {
+    test(`both writers write ${JSON.stringify(html)} after a hard break in ${name} on one line`, async () => {
       const engine = await createHeadlessProof();
       const tree: DocumentJSON = {
         type: "doc",

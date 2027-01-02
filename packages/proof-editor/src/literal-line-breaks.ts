@@ -171,7 +171,7 @@ function headingHandler(
   state: State,
   info: Info
 ): string {
-  const [first] = node.children;
+  const first = node.children?.[0];
   return node.depth < 3 && first?.type === "html" && opensHtmlBlock(first.value)
     ? writeHeading({ ...node, depth: 3 }, parent, state, info).slice(3 - node.depth)
     : writeHeading(node, parent, state, info);
