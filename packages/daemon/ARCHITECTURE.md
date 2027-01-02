@@ -1283,6 +1283,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The role service repeats a recorded answer for 72 hours, so a repeated answer can name a former holder after a newer one has been seen, also after a restart.
   The daemon takes no epoch from the listener's own answers, so without `role_service` the table stays empty and this check refuses nothing.
   The epoch of a clear travels with the claim to the one write that carries the clear and leaves the claim there, so a newer holder never stops a later write of the claim.
+  A retry in a new session of a worker that a task holds makes that write before it starts the worker past its stop, so a refused clear leaves the worker stopped and with its session.
 
 - Each attempt of a role send has one key: a send takes a new key after a refusal of the side that serves the roles, and once after a take by another session; every other retry keeps the key.
   The role service answers one publication id with the outcome it recorded for 72 hours, a refusal and a take included, so a refused or taken send sent again under its key would meet that outcome again.
