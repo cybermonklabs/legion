@@ -75,10 +75,6 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 			if hello.AdoptedIssue != "" && hello.AdoptedIssue != owner.Key {
 				return nil, shimwire.LauncherHelloAck{}, refuseOtherIssue
 			}
-			if r.callerIssuer != "" && actor.Issuer != r.callerIssuer {
-				r.log.Warn("actor runtime: an actor's token names another issuer than caller_records.issuer, so the caller record matches none of its model calls and each takes class normal",
-					"actor", actor.Name, "uid", actor.UID, "issuer", actor.Issuer, "caller_records_issuer", r.callerIssuer)
-			}
 			r.keep(owner)
 			return r.links.Accept(owner.UID, hello, true), ack, ""
 		}
