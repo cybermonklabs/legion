@@ -599,7 +599,7 @@ describe("DispatchClient", () => {
         })
       ),
       read(),
-      read(),
+      jsonResponse({ items: [], total: 0, limit: 200, offset: 0 }),
       jsonResponse(
         routeAnswer(
           "POST /api/v2/artifacts/{id}/asks",
@@ -661,7 +661,7 @@ describe("DispatchClient", () => {
       "/api/v1/projects/CORE/artifacts?unlinked=true",
       "/api/v2/projects/CORE/artifacts",
       "/api/v1/projects/CORE/artifacts/runbook-md",
-      "/api/v1/artifacts/artifact-1/asks",
+      "/api/v2/artifacts/artifact-1/asks?limit=200&offset=0",
       "/api/v2/artifacts/artifact-1/asks",
       "/api/v1/artifacts/artifact-1/comments",
       "/api/v2/artifacts/artifact-1/comments",
