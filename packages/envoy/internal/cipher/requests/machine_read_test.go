@@ -105,15 +105,15 @@ func TestEachSlotOfAPodSignsItsOwnRecordAndListsItsOwnGrant(t *testing.T) {
 // TestPendingForApproverAvoidsSequentialScans pins the query plans of both of PendingForApprover's
 // statements — pendingForApproverQuery for a list with no states, and
 // pendingOrExpiredForApproverQuery for one with both — the way Dispatch's
-// api.TestListIssueAsksOpenQueryUsesAsksOpenIndex pins readOwnerAsks's: Postgres automatically
+// api.TestListIssueAsksOpenQueryUsesAsksOpenIndex pins asks.Reads': Postgres automatically
 // switches a prepared statement from a per-execution custom plan (built for that call's actual
 // bound values) to a cached generic plan starting on its 6th execution, which an empty test table
 // cannot trigger organically, so force_generic_plan pins every execution (including the first) to
 // that shape instead of relying on the cost-based switch. enable_seqscan = off then makes a
 // sequential scan of any table the statement touches the planner's last resort rather than an
 // ordinary choice it might make anyway for a near-empty table: with both set, this test fails the
-// moment an index path a statement depends on stops applying — credential_requests_approver
-// (migration 0011) for the approver filter, credential_request_decision (migration 0005) for the
+// moment an index path a statement depends on stops applying — credential_requests_page
+// (migration 0088) for the approver filter, credential_request_decision (migration 0005) for the
 // terminal-event reads, or credential_request_dismissals' primary key (migration 0033) for the
 // expired rows' NOT EXISTS.
 // If this test fails because it is brittle, delete it.

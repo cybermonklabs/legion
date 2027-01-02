@@ -182,7 +182,7 @@ ref_words() {
 }
 
 refuse() {
-  echo "LEAK CHECK SETUP ERROR: the push: $1" >&2
+  echo "legion jj wrapper: refusing the push: $1" >&2
   exit 2
 }
 
@@ -350,7 +350,7 @@ if [ "$final" = push ]; then
 
   found=$(command -v git) || found=
   [ "$found" = "$wrapper" ] ||
-    refuse "the git on PATH is ${found:-no git at all}, not Legion's git wrapper $wrapper, so $how would reach the remote with no leak check"
+    refuse "the git on PATH is ${found:-no git at all}, not Legion's git wrapper $wrapper, so $how would not run through it"
 
   configured=$(
     kept=''
@@ -366,10 +366,10 @@ if [ "$final" = push ]; then
     done
     eval "set -- $kept"
     read_jj error --ignore-working-copy --color=never "$@" config get git.executable-path
-  ) || refuse "jj could not read the git.executable-path this push would use, so it cannot be shown to be git or Legion's git wrapper $wrapper, and $how could reach the remote with no leak check"
+  ) || refuse "jj could not read the git.executable-path this push would use, so it cannot be shown to be git or Legion's git wrapper $wrapper, and $how could run without it"
   case "$configured" in
     git | "$wrapper") ;;
-    *) refuse "jj's git.executable-path is ${configured:-empty}, not git or Legion's git wrapper $wrapper, so $how would reach the remote with no leak check" ;;
+    *) refuse "jj's git.executable-path is ${configured:-empty}, not git or Legion's git wrapper $wrapper, so $how would not run through it" ;;
   esac
 fi
 

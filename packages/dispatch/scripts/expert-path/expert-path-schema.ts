@@ -40,7 +40,6 @@ export const PRESS_SERVER_PARTS = {
     [ROUTES.ask]: `Server GET ${ROUTES.ask}`,
     [ROUTES.comment]: `Server GET ${ROUTES.comment}`,
     [ROUTES.issueComments]: `Server GET ${ROUTES.issueComments}`,
-    [ROUTES.issueMessages]: `Server GET ${ROUTES.issueMessages}`,
     [ROUTES.artifactComments]: `Server GET ${ROUTES.artifactComments}`,
     [ROUTES.live]: `Server GET ${ROUTES.live}`,
   } satisfies Record<

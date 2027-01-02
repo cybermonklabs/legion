@@ -38,9 +38,8 @@ var reportTables = []string{
 	"artifacts", "artifact_versions", "document_blocks", "document_block_texts",
 	"document_block_versions", "document_indexed_versions", "asks", "ask_followers", "ask_blocks",
 	"ask_block_texts", "ask_block_state", "ask_block_refs", "comments",
-	"comment_blocks", "comment_block_texts", "comment_block_state", "messages", "message_blocks",
-	"message_block_state", "refs", "block_refs", "comment_block_refs", "message_block_refs",
-	"events", "embeddings", "search_term_stats", "search_term_totals",
+	"comment_blocks", "comment_block_texts", "comment_block_state", "refs", "block_refs", "comment_block_refs",
+	"events", "embeddings", "embedding_queue", "search_term_stats", "search_term_totals",
 	"legion_settings", "legion_observations", "legion_current", "workflow_nodes", "workflow_tuples",
 	"issue_facts", "issue_facts_computed", "issue_filings",
 }
@@ -115,6 +114,13 @@ func (r *seedRun) rowCounts(ctx context.Context) (map[string]int, error) {
 	return counts, rows.Err()
 }
 
+const seededEmbeddingItems = `with items as (
+	select coalesce(e.kind,q.kind) as kind, coalesce(e.id,q.id) as id,
+	       e.embedding is not null and e.embedded_hash = coalesce(q.content_hash,e.content_hash) as current
+	from embeddings e full join embedding_queue q using (kind,id)
+	where coalesce(q.text_snapshot,e.text_snapshot) ~ '[^[:space:]]'
+) `
+
 func (r *seedRun) reportExpertPressCounts(counts map[string]int) error {
 	s := r.sizes
 	fmt.Fprintln(r.out, "\nexpert-press required counts (actual, target, difference)")
@@ -125,9 +131,8 @@ func (r *seedRun) reportExpertPressCounts(counts map[string]int) error {
 	}{
 		{"issues", s.Issues},
 		{"artifacts", s.Documents},
-		{"asks", s.Asks + readerRows(s, inboxReaderAsks)},
-		{"comments", s.Comments + readerRows(s, inboxReaderComments)},
-		{"messages", s.Messages + readerRows(s, inboxReaderMessages)},
+		{"asks", s.Asks + s.reader.asks()},
+		{"comments", s.Comments + s.Messages + s.reader.comments() + s.reader.directPosts()},
 		{"refs", s.DocumentMentions + s.AskMentions + s.CommentMentions + s.MessageMentions + 1},
 		{"block_refs", s.DocumentBlockRefs},
 		{"events", s.TotalEvents},
@@ -181,7 +186,11 @@ func expertPressIssueDistribution(table string) string {
 }
 
 func (r *seedRun) reportDistributions(ctx context.Context) error {
-	for _, item := range r.distributionReadings() {
+	deliveries, err := answerswindow.EventDeliveryRelation(ctx, r.database.Pool)
+	if err != nil {
+		return err
+	}
+	for _, item := range r.distributionReadings(deliveries) {
 		value, err := r.figure(ctx, item.query)
 		if err != nil {
 			return fmt.Errorf("%s: %w", item.label, err)
@@ -212,7 +221,7 @@ type reading struct {
 	query string
 }
 
-func (r *seedRun) distributionReadings() []reading {
+func (r *seedRun) distributionReadings(deliveries string) []reading {
 	readings := []reading{
 		{"issues per project", `select project_key || '=' || count(*) from issues group by project_key order by count(*) desc, project_key`},
 		{"parent chain depth", `with recursive chain as (
@@ -249,15 +258,16 @@ func (r *seedRun) distributionReadings() []reading {
 			' of ' || (select count(*) from asks) || ' on a table row=' ||
 			(select count(*) from comments where anchor->>'block_id' = ` + store.QuoteLiteral(r.tableRow) + `)`},
 		{"open asks", `select count(*) || ' of ' || (select count(*) from asks) from asks where state = 'open'`},
-		{"root messages", `select count(*) || ' of ' || (select count(*) from messages) from messages where in_reply_to is null`},
+		{"root comments of issue threads", `select count(*) filter (where reply_to is null) || ' of ' || count(*)
+			from comments where issue_key is not null and artifact_id is null and ask_id is null and anchor is null`},
 		{"events with a session actor", `select count(*) || ' of ' || (select count(*) from events) || ' over ' ||
 			count(distinct actor->>'id') || ' sessions' from events where actor->>'kind' = 'session'`},
-		{"person events with deliveries", `select e.type || '=' || count(*) from events e where ` + answerswindow.DeliveredPersonEvent + `
+		{"person events with deliveries", `select e.type || '=' || count(*) from ` + deliveries + ` e where ` + answerswindow.DeliveredPersonEvent + `
 			group by e.type order by e.type`},
-		{"rows with an embedding", `select kind || '=' || count(*) filter (where embedding is not null) || '/' || count(*)
-			from embeddings group by kind order by kind`},
-		{"owners with an embedded window", `select kind || '=' || count(distinct split_part(id, '#', 1)) filter (where embedding is not null) ||
-			'/' || count(distinct split_part(id, '#', 1)) from embeddings where kind in ` + refs.WindowKinds + ` group by kind order by kind`},
+		{"rows with an embedding", seededEmbeddingItems + `select kind || '=' || count(*) filter (where current) || '/' || count(*)
+			from items group by kind order by kind`},
+		{"owners with an embedded window", seededEmbeddingItems + `select kind || '=' || count(distinct split_part(id, '#', 1)) filter (where current) ||
+			'/' || count(distinct split_part(id, '#', 1)) from items where kind in ` + refs.WindowKinds + ` group by kind order by kind`},
 		{"issues with a repository of their own", `select count(*) || ' of ' || (select count(*) from issues) from issues where repo is not null`},
 		{"graph edges by kind", `select kind || '->' || to_kind || '=' || rows from (
 			select kind, to_kind, count(*) as rows from graph_edges group by 1, 2) e order by kind, to_kind`},

@@ -29,6 +29,10 @@ import (
 // cause.
 const FailedTargetsLimit = 32 << 20
 
+// CIWorkflow is the workflow file whose runs the bot reads: GitHub's ci.yaml, the file its runs
+// listings name.
+const CIWorkflow = ".github/workflows/ci.yaml"
+
 // Reads supplies the bot's narrow GitHub read interfaces on the same App client and caches.
 type Reads struct {
 	client   *githubapp.Client
@@ -76,6 +80,13 @@ func (r Reads) writerSlug(ctx context.Context) (string, error) {
 	return slug, err
 }
 
+func (r Reads) logger() *slog.Logger {
+	if r.log == nil {
+		return slog.Default()
+	}
+	return r.log
+}
+
 func (r Reads) listAttemptJobs(ctx context.Context, owner, repo string, run int64, attempt int) ([]delivery.FetchedJob, error) {
 	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, repo, run, attempt)
 	if err != nil || !r.staging {
@@ -96,11 +107,7 @@ func (r Reads) listAttemptJobs(ctx context.Context, owner, repo string, run int6
 			}
 		}
 		if err != nil {
-			log := r.log
-			if log == nil {
-				log = slog.Default()
-			}
-			log.WarnContext(ctx, "dispatch: merge bot: unreadable job annotations; treating as outside cancellation",
+			r.logger().WarnContext(ctx, "dispatch: merge bot: unreadable job annotations; treating as outside cancellation",
 				"repo", owner+"/"+repo, "run", run, "job", job.Name, "check_run", job.CheckRunID, "error", err)
 			continue
 		}
@@ -149,7 +156,7 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 	if err != nil {
 		return mergebot.PullRequestState{}, err
 	}
-	state := mergebot.PullRequestState{Head: end.Head, Base: end.Base, Merged: end.Merged, Closed: end.Closed, MergeCommit: end.MergeCommit}
+	state := mergebot.PullRequestState{Head: end.Head, Base: end.Base, BaseSHA: end.BaseSHA, Merged: end.Merged, Closed: end.Closed, MergeCommit: end.MergeCommit}
 	if end.MergedAt != nil {
 		state.MergedAt = end.MergedAt.UTC()
 	}
@@ -171,15 +178,16 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 //
 // A file may cover only the configuration-group step (mergebot.FailedTargetsStep),
 // not other work in the job. It explains the job only when explains says the job
-// failed there alone. Every other failed job is a nil entry, so mergebot.FindCause
-// keeps its cause unknown and the group splits. This includes jobs that failed in
+// failed there alone. When another step failed after the build, keep the
+// diagnostic labels but leave the cause unknown.
+// Other unexplained failures get a nil entry. This includes jobs that failed in
 // other or several steps, had cancelled, timed-out or incomplete steps, had no
 // listed steps, or uploaded no file. A job cancelled while another failed (fail-fast) never ran its tests:
 // it is no entry, and it sets Cancelled, which forbids the group to land. Where no job failed, each
 // cancelled job is a nil entry, an unexplained failure, and Cancelled is set too (the rule is
 // beside mergebot.FailedTargetsStep). An artifact of another attempt's job is no entry.
-// A listed artifact that cannot be read whole is a read error, not a final unexplained
-// job: the bot retries it within its recovery reach.
+// The bot retries a required artifact it cannot read within its recovery reach.
+// A missing diagnostic leaves the two failed steps unexplained.
 func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -189,10 +197,21 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 	if err != nil {
 		return mergebot.RunFailures{}, err
 	}
+	_, ciIndex := runJobLayout(jobs, r.staging)
+	var ciHead, extraFailure string
+	if ciIndex >= 0 {
+		ci := jobs[ciIndex]
+		ciHead, extraFailure = ci.HeadSHA, failureAfterBuild(ci)
+	}
 	var byName map[string]delivery.FetchedArtifact
-	return RunFailuresOf(jobs, r.staging, func() (map[string]bool, error) {
+	failures, err := RunFailuresOf(jobs, r.staging, func() (map[string]bool, error) {
 		artifacts, err := delivery.ListWorkflowRunArtifacts(ctx, r.clock, r.client, owner, name, run.ID, "")
 		if err != nil {
+			if extraFailure != "" {
+				// Let RunFailuresOf keep the unexplained job even when we
+				// cannot find out whether it uploaded a diagnostic.
+				return nil, nil
+			}
 			return nil, err
 		}
 		byName = make(map[string]delivery.FetchedArtifact, len(artifacts))
@@ -208,7 +227,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		return names, nil
 	}, func(artifact string) (mergebot.FailedTargetEvidence, error) {
 		if artifact == runner.BazelBEPArtifact {
-			file, err := r.readBEPFailure(ctx, owner, name, run.ID, max(run.Attempt, 1), byName[artifact])
+			file, err := r.readBEPFailure(ctx, owner, name, run, ciHead, byName[artifact])
 			if unusableArtifact(err) {
 				return mergebot.FailedTargetEvidence{}, nil
 			}
@@ -220,13 +239,33 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		}
 		return mergebot.DecodeFailedTargets(data), nil
 	})
+	if err != nil || extraFailure == "" || len(failures.Jobs) != 1 {
+		return failures, err
+	}
+	artifact, ok := byName[runner.BazelBEPArtifact]
+	if !ok {
+		return failures, ctx.Err()
+	}
+	file, err := r.readBEPFailure(ctx, owner, name, run, ciHead, artifact)
+	if err != nil {
+		// This job already has an unknown cause. Losing an optional diagnostic
+		// must not prevent recording it. Respect cancellation of the caller.
+		return failures, ctx.Err()
+	}
+	if file != nil && file.TargetsOnly && !file.Complete {
+		// Even zero out-of-memory kills cannot explain another failed step.
+		file.Infrastructure = strings.TrimSpace(file.Infrastructure + " " + extraFailure)
+		failures.Jobs[0].Evidence.File = file
+	}
+	return failures, nil
 }
 
 // RunFailuresOf keeps one-job failures as work failures, not as a roll-up.
 func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (map[string]bool, error), read func(artifact string) (mergebot.FailedTargetEvidence, error)) (mergebot.RunFailures, error) {
 	var failed []delivery.FetchedJob
 	cancelled := 0
-	oneJob := onlyCIJob(jobs)
+	_, ciIndex := runJobLayout(jobs, staging)
+	oneJob := ciIndex >= 0
 	verdictName := mergebot.CIOKCheck
 	for _, job := range jobs {
 		if job.Conclusion != nil {
@@ -314,6 +353,37 @@ func failedInSetup(job delivery.FetchedJob, oneJob bool) bool {
 		}
 	}
 	return first != "" && isSetup(first) && !(workRan && laterFailed)
+}
+
+func failureAfterBuild(job delivery.FetchedJob) string {
+	if job.Status != "completed" || !failedExactly(job.Conclusion) {
+		return ""
+	}
+	var buildFailed bool
+	var reason string
+	for _, step := range job.Steps {
+		if step.Status != "completed" || step.Conclusion == nil {
+			return ""
+		}
+		switch cievidence.Conclusion(*step.Conclusion).Class() {
+		case cievidence.ClassPass, cievidence.ClassNoResult:
+			continue
+		}
+		if !failedExactly(step.Conclusion) {
+			return ""
+		}
+		switch {
+		case !buildFailed && step.Name == runner.BazelBuildStep:
+			buildFailed = true
+		case !buildFailed || step.Name == runner.BazelBuildStep:
+			return ""
+		case step.Name == "Check for runner out-of-memory kills":
+			reason = "The runner memory check failed."
+		case reason == "":
+			reason = "Another step failed after the build."
+		}
+	}
+	return reason
 }
 
 func explains(job delivery.FetchedJob) bool {
@@ -464,22 +534,26 @@ func (r Reads) checkApp() (int64, error) {
 	return app, nil
 }
 
-// MergeBotCheck reads the merge-bot check runs at head and answers the conclusion of the latest one
-// the App that posts the bot's check posted (checkApp), "" where it posted none.
-func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, error) {
+func (r Reads) mergeBotCheckRuns(ctx context.Context, repo, head string) (int64, []githubapp.CheckRun, error) {
 	app, err := r.checkApp()
 	if err != nil {
-		return "", err
+		return 0, nil, err
 	}
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
-		return "", err
+		return 0, nil, err
 	}
 	token, err := r.client.RepositoryToken(ctx, owner, name)
 	if err != nil {
-		return "", err
+		return 0, nil, err
 	}
 	runs, err := r.client.CheckRunsAt(ctx, token, owner, name, head, checknames.MergeBotCheck)
+	return app, runs, err
+}
+
+// MergeBotCheck reads the conclusion of the latest merge-bot check posted by the writer App.
+func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, error) {
+	app, runs, err := r.mergeBotCheckRuns(ctx, repo, head)
 	if err != nil {
 		return "", err
 	}
@@ -492,11 +566,46 @@ func (r Reads) MergeBotCheck(ctx context.Context, repo, head string) (string, er
 	return latest.Conclusion, nil
 }
 
-// EventRuns lists ci.yaml's runs of event at the exact commit that the App making the bot's writes
-// started (writerSlug), each as its first attempt: a staging's push run (mergebot.StagingRunEvent).
-// A run another account's push started at the same commit is none of the bot's, whatever its
-// branch. The caller picks the run of its own branch.
-func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergebot.StagingRun, error) {
+// CheckRunForPost finds the writer App's completed check for this exact post.
+func (r Reads) CheckRunForPost(ctx context.Context, repo string, post githubapp.CheckRunPost) (int64, error) {
+	app, runs, err := r.mergeBotCheckRuns(ctx, repo, post.HeadSHA)
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	for _, run := range runs {
+		if run.AppID == app && run.HeadSHA == post.HeadSHA && run.Name == post.Name &&
+			run.ExternalID == post.ExternalID && run.Status == "completed" && run.Conclusion == post.Conclusion {
+			id = max(id, run.ID)
+		}
+	}
+	return id, nil
+}
+
+// EventRuns lists ci.yaml's runs of event at the exact commit on branch ref that the App making the
+// bot's writes started (writerSlug), each as its first attempt: a staging push's run
+// (mergebot.StagingRunEvent). A run another account's push started at the same commit is none of
+// the bot's, whatever its branch. It reads no attempt of a run on another branch, so another
+// staging's rerun at the same commit cannot fail it.
+func (r Reads) EventRuns(ctx context.Context, repo, sha, event, ref string) ([]mergebot.StagingRun, error) {
+	return r.eventRuns(ctx, repo, sha, event, func(run delivery.FetchedRun) bool {
+		return run.HeadBranch != nil && *run.HeadBranch == ref
+	})
+}
+
+// EventRun is the bot's run of event at the exact commit whose id is run, as its first attempt. It
+// reads no other run's attempts, so another run of the bot at the same commit, such as one a
+// retried staging's older ref started, cannot fail it.
+func (r Reads) EventRun(ctx context.Context, repo, sha, event string, run int64) ([]mergebot.StagingRun, error) {
+	if run == 0 {
+		return nil, nil
+	}
+	return r.eventRuns(ctx, repo, sha, event, func(listed delivery.FetchedRun) bool {
+		return listed.RunID == run
+	})
+}
+
+func (r Reads) eventRuns(ctx context.Context, repo, sha, event string, keep func(delivery.FetchedRun) bool) ([]mergebot.StagingRun, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return nil, err
@@ -511,7 +620,7 @@ func (r Reads) EventRuns(ctx context.Context, repo, sha, event string) ([]mergeb
 	}
 	var out []mergebot.StagingRun
 	for _, run := range runs {
-		if run.HeadSHA != sha || run.Event == nil || *run.Event != event || !strings.EqualFold(run.Actor, slug+"[bot]") {
+		if !keep(run) || run.HeadSHA != sha || run.Event == nil || *run.Event != event || !strings.EqualFold(run.Actor, slug+"[bot]") {
 			continue
 		}
 		if run.RunAttempt != nil && *run.RunAttempt > 1 {

@@ -15,6 +15,7 @@ import {
   openColumn,
   openFromAgents,
   openRow,
+  openRows,
   pane,
   paneDivider,
   rowHandle,
@@ -38,17 +39,24 @@ import {
   putAgentState,
   putIssueState,
 } from "./api";
+import { clicksDelivered } from "./board-drag";
+import { contrastOf } from "./contrast";
+import { setDefaultFont } from "./default-font";
 import { connectedDot, documentEditor } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import { expectStillOnBody, nextFrames, scrollOffsets, settledScrollTop } from "./frames";
 import { captureControl } from "./held-press";
 import { focusRow, rowWords } from "./issue-page-g";
+import { openView } from "./issue-views";
 import { drawnLiveViews } from "./live-views";
+import { expectClearPresses } from "./press-areas";
 import { expectRailAgents, openAgentFromRail, railAgentRow } from "./rail";
 import { expandedComment } from "./reference-surfaces";
+import { settingsDrawn } from "./settings-drawn";
 import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf, touchDrag } from "./touch";
+import { withAlice } from "./users";
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
@@ -139,7 +147,7 @@ test("c1 the open column is separate from pins, resizes, and collapses", async (
   await expect(drawnLiveViews(page)).toHaveCount(0);
   await expectRailAgents(page, [first.id, pinOnly.id]);
   await expectWidth(column, 240);
-  await expectWidth(area, 807);
+  await expectWidth(area, 887);
   const [viewBox, columnBox] = await Promise.all([area.boundingBox(), column.boundingBox()]);
   if (viewBox === null || columnBox === null) {
     throw new Error("The workspace area and column must have boxes");
@@ -168,9 +176,24 @@ test("c1 the open column is separate from pins, resizes, and collapses", async (
       row.getByRole("button", { name: `Close ${agent.name}`, exact: true })
     ).toBeEnabled();
   }
-  await expect(openRow(column, first).getByTitle("New reply 1")).toHaveText("1");
+  const replies = openRow(column, first).getByTitle("New reply 1");
+  await expect(replies).toHaveText("1");
+  const grip = rowHandle(column, first);
+  await agentLink(openRow(column, first), first).focus();
+  await page.keyboard.press("Tab");
+  await expect(grip).toBeFocused();
+  const ring = await grip.evaluate((node) => {
+    const { outlineOffset, outlineStyle, outlineWidth } = getComputedStyle(node);
+    const reach = Number.parseFloat(outlineOffset) + Number.parseFloat(outlineWidth);
+    return { left: node.getBoundingClientRect().left - reach, outlineStyle };
+  });
+  expect(ring.outlineStyle).toBe("solid");
+  expect(
+    await replies.evaluate((node) => node.getBoundingClientRect().right),
+    "the count of new replies ends before the focus ring of the grip"
+  ).toBeLessThanOrEqual(ring.left);
   const pin = railAgentRow(page, first.id);
-  await expect(agentLink(pin, first)).toBeVisible();
+  await expect(pin.getByRole("link", { exact: true, name: `Running ${first.name}` })).toBeVisible();
   await expect(pin.getByRole("img", { name: "Running", exact: true })).toBeVisible();
   await expect(pin.getByTitle("New reply 1")).toHaveText("1");
   for (const word of ["live", "live 30s", "asleep"]) {
@@ -198,9 +221,195 @@ test("c1 the open column is separate from pins, resizes, and collapses", async (
       return box === null ? null : 1440 - box.x - box.width;
     })
     .toBe(80);
-  await expect.poll(async () => (await area.boundingBox())?.width ?? 0).toBeGreaterThan(807);
+  await expect.poll(async () => (await area.boundingBox())?.width ?? 0).toBeGreaterThan(887);
   await rail.getByRole("button", { name: "Expand open agents" }).click();
   await expectWidth(column, 240);
+});
+
+// SLOW(>=2s): open two live conversations and read the lines of their headers at six widths.
+test("the buttons of a pane stand on one line in two panes; over one conversation every button stands on the line of its name, which is 20 px and told whole on hover", async ({
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await page.goto(liveAddress(first, second));
+  await expectPane(pane(page, "right"), second);
+  const middles = (side: "left" | "right") =>
+    pane(page, side)
+      .getByTestId("agent-view-header")
+      .evaluate((header) => {
+        const middle = (node: Element) => {
+          const { bottom, top } = node.getBoundingClientRect();
+          return Math.round((bottom + top) / 2);
+        };
+        const name = header.querySelector("h1");
+        if (name === null) throw new Error("The header has no name");
+        const buttons = [...header.querySelectorAll("button")].map((button) => ({
+          at: middle(button),
+          label: button.getAttribute("aria-label") ?? button.textContent,
+        }));
+        return { buttons, name: middle(name) };
+      });
+  const softly = expect.configure({ soft: true });
+  for (const width of [1440, 1680]) {
+    await page.setViewportSize({ height: 900, width });
+    for (const side of ["left", "right"] as const) {
+      const where = `the ${side} pane at ${width} px`;
+      await expect(pane(page, side), where).toBeVisible();
+      const { buttons } = await middles(side);
+      const own = buttons.filter(({ label }) => / pane$/.test(label));
+      expect(own, where).toHaveLength(2);
+      softly(new Set(own.map(({ at }) => at)).size, `the lines of ${where}`).toBe(1);
+    }
+  }
+  for (const width of [1024, 800]) {
+    await page.setViewportSize({ height: 900, width });
+    await expect(pane(page, "right")).toHaveCount(0);
+    const offTheLine = async () => {
+      const { buttons, name } = await middles("left");
+      return buttons.filter(({ at }) => Math.abs(at - name) > 3).map(({ label }) => label);
+    };
+    await softly.poll(offTheLine, `one pane at ${width} px`).toEqual([]);
+  }
+  const name = pane(page, "left").getByRole("heading", { level: 1 });
+  await softly(name).toHaveCSS("font-size", "20px");
+  await softly(name).toHaveAttribute("title", first.name);
+  for (const width of [390, 280]) {
+    await page.setViewportSize({ height: 900, width });
+    await softly(name).toBeInViewport({ ratio: 1 });
+    const tooWide = () =>
+      pane(page, "left")
+        .getByTestId("agent-view-header")
+        .evaluate((header) => header.scrollWidth - header.clientWidth);
+    await softly.poll(tooWide, `what sticks out of the line at ${width} px`).toBe(0);
+  }
+});
+
+// SLOW(>=2s): a sign-in on a touch screen and a load of the live view.
+test("by touch at 1280 px each button of a pane takes a whole 44 px press that lies over nothing", async ({
+  browser,
+}) => {
+  const [first] = await seedWorkspaceAgents(2);
+  await withAlice(
+    browser,
+    async (page) => {
+      await page.goto(liveAddress(first));
+      const header = pane(page, "left").getByTestId("agent-view-header");
+      const buttons = header.getByRole("button", {
+        name: /^(?:Close left pane|Open next agent to the side)$/,
+      });
+      await expect(buttons).toHaveCount(2);
+      await expectClearPresses(buttons, "in the left pane");
+    },
+    { hasTouch: true, viewport: { height: 900, width: 1280 } }
+  );
+});
+
+// SLOW(>=2s): a sign-in on a touch screen, two loads of the live view and its list at four widths.
+test("by touch each button of the open agents is 28 px, 36 px on a phone, and takes a whole 44 px press that lies over nothing", async ({
+  browser,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await withAlice(
+    browser,
+    async (page) => {
+      const whole = async (buttons: Locator, count: number, face: number, where: string) => {
+        await expect(buttons, where).toHaveCount(count);
+        for (const read of await expectClearPresses(buttons, where)) {
+          expect.soft(read.face, `${where}: ${read.name}`).toEqual({ height: face, width: face });
+        }
+      };
+      for (const agent of [first, second]) {
+        await page.goto(liveAddress(agent));
+        await expectPane(pane(page, "left"), agent);
+      }
+      const column = openColumn(page);
+      await expectOrder(column, [first, second]);
+      for (const width of [1440, 1280]) {
+        await page.setViewportSize({ height: 900, width });
+        await whole(column.getByRole("button"), 7, 28, `the column at ${width} px`);
+      }
+      await column.getByRole("button", { name: "Collapse open agents" }).click();
+      const expand = page.getByRole("button", { name: "Expand open agents" });
+      await whole(expand, 1, 28, "the narrow rail");
+
+      const sheet = page.getByRole("dialog", { name: "Open agents", exact: true });
+      for (const [width, face] of [
+        [820, 28],
+        [390, 36],
+      ] as const) {
+        await page.setViewportSize({ height: 900, width });
+        await page.getByRole("button", { name: "Open agents", exact: true }).tap();
+        await expectOrder(sheet, [first, second]);
+        await whole(sheet.getByRole("button"), 5, face, `the sheet at ${width} px`);
+        await sheet.getByRole("button", { name: "Close open agents", exact: true }).tap();
+        await expect(sheet).toHaveCount(0);
+      }
+    },
+    { hasTouch: true, viewport: { height: 900, width: 1440 } }
+  );
+});
+
+// SLOW(>=2s): two sign-ins and a list read at three widths in each, two of them with large letters.
+test("a long name in the open agents has the room it had beside 32 px buttons, clear of every press by touch, and large letters push no button out of the list", async ({
+  browser,
+}) => {
+  const id = "01a0e502-4848-7473-acc5-0000000000aa";
+  const long = "An agent whose name is longer than the whole width of the open agents column";
+  await setLiveSessions([listedSession(id, long)]);
+  for (const hasTouch of [false, true]) {
+    await withAlice(
+      browser,
+      async (page) => {
+        const list = page.getByRole("list", { exact: true, name: "Open agents" });
+        const row = list.getByTestId("open-agent-row");
+        const roomKept = async (taken: number, where: string) => {
+          const at = `${where}, ${hasTouch ? "by touch" : "with a mouse"}`;
+          const name = await row.getByTitle(long, { exact: true }).boundingBox();
+          const line = await row.locator("> div").first().boundingBox();
+          if (name === null || line === null) throw new Error(`${at}: the row is not drawn`);
+          expect.soft(name.width, at).toBeGreaterThanOrEqual(line.width - taken - 0.5);
+          const sideways = await list.evaluate((node) => node.scrollWidth - node.clientWidth);
+          expect.soft(sideways, `${at}: what the list scrolls sideways`).toBe(0);
+          if (hasTouch) await expectClearPresses(row.getByRole("button"), at);
+        };
+        await page.goto(`/agents/${id}/live`);
+        await expect(row).toBeVisible();
+        await roomKept(3 * 32 + 4, "the column");
+
+        await setDefaultFont(page, 32);
+        await page.setViewportSize({ height: 900, width: 2600 });
+        await expect(openColumn(page)).toBeVisible();
+        await roomKept(0, "the column with large letters");
+
+        await page.setViewportSize({ height: 900, width: 1280 });
+        await page.getByRole("button", { name: "Open agents", exact: true }).click();
+        await expect(row).toBeVisible();
+        await roomKept(2 * (2 * 32 + 4), "the sheet with large letters");
+      },
+      { hasTouch, viewport: { height: 900, width: 1440 } }
+    );
+  }
+});
+
+// SLOW(>=2s): twenty agents are opened from a stored list beside one live conversation.
+test("a long list of open agents scrolls in its own column and leaves the page as high as the window", async ({
+  page,
+}) => {
+  const agents = await seedWorkspaceAgents(20);
+  const [first] = agents;
+  await page.addInitScript(
+    (ids) => window.sessionStorage.setItem("dispatch.agents.open:alice", JSON.stringify(ids)),
+    agents.map(({ id }) => id)
+  );
+  await page.setViewportSize({ height: 800, width: 1280 });
+  await page.goto(liveAddress(first));
+  const column = openColumn(page);
+  await expect(openRows(column)).toHaveCount(agents.length);
+  await expect(column.getByRole("button", { name: /to the side$/ }).last()).toBeDisabled();
+  const past = (node: Element) => node.scrollHeight - node.clientHeight;
+  const list = column.getByRole("list", { exact: true, name: "Open agents" });
+  expect(await list.evaluate(past), "what the list scrolls").toBeGreaterThan(0);
+  expect(await page.locator("html").evaluate(past), "what the page scrolls").toBe(0);
 });
 
 // SLOW(>=2s): navigate four agents, drag a row and the divider, then load a second page and reload the first.
@@ -328,6 +537,7 @@ test("c4 the column stops at two readable panes and narrowing moves right-pane f
 }) => {
   const [first, second] = await seedWorkspaceAgents(2);
   await putAgentState(second.id, { pinned: true });
+  await page.setViewportSize({ width: 1360, height: 900 });
   await page.goto(liveAddress(first));
   await openAgentFromRail(page, second.id);
   const column = openColumn(page);
@@ -349,7 +559,7 @@ test("c4 the column stops at two readable panes and narrowing moves right-pane f
   await handle.press("ArrowRight");
   await expectWidth(column, 219);
 
-  await page.setViewportSize({ width: 1424, height: 900 });
+  await page.setViewportSize({ width: 1344, height: 900 });
   await expect(handle).toHaveAttribute("aria-valuemax", "227");
   await handle.dblclick();
   await expectWidth(column, 227);
@@ -358,16 +568,16 @@ test("c4 the column stops at two readable panes and narrowing moves right-pane f
   await page.getByRole("button", { name: "Expand open agents" }).click();
   await expect(handle).toHaveAttribute("aria-valuemax", "227");
   await expectPaneWidths(page, 390, 390);
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize({ width: 1360, height: 900 });
   await handle.dblclick();
   await expectWidth(column, 240);
 
   await column.getByRole("button", { name: "Collapse open agents" }).click();
   const expand = page.getByRole("button", { name: "Expand open agents" });
-  await page.setViewportSize({ width: 1396, height: 900 });
+  await page.setViewportSize({ width: 1316, height: 900 });
   await expect(expand).toBeDisabled();
   await expectPane(pane(page, "right"), first);
-  await page.setViewportSize({ width: 1397, height: 900 });
+  await page.setViewportSize({ width: 1317, height: 900 });
   await expect(expand).toBeEnabled();
   await expand.click();
   await expect(handle).toHaveAttribute("aria-valuemax", "200");
@@ -377,7 +587,7 @@ test("c4 the column stops at two readable panes and narrowing moves right-pane f
   await dragPointer(page, handle, { x: minimumStart.x - 100, y: minimumStart.y });
   await expectWidth(column, 200);
   await expectPaneWidths(page, 390, 390);
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize({ width: 1360, height: 900 });
   await handle.dblclick();
   await expectWidth(column, 240);
 
@@ -393,7 +603,7 @@ test("c4 the column stops at two readable panes and narrowing moves right-pane f
   await expect(page).toHaveURL(liveAddress(second));
   await expectNoSidewaysScroll(page);
 
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize({ width: 1360, height: 900 });
   await expect(split).toBeEnabled();
   await expect(pane(page, "right")).toHaveCount(0);
   await expect(page).toHaveURL(liveAddress(second));
@@ -458,11 +668,11 @@ test("ordinary agent links preserve the other pane and Back returns to the sourc
 test("document and issue row agent links replace the last focused pane", async ({ page }) => {
   const [first, second, third, fourth] = await seedWorkspaceAgents(4);
   const reference = `dispatch://agent/${third.id}`;
-  const editableHref = `${dashboardOrigin}${liveAddress(third)}`;
+  const pageHref = `${dashboardOrigin}${liveAddress(second)}`;
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({
     project: "CORE",
-    spec: `[Keep editing](${editableHref})\n\n[Open from the document](${reference})`,
+    spec: `[Open by its page](${pageHref})\n\n[Open from the document](${reference})`,
     title: "Agent links in an issue",
   });
   const comment = await createComment(issue.key, {
@@ -504,17 +714,26 @@ test("document and issue row agent links replace the last focused pane", async (
       selection.removeAllRanges();
       return { intercepted, selected };
     })
-  ).toEqual({ intercepted: false, selected: "Open from the comment" });
-  await expect(page).toHaveURL(`/issues/${issue.key}/conversation`);
+  ).toEqual({ intercepted: true, selected: "Open from the comment" });
+  await expect(page).toHaveURL(liveAddress(first, fourth));
+  await expectPane(left, first);
+  await expectPane(right, fourth);
+  await expect(right).toBeFocused();
 
-  await tabs.getByRole("tab", { exact: true, name: "Spec" }).click();
+  await issueLink.click();
+  await openView(page, "Spec");
   const editor = documentEditor(page);
   await expect(connectedDot(page)).toHaveText("connected");
-  const editableLink = editor.getByRole("link", { exact: true, name: "Keep editing" });
-  await expect(editableLink).toHaveAttribute("href", editableHref);
-  await editableLink.click();
-  await expect(editor).toBeFocused();
-  await expect(page).toHaveURL(`/issues/${issue.key}/spec`);
+  const pageLink = editor.getByRole("link", { exact: true, name: "Open by its page" });
+  await expect(pageLink).toHaveAttribute("href", pageHref);
+  await pageLink.click();
+  await expect(page).toHaveURL(liveAddress(first, second));
+  await expectPane(right, second);
+  await expect(right).toBeFocused();
+
+  await issueLink.click();
+  await openView(page, "Spec");
+  await expect(connectedDot(page)).toHaveText("connected");
   const documentLink = editor.getByRole("link", { exact: true, name: "Open from the document" });
   await expect(documentLink).toHaveAttribute("data-dispatch-href", reference);
   await documentLink.click();
@@ -524,6 +743,7 @@ test("document and issue row agent links replace the last focused pane", async (
   await expect(right).toBeFocused();
 
   await navigation(page).getByRole("link", { exact: true, name: "Settings" }).click();
+  await settingsDrawn(page);
   await page.getByRole("checkbox", { exact: true, name: "New issue page" }).check();
   await issueLink.click();
   await page
@@ -612,12 +832,12 @@ test("c6 pointer controls open, swap, drop, close, and resize panes", async ({ p
 
   const middle = await centerOf(divider);
   await dragPointer(page, divider, { x: middle.x + 300, y: middle.y });
-  await expectPaneWidths(page, 393, 390);
+  await expectPaneWidths(page, 473, 390);
   await dragPointer(page, divider, { x: middle.x - 300, y: middle.y });
-  await expectPaneWidths(page, 390, 393);
+  await expectPaneWidths(page, 390, 473);
 
   await page.setViewportSize({ width: 2048, height: 900 });
-  await expect(divider).toHaveAttribute("aria-valuemax", "1001");
+  await expect(divider).toHaveAttribute("aria-valuemax", "1081");
   const [leftBox, rightBox] = await Promise.all([left.boundingBox(), right.boundingBox()]);
   if (leftBox === null || rightBox === null) throw new Error("Cannot resize without both panes");
   const total = leftBox.width + rightBox.width;
@@ -637,7 +857,7 @@ test("c6 pointer controls open, swap, drop, close, and resize panes", async ({ p
   await expectWidth(left, before - 24);
   await divider.dblclick();
   await expect(divider).toHaveAttribute("aria-valuetext", "50% left pane");
-  await expectPaneWidths(page, 695.5, 695.5);
+  await expectPaneWidths(page, 735.5, 735.5);
   await expectNoSidewaysScroll(page);
 
   await left.getByRole("button", { name: "Close left pane" }).click();
@@ -1100,7 +1320,7 @@ test("a timed-out Stop hands focus to Delivery mode when the workspace turn ends
   );
   const answer = Promise.withResolvers<void>();
   const interrupts: unknown[] = [];
-  await page.route(`**/api/v1/agents/${first.id}/interrupts`, async (route) => {
+  await page.route(`**/api/v2/agents/${first.id}/interrupts`, async (route) => {
     if (route.request().method() !== "POST") return route.continue();
     interrupts.push(route.request().postDataJSON());
     await answer.promise;
@@ -1157,8 +1377,42 @@ test("a timed-out Stop hands focus to Delivery mode when the workspace turn ends
   }
 });
 
-// SLOW(>=2s): read back in a streamed transcript, then disable a row action by resize and Shift+S.
-test("Jump to latest and disabled row actions return focus to the pane @webkit", async ({
+// SLOW(>=2s): open two live conversations, then focus each message box and read the outline drawn on its four sides.
+test("the outline of a focused message box is whole on each side in both panes @webkit", async ({
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await page.goto(liveAddress(first, second));
+  await expectPane(pane(page, "left"), first);
+  await expectPane(pane(page, "right"), second);
+  const pixel = async (x: number, y: number) => {
+    const clip = { height: 1, width: 1, x: Math.floor(x), y: Math.floor(y) };
+    const png = await page.screenshot({ animations: "disabled", clip, scale: "css" });
+    return png.toString("base64");
+  };
+
+  for (const side of ["left", "right"] as const) {
+    const box = composer(pane(page, side));
+    await box.focus();
+    await expect(box).toBeFocused();
+    const at = await box.boundingBox();
+    if (at === null) throw new Error(`The ${side} message box must have a box`);
+    const middle = { x: at.x + at.width / 2, y: at.y + at.height / 2 };
+    const above = await pixel(middle.x, at.y - 3);
+    expect(above, `${side} pane: the outline is drawn`).not.toBe(await pixel(middle.x, at.y - 7));
+    expect(
+      {
+        below: (await pixel(middle.x, at.y + at.height + 3)) === above,
+        left: (await pixel(at.x - 3, middle.y)) === above,
+        right: (await pixel(at.x + at.width + 3, middle.y)) === above,
+      },
+      `${side} pane: the sides that have the outline`
+    ).toEqual({ below: true, left: true, right: true });
+  }
+});
+
+// SLOW(>=2s): read back in a streamed transcript, then refuse a row action by resize and Shift+S.
+test("Jump to latest returns focus to the pane and a refused row action keeps it @webkit", async ({
   page,
 }) => {
   const [first, second] = await seedWorkspaceAgents(2);
@@ -1198,9 +1452,14 @@ test("Jump to latest and disabled row actions return focus to the pane @webkit",
   await split.focus();
   await expect(split).toBeFocused();
   await page.setViewportSize({ width: 1280, height: 800 });
-  await expect(split).toHaveAttribute("disabled", "");
+  await expect(split).toHaveAttribute("aria-disabled", "true");
+  await expect(split).toHaveAccessibleDescription(/\S/);
   await expect(split).toBeVisible();
-  await expect(left, "The pane must take focus after Open to the side is disabled").toBeFocused();
+  await expect(split, "A row action refused by a resize keeps the focus").toBeFocused();
+  await page.keyboard.press("Enter");
+  await nextFrames(page);
+  await expect(pane(page, "right"), "A refused row action opens nothing").toHaveCount(0);
+  await expect(split).toBeFocused();
 
   await page.getByRole("button", { name: "Hide sidebar" }).click();
   await expect(split).toBeEnabled();
@@ -1209,12 +1468,9 @@ test("Jump to latest and disabled row actions return focus to the pane @webkit",
   await page.keyboard.press("Shift+S");
   expect(await page.evaluate(() => window.innerWidth)).toBe(1280);
   await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
-  await expect(split).toHaveAttribute("disabled", "");
+  await expect(split).toHaveAttribute("aria-disabled", "true");
   await expect(split).toBeVisible();
-  await expect(
-    left,
-    "Shift+S must hand the disabled workspace control's focus to the pane"
-  ).toBeFocused();
+  await expect(split, "A row action refused by Shift+S keeps the focus").toBeFocused();
 });
 
 // SLOW(>=2s): seed two agents and a transcript, load the live view, then publish a live frame.
@@ -1265,6 +1521,7 @@ test("a resize absorbed by the open column does not excuse a later streamed focu
   try {
     await other.goto("/agents");
     await expect(other.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
+    await page.setViewportSize({ width: 1360, height: 900 });
     await page.goto(liveAddress(first, second));
     const left = pane(page, "left");
     await expectPane(left, first);
@@ -1281,7 +1538,7 @@ test("a resize absorbed by the open column does not excuse a later streamed focu
     const link = left.getByRole("link", { name: "Open the second conversation" });
     await link.focus();
     await expect(link).toBeFocused();
-    await page.setViewportSize({ width: 1424, height: 900 });
+    await page.setViewportSize({ width: 1344, height: 900 });
     await expectWidth(column, 227);
     await expectWidth(area, 804);
     await expectPaneWidths(page, 390, 390);
@@ -1526,6 +1783,9 @@ test("an empty composer keeps a populated transcript still when another tab remo
     const right = pane(page, "right");
     await expectPane(left, first);
     await expectPane(right, second);
+    const originalWidth = await left.evaluate((node) => node.clientWidth);
+    await paneDivider(page).press("ArrowLeft");
+    await expect.poll(() => left.evaluate((node) => node.clientWidth)).toBeLessThan(originalWidth);
     const thread = left.getByTestId("agent-thread");
     await expect(thread.locator("[data-message-id]")).toHaveCount(40);
     await expect(right.locator("[data-message-id]")).toHaveCount(0);
@@ -1573,6 +1833,8 @@ test("an empty composer keeps a populated transcript still when another tab remo
     await nextFrames(page);
     const offsets = await scrollOffsets(page);
     const before = await offsets();
+    const header = left.getByTestId("agent-view-header");
+    const headerBefore = await header.evaluate((node: HTMLElement) => node.offsetHeight);
 
     await showInOther.click();
     await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
@@ -1588,7 +1850,7 @@ test("an empty composer keeps a populated transcript still when another tab remo
       page,
       offsets,
       before,
-      "another tab removed the other pane beside the populated transcript"
+      `another tab removed the other pane beside the populated transcript (header ${headerBefore} → ${await header.evaluate((node: HTMLElement) => node.offsetHeight)} px)`
     );
     await expect.poll(inputHeight).toBe(emptyHeight);
     await expect
@@ -1759,6 +2021,7 @@ test("c6 the phone sheet reorders by touch and omits pane commands @phone @phone
   const from = await centerOf(rowHandle(sheet, third));
   const to = await centerOf(openRow(sheet, first));
   await touchDrag(page, from, to, 200);
+  await clicksDelivered(page);
   await expectOrder(sheet, [third, first, second]);
   await expect(sheet.getByRole("button", { name: /to the side/ })).toHaveCount(0);
   await sheet.getByRole("button", { name: "Close open agents", exact: true }).tap();
@@ -1776,6 +2039,54 @@ test("c6 the phone sheet reorders by touch and omits pane commands @phone @phone
       `Phone help must omit ${label}`
     ).toHaveCount(0);
   }
+});
+
+test("after a press on its title the keys still work in the Open agents sheet, below xl", async ({
+  page,
+}) => {
+  const [first] = await seedWorkspaceAgents(1);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto(liveAddress(first));
+  await page.getByRole("button", { name: "Open agents", exact: true }).click();
+  const sheet = page.getByRole("dialog", { name: "Open agents", exact: true });
+  const close = (name: string) => sheet.getByRole("button", { exact: true, name: `Close ${name}` });
+  await expect(close("open agents")).toBeFocused();
+  for (const [key, control] of [
+    ["Tab", close("open agents")],
+    ["Shift+Tab", close(first.name)],
+    ["j", openRow(sheet, first)],
+  ] as const) {
+    await sheet.getByRole("heading", { name: "Open agents", exact: true }).click();
+    await page.keyboard.press(key);
+    await expect.soft(control, `${key} after a press on the sheet's title`).toBeFocused();
+  }
+});
+
+test("the names of the open agents are readable in the column and in the sheet, in both themes, also under the pointer", async ({
+  page,
+}) => {
+  const [first] = await seedWorkspaceAgents(1);
+  await page.goto(liveAddress(first));
+  await page.addStyleTag({ content: "* { transition: none !important; }" });
+  const expectReadable = async (list: Locator, place: string) => {
+    const name = agentLink(list, first);
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      for (const [at, pointed] of [
+        ["at rest", list.getByRole("heading", { name: "Open agents" })],
+        ["under the pointer", name],
+      ] as const) {
+        await pointed.hover();
+        expect
+          .soft(await contrastOf(name), `${place}, ${colorScheme}, ${at}`)
+          .toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  };
+  await expectReadable(openColumn(page), "the column");
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.getByRole("button", { name: "Open agents", exact: true }).click();
+  await expectReadable(page.getByRole("dialog", { name: "Open agents", exact: true }), "the sheet");
 });
 
 // SLOW(>=2s): a change refused on the issues table, then the live view at two sizes.
@@ -1818,6 +2129,78 @@ test("the Open agents sheet and its backdrop lie over the status corner below xl
   expect(problems).toEqual([]);
 });
 
+test("the list of slash commands an agent's box holds open lies under the Open agents sheet and its backdrop", async ({
+  page,
+}) => {
+  const [first] = await seedWorkspaceAgents(1);
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.goto(liveAddress(first));
+  await expectPane(pane(page, "left"), first);
+  const box = pane(page, "left").getByTestId("agent-composer").locator("textarea");
+  await box.fill("/");
+  const list = pane(page, "left").getByRole("listbox", { name: "Slash commands" });
+  await expect(list.getByRole("option").first()).toBeVisible();
+  await page.getByRole("button", { name: "Open agents", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "Open agents", exact: true })).toBeVisible();
+  const behind = page.getByRole("listbox", { includeHidden: true, name: "Slash commands" });
+  await expect(behind).toBeVisible();
+  const over = await settledValue("which slash commands stand over the sheet or its backdrop", () =>
+    behind.evaluate((element) => {
+      const options = [...element.querySelectorAll('[role="option"]')];
+      const reached = options.filter((option) => {
+        const { left, right, top, bottom } = option.getBoundingClientRect();
+        return [left + 4, (left + right) / 2, right - 4].some((x) =>
+          element.contains(document.elementFromPoint(x, (top + bottom) / 2))
+        );
+      });
+      return { options: options.length, over: reached.map((option) => option.textContent) };
+    })
+  );
+  expect(over.options).toBeGreaterThan(0);
+  expect(over.over).toEqual([]);
+  await expect(box).toHaveValue("/");
+});
+
+const isOnTop = (inHand: Locator) =>
+  inHand.evaluate((element) => {
+    if (!(element instanceof HTMLElement)) throw new Error("the row in hand is no element");
+    const { bottom, left, right, top } = element.getBoundingClientRect();
+    element.style.pointerEvents = "auto";
+    const drawn = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+    element.style.pointerEvents = "";
+    return element.contains(drawn);
+  });
+
+test("Search, opened while a row of the Open agents column is in hand, stands over that row", async ({
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await putAgentState(second.id, { pinned: true });
+  await page.goto(liveAddress(first));
+  await openAgentFromRail(page, second.id);
+  await expectPane(pane(page, "left"), second);
+  const column = openColumn(page);
+  await expectOrder(column, [first, second]);
+  const inHand = page.getByTestId("open-agent-drag-overlay");
+  const start = await centerOf(rowHandle(column, second));
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  try {
+    await page.mouse.move(start.x, start.y - 40, { steps: 8 });
+    await expect(inHand).toBeVisible();
+    expect(await settledValue("the row in hand over the column", () => isOnTop(inHand))).toBe(true);
+    await page.keyboard.press("Control+k");
+    const search = page.getByRole("dialog", { name: "Search", exact: true });
+    await expect(search).toBeVisible();
+    const middle = await centerOf(search);
+    await page.mouse.move(middle.x, middle.y, { steps: 8 });
+    await expect(inHand).toBeVisible();
+    expect(await settledValue("the row in hand over Search", () => isOnTop(inHand))).toBe(false);
+  } finally {
+    await page.mouse.up();
+  }
+});
+
 // SLOW(>=2s): two agents opened through the live route and the rail, then two held drags.
 test("the row in hand stands above the Open agents sheet it is dragged in, below xl", async ({
   page,
@@ -1846,22 +2229,11 @@ test("the row in hand stands above the Open agents sheet it is dragged in, below
     try {
       await page.mouse.move(start.x, start.y - 40, { steps: 8 });
       await expect(inHand).toBeVisible();
-      const drawn = await settledValue(`what stands over the row in hand at ${size.width}px`, () =>
-        inHand.evaluate((element) => {
-          if (!(element instanceof HTMLElement)) return "the row in hand is no element";
-          const box = element.getBoundingClientRect();
-          element.style.pointerEvents = "auto";
-          const top = document.elementFromPoint(
-            (box.left + box.right) / 2,
-            (box.top + box.bottom) / 2
-          );
-          element.style.pointerEvents = "";
-          return top !== null && element.contains(top)
-            ? null
-            : "the sheet is drawn over the row in hand";
-        })
+      const onTop = await settledValue(`what stands over the row in hand at ${size.width}px`, () =>
+        isOnTop(inHand)
       );
-      if (drawn !== null) problems.push(`${size.width}x${size.height}: ${drawn}`);
+      if (!onTop)
+        problems.push(`${size.width}x${size.height}: the sheet is drawn over the row in hand`);
       await page.mouse.move(start.x, start.y, { steps: 8 });
     } finally {
       await page.mouse.up();

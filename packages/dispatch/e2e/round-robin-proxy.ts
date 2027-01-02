@@ -30,6 +30,7 @@ export interface ProxiedRequest {
   readonly id: string;
   readonly path: string;
   readonly method: string;
+  readonly accept: string | null;
   readonly upstream: DispatchProcess;
 }
 
@@ -92,6 +93,7 @@ const turns = { http: 0, websocket: 0 };
 let handshake: "eager" | "passthrough" = "eager";
 let refusedUpgrades: RefusedUpgradeRecord[] = [];
 const stopped = new Set<DispatchProcess>();
+const unanswered: Record<DispatchProcess, Set<Promise<void>>> = { a: new Set(), b: new Set() };
 let capture: AnswerCapture | undefined;
 const captureRum = process.env.DISPATCH_E2E_RUM_FIXTURE === "1";
 
@@ -173,17 +175,25 @@ async function forward(
   const forwarded = {
     id: crypto.randomUUID(),
     method: request.method,
+    accept: request.headers.get("accept"),
     path: `${url.pathname}${url.search}`,
     upstream,
   };
   requests.push(forwarded);
-  if (capture !== undefined) return forwardWhole(request, forwarded, capture, url, headers, body);
+  const answered = Promise.withResolvers<void>();
+  unanswered[upstream].add(answered.promise);
   try {
+    if (capture !== undefined) {
+      return await forwardWhole(request, forwarded, capture, url, headers, body);
+    }
     const response = await relayHttp(request, url, headers, body);
     return attributed(response, response.body, forwarded);
   } catch (error) {
     const why = error instanceof Error ? error.message : String(error);
     return unreachable(upstream, "E2E_PROCESS_UNREACHABLE", `did not answer: ${why}`);
+  } finally {
+    unanswered[upstream].delete(answered.promise);
+    answered.resolve();
   }
 }
 
@@ -304,11 +314,13 @@ const ownRoutes: Record<string, { readonly method: string; readonly answer: () =
   "/_proxy/sockets": { answer: () => Response.json(sockets), method: "GET" },
 };
 
-function answerStoppedToggle(
+type ProcessAction = "stopped" | "drained" | "started";
+
+async function answerProcessAction(
   request: Request,
   path: string,
-  action: "stopped" | "started"
-): Response {
+  action: ProcessAction
+): Promise<Response> {
   if (request.method !== "POST") {
     return Response.json(
       { code: "METHOD_NOT_ALLOWED", error: `${path} answers POST only` },
@@ -327,14 +339,15 @@ function answerStoppedToggle(
     );
   }
   if (action === "stopped") stopped.add(target);
-  else stopped.delete(target);
+  else if (action === "started") stopped.delete(target);
+  else await Promise.all(unanswered[target]);
   return new Response(null, { status: 204 });
 }
 
-function answerOwn(request: Request, path: string): Response {
-  const toggle = /^\/_proxy\/(stopped|started)(?:\/|$)/.exec(path);
-  if (toggle !== null) {
-    return answerStoppedToggle(request, path, toggle[1] as "stopped" | "started");
+function answerOwn(request: Request, path: string): Response | Promise<Response> {
+  const action = /^\/_proxy\/(stopped|drained|started)(?:\/|$)/.exec(path);
+  if (action !== null) {
+    return answerProcessAction(request, path, action[1] as ProcessAction);
   }
   const route = Object.hasOwn(ownRoutes, path) ? ownRoutes[path] : undefined;
   if (route === undefined) {

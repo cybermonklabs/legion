@@ -57,6 +57,7 @@ go_test(
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/roundtrip",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
@@ -74,5 +75,6 @@ go_test(
         "model_transitions_test.go",
     ],
     embed = [":holdrecord"],
-    tags = ["resources:memory:2700"],
+    shards = 4,  # keep
+    tags = ["resources:memory:1500"],
 )

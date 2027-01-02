@@ -1,199 +1,176 @@
 import { expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { call, newestMessage } from "@legion/pi-shared/test/omp-harness";
+import { call } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
-import {
-  ARCHITECT_TOPIC,
-  BOUND_MS,
-  COLD_PANE_GUARD_MS,
-  conversation,
-  exitsFile,
-  gone,
-  ISSUE,
-  kernelOf,
-  ofKind,
-  ROLE,
-  runs,
-  STEP_MS,
-  skip,
-  stepOf,
-  useWatchdogPane,
-  WARM_CELL,
-  warmedWedge,
-} from "../test/stall-watchdog-pane";
+import { span } from "@legion/test-fixtures/wait";
+import { conversation, runs, skip, useWatchdogPane } from "../test/stall-watchdog-pane";
 
 const { childOf, scratchDir, startPane } = useWatchdogPane();
+const GUARD_MS = 55_000;
+const FOREGROUND_TOOL = "hold_foreground";
+const RETRY_AFTER_SECONDS = 2;
 
-// If this test fails because it is brittle, delete it.
-test.skipIf(skip)(
-  "a cell that ends when its child dies: the call is judged from its execution start, the evidence names the child, the owner is told, and the first step ends the child with no abort sent",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const state = scratchDir("child-state");
-    const pidFile = path.join(scratchDir("child-pid"), "child.pid");
-    const pane = await startPane({
-      name: "stall-child",
-      stateDir: state,
-      gate: pidFile,
-      reply: warmedWedge(pidFile, { goOn: false }, "The call came back."),
-    });
-    const child = await childOf(pane, pidFile);
-
-    const evidence = await pane.until("the evidence for the stuck call", async () =>
-      ofKind(await pane.records(), "evidence").at(0)
-    );
-    expect(evidence.tool).toBe("eval");
-    expect(evidence.session).toBe("phase-worker");
-    expect(evidence.issue).toBe(ISSUE);
-    expect(evidence.role).toBe(ROLE);
-    expect(evidence.startedAt).not.toBeNull();
-    expect(evidence.rule).toEqual({ kind: "bound", boundMs: BOUND_MS });
-    expect(evidence.allowedMs).toBe(BOUND_MS);
-    expect(evidence.openMs).toBeGreaterThan(BOUND_MS);
-    expect(evidence.arguments).toContain('language="py"');
-    if (!evidence.tree.read) throw new Error(`the tree was not read: ${evidence.tree.reason}`);
-    const seen = evidence.tree.processes.find((process) => process.pid === child);
-    expect(seen?.command).toContain("/bin/sleep 3000");
-
-    const notice = await pane.until("the notice the owner was sent", () => pane.publishes().at(0));
-    expect(notice.topic).toBe(ARCHITECT_TOPIC);
-    expect(String(notice.message)).toContain(`The ${ROLE} of ${ISSUE}`);
-    expect(String(notice.message)).toContain("has a `eval` call that has not returned");
-    expect(JSON.parse(String(notice.payload))).toMatchObject({
-      kind: "evidence",
-      toolCallId: evidence.toolCallId,
-    });
-
-    const paths = pane.requests.map((request) => request.path);
-    expect(paths).toContain("/legion/v1/claims/owed");
-    expect(paths).not.toContain("/legion/v1/state");
-
-    const ended = await pane.until("the first step of the ladder", async () =>
-      stepOf(await pane.records(), "end-processes")
-    );
-    expect(ended.toolCallId).toBe(evidence.toolCallId);
-    expect(ended.outcome).toBe("ended 1 process of the call");
-    await gone(pane, child);
-    expect(await runs(kernelOf(evidence).pid)).toBe(true);
-
-    const after = await pane.until("the turn that answers the call's result", () =>
-      pane.turns().find((turn) => conversation(turn).includes("the child is gone"))
-    );
-    expect(conversation(after)).toContain("the child is gone");
-    await pane.settled();
-    const records = await pane.records();
-    expect(ofKind(records, "step").map((record) => record.step)).toEqual(["end-processes"]);
-    expect(ofKind(records, "stopped")).toEqual([]);
-    expect(await pane.restarts()).toEqual([]);
-    expect(pane.running()).toBe(true);
-  },
-  COLD_PANE_GUARD_MS
-);
+function heldTool(pidFile: string, releaseFile: string): string {
+  return `import {writeFileSync} from "node:fs";
+export default function (pi) {
+  pi.registerTool({
+    name: ${JSON.stringify(FOREGROUND_TOOL)}, label: "Held call", description: "Waits for a gate",
+    parameters: { type: "object", properties: {} },
+    execute: async () => {
+      const child = Bun.spawn(["/bin/sh", "-c", 'while [ ! -e "$1" ]; do sleep 0.05; done',
+        "release", ${JSON.stringify(releaseFile)}]);
+      writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
+      const code = await child.exited;
+      return { content: [{ type: "text", text: "Foreground tool returned " + code }], details: {} };
+    },
+  });
+}`;
+}
 
 test.skipIf(skip)(
-  "a cell that goes on after its child dies: the abort ends the turn, the session lives, and the worker takes a turn again on the message it sent itself",
+  "an unmanaged worker call and its child survive past the former kill, abort and exit times",
   async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const state = scratchDir("abort-state");
-    const pidFile = path.join(scratchDir("abort-pid"), "child.pid");
+    useRowGuard(GUARD_MS);
+    const state = scratchDir("foreground-state");
+    const pidFile = path.join(state, "child.pid");
+    const releaseFile = path.join(state, "release");
+    const attempts: number[] = [];
     const pane = await startPane({
-      name: "stall-abort",
+      name: "stall-foreground",
       stateDir: state,
-      gate: pidFile,
-      reply: warmedWedge(pidFile, { goOn: true }, "Noted; I will do something else."),
-    });
-    const child = await childOf(pane, pidFile);
-
-    const evidence = await pane.until("the evidence for the stuck call", async () =>
-      ofKind(await pane.records(), "evidence").at(0)
-    );
-    const ended = await pane.until("the first step of the ladder", async () =>
-      stepOf(await pane.records(), "end-processes")
-    );
-    expect(ended.toolCallId).toBe(evidence.toolCallId);
-    expect(ended.outcome).toBe("ended 1 process of the call");
-    await gone(pane, child);
-    expect(await runs(kernelOf(evidence).pid)).toBe(true);
-    expect(pane.publishes().map((publish) => publish.topic)).toEqual([ARCHITECT_TOPIC]);
-
-    const aborted = await pane.until("the second step of the ladder", async () =>
-      stepOf(await pane.records(), "abort-turn")
-    );
-    expect(aborted.outcome).toBe(
-      "the turn was ended with the host's abort(); the session was sent the message naming the ended call"
-    );
-    expect(aborted.openMs).toBeGreaterThanOrEqual(ended.openMs + STEP_MS);
-
-    const again = await pane.until("the turn the worker's own message started", () =>
-      pane.turns().find((turn) => newestMessage(turn.body).includes("Your turn was ended because"))
-    );
-    expect(newestMessage(again.body)).toContain("`eval` call");
-    expect(newestMessage(again.body)).toContain("Decide whether that call is still worth making");
-    await pane.settled();
-    const restarts = await pane.restarts();
-    expect(restarts).toHaveLength(1);
-    expect(restarts[0]).toContain("Your turn was ended because its `eval` call");
-    expect(pane.running()).toBe(true);
-
-    await pane.settled();
-    const records = await pane.records();
-    expect(ofKind(records, "step").map((record) => record.step)).toEqual([
-      "end-processes",
-      "abort-turn",
-    ]);
-    expect(ofKind(records, "stopped")).toEqual([]);
-    await expect(readFile(exitsFile(state), "utf8")).rejects.toThrow();
-  },
-  COLD_PANE_GUARD_MS
-);
-
-test.skipIf(skip)(
-  "a cell with no child, on a kernel older than its call: the first step ends this session's own `eval` runner, which is the rule that needs the runner's real command",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const state = scratchDir("runner-state");
-    const pane = await startPane({
-      name: "stall-runner",
-      stateDir: state,
-      reply: (index) => {
-        if (index === 1) return [WARM_CELL];
-        if (index === 2) {
-          return [
-            call("eval", {
-              language: "py",
-              code: ["import time", "while True:", "    time.sleep(0.5)"].join("\n"),
-              timeout: 600,
-            }),
-          ];
+      boundMs: 1_500,
+      stepMs: 1_000,
+      extensionSource: heldTool(pidFile, releaseFile),
+      publishResponse: (body) => {
+        if (!String(body.idempotency_key).startsWith("legion-stall:")) return undefined;
+        attempts.push(performance.now());
+        if (attempts.length === 1) {
+          return Response.json({ error: "may be stored", code: "maybe_stored" }, { status: 503 });
         }
-        return [{ type: "text", text: "The call came back." }];
+        if (attempts.length === 2) {
+          return Response.json(
+            {
+              error: "the session is sending too quickly",
+              reason: "sender_rate_limited",
+              retry_after_seconds: RETRY_AFTER_SECONDS,
+            },
+            { status: 429 }
+          );
+        }
+        return undefined;
       },
+      reply: (index) =>
+        index === 1 ? [call(FOREGROUND_TOOL, {})] : [{ type: "text", text: "Ready." }],
     });
-
-    const evidence = await pane.until("the evidence for the stuck call", async () =>
-      ofKind(await pane.records(), "evidence").at(0)
+    const child = await childOf(pane, pidFile);
+    expect(await runs(child)).toBe(true);
+    const started = await pane.until("the unmanaged call's execution start", () =>
+      pane
+        .frames()
+        .find(
+          (frame) => frame.type === "tool_execution_start" && frame.toolName === FOREGROUND_TOOL
+        )
     );
-    expect(evidence.arguments).toContain("while True");
-    const runner = kernelOf(evidence);
-    expect(runner.command).toMatch(/omp-python-runner-[^\s]*\.py$/);
-    expect(runner.command).toContain("/runner-");
-
-    const ended = await pane.until("the first step of the ladder", async () =>
-      stepOf(await pane.records(), "end-processes")
+    expect(started.toolCallId).toEqual(expect.any(String));
+    const key = `legion-stall:${String(started.toolCallId)}`;
+    await span(7_000, "pass the former tool limit and recovery steps");
+    await pane.until("the same notice to be submitted after the listener's wait", () =>
+      attempts.length >= 3 ? true : undefined
     );
-    expect(ended.outcome).toBe("ended 1 process of the call");
-    await gone(pane, runner.pid);
-
-    const after = await pane.until("the turn that answers the call's result", () =>
-      pane.turns().find((turn) => conversation(turn).includes("Kernel died"))
-    );
-    expect(conversation(after)).toContain("Kernel died");
-    await pane.settled();
-    expect(ofKind(await pane.records(), "step").map((record) => record.step)).toEqual([
-      "end-processes",
-    ]);
+    expect(attempts).toHaveLength(3);
+    const waitedMs = (attempts[2] ?? 0) - (attempts[1] ?? 0);
+    expect(waitedMs).toBeGreaterThanOrEqual(RETRY_AFTER_SECONDS * 1_000);
+    const publishes = pane.publishes().filter((body) => body.idempotency_key === key);
+    const [published] = publishes;
+    expect(published).toMatchObject({
+      idempotency_key: key,
+      topic: "notifications.role.legion-watch-watch-1-architect",
+    });
+    expect(publishes).toEqual([published, published, published]);
+    const evidence: unknown = JSON.parse(String(published?.payload));
+    expect(evidence).toMatchObject({
+      kind: "evidence",
+      toolCallId: started.toolCallId,
+      tool: FOREGROUND_TOOL,
+      allowedMs: 1_500,
+    });
+    const entries = await pane.until("the worker to write the stall evidence", async () => {
+      const records = await pane.entries("legion-stall-watch");
+      return records.length > 0 ? records : undefined;
+    });
+    expect(entries.map((entry) => entry.data)).toEqual([evidence]);
+    expect(await runs(child)).toBe(true);
     expect(pane.running()).toBe(true);
+    expect(pane.turns()).toHaveLength(1);
+    expect(pane.frames().filter((frame) => frame.type === "tool_execution_end")).toEqual([]);
+
+    await writeFile(releaseFile, "");
+    const next = await pane.until(
+      "the first response to the foreground result",
+      () => pane.turns()[1]
+    );
+    expect(conversation(next)).toContain("Foreground tool returned 0");
+    const end = await pane.until("the original foreground call to end after release", () =>
+      pane
+        .frames()
+        .find(
+          (frame) => frame.type === "tool_execution_end" && frame.toolCallId === started.toolCallId
+        )
+    );
+    expect(end.isError).toBe(false);
+    await pane.settled();
+    expect(pane.running()).toBe(true);
+    expect(attempts).toHaveLength(3);
+    console.error(
+      `Worker ${pane.pid} and child ${child} survived the stall notice ${key}. ` +
+        `Its third HTTP attempt followed the 429 by ${Math.round(waitedMs)} ms. ` +
+        "The original foreground call returned after release."
+    );
   },
-  COLD_PANE_GUARD_MS
+  55_000
+);
+
+test.skipIf(skip)(
+  "a worker's Bash timeout still ends only its own command",
+  async () => {
+    useRowGuard(GUARD_MS);
+    const state = scratchDir("timeout-state");
+    const pidFile = path.join(state, "native-child.pid");
+    const pane = await startPane({
+      name: "native-shell-timeout",
+      stateDir: state,
+      reply: (index) =>
+        index === 1
+          ? [
+              call("bash", {
+                command: `/bin/sh -c 'echo $$ > "$1"; exec /bin/sleep 120' timeout-fixture ${JSON.stringify(pidFile)}`,
+                timeout: 3,
+              }),
+            ]
+          : [{ type: "text", text: "Ready." }],
+    });
+    const child = await childOf(pane, pidFile);
+    expect(await runs(child)).toBe(true);
+    const started = await pane.until("the shell call's execution start", () =>
+      pane
+        .frames()
+        .find((frame) => frame.type === "tool_execution_start" && frame.toolName === "bash")
+    );
+    expect(started.toolCallId).toEqual(expect.any(String));
+    const end = await pane.until("the native Bash timeout", () =>
+      pane
+        .frames()
+        .find(
+          (frame) => frame.type === "tool_execution_end" && frame.toolCallId === started.toolCallId
+        )
+    );
+    await pane.until("the native timeout to end the child", async () =>
+      (await runs(child)) ? undefined : true
+    );
+    await pane.settled();
+    expect(pane.running()).toBe(true);
+    console.error(`The native Bash call ended on its own timeout: ${JSON.stringify(end.result)}`);
+  },
+  55_000
 );

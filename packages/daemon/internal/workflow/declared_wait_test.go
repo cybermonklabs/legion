@@ -56,6 +56,17 @@ func runWaitOf(t *testing.T, pool *pgxpool.Pool, ref record.StepRef) record.Run 
 	return run
 }
 
+func claimGenerationOf(t *testing.T, pool *pgxpool.Pool, token claim.Token) uint64 {
+	t.Helper()
+	var generation uint64
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		var err error
+		generation, err = record.NewStore().ClaimGeneration(t.Context(), tx, token)
+		return err
+	})
+	return generation
+}
+
 func applyWaitFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.Fact) intake.Result {
 	t.Helper()
 	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test", id, fact, engine, admissionStub{}, WaitReconciler{Engine: engine})
@@ -68,7 +79,7 @@ func applyWaitFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string,
 func declareWaitOn(t *testing.T, pool *pgxpool.Pool, engine *Engine, run record.Run, session, id string, at time.Time) record.Run {
 	t.Helper()
 	result := applyWaitFacts(t, pool, engine, "declare:"+id, intake.WaitDeclared{
-		Run: run.Ref, Claim: run.Claim, Session: session, ID: id, WaitingOn: "the remote check",
+		Run: run.Ref, Claim: run.Claim, Generation: claimGenerationOf(t, pool, run.Claim), Session: session, ID: id, WaitingOn: "the remote check",
 		At: at, WakeAt: at.Add(time.Hour), TakenEntry: run.Entry.Entry, TakenDelivery: "taken-delivery",
 	})
 	if result.Wait == nil || result.Wait.Ref != run.Ref || result.Wait.Wait == nil || result.Wait.Wait.ID != id {
@@ -368,6 +379,8 @@ func TestAdmissionReadsTheRetroPhaseOnlyWhenTheMergeWaitNoLongerStands(t *testin
 	t.Parallel()
 	rig, root := retroAtTheMerge(t)
 	records := rig.engine.store
+	seedRunAt(t, rig.pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceMerge},
+		agentClaim(t, root.Key, "merger"), record.RunEntry{Entry: 1, Task: "merge", Given: "merge"}, stepClock, true)
 	var runs []record.Run
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		var err error
@@ -383,6 +396,7 @@ func TestAdmissionReadsTheRetroPhaseOnlyWhenTheMergeWaitNoLongerStands(t *testin
 		seedOpenRunWait(t, rig.pool, run, id, id)
 	}
 	retro := runs[1]
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: root.Key, Role: retro.Role, Claim: retro.Claim})
 	blocked := runWaitOf(t, rig.pool, retro.Ref).Wait
 	blocked.Blockers = []string{firstBlocker}
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
@@ -442,9 +456,10 @@ func TestSessionNewsEndsADeclaredWaitBeforeItsBlockerCloses(t *testing.T) {
 	}
 }
 
-func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {
+func TestCheckAndMessageNewsLeavesADeclaredWaitOpenUntilTheWorkerReportsIt(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"CI settlement", "role message", "session message"} {
+	const issue, session = "LEGION-208", "session-implementer"
+	for _, name := range []string{"role message", "session message"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWakeRig(t)
@@ -453,41 +468,30 @@ func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {
 			if err != nil || changed.RowsAffected() != 1 {
 				t.Fatalf("make the implementer's claim live: %d rows, %v", changed.RowsAffected(), err)
 			}
-			run := claimRunOf(t, rig.pool, "LEGION-208", wakeIssueGeneration, token)
-			run = declareWaitOn(t, rig.pool, rig.engine, run, "session-implementer", "wake-wait", wakeAt)
+			run := claimRunOf(t, rig.pool, issue, wakeIssueGeneration, token)
+			run = declareWaitOn(t, rig.pool, rig.engine, run, session, "wake-wait", wakeAt)
 			var fact intake.Fact
 			switch name {
-			case "CI settlement":
-				fact = settlement("head1", "build")
 			case "role message":
 				fact = intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), At: wakeAt, Report: "role-news"}
 			case "session message":
-				fact = intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer", At: wakeAt, Report: "session-news"}
+				fact = intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: session, At: wakeAt, Report: "session-news"}
 			}
 			applyWaitFacts(t, rig.pool, rig.engine, "wake-news", fact)
 			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
 				t.Fatalf("%s queued worker starts: %+v", name, starts)
 			}
-			if name == "CI settlement" {
-				told := false
-				for _, message := range roleMessagesOf(t, rig.pool, "LEGION-208") {
-					if message.Role == string(token) && strings.Contains(message.Body, "head1") && strings.Contains(message.Body, "build") {
-						told = true
-					}
-				}
-				if !told {
-					t.Fatal("the settlement queued no implementer notice naming its head and check")
-				}
-			} else if marked := messageMarked(t, rig.pool); !slices.Contains(marked, string(token)) {
+			if marked := messageMarked(t, rig.pool); !slices.Contains(marked, string(token)) {
 				t.Fatalf("%s did not mark the implementer's message: %v", name, marked)
 			}
 			kept := runWaitOf(t, rig.pool, run.Ref)
 			if kept.Wait == nil || kept.Wait.EndedAt != nil {
 				t.Fatalf("%s ended the wait before session receipt: %+v", name, kept.Wait)
 			}
+			generation := claimGenerationOf(t, rig.pool, token)
 			for _, unmatched := range []intake.WaitNews{
-				{Issue: "LEGION-208", Claim: token, Session: "old-session", ID: run.Wait.ID},
-				{Issue: "LEGION-208", Claim: token, Session: "session-implementer", ID: "old-wait"},
+				{Issue: issue, Claim: token, Generation: generation, Session: "old-session", ID: run.Wait.ID},
+				{Issue: issue, Claim: token, Generation: generation, Session: session, ID: "old-wait"},
 			} {
 				result := applyWaitFacts(t, rig.pool, rig.engine, unmatched.Session+":"+unmatched.ID, unmatched)
 				kept = runWaitOf(t, rig.pool, run.Ref)
@@ -496,14 +500,14 @@ func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {
 				}
 			}
 			news := applyWaitFacts(t, rig.pool, rig.engine, "wait-news", intake.WaitNews{
-				Issue: "LEGION-208", Claim: token, Session: "session-implementer", ID: run.Wait.ID,
+				Issue: issue, Claim: token, Generation: generation, Session: session, ID: run.Wait.ID,
 			})
 			kept = runWaitOf(t, rig.pool, run.Ref)
 			if !news.WaitEnded || kept.Wait == nil || kept.Wait.EndedAt == nil ||
 				kept.Wait.EndCause != "news reached the session" || kept.Wait.EndedBy != "news:"+run.Wait.ID {
 				t.Fatalf("the session's receipt did not end its wait: result %+v, wait %+v", news, kept.Wait)
 			}
-			current := claimRunOf(t, rig.pool, "LEGION-208", wakeIssueGeneration, token)
+			current := claimRunOf(t, rig.pool, issue, wakeIssueGeneration, token)
 			if current.Ref != run.Ref || current.Entry.Entry != run.Entry.Entry || current.Mark != record.RunOpen ||
 				current.Wait == nil || current.Wait.ID != run.Wait.ID {
 				t.Fatalf("session receipt changed the worker's run: before %+v, after %+v", run, current)
@@ -511,8 +515,8 @@ func TestNewsWakesEndDeclaredWaitsAndQueueTheirOwnTasks(t *testing.T) {
 			if starts := wakeStarts(t, rig.pool); len(starts) != 0 {
 				t.Fatalf("session receipt queued worker starts: %+v", starts)
 			}
-			if issue := issueRecord(t, rig.pool, "LEGION-208"); issue == nil || issue.Phase != phase.Implementing {
-				t.Fatalf("news changed the issue's phase: %+v", issue)
+			if stored := issueRecord(t, rig.pool, issue); stored == nil || stored.Phase != phase.Implementing {
+				t.Fatalf("news changed the issue's phase: %+v", stored)
 			}
 		})
 	}
@@ -766,7 +770,7 @@ func seedNoPhaseRetroWait(t *testing.T, pool *pgxpool.Pool, issue, tree, session
 		if err := records.MarkRetroStarted(ctx, tx, issue, generation, at); err != nil {
 			return err
 		}
-		if err := records.OpenRetroAfterClose(ctx, tx, issue, generation, tree, at, at.Add(time.Hour), agent, run.Entry.Entry); err != nil {
+		if err := records.OpenRetroAfterClose(ctx, tx, issue, generation, tree, at, agent, run.Entry.Entry); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,

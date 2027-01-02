@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -76,14 +77,14 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
 				return engine.leave(ctx, tx, root, "done", "a test")
 			},
-			kinds: parkedTree,
+			kinds: map[string]int{"supervise": 12, "issue_suspend": 2, "linger_close": 1},
 		},
 		{
 			name: "a child closed as done",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, _, child record.Issue) error {
 				return engine.leave(ctx, tx, child, "done", "a test")
 			},
-			kinds: parkedChild,
+			kinds: map[string]int{"supervise": 6, "issue_suspend": 1, "notice": 1},
 		},
 		{
 			name:    "a root whose tree already lingers",
@@ -134,10 +135,34 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			if got := claimReleases(t, pool); !sameStrings(got, tc.releases) {
 				t.Fatalf("claim_release rows = %v, want %v", got, tc.releases)
 			}
+			if got := finishedTaskKeys(t, pool); len(got) != 0 {
+				t.Fatalf("the retained close queued task-finished notices for %v without Dispatch task facts", got)
+			}
 			if got := queuedKinds(t, pool); !sameCounts(got, tc.kinds) {
 				t.Fatalf("queued rows = %v, want %v", got, tc.kinds)
 			}
 		})
+	}
+}
+
+func TestAGoverningRootStopLeavesTheOperatorsTreeAlone(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	root, child := "LEGION-208", "LEGION-209"
+	seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: "sjawhar/legion", GitHubRepo: "sjawhar/legion",
+		DefaultBranch: "main", Rank: "U", Status: "in_progress", Generation: 1, LastDispatchSeq: 1}, phase.Implementing)
+	seedAt(t, pool, record.Issue{Key: child, Tree: root, Parent: &root, Project: "LEGION", Repo: "sjawhar/legion", GitHubRepo: "sjawhar/legion",
+		DefaultBranch: "main", Rank: "V", Status: "in_progress", Generation: 1, LastDispatchSeq: 1}, phase.Implementing)
+	seedOperatorTree(t, pool, root)
+	applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("person-backlog",
+		intake.DispatchIssue{Key: root, Status: "backlog", Type: "issue.updated", Seq: 2, Rank: "U", Title: root,
+			ResolvedRepo: "sjawhar/legion", PersonActor: "smoke", StatusChanged: true})
+	if got := issueRecord(t, pool, root); got.StoppedBy != root {
+		t.Fatalf("the stop of %s was recorded as %q, want its own key", root, got.StoppedBy)
+	}
+	if got := issueRecord(t, pool, child); got.StoppedBy != "" || got.Phase != phase.Implementing {
+		t.Fatalf("the operator's member %s after the governing root stopped is at %s, stopped by %q; want its work left alone",
+			child, got.Phase, got.StoppedBy)
 	}
 }
 
@@ -206,6 +231,20 @@ func claimReleases(t *testing.T, pool *pgxpool.Pool) []string {
 		t.Fatalf("iterate claim releases: %v", err)
 	}
 	return issues
+}
+
+func finishedTaskKeys(t *testing.T, pool *pgxpool.Pool) []string {
+	t.Helper()
+	rows, err := pool.Query(t.Context(), `select issue || '/' || coalesce(payload->'taskFinished'->>'task', '')
+		from outbox where kind = 'notice' and payload->>'kind' = 'task-finished' order by id`)
+	if err != nil {
+		t.Fatalf("read task-finished rows: %v", err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read task-finished issue and task keys: %v", err)
+	}
+	return keys
 }
 
 func queuedKinds(t *testing.T, pool *pgxpool.Pool) map[string]int {

@@ -1,8 +1,9 @@
+//go:build testhooks
+
 package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -15,7 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -51,44 +51,12 @@ func (o *recordingObserver) next(t *testing.T, what string) observedRequest {
 	return testwait.Receive(t, what, o.calls)
 }
 
-type requestTap struct {
-	sub *nats.Subscription
-}
-
-func tapRequests(t *testing.T, subject string) *requestTap {
+func requireRequest(t *testing.T, msg *nats.Msg, request PullRequest, batch int) {
 	t.Helper()
-	conn := testnats.Connect(t, testnats.URL(t))
-	sub, err := conn.SubscribeSync(subject)
-	if err != nil {
-		t.Fatalf("subscribe to the pull requests on %s: %v", subject, err)
-	}
-	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the subscription to %s: %v", subject, err)
-	}
-	return &requestTap{sub: sub}
-}
-
-func (tap *requestTap) next(t *testing.T, what string) *nats.Msg {
-	t.Helper()
-	msg, err := tap.sub.NextMsgWithContext(testwait.Context(t))
-	if err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-	return msg
-}
-
-func requireRequest(t *testing.T, msg *nats.Msg, request PullRequest) {
-	t.Helper()
-	var body struct {
-		Batch   int           `json:"batch"`
-		Expires time.Duration `json:"expires"`
-	}
-	if err := json.Unmarshal(msg.Data, &body); err != nil {
-		t.Fatalf("decode the pull request on %s: %v", msg.Subject, err)
-	}
-	if msg.Subject != consumerAPI("MSG.NEXT", request.Consumer) || msg.Reply != request.Inbox || body.Batch != sessionPullBatch || body.Expires <= 0 {
-		t.Fatalf("the server was sent a request on %s answered on %s asking %+v, want request %d of consumer %s answered on %s",
-			msg.Subject, msg.Reply, body, request.Ordinal, request.Consumer, request.Inbox)
+	body := pullRequestOf(t, msg)
+	if msg.Subject != consumerAPI("MSG.NEXT", request.Consumer) || msg.Reply != request.Inbox || body.Batch != batch || body.Expires <= 0 {
+		t.Fatalf("the server was sent a request on %s answered on %s asking %+v, want request %d of consumer %s for %d messages answered on %s",
+			msg.Subject, msg.Reply, body, request.Ordinal, request.Consumer, batch, request.Inbox)
 	}
 }
 
@@ -119,7 +87,7 @@ func TestThePullObserverSeesInitialAndEmptyRenewedRequests(t *testing.T) {
 	origin := PullOrigin{SessionID: session, RelayID: "relay-observed", RunID: "run-observed", BindID: "bind-observed"}
 	call, cancel := context.WithTimeout(WithPullOrigin(context.Background(), origin), time.Hour)
 	defer cancel()
-	pull, err := consumers.Pull(call, session, fixedName(t, session))
+	pull, err := consumers.Pull(call, session, fixedName(t, session), nil)
 	if err != nil {
 		t.Fatalf("pull %s: %v", session, err)
 	}
@@ -153,7 +121,7 @@ func TestThePullObserverSeesInitialAndEmptyRenewedRequests(t *testing.T) {
 		if sent.before || sent.request != wantRequest || sent.err != nil {
 			t.Fatalf("after %s the observer was told %+v (before %t), %v; want %+v published", want.what, sent.request, sent.before, sent.err, wantRequest)
 		}
-		requireRequest(t, tap.next(t, "the server to be sent "+want.what), wantRequest)
+		requireRequest(t, tap.next(t, "the server to be sent "+want.what), wantRequest, 1)
 	}
 
 	stored := publishStored(t, owner, agent, "after the renewal")
@@ -169,8 +137,8 @@ func TestThePullObserverSeesInitialAndEmptyRenewedRequests(t *testing.T) {
 // anything the renewal brings. The messages are stored before the pull starts, so its first
 // request takes them at once. In one row that request asks for more than they are and expires at
 // the server after a second (pullExpires), and the row waits until the pull holds them and then the
-// server's 408; in the other the messages fill its whole batch (sessionPullBatch, the consumer's
-// MaxAckPending), and the request, which expires only after an hour, ends with its last delivery.
+// server's 408; in the other the messages fill its whole batch, and the request, which expires only
+// after an hour, ends with its last delivery.
 // A renewal's publish tells the observer before the Next that sends it returns, so an observer that
 // heard nothing after each Next that handed on a queued message proves no renewal went out while
 // those were queued. The Next after them sends the renewal, which the observer is told of and the
@@ -181,11 +149,13 @@ func TestAPullRenewsOnlyAfterTheDeliveriesQueuedBeforeItsRequestEnded(t *testing
 	for _, row := range []struct {
 		name    string
 		stored  int
+		asks    int
+		renews  int
 		expires time.Duration
 		ended   []string
 	}{
-		{name: "the request expired", stored: 2, expires: time.Second, ended: []string{pullStatusExpired}},
-		{name: "the request's batch was delivered", stored: sessionPullBatch, expires: time.Hour},
+		{name: "the request expired", stored: 2, asks: 3, renews: 3, expires: time.Second, ended: []string{pullStatusExpired}},
+		{name: "the request's batch was delivered", stored: 2, asks: 2, renews: 4, expires: time.Hour},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -206,7 +176,7 @@ func TestAPullRenewsOnlyAfterTheDeliveriesQueuedBeforeItsRequestEnded(t *testing
 				stored[i] = publishStored(t, owner, agent, fmt.Sprintf("queued %d", i))
 			}
 
-			pull, err := consumers.Pull(context.Background(), session, fixedName(t, session))
+			pull, err := consumers.Pull(context.Background(), session, fixedName(t, session), nil, PullRequeued(row.asks))
 			if err != nil {
 				t.Fatalf("pull %s: %v", session, err)
 			}
@@ -217,7 +187,7 @@ func TestAPullRenewsOnlyAfterTheDeliveriesQueuedBeforeItsRequestEnded(t *testing
 					t.Fatalf("the observer heard %+v (before %t), %v; want %+v (before %t) published", call.request, call.before, call.err, first, before)
 				}
 			}
-			requireRequest(t, tap.next(t, "the server to be sent the first request"), first)
+			requireRequest(t, tap.next(t, "the server to be sent the first request"), first, row.asks)
 			want := append(slices.Repeat([]string{"message"}, row.stored), row.ended...)
 			testwait.Until(t, fmt.Sprintf("the pull to hold the %d messages, then %v", row.stored, row.ended), func() (string, bool) {
 				pull.mu.Lock()
@@ -257,7 +227,7 @@ func TestAPullRenewsOnlyAfterTheDeliveriesQueuedBeforeItsRequestEnded(t *testing
 					t.Fatalf("the observer heard %+v (before %t), %v; want %+v (before %t) published", call.request, call.before, call.err, renewal, before)
 				}
 			}
-			requireRequest(t, tap.next(t, "the server to be sent the renewal"), renewal)
+			requireRequest(t, tap.next(t, "the server to be sent the renewal"), renewal, row.renews)
 			cancelRenewal()
 			if got := testwait.Receive(t, "the Next that sent the renewal to end with its context", answered); !errors.Is(got.err, context.Canceled) {
 				t.Fatalf("the Next that sent the renewal answered sequence %d, %v; want %v, nothing stored after the renewal", got.msg.StreamSeq, got.err, context.Canceled)
@@ -319,7 +289,7 @@ func TestACanceledSessionPullSendsNoRequest(t *testing.T) {
 	}
 	requireMarker := func(what string) {
 		t.Helper()
-		pull, err := consumers.Pull(context.Background(), marker, fixedName(t, marker))
+		pull, err := consumers.Pull(context.Background(), marker, fixedName(t, marker), nil)
 		if err != nil {
 			t.Fatalf("pull %s as the marker %s: %v", marker, what, err)
 		}
@@ -338,7 +308,7 @@ func TestACanceledSessionPullSendsNoRequest(t *testing.T) {
 	first, cancelFirst := context.WithCancel(context.Background())
 	defer cancelFirst()
 	cancelAt(1, cancelFirst)
-	if pull, err := consumers.Pull(first, cancelled, fixedName(t, cancelled)); !errors.Is(err, context.Canceled) {
+	if pull, err := consumers.Pull(first, cancelled, fixedName(t, cancelled), nil); !errors.Is(err, context.Canceled) {
 		if pull != nil {
 			pull.Stop()
 		}
@@ -350,7 +320,7 @@ func TestACanceledSessionPullSendsNoRequest(t *testing.T) {
 	requireMarker("after the cancelled first request")
 
 	cancelAt(1, nil)
-	pull, err := consumers.Pull(context.Background(), cancelled, fixedName(t, cancelled))
+	pull, err := consumers.Pull(context.Background(), cancelled, fixedName(t, cancelled), nil)
 	if err != nil {
 		t.Fatalf("pull %s: %v", cancelled, err)
 	}
@@ -388,7 +358,7 @@ func TestACanceledSessionPullSendsNoRequest(t *testing.T) {
 			t.Fatalf("the observer heard %+v (before %t), %v; want %+v (before %t) published", call.request, call.before, call.err, want, before)
 		}
 	}
-	requireRequest(t, nextFor("the renewal sent under a live context", cancelledName, markerName), want)
+	requireRequest(t, nextFor("the renewal sent under a live context", cancelledName, markerName), want, 1)
 	stored := publishStored(t, owner, contracts.LegacyAgentSubject(cancelled), "after the live renewal")
 	if got := testwait.Receive(t, "the live Next to hand over the message stored after its renewal", answered); got.err != nil || got.msg.StreamSeq != stored {
 		t.Fatalf("the live Next answered sequence %d, %v; want %d", got.msg.StreamSeq, got.err, stored)

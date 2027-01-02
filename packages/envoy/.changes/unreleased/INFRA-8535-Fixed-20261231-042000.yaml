@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `envoy-role-service` takes a list of leases, processes, private projects or role mail only when it holds as many entries as the stream itself counts in the same answer. A shorter list is asked for once more, and then the call hears `unavailable`. An empty answer to the question whether a project is private, or whether mail still waits for a role, is asked for a second time before the service acts on it: before it treats the project as public, and before it deletes the lease of a holder who is gone.
+time: 2026-12-31T04:20:00Z
+custom:
+  Issue: INFRA-8535

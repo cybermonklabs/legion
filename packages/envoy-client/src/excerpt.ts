@@ -1,3 +1,4 @@
+import { characterStart, cutText } from "@legion/contracts/text-cut";
 import { textHead } from "./ask-answer";
 
 const REDACTED = "[redacted]";
@@ -11,7 +12,7 @@ export type Tokens = string | readonly string[];
 function redactTokens(text: string, tokens: readonly string[]): string {
   const lengths = tokens.map((token) => Math.min(BEARER_PIECE, token.length));
   const longest = Math.max(0, ...lengths);
-  if (longest === 0) return text.slice(0, EXCERPT_SCAN_LIMIT);
+  if (longest === 0) return cutText(text, EXCERPT_SCAN_LIMIT);
   const scanned = text.slice(0, EXCERPT_SCAN_LIMIT + longest - 1);
   const covered = new Uint8Array(scanned.length);
   tokens.forEach((token, index) => {
@@ -27,6 +28,12 @@ function redactTokens(text: string, tokens: readonly string[]): string {
       }
     }
   });
+  for (let i = 1; i < covered.length; i++) {
+    if (covered[i] !== covered[i - 1] && characterStart(scanned, i) < i) {
+      covered[i - 1] = 1;
+      covered[i] = 1;
+    }
+  }
   let redacted = "";
   let kept = 0;
   for (let start = covered.indexOf(1); start !== -1; start = covered.indexOf(1, kept)) {
@@ -34,7 +41,7 @@ function redactTokens(text: string, tokens: readonly string[]): string {
     const end = covered.indexOf(0, start);
     kept = end === -1 ? scanned.length : end;
   }
-  return `${redacted}${scanned.slice(kept, EXCERPT_SCAN_LIMIT)}`.slice(0, EXCERPT_SCAN_LIMIT);
+  return cutText(`${redacted}${scanned.slice(kept, EXCERPT_SCAN_LIMIT)}`, EXCERPT_SCAN_LIMIT);
 }
 
 export function excerpt(text: string, tokens: Tokens): string {
@@ -82,10 +89,13 @@ export function redirectOrigin(
   return shown === "" ? undefined : shown;
 }
 
-const SENT_TOKENS_KEPT = 4;
-
 export class SentTokens {
   readonly #tokens: string[] = [];
+  readonly #limit: number | undefined;
+
+  constructor(limit?: number) {
+    this.#limit = limit;
+  }
 
   note(presented: Readonly<Record<string, string>> | undefined): void {
     if (presented === undefined) return;
@@ -101,7 +111,9 @@ export class SentTokens {
     const known = this.#tokens.indexOf(token);
     if (known !== -1) this.#tokens.splice(known, 1);
     this.#tokens.unshift(token);
-    this.#tokens.length = Math.min(this.#tokens.length, SENT_TOKENS_KEPT);
+    if (this.#limit !== undefined && this.#tokens.length > this.#limit) {
+      this.#tokens.length = this.#limit;
+    }
   }
 
   with(current: string): readonly string[] {

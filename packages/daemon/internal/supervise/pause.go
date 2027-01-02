@@ -2,11 +2,14 @@ package supervise
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
+
+var ErrRetryOwedRelaunch = errors.New("retry the relaunch owed")
 
 func (m *Machine) pauseHolds() (int64, bool) {
 	return pauseHolding(&m.deps, claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree))
@@ -24,13 +27,29 @@ func pauseHolding(deps *Deps, controller bool) (int64, bool) {
 	return pause, open && pause > 0
 }
 
+func (m *Machine) readBootRelaunch(ctx context.Context) (bool, error) {
+	c := &m.claim
+	if c.State != StateQueued || c.Locator != nil || c.Over || c.StopHolds() || c.BootRelaunchCancelled {
+		return false, nil
+	}
+	reading, cancel := m.bounded(ctx)
+	defer cancel()
+	row, found, err := m.deps.Store.ReadClaim(reading, c.Token)
+	if err != nil {
+		return false, fmt.Errorf("%w: read claim %s: %w", ErrRetryOwedRelaunch, c.Token, err)
+	}
+	c.BootRelaunchOwed = found && row.Generation == c.Generation && row.State == StateQueued && row.Locator == nil &&
+		!row.Over && !row.StopHolds() && row.BootRelaunchOwed
+	return c.BootRelaunchOwed, nil
+}
+
 func (m *Machine) launchMet() bool { return m.wake != nil || m.relaunch != nil }
 
 func (m *Machine) pauseGate(ctx context.Context, waiting *wake, pause int64) error {
 	waiting.pause = pause
 	m.disarm(TimerWake)
 	m.arm(TimerPause, 0, "")
-	m.log.Info("supervise: the project is paused; its gate holds this claim's launch, and the claim's session is ended for the pause",
+	m.log.Info("supervise: the project is paused; its gate holds this claim's launch",
 		"pause", pause, "kind", waiting.kind, "state", m.claim.State)
 	return m.waitOnMachine(ctx, waiting)
 }
@@ -42,7 +61,10 @@ func (m *Machine) pauseHeldTry(ctx context.Context, l launchTry, pause int64) er
 
 func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 	waiting := m.wake
-	if waiting == nil || waiting.pause == 0 {
+	if waiting == nil {
+		return m.endCutShortAgain(ctx)
+	}
+	if waiting.pause == 0 {
 		return nil
 	}
 	pause, holds := m.pauseHolds()
@@ -52,26 +74,39 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 		return m.letOutHeldLaunch(ctx)
 	}
 	waiting.pause = pause
-	m.log.Info("supervise: the project is paused and its gate held this claim's launch; ending the claim's session",
-		"pause", pause, "state", m.claim.State, "process", m.claim.Locator != nil)
-	if m.claim.State == StateWorking {
-		if err := m.interrupted(ctx, "the project's pause ended the claim's session, whose relaunch its gate held", ordinaryEnd); err != nil {
-			m.arm(TimerPause, m.deps.Timeouts.Probe, "")
-			return fmt.Errorf("take back the task of %s before the pause's end of its session: %w", m.claim.Token, err)
-		}
-	}
-	if _, holds := m.pauseHolds(); !holds {
-		m.log.Info("supervise: the pause ended before the gate's end of this claim; the launch goes to the wake pacing",
-			"pause", pause, "kind", waiting.kind)
-		return m.letOutHeldLaunch(ctx)
-	}
-	if err := m.endNow(ctx, daemonEnd); err != nil {
-		if m.wake == waiting {
-			m.arm(TimerPause, m.deps.Timeouts.Probe, "")
-		}
-		return err
-	}
+	m.arm(TimerPause, m.deps.Timeouts.Probe, "")
 	return nil
+}
+
+func (m *Machine) owePauseLaunch(ctx context.Context, pause int64) error {
+	if m.deps.PauseLaunchOwed == nil || claim.IsController(m.claim.Role, m.claim.Issue, m.claim.Tree) {
+		return nil
+	}
+	if m.deps.PauseStands != nil {
+		checking, cancel := m.bounded(ctx)
+		defer cancel()
+		if err := m.deps.PauseStands(checking, pause); err != nil {
+			return fmt.Errorf("record that pause %d owes %s its launch: %w", pause, m.claim.Token, err)
+		}
+	}
+	m.pauseOwed = pause
+	return nil
+}
+
+func (m *Machine) withPauseOwed(write func(context.Context) error) func(context.Context) error {
+	pause := m.pauseOwed
+	if pause == 0 || m.claim.State != StateQueued || m.deps.PauseLaunchOwed == nil {
+		return write
+	}
+	c := StoredClaim(m.claim)
+	return func(ctx context.Context) error {
+		if err := m.deps.PauseLaunchOwed(ctx, c, pause, write); err != nil {
+			return err
+		}
+		m.pauseOwed = 0
+		m.log.Info("supervise: the launch owed by the pause was recorded with the claim's end", "pause", pause)
+		return nil
+	}
 }
 
 func (m *Machine) letOutHeldLaunch(ctx context.Context) error {

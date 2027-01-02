@@ -75,7 +75,7 @@ test("the first row of a priority's work stays where it first stood while the re
     (url) =>
       url.pathname === "/api/v1/issues" &&
       url.searchParams.has("advances") &&
-      !url.searchParams.has("limit"),
+      url.searchParams.get("limit") !== String(ISSUE_PAGE_ROWS),
     async (route) => {
       wholeHeld.push(new URL(route.request().url()).search);
       await wholeRead.promise;

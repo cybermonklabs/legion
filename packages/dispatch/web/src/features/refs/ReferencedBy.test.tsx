@@ -1,17 +1,24 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { GraphEdge, GraphReferences } from "@legion/contracts";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { disarm } from "../../__tests__/armed-press";
 import { displayTree } from "../../__tests__/display-trees";
-import { graphNodeFields } from "../../__tests__/graph-fixture";
-import { pressHeld } from "../../__tests__/held-press";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { graphNode, graphNodeFields, referencedByPageAt } from "../../__tests__/graph-fixture";
+import { pressHeld, pressWithoutConnection } from "../../__tests__/held-press";
 import { answerQuestionOf, NAMED_ASK, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { ApiError, api } from "../../api/client";
-import type { GraphEdge, GraphReferences } from "../../api/types";
+import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
+import { LIST_MORE_WORDS } from "../issue-page/details-leaves";
 import type { BlockItemKind } from "./block-reference";
+import { IssueReferencedBy } from "./IssueReferencedBy";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferencedBy } from "./ReferencedBy";
+import { type ReferencedByPage, referencedByWindow } from "./referenced-by-pages";
+import type { ItemReference } from "./routes";
 import { COMMENT, formTree } from "./task-form-drawing-fixture";
 
 beforeAll(async () => {
@@ -48,6 +55,16 @@ function blockEdge(
 
 function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(read);
+  const getReferencedByPage = spyOn(api, "getReferencedByPage").mockResolvedValue(
+    referencedByPageAt(read.node, read.edges ?? [])
+  );
+  const getReferencedByCount = spyOn(api, "getReferencedByCount").mockResolvedValue({
+    count: read.edges?.length ?? 0,
+  });
+  restorePages = () => {
+    getReferencedByPage.mockRestore();
+    getReferencedByCount.mockRestore();
+  };
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["issue-summary", "CORE-1"], {
     documents: [],
@@ -59,11 +76,15 @@ function renderPanel(read: GraphReferences, reference = "dispatch://CORE-1") {
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ReferencedBy reference={reference} />
+        {read.node.kind === "issue" ? (
+          <IssueReferencedBy reference={reference} />
+        ) : (
+          <ReferencedBy reference={reference as ItemReference} />
+        )}
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { client, getReferences, view };
+  return { client, getReferencedByPage, getReferences, view };
 }
 
 function excerptRows(source: Element): (string | null | undefined)[][] {
@@ -76,22 +97,26 @@ function excerptRows(source: Element): (string | null | undefined)[][] {
 const CORE_1_DRAWN = '[aria-label="CORE-1, In progress, Fix the thing"]';
 
 let restore: (() => void) | undefined;
+let restorePages: (() => void) | undefined;
 afterEach(() => {
   restore?.();
   restore = undefined;
+  restorePages?.();
+  restorePages = undefined;
 });
 
 test("Retry keeps the focus while the references are read again", async () => {
   const unavailable = new Error("References unavailable.");
-  const answer = Promise.withResolvers<GraphReferences>();
-  const getReferences = spyOn(api, "getReferences")
+  const answer = Promise.withResolvers<ReferencedByPage>();
+  const getReferencedByPage = spyOn(api, "getReferencedByPage")
     .mockRejectedValueOnce(unavailable)
     .mockImplementation(() => answer.promise);
+  const getReferencedByCount = spyOn(api, "getReferencedByCount").mockResolvedValue({ count: 0 });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ReferencedBy reference="dispatch://CORE-1" />
+        <IssueReferencedBy reference="dispatch://CORE-1" />
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -99,34 +124,109 @@ test("Retry keeps the focus while the references are read again", async () => {
     const retry = await screen.findByRole("button", { name: "Retry" });
     await pressHeld(userEvent.setup(), retry, {
       name: "Retry",
-      sent: () => getReferences.mock.calls.length - 1,
+      sent: () => getReferencedByPage.mock.calls.length - 1,
     });
   } finally {
     await act(async () => answer.reject(unavailable));
     view.unmount();
     client.clear();
-    getReferences.mockRestore();
+    getReferencedByPage.mockRestore();
+    getReferencedByCount.mockRestore();
   }
 });
 
+const RETRIED_LISTS = [
+  ["a document's list", <ReferencedBy key="list" reference="dispatch://CORE/plan" />],
+  ["today's header", <IssueReferencedBy key="list" reference="dispatch://CORE-1" />],
+  [
+    "the new page's Details",
+    <IssueReferencedBy
+      key="list"
+      pages={{ window: referencedByWindow(), words: LIST_MORE_WORDS }}
+      reference="dispatch://CORE-1"
+    />,
+  ],
+] as const;
+
+for (const [name, list] of RETRIED_LISTS) {
+  test.each([
+    ["pressed once", 1],
+    ["pressed twice", 2],
+    ["pressed while its read already waits", 1],
+  ] as const)(
+    `${name}: Retry, %s without a connection, hands the focus on once the references were read`,
+    async (pressed, presses) => {
+      const unavailable = new Error("References unavailable.");
+      const reads = [
+        spyOn(api, "getReferences")
+          .mockRejectedValueOnce(unavailable)
+          .mockResolvedValue({ edges: [], node: graphNodeFields() } as unknown as GraphReferences),
+        spyOn(api, "getReferencedByPage")
+          .mockRejectedValueOnce(unavailable)
+          .mockResolvedValue(referencedByPageAt(graphNode({ id: "CORE-1", kind: "issue" }), [])),
+      ];
+      const getReferencedByCount = spyOn(api, "getReferencedByCount").mockResolvedValue({
+        count: 0,
+      });
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const online = onlineManager.isOnline();
+      const stopFocusFixup = emulateChromiumFocusFixup();
+      const view = render(
+        <main>
+          <button type="button">Back</button>
+          <MemoryRouter>
+            <QueryClientProvider client={client}>{list}</QueryClientProvider>
+          </MemoryRouter>
+        </main>
+      );
+      try {
+        const retry = await screen.findByRole("button", { name: "Retry" });
+        if (pressed === "pressed while its read already waits") {
+          act(() => {
+            onlineManager.setOnline(false);
+            void client.refetchQueries({ predicate: ({ state }) => state.status === "error" });
+          });
+          expect(client.getQueryCache().findAll({ fetchStatus: "paused" })).toHaveLength(1);
+        }
+        await pressWithoutConnection(userEvent.setup(), retry, "Retry", presses);
+        await act(async () => onlineManager.setOnline(online));
+        await screen.findByText("Nothing references this yet.");
+        expect(reads.map((read) => read.mock.calls.length).filter((calls) => calls > 0)).toEqual([
+          2,
+        ]);
+        await afterFrameAndTasks();
+        expect(document.activeElement).toBe(screen.getByRole("button", { name: "Back" }));
+      } finally {
+        onlineManager.setOnline(online);
+        disarm();
+        view.unmount();
+        stopFocusFixup();
+        client.clear();
+        for (const read of [...reads, getReferencedByCount]) read.mockRestore();
+      }
+    }
+  );
+}
+
 test("Retry says it is busy while the references are read again", async () => {
   const unavailable = new Error("References unavailable.");
-  const answer = Promise.withResolvers<GraphReferences>();
-  const getReferences = spyOn(api, "getReferences")
+  const answer = Promise.withResolvers<ReferencedByPage>();
+  const getReferencedByPage = spyOn(api, "getReferencedByPage")
     .mockRejectedValueOnce(unavailable)
     .mockImplementation(() => answer.promise);
+  const getReferencedByCount = spyOn(api, "getReferencedByCount").mockResolvedValue({ count: 0 });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <ReferencedBy reference="dispatch://CORE-1" />
+        <IssueReferencedBy reference="dispatch://CORE-1" />
       </QueryClientProvider>
     </MemoryRouter>
   );
   try {
     const retry = await screen.findByRole("button", { name: "Retry" });
     await userEvent.setup().click(retry);
-    await waitFor(() => expect(getReferences).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(getReferencedByPage).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
     const said = [
       retry.textContent,
@@ -138,7 +238,8 @@ test("Retry says it is busy while the references are read again", async () => {
     await act(async () => answer.reject(unavailable));
     view.unmount();
     client.clear();
-    getReferences.mockRestore();
+    getReferencedByPage.mockRestore();
+    getReferencedByCount.mockRestore();
   }
 });
 
@@ -200,7 +301,7 @@ test("two blocks of one document version citing the node are two rows under that
 
   const panel = await screen.findByRole("region", { name: "Referenced by" });
   await within(panel).findByRole("link", { name: "Artifact · OPS-1" });
-  expect(within(panel).getByRole("heading").textContent).toBe("Referenced by (2)");
+  expect(within(panel).getByRole("heading").textContent).toBe("Referenced by");
   const sources = panel.querySelectorAll(":scope > ul > li");
   expect(sources).toHaveLength(1);
   const source = within(sources[0] as HTMLElement);
@@ -731,6 +832,39 @@ test("a serves edge reads as served by and a needs edge as needed by", async () 
   expect(within(panel).getByRole("link", { name: "needed by · CORE-1" })).toBeTruthy();
 });
 
+test("a link reads the same under either of its names, told apart by what it comes from", async () => {
+  const from = (kind: "artifact" | "component" | "issue", id: string) => ({
+    created_at: "2026-11-30T00:00:00Z",
+    direction: "in" as const,
+    node: { ...graphNodeFields(), id, kind, project: "CORE" },
+    source_seq: null,
+  });
+  const names = {
+    "Attached document": ["attached_to", "part_of", "artifact"],
+    "Blocked issue": ["blocked_by", "needs", "issue"],
+    "Child issue": ["child_of", "part_of", "issue"],
+    Component: ["depends_on", "needs", "component"],
+  } as const;
+  const { getReferences, view } = renderPanel(
+    {
+      edges: Object.entries(names).flatMap(([label, [old, stays, kind]]) =>
+        [old, stays].map((name) => ({ ...from(kind, `${label} by ${name}`), kind: name }))
+      ),
+      node: { ...graphNodeFields(), id: "CORE-1", issue_key: "CORE-1", kind: "issue" },
+    },
+    "dispatch://CORE-1"
+  );
+  restore = () => {
+    getReferences.mockRestore();
+    view.unmount();
+  };
+
+  const panel = await screen.findByRole("region", { name: "Referenced by" });
+  for (const label of Object.keys(names)) {
+    expect(await within(panel).findAllByText(`${label} · CORE`), label).toHaveLength(2);
+  }
+});
+
 test("Retry keeps the focus while the read it sent is out, and a press then sends nothing", async () => {
   const read: GraphReferences = {
     edges: [],
@@ -742,7 +876,7 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
       ref: "dispatch://CORE-1",
     },
   };
-  const { client, getReferences, view } = renderPanel(read);
+  const { client, getReferencedByPage, getReferences, view } = renderPanel(read);
   restore = () => {
     getReferences.mockRestore();
     view.unmount();
@@ -751,20 +885,20 @@ test("Retry keeps the focus while the read it sent is out, and a press then send
 
   const panel = await screen.findByRole("region", { name: "Referenced by" });
   await within(panel).findByText("Nothing references this yet.");
-  getReferences.mockRejectedValueOnce(
+  getReferencedByPage.mockRejectedValueOnce(
     new ApiError(500, { code: "INTERNAL", error: "The read failed." })
   );
   await act(() => client.refetchQueries());
   const retry = await within(panel).findByRole("button", { name: "Retry" });
-  const held = Promise.withResolvers<GraphReferences>();
-  getReferences.mockImplementationOnce(() => held.promise);
-  const before = getReferences.mock.calls.length;
+  const held = Promise.withResolvers<ReferencedByPage>();
+  getReferencedByPage.mockImplementationOnce(() => held.promise);
+  const before = getReferencedByPage.mock.calls.length;
   await pressHeld(userEvent.setup(), retry, {
     name: "Retry",
-    sent: () => getReferences.mock.calls.length - before,
+    sent: () => getReferencedByPage.mock.calls.length - before,
   });
 
-  await act(async () => held.resolve(read));
+  await act(async () => held.resolve(referencedByPageAt(read.node, [])));
   await waitFor(() =>
     expect(within(panel).queryByText("Referenced by unavailable.")).not.toBeInTheDocument()
   );

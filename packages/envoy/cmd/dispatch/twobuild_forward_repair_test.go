@@ -19,8 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -29,10 +28,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-const forwardRepairAccount = "system:serviceaccount:example-ns:example-dispatch"
+const (
+	forwardRepairAccount = "system:serviceaccount:example-ns:example-dispatch"
+	forwardRepairMachine = "dispatch"
+)
 
 var (
 	forwardRepairCommitPattern = regexp.MustCompile(`(?i)^[0-9a-f]{40}$`)
@@ -82,7 +85,7 @@ func openForwardRepairBuild(t *testing.T, variable, binary string) (forwardRepai
 	if !forwardRepairCommitPattern.MatchString(build.Commit) {
 		t.Fatalf("%s=%s has no 40-hex COMMIT", variable, dir)
 	}
-	build.executable.stamp = build.Commit
+	build.executable.stamp, build.executable.earlier = build.Commit, !isCurrentCommit(t, build.Commit)
 	build.executable.input.DirectoryCommit = build.Commit
 	if binary == "envoy-dispatch" {
 		build.web = filepath.Join(dir, "web")
@@ -122,11 +125,11 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 	databaseURL := storetest.Empty(t)
 	keys := testnats.NewCalloutKeys(t)
 	provisionerSeed, provisionerKey := testnats.User(t)
-	provisioner := natsgrant.Listener("forward-repair-provisioner")
+	provisioner := natsgrant.Listener("forward-repair-provisioner", natslayout.StoreAccountWords())
 	server, hub := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{
 		NKey: provisionerKey, Publish: provisioner.Publish, Subscribe: provisioner.Subscribe,
 	})
-	bustest.ProvisionStream(t, []string{hub}, testnatsstream.Settings{Environment: testnats.SeedOnly(provisionerSeed)})
+	envoybustest.ProvisionStream(t, []string{hub}, testnatsstream.Settings{Environment: testnats.SeedOnly(provisionerSeed)})
 	issuer := oidctest.New(t)
 	signer := issuer.PublishKey(t, "signing-key")
 	home := t.TempDir()
@@ -252,7 +255,7 @@ func readForwardRepairPublications(t *testing.T, conn *pgx.Conn) forwardRepairPu
 	if err := conn.QueryRow(context.Background(), `
 		select count(*) filter (where published_at is not null),
 		       count(*) filter (where `+unpublishedEventPredicate+`)
-		from events
+		from event_delivery
 	`).Scan(&state.Published, &state.Unpublished); err != nil {
 		t.Fatalf("count published and unpublished events: %v", err)
 	}
@@ -366,7 +369,7 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	if !brokerSet {
 		broker.executable.path = forwardRepairBrokerBinary(t)
 	}
-	rig := startForwardRepairCallout(t, broker.executable.path, "dispatch/dispatch/*="+forwardRepairAccount)
+	rig := startForwardRepairCallout(t, broker.executable.path, "dispatch/"+forwardRepairMachine+"/*="+forwardRepairAccount)
 	rig.refuse(t, "unlisted service", nats.UserInfo(natscred.ServiceUser, rig.token(t, "system:serviceaccount:example-ns:example-unlisted")))
 	rig.refuse(t, "anonymous")
 	tokenFile := writeFile(t, "dispatch-token", rig.token(t, forwardRepairAccount))
@@ -376,7 +379,8 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 		t.Helper()
 		process := build.executable.start(t, databaseURL, dispatchOptions{
 			NATSURL: rig.hub, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: build.web,
-			Env: map[string]string{"NATS_SERVICE_TOKEN_FILE": tokenFile},
+			Env:                map[string]string{"NATS_SERVICE_TOKEN_FILE": tokenFile, machineIDSetting: forwardRepairMachine},
+			ListedSettingsOnly: true,
 		})
 		waitTwoBuildHealthy(t, process)
 		testwait.Until(t, "Dispatch to connect through the broker's callout", func() (withOutput[healthBody], bool) {
@@ -547,7 +551,7 @@ func TestForwardRepairDeniesDispatchPublishWithListenerGrant(t *testing.T) {
 	}
 	t.Cleanup(conn.Close)
 
-	if err := conn.Publish(bus.SessionResumeSubject("ses_forward_repair"), nil); err != nil {
+	if err := conn.Publish(envoybustest.SessionResumeSubject("ses_forward_repair"), nil); err != nil {
 		t.Fatalf("publish on the listener's resume lane: %v", err)
 	}
 	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {

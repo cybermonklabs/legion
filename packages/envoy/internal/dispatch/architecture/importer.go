@@ -2,13 +2,10 @@ package architecture
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,17 +15,14 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const (
@@ -48,12 +42,62 @@ const syncTimeout = 2 * time.Minute
 
 var errSourceMoved = errors.New("the architecture source changed during the sync; nothing was recorded")
 
-var errSuperseded = errors.New("another sync of the architecture source recorded first; nothing was recorded")
-
 type loadedSource struct {
 	model.ArchitectureSource
-	version          string
 	edgesWithoutKind bool
+	failedTree       *string
+	failedKind       string
+	// kept holds the listings and blobs that reads GitHub stopped answering got (read_parts), and
+	// granted says a grant marked the source since its last read covered one (grant_owed_at).
+	kept    *readParts
+	granted bool
+}
+
+func answerReceiptColumns(claimedMarks string) string {
+	return fmt.Sprintf(`answered_at = now(), answered_marks = %[1]s,
+		grant_owed_at = case when grant_owed_at <= read_claim_until - make_interval(secs => %[2]d) then null else grant_owed_at end`,
+		claimedMarks, int(claimFor.Seconds()))
+}
+
+// answerColumns ends a read GitHub answered: it gives back the claim, ends the backoff, stamps
+// answered_at and answered_marks (the marks the read's claim read, which a person's sync compares
+// its own mark with), and clears the owed read unless an event marked the source again after the
+// read counted its marks, just before it asked GitHub for the branch head (readMarks). An answer
+// also drops the parts kept for a retry (readParts): the next read starts from the head again.
+func answerColumns(claimedMarks string) string {
+	return `read_claim = null, read_claim_until = null, read_failures = 0, read_retry_at = null, read_parts = null,
+		read_owed_at = case when read_marks = ` + claimedMarks + ` then null else read_owed_at end, ` +
+		answerReceiptColumns(claimedMarks)
+}
+
+func succeededAtColumn(claimedMarks, value string) string {
+	return `succeeded_at = case when read_marks = ` + claimedMarks + ` then ` + value + ` else succeeded_at end`
+}
+
+// completionColumns keeps the source owed when the read has something left to retry. Main waits
+// an hour after a successful notes import. A metadata retry does the same unless a newer mark
+// made the source due at another time.
+func (claim *readClaim) completionColumns(source loadedSource, marks string, args []any, notesAnswered bool) (string, []any, error) {
+	if notesAnswered && !claim.retryMap {
+		return answerColumns(marks), args, nil
+	}
+	kept, err := source.kept.stored()
+	if err != nil {
+		return "", nil, err
+	}
+	args = append(args, kept)
+	retry := retryAfter
+	failures := "read_failures + 1"
+	if notesAnswered {
+		retry = `case when read_marks = ` + marks + ` then now() + interval '1 hour' else read_retry_at end`
+		failures = "0"
+	}
+	columns := fmt.Sprintf(`read_claim = null, read_claim_until = null, read_failures = %s,
+		read_parts = $%d::jsonb || jsonb_build_object('synced_at', now()), read_retry_at = %s`, failures, len(args), retry)
+	if notesAnswered {
+		columns += ", " + answerReceiptColumns(marks)
+	}
+	return columns, args, nil
 }
 
 type Importer struct {
@@ -63,10 +107,15 @@ type Importer struct {
 
 	GitHubReads githubreads.Recorder
 
-	ScheduledLog *slog.Logger
+	PassLog *slog.Logger
 
 	Clock clock.Clock
 
+	// PushIntakeHold names the duty hold the delivery intake keeps while it receives the pushes
+	// that mark sources (delivery.PushIntakeHold()). markStale leaves out a source whose last read
+	// refused its notes only while that hold is live, as the release before's pass does: with no
+	// live hold (no NATS client, or an intake that stopped) no push marks the source, so the daily
+	// mark reads it once its last answer is a day old. An empty name names no hold.
 	PushIntakeHold string
 
 	refusedMaps sync.Map
@@ -74,31 +123,26 @@ type Importer struct {
 	defaultBranchesMu sync.Mutex
 	defaultBranches   map[string]*defaultBranchState
 
-	owner   context.Context
-	abandon context.CancelFunc
-	running duty.Work
-	syncs   singleflight.Group
-	pushMu  sync.Mutex
-	pushes  map[string]*pushedSource
-	ended   endedFlights
+	owner     context.Context
+	abandon   context.CancelFunc
+	running   duty.Work
+	syncs     singleflight.Group
+	ended     endedFlights
+	drainMu   sync.Mutex
+	draining  int
+	wakeAgain bool
 
-	failedTrees sync.Map
+	keptMu sync.Mutex
+	kept   map[string]time.Time
 
-	afterFlightTaken func()
-	afterSyncRefusal func()
-	afterCalledAt    func()
+	build string
 
-	afterFailureSuperseded func()
-
-	afterSourcesLocked func(tx pgx.Tx)
+	importerHooks
 }
 
 func NewImporter(database *store.Store, github *githubapp.Client, broker *events.Broker) *Importer {
 	owner, abandon := context.WithCancel(context.Background())
-	return &Importer{
-		store: database, github: github, events: broker, owner: owner, abandon: abandon,
-		pushes: map[string]*pushedSource{},
-	}
+	return &Importer{store: database, github: github, events: broker, owner: owner, abandon: abandon}
 }
 
 func (i *Importer) Close() {
@@ -109,48 +153,35 @@ func (i *Importer) Close() {
 	i.running.Close()
 }
 
+// Idle reports whether the importer has no running read.
+func (i *Importer) Idle() bool {
+	return i == nil || i.running.IsIdle()
+}
+
+// Wait returns once no read runs: none a wake started and no sync a caller waits on. Work that
+// begins while it waits is waited for too.
+func (i *Importer) Wait() {
+	if i == nil {
+		return
+	}
+	i.running.Wait()
+}
+
+// ServesBuild names the commit this process serves. A failure of the notes that a process of
+// another build recorded is not this build's to repeat, since its parser or limits can differ, so
+// the next sync of the source, at a push or a person's sync, reads that tree again. An unstamped
+// build names "" (or never calls it), which is one build with every other unstamped process and
+// not with a stamped one.
+func (i *Importer) ServesBuild(commit string) *Importer {
+	i.build = commit
+	return i
+}
+
 func (i *Importer) HasApp() bool {
 	return i != nil && i.github != nil
 }
 
-type EnabledSource struct {
-	Project string
-	Repo    string
-}
-
-type scheduledSource struct {
-	EnabledSource
-	due bool
-}
-
-func (i *Importer) scheduledSources(ctx context.Context) ([]scheduledSource, error) {
-	rows, err := i.store.Pool.Query(ctx, `
-		select project_key, repo, not coalesce(
-		    succeeded_at = last_sync_at
-		    and succeeded_at > now() - make_interval(secs => $1)
-		    and exists (select 1 from duty_holds where name = $2 and expires_at > now()),
-		    false) as due
-		from architecture_sources
-		where enabled
-		order by project_key, id
-	`, syncCover.Seconds(), i.PushIntakeHold)
-	if err != nil {
-		return nil, fmt.Errorf("list the enabled architecture sources: %w", err)
-	}
-	defer rows.Close()
-	var sources []scheduledSource
-	for rows.Next() {
-		var source scheduledSource
-		if err := rows.Scan(&source.Project, &source.Repo, &source.due); err != nil {
-			return nil, fmt.Errorf("scan enabled architecture source: %w", err)
-		}
-		sources = append(sources, source)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate enabled architecture sources: %w", err)
-	}
-	return sources, nil
-}
+const currentFailure = `failed_tree_at = last_sync_at`
 
 type SyncResult struct {
 	Source model.ArchitectureSource
@@ -193,6 +224,8 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 	if err := i.owner.Err(); err != nil {
 		return model.ArchitectureSource{}, time.Time{}, err
 	}
+	ctx, cancel := clock.Real().WithTimeout(ctx, syncTimeout)
+	defer cancel()
 	key := syncKey(project, repo)
 	i.ended.enter(key)
 	defer i.ended.leave(key)
@@ -200,49 +233,81 @@ func (i *Importer) syncAfter(ctx context.Context, project, repo string, after ti
 	if calledAt.IsZero() {
 		calledAt = time.Now()
 	}
-	if i.afterCalledAt != nil {
-		i.afterCalledAt()
-	}
+	i.runAfterCalledAt()
 	for {
+		if read := i.ended.backgroundFor(key); read != nil {
+			i.runAfterFlightTaken()
+			select {
+			case <-ctx.Done():
+				return model.ArchitectureSource{}, time.Time{}, ctx.Err()
+			case <-read.done:
+				if flight := read.result; flight != nil && !flight.servedAt().Before(calledAt) {
+					return i.answerFlight(ctx, flight, true)
+				}
+			}
+			continue
+		}
+		started := false
 		answered := i.syncs.DoChan(key, func() (any, error) {
 			if ended := i.ended.fresh(key, calledAt); ended != nil {
 				return ended, ended.err
 			}
-			flight, err := i.flight(ctx, project, repo)
+			started = true
+			flight, err := i.flight(ctx, project, repo, nil)
 			flight.err = err
-			i.ended.record(key, flight)
+			if !refusedAtCommit(err) {
+				i.ended.record(key, flight)
+			}
 			return flight, err
 		})
-		if i.afterFlightTaken != nil {
-			i.afterFlightTaken()
-		}
+		i.runAfterFlightTaken()
 		select {
 		case <-ctx.Done():
 			return model.ArchitectureSource{}, time.Time{}, ctx.Err()
 		case result := <-answered:
 			flight := result.Val.(*syncFlight)
-			if served := flight.servedAt(); !served.Before(calledAt) {
-				events.ObserveCommittedID(ctx, flight.eventID)
-				return flight.source, served, result.Err
+			ownAnswer := started || !refusedAtCommit(result.Err)
+			if ownAnswer && !flight.servedAt().Before(calledAt) {
+				return i.answerFlight(ctx, flight, !started)
 			}
-			if i.afterSyncRefusal != nil {
-				i.afterSyncRefusal()
-			}
+			i.runAfterSyncRefusal()
 		}
 	}
 }
 
-func (i *Importer) touch(ctx context.Context, source loadedSource, commit string, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {
+// A caller that uses another read's answer still has to pass its own Legion fence.
+func (i *Importer) answerFlight(ctx context.Context, flight *syncFlight, shared bool) (model.ArchitectureSource, time.Time, error) {
+	if shared && store.FenceStepOf(ctx) != nil {
+		check := store.AsideFromRequest(ctx)
+		err := i.inTransaction(check, func(tx pgx.Tx) error {
+			// The fence step skips transactions that have no transaction ID.
+			_, err := tx.Exec(check, `select pg_current_xact_id()`)
+			return err
+		})
+		if err != nil {
+			return model.ArchitectureSource{}, time.Time{}, err
+		}
+	}
+	events.ObserveCommittedID(ctx, flight.eventID)
+	return flight.source, flight.servedAt(), flight.err
+}
+
+func (i *Importer) touch(ctx context.Context, source loadedSource, commit string, mapWrite *ciChecksMapWrite, claim *readClaim) (model.ArchitectureSource, error) {
 	var updated model.ArchitectureSource
 	var mapMoved, mapAdded bool
-	err := i.inTransaction(ctx, func(tx pgx.Tx) error {
+	args := []any{source.Project, source.ID, source.Repo, source.Branch, commit, claim.token, claim.marks, claim.saves}
+	ended, args, err := claim.completionColumns(source, "$7", args, true)
+	if err != nil {
+		return model.ArchitectureSource{}, err
+	}
+	err = i.inTransaction(ctx, func(tx pgx.Tx) error {
 		var err error
 		updated, err = ScanSource(tx.QueryRow(ctx, `
 			update architecture_sources
-			set last_sync_at = now(), last_commit = $5, succeeded_at = now()
+			set last_sync_at = now(), last_commit = $5, `+succeededAtColumn("$7", "now()")+`, `+ended+`
 			where project_key = $1 and id = $2 and repo = $3 and branch = $4 and last_error is null
-			  and xmin::text = $6
-			returning `+SourceColumns, source.Project, source.ID, source.Repo, source.Branch, commit, source.version))
+			  and read_claim = $6 and settings_saves = $8 and read_claim_until > clock_timestamp()
+			returning `+SourceColumns, args...))
 		if err != nil {
 			return err
 		}
@@ -250,6 +315,7 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 		return err
 	})
 	if err == nil {
+		claim.stored, claim.answered = true, true
 		logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 		return updated, nil
 	}
@@ -260,23 +326,46 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	if updated.Repo == source.Repo && updated.Branch == source.Branch {
-		return updated, errSuperseded
+	// Only a save in Settings changes a source's branch, and the save fences the read whose claim
+	// came before it, so only a change of repository is a move (see lockSourceRow).
+	if updated.Repo == source.Repo {
+		return updated, errFenced
 	}
 	return updated, errSourceMoved
 }
 
 func (i *Importer) loadSourceByRepo(ctx context.Context, project, repo string) (loadedSource, error) {
+	return i.loadSourceWhere(ctx, project+" from "+repo, `project_key = $2 and repo = $3`, project, repo)
+}
+
+// loadSourceWhere loads the one source where holds, a condition on architecture_sources whose
+// parameters start at $2 ($1 is the build). No such source is ErrNoSource, named by name.
+func (i *Importer) loadSourceWhere(ctx context.Context, name, where string, args ...any) (loadedSource, error) {
 	var source loadedSource
+	var kept *string
+	var ownRead bool
 	var err error
 	source.ArchitectureSource, err = scanOneSource(i.store.Pool.QueryRow(ctx,
-		`select `+SourceColumns+`, xmin::text, exists (
+		`select `+SourceColumns+`, exists (
 			select 1 from components c
 			join component_depends d on d.project_key = c.project_key and d.from_id = c.id
 			where c.project_key = architecture_sources.project_key and c.source_id = architecture_sources.id
-			  and d.kind is null)
-		from architecture_sources where project_key = $1 and repo = $2`, project, repo),
-		project+" from "+repo, &source.version, &source.edgesWithoutKind)
+			  and d.kind is null),
+			recorded.tree, coalesce(recorded.kind, ''), read_parts::text, grant_owed_at is not null,
+			coalesce((read_parts->>'synced_at')::timestamptz = last_sync_at, false)
+		from architecture_sources
+		left join lateral (select failed_tree_sha as tree, failed_tree_kind as kind
+			where `+currentFailure+` and failed_tree_build = $1) recorded on true
+		where `+where, append([]any{i.build}, args...)...),
+		name, &source.edgesWithoutKind, &source.failedTree, &source.failedKind, &kept, &source.granted, &ownRead)
+	source.kept = keptParts(kept)
+	if !ownRead {
+		// Another writer read the source after the read that kept the parts (in a rolling deploy,
+		// the release before, which leaves read_parts as it is), so the failed part says nothing of
+		// the head now: the next read starts from the head lookup. The trees and blobs stay usable,
+		// as they never change.
+		source.kept.Failed = nil
+	}
 	return source, err
 }
 
@@ -297,41 +386,49 @@ func scanOneSource(row pgx.Row, name string, extra ...any) (model.ArchitectureSo
 	return source, nil
 }
 
-func (i *Importer) resolve(ctx context.Context, source *loadedSource) (owner, name, token string, err error) {
-	owner, name, err = refs.SplitGitHubRepo(source.Repo)
-	if err != nil {
-		return "", "", "", err
+// resolve finds the installation that reads the source's repository and mints its token. importErr is
+// a failure of the source's name or of GitHub, which the source's row records, and err one of the
+// database, which it does not, or errFenced when the read no longer holds the source.
+func (i *Importer) resolve(ctx context.Context, source *loadedSource, claim *readClaim) (owner, name, token string, importErr, err error) {
+	owner, name, importErr = refs.SplitGitHubRepo(source.Repo)
+	if importErr != nil {
+		return "", "", "", importErr, nil
 	}
-	installation, err := i.github.Installation(ctx, owner, name)
-	if err != nil {
-		return "", "", "", err
+	installation, importErr := i.github.Installation(ctx, owner, name)
+	if importErr != nil {
+		return "", "", "", importErr, nil
 	}
 	if installation.ID != source.InstallationID {
-		var version string
+		var recorded bool
 		err := i.inTransaction(ctx, func(tx pgx.Tx) error {
-			return tx.QueryRow(ctx, `
+			tag, err := tx.Exec(ctx, `
 				update architecture_sources set installation_id = $3
-				where project_key = $1 and id = $2 and xmin::text = $4
-				returning xmin::text`,
-				source.Project, source.ID, installation.ID, source.version).Scan(&version)
+				where project_key = $1 and id = $2 and read_claim = $4 and settings_saves = $5 and read_claim_until > clock_timestamp()`,
+				source.Project, source.ID, installation.ID, claim.token, claim.saves)
+			recorded = tag.RowsAffected() == 1
+			return err
 		})
 		switch {
-		case err == nil:
-			source.version = version
-		case !errors.Is(err, pgx.ErrNoRows):
-			return "", "", "", fmt.Errorf("record re-resolved installation: %w", err)
+		case err != nil:
+			return "", "", "", nil, fmt.Errorf("record re-resolved installation: %w", err)
+		case !recorded:
+			return "", "", "", nil, errFenced
 		}
 		source.InstallationID = installation.ID
 	}
-	token, err = i.github.Token(ctx, installation.ID)
-	if err != nil {
-		return "", "", "", err
+	token, importErr = i.github.Token(ctx, installation.ID)
+	if importErr != nil {
+		return "", "", "", importErr, nil
 	}
-	return owner, name, token, nil
+	return owner, name, token, nil, nil
 }
 
+// inTransaction runs write in one transaction and commits it. It begins the transaction with
+// duty.BeginFenced: under the fence of a duty hold in ctx, a process whose hold another process has
+// since taken writes nothing and answers duty.ErrFenced. Without a fence in ctx it is a plain
+// transaction.
 func (i *Importer) inTransaction(ctx context.Context, write func(pgx.Tx) error) error {
-	tx, err := i.store.Pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, i.store.Pool, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}
@@ -342,25 +439,30 @@ func (i *Importer) inTransaction(ctx context.Context, write func(pgx.Tx) error) 
 	return tx.Commit(ctx)
 }
 
-func lockSourceRow(ctx context.Context, tx pgx.Tx, source loadedSource) (locked lockedSource, moved bool, err error) {
+// lockSourceRow locks the source's row for a store. Only a save in Settings changes a source's branch,
+// and the save came after the claim of the read that stores, so a branch other than the read's is a
+// fence: the read stores nothing, and a person's sync waits for the read the save owes. moved says
+// the source's repository changed, or the row is gone.
+func lockSourceRow(ctx context.Context, tx pgx.Tx, source loadedSource, claim *readClaim) (locked lockedSource, moved bool, err error) {
 	var repo, branch string
 	if err := tx.QueryRow(ctx, `
-		select repo, branch, last_commit, last_error, xmin::text <> $3
+		select repo, branch, last_commit, last_error, `+fencedColumn("$3", "$4")+`
 		from architecture_sources where project_key = $1 and id = $2 for update`,
-		source.Project, source.ID, source.version).Scan(&repo, &branch, &locked.lastCommit, &locked.lastError, &locked.superseded); err != nil {
+		source.Project, source.ID, claim.token, claim.saves).Scan(&repo, &branch, &locked.lastCommit, &locked.lastError, &locked.fenced); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return lockedSource{}, true, nil
 		}
 		return lockedSource{}, false, fmt.Errorf("lock architecture source: %w", err)
 	}
-	return locked, repo != source.Repo || branch != source.Branch, nil
+	locked.fenced = locked.fenced || branch != source.Branch
+	return locked, repo != source.Repo, nil
 }
 
-func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource) (locked lockedSource, repos map[int64]string, moved bool, err error) {
+func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource, claim *readClaim) (locked lockedSource, repos map[int64]string, moved bool, err error) {
 	rows, err := tx.Query(ctx, `
-		select id, repo, branch, last_commit, last_error, xmin::text <> $2
+		select id, repo, branch, last_commit, last_error, `+fencedColumn("$2", "$3")+`
 		from architecture_sources where project_key = $1 order by id for update`,
-		source.Project, source.version)
+		source.Project, claim.token, claim.saves)
 	if err != nil {
 		return lockedSource{}, nil, false, fmt.Errorf("lock architecture sources: %w", err)
 	}
@@ -371,14 +473,15 @@ func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource) (lo
 		var id int64
 		var repo, branch string
 		var state lockedSource
-		if err := rows.Scan(&id, &repo, &branch, &state.lastCommit, &state.lastError, &state.superseded); err != nil {
+		if err := rows.Scan(&id, &repo, &branch, &state.lastCommit, &state.lastError, &state.fenced); err != nil {
 			return lockedSource{}, nil, false, fmt.Errorf("lock architecture sources: %w", err)
 		}
 		repos[id] = repo
 		if id == source.ID {
 			found = true
 			locked = state
-			moved = repo != source.Repo || branch != source.Branch
+			locked.fenced = state.fenced || branch != source.Branch
+			moved = repo != source.Repo
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -387,10 +490,22 @@ func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource) (lo
 	return locked, repos, moved || !found, nil
 }
 
+// fencedColumn is the store fence each store's first statement reads with the row's lock: the read
+// whose claim token is token and whose claim read the settings count saves no longer holds the
+// source when another read claimed it, a save in Settings came after its claim, or its claim ended by
+// the database's clock. A fenced store writes nothing: no answer, no failure, no retry time.
+func fencedColumn(token, saves string) string {
+	return `(read_claim is distinct from ` + token + ` or settings_saves <> ` + saves +
+		` or not coalesce(read_claim_until > clock_timestamp(), false))`
+}
+
+// lockedSource is a source's row as a store's transaction locked it. fenced says the read that
+// stores no longer holds the source (fencedColumn), or a save in Settings changed its branch, so the
+// store writes nothing.
 type lockedSource struct {
 	lastCommit *string
 	lastError  *string
-	superseded bool
+	fenced     bool
 }
 
 func (i *Importer) abortMoved(ctx context.Context, tx pgx.Tx, source model.ArchitectureSource) (model.ArchitectureSource, error) {
@@ -402,296 +517,66 @@ func (i *Importer) abortMoved(ctx context.Context, tx pgx.Tx, source model.Archi
 	return updated, errSourceMoved
 }
 
-func heldElsewhere(ctx context.Context, tx pgx.Tx, source model.ArchitectureSource, repos map[int64]string, parsed notes.Model) error {
-	ids := make([]string, 0, len(parsed.Components))
-	for _, component := range parsed.Components {
-		ids = append(ids, component.ID)
-	}
-	rows, err := tx.Query(ctx, `
-		select id, source_id from components
-		where project_key = $1 and source_id <> $2 and id = any($3)
-		order by id
-	`, source.Project, source.ID, ids)
-	if err != nil {
-		return fmt.Errorf("read the components of the project's other sources: %w", err)
-	}
-	defer rows.Close()
-	var problems []error
-	for rows.Next() {
-		var id string
-		var holder int64
-		if err := rows.Scan(&id, &holder); err != nil {
-			return fmt.Errorf("read the components of the project's other sources: %w", err)
-		}
-		problems = append(problems, fmt.Errorf("component id %q is already a component of %s from %s", id, source.Project, repos[holder]))
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read the components of the project's other sources: %w", err)
-	}
-	return errors.Join(problems...)
+//carry:part components.go
+
+// answered says a recorded failure is GitHub's answer: the notes refused for what they hold, or the
+// App's access refused. A read that stores such a failure clears the owed read as a stored model
+// does; every other failure it records (a 5xx, a rate limit, a network failure, a deadline, a value
+// the database refuses) keeps the source owed until read_retry_at. A failure of the database is not
+// recorded (resolve, refusesNotes): the source stays owed, and its claim stays until its lease ends
+// (endRead).
+func answered(failure error) bool {
+	var refused *contentFailure
+	_, held := errors.AsType[heldComponentsError](failure)
+	return errors.As(failure, &refused) || held || isAuthorityFailure(failure) || IsAccessFailure(failure)
 }
 
-func (i *Importer) project(
-	ctx context.Context,
-	source loadedSource,
-	commit string,
-	treeSHA string,
-	files map[string][]byte,
-	parsed notes.Model,
-	flight *syncFlight,
-	mapWrite *ciChecksMapWrite,
-) (model.ArchitectureSource, error) {
-	parsed.Components = proseLineFeeds(parsed.Components)
-	encoded, err := json.Marshal(snapshotFiles(files))
-	if err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("encode architecture snapshot: %w", err)
-	}
-	tx, err := i.store.Pool.Begin(ctx)
-	if err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("begin architecture import: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	locked, repos, moved, err := lockProjectSources(ctx, tx, source)
-	if err != nil {
-		return model.ArchitectureSource{}, err
-	}
-	if i.afterSourcesLocked != nil {
-		i.afterSourcesLocked(tx)
-	}
-	if moved {
-		return i.abortMoved(ctx, tx, source.ArchitectureSource)
-	}
-	if locked.superseded {
-		return model.ArchitectureSource{}, errSuperseded
-	}
-	if err := heldElsewhere(ctx, tx, source.ArchitectureSource, repos, parsed); err != nil {
-		return model.ArchitectureSource{}, err
-	}
+//carry:part components.go
 
-	var snapshotID int64
-	err = tx.QueryRow(ctx, `
-		insert into architecture_snapshots (project_key, commit, files)
-		values ($1, $2, $3)
-		on conflict (project_key, commit) do nothing
-		returning id
-	`, source.Project, commit, encoded).Scan(&snapshotID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx,
-			`select id from architecture_snapshots where project_key = $1 and commit = $2`,
-			source.Project, commit).Scan(&snapshotID)
-	}
-	if err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("record architecture snapshot: %w", err)
-	}
-
-	if _, err := tx.Exec(ctx, `delete from components where project_key = $1 and source_id = $2`, source.Project, source.ID); err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("retire previous components: %w", err)
-	}
-	components := &pgx.Batch{}
-	for _, component := range parsed.Components {
-		var parent *string
-		if component.Parent != "" {
-			parent = &component.Parent
-		}
-		paths := component.Paths
-		if paths == nil {
-			paths = []string{}
-		}
-		components.Queue(`
-			insert into components (project_key, id, title, prose, parent, external, paths, snapshot_id, source_id)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		`, source.Project, component.ID, component.Title, component.Prose, parent, component.External, paths, snapshotID, source.ID)
-	}
-	if err := execBatch(ctx, tx, components, func(index int) string {
-		return "project component " + parsed.Components[index].ID
-	}); err != nil {
-		return model.ArchitectureSource{}, err
-	}
-	dependencies := &pgx.Batch{}
-	var edges [][2]string
-	for _, component := range parsed.Components {
-		for _, dependency := range component.DependsOn {
-			dependencies.Queue(`
-				insert into component_depends (project_key, from_id, to_id, kind)
-				values ($1, $2, $3, $4)
-				on conflict do nothing
-			`, source.Project, component.ID, dependency.ID, string(dependency.Kind))
-			edges = append(edges, [2]string{component.ID, dependency.ID})
-		}
-	}
-	if err := execBatch(ctx, tx, dependencies, func(index int) string {
-		return "project dependency " + edges[index][0] + " -> " + edges[index][1]
-	}); err != nil {
-		return model.ArchitectureSource{}, err
-	}
-	if err := recordComponentFacts(ctx, tx, source.Project, parsed); err != nil {
-		return model.ArchitectureSource{}, err
-	}
-
-	updated, err := ScanSource(tx.QueryRow(ctx, `
-		update architecture_sources
-		set last_sync_at = now(), last_commit = $3, last_error = null, last_tree_sha = $4, succeeded_at = now()
-		where project_key = $1 and id = $2
-		returning `+SourceColumns, source.Project, source.ID, commit, treeSHA))
-	if err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync: %w", err)
-	}
-	mapMoved, mapAdded, err := writeCIChecksMap(ctx, tx, mapWrite)
-	if err != nil {
-		return model.ArchitectureSource{}, err
-	}
-
-	changed := locked.lastCommit == nil || *locked.lastCommit != commit || locked.lastError != nil
-	var event model.Event
-	if changed {
-		event, err = i.events.Append(ctx, tx, model.Event{
-			ProjectKey: &source.Project,
-			Type:       "architecture.synced",
-			Actor:      SystemActor,
-			Payload: map[string]any{
-				"repo": source.Repo, "branch": source.Branch, "commit": commit, "components": len(parsed.Components),
-			},
-		})
-		if err != nil {
-			return model.ArchitectureSource{}, fmt.Errorf("append architecture.synced: %w", err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.ArchitectureSource{}, fmt.Errorf("commit architecture import: %w", err)
-	}
-	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
-	if changed {
-		i.events.Publish(event)
-		flight.eventID = event.ID
-	}
-	i.storeComponentTrees(ctx, source.Project, parsed)
-	return updated, nil
-}
-
-func (i *Importer) storeComponentTrees(ctx context.Context, project string, parsed notes.Model) {
-	if i.store == nil || len(parsed.Components) == 0 {
-		return
-	}
-	prose := make([]string, 0, len(parsed.Components))
-	for _, component := range parsed.Components {
-		prose = append(prose, component.Prose)
-	}
-	if err := texttrees.StoreFor(ctx, i.store, pmdoc.DisplayLatest, prose...); err != nil {
-		slog.Warn("dispatch: store architecture component display trees failed", "project", project, "error", err)
-	}
-}
-
-func proseLineFeeds(components []notes.Component) []notes.Component {
-	out, copied := components, false
-	for index := range components {
-		prose := pmdoc.LoneCRLineFeeds(components[index].Prose)
-		if prose == components[index].Prose {
-			continue
-		}
-		if !copied {
-			out, copied = slices.Clone(components), true
-		}
-		out[index].Prose = prose
-	}
-	return out
-}
-
-func recordComponentFacts(ctx context.Context, tx pgx.Tx, project string, parsed notes.Model) error {
-	facts := &pgx.Batch{}
-	for _, component := range parsed.Components {
-		facts.Queue(`
-			insert into component_facts (project_key, id, made_at, changed_at, digest)
-			values ($1, $2, now(), now(), $3)
-			on conflict (project_key, id) do update
-			set digest = excluded.digest,
-			    changed_at = case when component_facts.digest is null then component_facts.changed_at else excluded.changed_at end
-			where component_facts.digest is distinct from excluded.digest
-		`, project, component.ID, componentDigest(component))
-	}
-	if err := execBatch(ctx, tx, facts, func(index int) string {
-		return "record the facts of component " + parsed.Components[index].ID
-	}); err != nil {
-		return err
-	}
-	return DeleteOrphanComponentFacts(ctx, tx, project)
-}
-
-func DeleteOrphanComponentFacts(ctx context.Context, tx pgx.Tx, project string) error {
-	if _, err := tx.Exec(ctx, `
-		delete from component_facts f
-		where f.project_key = $1
-		  and not exists (select 1 from components c where c.project_key = f.project_key and c.id = f.id)
-	`, project); err != nil {
-		return fmt.Errorf("delete the facts of retired components: %w", err)
-	}
-	return nil
-}
-
-func componentDigest(component notes.Component) string {
-	paths := component.Paths
-	if paths == nil {
-		paths = []string{}
-	}
-	type digestedDependency struct {
-		ID   string `json:"id"`
-		Kind string `json:"kind"`
-	}
-	dependsOn := make([]digestedDependency, 0, len(component.DependsOn))
-	for _, dependency := range component.DependsOn {
-		dependsOn = append(dependsOn, digestedDependency{dependency.ID, string(dependency.Kind)})
-	}
-	encoded, _ := json.Marshal(struct {
-		Title     string               `json:"title"`
-		Prose     string               `json:"prose"`
-		Parent    string               `json:"parent"`
-		External  bool                 `json:"external"`
-		Paths     []string             `json:"paths"`
-		DependsOn []digestedDependency `json:"depends_on"`
-	}{component.Title, component.Prose, component.Parent, component.External, paths, dependsOn})
-	sum := sha256.Sum256(encoded)
-	return hex.EncodeToString(sum[:])
-}
-
-func execBatch(ctx context.Context, tx pgx.Tx, batch *pgx.Batch, label func(index int) string) error {
-	if batch.Len() == 0 {
-		return nil
-	}
-	results := tx.SendBatch(ctx, batch)
-	for index := range batch.Len() {
-		if _, err := results.Exec(); err != nil {
-			_ = results.Close()
-			return fmt.Errorf("%s: %w", label(index), err)
-		}
-	}
-	return results.Close()
-}
-
-func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error, flight *syncFlight, mapWrite *ciChecksMapWrite) (model.ArchitectureSource, error) {
+func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failure error, flight *syncFlight, mapWrite *ciChecksMapWrite, claim *readClaim) (model.ArchitectureSource, error) {
 	message := capFailureMessage(failure)
 	tx, err := i.store.Pool.Begin(ctx)
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("begin architecture failure record: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	locked, moved, err := lockSourceRow(ctx, tx, source)
+	if err := store.LockOwner(ctx, tx, store.ProjectOwner(source.Project)); err != nil {
+		return model.ArchitectureSource{}, fmt.Errorf("lock the project of an architecture failure record: %w", err)
+	}
+	locked, moved, err := lockSourceRow(ctx, tx, source, claim)
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
 	if moved {
 		return i.abortMoved(ctx, tx, source.ArchitectureSource)
 	}
-	if locked.superseded {
-		if i.afterFailureSuperseded != nil {
-			i.afterFailureSuperseded()
-		}
-		return model.ArchitectureSource{}, errSuperseded
+	if locked.fenced {
+		return model.ArchitectureSource{}, errFenced
 	}
 
+	var failedTree, failedKind, failedBuild *string
+	var refused *contentFailure
+	switch {
+	case errors.As(failure, &refused):
+		failedTree, failedKind, failedBuild = &refused.tree, &refused.kind, &i.build
+	case isAuthorityFailure(failure):
+		failedKind, failedBuild = new(failedAuthority), &i.build
+	}
+	args := []any{source.Project, source.ID, message, failedTree, failedKind, failedBuild, claim.marks, errorClass(failure)}
+	claim.retryMap = false
+	notesAnswered := answered(failure)
+	ended, args, err := claim.completionColumns(source, "$7", args, notesAnswered)
+	if err != nil {
+		return model.ArchitectureSource{}, err
+	}
 	updated, err := ScanSource(tx.QueryRow(ctx, `
 		update architecture_sources
-		set last_sync_at = now(), last_error = $3
+		set last_sync_at = now(), last_error = $3, last_error_class = $8,
+		    failed_tree_sha = $4, failed_tree_kind = $5, failed_tree_build = $6,
+		    failed_tree_at = case when $5::text is null then null else now() end,
+		    `+succeededAtColumn("$7", "coalesce(succeeded_at, '-infinity')")+`, `+ended+`
 		where project_key = $1 and id = $2
-		returning `+SourceColumns, source.Project, source.ID, message))
+		returning `+SourceColumns, args...))
 	if err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("record architecture sync failure: %w", err)
 	}
@@ -702,12 +587,8 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	changed := locked.lastError == nil || *locked.lastError != message
 	var event model.Event
 	if changed {
-		event, err = i.events.Append(ctx, tx, model.Event{
-			ProjectKey: &source.Project,
-			Type:       "architecture.sync_failed",
-			Actor:      SystemActor,
-			Payload:    map[string]any{"repo": source.Repo, "branch": source.Branch, "error": message},
-		})
+		event, err = i.events.Append(ctx, tx, model.ArchitectureSyncFailed.New(model.Event{ProjectKey: &source.Project}, SystemActor,
+			model.ArchitectureSyncFailedEventPayload{Repo: source.Repo, Branch: source.Branch, Error: message}))
 		if err != nil {
 			return model.ArchitectureSource{}, fmt.Errorf("append architecture.sync_failed: %w", err)
 		}
@@ -715,9 +596,11 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	if err := tx.Commit(ctx); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("commit architecture failure record: %w", err)
 	}
+	committed := i.events.CommitReturned()
+	claim.stored, claim.answered = true, notesAnswered
 	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 	if changed {
-		i.events.Publish(event)
+		i.events.PublishAt(committed, event)
 		flight.eventID = event.ID
 	}
 	return updated, nil
@@ -750,20 +633,78 @@ func capFailureMessage(failure error) string {
 	return fmt.Sprintf("%s\n… and %d more problems", strings.Join(lines[:kept], "\n"), len(lines)-kept)
 }
 
-func IsAccessFailure(err error) bool {
-	return errors.Is(err, githubapp.ErrNoAppKey) ||
-		errors.Is(err, githubapp.ErrNoInstallation) ||
-		errors.Is(err, githubapp.ErrNoContentsRead) ||
-		errors.Is(err, githubapp.ErrNoBranch)
+// AccessWords is the reason GitHub refused Dispatch a source, in the words of the sentinel that
+// names it, or "" for an error that is no access failure.
+func AccessWords(err error) string {
+	switch {
+	case errors.Is(err, githubapp.ErrNoAppKey):
+		return "the app has no private key configured"
+	case errors.Is(err, githubapp.ErrNoInstallation):
+		return "the GitHub App is not installed"
+	case errors.Is(err, githubapp.ErrNoContentsRead):
+		return "the installation lacks Contents: read"
+	case errors.Is(err, githubapp.ErrNoBranch):
+		return "the branch does not exist"
+	}
+	return ""
 }
 
-func snapshotFiles(files map[string][]byte) map[string]string {
-	stored := make(map[string]string, len(files))
-	for name, content := range files {
-		stored[name] = string(content)
-	}
-	return stored
+func IsAccessFailure(err error) bool {
+	return AccessWords(err) != ""
 }
+
+// errorClasses are the GitHub App errors a failed read records by name (last_error_class): the
+// errors IsAccessFailure and isAuthorityFailure find.
+var errorClasses = []struct {
+	name string
+	err  error
+}{
+	{"no_app_key", githubapp.ErrNoAppKey},
+	{"no_installation", githubapp.ErrNoInstallation},
+	{"installation_suspended", githubapp.ErrInstallationSuspended},
+	{"no_contents_read", githubapp.ErrNoContentsRead},
+	{"no_branch", githubapp.ErrNoBranch},
+	{"repository_unreadable", githubapp.ErrRepositoryUnreadable},
+}
+
+func errorClass(err error) *string {
+	for _, class := range errorClasses {
+		if errors.Is(err, class.err) {
+			return &class.name
+		}
+	}
+	return nil
+}
+
+func classError(name *string) error {
+	for _, class := range errorClasses {
+		if name != nil && *name == class.name {
+			return class.err
+		}
+	}
+	return nil
+}
+
+// storedFailure is the failure an answer stored on the source's row, for a person's sync that
+// answer covers: its message is last_error, and errors.Is finds the GitHub App error the row names
+// (last_error_class), as on the error of the read that stored it.
+type storedFailure struct {
+	message string
+	class   error
+}
+
+func (f *storedFailure) Error() string { return f.message }
+
+func (f *storedFailure) Unwrap() error { return f.class }
+
+// coveredAnswer is a stored answer that covers a person's mark (awaitAnswer): the source's row and
+// the failure the answer stored, nil for an answer that stored the notes.
+type coveredAnswer struct {
+	source model.ArchitectureSource
+	err    error
+}
+
+//carry:part components.go
 
 func ScanSource(row pgx.Row) (model.ArchitectureSource, error) {
 	return scanSource(row)

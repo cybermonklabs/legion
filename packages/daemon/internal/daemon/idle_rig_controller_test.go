@@ -194,9 +194,9 @@ func (r *idleWakeRig) awaitControllerRoleFree() {
 	lookup := notify.New(r.listener.url, "")
 	var last string
 	idleRigEventually(r.t, "the listener freeing the controller role's claim", func() bool {
-		holder, state, err := lookup.RoleHolder(context.Background(), r.controllerRole())
-		last = fmt.Sprintf("holder %q, state %q, error %v", holder, state, err)
-		return err == nil && holder == ""
+		holder, err := lookup.RoleHolder(context.Background(), r.controllerRole())
+		last = fmt.Sprintf("holder %q, state %q, error %v", holder.Session, holder.State, err)
+		return err == nil && holder.Session == ""
 	})
 	r.t.Logf("the controller role is free (%s)", last)
 }
@@ -447,15 +447,19 @@ func (c *idleRigController) given(summary string) int {
 }
 
 func (c *idleRigController) framesOf(summary string) int {
+	return len(c.eventsOf(summary))
+}
+
+func (c *idleRigController) eventsOf(summary string) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	n := 0
+	var events []string
 	for _, frame := range c.frames {
 		if frame.PayloadSummary == summary {
-			n++
+			events = append(events, frame.EventID)
 		}
 	}
-	return n
+	return events
 }
 
 func (c *idleRigController) summaries() string {

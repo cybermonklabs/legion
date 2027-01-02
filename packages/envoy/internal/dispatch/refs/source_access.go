@@ -1,10 +1,9 @@
 package refs
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -42,7 +41,7 @@ func boundOnce(bind func(any) string, argument []byte) func() string {
 	placeholder := ""
 	return func() string {
 		if placeholder == "" {
-			placeholder = bind(argument)
+			placeholder = bind(json.RawMessage(argument))
 		}
 		return placeholder
 	}
@@ -51,11 +50,7 @@ func boundOnce(bind func(any) string, argument []byte) func() string {
 func binder(args *[]any) func(any) string {
 	return func(value any) string {
 		*args = append(*args, value)
-		bound := len(*args)
-		if _, mode := (*args)[0].(pgx.QueryExecMode); mode {
-			bound--
-		}
-		return "$" + strconv.Itoa(bound)
+		return "$" + strconv.Itoa(len(*args))
 	}
 }
 
@@ -134,28 +129,33 @@ func resultSourceReadable(id string, _ bool, viewer func() string) string {
 func itemSourceReadable(kind ItemKind) sourceAccessRule {
 	tables, _ := kind.tables()
 	return func(id string, _ bool, viewer func() string) string {
-		owners, rule := itemAccess(kind, "source_item", viewer)
-		return `exists (select 1 from ` + tables.items + ` source_item` + owners + ` where source_item.id = ` + store.CastableUUID(id) + rule + ` offset 0)`
+		return `exists (select 1 from ` + tables.items + ` source_item where source_item.id = ` + store.CastableUUID(id) +
+			itemAccess(kind, "source_item", viewer) + ` offset 0)`
 	}
 }
 
 func itemBlockSourceReadable(kind ItemKind) sourceAccessRule {
 	tables, _ := kind.tables()
 	return func(id string, _ bool, viewer func() string) string {
-		owners, rule := itemAccess(kind, "source_item", viewer)
 		return `exists (select 1 from ` + tables.blocks + ` source_block
-			join ` + tables.items + ` source_item on source_item.id = source_block.` + tables.item + owners + `
-			where source_block.node_id = ` + id + rule + ` offset 0)`
+			join ` + tables.items + ` source_item on source_item.id = source_block.` + tables.item + `
+			where source_block.node_id = ` + id + itemAccess(kind, "source_item", viewer) + ` offset 0)`
 	}
 }
 
-func itemAccess(kind ItemKind, alias string, viewer func() string) (owners, rule string) {
-	if kind == ItemMessage {
-		return "", ` and ` + access.MessageClause(alias, viewer())
+func movedPostBlockSourceReadable(id string, byRefKey bool, viewer func() string) string {
+	return itemBlockSourceReadable(ItemComment)(commentBlockSpelling(id), byRefKey, viewer)
+}
+
+func itemAccess(kind ItemKind, alias string, viewer func() string) string {
+	if viewer == nil {
+		return ""
 	}
-	return ` left join issues owner_issue on owner_issue.key = ` + alias + `.issue_key
-			left join artifacts owner_document on owner_document.id = ` + alias + `.artifact_id`,
-		` and ` + access.OwnedRowClause(`coalesce(owner_issue.project_key, owner_document.project_key)`, `owner_document.session_id`, viewer())
+	owned := access.ItemClause(alias, viewer())
+	if kind == ItemComment {
+		owned = access.CommentClause(alias, owned, viewer())
+	}
+	return ` and ` + owned
 }
 
 func documentAccess(alias string, viewer func() string) string {
@@ -169,6 +169,9 @@ func storeSourceReadable(kind string) sourceAccessRule {
 	return func(id string, _ bool, viewer func() string) string {
 		return `exists (select 1 from graph_nodes source_node
 			where source_node.kind = '` + StoredKindOf(kind) + `' and source_node.id = ` + id + `
-			and ` + access.StoreNodeClause("source_node.project_key", "source_node.parties", viewer()) + ` offset 0)`
+			and ` + access.StoreNodeClause("source_node", viewer()) + `
+			and (source_node.project_key is not null or coalesce(cardinality(source_node.parties), 0) > 0
+				or not exists (` + CurrentFarEndSQL(`source_node.kind`, `source_node.id`, graphstore.TuplePartOf) + `)
+				or ` + access.EveryProjectClause(viewer()) + `) offset 0)`
 	}
 }

@@ -3,7 +3,7 @@ package census
 import (
 	"strings"
 
-	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/commitid"
 )
 
 // GateSourceLive and GateSourceOutput are a CensusGate's two sources: its own census through Start,
@@ -110,9 +110,9 @@ func GateInputRefusal(fields GateFields, apply bool) *InputRefusal {
 }
 
 // ProvenanceRefusal is the one rule for a census's provenance, which the census command and a
-// CensusGate both apply: runId is decimal text, attempt positive decimal text and commit a full
-// 40-character lowercase hexadecimal commit. It names the first field that breaks it; where required
-// is false an empty field passes.
+// CensusGate both apply: runId is decimal text, attempt positive decimal text and commit a whole
+// lowercase commit id. It names the first field that breaks it; where required is false an empty
+// field passes.
 func ProvenanceRefusal(provenance Provenance, required bool) *InputRefusal {
 	for _, field := range []struct {
 		name, value, message string
@@ -120,7 +120,7 @@ func ProvenanceRefusal(provenance Provenance, required bool) *InputRefusal {
 	}{
 		{"runId", provenance.RunID, "runId must be decimal text", decimal},
 		{"attempt", provenance.Attempt, "attempt must be positive decimal text", positiveDecimal},
-		{"commit", provenance.Commit, "commit must be a full 40-character lowercase hexadecimal commit", fullCommit},
+		{"commit", provenance.Commit, "commit must be a whole commit id: " + commitid.Words, commitid.Valid},
 	} {
 		if field.value == "" && !required {
 			continue
@@ -136,28 +136,12 @@ func positiveDecimal(value string) bool {
 	return decimal(value) && strings.TrimLeft(value, "0") != ""
 }
 
-func fullCommit(value string) bool {
-	if len(value) != 40 {
-		return false
-	}
-	for index := range len(value) {
-		if (value[index] < '0' || value[index] > '9') && (value[index] < 'a' || value[index] > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 // JudgeOutput is a CensusGate's judgement of source=output: output is the envelope `envoy-infra census
 // read` printed and provenance is this run's. It decodes the envelope, requires the provenance the
 // envelope carries to be this run's and judges its result as JudgeResult does, so it answers nil only
 // for this run's reading that passes for dropKinds and dropUsers, and otherwise the reason the gate
 // refuses it.
 func JudgeOutput(output string, provenance Provenance, dropKinds, dropUsers []string) *Reason {
-	return judgeOutput(output, provenance, dropKinds, dropUsers, natsversion.CurrentHubRule())
-}
-
-func judgeOutput(output string, provenance Provenance, dropKinds, dropUsers []string, rule natsversion.HubRule) *Reason {
 	refuse := func(message string) *Reason { return &Reason{Code: ReasonCensusOutput, Message: message} }
 	if output == "" {
 		return refuse("censusOutput is required for source=output")
@@ -173,19 +157,19 @@ func judgeOutput(output string, provenance Provenance, dropKinds, dropUsers []st
 			return refuse("censusOutput " + field.name + " does not match this update")
 		}
 	}
-	return judgeResult(result, dropKinds, dropUsers, rule)
+	return JudgeResult(result, dropKinds, dropUsers)
 }
 
+// JudgeResult is a CensusGate's judgement of a census's result: nil only for a reading that passes for
+// dropKinds and dropUsers. It takes a reading from any hub build: fix-closed-client-teardown repairs a
+// fault that hides a program that was ended and still writes, and only a hold ends programs, so only a
+// census in a hold asks for a build that carries it (Start).
 func JudgeResult(result Result, dropKinds, dropUsers []string) *Reason {
-	return judgeResult(result, dropKinds, dropUsers, natsversion.CurrentHubRule())
-}
-
-func judgeResult(result Result, dropKinds, dropUsers []string, rule natsversion.HubRule) *Reason {
 	if err := result.Validate(); err != nil {
 		return &Reason{Code: ReasonCensusOutput, Message: "census returned an invalid result: " + err.Error()}
 	}
 	if result.NoReading != nil {
 		return result.NoReading
 	}
-	return evaluate(*result.Reading, dropKinds, dropUsers, rule)
+	return evaluate(*result.Reading, dropKinds, dropUsers, nil)
 }

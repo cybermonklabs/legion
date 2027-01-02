@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
@@ -27,7 +28,7 @@ const optionalBucketMissingLine = "listener KV bucket is missing; the listener s
 
 const missingBucketLine = "listener KV bucket is missing"
 
-const missingBucketRepair = "make it with `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, by the runbook at packages/envoy/infra/README.md#envoy-infra-buckets"
+const missingBucketRepair = "make it with `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover"
 
 const (
 	bucketWaitInterval       = 2 * time.Second
@@ -124,7 +125,7 @@ type bucketsMissingError struct {
 }
 
 func (e *bucketsMissingError) Error() string {
-	return fmt.Sprintf("%s %s: no listener creates a bucket it copies; %s",
+	return fmt.Sprintf("%s %s: %s",
 		map[bool]string{true: "bucket", false: "buckets"}[len(e.buckets) == 1], strings.Join(e.buckets, ", "), missingBucketRepair)
 }
 
@@ -180,6 +181,7 @@ func readBuckets(ctx context.Context, js nats.JetStreamContext, buckets []string
 			_, errs[i] = bus.ProbeCopiedBucket(readCtx, js, bucket, func() (*nats.StreamInfo, error) {
 				return js.StreamInfo("KV_"+bucket, nats.Context(readCtx))
 			})
+			eventline.APIError("readBuckets", "STREAM.INFO", errs[i])
 		})
 	}
 	wg.Wait()
@@ -221,7 +223,7 @@ func (m *missingBuckets) report(logger *logging.Logger) {
 	for _, bucket := range m.required() {
 		logger.Error(missingBucketLine,
 			slog.String("bucket", bucket),
-			slog.String("action", missingBucketRepair+"; no listener creates a bucket it copies"))
+			slog.String("action", missingBucketRepair))
 	}
 	if m == nil {
 		return
@@ -233,19 +235,19 @@ func (m *missingBuckets) report(logger *logging.Logger) {
 	if warn {
 		logger.Warn(optionalBucketMissingLine,
 			slog.String("bucket", optionalCopiedBucket),
-			slog.String("action", missingBucketRepair+"; no listener creates a bucket it copies"))
+			slog.String("action", missingBucketRepair))
 	}
 }
 
-func awaitCopiedBuckets(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, buckets []string, missing *missingBuckets) error {
+func awaitCopiedBuckets(ctx context.Context, logger *logging.Logger, js func() nats.JetStreamContext, buckets []string, missing *missingBuckets) error {
 	return awaitCopiedBucketsOn(ctx, logger, js, buckets, missing, clock.Real())
 }
 
-func awaitCopiedBucketsOn(ctx context.Context, logger *logging.Logger, js nats.JetStreamContext, buckets []string, missing *missingBuckets, clk clock.Clock) error {
+func awaitCopiedBucketsOn(ctx context.Context, logger *logging.Logger, js func() nats.JetStreamContext, buckets []string, missing *missingBuckets, clk clock.Clock) error {
 	buckets = slices.DeleteFunc(slices.Clone(buckets), func(bucket string) bool { return bucket == optionalCopiedBucket })
 	var logged time.Time
 	for {
-		reads := readBuckets(ctx, js, buckets)
+		reads := readBuckets(ctx, js(), buckets)
 		if err := ctx.Err(); err != nil {
 			return err
 		}

@@ -944,7 +944,7 @@ func TestOldAndNewIntrospectionAnswersRollOutInEitherOrder(t *testing.T) {
 		r := newDeadlineRig(t)
 		caller := newSigner(t)
 		const token = "a-token-the-new-broker-answers"
-		answer := answerFor(caller.jkt, 8)
+		answer := answerFor(caller.jkt, int64(oauthwire.MaxValidFor/time.Second))
 		r.broker.Says(token, answer)
 		if _, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
 			t.Fatalf("Verify of the new broker's answer: %v", err)
@@ -991,6 +991,39 @@ func TestOldAndNewIntrospectionAnswersRollOutInEitherOrder(t *testing.T) {
 			}
 		}
 	})
+	for _, row := range []struct {
+		name     string
+		validity int64
+		rollback bool
+	}{
+		{"old8-new-reader", 8, false},
+		{"new6-new-reader", 6, false},
+		{"broker-rollback-to8", 6, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newDeadlineRig(t)
+			caller := newSigner(t)
+			const token = "a-token-during-the-six-second-rollout"
+			answer := answerFor(caller.jkt, row.validity)
+			r.broker.Says(token, answer)
+			if _, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
+				t.Fatalf("initial admission with valid_for %d: %v", row.validity, err)
+			}
+			if row.rollback {
+				r.broker.Says(token, answerFor(caller.jkt, 8))
+			}
+			for cycle := range 2 {
+				r.mono.advance(6*time.Second - time.Nanosecond)
+				if _, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil || r.broker.Count() != int64(cycle+1) {
+					t.Fatalf("cached admission just before six seconds = %v after %d introspections, want %d", err, r.broker.Count(), cycle+1)
+				}
+				r.mono.advance(time.Nanosecond)
+				if _, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil || r.broker.Count() != int64(cycle+2) {
+					t.Fatalf("admission at six seconds = %v after %d introspections, want a fresh introspection (%d)", err, r.broker.Count(), cycle+2)
+				}
+			}
+		})
+	}
 }
 
 func assertFlightExpiredCacheHitIntrospects(t *testing.T, r *deadlineRig) {

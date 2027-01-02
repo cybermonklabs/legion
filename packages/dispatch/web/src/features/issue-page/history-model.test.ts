@@ -1,7 +1,4 @@
 import { describe, expect, spyOn, test } from "bun:test";
-
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import type {
   Actor,
   Artifact,
@@ -11,8 +8,10 @@ import type {
   IssueSteps,
   MessageRead,
   StepRecord,
-} from "../../api/types";
-import { dayLabel } from "../activity/activity-model";
+} from "@legion/contracts";
+import { commentDeliveryFields, movedThreads } from "../../__tests__/comment-fixture";
+import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { buildActivityItems, dayLabel } from "../activity/activity-model";
 import { keptForRoleWait, queuedWait } from "../conversation/delivery";
 import { buildIssuePath } from "../refs/page-routes";
 import { parseNodeReference, referenceHref } from "../refs/routes";
@@ -141,58 +140,243 @@ function threadsIn(entries: readonly HistoryEntry[]): { replies: string[]; root:
   );
 }
 
-test("the history leaves out every event of a row the outline draws, and a document's versions", () => {
+const QUESTION = { id: "q1", kind: "question", question: "Ship it?" } as const;
+
+const APPROVAL = { id: "a1", kind: "approval", question: "Approve spec.md (version 2)?" } as const;
+
+const CHECK_STATE = {
+  check: "k1",
+  checks: ["k1"],
+  ci_case: "",
+  head: "a".repeat(40),
+  pull_requests: [70],
+  reason: "fail",
+  repo: "acme/widgets",
+  state: "no",
+};
+
+const FORMER_OUTLINE_KINDS: readonly (readonly [string, Readonly<Record<string, unknown>>])[] = [
+  ["ask.anchor_refreshed", { ...QUESTION, anchor: { orphaned: false } }],
+  ["ask.answered", QUESTION],
+  ["ask.asked_of", { ...QUESTION, asked_of: "bob" }],
+  ["ask.edited", QUESTION],
+  ["ask.follower_added", { ask_id: QUESTION.id, by: AGENT, session_id: "reviewer" }],
+  ["ask.follower_removed", { ask_id: QUESTION.id, by: AGENT, session_id: "reviewer" }],
+  ["ask.handed_back", QUESTION],
+  ["ask.opened", QUESTION],
+  [
+    "ask.resolved",
+    { ...QUESTION, resolution: { actor: PERSON, kind: "resolved", reason: "" }, state: "resolved" },
+  ],
+  ["check.state_changed", CHECK_STATE],
+  ["child.added", { child_key: "CORE-2" }],
+  ["child.status", { child_key: "CORE-2", from: "todo", to: "done" }],
+  ["comment.anchor_refreshed", { anchor: { orphaned: false }, artifact_name: "spec.md", id: "c1" }],
+  [
+    "comment.delivery",
+    {
+      attempt: 1,
+      comment_id: "c1",
+      delivery: "btw",
+      duplicate: false,
+      reply_id: null,
+      session_id: "tester-7",
+      state: "sent",
+      target: "session:tester-7",
+    },
+  ],
+  ["comment.reopened", { artifact_name: "spec.md", id: "c1" }],
+  ["comment.resolved", { artifact_name: "spec.md", id: "c1" }],
+  ["decision.kept", {}],
+  [
+    "message.delivery",
+    {
+      attempt: 1,
+      delivery: "steer",
+      message_id: "m1",
+      session_id: "tester-7",
+      state: "sent",
+      target: "session:tester-7",
+      title: "",
+    },
+  ],
+  ["result.recorded", { check_block_id: "c-units" }],
+  ["result.retracted", { check_block_id: "c-units" }],
+  ["suggestion.accepted", { artifact_name: "spec.md" }],
+  ["suggestion.rejected", { artifact_name: "spec.md" }],
+  ["thread.follower_added", { by: REVIEWER, comment_id: "c1", session_id: "reviewer" }],
+  ["thread.follower_removed", { by: REVIEWER, comment_id: "c1", session_id: "reviewer" }],
+];
+
+const DRAWN_IN_THE_CONVERSATION: readonly string[] = ["ask.answered", "ask.opened"];
+
+function minute(index: number): string {
+  return new Date(Date.UTC(2026, 10, 15, 9, index)).toISOString();
+}
+
+interface ListedLine {
+  readonly at: string;
+  readonly person: Actor;
+  readonly words: unknown;
+}
+
+function activityLines(events: readonly DispatchEvent[]): Map<number, ListedLine> {
+  return new Map(
+    buildActivityItems({ events: [...events], lastReadSeq: 0, today: "2026-11-15" }).flatMap(
+      (item) =>
+        item.kind === "event"
+          ? [[item.event.id, { at: item.at, person: item.author, words: item.description }]]
+          : []
+    )
+  );
+}
+
+function listedIn(lines: ReadonlyMap<number, ListedLine>, id: number): ListedLine {
+  const line = lines.get(id);
+  if (line === undefined) throw new Error(`Activity lists no line for event ${id}`);
+  return line;
+}
+
+function historyLines(
+  events: readonly DispatchEvent[],
+  input: Partial<HistoryInput> = {}
+): Map<number, ListedLine> {
+  return new Map(
+    flat(
+      buildHistory({
+        artifacts: [],
+        asks: [{ id: QUESTION.id, kind: "question" }],
+        blocks: new Map(),
+        comments: [
+          comment("c1", minute(0), PERSON),
+          ...movedThreads([{ message: message("m1", minute(0), PERSON), replies: [] }]),
+        ],
+        events,
+        ...NO_RUNS_READ,
+        lastReadSeq: 0,
+        today: "2026-11-15",
+        ...input,
+      })
+    ).flatMap((entry) =>
+      entry.kind === "event"
+        ? [[entry.event.id, { at: entry.at, person: entry.author, words: entry.description }]]
+        : []
+    )
+  );
+}
+
+test("each of the 24 kinds the outline once drew is a line of the history as Activity lists it, but a question's asking and answer", () => {
+  seq = 0;
+  expect(FORMER_OUTLINE_KINDS).toHaveLength(24);
+  const events = FORMER_OUTLINE_KINDS.map(([type, payload], index) =>
+    event(type, minute(index + 1), payload, index % 2 === 0 ? AGENT : PERSON)
+  );
+  const activity = activityLines(events);
+  const history = historyLines(events);
+
+  const table = FORMER_OUTLINE_KINDS.map(([type], index) => [
+    type,
+    history.get(events[index]?.id ?? -1) ?? "not listed",
+  ]);
+  expect(table).toEqual(
+    FORMER_OUTLINE_KINDS.map(([type], index) => {
+      const drawn = events[index];
+      if (drawn === undefined) throw new Error(`no event of ${type}`);
+      const line = listedIn(activity, drawn.id);
+      expect(line.person, `Activity draws ${type} with another person`).toEqual(drawn.actor);
+      return [type, DRAWN_IN_THE_CONVERSATION.includes(type) ? "not listed" : line];
+    })
+  );
+  expect(
+    [...history.keys()],
+    "the history lists its lines in another order than Activity's, newest first"
+  ).toEqual([...activity.keys()].filter((id) => history.has(id)));
+});
+
+test("an approval request's asking and answer are lines of the history, as the conversation draws no row for it", () => {
+  seq = 0;
+  const events = [
+    event("ask.opened", minute(1), APPROVAL),
+    event("ask.answered", minute(2), APPROVAL, PERSON),
+  ];
+  const activity = activityLines(events);
+
+  expect(activity.size).toBe(2);
+  expect([...historyLines(events, { asks: [{ id: APPROVAL.id, kind: "approval" }] })]).toEqual([
+    ...activity,
+  ]);
+});
+
+test("an answer a later answer replaced is a line of the history, and only the question's current answer is left to the conversation", () => {
+  seq = 0;
+  const events = [
+    event("ask.opened", minute(1), QUESTION),
+    event("ask.answered", minute(2), QUESTION, PERSON),
+    event(
+      "ask.answered",
+      minute(3),
+      { ...QUESTION, previous_answer: { selected: ["Ship"], text: "" } },
+      { id: "bob", kind: "user" }
+    ),
+  ];
+  const activity = activityLines(events);
+  const [, first] = events;
+  if (first === undefined) throw new Error("the first answer was not seeded");
+
+  expect([...historyLines(events)]).toEqual([[first.id, listedIn(activity, first.id)]]);
+});
+
+test("a document's saved version and a person's edit of it are lines, an upload is one entry and a handoff is no line", () => {
   seq = 0;
   const spec = file("spec", "doc", "spec.md");
+  const shot = file("shot", "image", "shot.png");
   const events = [
-    event("issue.updated", "2026-11-15T09:00:00Z", { status: "in_progress" }),
-    event("issue.claimed", "2026-11-15T09:01:00Z", {}),
-    event("ask.opened", "2026-11-15T09:02:00Z", {}),
-    event("ask.answered", "2026-11-15T09:03:00Z", {}),
-    event("ask.resolved", "2026-11-15T09:04:00Z", {}),
-    event("comment.created", "2026-11-15T09:05:00Z", { id: "c1" }, PERSON),
-    event("comment.resolved", "2026-11-15T09:06:00Z", { id: "c1" }, PERSON),
-    event("result.recorded", "2026-11-15T09:07:00Z", {}),
-    event("child.status", "2026-11-15T09:08:00Z", {}),
-    event("artifact.version", "2026-11-15T09:09:00Z", {
+    event("artifact.version", minute(1), {
       artifact_id: spec.id,
       name: spec.name,
       version: { number: 2 },
     }),
-    event("issue.closed", "2026-11-15T09:10:00Z", {}),
+    event(
+      "artifact.human_edited",
+      minute(2),
+      { artifact_id: spec.id, from_version: 2, name: spec.name, to_version: 3 },
+      PERSON
+    ),
+    event("artifact.created", minute(3), { artifact: shot }, PERSON),
+    event("handoff.recorded", minute(4), { handoff_id: "h1", phase: "implement", version: 1 }),
   ];
-  const kept = flat(
-    buildHistory({
-      artifacts: [spec],
-      asks: [],
-      blocks: new Map(),
-      comments: [comment("c1", "2026-11-15T09:05:00Z", PERSON)],
-      events,
-      ...NO_RUNS_READ,
-      lastReadSeq: 0,
-      messages: [],
-      today: "2026-11-15",
-    })
-  ).flatMap((entry) => (entry.kind === "event" ? [entry.event.type] : []));
+  const [saved, edited, uploaded] = events;
+  if (saved === undefined || edited === undefined || uploaded === undefined) {
+    throw new Error("the document's events were not seeded");
+  }
+  const activity = activityLines(events);
+  const days = buildHistory({
+    artifacts: [spec, shot],
+    asks: [],
+    blocks: new Map(),
+    comments: [],
+    events,
+    ...NO_RUNS_READ,
+    lastReadSeq: 0,
+    today: "2026-11-15",
+  });
 
-  expect(kept).toEqual(["issue.closed", "issue.claimed", "issue.updated"]);
+  expect([...historyLines(events, { artifacts: [spec, shot], comments: [] })]).toEqual(
+    [edited, saved].map((one) => [one.id, listedIn(activity, one.id)])
+  );
+  expect(
+    flat(days).flatMap((entry) =>
+      entry.kind === "uploads" ? entry.files.map((one) => one.id) : []
+    ),
+    "the upload is not one entry of its own"
+  ).toEqual([uploaded.id]);
 });
 
-test("the history leaves out a check's state at a head, as it leaves out the check's results", () => {
+test("the history draws no line for a row that stands for an event its reader may not see", () => {
   seq = 0;
   const events = [
     event("issue.claimed", "2026-11-15T09:00:00Z", {}),
-    event("check.state_changed", "2026-11-15T09:01:00Z", {
-      check: "k1",
-      checks: ["k1"],
-      ci_case: "",
-      head: "a".repeat(40),
-      pull_requests: [70],
-      reason: "fail",
-      repo: "acme/widgets",
-      state: "no",
-    }),
-    event("result.recorded", "2026-11-15T09:02:00Z", {}),
+    event("event.withheld", "2026-11-15T09:01:00Z", {}),
   ];
   const kept = flat(
     buildHistory({
@@ -203,7 +387,6 @@ test("the history leaves out a check's state at a head, as it leaves out the che
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.event.type] : []));
@@ -211,64 +394,27 @@ test("the history leaves out a check's state at a head, as it leaves out the che
   expect(kept).toEqual(["issue.claimed"]);
 });
 
-test("the history keeps the events of an approval request, which the outline draws no row for", () => {
+test("every follower an ask or a thread gains or loses is a line, whoever began the thread", () => {
   seq = 0;
+  const among = comment("among", minute(0), AGENT);
+  const mine = comment("mine", minute(0), PERSON);
   const events = [
-    event("ask.opened", "2026-11-15T09:00:00Z", { id: "q1", kind: "question" }),
-    event("ask.handed_back", "2026-11-15T09:01:00Z", { id: "q1", kind: "question" }),
-    event("ask.opened", "2026-11-15T09:02:00Z", { id: "a1", kind: "approval" }),
-    event("ask.handed_back", "2026-11-15T09:03:00Z", { id: "a1", kind: "approval" }),
+    event("ask.follower_added", minute(1), { ask_id: APPROVAL.id, by: AGENT, session_id: "r" }),
+    event("ask.follower_added", minute(2), { ask_id: QUESTION.id, by: AGENT, session_id: "r" }),
+    event("ask.follower_removed", minute(3), { ask_id: "unheld", by: AGENT, session_id: "r" }),
+    event("thread.follower_added", minute(4), { by: AGENT, comment_id: "among", session_id: "r" }),
+    event("thread.follower_removed", minute(5), { by: AGENT, comment_id: "mine", session_id: "r" }),
   ];
-  const kept = flat(
-    buildHistory({
-      artifacts: [],
-      asks: [],
-      blocks: new Map(),
-      comments: [],
-      events,
-      ...NO_RUNS_READ,
-      lastReadSeq: 0,
-      messages: [],
-      today: "2026-11-15",
-    })
-  ).flatMap((entry) => (entry.kind === "event" ? [entry.event.seq] : []));
 
-  expect(kept).toEqual([4, 3]);
-});
-
-test("the history keeps an approval request's followers added and removed", () => {
-  seq = 0;
-  const follower = (type: string, at: string, askId: string) =>
-    event(type, at, { ask_id: askId, by: AGENT, session_id: "reviewer" });
-  const events = [
-    event("ask.opened", "2026-11-15T09:00:00Z", { id: "a1", kind: "approval" }),
-    follower("ask.follower_added", "2026-11-15T09:01:00Z", "a1"),
-    follower("ask.follower_added", "2026-11-15T09:02:00Z", "q1"),
-    follower("ask.follower_added", "2026-11-15T09:03:00Z", "unheld"),
-    follower("ask.follower_removed", "2026-11-15T09:04:00Z", "a1"),
-  ];
-  const kept = flat(
-    buildHistory({
-      artifacts: [],
+  expect([
+    ...historyLines(events, {
       asks: [
-        { id: "a1", kind: "approval" },
-        { id: "q1", kind: "question" },
+        { id: APPROVAL.id, kind: "approval" },
+        { id: QUESTION.id, kind: "question" },
       ],
-      blocks: new Map(),
-      comments: [],
-      events,
-      ...NO_RUNS_READ,
-      lastReadSeq: 0,
-      messages: [],
-      today: "2026-11-15",
-    })
-  ).flatMap((entry) => (entry.kind === "event" ? [[entry.event.seq, entry.event.type]] : []));
-
-  expect(kept, "the approval request's followers are not lines of the history").toEqual([
-    [5, "ask.follower_removed"],
-    [2, "ask.follower_added"],
-    [1, "ask.opened"],
-  ]);
+      comments: [among, mine],
+    }).keys(),
+  ]).toEqual(events.map((one) => one.id).reverse());
 });
 
 test("one author's uploads within a minute are one entry that opens each file", () => {
@@ -293,7 +439,6 @@ test("one author's uploads within a minute are one entry that opens each file", 
         events,
         ...NO_RUNS_READ,
         lastReadSeq: 0,
-        messages: [],
         today: "2026-11-15",
       })
     );
@@ -330,7 +475,6 @@ function uploadRuns(events: readonly DispatchEvent[]): { files: number[]; id: st
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) =>
@@ -435,11 +579,10 @@ test("a thread agents wrote among themselves is one entry with its replies, unti
         artifacts: [],
         asks,
         blocks: new Map(),
-        comments,
+        comments: [...comments, ...movedThreads([daemon])],
         events: [],
         ...NO_RUNS_READ,
         lastReadSeq: 0,
-        messages: [daemon],
         today: "2026-11-15",
       })
     ).flatMap((entry) =>
@@ -482,7 +625,7 @@ test("a thread the Legion daemon began is one entry, and stays one when a person
   );
 });
 
-test("an agent's note, a thread between agents and an agents' comment thread tied to text are no entry", () => {
+test("carried agent-only threads join history, while threads tied to text stay in the margin", () => {
   seq = 0;
   const note = message("note", "2026-11-15T09:00:00Z", AGENT);
   const between = message("asked", "2026-11-15T09:01:00Z", AGENT, {
@@ -510,10 +653,14 @@ test("an agent's note, a thread between agents and an agents' comment thread tie
         )
       )
     )
-  ).toEqual([{ replies: [], root: "post" }]);
+  ).toEqual([
+    { replies: [], root: "post" },
+    { replies: ["answered"], root: "asked" },
+    { replies: [], root: "note" },
+  ]);
 });
 
-test("no event that creates, edits, deletes or answers a post is a line, whichever thread it is of", () => {
+test("no event that creates, edits, deletes, answers, takes or withdraws a post is a line, whichever thread it is of", () => {
   seq = 0;
   const daemon = message("daemon", "2026-11-15T09:00:00Z", DAEMON);
   const daemonReply = message("daemon-reply", "2026-11-15T09:01:00Z", PERSON, {
@@ -524,16 +671,19 @@ test("no event that creates, edits, deletes or answers a post is a line, whichev
   const mine = comment("mine", "2026-11-15T09:04:00Z", PERSON);
   const at = "2026-11-15T09:10:00Z";
   const events = [
-    ...["post", "mine"].flatMap((id) =>
-      ["comment.created", "comment.edited", "comment.deleted", "comment.answered"].map((type) =>
+    ...["post", "mine"].flatMap((id) => [
+      ...["comment.created", "comment.edited", "comment.deleted", "comment.answered"].map((type) =>
         event(type, at, { id })
-      )
-    ),
+      ),
+      event("comment.accepted", at, { comment_id: id }),
+      event("comment.withdrawn", at, { comment_id: id }),
+    ]),
     ...["daemon", "daemon-reply", "note"].flatMap((id) => [
       ...["message.created", "message.edited", "message.deleted", "message.answered"].map((type) =>
         event(type, at, { id })
       ),
       event("message.accepted", at, { message_id: id }),
+      event("message.withdrawn", at, { message_id: id }),
     ]),
     event("issue.closed", at, {}),
   ];
@@ -552,7 +702,7 @@ test("no event that creates, edits, deletes or answers a post is a line, whichev
   expect(lines).toEqual(["issue.closed"]);
 });
 
-test("a delivery of a message is a line in a thread the daemon began, and none of an agent's note", () => {
+test("a delivery of a message is a line, whether a thread the daemon began or an agent's note", () => {
   seq = 0;
   const daemon = message("daemon", "2026-11-15T09:00:00Z", DAEMON);
   const note = message("note", "2026-11-15T09:01:00Z", AGENT);
@@ -576,10 +726,15 @@ test("a delivery of a message is a line in a thread the daemon began, and none o
     )
   ).flatMap((entry) =>
     entry.kind === "event" && entry.event.type === "message.delivery"
-      ? [entry.event.payload.message_id]
+      ? [{ id: entry.event.payload.message_id, line: entry.description }]
       : []
   );
-  expect(lines).toEqual(["daemon"]);
+  expect(lines).toEqual(
+    ["note", "daemon"].map((id) => ({
+      id,
+      line: ["sent a message to ", { sessionId: "tester-7", storedTitle: undefined }],
+    }))
+  );
 });
 
 function november(day: number, hour: number, minute = 0): string {
@@ -601,7 +756,6 @@ test("each day is headed, newest first, and the read mark falls between read and
     events,
     ...NO_RUNS_READ,
     lastReadSeq: 2,
-    messages: [],
     today: "2026-11-15",
   });
 
@@ -633,7 +787,6 @@ test("the read mark falls inside a day where that day holds read and unread entr
     events,
     ...NO_RUNS_READ,
     lastReadSeq: 1,
-    messages: [],
     today: "2026-11-15",
   });
   expect(days[0]?.entries.map((entry) => entry.kind)).toEqual(["event", "unread", "event"]);
@@ -655,7 +808,6 @@ test("a thread that began before the oldest event read so far waits for its page
         ...NO_RUNS_READ,
         lastReadSeq: 0,
         ...(loadedFrom === undefined ? {} : { loadedFrom }),
-        messages: [],
         today: "2026-11-15",
       })
     ).flatMap((entry) => (entry.kind === "thread" ? [entry.root.id] : []));
@@ -679,11 +831,10 @@ function daysOf(
     artifacts: [],
     asks: [],
     blocks: new Map(),
-    comments,
+    comments: [...comments, ...movedThreads(messages)],
     events,
     ...NO_RUNS_READ,
     lastReadSeq,
-    messages,
     today: "2026-11-15",
   });
 }
@@ -710,7 +861,6 @@ test("the history is drawn 20 entries at a time, a thread and a run of uploads o
     events,
     ...NO_RUNS_READ,
     lastReadSeq: 32,
-    messages: [],
     today: "2026-11-15",
     unreadFrom: "2026-11-15T11:50:00Z",
   });
@@ -798,7 +948,7 @@ test("a turn carries when its author edited it, and its deletion", () => {
   });
 });
 
-test("a delivery and a resolution of an agents' thread are lines of the history", () => {
+test("a delivery and a resolution are lines of the history, whoever began the thread", () => {
   seq = 0;
   const among = comment("among", "2026-11-15T09:00:00Z", AGENT);
   const mine = comment("mine", "2026-11-15T09:00:00Z", PERSON);
@@ -818,40 +968,15 @@ test("a delivery and a resolution of an agents' thread are lines of the history"
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.event.type] : []));
-  expect(lines).toEqual(["comment.resolved", "comment.delivery"]);
-});
-
-test("a follow and a leave of an agents' thread are lines of the history", () => {
-  seq = 0;
-  const among = comment("among", "2026-11-15T09:00:00Z", AGENT);
-  const mine = comment("mine", "2026-11-15T09:00:00Z", PERSON);
-  const follower = (type: string, at: string, commentId: string) =>
-    event(type, at, { by: REVIEWER, comment_id: commentId, session_id: "reviewer" }, REVIEWER);
-  const events = [
-    event("comment.created", "2026-11-15T09:00:00Z", { id: "among" }),
-    follower("thread.follower_added", "2026-11-15T09:01:00Z", "among"),
-    follower("thread.follower_removed", "2026-11-15T09:02:00Z", "among"),
-    follower("thread.follower_added", "2026-11-15T09:03:00Z", "mine"),
-    follower("thread.follower_removed", "2026-11-15T09:04:00Z", "mine"),
-  ];
-  const lines = flat(
-    buildHistory({
-      artifacts: [],
-      asks: [],
-      blocks: new Map(),
-      comments: [among, mine],
-      events,
-      ...NO_RUNS_READ,
-      lastReadSeq: 0,
-      messages: [],
-      today: "2026-11-15",
-    })
-  ).flatMap((entry) => (entry.kind === "event" ? [entry.event.type] : []));
-  expect(lines).toEqual(["thread.follower_removed", "thread.follower_added"]);
+  expect(lines).toEqual([
+    "comment.resolved",
+    "comment.delivery",
+    "comment.resolved",
+    "comment.delivery",
+  ]);
 });
 
 test("a delivery of an agents' thread names its agent, never its address", () => {
@@ -882,13 +1007,12 @@ test("a delivery of an agents' thread names its agent, never its address", () =>
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.description] : []));
   expect(lines).toEqual([
-    ["delivered a comment mention to ", { sessionId: "tester-7", storedTitle: undefined }],
-    ["delivered a comment mention to ", { sessionId: "reviewer", storedTitle: undefined }],
+    ["sent a comment mention to ", { sessionId: "tester-7", storedTitle: undefined }],
+    ["sent a comment mention to ", { sessionId: "reviewer", storedTitle: undefined }],
   ]);
 });
 
@@ -928,7 +1052,7 @@ test("a delivery kept for a role names the role by its address, never an agent",
     (entry) => (entry.kind === "event" ? [entry.description] : [])
   );
   expect(lines).toEqual([
-    ["could not deliver a comment mention to ", CONTROL_LABELS.unnamed_recipient],
+    ["could not deliver a comment mention to ", role],
     [
       "queued a comment mention for ",
       { sessionId: "reviewer", storedTitle: undefined },
@@ -962,7 +1086,6 @@ test("an approval request's line keeps its question as one part the renderer dra
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.description] : []));
@@ -1024,7 +1147,6 @@ function blockLines(
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => {
@@ -1223,7 +1345,6 @@ test("a thread is new where it began at or after the first unread event", () => 
         events,
         ...NO_RUNS_READ,
         lastReadSeq: 1,
-        messages: [],
         today: "2026-11-15",
         ...(unreadFrom === undefined ? {} : { unreadFrom }),
       })
@@ -1292,7 +1413,6 @@ function timelineDays(input: {
     issueCreatedAt: ISSUE_MADE,
     lastReadSeq: 0,
     ...(input.loadedFrom === undefined ? {} : { loadedFrom: input.loadedFrom }),
-    messages: [],
     runs: input.runs,
     today: "2026-11-15",
   });

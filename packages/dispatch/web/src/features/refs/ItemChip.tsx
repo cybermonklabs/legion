@@ -1,10 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import { StatusDot } from "../../components/list/status";
+import { StatusMark } from "../../components/list/status";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, surfaceMutedBg, textSecondaryOnSurface } from "../../theme/shell-classes";
-import { issueSummaryQuery } from "./reference-target";
+import { issueSummaryQuery } from "./reference-queries";
 
 export function ItemChip({
   hover,
@@ -16,7 +16,7 @@ export function ItemChip({
   const summary = useQuery(issueSummaryQuery(issue)).data;
   return (
     <span
-      className={`not-prose inline-flex max-w-full items-center gap-1.5 rounded-md border px-1.5 align-middle text-sm leading-5 font-normal whitespace-nowrap no-underline ${borderDefault} ${surfaceMutedBg}`}
+      className={`not-prose inline-flex max-w-full items-center gap-1 rounded-md border px-1 align-middle text-sm font-normal whitespace-nowrap no-underline ${borderDefault} ${surfaceMutedBg}`}
       data-testid="item-chip"
       title={
         hover === undefined || summary === undefined
@@ -27,7 +27,7 @@ export function ItemChip({
       <span className={`shrink-0 font-semibold ${textPrimaryOnSurface}`}>{issue}</span>
       {summary === undefined ? null : (
         <>
-          <StatusDot status={summary.status} testId="item-chip-status" />
+          <StatusMark status={summary.status} testId="item-chip-status" />
           <span
             className={`min-w-0 truncate ${textSecondaryOnSurface}`}
             data-testid="item-chip-title"

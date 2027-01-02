@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { settled, span, until } from "@legion/test-fixtures/wait";
+import type { EditorView } from "@milkdown/kit/prose/view";
 import { IDBObjectStore } from "fake-indexeddb";
 import * as Y from "yjs";
 
@@ -18,8 +19,8 @@ import { type PendingSync, type SaveOutcome, startPendingSync } from "../src/pen
 import { moveUnloadFallback, saveOnPagehide, UNLOAD_FALLBACK_PREFIX } from "../src/unload-fallback";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import { withMarksEditor } from "./marks-editor";
-import { before, typeOnThePage } from "./page-input";
-import { placeCaret, withDomGlobals } from "./paste";
+import { before, composeOnThePage, typeOnThePage } from "./page-input";
+import { clipboardPasteEvent, placeCaret, withDomGlobals } from "./paste";
 import {
   artifactId,
   closeStores,
@@ -51,9 +52,13 @@ interface UnreadInput {
   view: { readonly isDestroyed: boolean };
 }
 
+function typing(text: string): (view: EditorView) => void {
+  return (view) => typeOnThePage(view, text);
+}
+
 async function withUnreadInput(
   artifact: string,
-  text: string,
+  enter: (view: EditorView) => void,
   run: (input: UnreadInput) => Promise<void> | void,
   wrapStore: (store: PendingEdits) => PendingEdits = (store) => store
 ): Promise<void> {
@@ -84,12 +89,13 @@ async function withUnreadInput(
         })),
     });
     session.mount({
+      closeLinkBox: () => {},
       destroy: () => handle.destroy(),
       saveInputBeforeTeardown: (saved) => saveInputBeforeTeardown(view, saved),
     });
     view.focus();
     placeCaret(view, before(view.state.doc, "Bravo"));
-    typeOnThePage(view, text);
+    enter(view);
     try {
       await run({ base, session, sync, view });
     } finally {
@@ -110,13 +116,13 @@ function textWith(base: Uint8Array, updates: readonly Uint8Array[]): string {
 
 async function closeWithUnreadInput(
   artifact: string,
-  text: string,
+  enter: (view: EditorView) => void,
   wrapStore: (store: PendingEdits) => PendingEdits = (store) => store
 ): Promise<{ base: Uint8Array; closed: Promise<void>; viewDestroyed: boolean }> {
   let result: { base: Uint8Array; closed: Promise<void>; viewDestroyed: boolean } | undefined;
   await withUnreadInput(
     artifact,
-    text,
+    enter,
     ({ base, session, sync, view }) => {
       withDomGlobals(["getComputedStyle"], () => session.close());
       result = { base, closed: sync.saved().then(() => {}), viewDestroyed: view.isDestroyed };
@@ -130,7 +136,7 @@ async function closeWithUnreadInput(
 test("a view its session closes leaves the input it had not read a saved row", async () => {
   const artifact = artifactId();
 
-  const { base, closed, viewDestroyed } = await closeWithUnreadInput(artifact, "typed ");
+  const { base, closed, viewDestroyed } = await closeWithUnreadInput(artifact, typing("typed "));
   await closed;
 
   expect(viewDestroyed).toBe(true);
@@ -144,6 +150,33 @@ test("a view its session closes leaves the input it had not read a saved row", a
   expect(unsavedInputOf(artifact)).toEqual([]);
 });
 
+test("a view its session closes during a composition leaves the paste put off for it a saved row", async () => {
+  const artifact = artifactId();
+
+  const { base, closed, viewDestroyed } = await closeWithUnreadInput(artifact, (view) => {
+    composeOnThePage(view, "compositionstart");
+    typeOnThePage(view, "Zed ");
+    view.dom.addEventListener("blur", () => composeOnThePage(view, "compositionend", "Zed "));
+    const paste = clipboardPasteEvent({ text: "pasted" });
+    view.dispatchEvent(paste);
+    expect(paste.defaultPrevented, "the editor puts the paste off").toBe(true);
+    expect(view.state.doc.textContent, "the paste waits for the composition").not.toContain(
+      "pasted"
+    );
+  });
+  await closed;
+
+  expect(viewDestroyed).toBe(true);
+  const rows = await readKeptRows(artifact, undefined);
+  expect(
+    textWith(
+      base,
+      rows.map((row) => row.update)
+    )
+  ).toBe("Alpha Zed pastedBravo");
+  expect(unsavedInputOf(artifact)).toEqual([]);
+});
+
 test("a view its session closes while the store refuses its input leaves that input unsaved input of the document", async () => {
   const artifact = artifactId();
   const quota = new DOMException("The quota has been exceeded.", "QuotaExceededError");
@@ -152,7 +185,7 @@ test("a view its session closes while the store refuses its input leaves that in
   const changed: string[] = [];
   cleanups.push(onUnsavedInput(() => changed.push(artifact)));
 
-  const { closed } = await closeWithUnreadInput(artifact, "lost ", (store) => ({
+  const { closed } = await closeWithUnreadInput(artifact, typing("lost "), (store) => ({
     ...store,
     record(update) {
       const row = store.record(update);
@@ -298,7 +331,7 @@ test("saveBeforeUnload settles with what the store answered of the view's unread
 
   await withUnreadInput(
     artifact,
-    "lost ",
+    typing("lost "),
     async ({ session }) => {
       let outcome: SaveOutcome | undefined;
       const saving = withDomGlobals(["getComputedStyle"], () => session.saveBeforeUnload()).then(
@@ -344,7 +377,7 @@ test("on pagehide the view's unread input is kept in localStorage at once, and t
   cleanups.push(() => logged.mockRestore());
   cleanups.push(() => setPageHiding(false));
 
-  await withUnreadInput(artifact, "typed ", async ({ base, sync }) => {
+  await withUnreadInput(artifact, typing("typed "), async ({ base, sync }) => {
     setPageSwitch("__dispatchAbortPagehideWrite");
 
     withDomGlobals(["getComputedStyle"], () => saveOnPagehide());
@@ -373,7 +406,7 @@ test("on pagehide with the localStorage copy off the session still starts the wr
   const artifact = artifactId();
   cleanups.push(() => setPageHiding(false));
 
-  await withUnreadInput(artifact, "typed ", async ({ base, sync }) => {
+  await withUnreadInput(artifact, typing("typed "), async ({ base, sync }) => {
     setPageSwitch("__dispatchUnloadFallbackOff");
 
     withDomGlobals(["getComputedStyle"], () => saveOnPagehide());
@@ -399,7 +432,7 @@ test("on pagehide the input a closed connection left as not saved is kept in loc
 
   await withUnreadInput(
     artifact,
-    "lost ",
+    typing("lost "),
     async ({ session }) => {
       withDomGlobals(["getComputedStyle"], () => session.close());
       await until(
@@ -416,6 +449,46 @@ test("on pagehide the input a closed connection left as not saved is kept in loc
     },
     store.wrap
   );
+});
+
+test("a held session closes its Link box at once, and itself once its last hold is let go", () => {
+  const connection = heldConnection();
+  const session = createEditingSession(artifactId());
+  session.open(connection);
+  const ended: string[] = [];
+  session.mount({
+    closeLinkBox: () => ended.push("the Link box"),
+    destroy: () => ended.push("the view"),
+    saveInputBeforeTeardown: (saved) => saved(),
+  });
+  const letGo = [session.hold(), session.hold()];
+
+  session.close();
+  expect(ended).toEqual(["the Link box"]);
+  letGo[0]();
+  letGo[0]();
+  expect(ended).toEqual(["the Link box"]);
+  expect(connection.destroyed).toBe(false);
+  letGo[1]();
+  expect(ended).toEqual(["the Link box", "the view"]);
+  expect(connection.destroyed).toBe(true);
+});
+
+test("a new connection ends a close that waits, and the hold let go later leaves it open", () => {
+  const refused = heldConnection();
+  const next = heldConnection();
+  const session = createEditingSession(artifactId());
+  session.open(refused);
+  const letGo = session.hold();
+  session.close();
+  expect(refused.destroyed).toBe(false);
+
+  session.open(next);
+  expect(refused.destroyed).toBe(true);
+  letGo();
+  expect(next.destroyed).toBe(false);
+  session.close();
+  expect(next.destroyed).toBe(true);
 });
 
 test("an entry stops showing once the connection reports the edit was acknowledged", async () => {

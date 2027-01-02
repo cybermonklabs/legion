@@ -8,9 +8,9 @@ It writes, into --out:
   projects.json    every project's key and name
   issues.jsonl     every issue: key, title, status, labels, rank, assignee, updated_at, parent
   documents.jsonl  every document with its latest version's markdown and version number
-  comments.jsonl   every comment of every issue, and of every project document
+  comments.jsonl   every comment of every issue, and of every project document, an issue's posts
+                   among them
   asks.jsonl       every ask of every issue, and of every project document
-  messages.jsonl   every message of every issue, replies flattened
   coverage.json    the server's own item counts per kind, for comparison with the fixture's
 
 Nothing here writes: every call is a GET, and a harvest of production is a read of production.
@@ -20,14 +20,10 @@ import argparse
 import os
 
 from corpus import JsonlWriter, say, write_json, write_jsonl
-from dispatch_read import DispatchRefused, ReadOnlyDispatch, pmap, require_under_tmpdir
-
-
-
-
-
+from dispatch_read import ReadOnlyDispatch, page_of, pmap, program_wrong, read_items, require_under_tmpdir
 
 CHUNK = 400
+ISSUE_LIMIT = 250
 
 
 def main():
@@ -47,7 +43,7 @@ def main():
     dispatch = ReadOnlyDispatch()
     workers, chunk = arguments.workers, arguments.chunk
 
-    projects = dispatch.get("/api/v1/projects")
+    projects = read_items(dispatch, "/api/v2/projects")
     wanted = {key for key in arguments.projects.split(",") if key}
     if wanted:
         projects = [project for project in projects if project["key"] in wanted]
@@ -59,7 +55,7 @@ def main():
 
     issues = []
     for project in projects:
-        rows = dispatch.get(f"/api/v1/issues?project={project['key']}")
+        rows = project_issues(dispatch, project["key"])
         if arguments.issue_limit:
             rows = sorted(rows, key=lambda row: row["key"])[: arguments.issue_limit]
         issues.extend(rows)
@@ -74,7 +70,7 @@ def main():
 
     artifacts, seen = [], set()
     project_lists = pmap(
-        lambda key: dispatch.get(f"/api/v1/projects/{key}/artifacts"),
+        lambda key: read_items(dispatch, f"/api/v2/projects/{key}/artifacts"),
         [project["key"] for project in projects],
         workers,
     )
@@ -83,7 +79,7 @@ def main():
             say(f"  project {project['key']} artifacts unread: {answer!r}")
             continue
         for artifact in answer:
-            if artifact["kind"] != "doc" or not artifact.get("versions"):
+            if artifact["kind"] != "doc" or artifact["latest_version"] is None:
                 continue
             if artifact.get("issue_key") and artifact["issue_key"] not in loaded:
                 continue
@@ -96,7 +92,8 @@ def main():
 
     with_primary = [issue["key"] for issue in issues if issue.get("primary_artifact_id")]
     issue_lists = pmap(
-        lambda key: dispatch.get(f"/api/v1/issues/{key}/artifacts"), with_primary, workers, "primary documents", every=1000
+        lambda key: read_items(dispatch, f"/api/v2/issues/{key}/artifacts"), with_primary, workers,
+        "primary documents", every=1000
     )
     unread_primaries = 0
     for key, answer in zip(with_primary, issue_lists):
@@ -105,25 +102,22 @@ def main():
             continue
         for artifact in answer:
             if (artifact.get("primary") and artifact["kind"] == "doc"
-                    and artifact.get("versions") and artifact["id"] not in seen):
+                    and artifact["latest_version"] is not None and artifact["id"] not in seen):
                 artifacts.append(artifact)
                 seen.add(artifact["id"])
     say(f"{len(artifacts)} documents, {unread_primaries} issues' primary unread")
 
     def text_of(artifact):
-        if artifact.get("issue_key"):
-            path = f"/api/v1/issues/{artifact['issue_key']}/artifacts/{artifact['slug']}/text"
-        else:
-            path = f"/api/v1/projects/{artifact['project']}/artifacts/{artifact['slug']}/text"
-        return dispatch.get(path)
+        path = f"/api/v2/artifacts/{artifact['id']}"
+        return dispatch.get(f"{path}?include=text"), read_items(dispatch, f"{path}/versions")
 
     standalone_ids, unread = [], 0
     with JsonlWriter(out, "documents.jsonl") as documents:
-        for artifact, text in chunked(text_of, artifacts, workers, chunk, "document text"):
-            if isinstance(text, Exception):
+        for artifact, answer in chunked(text_of, artifacts, workers, chunk, "document text"):
+            if isinstance(answer, Exception):
                 unread += 1
                 continue
-            document = document_row(artifact, text)
+            document = document_row(artifact, *answer)
             documents.writerow(document)
             if document["issue_key"] is None:
                 standalone_ids.append(document["artifact_id"])
@@ -131,46 +125,58 @@ def main():
 
     def issue_items(key):
         return (
-            dispatch.get(f"/api/v1/issues/{key}/comments"),
-            dispatch.get(f"/api/v1/issues/{key}/asks"),
-            dispatch.get(f"/api/v1/issues/{key}/messages"),
+            read_items(dispatch, f"/api/v2/issues/{key}/comments"),
+            read_items(dispatch, f"/api/v2/issues/{key}/asks"),
         )
 
     def document_items(artifact_id):
-        try:
-            return (
-                dispatch.get(f"/api/v1/artifacts/{artifact_id}/comments"),
-                dispatch.get(f"/api/v1/artifacts/{artifact_id}/asks"),
-            )
-        except DispatchRefused as refused:
-            return refused
+        return (
+            read_items(dispatch, f"/api/v2/artifacts/{artifact_id}/comments"),
+            read_items(dispatch, f"/api/v2/artifacts/{artifact_id}/asks"),
+        )
 
-    unread_items = 0
-    with (JsonlWriter(out, "comments.jsonl") as comments, JsonlWriter(out, "asks.jsonl") as asks,
-          JsonlWriter(out, "messages.jsonl") as messages):
+    unread_items = unread_documents = 0
+    with JsonlWriter(out, "comments.jsonl") as comments, JsonlWriter(out, "asks.jsonl") as asks:
         for key, answer in chunked(issue_items, keys, workers, chunk, "issue items"):
             if isinstance(answer, Exception):
                 unread_items += 1
                 continue
-            issue_comments, issue_asks, issue_messages = answer
+            issue_comments, issue_asks = answer
             comments.writerows(comment_row(comment, key, None) for comment in issue_comments)
             asks.writerows(ask_row(ask, key, None) for ask in issue_asks)
-            thread_rows = []
-            flatten_threads(issue_messages, key, thread_rows)
-            messages.writerows(thread_rows)
 
         for artifact_id, answer in chunked(document_items, standalone_ids, workers, chunk):
             if isinstance(answer, Exception):
+                unread_documents += 1
                 continue
             document_comments, document_asks = answer
             comments.writerows(comment_row(comment, None, artifact_id) for comment in document_comments)
             asks.writerows(ask_row(ask, None, artifact_id) for ask in document_asks)
-    say(f"{comments.count} comments, {asks.count} asks, {messages.count} messages, {unread_items} issues unread")
+    say(f"{comments.count} comments, {asks.count} asks, {unread_items} issues unread, "
+        f"{unread_documents} project documents' comments and asks unread")
 
     try:
-        write_json(out, "coverage.json", counts_only(dispatch.get("/api/v1/search/coverage")))
+        write_json(out, "coverage.json", counts_only(dispatch.get("/api/v2/search-coverage")))
     except Exception as error:  # noqa: BLE001 - a coverage read is a comparison, never the harvest
+        if program_wrong(error):
+            raise
         say(f"coverage unread: {error!r}")
+
+
+def project_issues(dispatch, project):
+    """Every issue of a project, as its list stood at the first page.
+
+    An issue that changes status or rank moves in the list, so pages by offset could miss it or
+    repeat it. With continuation=true the server keeps the list's keys and links each page to the next.
+    """
+    page, target = dispatch.get_page(f"/api/v2/issues?project={project}&limit={ISSUE_LIMIT}&continuation=true")
+    rows, total = page_of(page, "/api/v2/issues")
+    while target is not None:
+        page, target = dispatch.get_page(target)
+        rows.extend(page_of(page, "/api/v2/issues")[0])
+    if len(rows) != total:
+        raise RuntimeError(f"project {project} lists {total} issues, and its pages held {len(rows)}")
+    return rows
 
 
 def chunked(function, items, workers, chunk, label=None):
@@ -204,11 +210,13 @@ def issue_row(issue):
     }
 
 
-def document_row(artifact, text):
-    """One document row: its latest version's number as the text route answers it, with that
-    version's own metadata from the artifact's version list when it carries it."""
-    number = text.get("version") or max(version["number"] for version in artifact["versions"])
-    version = next((v for v in artifact["versions"] if v["number"] == number), None) or {}
+def document_row(artifact, text, versions):
+    """One document row: the version that holds the text, with that version's own metadata. A text
+    that no version holds yet names none, and the row then takes the latest version's."""
+    number = text["version"] or artifact["latest_version"]
+    version = next((version for version in versions if version["number"] == number), None)
+    if version is None:
+        raise RuntimeError(f"document {artifact['id']} is at version {number}, which its version list does not hold")
     return {
         "artifact_id": artifact["id"],
         "issue_key": artifact.get("issue_key"),
@@ -221,7 +229,7 @@ def document_row(artifact, text):
         "version_created_at": version.get("created_at") or artifact["created_at"],
         "version_named": bool(version.get("named")),
         "version_summary": version.get("summary"),
-        "markdown": text.get("markdown") or "",
+        "markdown": text["markdown"],
     }
 
 
@@ -249,24 +257,6 @@ def ask_row(ask, issue_key, artifact_id):
         "state": ask.get("state") or "open",
         "created_at": ask["created_at"],
     }
-
-
-def flatten_threads(threads, issue_key, into):
-    """Every message of an issue's threads, the replies of each thread included. A root is a node
-    carrying its message under `message`; a reply is the message itself."""
-    for node in threads:
-        message = node.get("message", node)
-        into.append(
-            {
-                "id": message["id"],
-                "issue_key": issue_key,
-                "body": message["body"],
-                "created_at": message["created_at"],
-                "in_reply_to": message.get("in_reply_to"),
-                "target": message.get("target"),
-            }
-        )
-        flatten_threads(node.get("replies") or message.get("replies") or [], issue_key, into)
 
 
 def counts_only(coverage):

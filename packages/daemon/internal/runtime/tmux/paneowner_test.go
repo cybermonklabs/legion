@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -106,7 +107,7 @@ func newPaneUserServer(t *testing.T, paneUser bool, procs map[int]paneProc) *pan
 			if p.status != "" {
 				return []byte(p.status), nil
 			}
-			return fmt.Appendf(nil, "Name:\t%s\nUid:\t%d\t%d\t%d\t%d\n", comm, p.uids[0], p.uids[1], p.uids[2], p.uids[3]), nil
+			return fmt.Appendf(nil, "Name:\t%s\nPPid:\t%d\nUid:\t%d\t%d\t%d\t%d\n", comm, p.parent, p.uids[0], p.uids[1], p.uids[2], p.uids[3]), nil
 		case fmt.Sprintf("task/%d/children", pid):
 			if p.childrenErr != nil {
 				return nil, p.childrenErr
@@ -118,6 +119,16 @@ func newPaneUserServer(t *testing.T, paneUser bool, procs map[int]paneProc) *pan
 			return []byte(children.String()), nil
 		}
 		return nil, fs.ErrNotExist
+	}
+	f.listProc = func(dir string) ([]string, error) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		head, entry, _ := strings.Cut(strings.TrimPrefix(dir, "/proc/"), "/")
+		pid, err := strconv.Atoi(head)
+		if _, ok := s.procs[pid]; err != nil || !ok || entry != "task" {
+			return nil, fs.ErrNotExist
+		}
+		return []string{head}, nil
 	}
 	return s
 }
@@ -138,8 +149,14 @@ func shimArgv() []string {
 	return []string{"/opt/legion", "worker-shim", "--path", "/state/bin:/usr/bin", "--dir", "/state/workspaces/LEGION-1", "--connect", "unix:///s", "--", "omp", "--mode", "rpc"}
 }
 
-func sudoArgv() []string {
-	return append([]string{"/usr/bin/sudo", "-n", "-E", "-H", "-u", "legion-pane", "--"}, shimArgv()...)
+func launcherArgv() []string {
+	return []string{"/opt/legion", "pane-host", "launcher", "--path", "/state/bin:/usr/bin", "--dir", "/state/workspaces/LEGION-1", "--connect", "unix:///s", "--", "omp", "--mode", "rpc"}
+}
+
+func sudoArgv() []string { return sudoOf(shimArgv()) }
+
+func sudoOf(program []string) []string {
+	return append([]string{"/usr/bin/sudo", "-n", "-E", "-H", "-u", "legion-pane", "--"}, program...)
 }
 
 func same(uid int) [4]int { return [4]int{uid, uid, uid, uid} }
@@ -228,6 +245,57 @@ func TestPaneUserCutoverKeepsAPaneBehindRootSudo(t *testing.T) {
 	}
 	if got := s.swept(t); len(got) != 1 || got[0].Kind != runtime.Alive || got[0].Displaced {
 		t.Errorf("the sweep over the confirmed pane reported %+v, want it alive", got)
+	}
+}
+
+func TestPaneShimCallersFindTheChildWithoutKernelLists(t *testing.T) {
+	t.Parallel()
+	const wrapper, shim = 4242, 4243
+	paneUID := paneUserAccount().UID
+	fixture := func(t *testing.T, program []string) *paneUserServer {
+		t.Helper()
+		s := newPaneUserServer(t, true, map[int]paneProc{
+			wrapper: {uids: same(os.Getuid()), argv: sudoOf(program), parent: 1, ticks: paneTicks, childrenErr: fs.ErrNotExist},
+			shim:    {uids: same(paneUID), argv: program, parent: wrapper, ticks: paneTicks + 1},
+		})
+		listThreads := s.listProc
+		s.listProc = func(dir string) ([]string, error) {
+			if dir == "/proc" {
+				return []string{strconv.Itoa(shim), strconv.Itoa(wrapper), strconv.Itoa(shim)}, nil
+			}
+			return listThreads(dir)
+		}
+		children := fmt.Sprintf("/proc/%d/task/%d/children", wrapper, wrapper)
+		if _, err := s.readProc(children); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("fixture thread children file %s must be absent: %v", children, err)
+		}
+		return s
+	}
+
+	for name, program := range map[string][]string{"worker shim": shimArgv(), "launcher": launcherArgv()} {
+		t.Run(name+" in a retained pane", func(t *testing.T) {
+			s := fixture(t, program)
+			if err := s.reconcile(t); err != nil {
+				t.Fatalf("reconcile pane with wrapper UID %d and shim UID %d: %v", os.Getuid(), paneUID, err)
+			}
+			if err := s.CheckPaneUserHello(paneToken); err != nil {
+				t.Errorf("pane under the shim's UID refused its hello: %v", err)
+			}
+			if got := s.killed(); got != 0 {
+				t.Errorf("reconciliation attempted %d kills despite the shim running as the pane user", got)
+			}
+		})
+		t.Run(name+" as a task scope peer", func(t *testing.T) {
+			s := fixture(t, program)
+			ctx := context.Background()
+			loc := paneLocator()
+			if err := s.VerifyTaskScopePeer(ctx, loc, shim); err != nil {
+				t.Errorf("verify shim peer PID %d: %v", shim, err)
+			}
+			if err := s.VerifyTaskScopePeer(ctx, loc, wrapper); err == nil || !strings.Contains(err.Error(), "another process") {
+				t.Errorf("verify wrapper PID %d = %v, want a different-process refusal", wrapper, err)
+			}
+		})
 	}
 }
 

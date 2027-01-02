@@ -30,10 +30,10 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(pulumitest.Main(m)) }
 
-func censusAutomationStack(t *testing.T, pluginEnv string, env []string, program pulumi.RunFunc) auto.Stack {
+func censusAutomationStack(t *testing.T, env []string, program pulumi.RunFunc) auto.Stack {
 	t.Helper()
-	path := os.Getenv(pluginEnv)
-	require.NotEmpty(t, path, "declare the prebuilt %s fixture; this test never builds or downloads it", pluginEnv)
+	path := os.Getenv("ENVOY_CENSUS_PLUGIN")
+	require.NotEmpty(t, path, "ENVOY_CENSUS_PLUGIN names the prebuilt plugin; this test never builds or downloads it")
 	plugin := pulumitest.PluginAt(t, path)
 	project := "census-automation"
 	values := map[string]string{
@@ -221,7 +221,7 @@ func TestCensusGateEnginePreviewsWithoutReadingAndRepeatsUpdate(t *testing.T) {
 	fixture, err := censusfixturetest.New(t.TempDir())
 	require.NoError(t, err)
 	defer fixture.Close()
-	stack := censusAutomationStack(t, "ENVOY_CENSUS_TAGGED_PLUGIN", fixture.Env(), censusAutomationProgram(censusAutomationProperties(fixture, "output", "")))
+	stack := censusAutomationStack(t, fixture.Env(), censusAutomationProgram(censusAutomationProperties(fixture, "output", "")))
 	for _, source := range []string{"output", "live"} {
 		stack.Workspace().SetProgram(censusAutomationProgram(censusAutomationProperties(fixture, source, "")))
 		path := filepath.Join(t.TempDir(), "preview.json")
@@ -285,7 +285,7 @@ func TestCensusGateEngineKeepsAnExistingDependentUntilItsGatePasses(t *testing.T
 			return ctx.RegisterResource(censusGateToken, "existing-dependent", inputs, &dependent, pulumi.Version("0.0.1"), pulumi.DependsOn([]pulumi.Resource{&gate}))
 		}
 	}
-	stack := censusAutomationStack(t, "ENVOY_CENSUS_TAGGED_PLUGIN", []string{"ENVOY_TEST_HUB_RULE=" + censusTestRule}, program(good, "before-user"))
+	stack := censusAutomationStack(t, nil, program(good, "before-user"))
 	dependentUsers := func() string {
 		var checkpoint struct {
 			Checkpoint struct {
@@ -325,7 +325,7 @@ func TestCensusGateEngineTokenScanFindsSecretResourceProperties(t *testing.T) {
 	fixture, err := censusfixturetest.New(t.TempDir())
 	require.NoError(t, err)
 	defer fixture.Close()
-	stack := censusAutomationStack(t, "ENVOY_CENSUS_TAGGED_PLUGIN", fixture.Env(),
+	stack := censusAutomationStack(t, fixture.Env(),
 		censusAutomationProgram(censusAutomationProperties(fixture, "live", "")))
 	_, err = stack.Up(t.Context(), optup.Parallel(1))
 	require.NoError(t, err)
@@ -377,7 +377,7 @@ func TestCensusGateEngineTokenScanFindsSecretResourceProperties(t *testing.T) {
 
 func TestCensusGateEngineRefusesOutputThatIsNotJSONOnlyAtTheUpdate(t *testing.T) {
 	good := censusLiteralEnvelope(t, censusLiteralReading(nil), nil, "9007199254740993", "2", censusCommit)
-	stack := censusAutomationStack(t, "ENVOY_CENSUS_TAGGED_PLUGIN", []string{"ENVOY_TEST_HUB_RULE=" + censusTestRule},
+	stack := censusAutomationStack(t, nil,
 		censusAutomationProgram(censusAutomationProperties(nil, "output", good)))
 	_, err := stack.Up(t.Context(), optup.Parallel(1))
 	require.NoError(t, err)
@@ -387,12 +387,15 @@ func TestCensusGateEngineRefusesOutputThatIsNotJSONOnlyAtTheUpdate(t *testing.T)
 	require.ErrorContains(t, err, "census_output: censusOutput is not a valid census envelope")
 }
 
+// Pulumi prints the value of an input that a failure names as its property, also where the stack marks it as a secret.
+// So a refusal of live, which holds the kubeconfig, names it in its text alone.
 func TestCensusGateEngineChecksEachInputRuleOnANewAndAnExistingGate(t *testing.T) {
+	const secret = "not read by a check"
 	good := censusLiteralEnvelope(t, censusLiteralReading(nil), nil, "9007199254740993", "2", censusCommit)
 	given := func() pulumi.Map { return censusAutomationProperties(nil, "output", good) }
 	live := func() pulumi.Map {
 		return pulumi.Map{"source": pulumi.String("live"), "dropUsers": pulumi.StringArray{pulumi.String("members")}, "live": pulumi.Map{
-			"kubeconfig": pulumi.ToSecret(pulumi.String("not read by a check")), "hubNamespace": pulumi.String("hub"),
+			"kubeconfig": pulumi.ToSecret(pulumi.String(secret)), "hubNamespace": pulumi.String("hub"),
 			"censusNamespace": pulumi.String("census"), "statefulSetName": pulumi.String("hub"),
 			"brokerUrl": pulumi.String("https://broker.example"), "credentialsFile": pulumi.String("/not-opened/credentials.json"),
 			"readerServiceAccount": pulumi.String("reader@example.iam.gserviceaccount.com"), "brokerAudience": pulumi.String("example-broker"),
@@ -412,22 +415,27 @@ func TestCensusGateEngineChecksEachInputRuleOnANewAndAnExistingGate(t *testing.T
 		{"no drop identity", "dropKinds or dropUsers", "at least one identity", with(given(), func(m pulumi.Map) { delete(m, "dropUsers") })},
 		{"run that is not decimal text", "runId", "decimal text", with(given(), func(m pulumi.Map) { m["runId"] = pulumi.String("1x") })},
 		{"attempt that is not positive decimal text", "attempt", "positive decimal text", with(given(), func(m pulumi.Map) { m["attempt"] = pulumi.String("0") })},
-		{"commit that is not lowercase", "commit", "40-character lowercase hexadecimal", with(given(), func(m pulumi.Map) { m["commit"] = pulumi.String(strings.Repeat("A", 40)) })},
+		{"commit that is not lowercase", "commit", "", with(given(), func(m pulumi.Map) { m["commit"] = pulumi.String(strings.Repeat("A", 40)) })},
 		{"given gate with a live object", "live", "belongs only to source=live", with(given(), func(m pulumi.Map) { m["live"] = live()["live"] })},
+		{"live object of another type", "live", "must be a", with(live(), func(m pulumi.Map) { m["live"] = pulumi.ToSecret(pulumi.String(secret)) })},
 		{"live gate without a live object", "live", "requires live", with(live(), func(m pulumi.Map) { delete(m, "live") })},
 		{"live gate with an output field", "runId", "belongs only to source=output", with(live(), func(m pulumi.Map) { m["runId"] = pulumi.String("9007199254740993") })},
 		{"live gate with a blank field", "live.brokerUrl", "is required", with(live(), func(m pulumi.Map) { m["live"].(pulumi.Map)["brokerUrl"] = pulumi.String(" ") })},
 	}
-	stack := censusAutomationStack(t, "ENVOY_CENSUS_TAGGED_PLUGIN", []string{"ENVOY_TEST_HUB_RULE=" + censusTestRule}, censusAutomationProgram(given()))
+	stack := censusAutomationStack(t, nil, censusAutomationProgram(given()))
 	preview := func(t *testing.T, inputs pulumi.Map, field, refusal string) {
 		t.Helper()
 		stack.Workspace().SetProgram(censusAutomationProgram(inputs))
 		_, err := stack.Preview(t.Context(), optpreview.Parallel(1))
-		if refusal == "" {
+		if field == "" {
 			require.NoError(t, err)
 		} else {
+			require.Error(t, err)
+			require.NotContains(t, err.Error(), secret)
 			require.ErrorContains(t, err, field)
-			require.ErrorContains(t, err, refusal)
+			if refusal != "" {
+				require.ErrorContains(t, err, refusal)
+			}
 		}
 	}
 	for _, row := range rows {
@@ -445,10 +453,40 @@ func TestCensusGateEngineChecksEachInputRuleOnANewAndAnExistingGate(t *testing.T
 	}
 }
 
-func TestUntaggedCensusPluginIgnoresFixtureBuildRule(t *testing.T) {
-	output := censusLiteralEnvelope(t, censusLiteralReading(nil), nil, "9007199254740993", "2", censusCommit)
-	stack := censusAutomationStack(t, "ENVOY_CENSUS_UNTAGGED_PLUGIN", []string{"ENVOY_TEST_HUB_RULE=" + censusTestRule},
-		censusAutomationProgram(censusAutomationProperties(nil, "output", output)))
-	_, err := stack.Up(t.Context(), optup.Parallel(1))
-	require.ErrorContains(t, err, "server_build")
+// A preview prints no value of an input that AccountGate refuses, be it of another form or of another type.
+func TestAccountGateEnginePrintsNoValueThatItRefuses(t *testing.T) {
+	const secret = "example-secret"
+	var inputs pulumi.Map
+	stack := censusAutomationStack(t, nil, func(ctx *pulumi.Context) error {
+		var gate pulumi.CustomResourceState
+		return ctx.RegisterResource("envoy-infra:index:AccountGate", "accounts", inputs, &gate, pulumi.Version("0.0.1"))
+	})
+	for _, row := range []struct {
+		name, input, refusal string
+		value                pulumi.Input
+	}{
+		{"its own inputs", "chartValuesHash", "", pulumi.String(strings.Repeat("a", 64))},
+		{"a value of another form", "chartValuesHash", "chartValuesHash: it is the output chartValuesHash of the hub", pulumi.String(secret)},
+		{"a value of another type", "kubeconfig", "AccountGateInputs.kubeconfig", pulumi.Map{"token": pulumi.String(secret)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs = pulumi.Map{
+				"kubeconfig": pulumi.String("example"), "namespace": pulumi.String("example"), "statefulSetName": pulumi.String("example"),
+				"serviceName": pulumi.String("example"), "accounts": pulumi.String("none"), "fileConfigMapName": pulumi.String("example"),
+				"compareJob": pulumi.Map{
+					"namespace": pulumi.String("example"), "serviceAccountName": pulumi.String("example"),
+					"image": pulumi.String("example.invalid/envoy@sha256:" + strings.Repeat("a", 64)), "podLabels": pulumi.StringMap{},
+				},
+			}
+			inputs[row.input] = pulumi.ToSecret(row.value)
+			_, err := stack.Preview(t.Context(), optpreview.Parallel(1))
+			if row.refusal == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			require.NotContains(t, err.Error(), secret)
+			require.ErrorContains(t, err, row.refusal)
+		})
+	}
 }

@@ -47,7 +47,6 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 			t.Errorf("the hand-back decodes to %+v, want it waiting on the human whatever its payload holds", fact)
 		}
 	}
-	seqAlone := storedWith(func(*testing.T, map[string]any) {})
 	rows := []inventoryRow{
 		{name: "issue.created", eventType: "issue.created", want: "DispatchIssue", variant: "issue-created",
 			fields: []string{"Seq", "Status"}, diverge: status},
@@ -128,6 +127,11 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 			diverge: storedWith(func(t *testing.T, event map[string]any) {
 				object(t, event, "payload")["head"] = "3333333333333333333333333333333333333333"
 			})},
+		{name: "workflow report wake", eventType: "workflow.report.accepted", want: "DispatchReport", pair: agentReportPair,
+			fields: []string{"Receipt"},
+			diverge: storedWith(func(t *testing.T, event map[string]any) {
+				object(t, event, "payload")["receipt"] = "00000000-0000-4000-8000-0000000000d1"
+			})},
 		{name: "result.recorded", eventType: "result.recorded", want: "DispatchResultChanged", variant: "result-recorded",
 			fields: []string{"Seq", "Verdict"},
 			diverge: storedWith(func(t *testing.T, event map[string]any) {
@@ -138,10 +142,23 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 			diverge: storedWith(func(t *testing.T, event map[string]any) {
 				object(t, event, "payload")["result_id"] = "00000000-0000-4000-8000-0000000000e1"
 			})},
-		{name: "issue.pull_request_attribution_changed", eventType: "issue.pull_request_attribution_changed", want: "DispatchResultChanged",
-			variant: "issue-pull-request-attribution-changed", fields: []string{"Seq"}, diverge: seqAlone},
-		{name: "deploy.recorded", eventType: "deploy.recorded", want: "DispatchResultChanged", variant: "deploy-recorded",
-			fields: []string{"Seq"}, diverge: seqAlone},
+		{name: "result.superseded", eventType: "result.superseded", want: "DispatchResultChanged", pair: supersessionPair,
+			fields: []string{"Seq", "ResultID"},
+			diverge: storedWith(func(t *testing.T, event map[string]any) {
+				object(t, event, "payload")["result_id"] = "00000000-0000-4000-8000-0000000000e1"
+			})},
+		{name: PullRequestFinalizedEventType, eventType: PullRequestFinalizedEventType, want: "DispatchPullRequestFinalized", pair: pullFinalizedPair,
+			fields: []string{"PullRequest", "MergeCommit"},
+			diverge: storedWith(func(t *testing.T, event map[string]any) {
+				payload := object(t, event, "payload")
+				payload["number"], payload["merge"] = 45, "3333333333333333333333333333333333333333"
+			})},
+		{name: "issue.stopped", eventType: StopReachedEventType, want: "StopReached", pair: stopReachedPair,
+			fields: []string{"By", "BySeq"},
+			diverge: storedWith(func(t *testing.T, event map[string]any) {
+				payload := object(t, event, "payload")
+				payload["by"], payload["by_seq"] = "OTHER-2", 15
+			})},
 	}
 
 	for _, typ := range dispatchFactTypes {
@@ -356,6 +373,44 @@ func inventoryPair(t *testing.T, row inventoryRow) capturedPair {
 		return row.pair(t)
 	}
 	return readBackPair(t, row.variant)
+}
+
+// stopReachedPair is the stop notification Dispatch queues on ACME-1, the recipient of another
+// project's stop (issue_stop_fanout.go): the recipient's own event, whose payload names the stopped
+// issue, the sequence of its stopping event in its own project, and the originating cause.
+func stopReachedPair(t *testing.T) capturedPair {
+	t.Helper()
+	const subject = "notifications.dispatch.issue.ACME-1.issue.stopped"
+	pair := readBackPair(t, "issue-updated")
+	event := editedJSON(t, pair.event, func(event map[string]any) {
+		event["type"] = StopReachedEventType
+		event["payload"] = map[string]any{"by": "OTHER-1", "by_seq": 14, "cause": "backlog"}
+	})
+	envelope := editedJSON(t, envelopeJSON(t, pair.eventID(), "dispatch", string(event)), func(fields map[string]any) {
+		fields["topic"] = subject
+	})
+	pair = pairOf(t, event, envelope)
+	pair.subject = subject
+	return pair
+}
+
+func pullFinalizedPair(t *testing.T) capturedPair {
+	t.Helper()
+	pair := readBackPair(t, "issue-updated")
+	subject := "notifications.dispatch.issue.ACME-1." + PullRequestFinalizedEventType
+	event := editedJSON(t, pair.event, func(event map[string]any) {
+		event["type"] = PullRequestFinalizedEventType
+		event["payload"] = map[string]any{
+			"repository": "acme/widgets", "number": 44, "state": "merged", "protected": true,
+			"merge": "2222222222222222222222222222222222222222",
+		}
+	})
+	envelope := editedJSON(t, envelopeJSON(t, pair.eventID(), "dispatch", string(event)), func(fields map[string]any) {
+		fields["topic"] = subject
+	})
+	pair = pairOf(t, event, envelope)
+	pair.subject = subject
+	return pair
 }
 
 func storedWith(edit func(t *testing.T, event map[string]any)) func(*testing.T, capturedPair) ([]byte, []byte) {

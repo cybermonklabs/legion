@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package session
 
 import (
@@ -20,70 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-type reapKnownWrites struct {
-	nats.KeyValue
-	sent, stored, lost atomic.Int64
-	beforeHead         func() error
-	loseHead           atomic.Bool
-}
-
-func (p *reapKnownWrites) wrap(kv bus.KeyValue) bus.KeyValue {
-	p.KeyValue = kv.Legacy()
-	return bus.NewKeyValue(p, watchHandleFor(p, kv.WatchHandle()), kv.Streams())
-}
-func (p *reapKnownWrites) Create(key string, value []byte) (uint64, error) {
-	return p.write(key, func() (uint64, error) { return p.KeyValue.Create(key, value) })
-}
-func (p *reapKnownWrites) Update(key string, value []byte, revision uint64) (uint64, error) {
-	return p.write(key, func() (uint64, error) { return p.KeyValue.Update(key, value, revision) })
-}
-func (p *reapKnownWrites) Put(key string, value []byte) (uint64, error) {
-	return p.write(key, func() (uint64, error) { return p.KeyValue.Put(key, value) })
-}
-func (p *reapKnownWrites) Delete(key string, opts ...nats.DeleteOpt) error {
-	_, err := p.write(key, func() (uint64, error) { return 0, p.KeyValue.Delete(key, opts...) })
-	return err
-}
-func (p *reapKnownWrites) write(key string, call func() (uint64, error)) (uint64, error) {
-	p.sent.Add(1)
-	if key == "ses_reap_heartbeat" && p.beforeHead != nil {
-		if err := p.beforeHead(); err != nil {
-			return 0, err
-		}
-	}
-	revision, err := call()
-	if err == nil {
-		p.stored.Add(1)
-		if key == "ses_reap_heartbeat" && p.loseHead.CompareAndSwap(true, false) {
-			p.lost.Add(1)
-			return 0, nats.ErrTimeout
-		}
-	}
-	return revision, err
-}
-
-type reapEntryDelete struct {
-	nats.KeyValue
-	before func()
-	calls  atomic.Int64
-}
-
-func (p *reapEntryDelete) wrap(kv bus.KeyValue) bus.KeyValue {
-	p.KeyValue = kv.Legacy()
-	return bus.NewKeyValue(p, watchHandleFor(p, kv.WatchHandle()), kv.Streams())
-}
-func (p *reapEntryDelete) Delete(key string, opts ...nats.DeleteOpt) error {
-	p.reached()
-	return p.KeyValue.Delete(key, opts...)
-}
-
-func (p *reapEntryDelete) reached() {
-	p.calls.Add(1)
-	if p.before != nil {
-		p.before()
-	}
-}
 
 type reapHeartbeatRig struct {
 	client             *bus.Client
@@ -112,7 +50,7 @@ func newReapHeartbeatRig(t *testing.T, chunked bool) *reapHeartbeatRig {
 	r.counter = r.met.NewCounter("envoy_known_session_reap_writes_total", "Known-record bucket writes sent by the session reaper.")
 	r.registry = reapingRegistry(t, r.client, time.Now, WithSessionClock(stamp.Now), WithSessionLogger(slog.New(slog.NewTextHandler(r.logs, nil))), WithSessionBucketWrap(r.deletes.wrap))
 	r.known = openKnownOn(t, r.client.Conn, stamp.Now, WithKnownSessionTimers(clocktest.New(stamp.Now())), WithKnownSessionBucketWrap(r.knownWrites.wrap),
-		WithKnownSessionTouches(KnownSessionTouches{Sessions: func() []ListedSession { return nil }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}))
+		WithKnownSessionTouches(KnownSessionTouches{Sessions: func() []ListEntry { return nil }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}))
 	r.knownRows = rawKnown(t, r.client.Conn)
 	var err error
 	r.entries, err = r.client.JS().KeyValue(bus.SessionBucket)
@@ -120,7 +58,7 @@ func newReapHeartbeatRig(t *testing.T, chunked bool) *reapHeartbeatRig {
 		t.Fatal(err)
 	}
 	topics := counterReapTopics(chunked)
-	if err := register(t, r.known, KnownSession{SessionID: "ses_reap_heartbeat", Title: "record kept after the entry", Topics: topics}); err != nil {
+	if err := seedRecord(testwait.Context(t), r.known, KnownSession{SessionID: "ses_reap_heartbeat", Title: "record kept after the entry", Topics: topics}); err != nil {
 		t.Fatal(err)
 	}
 	if chunked {
@@ -196,15 +134,19 @@ func TestTheReaperWritesTheDeletedEntrysHeartbeatBeforeTheDelete(t *testing.T) {
 	r.requireHeartbeat(t, r.heartbeat)
 }
 
+func leaveNoRevisions(registry *SessionRegistry) {
+	registry.StopWatch()
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	_, epoch := registry.watcher.Handle()
+	registry.cache.BeginRead(kvwatch.Read{Epoch: epoch + 1})
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAnUnfencedCandidateGetsTheJudgedEntrysHeartbeat(t *testing.T) {
 	t.Parallel()
 	r := newReapHeartbeatRig(t, false)
-	r.registry.StopWatch()
-	r.registry.mu.Lock()
-	_, epoch := r.registry.watcher.Handle()
-	r.registry.cache.BeginRead(kvwatch.Read{Epoch: epoch + 1})
-	r.registry.mu.Unlock()
+	leaveNoRevisions(r.registry)
 	judged := r.heartbeat + (20 * time.Minute).Milliseconds()
 	value, err := json.Marshal(SessionEntry{SessionID: "ses_reap_heartbeat", MachineID: "test-machine", Port: 1, UpdatedAt: judged})
 	if err != nil {
@@ -215,7 +157,7 @@ func TestAnUnfencedCandidateGetsTheJudgedEntrysHeartbeat(t *testing.T) {
 	}
 	r.stamp.Advance(25 * time.Minute)
 	candidates := r.registry.goneCandidates(r.stamp.Now())
-	if len(candidates) != 1 || candidates[0].revision != 0 || judged-candidates[0].lastSeen <= (10*time.Minute).Milliseconds() {
+	if len(candidates) != 1 || candidates[0].revision != 0 || judged-candidates[0].entry.UpdatedAt <= (10*time.Minute).Milliseconds() {
 		t.Fatalf("unfenced candidates = %+v, judged heartbeat %d; want an unfenced candidate more than 10 minutes older", candidates, judged)
 	}
 	if got := r.reap(t); got != 1 {
@@ -246,6 +188,111 @@ func TestAKnownRecordWithALaterLastSeenIsNotWritten(t *testing.T) {
 	}
 	if got := counterValue(t, r.met, "envoy_known_session_reap_writes_total"); got != 0 {
 		t.Errorf("reap known counter = %d, want 0", got)
+	}
+}
+
+func TestAHeartbeatGoesIntoAKnownRecordOnlyWhereTheRecordsScopeCoversItsRegistration(t *testing.T) {
+	t.Parallel()
+	changed := []string{"notifications.team.scope", "notifications.team.changed"}
+	writers := []struct {
+		name  string
+		write func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error
+	}{
+		{"reap", func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
+			return known.recordLastHeartbeat(ctx, sessionID, registration, nil)
+		}},
+		{"interest_change", func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
+			return known.ReconcileTopicsWithin(ctx, sessionID, registration, true, func(context.Context) ([]string, bool, error) { return changed, true, nil }, nil, nil)
+		}},
+		{"clean_stop", func(ctx context.Context, known *KnownSessions, sessionID string, registration SessionEntry) error {
+			return known.TouchWithin(ctx, sessionID, registration, nil)
+		}},
+	}
+	every := []string{"reap", "interest_change", "clean_stop"}
+	for _, row := range []struct {
+		name        string
+		recordScope []string
+		projects    []string
+		credential  bool
+		written     []string
+		fenced      []string
+	}{
+		{"a record naming PUB under a registration naming PRIV", []string{"PUB"}, []string{"PRIV"}, true, nil, []string{"interest_change"}},
+		{"a record naming PUB under a registration of unknown scope", []string{"PUB"}, nil, false, nil, []string{"interest_change"}},
+		{"a record naming no project under a registration naming PRIV", []string{}, []string{"PRIV"}, true, nil, []string{"interest_change"}},
+		{"a record naming PUB under a registration naming PRIV and PUB (control)", []string{"PUB"}, []string{"PRIV", "PUB"}, true, every, nil},
+		{"a record naming PUB under a registration naming no project (control)", []string{"PUB"}, nil, true, every, nil},
+		{"a record of unknown scope under a registration naming PRIV (control)", nil, []string{"PRIV"}, true, []string{"reap", "clean_stop"}, []string{"interest_change"}},
+	} {
+		for _, writer := range writers {
+			t.Run(writer.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				client := setupNATS(t)
+				stamp := clocktest.New(time.Now().Truncate(time.Millisecond))
+				known := openKnownOn(t, client.Conn, stamp.Now, WithKnownSessionTimers(clocktest.New(stamp.Now())),
+					WithKnownSessionTouches(KnownSessionTouches{Sessions: func() []ListEntry { return nil }, Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}))
+				record := KnownSession{
+					SessionID: "ses_heartbeat_scope", Title: "scoped record", Topics: changed,
+					LastSeen: stamp.Now().Add(-time.Hour).UnixMilli(), Principal: "owner@example.com", PrincipalRecorded: true,
+				}
+				if row.recordScope != nil {
+					record.Scope = NewKnownScope(record.Principal, TokenProjects{Named: row.recordScope})
+				}
+				value, err := json.Marshal(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rows := rawKnown(t, client.Conn)
+				before, err := rows.Put(record.SessionID, value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				testwait.Eventually(t, "the known-session copy to hold the record", func() bool {
+					held, found := known.Get(record.SessionID)
+					return found && held.LastSeen == record.LastSeen
+				})
+				registration := SessionEntry{MachineID: "test-machine", UpdatedAt: stamp.Now().UnixMilli(), Projects: row.projects}
+				if row.credential {
+					registration.BrokerToken, registration.CredentialAt = true, registration.UpdatedAt
+				}
+				if err := writer.write(testwait.Context(t), known, record.SessionID, registration); err != nil {
+					t.Fatal(err)
+				}
+				got, found, err := known.Read(testwait.Context(t), record.SessionID)
+				if err != nil || !found {
+					t.Fatalf("read the record after the write: %+v, %t, %v", got, found, err)
+				}
+				written := slices.Contains(row.written, writer.name)
+				want := record.LastSeen
+				if written {
+					want = registration.UpdatedAt
+				}
+				if got.LastSeen != want {
+					t.Errorf("the record's last_seen = %d; want %d (the record's own %d, the registration's time %d)", got.LastSeen, want, record.LastSeen, registration.UpdatedAt)
+				}
+				if row.recordScope != nil && (!got.ScopeRecorded() || !slices.Equal(got.ScopeProjects(), row.recordScope)) {
+					t.Errorf("the record's scope = %v (recorded %t); want %v kept", got.ScopeProjects(), got.ScopeRecorded(), row.recordScope)
+				}
+				if writer.name == "interest_change" && written && !slices.Equal(got.Topics, changed) {
+					t.Errorf("the record's topics = %v; want the interest change's %v", got.Topics, changed)
+				}
+				if written {
+					return
+				}
+				if !slices.Equal(got.Topics, record.Topics) || got.Title != record.Title {
+					t.Errorf("the record reads title %q, topics %v; want its own %q, %v, nothing of the registration", got.Title, got.Topics, record.Title, record.Topics)
+				}
+				head, err := rows.Get(record.SessionID)
+				switch {
+				case err != nil:
+					t.Fatalf("read the stored record: %v", err)
+				case slices.Contains(row.fenced, writer.name) && head.Revision() == before:
+					t.Errorf("the record's revision after the write = %d; want a write that moves only the revision", head.Revision())
+				case !slices.Contains(row.fenced, writer.name) && head.Revision() != before:
+					t.Errorf("the record's revision after the write = %d; want %d, no write", head.Revision(), before)
+				}
+			})
+		}
 	}
 }
 

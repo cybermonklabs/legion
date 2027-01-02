@@ -9,16 +9,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -54,7 +49,7 @@ func TestTheTickNamesAWaitingParentBlockedByItsOpenChildren(t *testing.T) {
 	}
 }
 
-func TestTheEntrySweepStartsNoRoleOfAWaitingParent(t *testing.T) {
+func TestAFactsPassStartsNoRoleOfAWaitingParent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
@@ -74,150 +69,20 @@ func TestTheEntrySweepStartsNoRoleOfAWaitingParent(t *testing.T) {
 					issue.ChildrenWaitedAt = &waited
 				}
 			})
-			token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateIdle)
+			if tc.at == phase.AwaitingChildren {
+				seedMirrorChild(t, pool, spChild, "backlog", spParent)
+			}
+			token := putWorkerClaim(t, pool, spParent, spParent, claim.RoleImplementer, 1, supervise.StateQueued)
 			markGivenEntry(t, pool, token, seededEntry-1)
 			seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: token},
 				seededEntry, seededEntryTask(spParent), fixedNow.Add(-time.Hour))
 
-			var owes bool
-			inTx(t, pool, func(tx pgx.Tx) {
-				var err error
-				if owes, err = admission.OwesEntryWork(context.Background(), tx); err != nil {
-					t.Fatalf("ask whether any role is owed its entry's work: %v", err)
-				}
-			})
-			if owes != (tc.starts > 0) {
-				t.Fatalf("OwesEntryWork = %t, want %t", owes, tc.starts > 0)
-			}
-			applySweep(t, pool, admission, "sweep")
+			applyPlannedFactPass(t, pool, admission, "pass")
 
 			if starts := convergeStarts(t, pool, spParent); len(starts) != tc.starts {
 				t.Fatalf("the start rows of %s in %s = %+v, want %d", spParent, tc.at, starts, tc.starts)
 			}
 		})
-	}
-}
-
-func awaitingRun(t *testing.T) (*pgxpool.Pool, *Admission) {
-	t.Helper()
-	pool := migratedPool(t)
-	admission := quiet(t, 4)
-	admission.UseStalledTreeNotice(deploymentBound(t, ""))
-	registerController(t, pool)
-	spWaiting(t, pool, "LEGION-950", phase.Implementing, "Continue LEGION-950. Issue: LEGION-950. Phase: implementing.",
-		"a review asked for changes, while these Dispatch children of LEGION-950 were open: LEGION-951", nil)
-	seedMirror(t, pool, "LEGION-950", "in_progress")
-	seedClaim(t, claimStore(t, pool), "LEGION-950", "LEGION-950", claim.RoleArchitect, supervise.StateIdle)
-	return pool, admission
-}
-
-func TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait(t *testing.T) {
-	t.Parallel()
-	const (
-		root  = "LEGION-950"
-		child = "LEGION-951"
-		other = "OTHER-9"
-	)
-
-	t.Run("a child nobody released, the line stopped", func(t *testing.T) {
-		pool, admission := awaitingRun(t)
-		seedMirrorChild(t, pool, child, "backlog", root)
-		for pass, roots := range waitPasses(t, pool, admission, nil, root) {
-			if want := []string{root}; !reflect.DeepEqual(roots, want) {
-				t.Fatalf("after pass %d the controller was told of %v, want %v: a wait on a child nobody released is the tree's own work", pass+1, roots, want)
-			}
-		}
-	})
-
-	t.Run("a child the daemon released, the line stopped", func(t *testing.T) {
-		pool, admission := awaitingRun(t)
-		seedQuietChild(t, pool, root, child, "A1", phase.Implementing, "in_progress")
-		takeSlot(t, pool, child)
-		seedMirrorChild(t, pool, child, "in_progress", root, other)
-		seedMirrorIn(t, pool, "OTHER", other, "in_progress")
-		seedClaim(t, claimStore(t, pool), root, child, claim.RoleImplementer, supervise.StateIdle)
-		for pass, roots := range waitPasses(t, pool, admission, []string{child}, root, child) {
-			if roots != nil {
-				t.Fatalf("pass %d told the controller of %v, want nothing: %s waits on a child the daemon released, and that child waits on %s",
-					pass+1, roots, root, other)
-			}
-		}
-		if got := issue(t, pool, root); got.Phase != phase.AwaitingChildren {
-			t.Fatalf("%s after the passes = %s, want it waiting still on its released child", root, got.Phase)
-		}
-	})
-}
-
-func TestARootReadmittedFromTheBacklogHoldsNoStart(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 2)
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
-	spWaiting(t, pool, spParent, phase.Implementing, acHeldTask, acHeldReason, func(issue *record.Issue) { issue.LastDispatchSeq = 1 })
-	seedMirrorChild(t, pool, spChild, "backlog", spParent)
-
-	apply(t, pool, admission, "moved-to-backlog", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "backlog", Title: spParent, Rank: spParent, HandedOver: true}, engine)
-	if onBacklog := issue(t, pool, spParent); onBacklog.Phase != phase.Done || onBacklog.ChildrenWait != nil || onBacklog.LingerUntil == nil {
-		t.Fatalf("the root on the backlog = phase %s, held start %+v, linger %v; want done, nothing held, lingering", onBacklog.Phase, onBacklog.ChildrenWait, onBacklog.LingerUntil)
-	}
-
-	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
-		Status: "todo", Title: spParent, Rank: spParent, HandedOver: true}, engine)
-
-	got := issue(t, pool, spParent)
-	if got.Generation != 2 || got.Phase != phase.Admitted || got.ChildrenWait != nil {
-		t.Fatalf("the re-admitted root = generation %d, phase %s, held start %+v; want generation 2 at admitted holding nothing",
-			got.Generation, got.Phase, got.ChildrenWait)
-	}
-}
-
-func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGateOpens(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 1)
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
-	seedStarted(t, pool, spFiller, phase.Implementing, nil)
-	spWaiting(t, pool, spParent, phase.Implementing, acHeldTask, acHeldReason, func(issue *record.Issue) { issue.LastDispatchSeq = 1 })
-	seedMirrorChild(t, pool, spChild, "backlog", spParent)
-
-	apply(t, pool, admission, "moved-to-backlog", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "backlog", Title: spParent, Rank: spParent, HandedOver: true}, engine)
-	if onBacklog := issue(t, pool, spParent); onBacklog.Phase != phase.Done || onBacklog.LingerUntil == nil {
-		t.Fatalf("the root on the backlog = phase %s, linger %v; want done and lingering", onBacklog.Phase, onBacklog.LingerUntil)
-	}
-
-	apply(t, pool, admission, "set-back-to-todo", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated",
-		Status: "todo", Title: spParent, Rank: spParent, HandedOver: true}, engine)
-	if got := issue(t, pool, spParent); got.Generation != 2 || got.Phase != phase.Admitted || holdsSlot(t, pool, spParent) {
-		t.Fatalf("the root set back to todo = generation %d, phase %s, holding a slot %t (slots %v); want generation 2 at admitted holding none while the cap is full",
-			got.Generation, got.Phase, holdsSlot(t, pool, spParent), slots(t, pool))
-	}
-	assertWaiting(t, pool, []string{spParent})
-
-	finished := issue(t, pool, spFiller)
-	finished.Phase, finished.Status = phase.Done, "done"
-	putIssue(t, pool, finished)
-	spPass(t, pool, admission)
-	if !holdsSlot(t, pool, spParent) || holdsSlot(t, pool, spFiller) {
-		t.Fatalf("slots after the pass = %v, want the root's alone", slots(t, pool))
-	}
-	if starts := architectStarts(t, pool, spParent); starts != 1 {
-		t.Fatalf("starts of the root's architect = %d, want one", starts)
-	}
-	assertWaiting(t, pool, nil)
-
-	seedGate(t, pool, record.DesignGate{Issue: spParent, ArtifactID: "artifact-300", LatestVersion: 1})
-	applyFact(t, pool, admission, "gate-approved", intake.DispatchArtifact{Key: spParent, ArtifactID: "artifact-300",
-		Kind: intake.DispatchArtifactApproved, Version: 1, Mark: record.EventMark{Seq: 4, At: reviewedAt}, Actor: alice})
-	if root := issue(t, pool, spParent); root.Phase != phase.Admitted || holdsSlot(t, pool, spParent) {
-		t.Fatalf("the root at its gate's opening = phase %s, holding a slot %t; want admitted holding none while %s is open",
-			root.Phase, holdsSlot(t, pool, spParent), spChild)
-	}
-	if want := []record.BlockedIssue{{Issue: spParent, BlockedBy: []string{spChild}}}; !reflect.DeepEqual(blockedNow(t, pool, admission), want) {
-		t.Fatalf("blocked = %#v, want %#v", blockedNow(t, pool, admission), want)
 	}
 }
 
@@ -259,21 +124,82 @@ func sameHeldStart(a, b *record.ChildrenWait) bool {
 	return a != nil && b != nil && a.Start == b.Start && a.Task == b.Task && a.Reason == b.Reason && a.Since.Equal(b.Since)
 }
 
-func TestAReadmissionClearsTheHeldStart(t *testing.T) {
+func TestTheWaitOfAnImportedParentEndsWhenItsLastChildCloses(t *testing.T) {
 	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 2)
-	until := fixedNow.Add(time.Hour)
-	spWaiting(t, pool, spParent, phase.Testing, "Continue LEGION-300. Issue: LEGION-300. Phase: testing.", acHeldReason, func(issue *record.Issue) {
-		issue.Status, issue.LingerUntil, issue.LastDispatchSeq = "backlog", &until, 1
-	})
+	for _, tc := range []struct {
+		name             string
+		staged, imported bool
+	}{
+		{name: "staged by the upgrade", staged: true},
+		{name: "imported by Dispatch", staged: true, imported: true},
+		{name: "control: an issue with no import row"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			admission := quiet(t, 2)
+			given := "Continue LEGION-300. Issue: LEGION-300. Phase: implementing. Reason: a review asked for changes."
+			spSeedParent(t, pool, spParent, phase.Implementing, true, nil)
+			seedPullRequest(t, pool, spParent, 42, record.PullRequestOpen)
+			seedStandingEntry(t, pool, record.PhaseRow{Issue: spParent, Role: claim.RoleImplementer, Claim: "implementer"}, 3, given, fixedNow.Add(-time.Hour))
+			seedMirrorChild(t, pool, spChild, "backlog", spParent)
+			spPass(t, pool, admission)
+			waiting := issue(t, pool, spParent)
+			if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
+				t.Fatalf("premise: %s with its child open stands in %s holding %+v, want awaiting_children holding its start", spParent, waiting.Phase, waiting.ChildrenWait)
+			}
+			if tc.staged {
+				inTx(t, pool, func(tx pgx.Tx) {
+					ctx := context.Background()
+					if _, err := tx.Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+						select key, project, gen_random_uuid(), generation, '[]', jsonb_build_object('issue', to_jsonb(i)) from issues i where key = $1`, spParent); err != nil {
+						t.Fatalf("stage %s for the native import: %v", spParent, err)
+					}
+					if tc.imported {
+						if _, err := tx.Exec(ctx, `update task_workflow_imports set payload = '{}', imported_at = now(),
+							receipt = jsonb_build_object('import_id', import_id) where issue = $1`, spParent); err != nil {
+							t.Fatalf("record Dispatch's import of %s: %v", spParent, err)
+						}
+					}
+				})
+			}
+			spPass(t, pool, admission)
+			if open := issue(t, pool, spParent); open.Phase != phase.AwaitingChildren || !sameHeldStart(open.ChildrenWait, waiting.ChildrenWait) {
+				t.Fatalf("%s after a pass with its child still open stands in %s holding %+v, want the wait as it stood, %+v", spParent, open.Phase, open.ChildrenWait, waiting.ChildrenWait)
+			}
+			starts := startsOf(t, pool, spParent)
 
-	apply(t, pool, admission, "readmitted", intake.DispatchIssue{Key: spParent, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: spParent, Rank: spParent, HandedOver: true}, engineStub{})
+			spMirror(t, pool, spChild, "done", spParent, 2)
+			spPass(t, pool, admission)
 
-	got := issue(t, pool, spParent)
-	if got.Generation != 2 || got.Phase != phase.Admitted || got.ChildrenWait != nil {
-		t.Fatalf("the re-admitted root = generation %d, phase %s, held start %+v; want generation 2 at admitted holding nothing",
-			got.Generation, got.Phase, got.ChildrenWait)
+			back := issue(t, pool, spParent)
+			if back.Phase != phase.Implementing || back.ChildrenWait != nil {
+				t.Errorf("%s after its last child closed stands in %s holding %+v, want implementing with the wait ended", spParent, back.Phase, back.ChildrenWait)
+			}
+			inTx(t, pool, func(tx pgx.Tx) {
+				ctx := context.Background()
+				reading, err := admission.tickRead(ctx, tx, func() (*passJudgement, error) {
+					return (&operation{Admission: admission}).finalJudgement(ctx, tx)
+				})
+				if err != nil {
+					t.Fatalf("read the tick's rows: %v", err)
+				}
+				if i := slices.IndexFunc(reading.held, func(row record.HeldIssue) bool {
+					return row.Issue == spParent && row.Reason == record.HeldAwaitingChildren
+				}); i >= 0 {
+					t.Errorf("the tick's held list after the last child closed names %+v, want no wait on children", reading.held[i])
+				}
+			})
+			after := startsOf(t, pool, spParent)
+			if !tc.staged {
+				if len(after) != len(starts)+1 || after[len(after)-1].role != claim.RoleImplementer || !strings.HasPrefix(after[len(after)-1].task, given) {
+					t.Fatalf("control: starts of %s after the return = %+v, want one more, the implementer's on the task it held", spParent, after)
+				}
+				return
+			}
+			if !reflect.DeepEqual(after, starts) {
+				t.Fatalf("starts of %s after its last child closed = %+v, want them as they stood, %+v: Dispatch starts the tasks of an issue its import holds", spParent, after, starts)
+			}
+		})
 	}
 }

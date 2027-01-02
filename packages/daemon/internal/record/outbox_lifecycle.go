@@ -6,8 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 type ClaimRelease struct {
@@ -96,29 +94,30 @@ type LingerClose struct {
 func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
 
 type IssueSuspend struct {
-	Tree           string     `json:"tree"`
-	Generation     uint64     `json:"generation"`
-	TreeGeneration uint64     `json:"treeGeneration"`
-	TurnStart      *time.Time `json:"turnStart,omitempty"`
-	PodUID         string     `json:"podUid,omitempty"`
+	Tree              string     `json:"tree"`
+	Generation        uint64     `json:"generation"`
+	TreeGeneration    uint64     `json:"treeGeneration"`
+	TurnStart         *time.Time `json:"turnStart,omitempty"`
+	PodUID            string     `json:"podUid,omitempty"`
+	SandboxUID        string     `json:"sandboxUid,omitempty"`
+	SandboxGeneration int64      `json:"sandboxGeneration,omitempty"`
 }
 
 func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 
-type IssueWorkspaceCheck struct {
-	Tree           string       `json:"tree"`
-	Generation     uint64       `json:"generation"`
-	TreeGeneration uint64       `json:"treeGeneration"`
-	Role           claim.Role   `json:"role"`
-	Claim          claim.Token  `json:"claim,omitempty"`
-	CloseRoles     []claim.Role `json:"closeRoles,omitempty"`
-	TurnStart      time.Time    `json:"turnStart,omitzero"`
-	Launcher       bool         `json:"launcher,omitempty"`
-	Close          bool         `json:"close,omitempty"`
-	PodUID         string       `json:"podUid,omitempty"`
+// BindIssueSuspensionSandbox keeps the authorized Sandbox on the leased row before any Kubernetes write.
+func BindIssueSuspensionSandbox(ctx context.Context, tx pgx.Tx, row OutboxRow, uid string, generation int64) error {
+	tag, err := tx.Exec(ctx, `update outbox set payload = payload || jsonb_build_object('sandboxUid', $3::text, 'sandboxGeneration', $4::bigint)
+		where id = $1 and kind = 'issue_suspend' and lease_token = $2 and not payload ? 'sandboxUid'`,
+		row.ID, row.LeaseToken, uid, generation)
+	if err != nil {
+		return fmt.Errorf("bind the Sandbox to issue suspension row %d: %w", row.ID, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("bind the Sandbox to issue suspension row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
 }
-
-func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundle }
 
 type WorkspaceRemove struct {
 	Linger uint64 `json:"linger"`
@@ -137,12 +136,8 @@ type CheckWakeDue struct {
 
 func (CheckWakeDue) OutboxKind() OutboxKind { return OutboxKindCheckWake }
 
-type CheckLook struct {
-	Look     int       `json:"look"`
-	OpenedAt time.Time `json:"openedAt,omitzero"`
-}
-
-func (CheckLook) OutboxKind() OutboxKind { return OutboxKindCheckLook }
+// CheckWakeEventPrefix identifies processed outbox wake events before their rows settle.
+const CheckWakeEventPrefix = "check-wake:"
 
 type CheckBound struct {
 	OpenedAt time.Time `json:"openedAt,omitzero"`
@@ -150,8 +145,56 @@ type CheckBound struct {
 
 func (CheckBound) OutboxKind() OutboxKind { return OutboxKindCheckBound }
 
-type RetroBound struct {
-	Generation uint64 `json:"generation"`
+type OutstandingDeliveryCheckRead struct {
+	Result         string `json:"result,omitempty"`
+	Repository     string `json:"repository,omitempty"`
+	PullRequest    int    `json:"pullRequest,omitempty"`
+	MergeCommit    string `json:"mergeCommit,omitempty"`
+	OnlyWithResult bool   `json:"onlyWithResult,omitempty"`
 }
 
-func (RetroBound) OutboxKind() OutboxKind { return OutboxKindRetroBound }
+func (OutstandingDeliveryCheckRead) OutboxKind() OutboxKind {
+	return OutboxKindOutstandingDeliveryCheckRead
+}
+
+func EnqueueFinalizedDeliveryCheckRead(ctx context.Context, tx pgx.Tx, records Store, issue string, request OutstandingDeliveryCheckRead, at time.Time) error {
+	row, err := NewOutboxRow(issue, request, at)
+	if err != nil {
+		return err
+	}
+	waiting, err := waitingFinalizedDeliveryCheckRead(ctx, tx, issue, request, 0, at)
+	if err != nil {
+		return err
+	}
+	if waiting {
+		return nil
+	}
+	return records.Enqueue(ctx, tx, row)
+}
+
+// HasWaitingFinalizedDeliverySuccessor holds the issue row through settlement and reports whether
+// a younger finalized read of the same delivery is waiting.
+func HasWaitingFinalizedDeliverySuccessor(ctx context.Context, tx pgx.Tx, row OutboxRow, at time.Time) (bool, error) {
+	payload, err := DecodeOutboxPayload(row)
+	request, ok := payload.(OutstandingDeliveryCheckRead)
+	if err != nil || !ok || !request.OnlyWithResult {
+		return false, nil
+	}
+	return waitingFinalizedDeliveryCheckRead(ctx, tx, row.Issue, request, row.ID, at)
+}
+
+func waitingFinalizedDeliveryCheckRead(ctx context.Context, tx pgx.Tx, issue string, request OutstandingDeliveryCheckRead, after int64, at time.Time) (bool, error) {
+	if _, err := tx.Exec(ctx, `select 1 from issues where key = $1 for no key update`, issue); err != nil {
+		return false, fmt.Errorf("lock issue %s for its finalized delivery reads: %w", issue, err)
+	}
+	var waiting bool
+	if err := tx.QueryRow(ctx, `select exists(select from outbox where kind = $1 and issue = $2
+		and lower(payload->>'repository') = lower($3)
+		and payload->>'pullRequest' = $4::int::text and payload->>'mergeCommit' = $5
+		and payload->>'onlyWithResult' = 'true' and (lease_until is null or lease_until <= $6) and id > $7)`,
+		string(request.OutboxKind()), issue, request.Repository, request.PullRequest, request.MergeCommit, at, after).Scan(&waiting); err != nil {
+		return false, fmt.Errorf("read whether verification of %s#%d at %s is already queued for %s: %w",
+			request.Repository, request.PullRequest, request.MergeCommit, issue, err)
+	}
+	return waiting, nil
+}

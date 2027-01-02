@@ -16,7 +16,7 @@ import (
 
 func (s *Postgres) SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error) {
 	var claims bool
-	if err := tx.QueryRow(ctx, "select exists (select 1 from claims where md5(session) = md5($2) and session = $2 and session <> '' and tree = $1)",
+	if err := tx.QueryRow(ctx, "select exists (select 1 from claims where md5(session) = md5($2) and session = $2 and session <> '' and (tree = $1 or issue = $1))",
 		tree, session).Scan(&claims); err != nil {
 		return false, fmt.Errorf("read the claims of session %s in %s: %w", session, tree, err)
 	}
@@ -43,10 +43,10 @@ func (s *Postgres) SessionOfTree(ctx context.Context, tx pgx.Tx, tree, session s
 	}
 	var ofTree bool
 	if err := tx.QueryRow(ctx, `select case
-		when exists (select 1 from claims where md5(session) = md5($2) and session = $2 and session <> '' and tree = $1) then true
+		when exists (select 1 from claims where md5(session) = md5($2) and session = $2 and session <> '' and (tree = $1 or issue = $1)) then true
 		when exists (select 1 from claims
 			join claim_sessions held on held.project = claims.project and held.kind = 'session' and held.name = $2
-			where claims.tree = $1 and held.claim = claims.token and claims.session <> $2) then true
+			where (claims.tree = $1 or claims.issue = $1) and held.claim = claims.token and claims.session <> $2) then true
 		else false end`,
 		tree, session).Scan(&ofTree); err != nil {
 		return false, fmt.Errorf("read whether session %s is one of %s's: %w", session, tree, err)
@@ -75,42 +75,6 @@ func (s *Postgres) SessionClaim(ctx context.Context, tx pgx.Tx, project, session
 	}
 	found.Role = claim.Role(role)
 	return found, true, nil
-}
-
-func (s *Postgres) ProjectClaims(ctx context.Context, tx pgx.Tx, project string, issues []string) ([]TreeClaim, error) {
-	if len(issues) == 0 {
-		return nil, nil
-	}
-	rows, err := tx.Query(ctx, "select token, issue, state, step_at, turn_started_at from claims where issue = any($1) and project = $2",
-		issues, project)
-	if err != nil {
-		return nil, fmt.Errorf("read the claims of project %s: %w", project, err)
-	}
-	defer rows.Close()
-	var claims []TreeClaim
-	for rows.Next() {
-		var (
-			held                TreeClaim
-			token, state        string
-			stepAt, turnStarted *time.Time
-		)
-		if err := rows.Scan(&token, &held.Issue, &state, &stepAt, &turnStarted); err != nil {
-			return nil, fmt.Errorf("read the claims of project %s: %w", project, err)
-		}
-		held.Token = claim.Token(token)
-		held.State = supervise.ClaimState(state)
-		if stepAt != nil {
-			held.StepAt = *stepAt
-		}
-		if turnStarted != nil {
-			held.TurnStartedAt = *turnStarted
-		}
-		claims = append(claims, held)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the claims of project %s: %w", project, err)
-	}
-	return claims, nil
 }
 
 func (s *Postgres) ProjectReleasedClaims(ctx context.Context, tx pgx.Tx, project string) ([]SuspendedClaim, error) {
@@ -221,7 +185,7 @@ func (s *Postgres) ArchitectLaunches(ctx context.Context, tx pgx.Tx, project str
 		return nil, nil
 	}
 	rows, err := tx.Query(ctx, `select distinct on (tree) tree, generation from claims
-		where role = $1 and issue = any($2::text[]) and tree = issue
+		where (role = $1 or token = 'legion-' || project || '-' || lower(issue) || '-' || $1) and issue = any($2::text[]) and tree = issue
 		order by tree, (project = $3) desc, token collate "C"`, string(claim.RoleArchitect), trees, project)
 	if err != nil {
 		return nil, fmt.Errorf("read the launches of the architects of %v: %w", trees, err)
@@ -267,6 +231,17 @@ func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Toke
 	return session, plan.AgentID(agent), nil
 }
 
+func (s *Postgres) ClaimGeneration(ctx context.Context, tx pgx.Tx, token claim.Token) (uint64, error) {
+	var generation int64
+	if err := tx.QueryRow(ctx, "select generation from claims where token = $1 for share", string(token)).Scan(&generation); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("read the generation of claim %s: %w", token, err)
+	}
+	return uint64(generation), nil
+}
+
 type IssueClaim struct {
 	Token        claim.Token
 	Role         claim.Role
@@ -295,6 +270,38 @@ func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue st
 		return nil, fmt.Errorf("read the claims of %s: %w", issue, err)
 	}
 	return claims, nil
+}
+
+// TaskWorker is the claim of a worker that stands on Issue, the issue of its team, and holds an open task.
+type TaskWorker struct {
+	Issue string
+	Claim claim.Token
+}
+
+// LiveTaskWorkers reads the workers that stand on issues and hold an open task in a session that runs now. The task can
+// be one of another issue, which the team took: its worker asks the architect of its team. A worker that starts,
+// ended or failed is none of them, because a message to its role finds no holder. Nor is one whose task is settled: its
+// process can stay, but it asks nothing more about the task. The delivery of a task is no sign of either: it outlives an
+// accepted report until the turn ends, and a worker that reads its task by command, or that was started again, has none.
+func LiveTaskWorkers(ctx context.Context, tx pgx.Tx, issues []string) ([]TaskWorker, error) {
+	rows, err := tx.Query(ctx, `with live as materialized (
+			select c.issue, c.token, c.generation from claims c
+			where c.issue = any($1) and c.role <> $2 and c.session <> '' and c.state = any($3)
+				and c.process_ended_generation is distinct from c.generation
+		)
+		select live.issue, live.token from live
+		where exists (select 1 from task_agent_launches l where l.claim_token = live.token
+			and l.process_generation = live.generation and l.ended_at is null and not l.settled)
+		order by live.issue, live.token`, issues, string(claim.RoleArchitect),
+		[]string{string(supervise.StateReady), string(supervise.StateIdle), string(supervise.StateWorking)})
+	if err != nil {
+		return nil, fmt.Errorf("read the live workers of the open tasks of %v: %w", issues, err)
+	}
+	workers, err := pgx.CollectRows(rows, pgx.RowToStructByPos[TaskWorker])
+	if err != nil {
+		return nil, fmt.Errorf("read the live workers of the open tasks of %v: %w", issues, err)
+	}
+	return workers, nil
 }
 
 func (s *Postgres) ControllerSession(ctx context.Context, tx pgx.Tx, project string) (string, error) {

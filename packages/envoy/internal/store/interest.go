@@ -27,6 +27,9 @@ import (
 // the row's last write and the session's last heartbeat, the time the stop writes as the row's
 // UpdatedAt (the stop's own time where the listener knew no heartbeat). An unsubscribe from a
 // stopped row does not restart that clock.
+//
+// Stay is the number of the stay for which the row took its topics over from the record of the session's moves
+// (Registry.TakeReturn), 0 where it took none.
 type Interest struct {
 	SessionID string   `json:"session_id"`
 	MachineID string   `json:"machine_id"`
@@ -34,6 +37,7 @@ type Interest struct {
 	Topics    []string `json:"topics"`
 	UpdatedAt int64    `json:"updated_at"`
 	Stopped   bool     `json:"stopped,omitempty"`
+	Stay      uint64   `json:"stay,omitempty"`
 
 	unknown map[string]json.RawMessage
 }
@@ -98,6 +102,9 @@ func Merge(item Interest, topics []string) Interest {
 }
 
 func oneInterest(topic string) string {
+	if role, ok := roleOfTopic(topic); ok {
+		return contracts.RoleTopicPrefix + role
+	}
 	if twin, ok := contracts.LegacyTwin(topic); ok {
 		return twin
 	}
@@ -139,6 +146,7 @@ func MergedTopics(sessionID string, roles []string, cur []string, topics []strin
 type InterestPlan struct {
 	Roles    []string
 	Topics   []string
+	Held     []string
 	Withheld []string
 	// LeftOut is topics the plan keeps out of the row although the merge holds them. The
 	// listener's registration route lists there each topic the session's consumer filter leaves

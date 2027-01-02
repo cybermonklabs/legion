@@ -1,0 +1,14 @@
+# nats-accounts-gives-accounts-beside-a-refusal: a refused read gives the accounts that it has read so far.
+# package: ./natscensus/
+# must fail: TestLiveAccountsOfAPartOfTheClusterAreRefused
+--- a/packages/envoy/natscensus/accounts.go
++++ b/packages/envoy/natscensus/accounts.go
+@@ -92,7 +92,7 @@
+ func withoutAccounts(read []ServerAccounts) []ServerAccounts {
+ 	var heard []ServerAccounts
+ 	for _, server := range read {
+-		if server.Accounts = nil; server.Name != "" {
++		if server.Name != "" {
+ 			heard = append(heard, server)
+ 		}
+ 	}

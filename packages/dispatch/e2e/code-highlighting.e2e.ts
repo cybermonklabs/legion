@@ -16,12 +16,7 @@ import { documentEditor, openSpec, placeCaret } from "./editor";
 import { tabTo } from "./focus";
 import { modKey } from "./keyboard-palette";
 import { frontLiveView } from "./live-views";
-import {
-  conversationTurn,
-  expandedComment,
-  referenceSession,
-  SESSION_ID,
-} from "./reference-surfaces";
+import { expandedComment, referenceSession, SESSION_ID } from "./reference-surfaces";
 import { searchable } from "./search";
 import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
 import { endSelectionHold, holdSelectionReads, keepDocumentView, readCarets } from "./unread-caret";
@@ -104,14 +99,9 @@ async function openConversationBody(
   surface: "comment" | "message",
   body: string
 ): Promise<Locator> {
-  if (surface === "comment") {
-    const comment = await createComment(issueKey, { body });
-    await page.goto(`/issues/${issueKey}/conversation`);
-    return expandedComment(page, comment.id);
-  }
-  const message = await createMessage(issueKey, { body });
+  const post = await (surface === "comment" ? createComment : createMessage)(issueKey, { body });
   await page.goto(`/issues/${issueKey}/conversation`);
-  return conversationTurn(page, "message", message.id);
+  return expandedComment(page, post.id);
 }
 
 async function openAsk(page: Page, issueKey: string, question: string): Promise<Locator> {
@@ -578,7 +568,8 @@ test("every known block is coloured when the highlighter's first load is slow", 
   }
 });
 
-test("JavaScript and SQL skip WebAssembly; a deeply nested Go block loads it", async ({
+// SLOW(>=2s): opens a conversation three times, in three engines.
+test("JavaScript and SQL skip WebAssembly; a deeply nested Go block loads it @firefox @webkit", async ({
   page,
   context,
 }) => {

@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The Dispatch `/api/v2` OpenAPI document lists the values of each member that holds an issue's status, an ask's state, or the urgency of an ask or a message.
+  The TypeScript types made from it hold those members as unions of the values and no longer as `string`.
+time: 2026-12-30T12:00:00Z
+custom:
+  Issue: INFRA-7640

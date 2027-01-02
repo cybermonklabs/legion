@@ -1,6 +1,8 @@
 declare module "@oh-my-pi/pi-coding-agent" {
   export interface ExtensionAgent {
     readonly id: string;
+    readonly kind?: "main" | "sub" | "advisor";
+    readonly status?: "running" | "idle" | "parked" | "aborted";
   }
 
   export interface ExtensionAgentsApi {
@@ -8,7 +10,7 @@ declare module "@oh-my-pi/pi-coding-agent" {
     get(agentId: string): ExtensionAgent | undefined;
     ensureLive(
       agentId: string,
-      options: { readonly parentSessionFile: string }
+      options?: { readonly parentSessionFile?: string }
     ): Promise<ExtensionAgent>;
     prompt(agentId: string, content: string): Promise<void>;
   }
@@ -33,9 +35,23 @@ declare module "@oh-my-pi/pi-coding-agent/registry/agent-registry" {
       configuredThinkingLevel?(): string | undefined;
       getAvailableModels?(): readonly { readonly provider: string; readonly id: string }[];
       getAvailableEffortSelectors?(): readonly string[];
+      hasBuiltInTool?(name: string): boolean;
+      getToolForEvalBridge?(name: string):
+        | {
+            execute(
+              id: string,
+              input: Record<string, unknown>,
+              signal: AbortSignal
+            ): Promise<{
+              readonly content: readonly { readonly type: string; readonly text?: string }[];
+              readonly isError?: boolean;
+            }>;
+          }
+        | undefined;
     } | null;
     readonly sessionFile: string | null;
     readonly status?: string;
+    readonly createdAt?: number;
   }
 
   export class AgentRegistry {

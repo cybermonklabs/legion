@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -240,8 +241,8 @@ func TestScopedAdmissionMismatchStillReportsAConfirmedGonePodsStorage(t *testing
 				t.Fatalf("fixture identity pod=%q read=%t absent=%t failed=%t terminating=%t", pod, read, tc.gone, tc.failed, tc.terminating)
 			}
 			_, groups := rig.sup.podUpdateGroups(rig.snapshot())
-			if lost := lostClaims(groups[podUpdateIssue], podUpdateRound, rig.s.roundPodHoldsEarlierWork(rig.ctx, podUpdateIssue, podUpdateRound)); len(lost) != 1 || lost[0].Token != token {
-				t.Fatalf("fixture has no unanswered pod work to report: %+v", lost)
+			if lost := roundWorkers(groups[podUpdateIssue], podUpdateRound); len(lost) != 1 || lost[0].Token != token {
+				t.Fatalf("fixture has no role in the pod to report: %+v", lost)
 			}
 			if tc.foreign {
 				rig.s.plan.enqueue = (&workflowRuntime{pool: rig.pool, records: rig.records, dispatchProject: "EXAMPLE", log: rig.log}).enqueueOutbox
@@ -263,9 +264,9 @@ func TestScopedAdmissionMismatchStillReportsAConfirmedGonePodsStorage(t *testing
 						found, held.UpdateRound, held.UpdateOpenedAt, held.UpdateSignalledAt, err)
 				}
 				_, groups := rig.sup.podUpdateGroups(rig.snapshot())
-				lost := lostClaims(groups[podUpdateIssue], podUpdateRound, rig.s.roundPodHoldsEarlierWork(rig.ctx, podUpdateIssue, podUpdateRound))
+				lost := roundWorkers(groups[podUpdateIssue], podUpdateRound)
 				if len(lost) != 1 || lost[0].Token != token {
-					t.Errorf("the failed enqueue erased the unanswered work evidence: %+v", lost)
+					t.Errorf("the failed enqueue erased the role in the pod: %+v", lost)
 				}
 			}
 
@@ -300,7 +301,7 @@ func TestScopedAdmissionMismatchStillReportsAConfirmedGonePodsStorage(t *testing
 					t.Errorf("the report should say the scratch disk's status is unverified: %s", messages[0])
 				}
 			} else if tc.gone || tc.failed || tc.terminating {
-				wantDisk := podUpdateDiskLost
+				wantDisk := "The pod's disk went with the pod. Work that these roles did not push is lost."
 				if tc.kept {
 					wantDisk = "The pod's disk is a kept volume, and the volume is still there."
 				}
@@ -567,7 +568,7 @@ func TestScopedPodUpdateReportsVolumeRecovery(t *testing.T) {
 			}
 			rig.s.cfg.CodexIssues = []string{podUpdateIssue}
 			if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-				_, err := rig.records.MarkProcessed(ctx, tx, codexAdmissionSource(rig.s.cfg.Project), podUpdateIssue)
+				_, err := rig.records.MarkProcessed(ctx, tx, CodexAdmissionSource(rig.s.cfg.Project), podUpdateIssue)
 				return err
 			}); err != nil {
 				t.Fatalf("seed the recorded scoped admission: %v", err)
@@ -632,11 +633,13 @@ func TestScopedPodUpdateReportsVolumeRecovery(t *testing.T) {
 			}
 			switch tc.name {
 			case "compatible":
-				if !strings.Contains(message, podUpdateKeptVolumeStays) || !strings.Contains(message, "The daemon starts each role again") {
+				const keptVolumeStays = "The pod's disk is a kept volume, and the volume is still there. " +
+					"Work that these roles did not push is on that volume. The next pod of this issue mounts the volume."
+				if !strings.Contains(message, keptVolumeStays) || !strings.Contains(message, "The daemon starts each role again") {
 					t.Errorf("compatible retained disk: want the existing reuse report, got %s", message)
 				}
 			case "destroyed":
-				if !strings.Contains(message, podUpdateDiskLost) {
+				if !strings.Contains(message, "The pod's disk went with the pod. Work that these roles did not push is lost.") {
 					t.Errorf("destroyed disk: want the existing loss report, got %s", message)
 				}
 			case "blocked":
@@ -1141,7 +1144,9 @@ func TestScopedPodUpdateReplaysARecordedReplacementWithATruthfulVolumeReport(t *
 			if recovery.Kept == tc.gone || (recovery.BlockedBy != "") != (tc.name == "blocked") {
 				t.Fatalf("runtime must read the fixture's actual volume outcome: %+v", recovery)
 			}
-			rig.recordRoundOverAFailedRead()
+			if _, ok := rig.s.recordRoundReplacement(rig.ctx, podReplacement{issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod, reasons: podUpdateDrift, by: viaIssue, openedAt: opened}); !ok {
+				t.Fatal("record the replacement")
+			}
 			if before := rig.replacementRecords(); before != 1 {
 				t.Fatalf("the replay must start with one persisted replacement, got %d", before)
 			}
@@ -1151,29 +1156,16 @@ func TestScopedPodUpdateReplaysARecordedReplacementWithATruthfulVolumeReport(t *
 			if after := rig.replacementRecords(); after != 0 {
 				t.Fatalf("the replay left %d replacement records", after)
 			}
-			told := rig.architectNotices(record.WorkspaceTakenNotice)
-			if len(told) != 1 {
-				t.Fatalf("want one notice from the replayed act, got %+v", told)
+			line := scopedReplacementOutcome(t, rig)
+			if line["round"] != podUpdateRound {
+				t.Fatalf("the replay did not report its recorded round: %+v", line)
 			}
-			text := strings.ToLower(told[0].Reason)
-			if !strings.Contains(text, strings.ToLower(podUpdateRound)) || !strings.Contains(text, strings.ToLower(errRoundRead.Error())) {
-				t.Fatalf("the replay notice does not describe its recorded round and workspace read: %s", told[0].Reason)
+			want := map[string]string{"compatible": "kept", "destroyed": "gone", "blocked": "blocked"}[tc.name]
+			if line["diskRecovery"] != want || (line["keptVolume"] == true) != !tc.gone {
+				t.Errorf("recorded replacement recovery = %+v, want %s", line, want)
 			}
-			switch tc.name {
-			case "compatible":
-				if !strings.Contains(text, "the volume is still there") || strings.Contains(text, "blocked") {
-					t.Errorf("the compatible disk report should say the volume remains usable: %s", told[0].Reason)
-				}
-			case "destroyed":
-				if !strings.Contains(text, "pod and its disk are gone") || !strings.Contains(text, "is lost") {
-					t.Errorf("the destroyed disk report should say the disk and its work are gone: %s", told[0].Reason)
-				}
-			case "blocked":
-				if !strings.Contains(text, "volume") || !strings.Contains(text, "blocked") || !strings.Contains(text, "size") ||
-					strings.Contains(text, "is lost") || strings.Contains(text, "pod and its disk are gone") ||
-					strings.Contains(text, "mounts the volume") {
-					t.Errorf("the blocked report should identify the surviving disk and the reason it cannot be reused: %s", told[0].Reason)
-				}
+			if tc.name == "blocked" && !strings.Contains(fmt.Sprint(line["recoveryBlocked"]), "size") {
+				t.Errorf("blocked replacement did not identify the incompatible size: %+v", line)
 			}
 			if cluster.disk(name) == tc.gone || cluster.diskID(name) != disk || cluster.pod(name) {
 				t.Fatal("the replay changed the disk or made a pod")
@@ -1209,15 +1201,15 @@ func TestScopedPodUpdateReplaysAfterTheClaimClearsItsOpeningTime(t *testing.T) {
 			object := scopedRoundSandbox(name, podUpdateIssue, opened.Add(-time.Minute))
 			cluster := newIssueSandboxAPI(object)
 			originalDisk := cluster.diskID(name)
-			readAt := opened.Add(2 * time.Minute)
-			read := workspaceRead{round: podUpdateRound, by: viaIssue, err: errRoundRead, at: readAt}
+			afterNewDisk := opened.Add(2 * time.Minute)
+			replace := podReplacement{issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod, reasons: roundBreakingDrift, by: viaIssue}
 			if !tc.legacy {
-				read.openedAt = opened
+				replace.openedAt = opened
 			}
-			recorded, ok := rig.s.recordRoundReplacement(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, read)
+			recorded, ok := rig.s.recordRoundReplacement(rig.ctx, replace)
 			var saved replacementRecord
-			if !ok || json.Unmarshal(recorded.Record, &saved) != nil || !saved.At.Equal(readAt) {
-				t.Fatal("fixture needs an exact old-pod replacement record with a pre-act workspace-read time")
+			if !ok || json.Unmarshal(recorded.Record, &saved) != nil || recorded.PodUID != podUpdatePod {
+				t.Fatal("fixture needs a replacement record for the exact old pod")
 			}
 			if tc.legacy && saved.OpenedAt != nil || !tc.legacy && (saved.OpenedAt == nil || !saved.OpenedAt.Equal(*opened)) {
 				t.Fatalf("record stores opening time %v, legacy=%t, true opening time=%v", saved.OpenedAt, tc.legacy, opened)
@@ -1236,14 +1228,14 @@ func TestScopedPodUpdateReplaysAfterTheClaimClearsItsOpeningTime(t *testing.T) {
 			}
 			actual := scopedRoundDiskRuntime(t, rig.st, cluster, "2Gi")
 			rig.s.runtime = actual
-			if byRead := actual.IssueVolumeRecovery(podUpdateIssue, readAt); !byRead.Kept || byRead.BlockedBy == "" {
-				t.Fatalf("the pre-act read time must see the current blocked disk in this fixture: %+v", byRead)
+			if byRead := actual.IssueVolumeRecovery(podUpdateIssue, afterNewDisk); !byRead.Kept || byRead.BlockedBy == "" {
+				t.Fatalf("the later cutoff must see the current blocked disk in this fixture: %+v", byRead)
 			}
 			if byOpening := actual.IssueVolumeRecovery(podUpdateIssue, *opened); byOpening.Kept == tc.newer {
 				t.Fatalf("the real opening time must distinguish old and new volume: %+v, newer=%t", byOpening, tc.newer)
 			}
 
-			rig.s.endPodUpdates(podUpdateIssue, claims, podUpdateRound)
+			rig.s.endPodUpdates(podUpdateIssue, podUpdateRound)
 			done := make(chan struct{})
 			rig.sup.drained(rig.tokens[role.role], done)
 			testwait.ReceiveWithin(t, 10*time.Second, "the stored claim to take the round end", "the replacement must outlive the claim's opening time", done)
@@ -1254,25 +1246,22 @@ func TestScopedPodUpdateReplaysAfterTheClaimClearsItsOpeningTime(t *testing.T) {
 			if _, err := rig.s.finishReplacements(rig.ctx, claims); err != nil {
 				t.Fatal(err)
 			}
-			told := rig.architectNotices(record.WorkspaceTakenNotice)
-			if len(told) != 1 || rig.replacementRecords() != 0 {
-				t.Fatalf("the ActMade replay must finish and queue one notice, got %+v", told)
+			line := scopedReplacementOutcome(t, rig)
+			if rig.replacementRecords() != 0 {
+				t.Fatal("the confirmed replacement was not finished")
 			}
-			text := strings.ToLower(told[0].Reason)
-			lost := strings.Contains(text, "is lost") || strings.Contains(text, "pod and its disk are gone")
-			kept := strings.Contains(text, "the volume is still there") || strings.Contains(text, "is on that volume")
 			switch {
 			case tc.legacy:
-				if kept || lost || !strings.Contains(text, "cannot determine whether its disk survived") {
-					t.Errorf("the replay must report an unknown disk without the original opening time: %s", told[0].Reason)
+				if line["diskRecovery"] != "unknown" || line["keptVolume"] == true {
+					t.Errorf("without the original opening time the disk outcome must be unknown: %+v", line)
 				}
 			case tc.newer:
-				if kept || !lost {
-					t.Errorf("the replay must not attribute the newer disk to the original pod: %s", told[0].Reason)
+				if line["diskRecovery"] != "gone" || line["keptVolume"] == true {
+					t.Errorf("the replay must not attribute the newer disk to the original pod: %+v", line)
 				}
 			default:
-				if !kept || lost || !strings.Contains(text, "blocked") || !strings.Contains(text, "size") {
-					t.Errorf("the replay must report the original disk as kept but blocked: %s", told[0].Reason)
+				if line["diskRecovery"] != "blocked" || line["keptVolume"] != true || !strings.Contains(fmt.Sprint(line["recoveryBlocked"]), "size") {
+					t.Errorf("the original disk must be reported as kept but blocked: %+v", line)
 				}
 			}
 			cluster.requireServed(t)
@@ -1332,7 +1321,13 @@ func TestScopedUnavailableRoundReportsStorageAndOriginalCheckoutBeforeSettling(t
 		t.Run(tc.name, func(t *testing.T) {
 			unanswered := readyWorker(role)
 			unanswered.round, unanswered.reasons, unanswered.repository = podUpdateRound, podUpdateDrift, podUpdateRepo
-			rig := newPodUpdateRig(t, unanswered).restart()
+			held := newHeldRoundPost(mustClaimToken(t, podUpdateIssue, role))
+			var opts podUpdateRigOptions
+			if tc.unread {
+				opts.beforeDecision = held.before
+			}
+			rig := newPodUpdateRigWith(t, opts, unanswered).restart()
+			t.Cleanup(held.let)
 			token := rig.tokens[role]
 			keepPodUpdateCodexAdmission(t, rig.s, podUpdateIssue)
 			setPodUpdateCodexIssues(t, rig.s, podUpdateIssue)
@@ -1372,7 +1367,8 @@ func TestScopedUnavailableRoundReportsStorageAndOriginalCheckoutBeforeSettling(t
 			if uid, read := actual.IssuePod(podUpdateIssue); !read || uid != podUpdatePod || actual.IssuePodProcess(podUpdateIssue, uid) != runtime.IssuePodProcessUnavailable {
 				t.Fatalf("fixture needs the exact original API Pod to be present but unavailable: UID=%q read=%t", uid, read)
 			}
-			if volume := actual.IssueVolumeRecovery(podUpdateIssue, *before.UpdateOpenedAt); !volume.Kept || (volume.BlockedBy != "") == tc.selection {
+			volume := actual.IssueVolumeRecovery(podUpdateIssue, *before.UpdateOpenedAt)
+			if !volume.Kept || (volume.BlockedBy != "") == tc.selection {
 				t.Fatalf("fixture volume recovery does not match its conflict: %+v", volume)
 			}
 			if tc.refuseOnce {
@@ -1399,6 +1395,10 @@ func TestScopedUnavailableRoundReportsStorageAndOriginalCheckoutBeforeSettling(t
 				}
 				newPodUpdateRoute(t, rig.s, rig.sup, rig.log).refused(podUpdateIssue, http.StatusConflict, wantCode)
 				rig.settleAll()
+			} else if tc.unread {
+				rig.tick()
+				held.let()
+				rig.awaitPostedOf(token, "the machine of "+string(token))
 			} else {
 				rig.sweepsSettled(1)
 			}
@@ -1428,8 +1428,9 @@ func TestScopedUnavailableRoundReportsStorageAndOriginalCheckoutBeforeSettling(t
 					t.Errorf("want one durable report before ending the unavailable round, got %q", messages)
 				} else {
 					assertScopedOriginalCheckoutFacts(t, messages[0])
-					if !strings.Contains(messages[0], string(token)) || !strings.Contains(messages[0], podUpdateRound) || !strings.Contains(strings.ToLower(messages[0]), "unavailable") {
-						t.Errorf("the report does not identify the unanswered role in the unavailable original pod: %s", messages[0])
+					assertNoticeFacts(t, messages[0], "unavailable", before.UpdateRound, string(token), podUpdateOldWorkspace)
+					if !tc.selection {
+						assertNoticeFacts(t, messages[0], volume.BlockedBy)
 					}
 				}
 				if got := rig.storedRound(role); got != "" {
@@ -1438,7 +1439,8 @@ func TestScopedUnavailableRoundReportsStorageAndOriginalCheckoutBeforeSettling(t
 			}
 			seen, found := cluster.controllerSandboxPodOf(name)
 			if !found || seen.uid != podUpdatePod || cluster.diskID(name) != disk || rt.due || rt.err != nil || len(rig.replacements()) != 0 || rig.replacementRecords() != 0 {
-				t.Fatal("the recovery reconciliation affected the original pod or disk, or attempted a replacement")
+				t.Fatalf("the recovery reconciliation affected the original pod or disk, or attempted a replacement: pod found=%t uid=%q (want %q), disk %q (want %q), replacement due=%t error=%v, fake replacements=%d, replacement records=%d",
+					found, seen.uid, podUpdatePod, cluster.diskID(name), disk, rt.due, rt.err, len(rig.replacements()), rig.replacementRecords())
 			}
 			cluster.requireServed(t)
 		})
@@ -1460,44 +1462,58 @@ func TestScopedBlockedReplacementReplayNamesTheOriginalCheckoutAfterRepositoryCo
 	}
 	name := sandbox.SandboxName(rig.tokens[role])
 	cluster := newIssueSandboxAPI(scopedRoundSandbox(name, podUpdateIssue, opened.Add(-time.Minute)))
+	disk := cluster.diskID(name)
 	actual := scopedRoundDiskRuntime(t, rig.st, cluster, "2Gi")
+	volume := actual.IssueVolumeRecovery(podUpdateIssue, *opened)
+	if disk == "" || !volume.Kept || volume.BlockedBy == "" {
+		t.Fatalf("fixture needs an original retained disk that blocks recovery: disk=%q recovery=%+v", disk, volume)
+	}
 	rig.s.runtime = actual
-	if _, ok := rig.s.recordRoundReplacement(rig.ctx, podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift,
-		workspaceRead{round: podUpdateRound, by: viaIssue, at: rig.clock.Now(), openedAt: opened, origin: ghrepo.MustParse(podUpdateRepo), err: errRoundRead}); !ok {
-		t.Fatal("record the actual replacement read")
+	if _, ok := rig.s.recordRoundReplacement(rig.ctx, podReplacement{issue: podUpdateIssue, round: podUpdateRound, pod: podUpdatePod, reasons: roundBreakingDrift,
+		by: viaIssue, openedAt: opened, repository: ghrepo.MustParse(podUpdateRepo)}); !ok {
+		t.Fatal("record the actual replacement")
 	}
 	if _, err := rig.s.finishReplacements(rig.ctx, claims); err != nil {
 		t.Fatal(err)
 	}
-	told := rig.architectNotices(record.WorkspaceTakenNotice)
-	if len(told) != 1 || rig.replacementRecords() != 0 {
-		t.Fatalf("the actual replay should settle and enqueue one architect notice: %+v", told)
+	line := scopedReplacementOutcome(t, rig)
+	if rig.replacementRecords() != 0 || line["repository"] != podUpdateRepo || line["diskRecovery"] != "blocked" {
+		t.Fatalf("the replacement replay did not report the blocked original checkout: %+v", line)
 	}
-	assertScopedOriginalCheckoutFacts(t, told[0].Reason)
+	assertScopedOriginalCheckoutFacts(t, fmt.Sprint(line["recoveryGuidance"]))
+	if line["pod"] != podUpdatePod || line["round"] != podUpdateRound || line["recoveryBlocked"] != volume.BlockedBy {
+		t.Errorf("replay found the wrong pod, round or block: %+v, want %s, %s and %q", line, podUpdatePod, podUpdateRound, volume.BlockedBy)
+	}
+	if _, reported := line["workspaceReadError"]; reported {
+		t.Errorf("the replay reported a workspace read it did not need: %+v", line)
+	}
+	if got := cluster.diskID(name); got != disk || len(rig.replacements()) != 0 {
+		t.Fatalf("blocked replay changed the disk or attempted replacement: disk=%q, want %q, calls=%+v", got, disk, rig.replacements())
+	}
 	cluster.requireServed(t)
+}
+
+func scopedReplacementOutcome(t *testing.T, rig *podUpdateRig) map[string]any {
+	t.Helper()
+	var found []map[string]any
+	for _, message := range []string{podUpdateReplacedLine, "supervise: the record of this update round's replacement is finished, and the round was over already"} {
+		found = append(found, loggedLines(t, rig.logs.String(), message)...)
+	}
+	if len(found) != 1 {
+		t.Fatalf("want one replacement outcome, got %+v", found)
+	}
+	return found[0]
 }
 
 func assertScopedOriginalCheckoutFacts(t *testing.T, message string) {
 	t.Helper()
-	oldPath, err := sandbox.WorkspaceDir(ghrepo.MustParse(podUpdateRepo), podUpdateIssue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, guidance := range []string{
-		"When you can access the retained volume",
-		"read that work at `" + oldPath + "`",
-		"issue branch in the workspace of `" + podUpdateCorrectedRepo + "`",
-		"push the issue branch",
-		"read the issue branch of the repository `" + podUpdateRepo + "`",
-	} {
-		if !strings.Contains(message, guidance) {
-			t.Errorf("the blocked report must give conditional recovery guidance %q: %s", guidance, message)
+	assertNoticeFacts(t, message, "`"+podUpdateRepo+"`", podUpdateOldWorkspace, "When you can access the retained volume",
+		"read that work at `"+podUpdateOldWorkspace+"`", "separate checkout and a new recovery branch",
+		"repository, full ref and exact commit", "assigned branch from the repository `"+podUpdateRepo+"`",
+		"Fetch any recovery ref separately", "`"+podUpdateCorrectedRepo+"`")
+	for _, falsePromise := range []string{"The daemon starts each role again", "The next pod of this issue mounts the volume"} {
+		if strings.Contains(message, falsePromise) {
+			t.Errorf("the blocked recovery report promises %q: %s", falsePromise, message)
 		}
-	}
-	if !strings.Contains(message, oldPath) || !strings.Contains(message, podUpdateCorrectedRepo) ||
-		!strings.Contains(message, "issue branch of the repository `"+podUpdateRepo+"`") ||
-		strings.Contains(message, "The daemon starts each role again") || strings.Contains(message, "The next pod of this issue mounts the volume") {
-		t.Errorf("the blocked report must locate retained work at %s and pushed work on %s's issue branch after correction to %s, without implying automatic restart: %s",
-			oldPath, podUpdateRepo, podUpdateCorrectedRepo, message)
 	}
 }

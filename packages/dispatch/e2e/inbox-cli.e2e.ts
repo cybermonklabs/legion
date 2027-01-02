@@ -24,9 +24,9 @@ import {
 import { cliSession, runDispatch } from "./dispatch-cli";
 import { expiredCredentialRequest, setPendingCredentialRequests } from "./fake-broker-helpers";
 import { answerEntries, askCard, DONE, inboxRow, pressChangeAnswer } from "./inbox-pane";
-import { agentRowId, isThreadRow, replyRowId } from "./inbox-threads";
+import { agentRowId, COMPACT_VIEWPORT_WIDTH, isThreadRow, replyRowId } from "./inbox-threads";
 import { sql } from "./psql";
-import { READING_PANE_WIDTH } from "./reading-pane";
+import { SPLIT_WIDTH } from "./reading-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -197,7 +197,7 @@ async function seedInbox(): Promise<SeededInbox> {
     asker
   );
 
-  const expiredDeadline = new Date(Date.now() - 3_600_000).toISOString();
+  const expiredSecond = new Date(Date.now() - 3_600_000).toISOString().split(".")[0];
   await setPendingCredentialRequests([
     {
       approve_url: "https://secrets.internal.example/approve/record-inbox-cli",
@@ -222,7 +222,7 @@ async function seedInbox(): Promise<SeededInbox> {
         requested_at: new Date(Date.now() - 2 * 3_600_000).toISOString(),
         session: { enrollment: worker.session_id, request: worker.session_id },
       },
-      expiredDeadline
+      `${expiredSecond}.910Z`
     ),
   ]);
 
@@ -247,7 +247,7 @@ async function seedInbox(): Promise<SeededInbox> {
   return {
     approvalAsk: approval.ask.id,
     deferredAsk: deferredAsk.id,
-    expiredDeadline,
+    expiredDeadline: `${expiredSecond}.91Z`,
     gateIssue: gate.key,
     ordinaryAsk: ordinaryAsk.id,
     reviewedArtifact: reviewed.primary_artifact_id,
@@ -266,7 +266,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
 
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
 
     await page.goto("/settings");
     await page.getByRole("button", { name: "New token" }).click();
@@ -349,7 +349,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
       text: "Read DISPATCH_INBOX_FLAG.",
     });
     expect(answered.status, await answered.text()).toBe(200);
-    await expect(card).toContainText(`Answered by ${actingThrough}`);
+    await expect(card).toContainText(`You, acting through session ${cliSession} answered`);
     await expect(card).toContainText("Read DISPATCH_INBOX_FLAG.");
 
     await page.goto(DONE);
@@ -357,12 +357,16 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
       "answered through your token"
     );
     const answerCard = await pressChangeAnswer(page, seeded.ordinaryAsk);
-    await expect(answerCard.getByLabel("Your answer")).toHaveValue("Read DISPATCH_INBOX_FLAG.");
+    await expect(answerCard.getByLabel("Your answer", { exact: true })).toHaveValue(
+      "Read DISPATCH_INBOX_FLAG."
+    );
     await expect(answerEntries(page, seeded.ordinaryAsk, "answer")).toContainText(
       "Read DISPATCH_INBOX_FLAG."
     );
     await answerCard.getByRole("button", { name: "Cancel" }).click();
-    await expect(answerCard).toContainText(`Answered by ${actingThrough}`);
+    const result = answerCard.locator('[data-ask-result="answered"]');
+    await expect(result).toContainText(`You, acting through session ${cliSession} answered`);
+    await expect(result).toContainText("Read DISPATCH_INBOX_FLAG.");
 
     const reviewed = await withToken(
       `/api/v1/artifacts/${seeded.reviewedArtifact}/reviews`,
@@ -460,7 +464,7 @@ test("dispatch inbox lists the reader's unread threads, the page's own thread ro
 
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: COMPACT_VIEWPORT_WIDTH });
 
     const token = await mintAgentToken("Thread reader", "alice");
     const inbox = await runDispatch(["inbox"], home, { token });
@@ -537,7 +541,7 @@ test("dispatch inbox lists a thread the reader was mentioned in, the page's own 
     );
 
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
+    await page.setViewportSize({ height: 900, width: SPLIT_WIDTH });
     const token = await mintAgentToken("Mention reader", "alice");
     const inbox = await runDispatch(["inbox"], home, { token });
     expect(inbox.code, `${inbox.stdout}${inbox.stderr}`).toBe(0);

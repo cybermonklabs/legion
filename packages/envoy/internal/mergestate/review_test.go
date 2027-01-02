@@ -29,7 +29,8 @@ func confirmedRecord(now time.Time) Record {
 	a := Answer{PullRequest: testPR, State: "OPEN", Head: "h", Base: "main", Mergeable: Conflicting, Seq: r.OwedSeq}
 	r.Apply(a, now)
 	r.Apply(a, now.Add(ConfirmWait))
-	r.Published("h", []string{"s1"})
+	r.Published("h")
+	r.recordDelivery("h", "s1")
 	return r
 }
 
@@ -60,7 +61,8 @@ func TestReviewReturningSHAKeepsDeliveryHistory(t *testing.T) {
 		at := now.Add(time.Duration(2*i+2) * ConfirmWait)
 		r.Apply(a, at)
 		r.Apply(a, at.Add(ConfirmWait))
-		r.Published(a.Head, []string{"s1"})
+		r.Published(a.Head)
+		r.recordDelivery(a.Head, "s1")
 	}
 	r.Owe("")
 	a := Answer{PullRequest: testPR, State: "OPEN", Head: "h", Base: "main", Mergeable: Conflicting, Seq: r.OwedSeq}
@@ -122,36 +124,34 @@ type clockedGitHub struct {
 	t     *testing.T
 }
 
-func (g *clockedGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]Answer, error) {
+func (g *clockedGitHub) MergeStates(_ context.Context, _ int64, pulls []PullRequest) (Read, error) {
 	g.calls++
 	if g.calls > 1 {
-		for _, n := range numbers {
-			p := PullRequest{Owner: owner, Repo: repo, Number: n}
+		for _, p := range pulls {
 			if _, taken, err := take(g.b, p, *g.now); err != nil || taken {
-				g.t.Fatalf("second reader took freshly claimed PR %s (taken=%t err=%v)", n, taken, err)
+				g.t.Fatalf("second reader took freshly claimed %s/%s#%s (taken=%t err=%v)", p.Owner, p.Repo, p.Number, taken, err)
 			}
 		}
 	}
-	out := map[string]Answer{}
-	for _, n := range numbers {
-		out[n] = Answer{PullRequest: PullRequest{Owner: owner, Repo: repo, Number: n}, State: "OPEN", Head: "h", Base: "main", Mergeable: Mergeable}
-	}
 	*g.now = g.now.Add(40 * time.Second)
-	return out, nil
+	return readEach(pulls, Answer{State: "OPEN", Head: "h", Base: "main", Mergeable: Mergeable}), nil
 }
+
 func TestReviewLaterChunksHaveFreshClaims(t *testing.T) {
 	now := time.Unix(100, 0)
 	b := newMemBucket()
-	for n := 1; n <= 6; n++ {
-		_, _, err := update(b, PullRequest{Owner: "o", Repo: "r", Number: fmt.Sprint(n)}, true, func(r *Record) error { r.Owe("main"); return nil })
+	for _, owner := range []string{"o1", "o2"} {
+		_, _, err := update(b, PullRequest{Owner: owner, Repo: "r", Number: "1"}, true, func(r *Record) error { r.Owe("main"); return nil })
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	gh := &clockedGitHub{b: b, now: &now, t: t}
-	reader := Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Now: func() time.Time { return now }}
-	reader.Pass(context.Background())
+	reader := Reader{Bucket: func() (Bucket, error) { return b, nil }, GitHub: gh, Installation: byOwner, Now: func() time.Time { return now }}
+	for range 2 {
+		reader.Pass(context.Background())
+	}
 	if gh.calls != 2 {
-		t.Fatalf("read %d chunks, want 2", gh.calls)
+		t.Fatalf("sent %d queries, want one for each installation", gh.calls)
 	}
 }

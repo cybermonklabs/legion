@@ -14,53 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func TestReleaseAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineNotOnlyTheRecord(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	putIssue(t, pool, record.Issue{
-		Key: "LEGION-756", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "park", Tree: "LEGION-756", Phase: phase.Implementing,
-		Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
-	})
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutSlot(context.Background(), tx, record.Slot{Issue: "LEGION-756", Index: 0, AdmittedAt: fixedNow}); err != nil {
-			t.Fatalf("seed slot: %v", err)
-		}
-	})
-
-	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-756", ResolvedRepo: "acme/widgets", Title: "park", Status: "backlog", Rank: "A", HandedOver: true, LastSeq: 2},
-	}, 10, 0, false)
-	if !admission.Held() {
-		t.Fatal("Held() = false after seeding a behind parked record, want it held")
-	}
-	if got := issue(t, pool, "LEGION-756"); got.Phase != phase.Implementing || got.LingerUntil != nil {
-		t.Fatalf("LEGION-756 while held = %#v, want it untouched until release", got)
-	}
-
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, engineStub{}, admission); err != nil {
-		t.Fatalf("ApplyFact position-reached: %v", err)
-	}
-
-	got := issue(t, pool, "LEGION-756")
-	if got.Phase != phase.Done || got.LingerUntil == nil {
-		t.Fatalf("released LEGION-756 = %#v, want phase done with a linger armed (the engine's own beginLinger), not just the record's status moved", got)
-	}
-	if got.Status != "backlog" {
-		t.Fatalf("released LEGION-756 status = %q, want backlog (the snapshot's own status, still recorded)", got.Status)
-	}
-	assertSlots(t, pool, nil)
-	var sawLingerClose bool
-	for _, e := range effects(t, pool) {
-		if e.kind == record.OutboxKindLingerClose {
-			sawLingerClose = true
-		}
-	}
-	if !sawLingerClose {
-		t.Fatal("no linger_close queued for released LEGION-756, want the tree's own linger deadline armed")
-	}
-}
-
 func TestReconcileAppliesASnapshotThatLeavesTheWorkflowThroughTheEngineWhenTheConsumerIsAlreadyCaughtUp(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -110,8 +63,8 @@ func TestReconcileReentersAParkedChildSetBackToTodoInABootSummary(t *testing.T) 
 	})
 	confirmNeverMerged(t, pool, "LEGION-CHILD")
 
-	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-CHILD", ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &parent, Rank: "B", LastSeq: 5},
+	reconcileListed(t, pool, admission, []intake.DispatchIssue{
+		provenListing(dispatch.IssueSummary{Key: "LEGION-CHILD", ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &parent, Rank: "B", LastSeq: 5}, 5),
 	}, 10, 10, true)
 
 	got := issue(t, pool, "LEGION-CHILD")
@@ -147,53 +100,6 @@ func TestReconcileLeavesSlotStateUnchangedWhenALevelSnapshotEchoesAnAgentsOutOfW
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-AGENT", Index: 0, AdmittedAt: fixedNow}})
 }
 
-func TestABootListingOfASetBackBacklogLeavesTheTreeRunning(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		finished bool
-	}{
-		{name: "the set-back still queued"},
-		{name: "the set-back finished", finished: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			putIssue(t, pool, record.Issue{
-				Key: "LEGION-RUN", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "run", Tree: "LEGION-RUN", Phase: phase.Implementing,
-				Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 5,
-			})
-			inTx(t, pool, func(tx pgx.Tx) {
-				if err := record.NewStore().PutSlot(context.Background(), tx, record.Slot{Issue: "LEGION-RUN", Index: 0, AdmittedAt: fixedNow}); err != nil {
-					t.Fatalf("seed slot: %v", err)
-				}
-				seedLifecycleTx(t, tx, "LEGION-RUN")
-			})
-			seedWaiting(t, pool, "LEGION-NEXT", "B")
-
-			reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-				{Key: "LEGION-RUN", ResolvedRepo: "acme/widgets", Title: "run", Status: "backlog", Rank: "A", HandedOver: true, LastSeq: 7},
-			}, 10, 2, false)
-			apply(t, pool, admission, "outside-backlog", intake.DispatchIssue{Key: "LEGION-RUN", ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: "backlog", Title: "run", Rank: "A",
-				HandedOver: true, ActorSession: "ses-outsider"}, admission.engine)
-			if tc.finished {
-				if _, err := pool.Exec(context.Background(), "delete from outbox where kind = 'dispatch_status'"); err != nil {
-					t.Fatalf("finish the set-back: %v", err)
-				}
-			}
-			if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, admission.engine, admission); err != nil {
-				t.Fatalf("ApplyFact position-reached: %v", err)
-			}
-
-			got := issue(t, pool, "LEGION-RUN")
-			if got.Status != "in_progress" || got.Phase != phase.Implementing || got.LingerUntil != nil || got.LastDispatchSeq != 7 {
-				t.Fatalf("LEGION-RUN after the held listing = %#v, want status in_progress kept, still implementing, not lingering, at the listing's sequence", got)
-			}
-			assertSlots(t, pool, []record.Slot{{Issue: "LEGION-RUN", Index: 0, AdmittedAt: fixedNow}})
-		})
-	}
-}
-
 func TestAReleasedRootIgnoresAnOlderLateEvent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -206,7 +112,7 @@ func TestAReleasedRootIgnoresAnOlderLateEvent(t *testing.T) {
 		t.Fatal("Held() = false after seeding a behind labeled record, want it held")
 	}
 
-	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", intake.DispatchConsumerPosition{AckFloorStream: 10}, engineStub{}, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", "position-reached", consumerAt(admission, 10, false), engineStub{}, admission); err != nil {
 		t.Fatalf("ApplyFact position-reached: %v", err)
 	}
 	if got := issue(t, pool, "LEGION-LATE"); !got.HandedOver || got.LastDispatchSeq != 5 {
@@ -256,8 +162,8 @@ func TestANewerTodoListingReadmitsAClosedRoot(t *testing.T) {
 	})
 	confirmNeverMerged(t, pool, "LEGION-CLOSED")
 
-	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-		{Key: "LEGION-CLOSED", ResolvedRepo: "acme/widgets", Title: "renamed", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 2},
+	reconcileListed(t, pool, admission, []intake.DispatchIssue{
+		provenListing(dispatch.IssueSummary{Key: "LEGION-CLOSED", ResolvedRepo: "acme/widgets", Title: "renamed", Status: "todo", Rank: "B", HandedOver: true, LastSeq: 2}, 2),
 	}, 10, 10, true)
 
 	got := issue(t, pool, "LEGION-CLOSED")

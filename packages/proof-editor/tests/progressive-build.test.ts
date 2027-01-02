@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
@@ -6,16 +6,17 @@ import type { Window as HappyWindow } from "happy-dom";
 import { prosemirrorToYXmlFragment, ySyncPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 
-import { constructProofEditor, createProofEditor, type ProofEditorConstruction } from "../src/lib";
+import { constructProofEditor, type ProofEditorConstruction } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
-import { endOfTask } from "../src/progressive-build";
 import { withDomWindow } from "./dom-window";
 import { pastePlainText, withHTMLElementGlobal } from "./paste";
 import {
   type Batch,
   BLOCKS,
   blocksBuilt,
+  buildInBatches,
   everyBlockText,
+  type MidBuild,
   paragraph,
   paragraphs,
   textOf,
@@ -163,13 +164,6 @@ interface Built {
   readonly writePath: string | undefined;
 }
 
-interface MidBuild {
-  readonly fragment: Y.XmlFragment;
-  readonly root: HTMLElement;
-  readonly view: EditorView;
-  readonly ydoc: Y.Doc;
-}
-
 interface Hooks {
   readonly afterwards?: (what: MidBuild) => void;
   readonly heldAfterTheFirstBatch?: (what: MidBuild) => void;
@@ -181,61 +175,39 @@ async function build(
   act: (what: MidBuild) => void = () => {},
   hooks: Hooks = {}
 ): Promise<Built> {
-  const { parseMarkdown } = await createHeadlessProof({});
-  const ydoc = new Y.Doc();
-  const fragment = ydoc.getXmlFragment("prosemirror");
-  prosemirrorToYXmlFragment(parseMarkdown(markdown), fragment);
-  const documentBefore = everyBlock(fragment);
-  return withDomWindow(async (window) => {
-    const root = window.document.body.appendChild(
-      window.document.createElement("div")
-    ) as unknown as HTMLElement;
-    const batches: Batch[] = [];
-    let view: EditorView | undefined;
-    const watch = watchTheBuild(root, () => {
-      if (view === undefined) throw new Error("the build never handed its view over");
-      act({ fragment, root, view, ydoc });
-    });
-    let gap = hooks.inTheGap;
-    const held = hooks.heldAfterTheFirstBatch;
-    const handle = await createProofEditor(root, {
-      beforeBuild: (built) => {
-        view = built;
-      },
-      betweenBatches:
-        held === undefined
-          ? undefined
-          : async (batchesDone) => {
-              await endOfTask();
-              if (batchesDone !== 1) return;
-              if (view === undefined) throw new Error("the build never handed its view over");
-              held({ fragment, root, view, ydoc });
-            },
-      heatMapMode: "hidden",
-      onBatch: (ids) => {
+  const batches: Batch[] = [];
+  let documentBefore: string[] = [];
+  let watch: { readonly looks: Look[]; stop: () => void } | undefined;
+  let gap = hooks.inTheGap;
+  return buildInBatches(
+    markdown,
+    {
+      heldAfterTheFirstBatch: hooks.heldAfterTheFirstBatch,
+      onBatch: ({ fragment, root, view, ydoc }, ids) => {
         const before = blocksBuilt(root);
         return () => {
           batches.push({ after: blocksBuilt(root), before, ids });
-          const built = view;
-          if (gap === undefined || built === undefined) return;
-          if (built.state.doc.childCount !== fragment.length) return;
+          if (gap === undefined) return;
+          if (view.state.doc.childCount !== fragment.length) return;
           const inTheGap = gap;
           gap = undefined;
-          setTimeout(() => inTheGap({ fragment, root, view: built, ydoc }), 0);
+          setTimeout(() => inTheGap({ fragment, root, view, ydoc }), 0);
         };
       },
-      onMarkClick: () => {},
-      onMarkHover: () => {},
-      user: { color: "#0369a1", name: "alice" },
-      ydoc,
-    });
-    watch.stop();
-    const displayWhenHandled = root.style.display;
-    const writePath = root.dataset.writePath;
-    handle.reveal();
-    const displayWhenRevealed = root.style.display;
-    if (view !== undefined) hooks.afterwards?.({ fragment, root, view, ydoc });
-    try {
+      seed: (fragment) => {
+        documentBefore = everyBlock(fragment);
+      },
+      watching: (root, building) => {
+        watch = watchTheBuild(root, () => act(building()));
+      },
+    },
+    ({ fragment, handle, root, view, ydoc }) => {
+      watch?.stop();
+      const displayWhenHandled = root.style.display;
+      const writePath = root.dataset.writePath;
+      handle.reveal();
+      const displayWhenRevealed = root.style.display;
+      hooks.afterwards?.({ fragment, root, view, ydoc });
       return {
         batches,
         blocks: blocksBuilt(root),
@@ -243,20 +215,93 @@ async function build(
         displayWhenRevealed,
         documentAfter: everyBlock(fragment),
         documentBefore,
-        looks: watch.looks,
+        looks: watch?.looks ?? [],
         markdown: handle.getMarkdown(),
-        text: handle.view.dom.textContent ?? "",
+        text: view.dom.textContent ?? "",
         writePath,
       };
-    } finally {
-      await handle.destroy();
     }
-  });
+  );
 }
 
 function partway(built: Built): Look[] {
   return built.looks.filter((look) => look.blocks > 0 && look.blocks < BLOCKS);
 }
+
+async function sizesOfTheBatches(
+  markdown: string,
+  costOf: (blocks: number, batch: number) => number
+): Promise<number[]> {
+  const sizes: number[] = [];
+  let clock = 0;
+  const now = spyOn(performance, "now").mockImplementation(() => clock);
+  try {
+    await buildInBatches(
+      markdown,
+      {
+        onBatch: (_, { length }) => {
+          clock += costOf(length, sizes.length);
+          sizes.push(length);
+          return undefined;
+        },
+      },
+      () => undefined
+    );
+  } finally {
+    now.mockRestore();
+  }
+  return sizes;
+}
+
+describe("the size of each batch", () => {
+  test("is a share of the document at least, however slow the computer is", async () => {
+    const sizes = await sizesOfTheBatches(paragraphs(BLOCKS), () => 10_000);
+
+    let built = 0;
+    for (const size of sizes.slice(0, -1)) {
+      expect(size).toBeGreaterThanOrEqual(Math.floor(built * (1 / 16)));
+      built += size;
+    }
+    expect(sizes.slice(0, -1).at(-1)).toBeGreaterThan(1);
+  });
+
+  test("is the same again after one slow batch", async () => {
+    const even = await sizesOfTheBatches(paragraphs(BLOCKS), (blocks) => 20 * blocks);
+    const slowOnce = await sizesOfTheBatches(paragraphs(BLOCKS), (blocks, batch) =>
+      batch === 3 ? 10_000 : 20 * blocks
+    );
+
+    expect(even.slice(0, 8)).toEqual([8, 6, 6, 6, 6, 6, 6, 6]);
+    expect(slowOnce.slice(0, 8)).toEqual([8, 6, 6, 6, 2, 6, 6, 6]);
+  });
+
+  test("counts a large block for what it holds", async () => {
+    const short = Array.from({ length: 80 }, (_, at) => `Short ${at}`);
+    const long = Array.from({ length: 40 }, (_, at) => `Long ${at} ${"word ".repeat(200)}`);
+    const sizes = await sizesOfTheBatches([...short, ...long].join("\n\n"), () => 10_000);
+
+    let built = 0;
+    const amongLong = sizes.filter((size) => {
+      built += size;
+      return built - size >= short.length && built - size < short.length + 10;
+    });
+    expect(new Set(amongLong)).toEqual(new Set([1]));
+  });
+
+  test("grows up to four times where the computer is fast", async () => {
+    expect((await sizesOfTheBatches(paragraphs(BLOCKS), () => 1)).slice(0, 2)).toEqual([8, 32]);
+  });
+
+  test("takes a tail of a quarter of the next batch or less with that batch, and leaves a longer one", async () => {
+    const words = (count: number) =>
+      Array.from({ length: count }, (_, at) => `Block ${at}`).join("\n\n");
+    const slowFirst = (blocks: number, batch: number) => (batch === 0 ? 33 : 4 * blocks);
+
+    expect(await sizesOfTheBatches(words(40), slowFirst)).toEqual([8, 32]);
+    expect(await sizesOfTheBatches(words(44), slowFirst)).toEqual([8, 36]);
+    expect(await sizesOfTheBatches(words(45), slowFirst)).toEqual([8, 29, 8]);
+  });
+});
 
 describe("a document built in batches", () => {
   test("ends with every one of its blocks in the DOM, having held part of it on the way", async () => {

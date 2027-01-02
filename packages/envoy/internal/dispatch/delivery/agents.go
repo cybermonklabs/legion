@@ -19,10 +19,8 @@ import (
 // trigger). The plan test of this package holds the read there (session_titles_plan_test.go).
 const ResolveSessionTitlesQuery = `select session_id, title from session_titles where session_id = any($1)`
 
-// ResolveSessionTitles answers the newest title each session stamped, which the delivery
-// timeline shows a session by (LEGION-567): a subagent's own commit trailer carries no parent-session
-// reference, so a pull request's Parent agent is the first session its Omp-Session trailers name,
-// shown by that title, unless a session group holds it (ParentAgents, parent_agent.go; LEGION-682).
+// ResolveSessionTitles answers the newest title each session stamped, which a reader shows the
+// session by.
 //
 // Every write stamps a model.Actor (including its ActorOrigin.SessionTitle) as JSONB onto the row
 // it wrote and onto the matching events row, and the trigger on events (migration
@@ -48,10 +46,12 @@ func ResolveSessionTitles(ctx context.Context, q store.Queryer, sessionIDs []str
 }
 
 // QueueSessionTitles reads the same stored titles as ResolveSessionTitles in a caller's batch.
-// The returned map is populated when the batch runs and can be read after the batch closes.
+// The returned map is populated when the batch runs and can be read after the batch closes. It
+// queues the statement for an empty list too, so a page's batch holds the same statements
+// whatever the number of sessions it names.
 func QueueSessionTitles(batch *pgx.Batch, sessionIDs []string) map[string]string {
-	if len(sessionIDs) == 0 {
-		return nil
+	if sessionIDs == nil {
+		sessionIDs = []string{}
 	}
 	titles := make(map[string]string, len(sessionIDs))
 	batch.Queue(ResolveSessionTitlesQuery, sessionIDs).Query(func(rows pgx.Rows) error {
@@ -77,21 +77,4 @@ func SessionTitle(titles map[string]string, session string) string {
 		return title
 	}
 	return session
-}
-
-func ListPopulationSessionIDs(ctx context.Context, q store.Queryer) ([]string, error) {
-	rows, err := q.Query(ctx, `select distinct unnest(sessions) from delivery_pull_requests order by 1`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	ids := []string{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
 }

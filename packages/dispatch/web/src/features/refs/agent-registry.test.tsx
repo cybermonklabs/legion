@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import type { Agent, AgentStateRow } from "@legion/contracts";
 import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
 import { type ReactNode, StrictMode } from "react";
@@ -8,8 +9,9 @@ import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visib
 import { NOW, page, session } from "../../__tests__/registry-page";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, createApiClient, NetworkError } from "../../api/client";
-import type { Agent, AgentStateRow } from "../../api/types";
+import { issueQuery } from "../../api/queries";
 import { CachedAuthor } from "../conversation/CachedAuthor";
+import { capabilitiesForTarget } from "../conversation/delivery";
 import { actorLabelText, useAgentText, useCachedAgentText } from "./AgentName";
 import {
   AGENT_REGISTRY_POLL_MS,
@@ -63,6 +65,18 @@ function Citation({
   return (
     <p data-testid={name}>{sessions.map((id) => text.author({ id, kind: "session" })).join(" ")}</p>
   );
+}
+
+function ModesReader({
+  name,
+  sessionId,
+}: {
+  readonly name: string;
+  readonly sessionId: string;
+}): ReactNode {
+  const { agents } = useAgentStates({ sessions: [sessionId] });
+  const modes = capabilitiesForTarget(`session:${sessionId}`, agents) ?? ["-"];
+  return <p data-testid={name}>{[...modes].sort().join(" ") || "none"}</p>;
 }
 
 function MachineReader({
@@ -254,6 +268,94 @@ test("the route changes: the first read at the new route names no session a moun
   }
 });
 
+async function openRecordAndGoBack(
+  search: string,
+  parent?: string | null
+): Promise<{
+  readonly closed: readonly string[] | undefined;
+  readonly opened: readonly string[] | undefined;
+  readonly otherIssue: readonly string[] | undefined;
+  readonly redrawnOnClose: boolean;
+  readonly redrawnOnOtherIssue: boolean;
+}> {
+  const listed = [session("s-1"), session("s-2"), session("s-3")];
+  const view = page(() => listed);
+  act(() => {
+    for (const key of parent === undefined ? [] : ["CORE-1", "CORE-2"]) {
+      view.client.setQueryData(issueQuery(key).queryKey, { closed_at: null, key, parent } as never);
+    }
+  });
+  let drawn = 0;
+  function CountedCitation(): ReactNode {
+    const text = useAgentText("one source on every Threads address");
+    drawn += 1;
+    return <p data-testid="counted">{text.author({ id: "s-1", kind: "session" })}</p>;
+  }
+  try {
+    await view.show(
+      <>
+        <CountedCitation />
+        <Routes>
+          <Route
+            element={<Reader name="b" sessions={["s-2"]} />}
+            path="/issues/CORE-1/threads/:record"
+          />
+          <Route element={<Reader name="c" sessions={["s-3"]} />} path="/issues/CORE-2/threads" />
+        </Routes>
+      </>
+    );
+    await view.navigate(`/issues/CORE-1/threads${search}`);
+    await tick(0);
+    expect(text("counted")).toBe("Title of s-1");
+    const before = drawn;
+    await view.navigate(`/issues/CORE-1/threads/0195f3a4-7b2c-7d10-9a3e-5c1d2e3f4a5b${search}`);
+    await tick(0);
+    expect(text("b")).toBe("s-2:running:-");
+    const opened = view.reads.at(-1)?.sessions;
+    const openedReads = view.reads.length;
+    await view.navigate(`/issues/CORE-1/threads${search}`);
+    await tick(0);
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.length, "no poll ran after the record closed").toBeGreaterThan(openedReads);
+    const closed = view.reads.at(-1)?.sessions;
+    const redrawnOnClose = drawn > before;
+    await view.navigate(`/issues/CORE-2/threads${search}`);
+    await tick(0);
+    expect(text("c")).toBe("s-3:running:-");
+    return {
+      closed,
+      opened,
+      otherIssue: view.reads.at(-1)?.sessions,
+      redrawnOnClose,
+      redrawnOnOtherIssue: drawn > before,
+    };
+  } finally {
+    view.end();
+  }
+}
+
+for (const [where, search, parent] of [
+  ["an issue with no parent, whose tree the rule draws", "", null],
+  ["a child issue behind ?threads=1", "?threads=1", "CORE-0"],
+  ["an issue whose read has not answered", "", undefined],
+] as const) {
+  test(`in the Threads tab of ${where}, opening a thread's record and going back to the list keeps the set and draws no text reader again, while another issue's Threads tab starts the set again`, async () => {
+    const seen = await openRecordAndGoBack(search, parent);
+    expect(seen.opened, "the record's name did not join the set").toEqual(["s-1", "s-2"]);
+    expect(seen.closed, "closing the record dropped its name").toEqual(["s-1", "s-2"]);
+    expect(seen.redrawnOnClose, "a record's address drew the text reader again").toBe(false);
+    expect(seen.redrawnOnOtherIssue, "another issue's Threads tab kept the set").toBe(true);
+    expect(seen.otherIssue).toEqual(["s-1", "s-3"]);
+  });
+}
+
+test("on a child issue with no Threads tab, a record's address under /threads is its own page: going back to the list starts the set again", async () => {
+  const seen = await openRecordAndGoBack("", "CORE-0");
+  expect(seen.opened).toEqual(["s-1", "s-2"]);
+  expect(seen.closed, "the list kept the record's name").toEqual(["s-1"]);
+  expect(seen.otherIssue).toEqual(["s-1", "s-3"]);
+});
+
 test("101 ids are read in two chunks, the first of 100 and the second of one, and a 102nd id changes only the last chunk's request", async () => {
   const ids = Array.from({ length: 102 }, (_, index) => `s-${String(index).padStart(3, "0")}`);
   const listed = ids.map((id) => session(id));
@@ -399,6 +501,21 @@ test("a poll that changes only a session's machine label redraws its states read
     await tick(AGENT_REGISTRY_POLL_MS);
     expect(view.reads).toHaveLength(2);
     expect(text("machine")).toBe("example-labs");
+  } finally {
+    view.end();
+  }
+});
+
+test("a poll that changes only whether the listener knows a session by its record alone redraws its states reader", async () => {
+  let listed = [session("s-1", { capabilities: [], state: "unresponsive" })];
+  const view = page(() => listed);
+  try {
+    await view.show(<ModesReader name="modes" sessionId="s-1" />);
+    expect(text("modes")).toBe("none");
+    listed = [session("s-1", { capabilities: [], from_record: true, state: "unresponsive" })];
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads).toHaveLength(2);
+    expect(text("modes")).toBe("aside btw steer");
   } finally {
     view.end();
   }

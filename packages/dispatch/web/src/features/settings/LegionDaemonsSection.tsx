@@ -1,12 +1,13 @@
+import type { LegionSetting } from "@legion/contracts";
+import { Button, Field, Input } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
-
 import { api, apiErrorMessage } from "../../api/client";
 import { legionDaemonQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { LegionSetting } from "../../api/types";
 import { heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { NoProjectPicked, ProjectSelect } from "../../components/ProjectSelect";
 import { QueryError } from "../../components/QueryError";
 import {
   TableBody,
@@ -18,18 +19,15 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { useIsHuman } from "../../hooks/useIsHuman";
-import { dangerHoverText, textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
-  dangerText,
   textMutedOnSurface,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { stoppedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { settingsFieldLabel, settingsMonoInput, settingsSubmitButton } from "./classes";
-import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 import { useLegionDaemons } from "./useLegionDaemons";
 
 interface DaemonInput {
@@ -95,12 +93,11 @@ export function LegionDaemonsSection(): ReactNode {
       setFailedAction({
         kind: "save",
         message:
-          error instanceof SendStoppedError
-            ? stoppedWriteNote(`the Legion daemon of ${variables.project}`, "saved", {
-                method: "PUT",
-                stopped: error,
-              })
-            : apiErrorMessage(error, `Couldn't save ${variables.project}'s Legion daemon.`),
+          stoppedNote(
+            { error, method: "PUT" },
+            `the Legion daemon of ${variables.project}`,
+            "saved"
+          ) ?? apiErrorMessage(error, `Couldn't save ${variables.project}'s Legion daemon.`),
       });
     },
     onMutate: (variables) => {
@@ -137,12 +134,11 @@ export function LegionDaemonsSection(): ReactNode {
       setFailedAction({
         kind: "remove",
         message:
-          error instanceof SendStoppedError
-            ? stoppedWriteNote(`the removal of ${named}'s Legion daemon`, "made", {
-                method: "DELETE",
-                stopped: error,
-              })
-            : apiErrorMessage(error, `Couldn't remove ${named}'s Legion daemon.`),
+          stoppedNote(
+            { error, method: "DELETE" },
+            `the removal of ${named}'s Legion daemon`,
+            "made"
+          ) ?? apiErrorMessage(error, `Couldn't remove ${named}'s Legion daemon.`),
       });
     },
     onMutate: (named) => {
@@ -203,6 +199,7 @@ export function LegionDaemonsSection(): ReactNode {
       {legion.isError ? (
         <div className="mt-6">
           <QueryError
+            error={legion.error}
             message="Couldn't load the Legion daemons."
             onRetry={legion.retry}
             retrying={legion.isFetching}
@@ -234,25 +231,27 @@ export function LegionDaemonsSection(): ReactNode {
               ) : (
                 legion.daemons.map((setting) => (
                   <TableRow data-legion-daemon={setting.project} key={setting.project}>
-                    <TableCell mono tone="primary">
-                      {setting.project}
+                    <TableCell tone="primary">
+                      <code className="font-mono">{setting.project}</code>
                     </TableCell>
-                    <TableCell data-legion-daemon-url mono tone="secondary">
-                      {setting.state_url}
+                    <TableCell data-legion-daemon-url tone="secondary">
+                      <code className="font-mono">{setting.state_url}</code>
                     </TableCell>
                     <TableCell tone="secondary">
                       <Timestamp at={setting.updated_at} className={textMutedOnSurface} />
                     </TableCell>
                     {human ? (
                       <TableCell align="right">
-                        <button
+                        <Button
                           aria-label={`Remove the Legion daemon of ${setting.project}`}
-                          className={`font-medium refused:cursor-not-allowed refused:opacity-50 ${dangerText} ${dangerHoverText}`}
-                          {...heldPress(writing, () => removeDaemon.mutate(setting.project))}
-                          type="button"
+                          onClick={
+                            heldPress(writing, () => removeDaemon.mutate(setting.project)).onClick
+                          }
+                          pending={writing}
+                          variant="link-danger"
                         >
                           Remove
-                        </button>
+                        </Button>
                       </TableCell>
                     ) : null}
                   </TableRow>
@@ -263,7 +262,7 @@ export function LegionDaemonsSection(): ReactNode {
 
           {human ? (
             <form
-              className={`mt-6 grid gap-4 rounded-xl border p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end ${borderDefault}`}
+              className={`mt-6 grid gap-4 rounded-lg border p-4 sm:grid-cols-[1fr_1fr_auto] sm:items-end ${borderDefault}`}
               onSubmit={submit}
             >
               <ProjectSelect
@@ -276,26 +275,20 @@ export function LegionDaemonsSection(): ReactNode {
                 projects={legion.projects}
                 value={project}
               />
-              <label className={settingsFieldLabel} htmlFor="legion-state-url">
-                Legion daemon state URL
-                <input
+              <Field label="Legion daemon state URL">
+                <Input
                   {...heldField(writing)}
-                  className={settingsMonoInput}
-                  id="legion-state-url"
+                  mono
                   onChange={(event) => setStateUrl(event.target.value)}
                   placeholder="https://daemon.example"
                   required
                   title={stateUrl === "" ? undefined : stateUrl}
                   value={stateUrl}
                 />
-              </label>
-              <button
-                aria-disabled={writing || undefined}
-                className={settingsSubmitButton}
-                type="submit"
-              >
+              </Field>
+              <Button pending={writing} type="submit" variant="primary">
                 Save Legion daemon
-              </button>
+              </Button>
             </form>
           ) : null}
           {projectMissing ? <NoProjectPicked /> : null}

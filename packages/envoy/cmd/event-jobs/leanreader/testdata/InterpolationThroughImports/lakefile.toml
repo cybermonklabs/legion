@@ -1,0 +1,10 @@
+name = "fixture"
+
+[[lean_lib]]
+name = "InterpNote"
+
+[[lean_lib]]
+name = "InterpSay"
+
+[[lean_lib]]
+name = "Witness"

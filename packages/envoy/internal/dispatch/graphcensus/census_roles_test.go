@@ -9,7 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -17,10 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 // censusRoleHolder is the session that holds every role this file's outbox resolves.
@@ -34,30 +32,32 @@ const censusRoleHolder = "ses_census_role_holder"
 // the liveness the outbox reads and the stamp it judges stand on one clock, the stand-in's. Its
 // users take that moment once from the wall clock as they build it (newCensusRoles), and no
 // verdict compares it with another clock.
-type censusRoles struct{ roles.Windows }
+type censusRoles struct{ roleresolution.Windows }
 
 // newCensusRoles is a censusRoles at the moment at: its windows judge its holder's record at that
 // moment, and the record is stamped at it.
 func newCensusRoles(at time.Time) censusRoles {
-	return censusRoles{roles.Windows{Now: func() time.Time { return at }}}
+	return censusRoles{roleresolution.Windows{Now: func() time.Time { return at }}}
 }
 
-func (censusRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{HolderSessionID: censusRoleHolder}, nil
+func (censusRoles) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{HolderSessionID: censusRoleHolder}, nil
 }
 
-func (holders censusRoles) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: holders.Now().UnixMilli()}, nil
+func (holders censusRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: holders.Now().UnixMilli()}, nil
 }
 
-func (censusRoles) LastSeen(string) int64 { return 0 }
+func (censusRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 // censusStream is the outbox's NATS client as a stream that acknowledges every send at once, and
 // the window of each batch is that same stream: what this file reads is what the outbox records
 // once its sends are answered, not the sends.
-type censusStream struct{}
+type censusStream struct{ envoybustest.NoBatches }
 
-func (censusStream) WindowUntil(func() time.Time) bus.Sender { return censusStream{} }
+func (censusStream) WindowUntil(func() time.Time) envoybustest.Sender { return censusStream{} }
 
 func (censusStream) Connected() bool { return true }
 
@@ -65,13 +65,15 @@ func (censusStream) ConnectionChanged() <-chan struct{} { return nil }
 
 func (censusStream) PublishAsync(contracts.Envelope) <-chan error { return acknowledged() }
 
-func (censusStream) PublishStoredAsync(string, contracts.Envelope, string) <-chan error {
+func (censusStream) PublishStoredAsync(string, contracts.Envelope, string, *envoybustest.KeptCopyIdentity) <-chan error {
 	return acknowledged()
 }
 
-func (censusStream) Request(string, contracts.Envelope, bus.RequestOptions) <-chan error {
+func (censusStream) Request(string, contracts.Envelope, envoybustest.RequestOptions) <-chan error {
 	return acknowledged()
 }
+
+func (censusStream) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
 
 func (censusStream) Probe(time.Duration) error { return nil }
 
@@ -330,8 +332,7 @@ func (w addressingWrites) editAddingRoleMention(t *testing.T, key, commentID, me
 
 // answerNamingRole answers an ask on issue key as the API's answerAsk writes the answer: the ask's
 // row answered, and the ask.answered event recording the role its text names among the parties it
-// names (model.AskAnsweredEventPayload.NamedTargets), whom the outbox sends the answer to. No row
-// holds that role: only the event names it.
+// names (model.AskAnsweredEventPayload.NamedTargets), whom the outbox sends the answer to.
 func (w addressingWrites) answerNamingRole(t *testing.T, key, role string, by model.Actor) model.Event {
 	t.Helper()
 	return w.write(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
@@ -409,7 +410,7 @@ func (rig *roleCensusRig) published(t *testing.T) {
 	for {
 		var unpublished int
 		if err := rig.database.Pool.QueryRow(ctx,
-			`select count(*) from events where published_at is null`).Scan(&unpublished); err != nil {
+			`select count(*) from event_delivery where published_at is null`).Scan(&unpublished); err != nil {
 			t.Fatalf("count the events the outbox has not published: %v", err)
 		}
 		if unpublished == 0 {
@@ -433,9 +434,7 @@ func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
 			return null;
 		end;
 		$$;
-		create or replace trigger census_outbox_commit after update of published_at on events
-			for each statement execute function census_outbox_commit();
-		create or replace trigger census_outbox_commit after update of published, settled_at on comment_fallback_copies
+		create or replace trigger census_outbox_commit after update of published_at on event_delivery_state
 			for each statement execute function census_outbox_commit();
 	`); err != nil {
 		t.Fatalf("watch the outbox's database writes: %v", err)
@@ -463,14 +462,14 @@ func watchOutboxCommits(t *testing.T, database *store.Store) *pgx.Conn {
 //     projects, because it read the issue's current route alone and the issue names only the
 //     second now. The issue's two issue.updated events name both.
 //   - A message targeted at a role (POST /api/v1/issues/{key}/messages, target "role:X"), which
-//     reaches no route: messages.target names the role, and so does the event, from which the
-//     outbox writes its node.
+//     reaches no route: the comment_deliveries.target the bridge carries its attempt to names the
+//     role, and so does the event, from which the outbox writes its node.
 //   - A comment's @role: mention on an issue routed to another role: comment_deliveries.target
 //     names the role, and so does the comment.created event's mention.
 //   - A route an agent's session sets, whose event wakes nobody (events.Broker.Notify), so the
 //     outbox routes nothing to it: issues.route names the role, and so does the event.
-//   - An answer whose text names a role: the outbox sends the answer to it (addAnswerParties) and
-//     so writes its node, and no row names the role, only the ask.answered event's named_targets.
+//   - An answer whose text names a role: the outbox sends the answer to it and so writes its node,
+//     and the ask.answered event's named_targets names the role.
 //   - A role mention an edit adds (dispatch://INFRA-7343, plan v9, W3's edit and its shapes
 //     table): comment_deliveries.target names the role, as the edit opens the added mention's
 //     attempt, and of the events only the edit's comment.edited does, whose payload lists the

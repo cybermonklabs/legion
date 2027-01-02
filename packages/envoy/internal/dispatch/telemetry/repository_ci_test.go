@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -222,7 +223,7 @@ const (
 
 func TestTheCIJobsTableTypesEachJobsStepsRunnerGroupAndDefaultBranch(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
-	if _, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), repositoryCIVersion); err != nil {
+	if _, err := telemetrytest.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), repositoryCIVersion); err != nil {
 		t.Fatalf("apply the migrations before %d: %v", repositoryCIVersion, err)
 	}
 	insertBusIn(t, store, ciJobDelivery(t, 71, "queued"), ciJobDelivery(t, 71, "completed"))
@@ -495,7 +496,7 @@ func TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone(t *testing.T) {
 	store := migratedStore(t)
 	store.StopReader(t)
 	loadRepositoryCIFixture(t, store)
-	counts := func(login telemetry.Login, suffix string) string {
+	counts := func(login eventstoreaccess.Login, suffix string) string {
 		return store.Query(t, login, fmt.Sprintf("SELECT (SELECT count() FROM events.repository_ci_waits%[1]s(%[2]s)), (SELECT count() FROM events.repository_ci_runs%[1]s(%[3]s)), "+
 			"(SELECT count() FROM events.repository_ci_queue_times%[1]s(%[3]s)), (SELECT count() FROM events.repository_ci_runner_minutes%[1]s(%[3]s)), "+
 			"(SELECT count() FROM events.ci_job_steps%[1]s WHERE repository = 'acme/widgets')", suffix, repositoryCIRequired, repositoryCIDay))
@@ -531,7 +532,7 @@ func TestLegionReaderReadsRepositoryCIOfAPublicRepositoryAlone(t *testing.T) {
 	}
 	for _, view := range []string{"repository_ci_waits(" + repositoryCIRequired + ")", "repository_ci_heads(" + repositoryCIRequired + ")",
 		"repository_ci_queue_moves(repository = 'acme/widgets')", "repository_ci_jobs(" + repositoryCIDay + ")", "ci_job_steps"} {
-		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !telemetry.IsCode(err, accessDenied) {
+		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !eventstoreaccess.IsCode(err, accessDenied) {
 			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", view, err)
 		}
 	}

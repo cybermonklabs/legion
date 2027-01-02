@@ -1,23 +1,21 @@
-# proxy-no-call-watcher: only a joined connection is watched, so a gRPC call whose answers
-# stream, a streamed answer and a long poll run on after their grant has ended.
+# proxy-no-call-watcher: of the calls to a bound host, the watch ends only a joined connection, so a
+# gRPC call whose answers stream, a streamed answer and a long poll run on after their grant has
+# ended, and so does a call whose body is still coming.
 # must fail: TestAGRPCStreamEndsWhenItsGrantStopsCarryingIt
 # must fail: TestACarriedStreamEndsWhenItsGrantStopsCarryingIt
 # must fail: TestACallWaitingForItsAnswerIsRefusedWhenItsGrantEnds
+# must fail: TestARevokedGrantEndsACallWhoseBodyIsStillComing
 # Applied with patch -p1 from a copy.
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -500,8 +500,11 @@
- 		end, message = func(*cutCall) { cutJoined(info.cut, decrypted) }, joinMessage
- 	}
- 	// The call leaves the watch as this function returns, before the cancel above.
--	leave := s.watchCarried(connection, info, r, chosen, id, message, end)
--	defer leave()
-+	// MUTANT: only a joined connection is watched, as before every carried call was.
-+	if message == joinMessage {
-+		leave := s.watchCarried(connection, info, r, chosen, id, message, end)
-+		defer leave()
-+	}
- 
- 	upstreamFailed := s.badGateway(info.host, r.URL.Path)
- 	// refusedByCut is whether the watcher ended the call before its service answered, which
+@@ -409,7 +409,8 @@
+ 	// to the command is ended by it (commandSide).
+ 	toCommand := &commandSide{w: served}
+ 	defer toCommand.finish()
+-	end, message := func(why *cutCall) { cut(why); toCommand.stop(why) }, cutMessage
++	// MUTANT: the end of a call that is no joined connection ends nothing.
++	end, message := func(*cutCall) {}, cutMessage
+ 	if decrypted, ok := r.Context().Value(decryptedKey{}).(net.Conn); ok && upgrading(r) && !exchange {
+ 		// An upgrade is the one request here whose connection outlives it, but for a token request,
+ 		// which the proxy answers itself. ReverseProxy joins the two connections inside the call

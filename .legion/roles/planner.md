@@ -17,9 +17,25 @@
 
 - **Live proof:** For launch, pod or daemon run changes, give the task a full check from `scripts/e2e/`. Use the script that exercises the changed behavior.
 
-- **CI lanes:**
-  A pull request's run builds selected affected targets without the `manual` tag but runs only the `small` tests among them, so a green run is not evidence that medium or larger tests passed. No pull request label changes these filters.
-  For a step that needs a test result, specify `bazel test` with the test's Bazel label and configuration from `CONTRIBUTING.md`. Specify the step's commit as the revision to test.
-  Give the step the [pod bounds](../../docs/testing/running-tests-with-bazel.md#bazel-in-a-legion-pod). If the pod cannot run the test, specify `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
+- **Reach of each task:** Before you settle the tasks, count the test targets that each task's files reach.
+  To list the non-manual test targets that depend on a Go package's library, run:
 
-- **Changelog fragment:** Plan one for each changed package that `.github/changelog-packages` lists.
+  ```sh
+  bazel query --output=label 'let t = kind(".*_test rule", rdeps(//..., kind(go_library, //packages/envoy/internal/dispatch/api:*))) in $t except attr(tags, "\bmanual\b", $t)'
+  ```
+
+  Substitute the package's label pattern for `//packages/envoy/internal/dispatch/api:*`.
+  Count the labels only if the query exits successfully.
+  A failed load leaves the result unknown.
+  This lists graph dependencies, not what a workflow ran.
+  When a shared package reaches thousands, its pull request's `ci` can run out of time before any test starts.
+  Give that package a pull request of its own, so that the other tasks get a result.
+  Weigh this against the extra merge runs that `skill://legion-plan-review` counts.
+
+- **CI lanes:**
+  On a pull request, `ci` runs the vets of the changed Go modules, the small, non-manual tests of each changed Bazel package, and the tests of other packages that `.github/scripts/ci-required.py` selects.
+  It runs no other test that the change reaches, so a green run does not show that those pass, whatever their size. No pull request label changes these filters.
+  For a step that needs a test result, specify `bazel test` with the test's Bazel label and configuration from `CONTRIBUTING.md`. Specify the step's commit as the revision to test.
+  If the pod cannot run the test, specify `"$LEGION_REMOTE_TEST" --ref "$commit" --bazel "$label"` with the full pushed commit ID and test label.
+
+- **Changelog fragment:** Plan the fragments that `CONTRIBUTING.md` asks for.

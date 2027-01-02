@@ -1,3 +1,4 @@
+import type { Actor, Comment, IssueDetails } from "@legion/contracts";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
   createContext,
@@ -9,39 +10,43 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { issueAsksQuery } from "../../api/queries";
-import type { Actor, Comment, IssueDetails, MessageDelivery, MessageRead } from "../../api/types";
 import { abortOnReaderAct, useDelayedFocus } from "../../components/reader-acts";
-import { compareTimestamps } from "../../lib/timestamps";
-import type { ReplyTarget } from "../conversation/composer-model";
-import { deliveryMode } from "../conversation/delivery";
+import { PHONE_VIEWPORT_QUERY } from "../../hooks/useDialog";
+import { commentReplyMentions } from "../conversation/composer-draft";
+import {
+  agentThreadOf,
+  issueComposerKey,
+  type ReplyTarget,
+  replyTargets,
+} from "../conversation/composer-model";
+import { composerNameOf } from "../conversation/composer-names";
 import { redirectedReplyTarget, useHeldReplyTo, useHeldSends } from "../conversation/held-sends";
 import {
   type SentRequest,
   type StatementAnchor,
   sameStatement,
 } from "../conversation/send-request";
+import { useUnsentDrafts } from "../conversation/unsent-drafts";
+import { type IssueDocumentQuote, useIssueDocumentQuote } from "../conversation/useQuoteIntake";
 import { type AgentText, useCachedAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
 import { buildIssuePath } from "../refs/page-routes";
-import { sessionOfAddress } from "../refs/party-mention";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
-import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { historyHoldsReply, historyIds, issueAsks } from "./agents-only";
 import { FOOT_BOX } from "./identity-block";
-import type { TreeNode } from "./issue-tree";
-import { isStatement } from "./issue-tree";
+import { isStatement, type TreeNode } from "./issue-tree";
 import { useMarginDrawer } from "./margin-slot";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 
 export interface OutlineWriter {
   readonly answer: AnswerTarget | undefined;
   readonly answerNode: (node: TreeNode) => void;
   readonly changeAnswer: (node: TreeNode) => void;
   readonly clear: () => void;
+  readonly documentQuote: IssueDocumentQuote;
   readonly land: (landing: Landing) => void;
   readonly landed: () => void;
   readonly landing: HeldLanding | undefined;
@@ -63,6 +68,7 @@ export interface OutlineWriter {
 export type WriterKind = "ask" | "comment";
 
 export interface Landing {
+  readonly made?: string;
   readonly mayFocus?: () => boolean;
   readonly to: "newest" | "self";
   readonly under:
@@ -89,6 +95,9 @@ export function newOwnNode<T extends { readonly author?: Actor | undefined; read
   candidates: readonly T[],
   reader: string | undefined
 ): { readonly sight: LandingSight } | { readonly made: T | undefined } {
+  if (landing.made !== undefined) {
+    return { made: candidates.find((candidate) => candidate.id === landing.made) };
+  }
   if (sight?.landing !== landing) {
     return { sight: { before: new Set(candidates.map((candidate) => candidate.id)), landing } };
   }
@@ -116,11 +125,11 @@ export interface AnswerTarget {
 
 export function conversationItem(
   node: Pick<TreeNode, "reference" | "type">
-): { readonly id: string; readonly kind: "ask" | "comment" | "message" } | undefined {
-  if (node.type !== "ask" && node.type !== "comment" && node.type !== "message") return undefined;
+): { readonly id: string; readonly kind: "ask" | "comment" } | undefined {
+  if (node.type !== "ask" && node.type !== "comment") return undefined;
   const route = node.reference === undefined ? undefined : parseNodeReference(node.reference);
   if (route === undefined || !("id" in route)) return undefined;
-  return route.kind === "ask" || route.kind === "comment" || route.kind === "message"
+  return route.kind === "ask" || route.kind === "comment"
     ? { id: route.id, kind: route.kind }
     : undefined;
 }
@@ -148,16 +157,26 @@ export function OutlineWriterProvider({
   issueKey: string;
   openAsks: IssueDetails["open_asks"];
 }): ReactNode {
-  const sendKey = useMemo<MutationKey>(() => ["issue-composer", issueKey], [issueKey]);
+  const sendKey = useMemo(() => issueComposerKey(issueKey, true), [issueKey]);
   const store = useHeldSends();
+  const documentQuote = useIssueDocumentQuote(issueKey, true);
+  const openOtherDraft = useCallback(() => {
+    if (store.sendingNow(sendKey) || store.sendingNow(documentQuote.key)) return false;
+    documentQuote.end();
+    return true;
+  }, [documentQuote, sendKey, store]);
   const [reply, setReply, replyKept] = useHeldReplyTo(sendKey);
-  const [kind, setKind] = useState<WriterKind>(() =>
-    store.get(sendKey)?.request.kind === "ask" ? "ask" : "comment"
-  );
+  const unsent = useUnsentDrafts();
+  const [kind, setKind] = useState<WriterKind>(() => {
+    const keptKind =
+      store.get(sendKey)?.request.kind ?? unsent.readAway(composerNameOf(sendKey), null)?.kind;
+    return keptKind === "ask" ? "ask" : "comment";
+  });
   const [answer, setAnswer] = useState<AnswerTarget | undefined>(undefined);
   const [landing, setLanding] = useState<HeldLanding | undefined>(undefined);
   const landed = useCallback(() => setLanding(undefined), []);
   const detailsAct = useRef<AbortController | undefined>(undefined);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `landing` is the trigger: the details act armed with a landing is aborted when another landing replaces it or it ends, and is read from its ref
   useEffect(() => {
     const act = detailsAct.current;
     return () => act?.abort();
@@ -170,7 +189,6 @@ export function OutlineWriterProvider({
   const drawer = useMarginDrawer();
   const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH });
-  const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH });
   const land = useCallback(
     (asked: Landing) => {
       detailsAct.current?.abort();
@@ -181,11 +199,10 @@ export function OutlineWriterProvider({
       }
       const { under } = asked;
       const everyAsk = issueAsks(openAsks, asks.data);
-      const heldNow =
-        under !== undefined && historyIds(comments.data, messages.data, everyAsk).has(under.id);
+      const heldNow = under !== undefined && historyIds(comments.data, everyAsk).has(under.id);
       const history =
         under !== undefined && asked.to === "newest"
-          ? historyHoldsReply(under, comments.data, messages.data, everyAsk)
+          ? historyHoldsReply(under, comments.data, everyAsk)
           : heldNow;
       const opensDetails =
         history && drawer?.open === false && window.matchMedia(PHONE_VIEWPORT_QUERY).matches;
@@ -200,7 +217,7 @@ export function OutlineWriterProvider({
       });
       if (opensDetails) drawer.setOpen(true, "reader");
     },
-    [asks.data, comments.data, drawer, messages.data, openAsks]
+    [asks.data, comments.data, drawer, openAsks]
   );
   const focusFrame = useRef<number | undefined>(undefined);
   const watchFocus = useDelayedFocus();
@@ -234,7 +251,7 @@ export function OutlineWriterProvider({
   }, [watchFocus]);
   const replyTo = useCallback(
     (item: ReplyItem | StatementItem) => {
-      if (store.sendingNow(sendKey)) return;
+      if (!openOtherDraft()) return;
       const line = { setAnswer, setEditing, setReply, setStatement };
       if (item.kind === "statement") {
         const target = statementTargetOf(item);
@@ -253,14 +270,14 @@ export function OutlineWriterProvider({
         focus();
         return;
       }
-      const target = replyTargetOf(item, issueKey, comments.data, messages.data, agentText);
+      const target = replyTargetOf(item, issueKey, comments.data, agentText);
       setAnswer(undefined);
       setEditing(undefined);
       setStatement(undefined);
       setReply(redirectedReplyTarget(store, sendKey, target));
       focus();
     },
-    [agentText, comments.data, focus, issueKey, messages.data, sendKey, setReply, store]
+    [agentText, comments.data, focus, issueKey, openOtherDraft, sendKey, setReply, store]
   );
   const answering = useCallback((node: TreeNode): AnswerTarget | undefined => {
     const item = conversationItem(node);
@@ -269,9 +286,8 @@ export function OutlineWriterProvider({
   }, []);
   const answerNode = useCallback(
     (node: TreeNode) => {
-      if (store.sendingNow(sendKey)) return;
       const target = takesAnswer(node) ? answering(node) : undefined;
-      if (target === undefined) return;
+      if (target === undefined || !openOtherDraft()) return;
       const line = { setAnswer, setEditing, setReply, setStatement };
       if (keptOnTarget(store.get(sendKey)?.request, line)) return;
       setReply(null);
@@ -279,14 +295,13 @@ export function OutlineWriterProvider({
       setStatement(undefined);
       setAnswer((held) => (held?.askId === target.askId ? held : target));
     },
-    [answering, sendKey, setReply, store]
+    [answering, openOtherDraft, sendKey, setReply, store]
   );
   const changeAnswer = useCallback(
     (node: TreeNode) => {
-      if (store.sendingNow(sendKey)) return;
       const target = answering(node);
       const recorded = (asks.data ?? []).find((ask) => ask.id === target?.askId)?.answer;
-      if (target === undefined || recorded === null || recorded === undefined) return;
+      if (target === undefined || recorded == null || !openOtherDraft()) return;
       const line = { setAnswer, setEditing, setReply, setStatement };
       if (keptOnTarget(store.get(sendKey)?.request, line)) return;
       const offered = new Set((node.options ?? []).map((option) => option.label));
@@ -299,13 +314,12 @@ export function OutlineWriterProvider({
         selected: (recorded.selected ?? []).filter((label) => offered.has(label)),
       });
     },
-    [answering, asks.data, sendKey, setReply, store]
+    [answering, asks.data, openOtherDraft, sendKey, setReply, store]
   );
   const pick = useCallback(
     (node: TreeNode, label: string) => {
-      if (store.sendingNow(sendKey)) return;
       const target = takesAnswer(node) ? answering(node) : undefined;
-      if (target === undefined) return;
+      if (target === undefined || !openOtherDraft()) return;
       const line = { setAnswer, setEditing, setReply, setStatement };
       if (keptOnTarget(store.get(sendKey)?.request, line)) return;
       setReply(null);
@@ -313,17 +327,25 @@ export function OutlineWriterProvider({
       setStatement(undefined);
       setAnswer((held) => picked(held?.askId === target.askId ? held : target, label));
     },
-    [answering, sendKey, setReply, store]
+    [answering, openOtherDraft, sendKey, setReply, store]
   );
   const clear = useCallback(() => {
     if (store.sendingNow(sendKey)) return;
+    if (documentQuote.active) {
+      if (!store.sendingNow(documentQuote.key)) documentQuote.end();
+      return;
+    }
     setReply(null);
     setAnswer(undefined);
     setEditing(undefined);
     setStatement(undefined);
-  }, [sendKey, setReply, store]);
+  }, [documentQuote, sendKey, setReply, store]);
   const writeOnIssue = useCallback(() => {
     if (store.sendingNow(sendKey)) return;
+    if (documentQuote.active) {
+      focus();
+      return;
+    }
     const line = { setAnswer, setEditing, setReply, setStatement };
     if (keptOnTarget(store.get(sendKey)?.request, line)) {
       focus();
@@ -331,10 +353,10 @@ export function OutlineWriterProvider({
     }
     clear();
     focus();
-  }, [clear, focus, sendKey, store]);
+  }, [clear, documentQuote.active, focus, sendKey, setReply, store]);
   const edit = useCallback(
     (id: string, body: string) => {
-      if (store.sendingNow(sendKey)) return;
+      if (!openOtherDraft()) return;
       const line = { setAnswer, setEditing, setReply, setStatement };
       if (keptOnTarget(store.get(sendKey)?.request, line)) {
         focus();
@@ -346,7 +368,7 @@ export function OutlineWriterProvider({
       setEditing({ body, id });
       focus();
     },
-    [focus, sendKey, setReply, store]
+    [focus, openOtherDraft, sendKey, setReply, store]
   );
   const writer = useMemo<OutlineWriter>(
     () => ({
@@ -354,6 +376,7 @@ export function OutlineWriterProvider({
       answerNode,
       changeAnswer,
       clear,
+      documentQuote,
       edit,
       editing,
       focus,
@@ -376,6 +399,7 @@ export function OutlineWriterProvider({
       answerNode,
       changeAnswer,
       clear,
+      documentQuote,
       edit,
       editing,
       focus,
@@ -453,7 +477,7 @@ function keptOnTarget(
 export interface ReplyItem {
   readonly author: Actor;
   readonly id: string;
-  readonly kind: "ask" | "comment" | "message";
+  readonly kind: "ask" | "comment";
   readonly questionDocument?: string | null;
   readonly text: string;
 }
@@ -510,7 +534,6 @@ function replyTargetOf(
   item: ReplyItem,
   issueKey: string,
   comments: readonly Comment[] | undefined,
-  messages: readonly MessageRead[] | undefined,
   text: Pick<AgentText, "author">
 ): ReplyTarget {
   const base = {
@@ -521,49 +544,17 @@ function replyTargetOf(
     to: buildIssuePath({ id: item.id, key: issueKey, kind: item.kind }),
   };
   if (item.kind === "ask") return { ...base, parentKind: "ask" };
-  if (item.kind === "message") {
-    const thread = (messages ?? []).find(
-      (one) =>
-        one.message.id === item.id || (one.replies ?? []).some((reply) => reply.id === item.id)
-    );
-    const delivery = thread === undefined ? undefined : threadDelivery(thread);
-    return {
-      ...base,
-      parentKind: "message",
-      ...(delivery === undefined ? {} : { thread: delivery }),
-    };
-  }
   const comment = (comments ?? []).find((one) => one.id === item.id);
+  const head =
+    comment === undefined || comment.ask_id !== null
+      ? undefined
+      : (comments ?? []).find((one) => one.id === (comment.reply_to ?? comment.id));
+  const thread =
+    head === undefined
+      ? undefined
+      : agentThreadOf(head, [head, ...(comments ?? []).filter((one) => one.reply_to === head.id)]);
+  if (thread !== undefined) return { ...base, parentKind: "comment", thread };
   const author = comment?.author ?? item.author;
-  const targets =
-    author.kind === "session"
-      ? [`session:${author.id}`]
-      : (comment?.mentions ?? []).map((mention) => mention.target);
-  const mentions = [...new Set(targets)].map((target) => {
-    const sessionId = sessionOfAddress(target);
-    const session: Actor =
-      author.kind === "session" && author.id === sessionId
-        ? author
-        : { id: sessionId ?? "", kind: "session" };
-    return {
-      target,
-      title: sessionId === undefined ? target.slice("role:".length) : text.author(session),
-    };
-  });
+  const mentions = commentReplyMentions(author, replyTargets(comment ?? {}, head), text.author);
   return { ...base, mentions, parentKind: "comment" };
-}
-
-function threadDelivery(thread: MessageRead): ReplyTarget["thread"] | undefined {
-  if (thread.message.target === null) return undefined;
-  let last: MessageDelivery | undefined;
-  for (const attempt of [
-    ...(thread.message.deliveries ?? []),
-    ...(thread.replies ?? []).flatMap((reply) => reply.deliveries ?? []),
-  ]) {
-    if (last === undefined || compareTimestamps(attempt.created_at, last.created_at) >= 0) {
-      last = attempt;
-    }
-  }
-  const mode = last === undefined ? undefined : deliveryMode(last.delivery);
-  return { delivery: mode ?? "steer", target: thread.message.target };
 }

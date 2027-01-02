@@ -1,4 +1,4 @@
-import type { Actor, ActorOrigin } from "../web/src/api/types";
+import type { Actor, ActorOrigin } from "@legion/contracts";
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
   answerAsk,

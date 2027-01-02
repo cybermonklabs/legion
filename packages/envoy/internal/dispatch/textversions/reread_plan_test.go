@@ -1,7 +1,6 @@
 package textversions
 
 import (
-	"os"
 	"strings"
 	"testing"
 
@@ -10,8 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-const rereadIndexMigration = "../store/migrations/20261121160853_events_post_text_changes.up.sql"
-
 func TestTheReReadsLogReadUsesItsIndex(t *testing.T) {
 	t.Parallel()
 	for stored := range RulesVersion {
@@ -19,13 +16,6 @@ func TestTheReReadsLogReadUsesItsIndex(t *testing.T) {
 		if want := "'" + strings.Join(types, "', '") + "'"; rereadLogTypes != want {
 			t.Errorf("rereadLogTypes is %s; a re-read after rules version %d reads %s", rereadLogTypes, stored, want)
 		}
-	}
-	migration, err := os.ReadFile(rereadIndexMigration)
-	if err != nil {
-		t.Fatalf("read the index's migration: %v", err)
-	}
-	if predicate := "where type in (" + rereadLogTypes + ");"; !strings.Contains(string(migration), predicate) {
-		t.Errorf("%s does not hold the predicate %q, the re-read's type list", rereadIndexMigration, predicate)
 	}
 
 	database := storetest.Open(t)

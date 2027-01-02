@@ -1,15 +1,21 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "embed",
     srcs = [
         "azure.go",
         "azuretoken.go",
         "bedrock.go",
+        "calls.go",
         "clusterhost.go",
         "dev.go",
         "embed.go",
+        "first.go",
+        "keepwarm.go",
         "ratelimit.go",
+        "ratelimit_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/embed",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -17,17 +23,18 @@ go_library(
         "//packages/envoy/awsbody",
         "//packages/envoy/clock",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/internal/dispatch/azurefoundry",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/nettimeout",
-        "//packages/envoy/internal/redact",
         "//packages/envoy/internal/redirects",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2//aws/retry",
         "@com_github_aws_aws_sdk_go_v2_config//:config",
         "@com_github_aws_aws_sdk_go_v2_service_bedrockruntime//:bedrockruntime",
         "@com_github_aws_smithy_go//logging",
+        "@org_golang_x_sync//singleflight",
         "@org_golang_x_time//rate",
     ],
 )
@@ -38,7 +45,10 @@ go_test(
         "azure_test.go",
         "azuretoken_test.go",
         "bedrock_test.go",
+        "calls_test.go",
         "embed_test.go",
+        "first_test.go",
+        "keepwarm_test.go",
         "ratelimit_test.go",
         "windows_test.go",
     ],
@@ -47,10 +57,12 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/dispatch/azurefoundry",
         "//packages/envoy/internal/dispatch/embed/embedtest",
         "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/retry",
-        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
+        "@org_golang_x_time//rate",
     ],
 )

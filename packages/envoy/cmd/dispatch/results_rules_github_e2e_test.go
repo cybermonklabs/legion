@@ -31,6 +31,14 @@ var rulesInstallationsEvent = map[string]int64{
 	"acme/infra":           80,
 }
 
+var rulesRepositoryIDsEvent = map[string]int64{
+	rulesRepoEvent:         7701,
+	"acme/bench":           7801,
+	"cybermonklabs/legion": 7901,
+	"acme/infra":           8001,
+	rulesOwnRepoEvent:      8101,
+}
+
 type rulesGitHubEvent struct {
 	t            *testing.T
 	mu           sync.Mutex
@@ -293,7 +301,7 @@ func (g *rulesGitHubEvent) serve(w http.ResponseWriter, r *http.Request) {
 	case rest == "/installation":
 		_ = json.NewEncoder(w).Encode(rulesInstallationEvent(installation, repo))
 	case rest == "":
-		_ = json.NewEncoder(w).Encode(map[string]any{"full_name": repo, "default_branch": "main"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": rulesRepositoryIDsEvent[repo], "full_name": repo, "default_branch": "main"})
 	case strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/check-runs"):
 		g.serveRuns(w, r, repo, strings.TrimSuffix(strings.TrimPrefix(rest, "/commits/"), "/check-runs"))
 	case strings.HasPrefix(rest, "/commits/") && strings.HasSuffix(rest, "/check-suites"):

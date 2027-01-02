@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
 type RefFile struct {
@@ -42,6 +43,9 @@ func (e *NoFileError) Error() string {
 	return fmt.Sprintf("%s: no ref read names a commit holding its path as a file in %s/%s (%d read)",
 		ErrRepositoryUnreadable, e.Owner, e.Repo, len(e.Missing))
 }
+
+// FailureKind is what sort of failure of a GitHub read the error is.
+func (e *NoFileError) FailureKind() githubreads.Kind { return githubreads.NotFound }
 
 func (e *NoFileError) Is(target error) bool { return target == ErrRepositoryUnreadable }
 
@@ -78,6 +82,22 @@ func fileAtRefsQuery(count int) string {
 	return query.String()
 }
 
+type fileAtRefsVariables struct {
+	owner, name string
+	candidates  []RefFile
+}
+
+func (v fileAtRefsVariables) MarshalJSON() ([]byte, error) {
+	variables := make(map[string]string, 2+2*len(v.candidates))
+	variables["owner"] = v.owner
+	variables["name"] = v.name
+	for index, candidate := range v.candidates {
+		variables["e"+strconv.Itoa(index)] = candidate.Ref
+		variables["p"+strconv.Itoa(index)] = candidate.Path
+	}
+	return json.Marshal(variables)
+}
+
 type fileAtRefsCandidate struct {
 	OID  string `json:"oid"`
 	File *struct {
@@ -97,11 +117,7 @@ func (c *Client) FileAtRefs(ctx context.Context, as Credential, owner, repo stri
 	if len(candidates) == 0 {
 		return FileAtRef{}, fmt.Errorf("%w: no ref and path to read in %s/%s", ErrNoBranch, owner, repo)
 	}
-	variables := map[string]any{"owner": owner, "name": repo}
-	for index, candidate := range candidates {
-		variables["e"+strconv.Itoa(index)] = candidate.Ref
-		variables["p"+strconv.Itoa(index)] = candidate.Path
-	}
+	variables := fileAtRefsVariables{owner: owner, name: repo, candidates: candidates}
 	body, status, _, _, err := c.graphQLAs(ctx, as, fileAtRefsQuery(len(candidates)), variables, fileAtRefsResponseLimit(candidates), GraphQLTargeted)
 	if err != nil {
 		return FileAtRef{}, err
@@ -145,6 +161,9 @@ func (c *Client) FileAtRefs(ctx context.Context, as Credential, owner, repo stri
 		if err := json.Unmarshal(raw, &repository.ID); err != nil {
 			return FileAtRef{}, fmt.Errorf("decode repository id: %w", ShownErr(err))
 		}
+	}
+	if repository.ID <= 0 {
+		return FileAtRef{}, fmt.Errorf("%w of %s/%s", ErrNoRepositoryID, owner, repo)
 	}
 	if raw := found["visibility"]; raw != nil {
 		if err := json.Unmarshal(raw, &repository.Visibility); err != nil {

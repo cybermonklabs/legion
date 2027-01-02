@@ -9,11 +9,13 @@ import {
   EditorMenu,
   insertControl,
   type MenuChoice,
+  onMenuControlResize,
   positionMenuControl,
   registerMenuShortcut,
 } from "./editor-menu";
-import { insertHostOf } from "./file-insertion";
+import { insertMenusOf } from "./file-insertion";
 import { runTableAction, type TableItem, tableItems } from "./table-commands";
+import { frozenTable } from "./table-rows";
 
 const LABELS: Record<TableItem, string> = {
   "add-row-above": "Add row above",
@@ -24,6 +26,9 @@ const LABELS: Record<TableItem, string> = {
   "delete-column": "Delete column",
 };
 
+const FROZEN =
+  "To edit this table, clear the sort, search and filters. On a page you chose, press Edit table cells.";
+
 interface TableAnchor {
   id: string;
   node: ProseMirrorNode;
@@ -32,7 +37,7 @@ interface TableAnchor {
 }
 
 function caretTable(view: EditorView): TableAnchor | undefined {
-  if (view.isDestroyed || !view.editable || !insertHostOf(view)) return;
+  if (view.isDestroyed || !view.editable || !insertMenusOf(view)) return;
   const { $head, empty } = view.state.selection;
   if (!empty) return;
   let row: Element | undefined;
@@ -67,6 +72,7 @@ class TableMenu {
   private readonly button: HTMLButtonElement;
   private readonly choices: Map<TableItem, MenuChoice> = new Map();
   private readonly unregisterShortcut: () => void;
+  private readonly stopWatchingSize: () => void;
   private opened: OpenTable | undefined;
 
   constructor(
@@ -74,20 +80,33 @@ class TableMenu {
     private readonly box: HTMLElement,
     ctx: Ctx
   ) {
-    this.button = insertControl(box, "Edit table", "M3 4h14v12H3zM3 8h14M8 4v12M12 4v12");
+    this.button = insertControl(box, "Edit table", "table");
     this.button.addEventListener("click", this.open);
+    view.dom.addEventListener("proof-table-view-change", this.refresh);
     this.unregisterShortcut = registerMenuShortcut(view, this.open);
     for (const [item, label] of Object.entries(LABELS) as [TableItem, string][]) {
       this.choices.set(item, {
         label,
+        refusal: () => {
+          const caret = caretTable(view);
+          return caret !== undefined && frozenTable(caret.table) ? FROZEN : undefined;
+        },
         pick: () => {
-          if (!this.opened || !stillAtTable(this.opened, caretTable(view))) return;
+          const caret = caretTable(view);
+          if (
+            caret === undefined ||
+            frozenTable(caret.table) ||
+            !this.opened ||
+            !stillAtTable(this.opened, caret)
+          )
+            return;
           runTableAction(view, ctx, item);
           view.focus();
         },
       });
     }
     this.update();
+    this.stopWatchingSize = onMenuControlResize(view, this.button, () => this.update());
   }
 
   private open = (): boolean => {
@@ -104,20 +123,32 @@ class TableMenu {
     return true;
   };
 
+  private readonly refresh = () => this.update();
+
   update(): void {
     const caret = caretTable(this.view);
     this.button.hidden = !caret;
     const opened = this.opened;
     if (opened?.menu.isOpen && !stillAtTable(opened, caret)) opened.menu.close();
     if (!caret) return;
-    const { left } = caret.table.getBoundingClientRect();
-    const { top, bottom } = caret.row.getBoundingClientRect();
+    const frozen = frozenTable(caret.table);
+    const row = frozen ? caret.table.rows[0] : caret.row;
+    if (row === undefined) return;
+    const scrollBox =
+      caret.table.closest<HTMLElement>("[data-markdown-table-scroll]") ?? caret.table;
+    const { left } = scrollBox.getBoundingClientRect();
+    const { top, bottom } = row.getBoundingClientRect();
     positionMenuControl(this.button, this.box, left, (top + bottom) / 2, (width) => {
-      const firstCell = caret.row.firstElementChild;
+      const firstCell = row.firstElementChild;
       if (!firstCell) return left - width;
       const style = firstCell.ownerDocument.defaultView?.getComputedStyle(firstCell);
       const paddingLeft = Number.parseFloat(style?.paddingLeft ?? "") || 0;
-      return firstCell.getBoundingClientRect().left + firstCell.clientLeft + paddingLeft - width;
+      const cellLeft = firstCell.getBoundingClientRect().left + scrollBox.scrollLeft;
+      const textLeft = cellLeft + firstCell.clientLeft + paddingLeft;
+      const caretLeft = frozen
+        ? textLeft
+        : this.view.coordsAtPos(this.view.state.selection.head).left;
+      return Math.max(left, Math.min(textLeft, caretLeft)) - width;
     });
     if (!opened?.menu.isOpen) return;
     const choices: MenuChoice[] = [];
@@ -131,7 +162,9 @@ class TableMenu {
 
   destroy(): void {
     this.opened?.menu.close();
+    this.view.dom.removeEventListener("proof-table-view-change", this.refresh);
     this.unregisterShortcut();
+    this.stopWatchingSize();
     this.button.remove();
   }
 }

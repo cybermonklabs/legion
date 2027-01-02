@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -57,6 +59,7 @@ func runRepairCounterSite(t *testing.T, site string) {
 	m := r.deps.consumers
 	m.rewrites.stopping()
 	var w *counterWindow
+	var targetReadTaken atomic.Bool
 	prepare := func() {
 		if _, err := r.sessions.Put(id, entry.Value()); err != nil {
 			t.Errorf("write the registration the delete races: %v", err)
@@ -65,9 +68,8 @@ func runRepairCounterSite(t *testing.T, site string) {
 		w = startCounterWindowInHook(t, r)
 		switch site {
 		case "delete target read fails", "delete target finds no record":
-			var once atomic.Bool
-			r.sessionWrites.read = func(key string) error {
-				if key == id && once.CompareAndSwap(false, true) {
+			r.sessionWrites.readLeader = func(key string) error {
+				if key == id && targetReadTaken.CompareAndSwap(false, true) {
 					if site == "delete target finds no record" {
 						return nats.ErrKeyNotFound
 					}
@@ -112,7 +114,7 @@ func runRepairCounterSite(t *testing.T, site string) {
 		m.beforeConsumerDelete = func(string) { prepare() }
 		m.beforeDeleteRepair = func(string) {
 			if strings.Contains(site, "already created") {
-				want, finding, _ := m.registeredTarget(ctx, r.deps, id, 0, repairAfterDelete)
+				want, finding, _ := m.registeredTarget(ctx, r.deps, id, repairFloor{}, repairAfterDelete)
 				if finding != registeredTargetBuilt {
 					t.Errorf("target before the competing create = %v", finding)
 					return
@@ -131,18 +133,25 @@ func runRepairCounterSite(t *testing.T, site string) {
 				})
 			}
 		}
+		if strings.HasPrefix(site, "delete target ") {
+			m.afterDeleteRepairFence = func(string) {
+				if !targetReadTaken.Load() {
+					t.Error("the repair did not meet the planted read of its target")
+				}
+			}
+		}
 	}
 	switch {
 	case site == "session reap":
 		_, gone := r.harness.sessions.Windows()
 		r.stamp.Advance(gone + time.Millisecond)
-		if got := r.harness.sessions.ReapSessions(ctx, session.SessionReaper{DeleteConsumer: func(call context.Context, sessionID string) { m.deleteConsumer(call, r.deps, sessionID, nil) }}); got != 1 {
+		if got := r.harness.sessions.ReapSessions(ctx, session.SessionReaper{DeleteConsumer: func(call context.Context, sessionID string) { m.deleteConsumer(call, r.deps, sessionID, nil, nil) }}); got != 1 {
 			t.Errorf("reaped %d sessions, want 1", got)
 		}
 	case site == "session reap already created":
 		_, gone := r.harness.sessions.Windows()
 		r.stamp.Advance(gone + time.Millisecond)
-		r.harness.sessions.ReapSessions(ctx, session.SessionReaper{DeleteConsumer: func(call context.Context, sessionID string) { m.deleteConsumer(call, r.deps, sessionID, nil) }})
+		r.harness.sessions.ReapSessions(ctx, session.SessionReaper{DeleteConsumer: func(call context.Context, sessionID string) { m.deleteConsumer(call, r.deps, sessionID, nil, nil) }})
 	case strings.HasPrefix(site, "clean stop"):
 		r.request(t, http.MethodDelete, "/v1/sessions/"+id, "")
 		m.awaitDeletes(ctx)
@@ -150,7 +159,7 @@ func runRepairCounterSite(t *testing.T, site string) {
 		if err := r.harness.sessions.Delete(ctx, id); err != nil {
 			t.Fatal(err)
 		}
-		relays := &sessionRelays{}
+		relays := &sessionRelays{term: endlessTerm()}
 		relays.owned.Store(true)
 		sweep := &sessionConsumerSweep{delivery: m, sessions: r.harness.sessions, deps: r.deps, relays: relays, logger: logging.NewWithWriter("test", io.Discard)}
 		sweep.pass(ctx)
@@ -158,11 +167,11 @@ func runRepairCounterSite(t *testing.T, site string) {
 		if err := r.harness.sessions.Delete(ctx, id); err != nil {
 			t.Fatal(err)
 		}
-		if !m.deleteConsumer(ctx, r.deps, id, nil) {
+		if !m.deleteConsumer(ctx, r.deps, id, nil, nil) {
 			t.Error("the delete did not reach its repair")
 		}
 	case site == "registration repair writes nothing":
-		m.repairRegistered(ctx, r.deps, id, 0, repairAfterRegistration)
+		m.repairRegistered(ctx, r.deps, id, repairFloor{}, repairAfterRegistration)
 	default:
 		counterFilterCause(t, r, site, w)
 	}

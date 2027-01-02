@@ -4,8 +4,8 @@ package legion
 // an issue's newest observations read as its phase, its slot, what it waits on and the claims of
 // its roles (IssueState), and where the project's admission block puts it (AdmissionOf, and
 // Admission's Place, Blockers and BlockersOf). Two readers take an issue through it: the Legion
-// board, whose cards are every issue of the project (api/legion_board.go), and one issue's read,
-// GET /api/v1/issues/{key}/legion, which reads that issue alone (ReadIssue). One rule stated twice
+// board, whose cards are every issue of the project (api/core/legion_board.go), and one issue's read,
+// GET /api/v2/issues/{key}?include=legion, which reads that issue alone (ReadIssue). One rule stated twice
 // is two rules, and a card that put an issue in one phase, or a role in a turn, while the issue's
 // own answer said another would be two answers about the same issue a page draws side by side (the
 // spec's R1: "the card and the answer agree on the phase, the roles in a turn and the slot").
@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -76,9 +77,8 @@ type RoleClaim struct {
 // field the newest good read no longer carries (recordObservations), so it clears the slot, the
 // wait and a role's claim; a claim whose value is not a string names no state, and is no claim
 // either. A field this does not name, such as the issue's `tree`, is not part of its state. The
-// slot is decoded by the one decode of the field (ParseSlot), which the stored per-issue facts
-// read it by too. The wait keeps value's own bytes, so a caller hands value over and does not
-// write to it again.
+// slot is decoded by the one decode of the field (ParseSlot). The wait keeps value's own bytes, so a
+// caller hands value over and does not write to it again.
 func (s *IssueState) Observe(field string, value []byte, at time.Time) {
 	switch {
 	case field == FieldPhase:
@@ -175,10 +175,9 @@ func (a *Admission) Place(key string) (place, length int, ok bool) {
 
 // AdmissionOf is the admission block a newest `admission` value holds, or nil where the value does
 // not decode as one. The board and one issue's read both take the project's `admission` row
-// through it (api/legion_board.go's observeProject, ReadIssue), so both read a value of another
+// through it (api/core/legion_board.go's observeProject, ReadIssue), so both read a value of another
 // shape as no block: the daemon owns the wire shape, and a reader of one names what it expects
-// rather than trusting it. It is the one decode of the block, which the metrics and the stored
-// per-issue facts read it by too.
+// rather than trusting it.
 func AdmissionOf(value []byte) *Admission {
 	var admission Admission
 	if err := json.Unmarshal(value, &admission); err != nil {
@@ -199,7 +198,59 @@ func (a *Admission) HoldReasonOf(key string) string {
 	return ""
 }
 
-// ChildStartHistory distinguishes an issue filed in Triage from an issue moved back there after starting or pausing.
+const personOrControllerEventSQL = `(
+	(actor->>'kind' = 'user' and actor->>'id' <> '')
+	or payload->>'status_role' in ('person', 'controller')
+)`
+
+const statusStopReasonSQL = `case
+	when payload->>'status_role' = 'controller' then 'The project''s controller stopped this child.'
+	when ` + personOrControllerEventSQL + ` then 'A person stopped this child.'
+	when actor->>'kind' = 'session' and actor->>'id' <> '' and actor->'proven' = 'true'::jsonb
+		then 'Dispatch cannot verify the permission used to park this child.'
+	else 'Dispatch cannot verify who parked this child.'
+end`
+
+const managingParentParkEventSQL = `(
+	type = 'issue.updated' and payload->>'status' = 'backlog' and payload->'changed' ? 'status'
+	and payload->>'status_role' = 'managing_parent'
+	and actor->>'kind' = 'session' and actor->>'id' <> '' and actor->'proven' = 'true'::jsonb
+)`
+
+// RecordedStopReasonSQL reads the stop reason from an event that ends local work.
+// The expression yields NULL for other events. It reads the child's own event log,
+// including notices that Dispatch writes when an ancestor stops.
+const RecordedStopReasonSQL = `case
+	when type = '` + contracts.DispatchIssueStopped + `' then 'An ancestor stopped this child.'
+	when type in ('issue.updated', 'issue.closed') and payload->>'legion_label_change' = 'removed'
+		then 'The child''s Legion label was removed.'
+	when type = 'issue.closed' and payload->'close'->>'disposition' = 'cancelled'
+		then 'The child was closed as cancelled.'
+	when type = 'issue.updated' and payload->>'status' = 'backlog'
+		and payload->'status_rights' = 'true'::jsonb
+		and not coalesce(payload->'changed' ? 'status', false)
+		then case when ` + personOrControllerEventSQL + ` then ` + statusStopReasonSQL + `
+			else 'Dispatch cannot verify the last stop.' end
+end`
+
+// ManagingParentParkNoticeSQL checks an event against the exact ancestor park that issued the notice.
+// The actor and source role must agree, since a managing session can also write as a controller.
+const ManagingParentParkNoticeSQL = `(
+	event.type = '` + contracts.DispatchIssueStopped + `'
+	and event.payload->>'cause' = '` + contracts.DispatchStopCauseBacklog + `'
+	and event.actor->>'kind' = 'session' and event.actor->>'id' <> ''
+	and event.actor->'proven' = 'true'::jsonb
+	and exists (
+		select from events source
+		where source.issue_key = event.payload->>'by'
+			and source.seq::text = event.payload->>'by_seq'
+			and source.actor = event.actor
+			and ` + managingParentParkEventSQL + `
+	)
+)`
+
+// ChildStartHistory reports whether a child started and whether its history holds a pause.
+// Todo history and recorded stops make a child ineligible for first admission.
 func ChildStartHistory(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, project, key string, inFlight []string) (started, paused bool, err error) {
@@ -210,19 +261,54 @@ func ChildStartHistory(ctx context.Context, q interface {
 		select from legion_observations where project = $2 and issue_key = $1 and field = $4
 		and value <> 'null'::jsonb and (value #>> '{}') <> all($5::text[])
 	), exists (
-		select from events where issue_key = $1 and type = 'issue.updated'
-		and payload->'changed' @> '"status"'::jsonb and payload->>'status' in ('triage', 'backlog', 'icebox')
+		select from events where issue_key = $1 and (
+			(`+RecordedStopReasonSQL+`) is not null
+			or (type in ('issue.created', 'issue.updated') and payload->>'status' = 'todo')
+		)
 	)`, key, project, inFlight, FieldPhase, []string{PhaseAdmitted, PhaseHeld, PhaseUnrecorded}).Scan(&started, &paused)
 	return started, paused, err
+}
+
+// UnclearedChildStop reads the newest stop the session cannot clear. An authorized Todo only
+// clears stops in earlier events. A later park by an architect preserves other writers' stops.
+func UnclearedChildStop(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, key, session string, backlogStatuses []string) (string, error) {
+	var reason string
+	err := q.QueryRow(ctx, `with last_resume as (
+		select seq from events where issue_key = $1 and type = 'issue.updated'
+			and payload->>'status' = 'todo' and payload->'changed' ? 'status'
+			and `+personOrControllerEventSQL+`
+		order by seq desc limit 1
+	), stops as (
+		select seq, case when `+ManagingParentParkNoticeSQL+` then
+			case when event.actor->>'id' <> $3 then 'Another session parked this child. The stop came from an ancestor.' end
+		else coalesce((`+RecordedStopReasonSQL+`), case
+			when type = 'issue.updated' and payload->'changed' ? 'status'
+				and payload->>'status' = any($2)
+				and (select previous.payload->>'status' from events previous
+					where previous.issue_key = $1 and previous.seq < event.seq
+						and previous.type in ('issue.created', 'issue.updated', 'issue.closed')
+						and previous.payload ? 'status'
+					order by previous.seq desc limit 1) <> all($2)
+				then case when `+managingParentParkEventSQL+` then
+					case when event.actor->>'id' <> $3 then 'Another session parked this child.' end
+					else `+statusStopReasonSQL+` end
+		end) end as reason
+		from events event where issue_key = $1
+			and seq >= coalesce((select seq from last_resume), 0)
+	)
+	select coalesce((select reason from stops where reason is not null order by seq desc limit 1), '')`,
+		key, backlogStatuses, session).Scan(&reason)
+	return reason, err
 }
 
 // Blockers is the issues `admission.blocked` names as holding each issue, by that issue, each list
 // in the order the daemon stored it, never sorted, and nil for a nil Admission. It is the one rule
 // of which entry names an issue's blockers: the map is filled in the block's stored order, so an
 // issue two entries name, which no daemon sends, takes the last of them. The waiting line the
-// board and the stored facts place their issues by reads the whole map once (NewWaitingLine), and
-// BlockersOf reads one issue's list from it. Each list is the block's own; a caller reads it and
-// does not change it.
+// board places its issues by reads the whole map once (NewWaitingLine), and BlockersOf reads one
+// issue's list from it. Each list is the block's own; a caller reads it and does not change it.
 func (a *Admission) Blockers() map[string][]string {
 	if a == nil {
 		return nil

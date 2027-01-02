@@ -1,0 +1,14 @@
+# nats-session-path-login-pool-pings: a sign-in waits for a ping of a connection that nobody used for a second.
+# package: ./internal/cipher/logindb/
+# must fail: TestASignInTakesOneTripForEachStatement
+--- a/packages/envoy/internal/cipher/logindb/logindb.go
++++ b/packages/envoy/internal/cipher/logindb/logindb.go
+@@ -126,7 +126,7 @@
+ 	// A login finds each row by a key. A plan kept while a table was nearly empty would read all of it at each login once it is full.
+ 	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "enable_seqscan", "off")
+ 	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
+-		return params.IdleDuration > time.Second && params.Conn.PgConn().CheckConn() != nil
++		return params.IdleDuration > time.Second
+ 	}
+ 	leaveDeadConnections(config)
+ 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {

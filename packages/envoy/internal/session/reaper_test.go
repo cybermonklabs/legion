@@ -92,7 +92,7 @@ func TestAReaperPassDeletesARecordPastTheHorizonAndKeepsOneRegisteredSince(t *te
 	}
 	ctx := testwait.Context(t)
 	for _, candidate := range candidates {
-		deleted, err := r.deleteGone(ctx, candidate, nil)
+		_, deleted, err := r.deleteGone(ctx, candidate, nil)
 		if err != nil {
 			t.Fatalf("delete %s: %v", candidate.sessionID, err)
 		}
@@ -448,9 +448,9 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 				StoredAfterLastSeen: met.NewCounter("stored", "test"),
 				clock:               fake,
 			}
-			stream := reaper.streamState(testwait.Context(t))
-			if stream.LastSeq != 2 {
-				t.Fatalf("stream state = %+v, want LastSeq 2", stream)
+			stream, err := reaper.streamState(testwait.Context(t))
+			if err != nil || stream.LastSeq != 2 {
+				t.Fatalf("stream state = %+v, %v, want LastSeq 2", stream, err)
 			}
 			deadline := start.Add(wantStoredReadBudget)
 			ctx, cancel := context.WithCancel(t.Context())
@@ -487,11 +487,11 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 				reaped <- r.ReapSessions(ctx, reaper)
 			}()
 
-			awaitHeld("the relay to hold the legacy subject's seek read")
+			awaitHeld("the relay to hold the read of the legacy subject's newest message")
 			releaseSecond := holdNext()
 			releaseFirst()
 
-			awaitHeld("the relay to hold the legacy subject's count read")
+			awaitHeld("the relay to hold the read of the legacy subject from when the session was last seen")
 			fake.AwaitArmed(t, "the earlier stored read's budget deadline", 1)
 			fake.Advance(wantStoredReadBudget / 2)
 			releaseThird := holdNext()
@@ -532,13 +532,62 @@ func storedWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 			requireNoReaperWarning(t, &logs, reaperAgeWarning)
 			if tc.fromDeadline > 0 {
 				relay.Arm(0)
-				count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, stream, deadline)
+				count, bounded := reaper.storedAfterLastSeen(ctx, sessionID, lastSeen, *stream, deadline)
 				if count != 0 || !bounded {
 					t.Fatalf("stored count started after the budget expired = (%d, %t), want (0, true)", count, bounded)
 				}
 				if sent := relay.Sent(); sent != 0 {
 					t.Fatalf("stored reads sent after the budget expired = %d, want 0", sent)
 				}
+			}
+		})
+	}
+}
+
+// A pass that cannot read the stream's state knows nothing of the session's messages, so it logs why
+// and its line on the session must not call the count of 0 a full one. Over a stream that holds no
+// message it is.
+func TestAReaperPassSaysWhetherItReadTheStream(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		unread      bool
+		wantBounded bool
+	}{
+		{name: "empty stream"},
+		{name: "unread stream", unread: true, wantBounded: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clock := clocktest.New(time.Now())
+			var logs logtest.Buffer
+			r := reapingRegistry(t, setupNATS(t), clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+			if err := r.Put("ses_gone", SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
+				t.Fatalf("register ses_gone: %v", err)
+			}
+			clock.Advance(3 * time.Minute)
+
+			reader := setupNATS(t)
+			if tc.unread {
+				reader.Close()
+			}
+			met := metrics.New()
+			reaper := SessionReaper{
+				Client:              reader,
+				Reaped:              met.NewCounter("reaped", "test"),
+				StoredAfterLastSeen: met.NewCounter("stored", "test"),
+			}
+			if got := r.ReapSessions(testwait.Context(t), reaper); got != 1 {
+				t.Fatalf("reaped = %d, want 1", got)
+			}
+			line := logs.Lines(reaperDeletedWarning)
+			want := fmt.Sprintf("messages_stored_after_last_seen=0 messages_stored_after_last_seen_bounded=%t", tc.wantBounded)
+			if !strings.Contains(line, want) {
+				t.Fatalf("the pass logged %q, want %q", line, want)
+			}
+			why, wantWhy := logs.Lines(reaperStreamWarning), fmt.Sprintf("error=%q", natsgo.ErrConnectionClosed.Error())
+			if tc.unread && !strings.Contains(why, wantWhy) || !tc.unread && why != "" {
+				t.Fatalf("the pass logged %q of its read of the stream, want %q only when it could not read it", why, wantWhy)
 			}
 		})
 	}
@@ -569,8 +618,8 @@ func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
 	}
 	ctx := testwait.Context(t)
 
-	unfenced := goneCandidate{sessionID: "ses_back", lastSeen: candidates[0].lastSeen}
-	switch deleted, err := r.deleteGone(ctx, unfenced, nil); {
+	unfenced := goneCandidate{sessionID: "ses_back", entry: candidates[0].entry}
+	switch _, deleted, err := r.deleteGone(ctx, unfenced, nil); {
 	case err != nil:
 		t.Fatalf("delete ses_back with no judged revision: %v", err)
 	case deleted:
@@ -584,8 +633,8 @@ func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
 		t.Fatalf("ses_back after the pass = %s, want it live on the registration that landed", state)
 	}
 
-	missing := goneCandidate{sessionID: "ses_never_stored", lastSeen: candidates[0].lastSeen}
-	switch deleted, err := r.deleteGone(ctx, missing, nil); {
+	missing := goneCandidate{sessionID: "ses_never_stored", entry: candidates[0].entry}
+	switch _, deleted, err := r.deleteGone(ctx, missing, nil); {
 	case err != nil:
 		t.Fatalf("delete a key the bucket does not hold: %v", err)
 	case deleted:
@@ -594,8 +643,8 @@ func TestADeleteWithNoJudgedRevisionJudgesTheRecordAgain(t *testing.T) {
 }
 
 // The count reaches the messages stored after the last registration however many the stream holds
-// on that subject from before it: the walk steps over those in doubling strides rather than
-// reading them one by one. A walk that read forward from the stream's first sequence would spend
+// on that subject from before it: the walk starts at the time of that registration. A walk that read
+// forward from the stream's first sequence would spend
 // the whole read cap on messages from before the registration and report nothing stored for a
 // session that had messages waiting - the worst case being the busiest session, which is the one
 // an operator most wants the number for.
@@ -649,4 +698,40 @@ func TestOpeningWithAMaximumAgeWritesItOnTheBucket(t *testing.T) {
 	if info.Config.MaxAge != 90*time.Minute {
 		t.Fatalf("the bucket's maximum age = %s, want the 90m written on it", info.Config.MaxAge)
 	}
+}
+
+func TestARecordWhoseLookupFailedCostsAReaperPassOnlyThatRecordAndTheNextPassDeletesIt(t *testing.T) {
+	t.Parallel()
+	const failed, other = "ses_lookup_failed", "ses_lookup_answered"
+	lookups := testnats.StartFailedLookups(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+failed)
+	client := setupSessionBus(t, lookups.URL())
+	clock := clocktest.New(time.Now())
+	var logs logtest.Buffer
+	r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	for _, id := range []string{failed, other} {
+		if err := r.Put(id, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
+			t.Fatalf("register %s: %v", id, err)
+		}
+	}
+	clock.Advance(3 * time.Minute)
+
+	lookups.Fail()
+	reaped := reapPass(t, r, SessionReaper{})
+	lookups.Mend(t)
+
+	if reaped != 1 {
+		t.Fatalf("the pass reaped %d records, want %s alone:\n%s", reaped, other, logs.String())
+	}
+	requireDeleted(t, r, other)
+	if warned := logs.Lines(reaperDeleteWarning); !strings.Contains(warned, "level=WARN") || !strings.Contains(warned, failed) || !strings.Contains(warned, testnats.LookupFailed) {
+		t.Fatalf("the pass whose delete of %s the store failed logged %q, want a WARN naming the session and %q:\n%s", failed, warned, testnats.LookupFailed, logs.String())
+	}
+	if _, err := r.Refresh(testwait.Context(t), failed); err != nil {
+		t.Fatalf("the bucket's record of %s after the pass: %v, want it kept", failed, err)
+	}
+
+	if reaped := reapPass(t, r, SessionReaper{}); reaped != 1 {
+		t.Fatalf("the next pass reaped %d records, want %s:\n%s", reaped, failed, logs.String())
+	}
+	requireDeleted(t, r, failed)
 }

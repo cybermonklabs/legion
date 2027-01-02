@@ -1,0 +1,52 @@
+{
+  "type": "message.answered",
+  "payload": {
+    "id": "77777777-7777-4777-8777-777777777777",
+    "issue_key": "ACME-1",
+    "author": {
+      "kind": "user",
+      "id": "alice@example.com"
+    },
+    "body": "The widget rollout is ready for review.",
+    "target": "session:session-review",
+    "in_reply_to": "ffffffff-ffff-4fff-8fff-ffffffffffff",
+    "broadcast_id": null,
+    "created_at": "2026-12-01T10:00:00Z",
+    "edited_at": null,
+    "deleted_at": null,
+    "deleted_by": null,
+    "deliveries": [],
+    "reply_block": {
+      "node": "comment/66666666-6666-4666-8666-666666666666#details",
+      "ref": "dispatch://ACME-1/comment/66666666-6666-4666-8666-666666666666#b-details",
+      "block_id": "details",
+      "text": "The rollout should start with a small group.",
+      "removed": false,
+      "edited_at": "2026-12-01T10:00:00Z",
+      "quote": "small group",
+      "occurrence": 0
+    },
+    "references_changed": [
+      {
+        "kind": "issue",
+        "id": "ACME-2"
+      },
+      {
+        "kind": "ask",
+        "id": "55555555-5555-4555-8555-555555555555",
+        "issue_key": "ACME-1"
+      },
+      {
+        "kind": "artifact",
+        "id": "44444444-4444-4444-8444-444444444444",
+        "ref": "dispatch://ACME-1/spec"
+      }
+    ],
+    "references_changed_truncated": true,
+    "references_changed_truncated_kinds": ["block"],
+    "thread_target": "session:session-review",
+    "thread_logins": ["alice@example.com"],
+    "reply_body": "Please review the widget rollout.",
+    "body_truncated": true
+  }
+}

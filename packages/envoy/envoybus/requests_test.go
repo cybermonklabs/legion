@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -64,8 +65,18 @@ type rolesResult struct {
 }
 
 func askRoles(ctx context.Context, roles *envoybus.RoleService, body string, results chan<- rolesResult) {
-	answer, err := roles.Request(ctx, []byte(body))
+	answer, err := roles.Request(ctx, []byte(body), nil)
 	results <- rolesResult{body, answer, err}
+}
+
+type reachedContext struct {
+	context.Context
+	reached func()
+}
+
+func (c reachedContext) Done() <-chan struct{} {
+	c.reached()
+	return c.Context.Done()
 }
 
 func requireReplyState(t *testing.T, roles *envoybus.RoleService, want envoybus.ReplyState, when string) {
@@ -121,7 +132,7 @@ func TestTheRoleServiceOperationReachesOnlyItsTwoEndpoints(t *testing.T) {
 		roles, err := connect(seed, rolesReplyPrefix, subject)
 		require.NoError(t, err)
 		defer roles.Close()
-		return roles.Request(testwait.Context(t), []byte(body))
+		return roles.Request(testwait.Context(t), []byte(body), nil)
 	}
 
 	body := []byte{'p', 0xff, 0x00, 'g'}
@@ -178,12 +189,12 @@ func TestTheRoleServiceOperationReachesOnlyItsTwoEndpoints(t *testing.T) {
 	roles, err := connect(seed, rolesReplyPrefix, rolesRead)
 	require.NoError(t, err)
 	defer roles.Close()
-	answer, err := roles.Request(testwait.Context(t), make([]byte, rolesMaxPayload+1))
+	answer, err := roles.Request(testwait.Context(t), make([]byte, rolesMaxPayload+1), nil)
 	requireOnlyKind(t, err, envoybus.ErrTooLarge, "a request past the max payload")
 	require.ErrorContains(t, err, strconv.Itoa(rolesMaxPayload+1))
 	require.ErrorContains(t, err, fmt.Sprintf("max payload of %d bytes", rolesMaxPayload))
 	require.Empty(t, answer)
-	answer, err = roles.Request(testwait.Context(t), []byte("bare"))
+	answer, err = roles.Request(testwait.Context(t), []byte("bare"), nil)
 	require.NoError(t, err)
 	require.Equal(t, map[string][]string{}, answer.Headers)
 	require.Equal(t, "bare", string(testwait.Receive(t, "the role service to hear the request after the too large one", heard).Data))
@@ -206,7 +217,7 @@ func TestTheRoleServiceOperationReachesOnlyItsTwoEndpoints(t *testing.T) {
 	defer cancel()
 	unanswered := make(chan error, 1)
 	go func() {
-		_, err := roles.Request(silence, []byte("silence"))
+		_, err := roles.Request(silence, []byte("silence"), nil)
 		unanswered <- err
 	}()
 	request := testwait.Receive(t, "the silent role service to hear the request", heard)
@@ -321,7 +332,7 @@ func TestALostConnectionEndsEachRequestOnce(t *testing.T) {
 	for i := range lost {
 		lost[i] = testwait.Receive(t, "every request without an answer to return at the loss", results)
 	}
-	answer, err := roles.Request(ctx, []byte("after the reconnect"))
+	answer, err := roles.Request(ctx, []byte("after the reconnect"), nil)
 	require.NoError(t, err)
 	require.Equal(t, "after the reconnect", string(answer.Body))
 	mu.Lock()
@@ -359,7 +370,7 @@ func TestARefusedReplySubscriptionIsNamedAndEndsWithTheGrant(t *testing.T) {
 	link.Restore()
 	require.NoError(t, roles.AwaitReplies(ctx))
 	requireReplyState(t, roles, envoybus.RepliesRefused, "under a grant without the reply prefix")
-	answer, err := roles.Request(ctx, []byte("refused"))
+	answer, err := roles.Request(ctx, []byte("refused"), nil)
 	requireOnlyKind(t, err, envoybus.ErrRefused, "a request without the right to its reply")
 	require.ErrorContains(t, err, strconv.Quote(rolesReplyPrefix+".probe"))
 	require.Empty(t, answer)
@@ -376,7 +387,7 @@ func TestARefusedReplySubscriptionIsNamedAndEndsWithTheGrant(t *testing.T) {
 		return state == envoybus.RepliesConfirmed
 	})
 	requireReplyState(t, roles, envoybus.RepliesConfirmed, "after the new grant")
-	answer, err = roles.Request(ctx, []byte("granted"))
+	answer, err = roles.Request(ctx, []byte("granted"), nil)
 	require.NoError(t, err)
 	require.Equal(t, "granted", string(answer.Body))
 	require.Equal(t, "granted", testwait.Receive(t, "the role service to hear its first request", heard))
@@ -389,7 +400,7 @@ func TestARefusedReplySubscriptionIsNamedAndEndsWithTheGrant(t *testing.T) {
 	require.ErrorIs(t, testwait.Receive(t, "the request to end with its connection", results).err, envoybus.ErrLostWithConnection)
 	requireReplyState(t, roles, envoybus.RepliesConfirmed, "while the connection is lost")
 	link.Restore()
-	answer, err = roles.Request(ctx, []byte("reconnected"))
+	answer, err = roles.Request(ctx, []byte("reconnected"), nil)
 	require.NoError(t, err)
 	require.Equal(t, "reconnected", string(answer.Body))
 	requireReplyState(t, roles, envoybus.RepliesConfirmed, "after the reconnect")
@@ -412,7 +423,7 @@ func TestAnAnswerThatArrivesWithTheLossOfItsConnectionIsReturned(t *testing.T) {
 				}
 				return fmt.Sprintf(row.frame, seen.published[0].reply, seen.published[0].sid), true
 			}), "")
-			answer, err := roles.Request(testwait.Context(t), []byte("request"))
+			answer, err := roles.Request(testwait.Context(t), []byte("request"), nil)
 			require.ErrorIs(t, err, row.want)
 			if row.want == nil {
 				require.Equal(t, "answer", string(answer.Body))
@@ -439,6 +450,63 @@ func TestARefusalOfTheRepliesBehindAnotherErrorIsStillNamed(t *testing.T) {
 	}), "")
 	require.NoError(t, roles.AwaitReplies(testwait.Context(t)))
 	requireReplyState(t, roles, envoybus.RepliesRefused, "whose first refusal another error followed")
+}
+
+func TestARoleClientKnowsThatItsRepliesWereConfirmedOnce(t *testing.T) {
+	t.Parallel()
+	const refused = "-ERR 'Permissions Violation for Subscription to \"" + rolesReplyPrefix + ".probe\"'\r\n"
+	for _, row := range []struct {
+		name      string
+		confirmed bool
+	}{
+		{"refused from the first connection on", false},
+		{"confirmed, then refused on a new connection before anybody read the state", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var refusing atomic.Bool
+			refusing.Store(!row.confirmed)
+			roles := connectRoles(t, scriptedNATS(t, func(seen natsTraffic) (string, bool) {
+				switch {
+				case len(seen.published) > 0:
+					refusing.Store(true)
+					return "", true
+				case seen.probes > 0 && refusing.Load():
+					return refused + "PONG\r\n", false
+				default:
+					return "PONG\r\n", false
+				}
+			}), "")
+			ctx := testwait.Context(t)
+			if row.confirmed {
+				_, err := roles.Request(ctx, []byte("on the confirmed connection"), nil)
+				require.ErrorIs(t, err, envoybus.ErrLostWithConnection)
+			}
+			_, err := roles.Request(ctx, []byte("on the refused connection"), nil)
+			require.ErrorIs(t, err, envoybus.ErrRefused)
+			require.Equal(t, row.confirmed, roles.WasConfirmed(), "whether the replies were confirmed at any time")
+			requireReplyState(t, roles, envoybus.RepliesRefused, "on the last connection")
+		})
+	}
+}
+
+func TestARoleClientTellsWhatItsConnectionTakesOnceItHasOne(t *testing.T) {
+	t.Parallel()
+	const takes = 512 << 10
+	_, url := testnats.StartConfig(t, fmt.Sprintf("max_payload: %d\n", takes), []string{"-js"}, true)
+	link := testnats.StartProxy(t, url)
+	link.Cut()
+	roles := connectRoles(t, link.URL(), "")
+	require.Zero(t, roles.MaxPayload(), "before the first connection")
+	link.Restore()
+	require.NoError(t, roles.AwaitReplies(testwait.Context(t)))
+	require.EqualValues(t, takes, roles.MaxPayload())
+	link.Cut()
+	bounded, cancel := context.WithTimeout(testwait.Context(t), 100*time.Millisecond)
+	defer cancel()
+	_, err := roles.Request(bounded, []byte("cut"), nil)
+	require.Error(t, err, "the control: the connection is lost")
+	require.EqualValues(t, takes, roles.MaxPayload(), "while the connection is lost")
 }
 
 func TestAServerOutOfSubscriptionsReadsAsRefusedReplies(t *testing.T) {
@@ -468,13 +536,13 @@ func TestARoleClientDialsAgainAfterItsConnectionIsClosedForGood(t *testing.T) {
 	require.NoError(t, roles.AwaitReplies(ctx))
 	require.NoError(t, server.Reload(t, fmt.Sprintf("max_payload: %d\n", lowered)))
 
-	_, err = roles.Request(ctx, make([]byte, lowered+1))
+	_, err = roles.Request(ctx, make([]byte, lowered+1), nil)
 	require.ErrorIs(t, err, envoybus.ErrLostWithConnection, "the control: the server closes the connection on a body past its new max payload")
-	answer, err := roles.Request(ctx, []byte("after the close"))
+	answer, err := roles.Request(ctx, []byte("after the close"), nil)
 	require.NoError(t, err, "a request after nats.go closed the connection for good")
 	require.Equal(t, "after the close", string(answer.Body))
 	requireReplyState(t, roles, envoybus.RepliesConfirmed, "on the connection dialled again")
-	_, err = roles.Request(ctx, make([]byte, lowered+1))
+	_, err = roles.Request(ctx, make([]byte, lowered+1), nil)
 	require.ErrorIs(t, err, envoybus.ErrTooLarge)
 }
 
@@ -483,8 +551,9 @@ func TestARoleClientDialsAgainAfterItsConnectionIsClosedForGood(t *testing.T) {
 func TestARefusedSendIsTakenForNoOtherRequest(t *testing.T) {
 	t.Parallel()
 	const refused = "-ERR 'Permissions Violation for Publish to \"" + rolesSend + "\"'\r\n"
-	unanswered := make(chan string, 2)
-	pings, read, withheld := 0, 0, false
+	const besideIt = "-ERR 'Permissions Violation for Publish to \"example.beside\"'\r\n"
+	unanswered := make(chan string, 3)
+	pings, read, withheld, late := 0, 0, false, ""
 	roles := connectRoles(t, scriptedNATS(t, func(seen natsTraffic) (string, bool) {
 		pings++
 		if len(seen.published) == read && withheld {
@@ -493,15 +562,22 @@ func TestARefusedSendIsTakenForNoOtherRequest(t *testing.T) {
 		refusal, answer := "", ""
 		if len(seen.published) > read {
 			read = len(seen.published)
+			if late == "" {
+				refusal = refused
+			}
 			switch request := seen.published[read-1]; request.body {
 			case "refused beside another", "refused after its return":
 				withheld = true
 				unanswered <- request.body
 				return "", false
 			case "taken":
-				answer = fmt.Sprintf("MSG %s %s 5\r\ntaken\r\n", request.reply, request.sid)
+				answer = late + fmt.Sprintf("MSG %s %s 5\r\ntaken\r\n", request.reply, request.sid)
+				late = ""
+			case "taken beside two refusals":
+				late = fmt.Sprintf("MSG %s %s 5\r\ntaken\r\n", request.reply, request.sid)
+				unanswered <- request.body
+				return refused + besideIt + "PONG\r\n", false
 			}
-			refusal = refused
 		}
 		pongs := strings.Repeat("PONG\r\n", pings)
 		pings, withheld = 0, false
@@ -514,17 +590,17 @@ func TestARefusedSendIsTakenForNoOtherRequest(t *testing.T) {
 		testwait.Eventually(t, "a request that is refused alone to read the refusal as its own", func() bool {
 			bounded, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 			defer cancel()
-			_, err := roles.Request(bounded, []byte("refused alone"))
+			_, err := roles.Request(bounded, []byte("refused alone"), nil)
 			return errors.Is(err, envoybus.ErrRefused)
 		})
 	}
 	requireTaken := func(when string) {
 		t.Helper()
-		answer, err := roles.Request(ctx, []byte("taken"))
+		answer, err := roles.Request(ctx, []byte("taken"), nil)
 		require.NoError(t, err, "a request that the service took %s", when)
 		require.Equal(t, "taken", string(answer.Body))
 	}
-	_, err := roles.Request(ctx, []byte("refused alone"))
+	_, err := roles.Request(ctx, []byte("refused alone"), nil)
 	requireOnlyKind(t, err, envoybus.ErrRefused, "a request refused alone")
 
 	for _, body := range []string{"refused beside another", "refused after its return"} {
@@ -548,6 +624,54 @@ func TestARefusedSendIsTakenForNoOtherRequest(t *testing.T) {
 		requireTaken("after a refused one had returned")
 		untilRefusedAlone()
 	}
+
+	const body = "taken beside two refusals"
+	results := make(chan rolesResult, 1)
+	go askRoles(ctx, roles, body, results)
+	require.Equal(t, body, testwait.Receive(t, "the server to read "+body, unanswered))
+	requireTaken("after one that has no answer yet")
+	result := testwait.Receive(t, "the earlier request to end", results)
+	require.NoError(t, result.err, "a request whose subject was refused before another subject was, and which the service took")
+	require.Equal(t, "taken", string(result.answer.Body))
+}
+
+func TestARefusedSendRightIsNamedBesideADeadline(t *testing.T) {
+	t.Parallel()
+	const sends = 50
+	seed, public := testnats.User(t)
+	hub := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: []string{"example.unused"}},
+		Subscribe: testnats.GrantRules{Allow: []string{rolesReplyPrefix + ".>"}},
+	}})
+	roles := connectRoles(t, hub.URL(), seed)
+	ctx := testwait.Context(t)
+	require.NoError(t, roles.AwaitReplies(ctx))
+	requireReplyState(t, roles, envoybus.RepliesConfirmed, "without the right to send")
+
+	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	start, results := make(chan struct{}), make(chan rolesResult, sends)
+	for i := range sends {
+		go func() {
+			<-start
+			askRoles(bounded, roles, strconv.Itoa(i), results)
+		}()
+	}
+	close(start)
+	atDeadline := 0
+	for range sends {
+		err := testwait.Receive(t, "each send without the right to end", results).err
+		kind := envoybus.ErrRefused
+		if errors.Is(err, context.DeadlineExceeded) {
+			kind = context.DeadlineExceeded
+			atDeadline++
+		}
+		requireOnlyKind(t, err, kind, "a send without the right")
+		words, refused := envoybus.ServerRefusal(err)
+		require.True(t, refused, "the server's refusal is not in %v", err)
+		require.Equal(t, "nats: permissions violation: Permissions Violation for Publish to "+strconv.Quote(rolesSend), words)
+	}
+	require.NotZero(t, atDeadline, "no send was refused beside another, so none hid its refusal behind the deadline")
 }
 
 type natsPublish struct {
@@ -616,13 +740,20 @@ func TestCloseEndsEachWaitingRoleRequest(t *testing.T) {
 	ctx := testwait.Context(t)
 	ended, cancel := context.WithCancel(ctx)
 	cancel()
-	_, err := unconnected.Request(ended, []byte("ended"))
+	_, err := unconnected.Request(ended, []byte("ended"), nil)
 	requireOnlyKind(t, err, envoybus.ErrReconnecting, "a request that ended before its connection")
 	require.ErrorIs(t, unconnected.AwaitReplies(ended), context.Canceled)
 
 	results, awaited := make(chan rolesResult, 2), make(chan error, 1)
-	go askRoles(ctx, unconnected, "unconnected", results)
-	go func() { awaited <- unconnected.AwaitReplies(ctx) }()
+	waiting := make(chan struct{}, 2)
+	reporting := func() context.Context {
+		return reachedContext{ctx, sync.OnceFunc(func() { waiting <- struct{}{} })}
+	}
+	go askRoles(reporting(), unconnected, "unconnected", results)
+	go func() { awaited <- unconnected.AwaitReplies(reporting()) }()
+	for range 2 {
+		testwait.Receive(t, "the request and the wait for the replies to wait for the first connection", waiting)
+	}
 	go askRoles(ctx, connected, "connected", results)
 	require.Equal(t, "connected", testwait.Receive(t, "the role service to hear the request on the connection", heard))
 	testwait.Returns(t, "the close of the connection to return", connected.Close)
@@ -637,7 +768,7 @@ func TestCloseEndsEachWaitingRoleRequest(t *testing.T) {
 	requireReplyState(t, refused, envoybus.RepliesRefused, "before the close")
 	refused.Close()
 	for _, closed := range []*envoybus.RoleService{connected, unconnected, refused} {
-		_, err = closed.Request(ctx, []byte("after the close"))
+		_, err = closed.Request(ctx, []byte("after the close"), nil)
 		requireOnlyKind(t, err, envoybus.ErrClosed, "a request made after the close")
 	}
 	require.Empty(t, heard, "a closed connection reached the role service")

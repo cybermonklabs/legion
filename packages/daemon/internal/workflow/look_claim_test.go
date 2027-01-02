@@ -1,10 +1,13 @@
 package workflow
 
 import (
+	"context"
+	"fmt"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -16,8 +19,14 @@ func TestALooksRetirementReachesTheClaimItsStartReached(t *testing.T) {
 	second := walkSecondAgent(t, "LEGION-209", claim.RoleTester)
 	seedPhase(t, rig.pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: second,
 		StepTask: "test", StepPlace: 2, Entry: 2, EntryTask: "Test the change."})
-	rig.apply("merged", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"})
-	rig.closeChild()
+	takeMergeOf(t, rig, "LEGION-209", 43, "merge-43")
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		child, err := rig.engine.store.Issue(ctx, tx, "LEGION-209")
+		if err != nil || child == nil {
+			return fmt.Errorf("read LEGION-209: %v", err)
+		}
+		return rig.engine.openLook(ctx, tx, *child, record.Merge{Repo: "sjawhar/legion", Number: 43, SHA: "merge-43"})
+	})
 
 	var started []claim.Token
 	for _, start := range superviseRowsOf(t, rig.pool, "LEGION-209", "start") {
@@ -34,9 +43,8 @@ func TestALooksRetirementReachesTheClaimItsStartReached(t *testing.T) {
 		t.Fatalf("look 1's starts reach %v, want one start: the case's premise", started)
 	}
 
-	rig.clock.now = checkOpened.Add(CheckLookBound)
-	if res := rig.apply("look-bound", intake.CheckLookEnded{Issue: "LEGION-209", Look: 1, OpenedAt: checkOpened, Cause: "look bound"}); res.Refusal != nil {
-		t.Fatalf("look bound refused: %+v", res.Refusal)
+	if res := rig.apply("tester-failed", failedClaim("LEGION-209", claim.RoleTester)); res.Refusal != nil {
+		t.Fatalf("failed claim refused: %+v", res.Refusal)
 	}
 	retires := superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look")
 	if len(retires) != 1 {

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch can store who may read a reference in a post of a conversation with an agent, also where the post
+  belongs to no project. No row rule reads it yet.
+time: 2027-01-01T19:15:00Z
+custom:
+  Issue: INFRA-10022

@@ -7,9 +7,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -37,7 +37,8 @@ func (s *Service) compactionSweepPass(ctx context.Context) {
 		}
 		return
 	}
-	compacted, deleted, left, forgotten := 0, 0, 0, 0
+	compacted, deleted, left, elsewhere, forgotten := 0, 0, 0, 0, 0
+	var unfoldable unfoldableDocuments
 	leave := func(room string) {
 		s.compactions.note(room)
 		left++
@@ -53,6 +54,10 @@ func (s *Service) compactionSweepPass(ctx context.Context) {
 			deleted += attempt.deleted
 		case tryLater:
 			leave(room)
+		case tryElsewhere:
+			elsewhere++
+		case tryUnfoldable:
+			unfoldable.add(attempt)
 		case tryNotDue:
 			if attempt.check.later > 0 {
 				continue
@@ -70,10 +75,28 @@ func (s *Service) compactionSweepPass(ctx context.Context) {
 	}
 	s.log().Info("dispatch: document compaction sweep",
 		"candidates", len(rooms), "compacted", compacted, "rows_deleted", deleted, "left_to_queue", left,
-		"forgotten", forgotten)
+		"left_to_owner", elsewhere, "forgotten", forgotten)
+	unfoldable.log(s)
 }
 
-func compactionCandidates(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
+const logUnfoldable = "dispatch: documents whose stored updates do not fold"
+
+type unfoldableDocuments struct {
+	documents, rows int
+	bytes           int64
+}
+
+func (u *unfoldableDocuments) add(attempt compactionAttempt) {
+	u.documents++
+	u.rows += attempt.unfoldableRows
+	u.bytes += attempt.unfoldableBytes
+}
+
+func (u unfoldableDocuments) log(s *Service) {
+	s.log().Info(logUnfoldable, "documents", u.documents, "rows", u.rows, "bytes", u.bytes)
+}
+
+func compactionCandidates(ctx context.Context, pool store.SeparatePool) ([]string, error) {
 	rows, err := pool.Query(ctx, `select artifact_id::text from doc_compaction_owed`)
 	if err != nil {
 		return nil, fmt.Errorf("list the documents to compact: %w", err)
@@ -87,7 +110,7 @@ func compactionCandidates(ctx context.Context, pool *pgxpool.Pool) ([]string, er
 
 const warnCompactionForget = "dispatch: take a document with nothing to fold off the compaction sweep's list"
 
-func forgetCompactionCandidate(ctx context.Context, pool *pgxpool.Pool, room string) (bool, error) {
+func forgetCompactionCandidate(ctx context.Context, pool store.SeparatePool, room string) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("begin forget the document's compaction entry: %w", err)

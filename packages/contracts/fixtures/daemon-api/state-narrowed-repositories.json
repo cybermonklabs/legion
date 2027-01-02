@@ -115,13 +115,6 @@
           "rounds": 0
         }
       },
-      "pullRequest": {
-        "repo": "acme/widgets",
-        "number": 1239,
-        "head": "7d1e4f2a9c3b5e8d0a6f2c4b8e1d3a5f7c9b2e40",
-        "state": "merged",
-        "reviewDecision": "approved"
-      },
       "designGate": {
         "artifactId": "0c7e5a31-9d84-4b26-a0f3-5e81c2d47b90",
         "currentVersion": 4,
@@ -271,14 +264,6 @@
           "rounds": 0
         }
       },
-      "pullRequest": {
-        "repo": "acme/widgets",
-        "number": 1247,
-        "head": "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29",
-        "state": "open",
-        "mergeState": "blocked",
-        "reviewDecision": "changes_requested"
-      },
       "designGate": {
         "artifactId": "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093",
         "currentVersion": 7,
@@ -413,9 +398,6 @@
         "index": 1,
         "admittedAt": "2126-09-21T19:05:26Z"
       },
-      "architectStalls": [
-        "claim-unreachable"
-      ],
       "treeMovedAt": "2126-09-22T06:18:00Z",
       "quietHours": 3,
       "assignments": [
@@ -695,13 +677,6 @@
           "rounds": 0
         }
       },
-      "pullRequest": {
-        "repo": "acme/widgets",
-        "number": 1251,
-        "head": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
-        "state": "open",
-        "reviewDecision": "approved"
-      },
       "designGate": {
         "artifactId": "f3b8d205-7c41-4e69-9a02-5d7e1c6b4f38",
         "currentVersion": 5,
@@ -719,11 +694,6 @@
       "slot": {
         "index": 3,
         "admittedAt": "2126-09-22T08:14:52Z"
-      },
-      "mergeWait": {
-        "waitsOn": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
-        "headUpdatedAt": "2126-09-22T08:58:40Z",
-        "checkRuns": 0
       },
       "phaseEntry": 1,
       "givenEntry": 1,
@@ -794,14 +764,6 @@
           "rounds": 0
         }
       },
-      "pullRequest": {
-        "repo": "zeta/tools",
-        "number": 642,
-        "head": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-        "state": "open",
-        "mergeState": "draft",
-        "reviewDecision": "approved"
-      },
       "designGate": {
         "artifactId": "a9142c7e-0b63-4d85-8f17-3e6a0d9b2c54",
         "currentVersion": 2,
@@ -819,15 +781,6 @@
       "slot": {
         "index": 4,
         "admittedAt": "2126-09-19T10:27:44Z"
-      },
-      "mergeWait": {
-        "waitsOn": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-        "mergeState": "draft",
-        "stateReadAt": "2126-09-22T09:16:12Z",
-        "headUpdatedAt": "2126-09-20T14:05:33Z",
-        "checkRuns": 2,
-        "toldHead": "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
-        "toldState": "draft"
       },
       "phaseEntry": 2,
       "givenEntry": 2,
@@ -877,7 +830,11 @@
               }
             },
             "pluginContract": 193,
-            "updateState": "none"
+            "updateState": "none",
+            "pendingTask": {
+              "phase": "implementing",
+              "queuedAt": "2126-09-22T09:17:21Z"
+            }
           },
           "pass": 0,
           "rounds": 0
@@ -1012,7 +969,7 @@
       "dueAt": "2126-09-22T09:18:11Z"
     }
   ],
-  "claimsToRefresh": 6,
+  "claimsToRefresh": 1,
   "controllerLocator": {
     "runtime": "kubernetes",
     "external": true,
@@ -1342,7 +1299,6 @@
     ],
     "instructions": "/etc/legion/deployment-instructions.md",
     "plan_guidance": "/etc/legion/plan-guidance.md",
-    "private_name_rules_file": "/etc/legion/private-names.toml",
     "worker_boot_timeout_seconds": 180,
     "worker_rpc_timeout_seconds": 8,
     "worker_stop_timeout_seconds": 30,
@@ -1413,17 +1369,13 @@
       }
     },
     "linger_hours": 1.5,
-    "production_check_hours": 240,
+    "production_check_hours": 336,
     "pod_update_grace_minutes": 30,
-    "stalled_tree_notice_hours": 6,
-    "worker_silence_minutes": 45,
-    "worker_background_hours": 6,
     "pod_update_max_open_rounds": 6,
     "pod_update_rounds_per_minute": 2,
     "controller": "daemon",
-    "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
-    "consumer_names": "fresh",
+    "consumer_names": "fixed",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"
@@ -1461,7 +1413,8 @@
         "prompt_file": "/etc/legion/hooks/back-to-implementing.md"
       }
     ],
-    "review_round_cap": 3
+    "review_round_cap": 3,
+    "blocker_merge_ends_wait": true
   },
   "consumers": [
     {

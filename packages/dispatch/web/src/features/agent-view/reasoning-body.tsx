@@ -12,21 +12,23 @@ import {
 } from "react";
 
 import { type NearCards, NO_NEAR_CARDS, useCardNear } from "../../lib/near-cards";
+import { theReaderIsScrolling, watchTheReadersScroll } from "../../lib/readers-scroll";
 import { rumTracking } from "../../lib/rum";
-import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { markdownClassName } from "../refs/markdown-engine";
 import { WHOLE_TEXT } from "../refs/task-comments";
+import type { LineHold } from "./use-live-follow";
 import { useFrameCoalesced } from "./useFrameCoalesced";
 
 export interface ReasoningThreadFacts {
-  readonly holdLine: (() => () => void) | null;
+  readonly holdLine: LineHold;
+  readonly landOn?: ((shown: HTMLElement) => void) | undefined;
   readonly turns: NearCards;
   readonly width: number | null;
 }
 
 export const ReasoningThread = createContext<ReasoningThreadFacts>({
-  holdLine: null,
+  holdLine: undefined,
   turns: NO_NEAR_CARDS,
   width: null,
 });
@@ -116,7 +118,7 @@ export function ReasoningBody({ id, text }: { id?: string; text: string }): Reac
     turn,
     newest,
     () => {
-      if (holding.current !== undefined || holdLine === null || !drawnHeld.current) return;
+      if (holding.current !== undefined || holdLine === undefined || !drawnHeld.current) return;
       holding.current = holdLine();
       setLineHeld(true);
     },

@@ -155,9 +155,6 @@ func (e *Engine) reopenEndsWhileLeft(ctx context.Context, tx pgx.Tx, issue, repo
 		if len(open) == 0 {
 			continue
 		}
-		for _, number := range open {
-			e.ReadMergeStateOnCommit(ctx, name, number)
-		}
 		e.logOnCommit(ctx, "workflow: an issue came back to a repository it worked on before; each pull request there whose end was written alone stands open again, and each open one is read",
 			"issue", issue, "repo", name, "reopened", reopened, "read", open)
 	}

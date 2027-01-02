@@ -25,7 +25,6 @@ type budgetVectors struct {
 	} `json:"copy_header_bounds"`
 	RepublishHeaderGrowthBytes         int `json:"republish_header_growth_bytes"`
 	SessionServiceFrameHeaderBaseBytes int `json:"session_service_frame_header_base_bytes"`
-	RoleServiceFrameHeaderMaxBytes     int `json:"role_service_frame_header_max_bytes"`
 	JetStreamHeaderMaxBytes            int `json:"jetstream_header_max_bytes"`
 	StoredReadPageMetadataMaxBytes     int `json:"stored_read_page_metadata_max_bytes"`
 	HeaderBlocks                       []struct {
@@ -99,13 +98,13 @@ func buildCopyHeader(t *testing.T, writer string, in copyHeaderInput) (native.He
 		})
 	}
 	return native.BuildRoleCopyHeader(native.RoleCopy{
-		OriginSubject:   in.OriginSubject,
-		Sender:          in.Sender,
-		PublicationID:   in.PublicationID.asWritten(t),
-		OriginProject:   in.OriginProject,
-		MailboxSubject:  in.MailboxSubject,
-		MailboxStreamID: in.MailboxStreamID,
-		Predecessor:     in.Predecessor,
+		OriginSubject:               in.OriginSubject,
+		Sender:                      in.Sender,
+		PublicationID:               in.PublicationID.asWritten(t),
+		OriginProject:               in.OriginProject,
+		MailboxSubject:              in.MailboxSubject,
+		MailboxStreamID:             in.MailboxStreamID,
+		ExpectedLastSubjectSequence: in.ExpectedLastSubjectSequence,
 	})
 }
 
@@ -203,7 +202,6 @@ func TestCopyHeaderBound(t *testing.T) {
 		"most context ids":           {native.SessionContextsMaxIDs, vectors.SessionContextsMaxIDs},
 		"republish growth":           {native.RepublishHeaderGrowthBytes, vectors.RepublishHeaderGrowthBytes},
 		"session service frame base": {native.SessionServiceFrameHeaderBaseBytes, vectors.SessionServiceFrameHeaderBaseBytes},
-		"role service frame header":  {native.RoleServiceFrameHeaderMaxBytes, vectors.RoleServiceFrameHeaderMaxBytes},
 		"JetStream header limit":     {native.JetStreamHeaderMaxBytes, vectors.JetStreamHeaderMaxBytes},
 		"page metadata":              {native.StoredReadPageMetadataMaxBytes, vectors.StoredReadPageMetadataMaxBytes},
 	} {
@@ -343,7 +341,7 @@ func TestCopyHeaderBound(t *testing.T) {
 		t.Errorf("the largest item encodes to %d bytes, its bound is %d", itemSize, itemMax)
 	}
 	encoded, err := native.EncodeStoredReadPage(native.StoredReadPage{
-		StreamID: longestStreamID,
+		StreamID: strings.Repeat("s", native.StreamIDMaxBytes),
 		Messages: []native.StoredReadItem{item},
 		NextSeq:  native.JSONSequenceMax,
 		Gap:      &native.CatchupGap{Kind: native.GapKindStreamReplaced, FirstSeq: native.JSONSequenceMax},

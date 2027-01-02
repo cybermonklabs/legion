@@ -135,7 +135,6 @@
 ["TestInnermostBlocksPicksTheTightestRangeHoldingEachStart"]	900
 ["TestIssueBacklinkCountReadsInProportionToItsSources"]	900
 ["TestIssueCountReadsCommentBlockVisibilityAsASet"]	900
-["TestIssueCountReadsCommentBlocksAsASet"]	900
 ["TestIssueDescendantsAnswerANodeReservedForItsAuthorToThatAuthorAlone"]	900
 ["TestIssueInheritingDescendantRowsStopBelowAnOwnPriority"]	900
 ["TestIssuePriorityTermsReadNonePastTheDepthCap"]	900
@@ -196,16 +195,13 @@
 ["TestResolvePrefixReadsTheBlocksOfTheDocumentVersionNamed"]	900
 ["TestResolvePrefixRefusesAnAmbiguousPrefixWithItsCandidates"]	900
 ["TestResolvePrefixesAnswersANodeReservedForItsAuthorToThatAuthorAlone"]	900
-["TestResolvePrefixesCarriesAPostsEditAndDeleteMarks"]	900
 ["TestResolvePrefixesHoldsTheScopeChecksOfResolvePrefix"]	900
 ["TestRewordingAnAskOptionKeepsItsPartID"]	900
 ["TestRunInteractionVisibilityUsesPersonScopeAndShortAnswersUseTheWholeCredential"]	900
 ["TestScopeOfAndScopeSourcesAgree"]	900
 ["TestScopeOfAnswersANodeReservedForItsAuthorToThatAuthorAlone"]	900
 ["TestScopeSourcesSeedArmsAnswerTheOneSeed"]	900
-["TestScopeSourcesSeedReadsCommentsThroughItsIndexes"]	900
 ["TestSharedRepositoryNameTable"]	900
-["TestSplitGitHubRepoBoundsTheNameAsTheGitHubPathCarriesIt"]	900
 ["TestStoredExcerptsAnswerANodeReservedForItsAuthorToThatAuthorAlone"]	900
 ["TestTargetOfStoresRecordsAndNeitherURLsNorParties"]	900
 ["TestTheClosureAnswersADocumentReservedForItsAuthorTwoHopsAwayToThatAuthorAlone"]	900
@@ -228,7 +224,7 @@
 ["TestTheHeadsAReaderDrawsCutNoReferenceInHalf"]	900
 ["TestTheHeldDocumentReadProbesEachMembersNodeOnce"]	900
 ["TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex"]	900
-["TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks"]	900
+["TestTheInboundEdgeReadAnswersSixReadersWithoutThePlantedLinks"]	900
 ["TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource"]	900
 ["TestTheIndexPassRetractsThePointersOfABlockItMarksGone"]	900
 ["TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange"]	900
@@ -258,9 +254,6 @@
 ["TestTheScopeDrainReadsASourceBeforeItLocksIt"]	900
 ["TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt"]	900
 ["TestTheWindowArmWaitsForTheItemsOwnerLockHoldingNoTransactionID"]	900
-["TestTheWindowMarkerBackfillsMarkEveryDocumentTheArmWouldTake"]	900
-["TestTheWindowMarkerBackfillsMarkEveryItemTheArmWouldTake"]	900
-["TestTheWindowMarkerBackfillsRewriteNothingTheyHaveAlreadyMarked"]	900
 ["TestTheWorkerWaitsAfterAUnitThatStoresNothing"]	900
 ["TestThisBuildsAskWritesSettleAfterTheirParts"]	900
 ["TestThisBuildsDocumentWriteRestoresTheResultBlockEdge"]	900

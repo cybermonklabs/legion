@@ -1,51 +1,54 @@
-import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
+import { Button, Field, Input, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
-
-import { api } from "../../api/client";
-import type { Artifact } from "../../api/types";
+import {
+  documentPagesDisagree,
+  documentsIn,
+  projectDocumentsQuery,
+} from "../../api/project-documents";
+import { refreshQueries } from "../../api/query-refresh";
 import { EmptyState } from "../../components/EmptyState";
+import { focusableIn, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
+import { QueryError } from "../../components/QueryError";
+import { RowWindow, useWindowRow, WINDOW_ROW_ATTRIBUTE } from "../../components/RowWindow";
+import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useNextPageFocus } from "../../hooks/useNextPageFocus";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   borderStrong,
   dangerText,
-  inputClasses,
   linkHoverText,
   linkText,
-  surfaceBg,
   surfaceMutedBg,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,
   ArtifactUploadStatus,
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
-import { CreateDocument } from "../artifacts/CreateDocument";
 import { formatArtifactBytes } from "../artifacts/file-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { documentRoute } from "../refs/routes";
 
-function documentUpdatedAt(document: Artifact): string {
-  return document.versions?.at(-1)?.created_at ?? document.created_at;
-}
-
-function DocumentRow({ document }: { document: Artifact }): ReactNode {
-  const size = versionsNewestFirst(document.versions)[0]?.size;
+function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
+  const size = document.latest_version_size;
   return (
     <li
+      {...useWindowRow()}
       aria-label={document.name}
       className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] ${borderDefault}`}
     >
-      <div className="min-w-0 basis-full">
+      <div className={`flex min-w-0 basis-full flex-col ${XL_CLEARANCE_FOR_28}`}>
         <div className="flex min-w-0 items-center gap-1">
           {document.issue_key === null ? (
             <Link
@@ -76,7 +79,7 @@ function DocumentRow({ document }: { document: Artifact }): ReactNode {
       </div>
       <span className={`text-xs ${textSecondaryOnCanvas}`}>
         {document.kind}
-        {size === undefined ? null : ` · ${formatArtifactBytes(size)}`}
+        {size === null ? null : ` · ${formatArtifactBytes(size)}`}
       </span>
       <span className="text-xs max-sm:empty:hidden">
         {document.issue_key === null ? null : (
@@ -88,67 +91,114 @@ function DocumentRow({ document }: { document: Artifact }): ReactNode {
           </Link>
         )}
       </span>
-      <Timestamp at={documentUpdatedAt(document)} className={`text-xs ${textMutedOnCanvas}`} />
+      <Timestamp
+        at={document.latest_version_at ?? document.created_at}
+        className={`text-xs ${textMutedOnCanvas}`}
+      />
     </li>
   );
 }
 
+const DOCUMENTS_NOT_LOADED = "Could not load documents.";
+
+const DOCUMENT_ROW_PX = 64;
+
+const documentHeights = new WeakMap<ArtifactV2, number>();
+
+const MORE_DOCUMENTS = {
+  loading: "Loading…",
+  more: "Load more documents",
+  refused: "Could not load more documents.",
+  retry: "Retry",
+};
+
 export function DocumentList({ project }: { project: string }): ReactNode {
   const upload = useArtifactUpload({ project }, { immediate: true });
-  const documents = useQuery({
-    queryKey: ["project", project, "artifacts"],
-    queryFn: () => api.listProjectArtifacts(project, { unlinked: true }),
+  const queryClient = useQueryClient();
+  const query = projectDocumentsQuery(project);
+  const documents = useInfiniteQuery(query);
+  const choose = useRef<HTMLButtonElement>(null);
+  const pages = documents.data?.pages;
+  const rows = useMemo(() => documentsIn(pages ?? []), [pages]);
+  const after = queryContinuation(queryClient, query, String, documents, ONE_POPULATION);
+  const { onPagePress, pageControlRef, section } = useNextPageFocus({
+    hasMore: after.cursor !== undefined,
+    last: rows.at(-1)?.id,
+    rowAttribute: WINDOW_ROW_ATTRIBUTE,
+    stopIn: (row) => focusableIn(row)[0],
   });
+
+  useEffect(() => {
+    if (pages === undefined || !documentPagesDisagree(pages)) return;
+    refreshQueries(queryClient, [
+      { exact: true, queryKey: projectDocumentsQuery(project).queryKey },
+    ]);
+  }, [pages, project, queryClient]);
 
   if (documents.isPending) {
     return <LoadingSkeleton label="Loading project documents" />;
   }
-  if (documents.isError) {
-    return <p className={dangerText}>Could not load documents.</p>;
+  if (pages === undefined) {
+    return <p className={dangerText}>{DOCUMENTS_NOT_LOADED}</p>;
   }
+  const total = pages.at(-1)?.total ?? rows.length;
 
   return (
-    <section aria-label="Project documents" className="space-y-4">
-      <CreateDocument documents={documents.data ?? []} owner={{ project }} />
-      <section className={`space-y-3 border-b py-3 ${borderDefault}`}>
-        <label
-          className={`block text-sm font-medium ${textSecondaryOnSurface}`}
-          htmlFor="artifact-summary"
-        >
-          Summary (optional)
-          <input
-            className={`mt-1 block w-full rounded-lg px-3 py-2 font-normal outline-none ${inputClasses(true)}`}
-            id="artifact-summary"
+    <section aria-label="Project documents" className="space-y-4" ref={section}>
+      <section className="space-y-3">
+        <Field label="Summary (optional)">
+          <Input
             onChange={(event) => upload.setSummary(event.target.value)}
             value={upload.summary}
           />
-        </label>
+        </Field>
         <ArtifactDropZone upload={upload}>
-          <button
-            className={`w-full rounded-xl border border-dashed p-4 text-center ${borderStrong} ${surfaceMutedBg}`}
-            onClick={upload.openPicker}
-            type="button"
+          {/* biome-ignore lint/a11y/noStaticElementInteractions: the whole dashed area stays pressable and gives the focus to Choose file, which is its only tab stop */}
+          {/* biome-ignore lint/a11y/useKeyWithClickEvents: a keyboard reaches Choose file inside this area, and its press comes here */}
+          <div
+            className={`w-full rounded-lg border border-dashed p-4 text-center ${borderStrong} ${surfaceMutedBg}`}
+            onClick={() => {
+              if (choose.current !== null) focusNoScroll(choose.current);
+              upload.openPicker();
+            }}
           >
             <span className={`block text-sm ${textSecondaryOnSurface}`}>
               Drop a file here, or choose one to upload.
             </span>
-            <span
-              className={`mt-3 inline-block rounded-lg border px-3 py-2 text-sm font-medium ${borderStrong} ${surfaceBg} ${textSecondaryOnSurface}`}
-            >
-              Choose file
+            <span className="mt-3 inline-block">
+              <Button ref={choose} variant="secondary">
+                Choose file
+              </Button>
             </span>
-          </button>
+          </div>
         </ArtifactDropZone>
         <ArtifactUploadStatus upload={upload} />
       </section>
-      {(documents.data ?? []).length === 0 ? (
+      {documents.isRefetchError ? (
+        <QueryError
+          error={documents.error}
+          message={DOCUMENTS_NOT_LOADED}
+          onRetry={() => documents.refetch()}
+          retrying={documents.isFetching}
+        />
+      ) : null}
+      {rows.length === 0 ? (
         <EmptyState label="Project documents empty state" message="No documents yet." />
       ) : (
-        <ul>
-          {(documents.data ?? []).map((document) => (
-            <DocumentRow document={document} key={document.id} />
-          ))}
-        </ul>
+        <RowWindow
+          after={after}
+          estimate={() => DOCUMENT_ROW_PX}
+          label={`${total} project documents`}
+          onPagePress={onPagePress}
+          pageControlRef={pageControlRef}
+          rowKey={({ id }) => id}
+          rows={rows}
+          sharedScroll={documentHeights}
+          total={total}
+          words={MORE_DOCUMENTS}
+        >
+          {(document) => <DocumentRow document={document} />}
+        </RowWindow>
       )}
     </section>
   );

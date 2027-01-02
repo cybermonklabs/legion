@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -30,14 +31,14 @@ func idleReleaseStore(t *testing.T) *Store {
 func putIdleClaim(t *testing.T, st *Store, state supervise.ClaimState) {
 	t.Helper()
 	if _, err := st.PutClaim(context.Background(), supervise.Claim{Token: idleIssueToken, Project: "legion", Tree: rootIssue, Issue: rootIssue,
-		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: state}); err != nil {
+		Role: claim.RoleImplementer, Generation: 1, State: state}); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func releaseRows() IdleReleaseMark {
 	return IdleReleaseMark{Rows: []IdleReleaseRow{
-		{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"launcher":true,"close":true}`)},
+		{Kind: "supervise", Payload: []byte(`{"op":"end_session","tree":"LEGION-208","role":"implementer","generation":1}`)},
 		{Kind: "issue_suspend", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
 	}}
 }
@@ -74,7 +75,7 @@ func TestAReleaseThatWritesNothingNeverWaitsForTheFactLock(t *testing.T) {
 	decided := 0
 	done := make(chan error, 1)
 	go func() {
-		marked, err := st.ReleaseIdleIssue(context.Background(), "legion", rootIssue, func(pods.IdleView) (IdleReleaseMark, error) {
+		marked, err := st.ReleaseIdleIssue(context.Background(), "legion", rootIssue, time.Now(), func(pods.IdleView) (IdleReleaseMark, error) {
 			decided++
 			return IdleReleaseMark{}, nil
 		}, nil)
@@ -161,7 +162,7 @@ func TestAReleaseThatWritesNothingOpensOnlyItsReadOnlySnapshot(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(traced.Close)
-			marked, err := traced.ReleaseIdleIssue(ctx, "legion", rootIssue, c.decide, nil)
+			marked, err := traced.ReleaseIdleIssue(ctx, "legion", rootIssue, time.Now(), c.decide, nil)
 			if err != nil || marked {
 				t.Fatalf("ReleaseIdleIssue = %t, %v; want nothing marked", marked, err)
 			}
@@ -177,7 +178,7 @@ func TestAReleaseRefusesACallerThatHoldsATransaction(t *testing.T) {
 	st := idleReleaseStore(t)
 	decided := false
 	err := Transact(context.Background(), st.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(pods.IdleView) (IdleReleaseMark, error) {
+		_, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, time.Now(), func(pods.IdleView) (IdleReleaseMark, error) {
 			decided = true
 			return IdleReleaseMark{}, nil
 		}, nil)
@@ -234,7 +235,7 @@ func TestTheFirstViewOfAReleaseIsOneReadOnlySnapshot(t *testing.T) {
 	}
 	t.Cleanup(traced.Close)
 	var seen pods.IdleView
-	if _, err := traced.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
+	if _, err := traced.ReleaseIdleIssue(ctx, "legion", rootIssue, time.Now(), func(view pods.IdleView) (IdleReleaseMark, error) {
 		seen = view
 		return IdleReleaseMark{}, nil
 	}, nil); err != nil {
@@ -255,11 +256,11 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	for _, c := range []struct {
-		name              string
-		change            func(t *testing.T, st *Store)
-		secondDropsBundle bool
-		wantRows          int
-		wantMarked        bool
+		name             string
+		change           func(t *testing.T, st *Store)
+		secondDropsFirst bool
+		wantRows         int
+		wantMarked       bool
 	}{
 		{name: "a new turn", change: func(t *testing.T, st *Store) {
 			if _, err := st.pool.Exec(ctx, "update claims set state = 'working' where token = $1", string(idleIssueToken)); err != nil {
@@ -271,7 +272,7 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{name: "the rows of the decision under the lock", change: func(*testing.T, *Store) {}, secondDropsBundle: true, wantRows: 1, wantMarked: true},
+		{name: "the rows of the decision under the lock", change: func(*testing.T, *Store) {}, secondDropsFirst: true, wantRows: 1, wantMarked: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -286,7 +287,7 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 					}
 				}
 				mark := releaseRows()
-				if calls > 1 && c.secondDropsBundle {
+				if calls > 1 && c.secondDropsFirst {
 					mark.Rows = mark.Rows[1:]
 				}
 				return mark, nil
@@ -295,7 +296,7 @@ func TestAReleaseReadsTheViewAgainUnderTheFactLock(t *testing.T) {
 			var marked bool
 			go func() {
 				var err error
-				marked, err = st.ReleaseIdleIssue(ctx, "legion", rootIssue, decide, nil)
+				marked, err = st.ReleaseIdleIssue(ctx, "legion", rootIssue, time.Now(), decide, nil)
 				done <- err
 			}()
 			testwait.Eventually(t, "the release to wait for the fact lock", func() bool { return waitingOnTheSerializer(t, st) })

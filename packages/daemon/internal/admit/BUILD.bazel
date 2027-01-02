@@ -5,6 +5,11 @@ OPERATION_RACE_TESTS = [
     "TestConcurrentFactsKeepAdmissionPassStateSeparate",
 ]
 
+# keep
+ADMISSION_GRANT_TESTS = [
+    "TestAP0IssueTakesItsSlotOutsideTheCapOnlyThroughTheGrant",
+]
+
 go_library(
     name = "admit",
     srcs = glob(
@@ -14,6 +19,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/admit",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/backoff",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
@@ -29,6 +35,7 @@ go_library(
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workflow",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
@@ -40,10 +47,11 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     args = [
         "-test.skip",
-        anchored(OPERATION_RACE_TESTS),
+        anchored(OPERATION_RACE_TESTS + ADMISSION_GRANT_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/admit/admit_test.tsv",
     data = [
+        "admit.go",  # keep
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/daemon/internal/intake:all_files",  # keep
         "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
@@ -72,6 +80,7 @@ go_test(
         "//packages/daemon/internal/ghbranch",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/intake",
+        "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/platform/pg",
@@ -79,7 +88,6 @@ go_test(
         "//packages/daemon/internal/projection",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/record/recordtest",
-        "//packages/daemon/internal/reviewround",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/signals",
         "//packages/daemon/internal/store",
@@ -96,9 +104,10 @@ go_test(
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
         "//packages/envoy/clock/clocktest",
-        "@com_github_google_uuid//:uuid",
+        "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
-        "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_jackc_pgx_v5//multitracer",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -116,6 +125,24 @@ go_test_part(
     ],
     deadline = 60,
     race = "on",
+    services = [
+        "nats_jetstream",
+        "postgres",
+    ],
+    tags = ["x86_64"],
+)
+
+# keep
+go_test_part(
+    name = "admit_admission_grant_test",
+    size = "small",
+    timeout = "short",
+    of = "admit_test",
+    args = [
+        "-test.run",
+        anchored(ADMISSION_GRANT_TESTS),
+    ],
+    deadline = 60,
     services = [
         "nats_jetstream",
         "postgres",

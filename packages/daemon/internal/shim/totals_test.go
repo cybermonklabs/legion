@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -279,6 +280,32 @@ func TestTheShimCountsEachCallOfItsLaunchByModel(t *testing.T) {
 	}
 }
 
+func TestTheShimReportsHowLongItsModelCountsHaveBeenStable(t *testing.T) {
+	t.Parallel()
+	path := socketPath(t)
+	daemon := listen(t, path)
+	child := scripted(t, modelA, slices.Concat(setModelA, []string{"await-go", "end acme model-a"})...)
+	run(t, config(t, path, child), newClock())
+	p := daemon.accept(t)
+	p.open(t)
+	p.readAhead(t)
+
+	p.expectFrames(t, "ready")
+	beforeCall := time.Now()
+	p.sendLine(t, `{"type":"fake_go"}`)
+	p.expectFrames(t, "message_end")
+	afterCall := time.Now()
+	beforeRead := time.Now()
+	result, _ := p.readTotals(t, "read-1")
+	afterRead := time.Now()
+	expectTotals(t, result, shimwire.Totals{Read: 1, SetModel: modelA, Counts: []shimwire.ModelCount{{Model: modelA, Calls: 1}}})
+
+	earliest, latest := beforeRead.Sub(afterCall), afterRead.Sub(beforeCall)
+	if result.StableFor <= 0 || result.StableFor < earliest || result.StableFor > latest {
+		t.Fatalf("snapshot reports %s since the last model call, want a duration in [%s, %s]", result.StableFor, earliest, latest)
+	}
+}
+
 func TestTheShimKeepsTheAnswersToItsOwnGetState(t *testing.T) {
 	t.Parallel()
 	path := socketPath(t)
@@ -324,8 +351,8 @@ func TestTheHelloSaysTheShimCountsModels(t *testing.T) {
 	p := daemon.accept(t)
 
 	frame := p.next(t)
-	if hello, ok := frame.(shimwire.Hello2); !ok || hello.BootToken != bootToken || !hello.ModelTotals {
-		t.Fatalf("the shim's first frame is %#v, want a hello2 with its boot token and modelTotals", frame)
+	if hello, ok := frame.(shimwire.Hello2); !ok || hello.BootToken != bootToken || !hello.ModelTotals || !hello.TurnEnds {
+		t.Fatalf("the shim's first frame is %#v, want a hello2 with its boot token, modelTotals and turnEnds", frame)
 	}
 }
 
@@ -424,7 +451,7 @@ func TestAChunkedAgentEndEndsTheTurnForTheDedupe(t *testing.T) {
 	p.send(t, shimwire.Prompt{ID: "r2", DeliveryID: "d1", Message: "hold"})
 	p.expect(t, ack("r2"))
 	p.expect(t, shimwire.AgentStart{DeliveryID: "d1"})
-	p.expect(t, shimwire.AgentEnd{})
+	p.expect(t, shimwire.AgentEnd{TurnEnd: 2})
 }
 
 func TestADeliverySentAgainDuringAChunkedAgentEndIsAnsweredBeforeTheEnd(t *testing.T) {

@@ -3,6 +3,7 @@ package mergebot_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -18,6 +19,10 @@ type designGateReads struct {
 
 func (designGateReads) IsLegionPR(context.Context, string, string, int, string) (bool, error) {
 	return true, nil
+}
+
+func (designGateReads) TaskDesignReady(context.Context, string) (bool, bool, error) {
+	return false, false, nil
 }
 
 func (s designGateReads) DesignGate(context.Context, string) (*bool, bool, bool, error) {
@@ -48,14 +53,56 @@ func TestMergeBotWouldTakeAnswersUnreadWhereTheDesignGateReadFails(t *testing.T)
 			t.Parallel()
 			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, Stagings: row.gate,
 				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
-					return mergebot.IssueResults{Read: true}, nil
+					return acceptedIssueResults(), nil
 				}}
 			pr := readyPull(1, 1)
 			s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA, RequiredChecks: botRequired,
 				PullRequests: []mergewindow.PullRequest{pr}}
-			take, unread := mergebot.View{Bot: bot}.WouldTake(t.Context(), s, pr)
-			if take != row.take || (unread != "") != row.unread || row.unread && !strings.Contains(unread, "#1") {
-				t.Fatalf("WouldTake answers take %t, unread %q; want take %t, unread %t naming #1", take, unread, row.take, row.unread)
+			got := mergebot.View{Bot: bot}.WouldTake(t.Context(), s, pr, s.BaseSHA)
+			if got.Take != row.take || (got.Unread != "") != row.unread || row.unread && !strings.Contains(got.Unread, "#1") {
+				t.Fatalf("WouldTake answers %+v; want take %t, unread %t naming #1", got, row.take, row.unread)
+			}
+		})
+	}
+}
+
+// Under the build tester a check of the issue that the staging run proves (IssueResults.GroupTargets)
+// is due from that run, not failing at the head, so WouldTake takes a pull request whose only failing
+// check is one, as the staging read does: a pull request the window may hold others behind. The
+// controls are the GitHub tester, under which that check fails, a check the staging run does not
+// prove beside it, which fails under either tester, and a build tester chosen and absent, under
+// which the results are unread.
+func TestMergeBotWouldTakeDefersStagingTargetChecksUnderTheBuildTester(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		tester  string
+		absent  bool
+		failing []string
+		take    bool
+		unread  bool
+	}{
+		{"a staging target check under the build tester", mergebot.TesterBuild, false, []string{"staging-test"}, true, false},
+		{"control: a staging target check under the GitHub tester", mergebot.TesterGitHub, false, []string{"staging-test"}, false, false},
+		{"control: a direct check beside it under the build tester", mergebot.TesterBuild, false, []string{"staging-test", "direct-check"}, false, false},
+		{"control: the build tester chosen and absent", mergebot.TesterBuild, true, []string{"staging-test"}, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint}, NewStagingTester: row.tester, BuildTester: &mergebot.BuildTester{},
+				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+					return mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, Failing: slices.Clone(row.failing),
+						GroupTargets: []mergebot.GroupTargetCheck{{ID: "staging-test", Target: "//pkg:test"}}}, nil
+				}}
+			if row.absent {
+				bot.BuildTester = nil
+			}
+			pr := readyPull(1, 1)
+			s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA, RequiredChecks: botRequired,
+				PullRequests: []mergewindow.PullRequest{pr}}
+			got := mergebot.View{Bot: bot}.WouldTake(t.Context(), s, pr, s.BaseSHA)
+			if got.Take != row.take || (got.Unread != "") != row.unread || got.ResultsUnread != row.unread {
+				t.Fatalf("WouldTake answers %+v; want take %t, unread %t", got, row.take, row.unread)
 			}
 		})
 	}

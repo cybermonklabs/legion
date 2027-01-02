@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -58,6 +60,8 @@ type tokenLoginResponse struct {
 // since the address's bucket guards the verifier's fetches of the issuer's keys, and a check or
 // login that fails after its caller hung up. So a token the
 // check refuses keeps its address's request whatever else is down, the database included.
+// A login of a pod that the operator has ended, 403 service_ended, spends its address's request alone, so it takes
+// nothing of its account's ceiling from the account's other pods.
 // A token that has expired is 401 TOKEN_EXPIRED, one that does not verify 401 TOKEN_INVALID, one
 // that lives longer than an hour from its issue 401 TOKEN_TOO_LONG_LIVED, one whose account
 // BROKER_SERVICE_LOGINS does not name for the requested service 403 ACCOUNT_NOT_LISTED, and for a
@@ -91,8 +95,20 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recorder.NoteCaller(caller{service: account}.principal(authService).record())
+	ended, unread := s.serviceEnded(r.Context(), serviceends.Origin{Pod: account.PodUID})
+	if writeServiceEnded(w, ended, nil) {
+		return
+	}
 	giveBackLogin, refused := s.launcherLimiter.refuseLogin(w, account.Subject, account.PodUID)
 	if refused {
+		return
+	}
+	if unread != nil {
+		if !tokenLoginEnded(w, r) {
+			writeServiceEnded(w, false, unread)
+			giveBackLogin()
+			giveBackAddress()
+		}
 		return
 	}
 	cred, err := login.TokenLogin(r.Context(), account, body.Request)
@@ -128,6 +144,7 @@ func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete 
 		return unavailable
 	}
 	switch {
+	case refuseEndedRight(w, err):
 	case errors.Is(err, oidc.ErrIssuerUnavailable):
 		refuseIssuerUnavailable(w, "verify the token login's ServiceAccount token", err)
 		return true
@@ -198,15 +215,25 @@ func writePodPersonRefusal(w http.ResponseWriter, err error) (answered, unavaila
 // namespace and the person. It is also a request whose decision read a roster that names another
 // person than the reading its authentication took (requests.Machine.Create): the pod sends it
 // again, its authentication reads the roster afresh, and the request is decided on that one
-// reading; the log line says the roster moved. Either way the answer names the operation alone, as
-// every unavailable answer does (answerUnavailable). Any other err it leaves to the caller. op
-// names the operation.
+// reading; the log line says the roster moved. It is also a grant one of whose names' requesters
+// tag names a Google group with no read two hours old or newer (requests.RequesterGroupUnread), at
+// its release and at a request that would reuse it: the list may still name the session's person,
+// so the grant is paused, not ended, and the session sends the call again; the log line names the
+// name. The answer names the operation alone, as every unavailable answer does
+// (answerUnavailable), but for that paused grant: its answer names the secret and its unread
+// groups too, and ends in "try again", so the caller knows which group's read it waits for. Any
+// other err it leaves to the caller. op names the operation.
 func rosterUnavailable(w http.ResponseWriter, op string, err error) bool {
 	if !errors.Is(err, podperson.ErrRosterUnavailable) {
 		return false
 	}
 	logUnavailable(op, err)
 	w.Header().Set("Retry-After", "30")
+	var unread requests.RequesterGroupUnread
+	if errors.As(err, &unread) {
+		writeError(w, http.StatusServiceUnavailable, "ROSTER_UNAVAILABLE", op+" failed: "+unread.Error()+"; try again")
+		return true
+	}
 	answerUnavailable(w, "ROSTER_UNAVAILABLE", op)
 	return true
 }

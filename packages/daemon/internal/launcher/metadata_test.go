@@ -21,7 +21,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/envoy/fixtureenv"
+
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -614,7 +615,7 @@ func TestMetadataIsRefusedOutsideAMicroVMPodOrNamedInPart(t *testing.T) {
 	}
 	controllerPod := func() Config {
 		return Config{
-			Connect: "tcp://127.0.0.1:1", Sandbox: "legion-legion-controller", PodUID: "pod-1", Token: "launcher-token", Role: "controller", PrivateDir: "/private",
+			Connect: "tcp://127.0.0.1:1", Sandbox: "legion-legion-controller", PodUID: "pod-1", RolesDir: "/roles", Roles: []string{"controller"},
 			MicroVM: true, Metadata: &MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider},
 		}
 	}
@@ -634,6 +635,9 @@ func TestMetadataIsRefusedOutsideAMicroVMPodOrNamedInPart(t *testing.T) {
 		{"the identity provider alone", issuePod, func(c *Config) { c.Metadata.WorkloadPool = "" }, "launcher: the metadata endpoint is named in part: no --metadata-workload-pool"},
 		{"a gVisor pod", issuePod, func(c *Config) { c.MicroVM = false }, "launcher: the metadata endpoint serves a microVM's pod: it needs --microvm"},
 		{"the controller's pool alone", controllerPod, func(c *Config) { c.Metadata.IdentityProvider = "" }, "launcher: the metadata endpoint is named in part: no --metadata-identity-provider"},
+		{"a launcher without a roles directory", issuePod, func(c *Config) {
+			c.RolesDir, c.Roles, c.Token, c.Role, c.PrivateDir = "", nil, "token", "tester", "/private"
+		}, "launcher: the metadata endpoint serves a pod's agents: it needs --roles-dir"},
 		{"a gVisor controller pod", controllerPod, func(c *Config) { c.MicroVM = false }, "launcher: the metadata endpoint serves a microVM's pod: it needs --microvm"},
 	} {
 		cfg := tc.pod()
@@ -649,14 +653,10 @@ func TestTheControllersLauncherServesTheMetadataEndpoint(t *testing.T) {
 	named := func() *MetadataConfig {
 		return &MetadataConfig{WorkloadPool: testWorkloadPool, IdentityProvider: testIdentityProvider}
 	}
-	controller := Config{Token: "launcher-token", Role: "controller", PrivateDir: "/private", MicroVM: true, Metadata: named()}
-	if got := controller.servedMetadata(); got.tokenFile != "/var/run/legion/workload-identity/token" || got.listenAddress() != MetadataAddress {
-		t.Errorf("the controller's endpoint reads the token %q and listens at %q, want /var/run/legion/workload-identity/token and %q",
+	controller := Config{RolesDir: "/roles", Roles: []string{"controller"}, MicroVM: true, Metadata: named()}
+	if got := controller.servedMetadata(); got.tokenFile != "/roles/workload-identity/token" || got.listenAddress() != MetadataAddress {
+		t.Errorf("the controller's endpoint reads the token %q and listens at %q, want /roles/workload-identity/token and %q",
 			got.tokenFile, got.listenAddress(), MetadataAddress)
-	}
-	issuePod := Config{RolesDir: "/roles", Roles: []string{"tester"}, MicroVM: true, Metadata: named()}
-	if got := issuePod.servedMetadata().tokenFile; got != "/roles/workload-identity/token" {
-		t.Errorf("an issue pod's endpoint reads the token %q, want /roles/workload-identity/token", got)
 	}
 
 	holdMetadataVariables(t, "")
@@ -667,7 +667,8 @@ func TestTheControllersLauncherServesTheMetadataEndpoint(t *testing.T) {
 	t.Cleanup(service.Close)
 	metadata := named()
 	metadata.address, metadata.tokenFile, metadata.tokenURL = "127.0.0.1:0", tokenFile, service.URL
-	g := newSessionRig(t, Config{StopGrace: 2 * time.Second, MicroVM: true, Metadata: metadata})
+	g := runControllerLauncherOf(t, Config{StopGrace: 2 * time.Second, MicroVM: true, Metadata: metadata})
+	g.acceptController(shimwire.LauncherHelloAck{})
 	address := servedMetadataAddress(t)
 	if got := os.Getenv(MetadataIPVariable); got != address {
 		t.Errorf("the launcher's own %s=%q once its role connected, want %q as %s", MetadataIPVariable, got, address, MetadataHostVariable)

@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -84,6 +85,13 @@ func readRigGrants(t *testing.T, path string) rigGrants {
 	return grants
 }
 
+func (g rigGrants) outboxMachine() string {
+	if slices.Contains(g.Dispatch.Subscribe.Allow, natsgrant.DispatchReplyPrefix(g.Machine)+".>") {
+		return g.Machine
+	}
+	return ""
+}
+
 func daemonGrant() natsGrant {
 	grant := natsgrant.Daemon()
 	return natsGrant{
@@ -119,9 +127,9 @@ type rigNATS struct {
 	js jetstream.JetStream
 }
 
-func startRigNATS(t *testing.T, binary string, grants rigGrants, logDir string) *rigNATS {
+func startRigNATS(t *testing.T, binary string, grants rigGrants, dir, logDir string) *rigNATS {
 	t.Helper()
-	n := &rigNATS{t: t, binary: binary, dir: t.TempDir(), grants: grants, log: filepath.Join(logDir, "nats.log"),
+	n := &rigNATS{t: t, binary: binary, dir: dir, grants: grants, log: filepath.Join(logDir, "nats.log"),
 		host: testport.LoopbackIP().String()}
 	var listenerSeed, daemonSeed string
 	listenerSeed, n.listenerPublic = testnkeys.User(t)
@@ -132,11 +140,11 @@ func startRigNATS(t *testing.T, binary string, grants rigGrants, logDir string) 
 	n.fixturePassword = strings.ToLower(randomSuffix(t)) + strings.ToLower(randomSuffix(t))
 	n.listenerSeedFile = filepath.Join(n.dir, "listener.seed")
 	n.daemonSeedFile = filepath.Join(n.dir, "daemon.seed")
-	writeProofFile(t, n.listenerSeedFile, listenerSeed+"\n")
-	writeProofFile(t, n.daemonSeedFile, daemonSeed+"\n")
-	if err := os.MkdirAll(filepath.Join(n.dir, "store"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "store"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	writeProofFile(t, n.listenerSeedFile, listenerSeed+"\n")
+	writeProofFile(t, n.daemonSeedFile, daemonSeed+"\n")
 	t.Cleanup(n.end)
 	n.start()
 	return n
@@ -163,7 +171,7 @@ func (n *rigNATS) configuration() string {
 	b.WriteString(user("Dispatch's user: core.DispatchPermissions("+n.grants.Machine+") at "+n.grants.Revision,
 		map[string]any{"user": "dispatch", "password": n.dispatchPassword, "permissions": n.grants.Dispatch}))
 	b.WriteString(user("the rig's own reads, which no process under test is handed", nkey(n.adminPublic, everything)))
-	b.WriteString(user("the provisioning of the buckets a listener copies (provisionCopiedBuckets) and of ClickHouse's durable, which no process under test is handed",
+	b.WriteString(user("the fixture login provisions the operator-managed buckets (provisionCopiedBuckets) and ClickHouse's durable. No process under test receives it",
 		map[string]any{"user": "fixture", "password": n.fixturePassword, "permissions": everything}))
 	b.WriteString(user("members: core.SessionPermissions at "+n.grants.Revision+", the no_auth_user every session that presents no credential is", nkey(n.sessionPublic, n.grants.Sessions)))
 	b.WriteString("  ]\n}\n")
@@ -268,7 +276,7 @@ func (n *rigNATS) provisionCopiedBuckets() {
 	cmd := exec.Command(testbuild.EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets"))
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "FIXTUREBUCKETS_URL=" + n.fixtureURL}
 	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("fixturebuckets could not provision the rig's nats-server with the buckets a listener copies: %v\n%s", err, output)
+		t.Fatalf("fixturebuckets could not provision the rig's nats-server with the operator-managed buckets: %v\n%s", err, output)
 	}
 }
 

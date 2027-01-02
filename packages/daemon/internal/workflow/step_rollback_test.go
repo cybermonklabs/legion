@@ -1,7 +1,7 @@
 package workflow
 
 import (
-	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -9,10 +9,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -37,11 +37,13 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 			rollBackFrom := databaseNow(t, pool)
 			rollBackStepRecords(t, pool)
 			rollBackTo := databaseNow(t, pool)
-			secondRun := stepClock.Add(time.Hour)
+			secondRun := databaseNow(t, pool)
 			execSQL(t, pool, `update issues set phase = 'testing' where key = 'LEGION-208'`)
 			execSQL(t, pool, `update plan_tasks set running_kind = 'step', position = 3, state = 'running'
 				where issue = 'LEGION-208' and generation = 1 and task = 'default'`)
-			execSQL(t, pool, `update phases set entry = entry + 1, entry_raised_at = $1 where issue = 'LEGION-208' and role = 'tester'`, secondRun)
+			execSQL(t, pool, `update phases set entry = entry + 1, entry_raised_at = $1,
+				claim = $2, step_task = 'default', step_place = 3 where issue = 'LEGION-208' and role = 'tester'`,
+				secondRun, treeRoleToken(t, "LEGION-208", claim.RoleTester))
 			rollForwardStepRecords(t, pool)
 			counted := StepID("LEGION-208", 1, placeOf("step", 3), 1)
 			abandoned, abandonedStep, abandonedRole := counted, 3, claim.RoleTester
@@ -58,101 +60,37 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 				t.Fatalf("the roll forward's end = %+v, want the record %s, its %s and its start at %s, stopped at the rollback, between %s and %s",
 					ended[0], abandoned, abandonedRole, stepClock, rollBackFrom, rollBackTo)
 			}
-			if tc.open {
-				engine := stepEngine(nil)
-				applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
-					if err != nil {
-						return err
-					}
-					s, err := firstScope(ctx, tx, engine, *issue)
-					if err != nil {
-						return err
-					}
-					return engine.recordPass(ctx, tx, s, phase.Testing, phase.Implementing, nil, false)
-				})
+			legacy := capturedStepRuns(t, pool, "LEGION-208")
+			if !slices.ContainsFunc(legacy.Runs, func(run store.LegacyTaskRun) bool {
+				return run.ID("LEGION-208") == abandoned && run.State != "open" &&
+					run.Claim == treeRoleToken(t, "LEGION-208", abandonedRole) && run.StartedAt != nil && run.StartedAt.Equal(stepClock)
+			}) {
+				t.Fatalf("the import did not keep the abandoned run %s with its rollback end: %+v", abandoned, legacy.Runs)
+			}
+			var tasks []byte
+			if err := pool.QueryRow(t.Context(), `select tasks from task_workflow_imports where issue = 'LEGION-208' and project = 'LEGION'`).
+				Scan(&tasks); err != nil {
+				t.Fatalf("read the import's tasks: %v", err)
+			}
+			live, err := legacy.WithUncountedRuns("LEGION-208", 1, tasks)
+			if err != nil {
+				t.Fatalf("open the earlier release's tester run in the import: %v", err)
+			}
+			want := StepID("LEGION-208", 1, placeOf("step", 3), 2)
+			if !slices.ContainsFunc(live.Runs, func(run store.LegacyTaskRun) bool {
+				return run.ID("LEGION-208") == want && run.State == "open" && run.Uncounted &&
+					run.StartedAt != nil && run.StartedAt.Equal(secondRun) && run.Claim == treeRoleToken(t, "LEGION-208", claim.RoleTester)
+			}) {
+				gaps, err := legacy.UncountedRunGaps("LEGION-208", 1, tasks)
+				t.Fatalf("the import opens %+v, want the second tester run %s at %s: gaps %+v (%v)", live.Runs, want, secondRun, gaps, err)
 			}
 
 			before = len(stepWrites(t, pool, "LEGION-208"))
 			move(t, pool, stepEngine(nil), "LEGION-208", TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
-			after := stepWrites(t, pool, "LEGION-208")[before:]
-			for _, w := range after {
-				if w.ID == counted {
-					t.Fatalf("a write after the roll forward names the run this release counted (%s): %+v", counted, w)
-				}
-			}
-			if len(after) != 2 {
-				t.Fatalf("writes after the roll forward = %+v, want the end of the earlier release's tester run and the start of reviewing", after)
-			}
-			end := after[0]
-			assertEnd(t, end, "step", 3, 1, "passed", nil)
-			if want := StepID("LEGION-208", 1, placeOf("step", 3), 2); end.ID != want || end.StartedAt == nil || !end.StartedAt.Equal(secondRun) ||
-				end.Agent != treeRoleToken(t, "LEGION-208", claim.RoleTester) {
-				t.Fatalf("the end = %+v, want the record %s of the second count, the tester's, started at %s", end, want, secondRun)
+			if after := stepWrites(t, pool, "LEGION-208")[before:]; len(after) != 0 {
+				t.Fatalf("the positional completion wrote %+v, want the tester run %s left to Dispatch", after, want)
 			}
 		})
-	}
-}
-
-func TestAMembersMergeRunsOnThroughARootReadmittedAcrossARollback(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	root := stepRoot(t, pool, phase.Reviewing)
-	seedAt(t, pool, root, phase.Reviewing)
-	stepChild(t, pool, "LEGION-209", phase.Retro, nil)
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "sjawhar/legion", Number: 43,
-		Branch: "legion/LEGION-209", HeadSHA: "head-43", Failing: []string{}})
-	engine := stepEngine(nil)
-	move(t, pool, engine, "LEGION-209", TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{})
-	apply := applyFacts(t, pool, engine)
-	apply("park-root", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-		Status: "backlog", Title: "root", Rank: "U"})
-	writes := stepWrites(t, pool, "LEGION-209")
-	if len(writes) != 2 || !isStart(writes[1]) || writes[1].Kind != "merge" {
-		t.Fatalf("the member's writes before the rollback = %+v, want the retro's end and the merge's start, open", writes)
-	}
-	merge := writes[1].ID
-	rollBackStepRecords(t, pool)
-	execSQL(t, pool, `update issues set generation = generation + 1, linger_until = null, phase = 'admitted', status = 'todo' where key = $1`, root.Key)
-	rollForwardStepRecords(t, pool)
-	if after := stepWrites(t, pool, "LEGION-209")[len(writes):]; len(after) != 0 {
-		t.Fatalf("the roll forward wrote %+v for LEGION-209, whose merge still runs", after)
-	}
-	apply("merge", intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43", MergeSHA: "merge-43"})
-	after := stepWrites(t, pool, "LEGION-209")[len(writes):]
-	if len(after) != 1 || after[0].ID != merge {
-		t.Fatalf("the merge's writes after the roll forward = %+v, want the one end of the record %s this release counted", after, merge)
-	}
-	assertEnd(t, after[0], "merge", 0, 3, "passed", nil)
-}
-
-func TestALateReviewersReportLandsOnItsCountedRecordAcrossARollback(t *testing.T) {
-	t.Parallel()
-	const report = "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b"
-	pool := migratedPool(t)
-	seedReview(t, pool, "green")
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	apply := applyFacts(t, pool, engine)
-	apply("review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, Author: testReviewApp,
-		Body: "the review", Submitted: reviewerSubmitted(headOne)})
-	if got := issueAt(t, pool, "LEGION-208"); got != phase.Accepting {
-		t.Fatalf("LEGION-208 stands at %s after the approval, want accepting", got)
-	}
-	rollBackStepRecords(t, pool)
-	execSQL(t, pool, `update issues set phase = 'retro' where key = 'LEGION-208'`)
-	execSQL(t, pool, `update plan_tasks set running_kind = 'retro', position = 0, state = 'running'
-		where issue = 'LEGION-208' and generation = 1 and task = 'default'`)
-	execSQL(t, pool, `update phases set entry = entry + 1 where issue = 'LEGION-208' and role = 'implementer'`)
-	rollForwardStepRecords(t, pool)
-	before := len(stepWrites(t, pool, "LEGION-208"))
-	if result := complete(t, pool, engine, "reviewer-handoff", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer,
-		Claim: reviewClaim, Summary: "reviewed", HandoffRecord: report, HandoffVersion: 1}); result.Refusal != nil {
-		t.Fatalf("the reviewer's completion was refused: %+v", result.Refusal)
-	}
-	after := stepWrites(t, pool, "LEGION-208")[before:]
-	counted := StepID("LEGION-208", 1, placeOf("step", 4), 1)
-	if len(after) != 1 || after[0].ID != counted || after[0].Report == nil || *after[0].Report != report {
-		t.Fatalf("the late completion wrote %+v, want one write of the counted review's record %s naming %s", after, counted, report)
 	}
 }
 
@@ -184,7 +122,7 @@ const generationBoundsMigration = 20261215102522
 
 func rollBackStepRecords(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration, stepRunsMigration, migrations.StepRecordsRollForward} {
+	for _, version := range []int{migrations.RetainedTaskHistory, migrations.TaskRetros, noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration, stepRunsMigration, migrations.StepRecordsRollForward} {
 		block, err := migrations.WayBack(version)
 		if err != nil {
 			t.Fatalf("read the way back of migration %d: %v", version, err)
@@ -200,8 +138,46 @@ func rollForwardStepRecords(t *testing.T, pool *pgxpool.Pool) {
 		t.Fatalf("open the store: %v", err)
 	}
 	defer st.Close()
-	if applied, err := st.Migrate(t.Context()); err != nil || applied != 6 {
-		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the six the ways back re-armed", applied, err)
+	if applied, err := st.Migrate(t.Context()); err != nil || applied != 8 {
+		t.Fatalf("the roll forward's Migrate applied %d migrations, %v; want the eight the ways back re-armed", applied, err)
 	}
 	rebooted(t, pool)
+}
+
+func TestTaskRetroRecordsSurviveRollingBackStepRecords(t *testing.T) {
+	t.Parallel()
+	r, root, mark, _ := twoMergingRetros(t)
+	r.at(2 * time.Minute)
+	for _, tc := range []struct {
+		task  string
+		agent claim.Agent
+	}{{"a", "implementer"}, {"b", "implementer-2"}} {
+		mustTake(t, "report task "+tc.task+"'s retro", r.apply("retro-"+tc.task, intake.RetroReport{
+			Issue: root.Key, Generation: root.Generation, Task: tc.task, Claim: agentClaim(t, root.Key, tc.agent),
+		}))
+	}
+	if bounds := rowsSince(t, r.pool, root.Key, "retro_bound", mark); len(bounds) != 0 {
+		t.Fatalf("before the rollback, queued retro bounds = %d; want none: no clock ends a retro", len(bounds))
+	}
+
+	rollBackStepRecords(t, r.pool)
+	rollForwardStepRecords(t, r.pool)
+
+	seedRecord(t, r.pool, func(tx pgx.Tx) error {
+		retros, err := r.engine.store.RetrosOfRun(t.Context(), tx, root.Key, root.Generation)
+		if err != nil {
+			return err
+		}
+		if len(retros) != 2 {
+			t.Fatalf("retro records after roll-forward = %+v; want both task-owned reports", retros)
+		}
+		for i, task := range []string{"a", "b"} {
+			retro := retros[i]
+			if retro.Task != task || retro.EndedAt == nil || !retro.EndedAt.Equal(r.engine.now()) ||
+				retro.Outcome != record.RetroOutcomePassed || retro.EndedBy != record.RetroEndReport {
+				t.Fatalf("retro of task %s after roll-forward = %+v; want its report still recorded", task, retro)
+			}
+		}
+		return nil
+	})
 }

@@ -1,0 +1,14 @@
+# nats-session-list-ten-minutes-for-each-login: a list is held for ten minutes after each login, also after one whose token ends sooner.
+# package: ./internal/cipher/sessionlist/
+# must fail: TestAnotherListIsTakenOnceTheLastLoginAndTheReserveAreOver/a-login-with-a-token-that-ends-sooner
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+@@ -125,7 +125,7 @@
+ 	var id string
+ 	write := logindb.Write{
+ 		Table: "session_lists", Session: session, SQL: s.holdStatement(),
+-		Args: []any{session, logindb.NewID(), l.Access, l.projects(), l.Identity, lasts + reserve},
++		Args: []any{session, logindb.NewID(), l.Access, l.projects(), l.Identity, 10*time.Minute + reserve},
+ 		Read: func(results pgx.BatchResults) error {
+ 			id = ""
+ 			if err := results.QueryRow().Scan(&id); !errors.Is(err, pgx.ErrNoRows) {

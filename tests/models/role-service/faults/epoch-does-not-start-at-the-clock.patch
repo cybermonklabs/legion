@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
+--- a/tests/models/role-service/role_service.qnt
++++ b/tests/models/role-service/role_service.qnt
+@@ -104,7 +104,7 @@
+ 
+   def newest: int = if (now.epochs.length() == 0) 0 else now.epochs[now.epochs.length() - 1]
+   /// The clock is above every epoch given so far, since each of them started at an earlier reading.
+-  def clock: int = newest + 1
++  def clock: int = 1
+   def nextEpoch: int = if (now.lease.epoch + 1 > clock) now.lease.epoch + 1 else clock
+ 
+   /// A choice about the time is free only where a decision reads it.

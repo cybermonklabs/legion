@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  The listener's own durable and Dispatch's three push intakes, for delivery events, delivery jobs
+  and Legion's state, hand every message that their own consumer delivers to its handler, whatever
+  headers it has. They answer only the server's flow control. A message that another consumer
+  delivered stays unconfirmed, and they log `nats reader ignored a message that its own consumer did
+  not deliver` for one, at most once a minute.
+time: 2026-12-29T11:00:00Z
+custom:
+  Issue: INFRA-9626

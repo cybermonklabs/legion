@@ -1,9 +1,9 @@
 package tmux
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func TestTreeName(t *testing.T) {
@@ -104,6 +105,7 @@ func TestPanePairs(t *testing.T) {
 		GHDefault:   "acme",
 		GH:          "/usr/bin/gh",
 	}
+	in.NativeNATSURLs = []string{"wss://a.example.com:443", "wss://b.example.com:443"}
 	spec.Secrets["NATS_NKEY_SEED"] = "SU-seed"
 	files := secretFiles("/state", spec)
 	got := panePairs(spec, in, files)
@@ -118,6 +120,7 @@ func TestPanePairs(t *testing.T) {
 		"-e", "LEGION_STATE_DIR=/state",
 		"-e", "LEGION_WORKSPACE=/state/workspaces/LEGION-43",
 		"-e", "ENVOY_NATS_URL=nats://a:4222,nats://b:4222",
+		"-e", "ENVOY_NATIVE_NATS_URL=wss://a.example.com:443,wss://b.example.com:443",
 		"-e", "ENVOY_URL=http://127.0.0.1:9020",
 		"-e", "GH_CONFIG_DIR=/state/secrets/legion-omp-legion-43-tester-gh/acme",
 		"-e", "GH_TOKEN=",
@@ -138,6 +141,13 @@ func TestPanePairs(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("panePairs =\n%q\nwant\n%q", got, want)
+	}
+
+	in.NativeNATSURLs = nil
+	for _, pair := range panePairs(spec, in, files) {
+		if strings.HasPrefix(pair, "ENVOY_NATIVE_NATS_URL=") {
+			t.Errorf("an unconfigured native NATS still produced %q", pair)
+		}
 	}
 
 	in.NATSURLs = nil
@@ -239,6 +249,43 @@ func TestNoPaneIsToldAnXDGDirectory(t *testing.T) {
 	}
 }
 
+func TestEachPaneIsToldTheNativeNATSServersExactlyWhereTheRuntimeHasThem(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		urls []string
+		want []string
+	}{
+		"configured": {
+			urls: []string{"wss://a.example.com:443", "wss://b.example.com:443"},
+			want: []string{"ENVOY_NATIVE_NATS_URL=wss://a.example.com:443,wss://b.example.com:443"},
+		},
+		"not configured": {},
+	} {
+		for _, role := range []claim.Role{claim.RoleTester, claim.RoleController} {
+			t.Run(name+" for the "+string(role), func(t *testing.T) {
+				t.Parallel()
+				f := newFakeServerRuntimeWith(t, staticCredential, nil, func(o *Options) { o.NativeNatsURLs = tc.urls })
+				spec := controllerSpec(t, "omp")
+				if role != claim.RoleController {
+					spec = f.spec(t, role)
+				}
+				if _, err := f.Spawn(context.Background(), spec); err != nil {
+					t.Fatalf("Spawn: %v", err)
+				}
+				var told []string
+				for _, pair := range f.pairs(t) {
+					if strings.HasPrefix(pair, "ENVOY_NATIVE_NATS_URL=") {
+						told = append(told, pair)
+					}
+				}
+				if !slices.Equal(told, tc.want) {
+					t.Errorf("the pane is told %q, want %q", told, tc.want)
+				}
+			})
+		}
+	}
+}
+
 func TestTmuxRuntimeNeverReadsSpecPlugins(t *testing.T) {
 	t.Parallel()
 	in := PaneInputs{
@@ -260,33 +307,23 @@ func TestTmuxRuntimeNeverReadsSpecPlugins(t *testing.T) {
 	}
 }
 
-func TestPaneVariablesNamesNoOverlayOfLegionsOwn(t *testing.T) {
+func TestPaneVariablesLeavesTheStateDirectoryUntouched(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	variables, err := PaneVariables(testSpec(), PaneInputs{StateDir: stateDir}, nil)
+	spec := testSpec()
+	variables, err := PaneVariables(spec, PaneInputs{StateDir: stateDir}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(variables, "PI_CONFIG_FILES=") {
-		t.Errorf("a pane's variables = %q, want an empty PI_CONFIG_FILES among them", variables)
+	if got, set := pairValue(variables, "PI_CONFIG_FILES"); !set || got != "" {
+		t.Errorf("PaneVariables gives PI_CONFIG_FILES=%q (set %t), want an empty list", got, set)
 	}
-	var settings []string
-	if err := filepath.WalkDir(stateDir, func(path string, entry fs.DirEntry, err error) error {
-		switch {
-		case err != nil:
-			return err
-		case entry.IsDir():
-			return nil
-		}
-		if ext := filepath.Ext(path); ext == ".yml" || ext == ".yaml" {
-			settings = append(settings, path)
-		}
-		return nil
-	}); err != nil {
+	entries, err := os.ReadDir(stateDir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(settings) != 0 {
-		t.Errorf("PaneVariables wrote %q under the state directory, want no settings file of Legion's", settings)
+	if len(entries) != 0 {
+		t.Errorf("PaneVariables wrote %v under the state directory", entries)
 	}
 }
 
@@ -433,7 +470,7 @@ func TestRuntimeOwnedIsWhatEveryPaneIsToldByTheRuntime(t *testing.T) {
 	spec.IssueTrailer = spec.Issue
 	in := PaneInputs{
 		StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", DaemonURL: "http://127.0.0.1:13370",
-		EnvoyURL: "http://127.0.0.1:9020", NATSURLs: []string{"nats://a:4222"},
+		EnvoyURL: "http://127.0.0.1:9020", NATSURLs: []string{"nats://a:4222"}, NativeNATSURLs: []string{"wss://a.example.com:443"},
 		DispatchURL: "http://127.0.0.1:18766", DispatchTokenFile: "/state/secrets/" + runtime.DispatchTokenFileName,
 		GHOwnersDir: "/state/secrets/legion-omp-legion-43-tester-gh", GHDefault: "acme", GH: "/usr/bin/gh",
 		SessionDSNFile:          "/etc/legion/session-dsn",
@@ -493,28 +530,34 @@ func TestAPaneIsToldTheDeploymentsCheckerOnlyWhereItNamesOne(t *testing.T) {
 	}
 }
 
-func TestNoPaneIsToldTheBytecodeCheckerNorMaySetIt(t *testing.T) {
+func TestNoPaneIsToldWhatALauncherSetsForItsAgentNorMaySetIt(t *testing.T) {
 	t.Parallel()
-	name := leakguard.BytecodeCheckerVar
-	spec := testSpec()
-	in := PaneInputs{StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", LeakCheck: "/opt/machine/public-leak-check.sh",
-		LeakCheckManifestSHA256: strings.Repeat("5e", 32)}
-	for _, pair := range panePairs(spec, in, secretFiles("/state", spec)) {
-		if strings.HasPrefix(pair, name+"=") {
-			t.Errorf("a pane is told %s, which only a pod's launcher tells", pair)
-		}
-	}
-	spec.Env[name] = "cpython-313:" + strings.Repeat("6f", 32)
-	if err, want := validateSpawnSpec(spec, nil, nil), "spawn legion-omp-legion-43-tester: Env sets "+name+", which the runtime sets itself"; err == nil || err.Error() != want {
-		t.Errorf("validateSpawnSpec with %s in its Env = %v, want %q", name, err, want)
-	}
-	if err, want := CheckOperatorNames(nil, paneuser.Account{}, map[string]string{name: "cpython-313:" + strings.Repeat("6f", 32)}, nil, true, false),
-		"tmux runtime: pane variable "+name+" is one only a pod's launcher sets, which no pane is told"; err == nil || err.Error() != want {
-		t.Errorf("CheckOperatorNames with the pane variable %s = %v, want %q", name, err, want)
-	}
-	if err, want := CheckOperatorNames(nil, paneuser.Account{}, nil, []string{name}, true, false),
-		"tmux runtime: provider key "+name+" is one only a pod's launcher sets, which no pane is told"; err == nil || err.Error() != want {
-		t.Errorf("CheckOperatorNames with the provider key %s = %v, want %q", name, err, want)
+	for name, value := range map[string]string{
+		leakguard.BytecodeCheckerVar:    "cpython-313:" + strings.Repeat("6f", 32),
+		shimwire.ProcessKeyFileVariable: "/state/another-key",
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := testSpec()
+			in := PaneInputs{StateDir: "/state", Workspace: "/state/workspaces/LEGION-43", LeakCheck: "/opt/machine/public-leak-check.sh",
+				LeakCheckManifestSHA256: strings.Repeat("5e", 32)}
+			for _, pair := range panePairs(spec, in, secretFiles("/state", spec)) {
+				if strings.HasPrefix(pair, name+"=") {
+					t.Errorf("a pane is told %s, which only a launcher tells its agent", pair)
+				}
+			}
+			spec.Env[name] = value
+			if err, want := validateSpawnSpec(spec, nil, nil), "spawn legion-omp-legion-43-tester: Env sets "+name+", which the runtime sets itself"; err == nil || err.Error() != want {
+				t.Errorf("validateSpawnSpec with %s in its Env = %v, want %q", name, err, want)
+			}
+			if err, want := CheckOperatorNames(nil, paneuser.Account{}, map[string]string{name: value}, nil, true, false),
+				"tmux runtime: pane variable "+name+" is one that only a launcher sets for its agent"; err == nil || err.Error() != want {
+				t.Errorf("CheckOperatorNames with the pane variable %s = %v, want %q", name, err, want)
+			}
+			if err, want := CheckOperatorNames(nil, paneuser.Account{}, nil, []string{name}, true, false),
+				"tmux runtime: provider key "+name+" is one that only a launcher sets for its agent"; err == nil || err.Error() != want {
+				t.Errorf("CheckOperatorNames with the provider key %s = %v, want %q", name, err, want)
+			}
+		})
 	}
 }
 

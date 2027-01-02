@@ -9,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"maps"
-	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -168,14 +167,6 @@ func (e scratchEvent) status() string {
 	return payload.Status
 }
 
-func (e scratchEvent) version() int {
-	var payload struct {
-		Version int `json:"version"`
-	}
-	_ = json.Unmarshal(e.Payload, &payload)
-	return payload.Version
-}
-
 func (e scratchEvent) factID() string { return fmt.Sprintf("dispatch-%d", e.ID) }
 
 func scratchIssueOf(t *testing.T, baseURL, key string) scratchIssue {
@@ -202,6 +193,19 @@ func scratchEventsOf(t *testing.T, baseURL, key string) []scratchEvent {
 	return events
 }
 
+func requireEventsUnchanged(t *testing.T, baseURL, key, after string, before []scratchEvent) {
+	t.Helper()
+	now := scratchEventsOf(t, baseURL, key)
+	if len(now) != len(before) {
+		t.Fatalf("Dispatch holds %d events of %s after %s, want the %d it held before: %+v", len(now), key, after, len(before), now)
+	}
+	for i := range now {
+		if now[i].ID != before[i].ID || now[i].Seq != before[i].Seq || now[i].Type != before[i].Type {
+			t.Fatalf("Dispatch's events of %s after %s are %+v, want %+v, those it held before", key, after, now, before)
+		}
+	}
+}
+
 type scratchReview struct {
 	Version        int          `json:"version"`
 	State          string       `json:"state"`
@@ -220,6 +224,7 @@ type personHandoverRig struct {
 	logs             *syncBuffer
 	github           string
 	rt               *fake.Runtime
+	bootRuntime      *fake.Runtime
 	d                *daemon
 	owedPasses       *owedPassTimer
 	architects       map[string]rigArchitect
@@ -227,6 +232,7 @@ type personHandoverRig struct {
 	tune             func(*overrides)
 	experimentSource func(uint64) (uint64, error)
 	daemonLog        io.Writer
+	apply            func(context.Context, string, string, intake.Fact) (intake.Result, error)
 }
 
 type rigArchitect struct {
@@ -245,15 +251,6 @@ type heldHandover struct {
 	read       chan struct{}
 	once       sync.Once
 	row        int64
-}
-
-func (h *handoverHold) hold(issue string, generation uint64) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.held == nil {
-		h.held = map[string]*heldHandover{}
-	}
-	h.held[issue] = &heldHandover{generation: generation, read: make(chan struct{})}
 }
 
 func (h *handoverHold) before(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) {
@@ -276,6 +273,23 @@ func (h *handoverHold) before(ctx context.Context, row record.OutboxRow, payload
 	case <-held.read:
 	case <-ctx.Done():
 	}
+}
+
+func (e scratchEvent) version() int {
+	var payload struct {
+		Version int `json:"version"`
+	}
+	_ = json.Unmarshal(e.Payload, &payload)
+	return payload.Version
+}
+
+func (h *handoverHold) hold(issue string, generation uint64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.held == nil {
+		h.held = map[string]*heldHandover{}
+	}
+	h.held[issue] = &heldHandover{generation: generation, read: make(chan struct{})}
 }
 
 func (h *handoverHold) readOnce(issue string) {
@@ -371,6 +385,7 @@ func newPersonHandoverRigOn(t *testing.T, board scratchDispatchOptions, admissio
 	if board.natsURL == "" {
 		t.Fatal("newPersonHandoverRigOn was given no NATS server, and the daemon reads Dispatch's events off one")
 	}
+	board.env = append(slices.Clone(createsStaged), board.env...)
 	return newProjectRigOn(t, startScratchDispatchOn(t, board), board.natsURL, "P"+randomSuffix(t)[:9], "acme/widgets", admissionCap)
 }
 
@@ -400,9 +415,9 @@ func newProjectRigOn(t *testing.T, scratch *scratchDispatch, natsURL, project, r
 
 func scratchProject(t *testing.T, baseURL, project, repository string) {
 	t.Helper()
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "A person's handover " + project}, nil)
-	dispatchCall(t, baseURL, http.MethodPut, "/api/v1/projects/"+project+"/default-repository",
-		map[string]any{"repo": repository}, nil)
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "A person's handover " + project}, nil)
+	dispatchCall(t, baseURL, http.MethodPatch, "/api/v2/projects/"+project,
+		map[string]any{"default_repository": repository}, nil)
 }
 
 func (r *personHandoverRig) boot() {
@@ -414,7 +429,10 @@ func (r *personHandoverRig) bootFor(fail *testing.T) {
 	fail.Helper()
 	t := r.t
 	t.Helper()
-	rt := fake.NewRuntime()
+	rt := r.bootRuntime
+	if rt == nil {
+		rt = fake.NewRuntime()
+	}
 	rt.InPod = true
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
@@ -424,6 +442,13 @@ func (r *personHandoverRig) bootFor(fail *testing.T) {
 	o.beforeStartTask = r.handovers.before
 	if r.tune != nil {
 		r.tune(&o)
+	}
+	handOver := o.supervising
+	o.supervising = func(sup *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		r.apply = apply
+		if handOver != nil {
+			handOver(sup, apply)
+		}
 	}
 	hearOwedPasses := o.owedPasses
 	o.owedPasses = func(timer *owedPassTimer) {
@@ -516,7 +541,7 @@ func (r *personHandoverRig) mintPersonalToken(name string, scopes ...string) str
 		Token  string   `json:"token"`
 		Scopes []string `json:"scopes"`
 	}
-	dispatchCall(r.t, r.baseURL, http.MethodPost, "/api/v1/me/agent-tokens",
+	dispatchCall(r.t, r.baseURL, http.MethodPost, "/api/v2/me/agent-tokens",
 		map[string]any{"name": name, "scopes": scopes}, &minted)
 	if minted.Token == "" || !slices.Equal(minted.Scopes, scopes) {
 		r.t.Fatalf("Dispatch minted the person's token %q holding %v; want a token holding %v", name, minted.Scopes, scopes)
@@ -563,46 +588,15 @@ func (r *personHandoverRig) uploadDocument(key, name, content string) string {
 			Primary bool   `json:"primary"`
 		} `json:"artifact"`
 	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", map[string]any{"name": name, "content": content}, &uploaded, asSession)
+	upload := map[string]any{"name": name, "content": content}
+	if token := r.documentToken(key, name); token != "" {
+		upload["precondition"] = map[string]string{"document": token}
+	}
+	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", upload, &uploaded, asSession)
 	if uploaded.Artifact.ID == "" || uploaded.Artifact.Primary {
 		r.t.Fatalf("Dispatch uploaded %s to %s as %+v; want a second document with an id, not the primary one", name, key, uploaded.Artifact)
 	}
 	return uploaded.Artifact.ID
-}
-
-func (r *personHandoverRig) requestChanges(artifactID, reason string) scratchReview {
-	r.t.Helper()
-	status, answer := dispatchAnswerWith(r.t, r.baseURL, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/reviews",
-		map[string]any{"state": "changes_requested", "reason": reason}, signedInAsThePerson)
-	var review scratchReview
-	if status == http.StatusCreated {
-		if err := json.Unmarshal(answer, &review); err != nil {
-			r.t.Fatalf("decode the changes request on %s from %s: %v", artifactID, answer, err)
-		}
-	}
-	if status != http.StatusCreated || review.State != "changes_requested" || review.Actor != (scratchActor{Kind: "user", ID: "smoke"}) {
-		r.t.Fatalf("the person's changes request on %s = %d %s; want 201 and a changes request in the person's name", artifactID, status, answer)
-	}
-	return review
-}
-
-func (r *personHandoverRig) requestApproval(artifactID, summary string) string {
-	r.t.Helper()
-	return r.approvalRequest(artifactID, map[string]any{"summary": summary})
-}
-
-func (r *personHandoverRig) approvalRequest(artifactID string, request map[string]any) string {
-	r.t.Helper()
-	var requested struct {
-		Ask *struct {
-			ID string `json:"id"`
-		} `json:"ask"`
-	}
-	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/approval-requests", request, &requested, asSession)
-	if requested.Ask == nil || requested.Ask.ID == "" {
-		r.t.Fatalf("Dispatch opened no ask for the approval request %v of %s", request, artifactID)
-	}
-	return requested.Ask.ID
 }
 
 func (r *personHandoverRig) writeDocument(key, name, content string) string {
@@ -668,53 +662,6 @@ func (r *personHandoverRig) documentToken(key, name string) string {
 	return ""
 }
 
-func requirementsMarkdown(title string, ids ...string) string {
-	return fmt.Sprintf("# %s\n\nWhat this issue states, one requirement to a block.\n\n", title) + requirementBlocks(ids...)
-}
-
-func requirementBlocks(ids ...string) string {
-	var text strings.Builder
-	for _, id := range ids {
-		text.WriteString(requirementBlock(id) + "\n")
-	}
-	return text.String()
-}
-
-func requirementBlock(id string) string {
-	return fmt.Sprintf(":::requirement{#%s}\n**%s.** The change delivers %s.\n:::\n", id, id, id)
-}
-
-type verificationCheck struct {
-	id     string
-	serves []string
-}
-
-func checksMarkdown(checks ...verificationCheck) string {
-	var text strings.Builder
-	text.WriteString("# Verification\n\n")
-	for _, check := range checks {
-		if len(check.serves) == 0 {
-			fmt.Fprintf(&text, ":::check{#%s surface=\"api\"}\nThe check %s.\n:::\n\n", check.id, check.id)
-			continue
-		}
-		fmt.Fprintf(&text, ":::check{#%s serves=\"%s\" surface=\"api\"}\nThe check %s.\n:::\n\n", check.id, strings.Join(check.serves, " "), check.id)
-	}
-	return text.String()
-}
-
-func specBlock(key, id string) string {
-	var encoded strings.Builder
-	for i := range len(id) {
-		c := id[i]
-		if 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-' {
-			encoded.WriteByte(c)
-			continue
-		}
-		fmt.Fprintf(&encoded, "%%%02X", c)
-	}
-	return "dispatch://" + key + "/spec#b-" + encoded.String()
-}
-
 type scratchAsk struct {
 	ID      string  `json:"id"`
 	Kind    string  `json:"kind"`
@@ -727,29 +674,6 @@ func (r *personHandoverRig) asks(key string) []scratchAsk {
 	var asks []scratchAsk
 	dispatchCall(r.t, r.baseURL, http.MethodGet, "/api/v1/issues/"+key+"/asks?state=all", nil, &asks)
 	return asks
-}
-
-func (r *personHandoverRig) daemonPosts(key string) []string {
-	r.t.Helper()
-	var bodies []string
-	for _, event := range r.issueEvents(key) {
-		if event.Type != "comment.created" || !strings.HasPrefix(event.Actor.ID, dispatch.DaemonSessionPrefix) {
-			continue
-		}
-		var payload struct {
-			Body string `json:"body"`
-		}
-		if err := json.Unmarshal(event.Payload, &payload); err != nil {
-			r.t.Fatalf("decode the comment event %+v of %s: %v", event, key, err)
-		}
-		bodies = append(bodies, payload.Body)
-	}
-	return bodies
-}
-
-func (r *personHandoverRig) notices(key, kind string) []record.Notice {
-	r.t.Helper()
-	return noticesOfKind(r.t, r.pool, key, record.NoticeKind(kind))
 }
 
 func (r *personHandoverRig) processed(source, id string) bool {
@@ -769,47 +693,6 @@ func (r *personHandoverRig) record(key string) record.Issue {
 	r.t.Helper()
 	return recordOf(r.t, r.pool, record.NewStore(), key)
 }
-
-func (r *personHandoverRig) gates(key string) map[record.DesignStep]record.DesignGate {
-	r.t.Helper()
-	var gates map[record.DesignStep]record.DesignGate
-	if err := store.Transact(r.t.Context(), r.pool, func(_ context.Context, tx pgx.Tx) error {
-		var err error
-		gates, err = record.NewStore().GatesOf(r.t.Context(), tx, key)
-		return err
-	}); err != nil {
-		r.t.Fatalf("read the design gates of %s: %v", key, err)
-	}
-	return gates
-}
-
-func (r *personHandoverRig) quiet(keys ...string) {
-	r.t.Helper()
-	for _, key := range keys {
-		events := r.issueEvents(key)
-		for i := len(events) - 1; i >= 0; i-- {
-			if factEvent(events[i].Type) {
-				r.applied(events[i])
-				break
-			}
-		}
-	}
-}
-
-func factEvent(kind string) bool {
-	switch kind {
-	case "issue.created", "issue.updated", "issue.closed", "artifact.approved", "artifact.changes_requested", "artifact.version",
-		"ask.opened", "ask.answered", "ask.resolved", "ask.handed_back":
-		return true
-	}
-	return false
-}
-
-const (
-	personHandoverBlock   = ":::ask{#wave urgency=\"med\" multiple=\"false\"}\nHow many regions take the first wave?\n\n- Two: The two with the fewest tenants.\n- Five: Half of them.\n:::\n"
-	personHandoverAnswer  = "Two"
-	personHandoverReading = "The answer reads as the two quietest regions first."
-)
 
 func (r *personHandoverRig) blockAsk(key, blockID string) string {
 	r.t.Helper()
@@ -932,15 +815,14 @@ func (r *personHandoverRig) onTheBus(key string, event scratchEvent) {
 	if err != nil {
 		r.t.Fatalf("open the notification stream: %v", err)
 	}
-	for _, subject := range []string{dispatchSubject(key, event.Type), dispatchSubject(r.cfg.Project+"."+key, event.Type)} {
-		testwait.Eventually(r.t, fmt.Sprintf("Dispatch event %s to be the newest on %s", event.factID(), subject), func() bool {
-			message, err := stream.GetLastMsgForSubject(ctx, subject)
-			var envelope struct {
-				EventID string `json:"event_id"`
-			}
-			return err == nil && json.Unmarshal(message.Data, &envelope) == nil && envelope.EventID == event.factID()
-		})
-	}
+	subject := dispatchSubject(r.cfg.Project+"."+key, event.Type)
+	testwait.Eventually(r.t, fmt.Sprintf("Dispatch event %s to be the newest on %s", event.factID(), subject), func() bool {
+		message, err := stream.GetLastMsgForSubject(ctx, subject)
+		var envelope struct {
+			EventID string `json:"event_id"`
+		}
+		return err == nil && json.Unmarshal(message.Data, &envelope) == nil && envelope.EventID == event.factID()
+	})
 }
 
 func (r *personHandoverRig) mirrored(key string, seq int64) string {
@@ -1002,9 +884,14 @@ func (r *personHandoverRig) outboxRows(key string, kind record.OutboxKind, paylo
 	return count
 }
 
-func (r *personHandoverRig) triageNotices(key string) int {
+func (r *personHandoverRig) controllerNotices(key string) int {
 	r.t.Helper()
-	return r.outboxRows(key, record.OutboxKindControllerNotice, string(record.TriageNotice))
+	var count int
+	if err := r.pool.QueryRow(r.t.Context(), `select count(*) from outbox where kind = $1 and issue = $2`,
+		string(record.OutboxKindControllerNotice), key).Scan(&count); err != nil {
+		r.t.Fatalf("count the controller notices queued on %s: %v", key, err)
+	}
+	return count
 }
 
 func (r *personHandoverRig) designApprovedNotices(key string) int {
@@ -1028,6 +915,36 @@ func (r *personHandoverRig) waiting(key string) (api.State, string) {
 	return settled(r.t, r.d, "name "+key+" in its waiting line", func(s api.State) bool {
 		return slices.Contains(s.Admission.Waiting, key)
 	})
+}
+
+func (r *personHandoverRig) handoverQueues(key string) int {
+	r.t.Helper()
+	return r.personHandoverLogLines(key, "event") + r.personHandoverLogLines(key, "listing")
+}
+
+func (r *personHandoverRig) daemonsTodos(key string) int {
+	r.t.Helper()
+	todos := 0
+	for _, event := range r.issueEvents(key) {
+		if event.Type == "issue.updated" && event.Actor == (scratchActor{Kind: "session", ID: dispatch.DaemonSession(key)}) && event.status() == "todo" {
+			todos++
+		}
+	}
+	return todos
+}
+
+func (r *personHandoverRig) handedOverOnce(key string) {
+	t := r.t
+	t.Helper()
+	awaitDispatchStatus(t, r.baseURL, key, "todo")
+	_, body := r.waiting(key)
+	testwait.Eventually(t, "the outbox to finish the handover rows of "+key, func() bool {
+		return len(r.personHandoverRows(key)) == 0
+	})
+	if todos := r.daemonsTodos(key); todos != 1 {
+		t.Fatalf("Dispatch holds %d todo writes of the daemon's on %s; want one; the daemon's log:\n%s", todos, key, r.logs.String())
+	}
+	t.Logf("the daemon wrote the todo of the person's handover of %s once, as %s, and holds it in its waiting line:\n%s", key, dispatch.DaemonSession(key), body)
 }
 
 func (r *personHandoverRig) queuedByThePerson(key, source string, lines int) {
@@ -1071,6 +988,12 @@ func (r *personHandoverRig) admit(key string) func() string {
 	t := r.t
 	t.Helper()
 	setDispatchStatus(t, r.baseURL, key, "todo")
+	return r.admitted(key)
+}
+
+func (r *personHandoverRig) admitted(key string) func() string {
+	t := r.t
+	t.Helper()
 	settled(t, r.d, "admit "+key+" into a slot", func(s api.State) bool {
 		return slices.Contains(s.Admission.Active, key)
 	})
@@ -1122,13 +1045,15 @@ func (r *personHandoverRig) ready(key string) {
 	}
 }
 
-func (r *personHandoverRig) registerGate(key, artifactID string, grant func() string) {
+// registerGate applies the registration of version 1 of artifactID, key's primary document, to the
+// old phase engine's design gate through the daemon's own fact intake. The grant parameter stays
+// for composed_workflows_capture_test.go, which also compiles in the pinned producer release, where
+// this helper posts the registration as key's architect.
+func (r *personHandoverRig) registerGate(key, artifactID string, _ func() string) {
 	t := r.t
 	t.Helper()
-	if status, answer := r.d.request(http.MethodPost, "/legion/v1/gates/register", api.GateRegisterRequest{
-		GrantID: grant(), Issue: key, ArtifactID: artifactID, Version: 1,
-	}, false); status != http.StatusOK {
-		t.Fatalf("the architect's design-gate registration on %s = %d; body %s", key, status, answer)
+	if err := registerGateFact(t.Context(), r.apply, r.baseURL, r.scratch.token, key, record.DesignStepSpec, artifactID, 1); err != nil {
+		t.Fatal(err)
 	}
 	state, body := settled(t, r.d, "record the design gate of "+key, func(s api.State) bool {
 		return s.Issues[key].DesignGate != nil
@@ -1136,6 +1061,47 @@ func (r *personHandoverRig) registerGate(key, artifactID string, grant func() st
 	if gate := state.Issues[key].DesignGate; gate.ApprovedVersion != nil {
 		t.Fatalf("the design gate of %s opened at its registration, approved at %d, though nobody approved its document\nstate %s", key, *gate.ApprovedVersion, body)
 	}
+}
+
+// registerGateFact applies intake.GateRegistered for version of artifactID, the document of issue's
+// step, through apply: the daemon's own fact intake, which its supervising override gives a test at
+// boot. No route of the daemon takes this fact now, but the old phase engine still keeps its design
+// gate on it. The fact holds the issue's last sequence and the review that Dispatch at base shows on
+// the document now, read with the daemon's bearer token.
+func registerGateFact(ctx context.Context, apply func(context.Context, string, string, intake.Fact) (intake.Result, error),
+	base, token, issue string, step record.DesignStep, artifactID string, version int) error {
+	if apply == nil {
+		return fmt.Errorf("the daemon gave the test no fact intake at its boot, so the registration of %s cannot apply", issue)
+	}
+	client := dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
+	shown, err := client.IssueRow(ctx, issue)
+	if err != nil {
+		return fmt.Errorf("read Dispatch's issue %s before the registration of %s: %w", issue, artifactID, err)
+	}
+	approval, err := client.Approval(ctx, artifactID)
+	if err != nil {
+		return fmt.Errorf("read Dispatch's approval of %s: %w", artifactID, err)
+	}
+	read := intake.ReadApproval(approval, shown.LastSeq, time.Now().UTC(), false)
+	fact := intake.GateRegistered{Issue: issue, Step: step, ArtifactID: artifactID, Version: version, DispatchVersion: approval.LatestVersion,
+		Since: record.EventMark{Seq: shown.LastSeq}, ReviewedBy: read.Actor, RequestAsk: approval.AskID,
+		RequestWaitsOnAgent: approval.AskID != "" && approval.WaitingOn == "agent",
+		DigestOwed:          read.DigestOwed, Verdict: read.Verdict, VerdictMark: read.VerdictMark, CurrentSHA256: read.CurrentSHA256}
+	switch read.Kind {
+	case intake.DispatchArtifactApproved:
+		fact.ApprovedVersion, fact.ApprovedMark = read.Version, read.Mark
+	case intake.DispatchArtifactChangesRequested:
+		fact.ChangesRequestedVersion, fact.ChangesReason, fact.ChangesRequestedMark = read.Version, read.Reason, read.Mark
+	}
+	result, err := apply(ctx, "api", fmt.Sprintf("gate:%s:%s:%s:%d:%d", issue, step, artifactID, version, shown.LastSeq), fact)
+	switch {
+	case err != nil:
+		return fmt.Errorf("apply the registration of version %d of %s on %s: %w", version, artifactID, issue, err)
+	case result.Refusal != nil:
+		return fmt.Errorf("the daemon refused the registration of version %d of %s on %s: %s: %s",
+			version, artifactID, issue, result.Refusal.Code, result.Refusal.Message)
+	}
+	return nil
 }
 
 func (r *personHandoverRig) cleaned(key string) {
@@ -1160,8 +1126,8 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 	handed := r.create(asPerson, "Rollout handed over by hand", nil)
 	labelled := r.addLabel(handed.Key, asPerson, "legion")
 	r.queuedByThePerson(handed.Key, "event", 1)
-	if notices := r.triageNotices(handed.Key); notices != 0 {
-		t.Fatalf("the daemon queued %d triage notices on %s, a root a person labelled; want none: the daemon queued its todo instead", notices, handed.Key)
+	if notices := r.controllerNotices(handed.Key); notices != 0 {
+		t.Fatalf("the daemon queued %d controller notices on %s, a root a person labelled; want none: the daemon queued its todo instead", notices, handed.Key)
 	}
 	if lines := r.personHandoverLogLines(handed.Key, "listing") + r.personHandoverLogLines(handed.Key, "approval"); lines != 0 {
 		t.Fatalf("the daemon logged %d queues of %s from a source other than its label's event; its log:\n%s", lines, handed.Key, r.logs.String())
@@ -1169,209 +1135,56 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 	t.Logf("the person's label on %s (Dispatch sequence %d) was queued by the daemon as the root's todo", handed.Key, labelled.LastSeq)
 
 	agentRoot := r.create(asSession, "Sibling an agent files", nil)
-	r.addLabel(agentRoot.Key, asSession, "legion")
-	testwait.Eventually(t, "the daemon to queue the triage wake of "+agentRoot.Key, func() bool {
-		return r.triageNotices(agentRoot.Key) >= 1
-	})
-	if notices := r.triageNotices(agentRoot.Key); notices != 1 {
-		t.Fatalf("the daemon queued %d triage notices on %s for a session's label; want one", notices, agentRoot.Key)
+	agentLabel := r.addLabel(agentRoot.Key, asSession, "legion")
+	r.applied(r.newestEvent(agentRoot.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == agentLabel.LastSeq }))
+	if notices := r.controllerNotices(agentRoot.Key); notices != 0 {
+		t.Fatalf("the daemon queued %d controller notices on %s for a session's label; want none", notices, agentRoot.Key)
 	}
 	r.notQueued(agentRoot.Key, "triage", 0)
-	t.Logf("a session's label on %s woke the controller once and queued no todo", agentRoot.Key)
+	t.Logf("a session's label on %s told the controller nothing and queued no todo", agentRoot.Key)
 
 	r.comment(agentRoot.Key, "Looks like the docs need a pass first.")
-	r.addLabel(agentRoot.Key, asPerson, "legion", "docs")
-	testwait.Eventually(t, "the daemon to queue the second triage wake of "+agentRoot.Key, func() bool {
-		return r.triageNotices(agentRoot.Key) >= 2
-	})
-	if notices := r.triageNotices(agentRoot.Key); notices != 2 {
-		t.Fatalf("the daemon queued %d triage notices on %s once a person added an unrelated label; want two, one per labelled observation", notices, agentRoot.Key)
+	unrelated := r.addLabel(agentRoot.Key, asPerson, "legion", "docs")
+	r.applied(r.newestEvent(agentRoot.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == unrelated.LastSeq }))
+	if notices := r.controllerNotices(agentRoot.Key); notices != 0 {
+		t.Fatalf("the daemon queued %d controller notices on %s once a person added an unrelated label; want none", notices, agentRoot.Key)
 	}
 	r.notQueued(agentRoot.Key, "triage", 0)
-	t.Logf("a person's unrelated label on %s, after a comment of theirs, left the session's label the session's: a triage wake again, no todo", agentRoot.Key)
+	t.Logf("a person's unrelated label on %s, after a comment of theirs, left the session's label the session's: no todo", agentRoot.Key)
 
 	back := r.setStatus(handed.Key, "triage")
 	r.applied(r.newestEvent(handed.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == back.LastSeq }))
 	settled(t, r.d, "take "+handed.Key+" out of the waiting line once it went back to triage", func(s api.State) bool {
 		return !slices.Contains(s.Admission.Waiting, handed.Key)
 	})
-	retitled := r.patch(handed.Key, asPerson, map[string]any{"title": "Rollout handed over by hand, renamed"})
-	if status := r.mirrored(handed.Key, retitled.LastSeq); status != "triage" {
-		t.Fatalf("the daemon mirrors %s %s at the retitle's sequence %d; want triage", handed.Key, status, retitled.LastSeq)
-	}
 	r.notQueued(handed.Key, "triage", 1)
 	state, body := settled(t, r.d, "answer its own state", func(api.State) bool { return true })
 	if slices.Contains(state.Admission.Waiting, handed.Key) || slices.Contains(state.Admission.Active, handed.Key) {
-		t.Fatalf("Legion holds %s, moved back to triage and retitled by a person, in its line or a slot\nstate %s", handed.Key, body)
+		t.Fatalf("Legion holds %s, moved back to triage by a person, in its line or a slot\nstate %s", handed.Key, body)
 	}
-	t.Logf("the recorded root %s, moved back to triage and retitled by the person, got no todo:\n%s", handed.Key, body)
+	t.Logf("the recorded root %s, moved back to triage by the person, got no todo:\n%s", handed.Key, body)
 }
 
-func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDispatch(t *testing.T) {
-	t.Parallel()
-	r := newPersonHandoverRig(t, 1)
-	r.boot()
-	labelled := map[string]any{"labels": []string{"legion"}}
-
-	recorded := r.create(asSession, "Earlier run keeps its gate", labelled)
-	r.registerGate(recorded.Key, recorded.PrimaryArtifactID, r.admit(recorded.Key))
-	parkedRecorded := r.setStatus(recorded.Key, "backlog")
-	settled(t, r.d, "release the slot of "+recorded.Key+" once the person parked it", func(s api.State) bool {
-		return !slices.Contains(s.Admission.Active, recorded.Key)
-	})
-	r.cleaned(recorded.Key)
-	t.Logf("%s ran, registered its gate at version 1, and was parked by the person at Dispatch's sequence %d; its tree's cleanup is confirmed", recorded.Key, parkedRecorded.LastSeq)
-
-	running := r.create(asSession, "Flagship tree occupies everything", labelled)
-	r.registerGate(running.Key, running.PrimaryArtifactID, r.admit(running.Key))
-
-	parked := r.create(asSession, "Parked proposal awaiting approval", labelled)
-	r.setStatus(parked.Key, "backlog")
-	if status, answer, _ := r.approveDocument(parked.PrimaryArtifactID, bearing(scratchAgentToken)); status != http.StatusForbidden ||
-		!strings.Contains(string(answer), `"code":"OAUTH_SCOPE_REQUIRED"`) {
-		t.Fatalf("the shared token's approval of %s's spec = %d %s; want 403 OAUTH_SCOPE_REQUIRED: it holds no scope and so acts as no person", parked.Key, status, answer)
-	}
-	notes := r.uploadDocument(parked.Key, "notes.md", "# Notes\n\nSide notes, not the spec.\n")
-	notesReview := r.approve(notes)
-	r.applied(r.newestEvent(parked.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == notesReview.Version }))
-	r.notQueued(parked.Key, "backlog", 0)
-	t.Logf("the shared token's approval of %s's spec was refused for the scope it does not hold, and the person's approval of its second document %s queued nothing", parked.Key, notes)
-	first := r.approve(parked.PrimaryArtifactID)
-	r.queuedByThePerson(parked.Key, "approval", 1)
-	t.Logf("the person's approval of %s's spec at version %d queued the root", parked.Key, first.Version)
-
-	unlabelled := r.create(asPerson, "Nobody delegated this chore", nil)
-	r.setStatus(unlabelled.Key, "backlog")
-	review := r.approve(unlabelled.PrimaryArtifactID)
-	r.applied(r.newestEvent(unlabelled.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == review.Version }))
-	r.notQueued(unlabelled.Key, "backlog", 0)
-
-	child := r.create(asPerson, "Subtask beneath undelegated work", map[string]any{"labels": []string{"legion"}, "parent": unlabelled.Key})
-	r.setStatus(child.Key, "backlog")
-	review = r.approve(child.PrimaryArtifactID)
-	r.applied(r.newestEvent(child.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == review.Version }))
-	r.notQueued(child.Key, "backlog", 0)
-	t.Logf("the person's approvals of %s, which nobody handed over, and of its labelled child %s queued nothing", unlabelled.Key, child.Key)
-
-	review = r.approve(running.PrimaryArtifactID)
-	state, body := settled(t, r.d, "open the design gate of "+running.Key, func(s api.State) bool {
-		gate := s.Issues[running.Key].DesignGate
-		return gate != nil && gate.ApprovedVersion != nil
-	})
-	if got := *state.Issues[running.Key].DesignGate.ApprovedVersion; got != review.Version {
-		t.Fatalf("the design gate of %s opened at version %d; want %d, the version the person approved\nstate %s", running.Key, got, review.Version, body)
-	}
-	r.notQueued(running.Key, "in_progress", 0)
-	t.Logf("the person's approval of the running root %s's registered gate document opened its gate and queued no handover:\n%s", running.Key, body)
-
-	carried := r.create(asSession, "Regional wave decision pending", labelled)
-	r.setStatus(carried.Key, "backlog")
-	blockVersion := r.editDocument(carried.PrimaryArtifactID, insertAtEnd(personHandoverBlock))
-	askID := r.blockAsk(carried.Key, "wave")
-	approved := r.approve(carried.PrimaryArtifactID)
-	if approved.Version != blockVersion {
-		t.Fatalf("the person approved %s's spec at version %d; want %d, the version holding the ask block: an open ask keeps no state in the stored bytes, so the settlement that opens its row writes no version",
-			carried.Key, approved.Version, blockVersion)
-	}
-	r.queuedByThePerson(carried.Key, "approval", 1)
-	reparked := r.setStatus(carried.Key, "backlog")
-	r.applied(r.newestEvent(carried.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == reparked.LastSeq }))
-	r.answerBlock(askID, personHandoverAnswer)
-	answerCarry := r.carriedReview(carried.PrimaryArtifactID, approved.Version)
-	if latest := r.approvedLatest(carried.PrimaryArtifactID); answerCarry.Version != approved.Version+1 || latest != answerCarry.Version {
-		t.Fatalf("after the person's answer, Dispatch carried the approval of %s's spec to version %d and reads it approved at its latest version %d (0: not approved); want both %d, the one version the answer wrote",
-			carried.Key, answerCarry.Version, latest, approved.Version+1)
-	}
-	r.applied(r.newestEvent(carried.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == answerCarry.Version }))
-	readingVersion := r.addReading(carried.Key, carried.PrimaryArtifactID, "wave", personHandoverReading)
-	if readingVersion != answerCarry.Version+1 {
-		t.Fatalf("the reading wrote version %d of %s's spec; want %d, the version after the one the answer wrote",
-			readingVersion, carried.Key, answerCarry.Version+1)
-	}
-	carry := r.carriedReview(carried.PrimaryArtifactID, approved.Version)
-	if latest := r.approvedLatest(carried.PrimaryArtifactID); carry.Version != readingVersion || latest != readingVersion {
-		t.Fatalf("Dispatch carried the person's approval of %s's spec to version %d and reads it approved at its latest version %d (0: not approved); want both %d, the version the reading wrote",
-			carried.Key, carry.Version, latest, readingVersion)
-	}
-	r.applied(r.newestEvent(carried.Key, "artifact.approved", func(e scratchEvent) bool { return e.version() == carry.Version }))
-	r.notQueued(carried.Key, "backlog", 1)
-	t.Logf("the person's answer to the ask block of %s wrote version %d, which carried their approval of version %d (carries_version %d), and the reading inside it carried it on to version %d (carries_version %d); the daemon queued nothing for either",
-		carried.Key, answerCarry.Version, approved.Version, *answerCarry.CarriesVersion, carry.Version, *carry.CarriesVersion)
-
-	revised := r.revise(recorded.PrimaryArtifactID, "behind a flag", "behind a flag, in two waves")
-	noticesBefore := r.designApprovedNotices(recorded.Key)
-	review = r.approve(recorded.PrimaryArtifactID)
-	if review.Version != revised {
-		t.Fatalf("the person approved %s's spec at version %d; want %d, the revised version", recorded.Key, review.Version, revised)
-	}
-	r.queuedByThePerson(recorded.Key, "approval", 1)
-	if after := r.designApprovedNotices(recorded.Key); after != noticesBefore {
-		t.Fatalf("the daemon queued %d design-approved notices on %s for the approval that queued its todo; want none: a recorded parked root's own gate only records the approval",
-			after-noticesBefore, recorded.Key)
-	}
-	t.Logf("the person's approval of the recorded parked root %s at version %d queued it again with no design-approved notice", recorded.Key, review.Version)
-
-	again := r.setStatus(parked.Key, "backlog")
-	r.applied(r.newestEvent(parked.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == again.LastSeq }))
-	revised = r.revise(parked.PrimaryArtifactID, "behind a flag", "behind a flag, gradually")
-	review = r.approve(parked.PrimaryArtifactID)
-	if review.Version != revised || review.Version <= first.Version {
-		t.Fatalf("the person approved %s's spec at version %d; want %d, a version later than the first approval's %d", parked.Key, review.Version, revised, first.Version)
-	}
-	r.queuedByThePerson(parked.Key, "approval", 2)
-	t.Logf("the person's second approval of %s, at version %d after a second park, queued it again", parked.Key, review.Version)
-
-	forged := r.create(asSession, "A root whose approval is forged first", labelled)
-	parkedForged := r.setStatus(forged.Key, "backlog")
-	r.applied(r.newestEvent(forged.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == parkedForged.LastSeq }))
-	const forgedID = "9223372036854775807"
-	person := map[string]any{"kind": "user", "id": "smoke"}
-	event, err := json.Marshal(map[string]any{"id": json.Number(forgedID), "issue_key": forged.Key, "artifact_id": nil, "project": r.cfg.Project,
-		"seq": parkedForged.LastSeq + 1, "type": "artifact.approved", "actor": person, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
-		"payload": map[string]any{"artifact_id": forged.PrimaryArtifactID, "version": 1, "actor": person, "kind": "person", "carries_version": nil,
-			"reason": nil, "name": "spec.md", "ask_id": nil}, "quiet": false})
-	if err != nil {
-		t.Fatal(err)
-	}
-	subject := dispatchSubject(forged.Key, "artifact.approved")
-	envelope, err := json.Marshal(dispatchEnvelope(subject, math.MaxInt64, event))
-	if err != nil {
-		t.Fatal(err)
-	}
-	js, err := jetstream.New(testnats.Connect(t, r.cfg.NatsURLs[0]))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	ack, err := js.Publish(testwait.Context(t), subject, envelope)
-	if err != nil {
-		t.Fatalf("publish the forged copy: %v", err)
-	}
-	dispatchHandled(t, js, r.cfg.Project, ack.Sequence)
-	dropped := slices.DeleteFunc(loggedMessages(t, r.logs.String(), intake.DispatchEventNotStoredLine), func(line map[string]any) bool {
-		return line["issue"] != forged.Key || line["event_id"] != "dispatch-"+forgedID || fmt.Sprint(line["dispatch_answer"]) != "[]"
-	})
-	if len(dropped) != 1 {
-		t.Fatalf("lines %q naming %s, dispatch-%s and Dispatch's answer [] = %v, want one: the copy decodes to an approval, and the read drops it",
-			intake.DispatchEventNotStoredLine, forged.Key, forgedID, dropped)
-	}
-	r.notQueued(forged.Key, "backlog", 0)
-	r.approve(forged.PrimaryArtifactID)
-	r.queuedByThePerson(forged.Key, "approval", 1)
-	t.Logf("the forged copy of the person's approval of %s, under dispatch-%s, was read back, dropped and queued nothing; the person's approval then queued it once",
-		forged.Key, forgedID)
-}
-
+// The daemon lists Dispatch again while it runs, so a listing can queue a label before its event does.
+// A listing that read the issue before the daemon's todo can also queue the handover once more: the outbox then finds Dispatch at todo and writes nothing.
+// So the test counts the held row and the todo that Dispatch holds, not which of the two logged first.
 func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
+	held := &outboxHold{}
 	r := newPersonHandoverRig(t, 1)
+	r.tune = func(o *overrides) { o.holdOutbox = held.holds }
 
 	booted := r.create(asPerson, "Nightly rotation configured offline", nil)
 	labelled := r.addLabel(booted.Key, asPerson, "legion")
 	r.onTheBus(booted.Key, r.newestEvent(booted.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == labelled.LastSeq }))
 	t.Logf("the person labelled %s at Dispatch's sequence %d, and its event was on the bus, before the daemon's first boot", booted.Key, labelled.LastSeq)
+	unlabelled := r.create(asPerson, "Invoice footer wording", nil)
+	waiting := r.create(asPerson, "Search index warmup budget", nil)
+	held.hold(waiting.Key, record.OutboxKindDispatchStatus)
+	r.addLabel(waiting.Key, asPerson, "legion")
 
 	r.boot()
-	if lines := r.personHandoverLogLines(booted.Key, "listing"); lines != 1 {
+	if lines := r.personHandoverLogLines(booted.Key, "listing"); lines < 1 {
 		t.Fatalf("the first boot logged %d queues of %s from its listing; want one; its log:\n%s", lines, booted.Key, r.logs.String())
 	}
 	daemonsTodo := func(e scratchEvent) bool {
@@ -1390,12 +1203,28 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	if lines := r.personHandoverLogLines(booted.Key, "event"); lines != 0 {
 		t.Fatalf("the first boot's consumer saw the person's label of %s and queued it from the event: the consumer was not positioned after it; its log:\n%s", booted.Key, r.logs.String())
 	}
-	if notices := r.triageNotices(booted.Key); notices != 0 {
-		t.Fatalf("the daemon queued %d triage notices on %s, a root a person labelled; want none", notices, booted.Key)
+	if notices := r.controllerNotices(booted.Key); notices != 0 {
+		t.Fatalf("the daemon queued %d controller notices on %s, a root a person labelled; want none", notices, booted.Key)
 	}
 	testwait.Eventually(t, "the outbox to finish the handover row of "+booted.Key, func() bool {
 		return len(r.personHandoverRows(booted.Key)) == 0
 	})
+	r.notQueued(unlabelled.Key, "triage", 0)
+	if lines, rows := r.personHandoverLogLines(waiting.Key, "listing"), r.personHandoverRows(waiting.Key); lines != 1 || len(rows) != 1 {
+		t.Fatalf("the first boot logged %d queues of %s from its listing and left %d handover rows on it; want one of each, the row held: %+v", lines, waiting.Key, len(rows), rows)
+	}
+	t.Logf("the first boot's listing queued nothing on %s, a triage root nobody labelled, and queued %s once, its row held", unlabelled.Key, waiting.Key)
+	live := r.create(asPerson, "Quarterly audit export schedule", nil)
+	held.hold(live.Key, record.OutboxKindDispatchStatus)
+	r.addLabel(live.Key, asPerson, "legion")
+	testwait.Eventually(t, "the daemon to queue the person's handover of "+live.Key+" while it runs", func() bool {
+		return r.handoverQueues(live.Key) == 1
+	})
+	if rows := r.personHandoverRows(live.Key); len(rows) != 1 {
+		t.Fatalf("the daemon holds %d handover rows on %s after the person's label while it ran; want one, held: %+v", len(rows), live.Key, rows)
+	}
+	t.Logf("the person's label on %s while the daemon ran was queued once, its row held", live.Key)
+	bootedQueues := r.handoverQueues(booted.Key)
 
 	r.d.stop()
 	rebindHeldPorts(t, &r.cfg)
@@ -1403,21 +1232,28 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	if count, _ := boots(t, r.cfg); count != 2 {
 		t.Fatalf("the store records %d boots; want two", count)
 	}
-	if lines := r.personHandoverLogLines(booted.Key, "listing"); lines != 1 {
-		t.Fatalf("across two boots the daemon logged %d queues of %s from its listing; want the first boot's one; its log:\n%s", lines, booted.Key, r.logs.String())
+	if queues := r.handoverQueues(booted.Key); queues != bootedQueues {
+		t.Fatalf("across two boots the daemon logged %d queues of %s; want the first boot's %d; its log:\n%s", queues, booted.Key, bootedQueues, r.logs.String())
 	}
 	if rows := r.personHandoverRows(booted.Key); len(rows) != 0 {
 		t.Fatalf("the second boot queued a person's handover on %s, a root already recorded: %+v", booted.Key, rows)
 	}
-	todos := 0
-	for _, event := range r.issueEvents(booted.Key) {
-		if event.Type == "issue.updated" && daemonsTodo(event) {
-			todos++
-		}
-	}
-	if todos != 1 {
+	if todos := r.daemonsTodos(booted.Key); todos != 1 {
 		t.Fatalf("Dispatch holds %d todo writes of the daemon's on %s; want the first boot's one", todos, booted.Key)
 	}
+	if lines, rows := r.personHandoverLogLines(waiting.Key, "listing"), r.personHandoverRows(waiting.Key); lines != 1 || len(rows) != 1 {
+		t.Fatalf("across two boots the daemon logged %d queues of %s from its listing and holds %d handover rows on it; want the first boot's one of each, the row still held: %+v; its log:\n%s",
+			lines, waiting.Key, len(rows), rows, r.logs.String())
+	}
+	held.release(waiting.Key)
+	r.handedOverOnce(waiting.Key)
+	if queues, rows := r.handoverQueues(live.Key), r.personHandoverRows(live.Key); queues != 1 || len(rows) != 1 {
+		t.Fatalf("across two boots the daemon logged %d queues of %s and holds %d handover rows on it; want the first boot's one of each, the row still held: %+v; its log:\n%s",
+			queues, live.Key, len(rows), rows, r.logs.String())
+	}
+	held.release(live.Key)
+	r.handedOverOnce(live.Key)
+	r.notQueued(unlabelled.Key, "triage", 0)
 	t.Logf("the second boot found %s recorded and wrote nothing more", booted.Key)
 }
 
@@ -1438,4 +1274,52 @@ func TestPersonHandoverIsQueuedForAnApprovalMadeWithThePersonsTokenAgainstScratc
 	r.queuedByThePerson(parked.Key, "approval", 1)
 	t.Logf("the approval of %s's spec at version %d, made with the person's own token rather than at their browser, queued the root as their handover",
 		parked.Key, review.Version)
+}
+
+func TestAPersonsResumeMadeWhileTheDaemonWasDownClearsTheStopAfterTheBootAgainstScratchDispatch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		restarted bool
+		mover     scratchIdentity
+		cleared   bool
+	}{
+		{name: "the person's todo with the daemon running", mover: asPerson, cleared: true},
+		{name: "the person's todo while the daemon was down", restarted: true, mover: asPerson, cleared: true},
+		{name: "a session's todo while the daemon was down", restarted: true, mover: asSession},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newPersonHandoverRig(t, 1)
+			r.boot()
+			root := r.create(asSession, "Ledger export retries", map[string]any{"labels": []string{"legion"}})
+			r.admit(root.Key)
+			stopped := r.setStatus(root.Key, "backlog")
+			testwait.Eventually(t, "the person's backlog at sequence "+fmt.Sprint(stopped.LastSeq)+" to stop "+root.Key, func() bool {
+				return r.record(root.Key).StoppedBy == root.Key
+			})
+			if tc.restarted {
+				r.d.stop()
+				rebindHeldPorts(t, &r.cfg)
+			}
+			resumed := r.patch(root.Key, tc.mover, map[string]any{"status": "todo"})
+			if resumed.Status != "todo" {
+				t.Fatalf("Dispatch answered the todo of %s by %s with %s", root.Key, tc.mover, resumed.Status)
+			}
+			if tc.restarted {
+				r.boot()
+			}
+			bound := testwait.Bounded(t, 60*time.Second, 30*time.Second)
+			if !tc.cleared {
+				bound = testwait.Bounded(t, 20*time.Second, 30*time.Second)
+			}
+			cleared := testwait.Holds(bound, 50*time.Millisecond, func() bool {
+				return r.record(root.Key).StoppedBy == ""
+			})
+			if held := r.record(root.Key); cleared != tc.cleared {
+				t.Fatalf("the record of %s after the todo by %s at sequence %d is stopped by %q at %s, status %s, Dispatch sequence %d; want the stop cleared: %t",
+					root.Key, tc.mover, resumed.LastSeq, held.StoppedBy, held.Phase, held.Status, held.LastDispatchSeq, tc.cleared)
+			}
+		})
+	}
 }

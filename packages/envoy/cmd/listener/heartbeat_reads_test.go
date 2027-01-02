@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package main
 
 import (
@@ -15,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestAnUnchangedHeartbeatReadsNoConsumerAndNoStream(t *testing.T) {
@@ -41,7 +44,7 @@ func newQuietCauseCase(t *testing.T, cfg causeRigConfig) *causeCase {
 	url := testnats.URL(t)
 	cfg.clientOptions = append([]bus.ConnectOption{bus.WithKeepInterval(backgroundReadsHeld), bus.WithStreamSubjectsRefresh(backgroundReadsHeld)}, cfg.clientOptions...)
 	rig := newCauseRig(t, url, false, cfg)
-	held := kvwatch.WithStreamProbeInterval(backgroundReadsHeld)
+	held := kvwatch.WithStreamProbeEvery(backgroundReadsHeld)
 	replaceWatcher(t, rig.harness.registry, "watcher", "interest registry", unwrappedKV, held)
 	replaceWatcher(t, rig.harness.registry, "roleWatcher", "role claims", unwrappedKV, held)
 	replaceWatcher(t, rig.harness.sessions, "watcher", "session registry", unwrappedKV, held)
@@ -50,7 +53,8 @@ func newQuietCauseCase(t *testing.T, cfg causeRigConfig) *causeCase {
 		return rig.harness.registry.Servable() == nil && rig.harness.registry.RoleViewErr() == nil &&
 			rig.harness.sessions.Servable() == nil && rig.known.Opened()
 	})
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
+	keepPresence(t, rig.sessionConsumerRig)
 	wire := watchCauseWire(t, url, "$JS.API.>", "$KV.>")
 	return &causeCase{url: url, a: rig, wire: wire}
 }
@@ -92,6 +96,7 @@ func heartbeatRequests(t *testing.T, wire *causeWire, from int, consumer string)
 func unchangedHeartbeatRequests(sessionID string, renewed, lanes []string) map[string]int {
 	want := map[string]int{
 		"write " + testnats.KVSubject(bus.SessionBucket, sessionID):            1,
+		"write " + testnats.KVSubject(native.PresenceBucket, sessionID+"._"):   1,
 		"leader read " + testnats.KVSubject(bus.KnownSessionBucket, sessionID): 2,
 	}
 	for _, role := range renewed {
@@ -101,6 +106,24 @@ func unchangedHeartbeatRequests(sessionID string, renewed, lanes []string) map[s
 	}
 	for _, role := range lanes {
 		want["leader read "+testnats.KVSubject(bus.RoleClaimBucket, role)]++
+	}
+	return want
+}
+
+func statedHeartbeatRequests(t *testing.T, sessionID, instance string, superseded, renewed []string) map[string]int {
+	t.Helper()
+	presenceKey, err := native.PresenceKey(sessionID, instance)
+	if err != nil {
+		t.Fatalf("name the presence record of %s's process %s: %v", sessionID, instance, err)
+	}
+	want := unchangedHeartbeatRequests(sessionID, nil, nil)
+	delete(want, "write "+testnats.KVSubject(native.PresenceBucket, sessionID+"._"))
+	want["write "+testnats.KVSubject(native.PresenceBucket, presenceKey)] = 1
+	for _, role := range slices.Concat(superseded, renewed) {
+		want["leader read "+testnats.KVSubject(bus.RoleClaimBucket, store.RoleClaimKeyOf(role))]++
+	}
+	for _, role := range renewed {
+		want["write "+testnats.KVSubject(bus.RoleClaimBucket, store.RoleClaimKeyOf(role))]++
 	}
 	return want
 }
@@ -126,7 +149,7 @@ func requireHeartbeatRequests(t *testing.T, c *causeCase, s *causeSession, what 
 		t.Errorf("%s sent %d STREAM.INFO requests, want none: an unchanged heartbeat reads no stream state", what, streams)
 	}
 	if !maps.Equal(got, want) {
-		t.Errorf("%s sent %v, want exactly %v: the entry's update, the two leader reads of the known-session record, the read and the write of each held role's claim, and one leader read of each followed controller lane's claim",
+		t.Errorf("%s sent %v, want exactly %v: the entry's update, the presence record's put, the two leader reads of the known-session record, the read and the write of each held role's claim, and one leader read of each followed controller lane's claim",
 			what, got, want)
 	}
 	return answer, got

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package asof_test
 
 import (
@@ -11,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
@@ -23,8 +26,6 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-const countEvents = "select count(*) from events"
-
 const boundEvents = "public.events where created_at <="
 
 // The cut decorator binds every way the pool sends a statement under a cut, and refuses every way
@@ -34,8 +35,9 @@ const boundEvents = "public.events where created_at <="
 // each path sent. The rows: the store binds nothing itself; no cut; a row, a cursor and a
 // statement, each in a read-only transaction of its own; a cursor's end before its hold mark's,
 // however it ends; an implicit read on a tracked context, which marks what a read with no cut
-// marks; a batch, empty, bound and refused whole; a transaction opened by Begin or BeginTx,
-// untracked, its savepoints, and one whose BeforeCommit step is given the transaction pgx opened;
+// marks; a batch, empty, bound and refused whole; a one-trip batch, in a transaction of its own and
+// in one opened at the cut; a transaction opened by Begin or BeginTx,
+// untracked, its savepoints, and one that takes no commit step, since it wrote nothing;
 // each connection handed out and each copy refused before anything is dialled; the nested-acquire
 // guard before the decorator, naming its caller; and no prepared statement left by a bound one.
 //
@@ -64,7 +66,8 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		if n := countOf(t, "a read at the cut on a pool with no decorator", plain.QueryRow(atCut, countEvents)); n != 2 {
 			t.Errorf("a read at the cut on a pool with no decorator counts %d events, want the present's 2: the store binds nothing", n)
 		}
-		for what, pool := range map[string]*store.Pool{"the test's store": database.Pool, "a pool reopened from it": traced} {
+		reopened, _ := storetest.ReopenedWithPool(t, database, func(*pgxpool.Config) {})
+		for what, pool := range map[string]*store.Pool{"the test's store": database.Pool, "a pool reopened from it": traced, "a pool reopened with its pgx pool": reopened.Pool} {
 			if n := countOf(t, "a read at the cut on "+what, pool.QueryRow(atCut, countEvents)); n != 1 {
 				t.Errorf("a read at the cut on %s counts %d events, want the cut's 1", what, n)
 			}
@@ -110,9 +113,8 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			if n := countOf(t, what+"'s transaction", tx.QueryRow(ctx, countEvents)); n != 2 {
 				t.Errorf("a transaction %s opened with no cut counts %d events, want 2", what, n)
 			}
-			var conn *pgx.Conn
-			if recovered := panicOf(func() { conn = tx.Conn() }); recovered != nil || conn == nil {
-				t.Errorf("the Conn of a transaction %s opened with no cut: %v, panic %v; want its connection", what, conn, recovered)
+			if status := store.TxStatus(tx); status != 'T' || store.ConnForTest(tx).PgConn().PID() == 0 {
+				t.Errorf("a transaction %s opened with no cut has the status %q on backend %d, want an open one", what, status, store.ConnForTest(tx).PgConn().PID())
 			}
 			_ = tx.Rollback(ctx)
 		}
@@ -297,8 +299,8 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		if committed != nil {
 			t.Fatalf("commit the transaction at the cut: %v", committed)
 		}
-		if got := steps.Load(); got != 1 {
-			t.Errorf("the transaction at the cut took the BeforeCommit step %d times, want once", got)
+		if got := steps.Load(); got != 0 {
+			t.Errorf("the transaction at the cut, which only read, took the BeforeCommit step %d times, want none", got)
 		}
 	})
 
@@ -362,6 +364,87 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			}
 		})
 	})
+	for _, held := range []bool{false, true} {
+		name := "a one-trip batch at the cut in a transaction of its own"
+		if held {
+			name = "a one-trip batch in a transaction opened at the cut"
+		}
+		t.Run(name, func(t *testing.T) {
+			sender := func(t *testing.T) func(*pgx.Batch) pgx.BatchResults {
+				t.Helper()
+				if !held {
+					return func(batch *pgx.Batch) pgx.BatchResults { return traced.SendBatchInOneTrip(atCut, batch) }
+				}
+				tx, err := traced.BeginTx(atCut, pgx.TxOptions{})
+				if err != nil {
+					t.Fatalf("begin at the cut: %v", err)
+				}
+				t.Cleanup(func() { _ = tx.Rollback(ctx) })
+				return func(batch *pgx.Batch) pgx.BatchResults { return traced.SendTxBatchInOneTrip(ctx, tx, batch) }
+			}
+			t.Run("binds each statement and sends them together", func(t *testing.T) {
+				send := sender(t)
+				trace.take()
+				batch := &pgx.Batch{}
+				batch.Queue(countEvents)
+				after := -1
+				batch.Queue("select count(*) from events where type = 'asof.after_the_cut'").QueryRow(func(row pgx.Row) error {
+					return row.Scan(&after)
+				})
+				results := send(batch)
+				if n := countOf(t, "the batch's first statement", results.QueryRow()); n != 1 {
+					t.Errorf("the batch's first statement at the cut counts %d events, want 1", n)
+				}
+				for range 2 {
+					if err := results.Close(); err != nil {
+						t.Fatalf("close the batch at the cut: %v", err)
+					}
+				}
+				if after != 0 {
+					t.Errorf("the callback the batch's close ran counts %d events after the cut, want 0", after)
+				}
+				sent := slices.DeleteFunc(trace.take().sent, func(statement string) bool { return statement == "a batch of 0" })
+				if !held {
+					if len(sent) < 2 || sent[0] != "begin read only" || sent[len(sent)-1] != "rollback" {
+						t.Fatalf("the batch at the cut sent %q, want a begin read only first and one rollback last", sent)
+					}
+					sent = sent[1 : len(sent)-1]
+				}
+				if len(sent) != 3 || sent[0] != "a batch of 2" || !strings.Contains(sent[1], boundEvents) || !strings.Contains(sent[2], boundEvents) {
+					t.Errorf("the batch at the cut sent %q, want one batch of both statements bound to the cut (naming %q)", sent, boundEvents)
+				}
+			})
+			t.Run("sends nothing where Bind refuses its third statement", func(t *testing.T) {
+				send := sender(t)
+				refusedBatch := func() *pgx.Batch {
+					batch := &pgx.Batch{}
+					batch.Queue(countEvents)
+					batch.Queue(countEvents)
+					batch.Queue("delete from asof_copied")
+					return batch
+				}
+				want := traced.SendBatch(atCut, refusedBatch()).Close()
+				trace.take()
+				err := send(refusedBatch()).Close()
+				var refused *asof.RefusedError
+				if !errors.As(err, &refused) || want == nil || err.Error() != want.Error() {
+					t.Errorf("the refused one-trip batch: %v, want the refusal of an ordinary batch, %v", err, want)
+				}
+				if sent := trace.take().sent; len(sent) != 0 {
+					t.Errorf("a refused batch at the cut sent %q, want nothing", sent)
+				}
+			})
+			t.Run("runs no statement outside a read-only transaction", func(t *testing.T) {
+				batch := &pgx.Batch{}
+				batch.Queue(countEvents)
+				batch.Queue("select nextval('asof_drawn')")
+				if err := sender(t)(batch).Close(); !refusedAsAWrite(err) {
+					t.Errorf("a batch at the cut that writes: %v, want PostgreSQL's refusal of a write in a read-only transaction (%s)", err, pgerrcode.ReadOnlySQLTransaction)
+				}
+			})
+			trace.take()
+		})
+	}
 
 	t.Run("a transaction at the cut", func(t *testing.T) {
 		t.Run("untracked: it binds its statements whatever their context, refuses a write, and hands out no connection", func(t *testing.T) {
@@ -390,6 +473,13 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			if err != nil {
 				t.Fatalf("open a savepoint at the cut: %v", err)
 			}
+			ended, err := savepoint.Begin(ctx)
+			if err != nil {
+				t.Fatalf("open a savepoint to end at once: %v", err)
+			}
+			if err := store.RollbackAndRelease(ctx, ended); err != nil {
+				t.Fatalf("roll back and release a savepoint at the cut: %v", err)
+			}
 			nested, err := savepoint.Begin(ctx)
 			if err != nil {
 				t.Fatalf("open a savepoint of the savepoint at the cut: %v", err)
@@ -406,16 +496,9 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 				t.Errorf("the transaction after its savepoints counts %d events, want 1", n)
 			}
 		})
-		t.Run("its BeforeCommit step is given the transaction pgx opened, and its caller is not", func(t *testing.T) {
-			var steps int
-			var stepConn *pgx.Conn
-			var stepPanic any
-			hooked := store.WithBeforeCommit(poolguard.WithTransactionTracking(atCut), func(_ context.Context, tx pgx.Tx) error {
-				steps++
-				stepPanic = panicOf(func() { stepConn = tx.Conn() })
-				return nil
-			})
-			tx, err := traced.BeginTx(hooked, pgx.TxOptions{})
+		t.Run("its caller gets no Conn, and holds the pool until it ends", func(t *testing.T) {
+			held := poolguard.WithTransactionTracking(atCut)
+			tx, err := traced.BeginTx(held, pgx.TxOptions{})
 			if err != nil {
 				t.Fatalf("begin at the cut: %v", err)
 			}
@@ -426,7 +509,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			if recovered := panicOf(func() { _ = tx.Conn() }); !refusedAs(recovered, "Tx.Conn") {
 				t.Errorf("the caller's Conn of the transaction: panic %v, want it to panic with the refusal of Tx.Conn", recovered)
 			}
-			if err := traced.QueryRow(hooked, "select 1").Scan(new(int)); !errors.Is(err, poolguard.ErrNestedAcquire) {
+			if err := traced.QueryRow(held, "select 1").Scan(new(int)); !errors.Is(err, poolguard.ErrNestedAcquire) {
 				t.Errorf("a pool read inside the transaction: %v, want ErrNestedAcquire", err)
 			}
 			var committed error
@@ -436,10 +519,7 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			if committed != nil {
 				t.Fatalf("commit: %v", committed)
 			}
-			if steps != 1 || stepPanic != nil || stepConn == nil {
-				t.Errorf("the BeforeCommit step ran %d times and its transaction's Conn answered %v with panic %v, want once, a connection and no panic", steps, stepConn, stepPanic)
-			}
-			if err := traced.QueryRow(hooked, "select 1").Scan(new(int)); err != nil {
+			if err := traced.QueryRow(held, "select 1").Scan(new(int)); err != nil {
 				t.Errorf("a pool read once the transaction committed: %v", err)
 			}
 		})
@@ -462,8 +542,36 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 		if _, err := traced.CopyFrom(cancelled, pgx.Identifier{"asof_copied"}, []string{"n"}, pgx.CopyFromRows([][]any{{1}})); !refusedAtCut(err, "CopyFrom") {
 			t.Errorf("a copy at the cut: %v, want it refused", err)
 		}
+		if _, err := traced.BeginSet(cancelled, pgx.TxOptions{}, "set local statement_timeout = 5000"); !refusedAtCut(err, "BeginSet") {
+			t.Errorf("a transaction at the cut that begins with settings: %v, want it refused", err)
+		}
 		if _, err := traced.BeginTx(cancelled, pgx.TxOptions{BeginQuery: "begin"}); !refusedAtCut(err, "BeginTx with BeginQuery") {
 			t.Errorf("a transaction at the cut that names its begin query: %v, want it refused", err)
+		}
+		if _, err := traced.ImportSnapshot(cancelled, "00000003-00000001-1"); !refusedAtCut(err, "ImportSnapshot") {
+			t.Errorf("a snapshot at the cut that imports another's view: %v, want it refused", err)
+		}
+		if _, err := traced.ImportSnapshotWithin(cancelled, time.Second, "00000003-00000001-1", "set local statement_timeout = 5000"); !refusedAtCut(err, "ImportSnapshot") {
+			t.Errorf("a snapshot at the cut that imports another's view with settings: %v, want it refused", err)
+		}
+		if _, err := traced.ImportSnapshotAtOnce(cancelled, ctx, "00000003-00000001-1"); !refusedAtCut(err, "ImportSnapshot") {
+			t.Errorf("a snapshot at the cut that imports another's view on a free connection: %v, want it refused", err)
+		}
+		snapshot, err := traced.ReadSnapshot(atCut, &pgx.Batch{})
+		if !refusedAtCut(err, "ReadSnapshot") {
+			t.Errorf("a snapshot at the cut: %v, want it refused", err)
+		}
+		if taken, err := traced.TakeReadSnapshot(atCut, time.Second); !refusedAtCut(err, "TakeReadSnapshot") {
+			if taken != nil {
+				taken.Release(ctx)
+			}
+			t.Errorf("a snapshot connection taken at the cut: %v, want it refused", err)
+		}
+		if held := traced.Stat().AcquiredConns(); held != 0 {
+			t.Errorf("the refused calls hold %d connections, want none", held)
+		}
+		if snapshot != nil {
+			snapshot.Rollback(ctx)
 		}
 		held, release := poolguard.HoldsConnection(cancelled)
 		defer release()
@@ -519,8 +627,24 @@ func TestTheCutDecoratorBindsEveryPath(t *testing.T) {
 			}},
 			{"Begin", func() error { _, err := traced.Begin(held); return err }},
 			{"BeginTx", func() error { _, err := traced.BeginTx(held, pgx.TxOptions{BeginQuery: "begin"}); return err }},
+			{"BeginSet", func() error {
+				_, err := traced.BeginSet(held, pgx.TxOptions{}, "set local statement_timeout = 5000")
+				return err
+			}},
 			{"Acquire", func() error { _, err := traced.Acquire(held); return err }},
+			{"AcquireJudged", func() error { _, err := traced.AcquireJudged(held); return err }},
 			{"AcquireFunc", func() error { return traced.AcquireFunc(held, func(*pgxpool.Conn) error { return nil }) }},
+			{"ReadSnapshot", func() error { _, err := traced.ReadSnapshot(held, &pgx.Batch{}); return err }},
+			{"TakeReadSnapshot", func() error { _, err := traced.TakeReadSnapshot(held, time.Second); return err }},
+			{"ImportSnapshot", func() error { _, err := traced.ImportSnapshot(held, "00000003-00000001-1"); return err }},
+			{"ImportSnapshotWithin", func() error {
+				_, err := traced.ImportSnapshotWithin(held, time.Second, "00000003-00000001-1", "")
+				return err
+			}},
+			{"ImportSnapshotAtOnce", func() error {
+				_, err := traced.ImportSnapshotAtOnce(held, ctx, "00000003-00000001-1")
+				return err
+			}},
 			{"CopyFrom", func() error {
 				_, err := traced.CopyFrom(held, pgx.Identifier{"asof_copied"}, []string{"n"}, pgx.CopyFromRows(nil))
 				return err
@@ -627,17 +751,6 @@ func refusalFrames(stack string) []string {
 		return nil
 	}
 	return functions[logged+2:]
-}
-
-func seedTheCut(t *testing.T, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into events (seq, type, actor, payload, notify, created_at) values
-			(0, 'asof.at_the_cut', '{"kind":"user","id":"alice"}', '{}', false, '2026-11-10T00:00:00Z'),
-			(0, 'asof.after_the_cut', '{"kind":"user","id":"alice"}', '{}', false, '2026-11-10T00:00:00.000001Z')
-	`); err != nil {
-		t.Fatalf("seed the events: %v", err)
-	}
 }
 
 func countOf(t *testing.T, what string, row pgx.Row) int {
@@ -760,4 +873,36 @@ func (c *cutTrace) take() cutTraced {
 	taken := c.seen
 	c.seen = cutTraced{}
 	return taken
+}
+
+func TestASnapshotReadsThePresentAndThroughAtTheCut(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedTheCut(t, database)
+	ctx := t.Context()
+	var present int
+	first := &pgx.Batch{}
+	first.Queue(countEvents).QueryRow(func(row pgx.Row) error { return row.Scan(&present) })
+	snapshot, err := database.Pool.ReadSnapshot(ctx, first)
+	if err != nil {
+		t.Fatalf("open a snapshot: %v", err)
+	}
+	defer snapshot.Rollback(ctx)
+	at := asof.At(snapshot.Tx(), mustCut(t, "2026-11-10T00:00:00Z"))
+	var batched int
+	past := &pgx.Batch{}
+	past.Queue(countEvents).QueryRow(func(row pgx.Row) error { return row.Scan(&batched) })
+	if err := at.SendBatch(ctx, past).Close(); err != nil {
+		t.Fatalf("send a batch through At: %v", err)
+	}
+	for what, read := range map[string]struct{ counts, want int }{
+		"the snapshot's first batch": {present, 2},
+		"a batch through At":         {batched, 1},
+		"a row through At":           {countOf(t, "a row through At", at.QueryRow(ctx, countEvents)), 1},
+		"a row of the snapshot":      {countOf(t, "a row of the snapshot", snapshot.QueryRow(ctx, countEvents)), 2},
+	} {
+		if read.counts != read.want {
+			t.Errorf("%s counts %d events, want %d", what, read.counts, read.want)
+		}
+	}
 }

@@ -1,0 +1,194 @@
+package roleservice_test
+
+import (
+	"encoding/json"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/modelreplay"
+	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/sessiontiming"
+)
+
+const (
+	fromDaemon = "from a daemon"
+	decideEnd  = "decide the end"
+
+	mailbox = "mailbox"
+)
+
+var architect = rolelease.Role{Project: "ACME", Name: "legion-acme-acme-12-architect"}
+
+type step struct {
+	Action string
+	Now    world
+	Acts   []act
+	Said   string
+	Picks  struct {
+		S, M               string
+		Holder             int
+		Hard, Silent, Over bool
+		A                  act
+	}
+}
+
+type world struct {
+	Lease struct {
+		Kind, Holder string
+		Epoch        int64
+		HandedBack   bool
+	}
+	Mail   byName[message]
+	Epochs []int64
+}
+
+type message struct {
+	Copy          bool
+	Stored, EndOf int64
+	Outcome, End  string
+}
+
+type act struct {
+	Of     string
+	Number int64
+	Todo   []string
+	End    string
+}
+
+type byName[T any] map[string]T
+
+func (m *byName[T]) UnmarshalJSON(raw []byte) error {
+	var entries []struct {
+		Key   string
+		Value T
+	}
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return err
+	}
+	*m = make(byName[T], len(entries))
+	for _, e := range entries {
+		(*m)[e.Key] = e.Value
+	}
+	return nil
+}
+
+func decode(t *testing.T, state modelreplay.State) step {
+	t.Helper()
+	picks := map[string]any{}
+	for name, value := range state.NondetPicks {
+		if pick, ok := value.(modelreplay.Variant); ok && pick.Tag == "Some" {
+			picks[name] = pick.Value
+		}
+	}
+	vars := map[string]any{"action": state.Action, "picks": picks}
+	for name, value := range state.Vars {
+		vars[name[strings.LastIndex(name, ":")+1:]] = value
+	}
+	raw, err := json.Marshal(vars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s step
+	if err := json.Unmarshal(raw, &s); err != nil {
+		t.Fatalf("state %d: %v", state.Index, err)
+	}
+	return s
+}
+
+func (s step) begun(was step, of string) act {
+	var found act
+	for _, a := range s.Acts {
+		if a.Of != of {
+			continue
+		}
+		found = a
+		if !slices.ContainsFunc(was.Acts, func(b act) bool { return reflect.DeepEqual(a, b) }) {
+			return a
+		}
+	}
+	return found
+}
+
+func at(epoch int64) time.Time { return time.Unix(1_800_000_000+epoch, 0) }
+
+func micros(epoch int64) uint64 {
+	if epoch == 0 {
+		return 0
+	}
+	return uint64(at(epoch).UnixMicro())
+}
+
+func (w world) facts(silent, over bool) rolelease.Facts {
+	now := at(1)
+	if n := len(w.Epochs); n > 0 {
+		now = at(w.Epochs[n-1] + 1)
+	}
+	back := now.Add(-time.Second)
+	if over {
+		back = now.Add(-sessiontiming.LiveWindow)
+	}
+	f := rolelease.Facts{
+		Now: now, Lease: rolelease.Lease{Role: architect, Epoch: micros(w.Lease.Epoch)},
+		Presence: rolelease.Presence{Read: true, Seen: now, Since: now.Add(-24 * time.Hour)},
+	}
+	if silent {
+		f.Presence.Seen = now.Add(-sessiontiming.LiveWindow - time.Second)
+	}
+	switch w.Lease.Kind {
+	case "gap":
+		f.Lease.GapAt = now.Add(-time.Second)
+	case "released":
+		f.Lease.ReleasedAt = now.Add(-time.Second)
+	case "held":
+		by := caller(w.Lease.Holder)
+		f.Lease.Holder = &rolelease.Holder{
+			Session: by.Session, Process: by.Session, Principal: by.Principal, Context: by.Context, Sees: sight, ClaimedAt: now.Add(-time.Hour),
+		}
+		if w.Lease.HandedBack {
+			f.Lease.Holder.HandedBackAt = back
+		}
+	}
+	return f
+}
+
+var sight = rolelease.Visibility{Known: true, Projects: []string{architect.Project}}
+
+func private(string) rolelease.Answer { return rolelease.No }
+
+func caller(session string) rolelease.Caller {
+	return rolelease.Caller{
+		Kind: rolelease.CallerSession, Principal: "ann", Session: session, Context: "context-of-" + session, Projects: sight.Projects,
+	}
+}
+
+func sending(f rolelease.Facts, message string) rolelease.SendInput {
+	by := caller("sender")
+	if message == fromDaemon {
+		by = rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "daemon", Projects: sight.Projects}
+	}
+	return rolelease.SendInput{
+		Facts: f, By: by, Mode: rolelease.ModeOrdinary, Mailbox: mailbox, Public: private,
+		Copy: rolelease.CopyRecord{
+			Mentions: rolelease.Mentions{Projects: sight.Projects, Placed: true}, From: rolelease.Sender{Kind: by.Kind, Principal: by.Principal, Session: by.Session},
+		},
+	}
+}
+
+func recorded(x message) *rolelease.Outcome {
+	if x.Outcome == "none" {
+		return nil
+	}
+	o := &rolelease.Outcome{Answer: rolelease.SendAnswer{Result: rolelease.SendStored}, Mailbox: mailbox}
+	if x.Outcome == "refused" {
+		o.Answer = rolelease.SendAnswer{Result: rolelease.SendRefused, Reason: rolelease.SendUnclaimed}
+	}
+	if x.End != "none" {
+		o.Ended, o.Sequence, o.EndedAt = x.End, uint64(x.EndOf), endedAt
+	}
+	return o
+}
+
+var endedAt = time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)

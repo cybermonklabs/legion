@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"testing"
 	"time"
@@ -42,7 +43,7 @@ func (r *newsPathRig) statusEvent(key, status string) {
 	if issue.Parent != nil {
 		fact.Parent = *issue.Parent
 	}
-	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("status-%s-%s-%d", key, status, fact.Seq), fact, r.engine, r.admission)
+	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("status-%s-%s-%d", key, status, fact.Seq), asTheIssueWorkerReads(r.t, r.pool, fact), r.engine, r.admission)
 }
 
 func (r *newsPathRig) reenter(key string) {
@@ -52,6 +53,20 @@ func (r *newsPathRig) reenter(key string) {
 	if after := readIssue(r.t, r.pool, key); after.Generation != before.Generation+1 || after.Tree != before.Tree {
 		r.t.Fatalf("%s = %+v after its todo, want generation %d in the tree of %s: the re-entry this case is about never happened",
 			key, after, before.Generation+1, before.Tree)
+	}
+	r.readTasks(key)
+}
+
+func (r *newsPathRig) readTasks(key string) {
+	r.t.Helper()
+	var gates map[record.DesignStep]record.DesignGate
+	r.inTx(func(tx pgx.Tx) error {
+		var err error
+		gates, err = r.records.GatesOf(r.ctx, tx, r.root)
+		return err
+	})
+	if issue := readIssue(r.t, r.pool, key); issue.Phase == phase.Admitted && record.GateOpen(gates[record.DesignStepSpec]) {
+		startFirstPhaseOf(r.t, r.pool, r.engine, key)
 	}
 }
 
@@ -93,6 +108,7 @@ func TestACreditConfirmedBeforeAChildsReentryNeitherCountsNorFoldsAfterIt(t *tes
 	r.wantUntold("after the old run's turn ended", pathChild)
 
 	r.dispatchEvent(intake.DispatchArtifactApproved, 6)
+	r.readTasks(pathChild)
 	if issue := readIssue(t, r.pool, pathChild); issue.Phase == phase.Admitted {
 		t.Fatalf("%s still stands at admitted after the gate opened, want its first phase started: the case's own premise", pathChild)
 	}
@@ -119,6 +135,7 @@ func TestAPromptSentBeforeAChildsReentryConfirmsNothingForItsNextRun(t *testing.
 	r.wantUntold("after the old run's turn ended", pathChild)
 
 	r.dispatchEvent(intake.DispatchArtifactApproved, 6)
+	r.readTasks(pathChild)
 	if issue := readIssue(t, r.pool, pathChild); issue.Phase == phase.Admitted {
 		t.Fatalf("%s still stands at admitted after the gate opened, want its first phase started: the case's own premise", pathChild)
 	}
@@ -231,10 +248,14 @@ func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing
 		t.Fatalf("write the confirmed task of the tree the issue left: %v", err)
 	}
 
-	applyFact(t, r.pool, "api", "release-"+member, intake.ChildAdoption{Tree: pathRoot,
-		Children: []intake.AdoptedChild{{Issue: member, Parent: pathRoot}}}, r.engine, r.admission)
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update issues set tree = $1, parent = $1, generation = 2 where key = $2`, pathRoot, member)
+		return err
+	}); err != nil {
+		t.Fatalf("record the new tree and generation of %s: %v", member, err)
+	}
 	if adopted := readIssue(t, r.pool, member); adopted.Tree != pathRoot || adopted.Generation != 2 {
-		t.Fatalf("%s = %+v after the release, want generation 2 in the tree of %s: the adoption this case is about never happened", member, adopted, pathRoot)
+		t.Fatalf("%s = %+v, want generation 2 in the tree of %s", member, adopted, pathRoot)
 	}
 	r.wantUntold("after the adoption, the credit of the tree the issue left standing", member)
 

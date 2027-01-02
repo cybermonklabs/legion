@@ -9,12 +9,16 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
+// Bucket stores the merge-state records. Get may answer from a replica that has not got the last
+// write yet, and GetFromLeader asks the leader of the bucket's stream.
 type Bucket interface {
 	Get(key string) (value []byte, revision uint64, err error)
+	GetFromLeader(key string) (value []byte, revision uint64, err error)
 	Create(key string, value []byte) (uint64, error)
 	Update(key string, value []byte, last uint64) (uint64, error)
 	Delete(key string, revision uint64) error
@@ -27,8 +31,10 @@ var ErrUnchanged = errors.New("mergestate: unchanged")
 
 func update(b Bucket, p PullRequest, create bool, change func(*Record) error) (Record, bool, error) {
 	key := Key(p)
+	read := b.Get
 	for range updateAttempts {
-		value, revision, err := b.Get(key)
+		value, revision, err := read(key)
+		read = b.GetFromLeader
 		var r Record
 		switch {
 		case errors.Is(err, nats.ErrKeyNotFound):
@@ -69,8 +75,20 @@ func update(b Bucket, p PullRequest, create bool, change func(*Record) error) (R
 }
 
 func records(ctx context.Context, b Bucket, filter string, log *slog.Logger) ([]Record, error) {
-	var out []Record
-	err := b.Scan(ctx, filter, func(key string, value []byte) error {
+	recs, _, err := stored(ctx, b, filter, log)
+	return recs, err
+}
+
+func stored(ctx context.Context, b Bucket, filter string, log *slog.Logger) (recs []Record, notes []pushNote, err error) {
+	err = b.Scan(ctx, filter, func(key string, value []byte) error {
+		if isPushKey(key) {
+			kept, err := decodePushes(key, value)
+			if err != nil {
+				log.Warn("merge state left out push notes it cannot read", slog.String("key", key), slog.String("error", err.Error()))
+			}
+			notes = append(notes, kept...)
+			return nil
+		}
 		if !IsKey(key) {
 			return nil
 		}
@@ -79,10 +97,10 @@ func records(ctx context.Context, b Bucket, filter string, log *slog.Logger) ([]
 			log.Warn("merge state left out a record it cannot read", slog.String("key", key), slog.String("error", err.Error()))
 			return nil
 		}
-		out = append(out, r)
+		recs = append(recs, r)
 		return nil
 	})
-	return out, err
+	return recs, notes, err
 }
 
 type KV struct {
@@ -95,6 +113,15 @@ const scanIdle = 5 * time.Second
 
 func (k KV) Get(key string) ([]byte, uint64, error) {
 	entry, err := k.KV.Get(key)
+	eventline.APIError("KV.Get", "DIRECT.GET", err)
+	return valueOf(entry, err)
+}
+
+func (k KV) GetFromLeader(key string) ([]byte, uint64, error) {
+	return valueOf(k.KV.GetFromLeader(context.Background(), key))
+}
+
+func valueOf(entry nats.KeyValueEntry, err error) ([]byte, uint64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
@@ -108,9 +135,11 @@ func (k KV) Update(key string, value []byte, last uint64) (uint64, error) {
 }
 
 func (k KV) Delete(key string, revision uint64) error {
-	return k.JS.PurgeStream("KV_"+k.KV.Bucket(), &nats.StreamPurgeRequest{
+	err := k.JS.PurgeStream("KV_"+k.KV.Bucket(), &nats.StreamPurgeRequest{
 		Subject: "$KV." + k.KV.Bucket() + "." + key, Sequence: revision + 1,
 	})
+	eventline.APIError("KV.Delete", "STREAM.PURGE", err)
+	return err
 }
 
 func (k KV) Scan(ctx context.Context, filter string, visit func(string, []byte) error) error {

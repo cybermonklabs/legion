@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package mergewindow_test
 
 import (
@@ -30,14 +32,15 @@ func TestAPassSendsItsDeadlineAndAsksAgainWhatTheWorkerDidNotAnswer(t *testing.T
 	t.Parallel()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
+	h.Evaluator.FactWait = -1
 	heads := map[int]string{}
 	var prs []mergewindow.PullRequest
 	for n := 1; n <= 4; n++ {
 		heads[n] = fmt.Sprintf("%040x", n)
 		prs = append(prs, pull(n, issueAt("ACME", n), atHead(heads[n])))
 	}
-	s := window(prs...)
-	s.Repo, s.BaseSHA = mergewindowtest.Repo, strings.Repeat("b", 40)
+	s := windowAt(strings.Repeat("b", 40), prs...)
+	s.Repo = mergewindowtest.Repo
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
 	needed := mergewindow.Needed(s)
 	late := needed[len(needed)-1]
@@ -115,8 +118,8 @@ func checkPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 	for n := 1; n <= 30; n++ {
 		prs = append(prs, pull(n, issueAt("ACME", n), atHead(fmt.Sprintf("%040x", n))))
 	}
-	s := window(prs...)
-	s.Repo, s.BaseSHA = mergewindowtest.Repo, strings.Repeat("b", 40)
+	s := windowAt(strings.Repeat("b", 40), prs...)
+	s.Repo = mergewindowtest.Repo
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
 	if n := len(mergewindow.Needed(s)); n <= 5*64 {
 		t.Fatalf("a pass asks %d questions, want more than five requests' worth", n)
@@ -179,8 +182,8 @@ func checkChurnQuestionCount(t *testing.T) {
 			prs = append(prs, pull(n, issueAt("ACME", 100+n), atHead(head), changesRequested))
 		}
 	}
-	s := window(prs...)
-	s.Repo, s.BaseSHA, s.Bot = mergewindowtest.Repo, strings.Repeat("b", 40), bot
+	s := windowAt(strings.Repeat("b", 40), prs...)
+	s.Repo, s.Bot = mergewindowtest.Repo, bot
 	// Everyone asks about each other in-flight head. Lower-ranked subjects ask about all the
 	// ranked holders, and each pair of ranked holders contributes one more question.
 	const want = inFlight*(open-1) + (top-holders)*holders + holders*(holders-1)/2
@@ -401,8 +404,8 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 	var base string
 	var active []mergewindow.PullRequest
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) {
-		s := window(active...)
-		s.Repo, s.BaseSHA, s.Bot = mergewindowtest.Repo, base, bot
+		s := windowAt(base, active...)
+		s.Repo, s.Bot = mergewindowtest.Repo, bot
 		return s, nil
 	}
 	var evaluation mergewindow.Evaluation
@@ -656,8 +659,8 @@ func TestARequestAtTheOlderBaseThatArrivesLateIsAnsweredAndMovesNoBase(t *testin
 		heads = append(heads, h.Commit(older, fmt.Sprintf("head %d", n), files))
 		prs = append(prs, pull(n, issueAt("ACME", n), atHead(heads[i])))
 	}
-	s := window(prs...)
-	s.Repo, s.BaseSHA = mergewindowtest.Repo, older
+	s := windowAt(older, prs...)
+	s.Repo = mergewindowtest.Repo
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
 
 	worker := conflicts.NewHandler(t.TempDir(), h.Origin.URL(), 4)
@@ -753,4 +756,13 @@ type pausedWork struct {
 	startFetch chan struct{} // if set, later requests wait here before starting the held fetch
 	paused     chan struct{}
 	release    chan struct{}
+}
+
+func TestNoGitHubObservationAtTheMovedBaseLeavesTheSubjectNotJudged(t *testing.T) {
+	t.Parallel()
+	s := windowAt("base 1", pull(1, issueAt("ACME", 1)))
+	s.BaseSHA = "base 2"
+	requireKind(t, evaluate(s).Heads, 1, mergewindow.NotJudged, "Not judged: #1 waits for its GitHub facts at its current head and base")
+	s.PullRequests[0].GitHubReadiness = nil
+	requireKind(t, evaluate(s).Heads, 1, mergewindow.NotJudged, "Not judged: #1 waits for its GitHub facts at its current head and base")
 }

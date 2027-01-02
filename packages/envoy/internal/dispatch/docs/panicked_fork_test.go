@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -63,7 +65,7 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 					return fmt.Errorf("MarkQuote: %w", err)
 				}
 				write := mode.requireForkedAs(t, ctx, artifactID)
-				if write.tree == nil {
+				if !write.renderingStored {
 					t.Fatal("the suggestion left the write no rendering")
 				}
 
@@ -80,8 +82,8 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 				if panicErr == nil || !strings.Contains(panicErr.Error(), "document mutation panicked") {
 					t.Fatalf("the panicking write answered %v, want the panic", panicErr)
 				}
-				if write.fork != nil || write.tree != nil {
-					t.Errorf("after the panic the write holds a fork = %t and a rendering = %t, want neither", write.fork != nil, write.tree != nil)
+				if write.fork != nil || write.rendered != nil {
+					t.Errorf("after the panic the write holds a fork = %t and a rendering = %t, want neither", write.fork != nil, write.rendered != nil)
 				}
 
 				base := readForkReads(service)
@@ -102,8 +104,8 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 					t.Errorf("SuggestionKind after the panic = %q, %v; want replace", kind, err)
 				}
 				requireForkReads(t, "SuggestionKind after the panic", readForkReads(service).minus(base), forkReads{read: 1})
-				if block, err := service.BlockForQuote(ctx, artifactID, marker); !errors.Is(err, pmdoc.ErrTargetNotFound) {
-					t.Errorf("BlockForQuote(%q) after the panic = %q, %v; want pmdoc.ErrTargetNotFound", marker, block, err)
+				if block, err := quoteBlock(ctx, service, artifactID, marker); !errors.Is(err, pmdoc.ErrTargetNotFound) {
+					t.Errorf("the block of %q after the panic = %q, %v; want pmdoc.ErrTargetNotFound", marker, block, err)
 				}
 				base = readForkReads(service)
 				if err := snapshot(ctx); err != nil {

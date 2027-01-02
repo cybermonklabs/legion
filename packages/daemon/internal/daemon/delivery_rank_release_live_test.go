@@ -16,8 +16,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/fixtureenv"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -165,7 +167,11 @@ func (p *deliveryRankProof) releaseRead(mode string) {
 		b.line()
 		b.legionSetting(b.stateProxy(&atomic.Bool{}, &atomic.Int64{}))
 		b.stored("current reader block", func(block rankStoredBlock) bool {
-			return block.ObservedAt != nil && block.Admission != nil && rankDecode(p, block.Admission.Rank).ReadAt != nil
+			if block.ObservedAt == nil || block.Admission == nil {
+				return false
+			}
+			rank := rankDecode(p, block.Admission.Rank)
+			return rank.Setting == record.BoardRankAlone && rank.Unread == nil
 		})
 		return b
 	}

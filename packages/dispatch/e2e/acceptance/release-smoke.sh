@@ -17,8 +17,12 @@ usage: release-smoke.sh <tag> <row>... [--earlier <build directory> [--no-earlie
 
   <tag>              a legion-envoy-vX.Y.Z tag of this checkout.
   <row>              <spec>[:<grep>], a spec file from packages/dispatch and a Playwright --grep.
+                     The spec calls no test hook, its seed included: a release's production build
+                     answers 410 there, and an older release 404.
   --earlier          a build directory of an earlier release (envoy-dispatch, web/, COMMIT), run
-                     as Dispatch B of the two-process harness.
+                     as Dispatch B of the two-process harness, which builds the bus of the two
+                     servers with Go, or takes the one in DISPATCH_E2E_BROKER_BIN_DIR, or the
+                     running one that DISPATCH_E2E_NATS_URLS names.
   --no-earlier-page  a negative control: Dispatch B serves Dispatch A's page.
   --serve-digest     a negative control: the stack runs the image of this digest.
 
@@ -206,7 +210,9 @@ if [[ -n $earlier ]]; then
     $(<"$earlier/COMMIT") =~ ^[0-9a-f]{40}$ ]] ||
     refuse "--earlier $earlier holds no build: an executable envoy-dispatch, web/index.html and a COMMIT"
 fi
-for command in git crane jq curl sha256sum cmp tar bun bunx; do
+needed=(git crane jq curl sha256sum cmp tar bun bunx)
+[[ -z $earlier || -n ${DISPATCH_E2E_BROKER_BIN_DIR:-}${DISPATCH_E2E_NATS_URLS:-} ]] || needed+=(go)
+for command in "${needed[@]}"; do
   command -v "$command" >/dev/null || refuse "the command $command is needed"
 done
 
@@ -250,14 +256,14 @@ elif ! EXTRACT_TOOL=crane bash "$root/packages/envoy/scripts/extract-envoy-image
   stopped="the files of $image@${serve_digest:-$digest_wanted} could not be copied"
 else
   stack=(DISPATCH_E2E_SERVER_BIN="$work/image/envoy-dispatch" DISPATCH_E2E_WEB_DIST="$work/image/web"
-    DISPATCH_E2E_REAL_BROKER=0)
+    DISPATCH_E2E_REAL_BROKER=0 DISPATCH_E2E_EMBEDDER=1 DISPATCH_E2E_NO_TEST_HOOKS=1)
   if [[ -n $earlier ]]; then
-    stack+=(DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_EMBEDDER=1 DISPATCH_E2E_BINARY_B="$earlier/envoy-dispatch")
+    stack+=(DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_BINARY_B="$earlier/envoy-dispatch")
     ((no_earlier_page)) || stack+=(DISPATCH_E2E_WEB_DIST_B="$earlier/web")
   fi
   (cd "$dispatch_dir" &&
     env -u PLAYWRIGHT_BASE_URL -u DISPATCH_E2E_REUSE_SERVERS -u DISPATCH_E2E_PROCESSES \
-      -u DISPATCH_E2E_EMBEDDER -u DISPATCH_E2E_BINARY_B -u DISPATCH_E2E_WEB_DIST_B "${stack[@]}" \
+      -u DISPATCH_E2E_SIGNIN -u DISPATCH_E2E_IDENTITY -u DISPATCH_E2E_BINARY_B -u DISPATCH_E2E_WEB_DIST_B "${stack[@]}" \
       bash e2e/acceptance/with-harness.sh bash "$self" --in-stack "$work") >&2
   [[ -s $work/a.json ]] || stopped="the stack did not come up, or ended before its readings"
 fi

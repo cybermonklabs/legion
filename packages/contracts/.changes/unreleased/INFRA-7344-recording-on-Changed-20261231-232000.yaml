@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The `/api/v1` Dispatch OpenAPI document (`schemas/dispatch-openapi`) says of
+  `GET /api/v1/agents/{session_id}/answers` that a write records the session as a recipient at its
+  commit, unless the server runs with `DISPATCH_RECIPIENTS_AT_COMMIT=off`.
+time: 2026-12-31T23:20:00Z
+custom:
+  Issue: INFRA-7344

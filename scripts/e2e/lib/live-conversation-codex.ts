@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { appendFile, readdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import { wholeNumber } from "./dispatch-log-line";
+import { wholeRequestLine } from "./dispatch-request-line";
 import type { ConversationPage, Row, StoredSend, Wire } from "./live-conversation-browser";
 import {
   type Check,
@@ -224,13 +226,13 @@ async function sendEnvoy(step: CodexStep, message: string): Promise<string> {
 export async function sendPerson(step: CodexStep, body: string): Promise<StoredSend> {
   const stored = await post(
     step.rig.url,
-    `/api/v1/agents/${encodeURIComponent(step.codex.id)}/messages`,
+    `/api/v2/agents/${encodeURIComponent(step.codex.id)}/comments`,
     { body, delivery: "steer" },
     step.signal,
     { "X-Dispatch-User": step.rig.person }
   );
   if (typeof stored.id !== "string" || stored.body !== body) {
-    throw new Error("Dispatch did not store the person's exact message to the Codex session");
+    throw new Error("Dispatch did not store the person's exact post to the Codex session");
   }
   return { body, id: stored.id };
 }
@@ -886,11 +888,13 @@ export function oldPluginRefusals(
   if (!referenceRun || !historyProbeExcused(page)) return refused;
   let excused = page.historyProbeResponses.filter(({ status }) => status === 409).length;
   const session = encodeURIComponent(page.session);
+  const histories = [1, 2].map((version) => `/api/v${version}/agents/${session}/stream/history`);
   return refused.filter((line) => {
+    const request = wholeRequestLine(line);
     const probe =
-      [1, 2].some((version) =>
-        line.includes(` path=/api/v${version}/agents/${session}/stream/history `)
-      ) && /\bstatus=409\b/.test(line);
+      typeof request?.path === "string" &&
+      histories.includes(request.path) &&
+      wholeNumber(request.status) === 409;
     if (!probe || excused === 0) return true;
     excused--;
     return false;

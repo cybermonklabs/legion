@@ -1,9 +1,9 @@
-import { AGENT_STREAM_WATCH_TTL_MS } from "@legion/contracts/agent-stream";
+import { AGENT_STREAM_WATCH_TTL_MS } from "@legion/contracts/agent-stream-constants";
 import { isSessionId } from "@legion/contracts/dispatch-text-rules";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
-import { type DraftKind, draftStore } from "../inbox/draft-store";
+import { type DraftKind, draftStore } from "../writes/draft-store";
 import { pageStorage, readEntry, shape } from "../writes/tab-storage";
 import { DEFAULT_PANE_SHARE } from "./workspace-width";
 
@@ -48,6 +48,7 @@ export interface AttachmentTarget {
 
 interface Entry {
   awake: boolean;
+  hadActivity: boolean;
   place: LivePlace | null;
 }
 
@@ -407,6 +408,15 @@ export class LiveViews {
     this.#notify();
   }
 
+  hadActivity(sessionId: string): boolean {
+    return this.#entries.get(sessionId)?.hadActivity ?? false;
+  }
+
+  rememberActivity(sessionId: string): void {
+    const entry = this.#entries.get(sessionId);
+    if (entry !== undefined) entry.hadActivity = true;
+  }
+
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => {
@@ -417,7 +427,7 @@ export class LiveViews {
   #entry(sessionId: string): Entry {
     let entry = this.#entries.get(sessionId);
     if (entry === undefined) {
-      entry = { awake: false, place: null };
+      entry = { awake: false, hadActivity: false, place: null };
       this.#entries.set(sessionId, entry);
     }
     return entry;

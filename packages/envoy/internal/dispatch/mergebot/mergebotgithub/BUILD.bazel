@@ -8,6 +8,7 @@ go_library(
         "flaky_record.go",
         "flaky_record_decode.go",
         "land_writes.go",
+        "main_failure_owner.go",
         "open_pull_requests.go",
         "own_ci.go",
         "reads.go",
@@ -38,6 +39,7 @@ go_test(
     srcs = [
         "attempts_test.go",
         "audit_reads_test.go",
+        "bazel_bep_test.go",
         "broker_grants_test.go",
         "completed_attempts_test.go",
         "flaky_record_test.go",
@@ -62,7 +64,7 @@ go_test(
     data = glob(["testdata/**"]),
     # TestLandCheckWritesUseTheSharedWindowReservation's rows run on the Postgres server its
     # services start (DISPATCH_TEST_DATABASE_URL).
-    services = ["postgres"],
+    services = ["postgres_dispatch"],
     deps = [
         ":mergebotgithub",
         "//packages/envoy/githubrate",

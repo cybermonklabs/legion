@@ -112,7 +112,7 @@ if [ -z "$dispatch_bin" ]; then
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"
 fi
-go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
 pass
 
@@ -121,12 +121,7 @@ empty_public_schema "$database_url" || fail "could not empty the database's publ
 pass
 
 begin nats
-start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$work/nats-store"
-await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
-  grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$work/logs/nats.log"
-nats_address=$(report_address "$work/logs/nats.log" 'Listening for client connections on ') ||
-  fail "natsd logged no client address; see $work/logs/nats.log"
-nats_url=nats://$nats_address
+start_event_bus "$work/bin/natsd" "$work/nats-store"
 note "JetStream on $nats_url"
 pass
 
@@ -169,6 +164,7 @@ start_with_settings dispatch \
   DISPATCH_SERVER_URL="$dispatch_url" \
   DISPATCH_WEB_DIST="$work/web-dist" \
   ENVOY_URL="http://127.0.0.1:$envoy_port" \
+  ENVOY_MACHINE_ID=dispatch-local \
   NATS_URLS="$nats_url" \
   -- "$dispatch_bin"
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \

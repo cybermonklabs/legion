@@ -1,0 +1,5 @@
+kind: Fixed
+body: Dispatch checks the currently selected document before accepting a plan amendment that cancels its last task.
+time: 2026-12-30T13:12:10.66713719Z
+custom:
+    Issue: INFRA-3570

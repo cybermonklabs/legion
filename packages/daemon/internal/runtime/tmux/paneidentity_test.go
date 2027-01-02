@@ -172,6 +172,16 @@ func readPaneKey(t *testing.T, dir string) *ecdsa.PrivateKey {
 	return key
 }
 
+func TestAPanesBrokerIsRefusedAtASpellingOfLocalhostThatGoSendsToAProxy(t *testing.T) {
+	t.Parallel()
+	for address, refused := range map[string]bool{"http://LOCALHOST:8443": true, "http://localhost:8443": false, "http://broker.example.test": false} {
+		_, err := newPaneBroker([]string{cipherclient.BrokerURLVar + "=" + address}, nil)
+		if (err != nil) != refused || (refused && !strings.Contains(err.Error(), "HTTP_PROXY")) {
+			t.Errorf("newPaneBroker for a broker at %s = %v, want a refusal: %t", address, err, refused)
+		}
+	}
+}
+
 func TestABrokerPaneRegistersItsOwnKeyAndSessionBeforeItOpens(t *testing.T) {
 	t.Parallel()
 	b, url := newPaneBrokerLog(t)
@@ -500,6 +510,36 @@ func TestABrokerPaneWhoseRegistrationIsRefusedDoesNotOpen(t *testing.T) {
 	}
 	if slices.Contains(b.order(), "tmux new-window") || slices.Contains(b.order(), "tmux split-window") {
 		t.Errorf("the tmux server was asked %q, want no pane opened for a launch whose registration was refused", b.order())
+	}
+}
+
+func TestBrokerPaneFileSetupFailureStartsNoProcess(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, filename, operation string
+	}{
+		{name: "agent key", filename: cipherclient.RoleKeyFile, operation: "write the pane's agent-secrets key"},
+		{name: "registration record", filename: paneRegistrationFile, operation: "write the record of the pane's registration"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, url := newPaneBrokerLog(t)
+			f, _ := brokerPaneRuntime(t, b, url, nil)
+			spec := f.spec(t, claim.RoleTester)
+			if err := os.MkdirAll(filepath.Join(runtime.AgentSecretsDir(f.stateDir, spec.Claim), tc.filename), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			_, err := f.Spawn(t.Context(), spec)
+			if err == nil || !strings.Contains(err.Error(), tc.operation) {
+				t.Fatalf("Spawn error = %v, want a failure during %s", err, tc.operation)
+			}
+			if len(b.received("register")) != 0 || opened(f.argvs) ||
+				slices.Contains(b.order(), "tmux new-session") {
+				t.Fatalf("setup sent a registration or made a pane: %q", b.order())
+			}
+			if !errors.Is(err, runtime.ErrNoProcessStarted) {
+				t.Errorf("Spawn error = %v, want it to match ErrNoProcessStarted", err)
+			}
+		})
 	}
 }
 

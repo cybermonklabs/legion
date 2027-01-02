@@ -10,7 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
 
@@ -33,7 +33,7 @@ func assertKeywordFillCaughtUp(t *testing.T, run *seedRun) {
 	if _, err := database.Pool.Exec(ctx, `delete from search_text_versions; delete from search_text_versions_fill`); err != nil {
 		t.Fatalf("empty the keyword table and its cursor: %v", err)
 	}
-	if err := textversions.FillToHorizonUnpaced(ctx, database, events.NewHorizon(database.Pool), run.form); err != nil {
+	if err := filltest.ToHorizon(ctx, database, events.NewHorizon(database.Pool), run.form.Form); err != nil {
 		t.Fatalf("the keyword fill refused the seeded log: %v", err)
 	}
 	if cursor := textversionstest.Cursor(t, database); cursor != newest {

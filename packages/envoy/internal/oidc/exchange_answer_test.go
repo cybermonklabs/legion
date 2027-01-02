@@ -6,12 +6,16 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestCodeFlowExchangeReadsOnlyAnOutageAsTheIssuerUnavailable(t *testing.T) {
@@ -52,6 +56,63 @@ func TestCodeFlowExchangeReadsOnlyAnOutageAsTheIssuerUnavailable(t *testing.T) {
 				t.Fatalf("OnlineExchange against a token endpoint answering %s: err = %v, want an error matching ErrIssuerUnavailable: %t", c.name, err, c.unavailable)
 			}
 		})
+	}
+}
+
+func TestCodeFlowPrintsNoCredentialOfARefusal(t *testing.T) {
+	const (
+		user     = "demouser7q"
+		password = "demopass9z-not-a-secret"
+		token    = "demotoken4k-not-a-secret"
+		leaky    = "no answer from https://" + user + ":" + password + "@directory.example.test/people?access_token=" + token
+		ordinary = "no entry lists ops@example.test, so ask the fleet's owner"
+		withheld = " (description not printed: it may hold a credential)"
+	)
+	for _, c := range []struct {
+		name   string
+		status int
+		answer map[string]string
+		want   string
+	}{
+		{"a refusal", http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": leaky}, `oauth2: "invalid_grant"` + withheld},
+		{"a refusal of the provider's own code", http.StatusBadRequest, map[string]string{"error": "redirect_uri_mismatch", "error_description": leaky}, `oauth2: "redirect_uri_mismatch"` + withheld},
+		{"an outage", http.StatusServiceUnavailable, map[string]string{"error": "temporarily_unavailable", "error_description": leaky}, `oauth2: "temporarily_unavailable"` + withheld},
+		{"a refusal with an error_uri", http.StatusUnauthorized, map[string]string{"error": "invalid_client", "error_description": leaky, "error_uri": "https://docs.example.test/?key=" + token}, "the server answered HTTP 401 invalid_client"},
+		{"a refusal naming no OAuth error", http.StatusBadRequest, map[string]string{"error_description": leaky}, "the server answered HTTP 400"},
+		{"an ordinary refusal", http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": ordinary}, `oauth2: "invalid_grant" "` + ordinary + `"`},
+	} {
+		for call, answered := range map[string]func(flow *CodeFlow) error{
+			"Exchange": func(flow *CodeFlow) error {
+				_, err := flow.Exchange(context.Background(), flowRedirect, "a-code", "a-nonce")
+				return err
+			},
+			"OnlineExchange": func(flow *CodeFlow) error {
+				_, err := flow.OnlineExchange(context.Background(), flowRedirect, "a-code", onlineSignIn("a-nonce"))
+				return err
+			},
+			"Refresh": func(flow *CodeFlow) error {
+				_, err := flow.Refresh(context.Background(), "a-refresh-token")
+				return err
+			},
+		} {
+			t.Run(call+", "+c.name, func(t *testing.T) {
+				issuer, flow := newCodeFlowForDomain(t, flowDomain)
+				issuer.RefuseToken(c.status, c.answer)
+				err := answered(flow)
+				if err == nil || !strings.HasSuffix(err.Error(), ": "+c.want) {
+					t.Errorf("%s = %v, want an error that ends with %q", call, err, c.want)
+				}
+				for _, secret := range []string{user, password, token} {
+					if err != nil && strings.Contains(err.Error(), secret) {
+						t.Errorf("%s = %v, which holds %q", call, err, secret)
+					}
+				}
+				var answer *oauth2.RetrieveError
+				if !errors.As(err, &answer) || answer.Response.StatusCode != c.status || answer.ErrorCode != c.answer["error"] {
+					t.Errorf("%s = %v, which does not hold the issuer's answer; a caller must still read its status and code", call, err)
+				}
+			})
+		}
 	}
 }
 
@@ -111,7 +172,7 @@ func TestCodeFlowExchangeReadsACallerWhoLeavesMidBodyAsGone(t *testing.T) {
 			client := *flow.http
 			client.Timeout = 30 * time.Second
 			base := client.Transport
-			client.Transport = bodyHoldRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+			client.Transport = roundtrip.Func(func(request *http.Request) (*http.Response, error) {
 				response, err := base.RoundTrip(request)
 				if err == nil {
 					headers <- struct{}{}

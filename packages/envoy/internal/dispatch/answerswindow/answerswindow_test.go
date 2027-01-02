@@ -83,8 +83,12 @@ func TestTheWindowReadsADeliveryOnEitherFormOnceForItsSession(t *testing.T) {
 	batch := &pgx.Batch{}
 	for _, delivery := range deliveries {
 		batch.Queue(`
-			insert into events (seq, type, actor, payload, notify, created_at, published_at, published_destinations)
-			values (0, 'comment.created', '{"kind":"user","id":"alice"}', '{}', false, $1, $1, $2)
+			with written as (
+				insert into events (seq, type, actor, payload, notify, created_at)
+				values (0, 'comment.created', '{"kind":"user","id":"alice"}', '{}', false, $1)
+				returning id, created_at
+			)
+			insert into event_delivery_state (id, published_at, published_destinations) select id, created_at, $2::text[] from written
 		`, delivery.at, delivery.destinations)
 	}
 	if err := database.Pool.SendBatch(ctx, batch).Close(); err != nil {
@@ -92,7 +96,7 @@ func TestTheWindowReadsADeliveryOnEitherFormOnceForItsSession(t *testing.T) {
 	}
 	since := newest.Add(-answerswindow.Length)
 
-	rows, err := database.Pool.Query(ctx, answerswindow.SessionsQuery, since)
+	rows, err := database.Pool.Query(ctx, answerswindow.SessionsQuery("event_delivery"), since)
 	if err != nil {
 		t.Fatalf("count each session's deliveries: %v", err)
 	}
@@ -104,11 +108,10 @@ func TestTheWindowReadsADeliveryOnEitherFormOnceForItsSession(t *testing.T) {
 		t.Fatalf("count each session's deliveries: %v", err)
 	}
 	wantCounted := []answerswindow.Subject{
-		{Session: "AN." + other, InWindow: 1, BeforeWindow: 0},
 		{Session: "digit-session", InWindow: 1, BeforeWindow: 0},
 		{Session: "eq=session", InWindow: 1, BeforeWindow: 0},
 		{Session: "five-session", InWindow: 1, BeforeWindow: 0},
-		{Session: other, InWindow: 2, BeforeWindow: 0},
+		{Session: other, InWindow: 3, BeforeWindow: 0},
 		{Session: reader, InWindow: 4, BeforeWindow: 1},
 		{Session: subagent, InWindow: 1, BeforeWindow: 0},
 		{Session: "ten-session", InWindow: 1, BeforeWindow: 0},
@@ -121,8 +124,23 @@ func TestTheWindowReadsADeliveryOnEitherFormOnceForItsSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the window: %v", err)
 	}
-	want := answerswindow.Subjects{Since: since.UTC(), Old: wantCounted[5], Most: wantCounted[4], Fewest: wantCounted[0]}
+	want := answerswindow.Subjects{Since: since.UTC(), Old: wantCounted[4], Most: wantCounted[3], Fewest: wantCounted[0]}
 	if !reflect.DeepEqual(subjects, want) {
 		t.Errorf("Read answers %+v, want %+v", subjects, want)
+	}
+
+	// A schema without the view keeps a delivery in the columns of events alone.
+	if _, err := database.Pool.Exec(ctx, `
+		alter table events add column published_at timestamptz, add column published_destinations text[] not null default '{}';
+		update events e set published_at = s.published_at, published_destinations = s.published_destinations
+		from event_delivery_state s where s.id = e.id
+	`); err != nil {
+		t.Fatalf("put the deliveries in the columns of events: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `drop view public.event_delivery`); err != nil {
+		t.Fatalf("take the window back to a schema with no view event_delivery: %v", err)
+	}
+	if subjects, err := answerswindow.Read(ctx, database.Pool); err != nil || !reflect.DeepEqual(subjects, want) {
+		t.Errorf("Read answers %+v (%v) over the columns of events, want %+v", subjects, err, want)
 	}
 }

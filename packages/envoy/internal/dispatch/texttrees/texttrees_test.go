@@ -35,7 +35,7 @@ func TestAStoredTreeIsReadBackInAnArrayAsLongAsItsAllocation(t *testing.T) {
 	const frame = `{"type":"doc","text":""}`
 	tree := json.RawMessage(`{"type":"doc","text":"` + strings.Repeat("a", 1000-len(frame)) + `"}`)
 	key := keyOf("A text whose tree this test stores itself.", pmdoc.DisplayLatest)
-	if err := table.StoreModeTrees(ctx, []texttrees.ModeTree{{Key: key, Tree: tree}}); err != nil {
+	if err := table.StoreModeTrees(ctx, []texttrees.ModeTree{{Key: key, Schema: pmdoc.ServedSchema(), Tree: tree}}); err != nil {
 		t.Fatalf("store the tree: %v", err)
 	}
 	stored, err := table.ReadKeys(ctx, []texttrees.Key{key})
@@ -71,7 +71,7 @@ func TestAStoredTreeIsReadBackAsTheTreeTheTextIsShownAs(t *testing.T) {
 		t.Fatalf("the read answered %d rows, want the two stored", len(stored))
 	}
 	for _, text := range []string{body, question} {
-		want := pmdoc.DisplayJSON(text, pmdoc.DisplayLatest)
+		want := pmdoc.DisplayJSONWithout(text, pmdoc.DisplayLatest, nil)
 		if got := stored[keyOf(text, pmdoc.DisplayLatest)]; !bytes.Equal(got, want) {
 			t.Errorf("the stored tree of %q is\n\t%s\nwant\n\t%s", text, got, want)
 		}
@@ -93,7 +93,7 @@ func TestStoringATextAgainKeepsTheRowItHas(t *testing.T) {
 	if err := table.Store(ctx, pmdoc.DisplayLatest, body); err != nil {
 		t.Fatalf("store the text: %v", err)
 	}
-	sum := pmdoc.TextSum(body)
+	sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(body))
 	var created string
 	if err := database.Pool.QueryRow(ctx,
 		`select created_at::text from text_trees where sum = $1`, sum[:]).Scan(&created); err != nil {
@@ -130,7 +130,7 @@ func TestTheTwoModesOfOneTextAreTwoRows(t *testing.T) {
 	if err := table.Store(ctx, pmdoc.DisplayVersion, text); err != nil {
 		t.Fatalf("store the version reading: %v", err)
 	}
-	sum := pmdoc.TextSum(text)
+	sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(text))
 	var rows int
 	if err := database.Pool.QueryRow(ctx,
 		`select count(*) from text_trees where sum = $1`, sum[:]).Scan(&rows); err != nil {
@@ -144,80 +144,10 @@ func TestTheTwoModesOfOneTextAreTwoRows(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read mode %d: %v", mode, err)
 		}
-		want := pmdoc.DisplayJSON(text, mode)
+		want := pmdoc.DisplayJSONWithout(text, mode, nil)
 		if got := stored[keyOf(text, mode)]; !bytes.Equal(got, want) {
 			t.Errorf("mode %d answered\n\t%s\nwant\n\t%s", mode, got, want)
 		}
-	}
-}
-
-func TestATreeStoredAtOneVersionIsNotReadAtAnother(t *testing.T) {
-	ctx := context.Background()
-	table := texttrees.New(storetest.Open(t).Pool)
-	const text = "A tree the version before this one stored."
-	if err := table.Store(ctx, pmdoc.DisplayLatest, text); err != nil {
-		t.Fatalf("store at this version: %v", err)
-	}
-	restore := pmdoc.SetDisplayTreeVersionForTest(pmdoc.DisplayTreeVersion + 1)
-	defer restore()
-	stored, err := table.ReadKeys(ctx, []texttrees.Key{keyOf(text, pmdoc.DisplayLatest)})
-	if err != nil {
-		t.Fatalf("read at the next version: %v", err)
-	}
-	if len(stored) != 0 {
-		t.Fatalf("the read at version %d answered the tree stored at %d",
-			pmdoc.DisplayTreeVersionNow(), pmdoc.DisplayTreeVersion)
-	}
-	if err := table.Store(ctx, pmdoc.DisplayLatest, text); err != nil {
-		t.Fatalf("store at the next version: %v", err)
-	}
-	if stored, err = table.ReadKeys(ctx, []texttrees.Key{keyOf(text, pmdoc.DisplayLatest)}); err != nil {
-		t.Fatalf("read the next version's row: %v", err)
-	}
-	if len(stored) != 1 {
-		t.Errorf("the read at version %d answered %d rows, want its own", pmdoc.DisplayTreeVersionNow(), len(stored))
-	}
-	restore()
-	if stored, err = table.ReadKeys(ctx, []texttrees.Key{keyOf(text, pmdoc.DisplayLatest)}); err != nil {
-		t.Fatalf("read this version's row again: %v", err)
-	}
-	if len(stored) != 1 {
-		t.Errorf("the row stored at version %d is gone after the next version stored its own", pmdoc.DisplayTreeVersion)
-	}
-}
-
-func TestATreeStoredBeforeALinkAddressEndedAtItsParenthesisIsReadAgain(t *testing.T) {
-	ctx := context.Background()
-	table := texttrees.New(storetest.Open(t).Pool)
-	const text = `Mail \[w](dispatch://ACME-1)me@example.com now.`
-	key := keyOf(text, pmdoc.DisplayLatest)
-	old := json.RawMessage(`{"type":"doc","content":[{"type":"paragraph","content":[` +
-		`{"type":"text","text":"Mail [w](dispatch://ACME-1)me@example.com now."}]}]}`)
-	restore := pmdoc.SetDisplayTreeVersionForTest(4)
-	err := table.StoreModeTrees(ctx, []texttrees.ModeTree{{Key: key, Tree: old}})
-	restore()
-	if err != nil {
-		t.Fatalf("store the tree version 4 read: %v", err)
-	}
-	stored, err := table.ReadKeys(ctx, []texttrees.Key{key})
-	if err != nil {
-		t.Fatalf("read at version %d: %v", pmdoc.DisplayTreeVersion, err)
-	}
-	if len(stored) != 0 {
-		t.Fatalf("the read at version %d answered the tree stored at version 4: %s", pmdoc.DisplayTreeVersion, stored[key])
-	}
-	reading := pmdoc.DisplayJSON(text, pmdoc.DisplayLatest)
-	if !bytes.Contains(reading, []byte(`"href":"mailto:me@example.com"`)) {
-		t.Fatalf("this build reads %q as\n\t%s\nwhich links no email", text, reading)
-	}
-	if err := table.Store(ctx, pmdoc.DisplayLatest, text); err != nil {
-		t.Fatalf("store at version %d: %v", pmdoc.DisplayTreeVersion, err)
-	}
-	if stored, err = table.ReadKeys(ctx, []texttrees.Key{key}); err != nil {
-		t.Fatalf("read this version's row: %v", err)
-	}
-	if got := stored[key]; !bytes.Equal(got, reading) {
-		t.Errorf("the tree stored at version %d is\n\t%s\nwant\n\t%s", pmdoc.DisplayTreeVersion, got, reading)
 	}
 }
 
@@ -286,7 +216,7 @@ func TestStoreModesAndReadKeysSpanModesInOneRoundTrip(t *testing.T) {
 		{asked[1], bodyText},
 		{asked[2], shared},
 	} {
-		want := pmdoc.DisplayJSON(check.text, check.key.Mode)
+		want := pmdoc.DisplayJSONWithout(check.text, check.key.Mode, nil)
 		if string(got[check.key]) != string(want) {
 			t.Errorf("ReadKeys[%+v] = %s, want %s", check.key, got[check.key], want)
 		}
@@ -304,7 +234,7 @@ func TestOverlappingStoresInOppositeOrdersBothLand(t *testing.T) {
 		trees := make([]texttrees.ModeTree, size)
 		for index := range trees {
 			text := fmt.Sprintf("Round %d, text %d: the *store* lands.", round, index)
-			trees[index] = texttrees.ModeTree{Key: keyOf(text, pmdoc.DisplayLatest), Tree: pmdoc.DisplayTreeToStore(text, pmdoc.DisplayLatest)}
+			trees[index] = texttrees.ModeTree{Key: keyOf(text, pmdoc.DisplayLatest), Schema: pmdoc.ServedSchema(), Tree: pmdoc.DisplayJSONUnder(pmdoc.ServedSchema(), pmdoc.TextSum(text), text, pmdoc.DisplayLatest)}
 		}
 		reversed := slices.Clone(trees)
 		slices.Reverse(reversed)
@@ -336,7 +266,7 @@ func TestOverlappingStoresInOppositeOrdersBothLand(t *testing.T) {
 
 func partitionOf(t *testing.T, database *store.Store, text string, mode pmdoc.DisplayMode, version int) (string, bool) {
 	t.Helper()
-	sum := pmdoc.TextSum(text)
+	sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(text))
 	var table string
 	err := database.Pool.QueryRow(context.Background(), `select tableoid::regclass::text from text_trees
 		where sum = $1 and mode = $2 and version = $3`, sum[:], int16(mode), version).Scan(&table)
@@ -387,7 +317,7 @@ func TestTwoFirstStoresLandWhileThePartitionKeyIsHeld(t *testing.T) {
 		t.Fatalf("hold the partition key: %v", err)
 	}
 	if err := store.EnsureTextTreePartition(ctx, database.Pool, version+1); !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-		t.Fatalf("control: making the partition of version %d while the key is held answered %v, want 55P03", version+1, err)
+		t.Fatalf("control: making the partition of version %d while the key is held answered %v, want %s", version+1, err, pgerrcode.LockNotAvailable)
 	}
 	table := texttrees.New(database.Pool)
 	texts := []string{"The *first* store of a fresh database.", "The *second* store, beside the first."}
@@ -404,21 +334,6 @@ func TestTwoFirstStoresLandWhileThePartitionKeyIsHeld(t *testing.T) {
 		if _, held := partitionOf(t, database, text, pmdoc.DisplayLatest, version); !held {
 			t.Errorf("no tree of %q is stored", text)
 		}
-	}
-}
-
-func TestAStoreAtAVersionWithNoPartitionMakesItAndLandsThere(t *testing.T) {
-	ctx := context.Background()
-	database := storetest.Open(t)
-	version := pmdoc.DisplayTreeVersion + 5
-	restore := pmdoc.SetDisplayTreeVersionForTest(version)
-	defer restore()
-	const text = "A text read at a version nothing has stored yet."
-	if err := texttrees.New(database.Pool).Store(ctx, pmdoc.DisplayLatest, text); err != nil {
-		t.Fatalf("store at version %d: %v", version, err)
-	}
-	if table, held := partitionOf(t, database, text, pmdoc.DisplayLatest, version); !held || table != fmt.Sprintf("text_trees_v%d", version) {
-		t.Errorf("the row landed in %q (held %t), want text_trees_v%d", table, held, version)
 	}
 }
 

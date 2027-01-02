@@ -24,17 +24,16 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/ciphertest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const failoverPostgresBin = "/usr/lib/postgresql/18/bin"
 
 const failoverPort = "5432"
 
@@ -57,14 +56,11 @@ type failoverServer struct {
 }
 
 func failoverProgram(name string) (string, error) {
-	if name == "pg_basebackup" {
-		found, err := exec.LookPath(name)
-		if err != nil {
-			return "", fmt.Errorf("the failover drill needs %s on the PATH: %w", name, err)
-		}
-		return found, nil
+	bin := os.Getenv("PGBIN")
+	if bin == "" {
+		return "", errors.New("PGBIN is unset: name the bin directory of a PostgreSQL 18 server for the failover drill")
 	}
-	path := filepath.Join(failoverPostgresBin, name)
+	path := filepath.Join(bin, name)
 	if _, err := os.Stat(path); err != nil {
 		return "", fmt.Errorf("the failover drill needs Postgres 18's %s: %w", name, err)
 	}
@@ -246,74 +242,19 @@ func startFailoverPair(t *testing.T) (primary, standby *failoverServer) {
 	})
 	var version, names, commit string
 	primary.query(t, []any{&version, &names, &commit}, `select current_setting('server_version'), current_setting('synchronous_standby_names'), current_setting('synchronous_commit')`)
+	if !strings.HasPrefix(version, "18.") {
+		t.Fatalf("PGBIN holds Postgres %s, and the failover drill needs Postgres 18", version)
+	}
 	t.Logf("failover verdict: setup: Postgres %s primary with synchronous_standby_names=%q and synchronous_commit=%s, its standby streaming synchronously", version, names, commit)
 	return primary, standby
 }
 
-var failoverBroker struct {
-	once   sync.Once
-	server *failoverServer
-	err    error
-}
-
-func startFailoverBrokerServer() (*failoverServer, string, error) {
-	placed, err := testtmp.Place(failoverLockFile)
-	if err != nil {
-		return nil, placed.Fallback, err
-	}
-	dir := placed.Dir
-	server := &failoverServer{
-		name:    "broker",
-		data:    filepath.Join(dir, "data"),
-		sockets: dir,
-		log:     filepath.Join(dir, "server.log"),
-	}
-	stopFailoverBroker = func() error {
-		err := server.stopIfRunning()
-		if removeErr := os.RemoveAll(dir); err == nil {
-			err = removeErr
-		}
-		return err
-	}
-	if err := server.initdb(); err != nil {
-		return server, placed.Fallback, err
-	}
-	return server, placed.Fallback, server.launch()
-}
-
-func startFailoverBroker(t *testing.T) *ciphertest.Rig {
-	t.Helper()
-	first, fallback := false, ""
-	failoverBroker.once.Do(func() {
-		first = true
-		failoverBroker.server, fallback, failoverBroker.err = startFailoverBrokerServer()
-	})
-	server, err := failoverBroker.server, failoverBroker.err
-	if err != nil && !first {
-		t.Fatalf("the broker server of this test binary failed to start in an earlier test: %v", err)
-	}
-	if fallback != "" {
-		t.Log(fallback)
-	}
-	if server != nil {
-		t.Cleanup(func() { server.logIfFailed(t) })
-	}
-	if err != nil {
-		t.Fatalf("start the broker server of this test binary: %v", err)
-	}
-	if first {
-		t.Logf("the broker server of this test binary runs from %s until TestMain stops it", server.data)
-	}
-	t.Setenv("BROKER_TEST_DATABASE_URL", server.url())
-	return ciphertest.NewRig(t)
-}
-
-func failoverDispatchOptions(t *testing.T, rig *ciphertest.Rig) dispatchOptions {
+func failoverDispatchOptions(t *testing.T, rig *brokerRig) dispatchOptions {
 	t.Helper()
 	return dispatchOptions{Env: map[string]string{
 		"DISPATCH_SERVER_URL":                       revokeOrigin,
 		"DISPATCH_AGENT_SECRETS_URL":                rig.URL,
-		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "dispatch-account-token", rig.UIToken),
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "dispatch-account-token", brokerAccountToken),
 	}}
 }
 
@@ -415,11 +356,12 @@ func reportFailover(t *testing.T, what string, answer failoverAnswer, problems [
 	}
 }
 
-//nolint:paralleltest // it sets BROKER_TEST_DATABASE_URL (t.Setenv) for ciphertest.NewRig.
+//nolint:paralleltest // the replay must arrive before its proof's window ends, so no other test runs beside the failover.
 func TestAProofSpentBeforeAFailoverIsRefusedAfterIt(t *testing.T) {
 	primary, standby := startFailoverPair(t)
-	rig := startFailoverBroker(t)
+	rig := newBrokerRig(t)
 	options := failoverDispatchOptions(t, rig)
+	options.Env["DISPATCH_TEST_BROKER_TOKEN_GIVE_UP"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	before := startDispatchProcessWith(t, primary.url(), options)
 	before.waitHealthy(t)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -454,11 +396,11 @@ func TestAProofSpentBeforeAFailoverIsRefusedAfterIt(t *testing.T) {
 	}
 }
 
-//nolint:paralleltest // it sets BROKER_TEST_DATABASE_URL (t.Setenv) for ciphertest.NewRig.
 func TestARequestWhileTheProofStoreIsStoppedGets503FromTheProofStore(t *testing.T) {
+	t.Parallel()
 	database := newFailoverServer(t, "dispatch")
 	database.start(t)
-	rig := startFailoverBroker(t)
+	rig := newBrokerRig(t)
 	process := startDispatchProcessWith(t, database.url(), failoverDispatchOptions(t, rig))
 	process.waitHealthy(t)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -556,12 +498,12 @@ func TestAMemoryProofStoreAcceptsTheReplayAfterARestart(t *testing.T) {
 		Active:       true,
 		Session:      "ses_failover_control",
 		Person:       "alice",
-		ProjectScope: ciphertoken.ProjectScopeNamed,
+		ProjectScope: cipheroauth.ProjectScopeNamed,
 		Projects:     []string{"EXAMPLE"},
 		Scope:        "dispatch.write",
 		ExpiresAt:    time.Now().Add(time.Hour).Unix(),
 		ValidFor:     new(int64(8)),
-		ClientID:     ciphertoken.ExchangeClientID,
+		ClientID:     cipheroauth.ExchangeClientID,
 		Thumbprint:   caller.JKT(),
 	})
 	signed := caller.Signed(t, http.MethodGet, revokeOrigin+failoverRoute, presented)

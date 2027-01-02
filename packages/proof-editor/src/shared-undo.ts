@@ -1,7 +1,7 @@
 import { prosePluginsCtx } from "@milkdown/core";
 import type { Ctx } from "@milkdown/ctx";
 import { closeHistory, isHistoryTransaction, redo, undo } from "@milkdown/kit/prose/history";
-import { Fragment, type Node } from "@milkdown/kit/prose/model";
+import { Fragment, type Node, type ResolvedPos } from "@milkdown/kit/prose/model";
 import {
   type EditorState,
   Plugin,
@@ -27,9 +27,12 @@ import {
   type OutlineMove,
   type OutlineNode,
   outlineMoveKey,
+  stepAfterOutlineMove,
 } from "./outliner-structure";
 import { readThePage } from "./progressive-build";
+import { hasFrozenTables } from "./table-frame-protection";
 import { type UndoAction, undoKeyOf } from "./textarea-history";
+import { transferOf, withTransfer } from "./transfers";
 
 const liveUndoManagers = new WeakMap<EditorView, EditorUndoManager>();
 
@@ -50,15 +53,20 @@ interface MoveBack {
 
 const moveHistory = Symbol("outline-move-history");
 
-function inverseMove(doc: Node, move: OutlineMove): MoveBack {
-  let $from = doc.resolve(move.from);
-  let $to = doc.resolve(move.to);
+function blockIdsFrom($pos: ResolvedPos, count: number): string[] {
   const blocks: string[] = [];
-  for (let index = $from.index(); index < $to.index(); index++) {
-    const id = blockIdOf($from.parent.child(index));
+  for (let index = $pos.index(); index < $pos.index() + count; index++) {
+    const id = blockIdOf($pos.parent.child(index));
     if (!id) throw new Error("An outliner move requires stable block IDs");
     blocks.push(id);
   }
+  return blocks;
+}
+
+function placeBefore(doc: Node, move: OutlineMove): { count: number; place: MovePlace } {
+  let $from = doc.resolve(move.from);
+  let $to = doc.resolve(move.to);
+  const count = $to.index() - $from.index();
   let wrapper: Node | undefined;
   if (move.emptiedList) {
     wrapper = move.emptiedList.copy(Fragment.empty);
@@ -68,7 +76,7 @@ function inverseMove(doc: Node, move: OutlineMove): MoveBack {
     $to = doc.resolve(to);
   }
   return {
-    blocks,
+    count,
     place: {
       parent: $from.depth === 0 ? null : blockIdOf($from.parent),
       before: $from.nodeBefore ? blockIdOf($from.nodeBefore) : null,
@@ -87,6 +95,8 @@ function movePart(
   first: Transaction | undefined
 ): Transaction {
   const part = state.tr.step(tr.steps[index]).setMeta("addToHistory", localHistory);
+  const transfer = transferOf(tr);
+  if (transfer !== undefined) withTransfer(part, transfer);
   if (first) part.setMeta("appendedTransaction", first);
   else closeHistory(part);
   if (index === tr.steps.length - 1) {
@@ -112,7 +122,7 @@ function dispatchMove(
     probeFirst ??= part;
   }
   const moves = tr.getMeta(outlineMoveKey) as readonly OutlineMove[];
-  const inverse = moves.map((move) => inverseMove(tr.docs[move.step], move)).reverse();
+  const before = moves.map((move) => placeBefore(tr.docs[move.step], move));
   const folds = captureFolds(view.state);
   closeSharedUndoStep(view);
   let first: Transaction | undefined;
@@ -122,7 +132,13 @@ function dispatchMove(
     first ??= part;
   }
   restoreFolds(view, folds);
-  return inverse;
+  const { doc } = view.state;
+  return moves
+    .map((move, index) => {
+      const at = doc.resolve(tr.mapping.slice(stepAfterOutlineMove(move)).map(move.at));
+      return { blocks: blockIdsFrom(at, before[index].count), place: before[index].place };
+    })
+    .reverse();
 }
 
 function replayMove(tr: Transaction, back: MoveBack): boolean {
@@ -174,11 +190,7 @@ function moveItem(moves: readonly MoveBack[]): UndoItem {
   };
 }
 
-interface SavedCaret {
-  type: string;
-  anchor: Y.RelativePosition;
-  head: Y.RelativePosition;
-}
+type SavedCaret = ReturnType<typeof getRelativeSelection>;
 
 interface ListKeyCarets {
   before: SavedCaret;
@@ -196,6 +208,7 @@ export function clearSharedUndo(view: EditorView): void {
 }
 
 function runSharedUndo(view: EditorView, action: UndoAction): boolean {
+  if (hasFrozenTables(view)) return true;
   const manager = sharedManagerOf(view);
   if (!manager) return false;
   runWithSavedCaret(view, manager, action);

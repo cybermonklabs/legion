@@ -1,0 +1,44 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "taskway",
+    srcs = [
+        "agents.go",
+        "conns.go",
+        "orders.go",
+        "registry.go",
+        "report_section.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/taskway",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/stream",
+        "//packages/daemon/internal/supervise",
+        "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/steprecord",
+    ],
+)
+
+go_test(
+    name = "taskway_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "agents_test.go",
+        "conns_test.go",
+        "orders_test.go",
+        "report_section_test.go",
+    ],
+    embed = [":taskway"],
+    tags = ["x86_64"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/stream",
+        "//packages/daemon/internal/supervise",
+        "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire/report",
+    ],
+)

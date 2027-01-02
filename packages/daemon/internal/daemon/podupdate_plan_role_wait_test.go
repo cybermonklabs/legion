@@ -53,7 +53,7 @@ func TestTheWalkJudgesAKeyedStartOfARoleOfThePlanByItsSlotAlone(t *testing.T) {
 			}
 			architect := mustClaimToken(t, issue.Key, claim.RoleArchitect)
 			if _, err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: issue.Tree, Issue: issue.Key,
-				Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle,
+				Role: claim.RoleArchitect, Generation: 1, State: supervise.StateIdle,
 				Locator: podUpdateLocator(architect, issue.Key, "pod-1")}); err != nil {
 				t.Fatal(err)
 			}
@@ -248,27 +248,29 @@ func TestABootRoundIsNotEndedWhileTheRoleOfAWaitingStartCannotBeRead(t *testing.
 			}
 
 			rig.s.planRole = read
-			rig.sweepsSettled(1)
-			if c := rig.claimOf(claim.RoleImplementer); c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
-				t.Errorf("once the plan reads, the implementer records reasons %q, want the round's reasons written again as %q, with no mark of a drift that breaks",
-					c.UpdateReasons, want)
+			if tc.byIssue {
+				wantReplacedByIssueUnder(t, rig, want)
+			} else {
+				// A running subagent holds the pod, so the round stays open and the claim keeps the reasons
+				// written again. Without it, only the implementer's decision on those reasons holds the pod.
+				rig.reportsBackgroundWork(claim.RoleImplementer, "subagent")
+				rig.sweepsSettled(1)
+				if c := rig.claimOf(claim.RoleImplementer); c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
+					t.Errorf("once the plan reads, the implementer records reasons %q, want the round's reasons written again as %q, with no mark of a drift that breaks",
+						c.UpdateReasons, want)
+				}
 			}
 			if ended := loggedMessages(t, rig.logs.String(), roundEndsOverDrainingDriftLine); len(ended) != 0 {
 				t.Errorf("the sweep wrote %d lines that end the boot round, want none: a start waits on the pod", len(ended))
-			}
-			if asked := rig.byIssueAsks(); tc.byIssue && len(asked) != 0 {
-				t.Errorf("the runtime was asked to replace the pod by issue %+v, want nothing: the round's member holds an unanswered ask", asked)
 			}
 		})
 	}
 }
 
-func TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead(t *testing.T) {
+func TestAKeyedWaitingStartOpensItsRoundOnceItsRoleCanBeRead(t *testing.T) {
 	t.Parallel()
 	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer), suspendedChecker())
 	keyed := rig.startWaitsClaim(checkerRole, rig.tokens[claim.RoleImplementer], checkerWaits, true)
-	rig.clock.advance(time.Minute)
-	declineWriters[0].write(rig, rig.clock.Now())
 	rig.clock.advance(time.Minute)
 	rig.wantCheckerWaitsUncharged("the operator's resume", rig.operatorResumes())
 	read := rig.s.planRole
@@ -282,17 +284,16 @@ func TestADeclineIsNotReadAgainstTheWaitsOfAPlanThatCannotBeRead(t *testing.T) {
 	}
 
 	rig.s.planRole = read
-	rig.sweepsSettled(2)
-	rig.noRoundOver("while a decline read after the start's wait began stands", claim.RoleImplementer)
+	rig.tick()
+	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	row := rig.startRow(checkerRole)
 	if row.ID != keyed {
 		t.Fatalf("the start of the checker queued on the issue is row %d, want the keyed agent's start, row %d", row.ID, keyed)
 	}
-	if _, err := rig.fenceTryIn(row, claim.Agent(claim.RoleImplementer), checkerRole); !errors.Is(err, runtime.ErrAwaitsPodUpdate) ||
-		strings.HasPrefix(err.Error(), startWaitToldPrefix) {
+	if _, err := rig.fenceTryIn(row, claim.Agent(claim.RoleImplementer), checkerRole); !errors.Is(err, runtime.ErrAwaitsPodUpdate) {
 		t.Fatalf("the try of the keyed agent's start answered %v, want a wait for the pod that tells nobody", err)
 	}
-	rig.wantPodWaitToldOnce("two sweeps once the plan reads and a try of the start at its fence", checkerRole)
+	rig.wantPodWaitToldNothing("the round opened without a limit holding it")
 }
 
 func (r *podUpdateRig) podWaitHeldReasons() []string {

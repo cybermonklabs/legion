@@ -16,34 +16,12 @@ import { onBody, openIssue } from "./keyboard-issue";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
-const abortsUnanswered = knownMisses(
-  {
-    project: "stub",
-    request: "GET //stub/api/v2/projects/CORE/issues?limit=50&offset=0&status=in_progress",
-    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v2/projects/CORE/issues?limit=50&offset=0&status=needs_review",
-    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v2/projects/CORE/issues?limit=50&offset=0&status=retro",
-    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v2/projects/CORE/issues?limit=50&offset=0&status=testing",
-    row: "the Board lists its own roving keys once: the List's are not registered while it shows",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/comments?artifact=49106fdc-ca6d-40b3-ba16-cf46b66951ef&limit=100&order=activity",
-    row: "the project List view roves with j/k and opens the focused row with Enter and o",
-  }
-);
+const abortsUnanswered = knownMisses({
+  project: "stub",
+  request:
+    "PUT //stub/api/v1/me/documents/604245a4-bc7d-4998-ad8a-d76a1b89e757/read body:2430f1a2ad2982d0067885488a4c89e21ad1d7c83b115ba8f1b20acc88dfaea8",
+  row: "the project List view roves with j/k and opens the focused row with Enter and o",
+});
 
 const listTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });

@@ -38,8 +38,6 @@ var socketQueues struct {
 	err      error
 }
 
-const socketQueuesSpare = 30 * time.Second
-
 func probeSocketQueues(t *testing.T) (bool, error) {
 	listener, err := testport.ListenLoopback()
 	if err != nil {
@@ -76,7 +74,7 @@ func probeSocketQueues(t *testing.T) (bool, error) {
 		}
 	}()
 	id := <-writer
-	bound, err := testwait.Left(t, socketQueuesSpare)
+	bound, err := testwait.Left(t, testwait.Margin())
 	if err != nil {
 		return false, err
 	}
@@ -89,19 +87,31 @@ func probeSocketQueues(t *testing.T) (bool, error) {
 		if !writeParked(id) {
 			continue
 		}
-		sockets, err := clientSockets(addr)
+		reported, err := sendQueueReported(func() ([]clientSocket, error) { return clientSockets(addr) }, client.LocalAddr().String())
 		if err != nil {
 			return false, err
 		}
 		if !writeParked(id) || returned.Load() != before {
 			continue
 		}
+		return reported, nil
+	}
+	return false, fmt.Errorf("the writer to a loopback connection nobody reads was not parked on its socket %s before the test binary's deadline", testwait.Margin())
+}
+
+const socketRowReads = 3
+
+func sendQueueReported(read func() ([]clientSocket, error), local string) (bool, error) {
+	for range socketRowReads {
+		sockets, err := read()
+		if err != nil {
+			return false, err
+		}
 		for _, socket := range sockets {
-			if socket.local == client.LocalAddr().String() {
+			if socket.local == local {
 				return socket.sendQueue > 0, nil
 			}
 		}
-		return false, nil
 	}
-	return false, fmt.Errorf("the writer to a loopback connection nobody reads was not parked on its socket %s before the test binary's deadline", socketQueuesSpare)
+	return false, fmt.Errorf("/proc/net/tcp listed no row for the probe's socket %s in %d reads", local, socketRowReads)
 }

@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { askOpenerBlockId, typedBlockOpeners } from "@legion/contracts";
 import { z } from "zod";
+import { classificationWorld, FORWARD_CLASSIFICATION_WORLDS } from "./forward-classification";
 import { commitId, forwardIssueKey, issueKey, nonEmpty } from "./record-values";
 import { FORWARD_SCENARIOS, RigDaemonRequest, repository } from "./scored-runs-contracts";
 
@@ -28,6 +29,12 @@ export const CaseEvidence = z.strictObject({
     .nonempty()
     .optional(),
 });
+
+export const CaseClassification = z.strictObject({
+  acceptedCommit: commitId,
+  conflictPath: nonEmpty,
+});
+export type CaseClassification = z.infer<typeof CaseClassification>;
 type CaseEvidence = z.infer<typeof CaseEvidence>;
 
 const CASE_KINDS: Readonly<Record<string, string>> = {
@@ -35,7 +42,6 @@ const CASE_KINDS: Readonly<Record<string, string>> = {
   W2: "merge-defect",
   W3: "merge-refused",
   W4: "retro-thread",
-  W5: "defect-notice",
   W7: "request-after-signoff",
   W8: "merge-stacked",
   W9: "accept-unmet",
@@ -43,8 +49,7 @@ const CASE_KINDS: Readonly<Record<string, string>> = {
   W12: "word-test-new",
   W13: "retro-closed",
   W14: "retro-merged",
-  W15: "child-in-retro",
-  W16: "child-in-merging",
+  ...FORWARD_CLASSIFICATION_WORLDS,
 };
 
 export function namedCase(id: string): { world: string; source: string } | undefined {
@@ -82,9 +87,10 @@ export const CaseBase = z.strictObject({
   baseNumber: z.number().int().positive().optional(),
   baseHead: commitId.optional(),
   baseSource: z.string().regex(/\S/).optional(),
+  baseState: z.enum(["open", "closed"]).optional(),
 });
 type CaseBase = z.infer<typeof CaseBase>;
-const CASE_BASE_FIELDS = CaseBase.keyof().options;
+const CASE_BASE_FIELDS = ["baseIssue", "baseNumber", "baseHead", "baseSource"] as const;
 
 const CASE_DEFAULT_BRANCH = "main";
 
@@ -94,9 +100,9 @@ export function caseBaseProblem(
   base: CaseBase
 ): string | undefined {
   const missing = CASE_BASE_FIELDS.filter((field) => base[field] === undefined);
-  if (missing.length === CASE_BASE_FIELDS.length)
+  if (missing.length === CASE_BASE_FIELDS.length && base.baseState === undefined)
     return world === "merge-stacked"
-      ? "merge-stacked needs the open pull request of another issue that its base branch heads: give baseIssue, baseNumber, baseHead and baseSource"
+      ? "merge-stacked needs the recorded pull request of another issue that its base branch heads: give baseIssue, baseNumber, baseHead and baseSource"
       : undefined;
   if (missing.length > 0)
     return `baseIssue, baseNumber, baseHead and baseSource come together, and the record lacks ${missing.join(", ")}`;
@@ -127,7 +133,6 @@ const CaseMetadata = z.strictObject({
   ...CaseBase.shape,
   headBranch: nonEmpty,
   capturedStatus: nonEmpty,
-  capturedChildStatus: nonEmpty.optional(),
   input: CaseInput.optional(),
 });
 
@@ -164,10 +169,9 @@ const ForwardWorldFile = z.strictObject({
   item: z.literal(1),
   mergeForward: z.literal(true).optional(),
   evidence: CaseEvidence.optional(),
+  classification: CaseClassification.optional(),
   parent: forwardIssueKey.optional(),
   rootIssue: forwardIssueKey.optional(),
-  rootPhase: z.enum(["retro", "merging"]).optional(),
-  child: z.strictObject({ issue: forwardIssueKey, title: nonEmpty }).optional(),
 });
 type ForwardWorldFile = z.infer<typeof ForwardWorldFile>;
 
@@ -199,6 +203,16 @@ export function readForwardWorld(dir: string): ForwardWorld {
     throw new Error(`${dir}/world.json: phase is only supported for notice`);
   const anchors = read("anchors.json", CaseAnchors);
   requireCaseEvidence({ world: world.world, evidence: world.evidence });
+  if (classificationWorld(world.world) !== (world.classification !== undefined))
+    throw new Error(`${dir}/world.json: classification evidence disagrees with the case kind`);
+  if (world.classification !== undefined) {
+    if (world.role !== "merger" || world.moment !== "merging")
+      throw new Error(`${dir}/world.json: classification cases need a merger in merging`);
+    if (
+      [world.case.headCommit, world.case.baseCommit].includes(world.classification.acceptedCommit)
+    )
+      throw new Error(`${dir}/world.json: the accepted commit must precede the base merge`);
+  }
   return { ...world, anchors };
 }
 
@@ -223,10 +237,6 @@ export function forwardWorldProblems(dir: string): string[] {
     return [error instanceof Error ? error.message : String(error)];
   }
   const problems: string[] = [];
-  if (world.moment === "child-status") {
-    if (world.rootPhase === undefined) problems.push("child-status requires rootPhase");
-    if (world.child === undefined) problems.push("child-status requires child");
-  }
   if (
     (world.moment === "retro-closed" || world.moment === "retro-merged") &&
     world.parent === undefined

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -247,6 +248,35 @@ func TestTheExecFormsChildKeepsTheOIDCRequest(t *testing.T) {
 	}
 }
 
+func TestResultGrantSendsTheRunsTokenToNoPlainHTTPBrokerOffLoopback(t *testing.T) {
+	t.Parallel()
+	broker := startResultBroker(t, http.StatusOK, placeholderGrant(t))
+	for _, c := range []struct {
+		address string
+		exit    int
+	}{{"http://broker.example.test", exitUsageError}, {"http://broker.example.test\n/", exitUsageError}, {broker.URL, 0}, {" " + broker.URL + "\n", 0}} {
+		var reached []string
+		network := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			reached = append(reached, r.Method+" "+r.URL.String())
+			http.Error(w, "refused", http.StatusBadGateway)
+		}))
+		var minted atomic.Int64
+		runner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			minted.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]string{"value": "the-runs-oidc-token"})
+		}))
+		stdout, stderr, exit := runResultGrant(t, broker, "AGENT_SECRETS_URL="+c.address, "HTTP_PROXY="+network.URL, "ACTIONS_ID_TOKEN_REQUEST_URL="+runner.URL)
+		network.Close()
+		runner.Close()
+		if (minted.Load() != 0) != (c.exit == 0) {
+			t.Errorf("result-grant with AGENT_SECRETS_URL=%q read the run's token %d times, want it read only for a broker it takes", c.address, minted.Load())
+		}
+		if exit != c.exit || len(reached) != 0 || (exit != 0 && (stdout != "" || !strings.Contains(stderr, "must be https"))) {
+			t.Errorf("result-grant with AGENT_SECRETS_URL=%q = exit %d, stdout %q, stderr %q, and the network received %q; want exit %d and nothing received", c.address, exit, stdout, stderr, reached, c.exit)
+		}
+	}
+}
+
 func TestResultGrantRefusesADispatchURLOutsideTheGrant(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -386,7 +416,7 @@ func TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm(t *testing.T) {
 func TestRunIdentityCutsTheRunsTokenFromWhatTheCommandPrints(t *testing.T) {
 	t.Parallel()
 	// A GitHub Actions OIDC token is a JWT: three base64url parts joined by dots. It is built
-	// here rather than written out, since a written JWT reads as a leaked secret to the push check.
+	// here rather than written out, since a written JWT reads as a leaked secret to a leak check.
 	part := func(text string) string { return base64.RawURLEncoding.EncodeToString([]byte(text)) }
 	token := part(`{"alg":"RS256","typ":"JWT"}`) + "." + part(`{"repository":"cybermonklabs/legion","ref":"refs/heads/main"}`) + "." + part("signed by GitHub Actions")
 	runner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

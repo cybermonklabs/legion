@@ -1,6 +1,7 @@
 package natscred
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 )
 
 type claims struct {
+	Issuer  string `json:"iss"`
 	Subject string `json:"sub"`
 	Email   string `json:"email"`
 	Expiry  int64  `json:"exp"`
@@ -32,7 +34,8 @@ func claimsOf(raw string) (claims, error) {
 	return read, nil
 }
 
-func expiryOf(raw string) (time.Time, error) {
+// ExpiryOf is when raw, a service token, ends, by its own claim. It verifies nothing.
+func ExpiryOf(raw string) (time.Time, error) {
 	read, err := claimsOf(raw)
 	if err != nil {
 		return time.Time{}, err
@@ -43,16 +46,21 @@ func expiryOf(raw string) (time.Time, error) {
 	return time.Unix(read.Expiry, 0), nil
 }
 
+// Identity is the account of raw, a service token: its email where it names one, as Google's does, and else its
+// subject. It verifies nothing.
 func Identity(raw string) (string, error) {
+	_, account, err := IssuerAndAccount(raw)
+	return account, err
+}
+
+// IssuerAndAccount are who signed raw, a service token, by its own claim, and its Identity. It verifies nothing.
+func IssuerAndAccount(raw string) (issuer, account string, err error) {
 	read, err := claimsOf(raw)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	switch {
-	case read.Email != "":
-		return read.Email, nil
-	case read.Subject != "":
-		return read.Subject, nil
+	if account = cmp.Or(read.Email, read.Subject); account == "" {
+		return "", "", errors.New("natscred: the token names no account")
 	}
-	return "", errors.New("natscred: the token names no account")
+	return read.Issuer, account, nil
 }

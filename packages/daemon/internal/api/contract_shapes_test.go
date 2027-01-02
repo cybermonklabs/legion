@@ -102,10 +102,10 @@ func (f declaredField) String() string { return f.typ + "." + f.name }
 
 const shapeSettingsFile = `project: SHAPES
 postgres_dsn: postgres://legion:fixture-dsn-password@127.0.0.1:5432/legion
+native_nats_urls: ["wss://nats-native.example.com:443"]
 state_dir: /var/lib/legion
 omp_invocation: /opt/legion/bin/omp
 omp_launch_prefix: [/usr/bin/env, OMP_FIXTURE=1]
-worker_stall_backstop_hours: {implementer: 6, tester: 8}
 role_config_files:
   implementer: [/etc/legion/implementer-overlay.yml]
 projects:
@@ -150,6 +150,8 @@ const sandboxSettingsBlock = `    sandbox:
       microvm:
         compute_class: example-microvm
         storage_class: example-microvm-disk
+        keep_volume: true
+        keep_volume_limit: 3
         metadata:
           workload_pool: example-project.svc.id.goog
           identity_provider: https://container.googleapis.com/v1/projects/example-project/locations/us-west1/clusters/example
@@ -268,8 +270,6 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	holdWords := []record.HoldReason{record.HoldEscalated, record.HoldTaskStopped, record.HoldForChildren, record.HoldPlanSinks}
 	roleWords := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester,
 		claim.RoleReviewer, claim.RoleMerger}
-	stallWords := []record.ArchitectStallArm{record.ArchitectTookNothing, record.ArchitectClaimUnreachable,
-		record.ArchitectSlowBeforeGate}
 	cacheWords := []string{"cloning", "failing", "ready", "refused", "starting"}
 	reasonWords := []record.IntakeGiveUpReason{record.GiveUpBound, record.GiveUpDidNotEnd, record.GiveUpRetention,
 		record.GiveUpUndecodable, record.GiveUpConsumerMovedPast, record.GiveUpGone}
@@ -308,6 +308,9 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 		if step.Status == GatedStepOpenOnBasis || step.Status == GatedStepPendingOnBasis {
 			step.Basis = &GatedStepBasis{Issue: "VALUES-100", ArtifactID: "f3b8d1a6-5c27-4e90-8a14-6e9c2d7b0f58", Version: 2}
 		}
+		setPull := PullRequestView{Repo: "acme/widgets", Number: 2000 + i, Head: "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29",
+			State:      string(pullRequestStateWords[i%len(pullRequestStateWords)]),
+			MergeState: string(mergeWords[i%len(mergeWords)])}
 		issues[key] = Issue{
 			Key:           key,
 			Generation:    1,
@@ -329,6 +332,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 				Repo: "acme/widgets", Number: 2000 + i, Head: "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29", State: "open",
 				MergeState: string(mergeWords[i%len(mergeWords)]),
 			},
+			PullRequests: []SetPullRequestView{{PullRequestView: setPull, Task: "default"}},
 			MergeWait: &MergeWaitView{
 				WaitsOn: "5b3d9e2c8f1a47d06b2e5c9f3a8d1e4b7c0f6a29", MergeState: string(mergeWords[i%len(mergeWords)]),
 				StateReadAt: &at, HeadUpdatedAt: &at, CheckRuns: 2,
@@ -341,10 +345,9 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 				PartPlace: 1, PartLength: 1, HoldsSlot: &notSlot,
 				Reason: "It stands in the line so that the body carries this kind and this part.",
 			},
-			Why:             &WhyView{State: whyWords[i%len(whyWords)], Reason: "The body carries this state."},
-			MemoryGroup:     groupWords[i%len(groupWords)],
-			MemoryDrawMode:  string(modeWords[i%len(modeWords)]),
-			ArchitectStalls: []record.ArchitectStallArm{stallWords[i%len(stallWords)]},
+			Why:            &WhyView{State: whyWords[i%len(whyWords)], Reason: "The body carries this state."},
+			MemoryGroup:    groupWords[i%len(groupWords)],
+			MemoryDrawMode: string(modeWords[i%len(modeWords)]),
 		}
 		if i < len(roleWords) {
 			wakes = append(wakes, WakeWaiting{Claim: claim.Token("legion-values-" + key), Issue: key, Role: roleWords[i],
@@ -361,9 +364,8 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	for i, reason := range heldWords {
 		held = append(held, HeldIssue{Issue: keys[i%len(keys)], Reason: reason})
 	}
-	settings := apifixture.LoadSettings(t, settingsFixtureFile+sandboxSettingsBlock)
+	settings := apifixture.LoadSettings(t, apifixture.SettingsFile+sandboxSettingsBlock)
 	settings.DispatchTokenBroker = true
-	settings.BlockerMergeEndsWait = true
 	both := AppInstallationsView{Implement: true, Review: true}
 	live := make([]LiveRepositoryView, 0, len(cacheWords))
 	for _, state := range cacheWords {
@@ -389,7 +391,8 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 			FirstBootAt:   time.Date(2026, 9, 18, 14, 3, 27, 0, time.UTC),
 			StartedAt:     time.Date(2026, 9, 22, 9, 15, 2, 0, time.UTC),
 		},
-		Admission:     Admission{Cap: 1, Waiting: keys, Trees: keys, Held: held},
+		Admission: Admission{Cap: 1, Waiting: keys, Trees: keys, Held: held,
+			Rank: &record.AdmissionRank{Setting: record.BoardRankAlone, Revision: 7, Order: keys}},
 		Issues:        issues,
 		WakesWaiting:  wakes,
 		Repositories:  RepositoriesView{Live: live},
@@ -473,8 +476,7 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		}}},
 		AnswerHandoffComplete: {roots: typesOf(HandoffCompleteResponse{}), bodies: []any{HandoffCompleteResponse{}}},
 		AnswerEmptyObject: {
-			roots: typesOf(EmptyResponse{}, IssueStatusResponse{}, GateRegisterResponse{},
-				PhaseBackwardResponse{}, SignOffResponse{}),
+			roots:  typesOf(EmptyResponse{}, PhaseBackwardResponse{}, SignOffResponse{}),
 			bodies: []any{EmptyResponse{}},
 		},
 		AnswerFreshSession: {roots: typesOf(FreshSessionResponse{}), bodies: []any{FreshSessionResponse{
@@ -485,11 +487,6 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		}}},
 		AnswerTurnOutcome: {roots: typesOf(claim.TurnOutcomeResponse{}), bodies: []any{claim.TurnOutcomeResponse{
 			RefusedRun: 3,
-		}}},
-		AnswerWaveRelease: {roots: typesOf(WaveReleaseResponse{}), bodies: []any{WaveReleaseResponse{
-			Released: []string{"LEGION-209", "LEGION-211"},
-			Started:  []string{"LEGION-209"},
-			Held:     []HeldChild{{Issue: "LEGION-211", BlockedBy: []string{"LEGION-210"}}},
 		}}},
 		AnswerRefusal: {
 			roots: typesOf(claim.Refusal{}, Failure{}, PauseFailure{}, PlanRefusal{}),
@@ -519,11 +516,18 @@ func answerFixtures(t *testing.T) map[AnswerID]answerFixture {
 		AnswerProjectResume: {roots: typesOf(ProjectResumeResponse{}), bodies: []any{ProjectResumeResponse{
 			Pause: ended, Released: 3,
 		}}},
-		AnswerPlanRegister: {roots: typesOf(PlanRegisterResponse{}), bodies: []any{PlanRegisterResponse{Plan: registeredPlan(plan.Plan{
-			ArtifactID: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
-			Version:    4,
-			Tasks:      []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}},
-		}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})}}},
+		AnswerPlanRegister: {roots: typesOf(PlanRegisterResponse{}), bodies: []any{
+			PlanRegisterResponse{Plan: registeredPlan(plan.Plan{
+				ArtifactID: "8f14e45f-ceea-467f-a0e6-1d8b2f8c9d11",
+				Version:    4,
+				Tasks:      []plan.Task{{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}},
+			}, []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: claim.RoleImplementer}}, []string{"a"})},
+			PlanRegisterResponse{Plan: RegisteredPlan{Version: 4, Tasks: []RegisteredTask{
+				{ID: "a", Role: "implementer", Agent: "deep", Model: "opus", Steps: []string{}},
+			}, Attempts: []RegisteredAttempt{{
+				Task: "a", TaskKey: "a@1", Attempt: "86e7a510-52ae-4016-aef3-9779bbbf02b6", State: "running",
+			}}}},
+		}},
 		AnswerIntakeReplay:  {roots: typesOf(IntakeReplayResponse{}), bodies: []any{goldenIntakeReplay}},
 		AnswerIntakeDiscard: {roots: typesOf(IntakeDiscardResponse{}), bodies: []any{goldenIntakeDiscard}},
 	}
@@ -565,7 +569,7 @@ func TestAnAnswerIsRetiredOnceEveryRouteThatWritesItIsRemoved(t *testing.T) {
 		}
 	}
 	for _, answer := range Answers() {
-		if got, want := answerRetired(answer), answer.ID == AnswerReleaseRecords; got != want {
+		if got, want := answerRetired(answer), answer.ID == AnswerReleaseRecords || answer.ID == AnswerWaveRelease || answer.ID == AnswerPodReleaseRecords; got != want {
 			t.Errorf("the %s answer (routes %v) is retired: %t, want %t", answer.ID, answer.Routes, got, want)
 		}
 	}
@@ -1038,7 +1042,7 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	for _, path := range record.KeyPaths {
-		if _, optional := optionalKeysNoLongerWritten[answerKeyPath{answer: key.answer, path: path}]; !carried[path] && !optional {
+		if optional := optionalKeyNoLongerWritten(key.answer, path); !carried[path] && !optional && !underEmptyArrayStandIn(path, carried) {
 			advice := fmt.Sprintf("Serve the key to this contract with a stand-in (shaping.go's withReviewRoundCap is one): a reader at %d may require the key, and the removed-key half of the serving rule stands for good.",
 				key.contract)
 			if !shaped && !ownRow {
@@ -1063,6 +1067,17 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 	return problems
 }
 
+var emptyArrayStandIns = []string{"strandedClaims"}
+
+func underEmptyArrayStandIn(path string, carried map[string]bool) bool {
+	for _, key := range emptyArrayStandIns {
+		if carried[key] && strings.HasPrefix(path, key+".*") {
+			return true
+		}
+	}
+	return false
+}
+
 type answerKeyPath struct {
 	answer AnswerID
 	path   string
@@ -1077,25 +1092,52 @@ var optionalKeysNoLongerWritten = map[answerKeyPath]string{
 		"agentActionsContract takes the key as optional (z.literal(true).optional())",
 	{answer: AnswerAgentAction, path: "suspensionHeldBy"}: "claim-suspension-removed (20261225163407): no suspension is held; every reader since " +
 		"agentActionsContract takes the key as optional",
-	{answer: AnswerRefusal, path: "heldPods"}:             heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*"}:           heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.issue"}:     heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.pause"}:     heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.heldAt"}:    heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.claims"}:    heldPodsNoLongerWritten,
-	{answer: AnswerRefusal, path: "heldPods.*.claims.*"}:  heldPodsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims"}:         strandedClaimsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims.*"}:       strandedClaimsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims.*.issue"}: strandedClaimsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims.*.role"}:  strandedClaimsNoLongerWritten,
-	{answer: AnswerState, path: "strandedClaims.*.state"}: strandedClaimsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods"}:                 heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*"}:               heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.issue"}:         heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.pause"}:         heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.heldAt"}:        heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.claims"}:        heldPodsNoLongerWritten,
+	{answer: AnswerRefusal, path: "heldPods.*.claims.*"}:      heldPodsNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "podReleaseRecords"}:    podReleaseRecordsNoLongerWritten,
+	{answer: AnswerState, path: "issues.*.podReleaseRecords"}: podReleaseRecordsNoLongerWritten,
+
+	{answer: AnswerState, path: "issues.*.architectStalls"}:   architectStallsNoLongerWritten,
+	{answer: AnswerState, path: "issues.*.architectStalls.*"}: architectStallsNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "architectStalls"}:      architectStallsNoLongerWritten,
+	{answer: AnswerIssueRecord, path: "architectStalls.*"}:    architectStallsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims"}:             strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*"}:           strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*.issue"}:     strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*.role"}:      strandedClaimsNoLongerWritten,
+	{answer: AnswerState, path: "strandedClaims.*.state"}:     strandedClaimsNoLongerWritten,
 }
+
+func optionalKeyNoLongerWritten(answer AnswerID, path string) bool {
+	for {
+		if _, ok := optionalKeysNoLongerWritten[answerKeyPath{answer: answer, path: path}]; ok {
+			return true
+		}
+		dot := strings.LastIndexByte(path, '.')
+		if dot < 0 {
+			return false
+		}
+		path = path[:dot]
+	}
+}
+
+const podReleaseRecordsNoLongerWritten = "round-and-close-read-nothing (20261228072956): the daemon records no workspace read or consent; " +
+	"every reader since workspaceReleaseConfirmationContract takes podReleaseRecords as optional"
 
 const heldPodsNoLongerWritten = "idle-release-removed (20261225163405): no pause holds a pod after the project's resume, so no " +
 	"refusal names a held pod; only a project release's PROJECT_PAUSED refusal while a pod was held ever carried the key " +
 	"(api.PauseFailure's `heldPods,omitempty`), and every reader since projectReleaseContract takes it as optional " +
 	"(heldPods: z.array(legionPauseHeldPod).optional() in the contracts' LegionPauseFailureResponse; the daemon client " +
 	"reads a refusal's code and sentence alone)"
+
+const architectStallsNoLongerWritten = "engine-timers-removed (20261228093502): the daemon marks no architect stall, so no issue " +
+	"carries the key; an issue that held no arm always left it out (api.Issue's `architectStalls,omitempty`), and every " +
+	"reader since entryTimesContract takes it as optional (architectStalls: z.array(...).optional() in the contracts' legionIssue)"
 
 const strandedClaimsNoLongerWritten = "claim-suspension-removed (20261225163407) and the serving floor at 193: no contract the daemon serves is written the key, and every reader from shapedAnswersContract on parses it as optional (strandedClaims: ....optional() since #3659)"
 
@@ -1134,15 +1176,12 @@ type answerField struct {
 }
 
 var excludedDeclaredFields = map[answerField]string{
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:         deploysNeverFilled,
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:     deploysNeverFilled,
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "step"}}:         deploysNeverFilled,
-	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedAt"}}:    pauseNeverEnded,
-	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedBy"}}:    pauseNeverEnded,
-	{answer: AnswerWaveRelease, field: declaredField{typ: "record.BlockedIssue", name: "cycle"}}: heldChildNamesNoCycle,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:      deploysNeverFilled,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:  deploysNeverFilled,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "step"}}:      deploysNeverFilled,
+	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedAt"}}: pauseNeverEnded,
+	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedBy"}}: pauseNeverEnded,
 }
-
-const heldChildNamesNoCycle = "release_children builds each held child from its blocked_by links alone (releaseOutcome), so it names no children-first cycle, which only the state's `admission.blocked` and the tick notice carry"
 
 const pauseNeverEnded = "the pause the route answers is the one it began, which no resume has ended, so no body of the answer carries an end (pauseProject)"
 
@@ -1151,6 +1190,22 @@ const deploysNeverFilled = "the daemon holds no deploy since contract 54, so `se
 func TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture(t *testing.T) {
 	t.Parallel()
 	fixtures := answerFixtures(t)
+	launch := claim.TaskLaunch{Issue: "LEGION-208", Task: "verify", Attempt: "209db86a-35ed-4f17-a283-25dc38cccd76", Launch: 2}
+	declaredAt := time.Date(2026, 12, 8, 23, 18, 48, 0, time.UTC)
+	waiting := &WaitView{ID: "waiting-for-check", Issue: launch.Issue, Kind: "task", Task: launch.Task,
+		TaskAttempt: launch.Attempt, TaskLaunch: launch.Launch, Claim: "legion-legion-legion-208-tester",
+		WaitingOn: "the external check", DeclaredAt: declaredAt, WakeAt: declaredAt.Add(time.Hour)}
+	issue := Issue{Key: launch.Issue, Waits: []*WaitView{waiting}}
+	for answer, body := range map[AnswerID]any{
+		AnswerWait:        WaitResponse{Wait: waiting},
+		AnswerOwed:        OwedResponse{Owes: true, Work: "task verify of LEGION-208", Wait: waiting},
+		AnswerIssueRecord: issue,
+		AnswerState:       State{Issues: map[string]Issue{launch.Issue: issue}},
+	} {
+		fixture := fixtures[answer]
+		fixture.bodies = append(fixture.bodies, body)
+		fixtures[answer] = fixture
+	}
 	paths := map[answerField]string{}
 	declared := map[answerField]bool{}
 	realised := map[answerField]bool{}
@@ -1262,6 +1317,9 @@ var keyPathsNoLongerWritten = map[string]string{
 	"strandedClaims.*.state": "claim-suspension-removed (20261225163407)",
 	"suspendedBy":            "claim-suspension-removed (20261225163407)",
 	"suspensionHeldBy":       "claim-suspension-removed (20261225163407)",
+
+	"issues.*.architectStalls.*": "engine-timers-removed (20261228093502)",
+	"architectStalls.*":          "engine-timers-removed (20261228093502)",
 }
 
 func sortedAnswerFields[V any](fields map[answerField]V) []answerField {

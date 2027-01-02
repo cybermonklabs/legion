@@ -1,4 +1,4 @@
-//go:build natslive
+//go:build natslive && testhooks
 
 package main
 
@@ -48,7 +48,7 @@ func TestAnEdgeBusFaultConfirmingASessionAnswersBusUnavailable(t *testing.T) {
 	}{
 		{"the full registry view", http.MethodGet, "/v1/registry/" + peer, "", sessionEntryHandler(rig.deps), false},
 		{"the registration view", http.MethodGet, "/v1/registry/" + peer + "?view=registration", "", sessionEntryHandler(rig.deps), true},
-		{"the session list", http.MethodGet, "/v1/sessions", "", sessionsHandler(rig.deps.clk(), rig.deps.registry, rig.deps.sessions, rig.deps.repositories, nil), false},
+		{"the session list", http.MethodGet, "/v1/sessions", "", sessionsHandler(rig.deps), false},
 		{"the send route", http.MethodPost, "/v1/messages/send", sendBody, sendHandler(rig.deps, logging.New("test")), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

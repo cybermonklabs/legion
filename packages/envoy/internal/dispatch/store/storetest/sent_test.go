@@ -5,13 +5,15 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"net"
+	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -82,14 +84,15 @@ func TestSentStatementsReadEveryWriteWhateverItsCut(t *testing.T) {
 		if len(got) != 2 || got[0].SQL != query || got[0].Failed || got[1].SQL != PoolPing || len(sent.Blind()) != 0 {
 			t.Fatalf("read %d bytes at a time: recorded %+v, blind %v; want the Execute and the ping", width, got, sent.Blind())
 		}
-		event, readEvent := got[0].Int8(0)
+		event, readEvent := got[0].Integer(0)
 		destination, readDestination := got[0].Text(1)
 		if !readEvent || !readDestination || event != 42 || destination != "destination" {
 			t.Fatalf("read %d bytes at a time: the Execute's values read %d %q, want 42 and destination", width, event, destination)
 		}
-		if got[0].ResultBytes != rowBytes || got[1].ResultBytes != 0 {
-			t.Fatalf("read %d bytes at a time: the Execute answered %d bytes of rows and the ping %d, want the one DataRow's %d and none",
-				width, got[0].ResultBytes, got[1].ResultBytes, rowBytes)
+		if got[0].Rows != 1 || got[0].MaxColumnBytes != 11 || got[0].ResultBytes != rowBytes ||
+			got[1].Rows != 0 || got[1].MaxColumnBytes != 0 || got[1].ResultBytes != 0 {
+			t.Fatalf("read %d bytes at a time: the Execute answered %+v and the ping %+v, want one row with an 11-byte column and %d wire bytes, then no rows",
+				width, got[0], got[1], rowBytes)
 		}
 	}
 
@@ -255,7 +258,7 @@ func TestSentStatementsCountWhatTheServerRuns(t *testing.T) {
 			t.Errorf("the server refused %q (%s), want every statement run", statement.SQL, statement.Code)
 		case statement.SQL == read:
 			reads++
-			if value, readValue := statement.Int8(0); !readValue || value != 42 {
+			if value, readValue := statement.Integer(0); !readValue || value != 42 {
 				t.Errorf("a read was recorded with the value %d (read %v), want 42", value, readValue)
 			}
 		case statement.SQL == PoolPing:
@@ -307,14 +310,14 @@ func TestSentStatementsCountTheBytesOfTheRowsEachStatementAnswers(t *testing.T) 
 	for _, statement := range sent.Statements() {
 		switch statement.SQL {
 		case twoRows, oneThenNone, write:
-			got = append(got, fmt.Sprintf("%s: %d", statement.SQL, statement.ResultBytes))
+			got = append(got, fmt.Sprintf("%s: rows=%d longest=%d bytes=%d", statement.SQL, statement.Rows, statement.MaxColumnBytes, statement.ResultBytes))
 		}
 	}
 	want := []string{
-		fmt.Sprintf("%s: %d", twoRows, 2*rowBytes),
-		fmt.Sprintf("%s: %d", oneThenNone, rowBytes),
-		fmt.Sprintf("%s: %d", oneThenNone, 0),
-		fmt.Sprintf("%s: %d", write, 0),
+		fmt.Sprintf("%s: rows=2 longest=1000 bytes=%d", twoRows, 2*rowBytes),
+		fmt.Sprintf("%s: rows=1 longest=1000 bytes=%d", oneThenNone, rowBytes),
+		fmt.Sprintf("%s: rows=0 longest=0 bytes=0", oneThenNone),
+		fmt.Sprintf("%s: rows=0 longest=0 bytes=0", write),
 	}
 	if !slices.Equal(got, want) || len(sent.Blind()) != 0 {
 		t.Fatalf("recorded the statements with their row bytes %q, blind %v; want %q and nothing it could not read", got, sent.Blind(), want)
@@ -421,7 +424,7 @@ func TestSentStatementsCountNothingTheServerRefuses(t *testing.T) {
 					ran, refused, sent.Blind(), scenario.ran, scenario.refused)
 			}
 			for _, statement := range sent.Statements()[before:] {
-				if value, readValue := statement.Int8(0); statement.SQL == read && !statement.Failed && (!readValue || value != 55) {
+				if value, readValue := statement.Integer(0); statement.SQL == read && !statement.Failed && (!readValue || value != 55) {
 					t.Errorf("the run was recorded with the value %d (read %v), want 55, the portal's value before the refused Bind", value, readValue)
 				}
 			}
@@ -430,6 +433,9 @@ func TestSentStatementsCountNothingTheServerRefuses(t *testing.T) {
 }
 
 func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
+	if os.Getenv(captureDirEnv) == "" {
+		t.Parallel()
+	}
 	ctx := testwait.Context(t)
 	database := Open(t)
 	acquire := func(t *testing.T, pool *store.Pool) *pgxpool.Conn {
@@ -448,8 +454,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 		batch.Queue(queries[1], middle)
 		batch.Queue(queries[2], 3)
 		err := conn.SendBatch(ctx, &batch).Close()
-		var pgErr *pgconn.PgError
-		if (code == "" && err != nil) || (code != "" && (!errors.As(err, &pgErr) || pgErr.Code != code)) {
+		if (code == "" && err != nil) || (code != "" && !store.ReadSQLState(err).Is(code)) {
 			t.Fatalf("send batch %q: got %v, want SQLSTATE %q (empty means success)", queries, err, code)
 		}
 	}
@@ -471,7 +476,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 	simpleRead := wantTrip{kind: RoundTripSimple, executed: []string{"select 1"}}
 	badBind := []string{batchFirst, bindRefused, batchSkipped}
 	badExecute := []string{batchFirst, executeFails, batchSkipped}
-	bindFailure := wantTrip{kind: RoundTripSync, executed: []string{batchFirst}, refused: []RefusedStatement{{SQL: bindRefused, Phase: RefusalBind, Code: "22012"}}}
+	bindFailure := wantTrip{kind: RoundTripSync, executed: []string{batchFirst}, refused: []RefusedStatement{{SQL: bindRefused, Phase: RefusalBind, Code: pgerrcode.DivisionByZero}}}
 	for _, tc := range []struct {
 		name       string
 		ping       bool
@@ -529,11 +534,11 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 				}
 				drain(t, frontend, false)
 			}},
-		{name: "refused Bind", want: []wantTrip{{kind: RoundTripSync, prepared: badBind}, bindFailure}, run: send(badBind, 0, "22012")},
+		{name: "refused Bind", want: []wantTrip{{kind: RoundTripSync, prepared: badBind}, bindFailure}, run: send(badBind, 0, pgerrcode.DivisionByZero)},
 		{name: "failed Execute", want: []wantTrip{
 			{kind: RoundTripSync, prepared: badExecute},
-			{kind: RoundTripSync, executed: []string{batchFirst, executeFails}, codes: []string{"", "22012"}},
-		}, run: send(badExecute, 3, "22012")},
+			{kind: RoundTripSync, executed: []string{batchFirst, executeFails}, codes: []string{"", pgerrcode.DivisionByZero}},
+		}, run: send(badExecute, 3, pgerrcode.DivisionByZero)},
 		{name: "interleaved connections", want: []wantTrip{
 			{kind: RoundTripStartup}, {kind: RoundTripSimple, executed: []string{store.RecordDefaultStatementTimeoutQuery}},
 			simpleRead, {kind: RoundTripSync, prepared: []string{batchFirst}, executed: []string{batchFirst}}, simpleRead,
@@ -591,7 +596,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 			}},
 		{name: "close after failed batch", want: []wantTrip{
 			{kind: RoundTripSync, closes: 3}, {kind: RoundTripSync, prepared: badBind}, bindFailure,
-		}, setup: send(badBind, 0, "22012"), run: send(badBind, 0, "22012")},
+		}, setup: send(badBind, 0, pgerrcode.DivisionByZero), run: send(badBind, 0, pgerrcode.DivisionByZero)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sent := &SentStatements{}
@@ -630,6 +635,7 @@ func TestSentStatementsEndsARoundTripAtEachSync(t *testing.T) {
 }
 
 func TestSentStatementsNamesEachConnectionsApplication(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	sent := &SentStatements{}
 	recorded := SentStore(t, Open(t), sent, func(config *pgxpool.Config) {
@@ -659,7 +665,7 @@ func TestSentStatementsNamesEachConnectionsApplication(t *testing.T) {
 			t.Fatalf("application %q: got startup %+v, setup %+v and query %+v", name, startup, setup, query)
 		}
 		if setup.Kind != RoundTripSimple || len(setup.Statements) != 1 ||
-			setup.Statements[0].SQL != store.RecordDefaultStatementTimeoutQuery || !setup.Statements[0].ConnectionFirst {
+			!setup.Statements[0].ConnectHook() {
 			t.Fatalf("application %q: setup exchange %+v, want the connect hook's record of the default statement_timeout", name, setup)
 		}
 	}
@@ -669,6 +675,7 @@ func TestSentStatementsNamesEachConnectionsApplication(t *testing.T) {
 }
 
 func TestSentStatementsCountsTheRowsAndTheLongestColumnOfEachStatement(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	sent := &SentStatements{}
 	recorded := SentStore(t, Open(t), sent)
@@ -684,13 +691,13 @@ func TestSentStatementsCountsTheRowsAndTheLongestColumnOfEachStatement(t *testin
 			t.Fatalf("%v: %v", mode, err)
 		}
 		got := sent.Statements()[before:]
-		if len(got) != 1 || got[0].Rows != 3 || got[0].MaxColumnBytes != 1265 {
-			t.Fatalf("%v: got %+v, want one statement with 3 rows and a 1,265-byte column", mode, got)
+		if len(got) != 1 || got[0].Rows != 3 || got[0].MaxColumnBytes != 1265 || got[0].ResultBytes != 1316 {
+			t.Fatalf("%v: got %+v, want one statement with 3 rows, a 1,265-byte column and 1,316 wire bytes", mode, got)
 		}
 		trips := sent.RoundTrips()
 		last := trips[len(trips)-1].Statements
-		if len(last) != 1 || last[0].Rows != 3 || last[0].MaxColumnBytes != 1265 {
-			t.Fatalf("%v: last exchange executed %+v, want one statement with 3 rows and a 1,265-byte column", mode, last)
+		if len(last) != 1 || last[0].Rows != 3 || last[0].MaxColumnBytes != 1265 || last[0].ResultBytes != 1316 {
+			t.Fatalf("%v: last exchange executed %+v, want one statement with 3 rows, a 1,265-byte column and 1,316 wire bytes", mode, last)
 		}
 	}
 	if blind := sent.Blind(); len(blind) != 0 {
@@ -699,6 +706,7 @@ func TestSentStatementsCountsTheRowsAndTheLongestColumnOfEachStatement(t *testin
 }
 
 func TestSentStatementStringsReadsABoundArray(t *testing.T) {
+	t.Parallel()
 	ctx := testwait.Context(t)
 	database := Open(t)
 	rawIDs := make([][16]byte, len(ids))
@@ -733,8 +741,7 @@ func TestSentStatementStringsReadsABoundArray(t *testing.T) {
 				t.Fatal(err)
 			}
 			statements := sent.Statements()
-			if len(statements) != 2 || statements[0].SQL != store.RecordDefaultStatementTimeoutQuery ||
-				!statements[0].ConnectionFirst || statements[1].SQL != tc.sql || len(sent.Blind()) != 0 {
+			if len(statements) != 2 || !statements[0].ConnectHook() || statements[1].SQL != tc.sql || len(sent.Blind()) != 0 {
 				t.Fatalf("got %+v, blind %v; want setup, then the array query, and no blind messages", statements, sent.Blind())
 			}
 			query := statements[1]
@@ -746,5 +753,102 @@ func TestSentStatementStringsReadsABoundArray(t *testing.T) {
 				t.Fatal("Strings(1) read an argument that was not bound")
 			}
 		})
+	}
+}
+
+func TestSentStoreRefusesTLSBeforeDial(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, host, mode string
+	}{
+		{name: "require", host: "127.0.0.1", mode: "require"},
+		{name: "allow", host: "127.0.0.1", mode: "allow"},
+		{name: "prefer", host: "127.0.0.1", mode: "prefer"},
+		{name: "verify-ca", host: "127.0.0.1", mode: "verify-ca"},
+		{name: "verify-full", host: "127.0.0.1", mode: "verify-full"},
+		{name: "mixed originals", host: "127.0.0.1,192.0.2.1", mode: "disable"},
+		{name: "mixed answers", host: "127.0.0.1,localhost", mode: "disable"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			config, err := pgxpool.ParseConfig("host=" + row.host + " user=observer sslmode=" + row.mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+			config.ConnConfig.LookupFunc = func(context.Context, string) ([]string, error) {
+				return []string{"127.0.0.1", "192.0.2.1"}, nil
+			}
+			var dials atomic.Int32
+			config.ConnConfig.DialFunc = func(context.Context, string, string) (net.Conn, error) {
+				dials.Add(1)
+				return nil, errors.New("the recorder dialed a protected fixture")
+			}
+			base, err := pgxpool.NewWithConfig(t.Context(), config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer base.Close()
+			recorded := SentStore(t, &store.Store{Pool: store.NewPool(base)}, &SentStatements{})
+			conn, err := recorded.Pool.Acquire(t.Context())
+			if conn != nil {
+				conn.Release()
+			}
+			if err == nil || dials.Load() != 0 {
+				t.Fatalf("protected or mixed recorder fixture: error=%v, dials=%d; want refusal before dial", err, dials.Load())
+			}
+		})
+	}
+}
+
+func TestSentStorePinsLookupAndUsesTheSuppliedPeer(t *testing.T) {
+	t.Parallel()
+	config, err := pgxpool.ParseConfig("host=localhost port=6543 user=observer sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+	var lookups atomic.Int32
+	config.ConnConfig.LookupFunc = func(context.Context, string) ([]string, error) {
+		if lookups.Add(1) != 1 {
+			return []string{"192.0.2.1"}, nil
+		}
+		return []string{"::1", "127.0.0.7"}, nil
+	}
+	stopped := errors.New("the supplied peer dial")
+	addresses := make(chan string, 4)
+	config.ConnConfig.DialFunc = func(_ context.Context, network, address string) (net.Conn, error) {
+		if network != "tcp" {
+			t.Errorf("network=%q; want tcp", network)
+		}
+		addresses <- address
+		return nil, stopped
+	}
+	base, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+	recorded := SentStore(t, &store.Store{Pool: store.NewPool(base)}, &SentStatements{})
+	for range 2 {
+		conn, err := recorded.Pool.Acquire(t.Context())
+		if conn != nil {
+			conn.Release()
+		}
+		if !errors.Is(err, stopped) {
+			t.Fatalf("pinned fixture acquisition: error=%v; want the configured peer dial", err)
+		}
+	}
+	var got []string
+	for range 4 {
+		select {
+		case address := <-addresses:
+			got = append(got, address)
+		default:
+			t.Fatalf("peer attempts=%v; want both approved peers on each acquisition", got)
+		}
+	}
+	want := []string{"[::1]:6543", "127.0.0.7:6543", "[::1]:6543", "127.0.0.7:6543"}
+	if !slices.Equal(got, want) || lookups.Load() != 1 {
+		t.Fatalf("pinned peer attempts=%v, lookups=%d; want %v and one original lookup", got, lookups.Load(), want)
 	}
 }

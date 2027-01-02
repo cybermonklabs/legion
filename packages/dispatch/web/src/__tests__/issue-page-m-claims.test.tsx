@@ -1,13 +1,12 @@
 import { expect, setSystemTime, spyOn, test } from "bun:test";
+import type { DispatchEvent, HandoffSummary, IssueDetails, IssueSteps } from "@legion/contracts";
 import { act, render, screen, within } from "@testing-library/react";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { ApiError, api } from "../api/client";
 import { liveSocketFor } from "../api/live-socket";
 import { issueStepsQuery } from "../api/queries";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../api/query-client";
-import type { DispatchEvent, HandoffSummary, IssueDetails, IssueSteps } from "../api/types";
 import { emptyDetailsReads } from "../features/issue-page/details-reads-fixture";
 import {
   DETAILS_ATTRIBUTE,
@@ -17,6 +16,7 @@ import {
 } from "../features/issue-page/margin-slot";
 import { DetailsSlot } from "../features/issue-page/slots/details";
 import { AppProviders } from "../features/issue-page/slots/stage-fixtures";
+import { IssueWritesProvider } from "../features/issue-page/useIssueHeaderWrites";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { defaultRuns } from "../features/steps/step-record-fixture";
 import { displayTree } from "./display-trees";
@@ -134,7 +134,9 @@ function DetailsDrawer({ initiallyOpen }: { readonly initiallyOpen: boolean }): 
       drawer={{ closedByReader: () => false, open, setOpen, setPage: () => {} }}
       drawsSlot
     >
-      <DetailsSlot issue={ISSUE} route={{ key: KEY, kind: "issue" }} />
+      <IssueWritesProvider issue={ISSUE}>
+        <DetailsSlot issue={ISSUE} route={{ key: KEY, kind: "issue" }} />
+      </IssueWritesProvider>
       <button onClick={() => setOpen(true)} type="button">
         Open Details drawer
       </button>

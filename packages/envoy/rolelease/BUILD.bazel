@@ -1,0 +1,51 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rolelease",
+    srcs = [
+        "act.go",
+        "caller.go",
+        "claim.go",
+        "copy.go",
+        "end.go",
+        "epoch.go",
+        "held.go",
+        "lease.go",
+        "link.go",
+        "outcome.go",
+        "role.go",
+        "see.go",
+        "send.go",
+        "strict.go",
+        "tidy.go",
+        "wake.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/rolelease",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/sessiontiming",
+    ],
+)
+
+go_test(
+    name = "rolelease_test",
+    size = "small",  # keep
+    srcs = [
+        "act_test.go",
+        "claim_test.go",
+        "copy_test.go",
+        "held_test.go",
+        "lease_test.go",
+        "link_test.go",
+        "role_test.go",
+        "send_test.go",
+        "strict_test.go",
+        "wake_test.go",
+    ],
+    deps = [
+        ":rolelease",
+        "//packages/envoy/listenerwire/native",
+    ],
+)

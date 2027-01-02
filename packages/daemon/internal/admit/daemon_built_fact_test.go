@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -33,7 +34,7 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 		putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "child", Tree: root, Parent: &parent, Phase: phase.Done, Generation: 1, Status: "done", Rank: "C", LastDispatchSeq: 1})
 		confirmNeverMerged(t, pool, child)
 		apply(t, pool, admission, "root-unlabeled", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root, Rank: "B"}, engine)
-		apply(t, pool, admission, "child-reopened-unlabeled", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: "C"}, engine)
+		apply(t, pool, admission, "child-reopened-unlabeled", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", StatusChanged: true, Title: "child", Parent: root, Rank: "C"}, engine)
 		apply(t, pool, admission, "root-relabeled", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: root, Rank: "B", HandedOver: handed}, engine)
 		want := putCopyRowAt10(t, pool, child)
 		stranded := issue(t, pool, child)
@@ -44,6 +45,8 @@ func TestADaemonBuiltFactLeavesTheCopy(t *testing.T) {
 			blockers.NewMirror(record.NewStore(), testProject), engine, admission); err != nil {
 			t.Fatalf("ApplyFact active-done: %v", err)
 		}
+		reconcileListed(t, pool, admission, []intake.DispatchIssue{provenListing(dispatch.IssueSummary{Key: child, ResolvedRepo: "acme/widgets", Title: "child",
+			Status: "todo", Parent: &parent, Rank: "C", LastSeq: 20}, 15)}, 10, 10, true)
 		assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 		if got := issue(t, pool, child); got.Tree != root || got.Phase != phase.Admitted || got.Generation != 2 ||
 			got.LastDispatchSeq != 20 || got.Status != "todo" || got.Parent == nil || *got.Parent != root {

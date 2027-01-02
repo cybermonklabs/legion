@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type { Artifact, Ask, AskRead, Comment, InboxRow, IssueAskRow } from "@legion/contracts";
 import { ID_AMBIGUOUS } from "@legion/contracts/dispatch-api-constants";
 import { itemFromSearch } from "@legion/contracts/dispatch-href";
 import type { QueryClient } from "@tanstack/react-query";
@@ -8,7 +9,6 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { graphNode } from "../../__tests__/graph-fixture";
@@ -19,8 +19,8 @@ import {
   decisionsAndReadMarkHandlers,
 } from "../../__tests__/proof-document";
 import { ApiError, api } from "../../api/client";
-import type { Artifact, Ask, AskRead, Comment, InboxRow, IssueAskRow } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";
+import { ItemMatchList } from "../issue/ItemMatchList";
 import { Margin } from "../margin/Margin";
 import { MarginProvider } from "../margin/margin-context";
 import { issue, SelectedItemLabel, specArtifact } from "../margin/margin-fixture";
@@ -157,9 +157,9 @@ function Page({ document, owner }: { document: Artifact; owner: MarginOwner }): 
       commentId={item?.kind === "comment" ? item.id : undefined}
       isClosed={false}
       onVersionChange={() => {}}
-      owner={owner}
       showDiff={false}
       version={undefined}
+      {...(owner.kind === "issue" ? { ItemMatches: ItemMatchList, owner } : { owner })}
     />
   );
 }

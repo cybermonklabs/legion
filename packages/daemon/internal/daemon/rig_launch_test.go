@@ -101,7 +101,7 @@ func TestRigLaunch(t *testing.T) {
 			t.Fatalf("the listener received %+v, want the one publish of the launch's notice", launched)
 		}
 		sent := launched[0]
-		if _, _, err := notify.New(daemonAt.URL, "").PublishKept(context.Background(), sent.Topic, sent.Message,
+		if _, err := notify.New(daemonAt.URL, "").PublishKept(context.Background(), sent.Topic, sent.Message,
 			json.RawMessage(sent.Payload), sent.Key); err != nil {
 			t.Fatalf("publish the launch's notice with the daemon's publisher: %v", err)
 		}
@@ -218,7 +218,6 @@ func TestRigLaunch(t *testing.T) {
 		unguided := rigOwnLaunch(t, newLaunchListener(t).URL)
 		guided := unguided
 		guided.PlanGuidanceFile = rigGuidanceFile(guidance)
-		header := "# Plan guidance of this deployment ("
 		for _, launch := range []struct {
 			name string
 			req  rigLaunchRequest
@@ -236,10 +235,8 @@ func TestRigLaunch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, phrase := range []string{header, header + req.Project + ")", rigPlantedGuidance} {
-				if held := strings.Count(string(prompt), phrase); held != launch.want {
-					t.Errorf("the prompt file of the request %s holds %q %d times, want %d", launch.name, phrase, held, launch.want)
-				}
+			if held := strings.Count(string(prompt), rigPlantedGuidance); held != launch.want {
+				t.Errorf("the prompt file of the request %s holds the guidance %d times, want %d", launch.name, held, launch.want)
 			}
 		}
 	})
@@ -406,13 +403,11 @@ func decodeRigLaunchRequest(data []byte) (rigLaunchRequest, error) {
 
 func rigNoticeAudience(kind record.NoticeKind) (controller, architect bool) {
 	switch kind {
-	case record.TriageNotice, record.SlotFreeNotice, record.TodoNotice, record.TickNotice,
-		record.ParkedDecisionNotice, record.UpdateStalledNotice, record.TreeStalledNotice,
-		record.ArchitectStalledNotice, record.MemoryGuardKillNotice, record.ProjectPausedNotice,
-		record.ProjectResumedNotice, record.IntakeGaveUpNotice:
+	case record.TickNotice, record.UpdateStalledNotice,
+		record.ArchitectStalledNotice, record.MemoryGuardKillNotice:
 		return true, false
 	case "held", "worker-died", "worker-stalled", "session-store-fault",
-		record.WorkspaceKeptNotice, record.WorkspaceTakenNotice, record.ProviderErrorsNotice,
+		record.ProviderErrorsNotice,
 		record.ClaimWriteRefusedNotice:
 		return true, true
 	default:
@@ -517,7 +512,11 @@ func rigLaunchComposing(t *testing.T, req rigLaunchRequest, skipPublish bool) ri
 	if _, err := ghconfig.WriteBundle(ghRoot, bundle, paneuser.Modes{}); err != nil {
 		t.Fatalf("write the claim's gh files: %v", err)
 	}
-	variables, err := tmux.PaneVariables(spec, tmux.PaneInputs{StateDir: req.StateDir, Workspace: req.Workspace, DaemonURL: req.DaemonURL,
+	settingsFile, err := runtime.WriteOMPWorkerSettings(req.StateDir, spec, paneuser.Modes{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	variables, err := tmux.PaneVariables(spec, tmux.PaneInputs{StateDir: req.StateDir, Workspace: req.Workspace, DaemonURL: req.DaemonURL, OMPSettingsFile: settingsFile,
 		EnvoyURL: req.EnvoyURL, NATSURLs: req.NatsURLs, GHOwnersDir: ghRoot, GHDefault: owner, GH: req.GHPath}, files)
 	if err != nil {
 		t.Fatal(err)

@@ -7,7 +7,7 @@
     },
     "items": {
       "items": {
-        "$ref": "#/components/schemas/MyReplyRow"
+        "$ref": "#/components/schemas/MyThreadV2"
       },
       "type": [
         "array",

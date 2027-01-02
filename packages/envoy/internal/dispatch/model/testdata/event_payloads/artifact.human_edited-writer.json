@@ -1,0 +1,12 @@
+{
+  "type": "artifact.human_edited",
+  "payload": {
+    "artifact_id": "44444444-4444-4444-8444-444444444444",
+    "name": "spec.md",
+    "from_version": 2,
+    "to_version": 4,
+    "editors": ["alice@example.com", "bob@example.com"],
+    "diff": "--- previous\n+++ current\n@@ -1,5 +1,5 @@\n # Widget specification\n \n-Roll out the widget update to everyone at once.\n+Roll out the widget update to a small group first.\n \n-See dispatch://ACME-2 for the audience.\n+See dispatch://ACME-2 and dispatch://ACME-1/artifact/verification-md for the audience and the checks.\n",
+    "diff_truncated": false
+  }
+}

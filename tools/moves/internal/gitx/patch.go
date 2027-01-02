@@ -125,7 +125,7 @@ func (r *Repo) ApplyPatch(ctx context.Context, tree string, patch []byte) (Merge
 		return MergeResult{}, err
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
-	env := []string{"GIT_INDEX_FILE=" + filepath.Join(scratch, "index")}
+	env := scratchIndex(filepath.Join(scratch, "index"))
 	if _, err := r.exec(ctx, env, nil, "read-tree", tree); err != nil {
 		return MergeResult{}, err
 	}
@@ -183,9 +183,18 @@ func (r *Repo) ApplyPatch(ctx context.Context, tree string, patch []byte) (Merge
 			return MergeResult{}, err
 		}
 	}
-	out, err = r.exec(ctx, env, nil, "write-tree")
+	if out, err = r.exec(ctx, env, nil, "write-tree"); err != nil {
+		return MergeResult{}, err
+	}
 	result.Tree = strings.TrimSpace(string(out))
-	return result, err
+	empty, err := r.EmptyTree(ctx)
+	if err != nil {
+		return MergeResult{}, err
+	}
+	if result.Tree == empty {
+		return MergeResult{}, fmt.Errorf("the patch on %s leaves a tree with no file", tree)
+	}
+	return result, nil
 }
 
 func (r *Repo) patchProbe(ctx context.Context, stages []Stage) (Stage, error) {
@@ -209,15 +218,34 @@ func (r *Repo) patchProbe(ctx context.Context, stages []Stage) (Stage, error) {
 	return probe, nil
 }
 
+// MergeFile merges three blobs through files, since Git 2.53 aborts on `merge-file --object-id` in a repository that --git-dir names:
+// https://github.com/git/git/commit/57246b7c626c18bad5f7a36b9479dea58b73242d
 func (r *Repo) MergeFile(ctx context.Context, ours, base, theirs, favor string) (string, error) {
+	sides := []string{ours, base, theirs}
+	blobs, err := r.Blobs(ctx, sides)
+	if err != nil {
+		return "", err
+	}
+	scratch, err := os.MkdirTemp("", "legion-carry-merge-file-")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
 	args := make([]string, 0, 6)
-	args = append(args, "merge-file", "--object-id")
+	args = append(args, "merge-file", "-p")
 	if favor != "" {
 		args = append(args, favor)
 	}
-	out, err := r.Run(ctx, nil, append(args, ours, base, theirs)...)
+	for i, oid := range sides {
+		file := filepath.Join(scratch, strconv.Itoa(i))
+		if err := os.WriteFile(file, blobs[oid], 0o600); err != nil {
+			return "", err
+		}
+		args = append(args, file)
+	}
+	out, err := r.Run(ctx, nil, args...)
 	if err == nil {
-		return strings.TrimSpace(string(out)), nil
+		return r.HashBlob(ctx, out)
 	}
 	code := exitCode(err)
 	if code > 0 && code <= 127 {

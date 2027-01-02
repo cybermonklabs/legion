@@ -1,18 +1,28 @@
 import { expect, spyOn, test } from "bun:test";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, render as renderAlone, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ReactElement,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-import { KeymapProvider } from "../../shell/KeymapProvider";
-import { focusPageMain } from "../../shell/roving";
+import { KeymapProvider } from "../../../components/KeymapProvider";
+import { focusPageMain } from "../../../lib/roving";
 import { presetPath } from "../issue-address";
+import { NoTooltips } from "../NoTooltips";
 import { framesByHand } from "../outline-fixtures";
 import { CONTROL_LABELS } from "../page-words";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../tree-focus";
 import { useIssueKeymap } from "../useIssueKeymap";
 import { FailedReadLine } from "./failed-read-line";
 import { ViewStage } from "./stage";
+
+const render = (page: ReactElement) => renderAlone(page, { wrapper: NoTooltips });
 
 function blurWhenDisabled(): () => void {
   const fixup = new MutationObserver(() => {
@@ -48,7 +58,7 @@ function RunningAgainView({ asked }: { asked: () => void }): ReactNode {
   );
 }
 
-test("a failed read's Retry reads busy and stays enabled while its read runs again, and a press then asks nothing more", async () => {
+test("a failed read's Retry says it is unavailable and keeps its focus while its read runs again, and a press then asks nothing more", async () => {
   const user = userEvent.setup();
   const fixup = blurWhenDisabled();
   let asks = 0;
@@ -77,6 +87,10 @@ test("a failed read's Retry reads busy and stays enabled while its read runs aga
     expect(
       retry.getAttribute("aria-busy"),
       "the Retry does not read busy while its read runs again"
+    ).toBe("true");
+    expect(
+      retry.getAttribute("aria-disabled"),
+      "the Retry does not say that it takes no press while its read runs again"
     ).toBe("true");
     await user.keyboard("{Enter}");
     expect(asks, "a second press while the read runs asked it again").toBe(1);

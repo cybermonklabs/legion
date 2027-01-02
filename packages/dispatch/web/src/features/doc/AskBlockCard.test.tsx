@@ -8,20 +8,6 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the answer form's own submit, which user-event has no form for
-import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
-
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import {
-  answerArtifactComments,
-  answerAskAnswers,
-  answerIssueComments,
-} from "../../__tests__/send-answers";
-import { api, type WriteBounds } from "../../api/client";
 import type {
   AnswerAskInput,
   Ask,
@@ -29,7 +15,21 @@ import type {
   Comment,
   CreateCommentInput,
   TextAsk,
-} from "../../api/types";
+} from "@legion/contracts";
+import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+// biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the answer form's own submit, which user-event has no form for
+import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import {
+  answerArtifactComments,
+  answerAskAnswers,
+  answerIssueComments,
+} from "../../__tests__/send-answers";
+import { api, type WriteBounds } from "../../api/client";
+import { AskCard } from "../inbox/AskCard";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReadTogether } from "../refs/reference-reads-together";
 import type { DocumentOwner } from "../refs/routes";
@@ -231,8 +231,18 @@ function renderCard({
     <AskBlockCard
       ask={hasIndexedAsk ? indexed : undefined}
       host={host}
+      hostedCard={(hosted) => (
+        <AskCard
+          ask={hosted}
+          frame="block"
+          markRead
+          onAnswered={onAnswered}
+          owner={owner}
+          thread="collapsed"
+          variant="compact"
+        />
+      )}
       inBody={false}
-      onAnswered={onAnswered}
       owner={owner}
       readOnly={readOnly}
       rowResolution={rowResolution}
@@ -689,7 +699,7 @@ test("the hosted card offers the options as the shared choice rows, plus Other, 
     await waitFor(() => expect(card.section.querySelector("form")).toBeNull());
     await waitFor(() =>
       expect(card.recordRows()).toEqual([
-        ["true", "✓ShipRelease it"],
+        ["true", "ShipRelease it"],
         ["false", "Hold"],
       ])
     );
@@ -940,7 +950,7 @@ test("an answered decision hosts the shared record: who answered and when, the c
     expect(record).toHaveTextContent("Answered by bob");
     await waitFor(() =>
       expect(card.recordRows()).toEqual([
-        ["true", "✓ShipRelease it"],
+        ["true", "ShipRelease it"],
         ["false", "Hold"],
       ])
     );
@@ -1066,7 +1076,7 @@ test("a read-only answered decision names who answered and when, ticks the chose
     await waitFor(() => expect(answered?.querySelector("time")?.textContent).toBe("2 hours ago"));
     await waitFor(() =>
       expect(card.recordRows()).toEqual([
-        ["true", "✓ShipRelease it"],
+        ["true", "ShipRelease it"],
         ["false", "Hold"],
       ])
     );

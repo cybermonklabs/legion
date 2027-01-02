@@ -1,7 +1,6 @@
-import { Button, DisclosureButton, TextButton } from "@legion/design/ui";
+import type { AgentToken } from "@legion/contracts/dispatch-api-v2";
+import { Button, CONTROL_ROW, DisclosureButton, TextButton } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
-
-import type { AgentToken } from "../../api/types";
 import { armHeldClick } from "../../components/held-press";
 import { FixedTimestamp, Timestamp } from "../../components/list/age";
 import { relativeTimeLabel } from "../../components/list/relative-time";
@@ -21,16 +20,11 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { tokenPrefix } from "./AgentTokenDialogs";
+import { revokerOf, tokenPrefix } from "./AgentTokenDialogs";
 import { daysLeftLabel, expiryState, fullDate, readExpiry, shortDate } from "./agent-token-expiry";
 import { heldScopes, ScopeLabels } from "./agent-token-scopes";
 
 const NAME_CHARACTERS = 40;
-
-const DAYS_LEFT_FORM = {
-  long: "hidden @min-[22.25rem]/token-cards:inline",
-  short: "@min-[22.25rem]/token-cards:hidden",
-} as const;
 
 const TABLE_COLUMNS = 7;
 
@@ -67,26 +61,62 @@ function ShortTime({ at, now }: { at: string; now: number }): ReactNode {
   );
 }
 
-function DaysLeft({ at, now }: { at: Date; now: number }): ReactNode {
-  const long = daysLeftLabel(at, now);
-  const short = daysLeftLabel(at, now, "short");
-  if (long === short) return long;
+function RevokedOn({
+  className,
+  date,
+  person,
+  token,
+}: {
+  className: string;
+  date: (at: Date) => string;
+  person: string | undefined;
+  token: AgentToken;
+}): ReactNode {
+  if (token.revoked_at === null) return null;
+  const at = new Date(token.revoked_at);
+  const by = revokerOf(token, person);
   return (
-    <>
-      <span className={DAYS_LEFT_FORM.short}>{short}</span>
-      <span className={DAYS_LEFT_FORM.long}>{long}</span>
-    </>
+    <span className={className} title={`Revoked ${at.toLocaleString()}${by.words}`}>
+      Revoked <FixedTimestamp at={token.revoked_at}>{date(at)}</FixedTimestamp>
+      {by.another ? by.words : null}
+    </span>
   );
 }
 
-function CardFacts({ live, now, token }: { live: boolean; now: number; token: AgentToken }) {
+function CardFacts({
+  live,
+  now,
+  person,
+  token,
+}: {
+  live: boolean;
+  now: number;
+  person: string | undefined;
+  token: AgentToken;
+}) {
+  const line = useRef<HTMLParagraphElement>(null);
   const at = readExpiry(token.expires_at);
-  const soon = live && expiryState(token.expires_at, now) === "soon";
+  const state = expiryState(token.expires_at, now);
+  const soon = live && state === "soon";
   const dot = <span aria-hidden="true"> · </span>;
-  const expiry = !live ? (
-    <span className={textSecondaryOnSurface}>
-      {token.revoked_at === null ? "Expired" : "Revoked"}
-    </span>
+  const revoked = token.revoked_at !== null;
+  const dates =
+    at === undefined
+      ? []
+      : soon
+        ? [...new Set([daysLeftLabel(at, now), daysLeftLabel(at, now, "short")])]
+        : [shortDate(at)];
+  const forms = Math.max(dates.length, 1) + 1;
+  const form = useLineForm(
+    line,
+    `${now} ${live} ${token.created_at} ${token.last_used_at} ${token.expires_at} ${token.revoked_at}`,
+    forms
+  );
+  const tight = form === forms - 1;
+  const end = revoked ? (
+    <RevokedOn className={textSecondaryOnSurface} date={shortDate} person={person} token={token} />
+  ) : state === "expired" ? (
+    <span className={textSecondaryOnSurface}>Expired</span>
   ) : at === undefined ? null : (
     <>
       Expires{" "}
@@ -95,12 +125,15 @@ function CardFacts({ live, now, token }: { live: boolean; now: number; token: Ag
         className={soon ? inlineWarningText : textSecondaryOnSurface}
         title={at.toLocaleString()}
       >
-        {soon ? <DaysLeft at={at} now={now} /> : shortDate(at)}
+        {dates[Math.min(form, dates.length - 1)]}
       </FixedTimestamp>
     </>
   );
   return (
-    <p className={`mt-2 truncate text-xs ${textMutedOnSurface}`}>
+    <p
+      className={`mt-2 text-xs ${revoked ? "wrap-anywhere" : "truncate"} ${tight ? "tracking-tighter" : ""} ${textMutedOnSurface}`}
+      ref={line}
+    >
       Created <ShortTime at={token.created_at} now={now} />
       {dot}
       Used{" "}
@@ -109,10 +142,10 @@ function CardFacts({ live, now, token }: { live: boolean; now: number; token: Ag
       ) : (
         <ShortTime at={token.last_used_at} now={now} />
       )}
-      {expiry === null ? null : (
+      {end === null ? null : (
         <>
           {dot}
-          {expiry}
+          {end}
         </>
       )}
     </p>
@@ -120,30 +153,24 @@ function CardFacts({ live, now, token }: { live: boolean; now: number; token: Ag
 }
 
 export interface TokenActions {
-  readonly edit: (token: AgentToken) => void;
+  readonly edit: (token: AgentToken, opener: HTMLElement) => void;
   readonly revoke: (token: AgentToken) => void;
   readonly revoking: boolean;
 }
 
 function TokenButtons({
   actions,
-  live,
   token,
 }: {
   actions: TokenActions | null;
-  live: boolean;
   token: AgentToken;
 }): ReactNode {
-  if (!live) {
-    return token.revoked_at === null ? null : (
-      <span className={`text-sm ${textMutedOnSurface}`}>Revoked</span>
-    );
-  }
   return (
     <>
       <Button
         aria-label={`Edit ${token.name}`}
-        onClick={actions === null ? undefined : () => actions.edit(token)}
+        data-edit-token={actions === null ? undefined : token.id}
+        onClick={actions === null ? undefined : (event) => actions.edit(token, event.currentTarget)}
         variant="link"
       >
         Edit
@@ -171,11 +198,13 @@ function TokenRow({
   actions,
   live,
   now,
+  person,
   token,
 }: {
   actions: TokenActions | null;
   live: boolean;
   now: number;
+  person: string | undefined;
   token: AgentToken;
 }): ReactNode {
   return (
@@ -193,8 +222,8 @@ function TokenRow({
           </div>
         </TableCell>
       )}
-      <TableCell mono tone={live ? "secondary" : "muted"} wrap="nowrap">
-        <span className="text-xs">{tokenPrefix(token)}</span>
+      <TableCell tone={live ? "secondary" : "muted"} wrap="nowrap">
+        <code className="font-mono text-xs">{tokenPrefix(token)}</code>
       </TableCell>
       <TableCell wrap="nowrap">
         <ScopeLabels held={heldScopes(token.scopes)} subject={token.name} />
@@ -210,8 +239,17 @@ function TokenRow({
       </TableCell>
       <TableCell align="right" wrap="nowrap">
         {}
-        <div className="flex items-center justify-end gap-2">
-          <TokenButtons actions={actions} live={live} token={token} />
+        <div className={`${CONTROL_ROW} justify-end`}>
+          {live ? (
+            <TokenButtons actions={actions} token={token} />
+          ) : (
+            <RevokedOn
+              className={`text-xs ${textMutedOnSurface}`}
+              date={fullDate}
+              person={person}
+              token={token}
+            />
+          )}
         </div>
       </TableCell>
     </TableRow>
@@ -222,76 +260,91 @@ function TokenCard({
   actions,
   live,
   now,
+  person,
   token,
 }: {
   actions: TokenActions;
   live: boolean;
   now: number;
+  person: string | undefined;
   token: AgentToken;
 }): ReactNode {
   const line = useRef<HTMLDivElement>(null);
   const held = heldScopes(token.scopes);
-  const tight = useTightLine(line, `${tokenPrefix(token)} ${held.join(" ")}`);
+  const tight = useLineForm(line, `${tokenPrefix(token)} ${held.join(" ")}`, 2) === 1;
   return (
-    <li className={`border-b px-3 pb-3 last:border-0 xl:pt-3 ${borderDefault}`}>
+    <li className={`border-b px-3 py-3 last:border-0 touch-floor:pt-0 ${borderDefault}`}>
       <div className="flex items-center gap-4">
         <TextButton
-          onClick={() => actions.edit(token)}
+          onClick={(event) => actions.edit(token, event.currentTarget)}
           title={`${token.name} · ${tokenPrefix(token)}`}
           tone={live ? "default" : "muted"}
         >
           {token.name}
         </TextButton>
-        <TokenButtons actions={actions} live={live} token={token} />
+        {live ? (
+          <TokenButtons actions={actions} token={token} />
+        ) : token.revoked_at === null ? null : (
+          <span className={`text-sm ${textMutedOnSurface}`}>Revoked</span>
+        )}
       </div>
       <div
-        className={`flex min-w-0 gap-2 text-xs xl:mt-2 ${tight ? "items-baseline tracking-tighter" : "items-center"}`}
+        className={`mt-2 flex min-w-0 gap-2 text-xs touch-floor:mt-0 ${tight ? "items-baseline tracking-tighter" : "items-center"}`}
         ref={line}
       >
-        <span className={`shrink-0 font-mono text-xs ${textSecondaryOnSurface}`}>
+        <code className={`shrink-0 font-mono text-xs ${textSecondaryOnSurface}`}>
           {tokenPrefix(token)}
-        </span>
+        </code>
         <ScopeLabels held={held} subject={token.name} tight={tight} />
       </div>
-      <CardFacts live={live} now={now} token={token} />
+      <CardFacts live={live} now={now} person={person} token={token} />
     </li>
   );
 }
 
-interface LineNeedRead {
+interface LineRead {
   readonly key: string;
-  readonly width: number;
+  readonly widths: readonly number[];
 }
 
-function useTightLine(line: RefObject<HTMLDivElement | null>, content: string): boolean {
+const UNREAD: readonly number[] = [];
+
+function useFacesArrived(): number {
   const [faces, setFaces] = useState(0);
-  const [need, setNeed] = useState<LineNeedRead>();
+  useLayoutEffect(() => {
+    const arrived = () => setFaces((count) => count + 1);
+    document.fonts?.addEventListener("loadingdone", arrived);
+    return () => document.fonts?.removeEventListener("loadingdone", arrived);
+  }, []);
+  return faces;
+}
+
+function useLineForm(line: RefObject<HTMLElement | null>, content: string, forms: number): number {
+  const faces = useFacesArrived();
+  const [read, setRead] = useState<LineRead>();
   const [room, setRoom] = useState<number>();
-  const key = `${faces} ${content}`;
-  const width = need?.key === key ? need.width : undefined;
+  const key = `${faces} ${room} ${forms} ${content}`;
+  const widths = read?.key === key ? read.widths : UNREAD;
+  const fits = widths.findIndex((width) => room !== undefined && width <= room);
+  const form = fits === -1 ? widths.length : fits;
   useLayoutEffect(() => {
     const drawn = line.current;
-    if (width !== undefined || drawn === null) return;
-    const last = drawn.lastElementChild;
-    const left = drawn.getBoundingClientRect().left;
-    setNeed({ key, width: last === null ? 0 : last.getBoundingClientRect().right - left });
-  }, [key, line, width]);
+    if (drawn === null || room === undefined || fits !== -1 || form === forms - 1) return;
+    const words = drawn.ownerDocument.createRange();
+    words.selectNodeContents(drawn);
+    setRead({ key, widths: [...widths, words.getBoundingClientRect().width] });
+  }, [fits, form, forms, key, line, room, widths]);
   useLayoutEffect(() => {
     const drawn = line.current;
     if (drawn === null) return;
     const measure = () => setRoom(drawn.getBoundingClientRect().width);
     measure();
-    const fonts = typeof document === "undefined" ? undefined : document.fonts;
-    const arrived = () => setFaces((count) => count + 1);
-    fonts?.addEventListener("loadingdone", arrived);
-    const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
-    sizes?.observe(drawn);
-    return () => {
-      sizes?.disconnect();
-      fonts?.removeEventListener("loadingdone", arrived);
-    };
+    if (typeof ResizeObserver === "undefined") return;
+    const sizes = new ResizeObserver(measure);
+    sizes.observe(drawn);
+    return () => sizes.disconnect();
   }, [line]);
-  return width !== undefined && room !== undefined && width > room;
+  return form;
 }
 
 function TokenTableHead({ fill }: { fill: boolean }): ReactNode {
@@ -314,10 +367,12 @@ function TokenTableHead({ fill }: { fill: boolean }): ReactNode {
 function TableNeed({
   need,
   now,
+  person,
   tokens,
 }: {
   need: RefObject<HTMLDivElement | null>;
   now: number;
+  person: string | undefined;
   tokens: readonly AgentToken[];
 }): ReactNode {
   return (
@@ -332,6 +387,7 @@ function TableNeed({
                 key={token.id}
                 live={isLive(token, now)}
                 now={now}
+                person={person}
                 token={token}
               />
             ))}
@@ -343,6 +399,8 @@ function TableNeed({
 }
 
 interface TableNeedRead {
+  readonly faces: number;
+  readonly person: string | undefined;
   readonly tokens: readonly AgentToken[];
   readonly width: number;
 }
@@ -350,23 +408,26 @@ interface TableNeedRead {
 export function TokenList({
   actions,
   now,
+  person,
   tokens,
 }: {
   actions: TokenActions;
   now: number;
+  person: string | undefined;
   tokens: readonly AgentToken[];
 }): ReactNode {
   const [endedOpen, setEndedOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const copy = useRef<HTMLDivElement>(null);
+  const faces = useFacesArrived();
   const [need, setNeed] = useState<TableNeedRead>();
   const [column, setColumn] = useState<number>();
-  const read = need?.tokens === tokens;
+  const read = need?.tokens === tokens && need.person === person && need.faces === faces;
   useLayoutEffect(() => {
     const drawn = copy.current;
     if (read || drawn === null) return;
-    setNeed({ tokens, width: drawn.getBoundingClientRect().width });
-  }, [read, tokens]);
+    setNeed({ faces, person, tokens, width: drawn.getBoundingClientRect().width });
+  }, [faces, person, read, tokens]);
   useLayoutEffect(() => {
     const drawn = box.current;
     if (drawn === null) return;
@@ -398,7 +459,14 @@ export function TokenList({
             ) : (
               <>
                 {live.map((token) => (
-                  <TokenRow actions={actions} key={token.id} live now={now} token={token} />
+                  <TokenRow
+                    actions={actions}
+                    key={token.id}
+                    live
+                    now={now}
+                    person={person}
+                    token={token}
+                  />
                 ))}
                 {toggle === null ? null : (
                   <TableRow>
@@ -412,6 +480,7 @@ export function TokenList({
                         key={token.id}
                         live={false}
                         now={now}
+                        person={person}
                         token={token}
                       />
                     ))
@@ -421,7 +490,7 @@ export function TokenList({
           </TableBody>
         </TableShell>
       ) : (
-        <div className={`@container/token-cards rounded-lg border ${card}`}>
+        <div className={`rounded-lg border ${card}`}>
           {tokens.length === 0 ? (
             <p className={`px-3 py-4 text-sm ${textMutedOnSurface}`}>No agent tokens yet.</p>
           ) : (
@@ -429,7 +498,14 @@ export function TokenList({
               {live.length === 0 ? null : (
                 <ul aria-label="Agent tokens">
                   {live.map((token) => (
-                    <TokenCard actions={actions} key={token.id} live now={now} token={token} />
+                    <TokenCard
+                      actions={actions}
+                      key={token.id}
+                      live
+                      now={now}
+                      person={person}
+                      token={token}
+                    />
                   ))}
                 </ul>
               )}
@@ -446,6 +522,7 @@ export function TokenList({
                       key={token.id}
                       live={false}
                       now={now}
+                      person={person}
                       token={token}
                     />
                   ))}
@@ -455,7 +532,7 @@ export function TokenList({
           )}
         </div>
       )}
-      {read ? null : <TableNeed need={copy} now={now} tokens={tokens} />}
+      {read ? null : <TableNeed need={copy} now={now} person={person} tokens={tokens} />}
     </div>
   );
 }

@@ -37,13 +37,15 @@ export function textBytes(text: string): Uint8Array {
 
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-/** Go orders strings by their bytes, and `<` orders them by their UTF-16 units. */
-export function compareBytes(a: Uint8Array, b: Uint8Array): number {
-  for (let i = 0; i < a.length && i < b.length; i++) {
-    const difference = (a[i] as number) - (b[i] as number);
+/** The order of two texts by their UTF-8 bytes, which is Go's. `<` orders them by their UTF-16 units. */
+export function compareUtf8(a: string, b: string): number {
+  const left = textBytes(a);
+  const right = textBytes(b);
+  for (let i = 0; i < left.length && i < right.length; i++) {
+    const difference = (left[i] as number) - (right[i] as number);
     if (difference !== 0) return difference;
   }
-  return a.length - b.length;
+  return left.length - right.length;
 }
 
 export function wireText(value: string | Uint8Array, what: string): string {
@@ -64,6 +66,7 @@ function goSpaceClass(): string {
 
 export const DIGEST_HEX_LENGTH = 64;
 export const RANDOM_ID_HEX_LENGTH = 32;
+export const CHECKSUM_HEX_LENGTH = 16;
 
 function isLowerHex(value: string, length: number): boolean {
   if (value.length !== length) return false;
@@ -82,6 +85,10 @@ export function isRandomId(value: string): boolean {
   return isLowerHex(value, RANDOM_ID_HEX_LENGTH);
 }
 
+export function isChecksum(value: string): boolean {
+  return isLowerHex(value, CHECKSUM_HEX_LENGTH);
+}
+
 export function isWholeNumber(value: unknown, max: number): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
 }
@@ -92,6 +99,11 @@ export function wholeNumberText(value: bigint | number, max: number): string {
     throw new RangeError(`${value} is not a whole number from 0 to ${max}`);
   }
   return big.toString();
+}
+
+/** The text of a JSON object: its fields in this order, each with the text of its value. */
+export function objectText(fields: readonly (readonly [name: string, text: string])[]): string {
+  return `{${fields.map(([name, text]) => `${JSON.stringify(name)}:${text}`).join(",")}}`;
 }
 
 export const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -131,7 +143,8 @@ const CLOSE_BRACE = 0x7d;
 const OPEN_BRACKET = 0x5b;
 const CLOSE_BRACKET = 0x5d;
 
-export function nestsPastGoDepth(text: string): boolean {
+/** Refuses JSON nested deeper than encoding/json reads, whatever else is wrong with it. */
+export function checkGoDepth(text: string): void {
   let depth = 0;
   for (let at = 0; at < text.length; at++) {
     const code = text.charCodeAt(at);
@@ -140,20 +153,27 @@ export function nestsPastGoDepth(text: string): boolean {
         if (text.charCodeAt(at) === BACKSLASH) at++;
       }
     } else if (code === OPEN_BRACE || code === OPEN_BRACKET) {
-      if (++depth > JSON_MAX_NESTING_DEPTH) return true;
+      if (++depth > JSON_MAX_NESTING_DEPTH) {
+        throw new SyntaxError(
+          `JSON nested more than ${JSON_MAX_NESTING_DEPTH} levels deep, which encoding/json refuses`
+        );
+      }
     } else if (code === CLOSE_BRACE || code === CLOSE_BRACKET) {
       depth--;
     }
   }
-  return false;
 }
 
-export function readNativeJson(text: string): unknown {
-  if (nestsPastGoDepth(text)) {
-    throw new SyntaxError(
-      `JSON nested more than ${JSON_MAX_NESTING_DEPTH} levels deep, which encoding/json refuses`
-    );
-  }
+/** What the value of a JSON object does not show: its text, and whether it names a member twice. */
+export interface NativeJsonSource {
+  readonly text: string;
+  readonly doubled: boolean;
+}
+
+/** The value of the JSON `text` as Go reads it: of a member that an object names twice it keeps the
+ *  last, as encoding/json does. It gives `sources` the source of each object. */
+export function readNativeJson(text: string, sources?: WeakMap<object, NativeJsonSource>): unknown {
+  checkGoDepth(text);
   JSON.parse(text);
   let at = 0;
   const skipBlank = () => {
@@ -182,18 +202,18 @@ export function readNativeJson(text: string): unknown {
     skipBlank();
     switch (text[at]) {
       case "{": {
-        at++;
+        const start = at++;
         const object: Record<string, unknown> = {};
+        let doubled = false;
         skipBlank();
-        if (text[at] === "}") {
-          at++;
-          return object;
-        }
-        for (;;) {
+        let open = text[at] !== "}";
+        if (!open) at++;
+        while (open) {
           skipBlank();
           const key = readString();
           skipBlank();
           at++;
+          doubled ||= Object.hasOwn(object, key);
           Object.defineProperty(object, key, {
             value: readValue(),
             writable: true,
@@ -201,8 +221,10 @@ export function readNativeJson(text: string): unknown {
             configurable: true,
           });
           skipBlank();
-          if (text[at++] === "}") return object;
+          open = text[at++] !== "}";
         }
+        sources?.set(object, { text: text.slice(start, at), doubled });
+        return object;
       }
       case "[": {
         at++;
@@ -250,4 +272,13 @@ export function pageTake(
     taken += 1;
   }
   return taken;
+}
+
+export const JSON_SEQUENCE_MAX = 2 ** 53 - 1;
+export const quoted = (value: string): string => JSON.stringify(value);
+export const number = (value: bigint | number): string => wholeNumberText(value, JSON_SEQUENCE_MAX);
+
+export function checked(text: string, decode: (body: string) => unknown): string {
+  decode(text);
+  return text;
 }

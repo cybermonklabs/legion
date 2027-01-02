@@ -23,28 +23,29 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryaudit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestMain(m *testing.M) {
-	api.PanicOnMisnamedAbsentForTest()
 	os.Exit(storetest.MainEager(m))
 }
 
@@ -60,11 +61,12 @@ var commentColumns = []string{
 // records each topic under the event it carries, so a test can hold what the outbox sent against
 // what it recorded. It is always connected, so its connection never changes.
 type recorder struct {
+	envoybustest.NoBatches
 	mu     sync.Mutex
 	topics map[string][]string
 }
 
-func (r *recorder) WindowUntil(func() time.Time) bus.Sender { return r }
+func (r *recorder) WindowUntil(func() time.Time) envoybustest.Sender { return r }
 
 func (r *recorder) Connected() bool { return true }
 
@@ -81,15 +83,17 @@ func (r *recorder) PublishAsync(item contracts.Envelope) <-chan error {
 
 // Request takes a role forward to the role's holder, recording the envelope, whose topic is still
 // the role's.
-func (r *recorder) Request(_ string, item contracts.Envelope, _ bus.RequestOptions) <-chan error {
+func (r *recorder) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
 	return r.PublishAsync(item)
 }
 
 // PublishStoredAsync takes a role route kept on the role's kept lane, recording the envelope,
 // whose topic is still the role's.
-func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ string) <-chan error {
+func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return r.PublishAsync(item)
 }
+
+func (*recorder) AcknowledgedAt(<-chan error) time.Time { return time.Time{} }
 
 func (r *recorder) Probe(time.Duration) error { return nil }
 
@@ -103,17 +107,19 @@ func (r *recorder) sent(eventID string) []string {
 // (outbox.Deps.RoleClaims and Sessions): every role is held by s-heard, a live self-subscribed
 // session, so a role route is forwarded to it with a Request the recorder takes. It judges that
 // session on the package's own windows, as roles.Buckets does (roles.Windows).
-type heldRoles struct{ roles.Windows }
+type heldRoles struct{ roleresolution.Windows }
 
-func (heldRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{HolderSessionID: "s-heard"}, nil
+func (heldRoles) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{HolderSessionID: "s-heard"}, nil
 }
 
-func (heldRoles) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
+func (heldRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{SelfSubscribed: true, UpdatedAt: time.Now().UnixMilli()}, nil
 }
 
-func (heldRoles) LastSeen(string) int64 { return 0 }
+func (heldRoles) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 // heardEnvelope is the envelope id the stand-in listener mints for every send to s-heard.
 const heardEnvelope = "envelope-heard-1"
@@ -295,7 +301,7 @@ func (r *rig) publishAll(t *testing.T) {
 	testwait.Until(t, "the outbox to publish every event and settle every delivery intent (unpublished, pending)", func() ([2]int, bool) {
 		var unpublished, pending int
 		if err := r.database.Pool.QueryRow(context.Background(), `
-			select (select count(*) from events
+			select (select count(*) from event_delivery
 			        where published_at is null and coalesce(payload ->> 'pending', 'false') <> 'true'),
 			       (select count(*) from delivery_intents where state = 'pending')
 		`).Scan(&unpublished, &pending); err != nil {
@@ -477,7 +483,7 @@ func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
 	t.Helper()
 	var recorded []string
 	if err := r.database.Pool.QueryRow(context.Background(),
-		`select published_destinations from events where id = $1::bigint`, row["event_id"]).Scan(&recorded); err != nil {
+		`select published_destinations from event_delivery where id = $1::bigint`, row["event_id"]).Scan(&recorded); err != nil {
 		t.Fatalf("read event %s's destinations: %v", row["event_id"], err)
 	}
 	sent := r.sent.sent(row["event_id"])
@@ -501,7 +507,7 @@ func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
 	if session, ok := strings.CutPrefix(row["target"], "session:"); ok {
 		subject = contracts.LegacyAgentSubject(session)
 	} else if role, ok := strings.CutPrefix(row["target"], "role:"); ok {
-		subject = contracts.RoleTopicPrefix + role
+		subject = subjectnamestest.RoleTopic(role)
 	}
 	want := fmt.Sprint(subject != "" && slices.Contains(recorded, subject))
 	if row["addressed"] != want {
@@ -892,6 +898,24 @@ var traceSections = []struct {
 	{"thread", []string{"section", "kind", "id", "is_comment", "author", "created_at", "resolved", "resolved_by", "resolved_at", "ask_state"}},
 }
 
+func TestCommentsSQLLeavesOutAPersonsDirectPosts(t *testing.T) {
+	r := newRig(t)
+	from := time.Now().Add(-time.Minute)
+	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "OWNED", "name": "Owned"}, http.StatusCreated)
+	issue, _ := createIssue(t, r, "OWNED", "A comment beside a direct post", "A body.\n")
+	owned := r.comment(t, "/api/v1/issues/"+issue+"/comments", "alice", "", map[string]any{"body": "On the issue."})
+	if _, err := r.database.Pool.Exec(context.Background(), `
+		insert into comments (direct_session_id, author, body) values ('s-direct', '{"kind":"user","id":"alice"}', 'To the session.')
+	`); err != nil {
+		t.Fatalf("write a direct post: %v", err)
+	}
+	for _, row := range r.audit(t, from, time.Now().Add(time.Minute)) {
+		if row["comment_id"] != owned {
+			t.Errorf("comments.sql lists %s, a post of no issue and no document", row["comment_id"])
+		}
+	}
+}
+
 // trace.sql, run as `envoy-dispatch delivery-audit trace` runs it (deliveryaudit.Run), writes its
 // five results one after the other, each with its header, as psql does: a result with no row is
 // its header alone, and every row stands under the header of its own section. Over the history
@@ -973,6 +997,98 @@ func TestTheTraceWritesItsFiveSectionsInOrder(t *testing.T) {
 			t.Errorf("thread = %v, want %v", got, want)
 		}
 	})
+
+	t.Run("a direct post's failed attempt shows its state and no error text", func(t *testing.T) {
+		var direct string
+		if err := r.database.Pool.QueryRow(context.Background(), `
+			with post as (
+			    insert into comments (direct_session_id, author, body) values ('s-direct', '{"kind":"user","id":"alice"}', 'To the session.')
+			    returning id
+			)
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error, resolve_error)
+			select id, 'session:s-direct', 1, 'steer', 's-direct', 'failed', 'words the session reported', 'words of the lookup' from post
+			returning comment_id::text
+		`).Scan(&direct); err != nil {
+			t.Fatalf("write a direct post whose attempt failed: %v", err)
+		}
+		sections := trace(t, direct)
+		if got, want := column(sections["comment_deliveries"], "target", "attempt", "state", "error", "resolve_error"), []string{"session:s-direct 1 failed  "}; !slices.Equal(got, want) {
+			t.Errorf("comment_deliveries = %q, want %q", got, want)
+		}
+	})
+}
+
+// trace.sql runs under psql too, so it states the rule of asks/rows.NodeStateOf in its own SQL. The
+// two answer the same for an ask that no node holds, for each state that a node states and for a
+// state that was taken back.
+func TestTheTraceStatesAnAskAsAReadOfItDoes(t *testing.T) {
+	r := newRig(t)
+	facts.LetRowsDiffer(t, r.database.Pool)
+	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ACME", "name": "Acme"}, http.StatusCreated)
+	issue, _ := createIssue(t, r, "ACME", "Ask", "An ask.\n")
+	ctx := context.Background()
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := r.database.Pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct {
+		name, row string
+		node      bool
+		states    []string
+		takenBack bool
+		want      string
+	}{
+		{name: "no node, open", row: "open", want: "open"},
+		{name: "no node, answered", row: "answered", want: "answered"},
+		{name: "a node that states nothing", row: "answered", node: true, want: "open"},
+		{name: "a node that states open", row: "answered", node: true, states: []string{"open"}, want: "open"},
+		{name: "a node that states answered", row: "open", node: true, states: []string{"answered"}, want: "answered"},
+		{name: "a node that states resolved after answered", row: "open", node: true, states: []string{"answered", "resolved"}, want: "resolved"},
+		{name: "a state that was taken back", row: "answered", node: true, states: []string{"answered"}, takenBack: true, want: "open"},
+	} {
+		ask := r.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", "", "s-asker", map[string]any{"question": row.name + "?"}, http.StatusCreated)["id"].(string)
+		reply := r.comment(t, "/api/v1/issues/"+issue+"/comments", "alice", "", map[string]any{"body": "Which one?", "ask_id": ask})
+		exec(`delete from graph_tuples where from_kind = $1 and from_id = $2 and kind = $3`, graphstore.KindAsk, ask, graphstore.TupleAnswerState)
+		exec(`update asks set state = $2::text, answer = case $2::text when 'answered' then jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'at', now()) end
+			where id = $1`, ask, row.row)
+		if !row.node {
+			exec(`update asks set node_kind = null, node_address = null where id = $1`, ask)
+		}
+		state := func(to string, asserted bool) {
+			t.Helper()
+			if err := pgx.BeginFunc(ctx, r.database.Pool, func(tx pgx.Tx) error {
+				return graphstore.Write(ctx, tx, nil, []graphstore.Tuple{{
+					FromKind: graphstore.KindAsk, FromID: ask, Attribute: graphstore.TupleAnswerState, ToKind: graphstore.KindValue, ToID: to,
+					At: time.Now(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: asserted,
+				}})
+			}); err != nil {
+				t.Fatalf("%s: state %s: %v", row.name, to, err)
+			}
+		}
+		for _, to := range row.states {
+			state(to, true)
+		}
+		if row.takenBack {
+			state(row.states[len(row.states)-1], false)
+		}
+		var read string
+		if err := r.database.Pool.QueryRow(ctx, `select `+askrows.NodeStateOf(`a`)+` from asks a where a.id = $1`, ask).Scan(&read); err != nil {
+			t.Fatalf("%s: read the ask's state: %v", row.name, err)
+		}
+		traced := ""
+		for _, result := range readResults(t, r.run(t, deliveryaudit.TraceSQL, map[string]string{"comment": reply}), "section") {
+			for _, line := range result.rows {
+				if line["section"] == "thread" && line["kind"] == "ask" {
+					traced = line["ask_state"]
+				}
+			}
+		}
+		if read != row.want || traced != row.want {
+			t.Errorf("%s: a read says %q and the trace %q, want %q", row.name, read, traced, row.want)
+		}
+	}
 }
 
 // TestCommentsSQLRoleMentionSessionFallsBackToLatestAttempt verifies that comments.sql reads
@@ -1076,6 +1192,18 @@ func TestTheAuditRunsInAReadOnlyTransaction(t *testing.T) {
 	}
 	if !absent {
 		t.Error("the table the refused statement would have made exists")
+	}
+}
+
+func TestTheAuditMaySitIdleWhileItsOutputIsRead(t *testing.T) {
+	database := storetest.Open(t)
+	var out bytes.Buffer
+	if err := deliveryaudit.Run(context.Background(), database.Pool.Config().ConnString(),
+		"select current_setting('idle_in_transaction_session_timeout')::interval = interval '5 minutes 15 seconds' as bound;\n", nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "bound\nt\n" {
+		t.Errorf("the runner wrote %q, want its transaction to sit idle for up to 5 minutes 15 seconds", out.String())
 	}
 }
 

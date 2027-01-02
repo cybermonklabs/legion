@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -38,16 +39,16 @@ func TestTheTimelineOfAFarmRunIssue(t *testing.T) {
 		t.Errorf("events.stage_visits of TL-1:\n got %s\nwant %s", got, wantVisits)
 	}
 	for _, control := range []struct {
-		what         string
+		what, view   string
 		replacements []string
 	}{
-		{"drops handoff.recorded", []string{"type IN ('comment.created', 'comment.deleted', 'handoff.recorded')", "type IN ('comment.created', 'comment.deleted')"}},
-		{"joins a hand-off to its stage's newest visit whatever its session", []string{"\n                        AND (x.session = '' OR h.session = '' OR x.session = h.session), record_list)", ", record_list)"}},
-		{"ignores a return's Record line", []string{"(x.record_comment != '' AND has(y.comment_ids, x.record_comment))\n            OR (x.record_handoff != '' AND has(y.handoff_ids, x.record_handoff))", "0"}},
+		{"drops handoff.recorded", "stage_visit_lists", []string{"type IN ('comment.created', 'comment.deleted', 'handoff.recorded')", "type IN ('comment.created', 'comment.deleted')"}},
+		{"joins a hand-off to its stage's newest visit whatever its session", "stage_visit_lists", []string{"\n                        AND (x.session = '' OR h.session = '' OR x.session = h.session), record_list)", ", record_list)"}},
+		{"ignores a return's Record line", "stage_visits", []string{"(x.record_comment != '' AND has(y.comment_ids, x.record_comment))\n            OR (x.record_handoff != '' AND has(y.handoff_ids, x.record_handoff))", "0"}},
 	} {
-		restore := changedView(t, store, "stage_visits", control.replacements...)
+		restore := changedView(t, store, control.view, control.replacements...)
 		if got := timelineRows(t, store, on(visitsQuery, "TL-1")); got == wantVisits {
-			t.Errorf("control: events.stage_visits that %s still gives TL-1's visits", control.what)
+			t.Errorf("control: events.%s that %s still gives TL-1's visits", control.view, control.what)
 		}
 		restore()
 	}
@@ -159,9 +160,9 @@ func TestTheTimelineOfALegionRunIssue(t *testing.T) {
 		{"reads no claim state", []string{"claim_row), field = 'claim'),", "claim_row), field = 'claim' AND 0),"}},
 		{"starts a phase's visit at its entry, not its slot", []string{"if(empty(slots), p.started_at,", "if(1, p.started_at,"}},
 	} {
-		restore := changedView(t, store, "stage_visits", control.replacements...)
+		restore := changedView(t, store, "stage_visit_lists", control.replacements...)
 		if got := timelineRows(t, store, on(visitsQuery, "TL-2")); got == wantVisits {
-			t.Errorf("control: events.stage_visits that %s still gives TL-2's visits", control.what)
+			t.Errorf("control: events.stage_visit_lists that %s still gives TL-2's visits", control.what)
 		}
 		restore()
 	}
@@ -216,18 +217,18 @@ func TestTheTimelineOfStepsAReopenAndAnOpenVisit(t *testing.T) {
 		t.Errorf("events.stage_visits of TL-3:\n got %s\nwant %s", got, wantVisits)
 	}
 	for _, control := range []struct {
-		what         string
+		what, view   string
 		replacements []string
 	}{
-		{"takes a record's oldest write", []string{"argMax(payload, event_id) AS record", "argMin(payload, event_id) AS record"}},
-		{"keeps a refused prompt", []string{"lane_kind = 'prompt' AND refused_sends < sends", "lane_kind = 'prompt'"}},
-		{"takes a claim state though it overlaps no visit", []string{
+		{"takes a record's oldest write", "stage_visit_lists", []string{"argMax(payload, event_id) AS record", "argMin(payload, event_id) AS record"}},
+		{"keeps a refused prompt", "stage_visit_lists", []string{"lane_kind = 'prompt' AND refused_sends < sends", "lane_kind = 'prompt'"}},
+		{"takes a claim state though it overlaps no visit", "stage_visits", []string{
 			"(y.stage, assumeNotNull(y.started_at), toUInt8(1),", "(y.stage, toDateTime64(0, 3, 'UTC'), toUInt8(1),",
 			"(y.stage, ifNull(y.ended_at, as_of), toUInt8(2),", "(y.stage, toDateTime64('2200-01-01 00:00:00', 3, 'UTC'), toUInt8(2),"}},
 	} {
-		restore := changedView(t, store, "stage_visits", control.replacements...)
+		restore := changedView(t, store, control.view, control.replacements...)
 		if got := timelineRows(t, store, on(visitsQuery, "TL-3")); got == wantVisits {
-			t.Errorf("control: events.stage_visits that %s still gives TL-3's visits", control.what)
+			t.Errorf("control: events.%s that %s still gives TL-3's visits", control.view, control.what)
 		}
 		restore()
 	}
@@ -406,7 +407,7 @@ func TestLegionReaderReadsTheTimelineOfAPublicProjectAlone(t *testing.T) {
 		t.Errorf("legion_reader reads %q segments of TL-1 in issue_intervals_public and issue_timeline_public before TL is marked public, want none", got)
 	}
 	for _, view := range []string{"issue_intervals", "issue_timeline"} {
-		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !telemetry.IsCode(err, accessDenied) {
+		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !eventstoreaccess.IsCode(err, accessDenied) {
 			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", view, err)
 		}
 	}
@@ -461,7 +462,7 @@ func checkTreeFacts(t *testing.T, store *telemetrytest.Store) {
 	whole := func(parent, status string) string {
 		return fmt.Sprintf(`{"parent":"%s","status":"%s","labels":[]}`, parent, status)
 	}
-	exec := func(t *testing.T, login telemetry.Login, sql string) {
+	exec := func(t *testing.T, login eventstoreaccess.Login, sql string) {
 		t.Helper()
 		if err := store.Client(login).Exec(t.Context(), sql); err != nil {
 			t.Fatalf("%s: %v", sql, err)
@@ -487,7 +488,7 @@ SELECT event_id, type, project, issue_key, issued_at, payload, 0 FROM events.dis
 		}
 	}
 	apply(t)
-	check := func(t *testing.T, login telemetry.Login, query, want string) {
+	check := func(t *testing.T, login eventstoreaccess.Login, query, want string) {
 		t.Helper()
 		if got := store.Query(t, login, query); got != want {
 			t.Errorf("%s: got %q, want %q", query, got, want)

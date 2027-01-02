@@ -4,7 +4,11 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
+  DISPATCH_WEB_BROWSER_HEADER,
   DISPATCH_WEB_BUILD_HEADER,
+  DISPATCH_WEB_READ_HEADER,
+  DISPATCH_WEB_READS,
+  DISPATCH_WEB_TAB_HEADER,
   LIVE_SOCKET_WEB_BUILD_PARAM,
 } from "@legion/contracts/dispatch-api-limits";
 
@@ -464,8 +468,8 @@ test("a page of a retired build keeps its refused write, its kept write and its 
 
     await restoreRetiredBuilds();
     retired = false;
-    page.on("request", (request) => {
-      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) network.end();
+    page.on("framenavigated", (frame) => {
+      if (frame === page.mainFrame()) network.end();
     });
     const prompts: string[] = [];
     page.on("dialog", (dialog) => {
@@ -655,14 +659,26 @@ test("an agent live view survives a rotation in place", async ({ browser }) => {
   }
 });
 
-function trackApiBuilds(page: Page): { readonly path: string; readonly webBuild: string | null }[] {
-  const builds: { readonly path: string; readonly webBuild: string | null }[] = [];
+interface NamedRequest {
+  readonly path: string;
+  readonly webBuild: string | null;
+  readonly browser: string | null;
+  readonly tab: string | null;
+  readonly read: string | null;
+}
+
+function trackApiBuilds(page: Page): NamedRequest[] {
+  const builds: NamedRequest[] = [];
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (!url.pathname.startsWith("/api/")) return;
+    const named = (header: string) => request.headers()[header.toLowerCase()] ?? null;
     builds.push({
+      browser: named(DISPATCH_WEB_BROWSER_HEADER),
       path: `${request.method()} ${url.pathname}`,
-      webBuild: request.headers()[DISPATCH_WEB_BUILD_HEADER.toLowerCase()] ?? null,
+      read: named(DISPATCH_WEB_READ_HEADER),
+      tab: named(DISPATCH_WEB_TAB_HEADER),
+      webBuild: named(DISPATCH_WEB_BUILD_HEADER),
     });
   });
   return builds;
@@ -713,8 +729,7 @@ test.describe("page names its build", () => {
 
     const currentEntry = entryChunkOf(webDistOf("a"));
     const builds = await getDashboardBuilds();
-    expect(builds.serving).toBe(currentEntry);
-    expect(builds.live).toContain(currentEntry);
+    expect(builds.items).toContainEqual({ entry: currentEntry, serving: true });
 
     const alice = await asUser(browser, "alice");
     try {
@@ -744,6 +759,28 @@ test.describe("page names its build", () => {
         mismatched,
         `every /api/ request must carry ${DISPATCH_WEB_BUILD_HEADER}=${currentEntry}`
       ).toEqual([]);
+
+      const second = await alice.newPage();
+      const secondTraffic = trackApiRequests(second);
+      const secondRequests = trackApiBuilds(second);
+      await second.goto(`/issues/${issue.key}/conversation`);
+      await expect(
+        second.getByText("Seeded comment for build header check", { exact: true })
+      ).toBeVisible();
+      await waitForReads(secondTraffic);
+      const named = (requests: readonly NamedRequest[], name: "browser" | "tab") => [
+        ...new Set(requests.map((request) => request[name])),
+      ];
+      const [browserId] = named(apiRequests, "browser");
+      expect(browserId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(named([...apiRequests, ...secondRequests], "browser")).toEqual([browserId]);
+      expect(named(apiRequests, "tab")).toHaveLength(1);
+      expect(named(secondRequests, "tab")).toHaveLength(1);
+      expect(named([...apiRequests, ...secondRequests], "tab")).toHaveLength(2);
+      const kinds: readonly (string | null)[] = DISPATCH_WEB_READS;
+      expect(
+        [...apiRequests, ...secondRequests].filter(({ read }) => !kinds.includes(read))
+      ).toEqual([]);
     } finally {
       await alice.close();
     }
@@ -767,8 +804,7 @@ test.describe("page names its build", () => {
 
     const currentEntry = entryChunkOf(webDistOf("a"));
     const builds = await getDashboardBuilds();
-    expect(builds.serving).toBe(currentEntry);
-    expect(builds.live).toContain(currentEntry);
+    expect(builds.items).toContainEqual({ entry: currentEntry, serving: true });
 
     const alice = await asUser(browser, "alice");
     try {
@@ -949,7 +985,7 @@ test("old bundle keeps unsent work when its upgrade is refused", async ({
         .getByRole("form", { name: "Comment composer" })
         .getByRole("textbox", { name: "Comment" });
       await expect(composer).toBeVisible();
-      await expect(page.getByText("Initial comment citing", { exact: false })).toBeVisible();
+      await expect(page.getByRole("button", { name: /^Initial comment citing/ })).toBeVisible();
       await expect
         .poll(
           () => questionMapReads.length,

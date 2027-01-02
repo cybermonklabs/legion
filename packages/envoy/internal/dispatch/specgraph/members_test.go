@@ -1,7 +1,6 @@
 package specgraph
 
 import (
-	"bytes"
 	"encoding/json/v2"
 	"fmt"
 	"maps"
@@ -13,6 +12,8 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type memberMark struct {
@@ -26,13 +27,13 @@ func markOf(f reflect.StructField) (memberMark, error) {
 		return memberMark{kind: tag}, nil
 	}
 	head, reason, _ := strings.Cut(tag, ": ")
-	if !hasWord(reason) {
+	if !text.HasWordRune(reason) {
 		return memberMark{}, fmt.Errorf("member %s has the mark %q, not nonzero or a mark with its reason", f.Name, tag)
 	}
 	switch {
 	case head == "present" || head == "zero":
 		return memberMark{kind: head}, nil
-	case strings.HasPrefix(head, "one of ") && hasWord(strings.TrimPrefix(head, "one of ")):
+	case strings.HasPrefix(head, "one of ") && text.HasWordRune(strings.TrimPrefix(head, "one of ")):
 		return memberMark{kind: "one of", other: strings.TrimPrefix(head, "one of ")}, nil
 	}
 	return memberMark{}, fmt.Errorf("member %s has the mark %q, not nonzero, present, zero or one of", f.Name, tag)
@@ -157,11 +158,11 @@ func memberScenario(t *testing.T) fstest.MapFS {
 		}
 		fsys[name] = &fstest.MapFile{Data: data}
 	}
-	var approved bytes.Buffer
-	if err := WriteApproved(&approved, in.Approved); err != nil {
-		t.Fatal(err)
+	nodes := make([]ApprovedNode, 0, len(in.Approved.Nodes))
+	for _, id := range slices.Sorted(maps.Keys(in.Approved.Nodes)) {
+		nodes = append(nodes, in.Approved.Nodes[id])
 	}
-	fsys["approved.json"] = &fstest.MapFile{Data: approved.Bytes()}
+	put("approved.json", map[string][]ApprovedNode{"nodes": nodes})
 	for name, data := range s.specFiles() {
 		fsys["files/c1/"+name] = &fstest.MapFile{Data: data}
 	}

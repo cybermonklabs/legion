@@ -93,6 +93,7 @@ mkdir -p "$evidence/logs" "$evidence/answers"
 . "$root/scripts/e2e/lib/transcript.sh"
 transcript_to "$evidence/transcript.log"
 
+secrets=
 work=$(mktemp -d "${TMPDIR:-/tmp}/clean-session-stop.$$.XXXXXXXX")
 export LEGION_E2E_RUN=$work
 
@@ -200,7 +201,7 @@ cleanup() {
     psql_env pg_dsn -X -q -v ON_ERROR_STOP=1 -c "drop database if exists \"$database\"" >/dev/null 2>&1 ||
       echo "could not drop database $database; drop it by hand" >&2
   fi
-  rm -rf "$work"
+  rm -rf "$work" ${secrets:+"$secrets"}
   for name in "${!latencies[@]}"; do
     echo "   measured SIGKILL-to-gone latency, $name: ${latencies[$name]}"
   done
@@ -443,15 +444,16 @@ mkdir -p "$work/bin" "$work/tmp" "$work/tmux" "$work/xdg" "$omp_home/.omp" "$sta
 chmod 0700 "$work/tmux" "$state_dir"
 host_bin=$(host_tools "$work/host-bin" tmux bun) ||
   fail "tmux or bun has no path of its own; host_tool said why above"
+secrets=$(mktemp -d -p /dev/shm clean-session-stop.XXXXXXXX) || fail "could not make a private directory in /dev/shm for the model key"
 (
   umask 077
   od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/envoy-token"
   od -An -N24 -tx1 /dev/urandom | tr -d ' \n' >"$work/operator-token"
   printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/envoy-auth-header"
-  tr -d '[:space:]' <"$model_key_file" >"$work/model-key"
+  tr -d '[:space:]' <"$model_key_file" >"$secrets/model-key"
 )
-[ -s "$work/model-key" ] || fail "LEGION_E2E_MODEL_KEY_FILE ($model_key_file) holds no key"
-model_key_preflight "$model_base_url" "$work/model-key" "$work/model-header" \
+[ -s "$secrets/model-key" ] || fail "LEGION_E2E_MODEL_KEY_FILE ($model_key_file) holds no key"
+model_key_preflight "$model_base_url" "$secrets/model-key" "$secrets/model-header" \
   "LEGION_E2E_MODEL_KEY_FILE ($model_key_file)"
 note "the model endpoint accepts the key; the Oh My Pi panes run $model_id, the Claude Code pane $claude_model"
 project=CSS$(od -An -N4 -tu4 /dev/urandom | tr -d ' \n')
@@ -466,9 +468,9 @@ go -C "$root/packages/daemon" build -o "$work/bin/legion" ./cmd/legion || fail "
 go -C "$root/packages/daemon" build -o "$work/bin/legiond" ./cmd/legiond || fail "./cmd/legiond did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
   fail "./cmd/listener did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "./internal/testnats/cmd/fixturebuckets did not build"
 while IFS= read -r line; do note "$line"; done < <(
   bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/bin/legion" "$work/bin/legiond" "$work/bin/envoy-listener"
@@ -510,7 +512,7 @@ mkdir -p "$omp_home/.omp/profiles/$profile/agent"
   printf 'providers:\n  anthropic:\n'
   printf '    baseUrl: %s\n' "$model_base_url"
   printf '    auth: apiKey\n    api: anthropic-messages\n'
-  printf "    apiKey: '!cat %s'\n" "$work/model-key"
+  printf "    apiKey: '!cat %s'\n" "$secrets/model-key"
   printf '    models:\n'
   printf '      - {id: %s, name: %s, reasoning: true, input: [text], contextWindow: 200000, maxTokens: 8192}\n' \
     "${model_id#*/}" "${model_id#*/}"
@@ -604,7 +606,7 @@ claude_claim_dir=$state_dir/claude/legion-$ptoken-css-2-implementer
 (
   umask 077
   mkdir -p "$claude_claim_dir"
-  printf '#!/bin/sh\nexec cat %s\n' "$work/model-key" >"$work/claude-key-command"
+  printf '#!/bin/sh\nexec cat %s\n' "$secrets/model-key" >"$work/claude-key-command"
   jq -n --arg helper "$work/claude-key-command" --arg model "$claude_model" \
     '{apiKeyHelper: $helper, model: $model}' >"$claude_claim_dir/settings.json"
 )

@@ -5,7 +5,10 @@ go_library(
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/envoy/cmd/dispatch-grant",
     visibility = ["//visibility:private"],
-    deps = ["//packages/envoy/natsgrant"],
+    deps = [
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+    ],
 )
 
 go_binary(
@@ -21,6 +24,8 @@ go_test(
     embed = [":dispatch-grant_lib"],
     deps = [
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "//packages/envoy/testnatscallout",
         "@com_github_stretchr_testify//require",
     ],
 )

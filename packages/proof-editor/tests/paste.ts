@@ -1,3 +1,4 @@
+import { until } from "@legion/test-fixtures/wait";
 import { type Node as ProseMirrorNode, type ResolvedPos, Slice } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import { CellSelection, cellAround } from "@milkdown/kit/prose/tables";
@@ -58,25 +59,187 @@ export function pasteHtml(view: EditorView, html: string, text = ""): void {
 }
 
 export function withDomGlobals<T>(names: readonly string[], run: () => T): T {
+  const restore = installDomGlobals(names);
+  try {
+    return run();
+  } finally {
+    restore();
+  }
+}
+
+function installDomGlobals(names: readonly string[]): () => void {
   const scope = globalThis as unknown as Record<string, unknown> & {
     window: Record<string, unknown>;
   };
   const previous = names.map((name) => [name, name in scope, scope[name]] as const);
   for (const name of names) scope[name] = scope.window[name];
-  try {
-    return run();
-  } finally {
+  return () => {
     for (const [name, had, value] of previous) {
       if (had) scope[name] = value;
       else delete scope[name];
     }
-  }
+  };
 }
 
 export const DOM_GLOBALS = ["HTMLElement", "CSSStyleRule"] as const;
 
 export function withHTMLElementGlobal<T>(run: () => T): T {
   return withDomGlobals(["HTMLElement"], run);
+}
+
+export async function withHTMLElementGlobalUntil<T>(run: () => Promise<T>): Promise<T> {
+  const restore = installDomGlobals(["HTMLElement"]);
+  try {
+    return await run();
+  } finally {
+    restore();
+  }
+}
+
+export function clipboardPasteEvent(
+  { html, text }: Clipboard,
+  others: Readonly<Record<string, string>> = {}
+): ClipboardEvent {
+  const clipboardData = new window.DataTransfer();
+  if (html !== undefined && html !== "") clipboardData.setData("text/html", html);
+  if (text !== undefined) clipboardData.setData("text/plain", text);
+  for (const [type, data] of Object.entries(others)) clipboardData.setData(type, data);
+  return new window.ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData });
+}
+
+export function pasteEvent(view: EditorView, clipboard: Clipboard): ClipboardEvent {
+  const event = clipboardPasteEvent(clipboard);
+  view.dispatchEvent(event);
+  return event;
+}
+
+export function pastePreferringText(view: EditorView, clipboard: Clipboard): void {
+  const event = clipboardPasteEvent(clipboard);
+  const taken = view.someProp("handleDOMEvents", (handlers) => {
+    const paste = handlers.paste;
+    return paste ? paste(view, event) || event.defaultPrevented : false;
+  });
+  if (taken) return;
+  const text = clipboard.text ?? "";
+  const html = clipboard.html ?? "";
+  const slice = parseFromClipboard(
+    view,
+    text,
+    html === "" ? null : html,
+    true,
+    view.state.selection.$from
+  );
+  if (view.someProp("handlePaste", (handlePaste) => handlePaste(view, event, slice ?? Slice.empty)))
+    return;
+  if (slice) {
+    view.dispatch(
+      view.state.tr.replaceSelection(slice).setMeta("paste", true).setMeta("uiEvent", "paste")
+    );
+  }
+}
+
+export function inputOf(view: EditorView): {
+  composing: boolean;
+  lastKeyCode: number | null;
+  shiftKey: boolean;
+} {
+  const withInput = view as unknown as {
+    input: { composing: boolean; lastKeyCode: number | null; shiftKey: boolean };
+  };
+  return withInput.input;
+}
+
+export function offerToTheDomHandlers(view: EditorView, event: ClipboardEvent): void {
+  view.someProp("handleDOMEvents", (handlers) => {
+    const paste = handlers.paste;
+    return paste ? paste(view, event) || event.defaultPrevented : false;
+  });
+}
+
+export async function endTheComposition(view: EditorView): Promise<void> {
+  const before = view.state.doc;
+  view.dispatchEvent(new window.Event("compositionend"));
+  inputOf(view).composing = false;
+  await until("the paste put off for the composition lands", () => !view.state.doc.eq(before));
+}
+
+let pointers = 0;
+
+export function pointerBelow(view: EditorView, pos: number): { clientX: number; clientY: number } {
+  let row = 0;
+  let below: number | undefined;
+  const rectAt = (top: number, height: number, x: number) => ({
+    bottom: top + height,
+    height,
+    left: x,
+    right: x,
+    toJSON: () => ({}),
+    top,
+    width: 0,
+    x,
+    y: top,
+  });
+  view.state.doc.descendants((node, at) => {
+    if (!node.isBlock) return false;
+    const rect = rectAt(100 + row * 20, 10, 0);
+    row += 1;
+    const dom = view.nodeDOM(at);
+    if (dom)
+      Object.defineProperty(dom, "getBoundingClientRect", {
+        configurable: true,
+        value: () => rect,
+      });
+    if (at === pos) below = rect.bottom;
+    return !node.isTextblock;
+  });
+  if (below === undefined) throw new Error(`no block starts at ${pos}`);
+  pointers += 1;
+  const editor = rectAt(0, 100 + row * 20, pointers);
+  Object.defineProperty(view.dom, "getBoundingClientRect", {
+    configurable: true,
+    value: () => editor,
+  });
+  return { clientX: pointers, clientY: below };
+}
+
+export function replayDrag(
+  view: EditorView,
+  move: boolean,
+  landing: () => { after: number; pointer?: number },
+  during?: () => void,
+  moveAtDrop = move
+): void {
+  const { slice } = view.serializeForClipboard(view.state.selection.content());
+  view.dragging = { slice, move };
+  try {
+    during?.();
+    const { after, pointer } = landing();
+    const block = view.state.doc.nodeAt(after);
+    if (block === null) throw new Error(`no block starts at ${after}`);
+    const to = pointer ?? after + block.nodeSize;
+    const { clientX, clientY } = pointerBelow(view, after);
+    view.posAtCoords = () => ({ inside: -1, pos: to });
+    const event = new window.DragEvent("drop", { cancelable: true });
+    Object.defineProperties(event, {
+      altKey: { value: !moveAtDrop },
+      clientX: { value: clientX },
+      clientY: { value: clientY },
+      ctrlKey: { value: !moveAtDrop },
+      dataTransfer: { value: new window.DataTransfer() },
+    });
+    view.dispatchEvent(event);
+  } finally {
+    view.dragging = null;
+  }
+}
+
+export function serializedSelection(view: EditorView): Required<Clipboard> {
+  const { dom, text } = view.serializeForClipboard(view.state.selection.content());
+  return { html: dom.innerHTML, text };
+}
+
+export function cutSelection(view: EditorView): Required<Clipboard> {
+  return clipboardEventOf(view, "cut");
 }
 
 export function placeCaret(view: EditorView, pos: number): void {
@@ -236,10 +399,14 @@ export function cellHolding(doc: ProseMirrorNode, text: string): number {
 }
 
 export function copySelection(view: EditorView): Required<Clipboard> {
+  return clipboardEventOf(view, "copy");
+}
+
+function clipboardEventOf(view: EditorView, type: "copy" | "cut"): Required<Clipboard> {
   const clipboardData = new window.DataTransfer();
   withDomGlobals(DOM_GLOBALS, () =>
     view.dom.dispatchEvent(
-      new window.ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData })
+      new window.ClipboardEvent(type, { bubbles: true, cancelable: true, clipboardData })
     )
   );
   return { html: clipboardData.getData("text/html"), text: clipboardData.getData("text/plain") };

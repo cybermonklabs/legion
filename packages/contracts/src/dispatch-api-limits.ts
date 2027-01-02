@@ -53,9 +53,8 @@ export const DISPATCH_TIMING_GET_ROUTES = {
   ask: "/api/v1/asks/{id}",
   comment: "/api/v1/comments/{id}",
   issueComments: "/api/v1/issues/{key}/comments",
-  issueMessages: "/api/v1/issues/{key}/messages",
   artifactComments: "/api/v1/artifacts/{id}/comments",
-  live: "/api/v1/agents/{session_id}/messages",
+  live: "/api/v2/agents/{session_id}/comments",
 } as const;
 
 export const DISPATCH_TIMING_POST_ROUTES = {
@@ -116,6 +115,10 @@ export const SPEC_CHECK_OBSERVED_END =
 
 export const SPEC_CHECK_RESULT_BOUND_MS = 60_000;
 
+export const ASK_COMPARISON_LIMIT_MS = 15_000;
+
+export const ASK_COMPARISON_WAIT_MS = ASK_COMPARISON_LIMIT_MS + 500;
+
 export const SESSION_WRITES_SINCE_HUMAN_MAX = 100;
 
 export type IdempotencyLandedCode =
@@ -169,19 +172,15 @@ export const DOCUMENT_SCHEMA_CLOSE_REASON = "DOC_SCHEMA";
 
 export const DOCUMENT_REBUILT_CLOSE_REASON = "the document was rebuilt after this page loaded it";
 
-/**
- */
 export const DOCUMENT_DELETED_CLOSE_CODE = 4410;
 
 export const DOCUMENT_DELETED_CLOSE_REASON = "DOC_DELETED_SINCE_OPENED";
 
-/**
- */
 export const TRANSACTION_TIMEOUT = "TRANSACTION_TIMEOUT";
 
-/**
- */
 export const TRANSACTION_OUTCOME_UNKNOWN = "TRANSACTION_OUTCOME_UNKNOWN";
+
+export const WRITE_CONFLICT = "WRITE_CONFLICT";
 
 export const DOCUMENT_TOO_LARGE_CLOSE_CODE = 4413;
 
@@ -212,10 +211,17 @@ export const LIVE_SOCKET_BUILD_RETIRED_CLOSE = 4002;
 export const DASHBOARD_ENTRY_CHUNK_PATTERN = /^\/assets\/index-[^/]+\.js$/;
 export const DISPATCH_WEB_BUILD_HEADER = "Dispatch-Web-Build";
 export const LIVE_SOCKET_WEB_BUILD_PARAM = "web_build";
+export const DISPATCH_WEB_BROWSER_HEADER = "Dispatch-Web-Browser";
+export const DISPATCH_WEB_TAB_HEADER = "Dispatch-Web-Tab";
+export const DISPATCH_WEB_READ_HEADER = "Dispatch-Web-Read";
+export const DISPATCH_WEB_READS = ["initial", "interactive", "background", "write"] as const;
+export const SOCKET_WEB_BROWSER_PARAM = "web_browser";
+export const SOCKET_WEB_TAB_PARAM = "web_tab";
 export const DISPATCH_WEB_CAPABILITIES_HEADER = "Dispatch-Web-Capabilities";
 export const WEB_CAPABILITIES_PARAM = "web_capabilities";
 export const WEB_CAPABILITY_DOCUMENT_DELETE = "document-delete";
 export const WEB_CAPABILITY_SEND_AT_COMMIT = "send-at-commit";
+export const WEB_CAPABILITY_UNSUBSCRIBE_REQUEST = "unsubscribe-request";
 
 export const DISPATCH_MESSAGE_SOURCE_HEADER = "Dispatch-Message-Source";
 

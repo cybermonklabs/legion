@@ -1,5 +1,6 @@
 import { type RefObject, useLayoutEffect, useMemo, useState } from "react";
 
+import { remPixels } from "../../lib/rem-pixels";
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import { type KnownReferences, useKnownReferences } from "../refs/reference-names";
 import { drawnLine, firstLineOf } from "./first-line";
@@ -28,7 +29,7 @@ export function useOneLineBox(tree: RefObject<HTMLElement | null>): OneLineBox |
     let width = element.getBoundingClientRect().width;
     const read = (faces: boolean) => {
       const family = window.getComputedStyle(element).fontFamily;
-      const rem = Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize);
+      const rem = remPixels();
       if (!(width > 0 && rem > 0)) return;
       setBox((held) => {
         if (!faces && held?.width === width && held.rem === rem && held.family === family) {
@@ -156,6 +157,7 @@ export interface LineNames
   readonly author: AgentText["author"];
   readonly issue: string | undefined;
   readonly issues: readonly string[];
+  readonly unread: ReadonlySet<string>;
 }
 
 export function referenceStandIns({
@@ -168,6 +170,7 @@ export function referenceStandIns({
   issues,
   lines,
   names: published,
+  unread,
 }: LineNames): ReferenceStandIns {
   const names: string[] = [];
   const owned = new Map<string, string>();
@@ -209,7 +212,7 @@ export function referenceStandIns({
       let at = 0;
       for (const one of found) {
         held += ownStandIns(words.slice(at, one.start));
-        held += plainReferenceWords(one, { edited, names: known }, issue)
+        held += plainReferenceWords(one, { edited, names: known, unread }, issue)
           .split(" ")
           .map((word) =>
             names.length < STAND_INS ? tokenOf(word).repeat(word.length) : ownStandIns(word)
@@ -237,15 +240,37 @@ function useNamedActorsAuthor(
       ]),
     [cached, cited, deleted]
   );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `author` is kept while its generation, `cited`, `deleted` and `actors` stand: `actors` is everything `author` is read for here, and `generation` is the set `author` names in
   return useMemo(() => author, [actors, cited, deleted, generation]);
 }
 
 export function useIssueNames(issueKey: string | undefined): LineNames {
-  const { ambiguous, cited, deleted, edited, lines, names } = useKnownReferences();
+  const { ambiguous, asked, cited, deleted, edited, gone, lines, names, unnamed } =
+    useKnownReferences();
   const author = useNamedActorsAuthor(cited, deleted);
   const issues = useMemo(() => knownIssueKeys(names), [names]);
+  const unread = useMemo(
+    () =>
+      new Set(
+        [...asked].filter(
+          (reference) => !names.has(reference) && !gone.has(reference) && !unnamed.has(reference)
+        )
+      ),
+    [asked, gone, names, unnamed]
+  );
   return useMemo(
-    () => ({ ambiguous, author, cited, deleted, edited, issue: issueKey, issues, lines, names }),
-    [ambiguous, author, cited, deleted, edited, issueKey, issues, lines, names]
+    () => ({
+      ambiguous,
+      author,
+      cited,
+      deleted,
+      edited,
+      issue: issueKey,
+      issues,
+      lines,
+      names,
+      unread,
+    }),
+    [ambiguous, author, cited, deleted, edited, issueKey, issues, lines, names, unread]
   );
 }

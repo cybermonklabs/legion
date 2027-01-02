@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,25 +30,25 @@ type verdictSourceManifest struct {
 	Events []verdictManifestEvent `json:"events"`
 }
 
-func readVerdictSourceManifest(path, repo, day string) ([]verdictManifestEvent, error) {
+func readVerdictSourceManifest(path, repo, day string) ([]verdictManifestEvent, string, error) {
 	if path == "" {
-		return nil, errors.New("an independent source manifest is required for a live verdict; use --source-manifest")
+		return nil, "", errors.New("an independent source manifest is required for a live verdict; use --source-manifest")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("read independent source manifest: %w", err)
+		return nil, "", fmt.Errorf("read independent source manifest: %w", err)
 	}
 	var manifest verdictSourceManifest
 	if err := json.Unmarshal(data, &manifest); err != nil {
-		return nil, fmt.Errorf("decode independent source manifest: %w", err)
+		return nil, "", fmt.Errorf("decode independent source manifest: %w", err)
 	}
 	if !strings.EqualFold(manifest.Repo, repo) || manifest.Day != day {
-		return nil, fmt.Errorf("independent source manifest is for repository %q on %q, want %s on %s", manifest.Repo, manifest.Day, repo, day)
+		return nil, "", fmt.Errorf("independent source manifest is for repository %q on %q, want %s on %q", manifest.Repo, manifest.Day, repo, day)
 	}
 	if len(manifest.Events) == 0 {
-		return nil, errors.New("independent source manifest holds no events")
+		return nil, "", errors.New("independent source manifest holds no events")
 	}
-	return manifest.Events, nil
+	return manifest.Events, fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }
 
 func (r *verdictTimeRecord) checkManifest(events []sourceEvent, day, end time.Time, out *result) {
@@ -55,7 +56,7 @@ func (r *verdictTimeRecord) checkManifest(events []sourceEvent, day, end time.Ti
 		return
 	}
 	if len(r.SourceManifest) == 0 {
-		out.unread("source manifest holds no events")
+		out.fail("source manifest holds no events")
 		return
 	}
 	type key struct {
@@ -72,7 +73,7 @@ func (r *verdictTimeRecord) checkManifest(events []sourceEvent, day, end time.Ti
 		mainPush := e.Source == "github" && e.Kind == "main_push"
 		if (mainPush && e.Number != 0 || !mainPush && e.Number <= 0) ||
 			(e.Source != "github" && e.Source != "dispatch") || e.Kind == "" || e.Head == "" || !within(e.At, day, end) {
-			out.unread("source manifest contains an incomplete or out-of-day event for #%d", e.Number)
+			out.fail("source manifest contains an incomplete or out-of-day event for #%d", e.Number)
 			continue
 		}
 		k := key{e.Source, e.Kind, e.SourceID, e.Head, e.Number, e.At.UnixNano()}
@@ -89,7 +90,7 @@ func (r *verdictTimeRecord) checkManifest(events []sourceEvent, day, end time.Ti
 	for _, e := range events {
 		k := key{e.source, e.kind, e.sourceID, e.head, e.number, e.at.UnixNano()}
 		if observed[k] > 0 {
-			out.unread("independent source manifest is missing %s", e)
+			out.fail("independent source manifest is missing %s", e)
 			break
 		}
 	}
@@ -98,36 +99,38 @@ func (r *verdictTimeRecord) checkManifest(events []sourceEvent, day, end time.Ti
 func (c *apiClient) intervalPullNumbers(ctx context.Context, repo string, day, end time.Time) ([]int, error) {
 	seen := map[int]bool{}
 	var numbers []int
-	older := errors.New("listing reached pull requests last updated before the interval")
-	for _, state := range []string{"open", "closed"} {
-		path := "/repos/" + repo + "/pulls?state=" + state + "&sort=updated&direction=desc"
-		err := c.pages(ctx, path, "", func(raw json.RawMessage) error {
-			var p struct {
-				Number    int        `json:"number"`
-				State     string     `json:"state"`
-				CreatedAt time.Time  `json:"created_at"`
-				UpdatedAt time.Time  `json:"updated_at"`
-				ClosedAt  *time.Time `json:"closed_at"`
-			}
-			if json.Unmarshal(raw, &p) != nil || p.Number <= 0 || p.State != state || p.CreatedAt.IsZero() || p.UpdatedAt.IsZero() ||
-				(state == "closed") != (p.ClosedAt != nil) {
-				return fmt.Errorf("GitHub %s: an incomplete pull request listing entry", path)
-			}
-			if state == "closed" && p.UpdatedAt.Before(day) {
-				return older
-			}
-			if seen[p.Number] {
-				return fmt.Errorf("GitHub %s: pull request #%d repeated while paging", path, p.Number)
-			}
-			seen[p.Number] = true
-			if p.CreatedAt.Before(end) && (p.ClosedAt == nil || !p.ClosedAt.Before(day)) {
-				numbers = append(numbers, p.Number)
-			}
-			return nil
-		})
-		if err != nil && !errors.Is(err, older) {
-			return nil, err
+	newer := errors.New("listing reached pull requests created after the interval")
+	var previous time.Time
+	path := "/repos/" + repo + "/pulls?state=all&sort=created&direction=asc"
+	err := c.pages(ctx, path, "", func(raw json.RawMessage) error {
+		var p struct {
+			Number    int        `json:"number"`
+			State     string     `json:"state"`
+			CreatedAt time.Time  `json:"created_at"`
+			ClosedAt  *time.Time `json:"closed_at"`
 		}
+		if json.Unmarshal(raw, &p) != nil || p.Number <= 0 || p.CreatedAt.IsZero() ||
+			(p.State != "open" && p.State != "closed") || (p.State == "closed") != (p.ClosedAt != nil) {
+			return fmt.Errorf("GitHub %s: an incomplete pull request listing entry", path)
+		}
+		if p.CreatedAt.Before(previous) {
+			return fmt.Errorf("GitHub %s: pull requests are not ordered by creation time", path)
+		}
+		if !p.CreatedAt.Before(end) {
+			return newer
+		}
+		previous = p.CreatedAt
+		if seen[p.Number] {
+			return fmt.Errorf("GitHub %s: pull request #%d repeated while paging", path, p.Number)
+		}
+		seen[p.Number] = true
+		if p.ClosedAt == nil || !p.ClosedAt.Before(day) {
+			numbers = append(numbers, p.Number)
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, newer) {
+		return nil, err
 	}
 	slices.Sort(numbers)
 	return numbers, nil

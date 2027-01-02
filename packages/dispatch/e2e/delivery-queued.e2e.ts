@@ -149,7 +149,7 @@ test("a broadcast keeps a session that stopped after it was ticked, and queues f
     await expect(
       composer.getByRole("button", {
         exact: true,
-        name: `${shortSessionId(observer.session_id)} ✕`,
+        name: `${shortSessionId(observer.session_id)}`,
       })
     ).toBeVisible();
     await expect(composer.getByText(/^Excluded:/)).toHaveCount(0);
@@ -169,6 +169,51 @@ test("a broadcast keeps a session that stopped after it was ticked, and queues f
     await expect
       .poll(async () => (await sentTo()).sort())
       .toEqual([observer.session_id, planner.session_id].sort());
+  } finally {
+    await alice.close();
+  }
+});
+
+test("what was only sent reads as sent, never as delivered, in the broadcast strip and the issue's Activity", async ({
+  browser,
+}) => {
+  test.skip(test.info().project.name !== "chromium", "one browser proves the words");
+  await setLiveSessions([planner, observer]);
+  const issue = await issueFor("Message to a running session");
+  const target = `session:${planner.session_id}`;
+  await createMessage(issue, { body: "Report status.", delivery: "btw", target });
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue}/activity`);
+    const activity = page.getByRole("list", { name: "Issue activity" });
+    await expect(activity).toContainText(`sent a comment mention to ${planner.title}`);
+    await expect(activity).not.toContainText(`sent a comment mention to ${target}`);
+    await expect(activity).not.toContainText("delivered");
+
+    await page.goto("/agents");
+    const composer = page.getByRole("region", { name: "Broadcast" });
+    const select = async () => {
+      for (const title of ["Planner", "Observer"]) {
+        await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
+      }
+    };
+    const refusal = await refuseBroadcasts(page);
+    await select();
+    await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Refused.");
+    await composer.getByRole("button", { name: "Send to 2" }).click();
+    const sends = page.getByRole("region", { name: "Sends" });
+    await expect(
+      sends.getByRole("listitem").filter({ hasText: "Refused." }).getByRole("status")
+    ).toHaveText(`Could not send to 2 agents: ${BROADCAST_REFUSED}`);
+    refusal.allow();
+    await select();
+    await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Everyone runs.");
+    await composer.getByRole("button", { name: "Send to 2" }).click();
+    await expect(
+      sends.getByRole("listitem").filter({ hasText: "Everyone runs." }).getByRole("status")
+    ).toHaveText("Sent to 2 agents", { timeout: 30_000 });
   } finally {
     await alice.close();
   }
@@ -211,7 +256,7 @@ test("the broadcast strip counts a queued copy rather than calling the broadcast
     await expect(
       composer.getByRole("button", {
         exact: true,
-        name: `${shortSessionId(observer.session_id)} ✕`,
+        name: `${shortSessionId(observer.session_id)}`,
       })
     ).toBeVisible();
     await composer.getByRole("button", { name: "Send to 2" }).click();
@@ -251,7 +296,7 @@ test("a message to a session Envoy does not know is queued by Dispatch itself, w
     const queued = await queuedEnvelopesOf(message.id);
     expect(queued).toEqual([
       expect.objectContaining({
-        dedupe_key: `agent.${planner.session_id}.${message.id}:steer`,
+        dedupe_key: `agent.${planner.session_id}.${message.id}:session:${planner.session_id}:steer`,
         source: "dispatch",
         subject: `notifications.agent.${planner.session_id}`,
       }),

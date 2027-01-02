@@ -1,13 +1,15 @@
 ---
 name: dispatch-decision-support
 description: "Use when an agent is about to ask a person a question in Dispatch, or the owner proxy needs earlier answers and repository principles for an item. Not for choosing an answer or acting for the person."
+metadata:
+  plugins: pi-dispatch pi-envoy claude-code-dispatch claude-envoy codex-dispatch codex-envoy
 ---
 
 # Dispatch decision support
 
 Find earlier answers, reviews and principle lines that bear on a question. Return evidence, never an answer for the person.
 
-**Done when:** a fresh reader returns linked, dated quotations newest first, marking earlier answers to the same question, or `[]`; the caller puts them into its ask.
+**Done when:** a fresh reader returns checked, linked quotations newest first with dates and same-question marks, or `[]`, and the caller posts none of them.
 
 ## 1. Start a fresh reader
 
@@ -29,7 +31,7 @@ Find earlier answers, reviews and principle lines that bear on a question. Retur
    Link the file relative to the checkout root with its line; give that revision in `context`, not a read-tool snapshot tag.
    If the file differs from that revision, identify a working-copy source and read its modification date; do not claim the commit holds its words.
    Record an absent file as absent in the read log; do not invent principles or substitute an agent guide.
-3. **Read the person's history newest first; complete the project answer ledger before listing.** If `whoami` acts for that person, read both `/api/v1/me/answers` and `/api/v1/me/reviews` with `dispatch api --path`.
+3. **Read the person's history newest first; complete the project answer ledger before listing.** If `whoami` acts for that person, read both `/api/v2/me/answers` and `/api/v2/me/reviews` with `dispatch api --path`.
    Read `skill://dispatch-decision-support/references/history-reads.md` now and follow its complete-ledger procedure.
    Read the same project first, then the same issue tree, then all projects for similar items. Match the complete project ledger locally, not only search hits.
    Page with `limit` and `offset`; an empty page, unavailable route or failed query does not prove no earlier answer exists.
@@ -73,15 +75,16 @@ Find earlier answers, reviews and principle lines that bear on a question. Retur
 Use `kind` values `answer`, `review` or `principle`.
 
 4. **Validate the final list before returning it.** Verify quotations and scope first. With command execution, set `SKILL_DIR` to the directory containing this loaded SKILL.md and pipe the JSON to `python3 "$SKILL_DIR/scripts/validate_list.py"`.
-   Without command execution, check every date for a full RFC 3339 timestamp with seconds and timezone, then compare every adjacent pair as instants, newest first. Date-only values and relevance-ordered lists are invalid. Reformat dates without changing their instant or precision; never invent midnight.
+   Without command execution, check it by hand as `references/history-reads.md` says.
    Fix errors and repeat validation after any edit. Return only the checked list; the check cannot verify quotations or scope.
 
-## 4. Put the list in the ask
+## 4. Use the findings
 
-1. **Caller: validate.** In this skill's directory, pipe it to `python3 scripts/validate_list.py`.
-   If it fails, ask the finder once for a valid list; validate again. If it fails twice, put "the finder returned no valid list" in the ask, never those answers.
-2. **Ask.** Follow `skill://using-dispatch`. Copy each valid item's link, date, quotes, context and same-question mark; `[]` stays `[]`, not an answer.
-   Include failed or unavailable reads from the reader's tool log as limits, not proof no earlier answer exists.
-   For repeats, name the earlier answer and what changed; say when nothing changed rather than inventing a difference.
-3. **No authority.** It chooses no option, approves no version, grants no access and marks nothing Done.
-   Owner proxies use their own judging procedure, not the finder's judgment.
+1. **Validate the list.** In this skill's directory, pipe it to `python3 scripts/validate_list.py`.
+   If invalid, ask the finder once for a new list, and use it only if it passes.
+2. **Use settled answers.** If an earlier answer still settles the question, follow it and skip the ask.
+3. **Ask only what is still open.** Follow `skill://using-dispatch`. Ask only the part the earlier answers leave open. Drop each option an earlier answer ruled out, unless a fact that answer relied on has changed.
+   To reopen an answered part, link that one earlier answer and say what changed.
+4. **Post no list.** Apart from that one link, post none of it, nor a summary, where the person reads: the ask, its thread, a comment, a message or a linked document.
+5. **No authority.** It chooses no option, approves no version, grants no access and marks nothing Done.
+   Owner proxies use their own judging procedure, not the finder's judgment, and post no list either.
