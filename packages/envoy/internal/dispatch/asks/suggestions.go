@@ -253,7 +253,7 @@ func JudgeSuggestions(ctx context.Context, tx pgx.Tx, safe int64, page int, sett
 		return false, settlesIn, nil
 	}
 	if events == page && ahead != nil {
-		judged.through = *ahead
+		judged.through = *last
 	}
 	if err := runSuggestionRules(ctx, tx, judged); err != nil {
 		return false, 0, err
