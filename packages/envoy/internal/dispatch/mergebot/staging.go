@@ -643,8 +643,10 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 				b.log().Warn("dispatch: merge bot: red run cause not recorded while its readiness wait holds", "repo", s.Repo, "staging", s.ID, "run", push.Run, "error", err)
 				return false, errPeerReadPending
 			case readinessFailed:
-				b.log().Warn("dispatch: merge bot: red run cause not recorded; the run ends not ready", "repo", s.Repo, "staging", s.ID, "run", push.Run, "error", err)
-				return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, notReady, nil)
+				if len(notReady) > 0 {
+					b.log().Warn("dispatch: merge bot: red run cause not recorded; the run ends not ready", "repo", s.Repo, "staging", s.ID, "run", push.Run, "error", err)
+					return b.endStaging(ctx, s, push.N, push.Run, StagingNotReady, notReady, nil)
+				}
 			}
 		}
 		return false, err

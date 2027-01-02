@@ -684,8 +684,9 @@ job exceeded its time limit, the bot works out the cause again and the timeout m
 while the cause first recorded for the run stays in the store. Where the bot cannot record a cause
 that lets the group land, it logs the failed write, and readiness still decides the run: a wait
 for an answer (a conflict answer or a peer's read) still holds it, and a member that is not ready
-still ends it `not_ready`. Otherwise the step fails with the write's error, and the 30-minute
-stall counts, as for other failed writes.
+still ends it `not_ready`. Otherwise, also where the read of the window's input or journal fails
+and so names no member, the step fails with the write's error, the next step tries again, and the
+30-minute stall counts, as for other failed writes.
 [readinessAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
 judges readiness with the bot's latest judged window evaluation. It uses that evaluation when the
 window began to read its facts at or after the run's completion, both in database time, and the
