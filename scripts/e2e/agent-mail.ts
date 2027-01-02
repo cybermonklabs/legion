@@ -493,13 +493,17 @@ async function idle(agent: Agent): Promise<Found> {
 }
 
 /** Gives the agent a command that runs for some time, and waits until it runs. */
-async function works(agent: Agent, seconds: number): Promise<{ first: string; command: string }> {
+async function works(
+  agent: Agent,
+  seconds: number,
+  then = ""
+): Promise<{ first: string; command: string }> {
   await agent.idle();
   const first = word("works");
   const command = `/bin/sleep ${seconds}.${1000 + Math.floor(Math.random() * 9000)}`;
   await agent.write(
     "person",
-    `${first}: run this one command in your shell, in the foreground, with a time limit above ${seconds} seconds, and wait for its end: \`${command}\`. Then answer DONE.`
+    `${first}: run this one command in your shell, in the foreground, with a time limit above ${seconds} seconds, and wait for its end: \`${command}${then}\`. Then answer DONE.`
   );
   await until("the agent's command", 300, async () =>
     (await agent.processes(command)).length > 0 ? true : undefined
@@ -693,6 +697,34 @@ async function watch(system: System, session: string, dir: string) {
   return { turns, end: () => socket.close() };
 }
 
+type View = Awaited<ReturnType<typeof watch>>;
+/** A person stops, on the page of the agent, the turn in which the words `first` came. */
+async function interrupt(agent: Agent, view: View, from: number, first: string) {
+  const turn = await until("the running turn in Dispatch's view", 60, async () =>
+    view.turns.slice(from).findLast((each) => each.running && each.stoppable && each.turnId)
+  );
+  const { session } = await agent.claim();
+  const asked = Date.now();
+  const answer = await agent.asPerson(`/api/v2/agents/${session}/interrupts`, {
+    turn_id: turn.turnId,
+  });
+  agent.note("the stop:", answer, `after ${Date.now() - asked} ms`);
+  const ends = await until("the end of the turn", 60, async () =>
+    endOf((await agent.read()).lines, first)
+  ).catch(() => undefined);
+  return [
+    ...holds(answer.outcome === "stopped", `Dispatch answered ${answer.outcome}`),
+    ...holds(
+      isStopped((await agent.read()).lines, first),
+      `the turn ended as ${ends ?? "nothing: it runs"}`
+    ),
+  ];
+}
+const notStopped = (lines: Line[], first: string) => [
+  ...holds(endOf(lines, first) !== undefined, "the turn without a stop has no end"),
+  ...holds(!isStopped(lines, first), "a turn without a stop counts as stopped"),
+];
+
 async function stop(agent: Agent, system: System, dir: string): Promise<Found> {
   const ran = await works(agent, 20);
   const { lines: whole } = await agent.gets([ran.first], 240);
@@ -700,34 +732,145 @@ async function stop(agent: Agent, system: System, dir: string): Promise<Found> {
   try {
     const from = view.turns.length;
     const { first, command } = await works(agent, 240);
-    const turn = await until("the running turn in Dispatch's view", 60, async () =>
-      view.turns.slice(from).findLast((each) => each.running && each.stoppable && each.turnId)
-    );
-    const { session } = await agent.claim();
-    const asked = Date.now();
-    const answer = await agent.asPerson(`/api/v2/agents/${session}/interrupts`, {
-      turn_id: turn.turnId,
-    });
-    agent.note("the stop:", answer, `after ${Date.now() - asked} ms`);
-    const ends = await until("the end of the turn", 60, async () =>
-      endOf((await agent.read()).lines, first)
-    ).catch(() => undefined);
+    const wrong = await interrupt(agent, view, from, first);
     const left = await agent.processes(command);
-    const { lines } = await agent.read();
     const after = word("stop-after");
     await agent.write("person", `${after}: answer OK.`);
     const later = await agent.gets([after], 240);
     return {
       wrong: [
-        ...holds(answer.outcome === "stopped", `Dispatch answered ${answer.outcome}`),
-        ...holds(isStopped(lines, first), `the turn ended as ${ends ?? "nothing: it runs"}`),
+        ...wrong,
         ...holds(left.length === 0, "the command of the turn still runs"),
         ...once(later.lines, [after]),
       ],
       counts: countsOf(later.lines, [after]),
+      control: notStopped(whole, ran.first),
+    };
+  } finally {
+    view.end();
+  }
+}
+
+type Entry = {
+  type: string;
+  payload?: { type?: string; role?: string; item?: { type?: string } };
+};
+/** What the rollout says of the command whose words hold `command`, from the end of the stopped turn on. */
+function fromRollout(rollout: string, command: string) {
+  const entries = rollout
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Entry);
+  const said = entries.map((entry) => JSON.stringify(entry));
+  const ran = said.findIndex((text) => text.includes(command));
+  const stopped = entries.findIndex(
+    ({ payload }, at) => at > ran && payload?.type === "turn_aborted"
+  );
+  const done = entries.findIndex(
+    ({ payload }, at) =>
+      payload?.type === "item_completed" &&
+      payload.item?.type === "CommandExecution" &&
+      said[at].includes(command)
+  );
+  const value = /(?<![0-9a-f])[0-9a-f]{16}(?![0-9a-f])/.exec(
+    done < 0 ? "" : said[done].replaceAll(command, "")
+  )?.[0];
+  const isInput = ({ type, payload }: Entry) =>
+    type === "response_item" &&
+    (/_output$/.test(payload?.type ?? "") ||
+      (payload?.type === "message" && payload.role !== "assistant"));
+  const next = entries.findIndex(
+    (entry, at) => at > stopped && isInput(entry) && said[at].includes("stop-after-")
+  );
+  return {
+    yielded: said
+      .slice(0, stopped)
+      .some((text) => /(Process running with session ID|Script running with cell ID)/.test(text)),
+    stopped: stopped >= 0,
+    doneAfterTheStop: done > stopped,
+    value,
+    ownTurns: entries
+      .slice(stopped + 1, next < 0 ? undefined : next)
+      .filter(({ payload }) => payload?.type === "task_started").length,
+    reached: value
+      ? entries.filter((entry, at) => at > stopped && isInput(entry) && said[at].includes(value))
+          .length
+      : 0,
+    nextAt: next,
+  };
+}
+
+/**
+ * Codex keeps the process of a command from one turn to the next, so a person's stop ends the turn alone, and only a
+ * stop of the issue ends the processes.
+ */
+async function stopOfCodex(agent: Agent, system: System, dir: string): Promise<Found> {
+  const ran = await works(agent, 20);
+  const { lines: whole } = await agent.gets([ran.first], 240);
+  const view = await watch(system, (await agent.claim()).session, dir);
+  try {
+    let from = view.turns.length;
+    const { first, command } = await works(agent, 100, "; od -An -N8 -tx8 /dev/urandom");
+    const wrong = await interrupt(agent, view, from, first);
+    const stoppedAt = Date.now();
+    await Bun.sleep(10_000);
+    const lives = (await agent.processes(command)).length > 0;
+    await until("the end of the command", 200, async () =>
+      (await agent.processes(command)).length === 0 ? true : undefined
+    );
+    const ended = Math.round((Date.now() - stoppedAt) / 1000);
+    await Bun.sleep(30_000);
+    const after = word("stop-after");
+    await agent.write(
+      "person",
+      `${after}: your last shell command may still hold its output. Give me that output exactly, and start no new command. Answer NONE if you cannot get it.`
+    );
+    const later = await agent.gets([after], 240);
+    const { session } = await agent.claim();
+    const rollout = await agent.inPod([
+      "sh",
+      "-c",
+      `cat "$(find / \\( -path /proc -o -path /sys \\) -prune -o -name 'rollout-*${session}.jsonl' -print 2>/dev/null | head -1)"`,
+    ]);
+    writeFileSync(join(dir, "rollout.jsonl"), rollout);
+    const record = fromRollout(rollout, command);
+    agent.note("the rollout says", record);
+    const start = later.lines.findIndex((line) => gives(line, after));
+    const answer = later.lines
+      .slice(start)
+      .filter(({ kind }) => kind === "agent")
+      .map(({ text }) => text)
+      .join("");
+    const told = record.value !== undefined && answer.includes(record.value);
+
+    from = view.turns.length;
+    const second = await works(agent, 600);
+    const wrongAgain = await interrupt(agent, view, from, second.first);
+    const livedOn = (await agent.processes(second.command)).length > 0;
+    const moved = Date.now();
+    await agent.setStatus("backlog");
+    await until("the end of the command after the move", 120, async () =>
+      (await agent.pods()).length === 0 || (await agent.processes(second.command)).length === 0
+        ? true
+        : undefined
+    );
+    const gone = Math.round((Date.now() - moved) / 100) / 10;
+    return {
+      wrong: [
+        ...wrong,
+        ...wrongAgain,
+        ...holds(lives && record.doneAfterTheStop, "the command of the stopped turn is lost"),
+        ...holds(record.ownTurns === 0, "a turn started by itself"),
+        ...holds(record.reached === 1, `the result reached the model ${record.reached} times`),
+        ...holds(told, "the agent cannot tell the result"),
+        ...holds(gone <= 10, "the move to Backlog did not end the command within 10 s"),
+        ...once(later.lines, [after]),
+      ],
+      counts: `${countsOf(later.lines, [after])}; the command gave its session back before the stop: ${record.yielded}; it ended ${ended} s after the stop, after the turn's end in the rollout: ${record.doneAfterTheStop}; its result reached the model ${record.reached} times and is in the answer: ${told}; a move to Backlog ended a command in ${gone} s`,
       control: [
-        ...holds(endOf(whole, ran.first) !== undefined, "the turn without a stop has no end"),
-        ...holds(!isStopped(whole, ran.first), "a turn without a stop counts as stopped"),
+        ...notStopped(whole, ran.first),
+        ...holds(record.stopped, "the rollout has no stopped turn"),
+        ...holds(livedOn, "the command did not run when the issue moved"),
       ],
     };
   } finally {
@@ -865,6 +1008,7 @@ async function playCases(program: Program, mail: string, out: string, only?: str
   const staging = (...words: string[]) =>
     run([process.execPath, join(here, "agent-staging.ts"), ...words]);
   const names = casesFor(mail, only);
+  if (program === "codex") names.sort((a, b) => Number(a === "stop") - Number(b === "stop"));
   const rows: Row[] = [];
   const keepRow = (name: string, result: Result, reason: string, control: string) => {
     const row = { case: name, program, mail, result, reason, control, log: out, at: now() };
@@ -898,7 +1042,7 @@ async function playCases(program: Program, mail: string, out: string, only?: str
       const play = {
         idle: () => idle(own),
         busy: () => busy(own),
-        stop: () => stop(own, system, dir),
+        stop: () => (program === "codex" ? stopOfCodex : stop)(own, system, dir),
         send: () => send(own, new Agent(system, own.issue, "planner", dir)),
         killed: () => killed(own),
         pod: () => pod(own, staging),
