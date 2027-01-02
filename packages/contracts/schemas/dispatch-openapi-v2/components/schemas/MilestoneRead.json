@@ -31,8 +31,37 @@
         "string"
       ]
     },
+    "hours_left": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/MilestoneHours"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "hours_left_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "id": {
       "type": "string"
+    },
+    "issue_details": {
+      "items": {
+        "$ref": "#/components/schemas/MilestoneIssue"
+      },
+      "type": "array"
+    },
+    "issues": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
     },
     "missing_tasks": {
       "items": {
@@ -42,6 +71,9 @@
     },
     "name": {
       "type": "string"
+    },
+    "omitted_issues": {
+      "type": "integer"
     },
     "order": {
       "type": "integer"
@@ -58,6 +90,9 @@
     },
     "updated_by": {
       "$ref": "#/components/schemas/Actor"
+    },
+    "waits_for": {
+      "$ref": "#/components/schemas/MilestoneWaitsRead"
     }
   },
   "required": [
@@ -71,7 +106,13 @@
     "due_date_set_at",
     "updated_at",
     "updated_by",
-    "missing_tasks"
+    "issues",
+    "hours_left",
+    "hours_left_at",
+    "missing_tasks",
+    "issue_details",
+    "omitted_issues",
+    "waits_for"
   ],
   "type": "object"
 }

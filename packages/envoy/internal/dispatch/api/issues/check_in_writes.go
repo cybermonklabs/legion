@@ -36,6 +36,7 @@ func issuePartRefusals() []apicode.Refusal {
 		{Condition: apicode.MilestoneMissing, Code: apicode.MilestoneNotFound},
 		{Condition: apicode.MilestoneInputInvalid, Code: apicode.MilestoneInput},
 		{Condition: apicode.MilestoneTaskAlreadyHeld, Code: apicode.MilestoneTaskConflict},
+		{Condition: apicode.MilestoneIssueAlreadyHeld, Code: apicode.MilestoneIssueConflict},
 		legionkit.RunReportForbiddenRefusal,
 		legionkit.RunReportConflictRefusal,
 	}

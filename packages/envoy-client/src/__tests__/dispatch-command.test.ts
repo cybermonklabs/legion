@@ -126,6 +126,46 @@ describe("the dispatch command surface", () => {
     expect(help).toContain("The list replaces the previous tasks.");
   });
 
+  test("milestone set takes ordered issue keys, both kinds of waits and an hours range", () => {
+    const target = ["milestone", "set", "--issue", "ACME-12", "--id", "first-eval"];
+    const argv = [
+      ...target,
+      "--issue-member",
+      "OPEN-9",
+      "--issue-member",
+      "ACME-14",
+      "--wait-for-milestone",
+      "prototype",
+      "--wait-for-issue",
+      "OPEN-8",
+      "--hours-left-from",
+      "2.5",
+      "--hours-left-to",
+      "4",
+    ];
+    const parsed = parseCommand(argv, noFiles);
+    expect(parsed).toMatchObject({
+      kind: "call",
+      tool: "dispatch_milestone",
+      args: {
+        action: "set",
+        issue: "ACME-12",
+        id: "first-eval",
+        issues: ["OPEN-9", "ACME-14"],
+        wait_for_milestones: ["prototype"],
+        wait_for_issues: ["OPEN-8"],
+        hours_left_from: 2.5,
+        hours_left_to: 4,
+      },
+    });
+    expect(
+      parseCommand([...target, "--clear-issues", "--clear-waits", "--clear-hours-left"], noFiles)
+    ).toMatchObject({
+      kind: "call",
+      args: { issues: [], clear_waits: true, clear_hours_left: true },
+    });
+  });
+
   test("a split milestone name names the extra word and shows how to quote it", () => {
     const target = ["milestone", "set", "--issue", "ACME-12", "--id", "first-eval", "--name"];
     expect(parseCommand([...target, "First", "evaluation"], noFiles)).toEqual({

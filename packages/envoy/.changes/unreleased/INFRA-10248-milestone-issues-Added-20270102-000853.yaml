@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Dispatch milestones can group issues from more than one project, wait for other milestones or issues,
+  and record a range of hours of work left when none of their tasks has an estimate. Milestone reads
+  include summaries for visible member issues and count members and waits the reader cannot see.
+time: 2027-01-02T00:08:53Z
+custom:
+  Issue: INFRA-10248

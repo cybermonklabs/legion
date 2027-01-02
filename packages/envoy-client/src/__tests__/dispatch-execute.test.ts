@@ -828,7 +828,7 @@ describe("executeDispatchTool", () => {
 
   test.each([
     ["due", "due needs --due-date. Use --due-date '' to clear the deadline."],
-    ["set", "Give at least one of --name, --order, --task or --clear-tasks."],
+    ["set", "Give a field to change. Run dispatch milestone --help for the set flags."],
   ])("milestone %s names the missing flag and how to proceed", async (action, problem) => {
     const rejected = executeDispatchTool({
       tool: "dispatch_milestone",
