@@ -143,8 +143,6 @@ _MARK_LAUNCH = [
 # small test's 60 s on a busy runner. In a shard of daemon_test, such a test can start after most of the
 # shard's time is gone. So each has a part of its own.
 _ATTESTATION = {
-    "daemon_converted_controller_restart_test": "TestTheLauncherSendsItsKeptTurnEndsToTheRestartedDaemonAndAStopHoldsOnlyItsOwnRecovery",
-    "daemon_converted_controller_test": "TestAControllerThatTheLauncherRunsHearsItsFeedsAndRecoversInItsOwnProjectAndConversation",
     "daemon_custom_plan_roles_test": "TestSelectedCustomPlanRolesAttestTheImplementation",
     "daemon_custom_repository_roles_refused_test": "TestSelectedCustomRepositoryRolesThatCannotLaunchAreRefused",
     "daemon_custom_repository_roles_test": "TestSelectedCustomRepositoryRolesAttestTheImplementation",
@@ -153,6 +151,12 @@ _ATTESTATION = {
     "daemon_joined_checks_between_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputBetweenItsParts",
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
+}
+
+_CONVERTED_CONTROLLER = {
+    "daemon_converted_controller_label_test": "TestAPersonsLabelRemovalHoldsTheEndedArchitectThroughTheControllersRetries",
+    "daemon_converted_controller_restart_test": "TestTheLauncherSendsItsKeptTurnEndsToTheRestartedDaemonAndAStopHoldsOnlyItsOwnRecovery",
+    "daemon_converted_controller_test": "TestAControllerThatTheLauncherRunsHearsItsFeedsAndRecoversInItsOwnProjectAndConversation",
 }
 
 # Each of these tests runs a daemon rig for each of its three cases, side by side. As one test of twelve
@@ -189,6 +193,7 @@ PART_TESTS = (
     + _DELIVERED_END_TIMEOUT
     + _MARK_LAUNCH
     + sorted(_ATTESTATION.values())
+    + sorted(_CONVERTED_CONTROLLER.values())
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
 )
@@ -669,6 +674,33 @@ def daemon_test_parts(daemon_test_env):
                 "x86_64",
             ],
             tools = ["jj"],
+        )
+
+    for name, test in _CONVERTED_CONTROLLER.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([test]),
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres_dispatch",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = [
+                "jj",
+                "tmux",
+            ],
         )
 
     for name, test in _STOPPED_WAITS.items():

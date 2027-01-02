@@ -25,24 +25,43 @@ import (
 )
 
 var _ = convertedStep{
-	order: 70,
-	name:  "the controller deletes and restarts only the pods of its own project",
-	prepare: func(o *convertedOptions) {
-		o.wrapping(func(project string, inner runtime.Runtime) runtime.Runtime {
-			launcher, ok := inner.(taskway.Launcher)
-			if !ok {
-				panic(fmt.Sprintf("the runtime of %s runs no agent program: %T", project, inner))
-			}
-			pods := &controlledPods{Runtime: inner, Launcher: launcher, watched: map[string]*controlledPod{}, byIncarnation: map[string]*controlledPod{}}
-			controlledPodsOf.Store(project, pods)
-			return pods
-		})
-	},
+	order:   70,
+	name:    "the controller deletes and restarts only the pods of its own project",
+	prepare: controlPods,
 	run: func(s *convertedFeeds, t *testing.T) {
 		own, other := newPodProject(t, s.a), newPodProject(t, s.b)
 		theControllerActsOnlyOnThePodsOfItsOwnProject(t, own, other)
 	},
 }.add()
+
+func TestAPersonsLabelRemovalHoldsTheEndedArchitectThroughTheControllersRetries(t *testing.T) {
+	t.Parallel()
+	runConvertedSteps(t, []convertedStep{{
+		order:   10,
+		name:    "a person's label removal stops the issue of an architect that ended while its pod's tries were stopped",
+		prepare: controlPods,
+		run: func(s *convertedFeeds, t *testing.T) {
+			own := newPodProject(t, s.a)
+			own.aPersonsStopHoldsTheEndedArchitect(t, "label removal", func(t *testing.T) {
+				if labels := own.p.rig.patch(own.key(), asPerson, map[string]any{"labels": []string{}}).Labels; len(labels) != 0 {
+					t.Fatalf("Dispatch kept the labels %v on %s after a person removed them", labels, own.key())
+				}
+			})
+		},
+	}})
+}
+
+func controlPods(o *convertedOptions) {
+	o.wrapping(func(project string, inner runtime.Runtime) runtime.Runtime {
+		launcher, ok := inner.(taskway.Launcher)
+		if !ok {
+			panic(fmt.Sprintf("the runtime of %s runs no agent program: %T", project, inner))
+		}
+		pods := &controlledPods{Runtime: inner, Launcher: launcher, watched: map[string]*controlledPod{}, byIncarnation: map[string]*controlledPod{}}
+		controlledPodsOf.Store(project, pods)
+		return pods
+	})
+}
 
 var controlledPodsOf sync.Map
 
@@ -480,32 +499,37 @@ func theControllerActsOnlyOnThePodsOfItsOwnProject(t *testing.T, own, other *pod
 		}
 	})
 
-	own.podFailsThreeTimes(true)
-	launchesBeforeBacklog := own.launches()
-	t.Run("a person's Backlog move stops the own issue and queues its ended architect", func(t *testing.T) {
-		own.p.rig.setStatus(own.key(), "backlog")
+	own.aPersonsStopHoldsTheEndedArchitect(t, "Backlog move", func(*testing.T) { own.p.rig.setStatus(own.key(), "backlog") })
+}
+
+func (p *podProject) aPersonsStopHoldsTheEndedArchitect(t *testing.T, stop string, move func(*testing.T)) {
+	t.Helper()
+	p.podFailsThreeTimes(true)
+	launchesBefore := p.launches()
+	t.Run("a person's "+stop+" stops the own issue and queues its ended architect", func(t *testing.T) {
+		move(t)
 		queued := string(api.ClaimWordOf(supervise.StateQueued))
-		testwait.Eventually(t, "the daemon of "+own.name()+" to record the person's stop of "+own.key()+" and show its architect "+queued, func() bool {
-			return own.p.rig.record(own.key()).StoppedBy == own.key() && own.p.rig.d.claim(own.architect).State == queued
+		testwait.Eventually(t, "the daemon of "+p.name()+" to record the person's stop of "+p.key()+" and show its architect "+queued, func() bool {
+			return p.p.rig.record(p.key()).StoppedBy == p.key() && p.p.rig.d.claim(p.architect).State == queued
 		})
 	})
 
-	t.Run("no architect starts after the Backlog move, though the controller retries the issue and the architect", func(t *testing.T) {
+	t.Run("no architect starts after the "+stop+", though the controller retries the issue and the architect", func(t *testing.T) {
 		for _, order := range []struct {
 			path string
 			body any
 		}{
-			{"/legion/v1/issues/retry", api.IssueRetryRequest{GrantID: own.grant, Issue: own.key()}},
-			{"/legion/v1/agents/retry", api.ClaimRequest{GrantID: own.grant, Claim: string(own.architect)}},
+			{"/legion/v1/issues/retry", api.IssueRetryRequest{GrantID: p.grant, Issue: p.key()}},
+			{"/legion/v1/agents/retry", api.ClaimRequest{GrantID: p.grant, Claim: string(p.architect)}},
 		} {
-			if answer := own.order(order.path, order.body); answer.status >= 500 {
-				t.Errorf("the controller of %s on %s after the person's Backlog move of %s = %d %s, want an answer that is no server failure",
-					own.name(), order.path, own.key(), answer.status, answer.body)
+			if answer := p.order(order.path, order.body); answer.status >= 500 {
+				t.Errorf("the controller of %s on %s after the person's %s of %s = %d %s, want an answer that is no server failure",
+					p.name(), order.path, stop, p.key(), answer.status, answer.body)
 			}
 		}
-		if testwait.Holds(stoppedArchitectStaysWithin, 50*time.Millisecond, func() bool { return own.launches() != launchesBeforeBacklog }) {
-			t.Errorf("the daemon of %s started %d architect processes of %s after a person moved it to Backlog and its controller retried it, want none within %s",
-				own.name(), own.launches()-launchesBeforeBacklog, own.key(), stoppedArchitectStaysWithin)
+		if p.startsAgainWithin(stoppedArchitectStaysWithin, launchesBefore) {
+			t.Errorf("the daemon of %s started %d architect processes of %s after a person's %s and its controller's retries, want none within %s",
+				p.name(), p.launches()-launchesBefore, p.key(), stop, stoppedArchitectStaysWithin)
 		}
 	})
 }
