@@ -201,7 +201,7 @@ func (s *Server) refuseUncheckedTaskLaunch(ctx context.Context, write *runReport
 		return refused, err
 	}
 	notices := []legionkit.TaskNoticeMessage{{Session: architect, Body: reason, DedupeID: key}}
-	write.events, err = legionkit.AppendTaskNotices(ctx, write.tx, s.Deps.Events, write.Issue,
+	write.events, err = legionkit.AppendTaskNotices(ctx, write.tx, s.Deps.Events, s.Deps.Texts, write.Issue,
 		legionkit.TaskWorkflowActor.After(write.writer.Actor), notices)
 	return refused, err
 }

@@ -93,7 +93,7 @@ func FuzzPlaceFindsWhatSplitReadsWithoutALimit(f *testing.F) {
 	f.Fuzz(func(t *testing.T, body string) {
 		var hashes []string
 		var want []Span
-		for _, block := range Split(body) {
+		for _, block := range splitOf(t, body) {
 			hashes, want = append(hashes, block.Hash), append(want, Span{From: block.From, To: block.To})
 		}
 		starts := firstLines(body)[:1]

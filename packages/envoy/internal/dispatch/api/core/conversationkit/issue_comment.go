@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -80,7 +79,7 @@ func (s *Server) prepareIssueCommentAs(
 	if strings.TrimSpace(body) == "" {
 		return nil, fmt.Errorf("the comment that %s leaves on %s%s has no body", author.ID, core.Deref(owner.IssueKey), core.Deref(owner.ArtifactID))
 	}
-	if err := core.BlockBoundError(itemblocks.Check("body", body)); err != nil {
+	if err := s.CheckBody(ctx, "body", body); err != nil {
 		return nil, err
 	}
 	comment := model.Comment{

@@ -41,7 +41,7 @@ func TestTheEdgesReadRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T)
 	}
 
 	inTransaction := &boundProbe{BatchQueryer: storetest.BoundedTransaction(t, database, callersStatementTimeout)}
-	if _, err := ReferencedBy(ctx, inTransaction, model.ServerReader, "BOUND-1/spec", text.Origins{}); err != nil {
+	if _, err := ReferencedBy(ctx, inTransaction, model.ServerReader, "BOUND-1/spec", text.Origins{}, nil); err != nil {
 		t.Fatalf("read what references a document in a caller's transaction: %v", err)
 	}
 	if !slices.Equal(inTransaction.seen, []time.Duration{edgesStatementTimeout}) {

@@ -12,9 +12,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -30,8 +32,9 @@ type Target struct {
 
 var refsSources = KindsOf("artifact", string(ItemAsk), string(ItemComment), string(ItemMessage))
 
-func EditedTargets(previous, body string, origins text.Origins, found []text.Ref) []Target {
-	if ItemExcerpt(previous, origins) == ItemExcerpt(body, origins) {
+func EditedTargets(ctx context.Context, texts *doctext.Texts, previous, body string, origins text.Origins, found []text.Ref) []Target {
+	heads, err := texts.Heads(ctx, []mentions.Cut{ItemCut(previous), ItemCut(body)}, origins)
+	if err == nil && heads[0] == heads[1] {
 		return nil
 	}
 	kinds, ids := refTargets(found)
@@ -663,27 +666,28 @@ func mergePending[Key comparable, Target any](
 	}
 }
 
-func ReferencedBy(ctx context.Context, q BatchQueryer, who model.Actor, refKey string, origins text.Origins) ([]model.ReferencedBy, error) {
-	edges, err := resolveEdges(ctx, q, who, Query{
-		Origins: origins, Direction: "in", Kind: "artifact", ID: refKey, Kinds: []string{"mentions"}, WholeDocuments: true,
+func ReferencedBy(ctx context.Context, q BatchQueryer, who model.Actor, refKey string, origins text.Origins, reads *doctext.DisplayReads) ([]model.ReferencedBy, error) {
+	resolved, err := resolveEdges(ctx, q, who, Query{
+		Direction: "in", Kind: "artifact", ID: refKey, Kinds: []string{"mentions"}, WholeDocuments: true,
 	})
 	if err != nil {
 		return nil, err
 	}
-	references := make([]model.ReferencedBy, 0, len(edges))
-	seen := make(map[[2]string]struct{}, len(edges))
-	for _, edge := range edges {
+	seen := make(map[[2]string]struct{}, len(resolved))
+	resolved = slices.DeleteFunc(resolved, func(edge resolvedEdge) bool {
 		source := [2]string{edge.Node.Kind, edge.Node.ID}
-		if _, listed := seen[source]; listed {
-			continue
-		}
+		_, listed := seen[source]
 		seen[source] = struct{}{}
+		return listed
+	})
+	references := make([]model.ReferencedBy, 0, len(resolved))
+	for index, edge := range excerpted(ctx, resolved, reads, origins) {
 		reference := model.ReferencedBy{
 			Kind:     edge.Node.Kind,
 			ID:       edge.Node.ID,
 			IssueKey: edge.Node.IssueKey,
 			Project:  edge.Node.Project,
-			RefKey:   edge.refKey,
+			RefKey:   resolved[index].refKey,
 		}
 		if edge.Excerpt != nil {
 			reference.Excerpt = edge.Excerpt.Text

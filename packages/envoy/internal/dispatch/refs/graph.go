@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -41,6 +42,7 @@ type Query struct {
 	// Origins are the server's origins the caller reads with, whose dashboard URLs an edge's
 	// excerpt is cut around as references (itemExcerpt).
 	Origins        text.Origins
+	Reads          *doctext.DisplayReads
 	Direction      string
 	Kind           string
 	ID             string
@@ -80,6 +82,7 @@ var AskBacklinkExclusions = []string{"replies_to", "part_of"}
 type resolvedEdge struct {
 	Edge
 	refKey string
+	end    resolvedNode
 }
 
 // Edge carries a graph edge and the source its excerpt was cut from. The unexported source stays
@@ -117,7 +120,7 @@ type ExcerptSource struct {
 	// Head is the text the read cut the excerpt from: the string the node's loader scanned - an
 	// issue's title, a document's name, an ask's question, the start of a comment's or a message's
 	// body (itemExcerptWindowSQL), a component's title, a finding's or a run's words, and each other
-	// node's own text - whose head the excerpt is (resolvedNode.name). It is "" for an excerpt the
+	// node's own text - whose head the excerpt is (nodeNames). It is "" for an excerpt the
 	// read did not cut, a block's stored excerpt.
 	Head string
 	// BlockSum is, for a document block's stored excerpt, the text_sha256 of its document_blocks
@@ -185,11 +188,7 @@ func Edges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([
 	if err != nil {
 		return nil, err
 	}
-	edges := make([]Edge, len(resolved))
-	for index := range resolved {
-		edges[index] = resolved[index].Edge
-	}
-	return edges, nil
+	return excerpted(ctx, resolved, query.Reads, query.Origins), nil
 }
 
 func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Query) ([]resolvedEdge, error) {
@@ -231,6 +230,19 @@ func resolveEdges(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 	return edges, nil
 }
 
+func excerpted(ctx context.Context, resolved []resolvedEdge, reads *doctext.DisplayReads, origins text.Origins) []Edge {
+	edges, ends := make([]Edge, len(resolved)), make([]resolvedNode, len(resolved))
+	for index, edge := range resolved {
+		edges[index], ends[index] = edge.Edge, edge.end
+	}
+	for index, name := range nodeNames(ctx, reads, ends, origins) {
+		if excerpt := excerptOf(ends[index], name); excerpt != nil {
+			edges[index].ReplaceExcerpt(excerpt, excerptSourceOf(ends[index]))
+		}
+	}
+	return edges
+}
+
 func edgeOf(row edgeRow, node resolvedNode, query Query) resolvedEdge {
 	edge := resolvedEdge{
 		Edge: Edge{GraphEdge: model.GraphEdge{
@@ -241,35 +253,28 @@ func edgeOf(row edgeRow, node resolvedNode, query Query) resolvedEdge {
 			SourceSeq: row.sourceSeq,
 		}},
 		refKey: node.refKey,
+		end:    node,
 	}
 	if row.dependencyKind != nil {
 		edge.DependencyKind = *row.dependencyKind
 	}
-	if excerpt := excerptOf(node, query.Origins); excerpt != nil {
-		edge.ReplaceExcerpt(excerpt, excerptSourceOf(node))
-	}
 	return edge
 }
 
-// excerptOf is the excerpt an edge at node shows: its name under origins, the server's
-// (resolvedNode.name), a block's stored excerpt with its block id and the head of any other
-// node's own text, and nil for a node that has no text.
-func excerptOf(node resolvedNode, origins text.Origins) *model.GraphExcerpt {
+func excerptOf(node resolvedNode, name string) *model.GraphExcerpt {
 	switch {
 	case node.uncutBlock && node.text == "":
 		return nil
 	case node.BlockID != "":
-		// A block's stored excerpt is already cut by BlockExcerpt, the excerpt a document's
-		// mention shows.
-		return &model.GraphExcerpt{BlockID: node.BlockID, Text: node.name(origins)}
+		return &model.GraphExcerpt{BlockID: node.BlockID, Text: name}
 	case node.text != "":
-		return &model.GraphExcerpt{Text: node.name(origins)}
+		return &model.GraphExcerpt{Text: name}
 	}
 	return nil
 }
 
 // excerptSourceOf is what the excerpt an edge at node shows was cut from (excerptOf): the node's
-// own text, where the read cuts the excerpt from it (resolvedNode.name), and for a block's stored
+// own text, where the read cuts the excerpt from it (nodeNames), and for a block's stored
 // excerpt the sum of the text its document's index cut it from, which only a document's block
 // carries (resolvedNode.textSum).
 func excerptSourceOf(node resolvedNode) ExcerptSource {

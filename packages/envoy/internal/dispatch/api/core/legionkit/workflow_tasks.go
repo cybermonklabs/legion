@@ -141,7 +141,7 @@ func (s *Server) SettleHeldCI(ctx context.Context, tx pgx.Tx, issue string, call
 		}
 		events = append(events, event)
 	}
-	notices, err := AppendTaskDependentNotices(ctx, tx, s.Deps.Events, issue, TaskWorkflowActor.After(actor), basis)
+	notices, err := AppendTaskDependentNotices(ctx, tx, s.Deps.Events, s.Deps.Texts, issue, TaskWorkflowActor.After(actor), basis)
 	if err != nil {
 		return nil, err
 	}

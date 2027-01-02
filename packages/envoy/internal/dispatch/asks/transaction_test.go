@@ -40,7 +40,7 @@ func beginWithoutLock(t *testing.T, database *store.Store) transaction {
 	t.Helper()
 	tx := beginLocked(t, database)
 	writes := writequeue.New(tx, writequeue.Hooks{})
-	return transaction{T: t, tx: tx, writes: writes, unsent: NewUnsent(writes, text.Origins{})}
+	return transaction{T: t, tx: tx, writes: writes, unsent: NewUnsent(writes, text.Origins{}, nil)}
 }
 
 func (x transaction) wrote(ask Ask, event *Event, err error) Ask {

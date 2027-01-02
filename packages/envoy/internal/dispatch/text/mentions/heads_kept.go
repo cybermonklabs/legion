@@ -21,15 +21,16 @@ const keptHeadEntryBytes = 256
 // pure function of its key, so an entry never goes stale and leaves only to make room for another.
 var keptHeads = bytelru.New[headKey, string](keptHeadsBytes)
 
-// headKey is everything headOf's cut of a window reads: the window, whether the text runs past it,
+// headKey is everything headOf's cut of a window reads: what reads its code and links (Marks.Name, and
+// "" for the server's Go code), whether the window is a piece of a text, the window, whether the text runs past it,
 // where the cut by length falls, where a head's text starts, the ellipsis after it, and the
 // origins whose dashboard URLs it reads as references, spelled out (text.Origins.Key).
 type headKey struct {
-	window     string
-	truncated  bool
-	cut, floor int
-	ellipsis   string
-	origins    string
+	reader   string
+	piece    bool
+	window   headWindow
+	ellipsis string
+	origins  string
 }
 
 // keptHead is headOf's cut, kept by everything the cut reads, so a text cut again is not read
@@ -37,16 +38,20 @@ type headKey struct {
 // read (refs.FirstLine), and a cut reads its window's references many times over as it walks back
 // (headEnd), which is most of the time such a read takes. A kept head counts its window as read
 // once (afterHeadRead): finding it hashes the window's bytes, as headOf's first read of them does.
-func keptHead(window string, truncated bool, cut, floor int, ellipsis string, origins text.Origins) string {
-	key := headKey{window: window, truncated: truncated, cut: cut, floor: floor, ellipsis: ellipsis, origins: origins.Key()}
+func keptHead(window headWindow, ellipsis string, origins text.Origins) string {
+	key := headKey{window: window, ellipsis: ellipsis, origins: origins.Key()}
 	if head, kept := keptHeads.Get(key); kept {
-		afterHeadRead(len(window))
+		afterHeadRead(len(window.text))
 		return head
 	}
-	head := headOf(window, truncated, cut, floor, ellipsis, origins)
+	head := headOf(goMarks{}, window.text, window.truncated, window.cut, window.floor, ellipsis, origins)
+	keepHead(key, head)
+	return head
+}
+
+func keepHead(key headKey, head string) {
 	// The window and the head are cut from the text the caller read, which may be far longer than
 	// either: each is copied, so the entry keeps no part of that text alive.
-	key.window, head = strings.Clone(window), strings.Clone(head)
-	keptHeads.PutSize(key, head, int64(len(key.window)+len(head)+len(key.ellipsis)+len(key.origins)+keptHeadEntryBytes))
-	return head
+	key.window.text, head = strings.Clone(key.window.text), strings.Clone(head)
+	keptHeads.PutSize(key, head, int64(len(key.reader)+len(key.window.text)+len(head)+len(key.ellipsis)+len(key.origins)+keptHeadEntryBytes))
 }

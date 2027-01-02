@@ -28,12 +28,16 @@ func (u *Unsent) planText(ctx context.Context, ask Ask, previous *string, inBloc
 	if previous == nil {
 		pending = refs.PendingAskDocument(ask.Wire())
 	}
-	reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, u.origins, pending)
+	reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, u.origins, pending).ReadingWith(u.texts)
 	indexed := refs.AskIndexedText(ask.Wire(), inBlock)
-	found := text.Refs(reader.Mentions(indexed.Question))
+	located, err := reader.Read(indexed.Question)
+	if err != nil {
+		return model.ReferenceChanges{}, nil, err
+	}
+	found := text.Refs(located)
 	var edited []refs.Target
 	if previous != nil {
-		edited = refs.EditedTargets(indexed.Before(*previous), indexed.Question, u.origins, found)
+		edited = refs.EditedTargets(ctx, u.texts, indexed.Before(*previous), indexed.Question, u.origins, found)
 	}
 	question, _, err := u.planReferences(ctx, ask.ID, found, nil, nil, false)
 	if err != nil {
@@ -61,14 +65,18 @@ func (u *Unsent) planText(ctx context.Context, ask Ask, previous *string, inBloc
 
 func (u *Unsent) planAnswer(ctx context.Context, ask Ask, inBlock bool, at time.Time) (model.ReferenceChanges, writequeue.Step, error) {
 	ctx = u.writes.ReadContext(ctx)
-	reader := refs.NewReader(ctx, u.writes.Tx(), ask.Author, "ask", ask.ID, u.origins)
+	reader := refs.NewReader(ctx, u.writes.Tx(), ask.Author, "ask", ask.ID, u.origins).ReadingWith(u.texts)
 	indexed := refs.AskIndexedText(ask.Wire(), inBlock)
 	parts, index, err := u.planParts(ctx, reader, ask, indexed, at)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
 	stored, read := index.HeldRefs()
-	question, fromIndex, err := u.planReferences(ctx, ask.ID, text.Refs(reader.Mentions(indexed.Question)), &at, stored, read)
+	located, err := reader.Read(indexed.Question)
+	if err != nil {
+		return model.ReferenceChanges{}, nil, err
+	}
+	question, fromIndex, err := u.planReferences(ctx, ask.ID, text.Refs(located), &at, stored, read)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}

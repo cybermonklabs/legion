@@ -805,7 +805,15 @@ func TestASearchPageHoldsAHitWithOneLongBlock(t *testing.T) {
 	list.WriteString(strings.Repeat("- a\n", shortItems))
 	raw := list.String() + "\n```\ncode\n\n<!-- legion-outbox:7 -->"
 	stored := strings.ReplaceAll(raw, "dispatch://", `dispatch\://`)
-	if parts, whole := len(itemblocks.Split(raw)), len(itemblocks.Split(stored)); parts <= 2 || whole != 2 {
+	rawBlocks, err := itemblocks.Split(t.Context(), nil, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storedBlocks, err := itemblocks.Split(t.Context(), nil, stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parts, whole := len(rawBlocks), len(storedBlocks); parts <= 2 || whole != 2 {
 		t.Fatalf("the raw text has %d blocks and the stored one %d, want more than 2 and the list with its code", parts, whole)
 	}
 	posted := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/notice-comments", "search-daemon", map[string]any{

@@ -253,7 +253,7 @@ func TestAnAskOfNoProjectOnAPrivateProjectsSessionAnswersAsIfThatProjectWereNeve
 		insert into asks (id, artifact_id, author, question)
 		select $2::uuid, id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which shed holds the `+apitest.ProjectAccessWord+`?' from file`,
 		apitest.ConversationSession, ask)
-	if indexed, err := refs.IndexOwedItemBlocks(t.Context(), f.Database.Pool.Begin, refs.OwedItemBlock{Kind: refs.ItemAsk, ID: ask}, apitest.TestOrigins); err != nil || !indexed {
+	if indexed, err := refs.IndexOwedItemBlocks(t.Context(), f.Database.Pool.Begin, nil, refs.OwedItemBlock{Kind: refs.ItemAsk, ID: ask}, apitest.TestOrigins); err != nil || !indexed {
 		t.Fatalf("index the parts of the ask on the conversation's file = %v (%v), want them indexed", indexed, err)
 	}
 	apitest.EmbedWindowsAs(t, f.Database, f.Embedder, "ask_part", "ask/"+ask, apitest.AngledVector(0.95, 40))

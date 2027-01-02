@@ -473,7 +473,7 @@ func (s *Server) readSearchRecordTargets(ctx context.Context, q store.Queryer, c
 	if err != nil {
 		return searchRecordReading{}, err
 	}
-	nodes, err := refs.TargetNodes(ctx, q, reader.Reader(), targets, s.Deps.Origins)
+	nodes, err := refs.TargetNodes(ctx, q, reader.Reader(), targets, s.Deps.Origins, s.Deps.Display.ForAnswer())
 	if err != nil {
 		return searchRecordReading{}, fmt.Errorf("resolve the items of the search records: %w", err)
 	}

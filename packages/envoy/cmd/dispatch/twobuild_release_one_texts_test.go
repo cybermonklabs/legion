@@ -76,7 +76,11 @@ func TestTheBaseReadsACopiedPostsBlocksAfterTheMigrateStep(t *testing.T) {
 	var block string
 	releaseOneScan(t, roll.database, "read the block of the post's paragraph",
 		`select block_id from comment_blocks where comment_id = $1::uuid and position = 1`, []any{post}, &block)
-	want := itemblocks.Split(body)[1].Text
+	paragraphs, err := itemblocks.Split(t.Context(), nil, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := paragraphs[1].Text
 	ref := refs.ItemBlockRef(refs.ItemComment, &issue, "", "", post, block)
 	if text := releaseOneBlockCardText(t, base, ref); text != want {
 		t.Errorf("the base's block card of %s holds the text %q, want the paragraph's text %q", ref, text, want)

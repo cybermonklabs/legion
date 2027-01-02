@@ -76,19 +76,21 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 	if err != nil {
 		return nil, err
 	}
-	names, err := refs.TargetNames(ctx, s.Deps.Store.Pool, who, named, s.Deps.Origins)
+	reads := s.Deps.Display.ForAnswer()
+	names, err := refs.TargetNames(ctx, s.Deps.Store.Pool, who, named, s.Deps.Origins, reads)
 	if err != nil {
 		return nil, err
 	}
 	var unresolved []refs.DocumentBlockAddress
-	var unresolvedAnswers []int
+	var unresolvedAnswers, pinned []int
 	for index, target := range named {
 		ref := parsed[index]
 		if target.Kind == "block" && ref.Item == "" && ref.Pin != 0 {
-			if err := s.namePinnedDocumentBlock(ctx, who, target, ref, &answers[index], trees); err != nil {
+			if err := s.readPinnedDocumentBlock(ctx, who, target, ref, &answers[index], trees); err != nil {
 				return nil, err
 			}
 			if !answers[index].Gone {
+				pinned = append(pinned, index)
 				continue
 			}
 		}
@@ -105,6 +107,13 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 			unresolved = append(unresolved, refs.DocumentBlockAddress{Document: documents[index], Block: block, Pin: parsed[index].Pin})
 			unresolvedAnswers = append(unresolvedAnswers, index)
 		}
+	}
+	pins := make([]mentions.Cut, len(pinned))
+	for at, index := range pinned {
+		pins[at] = refs.BlockCut(answers[index].Pin.Text)
+	}
+	for at, name := range reads.Heads(ctx, pins, s.Deps.Origins) {
+		answers[pinned[at]].Name = name
 	}
 	deleted, err := refs.DeletedDocumentBlockNames(ctx, s.Deps.Store.Pool, who, unresolved)
 	if err != nil {
@@ -127,7 +136,7 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 	return answers, nil
 }
 
-func (s *Server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, target refs.Target, ref text.Ref, answer *displaymodel.ReferenceTarget, trees *texttrees.Reader) error {
+func (s *Server) readPinnedDocumentBlock(ctx context.Context, who model.Actor, target refs.Target, ref text.Ref, answer *displaymodel.ReferenceTarget, trees *texttrees.Reader) error {
 	node, err := s.BlockReferenceNode(ctx, who, refs.Query{ID: target.ID}, ref)
 	if err != nil {
 		var deleted *core.ArtifactDeletedRefusal
@@ -140,7 +149,6 @@ func (s *Server) namePinnedDocumentBlock(ctx context.Context, who model.Actor, t
 	answer.Pin = &displaymodel.ReferenceTargetPin{Text: node.Pin.Text}
 	if node.Pin.State == model.BlockPinSaved {
 		answer.Gone = false
-		answer.Name = refs.BlockExcerpt(node.Pin.Text, s.Deps.Origins)
 	}
 	if trees == nil {
 		return nil

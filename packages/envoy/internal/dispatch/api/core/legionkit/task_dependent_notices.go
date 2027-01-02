@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -44,7 +45,7 @@ func TaskFixFindingIntentKey(run, receipt string, fix *workflowstore.TaskAttempt
 // TaskWorkflowActor is the author of a task's notices. One of a write that somebody made is TaskWorkflowActor.After of its author.
 var TaskWorkflowActor = model.Actor{Kind: "system", ID: "dispatch-task-workflow"}
 
-func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, actor model.Actor, before workflowstore.TaskNoticeBasis, findings ...TaskFixNoticeSource) ([]model.Event, error) {
+func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, texts *doctext.Texts, issue string, actor model.Actor, before workflowstore.TaskNoticeBasis, findings ...TaskFixNoticeSource) ([]model.Event, error) {
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 	if err != nil {
 		return nil, err
@@ -117,7 +118,7 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 			})
 		}
 	}
-	return AppendTaskNotices(ctx, tx, broker, issue, actor, messages)
+	return AppendTaskNotices(ctx, tx, broker, texts, issue, actor, messages)
 }
 
 func TaskDefectNotices(ctx context.Context, tx pgx.Tx, issue string, workflow *workflowstore.TaskWorkflow, before workflowstore.TaskNoticeBasis) ([]TaskNoticeMessage, error) {
@@ -186,11 +187,11 @@ func TaskUntracedTestNotices(ctx context.Context, tx pgx.Tx, issue string, workf
 	return messages, nil
 }
 
-func AppendTaskNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, actor model.Actor, notices []TaskNoticeMessage) ([]model.Event, error) {
-	return AppendTaskNoticeMessages(ctx, tx, broker, &issue, actor, graphstore.LatestEvent, notices)
+func AppendTaskNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, texts *doctext.Texts, issue string, actor model.Actor, notices []TaskNoticeMessage) ([]model.Event, error) {
+	return AppendTaskNoticeMessages(ctx, tx, broker, texts, &issue, actor, graphstore.LatestEvent, notices)
 }
 
-func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue *string, actor model.Actor, cause int64, notices []TaskNoticeMessage) ([]model.Event, error) {
+func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Broker, texts *doctext.Texts, issue *string, actor model.Actor, cause int64, notices []TaskNoticeMessage) ([]model.Event, error) {
 	if len(notices) == 0 {
 		return nil, nil
 	}
@@ -208,7 +209,7 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		ids[index] = conversationkit.CommentRowID()
 	}
 	slices.Sort(ids)
-	writer := &core.Server{Deps: core.Deps{Events: broker}}
+	writer := &core.Server{Deps: core.Deps{Events: broker, Texts: texts}}
 	queue := writequeue.New(tx, writequeue.Hooks{})
 	defer queue.Discard()
 	planned := make([]struct {
@@ -258,7 +259,7 @@ func AppendTaskNoticeMessages(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		if err := conversationkit.QueueMentionAttempt(queue, comment.ID, mention, attemptOf, &attempt); err != nil {
 			return nil, err
 		}
-		indexing, err := refs.PlanItemIndex(reads.Item.Index, refs.ItemComment, comment.ID, comment.Body, text.Origins{}, createdAt, nil, nil)
+		indexing, err := refs.PlanItemIndex(ctx, texts, reads.Item.Index, refs.ItemComment, comment.ID, comment.Body, text.Origins{}, createdAt, nil, nil)
 		if err != nil {
 			return nil, err
 		}

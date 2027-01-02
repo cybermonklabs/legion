@@ -235,7 +235,8 @@ func replacedReadPersonNodes(s *api.ServerForTest, ctx context.Context, caller, 
 			return graph.PersonNodeForTest{}, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
-		row.Title, row.TitlePiece = refs.FirstLineWithin(body, api.ServerDepsForTest(s).Origins, graph.PersonNodeTitleRunesForTest)
+		title := refs.FirstLineCut(body, graph.PersonNodeTitleRunesForTest)
+		row.Title, row.TitlePiece = title.Head(api.ServerDepsForTest(s).Origins), title.Piece
 		row.CreatedAt = row.CreatedAt.UTC()
 		if row.EditedAt != nil {
 			row.EditedAt = new(row.EditedAt.UTC())

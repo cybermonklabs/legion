@@ -93,7 +93,7 @@ func TestAStatusCommentIsNamedAsItsReaderSeesIt(t *testing.T) {
 			if of.block {
 				return refs.BlockExcerpt(shown, origins)
 			}
-			return refs.ItemExcerpt(shown, origins)
+			return refs.ItemCut(shown).Head(origins)
 		}
 		requireNames := func(t *testing.T, answer []string, named []words) {
 			t.Helper()
@@ -150,11 +150,11 @@ func TestAStatusCommentIsNamedAsItsReaderSeesIt(t *testing.T) {
 					}
 					nodes = append(nodes, target)
 				}
-				named, err := refs.TargetNodes(t.Context(), rig.Database.Pool, who, nodes, origins)
+				named, err := refs.TargetNodes(t.Context(), rig.Database.Pool, who, nodes, origins, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
-				excerpted, err := refs.ExcerptedNodes(t.Context(), rig.Database.Pool, who, nodes, origins)
+				excerpted, err := refs.ExcerptedNodes(t.Context(), rig.Database.Pool, who, nodes, origins, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -258,10 +258,9 @@ func TestAStatusCommentsReadsShowWhatTheirReaderSees(t *testing.T) {
 	rig.MakePrivate(t)
 	origins := api.ServerDepsForTest(rig.Served).Origins
 	whole := func(body string) string { return body }
-	firstLine := func(body string) string { line, _ := refs.FirstLine(body, origins); return line }
+	firstLine := func(body string) string { return refs.FirstLineCut(body, refs.FirstLineRunes).Head(origins) }
 	title := func(body string) string {
-		line, _ := refs.FirstLineWithin(body, origins, graph.PersonNodeTitleRunesForTest)
-		return line
+		return refs.FirstLineCut(body, graph.PersonNodeTitleRunesForTest).Head(origins)
 	}
 
 	for _, reader := range []string{owner, colleague} {
@@ -355,7 +354,7 @@ func TestAStatusCommentInAThreadIsReadAsItsReaderSeesIt(t *testing.T) {
 		shown, _ := contracts.RedactDispatchStatusComment(body, func(project string) bool {
 			return reader == owner || project == apitest.BrokerTestProject
 		})
-		newest, _ := refs.FirstLine(shown, api.ServerDepsForTest(rig.Served).Origins)
+		newest := refs.FirstLineCut(shown, refs.FirstLineRunes).Head(api.ServerDepsForTest(rig.Served).Origins)
 		for path, want := range map[string][]string{
 			"/api/v2/me/inbox":                       {shown, newest},
 			"/api/v1/inbox?assignee=me":              {shown},

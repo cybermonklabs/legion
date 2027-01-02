@@ -21,7 +21,7 @@ func TestAKeptHeadIsTheCutOfItsOwnText(t *testing.T) {
 		window := text.HeadRunes(value, limit+longestWholeReferenceRunes)
 		cut := len(text.HeadRunes(value, keep))
 		_, mark := text.WithoutLeadingMark(value)
-		return headOf(window, len(window) < len(value), cut, mark, ellipsis, origins) + ellipsis
+		return headOf(goMarks{}, window, len(window) < len(value), cut, mark, ellipsis, origins) + ellipsis
 	}
 	reads := []struct {
 		name    string

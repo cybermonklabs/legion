@@ -14,7 +14,7 @@ func TestTheHeadsAReaderDrawsCutNoReferenceInHalf(t *testing.T) {
 	core := text.Ref{Kind: "issue", IssueKey: "CORE-1", ID: "CORE-1"}
 	t.Run("a first line", func(t *testing.T) {
 		lead := strings.Repeat("x", 151)
-		got, _ := FirstLine("\n  "+lead+" CORE-1234 decides it.\nMore.", text.Origins{})
+		got := FirstLineCut("\n  "+lead+" CORE-1234 decides it.\nMore.", FirstLineRunes).Head(text.Origins{})
 		if want := lead + "…"; got != want {
 			t.Fatalf("FirstLine = %q, want %q", got, want)
 		}
@@ -30,10 +30,10 @@ func TestTheHeadsAReaderDrawsCutNoReferenceInHalf(t *testing.T) {
 	})
 	t.Run("an edit that moves no head an edge shows", func(t *testing.T) {
 		lead := strings.Repeat("x", 231) + " "
-		if got := EditedTargets(lead+"CORE-1234 a", lead+"CORE-1294 b", text.Origins{}, []text.Ref{core}); got != nil {
+		if got := EditedTargets(t.Context(), nil, lead+"CORE-1234 a", lead+"CORE-1294 b", text.Origins{}, []text.Ref{core}); got != nil {
 			t.Fatalf("EditedTargets = %#v, want none: the head an edge shows did not move", got)
 		}
-		if got := EditedTargets("A first.", "A second.", text.Origins{}, []text.Ref{core}); len(got) != 1 {
+		if got := EditedTargets(t.Context(), nil, "A first.", "A second.", text.Origins{}, []text.Ref{core}); len(got) != 1 {
 			t.Fatalf("EditedTargets = %#v, want the cited target: the head moved", got)
 		}
 	})
@@ -42,8 +42,8 @@ func TestTheHeadsAReaderDrawsCutNoReferenceInHalf(t *testing.T) {
 func TestAFirstLineIsAPieceUnlessItStartsItsText(t *testing.T) {
 	t.Parallel()
 	line := "\ufeffdispatch://CORE-1/artifact/" + strings.Repeat("a", 200)
-	whole := string([]rune(line)[:firstLineRunes-1]) + "…"
-	block := blockCandidate("p1", line, documentParent{}, text.Origins{})
+	whole := string([]rune(line)[:FirstLineRunes-1]) + "…"
+	block := shownCandidate(t, blockCandidate("p1", line, documentParent{}))
 	if block.FirstLine != "\ufeff…" || !block.FirstLinePiece {
 		t.Errorf("the block candidate of %q has the first line %q (a piece: %v), want %q, a piece", line, block.FirstLine, block.FirstLinePiece, "\ufeff…")
 	}
@@ -55,25 +55,34 @@ func TestAFirstLineIsAPieceUnlessItStartsItsText(t *testing.T) {
 		{"an item body that starts with the mark", line, whole, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got, piece := FirstLine(test.body, text.Origins{}); got != test.want || piece != test.piece {
-				t.Errorf("FirstLine(%q) = %q, %v, want %q, %v", test.body, got, piece, test.want, test.piece)
+			cut := FirstLineCut(test.body, FirstLineRunes)
+			if got := cut.Head(text.Origins{}); got != test.want || cut.Piece != test.piece {
+				t.Errorf("the first line of %q is %q (a piece: %v), want %q (a piece: %v)", test.body, got, cut.Piece, test.want, test.piece)
 			}
-			candidate, err := itemCandidate("comment", "c1", nil, "", "", test.body, text.Origins{}, postMarks{})
+			candidate, err := itemCandidate("comment", "c1", nil, "", "", test.body, postMarks{})
 			if err != nil {
 				t.Fatalf("itemCandidate: %v", err)
 			}
+			candidate = shownCandidate(t, candidate)
 			if candidate.FirstLine != test.want || candidate.FirstLinePiece != test.piece {
 				t.Errorf("the comment candidate of %q has the first line %q (a piece: %v), want %q (a piece: %v)",
 					test.body, candidate.FirstLine, candidate.FirstLinePiece, test.want, test.piece)
 			}
 			if !test.piece {
-				afterBlank, _ := FirstLine("\n"+test.body, text.Origins{})
+				afterBlank := FirstLineCut("\n"+test.body, FirstLineRunes).Head(text.Origins{})
 				if candidate.FirstLine == afterBlank {
 					t.Errorf("the line %q is cut to %q both at its body's first byte and after a blank line, want the two rules to differ", line, candidate.FirstLine)
 				}
 			}
 		})
 	}
+}
+
+func shownCandidate(t *testing.T, candidate Candidate) Candidate {
+	t.Helper()
+	ambiguous := &ErrPrefixAmbiguous{Candidates: []Candidate{candidate}}
+	ambiguous.CutFirstLines(t.Context(), nil, text.Origins{})
+	return ambiguous.Candidates[0]
 }
 
 func TestAFirstLineIsChosenPastTheMarkItsTextStartsWith(t *testing.T) {
@@ -87,13 +96,15 @@ func TestAFirstLineIsChosenPastTheMarkItsTextStartsWith(t *testing.T) {
 		{"a body of two marks and a word", "\ufeff\ufeffX", "\ufeff\ufeffX", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got, piece := FirstLine(test.body, text.Origins{}); got != test.want || piece != test.piece {
-				t.Errorf("FirstLine(%q) = %q, %v, want %q, %v", test.body, got, piece, test.want, test.piece)
+			cut := FirstLineCut(test.body, FirstLineRunes)
+			if got := cut.Head(text.Origins{}); got != test.want || cut.Piece != test.piece {
+				t.Errorf("the first line of %q is %q (a piece: %v), want %q (a piece: %v)", test.body, got, cut.Piece, test.want, test.piece)
 			}
-			candidate, err := itemCandidate("comment", "c1", nil, "", "", test.body, text.Origins{}, postMarks{})
+			candidate, err := itemCandidate("comment", "c1", nil, "", "", test.body, postMarks{})
 			if err != nil {
 				t.Fatalf("itemCandidate: %v", err)
 			}
+			candidate = shownCandidate(t, candidate)
 			if candidate.FirstLine != test.want || candidate.FirstLinePiece != test.piece {
 				t.Errorf("the comment candidate of %q has the first line %q (a piece: %v), want %q (a piece: %v)",
 					test.body, candidate.FirstLine, candidate.FirstLinePiece, test.want, test.piece)

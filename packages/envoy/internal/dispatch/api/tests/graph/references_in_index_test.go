@@ -112,7 +112,7 @@ func checkEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex
 		}
 	})
 	referencedBy := recordedReads(t, ctx, seed, func(recorded *explaintest.RecordedTx, who model.Actor) {
-		if _, err := refs.ReferencedBy(ctx, recorded, who, document, text.Origins{}); err != nil {
+		if _, err := refs.ReferencedBy(ctx, recorded, who, document, text.Origins{}, nil); err != nil {
 			t.Fatalf("read what references %s: %v", document, err)
 		}
 	})

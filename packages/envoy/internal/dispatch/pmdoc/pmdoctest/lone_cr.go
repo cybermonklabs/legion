@@ -21,9 +21,9 @@ var StoredTextReaders = []struct {
 			return "minted-" + strconv.Itoa(minted)
 		})
 	}},
-	{"ParseWithSourceStarts", func(markdown string) (*pmdoc.Node, error) {
-		tree, _, err := pmdoc.ParseWithSourceStarts(markdown)
-		return tree, err
+	{"ReadPiece", func(markdown string) (*pmdoc.Node, error) {
+		read := pmdoc.ReadPiece(markdown, pmdoc.PieceForm{Stored: true, Whole: true})
+		return &pmdoc.Node{Type: "doc", Children: read.Blocks}, read.Refused
 	}},
 }
 

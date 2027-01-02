@@ -67,7 +67,7 @@ func TestTheGrammarReindexTakesItsTransactionIdOnlyAtItsWritePhase(t *testing.T)
 
 	var reindexed error
 	report := tracer.Measure(t, database.Pool, func() {
-		_, reindexed = ReindexOwed(xidwindowtest.MarkXid(ctx), database.Pool.Begin, Owed{
+		_, reindexed = ReindexOwed(xidwindowtest.MarkXid(ctx), database.Pool.Begin, nil, Owed{
 			Queue: BlockGrammarOwed, Kind: "comment", ID: comment, EnqueuedAt: enqueuedAt,
 		}, testOrigins)
 	})

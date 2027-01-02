@@ -218,7 +218,7 @@ func TestTheSeedsParseAgreesWithTheRealIndexersStoredEdges(t *testing.T) {
 			returning enqueued_at`, id).Scan(&at); err != nil {
 			t.Fatalf("owe comment %d: %v", index, err)
 		}
-		if indexed, err := ReindexOwed(ctx, tx.Begin, Owed{Queue: RefsFormsOwed, Kind: "comment", ID: id, EnqueuedAt: at}, testOrigins); err != nil || !indexed {
+		if indexed, err := ReindexOwed(ctx, tx.Begin, nil, Owed{Queue: RefsFormsOwed, Kind: "comment", ID: id, EnqueuedAt: at}, testOrigins); err != nil || !indexed {
 			t.Fatalf("index comment %d %q = %v (%v), want it indexed", index, body, indexed, err)
 		}
 		stored := edgesFrom(t, tx, "comment", id)

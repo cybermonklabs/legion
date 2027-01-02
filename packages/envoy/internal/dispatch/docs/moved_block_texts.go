@@ -22,7 +22,21 @@ type movedTextBlock struct {
 	TextSHA256 string `json:"text_sha256"`
 }
 
-func movedBlockTexts(blocks []itemblocks.Block, listed []movedTextBlock) (ids, texts []string) {
+func movedBlockTexts(ctx context.Context, body string, listed []movedTextBlock) (ids, texts []string, err error) {
+	hashes := make([]string, len(listed))
+	for index, block := range listed {
+		hashes[index] = block.TextSHA256
+	}
+	if spans, ok := itemblocks.Place(body, hashes); ok {
+		for index, span := range spans {
+			ids, texts = append(ids, listed[index].BlockID), append(texts, body[span.From:span.To])
+		}
+		return ids, texts, nil
+	}
+	blocks, err := itemblocks.Split(ctx, nil, body)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, block := range listed {
 		for index := range blocks {
 			if blocks[index].Hash == block.TextSHA256 {
@@ -31,13 +45,16 @@ func movedBlockTexts(blocks []itemblocks.Block, listed []movedTextBlock) (ids, t
 			}
 		}
 	}
-	return ids, texts
+	return ids, texts, nil
 }
 
 const copiedRevision = 1
 
 const selectCopiedTexts = `
-	select o.comment_id::text, c.deleted_at is not null, o.blocks,
+	select o.comment_id::text, c.deleted_at is not null, (
+	         select jsonb_agg(l.block order by b.position, l.place)
+	         from jsonb_array_elements(o.blocks) with ordinality l (block, place)
+	         left join comment_blocks b on b.comment_id = o.comment_id and b.block_id = l.block->>'block_id'),
 	       case when c.deleted_at is null then (
 	         select b.body from (
 	           select c.body
@@ -70,13 +87,13 @@ type copiedTextRevision struct {
 }
 
 // DrainCopiedBlockTexts records the block texts of the revisions the copy queued
-// (comment_block_texts_owed), which SQL cannot, since it cannot split a body as itemblocks.Split
-// does. envoy-dispatch migrate runs it after the copy and before it marks the copy done, so before
+// (comment_block_texts_owed), which SQL cannot, since it cannot find the blocks of a body.
+// envoy-dispatch migrate runs it after the copy and before it marks the copy done, so before
 // any process of this build serves. No later write queues a revision: only a comment made from an
 // indexed message owes one, and once the copy has ended every message has its comment.
 //
-// A block is recorded only where the split of today gives a block of the hash the message's build
-// stored, and a post only where one of its stored texts has the queued sum. Search finds no other
+// A block is recorded only where its text stands in the body by the hash the message's build stored
+// (itemblocks.Place), or where the split of today gives a block of that hash, and a post only where one of its stored texts has the queued sum. Search finds no other
 // block's text, so the pass ends with one warning that counts those blocks and their posts and names
 // the first droppedCommentsNamed of the posts.
 //
@@ -170,11 +187,12 @@ func drainCopiedPosts(ctx context.Context, tx pgx.Tx, after string, limit int) (
 		if revision.deleted {
 			continue
 		}
-		var blocks []itemblocks.Block
+		var ids, recorded []string
 		if revision.body != nil {
-			blocks = itemblocks.Split(*revision.body)
+			if ids, recorded, err = movedBlockTexts(ctx, *revision.body, revision.blocks); err != nil {
+				return drainedBatch{}, fmt.Errorf("divide the text of post %s: %w", revision.post, err)
+			}
 		}
-		ids, recorded := movedBlockTexts(blocks, revision.blocks)
 		for range ids {
 			textPosts = append(textPosts, revision.post)
 		}

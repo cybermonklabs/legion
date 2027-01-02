@@ -2,11 +2,13 @@ package refs
 
 import (
 	"container/list"
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -28,7 +30,13 @@ type cachedVersion struct {
 	number int32
 }
 
+// QuestionBlocksCache reads the question blocks of stored versions and keeps them.
 type QuestionBlocksCache struct {
+	*keptQuestionBlocks
+	texts *doctext.Texts
+}
+
+type keptQuestionBlocks struct {
 	mu          sync.RWMutex
 	docs        map[string]map[int32]cachedVersionBlocks
 	recency     *list.List
@@ -44,9 +52,23 @@ func DefaultQuestionBlocksCache() *QuestionBlocksCache {
 }
 
 func NewQuestionBlocksCache() *QuestionBlocksCache {
-	return &QuestionBlocksCache{
+	return &QuestionBlocksCache{keptQuestionBlocks: &keptQuestionBlocks{
 		docs: map[string]map[int32]cachedVersionBlocks{}, recency: list.New(), bound: questionBlocksCacheBytes,
+	}}
+}
+
+// ReadingWith is a view of c, over what c keeps, that reads a version with texts.
+func (c *QuestionBlocksCache) ReadingWith(texts *doctext.Texts) *QuestionBlocksCache {
+	return &QuestionBlocksCache{keptQuestionBlocks: c.keptQuestionBlocks, texts: texts}
+}
+
+func (c *QuestionBlocksCache) questionsOf(ctx context.Context, markdown string) ([]pmdoc.QuestionBlock, error) {
+	c.testHooks.beforeParse()
+	read, err := c.texts.Questions(ctx, markdown)
+	if err != nil {
+		return nil, err
 	}
+	return read[0], nil
 }
 
 func (c *QuestionBlocksCache) Stats() (entries int, approxBytes int64) {
@@ -81,12 +103,14 @@ func (c *QuestionBlocksCache) snapshot(doc string, schema pmdoc.Schema) ([]int32
 	return numbers, stamps, held
 }
 
-func (c *QuestionBlocksCache) versionBlocks(doc string, number int32, stamp int64, markdown *string, keep bool, held map[int32]cachedVersionBlocks) ([]pmdoc.QuestionBlock, error) {
+func (c *QuestionBlocksCache) versionBlocks(ctx context.Context, doc string, number int32, stamp int64, markdown *string, keep bool, held map[int32]cachedVersionBlocks) ([]pmdoc.QuestionBlock, error) {
 	if markdown != nil {
 		c.testHooks.afterMarkdownRead()
-		c.testHooks.beforeParse()
 		schema := pmdoc.ServedSchema()
-		blocks := pmdoc.QuestionBlocks(*markdown)
+		blocks, err := c.questionsOf(ctx, *markdown)
+		if err != nil {
+			return nil, fmt.Errorf("read the questions of version %d of document %s: %w", number, doc, err)
+		}
 		if keep {
 			c.keep(doc, number, stamp, schema, blocks)
 		}

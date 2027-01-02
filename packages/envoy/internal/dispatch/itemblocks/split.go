@@ -1,11 +1,12 @@
 package itemblocks
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 )
 
 type Block struct {
@@ -15,38 +16,30 @@ type Block struct {
 	From, To int
 }
 
-func Split(body string) []Block {
-	blocks, _ := split(body)
-	return blocks
-}
-
-func split(body string) ([]Block, *pmdoc.Node) {
+// Split divides body into its top-level blocks, or at its blank lines where texts cannot read it as a
+// document. An error is that of doctext.Codec.Read.
+func Split(ctx context.Context, texts *doctext.Texts, body string) ([]Block, error) {
 	if strings.TrimSpace(body) == "" {
 		return nil, nil
 	}
-	var blocks []Block
-	ok := false
-	doc, starts, err := pmdoc.ParseWithSourceStarts(body)
+	divided, err := texts.Divide(ctx, body)
 	if err != nil {
-		doc = nil
-	} else {
-		blocks, ok = bySourceStarts(body, doc, starts)
+		return nil, err
 	}
-	if !ok {
+	blocks, ok := bySourceStarts(body, divided[0].Blocks)
+	if divided[0].Refused || !ok {
 		blocks = byBlankLines(body)
 	}
 	for index := range blocks {
 		blocks[index].Hash = Hash(blocks[index].Text)
 	}
-	return blocks, doc
+	return blocks, nil
 }
 
-func bySourceStarts(body string, doc *pmdoc.Node, starts []int) ([]Block, bool) {
-	if len(starts) != len(doc.Children) {
-		return nil, false
-	}
-	blocks := make([]Block, len(starts))
-	for index, start := range starts {
+func bySourceStarts(body string, tops []doctext.TopBlock) ([]Block, bool) {
+	blocks := make([]Block, len(tops))
+	for index, top := range tops {
+		start := top.Start
 		if start < 0 || start > len(body) {
 			return nil, false
 		}
@@ -54,7 +47,7 @@ func bySourceStarts(body string, doc *pmdoc.Node, starts []int) ([]Block, bool) 
 		if index > 0 && start <= blocks[index-1].From {
 			return nil, false
 		}
-		blocks[index] = Block{Type: doc.Children[index].Type, From: start}
+		blocks[index] = Block{Type: top.Type, From: start}
 	}
 	for index := range blocks {
 		end := len(body)

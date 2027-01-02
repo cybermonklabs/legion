@@ -97,7 +97,7 @@ func TestAPrivateProjectsLinksReachOnlyTheReadersItAdmits(t *testing.T) {
 	plants := seedReferencesPlants(t, database.Pool, "SHAPE-1")
 	for _, who := range edgeReaders {
 		who = recordedReader(t, database.Pool, who)
-		references, err := Closure(ctx, database.Pool, who, "SHAPE-1", closureOrigins)
+		references, err := Closure(ctx, database.Pool, who, "SHAPE-1", closureOrigins, nil)
 		if err != nil {
 			t.Fatalf("the read for %s: %v", edgeReaderName(who), err)
 		}

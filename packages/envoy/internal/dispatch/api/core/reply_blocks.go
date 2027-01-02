@@ -1,10 +1,12 @@
 package core
 
 import (
+	"context"
 	"errors"
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -34,15 +36,19 @@ func (block *NamedBlock) ReplyBlock(issueKey *string, project, slug string) *mod
 	}
 }
 
-func (block *NamedBlock) SetQuote(text string, quote *string, occurrence *int) error {
+func (block *NamedBlock) SetQuote(ctx context.Context, codec doctext.Codec, text string, quote *string, occurrence *int) error {
+	piece := doctext.Piece{Markdown: text, Source: doctext.Stored, Place: doctext.Whole}
 	if refs.ItemBodyBlock(block.Kind) {
-		text = pmdoc.PieceMarkdown(text)
+		piece.Place = doctext.Inside
 	}
-	doc, err := pmdoc.Parse(text)
+	read, err := codec.Read(ctx, []doctext.Piece{piece})
+	if err == nil {
+		err = read[0].Refused
+	}
 	if err != nil {
 		return fmt.Errorf("read the text of block %s of %s %s: %w", block.Id, block.Kind, block.Item, err)
 	}
-	_, err = pmdoc.NewQuoteFinder(doc).FindPlain(*quote, occurrence)
+	_, err = pmdoc.NewQuoteFinder(&pmdoc.Node{Type: "doc", Children: read[0].Blocks}).FindPlain(*quote, occurrence)
 	var ambiguous *pmdoc.ErrTargetAmbiguous
 	var missing *pmdoc.ErrQuoteNotFound
 	switch {

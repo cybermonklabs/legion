@@ -426,7 +426,7 @@ func (s *Server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		referencedBy, err := refs.ReferencedBy(r.Context(), s.Deps.Store.Pool, reader, artifact.RefKey, s.Deps.Origins)
+		referencedBy, err := refs.ReferencedBy(r.Context(), s.Deps.Store.Pool, reader, artifact.RefKey, s.Deps.Origins, s.Deps.Display.ForAnswer())
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

@@ -579,7 +579,7 @@ func (s *Service) windowItem(ctx context.Context, kind refs.ItemKind, id string)
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	windowed, err := refs.WriteItemWindows(ctx, tx, kind, id)
+	windowed, err := refs.WriteItemWindows(ctx, tx, s.texts, kind, id)
 	if err != nil {
 		return false, err
 	}

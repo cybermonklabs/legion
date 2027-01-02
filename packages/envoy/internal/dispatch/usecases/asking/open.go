@@ -62,6 +62,9 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 	var waitsOn string
 	var openedEvent *model.Event
 	var appended []*model.Event
+	if err := a.readAhead(ctx, model.Ask{Question: ask.Question, Options: ask.Options}); err != nil {
+		return Written{}, err
+	}
 	named := threads.PeopleIn(ask.Question, a.Origins)
 	var lock store.OwnerLock
 	var status *string

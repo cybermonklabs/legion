@@ -79,7 +79,7 @@ func (s *Server) settleReportNotice(ctx context.Context, key reportNoticeKey, no
 		return err
 	}
 	body := fmt.Sprintf("Dispatch refused the saved report for %s, attempt %s, launch %d (%s). %s", key.Issue, key.Attempt, key.Launch, code, reason)
-	events, err := AppendTaskNotices(ctx, tx, s.Deps.Events, key.RecipientIssue, TaskWorkflowActor, []TaskNoticeMessage{{Session: architect, Body: body}})
+	events, err := AppendTaskNotices(ctx, tx, s.Deps.Events, s.Deps.Texts, key.RecipientIssue, TaskWorkflowActor, []TaskNoticeMessage{{Session: architect, Body: body}})
 	if err != nil {
 		return err
 	}

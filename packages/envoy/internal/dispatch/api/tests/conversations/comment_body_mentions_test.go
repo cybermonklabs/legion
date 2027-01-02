@@ -390,7 +390,7 @@ func TestOverBudgetBodyCannotInferRecipients(t *testing.T) {
 	if _, err := pmdoc.Parse(body); !errors.Is(err, pmdoc.ErrTooManyElements) {
 		t.Fatalf("fixture must exceed the parse element limit: %v", err)
 	}
-	if err := itemblocks.Check("body", body); err != nil {
+	if err := itemblocks.Check(t.Context(), nil, "body", body); err != nil {
 		t.Fatalf("fixture must fit the comment write limits: %v", err)
 	}
 	references := pmdoc.ReadBodyPartyReferences(body, text.Origins{})

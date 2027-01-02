@@ -121,11 +121,11 @@ func TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn(t *testing.T) {
 		return ids
 	}
 	newest := []string{id(5), id(4), id(2), id(3)}
-	both, _, err := ClosureMentions(ctx, database.Pool, model.ServerReader, "ACME-1", everyRow, false, 0, 1, text.Origins{})
+	both, _, err := ClosureMentions(ctx, database.Pool, model.ServerReader, "ACME-1", everyRow, false, 0, 1, text.Origins{}, nil)
 	if err != nil || !slices.Equal(ids(both), []string{id(7)}) || !both[0].AlsoReferences {
 		t.Errorf("the first mention out is %+v (%v), want %s: its link in is the newest of all, and its link out the oldest", both, err, id(7))
 	}
-	_, in, err := ClosureSummary(ctx, database.Pool, model.ServerReader, "ACME-1", everyRow, 4, text.Origins{})
+	_, in, err := ClosureSummary(ctx, database.Pool, model.ServerReader, "ACME-1", everyRow, 4, text.Origins{}, nil)
 	if err != nil {
 		t.Fatalf("the summary fails for a node past its rows: %v", err)
 	}
@@ -133,18 +133,18 @@ func TestTheMentionsComeNewestFirstAndAPageLoadsOnlyItsOwn(t *testing.T) {
 		t.Errorf("the summary lists %v, then %v of %d mentions; want %v, then %v of 5", ids(in.Deliberate), ids(in.Mentions), in.MentionCount, []string{id(6)}, newest)
 	}
 	for offset := range 4 {
-		page, total, err := ClosureMentions(ctx, database.Pool, model.ServerReader, "ACME-1", everyRow, true, offset, 1, text.Origins{})
+		page, total, err := ClosureMentions(ctx, database.Pool, model.ServerReader, "ACME-1", everyRow, true, offset, 1, text.Origins{}, nil)
 		if err != nil || total != 5 || !slices.Equal(ids(page), newest[offset:offset+1]) {
 			t.Errorf("the page at %d answers %v of %d (%v), want %v of 5", offset, ids(page), total, err, newest[offset:offset+1])
 		}
 	}
-	if page, total, err := ClosureMentions(ctx, database.Pool, model.ServerReader, "ACME-1", everyRow, true, 5, 1, text.Origins{}); err != nil || total != 5 || len(page) != 0 {
+	if page, total, err := ClosureMentions(ctx, database.Pool, model.ServerReader, "ACME-1", everyRow, true, 5, 1, text.Origins{}, nil); err != nil || total != 5 || len(page) != 0 {
 		t.Errorf("the page past the end answers %v of %d (%v), want no row of 5", ids(page), total, err)
 	}
-	if _, _, err := ClosureMentions(ctx, database.Pool, model.ServerReader, "ACME-1", everyRow, true, 4, 1, text.Origins{}); err == nil {
+	if _, _, err := ClosureMentions(ctx, database.Pool, model.ServerReader, "ACME-1", everyRow, true, 4, 1, text.Origins{}, nil); err == nil {
 		t.Errorf("the page that holds %s answers, though its author does not decode", id(1))
 	}
-	if _, _, err := ClosureSummary(ctx, database.Pool, model.ServerReader, "ACME-1", everyRow, 5, text.Origins{}); err == nil {
+	if _, _, err := ClosureSummary(ctx, database.Pool, model.ServerReader, "ACME-1", everyRow, 5, text.Origins{}, nil); err == nil {
 		t.Errorf("the summary that holds %s answers, though its author does not decode", id(1))
 	}
 }
@@ -178,15 +178,15 @@ func TestASummaryHoldsNoMentionFromADirectPost(t *testing.T) {
 		who  model.Actor
 		sees bool
 	}{{"the insider alice", accessInsider, true}, {"the outsider bob", accessOutsider, false}} {
-		whole, err := Closure(ctx, database.Pool, reader.who, accessIssue, text.Origins{})
+		whole, err := Closure(ctx, database.Pool, reader.who, accessIssue, text.Origins{}, nil)
 		if err != nil {
 			t.Fatalf("read the whole lists for %s: %v", reader.name, err)
 		}
-		out, in, err := ClosureSummary(ctx, database.Pool, reader.who, accessIssue, hasProject, 1000, text.Origins{})
+		out, in, err := ClosureSummary(ctx, database.Pool, reader.who, accessIssue, hasProject, 1000, text.Origins{}, nil)
 		if err != nil {
 			t.Fatalf("read the summary for %s: %v", reader.name, err)
 		}
-		page, total, err := ClosureMentions(ctx, database.Pool, reader.who, accessIssue, hasProject, true, 0, 1000, text.Origins{})
+		page, total, err := ClosureMentions(ctx, database.Pool, reader.who, accessIssue, hasProject, true, 0, 1000, text.Origins{}, nil)
 		if err != nil {
 			t.Fatalf("read the mentions for %s: %v", reader.name, err)
 		}

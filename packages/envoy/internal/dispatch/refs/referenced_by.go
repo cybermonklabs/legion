@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -40,6 +41,7 @@ type ReferencedByQuery struct {
 	EdgeKinds, NodeKinds ReferencedByKinds
 	Viewer               model.Viewer
 	Origins              text.Origins
+	Reads                *doctext.DisplayReads
 }
 
 // ReferencedByKinds is a set of the kinds a Referenced by list draws, its edge kinds or its citing
@@ -183,14 +185,14 @@ func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, quer
 	if err != nil {
 		return ReferencedByPage{}, err
 	}
-	at := 0
+	at, shown := 0, []resolvedEdge{}
 	for _, source := range sources {
 		for _, edge := range source.edges {
 			switch {
 			case at >= end:
 				page.More = true
 			case at >= offset:
-				page.Edges = append(page.Edges, edge)
+				shown = append(shown, edge)
 				if len(page.Sources) == 0 || page.Sources[len(page.Sources)-1].Key != source.key {
 					page.Sources = append(page.Sources, ReferencedBySource{Key: source.key, Nodes: source.nodes, Rows: len(source.edges)})
 				}
@@ -198,6 +200,7 @@ func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, quer
 			at++
 		}
 	}
+	page.Edges = excerpted(ctx, shown, query.Reads, query.Origins)
 	return page, nil
 }
 
@@ -294,7 +297,7 @@ func ReferencedByFootnoteDocuments(ctx context.Context, q BatchQueryer, who mode
 	if err != nil {
 		return nil, err
 	}
-	whole := Query{Origins: query.Origins, Direction: "in", Kind: "issue", ID: query.Issue}
+	whole := Query{Origins: query.Origins, Reads: query.Reads, Direction: "in", Kind: "issue", ID: query.Issue}
 	batch := referencedByFirstChecks
 	for start := 0; start < len(candidates) && len(documents) < max; {
 		end := min(start+batch, len(candidates))
@@ -602,13 +605,13 @@ type referencedByWalk struct {
 }
 
 type referencedByRow struct {
-	edge   Edge
+	edge   resolvedEdge
 	source string
 }
 
 type placedSource struct {
 	key   string
-	edges []Edge
+	edges []resolvedEdge
 	nodes int
 }
 
@@ -759,7 +762,7 @@ func (w *referencedByWalk) check(places []int) error {
 		w.checked[at] = true
 	}
 	edges, err := resolveEdges(w.ctx, w.q, w.who, Query{
-		Origins: w.query.Origins, Direction: "in", Kind: "issue", ID: w.query.Issue, list: checkRead(only),
+		Direction: "in", Kind: "issue", ID: w.query.Issue, list: checkRead(only),
 	})
 	if err != nil {
 		return err
@@ -774,7 +777,7 @@ func (w *referencedByWalk) check(places []int) error {
 			continue
 		}
 		source := referencedBySourceKey(edge.Node)
-		w.rows[at] = append(w.rows[at], referencedByRow{edge: edge.Edge, source: source})
+		w.rows[at] = append(w.rows[at], referencedByRow{edge: edge, source: source})
 		if places := w.ofSource[source]; len(places) == 0 || places[len(places)-1] != at {
 			w.ofSource[source] = append(places, at)
 		}

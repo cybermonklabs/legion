@@ -18,7 +18,7 @@ func TestAQuestionBlocksCacheAnswersNoScanFromBeforeAWaitingTypesInstall(t *test
 	cache := NewQuestionBlocksCache()
 	const markdown = ":::ask{#q1}\nShip it?\n:::\n"
 	held := markdown
-	if blocks, err := cache.versionBlocks("doc", 1, 1, &held, true, nil); err != nil || len(blocks) != 1 {
+	if blocks, err := cache.versionBlocks(t.Context(), "doc", 1, 1, &held, true, nil); err != nil || len(blocks) != 1 {
 		t.Fatalf("the scan of the version found %d question blocks (%v), want the ask", len(blocks), err)
 	}
 	if err := pmdoc.Install(pmdoctest.WaitingCopySchema("poll")); err != nil {
