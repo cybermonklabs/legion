@@ -48,7 +48,6 @@ const tables = [
   "applied_deliveries",
   "delivery_owed_envelopes",
   "branch_commits",
-  "ci_merged_head_runs",
   "workflow_merge_inclusions",
   "ci_check_runs",
   "ci_event_parked",
@@ -80,6 +79,7 @@ const tables = [
   "user_agent_read",
   "user_agent_reply_read",
   "user_agent_thread_dismissed",
+  "user_agent_comment_thread_dismissed",
   "user_threads",
   "events",
   "session_titles",
@@ -230,6 +230,8 @@ const tables = [
   "workflow_task_return_refusals",
   "merge_window_stack_lending",
   "merge_window_verdicts",
+  "merge_window_readiness_check_runs",
+  "merge_window_readiness_policy_fences",
   "check_run_verdicts",
   "merge_group_cancel_calls",
   "merge_group_cancel_events",
@@ -346,6 +348,10 @@ const storeDeletes = [
 
 const rewrites = [
   { table: "suggestion_outcome_cursor", set: "event_id = NULL" },
+  {
+    table: "comment_parties_cursor",
+    set: "direct_session_id = DEFAULT, created_at = DEFAULT, id = DEFAULT",
+  },
   {
     table: "podview_metric_refreshes",
     set: "attempted_at = '-infinity', held_until = '-infinity'",
@@ -555,6 +561,11 @@ const kept: Readonly<Record<string, Kept>> = {
     class: "server",
     reason:
       "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261221080933), kept with them for the same reason",
+  },
+  moved_posts_copy: {
+    class: "server",
+    reason:
+      "the one row of the moved posts' copy (migration 20261230200110), which its migration inserts and a release pass moves: without it readiness finds no copy that is done, and a process started later serves nothing (internal/dispatch/readiness)",
   },
   session_projects_filled: { class: "server", reason: "marks a fill done" },
   table_copies: {

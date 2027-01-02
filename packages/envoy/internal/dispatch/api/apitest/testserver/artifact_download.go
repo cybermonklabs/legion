@@ -45,7 +45,7 @@ func DocumentAtTwoVersions(t *testing.T, handler http.Handler, route apitest.Dow
 		t.Fatalf("read the spec of %s: status=%d body=%s", route.Owner, read.Code, read.Body.String())
 	}
 	spec := apitest.DecodeBody[model.Artifact](t, read)
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec.ID+"/edits", map[string]any{
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+spec.ID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "Revised."}},
 		"summary": "Revise the spec",
 	}, "alice")
