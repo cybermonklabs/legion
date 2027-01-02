@@ -20,7 +20,10 @@ go_binary(
 go_test(
     name = "legion-toolwrap_test",
     size = "small",  # keep
-    srcs = ["filetools_test.go"],
+    srcs = [
+        "filetools_test.go",
+        "start_test.go",
+    ],
     data = [":legion-toolwrap"],
     deadline = 60,
     embed = [":legion-toolwrap_lib"],
