@@ -205,3 +205,17 @@ At 21-42 pairs, with 3 experiments whose scores are mostly ties (whole numbers) 
 An experiment with twice the noise of four others fails its fold in 99.9% of studies at 100 pairs each, in 94.8% when only it has 20 pairs, and in 77.4% when all five have 20.
 A share's threshold verdict concerns time assigned to individual issues; the merge rate's compares its difference with the multiplier times its spread.
 The answer shows the whole selection values and the spread across the four equal periods separately.
+
+### Why no record qualifies
+
+`scripts/calibration-diagnosis.ts` reads the same pairs. For each cell, and for each measure and form over every length, it gives the oracle detection: each experiment is held to its own limit, the lowest threshold that keeps it at 5% false alarms, so no calibration of these scores, pooled or hierarchical, can detect more. It also gives the pairs whose doubled score equals or is below the unchanged one, the number of experiments like these at which the prediction bound would detect half of the doubled values (null when no number up to 1,000 does), and the held-out result after each experiment's scores are divided by its median unchanged score.
+
+```bash
+set -o pipefail
+gunzip -c server/compare/share-pairs.fixture.ndjson.gz server/compare/merge-rate-pairs.fixture.ndjson.gz \
+  | bun scripts/calibration-diagnosis.ts
+```
+
+The scores limit detection in six of the seven cells that meet the false-alarm limit. In those six cells, the oracle detects 10-28% of the doubled values for three issue shares and 1-4% for the merge rate. The eval tool share at 4 hours is the only cell of the seven where the oracle reaches half (53%). The merge rate's two-selection spread grows with the compared merges, so at 4 to 24 hours doubling leaves 34-79% of its scores as they were and lowers 13-51%. No number of experiments up to 1,000 reaches half in any cell, and scaling each experiment qualifies none.
+
+Tests aimed at the two causes found here, drift over an experiment's hours and a spread that grows with the compared merges, were also calibrated on the merge rate's hourly tables, with the plan written before the results: the log ratio of the two rates, the same ratio less the linear drift from the window before the baseline, and a Poisson z score of the compared merges against their share of the work. Each ran on every pair and on the pairs with no change point in the hours before the compared window, with the same held-out experiments and limits. None meets both limits in any of the 12 merge-rate cells. On simulated hours of the same sizes with no drift, fewer than 1% of tries qualify, so removing drift is not enough: the experiment with the fewest merges gives the largest share of the judged pairs, its windows often hold no merge, and a doubling of none is none. Two of the checks in that plan failed, once each. With the compared merges multiplied by 1,000, the Poisson z score at each experiment's own limit still detected under half in the two-selection cell with eight-hour periods, on the pairs whose windows lie in one segment of the whole run (a bound, not a test that can qualify a cell): most of those pairs come from one experiment whose compared windows hold no merge. And on one simulated run whose rate moves fourfold, the drift-removed ratio before and after at 4 hours failed the false-alarm limit in one held-out experiment, though it met the limit with no drift; it met it on 19 of 20 such runs. On this data, no test tried meets both limits.
