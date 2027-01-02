@@ -100,6 +100,8 @@ func writesOfADaemon(table []core.ApiRouteForTest) []callerfixture.CallerMount {
 	return writes
 }
 
+const internalPlanWrite = "PUT /api/internal/issues/{key}/plan"
+
 type writeOnNoIssue struct {
 	step    string
 	tour    *testserver.RouteTour
@@ -120,10 +122,15 @@ func writesOnNoIssue(t *testing.T, tour *testserver.RouteTour, steps []testserve
 					keys = append(keys, missing.Value)
 				}
 			}
+			if mount.Name() == internalPlanWrite {
+				keys = []string{"NOPE-404"}
+			}
 		}
 		for _, key := range keys {
 			tour, request := step.SetupMethod(t, tour)
-			if request.As != testserver.TourBearer("agent-token") || !route.Ref.Entry && mount.At != nil && !request.Chooses(t, tour, route, mount.At.Entry) {
+			if mount.Name() == internalPlanWrite {
+				request.As = testserver.TourPerson("alice")
+			} else if request.As != testserver.TourBearer("agent-token") || !route.Ref.Entry && mount.At != nil && !request.Chooses(t, tour, route, mount.At.Entry) {
 				continue
 			}
 			writes = append(writes, writeOnNoIssue{step.NameMethod(), tour, route, request.With(t, route, field, key)})

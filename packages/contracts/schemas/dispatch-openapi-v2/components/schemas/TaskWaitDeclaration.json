@@ -1,15 +1,13 @@
 {
   "properties": {
     "attempt": {
-      "format": "uuid",
       "type": "string"
     },
     "binding_id": {
-      "format": "uuid",
       "type": "string"
     },
     "launch": {
-      "minimum": 1,
+      "minimum": 0,
       "type": "integer"
     },
     "own_job": {
@@ -23,7 +21,6 @@
       "type": "string"
     },
     "team_run": {
-      "format": "uuid",
       "type": "string"
     },
     "waiting_on": {
@@ -35,12 +32,6 @@
     }
   },
   "required": [
-    "task_key",
-    "attempt",
-    "launch",
-    "session",
-    "team_run",
-    "binding_id",
     "waiting_on",
     "wake_at"
   ],

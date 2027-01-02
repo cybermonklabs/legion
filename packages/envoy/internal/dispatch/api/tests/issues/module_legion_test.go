@@ -40,10 +40,17 @@ var _ = apitest.AddRows(issueKeyPathAnswers, "issueKeyPathAnswers", map[string]i
 	"POST /api/v2/issues/{key}/tasks/{task}/release/close":   {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open":    {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	issueKeyImportRoute:                                            {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	issueKeyImportRoute + "/continuation":                          {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"PUT /api/v2/issues/{key}/workflow/waits/{id}":                 {http.StatusNotFound, "ISSUE_NOT_FOUND"},
-	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement": {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+	issueKeyImportRoute:                                                     {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	issueKeyImportRoute + "/continuation":                                   {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"PUT /api/v2/issues/{key}/workflow/waits/{id}":                          {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement":          {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+	"POST /api/internal/issues/{key}/runs/{run}/launches/{number}/end":      {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"PUT /api/internal/issues/{key}/runs/{run}/launches/{number}/execution": {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"POST /api/internal/issues/{key}/runs/{run}/reports/{receipt}/settle":   {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"POST /api/internal/issues/{key}/tasks/{task}/release":                  {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"POST /api/internal/issues/{key}/tasks/{task}/hand-back":                {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"PUT /api/internal/issues/{key}/plan":                                   {http.StatusForbidden, "STEP_WRITER"},
+	"POST /api/internal/issues/{key}/waits/{id}/end":                        {http.StatusNotFound, "ISSUE_NOT_FOUND"},
 })
 
 var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]issueKeyRow{
@@ -56,6 +63,8 @@ var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]is
 		})),
 		issueKeyRefused("PUT /api/v2/issues/{key}/plans/{id}", "tasks[].child_issue", http.StatusBadRequest, "PLAN_INPUT", taskPlanBase, issueKeyPlanTask("tasks", map[string]any{"child_issue": "$"})),
 		issueKeyRefused("PUT /api/v2/issues/{key}/plans/{id}", "tasks[].needs[]", http.StatusBadRequest, "PLAN_INPUT", taskPlanBase, issueKeyPlanTask("tasks", map[string]any{"needs": []any{"dispatch://$"}})),
+		issueKeyRefused("PUT /api/internal/issues/{key}/plan", "tasks[].child_issue", http.StatusBadRequest, "PLAN_INPUT", planSelectionBase, issueKeyPlanTask("tasks", map[string]any{"child_issue": "$"})),
+		issueKeyRefused("PUT /api/internal/issues/{key}/plan", "tasks[].needs[]", http.StatusBadRequest, "PLAN_INPUT", planSelectionBase, issueKeyPlanTask("tasks", map[string]any{"needs": []any{"dispatch://$"}})),
 		issueKeyValid(issueKeyAnswered(issueKeyTakeRoute, "team_issue", http.StatusForbidden, "RUN_REPORT_FORBIDDEN", outsideTakeBase, setting(map[string]any{"team_issue": "$"}))),
 		issueKeyValid(issueKeyAnswered(issueKeyTakeRoute, "dependency_inputs[].issue", http.StatusConflict, "RUN_REPORT_CONFLICT", fromStep("", pathIssueProject), setting(map[string]any{"dependency_inputs": []any{
 			map[string]any{"issue": "$", "task_key": "work", "attempt": uuid.NewString()}}}))),
@@ -253,4 +262,12 @@ func waitAcknowledgementBase(t *testing.T, tour *testserver.RouteTour, _ core.Ap
 		Path: map[string]string{"key": people.Issue.Key, "id": wait}, As: people.Architect,
 		Body: map[string]any{"answer_event_id": testserver.PeopleAskEvent(t, tour, people.Issue.Key, ask.ID, "ask.answered").ID, "disposition": "received"},
 	}
+}
+
+func planSelectionBase(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest) (string, testserver.TourRequest) {
+	t.Helper()
+	project, request := taskPlanBase(t, tour, route)
+	request.Body = apitest.WithFields(tourBodyMap(t, request.Body), map[string]any{"id": request.Path["id"]})
+	delete(request.Path, "id")
+	return project, request
 }

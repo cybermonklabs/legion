@@ -290,15 +290,22 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 						expectPolicyAnswer(t, route, caller, body, http.StatusForbidden, apicode.StepWriter)
 					}
 				}
+				expectPolicyAnswer(t, route, provenDaemon, taskWithoutRole, http.StatusBadRequest, apicode.PlanInput)
+				for _, caller := range []authProbe{cookie, personal, personOnly, withP0} {
+					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
+				}
+				if route.Method+" "+route.Pattern == internalPlanWrite {
+					for _, body := range []string{positional, task, taskWithoutRole} {
+						expectPolicyAnswer(t, route, bearer, body, http.StatusBadRequest, apicode.ActorKind)
+					}
+					return
+				}
 				wrongActor := strings.Replace(positional, "legion-daemon:AUTH", "s2", 1)
 				expectPolicyAnswer(t, route, bearer, wrongActor, http.StatusForbidden, apicode.StepWriter)
 				expectPolicyAnswer(t, route, bearer, positional, http.StatusOK, apicode.Code{})
 				expectPolicyAnswer(t, route, bearer, task, http.StatusForbidden, apicode.StepWriter)
 				expectPolicyAnswer(t, route, bearer, taskWithoutRole, http.StatusForbidden, apicode.StepWriter)
-				expectPolicyAnswer(t, route, provenDaemon, taskWithoutRole, http.StatusBadRequest, apicode.PlanInput)
-				for _, caller := range []authProbe{cookie, personal, personOnly, withP0, bearer} {
-					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
-				}
+				expectRefusedWith(t, route, bearer, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				expectAdmitted(t, route, daemon)
 			case core.CallerTaskExecutionDaemonForTest:
 				const body = `{"binding_id":"00000000-0000-0000-0000-000000000003","team_run":"00000000-0000-0000-0000-000000000004","execution_model":"probe"}`
@@ -327,11 +334,18 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				expectPolicyAnswer(t, route, provenDaemon, malformed, http.StatusBadRequest, apicode.CloseInput)
 			case core.CallerTaskReleaseForTest:
 				var body string
+				personAllowed := true
 				switch route.Pattern {
 				case "/api/v2/issues/{key}/tasks/{task}/release/close":
 					body = `{"team_run":"00000000-0000-0000-0000-000000000004","attempt":"00000000-0000-0000-0000-000000000005"}`
 				case "/api/v2/issues/{key}/tasks/{task}/release/open":
 					body = `{"team_run":"00000000-0000-0000-0000-000000000004","release_id":"00000000-0000-0000-0000-000000000005","ended":[]}`
+				case "/api/internal/issues/{key}/tasks/{task}/release":
+					body = `{"state":"closed","team_run":"00000000-0000-0000-0000-000000000004","attempt":"00000000-0000-0000-0000-000000000005"}`
+				case "/api/internal/issues/{key}/tasks/{task}/hand-back":
+					personAllowed = false
+					body = `{"team_run":"00000000-0000-0000-0000-000000000004","attempt":"00000000-0000-0000-0000-000000000005","launch":1,` +
+						`"binding_id":"00000000-0000-0000-0000-000000000006","release_id":"00000000-0000-0000-0000-000000000007"}`
 				default:
 					t.Fatalf("no release request fixture for %s %s", route.Method, route.Pattern)
 				}
@@ -339,9 +353,13 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				for _, caller := range []authProbe{personal, personOnly, withP0, bearer, provenWorker} {
 					expectPolicyAnswer(t, route, caller, body, http.StatusForbidden, apicode.RunReportForbidden)
 				}
-				expectPolicyAnswer(t, route, cookie, body, http.StatusNotFound, apicode.RunReportMissing)
 				expectPolicyAnswer(t, route, provenDaemon, body, http.StatusNotFound, apicode.RunReportMissing)
-				expectAdmitted(t, route, cookie)
+				if personAllowed {
+					expectPolicyAnswer(t, route, cookie, body, http.StatusNotFound, apicode.RunReportMissing)
+					expectAdmitted(t, route, cookie)
+				} else {
+					expectPolicyAnswer(t, route, cookie, body, http.StatusForbidden, apicode.RunReportForbidden)
+				}
 				for _, caller := range []authProbe{bearer, daemon, personal, withP0} {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
