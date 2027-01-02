@@ -110,7 +110,7 @@ export function WhereItSitsGroup({
     <PropertyGroup fold={fold} id={groupId("where")} title={GROUP_TITLES.where}>
       <Property label={PROPERTY_LABELS.advances} marks={rowMarks(PROPERTY_LABELS.advances)}>
         <div className="contents" data-testid="issue-advances">
-          <IssuePriorityLine disabled={isClosed} inRow issue={issue} />
+          <IssuePriorityLine disabled={isClosed} inRow issue={issue} max={max} />
         </div>
       </Property>
       <Property label={PROPERTY_LABELS.parent} marks={rowMarks(PROPERTY_LABELS.parent, "parent")}>

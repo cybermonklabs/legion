@@ -1838,6 +1838,10 @@ function numbered(stem: string, count: number): string[] {
 
 const MANY_ENTRIES: IssueDetails = {
   ...withNotes(MANY - 1),
+  advances: numbered("priority-", MANY).map((id, index) => ({
+    id,
+    inherited: index >= MAX_ISSUE_ADVANCES,
+  })),
   blocks: keysFrom2(MANY),
   components: {
     ids: numbered("panel-", 25),
@@ -1957,6 +1961,7 @@ test.each(PAGED_LISTS)(
 );
 
 const CAPPED_LISTS: readonly (readonly [string, (user: UserEvent) => Promise<HTMLElement>])[] = [
+  [PROPERTY_LABELS.advances, () => drawnRow(PROPERTY_LABELS.advances)],
   [PROPERTY_LABELS.blocks, () => drawnRow(PROPERTY_LABELS.blocks)],
   [PROPERTY_LABELS.pull_request, () => drawnRow(PROPERTY_LABELS.pull_request)],
   [PROPERTY_LABELS.external_links, () => drawnRow(PROPERTY_LABELS.external_links)],
