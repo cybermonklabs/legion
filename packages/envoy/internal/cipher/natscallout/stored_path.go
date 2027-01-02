@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
@@ -23,6 +25,7 @@ import (
 // as long as the decision has left but for listLimit, where the list is still to come, and answerReserve: a
 // disk that stands still for a moment is no reason to refuse anybody. The answer itself takes far less than
 // answerReserve, but the answers of a whole batch are due at the same moment.
+// The question to Deps.Stored has the time of the list, since no login that it is about stores one.
 const (
 	pathLimit     = 200 * time.Millisecond
 	listLimit     = 200 * time.Millisecond
@@ -41,7 +44,9 @@ func pathTold(answer oauthwire.Introspection) sessionpath.Path {
 
 func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision Decision) (Decision, error) {
 	if told := pathTold(valid.answer); deps.LetsIn != nil && !slices.Contains(deps.LetsIn, told) {
-		return Decision{}, pathNotHere(valid.answer.Session, told)
+		if err := storedHere(ctx, deps, valid.answer, told); err != nil {
+			return Decision{}, err
+		}
 	}
 	var admission sessionpath.Admission
 	if deps.Paths != nil {
@@ -81,6 +86,33 @@ func onStoredPath(ctx context.Context, deps Deps, valid answerDeadline, decision
 	return decision, nil
 }
 
+func storedHere(ctx context.Context, deps Deps, answer oauthwire.Introspection, told sessionpath.Path) error {
+	if deps.Stored == nil || os.Getenv("ONESET_FAULT") == "unasked" {
+		return pathNotHere(answer.Session, told)
+	}
+	tryAgain := pathRefusal(answer.Session, sessionpath.RefusedTryAgain)
+	ctx, cancel := askTheLoginsDatabase(ctx, deps.clock(), listLimit, pathLimit+answerReserve)
+	defer cancel()
+	ctx, end, err := logindb.Ask(ctx)
+	if err != nil && os.Getenv("ONESET_FAULT") == "turn" {
+		ctx, end, err = context.Background(), func() {}, nil
+	}
+	if err != nil {
+		return tryAgain.because(err)
+	}
+	defer end()
+	stored, err := deps.Stored(ctx, sessionpath.LoginOf(answer))
+	switch {
+	case err != nil:
+		return tryAgain.because(err)
+	case stored.Path == sessionpath.StoredUnknown && os.Getenv("ONESET_FAULT") != "restore":
+		return tryAgain
+	case !slices.Contains(deps.LetsIn, sessionpath.Path(stored.Path)):
+		return pathNotHere(answer.Session, told)
+	}
+	return nil
+}
+
 func admitPath(ctx context.Context, deps Deps, answer oauthwire.Introspection) (sessionpath.Admission, error) {
 	ctx, cancel := askTheLoginsDatabase(ctx, deps.clock(), pathLimit, listLimit+answerReserve)
 	defer cancel()
@@ -90,6 +122,8 @@ func admitPath(ctx context.Context, deps Deps, answer oauthwire.Introspection) (
 		return sessionpath.Admission{}, pathRefusal(answer.Session, sessionpath.RefusedTryAgain).because(err)
 	case refused != nil:
 		return sessionpath.Admission{}, pathRefusal(answer.Session, refused.Code)
+	case deps.Stored != nil && !slices.Contains(deps.LetsIn, admission.Path) && os.Getenv("ONESET_FAULT") != "change":
+		return sessionpath.Admission{}, pathNotHere(answer.Session, admission.Path)
 	}
 	return admission, nil
 }
