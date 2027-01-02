@@ -147,6 +147,7 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
       source,
       database: { sha256: digest.sha256, size: digest.size },
       readyAt: new Date(now()).toISOString(),
+      installId: crypto.randomUUID(), // this install's identity: another install at the same commit has its own
       ...info,
     };
     writeJsonAtomic(readyFile(id, commit), ready);
@@ -230,18 +231,23 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
 
   // A tree that must stop answering now (its base's generation was withdrawn): ready.json goes first, so no reader
   // takes the tree from here on; the tree itself is renamed into trash and removed in the background.
-  function withdraw(id, commit) {
-    if (!COMMIT.test(commit)) return;
+  // It goes only while its ready record is still the one the caller selected (expected: that record's installId), so a
+  // tree installed at the same commit since is kept. Returns whether the tree was withdrawn.
+  function withdraw(id, commit, expected) {
+    if (!COMMIT.test(commit)) return false;
+    const ready = readReady(id, commit);
+    if (!ready || ready.installId !== expected) return false;
     fs.rmSync(readyFile(id, commit), { force: true });
     lastUsed.delete(`${id}/${commit}`);
     const dir = treeBase(id, commit);
-    if (!fs.existsSync(dir)) return;
+    if (!fs.existsSync(dir)) return true;
     const target = path.join(
       dirs.trash,
       `${path.basename(dir)}.${crypto.randomBytes(4).toString("hex")}`
     );
     fs.renameSync(dir, target);
     fs.promises.rm(target, { recursive: true, force: true }).catch(() => {});
+    return true;
   }
 
   function repositoryIds() {

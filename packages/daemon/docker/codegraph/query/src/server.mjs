@@ -603,7 +603,7 @@ export function createService(settings, deps = {}) {
     const gone = marks.withdrawn(key);
     if (!gone.size) return;
     for (const { commit, ready } of store.listReady(id))
-      if (gone.has(ready.base?.generation)) withdrawTree(info, commit, ready.base.generation);
+      if (gone.has(ready.base?.generation)) withdrawTree(info, commit, ready);
     const dir = path.join(store.dirs.bases, String(id));
     let copies = [];
     try {
@@ -618,25 +618,20 @@ export function createService(settings, deps = {}) {
     }
   }
 
-  function withdrawTree(info, commit, generation) {
+  // Withdraws the tree of the ready record selected (a bucket tree whose generation is withdrawn): its commit becomes
+  // one the service builds itself, and the tree is removed only while its ready record is still the selected one, so a
+  // tree installed at the same commit since (a service rebuild, say) is kept.
+  function withdrawTree(info, commit, ready) {
+    const generation = ready.base?.generation;
+    const id = info.repositoryId;
     marks.noteCommit(chainOf(info), generation, commit);
     try {
-      store.withdraw(info.repositoryId, commit);
-      log({
-        event: "withdrawn",
-        state: "tree-removed",
-        repositoryId: info.repositoryId,
-        commit,
-        generation,
-      });
+      if (store.withdraw(id, commit, ready.installId))
+        log({ event: "withdrawn", state: "tree-removed", repositoryId: id, commit, generation });
+      else if (store.readReady(id, commit))
+        log({ event: "withdrawn", state: "tree-kept", repositoryId: id, commit, generation });
     } catch {
-      log({
-        event: "withdrawn",
-        state: "remove-failed",
-        repositoryId: info.repositoryId,
-        commit,
-        generation,
-      });
+      log({ event: "withdrawn", state: "remove-failed", repositoryId: id, commit, generation });
     }
   }
 
@@ -824,14 +819,19 @@ export function createService(settings, deps = {}) {
         }
       }
       const ready = store.readReady(id, commit);
+      // The ready record selected: only that install of the commit answers, under its own provenance, and only it is
+      // withdrawn (its install identity, installId, tells it from another install at the same commit).
+      if (!ready) continue; // removed since it was chosen: resolve again
       if (await baseWithdrawn(info, ready)) {
-        if (store.readReady(id, commit)) withdrawTree(info, commit, ready.base.generation);
+        withdrawTree(info, commit, ready);
         reason = "base-withdrawn";
         continue;
       }
-      // The marks read may have waited: eviction may have removed the tree meanwhile. From here to the in-use mark
+      // The marks read may have waited: eviction may have removed the tree meanwhile, and another preparation may have
+      // installed another tree at the same commit. Either way the request resolves again. From here to the in-use mark
       // below nothing waits.
-      if (!store.readReady(id, commit)) continue;
+      const current = store.readReady(id, commit);
+      if (!current || current.installId !== ready.installId) continue;
       const resolveMs = now() - resolveStarted;
       if (running >= settings.maxQueries) {
         log({ event: "query", repositoryId: id, commit, action: argv.action, status: 503 });
@@ -880,7 +880,7 @@ export function createService(settings, deps = {}) {
       }
       // Checked again before the answer leaves: its generation may have been withdrawn while it ran.
       if (await baseWithdrawn(info, ready)) {
-        if (store.readReady(id, commit)) withdrawTree(info, commit, ready.base.generation);
+        withdrawTree(info, commit, ready);
         reason = "base-withdrawn";
         continue;
       }
