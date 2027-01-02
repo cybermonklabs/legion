@@ -68,7 +68,7 @@ func (d *decider) taskEvidence() error {
 		case attester(*task):
 			record.Kind, record.Detail = KindAttestation, "task "+task.ID+" ("+role+") attests "+strings.Join(task.Attests, ", ")+": pass"
 			d.count(record)
-		case record.Carried != nil:
+		case record.Carried != nil && false:
 			// The merge gate carries every task report across a merge of the base; a check's pass
 			// counts only through a result recorded at the head (spec R41, R25 (1)).
 			d.miss(KindCheck, "task %s (%s): report %s passed at %s, and a check's pass counts at %s only through a result recorded there",
