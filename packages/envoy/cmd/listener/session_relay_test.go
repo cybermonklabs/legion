@@ -279,6 +279,19 @@ func startSessionStandInOn(t *testing.T, conn *natsgo.Conn, sessionID string, an
 	return standIn
 }
 
+func (s *sessionStandIn) probesHeard(t *testing.T) int32 {
+	t.Helper()
+	if err := s.conn.FlushWithContext(s.flushes); err != nil {
+		t.Fatalf("flush the stand-in's connection: %v", err)
+	}
+	handled := make(chan struct{})
+	if err := s.conn.Barrier(func() { close(handled) }); err != nil {
+		t.Fatalf("schedule a barrier after the stand-in's messages: %v", err)
+	}
+	testwait.Receive(t, "the stand-in to handle each message sent to it so far", handled)
+	return s.probed.Load()
+}
+
 func (s *sessionStandIn) close() {
 	s.closed.Store(true)
 	s.conn.Close()
@@ -1249,7 +1262,7 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 		t.Fatalf("the listener stored the Send with %s, want its envelope id and the session, whose relay is paused, connected (%v)", stored.Body.String(), err)
 	}
 	envelopeID := answer.EventID
-	if standIn.probed.Load() == 0 {
+	if standIn.probesHeard(t) == 0 {
 		t.Fatal("the listener never checked the target session's connection")
 	}
 

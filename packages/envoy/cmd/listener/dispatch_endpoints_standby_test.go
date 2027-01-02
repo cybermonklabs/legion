@@ -156,7 +156,7 @@ func TestAStandbyAnswersDispatchAsItsOwnRoutesDo(t *testing.T) {
 
 func TestATakeOverLeavesNoRequestOfDispatchUnanswered(t *testing.T) {
 	t.Parallel()
-	const live, follow = "ses_takeover_live", "notifications.team.takeover"
+	const live, stopped, follow = "ses_takeover_live", "ses_takeover_stopped", "notifications.team.takeover"
 	hub := startDispatchHub(t)
 	stopping := hub.startPod(t, "pod-a", dispatchEndpointsEnv+"=on")
 	stopping.waitHealthy(t)
@@ -164,8 +164,21 @@ func TestATakeOverLeavesNoRequestOfDispatchUnanswered(t *testing.T) {
 	standby.waitStandby(t, "pod-a")
 	stopping.awaitEndpoints(t, true)
 	standby.awaitEndpoints(t, true)
-	startSessionStandInOn(t, testnats.Connect(t, hub.AdminURL), live, answerDone).silent.Store(true)
-	registerAt(t, hub.listenUnrestricted(t, "registering-machine"), live, []string{follow}, stopping, standby)
+	for _, sessionID := range []string{live, stopped} {
+		startSessionStandInOn(t, testnats.Connect(t, hub.AdminURL), sessionID, answerDone).silent.Store(true)
+	}
+	registrar := hub.listenUnrestricted(t, "registering-machine")
+	registerAt(t, registrar, live, []string{follow}, stopping, standby)
+	registerAt(t, registrar, stopped, []string{"notifications.team.stopped"}, stopping, standby)
+	if status, answer := callListener(t, registrar.port, http.MethodDelete, "/v1/sessions/"+stopped, ""); status != http.StatusOK {
+		t.Fatalf("stop %s: status %d: %s", stopped, status, answer)
+	}
+	for _, pod := range []*listenerProcess{stopping, standby} {
+		testwait.Eventually(t, "each pod beside Dispatch to read "+stopped+" as stopped", func() bool {
+			status, read := pod.route(t, http.MethodGet, "/v1/registry/"+stopped+"?include=stopped", nil)
+			return status == http.StatusOK && read.(map[string]any)["state"] == sessionStateStopped
+		})
+	}
 	conn := hub.dispatch(t)
 
 	type request struct {
@@ -173,9 +186,11 @@ func TestATakeOverLeavesNoRequestOfDispatchUnanswered(t *testing.T) {
 		fields   map[string]any
 		right    func(map[string]any) bool
 	}
-	resolve := request{native.DispatchEndpointSendsResolve, resolveRequest(dispatchItem(live), live),
-		func(got map[string]any) bool { return got["outcome"] == listenerwire.DispatchOutcomeConnected }}
+	resolve := request{native.DispatchEndpointSendsResolve, resolveRequest(dispatchItem(stopped), stopped, map[string]any{"connected_only": true}),
+		func(got map[string]any) bool { return got["outcome"] == listenerwire.DispatchOutcomeStopped }}
 	requests := append(slices.Repeat([]request{resolve}, 12),
+		request{native.DispatchEndpointSendsResolve, resolveRequest(dispatchItem(live), live),
+			func(got map[string]any) bool { return got["outcome"] == listenerwire.DispatchOutcomeConnected }},
 		request{native.DispatchEndpointInterestsList, map[string]any{"subject": follow}, func(got map[string]any) bool {
 			rows, _ := got["interests"].([]any)
 			return len(rows) == 1
@@ -249,8 +264,8 @@ func TestATakeOverLeavesNoRequestOfDispatchUnanswered(t *testing.T) {
 		t.Fatalf("while a listener stopped and its standby took over:\n%s", strings.Join(wrong, "\n"))
 	}
 	_, stop, _ := strings.Cut(stopping.Output.String(), "received signal, shutting down")
-	if len(linesIn(stop, "listener answered a request to an endpoint for Dispatch", map[string]any{"endpoint": resolve.endpoint})) == 0 {
-		t.Fatal("control: the stopping listener answered no resolve after its signal, so it had none in hand")
+	if len(linesIn(stop, "listener answered a request to an endpoint for Dispatch", map[string]any{"endpoint": resolve.endpoint, "session_id": stopped})) == 0 {
+		t.Fatalf("control: the stopping listener answered no resolve of %s after its signal, so it had none in hand", stopped)
 	}
 }
 

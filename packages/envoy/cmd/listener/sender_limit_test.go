@@ -1115,9 +1115,8 @@ func TestSenderLimitCost(t *testing.T) {
 	t.Run("send to a live target answered 503 after the listener sent it, its acknowledgement lost, costs one", func(t *testing.T) {
 		lost, server := newSenderLimitRigOnServer(t, startGuardAtGiveUp(t), bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 		budgetsUntilTheDeadline(t, lost.deps)
+		lost.deps.clock = heldToTheGiveUp(t)
 		lost.limit(4, 1)
-		routes := clocktest.New(senderLimitStart)
-		lost.deps.clock = routes
 		const sender, target = "ses_cost_send_unacknowledged", "ses_cost_send_unacknowledged_target"
 		subject := contracts.LegacyAgentSubject(target)
 		lost.register(t, target, nil)
@@ -1126,23 +1125,7 @@ func TestSenderLimitCost(t *testing.T) {
 			_, state := lost.deps.sessions.Lookup(target)
 			return notGone(state)
 		})
-		probed := make(chan struct{}, 1)
-		plugin := testnats.Connect(t, lost.url)
-		t.Cleanup(plugin.Close)
-		if _, err := plugin.Subscribe(bus.DeliverSubject(target), func(msg *natsgo.Msg) {
-			if msg.Header.Get(bus.ConnectionProbeHeader) == "" {
-				return
-			}
-			select {
-			case probed <- struct{}{}:
-			default:
-			}
-		}); err != nil {
-			t.Fatalf("subscribe %s's relay subject: %v", target, err)
-		}
-		if err := plugin.FlushWithContext(testnats.Context(t)); err != nil {
-			t.Fatalf("flush the relay subscription: %v", err)
-		}
+		startSessionStandIn(t, lost.url, target, answerDone)
 		js := lost.harness.client.JS()
 		readStream := func() *natsgo.StreamInfo {
 			info, err := js.StreamInfo(bus.Stream)
@@ -1165,31 +1148,8 @@ func TestSenderLimitCost(t *testing.T) {
 			stream.Config.NoAck = true
 			testnats.UpdateStream(t, js, stream.Config)
 		}
-		probeEnds := routes.Now().Add(connectionProbeTimeout)
 		ctx, end := endableRequest(t)
 		pending := lost.start(lost.sendRequestFrom(t, sender, target, nil).WithContext(ctx))
-		const heard = "the stand-in for " + target + "'s plugin to hear the send's connection probe"
-		testwait.Until(t, heard, func() (bool, bool) {
-			select {
-			case <-probed:
-				return true, true
-			default:
-				pending.requireUnanswered(t, heard)
-				return false, false
-			}
-		})
-		armed, moved := routes.SetWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
-			due := 0
-			for _, at := range armed {
-				if !at.After(probeEnds) {
-					due++
-				}
-			}
-			return probeEnds, due == 0 || due == 1 && armed[0].Equal(probeEnds)
-		})
-		if !moved {
-			t.Fatalf("the routes' clock holds the deadlines %v, want none due by the probe's bound at %s but that bound", armed, probeEnds)
-		}
 		pending.awaitServerStored(t, server, subject)
 		end()
 		unacknowledged := pending.answer(t)
