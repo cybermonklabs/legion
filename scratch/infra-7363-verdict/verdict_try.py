@@ -50,7 +50,7 @@ if __name__=="__main__":
       ("15 % faster, cold round 3 stopped between two forms","PASSED",dict(eff=[.85]*5,change=lambda r:[x for x in r if not(x[4]=="true" and x[5]==1 and x[6]==3 and (x[0]>50 or x[0]==50 and x[3]!="today"))])),
       ("15 % faster, cold round 3 stopped between two searches","PASSED",dict(eff=[.85]*5,change=lambda r:[x for x in r if not(x[4]=="true" and x[5]==1 and x[6]==3 and x[0]>50)]))]
     bad=0
-    for what,want,o in cases:
+    for what,want,o in cases[int(sys.argv[1]) if len(sys.argv)>1 else 0:]:
         r=run(made(7,**o)); ok=r["verdict"]!="PASSED" if want=="not passed" else r["verdict"]==want; bad+=not ok
         print("ok  " if ok else "BAD ",what,"->",r["verdict"],"| full rounds",list(r["full"].values()),"| left out",[(V.name(w),t) for w,t,_ in r["dropped"]],"|",(r["reasons"]+r["opened"])[:2],flush=True)
     print("FAULTS:",bad)

@@ -13,3 +13,6 @@ These programs are kept on a branch for the record. They are not part of the pro
 - `size-test/` holds the faults and the repair tried on the size test of document versions.
 
 They need Python 3 with numpy 2.3.5. `cover3.py` and the plans read measured noise from `noise3.json`, which is a file of the issue on Dispatch.
+
+Since 2 January, 05:22Z the five rows weigh by how many real searches look back that far (4,257, 1,135, 4,921, 7,889, 7,262), and no longer alike.
+`verdict.py` has these weights, `plan9.py` counts what they do on made-up copies, and `whole_runs2.py` makes two runs in which each weight shows.

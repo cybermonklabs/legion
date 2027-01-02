@@ -1,12 +1,12 @@
-"""verdict.py runs.csv --limit-ms N [--level L] [--batches 3|4] [--stopped FILE] [--list FILE] [--alone] [--draws N] [--end-draws N] [--seed N] [--five mean|weighted|plain] [--looks L,L]
-The tester's verdict on the folded form, from the plan's words ("No slower", comment 60bb3925, as of 2 January, 04:24Z) and runs.csv alone.
+"""verdict.py runs.csv --limit-ms N [--level L] [--batches 3|4] [--stopped FILE] [--list FILE] [--alone] [--draws N] [--end-draws N] [--seed N] [--five share|mean|weighted|plain] [--looks L,L]
+The tester's verdict on the folded form, from the plan's words ("No slower", comment 60bb3925, as of 2 January, 05:22Z) and runs.csv alone.
 The one look at the end: --level .04 --draws 20000 --end-draws 20000 (.05 if there is no reserve). The reserve, only after "open": --level .01 --batches 4 (or 3).
 Columns: search, row, failed in production, form, cold, together, round, ms, status, same, matches, pages read[, group]. No header.
 Rounds 0 to 49 count. 50 to 69 are searches asked again, and decide only "today in every round, folded in none". 70 (added searches, row "6 added") and 99 (controls) are left out.
 Five at a time belongs to another measurement. Batch 1 is search 1 to 400, batch 2 is 501 to 900, the reserve is 1001 to 1400 (and 1501 to 1900) and counts with --batches 3 (or 4) only; the numbers between them are added searches. What is left out is counted in LEFT.
 A round = cold + together + round number. It counts only if each search that this way of running asks has both forms in it.
 --stopped: lines "cold,together,round,cause in the folded form (true/false)", written by hand from the measuring program's list of breaks and its log. Such a round never counts, and a cause in the folded form is "not passed". A break with its cause elsewhere, after which the round was asked to its end, needs no line.
---five: how "each row weighs the same" is read in "all five together": mean = the mean of the five rows' own measures (the plan's words); weighted = each search weighs 1/(searches of its row); plain = by number.
+--five: how the rows weigh in "all five together": share = the mean of the five rows' own measures, as logarithms, each row by its part of the 25,464 real searches (the plan's words since 2 January, 05:22Z: 4,257, 1,135, 4,921, 7,889, 7,262, the shortest look back first), for both measures, in every way of running, for finished and failed searches; mean = the same with each row alike (the words before); weighted = each search weighs 1/(searches of its row); plain = by number.
 An end of an interval: each folded time is shortened by the same factor in every row, and the two forms swap at random, single searches one at a time and whole groups eight at a time. The end is the factor at which the gap that is left is as rare as the level.
 "Slower" and missing answers: a whole group swaps its forms in all four ways of running at once. "Slower" decides nothing.
 A run without an answer counts with the time limit, and a pair is left out only if neither form answers."""
@@ -73,26 +73,32 @@ def slowest(a,b,w=None):
 
 def both(v,a,b): return np.stack([middle(v),slowest(a,b)],-1)
 
+SHARE={"1":4257,"2":1135,"3":4921,"4":7889,"5":7262}
+
+def weigh(names,reading):
+    """The rows' weights, adding up to 1: by how many real searches look back that far (share), or the same for each row."""
+    w=np.array([SHARE[r[0]] if reading=="share" else 1 for r in names],float); return w/w.sum()
+
 def five(v,a,b,rows,reading):
     if reading=="plain": return both(v,a,b)
     names=sorted(set(rows))
-    if reading=="mean": return np.mean([both(v[...,rows==r],a[...,rows==r],b[...,rows==r]) for r in names],0)
+    if reading in ("share","mean"): return np.average([both(v[...,rows==r],a[...,rows==r],b[...,rows==r]) for r in names],0,weights=weigh(names,reading))
     w=np.array([1/np.sum(rows==r) for r in rows]); return np.stack([middle(v,w),slowest(a,b,w)],-1)
 
 ROWSHIFT="alike"
 
-def ends(v,a,b,rows,unit,q,alpha,lim,rng,draws):
+def ends(v,a,b,rows,unit,q,alpha,lim,rng,draws,reading="share"):
     """The limit as a test (way B). Suppose the folded form were exactly L slower: every row is shifted by the same L (with ROWSHIFT "own" also by what its own gap differs from the whole), the slowest tenth is chosen after the shift, then whole units (searches, or groups at eight at a time) swap their forms.
     The upper end is the largest L that this does not refuse: more than alpha of the draws, the measured one among them, show a gap as small as the measured one. The lower end likewise from the other side."""
-    at=[np.flatnonzero(rows==r) for r in sorted(set(rows))]; own=np.array([both(v[i],a[i],b[i])[q] for i in at]); mean=own.mean(); U,inv=np.unique(unit,return_inverse=True)
+    at=[np.flatnonzero(rows==r) for r in sorted(set(rows))]; w=weigh(sorted(set(rows)),reading); own=np.array([both(v[i],a[i],b[i])[q] for i in at]); mean=w@own; U,inv=np.unique(unit,return_inverse=True)
     flips=[(rng.random((min(1000,draws-k),len(U)))<.5)[:,inv] for k in range(0,draws,1000)]
     def shares(L):
-        s=L+(own-mean if ROWSHIFT=="own" else 0*own); low=high=1; seen=mean-L if ROWSHIFT=="own" else np.mean([both(v[i]-L,a[i],b[i]*np.exp(-L))[q] for i in at])
+        s=L+(own-mean if ROWSHIFT=="own" else 0*own); low=high=1; seen=mean-L if ROWSHIFT=="own" else w@np.array([both(v[i]-L,a[i],b[i]*np.exp(-L))[q] for i in at])
         for f in flips:
             t=0
             for k,i in enumerate(at):
-                v2,b2,g=v[i]-s[k],b[i]*np.exp(-s[k]),f[:,i]; t=t+(middle(np.where(g,-v2,v2)) if q==0 else slowest(np.where(g,b2,a[i]),np.where(g,a[i],b2)))
-            t=t/len(at); low+=(t<=seen+1e-12).sum(); high+=(t>=seen-1e-12).sum()
+                v2,b2,g=v[i]-s[k],b[i]*np.exp(-s[k]),f[:,i]; t=t+w[k]*(middle(np.where(g,-v2,v2)) if q==0 else slowest(np.where(g,b2,a[i]),np.where(g,a[i],b2)))
+            low+=(t<=seen+1e-12).sum(); high+=(t>=seen-1e-12).sum()
         return low/(draws+1),high/(draws+1)
     def search(side):
         near,far=0.,.02
@@ -101,7 +107,7 @@ def ends(v,a,b,rows,unit,q,alpha,lim,rng,draws):
         return mean+side*near
     low,high=shares(np.log(lim)); return search(-1),search(1),low<=alpha,high<=alpha
 
-def judge(runs,limit,reading="mean",draws=2000,seed=1,by="rank",stopped={},skip=frozenset(),cold_rounds=3,room=1.1,level=.05,end_draws=4000):
+def judge(runs,limit,reading="share",draws=2000,seed=1,by="rank",stopped={},skip=frozenset(),cold_rounds=3,room=1.1,level=.05,end_draws=4000):
     rng=np.random.default_rng(seed); got,full,dropped,facts,again=pairs(runs,limit,stopped,skip)
     ids=sorted(facts); at={n:i for i,n in enumerate(ids)}; together=np.unique([min(GROUP[n]) if any(w[1]==8 for w in WAYS) and GROUP.get(n) else -n for n in ids],return_inverse=True)[1]; flip=(rng.random((draws,together.max()+1))<.5)[:,together]
     lines,bounds,ranges,single,reasons,opened=[],[],[],[],[],[]
@@ -126,7 +132,7 @@ def judge(runs,limit,reading="mean",draws=2000,seed=1,by="rank",stopped={},skip=
             if len(names)<5: opened.append(f"{name(w)}: only {len(names)} of the five rows have searches")
             unit=np.array([min(GROUP[n]) for n in ns]) if w[1]==8 else np.arange(len(ns)); own=five(v,a,b,rows,reading)
             for what,part,q,lim in [("all five",slice(None),0,1.10),("all five",slice(None),1,1.10)]+[(r,i,0,1.25) for r,i in parts]:
-                low,up,holds,over=ends(v[part],a[part],b[part],rows[part],unit[part],q,level,lim,rng,end_draws); bounds.append((w,what,("middle","slowest tenth")[q],up,lim)); ranges.append((own[q] if what=="all five" else middle(v[part]),low,holds,over))
+                low,up,holds,over=ends(v[part],a[part],b[part],rows[part],unit[part],q,level,lim,rng,end_draws,reading); bounds.append((w,what,("middle","slowest tenth")[q],up,lim)); ranges.append((own[q] if what=="all five" else middle(v[part]),low,holds,over))
     seen=np.array([l[5] for l in lines]); null=np.stack([l[6] for l in lines],1); sd=null.std(0); sd[sd==0]=np.inf
     if by=="spread": crit=np.quantile((null/sd).max((1,2)),1-level); z=seen/sd
     else:
@@ -154,7 +160,7 @@ def judge(runs,limit,reading="mean",draws=2000,seed=1,by="rank",stopped={},skip=
     return dict(verdict="NOT PASSED" if reasons else "OPEN" if opened else "PASSED",reasons=reasons,opened=opened,lines=lines,z=z,crit=crit,bounds=bounds,ranges=ranges,single=sorted(single,key=lambda s:s[4]-s[5]),listed=listed,never=never,named=named,full=full,dropped=dropped,chance=chance,extra=extra)
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument("runs"); p.add_argument("--limit-ms",type=float,required=True); p.add_argument("--five",default="mean",choices=("weighted","mean","plain")); p.add_argument("--draws",type=int,default=20000)
+    p=argparse.ArgumentParser(); p.add_argument("runs"); p.add_argument("--limit-ms",type=float,required=True); p.add_argument("--five",default="share",choices=("share","mean","weighted","plain")); p.add_argument("--draws",type=int,default=20000)
     p.add_argument("--seed",type=int,default=1); p.add_argument("--by",default="rank",choices=("rank","spread")); p.add_argument("--stopped"); p.add_argument("--list"); p.add_argument("--level",type=float,default=.05); p.add_argument("--looks",help="the levels of the looks, such as .01,.04: batch 1 is search 1 to 499, batch 2 from 501 on; the next look only after OPEN"); p.add_argument("--batches",type=int,default=2,choices=(1,2,3,4)); p.add_argument("--end-draws",type=int,default=4000); p.add_argument("--room",type=float,default=1.1,help="today counts as answering only if this times its time is within the limit"); p.add_argument("--alone",action="store_true",help="judge one search at a time only"); o=p.parse_args()
     global WAYS,BATCHES
     stopped={(r[0]=="true",int(r[1]),int(r[2])):r[3]=="true" for r in csv.reader(open(o.stopped)) if r} if o.stopped else {}
