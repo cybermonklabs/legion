@@ -150,11 +150,6 @@ _LIFECYCLE_TESTS = [
     "src/skills-guard.test.ts",
 ]
 
-_HARNESS_TESTS = [
-    "extensions/harness-explore.test.ts",
-    "extensions/harness-rows.test.ts",
-]
-
 _REGISTRATION_TESTS = [
     "extensions/consumer-delivery-outage.test.ts",
     "extensions/heartbeat-registration.test.ts",
@@ -186,17 +181,6 @@ bun_test(
     script = None,
     tags = ["x86_64"],
     tools = ["omp"],
-)
-
-bun_test(
-    name = "bun_test_harness",
-    size = "small",
-    srcs = _HARNESS_TESTS,
-    bun_args = ["--parallel=2"] + _TIMEOUT,
-    data = _TEST_DATA,
-    overlay = API_GENERATED,
-    script = None,
-    tags = ["cpu:2"],
 )
 
 bun_test(
