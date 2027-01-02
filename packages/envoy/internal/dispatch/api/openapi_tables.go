@@ -183,6 +183,8 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(apiissues.PatchIssueV2Input{}), "milestones"}:            rawField{GoType: apiissues.MilestoneInput{}, Nullable: true, MapValues: true},
 	{reflect.TypeOf(apiissues.MilestoneInput{}), "due_date"}:                 rawField{Fragment: openAPIDay, Nullable: true},
 	{reflect.TypeOf(apiissues.MilestoneInput{}), "expected_at"}:              rawField{Fragment: openAPITimestamp, Nullable: true},
+	{reflect.TypeOf(apiissues.MilestoneInput{}), "status"}:                   rawField{Fragment: openAPIMilestoneStatus, Nullable: true},
+	{reflect.TypeOf(apiissues.MilestoneInput{}), "status_note"}:              rawField{Fragment: openAPIMilestoneStatusNote},
 	{reflect.TypeOf(apiissues.IssueReadV2{}), "check_in"}:                    rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(apiissues.IssueCheckInAnswer{}), "check_in"}:             rawField{GoType: apiissues.CheckInView{}, Nullable: true},
 	{reflect.TypeOf(lists.IssueListPageV2{}.Items).Elem(), "check_in"}:       rawField{GoType: apiissues.CheckInView{}, Nullable: true},
@@ -262,6 +264,16 @@ var (
 		"format":      "date",
 		"pattern":     "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
 		"description": `a calendar day as "YYYY-MM-DD" (0001-01-01 to 9999-12-31)`,
+	}
+	openAPIMilestoneStatus = map[string]any{
+		"type":        "string",
+		"enum":        []string{"not_started", "under_way", "blocked"},
+		"description": "The explicit milestone status. Give null to clear it.",
+	}
+	openAPIMilestoneStatusNote = map[string]any{
+		"type":        "string",
+		"maxLength":   200,
+		"description": "The reason required for blocked. Omit when clearing the status, marking the milestone done, or setting any other status.",
 	}
 	openAPIExpectedValues = map[string]any{
 		"anyOf": []any{

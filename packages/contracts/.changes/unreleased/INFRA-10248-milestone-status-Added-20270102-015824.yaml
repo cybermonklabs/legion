@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The Dispatch milestone contract carries an explicit status, a blocked reason, and the writer
+  and time of the latest status change. The milestone event records the status change and whether
+  the reason changed.
+time: 2027-01-02T01:58:24Z
+custom:
+  Issue: INFRA-10248
