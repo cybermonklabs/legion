@@ -72,6 +72,7 @@ export function transcriptKey(frame: TranscriptFrame): string {
 export interface AgentConversation {
   readonly messages: readonly AgentStreamMessage[];
   readonly historyMessages?: ReadonlySet<string>;
+  readonly cutOff?: ReadonlySet<AgentStreamMessage>;
   readonly results: Readonly<Record<string, AgentStreamToolResult>>;
   readonly commands: readonly AgentStreamCommand[] | undefined;
   readonly settings?: AgentStreamSettings;
@@ -263,6 +264,7 @@ export function applyRenderableFrame(
     if (told === before) return state;
     return {
       ...state,
+      ...(state.cutOff?.has(before) ? { cutOff: new Set(state.cutOff).add(told) } : {}),
       messages: state.messages.map((message) => (message === before ? told : message)),
     };
   }
@@ -464,24 +466,29 @@ export function mergeReplay(
     replay.turn !== undefined && (state.turn === undefined || replay.turn.seq > state.turn.seq)
       ? replay.turn
       : state.turn;
+  const messages =
+    messagesChanged && byID !== undefined
+      ? [...byID.values()].sort(compareMessages)
+      : state.messages;
+  const goingOn = new Set(replay.messages.filter(({ streaming }) => streaming).map(({ id }) => id));
+  const cutOff = messages.filter(({ id, streaming }) => streaming && !goingOn.has(id));
   if (
     applied === undefined &&
     !messagesChanged &&
     incomingResults.length === 0 &&
-    rememberedSubagents === state.rememberedSubagents
+    rememberedSubagents === state.rememberedSubagents &&
+    cutOff.every((message) => state.cutOff?.has(message))
   ) {
     return turn === undefined || turn === state.turn ? state : { ...state, turn };
   }
-  const { context: _context, ...previous } = state;
+  const { context: _context, cutOff: _cutOff, ...previous } = state;
   return {
     ...previous,
     applied: applied ?? state.applied,
     commands,
     rememberedSubagents,
-    messages:
-      messagesChanged && byID !== undefined
-        ? [...byID.values()].sort(compareMessages)
-        : state.messages,
+    messages,
+    ...(cutOff.length === 0 ? {} : { cutOff: new Set(cutOff) }),
     results:
       incomingResults.length === 0
         ? previous.results
@@ -503,6 +510,7 @@ export function mergeHistory(
 ): AgentConversation {
   const known = new Map(state.messages.map((message) => [message.id, message]));
   let updated: Map<string, AgentStreamMessage> | undefined;
+  let { applied } = state;
   let pictured: Record<string, AgentStreamToolResult> | undefined;
   const named: (readonly [string, CallSubagents | undefined])[] = [];
   let older = EMPTY_CONVERSATION;
@@ -515,9 +523,15 @@ export function mergeHistory(
         older = applyRenderableFrame(older, frame);
         continue;
       }
-      const completed = completesBackgroundNotice(previous, frame.message)
-        ? { ...previous, parts: frame.message.parts }
-        : previous;
+      const key = `m:${previous.id}`;
+      let completed = previous;
+      if (state.cutOff?.has(previous) && frame.seq > (applied[key] ?? 0)) {
+        applied = { ...applied, [key]: frame.seq };
+        completed = withFailure(frame.message, previous);
+      }
+      if (completesBackgroundNotice(completed, frame.message)) {
+        completed = { ...completed, parts: frame.message.parts };
+      }
       const next = withNewImages(withFailure(completed, frame.message), frame.message);
       if (next !== previous) {
         updated ??= new Map();
@@ -558,6 +572,7 @@ export function mergeHistory(
   }
   return {
     ...state,
+    applied,
     ...(historyMessages === undefined ? {} : { historyMessages }),
     rememberedSubagents,
     messages:
