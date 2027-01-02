@@ -1,7 +1,8 @@
-# The plan task t-v-group: each test below passes at this head and is red at the base
-# (infra-4843/t-v-writer): it fails there (RED), or it does not compile there because it needs code
-# the base lacks (BUILD-FAILED). A BUILD-FAILED row shows only that; each row's planted fault, named
-# in the pull request, shows which assertion catches the code it guards.
+# The plan task t-v-group: each test below passes at this head and is red at the base (infra-4843/t-v-writer).
+# A row is red when it fails at the base (RED), or when it does not compile there because it needs code the base lacks (BUILD-FAILED).
+# A BUILD-FAILED row shows only that, so the pull request names the planted faults in DecideGroup that each group_test.go row catches.
+# The verification route row is red at the base only through its assertion of the group binding, because the base already refuses a pass or an acceptance at another commit.
+# The pull request's faults A and B show that its reader assertions catch each of those two substitutions.
 # Run as bash scripts/red-at-base.sh --base <commit> --list scripts/e2e/t-v-group.red.txt
 go packages/envoy/internal/dispatch/verification ^TestAGroupPassesWhenEveryMemberPassesAtItsQueuedHead$ packages/envoy/internal/dispatch/verification/group_test.go
 go packages/envoy/internal/dispatch/verification ^TestAGroupFailsAndNamesAMemberThatDoesNotPass$ packages/envoy/internal/dispatch/verification/group_test.go
