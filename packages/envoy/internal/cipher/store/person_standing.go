@@ -22,18 +22,27 @@ const keepPersonStandingSQL = `insert into person_standing (person, held, answer
 	on conflict (person) do update set held = excluded.held, answered_at = excluded.answered_at, not_held_until = excluded.not_held_until
 	where person_standing.answered_at < excluded.answered_at`
 
+// shortLockWait is for a write that a sign-in waits for. A loss of the person holds the lock until it is stored, and a
+// sign-in has a second and a half for everything. The client remembers an answer that could not be kept.
+const shortLockWait = `select set_config('lock_timeout', '200ms', true)`
+
 // AccessCounts are the counts of names at this moment (accesscount.Read).
 func (s *Store) AccessCounts(ctx context.Context, names []accesscount.Name) (accesscount.Counts, error) {
-	return accesscount.Read(ctx, s.Pool, names...)
+	return accesscount.Read(ctx, s.PoolFor(ctx), names...)
 }
 
 // KeepPersonAnswer keeps Dispatch's answer for person, which was asked for when the person's count was
 // count. What the answer allows it keeps only while the count still is that one: a loss can have
 // written person_member_kind since. Where it leaves that part out it answers accesscount.ErrMoved, and
-// has kept the rest.
+// has kept the rest. With oauthstore.WithShortReads it fails where a lock is not free within shortLockWait.
 func (s *Store) KeepPersonAnswer(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time, count int64) error {
 	overtaken := false
-	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, s.PoolFor(ctx), func(tx pgx.Tx) error {
+		if oauthstore.HasShortReads(ctx) {
+			if _, err := tx.Exec(ctx, shortLockWait); err != nil {
+				return err
+			}
+		}
 		name := accesscount.Person(person)
 		now, err := accesscount.Share(ctx, tx, []accesscount.Name{name})
 		if err != nil {
@@ -85,7 +94,7 @@ type Standing struct {
 }
 
 func (s *Store) PersonStanding(ctx context.Context, person string) (standing Standing, found bool, err error) {
-	err = oauthstore.ReadByKey(ctx, s.Pool, `select held, answered_at, not_held_until from person_standing where person = $1`, person,
+	err = oauthstore.ReadByKey(ctx, s.PoolFor(ctx), `select held, answered_at, not_held_until from person_standing where person = $1`, person,
 		&standing.Held, &standing.AsOf, &standing.NotHeldUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Standing{}, false, nil

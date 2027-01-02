@@ -3,7 +3,7 @@
 # must fail: TestALateWriteDoesNotReplaceANewerAnswer/held
 --- a/packages/envoy/internal/cipher/store/person_standing.go
 +++ b/packages/envoy/internal/cipher/store/person_standing.go
-@@ -15,8 +15,7 @@
+@@ -19,8 +19,7 @@
  	where person_member_kind.as_of < excluded.as_of`
  
  const keepPersonStandingSQL = `insert into person_standing (person, held, answered_at, not_held_until) values ($1, $2, $3, $4)
@@ -11,5 +11,5 @@
 -	where person_standing.answered_at < excluded.answered_at`
 +	on conflict (person) do update set held = excluded.held, answered_at = excluded.answered_at, not_held_until = excluded.not_held_until`
  
- // AccessCounts are the counts of names at this moment (accesscount.Read).
- func (s *Store) AccessCounts(ctx context.Context, names []accesscount.Name) (accesscount.Counts, error) {
+ // shortLockWait is for a write that a sign-in waits for. A loss of the person holds the lock until it is stored, and a
+ // sign-in has a second and a half for everything. The client remembers an answer that could not be kept.
