@@ -33,10 +33,11 @@ func (g gatedTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // TestLandWritesSendNothingThatTheirGateRefuses gives each merge and check write a context whose
 // gate refuses its first check, which the writer makes right before the client call, or its second,
-// which the transport makes as the broker proxy does. No write reaches GitHub; the writer answers
-// the refusal, which no caller reads as unanswered, as not sent, or as GitHub's refusal of the merge;
-// and a check post gives back the reservation it took. The control allows both checks and the write
-// reaches GitHub once.
+// which the transport makes as the broker proxy does, also where the caller's context ends as the
+// transport's check refuses. No write reaches GitHub; the writer answers the refusal, which no
+// caller reads as unanswered, as not sent, or as GitHub's refusal of the merge; and a check post
+// gives back the reservation it took. The control allows both checks and the write reaches GitHub
+// once.
 //
 // Fails where a writer sends without reading the gate, or where the client or the writer turns a
 // refusal into an unanswered write, whose record would hold a stop until the stop's bound.
@@ -62,10 +63,12 @@ func TestLandWritesSendNothingThatTheirGateRefuses(t *testing.T) {
 	for _, gate := range []struct {
 		name     string
 		refuseAt int32
+		ends     bool
 	}{
-		{"the writer's check refuses", 1},
-		{"the transport's check refuses", 2},
-		{"control: the gate allows", 0},
+		{"the writer's check refuses", 1, false},
+		{"the transport's check refuses", 2, false},
+		{"the transport's check refuses as the caller's context ends", 2, true},
+		{"control: the gate allows", 0, false},
 	} {
 		for _, operation := range operations {
 			t.Run(operation.name+"/"+gate.name, func(t *testing.T) {
@@ -89,8 +92,13 @@ func TestLandWritesSendNothingThatTheirGateRefuses(t *testing.T) {
 					}
 				}, githubapp.WithHTTPClient(&http.Client{Transport: gatedTransport{http.DefaultTransport}}))
 				var checks atomic.Int32
-				ctx := sendgate.With(testwait.Context(t), func(context.Context) error {
+				caller, end := context.WithCancel(testwait.Context(t))
+				defer end()
+				ctx := sendgate.With(caller, func(context.Context) error {
 					if checks.Add(1) == gate.refuseAt {
+						if gate.ends {
+							end()
+						}
 						return errors.New("an operator stopped the merge bot's landings in acme/widgets")
 					}
 					return nil

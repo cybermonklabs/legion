@@ -729,7 +729,8 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		l.b.log().Info("dispatch: merge bot: a squash merge is sent with no Train-Run or Train-Member trailer, since the staging's last push has no run",
 			"repo", l.s.Repo, "staging", l.s.ID, "number", top.Number, "head", top.Head)
 	}
-	var pending bool
+	var pending, refused bool
+	var clearErr error
 	var commit string
 	err = l.unlessStopped(send, func(send context.Context) error {
 		if err := guard(send); err != nil {
@@ -741,19 +742,14 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		pending = true
 		var err error
 		commit, err = l.writes.SquashMerge(send, l.s.Repo, top.Number, top.Head, message, workflows)
-		if refusedBeforeSend(err) {
-			if clearErr := l.store.SetDirectMergePending(send, id, false); clearErr != nil {
-				l.b.log().Warn("dispatch: merge bot: clear the mark of a direct merge that was refused before it was sent",
-					"repo", l.s.Repo, "staging", l.s.ID, "merge", id, "error", clearErr)
-				return err
-			}
-			pending = false
+		if refused = refusedBeforeSend(err); refused {
+			clearErr = l.clearRefusedMark(send, id, "direct merge", l.store.SetDirectMergePending)
 		}
 		return err
 	})
-	if !pending {
+	if !pending || refused {
 		reason, err := unsentReason(err, "the merge bot stopped before sending the direct squash")
-		return false, "", l.revokeAfter(ctx, id, reason, err)
+		return false, "", l.revokeAfter(ctx, id, reason, errors.Join(err, clearErr))
 	}
 	if err != nil {
 		return l.mergeFailed(ctx, unit, id, mainAt, err)
@@ -891,7 +887,8 @@ func (l *landing) sameTree(ctx context.Context, head, mainAt string, first bool)
 func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64, mainAt string, workflows bool, guard func(context.Context) error) (bool, string, error) {
 	top := unit[len(unit)-1]
 	message := landMessage(l.s, false, unit...)
-	var marked bool
+	var marked, refused bool
+	var clearErr error
 	var request string
 	err := l.unlessStopped(send, func(send context.Context) error {
 		if err := guard(send); err != nil {
@@ -903,19 +900,14 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 		marked = true
 		var err error
 		request, err = l.writes.MergeStack(send, l.s.Repo, top.Number, top.Head, message, workflows)
-		if refusedBeforeSend(err) {
-			if clearErr := l.store.MarkStackCall(send, id, false); clearErr != nil {
-				l.b.log().Warn("dispatch: merge bot: clear the mark of a stack merge that was refused before it was sent",
-					"repo", l.s.Repo, "staging", l.s.ID, "merge", id, "error", clearErr)
-				return err
-			}
-			marked = false
+		if refused = refusedBeforeSend(err); refused {
+			clearErr = l.clearRefusedMark(send, id, "stack merge", l.store.MarkStackCall)
 		}
 		return err
 	})
-	if !marked {
+	if !marked || refused {
 		reason, err := unsentReason(err, "the merge bot could not journal its stack merge before the call")
-		return false, "", l.revokeAfter(ctx, id, reason, err)
+		return false, "", l.revokeAfter(ctx, id, reason, errors.Join(err, clearErr))
 	}
 	if err == nil {
 		err = l.store.RecordStackMerge(ctx, id, request)
@@ -948,6 +940,17 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 		return false, "", err
 	}
 	return false, "", l.fail(ctx, found.failed)
+}
+
+func (l *landing) clearRefusedMark(send context.Context, id int64, kind string, mark func(context.Context, int64, bool) error) error {
+	clearing, cancel := unitContext(send)
+	defer cancel()
+	err := mark(clearing, id, false)
+	if err != nil {
+		l.b.log().Warn("dispatch: merge bot: clear the mark of a "+kind+" that was refused before it was sent; the landing still takes back its successes",
+			"repo", l.s.Repo, "staging", l.s.ID, "merge", id, "error", err)
+	}
+	return err
 }
 
 func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, mainAt string, err error) (bool, string, error) {

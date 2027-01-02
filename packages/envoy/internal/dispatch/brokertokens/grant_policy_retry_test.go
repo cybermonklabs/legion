@@ -191,19 +191,20 @@ func TestPolicyStaleProxyRetriesTunnelRefusal(t *testing.T) {
 // TestPolicyStaleProxyChecksTheSendGateBeforeEachAttempt sends a write whose first attempt the
 // airlock proxy refuses with 503 POLICY_STALE before it forwards it. The write's send gate refuses
 // the first attempt, or allows it and refuses the attempt after the wait, as a stop committed during
-// the wait makes it refuse. The control's gate allows both attempts.
+// the wait makes it refuse. The test stands in for the transport's wait and lets it end at once. The
+// control's gate allows both attempts.
 //
 // Fails where the transport sends an attempt without asking the gate right before it, so that a stop
 // committed while the transport waits to try again lets the write go.
 func TestPolicyStaleProxyChecksTheSendGateBeforeEachAttempt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name                    string
-		refuseAt, calls, checks int
+		name                           string
+		refuseAt, calls, checks, waits int
 	}{
-		{"the gate refuses the first attempt", 1, 0, 1},
-		{"the gate refuses the attempt after the wait", 2, 1, 2},
-		{"control: the gate allows each attempt", 0, 2, 2},
+		{"the gate refuses the first attempt", 1, 0, 1, 0},
+		{"the gate refuses the attempt after the wait", 2, 1, 2, 1},
+		{"control: the gate allows each attempt", 0, 2, 2, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -223,6 +224,11 @@ func TestPolicyStaleProxyChecksTheSendGateBeforeEachAttempt(t *testing.T) {
 			roots.AddCert(tlsProxy.Certificate())
 			client := (&Client{roots: roots}).HTTPClient()
 			t.Cleanup(client.CloseIdleConnections)
+			var waits atomic.Int32
+			client.Transport.(*policyProxyTransport).wait = func(ctx context.Context, _ time.Duration) error {
+				waits.Add(1)
+				return ctx.Err()
+			}
 			refusal := errors.New("an operator stopped the landings")
 			var checks atomic.Int32
 			ctx := sendgate.With(WithGrant(t.Context(), Grant{proxy: testConnectProxy(t, tlsProxy.Listener.Addr().String())}), func(context.Context) error {
@@ -245,6 +251,65 @@ func TestPolicyStaleProxyChecksTheSendGateBeforeEachAttempt(t *testing.T) {
 			}
 			require.EqualValues(t, row.calls, calls.Load(), "the attempts that reached the airlock proxy")
 			require.EqualValues(t, row.checks, checks.Load(), "the gate's checks")
+			require.EqualValues(t, row.waits, waits.Load(), "the transport's waits")
+		})
+	}
+}
+
+// TestPolicyProxySendsAGatedWriteOnANewConnection sends a request and then a second one through the
+// same client. A second request whose context carries a send gate arrives on a new connection. On a
+// new connection Go's transport does not send the request again by itself, so each attempt that
+// reaches the airlock proxy follows a check of the gate. The control, with no gate, arrives on the
+// connection of the first request.
+//
+// Fails where the transport sends a gated write on a connection that it used before: there, when the
+// connection fails before the write's first byte, Go's transport sends the write again inside the
+// same attempt, with no check, and a stop committed in between lets it go.
+func TestPolicyProxySendsAGatedWriteOnANewConnection(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		gated bool
+	}{
+		{"a gated write", true},
+		{"control: a request with no gate", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var connections []string
+			tlsProxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				mu.Lock()
+				connections = append(connections, r.RemoteAddr)
+				mu.Unlock()
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(tlsProxy.Close)
+			roots := x509.NewCertPool()
+			roots.AddCert(tlsProxy.Certificate())
+			client := (&Client{roots: roots}).HTTPClient()
+			t.Cleanup(client.CloseIdleConnections)
+			ctx := WithGrant(t.Context(), Grant{proxy: testConnectProxy(t, tlsProxy.Listener.Addr().String())})
+			send := func(ctx context.Context) {
+				request, err := http.NewRequestWithContext(ctx, http.MethodPut, tlsProxy.URL+"/repos/acme/widgets/pulls/7/merge", strings.NewReader(`{"sha":"head"}`))
+				require.NoError(t, err)
+				response, err := client.Do(request)
+				require.NoError(t, err)
+				_, _ = io.Copy(io.Discard, response.Body)
+				require.NoError(t, response.Body.Close())
+				require.Equal(t, http.StatusOK, response.StatusCode)
+			}
+			send(ctx)
+			second := ctx
+			if row.gated {
+				second = sendgate.With(ctx, func(context.Context) error { return nil })
+			}
+			send(second)
+			mu.Lock()
+			defer mu.Unlock()
+			require.Len(t, connections, 2)
+			require.Equal(t, !row.gated, connections[0] == connections[1], "the second request arrived on the first request's connection: %v", connections)
 		})
 	}
 }

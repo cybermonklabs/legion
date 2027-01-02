@@ -672,12 +672,13 @@ func TestTheLastChangeIsTheStateWhateverTheClockSaid(t *testing.T) {
 }
 
 // TestTwoChangesOfTheSameRepositoriesTakeTheirTurns holds the fence of acme/a while a resume of
-// acme/a and acme/b queues behind it, and then a stop of the two, named in the other order. Once the
-// fence is let go, one change runs whole before the other: both answer, and the two repositories end
-// in one state.
+// acme/a and acme/b queues behind it, and then a stop of the two, named in the other order. While
+// both wait, neither holds the fence of acme/b: a third transaction takes it with no wait. Once the
+// fence of acme/a is let go, one change runs whole before the other: both answer, and the two
+// repositories end in one state.
 //
-// Fails where a change takes its repositories' fences in the order that it names them, so that the two
-// changes deadlock.
+// Fails where a change takes its repositories' fences in the order that it names them, so that the
+// stop holds the fence of acme/b while it waits for acme/a, and the two changes deadlock.
 func TestTwoChangesOfTheSameRepositoriesTakeTheirTurns(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)
@@ -709,6 +710,16 @@ func TestTwoChangesOfTheSameRepositoriesTakeTheirTurns(t *testing.T) {
 	storetest.WaitForLockWaiters(t, holder, 1)
 	change(true, "again", b, a)
 	storetest.WaitForLockWaiters(t, holder, 2)
+	third, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := third.Exec(t.Context(), `select from merge_bot_operator_stop_fences where repo = $1 for update nowait`, b); err != nil {
+		t.Fatalf("while both changes wait for the fence of %s, a third transaction could not take the fence of %s: %v", a, b, err)
+	}
+	if err := third.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if err := holder.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -927,6 +938,134 @@ func TestASettleThatFailsIsTriedAgainAfterAWait(t *testing.T) {
 	}
 	if left := sendRecords(t, pool, repo); left != 0 {
 		t.Fatalf("%d records remain, want the settled record deleted", left)
+	}
+}
+
+func TestASettleTriesAgainOnlyWhereAnotherTryCanSucceed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, code string
+		again      bool
+	}{
+		{"a failure that another try repeats", "feature_not_supported", false},
+		{"control: a failure that another try can pass", "serialization_failure", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s, pool := openStore(t)
+			const repo = "acme/widgets"
+			fake := clocktest.New(time.Time{})
+			if _, err := pool.Exec(t.Context(), `create function refuse_send_settle() returns trigger language plpgsql as $$
+				begin raise exception 'the settle fails here' using errcode = '`+row.code+`'; end $$;
+				create trigger refuse_send_settle before delete on merge_bot_operator_stop_sends
+				for each row execute function refuse_send_settle()`); err != nil {
+				t.Fatal(err)
+			}
+			sent := make(chan error, 1)
+			go func() {
+				_, err := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Clock: fake}).
+					SendUnlessStopped(t.Context(), repo, func(context.Context) error { return nil })
+				sent <- err
+			}()
+			if !row.again {
+				if err := testwait.Receive(t, "the send to return once its settle failed in a way another try repeats", sent); err != nil {
+					t.Fatal(err)
+				}
+				if left := sendRecords(t, pool, repo); left != 1 {
+					t.Fatalf("%d records remain, want the record left for a stop to report", left)
+				}
+				return
+			}
+			again := fake.Now().Add(time.Second)
+			testwait.UntilBeforeAnswer(t, "the sender to wait before it settles again", "SendUnlessStopped", sent, func() (bool, bool) {
+				return true, slices.Contains(fake.Armed(), again)
+			})
+			if _, err := pool.Exec(t.Context(), `drop trigger refuse_send_settle on merge_bot_operator_stop_sends`); err != nil {
+				t.Fatal(err)
+			}
+			fake.Advance(time.Second)
+			if err := testwait.Receive(t, "the send to settle at its second try", sent); err != nil {
+				t.Fatal(err)
+			}
+			if left := sendRecords(t, pool, repo); left != 0 {
+				t.Fatalf("%d records remain, want the settled record deleted", left)
+			}
+		})
+	}
+}
+
+func TestAClearOfAnUnsentMarkTriesAgainOnlyWhereAnotherTryCanSucceed(t *testing.T) {
+	t.Parallel()
+	for _, mark := range []struct {
+		name   string
+		posted bool
+		set    func(*mergebotstore.Store, context.Context, int64, bool) error
+		marked func(mergebot.MergeAction) bool
+	}{
+		{"direct", true, (*mergebotstore.Store).SetDirectMergePending, func(a mergebot.MergeAction) bool { return a.Layers[0].DirectPending }},
+		{"stack", false, (*mergebotstore.Store).MarkStackCall, func(a mergebot.MergeAction) bool { return a.StackCall }},
+	} {
+		for _, row := range []struct {
+			name, code string
+			again      bool
+		}{
+			{"a failure that another try repeats", "feature_not_supported", false},
+			{"control: a failure that another try can pass", "serialization_failure", true},
+		} {
+			t.Run(mark.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				s, p, g := passedStaging(t)
+				id, err := s.IntendMerge(t.Context(), g.Repo, g.ID, g.Members[:1], "main-1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if mark.posted {
+					if err := s.PostedSuccess(t.Context(), id); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := mark.set(s, t.Context(), id, true); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := p.Exec(t.Context(), `create function refuse_mark_clear() returns trigger language plpgsql as $$
+					begin raise exception 'the clear fails here' using errcode = '`+row.code+`'; end $$;
+					create trigger refuse_mark_clear before update on merge_bot_merges
+					for each row execute function refuse_mark_clear()`); err != nil {
+					t.Fatal(err)
+				}
+				still := func(want bool) {
+					t.Helper()
+					rows, err := s.Merges(t.Context(), g.Repo, g.ID)
+					if err != nil || len(rows) != 1 || mark.marked(rows[0]) != want {
+						t.Fatalf("the journal holds %+v, %v; want the mark set %t", rows, err, want)
+					}
+				}
+				fake := clocktest.New(time.Time{})
+				cleared := make(chan error, 1)
+				go func() {
+					cleared <- mark.set(s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Clock: fake}), t.Context(), id, false)
+				}()
+				if !row.again {
+					if err := testwait.Receive(t, "the clear to answer a failure that another try repeats", cleared); err == nil {
+						t.Fatal("the clear answered no error, want the trigger's failure")
+					}
+					still(true)
+					return
+				}
+				again := fake.Now().Add(100 * time.Millisecond)
+				testwait.UntilBeforeAnswer(t, "the clear to wait before it tries again", "the clear", cleared, func() (bool, bool) {
+					return true, slices.Contains(fake.Armed(), again)
+				})
+				if _, err := p.Exec(t.Context(), `drop trigger refuse_mark_clear on merge_bot_merges`); err != nil {
+					t.Fatal(err)
+				}
+				fake.Advance(100 * time.Millisecond)
+				if err := testwait.Receive(t, "the clear to land at its second try", cleared); err != nil {
+					t.Fatal(err)
+				}
+				still(false)
+			})
+		}
 	}
 }
 

@@ -87,9 +87,10 @@ func (s *Store) SetOperatorStop(ctx context.Context, repo string, by model.Actor
 // left it, and whether each change changed it, in the order of changes: a change that asks for the
 // state that stands changes, counts and records nothing. A change that resumes a repository's
 // landings makes the repository's next staging step due at once, in the same transaction, and the
-// commit wakes the merge bot. A transaction that fails is tried again, with growing waits, for up to
-// a minute; a repeat of a change that committed changes nothing. Where a stop stands after the changes, it
-// checks the sends recorded at the time of its first read after the commit and the protocol of
+// commit wakes the merge bot. It runs the transaction once: a transaction that fails answers its
+// error, and a caller that tries again does so under its request's key, whose mark commits with the
+// change, so a change whose reply was lost is not made twice. Where a stop stands after the changes,
+// it checks the sends recorded at the time of its first read after the commit and the protocol of
 // each registered server process, and it takes any removal of send records by another stop after
 // its commit as no proof. If it cannot confirm the stop, it returns an *OperatorStopsUnconfirmed with
 // the committed changes and the evidence it found.
@@ -104,13 +105,10 @@ func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []
 	}
 	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(changes[a].Repo, changes[b].Repo) })
 	var result operatorStopsChanged
-	until := s.clock.Now().Add(operatorStopSendLimit)
-	err = s.saveAgain(ctx, "change the merge bot's operator stops", until, func(ctx context.Context) error {
-		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-			var err error
-			result, err = changeOperatorStops(ctx, tx, actor, changes, order)
-			return err
-		})
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var err error
+		result, err = changeOperatorStops(ctx, tx, actor, changes, order)
+		return err
 	})
 	if err != nil {
 		return nil, nil, err

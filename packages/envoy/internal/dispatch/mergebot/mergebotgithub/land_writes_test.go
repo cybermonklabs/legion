@@ -298,6 +298,9 @@ func (d dialRefused) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestLandWritesTakeAStackCallThatNeverReachedGitHubAsNotSent(t *testing.T) {
 	status := http.StatusProxyAuthRequired
 	handle := func(w http.ResponseWriter, r *http.Request) {
+		if status == http.StatusProxyAuthRequired {
+			w.Header().Set("Cipher-Proxy-Forwarded", "false")
+		}
 		w.WriteHeader(status)
 		if status == http.StatusProxyAuthRequired {
 			_, _ = fmt.Fprint(w, `{"code":"GRANT_NOT_LIVE","message":"the grant this tunnel was opened with has ended"}`)

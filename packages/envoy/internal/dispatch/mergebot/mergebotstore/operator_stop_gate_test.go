@@ -138,41 +138,54 @@ func TestALostReplyOfASendRecordIsSavedAgainAfterAWait(t *testing.T) {
 	}
 }
 
-// TestALostReplyOfAStopChangeIsTriedAgainAndCountsOnce loses the reply to the commit of a stop and
-// then of a resume. Each change waits 100 ms and runs again; the repeat changes nothing, so the
-// repository's fence counts each change once and the stop has one row.
+// TestAFailedStopChangeAnswersItsErrorAndChangesNothing fails the transaction of a stop with an
+// error that another try could pass. The change answers the error at once and saves nothing: a
+// try again is the caller's, under its request's key, whose mark commits with the change, so a
+// change whose reply was lost cannot run twice or undo a newer change. Once the failure is gone,
+// the same change saves once.
 //
-// Fails where a failed change is not tried again, or where its repeat counts or records it twice.
-func TestALostReplyOfAStopChangeIsTriedAgainAndCountsOnce(t *testing.T) {
+// Fails where the store runs a failed change again by itself.
+func TestAFailedStopChangeAnswersItsErrorAndChangesNothing(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)
 	const repo = "acme/widgets"
-	for at, stopped := range []bool{true, false} {
-		fake := clocktest.New(time.Time{})
-		changer := s.WithOperatorStopSendsForTest(losing(fake, "change the merge bot's operator stops", 1))
+	if _, err := pool.Exec(t.Context(), `create function refuse_stop_change() returns trigger language plpgsql as $$
+		begin raise exception 'the change fails here' using errcode = 'serialization_failure'; end $$;
+		create trigger refuse_stop_change before insert on merge_bot_operator_stops
+		for each row execute function refuse_stop_change()`); err != nil {
+		t.Fatal(err)
+	}
+	changer := s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Clock: clocktest.New(time.Time{})})
+	change := func() <-chan error {
 		answered := make(chan error, 1)
 		go func() {
-			_, _, err := changer.SetOperatorStop(t.Context(), repo, model.Actor{Kind: "user", ID: "octo"}, "main is red", stopped)
+			_, _, err := changer.SetOperatorStop(t.Context(), repo, model.Actor{Kind: "user", ID: "octo"}, "main is red", true)
 			answered <- err
 		}()
-		again := fake.Now().Add(100 * time.Millisecond)
-		testwait.UntilBeforeAnswer(t, "the change to wait before it runs again", "SetOperatorStop", answered, func() (bool, bool) {
-			return true, slices.Contains(fake.Armed(), again)
-		})
-		fake.Advance(100 * time.Millisecond)
-		if err := testwait.Receive(t, "the change to answer after its second try", answered); err != nil {
-			t.Fatalf("the change to stopped=%t answered %v after its reply was lost", stopped, err)
-		}
-		var changes, rows int
-		if err := pool.QueryRow(t.Context(), `select (select changes from merge_bot_operator_stop_fences where repo = $1),
-			(select count(*) from merge_bot_operator_stops where repo = $1)`, repo).Scan(&changes, &rows); err != nil {
+		return answered
+	}
+	counts := func() (changes, rows int) {
+		t.Helper()
+		if err := pool.QueryRow(t.Context(), `select coalesce((select changes from merge_bot_operator_stop_fences where repo = $1), 0)::int,
+			(select count(*) from merge_bot_operator_stops where repo = $1)::int`, repo).Scan(&changes, &rows); err != nil {
 			t.Fatal(err)
 		}
-		stop, err := s.OperatorStop(t.Context(), repo)
-		if err != nil || changes != at+1 || rows != 1 || stop.Stopped != stopped {
-			t.Fatalf("after the change to stopped=%t the fence counts %d changes and the repository has %d stop rows, stop %+v (%v); want %d, 1, stopped=%t",
-				stopped, changes, rows, stop, err, at+1, stopped)
-		}
+		return changes, rows
+	}
+	if err := testwait.Receive(t, "the failed change to answer", change()); err == nil {
+		t.Fatal("the change answered no error while its transaction failed")
+	}
+	if changes, rows := counts(); changes != 0 || rows != 0 {
+		t.Fatalf("after the failed change the fence counts %d changes and the repository has %d stop rows, want none", changes, rows)
+	}
+	if _, err := pool.Exec(t.Context(), `drop trigger refuse_stop_change on merge_bot_operator_stops`); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the change to answer once nothing fails it", change()); err != nil {
+		t.Fatalf("the change answered %v once nothing failed it", err)
+	}
+	if changes, rows := counts(); changes != 1 || rows != 1 {
+		t.Fatalf("after the change the fence counts %d changes and the repository has %d stop rows, want 1 and 1", changes, rows)
 	}
 }
 

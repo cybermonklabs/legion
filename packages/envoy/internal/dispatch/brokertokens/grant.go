@@ -171,6 +171,7 @@ type policyProxyTransport struct {
 	log       *slog.Logger
 	retryOnce sync.Once
 	fresh     *http.Transport
+	wait      func(ctx context.Context, after time.Duration) error
 }
 
 func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -180,11 +181,15 @@ func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 		}
 		return nil, err
 	}
+	first := t.Transport
+	if sendgate.Gated(req.Context()) {
+		first = t.freshTransport()
+	}
 	if req.URL.Scheme != "https" {
-		return t.Transport.RoundTrip(req)
+		return first.RoundTrip(req)
 	}
 	retry := cipherclient.NewPolicyRetry()
-	resp, err := t.Transport.RoundTrip(req)
+	resp, err := first.RoundTrip(req)
 	after, stale := proxyPolicyStale(resp, err)
 	if !stale {
 		return resp, err
@@ -195,10 +200,7 @@ func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 	}
 
 	ctx, cancel := retry.Context(req.Context())
-	t.retryOnce.Do(func() {
-		t.fresh = t.Transport.Clone()
-		t.fresh.DisableKeepAlives = true
-	})
+	fresh := t.freshTransport()
 	for {
 		if resp != nil {
 			_ = resp.Body.Close()
@@ -212,7 +214,7 @@ func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 			}
 			next.Body = body
 		}
-		if waitErr := retry.Wait(ctx, after, t.log, "send a request through the airlock proxy"); waitErr != nil {
+		if waitErr := t.waitToRetry(ctx, &retry, after); waitErr != nil {
 			if hasBody && next.Body != nil {
 				_ = next.Body.Close()
 			}
@@ -229,7 +231,7 @@ func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 			cancel()
 			return nil, refused
 		}
-		resp, err = t.fresh.RoundTrip(next)
+		resp, err = fresh.RoundTrip(next)
 		after, stale = proxyPolicyStale(resp, err)
 		if stale {
 			continue
@@ -246,6 +248,21 @@ func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 		resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
 		return resp, nil
 	}
+}
+
+func (t *policyProxyTransport) freshTransport() *http.Transport {
+	t.retryOnce.Do(func() {
+		t.fresh = t.Transport.Clone()
+		t.fresh.DisableKeepAlives = true
+	})
+	return t.fresh
+}
+
+func (t *policyProxyTransport) waitToRetry(ctx context.Context, retry *cipherclient.PolicyRetry, after time.Duration) error {
+	if t.wait != nil {
+		return t.wait(ctx, after)
+	}
+	return retry.Wait(ctx, after, t.log, "send a request through the airlock proxy")
 }
 
 func proxyPolicyStale(resp *http.Response, err error) (time.Duration, bool) {

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/sendgate"
 	"github.com/sjawhar/envoy/roundtrip"
 )
 
@@ -48,11 +49,12 @@ type restCall struct {
 	request *http.Request
 	known   *rememberedHold
 
-	refused  *restPermitRefusal
-	answer   *restAnswer
-	readErr  error
-	terminal bool
-	replayed bool
+	refused     *restPermitRefusal
+	gateRefused *sendgate.Refused
+	answer      *restAnswer
+	readErr     error
+	terminal    bool
+	replayed    bool
 }
 
 type restAnswer struct {
@@ -299,8 +301,13 @@ func (c *Client) buildREST() error {
 	}
 	var counted http.RoundTripper = roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		response, err := network.RoundTrip(req)
-		if call, _ := req.Context().Value(restCallKey{}).(*restCall); call != nil && err == nil {
+		call, _ := req.Context().Value(restCallKey{}).(*restCall)
+		var refused *sendgate.Refused
+		switch {
+		case call != nil && err == nil:
 			c.readRESTAnswer(req, response, call)
+		case call != nil && errors.As(err, &refused):
+			call.gateRefused = refused
 		}
 		return response, err
 	})
@@ -943,6 +950,9 @@ func (c *Client) readRESTResponse(ctx context.Context, method, target, token str
 func (call *restCall) result(response *http.Response, body []byte, err error) ([]byte, int, http.Header, error) {
 	if call.refused != nil {
 		return nil, 0, nil, call.refused
+	}
+	if call.gateRefused != nil && err != nil {
+		return nil, 0, nil, call.gateRefused
 	}
 	if answer := call.answer; answer != nil && (response != nil || call.terminal) {
 		if answer.limited != nil && answer.limited.Incomplete {

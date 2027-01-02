@@ -318,7 +318,7 @@ func TestStopSettingsReportsTheReasonsForItsOwnRepositories(t *testing.T) {
 	apitest.SeedExec(t, database, "earlier build", `insert into server_processes (instance, commit, owner_lock_protocol, legion_state_intake)
 		values (gen_random_uuid(), 'earlier', $1, 1)`, store.OwnerLockProtocol)
 	apitest.SeedExec(t, database, "unconfirmed sends", `insert into merge_bot_operator_stop_sends (repo, instance, unanswered)
-		values ($1, gen_random_uuid(), false), ($1, gen_random_uuid(), false), ($1, null, true), ($2, null, true)`, stopRepo, stopOtherRepo)
+		values ($1, gen_random_uuid(), false), ($1, gen_random_uuid(), false), ($1, gen_random_uuid(), true), ($2, gen_random_uuid(), true)`, stopRepo, stopOtherRepo)
 	response := apitest.DispatchRequest(t, handler, http.MethodPatch, settingsPath, stopBody(stopRepo, true, "main is red"), "alice")
 	apitest.RequireRefused(t, response, http.StatusServiceUnavailable, "MERGE_BOT_STOP_UNCONFIRMED")
 	_, text := testserver.RefusalOf(t, response)

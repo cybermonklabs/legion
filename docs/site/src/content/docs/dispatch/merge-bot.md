@@ -156,7 +156,8 @@ The bot reads the stop right before each `merge-bot` success it posts and each m
 and at each landing step once the merges it sent settle. A stop or a resume that changes the state
 wakes the bot. Before its last read, the bot records the send, and it sends on a deadline a minute
 away at most. When the save of that record fails, the bot saves it again, with waits that grow from
-100 ms to 5 s; a save whose reply was lost saves the same record. When the bot cannot save the
+100 ms to 5 s; a save whose reply was lost saves the same record. A failure that another try would
+meet again, such as a fault in the database's schema, ends the tries. When the bot cannot save the
 record, it deletes it and sends nothing.
 
 The send then reads the stop once more, right before the call goes out: in the writer, right before
@@ -170,26 +171,41 @@ a deadline or a stop of the process cuts the call off, or when the secrets broke
 whether it forwarded the call (`Cipher-Proxy-Forwarded: unknown`, a `407` with no such header, or no
 answer), the bot marks the record instead, because the request may still reach GitHub. When the save
 that deletes or marks a record fails, the bot tries that save again, with waits that grow from one
-second to one minute, until the save succeeds or the process stops.
+second to one minute, until the save succeeds or the process stops. A failure that another try would
+meet again ends the tries, and the record stays for a stop to report.
 
 A process records a send only while the process registry holds it, and a Dispatch store that has no
 process records no send and sends nothing. When Dispatch removes a process because its heartbeat
 stopped, that process records no send, and so sends no merge call and posts no `merge-bot` success,
 until its next heartbeat registers it again under the same id.
 
-A change of the stop that fails is tried again, with waits that grow, for up to a minute. A repeat
-of a change that committed changes nothing. A resume also makes the repository's next staging step
-due, in the same transaction: the bot takes that step at once when the resume wakes it, and does not
-wait out the staging interval (two minutes) that its last step under the stop started. One process
-still takes each step.
+A change of the stop runs once. When its transaction fails, it saves nothing and the answer is an
+error, and the `dispatch` client sends the change again under the same `Idempotency-Key`. Dispatch
+marks that key in the transaction of the change, so a change whose reply was lost is not made again.
+A repeat of the state that stands changes nothing. A resume also makes the repository's next staging
+step due, in the same transaction: the bot takes that step at once when the resume wakes it, and
+does not wait out the staging interval (two minutes) that its last step under the stop started. One
+process still takes each step.
 
 A stop commits first. Then it reads the records of its repository and waits until their senders
 delete them. A call that passed its last check before the stop was saved can still go out while the
 command waits, and the command answers only after that send returned. The answer is `200` only with
-proof: each record that the stop read was deleted by its own sender, and each registered Dispatch
-process runs a release that obeys the stop. So once `dispatch merge-bot-stop` succeeds, no merge
-call or `merge-bot` success post that the bot began before the stop can still begin in the
-repository, and the bot begins no new one while the stop stands.
+proof: each record that the stop read was deleted by its own sender, and each Dispatch process that
+the registry held at the stop's read runs a release that obeys the stop. So once
+`dispatch merge-bot-stop` succeeds, no merge call or `merge-bot` success post whose record this stop
+read can still begin in the repository, and the bot begins no new one while the stop stands.
+
+The proof covers no more than that:
+
+- A record that an earlier stop reported and removed is not in it. `removed_sends` of the change
+  that was the repository's latest at the removal counts it (below). Its send can still reach
+  GitHub: the secrets broker's proxy can still forward an unanswered call, and a sender that the
+  registry removed while it still ran can still send a call that passed its last check before that
+  earlier stop. Check each such pull request on GitHub.
+- The stop reads the registry once. A process of an earlier release that starts its bot before it
+  registers, that registers after the stop's read, or that runs on after Dispatch removed it from
+  the registry does not obey the stop. A rollback to such a release after the `200` brings back a
+  bot that does not read the stop.
 
 Otherwise the answer is `503 MERGE_BOT_STOP_UNCONFIRMED`, and the stop is saved all the same. The
 answer names each reason that applies, with its count:

@@ -126,9 +126,19 @@ func (s *Store) SetDirectMergePending(ctx context.Context, id int64, pending boo
 	if pending {
 		tag, err = duty.ExecFenced(ctx, s.pool, mark, id, pending)
 	} else {
-		tag, err = s.pool.Exec(ctx, mark, id, pending)
+		tag, err = s.clearUnsentMark(ctx, mark, id)
 	}
 	return oneRow(tag, err, fmt.Sprintf("merge %d cannot update the pending direct merge", id))
+}
+
+func (s *Store) clearUnsentMark(ctx context.Context, mark string, id int64) (pgconn.CommandTag, error) {
+	var tag pgconn.CommandTag
+	err := s.saveAgain(ctx, "clear the mark of a merge call that was not sent", func(ctx context.Context) error {
+		var err error
+		tag, err = s.pool.Exec(ctx, mark, id, false)
+		return err
+	})
+	return tag, err
 }
 
 func (s *Store) RecordDirectMerge(ctx context.Context, id int64, commit string) error {
@@ -145,7 +155,8 @@ func (s *Store) RecordDirectMerge(ctx context.Context, id int64, commit string) 
 // MarkStackCall marks merge id as a stack's merge-async call, right before the bot sends it, or,
 // with call false, as a call that never reached GitHub. A marked row with no recorded request is a
 // call that GitHub may have taken. Only the pass that made the call knows that it was never sent,
-// so clearing the mark takes no fence.
+// so clearing the mark takes no fence, and a clear that fails is tried again, with growing waits,
+// until ctx ends.
 func (s *Store) MarkStackCall(ctx context.Context, id int64, call bool) error {
 	const mark = `update merge_bot_merges set stack_call=$2
 		where id=$1 and action in ('merge','success_posted') and confirmed_at is null`
@@ -154,7 +165,7 @@ func (s *Store) MarkStackCall(ctx context.Context, id int64, call bool) error {
 	if call {
 		tag, err = duty.ExecFenced(ctx, s.pool, mark, id, call)
 	} else {
-		tag, err = s.pool.Exec(ctx, mark, id, call)
+		tag, err = s.clearUnsentMark(ctx, mark, id)
 	}
 	return oneRow(tag, err, fmt.Sprintf("merge %d is absent, confirmed, or failed", id))
 }

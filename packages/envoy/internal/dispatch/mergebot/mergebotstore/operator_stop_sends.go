@@ -77,7 +77,7 @@ func (s *Store) SendUnlessStopped(ctx context.Context, repo string, send func(co
 		return mergebot.OperatorStop{}, fmt.Errorf("record a send to %s: the store has no server process, so a stop could not tell whether the send returned", repo)
 	}
 	id := uuid.NewString()
-	err := s.saveAgain(bounded, "record a merge bot send", time.Time{}, func(ctx context.Context) error {
+	err := s.saveAgain(bounded, "record a merge bot send", func(ctx context.Context) error {
 		attempt, finish := s.clock.WithTimeout(ctx, operatorStopSendClose)
 		defer finish()
 		var recorded string
@@ -134,10 +134,9 @@ func (s *Store) SendUnlessStopped(ctx context.Context, repo string, send func(co
 	return stop, err
 }
 
-// saveAgain runs save until it succeeds, answers an error that another try would answer again, ctx
-// ends, or the next try would begin at or after until where until is not zero. It waits between tries
-// on the store's clock, longer each time.
-func (s *Store) saveAgain(ctx context.Context, what string, until time.Time, save func(context.Context) error) error {
+// saveAgain runs save until it succeeds, answers an error that another try would answer again, or
+// ctx ends. It waits between tries on the store's clock, longer each time.
+func (s *Store) saveAgain(ctx context.Context, what string, save func(context.Context) error) error {
 	var wait time.Duration
 	for {
 		err := save(ctx)
@@ -148,9 +147,6 @@ func (s *Store) saveAgain(ctx context.Context, what string, until time.Time, sav
 			return err
 		}
 		wait = operatorStopSaveRetry.Next(wait)
-		if !until.IsZero() && !s.clock.Now().Add(wait).Before(until) {
-			return err
-		}
 		slog.Warn("dispatch: "+what+": trying again", "wait", wait, "error", err)
 		if s.clock.Sleep(ctx, wait) != nil {
 			return err
@@ -163,13 +159,14 @@ func failedSave(err error) bool {
 		return false
 	}
 	var database *pgconn.PgError
-	if errors.As(err, &database) {
-		switch database.Code[:2] {
-		case "22", "23", "42", "P0":
-			return false
-		}
+	if !errors.As(err, &database) {
+		return true
 	}
-	return true
+	switch database.Code[:2] {
+	case "08", "40", "53", "57", "58":
+		return true
+	}
+	return database.Code == "55P03"
 }
 
 func (s *Store) settleSend(ctx context.Context, repo, id, settle string) {
@@ -183,6 +180,11 @@ func (s *Store) settleSend(ctx context.Context, repo, id, settle string) {
 		_, err := s.pool.Exec(settling, settle, id, OperatorStopSendsChannel)
 		finish()
 		if err == nil {
+			return
+		}
+		if !failedSave(err) {
+			slog.Warn("dispatch: settle a merge bot send record: stopped trying, since another try would fail the same way; the record stays for a stop to report",
+				"repo", repo, "id", id, "error", err)
 			return
 		}
 		if life.Err() != nil {
@@ -272,7 +274,7 @@ func (s *Store) confirmOperatorStops(ctx context.Context, committedAt time.Time,
 }
 
 func (s *Store) discardOperatorStopSends(ctx context.Context, repos, ids []string) error {
-	return s.saveAgain(ctx, "remove reported merge bot send records", time.Time{}, func(ctx context.Context) error {
+	return s.saveAgain(ctx, "remove reported merge bot send records", func(ctx context.Context) error {
 		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 			if err := holdOperatorStopFences(ctx, tx, repos); err != nil {
 				return err

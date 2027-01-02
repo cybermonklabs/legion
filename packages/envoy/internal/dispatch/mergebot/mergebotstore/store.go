@@ -45,8 +45,8 @@ func (s *Store) WithProcess(instance string) *Store {
 
 // WithProcessOf returns a store that records each send under the server process instance that
 // instance answers at the time of the send, or under no instance where it answers "". A failed save
-// of a send's outcome is tried again, with growing waits, until it succeeds or life ends; with a nil
-// life, until the send's own context ends.
+// of a send's outcome is tried again, with growing waits, until it succeeds, fails in a way that
+// another try would repeat, or life ends; with a nil life, until the send's own context ends.
 func (s *Store) WithProcessOf(life context.Context, instance func() string) *Store {
 	copy := *s
 	copy.life, copy.instance = life, instance

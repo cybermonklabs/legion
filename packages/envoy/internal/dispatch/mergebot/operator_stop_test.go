@@ -556,29 +556,39 @@ func TestMergeBotStoppedWhileAStackMergeRunsSettlesItAndMergesNothingMore(t *tes
 // merge of #2, or the stack merge of #2 and #3. The writer reads the stop again right before it
 // sends (sendgate) and sends nothing. The landing clears the journal's mark of the merge call, takes
 // back each success that no merge holds, and keeps the staging in flight until the resume; the stop
-// answers once the refused send returned. The control sends with no stop.
+// answers once the refused send returned. In the rows where the send's bound ends as the writer
+// reads the stop, the read fails, the writer still sends nothing, and the landing takes the same
+// path with the reason that it could not read the stop. The control sends with no stop.
 //
 // Fails where the guard's read is the last read of the stop before a merge call or a success post,
 // so that a stop committed while the guard reads GitHub and the journal, or while the writer waits,
-// lets the call go.
+// lets the call go; or where the landing clears the mark of a refused call on the send's own bound,
+// so that a refusal on a bound that ended reads as a call whose outcome is unknown.
 func TestMergeBotStopCommittedAfterItsGuardReadSendsNothing(t *testing.T) {
+	stack := []string{"merge #1 head-1", "merge-async #3 head-3", "merge #4 head-4"}
 	for _, row := range []struct {
 		name   string
 		layers []int
 		post   bool
 		at     int
 		stop   bool
+		ends   bool
 		heads  []string
 		landed []string
 	}{
-		{"a success post", nil, true, 2, true, []string{"head-2"}, allFourMerges},
-		{"a direct merge", nil, false, 2, true, []string{"head-2"}, allFourMerges},
-		{"a stack merge", []int{2, 3}, false, 3, true, []string{"head-2", "head-3"},
-			[]string{"merge #1 head-1", "merge-async #3 head-3", "merge #4 head-4"}},
-		{"control without a stop", nil, false, 2, false, nil, nil},
+		{"a success post", nil, true, 2, true, false, []string{"head-2"}, allFourMerges},
+		{"a direct merge", nil, false, 2, true, false, []string{"head-2"}, allFourMerges},
+		{"a stack merge", []int{2, 3}, false, 3, true, false, []string{"head-2", "head-3"}, stack},
+		{"a direct merge whose send ends as the writer reads the stop", nil, false, 2, true, true, []string{"head-2"}, allFourMerges},
+		{"a stack merge whose send ends as the writer reads the stop", []int{2, 3}, false, 3, true, true, []string{"head-2", "head-3"}, stack},
+		{"control without a stop", nil, false, 2, false, false, nil, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			r, g := newLandingRig(t, row.layers...)
+			fake := clocktest.New(time.Now())
+			if row.ends {
+				r.b.Stagings = r.s.WithOperatorStopSendsForTest(mergebotstore.OperatorStopSendsForTest{Clock: fake})
+			}
 			waiting := make(chan struct{})
 			var once sync.Once
 			stopper := stopperOn(r, mergebotstore.OperatorStopSendsForTest{Waits: func([]string, int) { once.Do(func() { close(waiting) }) }})
@@ -598,6 +608,9 @@ func TestMergeBotStopCommittedAfterItsGuardReadSendsNothing(t *testing.T) {
 						return false, false
 					}
 				})
+				if row.ends {
+					fake.Advance(time.Minute)
+				}
 			}
 			g.mu.Lock()
 			g.beforeGate = func(number int, post *githubapp.CheckRunPost) {
@@ -636,11 +649,18 @@ func TestMergeBotStopCommittedAfterItsGuardReadSendsNothing(t *testing.T) {
 					t.Fatalf("the success on %s, which no merge holds, stands: posts=%v", head, g.posts())
 				}
 			}
-			if text := g.text("head-2"); !strings.Contains(text, "an operator stopped") || refusedAt.IsZero() {
-				t.Fatalf("the post on head-2 does not name the stop: %q, refused at %v", text, refusedAt)
+			want := "an operator stopped"
+			if row.ends {
+				want = "could not read the operator's stop"
+			}
+			if text := g.text("head-2"); !strings.Contains(text, want) || refusedAt.IsZero() {
+				t.Fatalf("the post on head-2 does not say %q: %q, refused at %v", want, text, refusedAt)
 			}
 			t.Logf("the bot refused the send %s after the operator's act", refusedAt.Sub(actAt))
 			inFlight(t, r)
+			if a := journalRow(t, r, 2); a.StackCall || a.Layers[0].DirectPending {
+				t.Fatalf("the journal still marks the refused call of #2 as sent: %+v", a)
+			}
 			resumeLandings(t, r)
 			r.landSteps(t, g, 4)
 			if got := g.merges(); !slices.Equal(got, row.landed) || !landed(t, r) {
