@@ -1,12 +1,21 @@
 import { useLayoutEffect, useRef } from "react";
 
 import { abortOnReaderAct } from "../../components/reader-acts";
-import { holdWhereItStands, moveTheBox, whatScrolls } from "../../lib/readers-place";
+import { holdWhereItStands } from "../../lib/readers-place";
 
 interface HeldPlace {
   readonly element: HTMLElement;
   readonly hold: AbortController;
   readonly top: number;
+}
+
+function holdAt(element: HTMLElement, top: number): HeldPlace {
+  const hold = abortOnReaderAct();
+  holdWhereItStands(element, hold, {
+    stays: () => element.isConnected && document.activeElement === element,
+    top,
+  });
+  return { element, hold, top };
 }
 
 export function useChoiceKeepsPlace(choice: string, drawn: string): void {
@@ -16,20 +25,14 @@ export function useChoiceKeepsPlace(choice: string, drawn: string): void {
     const element = document.activeElement;
     if (!(element instanceof HTMLElement) || element === document.body) return;
     held.current?.hold.abort();
-    const hold = abortOnReaderAct();
-    const top = element.getBoundingClientRect().top;
-    holdWhereItStands(element, hold, {
-      stays: () => element.isConnected && document.activeElement === element,
-      top,
-    });
-    held.current = { element, hold, top };
+    held.current = holdAt(element, element.getBoundingClientRect().top);
   }, [choice, drawn]);
   useLayoutEffect(() => {
     const kept = held.current;
     if (choice !== drawn || kept === undefined || kept.hold.signal.aborted) return;
+    kept.hold.abort();
     if (!kept.element.isConnected || document.activeElement !== kept.element) return;
-    const moved = kept.element.getBoundingClientRect().top - kept.top;
-    if (moved !== 0) moveTheBox(whatScrolls(kept.element), moved);
+    held.current = holdAt(kept.element, kept.top);
   }, [choice, drawn]);
   useLayoutEffect(() => () => held.current?.hold.abort(), []);
 }
