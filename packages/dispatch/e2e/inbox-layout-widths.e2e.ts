@@ -622,7 +622,7 @@ for (const size of SWIPE_WINDOWS) {
       const card = page.locator(`[data-ask-card="${wide}"]`).filter({ visible: true }).first();
       for (const [what, block] of [
         ["the code block", card.locator("pre").first()],
-        ["the table", card.locator("table").first()],
+        ["the table", card.locator("[data-markdown-table-scroll]").first()],
       ] as const) {
         await block.scrollIntoViewIfNeeded();
         expect(

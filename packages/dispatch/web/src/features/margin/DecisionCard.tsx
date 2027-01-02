@@ -29,10 +29,12 @@ import type { DecisionMarginItem, MarkPlacement } from "./useMarginItems";
 function MarginDecisionText({
   name,
   source,
+  tableKey,
   text,
 }: {
   readonly name: string | undefined;
   readonly source: TextSource | undefined;
+  readonly tableKey: string;
   readonly text: DecisionText;
 }): ReactNode {
   const body = useTextBelowHeading(text, name);
@@ -42,6 +44,7 @@ function MarginDecisionText({
       markdown={body.markdown}
       source={source}
       surface="margin-decision-passage"
+      tableKey={tableKey}
       tree={body.tree}
       wholeText={body.wholeText}
     />
@@ -108,6 +111,7 @@ export function DecisionCard({
       <MarginDecisionText
         name={decision.question === null ? shown.heading : undefined}
         source={source}
+        tableKey={`decision:${decision.ref}:body`}
         text={text}
       />
     ),

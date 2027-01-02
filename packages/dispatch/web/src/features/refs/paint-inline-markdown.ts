@@ -14,13 +14,13 @@ function unmarkedText(node: ProseMirrorNode): string | undefined {
   return text;
 }
 
-export function paintInlineMarkdown(
+function drawInlineMarkdown(
   element: HTMLElement,
   parsed: ProseMirrorNode,
   { serializer }: Pick<MarkdownEngine, "serializer">,
   taskComments: TaskCommentScope,
-  beforeAttach?: BeforeMarkdownAttach,
-  localizeTimestamps = false
+  beforeAttach: BeforeMarkdownAttach | undefined,
+  localizeTimestamps: boolean
 ): void {
   if (typeof __DISPATCH_TEST_HOOKS__ !== "undefined" && __DISPATCH_TEST_HOOKS__) {
     window.__taskDrawingProbe?.("paintInlineMarkdown", parsed, taskComments);
@@ -72,10 +72,18 @@ export function paintInlineMarkdown(
   element.replaceChildren(line);
 }
 
+export const paintInlineMarkdown: PaintMarkdown = (
+  element,
+  parsed,
+  engine,
+  taskComments,
+  beforeAttach
+) => drawInlineMarkdown(element, parsed, engine, taskComments, beforeAttach, false);
+
 export const paintAgentInlineMarkdown: PaintMarkdown = (
   element,
   parsed,
   engine,
   taskComments,
   beforeAttach
-) => paintInlineMarkdown(element, parsed, engine, taskComments, beforeAttach, true);
+) => drawInlineMarkdown(element, parsed, engine, taskComments, beforeAttach, true);

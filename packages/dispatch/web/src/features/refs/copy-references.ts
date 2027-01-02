@@ -1,7 +1,7 @@
 import type { ReferenceReading } from "@legion/contracts";
 
 import { AGENT_TIMESTAMP_ATTRIBUTE, AGENT_TIMESTAMP_SELECTOR } from "./agent-timestamps";
-import { markdownClassName } from "./markdown-engine";
+import { markdownClassName } from "./markdown-class-name";
 import type { ReferenceAnchor } from "./RefLink";
 import { buildDispatchReference } from "./routes";
 import { TIME_LINK_ATTRIBUTE, TIME_LINK_SELECTOR } from "./time-link";
@@ -19,7 +19,10 @@ interface CopiedTimestamp {
 
 type CopiedWord = CopiedReference | CopiedTimestamp;
 
-const registered = new Map<HTMLElement, () => readonly CopiedWord[]>();
+type TableCopy = (event: ClipboardEvent, range: Range) => void;
+
+const registered = new WeakMap<Document, Map<HTMLElement, () => readonly CopiedWord[]>>();
+const tableCopies = new WeakMap<Document, TableCopy>();
 const AVATAR_SELECTOR = "[data-person-avatar]";
 const TIMESTAMP_SELECTOR = `${AGENT_TIMESTAMP_SELECTOR}, ${TIME_LINK_SELECTOR}`;
 
@@ -31,18 +34,38 @@ function writtenTimestamp(element: Element): string | undefined {
   );
 }
 
+function stopListeningForCopy(document: Document): void {
+  if (!registered.has(document) && !tableCopies.has(document)) {
+    document.removeEventListener("copy", copyReferences, true);
+  }
+}
+
+export function registerTableCopy(document: Document, copy: TableCopy): () => void {
+  tableCopies.set(document, copy);
+  document.addEventListener("copy", copyReferences, true);
+  return () => {
+    tableCopies.delete(document);
+    stopListeningForCopy(document);
+  };
+}
+
 export function registerCopiedReferences(
   root: HTMLElement,
   read: () => readonly CopiedWord[]
 ): () => void {
-  if (registered.size === 0) {
-    document.addEventListener("copy", copyReferences);
+  const document = root.ownerDocument;
+  let readers = registered.get(document);
+  if (readers === undefined) {
+    readers = new Map();
+    registered.set(document, readers);
+    document.addEventListener("copy", copyReferences, true);
   }
-  registered.set(root, read);
+  readers.set(root, read);
   return () => {
-    registered.delete(root);
-    if (registered.size === 0) {
-      document.removeEventListener("copy", copyReferences);
+    readers.delete(root);
+    if (readers.size === 0) {
+      registered.delete(document);
+      stopListeningForCopy(document);
     }
   };
 }
@@ -65,30 +88,36 @@ export function registerBodyReferences(
   });
 }
 
-function copyReferences(event: ClipboardEvent): void {
+function copyReferences(this: Document, event: ClipboardEvent): void {
   const { clipboardData: data, target } = event;
-  const inField =
-    target instanceof HTMLInputElement ||
-    target instanceof HTMLTextAreaElement ||
-    (target instanceof HTMLElement && target.isContentEditable);
-  if (event.defaultPrevented || data === null || inField) {
+  if (
+    event.defaultPrevented ||
+    data === null ||
+    (target instanceof Element && target.closest("input, textarea") !== null)
+  ) {
     return;
   }
-  const selection = document.getSelection();
+  const selection = this.getSelection();
   if (selection === null || selection.rangeCount !== 1 || selection.isCollapsed) {
     return;
   }
-  writeSelectedReferences(event, selection.getRangeAt(0));
+  const range = selection.getRangeAt(0);
+  tableCopies.get(this)?.(event, range);
+  if (!(target instanceof HTMLElement && target.isContentEditable)) {
+    writeSelectedReferences(event, range);
+  }
 }
 
-export function selectedReferenceCopy(range: Range): {
+function selectedReferenceCopy(range: Range): {
   readonly count: number;
   readonly range: Range;
   swap(element: Element): Node | undefined;
 } {
   const copied = new Map<Element, CopiedWord>();
   const whole = range.cloneRange();
-  for (const [root, read] of registered) {
+  const document = range.startContainer.ownerDocument;
+  const readers = document === null ? undefined : registered.get(document);
+  for (const [root, read] of readers ?? []) {
     if (!range.intersectsNode(root)) {
       continue;
     }
@@ -116,16 +145,19 @@ export function selectedReferenceCopy(range: Range): {
   return { count: copied.size, range: whole, swap: (element) => plainWord(copied.get(element)) };
 }
 
-export function writeSelectedReferences(event: ClipboardEvent, range: Range): void {
+export function writeSelectedReferences(
+  event: ClipboardEvent,
+  range: Range,
+  clone?: (range: Range, swap?: (element: Element) => Node | undefined) => DocumentFragment
+): void {
   const data = event.clipboardData;
   if (event.defaultPrevented || data === null) return;
   const copy = selectedReferenceCopy(range);
-  if (copy.count === 0) {
-    return;
-  }
-  data.setData("text/plain", renderedText(withoutAvatars(cloneSelected(copy.range, copy.swap))));
+  if (copy.count === 0 && clone === undefined) return;
+  const words = clone?.(copy.range, copy.swap) ?? cloneSelected(copy.range, copy.swap);
+  data.setData("text/plain", renderedText(withoutAvatars(words)));
   const markup = document.createElement("div");
-  markup.append(withoutAvatars(copy.range.cloneContents()));
+  markup.append(withoutAvatars(clone?.(copy.range) ?? copy.range.cloneContents()));
   for (const time of markup.querySelectorAll(TIMESTAMP_SELECTOR)) {
     const literal = writtenTimestamp(time);
     if (literal === undefined) continue;
@@ -209,7 +241,7 @@ function cloneWithin(
   return copy;
 }
 
-export function renderedText(copy: DocumentFragment): string {
+function renderedText(copy: DocumentFragment): string {
   const scratch = document.createElement("div");
   scratch.className = markdownClassName;
   scratch.setAttribute("aria-hidden", "true");
@@ -225,7 +257,7 @@ export function renderedText(copy: DocumentFragment): string {
   }
 }
 
-export function absoluteAddresses(markup: HTMLElement): HTMLElement {
+function absoluteAddresses(markup: HTMLElement): HTMLElement {
   for (const link of markup.querySelectorAll<HTMLAnchorElement>("a[href]")) {
     if (link.getAttribute("href") !== "") {
       link.setAttribute("href", link.href);

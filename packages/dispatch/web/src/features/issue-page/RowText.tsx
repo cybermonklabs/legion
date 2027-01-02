@@ -10,7 +10,7 @@ import {
 import { KEPT_SCROLLER, observeScrollers, type RowFocus } from "../../components/scroll-box-names";
 import { useAgentText } from "../refs/AgentName";
 import { registerCopiedReferences } from "../refs/copy-references";
-import { MarkdownBody } from "../refs/MarkdownBody";
+import { MarkdownBody, sourceTableKey } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { useReferenceNames } from "../refs/plain-text";
@@ -35,20 +35,36 @@ import {
 } from "./row-references";
 import { titleReading } from "./statement-rules";
 
+export function rowTableKey({
+  id,
+  source,
+}: {
+  readonly id: string;
+  readonly source?: TextSource;
+}): string | undefined {
+  if (source?.kind === "artifact") return `${sourceTableKey(source)}:row:${id}`;
+  if (source?.kind === "ask") return `${sourceTableKey(source)}:question`;
+  return undefined;
+}
+
 export function RowText({
   focused,
   markdown,
   onRedrawn,
   source,
   tabStops = false,
+  tableKey,
   tree,
+  variant,
 }: {
   focused?: boolean;
   markdown: string;
   onRedrawn?: () => void;
   source?: TextSource;
   tabStops?: boolean;
+  tableKey?: string;
   tree?: DisplayTree;
+  variant?: "block" | "inline";
 }): ReactNode {
   const { engine, failed } = useLoadedEngine();
   const parsed = useMemo(() => {
@@ -64,8 +80,10 @@ export function RowText({
       onRedrawn={onRedrawn}
       source={source}
       tabStops={tabStops}
+      tableKey={tableKey}
       taskComments={blockTextScope(tree)}
       tree={reading}
+      variant={variant}
     />
   );
 }
@@ -239,16 +257,20 @@ function DrawnText({
   onRedrawn,
   source,
   tabStops,
+  tableKey,
   taskComments,
   tree,
+  variant,
 }: {
   focused: boolean | undefined;
   markdown: string;
   onRedrawn: (() => void) | undefined;
   source: TextSource | undefined;
   tabStops: boolean;
+  tableKey: string | undefined;
   taskComments: TaskCommentScope;
   tree: DisplayTree;
+  variant: "block" | "inline" | undefined;
 }): ReactNode {
   const box = useRef<HTMLDivElement>(null);
   const words = useMemo(() => wordsOf(tree), [tree]);
@@ -257,7 +279,7 @@ function DrawnText({
   const link = useCallback(() => {
     const element = box.current;
     if (element === null) return;
-    dropDirectiveLines(element);
+    if (variant !== "inline") dropDirectiveLines(element);
     joinSplitLinks(element);
     linkRowReferences(element, rowNames, issue);
     for (const anchor of element.querySelectorAll<HTMLAnchorElement>("a[data-row-reference]")) {
@@ -275,7 +297,7 @@ function DrawnText({
       }
       if (tabStops) anchor.removeAttribute("tabindex");
     }
-  }, [issue, rowNames, tabStops]);
+  }, [issue, rowNames, tabStops, variant]);
   useLayoutEffect(link, [link]);
   useLayoutEffect(() => {
     const element = box.current;
@@ -302,7 +324,9 @@ function DrawnText({
             referenceText=""
             source={source}
             surface="node-row-words"
+            tableKey={tableKey}
             tree={tree}
+            variant={variant}
           />
         </WordedLinksMarked.Provider>
       </TextAskCard.Provider>

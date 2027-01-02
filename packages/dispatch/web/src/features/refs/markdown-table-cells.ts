@@ -4,8 +4,8 @@ import type {
   MarkdownTableReading,
   MarkdownTableRow,
 } from "../../components/markdown-table-model";
-import { buildDispatchReference, nodeRouteFromHref } from "../refs/routes";
-import { readTextReferences } from "../refs/text-references";
+import { buildDispatchReference, nodeRouteFromHref } from "./routes";
+import { readTextReferences } from "./text-references";
 
 const SCHEME = "dispatch://";
 

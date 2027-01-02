@@ -1,25 +1,38 @@
 import type { TableFrameOptions } from "@legion/proof-editor";
 import type { TableFrameHost } from "@legion/proof-editor/table-frame-dom";
-import { lazy, type ReactNode, Suspense, useMemo, useSyncExternalStore } from "react";
+import {
+  type ComponentProps,
+  type ComponentType,
+  lazy,
+  type ReactNode,
+  Suspense,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
 import {
   type MarkdownTableViews,
-  tableViewActive,
   useMarkdownTableViews,
 } from "../../components/markdown-table-state";
+import type { MarkdownTableFrames } from "../refs/MarkdownTableFrame";
+import { needsTableControls, tablePress } from "../refs/markdown-table-press";
 import { importWhenOnline } from "../shell/DeploymentResilience";
-import type { MarkdownTableFrames } from "./MarkdownTableFrame";
-import { tableColumnKey } from "./markdown-table-cells";
 
-let controlsCode: Promise<{ readonly default: typeof MarkdownTableFrames }> | undefined;
+type UnboundFrames = Omit<ComponentProps<typeof MarkdownTableFrames>, "engine">;
+let controlsCode: Promise<{ readonly default: ComponentType<UnboundFrames> }> | undefined;
 
 export function loadEditorTableFrames() {
   controlsCode ??= importWhenOnline(async () => {
     const [controls, engine] = await Promise.all([
-      import("./MarkdownTableFrame"),
+      import("../refs/MarkdownTableFrame"),
       import("../refs/markdown-engine"),
     ]);
     await engine.warmMarkdownRenderer();
-    return { default: controls.MarkdownTableFrames };
+    const renderer = engine.loadedEngine();
+    if (renderer === undefined) throw new Error("The Markdown renderer did not load.");
+    const BoundEditorFrames = (props: UnboundFrames): ReactNode => (
+      <controls.MarkdownTableFrames {...props} engine={renderer} />
+    );
+    return { default: BoundEditorFrames };
   });
   return controlsCode;
 }
@@ -40,7 +53,6 @@ interface FrameReports {
 
 function reportTables(views: MarkdownTableViews, scope: string, stable: boolean): FrameReports {
   const listeners = new Set<() => void>();
-  const focusSearch = new WeakSet<TableFrameHost>();
   let reports: readonly DocumentTableFrame[] = [];
   let current = 0;
   const keyOf = (frame: TableFrameHost): string => {
@@ -49,6 +61,7 @@ function reportTables(views: MarkdownTableViews, scope: string, stable: boolean)
       ? `${scope}:id:${id}`
       : `${scope}:table:${frame.index}`;
   };
+  const press = tablePress(views, keyOf, stable);
   return {
     read: () => reports,
     subscribe(listener) {
@@ -68,42 +81,12 @@ function reportTables(views: MarkdownTableViews, scope: string, stable: boolean)
           reports = frames.map((frame) => ({ frame, stateKey: keyOf(frame) }));
           for (const listener of listeners) listener();
         },
-        onPress(frame, press) {
-          if (build !== current) return;
-          const stateKey = keyOf(frame);
-          switch (press.kind) {
-            case "all-rows":
-              views.update(stateKey, (view) =>
-                view.allRows ? view : { ...view, allRows: true, page: null }
-              );
-              return;
-            case "search":
-              focusSearch.add(frame);
-              views.update(stateKey, (view) => ({ ...view, open: true }));
-              return;
-            case "sort": {
-              const cell = frame.node.firstChild?.maybeChild(press.column);
-              if (cell == null) return;
-              const column = tableColumnKey(cell, press.column, stable);
-              views.update(stateKey, (view) => {
-                const before = view.sort;
-                const sort =
-                  before?.column !== column
-                    ? { column, descending: false }
-                    : before.descending
-                      ? null
-                      : { column, descending: true };
-                return { ...view, sort };
-              });
-              return;
-            }
-            default:
-              return press satisfies never;
-          }
+        onPress(frame, pressEvent) {
+          if (build === current) press.onPress(frame, pressEvent);
         },
       };
     },
-    takeSearchFocus: (frame) => focusSearch.delete(frame),
+    takeSearchFocus: press.takeSearchFocus,
   };
 }
 
@@ -117,17 +100,9 @@ export function EditorTableControls({ tables }: { readonly tables: EditorTables 
   const { reports, stable, views } = tables;
   const frames = useSyncExternalStore(reports.subscribe, reports.read, reports.read);
   useSyncExternalStore(views.subscribe, views.revision, views.revision);
-  const interactive = frames.some(({ frame, stateKey }) => {
-    const view = views.read(stateKey);
-    return (
-      view.open ||
-      tableViewActive(view) ||
-      view.page !== null ||
-      view.widths.size > 0 ||
-      view.columnsOpen ||
-      frame.node.childCount > frame.pageSize + 1
-    );
-  });
+  const interactive = frames.some(({ frame, stateKey }) =>
+    needsTableControls(frame, views.read(stateKey))
+  );
   return !interactive ? null : (
     <Suspense fallback={null}>
       <Frames
