@@ -74,6 +74,14 @@ type Request struct {
 // MarkRefused does nothing.
 func (request *Request) MarkRefused() { request.refused = request.refused || !request.handling }
 
+// SendAsStored says that the handler's answer is the bytes that it stored, which each repeat of the write must
+// match, so that the chain adds nothing to them.
+func (request *Request) SendAsStored() {
+	if writer, ok := request.writer.(StoredAnswerWriter); ok {
+		writer.SendAsStored()
+	}
+}
+
 // Writer is the writer that the chain gave the operation's handler, and nil for a value that
 // Compose did not put on its request. Huma asks for the refusal of a typed handler's error with the
 // request's context alone, and the mark that the request's client closed it is on the writer.

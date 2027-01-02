@@ -16,7 +16,8 @@ import (
 // The layer that names a write's recipients adds them to the value that routing.WriteJSON is given,
 // and Huma writes a status and then encoded bytes. So a typed operation's answer on a route that
 // reports them is held and handed to WriteJSON whole. An answer that Huma could not encode has no
-// bytes: WriteJSON's writer refuses it as a fault, as it refuses a row's.
+// bytes: WriteJSON's writer refuses it as a fault, as it refuses a row's. An answer that its handler stored
+// (routing.Request.SendAsStored) passes as its bytes.
 func Handler(route core.ApiRoute, facts routing.OperationFacts, next http.Handler) http.HandlerFunc {
 	if facts.Generated || !core.ReportsWriteRecipients(route) {
 		return next.ServeHTTP
@@ -26,7 +27,7 @@ func Handler(route core.ApiRoute, facts routing.OperationFacts, next http.Handle
 		next.ServeHTTP(answer, r)
 		bodiless := answer.status == http.StatusNoContent || answer.status == http.StatusNotModified
 		switch {
-		case !bodiless && w.Header().Get("Content-Type") == "application/json":
+		case !bodiless && !answer.stored && w.Header().Get("Content-Type") == "application/json":
 			routing.WriteJSON(w, answer.status, json.RawMessage(answer.body.String()))
 		case answer.status != 0:
 			w.WriteHeader(answer.status)
@@ -44,7 +45,10 @@ type heldAnswer struct {
 	http.ResponseWriter
 	status int
 	body   bytes.Buffer
+	stored bool
 }
+
+func (answer *heldAnswer) SendAsStored() { answer.stored = true }
 
 func (answer *heldAnswer) WriteHeader(status int) {
 	if answer.status == 0 {

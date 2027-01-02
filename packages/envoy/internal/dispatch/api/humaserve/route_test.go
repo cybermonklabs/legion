@@ -175,6 +175,10 @@ func TestATypedWriteIsHandedOverWhole(t *testing.T) {
 	}{
 		{"a typed write", scratchops.CreatePaint.Facts(), inParts("application/json", http.StatusCreated, `{"name":`, `"red"}`), http.StatusCreated, `{"name":"red"}`, true},
 		{"a typed write whose answer did not encode", scratchops.CreatePaint.Facts(), inParts("application/json", http.StatusCreated), http.StatusCreated, "", true},
+		{"a typed write that answers what it stored", scratchops.CreatePaint.Facts(), func(w http.ResponseWriter, r *http.Request) {
+			w.(routing.StoredAnswerWriter).SendAsStored()
+			inParts("application/json", http.StatusCreated, `{"name":"red"}`)(w, r)
+		}, http.StatusCreated, `{"name":"red"}`, false},
 		{"a typed write of bytes", scratchops.CreatePaint.Facts(), inParts("text/plain", http.StatusCreated, "red ", "paint"), http.StatusCreated, "red paint", false},
 		{"a typed write that answers no body", scratchops.CreatePaint.Facts(), inParts("", http.StatusNoContent), http.StatusNoContent, "", false},
 		{"a generated write", scratchops.CreateVarnish.Facts(), inParts("application/json", http.StatusCreated, `{"name":"red"}`), http.StatusCreated, `{"name":"red"}`, false},

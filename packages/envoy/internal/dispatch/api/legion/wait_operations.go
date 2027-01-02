@@ -41,6 +41,7 @@ func WaitOperations(server func() *core.Server) []routing.Binding {
 			return nil, err
 		}
 		if answer.reply != nil {
+			request.SendAsStored()
 			return &legionops.DeclareWaitAnswer{ContentType: "application/json", Body: answer.reply}, nil
 		}
 		return &legionops.DeclareWaitAnswer{Body: answer.wait}, nil
