@@ -37,6 +37,10 @@ For each item it plans and runs both statements with `explain (analyze, buffers)
   Where the rows still hold the names `ask_block`, `comment_block` and `lens_block`, its statement reads them through a list in the statement that gives them the one name.
   It looks each name up by itself, so it can read a few pages more there.
 
+- A read login needs no right to run a function of Dispatch's own.
+  The statement holds the body of each function that this build adds, and of the two that list what hangs on a document.
+  The rule of who sees what a session wrote is replaced by a division by zero, which the recorded viewer, who sees every project, never gets to.
+
 - The session reads only, sends one query at a time, and stops each after 30 seconds.
 
 - `--state` holds the items and one line for each comparison (`results.jsonl`), and a run that is started again goes on after the last one.

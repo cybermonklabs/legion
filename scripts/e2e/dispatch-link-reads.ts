@@ -82,6 +82,7 @@ const ties = (() => {
 const withoutFunctions = expanded([
   migrationOf("text_editions"),
   migrationOf("text_edition_words"),
+  migrationOf("content_key_lookups"),
 ]);
 
 const partKinds = ["ask_block", "comment_block", "lens_block"];
@@ -106,7 +107,7 @@ const withThisBuildsNames = (given: string) => {
     /\btext_links\b/.test(sql) && !partsAreBlocks() ? linksNamingParts : "",
   ].filter(Boolean);
   if (added.length === 0) return sql;
-  const opened = /^\s*with\s+(recursive\s+)?/i.exec(sql);
+  const opened = /^(?:\s|\/\*[\s\S]*?\*\/)*with\s+(recursive\s+)?/i.exec(sql);
   return opened
     ? `with ${opened[1] ?? ""}${added.join(", ")}, ${sql.slice(opened[0].length)}`
     : `with ${added.join(", ")} ${sql}`;
