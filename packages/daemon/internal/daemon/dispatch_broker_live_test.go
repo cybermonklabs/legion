@@ -2858,7 +2858,7 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 	r := newDispatchBrokerRigOn(t, 15*time.Minute, (*dispatchBrokerRig).setUp, dispatchBrokerRigSettings{
 		dispatchEnv: []string{"DISPATCH_CREATE_HELD_PLAN_FIELDS=on"},
 		broker: []ciphertest.Option{ciphertest.WithExchangeJobAccounts(
-			rigPublicReaderAccount + "=public," + rigP + "=" + rigPublicReaderSession)},
+			rigPublicReaderAccount + "=public=" + rigPublicReaderSession)},
 	})
 	t.Logf("the rig started in %s", time.Since(began).Round(time.Millisecond))
 	ctx, issue := t.Context(), r.pIssue
@@ -3411,7 +3411,6 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 			t.Fatalf("the public-scope reader could read %s of the private project %s: status %d", refused, rigP, status)
 		}
 	}
-	setVisibility("public", rigP)
 	senderReads, publicReads := map[string]map[string][]byte{}, map[string]map[string][]byte{}
 	for _, arm := range []suppliedPlanWitness{sealed, directWitness} {
 		sender := r.captureSuppliedPlan("the authenticated reader", reader, arm)
