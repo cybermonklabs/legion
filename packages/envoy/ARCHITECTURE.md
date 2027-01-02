@@ -1594,7 +1594,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A settlement writes a version only after an update that changed content, so a wrong "no change" leaves text that no version holds; a wrong "change" costs one comparison of two texts.
   Where a person made such a "change", the next version names the people who then had the document open for writing in that process: where the update puts in text or a block, or changed the text of that process's own document.
   An update that waited for a missing edit was measured on no document, so it names them also where it sets a mark or takes out more than the values that it sets can replace.
-  An update that only sets attributes, as a page does by itself for a heading's id or a list item's label, names nobody.
+  An update that only sets attributes, as a page does by itself for a heading's id, names nobody.
 
 - Both builds in a roll must support the room bus, the room state row and its owner fence.
   The rollback floor in `docs/site/src/content/docs/dispatch/server/processes.md` keeps out a release that lacks one of them.
