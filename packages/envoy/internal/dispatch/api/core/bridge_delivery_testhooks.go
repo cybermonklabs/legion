@@ -6,8 +6,6 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
@@ -17,61 +15,11 @@ var DeliveryHubEventPageForTest = (*DeliveryHub).eventPage
 
 func DeliveryHubLifetimeForTest(v *DeliveryHub) context.Context { return v.Lifetime }
 
-func DeliveryHubNoteThroughForTest(v *deliveryHubNote) int64 { return v.through }
-
 func DeliveryHubRunningForTest(v *DeliveryHub) *duty.Work { return &v.Running }
-
-type DeliveryLiveConnForTest = deliveryLiveConn
-
-func DeliveryLiveEncodedRevsForTest(v *deliveryLiveEncoded) DeliveryLiveRevs { return v.revs }
-
-var DeliveryLiveEncodedSnapshotForTest = deliveryLiveEncoded.snapshot
-
-var DiffDeliveryBodyForTest = diffDeliveryBody
-
-type HubEventLogForTest = hubEventLog
-
-func HubEventLogPositionForTest(v *hubEventLog) *int64 { return &v.position }
-
-func HubEventLogTakenForTest(v *hubEventLog) *events.Taken { return &v.taken }
 
 func HubGenerationReadyForTest(v *hubGeneration) chan struct{} { return v.ready }
 
 func HubGenerationWakeWorkForTest(v *hubGeneration) chan struct{} { return v.wakeWork }
-
-type HubHeardForTest = hubHeard
-
-type HubInboxFieldsForTest struct {
-	Filled chan struct{}
-}
-
-var HubInboxRetryEventsForTest = (*hubInbox).retryEvents
-
-var HubInboxTakeForTest = (*hubInbox).take
-
-type LegionBoardColumnForTest = legionBoardColumn
-
-var LegionBoardColumnLabelsForTest = legionBoardColumnLabels
-
-var LegionBoardComputeForTest = LegionBoardCompute
-
-type LegionBoardHeaderForTest = legionBoardHeader
-
-type LegionBoardPopulationFieldsForTest struct {
-	Cards     map[string][]legionBoardCard
-	Project   string
-	Telemetry legionBoardTelemetry
-}
-
-type LegionBoardWaitingForTest = legionBoardWaiting
-
-var LiveHeartbeatForTest = liveHeartbeat
-
-func NewHubInboxForTest(f HubInboxFieldsForTest) *hubInbox { return &hubInbox{filled: f.Filled} }
-
-func NewLegionBoardPopulationForTest(f LegionBoardPopulationFieldsForTest) *legionBoardPopulation {
-	return &legionBoardPopulation{cards: f.Cards, project: f.Project, telemetry: f.Telemetry}
-}
 
 type UndeliveredDocumentFieldsForTest struct {
 	Id       *string

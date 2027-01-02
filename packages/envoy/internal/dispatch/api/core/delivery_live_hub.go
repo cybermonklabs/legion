@@ -13,26 +13,12 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/poolguard"
 )
-
-type deliveryLiveConn interface {
-	Send(frame any) bool
-}
-
-type DeliverySubscription struct {
-	Sub         string
-	View        DeliveryLiveView
-	Resume      *DeliveryLiveResume
-	Visible     []string
-	Caller      model.Actor
-	ReaderEpoch <-chan struct{} `json:"-" dispatch:"private"`
-}
 
 func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscription) bool {
 	spec, refusal := parseDeliveryLiveView(frame.View)
@@ -169,13 +155,6 @@ type hubGeneration struct {
 	hooks generationTestHooks
 }
 
-type HubClock interface {
-	Now() time.Time
-	At(at time.Time, f func()) HubTimer
-}
-
-type HubTimer interface{ Stop() bool }
-
 type deliveryView struct {
 	spec                  deliveryLiveSpec
 	subs                  map[*deliverySub]struct{}
@@ -255,8 +234,6 @@ func (h *DeliveryHub) contentPool(spec deliveryLiveSpec) *store.Pool {
 	return h.Server.Deps.Requests.Pool
 }
 
-const subViewerReads = 3
-
 type checkedSubs struct {
 	epoch   <-chan struct{}
 	readers map[*deliverySub]model.Viewer
@@ -300,7 +277,7 @@ func (h *DeliveryHub) holdSubs(g *hubGeneration, views ...*deliveryView) error {
 	if err != nil {
 		return err
 	}
-	h.hooks.note(deliveryHubNote{what: "readers read"})
+	h.hooks.Note(deliveryHubNote{What: "readers read"})
 	now := h.Clock.Now()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -355,42 +332,13 @@ func (g *hubGeneration) viewLocked(spec deliveryLiveSpec) *deliveryView {
 	return view
 }
 
-type deliveryHubNote struct {
-	what             string
-	view             string
-	cause            string
-	through          int64
-	eventID          int64
-	channel, payload string
-}
-
-const (
-	viewQuiet         = 250 * time.Millisecond
-	viewMaxWait       = 2 * time.Second
-	deliveryLiveRetry = 5 * time.Second
-	deliveryLivePage  = 1000
-	viewReadsAtOnce   = 3
-
-	deliveryCauseSubscribe = "subscribe"
-	deliveryCauseChange    = "change"
-)
-
-const (
-	deliveryMarkEvent       = "event"
-	deliveryMarkLegionState = "legion_state"
-	deliveryMarkLegionRun   = "legion_run"
-	deliveryMarkConnected   = "connected"
-	deliveryMarkEventsReset = "events_reset"
-	deliveryMarkRetry       = "retry"
-)
-
 func (h *DeliveryHub) startLocked() *hubGeneration {
 	ctx, stop := context.WithCancel(h.Lifetime)
 	g := &hubGeneration{
 		ctx: ctx, stop: stop,
 		ready:    make(chan struct{}),
 		wakeWork: make(chan struct{}, 1),
-		inbox:    &hubInbox{filled: make(chan struct{}, 1)},
+		inbox:    &hubInbox{Filled: make(chan struct{}, 1)},
 		views:    map[string]*deliveryView{},
 		conns:    map[deliveryLiveConn]map[string]*deliverySub{},
 	}
@@ -421,12 +369,4 @@ func (h *DeliveryHub) dirtyAll(g *hubGeneration, mark string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.dirtyAllLocked(g, now, mark)
-}
-
-func LiveRefusal(sub string, code apicode.Code, message string) dispatchwire.LiveError {
-	return apirefusal.LiveError(sub, code, message)
-}
-
-func EqualStringPointers(a, b *string) bool {
-	return (a == nil) == (b == nil) && (a == nil || *a == *b)
 }

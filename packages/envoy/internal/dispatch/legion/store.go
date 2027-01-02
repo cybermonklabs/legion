@@ -392,7 +392,7 @@ const ReadRetention = 7 * 24 * time.Hour
 // never as a daemon that was never read. A whole read is seen by everyone, and a batch by whoever
 // sees each of its projects, so a read goes once a newer one is seen by all who see it. The newest
 // is the newest Dispatch wrote, by recorded_at and then id, as the header reads it
-// (api/core/legion_board.go): a batch's read_at is the daemon's clock and a whole read's is
+// (api/core/streamkit/legion_board.go): a batch's read_at is the daemon's clock and a whole read's is
 // Dispatch's, so read_at does not order the two kinds. The cutoff is the database's own now(), so
 // one clock decides whichever replica prunes.
 func PruneReads(ctx context.Context, pool *store.Pool) (int64, error) {
@@ -494,7 +494,7 @@ type Newest struct {
 
 // Queryer is what ReadCurrent needs of its connection: the pool, or a transaction a reader holds
 // open on it so its other reads of what the intake writes answer the same moment — the Legion
-// board's header (api/core/legion_board.go's readRecorded).
+// board's header (api/core/streamkit/legion_board.go's readRecorded).
 type Queryer interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }

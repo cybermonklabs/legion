@@ -1,0 +1,34 @@
+package workkit
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func AllowedLogin(ctx context.Context, q wirekit.Queryer, login string) (string, error) {
+	canonical := model.CanonicalLogin(login)
+	known, err := signedIn(ctx, q, canonical)
+	if err != nil {
+		return "", err
+	}
+	if !known {
+		return "", wirekit.Errorf(apicode.AssigneeNotAllowed, "%q has not signed in to Dispatch", strings.TrimSpace(login))
+	}
+	return canonical, nil
+}
+
+func signedIn(ctx context.Context, q wirekit.Queryer, canonical string) (bool, error) {
+	if canonical == "" {
+		return false, nil
+	}
+	var known bool
+	if err := q.QueryRow(ctx, `select exists(select 1 from people where email = $1)`, canonical).Scan(&known); err != nil {
+		return false, fmt.Errorf("read whether a person has signed in: %w", err)
+	}
+	return known, nil
+}

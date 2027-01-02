@@ -4,6 +4,7 @@ package core
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/eventkit"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // These names go when their last user names them in core/eventkit.
@@ -36,6 +37,10 @@ var (
 	UnsubscribeRequestsForTest        = eventkit.UnsubscribeRequestsForTest
 	VisibleArtifactAttributionForTest = eventkit.VisibleArtifactAttributionForTest
 )
+
+func EventAnswerPayload(event model.Event) (any, error) {
+	return eventkit.EventAnswerPayload(event)
+}
 
 func NewEventListOptionsForTest(f eventkit.EventListOptionsFieldsForTest) *eventkit.EventListOptions {
 	return eventkit.NewEventListOptionsForTest(f)

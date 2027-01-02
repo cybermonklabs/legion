@@ -2120,7 +2120,7 @@
           "symbol": "server.moveCheckInsOnTakeover"
         },
         {
-          "path": "packages/envoy/internal/dispatch/api/core/issue_patch.go",
+          "path": "packages/envoy/internal/dispatch/api/core/workkit/issue_patch.go",
           "symbol": "Server.PrepareIssueWrite"
         },
         {

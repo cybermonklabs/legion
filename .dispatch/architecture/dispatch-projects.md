@@ -23,7 +23,7 @@ paths:
   - packages/envoy/cmd/dispatch/settings_projects.go
   - packages/envoy/cmd/dispatch/settings_projects_test.go
   - packages/envoy/internal/dispatch/api/access/deps_projects.go
-  - packages/envoy/internal/dispatch/api/core/deps_projects.go
+  - packages/envoy/internal/dispatch/api/core/statekit/deps_projects.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_projects.go
   - packages/envoy/dispatchwire/projects
   - packages/envoy/internal/dispatch/api/apitest/routedrives/module_projects.go

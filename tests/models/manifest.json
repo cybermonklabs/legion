@@ -831,7 +831,7 @@
         "packages/daemon/internal/intake/consume.go",
         "packages/daemon/internal/intake/giveup.go",
         "packages/daemon/internal/workflow/engine_dispatch.go",
-        "packages/envoy/internal/dispatch/api/core/status_change.go",
+        "packages/envoy/internal/dispatch/api/core/workkit/status_change.go",
         "packages/envoy/internal/dispatch/api/core/wirekit/status_change.go",
         "packages/envoy/internal/dispatch/api/issues/issuekit/status_change.go",
         "packages/envoy/internal/dispatch/api/issues/status_change.go"

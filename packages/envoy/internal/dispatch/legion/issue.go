@@ -4,7 +4,7 @@ package legion
 // an issue's newest observations read as its phase, its slot, what it waits on and the claims of
 // its roles (IssueState), and where the project's admission block puts it (AdmissionOf, and
 // Admission's Place, Blockers and BlockersOf). Two readers take an issue through it: the Legion
-// board, whose cards are every issue of the project (api/core/legion_board.go), and one issue's read,
+// board, whose cards are every issue of the project (api/core/streamkit/legion_board.go), and one issue's read,
 // GET /api/v2/issues/{key}?include=legion, which reads that issue alone (ReadIssue). One rule stated twice
 // is two rules, and a card that put an issue in one phase, or a role in a turn, while the issue's
 // own answer said another would be two answers about the same issue a page draws side by side (the
@@ -175,7 +175,7 @@ func (a *Admission) Place(key string) (place, length int, ok bool) {
 
 // AdmissionOf is the admission block a newest `admission` value holds, or nil where the value does
 // not decode as one. The board and one issue's read both take the project's `admission` row
-// through it (api/core/legion_board.go's observeProject, ReadIssue), so both read a value of another
+// through it (api/core/streamkit/legion_board.go's observeProject, ReadIssue), so both read a value of another
 // shape as no block: the daemon owns the wire shape, and a reader of one names what it expects
 // rather than trusting it.
 func AdmissionOf(value []byte) *Admission {

@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -14,65 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
-const (
-	hubReadRetry      = time.Second
-	legionLookUpLimit = 2 * time.Second
-)
-
-type hubInbox struct {
-	mu       sync.Mutex
-	heard    hubHeard
-	filled   chan struct{}
-	retrying bool
-}
-
-type hubHeard struct {
-	connected, events bool
-	states, runs      map[string]struct{}
-}
-
-func (b *hubInbox) put(add func(*hubHeard)) {
-	b.mu.Lock()
-	add(&b.heard)
-	b.mu.Unlock()
-	Signal(b.filled)
-}
-
-func (b *hubInbox) retryEvents(clock HubClock) bool {
-	if !b.firstToRetry() {
-		return false
-	}
-	clock.At(clock.Now().Add(hubReadRetry), func() {
-		b.put(func(heard *hubHeard) {
-			b.retrying = false
-			heard.events = true
-		})
-	})
-	return true
-}
-
-func (b *hubInbox) firstToRetry() bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.retrying {
-		return false
-	}
-	b.retrying = true
-	return true
-}
-
-func (b *hubInbox) take() hubHeard {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	heard := b.heard
-	b.heard = hubHeard{}
-	return heard
-}
-
 func (h *DeliveryHub) Listen(notices *pglisten.Hub) {
 	tell := func(add func(*hubHeard)) {
 		if inbox := h.inbox.Load(); inbox != nil {
-			inbox.put(add)
+			inbox.Put(add)
 		}
 	}
 	signalled := func(signals *map[string]struct{}, payload string) {
@@ -81,24 +25,24 @@ func (h *DeliveryHub) Listen(notices *pglisten.Hub) {
 		}
 		(*signals)[payload] = struct{}{}
 	}
-	notices.Handle(events.EventsChannel, func(string) { tell(func(heard *hubHeard) { heard.events = true }) })
-	notices.Handle(legion.StateChannel, func(payload string) { tell(func(heard *hubHeard) { signalled(&heard.states, payload) }) })
-	notices.Handle(workflowstore.RunsChannel, func(payload string) { tell(func(heard *hubHeard) { signalled(&heard.runs, payload) }) })
-	notices.OnConnected(func() { tell(func(heard *hubHeard) { heard.connected = true }) })
+	notices.Handle(events.EventsChannel, func(string) { tell(func(heard *hubHeard) { heard.Events = true }) })
+	notices.Handle(legion.StateChannel, func(payload string) { tell(func(heard *hubHeard) { signalled(&heard.States, payload) }) })
+	notices.Handle(workflowstore.RunsChannel, func(payload string) { tell(func(heard *hubHeard) { signalled(&heard.Runs, payload) }) })
+	notices.OnConnected(func() { tell(func(heard *hubHeard) { heard.Connected = true }) })
 }
 
 func (h *DeliveryHub) hear(g *hubGeneration, heard hubHeard) {
-	if len(heard.states)+len(heard.runs) > 0 && h.showsView(g) {
-		h.markLegion(g, slices.Collect(maps.Keys(heard.states)), slices.Collect(maps.Keys(heard.runs)))
+	if len(heard.States)+len(heard.Runs) > 0 && h.showsView(g) {
+		h.markLegion(g, slices.Collect(maps.Keys(heard.States)), slices.Collect(maps.Keys(heard.Runs)))
 	}
-	if heard.connected {
+	if heard.Connected {
 		h.dirtyAll(g, deliveryMarkConnected)
 	}
-	if heard.events || heard.connected {
+	if heard.Events || heard.Connected {
 		h.readEvents(g)
 	}
-	if heard.connected {
-		h.hooks.note(deliveryHubNote{what: "connected"})
+	if heard.Connected {
+		h.hooks.Note(deliveryHubNote{What: "connected"})
 	}
 }
 
@@ -136,13 +80,13 @@ func (h *DeliveryHub) markLegion(g *hubGeneration, states, runs []string) {
 	}
 	h.mu.Unlock()
 	for _, project := range projects {
-		h.hooks.note(deliveryHubNote{what: "notified", channel: legion.StateChannel, payload: project})
+		h.hooks.Note(deliveryHubNote{What: "notified", Channel: legion.StateChannel, Payload: project})
 	}
 	if everyProject {
-		h.hooks.note(deliveryHubNote{what: "notified", channel: legion.StateChannel})
+		h.hooks.Note(deliveryHubNote{What: "notified", Channel: legion.StateChannel})
 	}
 	for _, issue := range issues {
-		h.hooks.note(deliveryHubNote{what: "notified", channel: workflowstore.RunsChannel, payload: issue})
+		h.hooks.Note(deliveryHubNote{What: "notified", Channel: workflowstore.RunsChannel, Payload: issue})
 	}
 }
 
@@ -155,9 +99,9 @@ func (h *DeliveryHub) intake(g *hubGeneration) {
 		select {
 		case <-g.ctx.Done():
 			return
-		case <-g.inbox.filled:
-			ended := g.hooks.beforeHear()
-			h.hear(g, g.inbox.take())
+		case <-g.inbox.Filled:
+			ended := g.hooks.BeforeHear()
+			h.hear(g, g.inbox.Take())
 			ended()
 		}
 	}

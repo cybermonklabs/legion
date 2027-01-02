@@ -10,7 +10,6 @@ import (
 	"time"
 
 	pgx "github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -69,38 +68,7 @@ type CheckStatePullRequestFieldsForTest struct {
 	WholeRead string
 }
 
-func CheckStatesHooksAfterComputeForTest(v *CheckStatesHooks) *func(issue string) {
-	return &v.AfterCompute
-}
-
-type CheckStatesHooksForTest = CheckStatesHooks
-
-type CheckStatesScheduleFieldsForTest struct {
-	Batch    int
-	MinGap   time.Duration
-	Part     int
-	Retry    time.Duration
-	RetryMax time.Duration
-	Rounds   int
-}
-
-func CheckStatesSchedulePartForTest(v *CheckStatesSchedule) *int { return &v.Part }
-
-func CheckStatesScheduleRetryForTest(v *CheckStatesSchedule) *time.Duration { return &v.Retry }
-
-func CheckStatesScheduleRoundsForTest(v *CheckStatesSchedule) *int { return &v.Rounds }
-
-const CloseOutcomeClosedForTest = closeOutcomeClosed
-
-const CloseOutcomeRefusedForTest = closeOutcomeRefused
-
-type ComponentsInputForTest = ComponentsInput
-
 var DeclaredRouteForTest = declaredRoute
-
-const DefaultStreamHeartbeatForTest = DefaultStreamHeartbeat
-
-const DeliveryCauseChangeForTest = deliveryCauseChange
 
 var DeliveryHubCatchUpNowForTest = (*DeliveryHub).catchUpNow
 
@@ -112,27 +80,11 @@ func DeliveryHubGenerationForTest(v *DeliveryHub) *hubGeneration { return v.gene
 
 func DeliveryHubMuForTest(v *DeliveryHub) *sync.Mutex { return &v.mu }
 
-func DeliveryHubNoteCauseForTest(v *deliveryHubNote) string { return v.cause }
-
-func DeliveryHubNoteEventIDForTest(v *deliveryHubNote) int64 { return v.eventID }
-
-type DeliveryHubNoteForTest = deliveryHubNote
-
-func DeliveryHubNoteViewForTest(v *deliveryHubNote) string { return v.view }
-
-func DeliveryHubNoteWhatForTest(v *deliveryHubNote) string { return v.what }
-
-func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.hooks.observe }
+func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.hooks.Observe }
 
 func DeliveryLiveClassesOutForTest(v *deliveryLiveClasses) []string { return v.out }
 
 func DeliveryLiveClassesWholeForTest(v *deliveryLiveClasses) map[string][]string { return v.whole }
-
-func DeliveryLiveEncodedBodyForTest(v *deliveryLiveEncoded) json.RawMessage { return v.body }
-
-type DeliveryLiveEncodedForTest = deliveryLiveEncoded
-
-func DeliveryLiveEncodedKindForTest(v *deliveryLiveEncoded) string { return v.kind }
 
 var DeliveryLiveKindsForTest = DeliveryLiveKinds
 
@@ -143,8 +95,6 @@ func DeliveryLiveSpecKindForTest(v *deliveryLiveSpec) string { return v.kind }
 func DeliveryLiveSpecProjectForTest(v *deliveryLiveSpec) string { return v.project }
 
 var DeliveryLiveSpecSeenByForTest = (*deliveryLiveSpec).seenBy
-
-type DeliverySubscriptionForTest = DeliverySubscription
 
 func DeliveryViewComputingForTest(v *deliveryView) bool { return v.computing }
 
@@ -158,14 +108,6 @@ var DepsCiEvidenceForTest = Deps.CiEvidence
 
 var EncodeDeliveryBodyForTest = encodeDeliveryBody
 
-var EncodeLiveEventForTest = EncodeLiveEvent
-
-var ErrReportStaleForTest = ErrReportStale
-
-var EventDisplayTreesForTest = eventDisplayTrees
-
-var GitHubSnippetFilesInitForTest = (*GitHubSnippetFiles).init
-
 type HeldRequestKeyFieldsForTest struct {
 	Headers  http.Header
 	Kept     bool
@@ -178,66 +120,7 @@ func HubGenerationInboxForTest(v *hubGeneration) *hubInbox { return v.inbox }
 
 func HubGenerationViewsForTest(v *hubGeneration) map[string]*deliveryView { return v.views }
 
-func HubHeardConnectedForTest(v *hubHeard) bool { return v.connected }
-
-func HubHeardEventsForTest(v *hubHeard) bool { return v.events }
-
-func HubInboxHeardForTest(v *hubInbox) *hubHeard { return &v.heard }
-
-func HubInboxMuForTest(v *hubInbox) *sync.Mutex { return &v.mu }
-
-type HubTimerForTest = HubTimer
-
-type IssueCloseRecordForTest = IssueCloseRecord
-
-type IssueDesignGateForTest = IssueDesignGate
-
 type KeyedRouteForTest = KeyedRoute
-
-type LegionBoardCardForTest = legionBoardCard
-
-type LegionBoardResponseForTest = LegionBoardResponse
-
-const LegionBoardTelemetryDaysForTest = legionBoardTelemetryDays
-
-type LegionBoardTelemetryForTest = legionBoardTelemetry
-
-const LegionBoardViewForTest = LegionBoardView
-
-type LegionIssueReadForTest = legionIssueRead
-
-var LegionDaemonSessionOfForTest = LegionDaemonSessionOf
-
-const LegionIssueViewForTest = legionIssueView
-
-var LegionManagedStatusForTest = LegionManagedStatus
-
-type LiveKindFieldsForTest struct {
-	Resumes bool
-	Start   func(ctx context.Context, stream LiveStreamer, sub string, view LiveView, resume *EventsLiveResume) (LiveSubscription, *dispatchwire.LiveError)
-}
-
-type LiveKindForTest = LiveKind
-
-func LiveSocketCtxForTest(v *LiveSocket) context.Context { return v.Ctx }
-
-type LiveSocketForTest = LiveSocket
-
-const LiveSocketPatternForTest = LiveSocketPattern
-
-func LiveSocketQueueForTest(v *LiveSocket) chan any { return v.Queue }
-
-var LiveSocketSetAllForTest = (*LiveSocketSet).all
-
-func LiveSocketStreamForTest(v *LiveSocket) *chan LiveStreamFrame { return &v.Stream }
-
-type LiveStreamerForTest = LiveStreamer
-
-type LiveSubscriptionForTest = LiveSubscription
-
-type LiveSubscriptionStreamFieldsForTest struct {
-	Socket *LiveSocket
-}
 
 var LoadArtifactRowByIDForTest = LoadArtifactRowByID
 
@@ -251,8 +134,6 @@ const MaxDocumentMarkdownBytesForTest = MaxDocumentMarkdownBytes
 
 const MaxNewArtifactNameBytesForTest = MaxNewArtifactNameBytes
 
-var MessageDeliveryOfForTest = MessageDeliveryOf
-
 type MountFieldsForTest struct {
 	Name    string
 	Policy  *apirefusal.RoutePolicy
@@ -260,26 +141,12 @@ type MountFieldsForTest struct {
 	Version ApiVersion
 }
 
-var NatsExitWaitArmForTest = (*NatsExitWait).Arm
-
 func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
 	return &ApiRoute{Successor: f.Successor, Version: f.Version, Columns: f.Columns, Ref: f.Ref, RouteRow: f.RouteRow}
 }
 
-func NewCheckStatesScheduleForTest(f CheckStatesScheduleFieldsForTest) *CheckStatesSchedule {
-	return &CheckStatesSchedule{Batch: f.Batch, MinGap: f.MinGap, Part: f.Part, Retry: f.Retry, RetryMax: f.RetryMax, Rounds: f.Rounds}
-}
-
 func NewHeldRequestKeyForTest(f HeldRequestKeyFieldsForTest) *HeldRequestKey {
 	return &HeldRequestKey{Headers: f.Headers, Kept: f.Kept, Recovery: f.Recovery, Response: f.Response, Status: f.Status}
-}
-
-func NewLiveKindForTest(f LiveKindFieldsForTest) *LiveKind {
-	return &LiveKind{Resumes: f.Resumes, Start: f.Start}
-}
-
-func NewLiveSubscriptionStreamForTest(f LiveSubscriptionStreamFieldsForTest) *LiveSubscriptionStream {
-	return &LiveSubscriptionStream{Socket: f.Socket}
 }
 
 func NewMountForTest(f MountFieldsForTest) *Mount {
@@ -302,15 +169,9 @@ func NewRouteRegistryForTest(f RouteRegistryFieldsForTest) *routeRegistry {
 	return &routeRegistry{Defaults: f.Defaults, Module: f.Module, rows: f.Rows}
 }
 
-func NewRuleCallerForTest(f RuleCallerFieldsForTest) *RuleCaller {
-	return &RuleCaller{Actor: f.Actor, Broker: f.Broker, Credential: f.Credential, Human: f.Human, Viewer: f.Viewer}
-}
-
 func NewRuleStepForTest(f RuleStepFieldsForTest) *RuleStep {
 	return &RuleStep{Decoded: f.Decoded, Path: f.Path, Route: f.Route, SentPath: f.SentPath}
 }
-
-const OptionIncludeChildrenForTest = OptionIncludeChildren
 
 func OutsideProjectScopeErrorForTest(covers string) *apicode.Refused {
 	return OutsideProjectScopeError(TiedTo(covers))
@@ -318,15 +179,11 @@ func OutsideProjectScopeErrorForTest(covers string) *apicode.Refused {
 
 var PackageRegistriesForTest = PackageRegistries
 
-var ParentStatusRuleActorForTest = ParentStatusRuleActor
-
 type ParentStatusRuleFieldsForTest struct {
 	Projects []string
 }
 
 var ParseDeliveryLiveViewForTest = parseDeliveryLiveView
-
-var ParseIssueRepoForTest = ParseIssueRepo
 
 type PastAnswerFieldsForTest struct {
 	ResponseWriter http.ResponseWriter
@@ -336,18 +193,6 @@ type PastAnswerFieldsForTest struct {
 	Misnamed       func(route string, problem string)
 	Route          string
 }
-
-var PastWaitingOnStatementForTest = pastWaitingOnStatement
-
-const PrioritySideDropForTest = prioritySideDrop
-
-const PrioritySideKeepForTest = prioritySideKeep
-
-const PrioritySideOfStatisticsForTest = prioritySideOfStatistics
-
-type QueuedLiveEventForTest = QueuedLiveEvent
-
-func QueuedLiveEventWireForTest(v *QueuedLiveEvent) LiveEventFrame { return v.Wire }
 
 type ReasoningCallerFieldsForTest struct {
 	Proving  model.Actor
@@ -363,14 +208,6 @@ type ReasoningNodeFieldsForTest struct {
 	Tuples     []graphstore.Tuple
 	Visibility string
 }
-
-func RosterCacheMuForTest(v *RosterCache) *sync.Mutex { return &v.mu }
-
-func RosterCacheSilenceTTLForTest(v *RosterCache) *time.Duration { return &v.SilenceTTL }
-
-func RosterCacheTimeoutForTest(v *RosterCache) *time.Duration { return &v.timeout }
-
-func RosterCacheTtlForTest(v *RosterCache) *time.Duration { return &v.Ttl }
 
 type RouteDeclForTest = RouteDecl
 
@@ -403,25 +240,9 @@ func RouteRegistryModuleForTest(v *routeRegistry) string { return v.Module }
 
 var RouteRegistryRowBuildersForTest = (*routeRegistry).RowBuilders
 
-const RouteRosterQueryForTest = RouteRosterQuery
-
 func RouteRouteForTest(v *Route) *ApiRoute { return &v.Route }
 
 type RouteRowForTest = RouteRow
-
-func RuleCallerCredentialForTest(v *RuleCaller) *model.Credential { return v.Credential }
-
-type RuleCallerFieldsForTest struct {
-	Actor      model.Actor
-	Broker     bool
-	Credential *model.Credential
-	Human      bool
-	Viewer     model.Viewer
-}
-
-type RuleCallerForTest = RuleCaller
-
-var RuleCallerWithViewerForTest = RuleCaller.WithViewer
 
 type RuleStepFieldsForTest struct {
 	Decoded  *V2Request
@@ -449,8 +270,6 @@ type StoredEndFieldsForTest struct {
 	Kind string
 }
 
-var StringPointersEqualForTest = StringPointersEqual
-
 type SuggestionSourceFieldsForTest struct {
 	Actor      model.Actor
 	ArtifactID string
@@ -459,11 +278,7 @@ type SuggestionSourceFieldsForTest struct {
 	Kind       string
 }
 
-const TelemetryConfiguredForTest = telemetryConfigured
-
 var V1LegacyRegistryForTest = v1LegacyRegistry
-
-const ViewQuietForTest = viewQuiet
 
 var WriteErrorForTest = WriteError
 

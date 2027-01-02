@@ -14,17 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type hubEventLog struct {
-	position int64
-	taken    events.Taken
-}
-
-func (l *hubEventLog) passTo(safe int64) {
-	newest, _ := l.taken.Newest()
-	l.position = max(l.position, min(safe, newest))
-	l.taken.PassedBy(l.position)
-}
-
 func (h *DeliveryHub) seedEvents(g *hubGeneration) bool {
 	log, err := h.eventLogStart(g.readContext())
 	if err != nil {
@@ -36,8 +25,8 @@ func (h *DeliveryHub) seedEvents(g *hubGeneration) bool {
 	h.mu.Lock()
 	g.log = log
 	h.mu.Unlock()
-	newest, _ := log.taken.Newest()
-	h.hooks.note(deliveryHubNote{what: "events seeded", eventID: newest})
+	newest, _ := log.Taken.Newest()
+	h.hooks.Note(deliveryHubNote{What: "events seeded", EventID: newest})
 	return true
 }
 
@@ -58,14 +47,14 @@ func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, error) {
 	}
 	var id int64
 	var at time.Time
-	if _, err := pgx.ForEachRow(rows, []any{&id, &at}, func() error { log.taken.Take(id, at); return nil }); err != nil {
+	if _, err := pgx.ForEachRow(rows, []any{&id, &at}, func() error { log.Taken.Take(id, at); return nil }); err != nil {
 		return log, fmt.Errorf("read the events above %d: %w", floor, err)
 	}
-	if len(log.taken.IDs()) == 0 {
+	if len(log.Taken.IDs()) == 0 {
 		if id, at, err = events.LastEventThrough(ctx, pool, floor); err != nil {
 			return log, fmt.Errorf("read the newest event through %d: %w", floor, err)
 		}
-		log.taken.Reached(id, at)
+		log.Taken.Reached(id, at)
 	}
 	if _, err := horizon.Safe(ctx); err != nil {
 		return log, err
@@ -77,12 +66,12 @@ func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, error) {
 	if ended != began {
 		return log, errors.New("the event log was reset while its start was read")
 	}
-	log.passTo(floor)
+	log.PassTo(floor)
 	return log, nil
 }
 
 func (h *DeliveryHub) readEvents(g *hubGeneration) {
-	if err := h.takeEvents(g); err != nil && g.ctx.Err() == nil && g.inbox.retryEvents(h.Clock) {
+	if err := h.takeEvents(g); err != nil && g.ctx.Err() == nil && g.inbox.RetryEvents(h.Clock) {
 		slog.Warn("dispatch: delivery live hub could not read the event log; retrying", "error", err)
 	}
 }
@@ -96,7 +85,7 @@ func (h *DeliveryHub) takeEvents(g *hubGeneration) error {
 			return err
 		}
 		if len(page) == 0 {
-			reset, err := g.log.taken.LogWasReset(ctx, h.Server.Deps.Store.Pool)
+			reset, err := g.log.Taken.LogWasReset(ctx, h.Server.Deps.Store.Pool)
 			if err != nil {
 				return err
 			}
@@ -107,16 +96,16 @@ func (h *DeliveryHub) takeEvents(g *hubGeneration) error {
 		}
 		for _, event := range page {
 			h.receive(g, event)
-			g.log.taken.Take(event.ID, event.CreatedAt)
+			g.log.Taken.Take(event.ID, event.CreatedAt)
 		}
 		if len(page) < deliveryLivePage {
-			g.log.passTo(safe)
-			newest, _ := g.log.taken.Newest()
-			h.hooks.note(deliveryHubNote{what: "events read", eventID: newest, through: g.log.position})
+			g.log.PassTo(safe)
+			newest, _ := g.log.Taken.Newest()
+			h.hooks.Note(deliveryHubNote{What: "events read", EventID: newest, Through: g.log.Position})
 			break
 		}
 	}
-	if len(g.log.taken.IDs()) == 0 {
+	if len(g.log.Taken.IDs()) == 0 {
 		return nil
 	}
 	_, err := horizon.Safe(ctx)
@@ -124,7 +113,7 @@ func (h *DeliveryHub) takeEvents(g *hubGeneration) error {
 }
 
 func (h *DeliveryHub) restartEvents(g *hubGeneration) {
-	newest, _ := g.log.taken.Newest()
+	newest, _ := g.log.Taken.Newest()
 	slog.Warn("dispatch: the event log was reset; the delivery live hub forgot its horizon and reads every view again", "newest_taken", newest)
 	h.Server.Horizon().Reset()
 	if !h.untilSeeded(g) {
@@ -137,7 +126,7 @@ func (h *DeliveryHub) restartEvents(g *hubGeneration) {
 }
 
 func (h *DeliveryHub) eventPage(ctx context.Context, log *hubEventLog) ([]model.Event, error) {
-	newest, newestAt := log.taken.Newest()
+	newest, newestAt := log.Taken.Newest()
 	rows, err := h.Server.Deps.Store.Pool.Query(ctx, `
 		select id, created_at, type, issue_key, case when type = 'project.access_changed' then payload end
 		from events
@@ -145,9 +134,9 @@ func (h *DeliveryHub) eventPage(ctx context.Context, log *hubEventLog) ([]model.
 		  and ($3::bigint = 0 or exists (select from events newest where newest.id = $3 and newest.created_at = $4))
 		order by id
 		limit $5
-	`, log.position, log.taken.IDs(), newest, newestAt, deliveryLivePage)
+	`, log.Position, log.Taken.IDs(), newest, newestAt, deliveryLivePage)
 	if err != nil {
-		return nil, fmt.Errorf("read the events above %d: %w", log.position, err)
+		return nil, fmt.Errorf("read the events above %d: %w", log.Position, err)
 	}
 	page, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Event, error) {
 		var event model.Event
@@ -157,7 +146,7 @@ func (h *DeliveryHub) eventPage(ctx context.Context, log *hubEventLog) ([]model.
 		return event, err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read the events above %d: %w", log.position, err)
+		return nil, fmt.Errorf("read the events above %d: %w", log.Position, err)
 	}
 	return page, nil
 }
@@ -167,7 +156,7 @@ func (h *DeliveryHub) receive(g *hubGeneration, event model.Event) {
 	h.mu.Lock()
 	h.applyEventLocked(g, event, now)
 	h.mu.Unlock()
-	h.hooks.note(deliveryHubNote{what: "event", eventID: event.ID})
+	h.hooks.Note(deliveryHubNote{What: "event", EventID: event.ID})
 }
 
 func (h *DeliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now time.Time) {

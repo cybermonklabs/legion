@@ -22,7 +22,6 @@ type (
 	InterruptRecovery                           = recoverykit.InterruptRecovery
 	LegionOutageInput                           = recoverykit.LegionOutageInput
 	MergeBotJournalReads                        = recoverykit.MergeBotJournalReads
-	MergeBotRecords                             = recoverykit.MergeBotRecords
 	MergeBotShadowReads                         = recoverykit.MergeBotShadowReads
 	MergeBotStagingReads                        = recoverykit.MergeBotStagingReads
 	OutageEndWrite                              = recoverykit.OutageEndWrite
@@ -30,7 +29,6 @@ type (
 	RecoveryPoint                               = recoverykit.RecoveryPoint
 	SweepCutoff                                 = recoverykit.SweepCutoff
 	WriteAttemptTraces                          = recoverykit.WriteAttemptTraces
-	fillRecordRead                              = recoverykit.FillRecordRead
 )
 
 const (

@@ -35,9 +35,9 @@ func (s *Server) forgetDatabaseReads() error {
 	}
 	// The restored route_roster row can be older than either kept roster, and keep() takes only a
 	// later one, so both go, with the failed fetch ahead that names the old row's sent time.
-	s.Rosters.mu.Lock()
-	s.Rosters.built, s.Rosters.fetched, s.Rosters.failedAhead = RouteRoster{}, RouteRoster{}, time.Time{}
-	s.Rosters.mu.Unlock()
+	s.Rosters.Mu.Lock()
+	s.Rosters.Built, s.Rosters.Fetched, s.Rosters.FailedAhead = RouteRoster{}, RouteRoster{}, time.Time{}
+	s.Rosters.Mu.Unlock()
 	return nil
 }
 
@@ -48,10 +48,10 @@ func (s *Server) forgetLists() {
 			s.ListAnswers.DeleteFunc(func(ListAnswerKey) bool { return true })
 		}
 		if lists := s.CommentLists; lists != nil {
-			lists.mu.Lock()
-			defer lists.mu.Unlock()
+			lists.Mu.Lock()
+			defer lists.Mu.Unlock()
 			lists.Items, lists.Order = map[CommentListKey]*list.Element{}, list.New()
-			lists.held, lists.evicted = 0, 0
+			lists.Held, lists.Evicted = 0, 0
 		}
 	})
 }

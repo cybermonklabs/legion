@@ -1,7 +1,7 @@
 --- a/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
 +++ b/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
-@@ -15,7 +15,7 @@ func IssueCreateScopeRefusal(message string) *apicode.Refused {
- }
+@@ -8,7 +8,7 @@ import (
+ )
  
  func refusesIssueCreator(s *Server, _ *http.Request, actor model.Actor, _ bool) bool {
 -	return s.Deps.IssueCreateScope && !actor.Credential.Holds(model.ScopePerson) && !actor.Credential.Holds(model.ScopeIssueCreate)

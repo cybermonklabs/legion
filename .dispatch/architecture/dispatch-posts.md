@@ -21,9 +21,9 @@ paths:
   - packages/envoy/dispatchbody
   - packages/envoy/dispatchwire/posts
   - packages/envoy/internal/dispatch/api/conversations/deps_posts.go
-  - packages/envoy/internal/dispatch/api/core/deps_posts.go
+  - packages/envoy/internal/dispatch/api/core/statekit/deps_posts.go
   - packages/envoy/internal/dispatch/api/conversations/server_comments_state.go
-  - packages/envoy/internal/dispatch/api/core/server_comments_state.go
+  - packages/envoy/internal/dispatch/api/core/statekit/server_comments_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_posts.go
   - packages/envoy/internal/dispatch/api/apitest/module_posts.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_posts.go

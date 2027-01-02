@@ -2,7 +2,6 @@ package core
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 
@@ -10,16 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 )
-
-// V2Page is the page that the decoder opened for a list that declares its orders, or nil where the
-// query names its page in the list's own form (routing.OwnPage).
-func V2Page(r *http.Request) *keyset.Page {
-	decoded, ok := DecodedV2(r)
-	if !ok {
-		panic(fmt.Sprintf("V2Page: the decoder read no query of %s %s", r.Method, r.Pattern))
-	}
-	return decoded.Page
-}
 
 // OpenPage is the page of at most limit rows in order that r's query asks for, or nil where own says that
 // the query names its page in the list's own form. The decoder opens the page of each list that it reads

@@ -22,7 +22,7 @@ paths:
   - packages/envoy/internal/cistore/reader.go
   - packages/envoy/internal/cistore/reader_test.go
   - packages/envoy/internal/dispatch/api/delivery/deps_deploys.go
-  - packages/envoy/internal/dispatch/api/core/deps_deploys.go
+  - packages/envoy/internal/dispatch/api/core/statekit/deps_deploys.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_deploys.go
   - packages/envoy/cmd/dispatch/boot_config_deploys.go
   - packages/envoy/cmd/dispatch/settings_deploys.go

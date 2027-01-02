@@ -76,7 +76,6 @@ var (
 	WithheldEventActor       = eventkit.WithheldEventActor
 	askEventKinds            = eventkit.AskEventKinds
 	eventScopedSelect        = eventkit.EventScopedSelect
-	unreadPriorities         = eventkit.UnreadPriorities
 )
 
 func AnswerEvents(events []model.Event, err error) ([]model.Event, error) {
@@ -101,10 +100,6 @@ func DirectThreadLogins(root model.Actor) []string {
 
 func EventActorHidden(kind string, actor model.Actor, source string, viewer model.Viewer) bool {
 	return eventkit.EventActorHidden(kind, actor, source, viewer)
-}
-
-func EventAnswerPayload(event model.Event) (any, error) {
-	return eventkit.EventAnswerPayload(event)
 }
 
 func EventLogSightSQL(viewerParam string, conversation string) string {
@@ -261,10 +256,6 @@ func blockPasserWithin(w http.ResponseWriter) eventkit.BlockPasser {
 
 func decodeRecordedPlan(event *model.Event) (eventkit.RecordedPlan, error) {
 	return eventkit.DecodeRecordedPlan(event)
-}
-
-func decodeStoredPlan(payload json.RawMessage) (eventkit.StoredPlan, error) {
-	return eventkit.DecodeStoredPlan(payload)
 }
 
 func dropIssueEligibility(events []model.Event) error {
