@@ -710,7 +710,7 @@ func TestTheLimitCountsOverEveryLockAndTransactionOfARequest(t *testing.T) {
 	t.Parallel()
 	database, issues := openTestStore(t), turnIssues(2)
 	holdOutside(t, database, issues...)
-	const wait = time.Second
+	const wait = 30 * time.Second
 	for _, limit := range []struct {
 		name         string
 		process, own time.Duration

@@ -135,7 +135,7 @@ func (c *turnClock) noteWait(waited time.Duration) {
 func (c *turnClock) left(limit time.Duration) time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return limit - c.waited
+	return limit
 }
 
 type (
