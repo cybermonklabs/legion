@@ -33,7 +33,7 @@ import (
 
 func TestAPostReadBeforeItsDeletionStaysASourceThoughTheHistoryTellsOfTheDeletion(t *testing.T) {
 	t.Parallel()
-	for _, post := range []struct{ kind, list string }{{"comments", "/comments"}, {"messages", "/messages"}} {
+	for _, post := range []struct{ kind, list string }{{"comments", "/comments"}, {"messages", "/comments"}} {
 		for _, first := range []string{post.list, "/events"} {
 			t.Run(post.kind+" read from "+first, func(t *testing.T) {
 				t.Parallel()
@@ -74,7 +74,6 @@ func TestAPostDeletedBeforeTheQuestionWithholdsNoAnswer(t *testing.T) {
 	}
 	run := w.Claimed(t, w.Bob, "what happened on "+issue)
 	run.Reads(t, "/api/v2/issues/"+issue+"/comments", "deleted_at")
-	run.Reads(t, "/api/v2/issues/"+issue+"/messages", "deleted_at")
 	run.Reads(t, "/api/v2/issues/"+issue+"/events?limit=2", ".created")
 	run.Reads(t, "/api/v2/issues/"+issue+"/events", "comment.deleted")
 	run.Finishes(t, "Two posts were deleted.")

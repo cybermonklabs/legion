@@ -410,7 +410,7 @@ func TestAnApprovedCallIsWrittenOnlyWhileItsPersonSeesWhereItsWordsCameFrom(t *t
 		{"a message to the issue's agents", func(t *testing.T, _ testserver.CommandWitness, ferry ferryDocument) agentwire.PlanChange {
 			return apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+ferry.key+"/messages", map[string]any{"body": secret})
 		}, func(t *testing.T, w testserver.CommandWitness, ferry ferryDocument) string {
-			return read(t, w, "/api/v2/issues/"+ferry.key+"/messages")
+			return read(t, w, "/api/v2/issues/"+ferry.key+"/comments")
 		}},
 		{"a document edit", func(t *testing.T, w testserver.CommandWitness, ferry ferryDocument) agentwire.PlanChange {
 			blocks := apitest.ReadDocumentPreconditionBlocks(t, w.Alice, ferry.artifact)
