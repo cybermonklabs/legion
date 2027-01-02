@@ -48,7 +48,7 @@ func rowSecurityPolicies(classes RowSecurityList, name string) ([]RowSecurityPol
 			Roles: []string{RequestRole}, Using: `"type" = 'user_agent_state.updated'
 		and ("payload" ->> 'login') = (select public.dispatch_viewer_person())`})
 	}
-	return policies, nil
+	return append(policies, sharedCataloguePolicies(classes, name)...), nil
 }
 
 const fullMemberOfEveryProject = `((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project()))`
@@ -91,10 +91,12 @@ var contentPolicies = tableStage{
 // RowSecurityPolicyMigrations renders. A released file never changes, so a table that a later one closes is named here.
 var closedAfterContentPolicies = []string{
 	"agreements",
+	"artifact_version_pass_owed", "doc_compaction_owed", "doc_settlements_pending", "embedding_queue", "meaning_vectors",
+	"meaning_vectors_default", "meaning_vectors_fill", "reference_excerpt_backoff", "text_trees", "text_trees_legacy",
 	"podview_metric_cache", "push_deliveries", "push_subscriptions", "request_key_steps", "request_keys",
-	"route_roster_session_projects", "search_term_stats", "search_term_totals", "search_upkeep_counts",
-	"search_upkeep_issues", "session_moves", "session_projects", "session_reached_projects",
-	"search_term_queue", "search_upkeep_mark_texts", "search_upkeep_marks", "search_upkeep_state", "search_upkeep_window_ages",
+	"route_roster_session_projects", "search_term_queue", "search_term_stats", "search_term_totals",
+	"search_upkeep_counts", "search_upkeep_issues", "search_upkeep_mark_texts", "search_upkeep_marks",
+	"search_upkeep_state", "search_upkeep_window_ages", "session_moves", "session_projects", "session_reached_projects",
 }
 
 // RowSecurityPolicyMigrations renders the policies of the content tables, but for those that ClosedLater leaves open and
@@ -117,7 +119,7 @@ func RowSecurityPolicyMigrations() ([]RowSecurityMigration, error) {
 
 func rowSecurityPolicySQL(classes RowSecurityList, name string) (string, error) {
 	table := classes[name]
-	if table.TargetOnly {
+	if table.TargetOnly && !table.sourceRuled() {
 		return "", nil
 	}
 	relation := pgx.Identifier{"public", name}.Sanitize()

@@ -255,7 +255,7 @@ var TerminalFrameNamesSQL = store.QuoteLiterals([]string{contracts.GoingEventEnd
 // writer holds the run's node (LockInteraction) while it reads this and appends: then no two parts
 // share a number, and the newest one is the only one that can end the run.
 func LastPartSQL(columns, run string) string {
-	return `select ` + columns + ` from going_request_parts part where part.request_id = (` + run + `)::text order by part.seq desc limit 1`
+	return `select ` + columns + ` from going_request_parts part where part.request_id = ` + store.SearchValue(`(`+run+`)::text`) + ` order by part.seq desc limit 1`
 }
 
 // RunEndingSQL is the sequence of the one terminal frame the run whose uuid is the SQL expression

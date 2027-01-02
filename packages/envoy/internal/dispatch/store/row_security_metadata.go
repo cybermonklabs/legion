@@ -32,7 +32,7 @@ type RowSecurityMetadata struct {
 }
 
 // RowSecurityMetadataFor returns the canonical stored-key, completeness, expected-key, provenance and policy metadata for
-// table. A TargetOnly table has no policy.
+// table. A TargetOnly table has a policy only where it has a source rule, and no metadata without one.
 func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityMetadata, error) {
 	entry, found := classes[table]
 	if !found {
@@ -57,13 +57,11 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 		Columns: RowSecurityColumns(classes, table),
 		Source:  entry.Source,
 	}
-	if !entry.TargetOnly {
-		policies, err := rowSecurityPolicies(classes, table)
-		if err != nil {
-			return RowSecurityMetadata{}, err
-		}
-		metadata.Policies = policies
+	policies, err := rowSecurityPolicies(classes, table)
+	if err != nil {
+		return RowSecurityMetadata{}, err
 	}
+	metadata.Policies = policies
 	if entry.HasTargets() {
 		metadata.CopyColumns = []string{"copied_project_keys", "copied_owner_required", "copied_parties"}
 	}

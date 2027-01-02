@@ -111,7 +111,7 @@ const DocumentCreditsSQL = `
 func ThreadFollows(root string) string {
 	return `select distinct on (link.to_id) link.to_id as session_id, link.asserted as follows, link.at as since
 		from graph_tuples link
-		where link.from_kind = 'comment' and link.from_id = ` + root + `
+		where link.from_kind = 'comment' and link.from_id = (select ` + root + `)
 		  and link.kind = 'followed_by' and link.to_kind = 'session'
 		order by link.to_id, link.seq desc offset 0`
 }

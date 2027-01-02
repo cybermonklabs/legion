@@ -10,17 +10,20 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // WithinKinds are the edge kinds a read with Query.Within takes: a risk's pointer at the check that
 // covers it, and the place of a lens or of a constraint. The place of a block in its document is a
 // part_of in graph_edges too, and such a read leaves it out: it is the issue's own content and no
 // link into it. placedTuple says the same in the words of the index graph_tuples_placed_in, which
-// serves no other words.
+// serves no other words, with placedSources for what is placed by a part_of.
 var WithinKinds = []string{graphstore.TuplePreventedBy, graphstore.TuplePartOf}
 
-const placedTuple = `t.to_kind <> '` + graphstore.KindValue + `' and (t.kind = '` + graphstore.TuplePreventedBy + `' or t.kind = '` + graphstore.TuplePartOf +
-	`' and t.from_kind in ('lens', 'constraint'))`
+var placedSources = []string{graphstore.KindLens, graphstore.KindConstraint}
+
+var placedTuple = `t.to_kind <> '` + graphstore.KindValue + `' and (t.kind = '` + graphstore.TuplePreventedBy + `' or t.kind = '` + graphstore.TuplePartOf +
+	`' and t.from_kind in (` + store.QuoteLiterals(placedSources) + `))`
 
 func placedTuples(end string) string {
 	return graphstore.CurrentTupleRead(`t.to_kind, t.to_id collate "C", t.kind, t.from_kind, t.from_id`,
@@ -48,7 +51,7 @@ func edgesWithinStatement(who model.Actor, argument []byte, query Query) (string
 				placedTuples(`t.to_kind = '`+kind+`' and t.to_id collate "C" = any (array(
 				select x.id::text from `+tables.items+` x where x.issue_key = $1::text))`),
 				`select placed.* from `+tables.items+` x cross join lateral (`+
-					placedInRange(`'`+ItemKind(kind).BlockKind()+`'`, low, high)+`
+					placedInRange(`'`+ItemKind(kind).BlockKind()+`'`, store.SearchValue(low), store.SearchValue(high))+`
 				offset 0) placed where x.issue_key = $1::text`)
 		}
 	}

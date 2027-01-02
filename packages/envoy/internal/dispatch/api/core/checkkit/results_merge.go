@@ -171,12 +171,14 @@ func (c *ComparisonReader) mergesFrom(ctx context.Context, issueKey, repo string
 	id, _ := c.mergeRepositoryID(ctx, issueKey, linked)
 	walk := mergeRepository{name: repo, id: id, crossed: crossed}.walk()
 	var pulls []delivery.MergedPullRequest
-	var err error
-	if linked {
-		pulls, err = c.server.Deps.Attributor.MergeIn(ctx, c.server.Deps.Store.Pool, issueKey, repo, walk, c.Answers)
-	} else {
-		pulls, err = c.server.Deps.Attributor.MergeOfIssue(ctx, c.server.Deps.Store.Pool, issueKey, walk, c.Answers)
-	}
+	err := store.AsOwnerIn(ctx, c.server.Deps.Store.Pool, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		if linked {
+			pulls, err = c.server.Deps.Attributor.MergeIn(ctx, q, issueKey, repo, walk, c.Answers)
+		} else {
+			pulls, err = c.server.Deps.Attributor.MergeOfIssue(ctx, q, issueKey, walk, c.Answers)
+		}
+		return err
+	})
 	set := mergeSet{read: err == nil}
 	if err != nil {
 		slog.Warn("dispatch: read the merges of a result's issue", append([]any{"issue", issueKey, "repo", repo}, apirefusal.LogFields(err)...)...)

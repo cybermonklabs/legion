@@ -31,6 +31,12 @@ func (r projectRule) table() string {
 	return name
 }
 
+// reaches is whether the rule admits a row for reader at all: the one of the shared catalogue's targets is for limited persons.
+func (r projectRule) reaches(reader formReader) bool {
+	_, name, _ := strings.Cut(r.policies[0], " ")
+	return name != SharedCatalogueTargetPolicyName || reader.settings != nil && reader.settings.Person != "" && !reader.settings.Open
+}
+
 // projectRulesOf reads every installed rule of the request role that compares a row with the reader's projects, and
 // writes each beside itself with the plain comparison: one array, and no word of what is public.
 func projectRulesOf(t *testing.T, database *Store) []projectRule {
@@ -121,6 +127,9 @@ const formRun = "0a000000-0000-4000-8000-000000000001"
 // formSearch is a search that the session of a reader made for a person, which the rule of an opened hit reads.
 const formSearch = "0a000000-0000-4000-8000-000000000002"
 
+// formClosed is a repository that project OTHER alone names.
+const formClosed = "acme/closed"
+
 // protectionValues are the values of one column that a rule names, as SQL literals. SEEN and OTHER are projects, and GONE
 // and the two markers are names that no project has.
 func protectionValues(t *testing.T, column RowSecurityColumn) []string {
@@ -148,6 +157,16 @@ func protectionValues(t *testing.T, column RowSecurityColumn) []string {
 		return []string{"'" + formSearch + "'", "'0a000000-0000-4000-8000-0000000000ff'"}
 	case column.Name == "acting_session":
 		return []string{"null", "'reader-session'", "'writer-session'"}
+	case column.Name == "repo":
+		return []string{"'acme/open'", "'" + formClosed + "'", "'Acme/Closed.git'"}
+	case column.Name == "to_kind":
+		return []string{"'lens_kind'"}
+	case column.Name == "to_id":
+		return []string{"'botec'", "'nowhere'"}
+	case column.Name == "type":
+		return []string{"'issue.created'", "'issue.deployed'"}
+	case column.Name == "payload":
+		return []string{`'{"repo":"acme/open"}'`, `'{"repo":"` + formClosed + `"}'`}
 	}
 	t.Fatalf("no values for the protection column %s %s", column.Name, column.Type)
 	return nil
@@ -252,8 +271,12 @@ func openPolicyFormStore(t *testing.T) *Store {
 	database := openTestStore(t)
 	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('SEEN', 'Seen', 'alice@example.com'), ('OTHER', 'Other', 'alice@example.com')`)
 	facts.Exec(t, database.Pool, `insert into going_requests (id, author, project, words, ends_at) values ($1, '{"kind":"user","id":"writer"}', 'SEEN', 'words', now())`, formRun)
+	changeRow(t, database, `insert into architecture_sources (project_key, repo, branch, installation_id, created_by) values ('OTHER', $1, 'main', 1, '{"kind":"user","id":"alice"}')`, formClosed)
 	changeRow(t, database, insertSessionSearch, formSearch)
 	changeRow(t, database, `update search_records set caller_kind = 'user', caller_id = 'writer', filters = '{"projects":["SEEN"],"project_count":1}', acting_session = 'reader-session' where id = $1`, formSearch)
+	changeRow(t, database, `set local session_replication_role = replica;
+		update graph_nodes set owner = 'deployment', target_project_keys = '{}', target_owner_required = false, copied_project_keys = '{}', copied_owner_required = false
+			where kind = 'lens_kind' and id = 'botec'`)
 	return database
 }
 
@@ -281,6 +304,12 @@ func TestEveryPolicyAdmitsTheRowsOfThePlainComparison(t *testing.T) {
 					if reading.Gained+reading.Lost+reading.UnknownLost != 0 || !reader.everythingPublic && reading.UnknownGained != 0 {
 						t.Errorf("%v: beside the plain comparison %+v, such as %s", rule.policies, reading, stringOf(reading.Example))
 					}
+					if !rule.reaches(reader) {
+						if reading.Admitted+reading.UnknownGained != 0 {
+							t.Errorf("%v admits a row for a reader that it is not for: %+v", rule.policies, reading)
+						}
+						continue
+					}
 					if reader.everythingPublic && reading.UnknownGained == 0 {
 						t.Errorf("%v admits no row with an unknown project, so the rule was not reached: %+v", rule.policies, reading)
 					}
@@ -305,7 +334,7 @@ func stringOf(text *string) string {
 func TestThePlainComparisonFindsAWrongForm(t *testing.T) {
 	t.Parallel()
 	database := openPolicyFormStore(t)
-	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, "events")
+	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, "comments")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +358,7 @@ func TestThePlainComparisonFindsAWrongForm(t *testing.T) {
 			}
 			asFormReader(t, database, readers[control.reader], func(tx pgx.Tx) {
 				for name, tried := range map[string]string{"the rule": rule, "the control": wrong} {
-					reading, err := readRuleBesidePlain(t.Context(), tx, "events", rows, known, tried, plain)
+					reading, err := readRuleBesidePlain(t.Context(), tx, "comments", rows, known, tried, plain)
 					if err != nil {
 						t.Fatalf("%s: %v", name, err)
 					}
@@ -428,7 +457,7 @@ func TestEveryPolicyAsksForItsReaderOnceAStatement(t *testing.T) {
 						asked[function] = calls
 						again = again || calls > strings.Count(places, function+"(")
 					}
-					if again != (rule.installed == bare) || judged < 3000 || admitted == 0 {
+					if again != (rule.installed == bare) || judged < 3000 || (admitted != 0) != rule.reaches(reader) {
 						t.Errorf("%v judges %d rows, admits %d and asks %v", rule.policies, judged, admitted, asked)
 					}
 				})

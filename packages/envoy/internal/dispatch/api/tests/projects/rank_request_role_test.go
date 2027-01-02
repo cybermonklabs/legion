@@ -319,8 +319,8 @@ func TestARequestsMergePublishesTheOrderOfAProjectItDoesNotSee(t *testing.T) {
 
 			requests, outsider := rankOutsiderOn(t, rig)
 			if _, err := requests.Exec(store.WithViewer(t.Context(), outsider), `
-				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, merge_commit_sha, issue_key, attribution_complete)
-				values ($1, 7, $2, 'legion/work', 'main', 'merged', $3, $4, true)`,
+				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, merge_commit_sha, issue_key, attribution_complete, item_claims_unread, item_words_unread)
+				values ($1, 7, $2, 'legion/work', 'main', 'merged', $3, $4, true, false, false)`,
 				apitest.ProtectedDeliveryRepo, apitest.DeliveryHeadSHA(7), strings.Repeat("9b", 20), blocker); err != nil {
 				t.Fatalf("store the merge as a request: %v", err)
 			}

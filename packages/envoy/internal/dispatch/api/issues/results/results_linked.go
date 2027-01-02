@@ -37,7 +37,7 @@ func (s *Server) LookUpResultCommit(ctx context.Context, q store.Queryer, issueK
 	if repo == nil {
 		return resultCommitLookup{}, nil
 	}
-	heads, err := s.Deps.Attributor.HeadsAttributedTo(ctx, q, issueKey, delivery.HeadAnswers{}, nil, nil)
+	heads, err := checkkit.Of(s.Server).JudgedHeads(ctx, q, issueKey, delivery.HeadAnswers{}, nil)
 	if at := slices.IndexFunc(heads, func(head delivery.AttributedHead) bool { return head.HeadSHA == sha }); at >= 0 {
 		return resultCommitLookup{linked: headRepositoryOther(heads[at], *repo)}, nil
 	}

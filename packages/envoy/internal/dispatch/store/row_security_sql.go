@@ -20,7 +20,11 @@ import (
 // FewRows is set for a statement that finds its rows by their ids. It compares each with the list itself, since what
 // PostgreSQL would make of the list to compare many rows would serve that one call.
 //
-// Anonymous excludes caller-owned search history without requiring owner-run helper privileges.
+// ClosedRepositories and HiddenNamedRepositories yield, as text[], the repositories that the source rule closes to this
+// reader and those that a project hidden from them names. A table that takes the source rule needs both.
+//
+// Anonymous excludes caller-owned search history, and each row that needs a repository list, without requiring owner-run
+// helper privileges.
 type RowSecurityViewer struct {
 	Projects  string
 	Open      string
@@ -29,6 +33,8 @@ type RowSecurityViewer struct {
 	Session   string
 	AllPublic string
 	FewRows   bool
+
+	ClosedRepositories, HiddenNamedRepositories string
 	// Unfinished yields whether the reader reads a row that lacks a key which the key fill still owes it. Empty means every
 	// full member, as Open says.
 	Unfinished string
@@ -43,6 +49,9 @@ var requestRowViewer = RowSecurityViewer{
 	Open:      "(select public.dispatch_viewer_open())",
 	Parties:   "(select public.dispatch_viewer_parties())",
 	AllPublic: "(select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))",
+
+	ClosedRepositories:      "(select public." + viewerClosedRepositories + "())",
+	HiddenNamedRepositories: "(select public." + viewerHiddenNamedRepositories + "())",
 }
 
 const searchNothingPrivate = "(select not coalesce(public.dispatch_privacy_active(), true))"
@@ -80,7 +89,7 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 	if !found {
 		return "", fmt.Errorf("row security: unknown table %q", name)
 	}
-	if table.TargetOnly {
+	if table.TargetOnly && !table.sourceRuled() {
 		return "", fmt.Errorf("row security: %s has no installed home protection", name)
 	}
 	if len(table.CustomKeyColumns) != 0 && name != "search_records" && name != "search_opened_hits" {
@@ -107,18 +116,52 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 		}
 		return pgx.Identifier{alias, name}.Sanitize()
 	}
-	key := column(table.KeyColumn())
-	home := viewer.seesProject(key)
-	if classes.HoldsOwner(name) {
-		owner, parties := column(table.OwnerColumn()), column(table.PartiesColumn())
-		home += " or (" + key + " is null and ((" + viewer.Open + ") or (" + owner + " is not null and " + parties + " && (" + viewer.Parties + ")::text[])))"
-	} else {
-		home += " or (" + key + " is null and (" + viewer.Open + "))"
+	if table.SourceRule && !viewer.Anonymous && (viewer.ClosedRepositories == "" || viewer.HiddenNamedRepositories == "") {
+		return "", fmt.Errorf("row security: %s takes the source rule of its repository: supply the viewer's closed and hidden-named repositories", name)
 	}
+	if table.sourceRuled() {
+		return sourceRulePredicate(table, column, viewer), nil
+	}
+	home := classes.homePredicate(name, column, viewer)
 	if !table.HasTargets() {
 		return "(" + home + ")", nil
 	}
-	return "(" + home + ") and " + rowSecurityTargetPredicate(table, column, viewer), nil
+	rule := "(" + home + ") and " + rowSecurityTargetPredicate(table, column, viewer)
+	if table.SourceRuleFor != "" {
+		rule += " and " + sourceRulePredicate(table, column, viewer)
+	}
+	return rule, nil
+}
+
+func (l RowSecurityList) homePredicate(name string, column func(string) string, viewer RowSecurityViewer) string {
+	table := l[name]
+	key := column(table.KeyColumn())
+	home := viewer.seesProject(key)
+	if !l.HoldsOwner(name) {
+		return home + " or (" + key + " is null and (" + viewer.Open + "))"
+	}
+	owner, parties := column(table.OwnerColumn()), column(table.PartiesColumn())
+	return home + " or (" + key + " is null and ((" + viewer.Open + ") or (" + owner + " is not null and " + parties + " && (" + viewer.Parties + ")::text[])))"
+}
+
+// sourceRulePredicate renders who reads a row that stores the source rule. A null key reads as a pull request with unread
+// words: the row is for full members, and for all of them while no project is private.
+func sourceRulePredicate(table RowSecurityTable, column func(string) string, viewer RowSecurityViewer) string {
+	among := func(repositories string) string {
+		return ItemRepositorySQL(ofRow(table.repository(), column)) + " = any((" + repositories + ")::text[])"
+	}
+	source, exempt := "false", column("source_rule_required")+" is false"
+	if viewer.Anonymous {
+		exempt = "(" + exempt + " and " + column("words_unread") + " is false)"
+	} else {
+		source = "(" + viewer.Open + ") and not " + among(viewer.ClosedRepositories) +
+			" and (" + column("words_unread") + " is false or not " + among(viewer.HiddenNamedRepositories) + ")"
+	}
+	rule := "case when " + exempt + " then cardinality(" + column(table.TargetColumn()) + ") > 0 or (" + viewer.Open + ") else " + source + " end"
+	if table.SourceRuleFor != "" {
+		return "case when " + ofRow(table.SourceRuleFor, column) + " then " + rule + " else true end"
+	}
+	return rowSecurityTargetPredicate(table, column, viewer) + " and " + rule
 }
 
 func rowSecurityTargetPredicate(table RowSecurityTable, column func(string) string, viewer RowSecurityViewer) string {

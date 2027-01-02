@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type GateOpenHeads struct {
@@ -41,6 +42,25 @@ func (g *GateOpenHeads) Heads(ctx context.Context, s *core.Server, issue string,
 	return append(broad, claimed...), nil
 }
 
+// JudgedHeads is issueKey's pull request heads as its checks are judged by them: those that q's caller may not see
+// included (store.OwnerJudgesChecks).
+func (s *Server) JudgedHeads(ctx context.Context, q store.Queryer, issueKey string, answers delivery.HeadAnswers, proposed *delivery.ProposedHeadBasis) (heads []delivery.AttributedHead, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		heads, err = s.Deps.Attributor.HeadsAttributedTo(ctx, q, issueKey, answers, proposed, nil)
+		return err
+	})
+	return heads, err
+}
+
+// JudgedSubjects is CheckStateSubjects of heads that an issue's checks are judged by (JudgedHeads).
+func JudgedSubjects(ctx context.Context, q store.Queryer, heads []delivery.AttributedHead) (subjects []CheckStateSubject, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+		subjects, err = CheckStateSubjects(ctx, q, heads)
+		return err
+	})
+	return subjects, err
+}
+
 func (c *ComparisonReader) attributedHeads(ctx context.Context, issueKey string) ([]delivery.AttributedHead, error) {
 	if c.headGeneration != c.Fills.Generation {
 		c.clearHeadComparisons()
@@ -48,7 +68,7 @@ func (c *ComparisonReader) attributedHeads(ctx context.Context, issueKey string)
 	if heads, held := c.issueHeads[issueKey]; held {
 		return heads, nil
 	}
-	heads, err := c.server.Deps.Attributor.HeadsAttributedTo(ctx, c.server.Deps.Store.Pool, issueKey, c.Answers, nil, nil)
+	heads, err := Of(c.server).JudgedHeads(ctx, c.server.Deps.Store.Pool, issueKey, c.Answers, nil)
 	if err == nil && c.gateHeads != nil {
 		heads, err = c.gateHeads.Heads(ctx, c.server, issueKey, heads)
 	}
