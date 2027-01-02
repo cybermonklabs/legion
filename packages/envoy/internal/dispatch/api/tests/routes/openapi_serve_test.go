@@ -191,11 +191,12 @@ func TestServedOpenAPIDocument(t *testing.T) {
 				response := testserver.ReadServedOpenAPI(t, mounted.mux, "", "")
 				// two-servers compares the mount with hooks with a second render of its rows.
 				if !mounted.hooks {
-					want, err := api.RenderV2OpenAPIDocumentForTest(mounted.rows, false)
+					files, err := app.RenderOpenAPI()
 					if err != nil {
 						t.Fatal(err)
 					}
-					if !bytes.Equal(response.Body.Bytes(), want) {
+					want := files[slices.IndexFunc(files, func(file api.OpenAPIFile) bool { return file.Path == api.OpenAPIV2DocumentPath })]
+					if !bytes.Equal(response.Body.Bytes(), want.Bytes) {
 						t.Fatal("served bytes differ from the render of the mounted routes")
 					}
 				}

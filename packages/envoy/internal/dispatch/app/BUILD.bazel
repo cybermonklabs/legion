@@ -36,7 +36,7 @@ go_library(
         "//packages/envoy/internal/dispatch/app/humadoc",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/roles",
-        "//packages/envoy/internal/dispatch/routes/v2",
+        "//packages/envoy/internal/dispatch/routes/v2:routes",
     ],
 )
 
