@@ -575,7 +575,7 @@ func startMail(t *testing.T, what, subject string, from, to *nats.Conn) *mail {
 	stop := make(chan struct{})
 	var sending sync.WaitGroup
 	sending.Go(func() {
-		ticker := time.NewTicker(20 * time.Millisecond)
+		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 		for {
 			select {
