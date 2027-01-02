@@ -125,6 +125,9 @@ type sightWalk struct {
 	outsider, restricted sightCaller
 	agent, noList, token sightCaller
 	shared, unseeing     sightCaller
+	daemon               sightCaller
+	nobodysDaemon        sightCaller
+	compared             int
 	told                 map[string]*httptest.ResponseRecorder
 }
 
@@ -138,7 +141,7 @@ func (w *sightWalk) admit() {
 		w.admitUnlisted()
 	}
 	var admitted []string
-	for _, caller := range w.some(w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing) {
+	for _, caller := range w.some(w.member, w.hiddenAgent, w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing, w.daemon, w.nobodysDaemon) {
 		admitted = append(admitted, caller.who)
 		if known := w.send(caller, sightWrite{step: "who it is", method: http.MethodGet, path: "/api/v1/whoami"}); !taken(known) {
 			w.t.Errorf("ask who %s is: %d %.300s, want a 2xx, since the refusals of a caller that the server does not know prove nothing", caller.who, known.Code, known.Body.String())
@@ -177,6 +180,7 @@ func (w *sightWalk) admitUnlisted() {
 	w.unseeing = sightCaller{who: sightUnseeingReader, agent: w.agentOf(sightUnseeingSession, apitest.SightOutsider, apitest.SightHidden),
 		nobodys: w.agentOf("session-of-outsider-3", apitest.SightOutsider, "ZNOPE"), refusedElsewhere: true}
 	w.token = sightCaller{who: sightTokenReader, bearer: testserver.PersonalTokenOwnedBy(w.t, w.tour.Database, apitest.SightControl, model.ScopePerson)}
+	w.admitDaemons()
 }
 
 func (w *sightWalk) some(callers ...sightCaller) []sightCaller {

@@ -1015,7 +1015,7 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
-        cases = ["TestAScheduledArchitecturePassEndsAndFreesItsLeaseWhileStandardErrorIsHeld"],
+        cases = ["TestTheArchitectureStartMarkAndItsReadEndWhileStandardErrorIsHeld"],
         rule = dict(
             name = "dispatch_scheduled_lease_test",
             size = "small",
@@ -1309,6 +1309,7 @@ go_test(
         "//packages/envoy/internal/dispatch/acpview",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/agentstream/agentstreamtest",
+        "//packages/envoy/internal/dispatch/agreements",
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",

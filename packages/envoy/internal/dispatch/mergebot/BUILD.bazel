@@ -107,6 +107,8 @@ go_test(
         "build_owned_test.go",
         "build_rig_test.go",
         "build_run_test.go",
+        "build_stall_fields_test.go",
+        "build_stall_test.go",
         "build_target_reports_test.go",
         "build_trust_test.go",
         "build_watch_test.go",
@@ -247,7 +249,7 @@ go_test(
     embed = [":mergebot"],
     env = {"MERGE_BOT_CHECK_TEST_RUNFILE": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)"},  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 2,  # keep
+    shards = 4,  # keep
     tools = [
         "git",
         "jq",

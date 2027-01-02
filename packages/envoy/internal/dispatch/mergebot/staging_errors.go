@@ -45,6 +45,24 @@ func stagingStallReason(s Staging, now time.Time) string {
 	return ""
 }
 
+func buildStallReason(s Staging, now time.Time) string {
+	if s.Tester != TesterBuild || s.SHA == "" || len(s.Pushes) == 0 {
+		return ""
+	}
+	push := s.Pushes[len(s.Pushes)-1]
+	if push.SentAt.IsZero() {
+		return ""
+	}
+	read := push.SentAt
+	if push.BuildReadAt.After(read) {
+		read = push.BuildReadAt
+	}
+	if now.Sub(read) < StagingStallAfter {
+		return ""
+	}
+	return "no bot read the staging's build within 30 minutes of its push's send or of its last read"
+}
+
 func (b *Bot) stagingWorkerError(ctx context.Context, s Staging, err error) (bool, error) {
 	var stale *conflicts.StaleStackError
 	if !errors.As(err, &stale) {

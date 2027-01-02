@@ -39,7 +39,8 @@ const (
 // HIDDEN; and their personal token. The member of HIDDEN and HIDDEN's agent get the planted words
 // as in the walk, so a row that shows nothing to anybody proves nothing here either. Every reader
 // is held as the walk holds its own: HIDDEN answers like a project that nobody holds, on each row
-// and in each write that touches it. Two things are let through: what testdata/limited_decided.tsv
+// and in each write that touches it. No project's daemon reads here, since each of them sees every
+// public project. Two things are let through: what testdata/limited_decided.tsv
 // and, for the kinds of sightLimitedKinds, testdata/sight_decided.tsv name; and the 403 at an address
 // in which an agent of HIDDEN is all that is hidden. No list of known leaks stands for this world.
 // A row that sets FullMembersOnly answers each of these readers 403 RESTRICTED_MEMBER, at SEEN too.
@@ -113,7 +114,7 @@ func (world sightWorld) tests() []func(*testing.T) {
 
 func (world sightWorld) readers() []string {
 	if world == sightWhilePrivate {
-		return []string{sightMember, sightHiddenAgentReader, sightOutsiderReader, sightRestrictedReader, sightAgentReader, sightNoListReader, sightTokenReader, sightSharedReader, sightUnseeingReader}
+		return []string{sightMember, sightHiddenAgentReader, sightOutsiderReader, sightRestrictedReader, sightAgentReader, sightNoListReader, sightTokenReader, sightSharedReader, sightUnseeingReader, sightDaemonReader, sightNobodysDaemonReader}
 	}
 	return []string{sightMember, sightHiddenAgentReader, sightLimitedReader, sightLimitedAgentReader, sightLimitedNoListReader, sightLimitedTokenReader, sightLimitedUnseeingReader}
 }
