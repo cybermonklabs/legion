@@ -6,6 +6,7 @@ go_library(
         "list.go",
         "node.go",
         "operations.go",
+        "schema_names.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchops/nodes",
     visibility = ["//packages/envoy:__subpackages__"],

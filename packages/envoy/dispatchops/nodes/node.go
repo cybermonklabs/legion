@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The kinds that POST /api/v2/nodes writes.
+// The kinds of a node whose object stands under the name of its kind alone.
 const (
 	KindConstraint = "constraint"
 	KindLens       = "lens"
