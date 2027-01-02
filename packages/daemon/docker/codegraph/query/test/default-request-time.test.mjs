@@ -1,9 +1,10 @@
 // Spec v45 R35's cutoff for the default branch is decided at the request: from the head sightings and the longest full
-// build as they stand when the request reads the head, and the request's start time. A build recorded, or time that
-// passes, while the request fetches the head and searches its ancestors changes nothing for that request; the next
-// request decides by the new state (review finding H09).
+// build as they stand when the request arrives, and the request's start time. A build recorded, or time that passes,
+// while the request is authorized, fetches the head and searches its ancestors changes nothing for that request; the
+// next request decides by the new state (review findings H09 and F01).
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import { after, before, test } from "node:test";
 import { ID, quickService, sharedGitHub, waitFor } from "./quick-service.mjs";
 
@@ -25,6 +26,46 @@ async function askDuringSearch(q, act) {
   fs.rmSync(q.gitGate.waiting);
   fs.rmSync(q.gitGate.go);
   return r;
+}
+
+// A proxy in front of the fake GitHub that, while armed, holds each request of the service's access check (its own
+// ls-refs call, user agent git/codegraph-query; git's own fetches pass) until released.
+async function accessGate(target) {
+  const gate = { armed: false, held: null };
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", async () => {
+      if (gate.armed && req.headers["user-agent"] === "git/codegraph-query")
+        await new Promise((resolve) => {
+          gate.held = resolve;
+        });
+      const up = http.request(
+        new URL(req.url, target),
+        { method: req.method, headers: req.headers },
+        (r) => {
+          res.writeHead(r.statusCode, r.headers);
+          r.pipe(res);
+        }
+      );
+      up.on("error", () => res.destroy());
+      up.end(Buffer.concat(chunks));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { gate, base: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
+}
+
+// Asks for the default branch and runs act while the request waits in its access check; the request's reply.
+async function askDuringAccess(q, proxy, act) {
+  proxy.gate.armed = true;
+  const pending = q.ask("");
+  await waitFor("the access check", () => proxy.gate.held !== null, 30_000);
+  proxy.gate.armed = false;
+  act();
+  proxy.gate.held();
+  proxy.gate.held = null;
+  return pending;
 }
 
 // c2 is the ready default head, then main moves to c3, which is not ready; the clock then moves on by advanceMs.
@@ -74,4 +115,33 @@ test("time that passes during the request does not expire an ancestor that was w
   // The next request starts 2,000 s after c2's last sight: outside the bound.
   const next = await q.ask("");
   assert.deepEqual([next.status, next.body.requestedCommit], [202, c3], JSON.stringify(next.body));
+});
+
+test("a longer build recorded during the access check does not let an ancestor outside the bound at the request answer", async (t) => {
+  const proxy = await accessGate(shared.gh.base);
+  t.after(proxy.close);
+  const q = await quickService({ shared, settings: { gitBase: proxy.base } });
+  t.after(q.stop);
+  const { c2, c3 } = q.up.commits;
+  q.setMain(c2);
+  q.install(c2, "tree-c2");
+  assert.equal((await q.ask("")).body.commit, c2, "c2 is seen as the default head");
+  q.setMain(c3);
+  // 1,900 s after c2's last sight: outside 2 x 900 s (the initial build time) when the request arrives.
+  q.clock.offset += 1_900_000;
+  const r = await askDuringAccess(q, proxy, () =>
+    q.service.store.noteBuild(ID, { commit: c3, ms: 2_000_000 })
+  );
+  assert.deepEqual(
+    [r.status, r.body.state, r.body.requestedCommit],
+    [202, "preparing", c3],
+    JSON.stringify(r.body)
+  );
+  // The control: the next request arrives after the longer build, so c2 is within 2 x 2,000 s for it.
+  const next = await q.ask("");
+  assert.deepEqual(
+    [next.status, next.body.commit, next.body.requestedCommit],
+    [200, c2, c3],
+    JSON.stringify(next.body)
+  );
 });
