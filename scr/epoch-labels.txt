@@ -1,0 +1,8 @@
+//packages/envoy-client:typecheck
+//packages/claude-envoy:typecheck
+//packages/pi-envoy:typecheck
+//packages/pi-legion:typecheck
+//packages/pi-shared:typecheck
+//packages/envoy-client:bun_test_native_role_orders
+//packages/envoy-client:bun_test_native_role_orders_later_starts
+//packages/envoy-client:bun_test_native_role_faults
