@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  An issue that gave its slot back while its worker waited for another issue, and whose worker a person had stopped meanwhile, gets a free slot back as soon as a retry starts that worker again. It waited until the next event of the project before, which could be long.
+time: 2027-01-02T14:27:39Z
+custom:
+  Issue: INFRA-10582

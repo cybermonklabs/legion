@@ -346,6 +346,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Where no other pass ran meanwhile, the owed pass stops at the first issue in the line that it has not read, gives nothing below it, and wakes a listing of that issue.
   So does the owed pass that reads every issue again because Dispatch asked for it, also where another pass ran meanwhile.
 
+- Each fact that changes the line owes a pass, because a controller tick gives no slot to an issue that no pass has read at Dispatch, and it asks for no read.
+  That includes a wait that ends only as the fact settles, after admission has looked at it (`endedWaits`).
+
 - Four kinds of event are held back until the daemon has read the order: `workflow.task.dependency_changed`, `plan.recorded`, `pull_request.finalized` and `issue.pull_request_attribution_changed`.
 
 - When reconciliation records a changed open status for an existing native workflow, the current Dispatch read advances its lifecycle revision only through a complete event range whose changes the read applies.
