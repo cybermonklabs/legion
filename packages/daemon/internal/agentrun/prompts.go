@@ -157,3 +157,23 @@ func refusedPrompt(request savedRequest) []acp.ContentBlock {
 		"Run `dispatch task start`. When you may start, correct what the answer names, or write the report anew, and report again. "+
 		"If you cannot, tell your architect why and end your turn.", request.answer.Status, request.answer.Body, request.path))}
 }
+
+const startPrompt = "A task of yours waits, and you have not started it. Run `dispatch task start` now, and do the task that it prints. " +
+	"If it says that no task is ready, or that the task was taken from you, end your turn."
+
+const openPrompt = "Your last turn ended and left a task of yours open. Then the program that runs you was started again."
+
+func silentPrompt(task journal.Launch, jobs []journal.Held) string {
+	text := fmt.Sprintf("Your turn ended, and your task `%s` of %s is still open: there is no report of it, and no wait that you declared is open.\n\n"+
+		"If work is left, go on with it. If it is done, or if you cannot do it, send your report with `dispatch report`. "+
+		"If you wait for something, say for what and until when with `dispatch declare-wait`. "+
+		"A wait ends when your next turn starts, so declare it again if you still wait.", task.Task, task.Issue)
+	if len(jobs) > 0 {
+		text += "\n\nThese background jobs of yours still run:\n"
+		for _, job := range jobs {
+			text += "\n- " + job.Name
+		}
+		text += "\n\nIf you wait for one of them, declare that too, as a wait for a job of your own, with a time at which you look at it again."
+	}
+	return text + "\n\nWhen you end this turn without a report or a wait, your architect hears of it."
+}

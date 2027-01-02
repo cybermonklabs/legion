@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -79,7 +80,7 @@ func TestNoRequestReadsOrTurnsTheSwitch(t *testing.T) {
 			t.Fatalf("a request works as %q (%v), want %s", role, err, want)
 		}
 		for _, statement := range statements {
-			if _, err := request.Exec(ctx, statement); !ReadSQLState(err).Is("42501") {
+			if _, err := request.Exec(ctx, statement); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 				t.Errorf("%s in a request that works as %s: %v, want SQLSTATE 42501", statement, role, err)
 			}
 		}

@@ -243,7 +243,7 @@ func TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles(t *testing.T) {
 		t.Helper()
 		posts++
 		return apitest.KeyedSessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results",
-			apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester", "actor": map[string]any{"kind": "session", "id": "ses-tester"}}),
+			apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"actor": map[string]any{"kind": "session", "id": "ses-tester"}}),
 			fmt.Sprintf("absent-job-%d", posts))
 	}
 	requireRefusedWithoutWriting := func(when string) {
@@ -335,7 +335,7 @@ func TestDurableCIAtAMergedHeadSurvivesListenerExpiry(t *testing.T) {
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		apitest.CiCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
 	rig.Webhook(repo, apitest.HeadCommit, "lint", 21, "completed", "success", apitest.CiRunCompletedAt)
-	response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
+	response := testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody(block, "pass", apitest.HeadCommit, nil))
 	if response.Code != http.StatusCreated {
 		t.Fatalf("record against proved absence: %d %s", response.Code, response.Body.String())
 	}
@@ -397,7 +397,7 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 		r := newGateRig(t, apitest.CiCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
 		testserver.HoldRole(t, r.handler, r.issue, "tester", "ses-tester")
 		r.github.record.Webhook(repo, apitest.HeadCommit, "lint", 21, "completed", "success", apitest.CiRunCompletedAt)
-		if response := testserver.RecordResult(t, r.handler, r.issue, apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
+		if response := testserver.RecordResultAsRole(t, r.handler, r.issue, "tester", apitest.ResultBody(block, "pass", apitest.HeadCommit, nil)); response.Code != http.StatusCreated {
 			t.Fatalf("record fallback: %d %s", response.Code, response.Body.String())
 		}
 		got, err := r.gate.ResultsAt(t.Context(), r.issue, apitest.HeadCommit, r.repo, r.base, 70)
@@ -437,7 +437,7 @@ func TestGateFallbackKeepsGapsDistinctFromReadErrors(t *testing.T) {
 		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 			apitest.CiCheckBlock(block, `negative_control="Make the fixture fail." ci_check="`+job+`"`))
 		testserver.HoldRole(t, handler, issue.Key, "tester", "ses-tester")
-		if response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"})); response.Code != http.StatusCreated {
+		if response := testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody(block, "pass", apitest.HeadCommit, nil)); response.Code != http.StatusCreated {
 			t.Fatalf("record fallback: %d %s", response.Code, response.Body.String())
 		}
 		gate := apidelivery.NewGateReader((*api.ServerDepsForTest(served)), nil)
@@ -534,11 +534,11 @@ func TestConfiguredAppSkippedFallbackAndLoadedMarkerCost(t *testing.T) {
 			}
 			for _, block := range []string{"direct", "aliased"} {
 				preview := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results/dry-run",
-					apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"}), "alice")
+					apitest.ResultBody(block, "pass", apitest.HeadCommit, nil), "alice")
 				if preview.Code != http.StatusOK {
 					t.Fatalf("%s preview refused configured-App skip: %d %s", block, preview.Code, preview.Body.String())
 				}
-				response := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody(block, "pass", apitest.HeadCommit, map[string]any{"role": "tester"}))
+				response := testserver.RecordResultAsRole(t, handler, issue.Key, "tester", apitest.ResultBody(block, "pass", apitest.HeadCommit, nil))
 				if response.Code != http.StatusCreated {
 					t.Fatalf("%s write refused configured-App skip: %d %s", block, response.Code, response.Body.String())
 				}

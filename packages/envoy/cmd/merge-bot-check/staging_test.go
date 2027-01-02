@@ -9,9 +9,33 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
+
+func fixtureActions(t *testing.T) *stagingConfig {
+	t.Helper()
+	actions := readFixture[stagingConfig](t, "staging", "actions")
+	return &actions
+}
+
+func writeAuditActions(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "actions.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// The merge bot the recorded fixtures were taken with. A live run of those fixtures names it in
+// its flags; their replays take it from the record.
+var stagingBot = runActor{Login: "legion-implementer[bot]", ID: 343353655}
+
+func legionBotFlags() []string {
+	return []string{"--bot-login", stagingBot.Login, "--bot-user-id", strconv.FormatInt(stagingBot.ID, 10)}
+}
 
 func stagingPackageJobs(ci job, head string) []job {
 	ci.HeadSHA = head
@@ -77,11 +101,12 @@ func TestStagingPackageJobsInRunAndWindow(t *testing.T) {
 			entry.JobsTotal = new(len(entry.Jobs))
 			cache := *entry.BazelBEP
 			record := stagingRecord{
-				Run: entry.Run, ExpectedSHA: windowSHA, LatestAttempt: 1,
+				Run: entry.Run, ExpectedSHA: windowSHA, LatestAttempt: 1, Bot: &stagingBot,
 				Caches: map[string]stagingCache{"bazel-bep": cache, "bazel-bep-test-1": cache},
 				Jobs:   entry.Jobs,
 			}
-			for path, out := range map[string]result{"run": checkStaging(&record, options{}), "window": checkStagingWindow(&window)} {
+			o := options{actions: fixtureActions(t)}
+			for path, out := range map[string]result{"run": checkStaging(&record, o), "window": checkStagingWindow(&window, o)} {
 				if passed := len(out.failures)+len(out.unknown) == 0; passed != (tc.edit == nil) {
 					t.Errorf("%s: passed=%v, failures=%q, unknown=%q", path, passed, out.failures, out.unknown)
 				}
@@ -155,7 +180,7 @@ func TestStagingPackageJobArtifactsAndReplay(t *testing.T) {
 			defer server.Close()
 			path := filepath.Join(t.TempDir(), "staging.json")
 			for _, args := range [][]string{
-				{"staging", "--repo", fixture.Repo, "--run", "101", "--sha", fixture.ExpectedSHA, "--shared-cache", "required", "--github-api", server.URL, "--record", path},
+				append([]string{"staging", "--actions-config", "testdata/staging/actions.json", "--repo", fixture.Repo, "--run", "101", "--sha", fixture.ExpectedSHA, "--shared-cache", "required", "--github-api", server.URL, "--record", path}, legionBotFlags()...),
 				{"staging", "--from-file", path},
 			} {
 				var output bytes.Buffer
@@ -220,6 +245,22 @@ func TestStagingNamedFixtures(t *testing.T) {
 	}
 }
 
+func TestStagingRejectsExtraJobsWhenOnlyTheSingleJobIsConfigured(t *testing.T) {
+	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	for i := range r.Jobs {
+		if r.Jobs[i].Name == r.Actions.VerdictJob {
+			r.Jobs[i].Name = r.Actions.SingleJob
+		}
+	}
+	r.Actions.VerdictJob, r.Actions.SkippedJobs = "", nil
+
+	out := checkStaging(&r, options{})
+	want := "run 101 must contain only the configured job ci"
+	if !slices.Equal(out.failures, []string{want}) || len(out.unknown) != 0 {
+		t.Fatalf("failures %q, unknown %q; want %q and no unknowns", out.failures, out.unknown, want)
+	}
+}
+
 func TestStagingDistinguishesThePushRunFromPullRequestCI(t *testing.T) {
 	t.Parallel()
 	r := readFixture[stagingRecord](t, "staging", "synthetic-pass")
@@ -247,7 +288,7 @@ func TestStagingDistinguishesThePushRunFromPullRequestCI(t *testing.T) {
 
 func TestStagingJudgesARecordedPushRunOfCIYAMLByItsConclusionsAlone(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"staging", "--from-file", filepath.Join("testdata", "staging", "push-recorded-jobs.json")}, &stdout, &stderr)
+	code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", filepath.Join("testdata", "staging", "push-recorded-jobs.json")}, &stdout, &stderr)
 	want := []string{
 		"FAIL: run 49673787694 completed with failure, not success",
 		"FAIL: run 49673787694 actor is sjawhar-agent[bot] (329211056), not legion-implementer[bot] (343353655)",
@@ -300,7 +341,7 @@ func TestStagingCollectsTheActor(t *testing.T) {
 	defer server.Close()
 	var collected stagingRecord
 	c := &apiClient{http: server.Client(), github: server.URL}
-	if err := collectStaging(t.Context(), c, options{repo: "acme/widgets", run: 101, sha: fixture.ExpectedSHA}, &collected); err != nil {
+	if err := collectStaging(t.Context(), c, options{repo: "acme/widgets", run: 101, sha: fixture.ExpectedSHA, actions: fixtureActions(t)}, &collected); err != nil {
 		t.Fatal(err)
 	}
 	if collected.LatestAttempt != 2 {
@@ -335,7 +376,8 @@ func TestStagingReRunByAnotherActorIsRefused(t *testing.T) {
 	server := stagingRunStandIn(t, fixture, stagingRunJSON(t, 1, standInBot, standInBot), stagingRunJSON(t, 2, standInBot, standInPerson))
 	defer server.Close()
 	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+	args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}
+	code := run(t.Context(), append(args, legionBotFlags()...), &stdout, &stderr)
 	want := "UNKNOWN: run 101's latest attempt is 2, so its bazel-bep- artifacts may be a later attempt's"
 	if code != 3 || strings.Contains(stdout.String(), "PASS") || strings.TrimSpace(stderr.String()) != want {
 		t.Fatalf("exit=%d stdout=%q stderr=%q, want exit 3 and exactly %q", code, &stdout, &stderr, want)
@@ -479,7 +521,7 @@ func TestStagingJudgesCacheUseByTheSharedCacheSetting(t *testing.T) {
 					t.Fatal(err)
 				}
 				var stdout, stderr bytes.Buffer
-				code := run(t.Context(), []string{"staging", "--from-file", path}, &stdout, &stderr)
+				code := run(t.Context(), []string{"staging", "--from-file", path, "--actions-config", "testdata/staging/actions.json"}, &stdout, &stderr)
 				if text := stdout.String() + stderr.String(); code != tc.code || !strings.Contains(text, tc.fault) {
 					t.Fatalf("exit=%d output=%q, want exit %d with %q", code, text, tc.code, tc.fault)
 				}
@@ -509,4 +551,139 @@ func TestStagingSharedCacheArgument(t *testing.T) {
 			}
 		})
 	}
+}
+
+func recordedJSON(t *testing.T, path string) map[string]any {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// recordWithout writes the record again without the given top-level keys, as a record taken
+// before the checker recorded them.
+func recordWithout(t *testing.T, path string, keys ...string) string {
+	t.Helper()
+	m := recordedJSON(t, path)
+	for _, key := range keys {
+		delete(m, key)
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	older := filepath.Join(t.TempDir(), "older.json")
+	if err := os.WriteFile(older, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return older
+}
+
+// A second operator's merge bot. Every expected identity here comes from this test's own flags,
+// so the check cannot pass by naming a bot the code declares.
+func TestStagingJudgesTheActorAgainstTheConfiguredBot(t *testing.T) {
+	const botLogin, botUserID = "widget-delivery[bot]", "90102"
+	const otherLogin, otherUserID = "acme-release[bot]", "90103"
+	fixture := readFixture[stagingRecord](t, "staging", "synthetic-pass")
+	deliverer := runActor{Login: botLogin, ID: 90102}
+	fixture.Run.Actor, fixture.Run.TriggeringActor = &deliverer, &deliverer
+	server := httptest.NewServer(stagingLiveHandler(t, fixture))
+	defer server.Close()
+	live := func(t *testing.T, extra ...string) (int, string) {
+		t.Helper()
+		args := []string{"staging", "--actions-config", "testdata/staging/actions.json", "--shared-cache", "required", "--repo", "acme/widgets",
+			"--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), append(args, extra...), &stdout, &stderr)
+		return code, stdout.String() + stderr.String()
+	}
+	replay := func(t *testing.T, path string, extra ...string) (int, string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := run(t.Context(), append([]string{"staging", "--from-file", path}, extra...), &stdout, &stderr)
+		return code, stdout.String() + stderr.String()
+	}
+	record := filepath.Join(t.TempDir(), "staging.json")
+	t.Run("live-records-the-configured-bot", func(t *testing.T) {
+		code, text := live(t, "--bot-login", botLogin, "--bot-user-id", botUserID, "--record", record)
+		if code != 0 || !strings.Contains(text, "PASS") {
+			t.Fatalf("exit %d: %s; want the push of %s (%s) to pass", code, text, botLogin, botUserID)
+		}
+		got, err := json.Marshal(recordedJSON(t, record)["bot"])
+		want := `{"id":` + botUserID + `,"login":"` + botLogin + `"}` // the record read back as a map, its keys sorted
+		if err != nil || string(got) != want {
+			t.Fatalf("the record's bot is %s (%v); want %s, the identity its flags named", got, err, want)
+		}
+	})
+	t.Run("live-without-the-bot", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, want string
+			extra      []string
+		}{
+			{name: "neither flag", want: "--bot-login"},
+			{name: "login alone", want: "--bot-user-id", extra: []string{"--bot-login", botLogin}},
+			{name: "user id alone", want: "--bot-login", extra: []string{"--bot-user-id", botUserID}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if code, text := live(t, tc.extra...); code != 2 || !strings.Contains(text, tc.want) {
+					t.Fatalf("exit %d: %s; want exit 2 naming %s", code, text, tc.want)
+				}
+			})
+		}
+	})
+	t.Run("live-run-of-another-identity-fails", func(t *testing.T) {
+		code, text := live(t, "--bot-login", otherLogin, "--bot-user-id", otherUserID)
+		want := "FAIL: run 101 actor is " + botLogin + " (90102), not " + otherLogin + " (" + otherUserID + ")"
+		if code != 1 || !strings.Contains(text, want) {
+			t.Fatalf("exit %d: %s; want exit 1 and %q", code, text, want)
+		}
+	})
+	t.Run("replay-takes-the-recorded-bot", func(t *testing.T) {
+		if code, text := replay(t, record); code != 0 || !strings.Contains(text, "PASS") {
+			t.Fatalf("exit %d: %s; want the recorded %s to pass with no flag", code, text, botLogin)
+		}
+	})
+	t.Run("replay-flag-differs-from-the-record", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, want string
+			extra      []string
+		}{
+			{name: "other login", want: "--bot-login", extra: []string{"--bot-login", otherLogin}},
+			{name: "other user id", want: "--bot-user-id", extra: []string{"--bot-user-id", otherUserID}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				code, text := replay(t, record, tc.extra...)
+				if code != 3 || !strings.Contains(text, tc.want) || strings.Contains(text, "PASS") {
+					t.Fatalf("exit %d: %s; want exit 3 naming %s", code, text, tc.want)
+				}
+			})
+		}
+	})
+	t.Run("record-without-the-bot", func(t *testing.T) {
+		older := recordWithout(t, record, "bot")
+		t.Run("takes the flags", func(t *testing.T) {
+			if code, text := replay(t, older, "--bot-login", botLogin, "--bot-user-id", botUserID); code != 0 || !strings.Contains(text, "PASS") {
+				t.Fatalf("exit %d: %s; want the flags to judge the record", code, text)
+			}
+		})
+		t.Run("the flags judge it", func(t *testing.T) {
+			code, text := replay(t, older, "--bot-login", otherLogin, "--bot-user-id", otherUserID)
+			want := "FAIL: run 101 actor is " + botLogin + " (90102), not " + otherLogin + " (" + otherUserID + ")"
+			if code != 1 || !strings.Contains(text, want) {
+				t.Fatalf("exit %d: %s; want exit 1 and %q", code, text, want)
+			}
+		})
+		t.Run("with no flag it is unknown", func(t *testing.T) {
+			code, text := replay(t, older)
+			if code != 3 || !strings.Contains(text, "--bot-login") || strings.Contains(text, "PASS") {
+				t.Fatalf("exit %d: %s; want exit 3 naming --bot-login", code, text)
+			}
+		})
+	})
 }

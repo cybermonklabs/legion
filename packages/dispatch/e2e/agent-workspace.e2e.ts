@@ -2032,9 +2032,10 @@ test("the list of slash commands an agent's box holds open lies under the Open a
   await expect(list.getByRole("option").first()).toBeVisible();
   await page.getByRole("button", { name: "Open agents", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "Open agents", exact: true })).toBeVisible();
-  await expect(list).toBeVisible();
+  const behind = page.getByRole("listbox", { includeHidden: true, name: "Slash commands" });
+  await expect(behind).toBeVisible();
   const over = await settledValue("which slash commands stand over the sheet or its backdrop", () =>
-    list.evaluate((element) => {
+    behind.evaluate((element) => {
       const options = [...element.querySelectorAll('[role="option"]')];
       const reached = options.filter((option) => {
         const { left, right, top, bottom } = option.getBoundingClientRect();

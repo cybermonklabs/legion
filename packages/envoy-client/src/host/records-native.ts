@@ -1,3 +1,4 @@
+import { normalizeSubscriptionTopic } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import type { HostRecord, OwedPayload, RecordView } from "./records";
@@ -261,6 +262,16 @@ export function createNativeProjection(): NativeProjection {
         case "owed":
           applyFacts(record.payload, true);
           break;
+        case "follow-change": {
+          const { payload } = record;
+          if (payload.operation === "replace") break;
+          const ended = new Set(payload.removed.unfollowed?.map(normalizeSubscriptionTopic));
+          for (const topic of payload.added.topics ?? [])
+            ended.delete(normalizeSubscriptionTopic(topic));
+          for (const { id, topic } of changes.values())
+            if (ended.has(normalizeSubscriptionTopic(topic))) changes.delete(id);
+          break;
+        }
         case "notice-shown":
           noticeIds.add(record.payload.noticeId);
           notices.delete(record.payload.noticeId);

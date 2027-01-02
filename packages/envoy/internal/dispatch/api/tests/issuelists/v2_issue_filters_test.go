@@ -234,6 +234,37 @@ func oracleCompareRank(a, b apitest.StoredIssueMeta) int {
 	return strings.Compare(a.Key, b.Key)
 }
 
+func oracleCompareClosed(a, b apitest.StoredIssueMeta) int {
+	if a.ClosedAt == nil || b.ClosedAt == nil {
+		return cmp.Or(openLast(a, b), strings.Compare(a.Key, b.Key))
+	}
+	return cmp.Or(a.ClosedAt.Compare(*b.ClosedAt), strings.Compare(a.Key, b.Key))
+}
+
+func openLast(a, b apitest.StoredIssueMeta) int {
+	switch {
+	case (a.ClosedAt == nil) == (b.ClosedAt == nil):
+		return 0
+	case a.ClosedAt == nil:
+		return 1
+	}
+	return -1
+}
+
+type oracleOrder struct {
+	order   apiissues.V2OrderForTest
+	sort    string
+	compare func(a, b apitest.StoredIssueMeta) int
+}
+
+var oracleReorders = []oracleOrder{
+	{apiissues.V2OrderStatusReversedForTest, "-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
+	{apiissues.V2OrderRankForTest, "rank", oracleCompareRank},
+	{apiissues.V2OrderRankReversedForTest, "-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
+	{apiissues.V2OrderClosedForTest, "closed_at", oracleCompareClosed},
+	{apiissues.V2OrderClosedReversedForTest, "-closed_at", func(a, b apitest.StoredIssueMeta) int { return cmp.Or(openLast(a, b), oracleCompareClosed(b, a)) }},
+}
+
 func oracleHasLabel(labels []string, want string) bool {
 	for _, l := range labels {
 		if strings.EqualFold(l, want) {
@@ -2092,19 +2123,11 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			continue
 		}
 		board := strings.Contains(row.name, "_index_board_")
-		for _, o := range []struct {
-			order   apiissues.V2OrderForTest
-			query   string
-			compare func(a, b apitest.StoredIssueMeta) int
-		}{
-			{apiissues.V2OrderStatusReversedForTest, "sort=-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
-			{apiissues.V2OrderRankForTest, "sort=rank", oracleCompareRank},
-			{apiissues.V2OrderRankReversedForTest, "sort=-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
-		} {
+		for _, o := range oracleReorders {
 			if board && apiissues.V2OrderRankForTest2(o.order) {
 				continue
 			}
-			target := apitest.WithQuery(row.target, o.query)
+			target := apitest.WithQuery(row.target, "sort="+o.sort)
 			expected := func(c accessCred) []apitest.StoredIssueMeta {
 				ordered := slices.Clone(row.expected(c))
 				slices.SortStableFunc(ordered, o.compare)
@@ -2269,17 +2292,9 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 		if strings.HasPrefix(row.name, "plain_project_") {
 			reader = bothReaders
 		}
-		for _, o := range []struct {
-			order   apiissues.V2OrderForTest
-			query   string
-			compare func(a, b apitest.StoredIssueMeta) int
-		}{
-			{apiissues.V2OrderStatusReversedForTest, "sort=-status", func(a, b apitest.StoredIssueMeta) int { return oracleCompareIssues(b, a) }},
-			{apiissues.V2OrderRankForTest, "sort=rank", oracleCompareRank},
-			{apiissues.V2OrderRankReversedForTest, "sort=-rank", func(a, b apitest.StoredIssueMeta) int { return oracleCompareRank(b, a) }},
-		} {
+		for _, o := range oracleReorders {
 			inventory = append(inventory, textRow{
-				name: row.name + apiissues.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, o.query), pinned: row.pinned, keysAlone: true, stored: row.stored, drops: row.drops, reader: reader,
+				name: row.name + apiissues.V2OrderNameForTest(o.order), target: apitest.WithQuery(row.target, "sort="+o.sort), pinned: row.pinned, keysAlone: true, stored: row.stored, drops: row.drops, reader: reader,
 				expected: func(c accessCred) []apitest.StoredIssueMeta {
 					ordered := slices.Clone(row.expected(c))
 					slices.SortStableFunc(ordered, o.compare)

@@ -92,7 +92,7 @@ func Locked(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (St
 	var read storedRead
 	b := &pgx.Batch{}
 	b.Queue(storedStatement(ctx), id).QueryRow(read.scan)
-	keep, err := u.queueReads(b, id)
+	keep, err := u.queueReads(ctx, b, id)
 	if err != nil {
 		return Stored{}, err
 	}

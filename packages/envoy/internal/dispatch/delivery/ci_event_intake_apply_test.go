@@ -411,7 +411,7 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 	var conflicting atomic.Bool
 	conflicting.Store(true)
 	var mu sync.Mutex
-	var offsets []int64
+	var offsets []time.Duration
 	var r *ciRig
 	calls := &recordingCI{}
 	r = newCIRig(t, writingRegistry(calls, func(ctx context.Context, tx pgx.Tx, msg cievents.Message) error {
@@ -419,7 +419,7 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 			return nil
 		}
 		mu.Lock()
-		offsets = append(offsets, r.tuning.offset.Load())
+		offsets = append(offsets, clockOffset(r.tuning))
 		mu.Unlock()
 		_, err := storetest.ConnOf(tx).Exec(ctx, `do $$ begin raise exception 'the injected 40P01' using errcode = 'deadlock_detected'; end $$`)
 		return err
@@ -430,7 +430,7 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 		defer mu.Unlock()
 		n := 0
 		for _, at := range offsets {
-			if at == int64(offset) {
+			if at == offset {
 				n++
 			}
 		}
@@ -447,7 +447,7 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 		{"at the stream's own time, past its fifth delivery", 0, 7},
 		{"at 59 minutes", parkAge - time.Minute, 3},
 	} {
-		r.tuning.offset.Store(int64(step.offset))
+		setClockOffset(t, r.tuning, step.offset)
 		testwait.Until(t, fmt.Sprintf("%d failed applies of message 7 %s", step.applies, step.name), func() (int, bool) {
 			if _, ok := r.parked(epoch, 7); ok {
 				return 0, true
@@ -465,7 +465,7 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 			t.Fatalf("%s, the broker holds no message 7 (%v), want it unacknowledged", step.name, err)
 		}
 	}
-	r.tuning.offset.Store(int64(parkAge))
+	setClockOffset(t, r.tuning, parkAge)
 	testwait.Until(t, "message 7 to be parked, or handed back three times, an hour after the stream stored it", func() (int, bool) {
 		if _, ok := r.parked(epoch, 7); ok {
 			return 0, true
@@ -494,7 +494,7 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 	conflicting.Store(false)
 	// A replay that failed while the conflict lasted tries again no sooner than its pause.
 	r.awaitFetches(1)
-	r.tuning.offset.Add(int64(ciReplayRetryPause))
+	setClockOffset(t, r.tuning, parkAge+ciReplayRetryPause)
 	testwait.Until(t, "the replayer to apply message 7's lock_conflict row", func() (ciParked, bool) {
 		row, ok := r.parked(epoch, 7)
 		return row, !ok

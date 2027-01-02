@@ -209,3 +209,16 @@ func HandledElsewhere(record MailboxNumbers, seq uint64, own, daemon bool) strin
 	}
 	return "no"
 }
+
+// NoteFormerHandled notes in the record of a session that wakes how far its former reader has come in the log: handled is
+// the highest number that this reader has handled, or has confirmed in its own mailbox. An event of a topic has the same
+// number in the mailbox of each session that gets it. So the reader may have handled the woken session's copy of one up to
+// there, but it can also have such an event open, or never have got it. A number that the session's own place has reached
+// is not noted, and a lower one does not replace a higher one of the same log.
+func NoteFormerHandled(record MailboxNumbers, handled LogPosition) MailboxNumbers {
+	own := LogPosition{LogID: record.Place.LogID, LogSeq: record.Place.LogSeq}
+	if handled.LogSeq != 0 && !handled.NotAbove(own) && !handled.NotAbove(record.FormerHandled) {
+		record.FormerHandled = handled
+	}
+	return record
+}

@@ -83,7 +83,6 @@
 ["TestANameThatOnlyStartsWithAJobsNameIsNoLegOfIt"]	300
 ["TestANameThatReadsAsTwoCheckRunsSaysNoJob"]	300
 ["TestANamedCommitOnlyALinkedMergedPullRequestHeadsIsReadThere"]	300
-["TestANamedRoleThatTheSessionDoesNotHoldIsNotTaken"]	300
 ["TestAParentHeadsSettleReadsItsRowByItsOwnKey"]	300
 ["TestAParentReadThroughTheIssuesOwnRepositoryNamesItsOwnCommits"]	300
 ["TestAParentsResultsStandAtItsHeadThoughAChildRecordedOnTheSameCheck"]	300

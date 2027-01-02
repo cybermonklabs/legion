@@ -766,7 +766,7 @@ func TestReadPriorityRank(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
 	for _, priority := range []string{"first", "second"} {
-		created(t, send(t, s.handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
+		created(t, send(t, s.handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
 	}
 	issue := func(title string, fields map[string]any) string {
 		fields["project"], fields["title"] = "CORE", title
@@ -812,7 +812,7 @@ func TestReadPriorityRankOfAViewer(t *testing.T) {
 	s := seedInbox(t)
 	created(t, send(t, s.handler, http.MethodPost, "/api/v1/projects", map[string]any{"key": "SECRET", "name": "Secret"}, alice))
 	for _, priority := range []string{"first", "second"} {
-		created(t, send(t, s.handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
+		created(t, send(t, s.handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority, "title": "The " + priority}, alice))
 	}
 	issue := func(project, parent string, advances ...string) string {
 		fields := map[string]any{"project": project, "title": "Ranked", "force": true}

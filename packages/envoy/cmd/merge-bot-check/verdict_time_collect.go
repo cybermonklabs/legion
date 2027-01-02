@@ -16,7 +16,7 @@ import (
 )
 
 func collectVerdictTime(ctx context.Context, c *apiClient, o options, r *verdictTimeRecord) error {
-	r.Repo, r.Day = o.repo, o.day
+	r.Repo, r.Day, r.verdictTimeTarget = o.repo, o.day, o.verdictTime
 	r.CollectionStartedAt = c.clock.Now().UTC()
 	day, _ := time.Parse(time.DateOnly, o.day)
 	manifest, digest, err := readVerdictSourceManifest(o.sourceManifest, r.Repo, r.Day)
@@ -66,13 +66,6 @@ func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRe
 		r.LabelWrites = orEmpty(writes)
 	case errors.As(err, &status) && status.status == http.StatusNotFound:
 		r.LabelsAbsent = true
-		var pull struct {
-			State    string     `json:"state"`
-			MergedAt *time.Time `json:"merged_at"`
-		}
-		if err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", labelWriterRepo, labelWriterPull), &pull); r.readOK(err) {
-			r.LabelWriter = &labelWriter{PullRequest: labelWriterPull, State: pull.State, MergedAt: pull.MergedAt}
-		}
 	default:
 		r.readOK(err)
 	}
@@ -244,7 +237,7 @@ func (c *apiClient) collectVerdictPull(ctx context.Context, r *verdictTimeRecord
 			break
 		}
 		for _, run := range runs {
-			if within(run.CompletedAt, day, end) && r.requiredAt(run.CompletedAt).holds(run) {
+			if within(run.CompletedAt, day, end) && r.verdictFact(run) {
 				p.CheckRuns = append(p.CheckRuns, run)
 			}
 		}

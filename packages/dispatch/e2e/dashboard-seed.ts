@@ -637,7 +637,6 @@ export async function seedDashboard(
         failed: check.verdict === "fail" ? 1 : 0,
         negative_control: "Drew no Dashboard and the row failed.",
         observed: check.verdict === "fail" ? "1 failed" : "1 passed",
-        role: "tester",
         run: RUN,
         surface: "browser",
         verdict: check.verdict,

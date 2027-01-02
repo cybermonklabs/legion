@@ -10,8 +10,6 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
 	batchv1 "k8s.io/api/batch/v1"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/envoy/infra/accountgate"
 	"github.com/sjawhar/envoy/infra/internal/accountgatetest"
@@ -37,17 +35,12 @@ func accountGateStores(hash property.Value) property.Value {
 }
 
 func accountGateStoresOf(image, hash property.Value) property.Value {
-	return object(map[string]property.Value{"namespace": property.New("example"), "name": property.New("example"), "image": image, "hash": hash})
+	job := accountgatetest.StoresJob("")
+	return object(map[string]property.Value{"namespace": property.New(job.Namespace), "name": property.New(job.Name), "image": image, "hash": hash})
 }
 
 func accountGateStoresWithoutImage(hash property.Value) property.Value {
-	return object(map[string]property.Value{"namespace": property.New("example"), "name": property.New("example"), "hash": hash})
-}
-
-func makeStores(hub *accountgatetest.Hub, hash string) {
-	done := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "example", Namespace: "example"}, Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}}}
-	done.Spec.Template.Annotations = map[string]string{accountgate.StoresHashAnnotation: hash}
-	hub.Put(done)
+	return property.New(accountGateStores(hash).AsMap().Delete("image"))
 }
 
 func accountGateInputs(kubeconfig, accounts, file string) property.Map {
@@ -124,7 +117,7 @@ func TestAccountGateCompareAsksInAnUpdateAndNeverInAPreview(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, hub.Jobs())
 
-	makeStores(hub, "first")
+	hub.MakeStores(accountgatetest.StoresJob("first"), batchv1.JobComplete)
 	for _, row := range []struct {
 		hash string
 		jobs int
@@ -169,7 +162,7 @@ func TestAccountGateReadersAreLookedForAfterAStateWithoutTheImage(t *testing.T) 
 	t.Parallel()
 	hub, server := accountgatetest.Start(t), censusServer(t)
 	text := hub.File(accountgatetest.Accounts)
-	makeStores(hub, "example")
+	hub.MakeStores(accountgatetest.StoresJob("example"), batchv1.JobComplete)
 	inputs := accountGateInputs(hub.Kubeconfig, hub.Digest(text), hub.FileConfigMap(text)).Set("storesJob", accountGateStores(property.New("example")))
 	created, err := server.Create(p.CreateRequest{Urn: accountGateURN, Properties: inputs})
 	require.NoError(t, err)
@@ -190,8 +183,8 @@ func TestAccountGateReadersAreLookedForAfterAStateWithoutTheImage(t *testing.T) 
 	require.Equal(t, inputs.Get("storesJob"), updated.Properties.Get("storesJob"))
 }
 
-// A preview in which the hub's file or the hash of the stores' Job is not known yet passes the check, and an input of another form does
-// not. The schema keeps the kubeconfig secret.
+// A value that a preview does not know yet passes the check. An input of another form does not, and neither does
+// a part that is wrong or missing beside one that is not known yet. The schema keeps the kubeconfig secret.
 func TestAccountGateCompareChecksItsInputs(t *testing.T) {
 	t.Parallel()
 	kube, server := accountgatetest.NewKube(t), censusServer(t)
@@ -212,7 +205,7 @@ func TestAccountGateCompareChecksItsInputs(t *testing.T) {
 		{"storesJob", accountGateStores(property.New("")), true},
 		{"storesJob", accountGateStoresOf(property.New("example.invalid/envoy:example"), property.New("example")), true},
 		{"storesJob", accountGateStoresOf(property.New(property.Computed), property.New("example")), false},
-		{"storesJob", accountGateStoresOf(property.New(""), property.New(property.Computed)), true},
+		{"storesJob", accountGateStoresOf(property.New(property.Computed), property.New("")), true},
 		{"storesJob", accountGateStoresWithoutImage(property.New("example")), true},
 		{"storesJob", accountGateStoresWithoutImage(property.New(property.Computed)), true},
 		{"compareJob", accountGateCompareJob(property.New(property.Computed), property.New("example")), false},

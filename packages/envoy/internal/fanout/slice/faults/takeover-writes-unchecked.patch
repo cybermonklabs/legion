@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/sign.go b/packages/envoy/internal/fanout/slice/sign.go
+--- a/packages/envoy/internal/fanout/slice/sign.go
++++ b/packages/envoy/internal/fanout/slice/sign.go
+@@ -488,7 +488,7 @@
+ 		case stands:
+ 			sign, err = s.lookAtCopies(ctx, cfg.Slice, d, judge)
+ 		default:
+-			if sign, err = s.lookAtStart(ctx, cfg, d, judge); err == nil && sign == nil {
++			if sign, err = s.lookAtStart(ctx, cfg, d, judge); sign == nil {
+ 				return nil
+ 			}
+ 		}
