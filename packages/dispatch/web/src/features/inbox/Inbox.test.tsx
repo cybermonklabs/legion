@@ -3229,19 +3229,19 @@ test.each([
     const rows = [issueAsk()];
     const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
     const getAsk = mockAskReads([...rows, issueAsk({ id: "ask-done" })]);
-    const listReplies = api.listMyReplies.bind(api);
-    const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (page) => {
-      if (page.state !== "dismissed") return listReplies(page);
-      if (dismissed === "refused") throw new ApiError(500, { code: "TEST_REFUSED" });
-      if (dismissed === "out") return new Promise<never>(() => {});
-      return {
-        as_of: "2026-10-12T00:00:00Z",
-        limit: 50,
-        offset: 0,
-        rows: [replyRow("d1"), replyRow("d2")],
-        total: 2,
-      };
-    });
+    const listMyReplies = spyOn(api, "listMyThreadsV2").mockImplementation(
+      threadingV2(async () => {
+        if (dismissed === "refused") throw new ApiError(500, { code: "TEST_REFUSED" });
+        if (dismissed === "out") return new Promise<never>(() => {});
+        return {
+          as_of: "2026-10-12T00:00:00Z",
+          limit: 50,
+          offset: 0,
+          rows: [replyRow("d1"), replyRow("d2")],
+          total: 2,
+        };
+      })
+    );
     const listMyAnswers = spyOn(api, "listMyAnswersV2").mockImplementation(
       answeringV2(async () => {
         if (answers === "refused") throw new ApiError(500, { code: "TEST_REFUSED" });
@@ -3588,21 +3588,24 @@ test("Done's Project list, while a page of dismissed threads is out, says more r
   const listMyAnswers = spyOn(api, "listMyAnswersV2").mockResolvedValue(
     answersV2Of(answersPage([]))
   );
-  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation((input) => {
-    if (input?.state !== "dismissed") return Promise.resolve(threadsAnswer([]));
-    if (input.cursor === "next") return nextPage.promise;
-    return Promise.resolve({
-      ...threadsAnswer([replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" })]),
-      next_cursor: "next",
-    });
-  });
+  const replies = spyOn(api, "listMyReplies").mockResolvedValue(threadsAnswer([]));
+  const listMyReplies = spyOn(api, "listMyThreadsV2").mockImplementation(
+    threadingV2((input) =>
+      input?.before === undefined
+        ? {
+            ...threadsAnswer([replyRow("c1", { dismissed_at: "2026-10-12T01:00:00Z" })]),
+            limit: 1,
+          }
+        : nextPage.promise
+    )
+  );
   const { unmount } = renderInbox("/?show=done");
   try {
     await waitFor(() => expect(address()).toContain("item=reply%3Ac1"));
     const showMore = screen.queryByRole("button", { name: "Show more" });
     if (showMore !== null) await user.click(showMore);
     await waitFor(() =>
-      expect(listMyReplies.mock.calls.some(([input]) => input?.cursor === "next")).toBe(true)
+      expect(listMyReplies.mock.calls.some(([input]) => input?.before !== undefined)).toBe(true)
     );
     const listbox = await searchProjectsForNone(user, "REVD");
     expect(projectNote()).toEqual({ empty: false, failed: false, loading: false, more: true });
@@ -3622,6 +3625,7 @@ test("Done's Project list, while a page of dismissed threads is out, says more r
   } finally {
     unmount();
     listMyReplies.mockRestore();
+    replies.mockRestore();
     listMyAnswers.mockRestore();
     getComment.mockRestore();
     getIssue.mockRestore();
