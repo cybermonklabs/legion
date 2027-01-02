@@ -320,12 +320,15 @@ func growScopeUnrelatedComments(t *testing.T, database *Store, first, last int) 
 	for start := first; start <= last; start += 128 {
 		end := min(start+127, last)
 		if _, err := database.Pool.Exec(context.Background(), `
+			with seed_plan as materialized (
+				select set_config('plan_cache_mode', 'force_generic_plan', true)
+			)
 			insert into comments (id, issue_key, author, body, reply_to, replies_to_block)
 			select ('30000000-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, 'SCOPE-3',
 			       '{"kind":"user","id":"alice"}'::jsonb, repeat('unrelated ', 100),
 			       case when g % 2 = 0 then ('30000000-0000-4000-8000-' || lpad((g - 1)::text, 12, '0'))::uuid end,
 			       case when g % 2 = 0 then 'comment/30000000-0000-4000-8000-' || lpad((g - 1)::text, 12, '0') || '#b1' end
-			from generate_series($1::integer, $2::integer) g`, start, end); err != nil {
+			from seed_plan cross join generate_series($1::integer, $2::integer) g`, start, end); err != nil {
 			t.Fatalf("grow unrelated comments from %d to %d: %v", start-1, end, err)
 		}
 	}
