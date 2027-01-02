@@ -283,16 +283,17 @@ func holdsPast(ctx context.Context, at Asker, stream string, seq uint64) (bool, 
 	return next != nil, err
 }
 
-func messagesPast(ctx context.Context, at Asker, stream string, seq uint64) ([]*storedMessage, error) {
-	var past []*storedMessage
-	for len(past) < fewMessages {
+func messagesPast(ctx context.Context, at Asker, stream string, seq uint64) (past []*storedMessage, more bool, err error) {
+	for {
 		next, err := readMessage(ctx, at, stream, settings{"seq": seq + 1, "next_by_subj": ">"})
 		if next == nil || err != nil {
-			return past, err
+			return past, false, err
+		}
+		if len(past) == fewMessages {
+			return past, true, nil
 		}
 		past, seq = append(past, next), next.Seq
 	}
-	return past, nil
 }
 
 type named struct {
@@ -300,11 +301,18 @@ type named struct {
 	messages []string
 }
 
-func (n *named) add(stream string, messages []*storedMessage) {
+func (n *named) say(what string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	n.messages = append(n.messages, what)
+}
+
+func (n *named) add(stream string, messages []*storedMessage, more bool) {
 	for _, message := range messages {
-		n.messages = append(n.messages, fmt.Sprintf("%s: number %d of %s", stream, message.Seq, message.Subject))
+		n.say(fmt.Sprintf("%s: number %d of %s", stream, message.Seq, message.Subject))
+	}
+	if more {
+		n.say(stream + ": numbers after these too, which are not named here")
 	}
 }
 

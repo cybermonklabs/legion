@@ -2,10 +2,13 @@ package topology_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testwait"
 	reconcile "github.com/sjawhar/envoy/internal/topology"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -55,4 +58,47 @@ func TestApplyLeavesAStoreOfTheMoveAsItIs(t *testing.T) {
 	info, err = h.admin.StreamInfo(mirror.Name())
 	require.NoError(t, err)
 	require.Nil(t, info.Config.Mirror)
+}
+
+// The move fills a mirror of the log. A run turns on neither of its two locks, which nobody can turn off again, and adds
+// no lane to it, and a check finds no difference. Without the move's mark it turns on both locks.
+func TestALogOfTheMoveGetsNoLockAndNoLane(t *testing.T) {
+	t.Parallel()
+	h := startHub(t)
+	h.cluster.CreateStream(t, nats.StreamConfig{Name: "ORIGIN", Subjects: []string{"origin.>"}, Storage: nats.FileStorage, Replicas: 3})
+	filling := nats.StreamConfig{
+		Name: bus.Stream, Storage: nats.FileStorage, Replicas: 3, Discard: nats.DiscardNew, Mirror: &nats.StreamSource{Name: "ORIGIN"},
+		Metadata: map[string]string{topology.LogMoveMetadataKey: "the move"},
+	}
+	h.cluster.CreateStream(t, filling)
+	updates := 0
+	settled := h.ledFor(t, time.Hour, &updates)
+	lanes := []string{"notifications.lane.>"}
+	left := []reconcile.Change{{Stream: bus.Stream, Moving: true}}
+
+	changes, found, err := reconcile.ApplyDenials(testwait.Context(t), settled, bus.Stream)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, left, changes)
+	changes, found, err = reconcile.ApplyLanes(testwait.Context(t), settled, bus.Stream, lanes)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, left, changes)
+	off, err := reconcile.CheckDenials(testwait.Context(t), h.api, bus.Stream)
+	require.NoError(t, err)
+	require.Empty(t, off)
+	off, err = reconcile.CheckLanes(testwait.Context(t), h.api, bus.Stream, lanes)
+	require.NoError(t, err)
+	require.Empty(t, off)
+	info, err := h.admin.StreamInfo(bus.Stream)
+	require.NoError(t, err)
+	require.False(t, info.Config.DenyDelete || info.Config.DenyPurge)
+	require.Zero(t, updates)
+
+	filling.Metadata = nil
+	_, err = h.admin.UpdateStream(&filling)
+	require.NoError(t, err)
+	changes, _, err = reconcile.ApplyDenials(testwait.Context(t), settled, bus.Stream)
+	require.NoError(t, err)
+	require.Len(t, changes, 2, "without the mark")
 }

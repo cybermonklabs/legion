@@ -27,6 +27,7 @@ import (
 const (
 	longestWait   = time.Minute
 	slowWrite     = 11 * time.Second
+	slowRequest   = 5 * time.Second
 	dialWait      = 10 * time.Second
 	reconnectWait = 250 * time.Millisecond
 	leaveFor      = time.Minute
@@ -56,9 +57,9 @@ const usageText = `usage: envoy-infra log-move copy    <servers> [--again <store
     open, or the wait passes --limit (1 minute unless given), the old stores open again and the command
     fails. It names each message that the old servers stored only after its last look. Their senders had
     given up waiting by then, and nearly all of them send again.
-  back opens the old stores again. It refuses once a new store has taken a message, since that one would
-    be lost. Where one takes a message only while the old stores open, back does the rest, keeps that store,
-    names the message and fails. After it, the next switch needs copy first.
+  back opens the old stores again. Once a new store has taken a message, that one would be lost, so back
+    ends the switch instead, and fails. Where one takes a message only while the old stores open, back does
+    the rest, keeps that store, names the message and fails. After it, the next switch needs copy first.
 
   A command that died is started again, with switch to go on or with back. It reads in the stores how
   far the last one came, and in the listener's Deployment how many pods that had. Two commands must not
@@ -74,8 +75,8 @@ const usageText = `usage: envoy-infra log-move copy    <servers> [--again <store
   --max-bytes gives a store another byte limit on the new servers. It can be given for more than one.
   --new-health is the health page of each of the new servers, comma-separated.
 
-  Exit codes: 0 done; 1 refused or gone back, or back has kept a store, and for copy and compare each
-    failure; 3 switch or back did not end, or cannot tell. After any code but 0 and 1, a crash's 2 among
+  Exit codes: 0 done; 1 refused or gone back, or back has kept a store or ended the switch, and for copy
+    and compare each failure; 3 switch or back did not end, or cannot tell. After any code but 0 and 1, a crash's 2 among
     them, start the same command again.
 `
 
@@ -86,7 +87,7 @@ type options struct {
 	maxBytes                                  map[string]int64
 	namespace, service, oldName, newName      string
 	listener, health                          string
-	leaveFor                                  time.Duration
+	leaveFor, slowWrite, slowRequest          time.Duration
 }
 
 // Command runs the envoy-infra log-move command that args start with, and returns its exit code. kube opens
@@ -126,7 +127,7 @@ func exitCode(word string, err error) int {
 }
 
 func parse(word string, args []string) (o options, err error) {
-	o.maxBytes, o.leaveFor = map[string]int64{}, leaveFor
+	o.maxBytes, o.leaveFor, o.slowWrite, o.slowRequest = map[string]int64{}, leaveFor, slowWrite, slowRequest
 	flags := flag.NewFlagSet(word, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&o.oldServers, "old-servers", "", "")
@@ -222,7 +223,7 @@ func (o options) run(ctx context.Context, word string, kube func() (kubernetes.I
 	if err != nil {
 		return err
 	}
-	m := &Move{Old: old, API: natslayout.OldHubAPI, Deliver: natslayout.MirrorDelivery, Limit: o.limit, SlowWrite: slowWrite, Say: say}
+	m := &Move{Old: old, API: natslayout.OldHubAPI, Deliver: natslayout.MirrorDelivery, Limit: o.limit, SlowWrite: o.slowWrite, SlowRequest: o.slowRequest, Say: say}
 	streams, err := o.chosen()
 	if err != nil {
 		return err

@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -216,6 +217,11 @@ func (m mortal) Ask(ctx context.Context, subject string, body []byte) ([]byte, e
 	if m.life.over() {
 		return nil, errDied
 	}
+	if at, ok := strings.CutPrefix(subject, apiPrefix+"STREAM."); ok && (strings.HasPrefix(at, "CREATE.") || strings.HasPrefix(at, "UPDATE.")) {
+		if err := onlyItsOwnMirror(at[strings.LastIndex(at, ".")+1:], m.side, body); err != nil {
+			return nil, err
+		}
+	}
 	for _, read := range []string{"STREAM.INFO.", "STREAM.MSG.GET.", "CONSUMER.LIST.", "CONSUMER.INFO."} {
 		if strings.HasPrefix(subject, apiPrefix+read) {
 			return m.Asker.Ask(ctx, subject, body)
@@ -227,6 +233,28 @@ func (m mortal) Ask(ctx context.Context, subject string, body []byte) ([]byte, e
 		return err
 	})
 	return answer, err
+}
+
+// No store of the move ever takes another store's messages, or sends its own elsewhere: none has a source, and a
+// mirror is one of the store of the same name on the old servers.
+func onlyItsOwnMirror(stream, side string, body []byte) error {
+	var config settings
+	if err := json.Unmarshal(body, &config); err != nil {
+		return err
+	}
+	for _, key := range []string{"sources", "republish", "subject_transform"} {
+		if config[key] != nil {
+			return fmt.Errorf("%s gets %s: %v", stream, key, config[key])
+		}
+	}
+	if config["mirror"] == nil {
+		return nil
+	}
+	want := map[string]any{"name": stream, "external": map[string]any{"api": natslayout.OldHubAPI, "deliver": natslayout.MirrorDelivery(stream)}}
+	if side != "new" || !reflect.DeepEqual(config["mirror"], want) {
+		return fmt.Errorf("%s on the %s servers gets the mirror %v, not %v", stream, side, config["mirror"], want)
+	}
+	return nil
 }
 
 type scene struct {
@@ -432,7 +460,7 @@ func (w world) Leave(context.Context) error {
 func (s *scene) move(l *life) *Move {
 	m := &Move{
 		Old: mortal{s.source, l, "old"}, World: world{s, l}, API: natslayout.OldHubAPI, Deliver: natslayout.MirrorDelivery,
-		Limit: 30 * time.Second, SlowWrite: time.Second, Say: func(format string, args ...any) { s.t.Logf("%s: "+format, append([]any{s.tag}, args...)...) },
+		Limit: 30 * time.Second, SlowWrite: time.Second, SlowRequest: 500 * time.Millisecond, Say: func(format string, args ...any) { s.t.Logf("%s: "+format, append([]any{s.tag}, args...)...) },
 	}
 	for _, store := range s.stores {
 		store.To = mortal{store.To, l, "new"}
