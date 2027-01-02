@@ -19,7 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues", Caller: routing.Caller{Kind: routing.CallerIssueCreator}, Versions: routing.OnlyV2,
 		Sight:      routing.SightOpenOnly,
-		OwnerRules: []ownerrule.Rule{store.OwnerFindsMovedRankOrders, store.OwnerWeighsRelatedTerms},
+		OwnerRules: []ownerrule.Rule{store.OwnerFindsMovedRankOrders, store.OwnerWeighsRelatedTerms, store.OwnerReadsNearCopies},
 		Description: fmt.Sprintf("Create an issue, a bearer naming its session in actor: a "+
 			"native issue in project, or one imported from a GitHub owner/repo#n named in external into project. Every "+
 			"create names its project, an import included: external with no project, or an empty one, is 400 "+
