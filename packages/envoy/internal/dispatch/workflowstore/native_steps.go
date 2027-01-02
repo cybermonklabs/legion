@@ -76,7 +76,7 @@ func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans 
 				passes[slot.ID] = pass
 			}
 		}
-		if attempt.Step != nil && w.attemptVisible(attempt, visible) {
+		if attempt.Step != nil && w.attemptVisible(attempt, visible) && w.byAttempt[attempt.ID].decision != report.TaskFail {
 			step := *attempt.Step
 			key := nativeStepOrdinal{step.Generation, step.Task, step.Kind}
 			ordinals[key]++
