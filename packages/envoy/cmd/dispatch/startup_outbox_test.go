@@ -106,7 +106,7 @@ func TestAnEventThatOnlyReadsItsHolderTellsTheRoleServicesOutage(t *testing.T) {
 	const role = "outage-reads"
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	admin := testnats.Connect(t, url)
+	admin := envoybustest.Fixture(testnats.Connect(t, url))
 	t.Cleanup(admin.Close)
 	seedRoleHolder(t, admin, "ses_outage_reads", "outage-reads-host", role)
 	connected, _ := startWithOutbox(t, url)

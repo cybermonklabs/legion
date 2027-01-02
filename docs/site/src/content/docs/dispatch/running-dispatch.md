@@ -153,8 +153,8 @@ Keep `ENVOY_URL` set at every value.
 At `envoy` Dispatch stores what it sends to one session, such as a direct message or a mention, on `notifications.dispatch.agent.<project>.<session>`, also while `DISPATCH_SESSION_COPY_FORM` is unset.
 Before you set `envoy`:
 
-- Update each listener that serves sessions to `legion-envoy` 95.0.0 or later, so that it writes presence records. A session whose listener writes none is missing from every page and mention.
-- Update the listener beside Dispatch, which serves the endpoints, to the release of this Dispatch or a later one.
+- Make sure that each listener that serves sessions writes presence records, as `legion-envoy` 70.0.0 already does. A session whose listener writes none is missing from every page and mention.
+- Update the listener beside Dispatch, which serves the endpoints, to the release of this Dispatch or a later one. At `legion-envoy` 82.0.0 it does not name the sessions that run without a registration, which the agents list needs, and it takes 64 requests at once, too few for a broadcast to more than 64 sessions.
 - Make sure that the listener release that you would go back to also reads `notifications.dispatch.agent.<project>.<session>`. An older one leaves the messages there unread.
 - Make sure that the bucket `envoy_known_sessions` exists. A listener serves without it, but only its records name a session that runs with no registration, so without them Dispatch cannot list every session.
 - At `DISPATCH_ROLE_DELIVERY=service`, update the role service and every listener to `legion-envoy` 95.0.0 or later. A stack that runs both settings already does so before this Dispatch. An older one of either does not say who holds a role that a listener serves. Dispatch then keeps every event for such a role waiting, and answers a reply that needs the role's holder with `503`.

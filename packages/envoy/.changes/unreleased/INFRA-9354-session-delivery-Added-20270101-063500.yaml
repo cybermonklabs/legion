@@ -6,11 +6,13 @@ body: |-
   listener serves at `ENVOY_DISPATCH_ENDPOINTS=on`, and stores each message on the notification stream
   itself, on `notifications.dispatch.agent.<project>.<session>`, also while `DISPATCH_SESSION_COPY_FORM` is
   unset. It needs `ENVOY_MACHINE_ID`, one word with no dot. Without that id, or with
-  `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting. Update
-  each listener that serves sessions to `legion-envoy` 95.0.0 or later first, so that it writes presence
-  records, and the listener beside Dispatch to this release. The listener release that you would go back to
-  must read that subject too. To go back, set `listener`: what waits goes out that way, and
-  the stream keeps one copy for the session of a message that was tried at each value.
+  `DISPATCH_NATS_DISABLED=1`, the server, `config check` and `migrate` stop and name the setting. First
+  update the listener beside Dispatch to this release: at `legion-envoy` 82.0.0 it does not name the
+  sessions that run without a registration, which the agents list needs, and it takes too few requests at
+  once for a broadcast to more than 64 sessions. Each other listener that serves sessions must write
+  presence records, as 70.0.0 already does. The listener release that you would go back to must read that
+  subject too. To go back, set `listener`: what waits goes out that way, and the stream keeps one copy for
+  the session of a message that was tried at each value.
 
   A process with the `api` or the `worker` role opens two more NATS connections at `envoy`. `/readyz` of
   such a process names `session_endpoint_replies` or `session_presence` while NATS has not given it that
