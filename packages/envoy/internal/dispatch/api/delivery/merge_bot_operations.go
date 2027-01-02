@@ -55,7 +55,7 @@ func (h mergeBotHandlers) stagings(ctx context.Context, in *mergebotops.Stagings
 	if err != nil {
 		return nil, err
 	}
-	page, err := mergebotops.StagingPaging.Open(in.Address(), in.Limit)
+	page, err := mergebotops.StagingPaging.Open(in.Page())
 	if err != nil {
 		return nil, err
 	}

@@ -69,7 +69,7 @@ var Shadow = routing.Declare(Operations, routing.Operation[DayInput, ShadowAnswe
 	},
 	Policy: routing.Policy{
 		Caller: signedIn, Sight: routing.SightOpenOnly, Read: noHistory,
-		Internal: routing.InternalAddress{Programs: []routing.Program{routing.DispatchCommand}},
+		Programs: []routing.Program{routing.DispatchCommand},
 		Resource: "shadow",
 		Refusals: []apicode.Refusal{
 			keyUndeclared, valueInvalid, repositoryInvalid, dayInvalid, unconfigured, dayNotKept,
