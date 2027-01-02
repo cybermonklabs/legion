@@ -2,8 +2,8 @@
  * The Inbox page's two layouts: from 1024 px of window (`INBOX_PHONE_VIEWPORT_QUERY`) the list
  * and the reading pane stand side by side (`columns`), and below it the phone layout draws the
  * list, or an opened item in the list's place (`PhoneReadingView`). The page's own box has the
- * last word: where it cannot hold both (`holdsBothPanes`), as beside a docked side panel, the
- * page draws the phone layout at any window. The drawer is neither: its list is a list of cards
+ * last word: where it cannot hold both (`holdsBothPanes`), as beside the open sidebar, the page
+ * draws the phone layout at any window. The drawer is neither: its list is a list of cards
  * at every width.
  *
  * Beside the list, the list column has a width of its own in pixels and the pane takes all the
@@ -92,7 +92,7 @@ export function useListWidth(): [number, (next: number) => void] {
 }
 
 /** Whether a page's own box `width` px wide holds the list beside the reading pane
- *  (`SPLIT_WIDTH`). The box decides, not the window: beside a docked side panel the page has
+ *  (`SPLIT_WIDTH`). The box decides, not the window: beside the open sidebar the page has
  *  less room than the window. Undefined where the box has no width to read: before its first
  *  layout, or in a document that lays nothing out. */
 export function holdsBothPanes(width: number | undefined): boolean | undefined {
@@ -123,7 +123,7 @@ export function useBoxWidth(box: HTMLElement | null): number | undefined {
 
 /** Whether the Inbox page draws its phone layout: below the split window width, as on a phone,
  *  and at any window where the page's column (`main-content`) cannot hold the list beside the
- *  reading pane, as beside a docked side panel. The page's layout and the shell's way of
+ *  reading pane, as beside the open sidebar. The page's layout and the shell's way of
  *  scrolling it (`useInboxFillsViewport`) read this one answer. */
 export function useInboxPhonePage(): boolean {
   const phone = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
