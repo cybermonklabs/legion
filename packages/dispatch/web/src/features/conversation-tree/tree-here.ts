@@ -10,8 +10,6 @@ import {
   isTreeModeKind,
   parseIssuePath,
   routeProjectOf,
-  threadsTabOn,
-  unknownToShell,
 } from "../refs/page-routes";
 import { rowIdOf } from "./row-id";
 import { holdsUnsavedLine } from "./unsaved-line";
