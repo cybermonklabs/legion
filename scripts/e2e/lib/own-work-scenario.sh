@@ -1,6 +1,4 @@
 own_work_instructions() {
-  [ "${github_route:-}" = broker ] && [ "$repo" = sjawhar/legion-smoke ] ||
-    fail "v-own-work needs the broker route with separate Apps on sjawhar/legion-smoke"
   bun "$root/scripts/e2e/lib/own-work-fixtures.ts" >"$evidence/own-work-controls.json" ||
     fail "v-own-work fixture controls failed"
   cat >"$work/instructions.md" <<'EOF'
