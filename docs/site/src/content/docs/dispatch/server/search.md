@@ -567,20 +567,18 @@ For these three names nothing is to be done: no statement reads the indexes then
 
 ### Meaning search by project
 
-A search of the present finds items by the vectors in `meaning_vectors`, a table that holds a copy of each vector in the partition of its project.
+A search of the present finds items by the vectors in `meaning_vectors`, a table that holds each vector in the partition of its project.
 Each arm reads only the vectors of the projects that the reader may read, so a row that the reader may not read changes no result by meaning.
 The vectors of a private project stand in the default partition, beside those of other projects: no arm walks a graph there, and each read of it names the projects' keys.
 
-The copies of one kind in one project are read exactly where they are no more than the bound of their kind (`ExactBound`).
+The vectors of one kind in one project are read exactly where they are no more than the bound of their kind (`ExactBound`).
 A larger set is read through the project's own graph of that kind, if a pass of the prewarm has recorded that graph as read into shared buffers.
-An issue, ask or message graph that is not recorded so is walked all the same, within its share of the search's time and within 1 s for all such graphs together, and where that graph is not built, the copies are read exactly.
+An issue, ask or message graph that is not recorded so is walked all the same, within its share of the search's time and within 1 s for all such graphs together, and where that graph is not built, the vectors are read exactly.
 A comment or document graph in either state is left out.
-The search reads the copies on its own connection and on up to four more, or on up to one more where it searches one project.
+The search reads the vectors on its own connection and on up to four more, or on up to one more where it searches one project.
 
-The vectors that stood before `meaning_vectors` did are copied by a worker, once and without a command ([how the fill runs](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#the-fill-of-meaning_vectors)).
-Until that fill is done, a search of the present and the related-item check find items by their words alone, as on a server without an embedder, and ask for no vector: the search is marked `degraded: embedder_unavailable`, and its record names the cause `no_embedder`.
 Where the record of the fill cannot be read, a search of the present leaves its meaning half out and is marked `degraded: meaning_partial`.
-A search at a past time does not read `meaning_vectors` in this way, so it searches by meaning while the fill runs: it compares every embedded text, because a walk of a graph can miss a text, and it finds comments and documents by their words alone.
+A search at a past time compares every embedded text, because a walk of a graph can miss a text.
 
 A search filtered by status, author or a written time reads the issues and asks of a large project from the items that the filter keeps, and not from the project's vectors.
 It lists those items first and then ranks exactly their vectors, because a walk tests every near vector that the filter drops, and where it ends short of its depth the arm reads every vector of the project after it.
@@ -603,7 +601,7 @@ Otherwise it looks up the items of the project's issues in that status, one issu
 A list that passes its bound, runs out of its time or finds one of its indexes still being built marks nothing, because the walk and the full read follow it.
 
 `degraded: meaning_partial` says that a search left out part of its meaning half, so an item that shares no word with the query can be missing.
-A search leaves out a large project's comments or documents rather than read all their vectors, because at ten times production's size such a read sorts tens of millions of copies.
+A search leaves out a large project's comments or documents rather than read all their vectors, because at ten times production's size such a read sorts tens of millions of them.
 The cause says which part, and where several apply, the first in this order is named:
 
 - `graph_missing`: a large project's comment or document graph is not built, or its rows stand in the default partition, as a private project's do; or a project's vectors are on their way into or out of its partition, after a change of its visibility, or moved while the search ran and it had lost the connection that holds them in place.
@@ -618,7 +616,7 @@ The cause says which part, and where several apply, the first in this order is n
 - `filter_budget`: in a search filtered by status, author or date, a large project's comments or documents ran past their time, or their walk may have missed some that pass the filter.
 
 A comment or document that the keyword half finds takes its place by its own nearest window, unless the meaning arm's list of its kind holds it already, so that one whose text changed after it was embedded does not rank on its words alone until its new vector is written.
-Each window gives the distance of its copy in `meaning_vectors`, and a window without a copy gives none; where the arms run, only the copies of the projects that the reader may read count.
+Each window gives the distance of its vector in `meaning_vectors`, and a window without one gives none; where the arms run, only the vectors of the projects that the reader may read count.
 A window whose distance is not a number, as that of a zero vector, gives none either, because PostgreSQL orders such a distance above every other.
 Those windows can hold the vector of its older text, so until the new vector is stored such a hit can still rank by that text.
 A search of the present finds no item by a vector whose new text is queued.
@@ -740,16 +738,16 @@ The count's matching-row cap does not bound the work of building its bitmap.
 
 Search's meaning statements inline `q`, the one-row query-parameter CTE, and use a custom plan for each execution, so costing can see the bound project and inactive filters even after the connection caches the prepared statement.
 A search by meaning at a past time takes the embedded texts nearest first, and tests whether an ask stood then only when it reaches one of its texts (`searchAsOfPostWindows`).
-It also compares every embedded text of the kinds it searches, in one project or in all, by the half-precision vector in the row of `meaning_vectors` that copies the text under its own project and the model searched (`search_texts_copied`).
+It also compares every embedded text of the kinds it searches, in one project or in all, by the half-precision vector of its row in `meaning_vectors`, under its own project and the model searched (`search_texts_copied`).
 It walks no vector index, because such a walk is approximate and can miss a text.
-A text without such a copy is left out, and so is one whose distance is not a number, as that of a zero vector, as a vector index leaves it out.
+A text without such a vector is left out, and so is one whose distance is not a number, as that of a zero vector, as a vector index leaves it out.
 The comparison is a function so that PostgreSQL plans it by itself and gives it up to two parallel workers: the search's own statement gets none, because it calls functions that no worker may run.
 For a vector whose length lies between 0.1 and 1000, as every model of ours makes, half precision changes a distance by less than 0.00137, so two texts whose distances lie closer than that can stand in the other order than their full vectors give.
 It looks at the texts nearest first, at each of them once, and stops at the last one that it needs.
 The first comparison lists 6,000 texts of a kind, or 1,500 issues; where the last of them still passes the lowest similarity of a result, the search lists every text of that kind.
-A copy counts only where the search's snapshot shows its partition as attached, because a partition attached since can hold old copies.
-In the statement or the trip that reads the copies, on the same connection, the search checks whether a project's partition stands otherwise in the catalog than in its snapshot (`MeaningVectorsMovedSQL`), and marks its answer `meaning_partial` where one does.
-Until a read of the fill's record has answered that the fill is done, a search by meaning at a past time answers by its words alone, marked `embedder_unavailable`, because a text can lack its copy.
+A vector counts only where the search's snapshot shows its partition as attached, because a partition attached since can hold old vectors.
+In the statement or the trip that reads the vectors, on the same connection, the search checks whether a project's partition stands otherwise in the catalog than in its snapshot (`MeaningVectorsMovedSQL`), and marks its answer `meaning_partial` where one does.
+Where the record of the fill cannot be read, a search at a past time answers by its words alone, marked `embedder_unavailable`.
 `search_texts_copied` turns index scans off for itself: a bitmap scan reads the pages of a kind ahead, where an index scan waits for each.
 Keep the `coalesce` around its distance: without it PostgreSQL works the distance out above the join, and the join's hash holds every vector.
 A search by meaning at a past time with no status, author or `updated_since` ranks the texts by their words in a statement of its own (`searchAsOfWordsQuery`), which it sends while its query is embedded.

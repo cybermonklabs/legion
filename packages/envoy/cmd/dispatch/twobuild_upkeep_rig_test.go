@@ -55,7 +55,7 @@ func requireSwitchVector(t *testing.T, database *store.Store, kind, id, text, id
 	var vector, queued bool
 	upkeepRequire(t, database.Pool.QueryRow(testwait.Context(t), `select e.text_snapshot, e.content_hash,
 		coalesce(e.embedded_hash, ''), coalesce(e.model, ''), coalesce(e.project_key, ''), e.covers,
-		e.embedded_hash is not null, exists (select from embedding_queue q where (q.kind,q.id) = (e.kind,e.id))
+		exists (select from meaning_vectors v where (v.kind, v.id, v.model) = (e.kind, e.id, e.model)), exists (select from embedding_queue q where (q.kind,q.id) = (e.kind,e.id))
 		from embeddings e where e.kind = $1 and e.id = $2`, kind, id).
 		Scan(&snapshot, &contentHash, &embeddedHash, &storedModel, &project, &storedCovers, &vector, &queued))
 	wantHash := switchTextHash(text)
