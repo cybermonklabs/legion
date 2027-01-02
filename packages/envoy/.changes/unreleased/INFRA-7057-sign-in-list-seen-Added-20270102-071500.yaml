@@ -1,7 +1,7 @@
 kind: Added
 body: |-
   The database of the NATS login gets the table `signin_list_seen` by migration `0010_signin_list_seen`.
-  It is for each position that a sign-in service's signed list has named and that the login has not applied yet, so that a service whose database was restored to an older state is found out.
+  It is for each position that a sign-in service's signed list has named and that the login has not applied yet, so that the login finds out when the service's database was restored to a state before one of them.
   Nothing uses it yet, so no sign-in changes.
 
   A deploy that runs `envoy-broker versions` first cannot go back behind this release.
