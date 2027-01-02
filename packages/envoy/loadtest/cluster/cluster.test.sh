@@ -7404,8 +7404,10 @@ run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --runner-cpu 16 --
 { [ "$(grep -cxE ' +cpu: "16"' "$fake/created.yaml")" = 2 ] && [ "$(grep -cxE ' +memory: 32Gi' "$fake/created.yaml")" = 2 ] &&
   grep -qxE ' +cloud.google.com/compute-class: "dispatch-scratch-db"' "$fake/created.yaml"; } ||
   fail "the sized runner is not 16 CPU and 32Gi on dispatch-scratch-db: $(grep -nE ' (cpu|memory):|compute-class' "$fake/created.yaml")"
-[ "$(grep -c 'compute-class: "Balanced"' "$fake/applied.yaml")" = "$(grep -c '^        dispatch-loadtest/api: ' "$fake/applied.yaml")" ] && grep -q 'compute-class: "Balanced"' "$fake/applied.yaml" ||
-  fail "not each Dispatch server, or another pod, asks for --dispatch-compute-class: $(grep -nE 'compute-class|dispatch-loadtest/(api|role): ' "$fake/applied.yaml")"
+class_wanted=$(grep -E '^        dispatch-loadtest/(api: |role: (listener|nats)$)' "$fake/applied.yaml" | sort)
+class_asked=$(awk '/^---$/ { pod = "another pod" } /^        dispatch-loadtest\/(api: |role: (listener|nats)$)/ { pod = $0 } / compute-class: "Balanced"$/ { print pod }' "$fake/applied.yaml" | sort)
+{ [ "$(grep -cE 'api: |role: listener|role: nats' <<<"$class_wanted")" -ge 3 ] && [ "$class_asked" = "$class_wanted" ]; } ||
+  fail "not exactly the Dispatch servers, the listener and NATS ask for --dispatch-compute-class: wanted $class_wanted, and it is asked for by $class_asked"
 { [ "$(grep -cxE ' +cpu: "7"' "$fake/applied.yaml")" = 2 ] && [ "$(grep -cxE ' +memory: 13Gi' "$fake/applied.yaml")" = 2 ]; } ||
   fail "the one listener pod does not request and limit 7 CPU and 13Gi: $(grep -nE ' (cpu|memory):' "$fake/applied.yaml")"
 grep -A1 -- '- name: GOMEMLIMIT$' "$fake/applied.yaml" | grep -qxE ' +value: 11093MiB' ||
