@@ -1,0 +1,15 @@
+Fault: a later manual finding during the running CI fix is never sent to the fix's agent (no finding notice is built)
+Expect: owed one direct finding to .* with its exact report evidence, got \[\]
+diff --git a/packages/envoy/internal/dispatch/api/core/legionkit/task_dependent_notices.go b/packages/envoy/internal/dispatch/api/core/legionkit/task_dependent_notices.go
+index b51a1a74c1e1..ef609681ecfc 100644
+--- a/packages/envoy/internal/dispatch/api/core/legionkit/task_dependent_notices.go
++++ b/packages/envoy/internal/dispatch/api/core/legionkit/task_dependent_notices.go
+@@ -83,7 +83,7 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
+ 	}
+ 	for _, finding := range findings {
+ 		receipt := finding.Receipt
+-		for _, fix := range workflow.ActiveCIFixTargets(receipt.Run, receipt.ID) {
++		for _, fix := range workflow.ActiveCIFixTargets(receipt.Run, receipt.ID)[:0] {
+ 			body := fmt.Sprintf("A new finding for your CI fix of `%s` (attempt `%s`). Report `%s` at revision `%s`. %s",
+ 				fix.Task, fix.ID, receipt.ID, receipt.Commit, receipt.Summary)
+ 			if receipt.Body != "" {
