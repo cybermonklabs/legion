@@ -176,6 +176,26 @@ func IssuesNamingParent(parent string) string {
 	return `select e.issue_key from events e where e.type in ` + issueStateList + ` and e.payload->>'parent' = ` + parent
 }
 
+// IssueChildrenThen selects the key and the project of each issue whose parent was parent at the cut.
+// An issue that nobody touched since the cut (IssueUnchangedAfter) has its parent in its row, where the
+// index of the parents finds it. Of the others it reads the events that name this parent, and takes an
+// issue where its newest state at the cut is one of them, so it builds no issue that never had this
+// parent. An issue has one newest state, so no issue comes twice.
+//
+// The statement around it goes through Bind, which gives events as they stood at the cut.
+func IssueChildrenThen(parent, cut string) string {
+	return `
+			select r.key, r.project_key from public.issues r
+			where r.parent_key = ` + parent + ` and ` + IssueUnchangedAfter("r", cut) + `
+			union all
+			select r.key, r.project_key
+			from events e join public.issues r on r.key = e.issue_key and not ` + IssueUnchangedAfter("r", cut) + `
+			where e.type in ` + issueStateList + ` and e.payload->>'parent' = ` + parent + `
+				and not exists (
+					select from events later
+					where later.issue_key = e.issue_key and later.type in ` + issueStateList + ` and later.seq > e.seq)`
+}
+
 func IssuesNamingBlocker(target string) string {
 	return `select e.issue_key from events e where e.type in ` + issueStateList +
 		` and e.payload->'blocked_by' @> jsonb_build_array((` + target + `)::text)`
