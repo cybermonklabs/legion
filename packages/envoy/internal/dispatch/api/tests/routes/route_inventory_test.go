@@ -48,15 +48,43 @@ func TestEveryEventStreamIsAskedForItsCaller(t *testing.T) {
 	EveryEventStreamIsAsked(t, composed(t))
 }
 
-// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen reads each row of the as_of harness at
-// a composed route (everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen). Its world reserves a
-// comment for its author, which no server stores, so it runs where the reads keep that kind's test.
-func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {
+// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen1 and the three after it read each row of
+// the as_of harness at a composed route, a fourth of the rows each
+// (everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen). Its world reserves a comment for its author,
+// which no server stores, so each runs where the reads keep that kind's test.
+func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen1(t *testing.T) {
 	t.Parallel()
 	if !testserver.InAProcessWhoseGateKeeps(t, 5*time.Minute, graphstore.KindComment) {
 		return
 	}
-	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, composed(t))
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, composed(t), 0)
+}
+
+// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen2 reads the second fourth.
+func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen2(t *testing.T) {
+	t.Parallel()
+	if !testserver.InAProcessWhoseGateKeeps(t, 5*time.Minute, graphstore.KindComment) {
+		return
+	}
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, composed(t), 1)
+}
+
+// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen3 reads the third fourth.
+func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen3(t *testing.T) {
+	t.Parallel()
+	if !testserver.InAProcessWhoseGateKeeps(t, 5*time.Minute, graphstore.KindComment) {
+		return
+	}
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, composed(t), 2)
+}
+
+// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen4 reads the last fourth.
+func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen4(t *testing.T) {
+	t.Parallel()
+	if !testserver.InAProcessWhoseGateKeeps(t, 5*time.Minute, graphstore.KindComment) {
+		return
+	}
+	EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, composed(t), 3)
 }
 
 // TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends reads a composed route of kind answers of

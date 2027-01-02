@@ -238,7 +238,12 @@ func NewTourContract(t *testing.T) *TourContract {
 
 func NewTourContractOf(t *testing.T, version core.ApiVersionForTest) *TourContract {
 	t.Helper()
-	contract, err := loadTourContract(api.OpenAPIDocumentPathOfForTest(version))
+	return NewDocumentContract(t, api.OpenAPIDocumentPathOfForTest(version))
+}
+
+func NewDocumentContract(t *testing.T, path string) *TourContract {
+	t.Helper()
+	contract, err := loadTourContract(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,6 +393,7 @@ func AwaitRelayAndOutboxIdle(t *testing.T, database *store.Store) {
 	t.Helper()
 	EnsureRelayBeside(t, database)
 	testwait.Until(t, "every delivery intent of the tour settled and every event the outbox can publish now published (the pending intents, the unpublished events)", func() (string, bool) {
+		RelayBesideOnce(t, database)
 		var intents, events int
 		var hold string
 		if err := database.Pool.QueryRow(context.Background(), `

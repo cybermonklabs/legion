@@ -20,7 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -735,14 +735,42 @@ func TestTheRecorderSendsTheOddValuesACommentEditDeclares(t *testing.T) {
 
 // A person who releases a task says that its processes have stopped, and is refused without it; a daemon's
 // release does not say it. The recorder says it in each release a person sends: the valid one, and those
-// made out of it.
+// made out of it. This test sends the kinds before the sort, as each caller; the two after it send the
+// later kinds and the odd values, as the cookie alone.
 func TestTheRecorderSendsAPersonsReleaseOfATaskWithItsProof(t *testing.T) {
 	t.Parallel()
-	const release, proof = "POST /api/v2/issues/{key}/tasks/{task}/release/open", `"verified_team_stop":true`
-	persons := []string{"cookie", "cookie-changed-login", "iap", "outsider", "restricted"}
 	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	valid := requireAPersonsReleaseProof(t, recordEarlierKinds(t, world, personsRelease))
+	for _, caller := range []string{"cookie", "iap", "daemon"} {
+		if valid[caller] != http.StatusOK {
+			t.Errorf("the valid release sent as %s is answered %d, want 200", caller, valid[caller])
+		}
+	}
+}
+
+func TestTheRecorderSendsTheLaterKindsOfAPersonsReleaseWithItsProof(t *testing.T) {
+	t.Parallel()
+	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	requireAPersonsReleaseProof(t, recordLaterKinds(t, world, personsRelease, sidebyside.KindOddValue))
+}
+
+func TestTheRecorderSendsTheOddValuesOfAPersonsReleaseWithItsProof(t *testing.T) {
+	t.Parallel()
+	world := callerfixture.NewCallerWrites(t, callerfixture.CallerServer{}, apitest.NewServiceTokenIssuer(t), callerfixture.NewCallerIAP(t), callerfixture.CallerQuiet)
+	requireAPersonsReleaseProof(t, recordOneKind(t, world, personsRelease, sidebyside.KindOddValue))
+}
+
+const personsRelease = "POST /api/v2/issues/{key}/tasks/{task}/release/open"
+
+// requireAPersonsReleaseProof requires the proof in each release a person sends, and in no other, and at
+// least one request made out of the valid release sent as the cookie. It returns the answer to the valid
+// release by caller.
+func requireAPersonsReleaseProof(t *testing.T, lines []sidebyside.Request) map[string]int {
+	t.Helper()
+	const proof = `"verified_team_stop":true`
+	persons := []string{"cookie", "cookie-changed-login", "iap", "outsider", "restricted"}
 	valid, made := map[string]int{}, 0
-	for _, line := range recordEachKind(t, world, release) {
+	for _, line := range lines {
 		if line.Setup > 0 || !line.Sent() || !strings.Contains(string(line.Body), `"release_id":`) {
 			continue
 		}
@@ -756,14 +784,10 @@ func TestTheRecorderSendsAPersonsReleaseOfATaskWithItsProof(t *testing.T) {
 			made++
 		}
 	}
-	for _, caller := range []string{"cookie", "iap", "daemon"} {
-		if valid[caller] != http.StatusOK {
-			t.Errorf("the valid release sent as %s is answered %d, want 200", caller, valid[caller])
-		}
-	}
 	if made == 0 {
 		t.Error("no request made out of the valid release goes as the cookie, which the route admits")
 	}
+	return valid
 }
 
 func TestTheRecorderSendsEachKindOfRequestADeleteDeclares(t *testing.T) {

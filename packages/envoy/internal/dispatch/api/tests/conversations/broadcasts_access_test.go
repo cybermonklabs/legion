@@ -444,8 +444,8 @@ func TestARepeatedSendLeavesOutACopyItsSenderNoLongerSees(t *testing.T) {
 	}
 	sent := apitest.DecodeBody[apitest.BroadcastResponse](t, first)
 	apitest.SeedExec(t, rig.database, "the session's reply", `
-		insert into messages (issue_key, author, body, target, in_reply_to)
-		select issue_key, '{"kind":"session","id":"planner"}'::jsonb, $2::text, target, id from messages where id = $1`,
+		insert into comments (direct_session_id, reply_to, answers, author, body)
+		select direct_session_id, id, id, '{"kind":"session","id":"planner"}'::jsonb, $2::text from comments where id = $1`,
 		sent.Recipients[0].Message.ID, "The cobaltlantern build is ready.")
 	require := func(stage string, recipients int, namesVault bool) {
 		t.Helper()

@@ -21,10 +21,10 @@ func EveryEventStreamIsAsked(t *testing.T, hooked []core.Route) {
 	everyEventStreamIsAsked(t, api.ComposedRoutesForTest(hooked))
 }
 
-// EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is
-// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen's walk.
-func EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, hooked []core.Route) {
-	everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, api.ComposedRoutesForTest(hooked))
+// EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is the walk of
+// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen1 and the three after it.
+func EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, hooked []core.Route, group int) {
+	everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, api.ComposedRoutesForTest(hooked), group)
 }
 
 // ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends is
