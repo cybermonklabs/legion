@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "relay",
     srcs = [
+        "queue.go",
         "reconnect.go",
         "relay.go",
         "socket.go",
@@ -13,6 +14,7 @@ go_library(
         "//packages/envoy/agenthost/abi",
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/clock",
         "//packages/envoy/envoysettings",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/redirects",
@@ -23,16 +25,20 @@ go_library(
 
 go_test(
     name = "relay_test",
+    size = "small",
     srcs = [
         "boundaries_test.go",
         "deps_test.go",
         "relay_test.go",
+        "relay_ts_test.go",
     ],
     embed = [":relay"],
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/envoysettings",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_gorilla_websocket//:websocket",
     ],
 )
