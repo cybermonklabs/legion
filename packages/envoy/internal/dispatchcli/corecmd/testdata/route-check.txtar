@@ -1,0 +1,47 @@
+env DISPATCH_TOKEN=fixture-token
+fake-start dispatch DISPATCH_URL loopback
+cp $DISPATCH_TEST_PUBLIC_OPENAPI public.json
+cp $DISPATCH_TEST_INTERNAL_OPENAPI internal.json
+fake-route dispatch GET /api/v2/openapi public.route
+fake-route dispatch GET /api/internal/openapi internal.route
+
+# leaf: route check output,whole
+exec $CLI_BINARY route check
+stdout '^Checked [1-9][0-9]* declared steps against the server'
+fake-expect dispatch one-check.json
+
+# leaf: route check json
+exec $CLI_BINARY route check --json
+stdout '^\{"passed":true,"reasons":\[\],"unlisted":\['
+fake-expect dispatch two-checks.json
+
+# leaf: route check fields
+exec $CLI_BINARY route check --fields passed --json
+cmp stdout passed.json
+
+# leaf: route check refused-field
+fake-mark dispatch
+exits 2 $CLI_BINARY route check --fields unknown --json
+! stdout .
+stderr '"code":"USAGE"'
+fake-idle dispatch
+
+# leaf: route check stderr
+fake-route dispatch GET /api/internal/openapi absent.route
+exits 1 $CLI_BINARY route check --json
+! stdout .
+stderr '"code":"ROUTE_CHECK_FAILED"'
+stderr '/api/internal/openapi'
+
+-- public.route --
+[{"body_file":"public.json","headers":{"Content-Type":["application/json"]}}]
+-- internal.route --
+[{"body_file":"internal.json","headers":{"Content-Type":["application/json"]}}]
+-- absent.route --
+[{"status":404}]
+-- passed.json --
+{"passed":true}
+-- one-check.json --
+[{"method":"GET","path":"/api/v2/openapi","authorization":false},{"method":"GET","path":"/api/internal/openapi","authorization":false}]
+-- two-checks.json --
+[{"method":"GET","path":"/api/v2/openapi","authorization":false},{"method":"GET","path":"/api/internal/openapi","authorization":false},{"method":"GET","path":"/api/v2/openapi","authorization":false},{"method":"GET","path":"/api/internal/openapi","authorization":false}]

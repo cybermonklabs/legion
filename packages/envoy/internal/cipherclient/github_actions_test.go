@@ -3,6 +3,7 @@ package cipherclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -73,6 +74,8 @@ func TestMachineIdentityGitHubActionsReadsTheRunnersEndpoint(t *testing.T) {
 		t.Errorf("Describe = %q, want it to name %s and not the bearer", describe, ActionsIDTokenRequestURLVar)
 	}
 
+	selector := IdentityVar + "=" + IdentityGitHubActions
+	required := map[string]string{}
 	for _, missing := range []string{ActionsIDTokenRequestTokenVar, MachineAudienceVar} {
 		without := func(name string) string {
 			if name == missing {
@@ -80,9 +83,15 @@ func TestMachineIdentityGitHubActionsReadsTheRunnersEndpoint(t *testing.T) {
 			}
 			return env[name]
 		}
-		if _, err := MachineIdentity(without); err == nil || !strings.Contains(err.Error(), missing+" is required by "+IdentityVar+"=github-actions") {
-			t.Errorf("MachineIdentity without %s: %v, want a refusal naming it", missing, err)
+		source, err := MachineIdentity(without)
+		if source != nil || err == nil || !strings.HasPrefix(err.Error(), missing+" ") || !strings.Contains(err.Error(), selector) || strings.ContainsAny(err.Error(), "\r\n") {
+			t.Errorf("MachineIdentity without %s: %v, want a one-line refusal that begins with it and names %s", missing, err, selector)
+			continue
 		}
+		required[missing] = err.Error()
+	}
+	if token, audience := required[ActionsIDTokenRequestTokenVar], required[MachineAudienceVar]; strings.ReplaceAll(token, ActionsIDTokenRequestTokenVar, MachineAudienceVar) != audience {
+		t.Errorf("the refusal without %s is %q, and without %s %q; want the same refusal for each required setting", ActionsIDTokenRequestTokenVar, token, MachineAudienceVar, audience)
 	}
 	noEndpoint := func(name string) string {
 		if name == IdentityVar {
@@ -90,8 +99,8 @@ func TestMachineIdentityGitHubActionsReadsTheRunnersEndpoint(t *testing.T) {
 		}
 		return ""
 	}
-	if _, err := MachineIdentity(noEndpoint); err == nil || !strings.Contains(err.Error(), ActionsIDTokenRequestURLVar+" is required by "+IdentityVar+"=github-actions") {
-		t.Errorf("MachineIdentity with no endpoint and no token file: %v, want a refusal naming %s", err, ActionsIDTokenRequestURLVar)
+	if source, err := MachineIdentity(noEndpoint); source != nil || err == nil || strings.ReplaceAll(err.Error(), ActionsIDTokenRequestURLVar, MachineAudienceVar) != required[MachineAudienceVar] {
+		t.Errorf("MachineIdentity with no endpoint and no token file: %v, want the refusal of a required setting, for %s", err, ActionsIDTokenRequestURLVar)
 	}
 
 	refusing, _ := stubRunner(t, func(_ int, w http.ResponseWriter) {
@@ -111,7 +120,8 @@ func TestMachineIdentityGitHubActionsReadsTheRunnersEndpoint(t *testing.T) {
 
 func TestMachineIdentityGitHubActionsReadsATokenFile(t *testing.T) {
 	t.Parallel()
-	path := filepath.Join(t.TempDir(), "run-token")
+	const marker = "fixture-workflow-file-marker"
+	path := filepath.Join(t.TempDir(), marker)
 	write := func(token string) {
 		if err := os.WriteFile(path, []byte(token), 0o600); err != nil {
 			t.Fatal(err)
@@ -134,8 +144,25 @@ func TestMachineIdentityGitHubActionsReadsATokenFile(t *testing.T) {
 		}
 		write("second.run.token\n")
 	}
+	checkRefusal := func(stage string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), MachineTokenFileVar) || strings.Contains(err.Error(), marker) {
+			t.Errorf("%s did not report a path-free error naming the setting", stage)
+		}
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) && pathErr.Path != "" {
+			t.Errorf("%s kept a configured path in the cause", stage)
+		}
+	}
 	write("  \n")
-	if _, _, err := source.Token(context.Background()); err == nil || !strings.Contains(err.Error(), path+" is empty") {
-		t.Errorf("Token from an empty file: %v, want an error naming %s", err, path)
+	_, _, err = source.Token(context.Background())
+	checkRefusal("empty token file", err)
+	if err := os.Remove(path); err != nil {
+		t.Fatal("remove the workflow token fixture")
+	}
+	_, _, err = source.Token(context.Background())
+	checkRefusal("missing token file", err)
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Error("the missing token file lost its error identity")
 	}
 }

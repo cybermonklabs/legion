@@ -1,0 +1,92 @@
+package docref
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/internal/dispatchcli/cmdtest"
+)
+
+const testID = "78cd6000-0a85-4eed-aa76-f51ffba7fbd8"
+
+func TestParseReference(t *testing.T) {
+	for _, tc := range []struct {
+		ref, kind, issue, project, session, external string
+		version                                      int
+	}{
+		{"dsp-1", Issue, "DSP-1", "", "", "", 0},
+		{"dispatch://DSP-1/spec", Spec, "DSP-1", "", "", "", 0},
+		{"DSP-1/plan@v2", Plan, "DSP-1", "", "", "", 2},
+		{"https://dispatch.example/issues/DSP-1/artifacts/Notes%20and%20logs?version=3", Artifact, "DSP-1", "", "", "", 3},
+		{"OPS/artifact/notes", Artifact, "", "OPS", "", "", 0},
+		{"dispatch://agent/S/artifact/notes@v1", AgentFile, "", "", "S", "", 1},
+		{"theorem-labs/infra#17", Issue, "", "", "", "theorem-labs/infra#17", 0},
+		{testID + "@v4", Artifact, "", "", "", "", 4},
+	} {
+		t.Run(tc.ref, func(t *testing.T) {
+			got, err := Parse(tc.ref)
+			if err != nil || got.Kind != tc.kind || got.Issue != tc.issue || got.Project != tc.project || got.Session != tc.session || got.External != tc.external || value(got.Version) != tc.version {
+				t.Fatalf("Parse = %+v, %v, want %+v", got, err, tc)
+			}
+			if tc.version == 0 && got.Version != nil {
+				t.Fatalf("Parse supplied a version for %q", tc.ref)
+			}
+		})
+	}
+	for _, ref := range []string{"DSP-1/ask/123", "DSP-1/artifact/notes@v0", "DSP-1/artifact/notes@v01", "DSP-1/artifact/a%2fb"} {
+		x := &cmdtest.Exec{}
+		_, err := Resolve(t.Context(), x, ref, "")
+		var problem *clikit.CommandError
+		if !errors.As(err, &problem) || problem.Exit != clikit.BadUsage || len(x.Calls) != 0 {
+			t.Fatalf("%q gives %v, calls %+v, want usage before a request", ref, err, x.Calls)
+		}
+	}
+}
+
+func TestResolveProjectDocumentFromFallbackPage(t *testing.T) {
+	x := &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{
+		"read-project-artifact": {{Err: clikit.Failure(clikit.Problem{Code: "ARTIFACT_NOT_FOUND"})}},
+		"list-project-artifact": {
+			{Body: []byte(`{"items":[],"total":0}`)},
+			{Body: []byte(`{"items":[{"id":"` + testID + `","project":"DSP","name":"Notes.txt","slug":"notes-txt"}],"total":1}`)},
+		},
+	}}
+	got, err := Resolve(t.Context(), x, "DSP/artifact/Notes.txt@v2", "")
+	if err != nil || got.ID != testID || got.Project != "DSP" || got.Slug != "notes-txt" || value(got.Version) != 2 {
+		t.Fatalf("resolved %+v, %v, want the ID and version of Notes.txt", got, err)
+	}
+	if len(x.Calls) != 3 || x.Calls[0].In.Path["slug"] != "Notes.txt" || x.Calls[1].In.Query.Get("reference") != "Notes.txt" || x.Calls[2].In.Query.Has("reference") || x.Calls[2].In.Query.Get("limit") != "200" || x.Calls[2].In.Query.Get("issue") != "none" {
+		t.Fatalf("calls = %+v, want one project read, one reference query and one bounded project list", x.Calls)
+	}
+}
+
+func TestResolveRefusesAnArtifactIDOutsideItsOwner(t *testing.T) {
+	x := &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{
+		"read-artifact": {{Body: []byte(`{"id":"` + testID + `","project":"DSP","issue_key":"DSP-2","slug":"spec"}`)}},
+	}}
+	got, err := Resolve(t.Context(), x, "DSP-1/artifact/"+testID, "")
+	if err == nil || !strings.Contains(err.Error(), "No artifact matches") || got.ID != "" || len(x.Calls) != 1 {
+		t.Fatalf("resolved %+v, %v, calls %+v, want one read and a refusal", got, err, x.Calls)
+	}
+}
+
+func TestResolvePlanUsesItsIssuePointerAtCut(t *testing.T) {
+	x := &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{
+		"read-plan-owner": {{Body: []byte(`{"plan_artifact_id":"` + testID + `"}`)}},
+		"read-artifact":   {{Body: []byte(`{"id":"` + testID + `","issue_key":"DSP-1","slug":"renamed-plan","role":"plan"}`)}},
+	}}
+	ref, err := Parse("DSP-1/plan@v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const cut = "2026-10-01T08:00:00Z"
+	got, err := ResolveRef(t.Context(), x, ref, cut, Steps{Issue: "read-plan-owner"})
+	if err != nil || got.ID != testID || got.Role != "plan" || got.Slug != "renamed-plan" || value(got.Version) != 2 {
+		t.Fatalf("resolved %+v, %v, want the plan pointed to by the issue", got, err)
+	}
+	if len(x.Calls) != 2 || x.Calls[0].Name != "read-plan-owner" || x.Calls[0].In.Query.Get("as_of") != cut || x.Calls[1].In.Query.Get("as_of") != cut {
+		t.Fatalf("calls = %+v, want both reads at the cut", x.Calls)
+	}
+}

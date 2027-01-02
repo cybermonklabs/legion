@@ -1,0 +1,29 @@
+dispatch-exit 0 task start
+stdin report.json
+dispatch-exit 0 report --body-file - --json
+stdout '^\{"key":"[0-9a-f-]+","saved":true,"sent":true,"status":200\}$'
+fixture-counts 2 0 2 0 0
+dispatch-exit 0 report --body '{"summary":"same","launch":2,"binding_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd"}'
+stdout '^\{"key":"[0-9a-f-]+","saved":true,"sent":true,"status":200\}$'
+fixture-counts 3 0 3 0 0
+fixture-requests dispatch dispatch.json
+grep 'same.*dddddddd-dddd-4ddd-8ddd-dddddddddddd' dispatch.json
+fixture-saved 2
+fixture-mode dispatch temporary
+dispatch-exit 0 report --body-file report.json
+stdout '^\{"key":"[0-9a-f-]+","saved":true,"sent":false\}$'
+stderr 'is unconfirmed.*You can end the turn'
+fixture-counts 4 0 4 0 0
+fixture-mode dispatch interrupted
+dispatch-exit 0 report --body-file report.json
+stdout '^\{"key":"[0-9a-f-]+","saved":true,"sent":true\}$'
+stderr 'is unconfirmed.*response was interrupted.*You can end the turn'
+fixture-counts 5 0 5 0 0
+fixture-mode dispatch interrupted-without-key
+dispatch-exit 0 report --body-file report.json
+stdout '^\{"key":"[0-9a-f-]+","saved":true,"sent":false\}$'
+stderr 'is unconfirmed.*response was interrupted.*You can end the turn'
+fixture-counts 6 0 6 0 0
+
+-- report.json --
+{"summary":"same","launch":2,"binding_id":"dddddddd-dddd-4ddd-8ddd-dddddddddddd"}

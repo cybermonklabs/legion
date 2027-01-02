@@ -1,0 +1,161 @@
+package corecmd
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatchcli/cmdtest"
+)
+
+const readTestArtifact = "78cd6000-0a85-4eed-aa76-f51ffba7fbd8"
+
+func documentReadFixture(listStep, metadata string) *cmdtest.Exec {
+	owner := `"issue_key":"DSP-1"`
+	if listStep == "list-agent-artifact" {
+		owner = `"session_id":"S"`
+	}
+	return &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{
+		listStep:        {{Body: []byte(`{"items":[{"id":"` + readTestArtifact + `",` + owner + `,"slug":"notes"}],"total":1,"limit":2,"offset":0}`)}},
+		"read-artifact": {{Body: []byte(metadata)}},
+		"list-artifact-reference": {
+			{Body: []byte(`{"items":[],"total":0,"limit":1,"offset":0}`)},
+			{Body: []byte(`{"items":[],"total":0,"limit":1,"offset":0}`)},
+		},
+		"list-issue-ask":     {{Body: []byte(`{"items":[],"total":0}`)}},
+		"list-issue-comment": {{Body: []byte(`{"items":[],"total":0,"limit":50,"offset":0}`)}},
+	}}
+}
+
+func TestReadHistoricalDocumentBlocksAndCount(t *testing.T) {
+	x := documentReadFixture("list-issue-artifact", `{"id":"`+readTestArtifact+`","issue_key":"DSP-1","slug":"notes","kind":"doc","markdown":"Selected version\n","version":2,"version_count":5,"selected_version":{"number":2},"blocks":[{"id":"b-fix","type":"check"}]}`)
+	const asOf = "2026-10-01T08:00:00Z"
+	if err := runReadLeaf(t, x, addRead, "read", "DSP-1/artifact/notes@v2", "--as-of", asOf, "--blocks"); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, call := range x.Calls {
+		if call.Name != "read-artifact" {
+			continue
+		}
+		found = true
+		q := call.In.Query
+		if q.Get("as_of") != asOf || q.Get("version") != "2" || !strings.Contains(q.Get("include"), "blocks") {
+			t.Errorf("read-artifact query = %v, want the version, as-of time and blocks", q)
+		}
+	}
+	if !found || len(x.Printed) != 1 {
+		t.Fatalf("calls = %+v, output = %+v", x.Calls, x.Printed)
+	}
+	for _, want := range []string{"Selected version", "b-fix", "Document version: 2", "Versions: 5"} {
+		if !strings.Contains(x.Printed[0].Text, want) {
+			t.Errorf("missing %q in %q", want, x.Printed[0].Text)
+		}
+	}
+}
+
+func TestReadFileContentComesLast(t *testing.T) {
+	for _, tc := range []struct{ name, ref, listStep string }{
+		{"issue", "DSP-1/artifact/notes", "list-issue-artifact"},
+		{"agent", "dispatch://agent/S/artifact/notes@v1", "list-agent-artifact"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const body = "file body without a trailing newline"
+			fixture := func() *cmdtest.Exec {
+				owner := `"issue_key":"DSP-1"`
+				if tc.listStep == "list-agent-artifact" {
+					owner = `"session_id":"S"`
+				}
+				x := documentReadFixture(tc.listStep, `{"id":"`+readTestArtifact+`",`+owner+`,"name":"notes.txt","slug":"notes","kind":"file","latest_version":1,"version_count":1,"selected_version":{"number":1}}`)
+				x.Replies["read-version"] = []cmdtest.Reply{{Body: []byte(body), Header: http.Header{"Content-Type": {"text/plain"}}}}
+				return x
+			}
+			x := fixture()
+			if err := runReadLeaf(t, x, addRead, "read", tc.ref); err != nil {
+				t.Fatal(err)
+			}
+			if len(x.Printed) != 1 || !strings.Contains(x.Printed[0].Text, "File") || !strings.HasSuffix(x.Printed[0].Text, body) {
+				t.Fatalf("file output = %+v, want all metadata before the content", x.Printed)
+			}
+			path := filepath.Join(t.TempDir(), "copy.txt")
+			if err := runReadLeaf(t, fixture(), addRead, "read", tc.ref, "-o", path); err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(got, []byte(body)) {
+				t.Fatalf("download = %q (%v), want exact file content", got, err)
+			}
+		})
+	}
+}
+
+func TestReadDocumentReferencesShowEveryAddress(t *testing.T) {
+	for _, tc := range []struct {
+		direction string
+		count     int
+	}{{"in", 14}, {"out", 29}} {
+		t.Run(tc.direction, func(t *testing.T) {
+			const metadata = `{"id":"` + readTestArtifact + `","issue_key":"DSP-1","slug":"notes","kind":"doc","markdown":"Reference test","version_count":3}`
+			x := documentReadFixture("list-issue-artifact", metadata)
+			var rows []json.RawMessage
+			for n := 1; n <= tc.count; n++ {
+				key := "DSP-" + strconv.Itoa(100+n)
+				if tc.direction == "in" {
+					rows = append(rows, json.RawMessage(fmt.Sprintf(`{"kind":"issue","id":%q,"issue_key":%q,"ref_key":%q}`, key, key, "dispatch://"+key)))
+				} else {
+					rows = append(rows, json.RawMessage(fmt.Sprintf(`{"kind":"issue","to_id":%q}`, "dispatch://"+key)))
+				}
+			}
+			page, err := json.Marshal(rows)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply := cmdtest.Reply{Body: []byte(fmt.Sprintf(`{"items":%s,"total":%d,"offset":0,"limit":200}`, page, tc.count))}
+			index := 0
+			if tc.direction == "out" {
+				index = 1
+			}
+			x.Replies["list-artifact-reference"][index] = reply
+			if err := runReadLeaf(t, x, addRead, "read", "DSP-1/artifact/notes", "--references", tc.direction); err != nil {
+				t.Fatal(err)
+			}
+			if len(x.Printed) != 1 {
+				t.Fatalf("printed %d results, want one", len(x.Printed))
+			}
+			for n := 1; n <= tc.count; n++ {
+				address := "dispatch://DSP-" + strconv.Itoa(100+n)
+				if !strings.Contains(x.Printed[0].Text, address) {
+					t.Errorf("output missed %s", address)
+				}
+			}
+		})
+	}
+}
+
+func TestReadHandoffSelectedVersion(t *testing.T) {
+	for _, tc := range []struct {
+		ref             string
+		version, offset int
+	}{{"DSP-1/handoff/build", 3, 0}, {"DSP-1/handoff/build@v2", 2, 1}} {
+		t.Run(tc.ref, func(t *testing.T) {
+			const step = "list-issue-handoff"
+			body := fmt.Sprintf(`{"items":[{"id":"78cd6000-0a85-4eed-aa76-f51ffba7fbd8","issue_key":"DSP-1","phase":"build","version":%d,"body":"Handoff body %d"}],"total":3,"limit":1,"offset":%d}`, tc.version, tc.version, tc.offset)
+			x := &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{step: {{Body: []byte(body)}}}}
+			if err := runReadLeaf(t, x, addRead, "read", tc.ref); err != nil {
+				t.Fatal(err)
+			}
+			if len(x.Calls) != 1 || x.Calls[0].In.Query.Get("phase") != "build" || x.Calls[0].In.Query.Get("include") != "body" {
+				t.Fatalf("calls = %+v, want the requested phase with body", x.Calls)
+			}
+			if len(x.Printed) != 1 || !strings.Contains(x.Printed[0].Text, fmt.Sprintf("Handoff body %d", tc.version)) || !strings.Contains(x.Printed[0].Text, "Versions: 3") || !strings.Contains(x.Printed[0].Text, "Node:") {
+				t.Fatalf("output = %+v, want selected handoff then its metadata", x.Printed)
+			}
+		})
+	}
+}

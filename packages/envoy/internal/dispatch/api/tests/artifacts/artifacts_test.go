@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -634,7 +635,7 @@ func TestDocumentsNearestRanksByExactDistanceAndFoldsOnlyASCII(t *testing.T) {
 	documents := func(names ...string) []model.Artifact {
 		var out []model.Artifact
 		for _, name := range names {
-			out = append(out, model.Artifact{Slug: strings.ReplaceAll(name, ".", "-"), Name: name})
+			out = append(out, model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{Slug: strings.ReplaceAll(name, ".", "-"), Name: name}})
 		}
 		return out
 	}

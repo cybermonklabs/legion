@@ -162,41 +162,45 @@ func Leaves(t *testing.T, bin string, c Case, m Manifest, s LeafScenarios) {
 		t.Fatalf("clitest: %v", err)
 	}
 	h := newHarness(t, bin, c)
-	t.Run("inventory", func(t *testing.T) { h.inventory(t, m) })
+	var kinds map[string]string
+	t.Run("inventory", func(t *testing.T) { kinds = h.inventory(t, m) })
 	t.Run("help", func(t *testing.T) { h.localHelp(t, m) })
-	t.Run("scenarios", func(t *testing.T) { checkScenarios(t, m, s) })
+	t.Run("scenarios", func(t *testing.T) { checkScenarios(t, m, s, kinds) })
 }
 
-func (h *harness) inventory(t *testing.T, m Manifest) {
+func (h *harness) inventory(t *testing.T, m Manifest) map[string]string {
 	r := h.run("help", "--json")
 	if !r.wantExit(t, 0) {
-		return
+		return nil
 	}
-	for _, problem := range inventoryProblems([]byte(r.stdout), m) {
+	kinds, problems := inspectInventory([]byte(r.stdout), m)
+	for _, problem := range problems {
 		t.Errorf("%s: %s", r.argv, problem)
 	}
+	return kinds
 }
 
-func inventoryProblems(helpJSON []byte, m Manifest) []string {
+func inspectInventory(helpJSON []byte, m Manifest) (map[string]string, []string) {
 	var doc struct {
 		Commands []struct {
 			Path []string `json:"path"`
+			Kind string   `json:"kind"`
 		} `json:"commands"`
 	}
 	if err := json.Unmarshal(helpJSON, &doc); err != nil || len(doc.Commands) == 0 {
-		return []string{fmt.Sprintf("no catalogue commands (%v): UNKNOWN", err)}
+		return nil, []string{fmt.Sprintf("no catalogue commands (%v): UNKNOWN", err)}
 	}
-	listed := map[string]bool{}
+	listed := map[string]string{}
 	for _, row := range doc.Commands {
-		listed[strings.Join(row.Path, " ")] = true
+		listed[strings.Join(row.Path, " ")] = row.Kind
 	}
 	var problems []string
 	for _, path := range slices.Concat(m.Leaves, m.Frame) {
-		if !listed[path] {
+		if _, ok := listed[path]; !ok {
 			problems = append(problems, fmt.Sprintf("the head lacks %q, a path of the inventory that branch %s builds, and no row retires it", path, m.Branch))
 		}
 	}
-	return problems
+	return listed, problems
 }
 
 func (h *harness) localHelp(t *testing.T, m Manifest) {
@@ -234,13 +238,13 @@ type scenarioBlock struct {
 	lines []string
 }
 
-func checkScenarios(t *testing.T, m Manifest, s LeafScenarios) {
-	for _, problem := range scenarioProblems(m, s) {
+func checkScenarios(t *testing.T, m Manifest, s LeafScenarios, kinds map[string]string) {
+	for _, problem := range scenarioProblems(m, s, kinds) {
 		t.Error(problem)
 	}
 }
 
-func scenarioProblems(m Manifest, s LeafScenarios) []string {
+func scenarioProblems(m Manifest, s LeafScenarios, kinds map[string]string) []string {
 	var problems []string
 	var blocks []scenarioBlock
 	for _, dir := range s.Dirs {
@@ -271,7 +275,8 @@ func scenarioProblems(m Manifest, s LeafScenarios) []string {
 		case !leaves[b.leaf]:
 			problems = append(problems, fmt.Sprintf("%s: %q is no leaf of the manifest of branch %s", b.where, b.leaf, m.Branch))
 		default:
-			if err := checkBlock(b); err != nil {
+			dispatchCheck := m.Program == "dispatch" && kinds[b.leaf] == "check"
+			if err := checkBlock(b, m.Program, dispatchCheck); err != nil {
 				problems = append(problems, fmt.Sprintf("%s: the %s scenario of %q %v", b.where, b.kind, b.leaf, err))
 				continue
 			}
@@ -331,7 +336,7 @@ func readBlocks(file string) ([]scenarioBlock, error) {
 	return blocks, nil
 }
 
-func checkBlock(b scenarioBlock) error {
+func checkBlock(b scenarioBlock, program string, dispatchCheck bool) error {
 	var args string
 	code := "0"
 	found := false
@@ -371,7 +376,7 @@ func checkBlock(b scenarioBlock) error {
 			return fmt.Errorf("exits %s or holds no \"! stdout .\"; want a failure with nothing on stdout", code)
 		}
 	case KindOutput, KindJSON:
-		if !has("fake-fed") && !has("fake-idle") {
+		if !has("fake-fed ") && !has("fake-idle ") && !(dispatchCheck && has("fake-expect ")) {
 			return errors.New("holds neither fake-fed nor fake-idle, so no recorded request is held to the output")
 		}
 	case KindWhole:
@@ -379,12 +384,13 @@ func checkBlock(b scenarioBlock) error {
 			return errors.New("compares no bytes whole (cmp, cmpenv, fake-field or fake-expect)")
 		}
 	case KindOldForms:
+		newForm := program + " " + b.leaf
 		names := slices.ContainsFunc(b.lines, func(line string) bool {
 			line = strings.TrimSpace(line)
-			return strings.HasPrefix(line, "stderr ") && strings.Contains(line, "envoy "+b.leaf)
+			return strings.HasPrefix(line, "stderr ") && strings.Contains(line, newForm)
 		})
 		if code != "2" || !has("! stdout .") || !names {
-			return fmt.Errorf("exits %s, or writes stdout, or names no %q on stderr; want exit 2 that names the new form", code, "envoy "+b.leaf)
+			return fmt.Errorf("exits %s, or writes stdout, or names no %q on stderr; want exit 2 that names the new form", code, newForm)
 		}
 	}
 	return nil

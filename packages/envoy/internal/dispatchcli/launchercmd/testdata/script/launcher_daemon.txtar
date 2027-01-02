@@ -1,0 +1,58 @@
+env TEST_MISSING_OPERATION=/api/v2/issues/{key}
+dispatch-exit 1 plan register DSP-1/plan@v3
+stderr 'SERVER_LACKS_OPERATION'
+! stdout .
+fixture-counts 0 0 0 0 0
+env TEST_MISSING_OPERATION=
+dispatch-exit 0 plan register DSP-1/plan@v3 --json --fields /plan/version
+stdout '^\{"/plan/version":3\}$'
+fixture-counts 0 0 1 1 1
+fixture-sized list 1048577 oversize.json
+dispatch-exit 2 plan register DSP-1/plan@v3 --archives-json-file oversize.json
+stderr '1,048,576'
+fixture-counts 0 0 1 1 1
+fixture-sized list 1048576 exact.json
+dispatch-exit 0 plan register DSP-1/plan@v3 --archives-json-file exact.json
+fixture-counts 0 0 2 2 2
+dispatch-exit 0 plan register DSP-1/ffffffff-ffff-4fff-8fff-ffffffffffff@v3 --cancellations-json '[{"task":"old","reason":"replaced"}]' --transfers-json '[{"task":"move","binding":"new"}]' --archives-json '[{"task":"pack","repository":"acme/test","tag":"built","commit":"fixture"}]'
+fixture-counts 0 0 2 3 3
+dispatch-exit 0 plan register DSP-1/ffffffff-ffff-4fff-8fff-ffffffffffff@v3 --cancellations-json-file cancels.json --transfers-json-file transfers.json --archives-json-file archives.json
+stdin cancels.json
+dispatch-exit 0 plan register DSP-1/ffffffff-ffff-4fff-8fff-ffffffffffff@v3 --cancellations-json-file -
+stdin transfers.json
+dispatch-exit 0 plan register DSP-1/ffffffff-ffff-4fff-8fff-ffffffffffff@v3 --transfers-json-file -
+stdin archives.json
+dispatch-exit 0 plan register DSP-1/ffffffff-ffff-4fff-8fff-ffffffffffff@v3 --archives-json-file -
+fixture-counts 0 0 2 7 7
+dispatch-exit 2 plan register DSP-1/plan@v3 --cancellations '[]'
+stderr 'Unknown flag --cancellations'
+dispatch-exit 0 task take build --issue DSP-2 --json
+stdout '"attempt":"attempt-7"'
+dispatch-exit 2 issue close DSP-3 --reason done --reason-file reason.txt
+fixture-sized text 1048577 oversize.txt
+dispatch-exit 2 issue close DSP-3 --reason-file oversize.txt
+stderr '1,048,576'
+dispatch-exit 0 issue close DSP-3 --reason 'Work merged'
+dispatch-exit 0 issue close DSP-3 --reason-file reason.txt
+stdin reason.txt
+dispatch-exit 0 issue close DSP-3 --reason-file -
+fixture-counts 0 0 2 11 11
+fixture-requests daemon daemon.json
+grep '"path": "/legion/v1/plans/register"' daemon.json
+grep 'artifactId.*ffffffff-ffff-4fff-8fff-ffffffffffff.*version.*3' daemon.json
+grep 'cancellations.*old.*replaced' daemon.json
+grep 'transfers.*move.*new' daemon.json
+grep 'archives.*pack.*acme/test.*built.*fixture' daemon.json
+grep '"path": "/legion/v1/tasks/take"' daemon.json
+grep 'DSP-2.*build' daemon.json
+grep '"path": "/legion/v1/roots/close"' daemon.json
+grep 'DSP-3.*Work merged' daemon.json
+
+-- cancels.json --
+[{"task":"old","reason":"replaced"}]
+-- transfers.json --
+[{"task":"move","binding":"new"}]
+-- archives.json --
+[{"task":"pack","repository":"acme/test","tag":"built","commit":"fixture"}]
+-- reason.txt --
+Work merged

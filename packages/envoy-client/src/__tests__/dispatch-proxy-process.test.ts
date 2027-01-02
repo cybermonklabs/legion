@@ -56,7 +56,8 @@ const SESSION = "ses-1";
 
 const DONE_LOOP = 'while [ ! -e "$0" ]; do sleep 0.02; done';
 
-const BROKER_REFUSAL = "no entry lists the account this token names";
+const BROKER_REFUSAL =
+  "The subject token was refused: exchange: no entry lists this identity: no entry lists the service account system:serviceaccount:legion:worker.";
 
 function exitLine(requests: number, trades: number, renewed: number): string {
   return `dispatch proxy: ${requests} requests, ${trades} trades, ${renewed} after BROKER_TOKEN_NOT_ACTIVE`;
