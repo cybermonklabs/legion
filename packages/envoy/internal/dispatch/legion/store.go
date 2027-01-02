@@ -207,7 +207,24 @@ func GetSettings(ctx context.Context, db store.Queryer, project string) (Setting
 	return settings, nil
 }
 
-// PutSettings sets the daemon a project is read from, and answers the row as it stands. created_by
+// PutSettings is WriteSettings in a transaction of its own.
+func PutSettings(ctx context.Context, pool *store.Pool, project, stateURL string, actor model.Actor) (Settings, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return Settings{}, fmt.Errorf("open the transaction of the Legion setting of %s: %w", project, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	settings, err := WriteSettings(ctx, tx, project, stateURL, actor)
+	if err != nil {
+		return Settings{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Settings{}, fmt.Errorf("commit the Legion setting of %s: %w", project, err)
+	}
+	return settings, nil
+}
+
+// WriteSettings sets the daemon a project is read from, and answers the row as it stands. created_by
 // is the actor that first set the project's setting: a later write changes the URL and the time
 // and keeps it.
 //
@@ -216,27 +233,16 @@ func GetSettings(ctx context.Context, db store.Queryer, project string) (Setting
 // the daemon whole. The write reads the URL the setting named before it under a lock of its row
 // (writeSetting), a new setting's included, so two writes of one project take turns and each
 // compares its URL with the one the write before it left.
-func PutSettings(ctx context.Context, pool *store.Pool, project, stateURL string, actor model.Actor) (Settings, error) {
+func WriteSettings(ctx context.Context, tx pgx.Tx, project, stateURL string, actor model.Actor) (Settings, error) {
 	createdBy, err := json.Marshal(actor)
 	if err != nil {
 		return Settings{}, fmt.Errorf("encode the Legion setting's author: %w", err)
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return Settings{}, fmt.Errorf("open the transaction of the Legion setting of %s: %w", project, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	settings, before, err := writeSetting(ctx, tx, project, stateURL, createdBy)
 	if err != nil {
 		return Settings{}, err
 	}
-	if err := settingWritten(ctx, tx, project, before, stateURL); err != nil {
-		return Settings{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return Settings{}, fmt.Errorf("commit the Legion setting of %s: %w", project, err)
-	}
-	return settings, nil
+	return settings, settingWritten(ctx, tx, project, before, stateURL)
 }
 
 // writeSetting writes project's setting naming stateURL inside tx, and answers the row as it
@@ -277,32 +283,38 @@ func writeSetting(ctx context.Context, tx pgx.Tx, project, stateURL string, crea
 	}
 }
 
-// DeleteSettings removes a project's setting and reports whether it had one. The project's reads
-// and observations stay: they are what was observed, and nothing re-reads them. The delete reads
-// the URL the setting named as it deletes the row, under the row's lock, and where it had one it
-// resets the project's cursor in the same transaction (settingWritten), by the rule resetCursor and
-// cursor.reset hold whole (read-rule-cases row 6.5).
+// DeleteSettings is RemoveSettings in a transaction of its own.
 func DeleteSettings(ctx context.Context, pool *store.Pool, project string) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("open the transaction of the Legion setting of %s: %w", project, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var before string
-	err = tx.QueryRow(ctx, `delete from legion_settings where project = $1 returning state_url`, project).Scan(&before)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("delete the Legion setting of %s: %w", project, err)
-	}
-	if err := settingWritten(ctx, tx, project, before, ""); err != nil {
+	removed, err := RemoveSettings(ctx, tx, project)
+	if err != nil || !removed {
 		return false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, fmt.Errorf("commit the delete of the Legion setting of %s: %w", project, err)
 	}
 	return true, nil
+}
+
+// RemoveSettings removes a project's setting and reports whether it had one. The project's reads
+// and observations stay: they are what was observed, and nothing re-reads them. The delete reads
+// the URL the setting named as it deletes the row, under the row's lock, and where it had one it
+// resets the project's cursor in the same transaction (settingWritten), by the rule resetCursor and
+// cursor.reset hold whole (read-rule-cases row 6.5).
+func RemoveSettings(ctx context.Context, tx pgx.Tx, project string) (bool, error) {
+	var before string
+	err := tx.QueryRow(ctx, `delete from legion_settings where project = $1 returning state_url`, project).Scan(&before)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("delete the Legion setting of %s: %w", project, err)
+	}
+	return true, settingWritten(ctx, tx, project, before, "")
 }
 
 // settingWritten is what every write of project's setting, a delete included, does in its own
