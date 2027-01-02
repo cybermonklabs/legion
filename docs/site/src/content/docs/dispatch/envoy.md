@@ -264,6 +264,10 @@ On a grant, Dispatch marks each enabled architecture source that the grant reach
 For `added`, those are the sources of the repositories that `added_repositories` names; for the other grants, the sources of the installation or of its `account`.
 The mark makes a source whose last read GitHub refused for the App's access due for a read once that refusal is 5 minutes old.
 An authorization revocation carries the sender's numeric `github_user_id`.
+An installation event delivered through a GitHub App's webhook also carries `app_id`, the App's numeric ID: the delivery's `X-GitHub-Hook-Installation-Target-ID` where its target type is `integration`.
+Repository and authorization events carry no `app_id`, whatever webhook delivered them.
+Dispatch skips an installation event whose `app_id` names an App other than its own (`DISPATCH_APP_ID`): it ends, invalidates and marks nothing, and logs one line.
+It applies an installation event without `app_id`, and every installation event when it has no App ID.
 
 The listener publishes one envelope per delivery through the existing JetStream path.
 Unknown delivery fields do not change its meaning, and unsupported actions publish nothing.

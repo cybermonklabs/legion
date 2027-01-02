@@ -31,7 +31,10 @@ func IsGitHubAuthorityKind(kind string) bool {
 // GitHubAuthorityEvent is a decoded authority envelope. RepositoryIDs are the repositories that
 // the delivery lists; an installation delivery that lists none (GitHub's suspend and unsuspend
 // examples list none) names only its installation. EveryRepository is true where the list was
-// past one envelope field, and then the event names every repository of the installation.
+// past one envelope field, and then the event names every repository of the installation. AppID is
+// the App whose webhook delivered an installation or installation_repositories event (app_id), 0
+// where the listener named none: a listener older than the field, or a delivery through no App's
+// webhook. No other kind names an App.
 type GitHubAuthorityEvent struct {
 	Kind              string
 	Action            string
@@ -53,11 +56,19 @@ func (e GitHubAuthorityEvent) Grants() bool {
 	return githubAuthorityActions[e.Kind][e.Action]
 }
 
+// ForAnotherApp reports whether the event is an installation or installation_repositories event
+// that came through the webhook of an App other than appID: an installation of that other App
+// changed, and appID's authority did not. It is false where the event or appID names no App, and
+// for the repository and authorization events, which reach every App that sees them.
 func (e GitHubAuthorityEvent) ForAnotherApp(appID int64) bool {
-	return false
+	return (e.Kind == GitHubAuthorityKindInstallation || e.Kind == GitHubAuthorityKindInstallationRepositories) &&
+		e.AppID != 0 && appID != 0 && e.AppID != appID
 }
 
-func githubAuthorityPayload(event, repo string, body map[string]any) map[string]string {
+// githubAuthorityPayload is the payload of an authority delivery. targetApp is the App whose
+// webhook delivered it, or empty; only an installation or installation_repositories payload names
+// it, as app_id, and only where it is a positive id.
+func githubAuthorityPayload(event, repo, targetApp string, body map[string]any) map[string]string {
 	action := stringValue(body["action"])
 	if _, published := githubAuthorityActions[event][action]; !published {
 		return nil
@@ -76,6 +87,9 @@ func githubAuthorityPayload(event, repo string, body map[string]any) map[string]
 			return nil
 		}
 		data["account"] = nestedString(body, "installation", "account", "login")
+		if app, err := strconv.ParseInt(targetApp, 10, 64); err == nil && app > 0 {
+			data["app_id"] = strconv.FormatInt(app, 10)
+		}
 		listed := "repositories"
 		if event == GitHubAuthorityKindInstallationRepositories {
 			listed = "repositories_removed"
@@ -220,6 +234,9 @@ func DecodeGitHubAuthorityEvent(item Envelope) (GitHubAuthorityEvent, bool, erro
 		event.RepositoryIDs = []int64{repository}
 	case GitHubAuthorityKindInstallation, GitHubAuthorityKindInstallationRepositories:
 		if event.Account, err = read("account"); err != nil {
+			return GitHubAuthorityEvent{}, false, err
+		}
+		if event.AppID, err = id("app_id", false); err != nil {
 			return GitHubAuthorityEvent{}, false, err
 		}
 		if kind == GitHubAuthorityKindInstallationRepositories && event.Action == "added" {
