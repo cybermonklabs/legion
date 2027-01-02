@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { artifactListAnswer, listsArtifacts } from "../../test/artifact-list";
 import { textReadOf, versionPage, versionRead, versionReadOf } from "../../test/document-reads";
 import { keyedLayer } from "../../test/keyed-layer";
 import { problemAnswer, routeAnswer } from "../../test/route-answers";
@@ -85,16 +86,14 @@ function review(version: number) {
 }
 
 async function dispatchAnswer(request: Request): Promise<Response> {
-  const { pathname, searchParams } = new URL(request.url);
+  const url = new URL(request.url);
+  const { pathname, searchParams } = url;
   if (searchParams.has("dry_run")) {
     return Response.json({ id: (await request.json()).comparison, outcome: "passed" });
   }
   switch (`${request.method} ${pathname}`) {
-    case "GET /api/v1/projects/DSP/artifacts/runbook-md":
-      return Response.json({ ...RUNBOOK, versions: [VERSION] });
     case "GET /api/v2/projects/DSP/artifacts":
-      return Response.json({ items: [], limit: 200, offset: 0, total: 0 });
-    case "GET /api/v1/issues/DSP-1/artifacts":
+      return artifactListAnswer(url, [{ ...RUNBOOK, versions: [VERSION] }]);
     case "GET /api/v1/artifacts/runbook-3/asks":
     case "GET /api/v1/artifacts/runbook-3/comments":
       return Response.json([]);
@@ -320,16 +319,16 @@ describe("a document command sends its call to /api/v2 and prints what it printe
         summary: index === 0 ? "First text.\u2028Versions: 9" : null,
       }));
       return ({ url }) => {
-        const { pathname, searchParams } = new URL(url);
+        const target = new URL(url);
+        const { pathname, searchParams } = target;
         if (pathname === "/api/v2/references") {
           return Response.json({ node: { kind: "artifact", id: RUNBOOK.id }, edges: [] });
         }
-        if (pathname === "/api/v1/projects/DSP/artifacts/runbook-md") {
+        if (listsArtifacts(target)) {
+          const listed = artifactListAnswer(target, [{ ...RUNBOOK, versions }]);
           const cut = searchParams.get("as_of");
-          return Response.json(
-            { ...RUNBOOK, versions },
-            { headers: cut === null ? {} : { [DISPATCH_AS_OF_HEADER]: cut } }
-          );
+          if (cut !== null) listed.headers.set(DISPATCH_AS_OF_HEADER, cut);
+          return listed;
         }
         return pathname === "/api/v2/artifacts/runbook-3/versions"
           ? Response.json(versionPage(versions, url))

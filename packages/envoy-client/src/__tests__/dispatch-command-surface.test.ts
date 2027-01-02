@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
+import { artifactListAnswer, listsArtifacts } from "../../test/artifact-list";
 import { partsAskedIn } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
@@ -328,13 +329,6 @@ function answerFor(
     if (rest === "artifacts" && method === "POST") {
       return response({ artifact: artifactBody(), version: versionBody() }, 201);
     }
-    if (rest === "artifacts" && query.get("include_deleted") === "true") {
-      return response([
-        artifactBody("spec.md"),
-        { ...artifactBody("design.md"), id: OTHER_UUID, deleted_at: AT, deleted_by: actor },
-      ]);
-    }
-    if (rest === "artifacts") return response([artifactBody("spec.md")]);
     if (rest === "references") return response({ members: [], truncated: false });
     if (rest === "reference-summary") {
       const none = { deliberate: [], mentions: { items: [], total: 0, limit: 50, offset: 0 } };
@@ -352,6 +346,14 @@ function answerFor(
       const items = stepsBody().tasks;
       return response({ items, limit: 200, offset: 0, total: items.length });
     }
+  }
+  const target = new URL(`${pathname}?${query}`, "http://dispatch.test");
+  if (method === "GET" && listsArtifacts(target)) {
+    return artifactListAnswer(target, [
+      artifactBody("spec.md"),
+      { ...artifactBody("design.md"), id: OTHER_UUID, deleted_at: AT, deleted_by: actor },
+      projectDocumentBody(pathname.split("/")[4]),
+    ]);
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
     if (segments[1] === "v2" && rest === "" && method === "GET")
@@ -472,10 +474,6 @@ function answerFor(
     }
   }
   if (segments[2] === "projects" && segments.length >= 4) {
-    if (segments[1] === "v2" && rest === "artifacts" && method === "GET") {
-      return response({ items: [], limit: 200, offset: 0, total: 0 });
-    }
-    if (rest === "artifacts/guide") return response(projectDocumentBody(segments[3]));
     if (rest === "artifacts" && method === "POST")
       return response(
         { artifact: projectDocumentBody(segments[3], "new-guide.md"), version: versionBody() },
@@ -510,7 +508,6 @@ function answerFor(
     }
     if (rest.startsWith("spec-sources/") && method === "DELETE")
       return new Response(null, { status: 204 });
-    if (rest === "artifacts") return response([]);
     if (segments[1] === "v2" && rest === "plans") return page(finishedIssueBody());
     if (rest === "proven-sessions") return response(projectBody(method === "PUT"));
   }

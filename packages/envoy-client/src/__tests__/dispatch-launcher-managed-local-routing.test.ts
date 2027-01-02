@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { heldArtifactAnswer } from "../../test/artifact-list";
 import {
   AGENT_IDENTITY,
   cleanupAll,
@@ -82,17 +83,17 @@ describe("managed command routing", () => {
               replies: [],
             });
           }
-          if (path === "/api/v1/agents/ses-pic/artifacts/shot-png")
-            return Response.json({
+          const held = heldArtifactAnswer(new URL(request.url), [
+            {
               id: "pic-1",
-              issue_key: null,
-              project: "",
               session_id: "ses-pic",
               slug: "shot-png",
               name: "shot.png",
               kind: "image",
               versions: [{ number: 1, mime: "image/png", size: png.length }],
-            });
+            },
+          ]);
+          if (held !== undefined) return held;
           if (path === "/api/v2/artifacts/pic-1/versions/1") {
             downloads++;
             return new Response(png, { headers: { "Content-Type": "image/png" } });

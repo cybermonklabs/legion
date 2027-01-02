@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import type { Artifact } from "@legion/contracts";
 import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -14,9 +13,6 @@ const makeDirectory = temporaryDirectories("dispatch-project-documents");
 
 const TOKEN = fixtureSecret("dsp");
 const LIST = "/api/v2/projects/DSP/artifacts";
-const V1_LIST = "/api/v1/projects/DSP/artifacts";
-const liveV1List = "v1 unlinked=true";
-const wholeV1List = "v1 unlinked=true&include_deleted=true";
 
 const document = (number: number, stated: Partial<ArtifactV2> = {}): ArtifactV2 => ({
   id: `id-${number}`,
@@ -46,39 +42,8 @@ const deleted = {
   deleted_by: { kind: "session", id: "ses-other" },
 } as const;
 
-const storedArtifact = ({
-  latest_version,
-  latest_version_at,
-  latest_version_size,
-  version_count,
-  unsettled,
-  ...row
-}: ArtifactV2): Artifact => ({
-  ...row,
-  versions: [
-    {
-      number: 1,
-      named: false,
-      summary: null,
-      authors: [],
-      created_at: row.created_at,
-      size: 6,
-    },
-  ],
-});
-
-const referenceUnknown = {
-  code: "QUERY_KEY_UNKNOWN",
-  error:
-    'this route does not declare the query key "reference"; it declares limit, offset, issue, slug, include_deleted, include',
-  key: "reference",
-  declared: ["limit", "offset", "issue", "slug", "include_deleted", "include"],
-};
-
 let held: ArtifactV2[] = [];
-let requests: string[] = [];
 let lists: string[] = [];
-let refusesReference: (list: number) => boolean;
 let beforeList: (list: number, signal: AbortSignal) => void | Promise<void>;
 let countOf: (list: number, rows: number) => number;
 let answerList: ((list: number) => Response | undefined) | undefined;
@@ -89,9 +54,7 @@ let mostAsking: number;
 
 beforeEach(() => {
   held = [];
-  requests = [];
   lists = [];
-  refusesReference = () => true;
   beforeList = () => {};
   countOf = (_list, rows) => rows;
   answerList = undefined;
@@ -105,34 +68,17 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   const request = new Request(input, init);
   const { pathname, search, searchParams } = new URL(request.url);
   if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
-  requests.push(`${request.method} ${pathname}${search}`);
-  const rowsAsked = () =>
-    held.filter(
-      (row) => searchParams.get("include_deleted") === "true" || row.deleted_at === undefined
-    );
-  if (pathname === V1_LIST) {
-    lists.push(`v1 ${search.slice(1)}`);
-    return Response.json(rowsAsked().map(storedArtifact));
-  }
   if (pathname !== LIST) {
-    const [, id, version] = /^\/api\/v2\/artifacts\/([^/]+)(\/versions\/1)?$/.exec(pathname) ?? [];
-    const row = held.find((candidate) => candidate.id === id);
-    if (row === undefined) {
-      return Response.json({ code: "ARTIFACT_NOT_FOUND", error: "not found" }, { status: 404 });
-    }
-    if (version !== undefined) {
-      return new Response("stored", { headers: { "Content-Type": "text/plain" } });
-    }
-    return Response.json(storedArtifact(row));
+    return Response.json({ code: "ARTIFACT_NOT_FOUND", error: "not found" }, { status: 404 });
+  }
+  if (searchParams.has("slug")) {
+    return Response.json({ items: [], total: 0, limit: 50, offset: 0 });
   }
   lists.push(search.slice(1));
   const list = lists.length;
   const stated = answerList?.(list);
   if (stated !== undefined) return stated;
   const reference = searchParams.get("reference");
-  if (reference !== null && refusesReference(list)) {
-    return Response.json(referenceUnknown, { status: 400 });
-  }
   mostAsking = Math.max(mostAsking, ++asking);
   try {
     await beforeList(list, request.signal);
@@ -140,9 +86,9 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
     asking--;
   }
   if (++answered === 3) threeAnswered.resolve();
-  const rows = rowsAsked().filter(
-    (row) => reference === null || [row.id, row.slug, row.name].includes(reference)
-  );
+  const rows = held
+    .filter((row) => searchParams.get("include_deleted") === "true" || row.deleted_at === undefined)
+    .filter((row) => reference === null || [row.id, row.slug, row.name].includes(reference));
   const offset = Number(searchParams.get("offset"));
   const limit = Number(searchParams.get("limit"));
   return Response.json({
@@ -162,63 +108,7 @@ const remove = (...ids: readonly string[]) => {
   held = held.filter((row) => !ids.includes(row.id));
 };
 
-describe("listProjectDocuments against a server that does not declare reference=", () => {
-  test.each([
-    ["id", "id-2"],
-    ["slug", "slug-2"],
-    ["file name", "Name 2"],
-  ])("finds the document of that %s in one v1 list", async (_member, reference) => {
-    held = documents(3);
-    expect(idsOf(await client().listProjectDocuments("DSP", { reference }))).toEqual(["id-2"]);
-    expect(lists).toEqual([
-      `issue=none&reference=${reference.replace(" ", "+")}&limit=200&offset=0`,
-      liveV1List,
-    ]);
-  });
-
-  test("keeps every match in the list's order", async () => {
-    held = documents(5);
-    held[1] = document(2, { name: "shared.md" });
-    held[3] = document(4, { slug: "shared.md" });
-    expect(idsOf(await client().listProjectDocuments("DSP", { reference: "shared.md" }))).toEqual([
-      "id-2",
-      "id-4",
-    ]);
-  });
-
-  test("reads the live list and the list with deleted documents once each", async () => {
-    held = [document(1), document(2, { ...deleted, name: "gone.md" })];
-    const reader = client();
-    expect(await reader.listProjectDocuments("DSP", { reference: "gone.md" })).toEqual([]);
-    expect(
-      await reader.listProjectDocuments("DSP", { reference: "gone.md", includeDeleted: true })
-    ).toMatchObject([{ id: "id-2", ...deleted }]);
-    expect(idsOf(await reader.listProjectDocuments("DSP"))).toEqual(["id-1"]);
-    expect(lists).toEqual([
-      "issue=none&reference=gone.md&limit=200&offset=0",
-      liveV1List,
-      wholeV1List,
-    ]);
-  });
-
-  test("matches nothing on an empty text", async () => {
-    held = documents(3);
-    expect(await client().listProjectDocuments("DSP", { reference: "" })).toEqual([]);
-  });
-
-  test("takes the v1 list when a later page is refused", async () => {
-    held = Array.from({ length: 250 }, (_, index) => document(index + 1, { name: "shared.md" }));
-    held[0] = document(1);
-    refusesReference = (list) => list === 2;
-    const found = await client().listProjectDocuments("DSP", { reference: "shared.md" });
-    expect(idsOf(found)).toEqual(Array.from({ length: 249 }, (_, index) => `id-${index + 2}`));
-    expect(lists).toEqual([
-      "issue=none&reference=shared.md&limit=200&offset=0",
-      "issue=none&reference=shared.md&limit=200&offset=199",
-      liveV1List,
-    ]);
-  });
-
+describe("listProjectDocuments", () => {
   test.each([
     [400, "INVALID_QUERY", "reference"],
     [400, "QUERY_KEY_UNKNOWN", "issue"],
@@ -235,9 +125,8 @@ describe("listProjectDocuments against a server that does not declare reference=
     expect(lists).toHaveLength(1);
   });
 
-  test("asks a server that declares reference= once", async () => {
+  test("asks for the one document that a reference names once", async () => {
     held = documents(450);
-    refusesReference = () => false;
     expect(idsOf(await client().listProjectDocuments("DSP", { reference: "Name 450" }))).toEqual([
       "id-450",
     ]);
@@ -320,8 +209,7 @@ describe("listProjectDocuments of a list that changes while it is read", () => {
     );
   });
 
-  test("reads the matches again on a server that declares reference=", async () => {
-    refusesReference = () => false;
+  test("reads the matches of a reference again", async () => {
     const shared = documents(203).map((file) => ({ ...file, name: "shared.bin" }));
     held = shared.slice(0, 202);
     beforeList = (list) => {
@@ -534,36 +422,7 @@ async function readDocument(name: string): Promise<{ code: number; stdout: strin
   return { code, stdout };
 }
 
-describe("dispatch doc-read against a server that does not declare reference=", () => {
-  test("a name no document has is refused with the live documents' count, from the two v1 lists", async () => {
-    held = [...documents(201), document(202, deleted)];
-    const { code, stdout } = await readDocument("absent.md");
-    expect(code).not.toBe(0);
-    expect(stdout).toContain('document "absent.md" not found by slug');
-    expect(stdout).toContain("this project's 201 documents and files include: slug-201 (Name 201)");
-    expect(lists).toEqual([
-      "issue=none&reference=absent.md&limit=200&offset=0",
-      liveV1List,
-      wholeV1List,
-    ]);
-  });
-
-  test("a file is read from its v1 row with no read by id, and a deleted one of that name is not ambiguous", async () => {
-    held = [document(1, { ...deleted, name: "shared.bin" }), document(2, { name: "shared.bin" })];
-    const { code, stdout } = await readDocument("shared.bin");
-    expect(code, stdout).toBe(0);
-    expect(stdout).toContain("File shared.bin: text/plain, version 1");
-    expect(requests).toEqual([
-      "GET /api/v1/projects/DSP/artifacts/shared.bin",
-      `GET ${LIST}?issue=none&reference=shared.bin&limit=200&offset=0`,
-      `GET ${V1_LIST}?unlinked=true`,
-      "GET /api/v2/artifacts/id-2/versions/1",
-    ]);
-  });
-});
-
-test("a name is not called absent when its deleted documents kept changing on a server that declares reference=", async () => {
-  refusesReference = () => false;
+test("a name is not called absent when its deleted documents kept changing", async () => {
   held = documents(210).map((file) => ({ ...file, ...deleted, name: "absent.md" }));
   beforeList = () => {
     if (lists.at(-1)?.endsWith("&offset=199")) held.shift();

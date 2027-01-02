@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { heldArtifactAnswer } from "@legion/envoy-client/test/artifact-list";
 import { liveContext, transcriptPictures, withDeliveredPictures } from "./delivery-pictures";
 
 const session = "01a1058e-f14f-7684-87eb-3dc885955551";
@@ -11,23 +12,24 @@ const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2
 
 async function client(): Promise<DispatchClient> {
   const fetchImpl = async (url: string | URL | Request): Promise<Response> => {
-    const { pathname } = new URL(String(url));
-    if (pathname === `/api/v1/agents/${session}/artifacts/shot-png`) {
-      return Response.json({
+    const target = new URL(String(url));
+    const { pathname } = target;
+    if (target.searchParams.get("slug") === "slow-png") {
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    }
+    const held = heldArtifactAnswer(target, [
+      {
         id: "pic-1",
+        session_id: session,
+        slug: "shot-png",
         name: "shot.png",
         kind: "image",
         versions: [{ number: 1, mime: "image/png", size: png.length }],
-      });
-    }
+      },
+    ]);
+    if (held !== undefined) return held;
     if (pathname === "/api/v2/artifacts/pic-1/versions/1") {
       return new Response(png, { headers: { "Content-Type": "image/png" } });
-    }
-    if (pathname === `/api/v1/agents/${session}/artifacts/gone-png`) {
-      return Response.json({ code: "NOT_FOUND", error: "artifact not found" }, { status: 404 });
-    }
-    if (pathname === `/api/v1/agents/${session}/artifacts/slow-png`) {
-      throw new DOMException("The operation timed out.", "TimeoutError");
     }
     throw new Error(`unexpected request: ${pathname}`);
   };

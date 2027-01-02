@@ -207,7 +207,7 @@ describe("a delivery is answered after what it did is saved", () => {
     "a person's comment with a picture": {
       raw: () => issueComment(RECORDED_MESSAGE, PICTURED),
       words: WORDS,
-      part: "/artifacts/",
+      part: "/artifacts",
     },
     "a side question whose text came cut short": {
       raw: () => cutShort(personMail({ mode: "btw" })),

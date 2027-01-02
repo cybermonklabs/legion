@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import type { SpecFormFinding, SpecFormRead, SpecFormTerm } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { artifactListAnswer, listsArtifacts } from "../../test/artifact-list";
 import { keyedLayer } from "../../test/keyed-layer";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
@@ -260,16 +261,15 @@ const server = Bun.serve({
         const parent = url.searchParams.get("parent");
         return Response.json(ISSUES.filter((issue) => issue.parent === parent).map(summaryBody));
       }
-      const issue =
-        /^\/api\/v2\/issues\/([^/]+)$/.exec(pathname) ??
-        /^\/api\/v1\/issues\/([^/]+)(\/artifacts)$/.exec(pathname);
+      if (listsArtifacts(url)) {
+        return artifactListAnswer(
+          url,
+          ISSUES.flatMap((held) => held.artifacts.map((artifact) => artifactBody(held, artifact)))
+        );
+      }
+      const issue = /^\/api\/v2\/issues\/([^/]+)$/.exec(pathname);
       if (issue !== null && request.method === "GET") {
         const held = ISSUES.find((candidate) => candidate.key === issue[1]);
-        if (issue[2] !== undefined) {
-          return Response.json(
-            held === undefined ? [] : held.artifacts.map((artifact) => artifactBody(held, artifact))
-          );
-        }
         if (held === undefined) {
           return Response.json({ code: "ISSUE_NOT_FOUND", error: "not found" }, { status: 404 });
         }

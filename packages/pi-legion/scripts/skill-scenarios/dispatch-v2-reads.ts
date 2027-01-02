@@ -425,7 +425,9 @@ export function documentsAtV1(template: string, asked: URLSearchParams) {
   query.delete("slug");
   if (unlinked) query.delete("issue");
   const named =
-    slug !== null && query.size === 0 && (unlinked || !template.startsWith("/projects/"));
+    slug !== null &&
+    [...query.keys()].every((key) => key === "include_deleted") &&
+    (unlinked || !template.startsWith("/projects/"));
   if (unlinked) query.set("unlinked", "true");
   return { slug, query, suffix: named ? `/${encodeURIComponent(slug)}` : undefined };
 }
