@@ -1208,8 +1208,8 @@ export interface BlockReading {
   readonly nested: boolean;
 }
 
-function loadingPictures(dom: Element): number {
-  return [...dom.querySelectorAll("img")].filter((img) => {
+function loadingParts(dom: Element): number {
+  const pictures = [...dom.querySelectorAll("img")].filter((img) => {
     if (img.complete) return false;
     if (img.loading !== "lazy") return true;
     const box = img.getBoundingClientRect();
@@ -1219,14 +1219,15 @@ function loadingPictures(dom: Element): number {
       box.top < window.innerHeight &&
       box.left < window.innerWidth
     );
-  }).length;
+  });
+  return pictures.length + dom.querySelectorAll('[role="status"][aria-busy="true"]').length;
 }
 
 export async function settledBlocks(editor: Locator, timeout: number): Promise<BlockReading> {
   await expect
-    .poll(() => editor.evaluate(loadingPictures), {
+    .poll(() => editor.evaluate(loadingParts), {
       intervals: [100, 250],
-      message: "the document's pictures: one never finished loading or failing",
+      message: "the document's pictures and lists: one never finished loading or failing",
       timeout,
     })
     .toBe(0);
