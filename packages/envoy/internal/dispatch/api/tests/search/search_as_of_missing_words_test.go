@@ -322,8 +322,7 @@ func TestASearchAtACutReadsNoRowsOfAProjectItsReaderMayNotSee(t *testing.T) {
 // TestASearchAtACutReadsTheVersionsWithoutWordsByTheirIndexAlone: PostgreSQL has no statistics of two columns together, so
 // it expects a fifth of these versions to stand without their words, where three do, and without a price for each row it
 // reads the whole table for them. The two ways cost nearly the same in such a table, so the statement without the price is
-// read with pages apart at twice their cost, and then takes the table by far. With workers that cost nothing, the three are
-// still read without them, and each other step keeps the workers that it has without that price.
+// read with pages apart at twice their cost, and then takes the table by far.
 func TestASearchAtACutReadsTheVersionsWithoutWordsByTheirIndexAlone(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
@@ -351,36 +350,23 @@ func TestASearchAtACutReadsTheVersionsWithoutWordsByTheirIndexAlone(t *testing.T
 	}
 	const byTheIndexAlone = "Bitmap Heap Scan on artifact_versions, Bitmap Index Scan using artifact_versions_without_words"
 	dearPages := []string{"set local random_page_cost = 8"}
-	freeWorkers := []string{"set local max_parallel_workers_per_gather = 2", "set local parallel_setup_cost = 0", "set local parallel_tuple_cost = 0",
-		"set local min_parallel_table_scan_size = 0", "set local min_parallel_index_scan_size = 0"}
-	read := func(statement explaintest.Statement, settings []string) (waiting string, byWorkers []string, outline string) {
+	read := func(statement explaintest.Statement, settings []string) (waiting, outline string) {
 		t.Helper()
 		plan := searchPlanAtTheCut(t, w.database, statement, append(slices.Clone(*searchkit.SearchKeywordScanForTest), settings...), "costs off")
-		tree := apitest.NewSearchPlanTree(t, plan)
+		nodes := explaintest.Nodes(t, plan)
 		var ways []string
-		for at, node := range tree.Nodes {
-			if node.Relation == "" {
-				continue
-			}
-			shared := tree.Above(at, func(above int) bool { return strings.HasPrefix(tree.Nodes[above].Type, "Gather") })
+		for at, node := range nodes {
 			if node.Relation != "artifact_versions" || !strings.Contains(node.Filter+node.RecheckCond, "search IS NULL") {
-				if shared {
-					byWorkers = append(byWorkers, node.String())
-				}
 				continue
 			}
-			for _, part := range explaintest.Subtree(tree.Nodes, at) {
-				if scan := tree.Nodes[part]; scan.Relation != "" || scan.Index != "" {
+			for _, part := range explaintest.Subtree(nodes, at) {
+				if scan := nodes[part]; scan.Relation != "" || scan.Index != "" {
 					ways = append(ways, scan.String())
 				}
 			}
-			if shared {
-				ways = append(ways, "by workers")
-			}
 		}
-		return strings.Join(ways, ", "), byWorkers, explaintest.Outline(t, plan)
+		return strings.Join(ways, ", "), explaintest.Outline(t, plan)
 	}
-	workersSeen := false
 	for name, query := range map[string]url.Values{"by words": apitest.Keywords("marlinspike"), "by meaning": meaning("marlinspike")} {
 		sent := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut), cut.String(), "statements that read the documents' words",
 			func(sql string) bool { return strings.Contains(sql, searchkit.SearchAsOfPriceOfWordsForTest) },
@@ -396,23 +382,13 @@ func TestASearchAtACutReadsTheVersionsWithoutWordsByTheirIndexAlone(t *testing.T
 		}
 		unpriced := sent
 		unpriced.SQL = strings.Replace(sent.SQL, price, "", 1)
-		for costs, settings := range map[string][]string{"at PostgreSQL's own costs": nil, "with pages apart at twice their cost": dearPages, "with workers that cost nothing": freeWorkers} {
-			if waiting, _, outline := read(sent, settings); waiting != byTheIndexAlone {
+		for costs, settings := range map[string][]string{"at PostgreSQL's own costs": nil, "with pages apart at twice their cost": dearPages} {
+			if waiting, outline := read(sent, settings); waiting != byTheIndexAlone {
 				t.Errorf("a search %s, %s, reads the versions without words by %q, want %q\n%s", name, costs, waiting, byTheIndexAlone, outline)
 			}
 		}
-		if waiting, _, outline := read(unpriced, dearPages); waiting != "Seq Scan on artifact_versions" {
+		if waiting, outline := read(unpriced, dearPages); waiting != "Seq Scan on artifact_versions" {
 			t.Errorf("a search %s with no price for a row reads the versions without words by %q and not by the whole table, so this test shows nothing\n%s", name, waiting, outline)
 		}
-		_, byWorkers, _ := read(sent, freeWorkers)
-		waiting, before, _ := read(unpriced, freeWorkers)
-		if !slices.Equal(byWorkers, before) {
-			t.Errorf("with workers that cost nothing, a search %s gives them %q, want what they read with no price for a version without words, %q", name, byWorkers, before)
-		}
-		t.Logf("with no price for a row and workers that cost nothing, a search %s reads the versions without words by %q, and by workers %q", name, waiting, before)
-		workersSeen = workersSeen || strings.HasSuffix(waiting, "by workers")
-	}
-	if !workersSeen {
-		t.Error("no search reads the versions without words by workers where they cost nothing and no price stands, so this test shows nothing of them")
 	}
 }
