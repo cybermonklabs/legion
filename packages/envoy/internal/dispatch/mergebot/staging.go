@@ -553,6 +553,9 @@ func (b *Bot) sendStagingPush(ctx context.Context, s Staging, push StagingPush, 
 			"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "refusal", refused.Detail)
 		req.Token, req.Proxy = access.Token, access.Proxy
 		answer, err = b.Builder.Stage(ctx, req)
+		if err == nil && unconfirmedPush(s, answer) {
+			err = errUnconfirmedStagingPush
+		}
 		if _, again := errors.AsType[*conflicts.WorkflowsRefusedError](err); err != nil && !again && !errors.As(err, new(*conflicts.StaleStackError)) {
 			return b.workflowsRetryLater(ctx, s, push, dbNow, err, "the send with the workflows profile failed: "+err.Error(), refused.Detail)
 		}
@@ -568,10 +571,16 @@ func (b *Bot) sendStagingPush(ctx context.Context, s Staging, push StagingPush, 
 	if answer.Changed {
 		return b.endStaging(ctx, s, push.N, push.Run, StagingBuildChanged, nil, nil)
 	}
-	if !answer.Pushed || answer.SHA != s.SHA {
-		return false, errors.New("staging worker did not confirm the intended SHA push")
+	if unconfirmedPush(s, answer) {
+		return false, errUnconfirmedStagingPush
 	}
 	return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
+}
+
+var errUnconfirmedStagingPush = errors.New("staging worker did not confirm the intended SHA push")
+
+func unconfirmedPush(s Staging, answer conflicts.StageAnswer) bool {
+	return !answer.Changed && (!answer.Pushed || answer.SHA != s.SHA)
 }
 
 func (b *Bot) workflowsRetryLater(ctx context.Context, s Staging, push StagingPush, dbNow time.Time, err error, last, refusal string) (bool, error) {
@@ -584,7 +593,7 @@ func (b *Bot) workflowsRetryLater(ctx context.Context, s Staging, push StagingPu
 }
 
 func (b *Bot) endWorkflowsRefused(ctx context.Context, s Staging, reason string) (bool, error) {
-	ended, err := b.Stagings.EndWorkflowsRefusedStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s))
+	ended, err := b.Stagings.EndWorkflowsRefusedStaging(ctx, s.Repo, s.ID, s.Progress(), strings.ToValidUTF8(strings.ReplaceAll(reason, "\x00", ""), "\uFFFD"), b.endMode(s))
 	b.retireBuild(s, ended, err)
 	return true, err
 }
