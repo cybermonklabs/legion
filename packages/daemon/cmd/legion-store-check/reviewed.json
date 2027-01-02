@@ -2175,9 +2175,9 @@
       "table": "project_releases",
       "difference": "changed",
       "columns": ["ended_at", "ended_by"],
-      "after": "old->'ended_at' = 'null' and (new->>'ended_at')::timestamptz between (old->>'started_at')::timestamptz and now() and new->>'ended_by' = 'boot'",
+      "after": "old->'ended_at' = 'null' and (new->>'ended_at')::timestamptz between (old->>'started_at')::timestamptz and now() and new->>'ended_by' = 'boot' and (old->'finished_at' <> 'null' or exists (select from project_releases n where n.project = old->>'project' and n.id > (old->>'id')::bigint))",
       "migration": "boot: EndProjectReleasesAtBoot",
-      "reason": "The boot ends an open project release. Which agents it had stopped stays stored, in its result and in claims.release_stopped, and the daemon starts them from there.",
+      "reason": "The boot ends a project release that has finished, or that a newer release followed. It leaves the newest one while that one runs. Which agents it had stopped stays stored, in its result and in claims.release_stopped, and the daemon starts them from there.",
       "verdict": "kept elsewhere",
       "basis": "rows"
     },

@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A project can be released while it is paused, and paused while a release runs. Until now each
+  refused the other, so a move to another cluster had to resume the project first, and agents could
+  write work in that gap which the release then deleted. The project now stays paused through the
+  release and through restarts of the daemon, until `legion project resume`, which the daemon refuses
+  with 409 `PROJECT_RELEASING` while the release runs. A daemon that restarts during a release goes on
+  with that release and starts nothing of the project until it finishes; before, the restart ended the
+  release. Such a boot does not probe the worker image. `legion project release --pause <id>` releases
+  only if that pause is the operator's open pause, and otherwise changes nothing.
+time: 2027-01-02T04:35:07Z
+custom:
+  Issue: INFRA-10219

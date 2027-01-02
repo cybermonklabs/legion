@@ -237,7 +237,7 @@ func TestPauseCommands(t *testing.T) {
 		}
 	})
 
-	t.Run("a pause while a project release runs is refused", func(t *testing.T) {
+	t.Run("a pause while a project release runs is taken and its resume waits for the release", func(t *testing.T) {
 		d := newPauseCommandDaemon(t)
 		ctx := context.Background()
 		reach := []string{"--operator-token-file", d.tokenFile}
@@ -246,19 +246,20 @@ func TestPauseCommands(t *testing.T) {
 		if err != nil {
 			t.Fatalf("record the release: %v", err)
 		}
-		code, _, errb := d.legion(append([]string{"project", "pause", "--reason", "an outage"}, reach...)...)
+		if paused := d.succeed(append([]string{"project", "pause", "--reason", "an outage"}, reach...)...); !strings.HasPrefix(paused, "project paused: ") {
+			t.Fatalf("legion project pause while release %d runs printed %q, want the pause", release.ID, paused)
+		}
+		code, _, errb := d.legion(append([]string{"project", "resume"}, reach...)...)
 		if code != 1 || !strings.Contains(errb, "409 Conflict (PROJECT_RELEASING)") ||
 			!strings.Contains(errb, "project release "+strconv.FormatInt(release.ID, 10)+" runs") {
-			t.Fatalf("legion project pause while release %d runs = %d, stderr %q; want 1 and the daemon's 409 naming the release", release.ID, code, errb)
-		}
-		if n := d.pauses(); n != 0 {
-			t.Fatalf("the refused pause left %d pauses, want none", n)
+			t.Fatalf("legion project resume while release %d runs = %d, stderr %q; want 1 and the daemon's 409 naming the release", release.ID, code, errb)
 		}
 		if err := d.store.FinishProjectRelease(ctx, release.ID, []byte(`{}`), d.clock.now()); err != nil {
 			t.Fatalf("finish the release: %v", err)
 		}
-		if paused := d.succeed(append([]string{"project", "pause", "--reason", "an outage"}, reach...)...); !strings.HasPrefix(paused, "project paused: ") {
-			t.Fatalf("legion project pause once the release finished printed %q, want the pause", paused)
+		d.succeed(append([]string{"project", "resume"}, reach...)...)
+		if n := d.pauses(); n != 1 {
+			t.Fatalf("the store holds %d pauses, want the one the command made", n)
 		}
 	})
 
@@ -290,7 +291,7 @@ type scriptedRelease struct {
 	mu         sync.Mutex
 	noPod      bool
 	noWorkflow bool
-	paused     error
+	refused    error
 	ran        bool
 	views      []api.ProjectReleaseResponse
 	dry        api.ProjectReleaseResponse
@@ -301,6 +302,14 @@ type scriptedRelease struct {
 }
 
 func (r *scriptedRelease) Start(ctx context.Context, bound time.Duration, dryRun bool) (api.ProjectReleaseResponse, bool, error) {
+	return r.start(ctx, 0, bound, dryRun)
+}
+
+func (r *scriptedRelease) StartFromPause(ctx context.Context, pause int64, bound time.Duration, dryRun bool) (api.ProjectReleaseResponse, bool, error) {
+	return r.start(ctx, pause, bound, dryRun)
+}
+
+func (r *scriptedRelease) start(ctx context.Context, pause int64, bound time.Duration, dryRun bool) (api.ProjectReleaseResponse, bool, error) {
 	if r.startTakes > 0 {
 		select {
 		case <-ctx.Done():
@@ -313,14 +322,17 @@ func (r *scriptedRelease) Start(ctx context.Context, bound time.Duration, dryRun
 	if bound > 0 {
 		request.Bound = bound.String()
 	}
+	if pause != 0 {
+		request.Pause = &pause
+	}
 	r.starts = append(r.starts, request)
 	switch {
 	case r.noPod:
 		return api.ProjectReleaseResponse{}, false, api.ErrProjectReleaseRunsNoPod
 	case r.noWorkflow:
 		return api.ProjectReleaseResponse{}, false, api.ErrProjectReleaseRunsNoWorkflow
-	case r.paused != nil:
-		return api.ProjectReleaseResponse{}, false, r.paused
+	case r.refused != nil:
+		return api.ProjectReleaseResponse{}, false, r.refused
 	case r.ran:
 		return r.views[0], false, nil
 	case dryRun:
@@ -629,17 +641,57 @@ func TestProjectReleaseExitsOneWhenTheDaemonRefuses(t *testing.T) {
 	}
 }
 
-func TestProjectReleaseExitsOneWhenTheProjectIsPaused(t *testing.T) {
+func TestProjectReleaseSendsThePauseItIsGiven(t *testing.T) {
 	t.Parallel()
-	refused := &store.ProjectPausedError{Project: "legion", Pause: store.Pause{ID: 7, Project: "LEGION",
-		Since: time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC), By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "an outage"}}
-	release := &scriptedRelease{paused: refused}
+	for _, tc := range []struct {
+		flags []string
+		want  *int64
+	}{
+		{[]string{"--dry-run", "--pause", "7"}, new(int64(7))},
+		{[]string{"--dry-run"}, nil},
+	} {
+		release := &scriptedRelease{dry: api.ProjectReleaseResponse{DryRun: true, Result: api.ProjectReleaseResult{}.Listed()}}
+		d := newOperatorDaemon(t, func(o *api.Options) { o.ProjectRelease = release })
+		if code, _, errb := d.projectRelease(append(d.reach(), tc.flags...)...); code != 0 {
+			t.Fatalf("legion project release %v = %d, stderr %q; want 0", tc.flags, code, errb)
+		}
+		release.mu.Lock()
+		starts := slices.Clone(release.starts)
+		release.mu.Unlock()
+		if len(starts) != 1 || (starts[0].Pause == nil) != (tc.want == nil) || tc.want != nil && *starts[0].Pause != *tc.want {
+			t.Fatalf("legion project release %v sent %+v, want one request with the pause it was given", tc.flags, starts)
+		}
+	}
+}
+
+func TestProjectReleaseRefusesAPauseThatIsNoID(t *testing.T) {
+	t.Parallel()
+	release := &scriptedRelease{}
 	d := newOperatorDaemon(t, func(o *api.Options) { o.ProjectRelease = release })
-	for _, flags := range [][]string{{"--dry-run"}, nil} {
+	for _, id := range []string{"0", "-4", "seven"} {
+		code, out, errb := d.projectRelease(append(d.reach(), "--pause="+id)...)
+		if code != 2 || out != "" || !strings.Contains(errb, "--pause") {
+			t.Fatalf("legion project release --pause=%s = %d, stdout %q, stderr %q; want 2 and a sentence about --pause", id, code, out, errb)
+		}
+	}
+	release.mu.Lock()
+	defer release.mu.Unlock()
+	if len(release.starts) != 0 {
+		t.Fatalf("the refused commands sent %+v, want no request", release.starts)
+	}
+}
+
+func TestProjectReleaseExitsOneWhenThePauseIsNotTheOpenOne(t *testing.T) {
+	t.Parallel()
+	refused := &store.PauseMismatchError{Project: "legion", Asked: 6, Standing: store.Pause{ID: 7, Project: "LEGION",
+		Since: time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC), By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "an outage"}}
+	release := &scriptedRelease{refused: refused}
+	d := newOperatorDaemon(t, func(o *api.Options) { o.ProjectRelease = release })
+	for _, flags := range [][]string{{"--pause", "6", "--dry-run"}, {"--pause", "6"}} {
 		code, out, errb := d.projectRelease(append(d.reach(), flags...)...)
-		if code != 1 || out != "" || !strings.Contains(errb, "409") || !strings.Contains(errb, "project release refused: the project is paused (pause 7") ||
-			!strings.Contains(errb, "Resume the project first (legion project resume)") || !strings.Contains(errb, "nothing was recorded, stopped or deleted") {
-			t.Fatalf("legion project release %v while the project is paused = %d, stdout %q, stderr %q; want 1 with the daemon's 409 naming the pause", flags, code, out, errb)
+		if code != 1 || out != "" || !strings.Contains(errb, "409") || !strings.Contains(errb, "project release from pause 6 refused: the project's open pause is another (pause 7") ||
+			!strings.Contains(errb, "nothing was recorded, stopped or deleted") {
+			t.Fatalf("legion project release %v = %d, stdout %q, stderr %q; want 1 with the daemon's 409 naming the open pause", flags, code, out, errb)
 		}
 	}
 	release.mu.Lock()

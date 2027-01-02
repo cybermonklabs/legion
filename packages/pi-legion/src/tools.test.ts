@@ -3696,9 +3696,9 @@ test("a refused pause and a refused resume tell the controller the daemon's code
       "PROJECT_ALREADY_PAUSED",
     ],
     [
-      { op: "pause", reason: "a pause while a release runs" },
-      "/legion/v1/project/pause",
-      "project-pause-releasing.json",
+      { op: "resume" },
+      "/legion/v1/project/resume",
+      "project-resume-releasing.json",
       "PROJECT_RELEASING",
     ],
     [

@@ -54,8 +54,10 @@ const reasonSeparator = "; "
 const projectReleaseErrorInFull = "project release: an error in full; the result and the lines about it keep its start"
 
 type projectReleaseStore interface {
-	PauseRefusesProjectRelease(ctx context.Context, dispatchProject string) error
+	PauseRefusesProjectReleaseFrom(ctx context.Context, dispatchProject string, pause int64) error
 	StartProjectRelease(ctx context.Context, dispatchProject string, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.ProjectReleaseClaim, error)
+	StartProjectReleaseFromPause(ctx context.Context, dispatchProject string, pause int64, now func() time.Time, bound time.Duration) (store.ProjectRelease, []store.ProjectReleaseClaim, error)
+	OpenPause(ctx context.Context, dispatchProject string) (store.Pause, bool, error)
 	RecordProjectRelease(ctx context.Context, id int64, result json.RawMessage) error
 	FinishProjectRelease(ctx context.Context, id int64, result json.RawMessage, at time.Time) error
 	ReadProjectRelease(ctx context.Context, project string) (store.ProjectRelease, bool, error)
@@ -158,14 +160,16 @@ type releaseRun struct {
 	id    int64
 	bound time.Time
 	stop  []store.ProjectReleaseClaim
+	live  []store.ProjectReleaseClaim
 
-	mu          sync.Mutex
-	result      api.ProjectReleaseResult
-	held        []claim.Token
-	heldTasks   []heldTaskRelease
-	heldRefused *refusals
-	detail      map[claim.Token]string
-	cutStarts   map[claim.Token]string
+	mu            sync.Mutex
+	finishedUnder int64
+	result        api.ProjectReleaseResult
+	held          []claim.Token
+	heldTasks     []heldTaskRelease
+	heldRefused   *refusals
+	detail        map[claim.Token]string
+	cutStarts     map[claim.Token]string
 
 	recording sync.Mutex
 }
@@ -177,24 +181,34 @@ type releasePod struct {
 }
 
 func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun bool) (api.ProjectReleaseResponse, bool, error) {
-	if r.pods == nil {
-		return api.ProjectReleaseResponse{}, false, api.ErrProjectReleaseRunsNoPod
-	}
-	if r.noWorkflow {
-		return api.ProjectReleaseResponse{}, false, api.ErrProjectReleaseRunsNoWorkflow
+	return r.start(ctx, 0, bound, dryRun)
+}
+
+func (r *projectReleaser) StartFromPause(ctx context.Context, pause int64, bound time.Duration, dryRun bool) (api.ProjectReleaseResponse, bool, error) {
+	return r.start(ctx, pause, bound, dryRun)
+}
+
+func (r *projectReleaser) start(ctx context.Context, pause int64, bound time.Duration, dryRun bool) (api.ProjectReleaseResponse, bool, error) {
+	if err := r.cannotRelease(); err != nil {
+		return api.ProjectReleaseResponse{}, false, err
 	}
 	if bound <= 0 {
 		bound = r.defaultBound
 	}
 	r.mu.Lock()
-	if r.run != nil {
+	if pause != 0 {
+		if err := r.store.PauseRefusesProjectReleaseFrom(ctx, r.dispatchProject, pause); err != nil {
+			r.mu.Unlock()
+			return api.ProjectReleaseResponse{}, false, err
+		}
+	}
+	if run := r.run; run != nil {
 		r.mu.Unlock()
 		view, _, err := r.Read(ctx)
+		if err == nil && pause != 0 && view.FinishedAt != nil && !run.finishedUnderPause(pause) {
+			return api.ProjectReleaseResponse{}, false, &api.ProjectReleaseAlreadyRanError{Release: run.id, Pause: pause}
+		}
 		return view, false, err
-	}
-	if err := r.store.PauseRefusesProjectRelease(ctx, r.dispatchProject); err != nil {
-		r.mu.Unlock()
-		return api.ProjectReleaseResponse{}, false, err
 	}
 	if dryRun {
 		r.mu.Unlock()
@@ -210,7 +224,16 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 		return api.ProjectReleaseResponse{}, false, err
 	}
 	recording, cancel := context.WithTimeout(ctx, projectReleaseStartBound(bound))
-	release, stop, err := r.store.StartProjectRelease(recording, r.dispatchProject, r.now, bound)
+	var (
+		release store.ProjectRelease
+		stop    []store.ProjectReleaseClaim
+		err     error
+	)
+	if pause == 0 {
+		release, stop, err = r.store.StartProjectRelease(recording, r.dispatchProject, r.now, bound)
+	} else {
+		release, stop, err = r.store.StartProjectReleaseFromPause(recording, r.dispatchProject, pause, r.now, bound)
+	}
 	cancel()
 	if err != nil {
 		r.mark.unmark()
@@ -220,11 +243,57 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 	r.mark.recorded(release.ID)
 	r.run = run
 	r.log.Info("project release: recorded; the daemon starts nothing of the project until the release finishes",
-		"release", release.ID, "bound", bound.String(), "boundAt", release.BoundAt.Format(time.RFC3339),
+		"release", release.ID, "pause", pause, "bound", bound.String(), "boundAt", release.BoundAt.Format(time.RFC3339),
 		"claims", len(stop))
 	go r.release(run)
 	view, err := api.ProjectReleaseResponseOf(release)
 	return view, true, err
+}
+
+func (r *projectReleaser) carryOn(ctx context.Context, release store.ProjectRelease) error {
+	view, err := api.ProjectReleaseResponseOf(release)
+	if err != nil {
+		return err
+	}
+	live, err := r.store.ProjectReleaseStopSet(ctx, r.project)
+	if err != nil {
+		return err
+	}
+	run := &releaseRun{id: release.ID, bound: release.BoundAt, stop: slices.Clone(live), live: live, result: view.Result, heldRefused: newRefusals()}
+	for _, line := range view.Result.Claims {
+		if slices.ContainsFunc(live, func(c store.ProjectReleaseClaim) bool { return c.Token == line.Token }) {
+			continue
+		}
+		c, found, err := r.store.ReadClaim(ctx, line.Token)
+		if err != nil {
+			return fmt.Errorf("read the claim %s, which project release %d stops: %w", line.Token, release.ID, err)
+		}
+		if found && !c.Over {
+			run.stop = append(run.stop, store.ProjectReleaseClaim{Token: c.Token, Tree: c.Tree, Issue: c.Issue, Role: c.Role,
+				Session: c.Session, State: c.State, Generation: c.Generation})
+		}
+	}
+	r.mu.Lock()
+	r.run = run
+	r.mu.Unlock()
+	r.log.Info("project release: goes on with the release an earlier process started; the daemon starts nothing of the project until it finishes",
+		"release", release.ID, "boundAt", release.BoundAt.Format(time.RFC3339), "claims", len(live), "sandboxes", len(view.Result.Sandboxes))
+	if why := r.cannotRelease(); why != nil {
+		go r.fail(pg.Worker(r.ctx, pg.ClassSupervise), run, "the daemon restarted during the release, and it cannot go on with it: "+why.Error())
+		return nil
+	}
+	go r.release(run)
+	return nil
+}
+
+func (r *projectReleaser) cannotRelease() error {
+	switch {
+	case r.pods == nil:
+		return api.ErrProjectReleaseRunsNoPod
+	case r.noWorkflow:
+		return api.ErrProjectReleaseRunsNoWorkflow
+	}
+	return nil
 }
 
 func (r *projectReleaser) Read(ctx context.Context) (api.ProjectReleaseResponse, bool, error) {
@@ -244,6 +313,7 @@ func (r *projectReleaser) release(run *releaseRun) {
 		r.fail(ctx, run, fmt.Sprintf("list the project's Sandboxes: %v", err))
 		return
 	}
+	run.settleAbsent(sandboxes)
 	r.record(ctx, run)
 
 	var wg sync.WaitGroup
@@ -441,6 +511,15 @@ func (r *projectReleaser) finish(ctx context.Context, run *releaseRun) {
 }
 
 func (r *projectReleaser) writeFinish(ctx context.Context, run *releaseRun, result json.RawMessage, at time.Time) {
+	open, paused, err := r.store.OpenPause(ctx, r.dispatchProject)
+	switch {
+	case err != nil:
+		r.log.Warn("project release: read the pause it finishes under; a repeated request that names that pause is refused", "release", run.id, "error", err)
+	case paused:
+		run.mu.Lock()
+		run.finishedUnder = open.ID
+		run.mu.Unlock()
+	}
 	wait := r.retry
 	for {
 		err := r.store.FinishProjectRelease(ctx, run.id, result, at)
@@ -476,7 +555,7 @@ func (r *projectReleaser) completed(ctx context.Context, id int64) {
 	if !r.mark.complete(id) {
 		return
 	}
-	r.log.Info("project release: its pause ended; the starts it held go now", "release", id)
+	r.log.Info("project release: its hold ended; the starts it held go now, or at the resume of a paused project", "release", id)
 	if r.taskWorkflow != nil {
 		r.taskWorkflow.releaseEnded(ctx, true)
 	}
@@ -505,6 +584,12 @@ func (r *projectReleaser) record(ctx context.Context, run *releaseRun) {
 	if err := r.store.RecordProjectRelease(ctx, run.id, run.snapshot()); err != nil && ctx.Err() == nil {
 		r.log.Error("project release: record its result", "release", run.id, "error", err)
 	}
+}
+
+func (run *releaseRun) finishedUnderPause(pause int64) bool {
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	return run.finishedUnder == pause
 }
 
 func (run *releaseRun) snapshot() json.RawMessage {

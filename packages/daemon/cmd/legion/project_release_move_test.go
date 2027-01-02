@@ -50,7 +50,7 @@ func TestProjectReleaseMoveJobContract(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("help: exit %d; stdout=%q stderr=%q", code, out, stderr)
 		}
-		for _, flag := range []string{"--bound", "--wait", "--dry-run", "--json", "--operator-token-file"} {
+		for _, flag := range []string{"--bound", "--wait", "--pause", "--dry-run", "--json", "--operator-token-file"} {
 			if !strings.Contains(out, flag) {
 				t.Errorf("release help omits %s", flag)
 			}
