@@ -1064,12 +1064,11 @@ func seedGraphEdgeFixture(t *testing.T, database *store.Store, service *Service)
 	if gone == 0 || live == 0 {
 		t.Fatalf("the fixture left %d gone and %d live block nodes; it must hold both", gone, live)
 	}
-	var pointers int
-	if err := database.Pool.QueryRow(ctx,
-		`select count(*) from block_refs where kind = 'serves'`).Scan(&pointers); err != nil {
-		t.Fatalf("count the pointers: %v", err)
+	typed, err := database.Pool.Exec(ctx, `update block_refs set to_types = '{requirement}' where kind = 'serves'`)
+	if err != nil {
+		t.Fatalf("give each pointer the types of its target, as the previous release writes them: %v", err)
 	}
-	if pointers != 2 {
+	if pointers := typed.RowsAffected(); pointers != 2 {
 		t.Fatalf("the fixture stored %d pointers; want the two plan_task serves rows", pointers)
 	}
 
