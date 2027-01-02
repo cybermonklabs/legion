@@ -251,7 +251,8 @@ const (
 	StartProcess
 	// ReplaceSession ends a session that cannot serve the task, for the step's Reason, and starts another.
 	ReplaceSession
-	// RestartProcess starts the same session again at the commit of the task.
+	// RestartProcess starts the same session again in a new process: at the commit of the task, or on the current
+	// plugin where the live process speaks a contract that the daemon refuses.
 	RestartProcess
 	// AwaitSession leaves a launch whose process has not named its session yet.
 	AwaitSession
