@@ -306,15 +306,10 @@ func (s *Start) oweUnderUnknownLog(ctx context.Context, d Takeover) error {
 			continue
 		}
 		if first == nil {
-			log, err := storeOf(ctx, d.Log, bus.Stream)
+			m, err := firstMessage(ctx, d)
 			if err != nil {
 				return err
 			}
-			m, err := messageAt(ctx, d, log.first)
-			if err != nil {
-				return err
-			}
-			m.Seq = max(log.first, 1)
 			first = &m
 		}
 		if first.StoredAt == 0 || mark.LogAt < first.StoredAt {
@@ -325,6 +320,23 @@ func (s *Start) oweUnderUnknownLog(ctx context.Context, d Takeover) error {
 		s.Behind[session] = mark
 	}
 	return nil
+}
+
+// firstMessage gives the log's first message, or its number alone where none stands there. One that ends by its age
+// between the two reads leaves no hole, so the one that is first by then counts.
+func firstMessage(ctx context.Context, d Takeover) (route.Message, error) {
+	for asked := uint64(0); ; {
+		log, err := storeOf(ctx, d.Log, bus.Stream)
+		if err != nil {
+			return route.Message{}, err
+		}
+		m, err := messageAt(ctx, d, log.first)
+		if err != nil || m.StoredAt != 0 || log.first == asked {
+			m.Seq = max(log.first, 1)
+			return m, err
+		}
+		asked = log.first
+	}
 }
 
 func (s *Start) readAges(ctx context.Context, cfg Config, d Takeover) error {

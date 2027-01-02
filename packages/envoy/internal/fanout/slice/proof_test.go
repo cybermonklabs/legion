@@ -75,7 +75,8 @@ func TestWhatAMailboxProvesOfACopy(t *testing.T) {
 		{"below-what-was-read-and-served", served(stands(20), of(7, 20, 200, 2, "first")), message, false, given},
 		{"under-the-copy-that-ends-the-reading", served(stands(0), of(7, 21, 210, 2, "above")), message, false, given},
 		{"an-earlier-stay-under-that-copy", served(stands(0), of(7, 21, 210, 2, "above")), earlierStay, false, given},
-		{"a-copy-under-an-earlier-log-stored-later", earlier(stands(0), of(7, 90, 200, 2, "old"), 10), message, false, given},
+		{"a-copy-under-an-earlier-log-stored-later", earlier(stands(0), of(7, 90, 201, 2, "old"), 10), message, false, given},
+		{"a-copy-under-an-earlier-log-stored-before-in-the-same-millisecond", earlier(stands(0), of(7, 90, 200, 2, "old"), 10), message, false, absent},
 		{"a-copy-under-an-earlier-log-stored-before", earlier(stands(0), of(7, 90, 199, 2, "old"), 10), message, false, absent},
 		{"the-message-under-an-earlier-log", earlier(stands(0), of(7, 20, 200, 2, "old"), 50), message, false, given},
 		{"another-time-under-an-earlier-log", earlier(stands(0), of(7, 20, 199, 2, "old"), 50), message, false, absent},
@@ -84,7 +85,7 @@ func TestWhatAMailboxProvesOfACopy(t *testing.T) {
 		{"the-word-itself", stands(0, of(7, 21, 210, 2, "above"), entry(8, native.CopyHeader{LogSeq: 20, LogTime: 200 * ms, Change: 2, MessageID: "word", Kind: native.SessionMailCopyKindProjectRemoved}, native.FanoutGap{}, 220)), word, false, given},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if got := c.proof.of(c.copy, route.Message{Seq: 20, StoredAt: 200 * ms}, c.missing); got != c.want {
+			if got := c.proof.of(c.copy, route.Message{Seq: 20, StoredAt: 200*ms + 1}, c.missing); got != c.want {
 				t.Fatalf("%s: a copy of message 20 is found %d, want %d", c.name, got, c.want)
 			}
 		})

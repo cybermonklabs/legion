@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
 	"github.com/sjawhar/envoy/internal/fanout/logread"
@@ -313,5 +315,34 @@ func TestAMarkOfAnUnknownLogGoesOnAtTheFirstMessageThatStands(t *testing.T) {
 		if got := r.entriesOf(session); !slices.Equal(got, append(want[session], jsonNumber(last))) {
 			t.Errorf("the mailbox of %s holds %v, want %v and then %d: a gap only where the mark does not show that the log holds all since", session, got, want[session], last)
 		}
+	}
+}
+
+type logThatEnds struct {
+	jetstream.JetStream
+	ends func()
+}
+
+func (l logThatEnds) Stream(ctx context.Context, stream string) (jetstream.Stream, error) {
+	answer, err := l.JetStream.Stream(ctx, stream)
+	l.ends()
+	return answer, err
+}
+
+func TestAFirstMessageThatEndsWhileItIsReadLeavesNoHole(t *testing.T) {
+	r := newRig(t)
+	r.mail(r.foreign(), "ends")
+	next := r.mail(r.foreign(), "stands")
+	owner := r.takeover("the owner")
+	owner.Log = logThatEnds{owner.Log, sync.OnceFunc(func() { r.endLogBelow(next) })}
+	session := r.name(0)
+	start := Start{Stores: r.stores, Behind: map[string]native.FanoutBehind{session: {
+		LogID: look.Identity{Stream: "before", Loss: "before"}.String(), LogSeq: 1, LogAt: r.storedAt(bus.Stream, next).UnixNano(),
+	}}}
+	if err := start.oweUnderUnknownLog(r.ctx, owner); err != nil {
+		t.Fatal(err)
+	}
+	if mark := start.Behind[session]; mark.LogSeq != next || mark.OwesSince != 0 {
+		t.Errorf("the log begins at message %d, as old as the mark, and the session is owed %+v, want its mail from there and no gap", next, mark)
 	}
 }
