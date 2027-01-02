@@ -17,7 +17,6 @@ import {
   WIDE_NOTE_COLUMNS,
 } from "./issue-page-g";
 import { treeRow } from "./issue-page-m";
-import { viewTab } from "./issue-views";
 import { pressChord } from "./keyboard";
 import { expect, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -61,7 +60,7 @@ async function seedLongTree(): Promise<{ readonly key: string }> {
 
 // SLOW(>=2s): eighty posts seeded and loaded at 390 px, a scroll, a focus and t s.
 // If this test fails because it is brittle, delete it.
-test("at 390 px a focused row stands below the view row that stays at the top, after a focus that does not scroll, and t s leaves the focus on the Spec tab in sight", async ({
+test("at 390 px a focused row stands below the view row that stays at the top, after a focus that does not scroll, and t s leaves the focus on the view row's one control, which names Spec, in sight", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -108,19 +107,23 @@ test("at 390 px a focused row stands below the view row that stays at the top, a
     await expect(page, "t s did not open Spec").toHaveURL(
       new RegExp(`${presetPath(seeded.key, "spec")}$`)
     );
-    const tab = viewTab(page, "Spec");
-    await expect(tab, "t s did not select the Spec tab").toHaveAttribute("aria-selected", "true");
-    await expect(tab, "t s left the focus off the Spec tab").toBeFocused();
-    await expect(tab, "after t s the Spec tab is not whole on the screen").toBeInViewport({
-      ratio: 1,
-    });
+    const control = page.getByTestId("issue-tabs").locator("[data-tabs-menu]");
+    await expect(
+      control.locator("[data-tabs-menu-words]"),
+      "after t s the view row's one control does not name Spec"
+    ).toHaveText(/^Spec( \d+)?$/);
+    await expect(control, "t s left the focus off the view row's one control").toBeFocused();
+    await expect(
+      control,
+      "after t s the view row's one control is not whole on the screen"
+    ).toBeInViewport({ ratio: 1 });
     expect(
-      await tab.evaluate((element) => {
+      await control.evaluate((element) => {
         const { bottom, left, right, top } = element.getBoundingClientRect();
         const middle = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
         return middle !== null && element.contains(middle);
       }),
-      "after t s something covers the Spec tab"
+      "after t s something covers the view row's one control"
     ).toBe(true);
   });
 });
