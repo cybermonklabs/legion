@@ -17,7 +17,8 @@ runner start
 echo "$issue is started"
 step=0
 for _ in $(seq 1 180); do
-  step=$(jq -s --arg issue "$issue" 'map(select(.issue == $issue and .role == "implementer") | .step // 0) | max // 0' "$KIND_CASE_MODEL_LOG" 2>/dev/null || echo 0)
+  [ ! -s "$KIND_CASE_MODEL_LOG" ] ||
+    step=$(jq -s --arg issue "$issue" 'map(select(.issue == $issue and .role == "implementer") | .step // 0) | max // 0' "$KIND_CASE_MODEL_LOG")
   [ "$step" -lt 2 ] || break
   sleep 5
 done
