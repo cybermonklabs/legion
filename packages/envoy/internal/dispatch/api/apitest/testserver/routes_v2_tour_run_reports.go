@@ -32,6 +32,7 @@ func runReportTourSteps() []TourStep {
 		{http.MethodPut, launches, false, false, false},
 		{http.MethodDelete, launches, true, false, false},
 		{http.MethodPut, submission, true, false, false},
+		{http.MethodPost, submission, true, false, true},
 		{http.MethodGet, run + "/report", true, true, false},
 		{http.MethodGet, run + "/reports/{receipt}", true, true, false},
 		{http.MethodGet, run + "/reports/{receipt}", true, true, true},
@@ -69,7 +70,7 @@ func runReportTourSteps() []TourStep {
 				switch {
 				case operation.method == http.MethodPut && operation.pattern == launches:
 					return bind
-				case operation.method == http.MethodPut && operation.pattern == submission:
+				case operation.pattern == submission:
 					return submit
 				case operation.method == http.MethodGet:
 					return TourRequest{Path: names, As: worker}
