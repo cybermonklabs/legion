@@ -479,6 +479,23 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 		return nil
 	}
 	fact.Type = "issue.closed"
+	// A listing shows no close disposition. Events after a close, such as a comment or the end of a task,
+	// put the record behind the listing while the issue's newest close is still one the record took.
+	// Where the record took that close as verified, the listed close is the same verified close: as an
+	// ordinary close it would erase the record's verified close, so the person's later todo would
+	// readmit the root as a new issue instead of starting its next change, and the automatic close would
+	// not wait for the reopened architect's turn (reopenedRootCloseWaits). A newer close that the record
+	// missed stays an ordinary close.
+	if fact.VerifiedCloseAt == nil && snapshot.Lifecycle != nil && snapshot.Lifecycle.CloseSeq > 0 {
+		local, err := w.recordOf(ctx, fact.Key)
+		if err != nil {
+			return err
+		}
+		if local != nil && local.Status == record.DoneStatus && local.ClosedOnChecksAt != nil &&
+			snapshot.Lifecycle.CloseSeq <= local.LastDispatchSeq {
+			fact.VerifiedCloseAt = local.ClosedOnChecksAt
+		}
+	}
 	if fact.TaskCloseWorkers, err = w.heldTaskCloseWorkers(ctx, snapshot, fact.VerifiedCloseAt != nil); err != nil {
 		return err
 	}
