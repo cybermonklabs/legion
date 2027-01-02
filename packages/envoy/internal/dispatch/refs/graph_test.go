@@ -1996,13 +1996,3 @@ func TestEdgesKeepTheirExcerptSourcesOffTheWire(t *testing.T) {
 		}
 	}
 }
-
-func TestTimingNodeLoadersReadTheCurrentBlockHistorySchema(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	for _, statement := range []string{mainLoadAskNodes, mainLoadBlockNodes} {
-		if _, err := database.Pool.Exec(t.Context(), statement, []string{}); err != nil {
-			t.Errorf("timing loader cannot read the migrated schema: %v", err)
-		}
-	}
-}

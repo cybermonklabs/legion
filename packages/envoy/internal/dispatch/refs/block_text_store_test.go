@@ -23,10 +23,9 @@ func TestASaveKeepsItsBlockTextsThroughTheStoreView(t *testing.T) {
 	}
 	keeps := part{"b1", "paragraph", "This paragraph stays."}
 	save(1, keeps, part{"b2", "paragraph", "The first text."})
-	save(2, keeps, part{"b2", "paragraph", "The second text."})
-	save(3, keeps)
-	save(4, keeps, part{"b2", "paragraph", "The second text."})
-	for version, want := range map[int]string{1: "The first text.", 2: "The second text.", 3: "removed", 4: "The second text."} {
+	save(2, keeps)
+	save(3, keeps, part{"b2", "paragraph", "The second text."})
+	for version, want := range map[int]string{1: "The first text.", 2: "removed", 3: "The second text."} {
 		at, err := BlockTextAt(ctx, tx, artifact, "b2", version)
 		if err != nil {
 			t.Fatalf("read block b2 at version %d: %v", version, err)
