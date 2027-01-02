@@ -61,7 +61,7 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 		lock = rowLockNoKeyUpdate
 	}
 	if lock != "" {
-		return inTx(ctx, s.beginFenced, func(tx pgx.Tx) error {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 			if _, err := lockInFlightStaging(ctx, tx, e.Repo, e.Staging, lock); err != nil {
 				return err
 			}
@@ -85,7 +85,7 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 			return err
 		})
 	}
-	tag, err := duty.ExecFenced(ctx, s.pool, query, e.Repo, staging, push, e.Kind, e.Job, payload)
+	tag, err := s.pool.Exec(ctx, query, e.Repo, staging, push, e.Kind, e.Job, payload)
 	if err == nil && tag.RowsAffected() == 0 {
 		return mergebot.ErrBuildJobIntentExists
 	}
@@ -108,6 +108,9 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 // could deadlock with it.
 func (s *Store) ObserveUnendedTest(ctx context.Context, repo string, id uuid.UUID, n int, run int64, work, reason string, build *mergebot.UnendedBuild) (bool, error) {
 	return s.transition(ctx, repo, id, n, run, func(tx pgx.Tx) (bool, error) {
+		if _, err := advisorystore.LockMergeBotStagingStart(repo).Exec(ctx, tx); err != nil {
+			return false, err
+		}
 		var refused bool
 		var now time.Time
 		err := tx.QueryRow(ctx, `select p.completed_at is not null or s.verdict is not null
@@ -316,9 +319,6 @@ func (s *Store) RecordBuildResult(ctx context.Context, e mergebot.BuildEvent) (b
 		if _, err := advisorystore.LockMergeBotStagingStart(e.Repo).Exec(ctx, tx); err != nil {
 			return err
 		}
-		if _, err := lockInFlightStaging(ctx, tx, e.Repo, e.Staging, rowLockNoKeyUpdate); err != nil {
-			return err
-		}
 		const first = `select id ` + firstBuildResultRow
 		var accepted int64
 		if err := tx.QueryRow(ctx, first, e.Repo, e.Staging, e.Push).Scan(&accepted); !errors.Is(err, pgx.ErrNoRows) {
@@ -415,3 +415,6 @@ func scanBuildEvent(row pgx.CollectableRow) (mergebot.BuildEvent, error) {
 	e.RecordedAt = at
 	return e, nil
 }
+
+// The control keeps the import of the fenced writes it took away.
+var _ = duty.ExecFenced

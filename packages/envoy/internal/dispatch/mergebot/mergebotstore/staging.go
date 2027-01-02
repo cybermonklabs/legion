@@ -253,7 +253,7 @@ func (s *Store) InFlightStaging(ctx context.Context, repo string) (mergebot.Stag
 // transition locks the parent before checking the newest push and its run. Every
 // staging writer takes this lock, so a stale pod cannot change a later state.
 func (s *Store) transition(ctx context.Context, repo string, id uuid.UUID, n int, run int64, apply func(pgx.Tx) (bool, error)) (bool, error) {
-	tx, err := s.beginFenced(ctx)
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
