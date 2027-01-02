@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func acceptedOf(t *testing.T, database *store.Store, post string) string {
@@ -264,6 +266,44 @@ func TestATakeThatWaitsOnAStopsWithdrawalIsRefused(t *testing.T) {
 	}
 	if state, want := acceptedOf(t, rig.Database, post), "(session:"+apitest.DirectSession+",1,f,) | 0"; state != want {
 		t.Errorf("the refused take left %s, want %s", state, want)
+	}
+}
+
+// TestAStopLocksAReplyBeforeTheFirstPostOfItsThread: a stop that withdraws a reply and the first post
+// of its thread holds the reply while it waits for the first post, the order in which the write of a
+// reply to that reply takes them, so neither can hold the post that the other waits for.
+func TestAStopLocksAReplyBeforeTheFirstPostOfItsThread(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewDirectPostRig(t)
+	first := rig.Post(t, apitest.DirectSession, apitest.DirectText("The first post of a thread"))
+	const reply = "ffffffff-ffff-4fff-bfff-ffffffffffff"
+	apitest.SeedExec(t, rig.Database, "a reply whose id sorts after the first post's", `
+		insert into comments (id, direct_session_id, reply_to, answers, author, body)
+		select $2::uuid, direct_session_id, id, id, author, 'And one more thing.' from comments where id = $1::uuid`, first, reply)
+	held := apitest.HoldGateRow(t, rig.Database, "the thread's first post", `
+		select 1 from comments where id = $1::uuid for no key update`, first)
+	ctx := t.Context()
+	stop, err := rig.Database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the stop's transaction: %v", err)
+	}
+	defer stop.Rollback(context.Background())
+	locked := make(chan error, 1)
+	go func() { locked <- conversations.LockWithdrawnPostsForTest(ctx, stop, []string{first, reply}) }()
+	apitest.AwaitWaitersBehind(t, held.Tx, 1, "the stop to queue behind the thread's first post", "the thread's first post", func() {
+		select {
+		case err := <-locked:
+			t.Fatalf("the stop locked both posts while the first one was held: %v", err)
+		default:
+		}
+	})
+	_, err = rig.Database.Pool.Exec(ctx, `select 1 from comments where id = $1::uuid for no key update nowait`, reply)
+	if !store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+		t.Errorf("a lock of the reply while the stop waits for the first post answered %v, want SQLSTATE %s: the stop holds the reply", err, pgerrcode.LockNotAvailable)
+	}
+	held.Release()
+	if err := testwait.Receive(t, "the stop to lock both posts", locked); err != nil {
+		t.Errorf("the stop's lock once the first post was free: %v", err)
 	}
 }
 

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A stop that withdraws two posts of one direct thread locks the reply before the thread's first post,
+  the order in which a reply to that reply takes them, so the two no longer end in a deadlock that
+  fails one of them. A person's own reply in an Agent thread finds who opened the thread through the
+  index also while the row policies are on.
+time: 2027-01-02T07:00:00Z
+custom:
+  Issue: INFRA-9373

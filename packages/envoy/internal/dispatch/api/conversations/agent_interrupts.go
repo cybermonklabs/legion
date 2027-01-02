@@ -536,5 +536,5 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 }
 
 func lockWithdrawnPosts(ctx context.Context, tx pgx.Tx, ids []string) error {
-	return store.ExecLockWait(ctx, tx, `select id from comments where id = any($1::uuid[]) order by id for no key update`, ids)
+	return store.ExecLockWait(ctx, tx, `select id from comments where id = any($1::uuid[]) order by reply_to is null, id for no key update`, ids)
 }
