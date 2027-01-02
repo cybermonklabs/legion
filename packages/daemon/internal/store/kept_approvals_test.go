@@ -179,8 +179,9 @@ func thisReleaseTakesOverWhatTheReleaseBeforeKept(t *testing.T) {
 	decided := func(event string) string {
 		return `insert into processed_events (source, event_id) values ('kept-approval-decided', $root || ' ` + event + `')`
 	}
-	const held = " held by outbox:77"
+	const held, aTaskTakenBack = " held by outbox:77", "a task was taken back"
 	var want, free []string
+	var takenBack string
 	for i, tc := range []struct {
 		name, names string
 		seed        []string
@@ -190,7 +191,7 @@ func thisReleaseTakesOverWhatTheReleaseBeforeKept(t *testing.T) {
 		{name: "the old table has the retired step's", seed: []string{old("decisions", 2)}},
 		{name: "both tables have the spec's, and they differ", seed: []string{`insert into kept_approvals (issue, step, artifact, approved_version, latest_version) values ($root, 'spec', 'artifact-spec', 2, 3)`,
 			`update readmitted_approvals set approved_version = 1 where issue = $root`}, wants: []string{"spec 1/3"}},
-		{name: "a task was taken back", names: approval("criteria", 2), wants: []string{"criteria 2/3" + held}},
+		{name: aTaskTakenBack, names: approval("criteria", 2), wants: []string{"criteria 2/3" + held}},
 		{name: "a task names neither a step nor a document", names: `{"approved":2,"latest":3}`, wants: []string{"spec 2/3" + held}},
 		{name: "a task's turn began", names: approval("spec", 2), seed: []string{`update pending_task_deliveries set confirmed_at = now() where claim_token = $token`}},
 		{name: "the admission of the task's own run decided", names: approval("spec", 2), seed: []string{decided("spec 5")}, wants: []string{"spec 2/3" + held}},
@@ -205,6 +206,9 @@ func thisReleaseTakesOverWhatTheReleaseBeforeKept(t *testing.T) {
 		{name: "a root of another project", names: approval("spec", 2), seed: []string{old("criteria", 2), `update issues set project = 'OTHER' where key = $root`}},
 	} {
 		root := fmt.Sprintf("LEGION-%d", 11+i)
+		if tc.name == aTaskTakenBack {
+			takenBack = root
+		}
 		token := "legion-legion-" + strings.ToLower(root) + "-architect"
 		fill := strings.NewReplacer("$token", "'"+token+"'", "$root", "'"+root+"'")
 		execAll(t, st, fmt.Sprintf(`insert into issues (key, tree, project, title, phase, generation, tree_generation, status, rank, last_dispatch_seq)
@@ -248,7 +252,6 @@ func thisReleaseTakesOverWhatTheReleaseBeforeKept(t *testing.T) {
 	if after := both(); !slices.Equal(after, before) {
 		t.Errorf("a second start of this release left\n%s\nwant no change:\n%s", strings.Join(after, "\n"), strings.Join(before, "\n"))
 	}
-	const takenBack = "LEGION-15"
 	execAll(t, st, `delete from kept_approvals where issue = '`+takenBack+`'`)
 	st.startsThisRelease(t)
 	requireApprovals(t, st, "kept_approvals", takenBack, "once this release deleted what the task names and started again")
