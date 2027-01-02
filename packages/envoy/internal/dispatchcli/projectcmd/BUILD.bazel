@@ -11,6 +11,7 @@ go_library(
         "check_update.go",
         "handoff_record.go",
         "handoff_record_run.go",
+        "inbox_absent.go",
         "inbox_view.go",
         "inbox_view_run.go",
         "limit_list.go",

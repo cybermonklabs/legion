@@ -149,7 +149,7 @@ func runInboxView(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 	}
 	text := formatInbox(inbox, requests, cut, x.Clock().Now())
 	if cut != "" {
-		line := fmt.Sprintf("Left out at %s: unread threads, credential requests, snoozes", cut)
+		line := inboxLeftOut(cut, answer.Header.Values("Dispatch-As-Of-Absent"))
 		machine, _ := x.Command().Flags().GetBool("json")
 		fields, _ := x.Command().Flags().GetString("fields")
 		if machine || fields != "" {
