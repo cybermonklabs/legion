@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
@@ -445,7 +446,7 @@ func TestAWriteWhoseDocumentIsRemovedBeforeItsLockFindsNoVersion(t *testing.T) {
 				remove := sync.OnceFunc(func() { removed = alice.Send(t, rig.handler, http.MethodDelete, at, nil) })
 				config := rig.database.Pool.Config()
 				config.ConnConfig.Tracer = testserver.BatchStatementHook(func(sql string) {
-					if strings.Contains(sql, "owner_lock(") {
+					if sql == store.OwnerLockStatement || sql == store.OwnerLockTryStatement {
 						remove()
 					}
 				})

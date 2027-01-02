@@ -402,10 +402,12 @@ func holdTheOwner(t *testing.T, ctx context.Context, holder pgx.Tx) {
 	}
 }
 
+var ownerWaitStatement = strings.Join(strings.Fields(store.OwnerLockStatement), " ")
+
 func requireWaitingAtTheOwner(t *testing.T, writer, running string) {
 	t.Helper()
 	t.Logf("%s waits at: %s", writer, running)
-	want, at := "as owner_lock", "the owner's advisory lock"
+	want, at := ownerWaitStatement, "the owner's advisory lock"
 	if !strings.Contains(running, want) {
 		t.Errorf("%s waits at %q, want it waiting at %s", writer, running, at)
 	}

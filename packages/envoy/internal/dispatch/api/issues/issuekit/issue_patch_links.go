@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func isExternalLinksSubset(requested, existing []model.ExternalLink) bool {
@@ -71,7 +72,11 @@ func githubIssueLockKey(repo, number string) string {
 
 // lockGitHubIssueLinks takes reservations before the caller reads ownership in a new snapshot.
 func lockGitHubIssueLinks(ctx context.Context, tx pgx.Tx, keys []string) error {
-	return store.LockAdvisories(ctx, tx, `hashtextextended('external-link:' || $1, 0)`, keys)
+	takes := make([]advisorystore.Take, len(keys))
+	for i, key := range keys {
+		takes[i] = advisorystore.LockExternalLink(key)
+	}
+	return store.LockAdvisories(ctx, tx, takes...)
 }
 
 // RefuseTakenExternalLinks checks committed owners in request order. A write holds the GitHub

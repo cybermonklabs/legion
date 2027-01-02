@@ -488,8 +488,8 @@ registry row alone: envoy_dispatch_advisory_lock_wait_seconds, from the take's s
 envoy_dispatch_advisory_lock_hold_seconds, from the grant to the end of its transaction, to the
 rollback of the savepoint it was taken under, to the unlock of a session lock, or to the close of
 its connection. A lock taken in SQL (in a database function or trigger), by a Go caller that
-still sends pg_advisory_* itself, or through store's helpers (store.LockAdvisory, ExecLockWait,
-QueueLockWait) has no series. For each lock whose waits or holds moved, the table reads the
+still sends pg_advisory_* itself, or through store's helpers (ExecLockWait, QueueLockWait) has no
+series. For each lock whose waits or holds moved, the table reads the
 increase of the two histograms over the window scrapes that worked (Pools and admission, above,
 says which scrapes those are): the sum of each bucket's increase from one such scrape to the next,
 which needs two such scrapes, or one after a restart. So the counts cover the span from the first
@@ -597,7 +597,7 @@ The target names the lock:
   * <classid>:<objid>, for an advisory lock. The locks that Dispatch's Go code takes through the
     registry are named, with their waits and holds, in the Advisory locks table (above); a lock
     taken in SQL, by a Go caller that still sends pg_advisory_* itself, or through store's helpers
-    (store.LockAdvisory, ExecLockWait, QueueLockWait) is not.
+    (ExecLockWait, QueueLockWait) is not.
   * The ids of the lock, joined by :, for any other lock.
 
 For each wait, the sampler records the waiter's statement and the statement of its first blocker.

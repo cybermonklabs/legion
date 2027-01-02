@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func directPostEvent(eventType string, payload any) model.Event {
@@ -47,7 +48,7 @@ func TestAnOwnerlessCommentEventIsTheSessionsLane(t *testing.T) {
 		if err != nil || key != "agent:"+session {
 			t.Errorf("%s of a direct post: owner %q (%v), want agent:%s", event.Type, key, err, session)
 		}
-		if _, locked := eventOwnerLock(event); locked {
+		if _, locked := store.OwnerOfEvent(event.IssueKey, event.ArtifactID, event.ProjectKey); locked {
 			t.Errorf("%s of a direct post takes an owner lock, want none: a session's conversation has no owner row", event.Type)
 		}
 	}

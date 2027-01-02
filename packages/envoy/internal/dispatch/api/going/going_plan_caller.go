@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"maps"
 	"net/http"
 	"slices"
@@ -50,7 +51,7 @@ func (s *Server) serializeGoingWrites(ctx context.Context, id string) (pgx.Tx, e
 }
 
 func LockGoingWrites(ctx context.Context, tx pgx.Tx, id string) error {
-	return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: `hashtextextended('going_plan_writes:' || $1, 0)`, Arg: id})
+	return store.LockAdvisory(ctx, tx, advisorystore.LockGoingPlanWrites(id))
 }
 
 var goingWriteTools, GoingWriteRoutes = func() (map[string]bool, map[[2]string]bool) {

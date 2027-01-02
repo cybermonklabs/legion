@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // ArtifactColumns is the canonical artifact column list ScanArtifact reads, from the artifacts
@@ -88,7 +89,7 @@ type NewArtifact struct {
 // These writes take the project lock before any row lock, room lock or document owner lock. It
 // waits as store.LockAdvisory does, since another upload holds the lock through its write.
 func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error {
-	if err := store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: `hashtext('project-artifacts:' || $1)`, Arg: project}); err != nil {
+	if err := store.LockAdvisory(ctx, tx, advisorystore.LockProjectArtifacts(project)); err != nil {
 		return fmt.Errorf("lock the project's documents: %w", err)
 	}
 	return nil

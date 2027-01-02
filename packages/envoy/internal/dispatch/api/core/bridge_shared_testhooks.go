@@ -442,8 +442,6 @@ type PastAnswerFieldsForTest struct {
 
 var PastWaitingOnStatementForTest = pastWaitingOnStatement
 
-const PersonMarksLockNamespaceForTest = personMarksLockNamespace
-
 const PrioritySideDropForTest = prioritySideDrop
 
 const PrioritySideKeepForTest = prioritySideKeep

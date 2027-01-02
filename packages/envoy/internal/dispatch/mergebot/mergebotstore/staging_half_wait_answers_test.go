@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -57,7 +58,7 @@ func TestAHalfIsNotRetiredOnceAHeadOfItMovedDuringTheWait(t *testing.T) {
 		err     error
 	}
 	got := storetest.AnswerAfterWait(t, database, func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockAdvisory(ctx, tx, store.PullRequestHeadLockOf(g.Repo, last))
+		return store.LockAdvisory(ctx, tx, advisorystore.LockPullRequestLinkRead(g.Repo, last))
 	}, func() answer {
 		retired, err := s.RetireStagingHalf(ctx, g.Repo, parent.ID, half, facts)
 		return answer{retired, err}

@@ -7,33 +7,23 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 // PullRequestHeadLockKey is the key of the pull request $1, pr.number that each lock of a head takes.
 const PullRequestHeadLockKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
 
-// PullRequestHeadLockOf is the lock of PullRequestHeadLockKey as LockAdvisory takes it, and
-// PullRequestHeadAdvisoryKey with PullRequestHeadLockArg as LockAdvisories does.
-func PullRequestHeadLockOf(repo string, number int) AdvisoryLock {
-	return AdvisoryLock{Key: PullRequestHeadAdvisoryKey, Arg: PullRequestHeadLockArg(repo, number)}
-}
-
-const PullRequestHeadAdvisoryKey = `hashtextextended('pull-request-link-read:' || lower($1), 0)`
-
-// PullRequestHeadLockArg is one text for each spelling of repo, since the queue compares it before
-// PostgreSQL hashes it.
+// PullRequestHeadLockArg names pull request number of repo the same for each spelling of repo.
 func PullRequestHeadLockArg(repo string, number int) string {
 	return fmt.Sprintf("%s#%d", strings.ToLower(repo), number)
 }
 
-// LockPullRequestHeads takes the lock of PullRequestHeadLockOf for each of numbers in repo.
+// LockPullRequestHeads takes the lock of each of numbers in repo that each write of its head takes
+// (advisorystore.LockPullRequestLinkReads).
 func LockPullRequestHeads(ctx context.Context, tx pgx.Tx, repo string, numbers []int64) error {
-	args := make([]string, len(numbers))
-	for index, number := range numbers {
-		args[index] = PullRequestHeadLockArg(repo, int(number))
-	}
-	return LockAdvisories(ctx, tx, PullRequestHeadAdvisoryKey, args)
+	return LockAdvisories(ctx, tx, advisorystore.LockPullRequestLinkReads(repo, numbers))
 }
 
 type lockSQLToken struct {
@@ -58,9 +48,9 @@ func (t *lockSQLTokens) scan(sql string) bool {
 	return reader.FailAt() < 0
 }
 
-var reviewedLockTemplates = func() [3]lockSQLTokens {
-	var templates [3]lockSQLTokens
-	for i, sql := range [...]string{ownersLock, ownersLockShared, ownersTryLock} {
+var reviewedLockTemplates = func() [2]lockSQLTokens {
+	var templates [2]lockSQLTokens
+	for i, sql := range [...]string{ownerKeysWait, advisorystore.OwnersTryLock} {
 		if !templates[i].scan(sql) {
 			panic("reviewed lock SQL exceeds the recognition bound")
 		}

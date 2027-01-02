@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -39,7 +40,7 @@ func TestAParkingThatWaitedParksTheLinkReadsOwedMeanwhile(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := storetest.AnswerAfterWait(t, &store.Store{Pool: r.pool}, func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockAdvisory(ctx, tx, store.PullRequestHeadLockOf(name, 101))
+		return store.LockAdvisory(ctx, tx, advisorystore.LockPullRequestLinkRead(name, 101))
 	}, func() error { return r.parkLinkReads(ctx, repo) }, func(other *store.Store) error { return link(other.Pool, 102) }); err != nil {
 		t.Fatal(err)
 	}

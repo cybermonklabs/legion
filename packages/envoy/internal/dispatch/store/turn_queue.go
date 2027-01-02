@@ -523,7 +523,7 @@ func (q *turnQueue) knownInOrder(t *turn) []turnWant {
 		want := turnWant{lock: lock, mode: t.known[lock], turnAsk: t.asks[lock]}
 		wants = append(wants, want)
 		if places[lock] = place; want.listed {
-			kind := turnWant{turnAsk: want.turnAsk, lock: turnLock{advisory: AdvisoryLock{Key: lock.advisory.Key}}}
+			kind := turnWant{turnAsk: want.turnAsk, lock: lock.kind()}
 			if _, asked := firsts[kind]; !asked {
 				firsts[kind] = place
 			}
@@ -551,5 +551,5 @@ type turnWant struct {
 }
 
 func (w turnWant) inOneCallWith(other turnWant) bool {
-	return w.turnAsk == other.turnAsk && w.listed && w.lock.advisory.Key == other.lock.advisory.Key
+	return w.turnAsk == other.turnAsk && w.listed && w.lock.kind() == other.lock.kind()
 }

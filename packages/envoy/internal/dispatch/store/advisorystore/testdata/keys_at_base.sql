@@ -939,4 +939,43 @@ begin;
 select pg_advisory_xact_lock(hashtext('person-nodes-person'), hashtext(:'login') & 255) \g /dev/null
 select 'person-nodes-person', 'exclusive', 'transaction', 'value=' || :'login', * from fixture_advisory_locks;
 rollback;
+
+-- 72e6d200 internal/dispatch/store/turn.go:851-852 and turn_statements.go:107-117, a turn's
+-- opening's try of the advisory keys it takes, here of the key of
+-- internal/dispatch/api/issues/issuekit/issue_patch_links.go:74
+begin;
+select listed.arg from pg_catalog.unnest(array[:'repo' || '#7']::text[]) as listed(arg)
+	where pg_try_advisory_xact_lock(hashtextextended('external-link:' || listed.arg, 0)) \g /dev/null
+\echo '# captured at 72e6d200 (internal/dispatch/store/turn.go:851-852; internal/dispatch/store/turn_statements.go:107-117; internal/dispatch/api/issues/issuekit/issue_patch_links.go:74)'
+select 'external-link', 'tried', 'transaction', 'link=' || :'repo' || '#7', * from fixture_advisory_locks;
+rollback;
+-- the key of internal/dispatch/api/issues/issuekit/opening_pull_request.go:57
+begin;
+select listed.arg from pg_catalog.unnest(array[:'repo' || '#7']::text[]) as listed(arg)
+	where pg_try_advisory_xact_lock(hashtextextended('issue-create-external:' || listed.arg, 0)) \g /dev/null
+\echo '# captured at 72e6d200 (internal/dispatch/store/turn.go:851-852; internal/dispatch/store/turn_statements.go:107-117; internal/dispatch/api/issues/issuekit/opening_pull_request.go:57)'
+select 'issue-create-external', 'tried', 'transaction', 'reference=' || :'repo' || '#7', * from fixture_advisory_locks;
+rollback;
+-- the key of internal/dispatch/api/core/state.go:22-27, which a change of the marks tries exclusive
+-- and a write beside the Inbox shared
+begin;
+select listed.arg from pg_catalog.unnest(array[:'login']::text[]) as listed(arg)
+	where pg_try_advisory_xact_lock(1296126539, hashtext(listed.arg)) \g /dev/null
+\echo '# captured at 72e6d200 (internal/dispatch/store/turn.go:851-852; internal/dispatch/store/turn_statements.go:107-117; internal/dispatch/api/core/state.go:22-27)'
+select 'person-marks', 'tried', 'transaction', 'login=' || :'login', * from fixture_advisory_locks;
+rollback;
+begin;
+select listed.arg from pg_catalog.unnest(array[:'login']::text[]) as listed(arg)
+	where not pg_try_advisory_xact_lock_shared(1296126539, hashtext(listed.arg)) \g /dev/null
+\echo '# captured at 72e6d200 (internal/dispatch/store/turn.go:851-852; internal/dispatch/store/turn_statements.go:107-117; internal/dispatch/api/core/state.go:22-27)'
+select 'person-marks', 'tried shared', 'transaction', 'login=' || :'login', * from fixture_advisory_locks;
+rollback;
+-- the key of internal/dispatch/api/core/sightkit/project_proven_sessions.go:13-15, which an issue's
+-- status or parent write tries shared
+begin;
+select listed.arg from pg_catalog.unnest(array[:'project']::text[]) as listed(arg)
+	where not pg_try_advisory_xact_lock_shared(hashtext('dispatch-proven-sessions'), hashtext(listed.arg)) \g /dev/null
+\echo '# captured at 72e6d200 (internal/dispatch/store/turn.go:851-852; internal/dispatch/store/turn_statements.go:107-117; internal/dispatch/api/core/sightkit/project_proven_sessions.go:13-15)'
+select 'proven-sessions', 'tried shared', 'transaction', 'project=' || :'project', * from fixture_advisory_locks;
+rollback;
 \endif

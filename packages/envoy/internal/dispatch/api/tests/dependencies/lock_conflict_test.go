@@ -247,7 +247,7 @@ func TestAWriteThatMissesEachRoundRunsWhenSentAgain(t *testing.T) {
 				case takesATree(sql):
 					tookTree = true
 				case missed < late.misses && !isChanged && tookTree == (late.state == "done") &&
-					strings.Contains(sql, "public.owner_lock('") && strings.Contains(fmt.Sprint(args), "issue:"+issue):
+					(sql == store.OwnerLockStatement || sql == store.OwnerLockTryStatement) && strings.Contains(fmt.Sprint(args), "issue:"+issue):
 					set(changed)
 					isChanged = true
 					missed++

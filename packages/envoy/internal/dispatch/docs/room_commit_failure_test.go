@@ -478,7 +478,7 @@ func TestASettlementWhoseCommitFailsFailsItsRoom(t *testing.T) {
 					return err
 				})
 			}()
-			waitForLockWait(t, context.Background(), service.store, "%owner_lock%", captured)
+			waitForLockWait(t, context.Background(), service.store, store.OwnerLockStatement, captured)
 			releaseCommit()
 			if failure != nil {
 				failure.failTheWaitingCommit(t)
@@ -588,7 +588,7 @@ func TestASettlementWhoseCommitFailsFailsItsRoom(t *testing.T) {
 						return err
 					})
 				}()
-				waitForLockWait(t, ctx, database, "%owner_lock%", queued)
+				waitForLockWait(t, ctx, database, store.OwnerLockStatement, queued)
 				releaseCommit()
 				if err := testwait.Receive(t, "the first version to answer", first); !errors.Is(err, lostAnswer.answer) {
 					t.Fatalf("the first version answered %v, want its lost answer", err)

@@ -9,12 +9,12 @@ import (
 )
 
 var sessionOwnersLock, _ = advisorystore.LockSessionOwners(nil).Fragment()
-var pullRequestHeadsLock, _ = turnStatement([]turnLock{{advisory: PullRequestHeadLockOf("example/wait", 7)}, {advisory: PullRequestHeadLockOf("example/wait", 8)}}, turnExclusive)
+var rankLocks, _ = turnStatement(advisoriesOf(AdvisoryLock{Key: "hashtext('issue-rank:' || $1)"}, []string{"ACME", "BETA"}), turnExclusive)
 
 func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 	t.Parallel()
 	for _, sql := range []string{
-		ownersLock, ownersLockShared, ownersTryLock,
+		ownerKeysWait, advisorystore.OwnersTryLock,
 		`select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`,
 		`select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1::pg_catalog.text))`,
 		`select pg_catalog.pg_advisory_lock(pg_catalog.hashtextextended('dispatch/github/graphql:' OPERATOR(pg_catalog.||) $1::pg_catalog.int8::pg_catalog.text OPERATOR(pg_catalog.||) ':' OPERATOR(pg_catalog.||) $2::pg_catalog.bool::pg_catalog.text, 0))`,
@@ -56,8 +56,7 @@ func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 		`select pg_catalog.pg_advisory_lock(pg_catalog.hashtext(($1::pg_catalog.text) OPERATOR(pg_catalog.||) $2::pg_catalog.text))`,
 		`select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1::pg_catalog.text)::pg_catalog.int8)`,
 		`select pg_catalog.pg_advisory_lock(pg_catalog.hashtextextended($1::pg_catalog.text, $2::pg_catalog.int8))`,
-		strings.ReplaceAll(ownersLock, "select", "SeLeCt /* reviewed */"),
-		strings.ReplaceAll(ownersLockShared, "select", "SELECT /* reviewed */"),
+		strings.ReplaceAll(ownerKeysWait, "select", "SeLeCt /* reviewed */"),
 		`select pg_catalog.pg_advisory_lock(` + strings.Repeat("(", 14) + `1` + strings.Repeat(")", 14) + `)`,
 	} {
 		if mayDependOnRelation(sql) {
@@ -65,7 +64,8 @@ func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 		}
 	}
 	for _, sql := range []string{
-		ownerLock, pullRequestHeadsLock, sessionOwnersLock,
+		rankLocks, sessionOwnersLock,
+		`select locked_key from public.owner_lock('exclusive'::pg_catalog.text, $1::pg_catalog.int4, $2::pg_catalog.text[], 0::pg_catalog.float8, 0::pg_catalog.float8) as owner_lock`,
 		`select pg_catalog.pg_advisory_lock($1)`,
 		`select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1))`,
 		`select locked_key from public.owner_lock('exclusive', $1, $2::pg_catalog.text[], 0, 0) as owner_lock`,
@@ -136,7 +136,7 @@ func TestMayDependOnRelationRecognizesOnlyKnownSafeLockSQL(t *testing.T) {
 
 func TestReviewedLockTemplatesRequireEveryToken(t *testing.T) {
 	t.Parallel()
-	for _, sql := range []string{ownersLock, ownersLockShared, ownersTryLock} {
+	for _, sql := range []string{ownerKeysWait, advisorystore.OwnersTryLock} {
 		for _, suffix := range []string{" where true", " offset 0", "; select 1", " as another"} {
 			if !mayDependOnRelation(sql + suffix) {
 				t.Errorf("template accepted additional clause %q: %s", suffix, sql)
@@ -144,17 +144,14 @@ func TestReviewedLockTemplatesRequireEveryToken(t *testing.T) {
 		}
 	}
 	for _, row := range []struct{ sql, old, replacement string }{
-		{ownersLock, "'exclusive'", "'EXCLUSIVE'"},
-		{ownersLock, "0::pg_catalog.float8", "0"},
-		{ownersLock, "$1::pg_catalog.int4", "$1"},
-		{ownersLock, "locked_key", "other_key"},
-		{ownersLock, "public.owner_lock", "\"public\".\"owner_lock\""},
-		{ownersLock, "as owner_lock", "as OWNER_LOCK"},
-		{ownersLock, "'exclusive'::pg_catalog.text", "'exclusive'::pg_catalog.varchar"},
-		{ownersLock, "0::pg_catalog.float8", "0::pg_catalog.int4"},
-		{ownersLock, "$2::pg_catalog.text[]", "$3::pg_catalog.text[]"},
-		{ownersLock, "pg_catalog.float8", "PG_CATALOG.FLOAT8"},
-		{ownersTryLock, "'try'::pg_catalog.text", "'try'::pg_catalog.varchar"},
+		{ownerKeysWait, "materialized", "not materialized"},
+		{ownerKeysWait, "$2::pg_catalog.bool[]", "$2::bool[]"},
+		{ownerKeysWait, "order by a, b", "order by b, a"},
+		{ownerKeysWait, "pg_catalog.hashtext(k.input)", "hashtext(k.input)"},
+		{ownerKeysWait, "pg_catalog.unnest(", "unnest("},
+		{ownerKeysWait, "pg_advisory_xact_lock(a, b)", "pg_advisory_lock(a, b)"},
+		{ownerKeysWait, "from sorted", "from public.sorted"},
+		{advisorystore.OwnersTryLock, "'try'::pg_catalog.text", "'try'::pg_catalog.varchar"},
 	} {
 		sql := strings.Replace(row.sql, row.old, row.replacement, 1)
 		if sql == row.sql {
@@ -198,15 +195,18 @@ func TestLockSQLRecognitionKeepsItsTokenAndDepthBounds(t *testing.T) {
 func TestAPullRequestHasOneLockWhateverTheSpellingOfItsRepository(t *testing.T) {
 	t.Parallel()
 	const capitals, small, number = "Acme/Widgets", "acme/widgets", 501
-	if PullRequestHeadLockOf(capitals, number) != PullRequestHeadLockOf(small, number) {
-		t.Errorf("%s and %s have two locks in the queue: %+v and %+v", capitals, small, PullRequestHeadLockOf(capitals, number), PullRequestHeadLockOf(small, number))
+	key := func(repo string) advisorystore.TakeKey {
+		return advisorystore.LockPullRequestLinkRead(repo, number).Keys()[0]
+	}
+	if key(capitals).Text != key(small).Text {
+		t.Errorf("%s and %s have two locks in the queue: %s and %s", capitals, small, key(capitals).Text, key(small).Text)
 	}
 	database := openTestStore(t)
 	for _, repo := range []string{capitals, small} {
 		var inOne bool
 		if err := database.Pool.QueryRow(t.Context(), `
 			select (select `+PullRequestHeadLockKey+` from (values ($2::bigint)) as pr(number)) = (select `+
-			strings.ReplaceAll(PullRequestHeadAdvisoryKey, "$1", "$3::text")+`)`, repo, number, PullRequestHeadLockArg(repo, number)).Scan(&inOne); err != nil {
+			strings.ReplaceAll(key(repo).SQL, "$1", "$3::text")+`)`, repo, number, key(repo).Args[0]).Scan(&inOne); err != nil {
 			t.Fatalf("read the keys of %s#%d: %v", repo, number, err)
 		}
 		if !inOne {

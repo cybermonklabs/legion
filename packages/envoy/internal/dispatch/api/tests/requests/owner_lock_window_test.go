@@ -151,7 +151,7 @@ func (*newDocumentTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuer
 
 func (trace *newDocumentTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	for _, query := range data.Batch.QueuedQueries {
-		if !strings.Contains(query.SQL, "owner_lock") {
+		if query.SQL != store.OwnerLockStatement && query.SQL != store.OwnerLockTryStatement {
 			continue
 		}
 		for _, argument := range query.Arguments {

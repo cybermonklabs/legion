@@ -25,15 +25,17 @@ func LockDependencyGraph(ctx context.Context, tx pgx.Tx, mode advisorystore.Mode
 	return LockRegistered(ctx, tx, lock, take, mode)
 }
 
-// LockRegistered is LockAdvisory for a lock of the registry, which times and holds it as take.
+// LockRegistered takes lock, the key of take, for tx's transaction: it sends take where BeginInTurn
+// does not open the transaction, and there it only tries lock, and the registry notes take at its
+// grant, timed from the write's first ask for it (advisorystore.Granted).
 func LockRegistered(ctx context.Context, tx pgx.Tx, lock AdvisoryLock, take advisorystore.Take, mode advisorystore.Mode) error {
 	takes := []advisorystore.Take{take}
 	return lockTimed(ctx, tx, []turnLock{{advisory: lock}}, takes, takes, turnModeOf(mode), false)
 }
 
-// LockAdvisoriesLast takes the locks of LockAdvisories, each of them Last. They are locks of the
-// registry, which times and holds each one: as its take of waits where the write waits in Postgres, and
-// as its take of tries where it only tries.
+// LockAdvisoriesLast takes the lock of key for each of args, exclusive, each of them Last. They are
+// locks of the registry, which times and holds each one: as its take of waits where the write waits
+// in Postgres, and as its take of tries where it only tries.
 func LockAdvisoriesLast(ctx context.Context, tx pgx.Tx, key string, args []string, waits, tries []advisorystore.Take) error {
 	return lockTimed(ctx, tx, advisoriesOf(AdvisoryLock{Key: key, Last: true}, args), waits, tries, turnExclusive, true)
 }

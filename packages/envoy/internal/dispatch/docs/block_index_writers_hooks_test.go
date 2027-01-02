@@ -143,7 +143,7 @@ func requireTheTickLocksTheOwnerThenTheOwedRow(t *testing.T, database *store.Sto
 			name:          "the document owner's lock",
 			slug:          "owner-locked",
 			hold:          holdTheOwner,
-			wantStatement: "as owner_lock",
+			wantStatement: store.OwnerLockStatement,
 			otherName:     "the document's owed row",
 			other:         tryTheOwedRow,
 			otherHeld:     false,

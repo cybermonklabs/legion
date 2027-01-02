@@ -198,7 +198,7 @@ func runAcrossARetirement[R any](t *testing.T, database *store.Store, document, 
 	if early, answered := storetest.WaitForQueuedBehind(t, holder, pid, returned); answered {
 		t.Fatalf("%s returned (%v) before %s, on backend %d, queued behind the owner lock of %s", pass, early, waiter, pid, document)
 	}
-	if running := statementOf(t, database, pid); !strings.Contains(running, "as owner_lock") {
+	if running := statementOf(t, database, pid); running != ownerWaitStatement {
 		t.Fatalf("%s, on backend %d, waits behind the owner lock of %s running %q, want the owner lock's statement", waiter, pid, document, running)
 	}
 	if _, err := RetireDocument(ctx, holder, events.NewBroker(), document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {

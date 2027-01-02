@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type personMarksLock int
@@ -17,14 +18,12 @@ const (
 	MarksBesideTheInbox
 )
 
-const personMarksLockNamespace int32 = 0x4D41524B
-
 func LockPersonMarks(ctx context.Context, tx pgx.Tx, login string, mode personMarksLock) error {
-	take := store.LockAdvisory
+	lock := advisorystore.Exclusive
 	if mode == MarksBesideTheInbox {
-		take = store.LockAdvisoryShared
+		lock = advisorystore.Shared
 	}
-	if err := take(ctx, tx, store.AdvisoryLock{Space: personMarksLockNamespace, Key: "hashtext($1)", Arg: login}); err != nil {
+	if err := store.LockAdvisory(ctx, tx, advisorystore.LockPersonMarks(login, lock)); err != nil {
 		return fmt.Errorf("take the person's marks lock: %w", err)
 	}
 	return nil

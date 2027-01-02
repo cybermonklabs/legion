@@ -160,13 +160,14 @@ const (
 	modulePrefix       = "github.com/sjawhar/envoy/"
 	storePackage       = modulePrefix + "internal/dispatch/store"
 	storetestPackage   = storePackage + "/storetest"
+	registryPackage    = storePackage + "/advisorystore"
 	explaintestPackage = modulePrefix + "internal/explaintest"
 	asofPackage        = modulePrefix + "internal/dispatch/asof"
 )
 
 var sendingFiles = []string{
-	"decorator.go", "owner_rules.go", "pool.go", "pool_one_trip.go", "read_snapshot.go", "request_pool.go", "request_statements.go", "request_statements_testhooks.go", "tx.go", "viewer.go",
-	"writebatch.go",
+	"batch.go", "decorator.go", "owner_rules.go", "pool.go", "pool_one_trip.go", "read_snapshot.go", "request_pool.go", "request_statements.go", "request_statements_testhooks.go",
+	"take.go", "tx.go", "viewer.go", "writebatch.go",
 }
 
 var forwardingMethods = []string{"Exec", "Query", "QueryRow", "SendBatch"}
@@ -198,7 +199,7 @@ func sendingPlace() senderPlace {
 		frame, more := frames.Next()
 		file := path.Base(frame.File)
 		sends := strings.HasPrefix(frame.Function, storePackage+".") || strings.HasPrefix(frame.Function, storetestPackage+".") ||
-			strings.HasPrefix(frame.Function, asofPackage+".")
+			strings.HasPrefix(frame.Function, registryPackage+".") || strings.HasPrefix(frame.Function, asofPackage+".")
 		if !strings.HasPrefix(frame.Function, "github.com/jackc/") && !(sends && slices.Contains(sendingFiles, file)) {
 			testOnly := isTestSender(frame.Function, file)
 			method := frame.Function[strings.LastIndexByte(frame.Function, '.')+1:]

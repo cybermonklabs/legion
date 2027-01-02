@@ -163,7 +163,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DependencyTree:
 		return LockDependencyTree(in["root"], mode)
 	case &IssueCreateExternal:
-		return LockExternalIssueCreation(in["reference"])
+		return TakeOf(&IssueCreateExternal, mode, Transaction, in["reference"])
 	case &RecipientsCatchUp:
 		return TryRecipientsCatchUp()
 	case &IssueRank:
@@ -176,7 +176,9 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &LensKind:
 		return LockLensKind(in["id"])
 	case &PersonMarks:
-		return take(&PersonMarks, mode, Transaction, in["login"], PersonMarksNamespace, in["login"])
+		take := LockPersonMarks(in["login"], mode)
+		take.statement = statement
+		return take
 	case &TestHook:
 		return take(&TestHook, Tried, Session, "", TestHookNamespace, int32(conn.PgConn().PID()))
 	case &StoretestTemplateBuild:
@@ -277,9 +279,11 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &GoingPlanWrites:
 		return TakeOf(&GoingPlanWrites, mode, Transaction, in["run"])
 	case &ExternalLink:
-		return TakeOf(&ExternalLink, Exclusive, Transaction, in["link"])
+		return TakeOf(&ExternalLink, mode, Transaction, in["link"])
 	case &ProvenSessions:
-		return TakeOf(&ProvenSessions, mode, Transaction, in["project"])
+		take := TakeOf(&ProvenSessions, mode, Transaction, in["project"])
+		take.statement = statement
+		return take
 	case &EventIDsRaise:
 		return TryEventIDsRaise()
 	case &PriorityMembers:
@@ -694,30 +698,4 @@ func TestTheKeyCheckNamesAPlantedDuplicate(t *testing.T) {
 	if len(problems) != 1 || !strings.Contains(problems[0], "issue-rank and planted-rank give one key") {
 		t.Fatalf("duplicate check returned %v, want one problem naming issue-rank and planted-rank", problems)
 	}
-}
-
-// LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head
-// write does before it reads the head's row.
-func LockPullRequestLinkRead(repo string, number int) Take {
-	return take(&PullRequestLinkRead, Exclusive, Transaction, linkReadIdentity(repo, int64(number)), repo, number)
-}
-
-// LockRepositoryDefaultBranch takes the default-branch lock of repo exclusive, as a write of the
-// repository's default branch does before it records the branch.
-func LockRepositoryDefaultBranch(repo string) Take {
-	return take(&RepositoryDefaultBranch, Exclusive, Transaction, strings.ToLower(repo), repo)
-}
-
-// LockRepositoryHeadWrites takes the default-branch lock of each of repos shared, in one
-// statement that takes each repository's key once, its name in lower case, in the order of the
-// keys, as a pull request's head write does for its repository and the walk of stored merged pull
-// requests does for the repositories it writes, before their link-read locks.
-func LockRepositoryHeadWrites(repos []string) Take {
-	t := take(&RepositoryDefaultBranch, Shared, Transaction, "", repos)
-	t.keys = make([]string, 0, len(repos))
-	for _, repo := range repos {
-		t.keys = append(t.keys, strings.ToLower(repo))
-	}
-	t.keys = distinctKeys(t.keys)
-	return t
 }

@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
@@ -46,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -391,7 +391,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		pin := func(ctx context.Context) *http.Request {
 			return apitest.NewDispatchRequest(t, http.MethodPut, "/api/v1/me/agents/closed-session/state", map[string]any{"pinned": true}, "alice").WithContext(ctx)
 		}
-		answer := rig.requireClosedPastAHeldCancel(t, fmt.Sprintf("select pg_advisory_xact_lock(%d, hashtext('alice'))", core.PersonMarksLockNamespaceForTest),
+		answer := rig.requireClosedPastAHeldCancel(t, fmt.Sprintf("select pg_advisory_xact_lock(%d, hashtext('alice'))", advisorystore.PersonMarksNamespace),
 			http.MethodPut, route, pin, true, heldPastTheBound)
 		if answer.Code != http.StatusInternalServerError {
 			t.Errorf("the write whose pin statement met the closed connection answered %d %s, want 500: its connection takes no statement after the abort", answer.Code, answer.Body.String())

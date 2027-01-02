@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -204,7 +205,7 @@ func TestAStepBehindAKeptPlaceHoldsUpNoWriteOfItsOtherLock(t *testing.T) {
 	overtaken := true
 	ctx, release := KeepPlaceForRepeat(turnRequestContext(t), func() bool { return overtaken })
 	process.leavePlaceOfAnOvertakenAttempt(ctx, issues[0])
-	pull := AdvisoryLock{Key: "hashtext('pull-request:' || $1)", Arg: "7010"}
+	pull := advisorystore.LockPullRequestLinkRead("acme/widgets", 7010)
 	step := process.startStep(turnBackground(t), stepOfPullRequest(pull, issues[0]))
 	process.awaitCounts("the step behind the place", turnCounts{inMemory: 1, kept: 1})
 	requireTurnCommit(t, process.granted(process.startLocking(t, pull), "a write that needs the step's other lock alone"))

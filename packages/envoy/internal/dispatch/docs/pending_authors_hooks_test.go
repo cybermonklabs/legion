@@ -581,7 +581,7 @@ func TestAVersionQueuedBehindARefusedSettlementHoldsOnlyWhatIsStored(t *testing.
 					return err
 				})
 			}()
-			waitForLockWait(t, ctx, database, "%owner_lock%", named)
+			waitForLockWait(t, ctx, database, store.OwnerLockStatement, named)
 			release()
 
 			if row.refused {

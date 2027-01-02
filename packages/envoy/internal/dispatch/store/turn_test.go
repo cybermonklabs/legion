@@ -676,7 +676,7 @@ func TestARequestBehindALockThatAllShareIsRefusedAtItsLimit(t *testing.T) {
 	limits := defaultTurnLimits
 	limits.Wait = time.Second
 	process := newTurnProcess(t, database, "turn-shared-lock", limits)
-	shared := AdvisoryLock{Key: "hashtextextended('turn-test:' || $1, 0)", Arg: "all"}
+	shared := advisorystore.LockExternalLink("acme/all#1")
 	opening := func(owner Owner) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error {
 			if err := LockAdvisory(ctx, tx, shared); err != nil {
@@ -889,9 +889,9 @@ func TestAWriterInLineTakesEachOtherLockWhereItsOpeningAsksForIt(t *testing.T) {
 	database, issues := openTestStore(t), turnIssues(2)
 	process := newTurnProcess(t, database, "turn-order", defaultTurnLimits)
 	project := ProjectOwner("TRN")
-	links := AdvisoryLock{Key: "hashtextextended('turn-test-z:' || $1, 0)", Arg: "one"}
-	settings := AdvisoryLock{Key: "hashtext('turn-test-a'), 0"}
-	rank := AdvisoryLock{Key: "hashtext('turn-test-0:' || $1)", Arg: "TRN"}
+	links := advisorystore.LockExternalLink("acme/one#1")
+	settings := advisorystore.LockProvenSessions("TRN", advisorystore.Exclusive)
+	rank := advisorystore.LockProjectArtifacts("TRN")
 	release := holdOutside(t, database, project)
 	writer := process.start(turnRequestContext(t), "the writer", func(ctx context.Context, tx pgx.Tx) error {
 		return errors.Join(
@@ -911,9 +911,9 @@ func TestAWriterInLineTakesEachOtherLockWhereItsOpeningAsksForIt(t *testing.T) {
 		stood = append(stood, fmt.Sprint(want.lock.name(), " ", want.mode == turnShared))
 	}
 	want := []string{
-		turnLock{advisory: links}.name() + " false", turnLock{advisory: settings}.name() + " false",
+		links.Keys()[0].Text + " false", settings.Keys()[0].Text + " false",
 		issues[0].LockKey() + " false", issues[1].LockKey() + " true",
-		turnLock{advisory: rank}.name() + " false", project.LockKey() + " false",
+		rank.Keys()[0].Text + " false", project.LockKey() + " false",
 	}
 	if !slices.Equal(stood, want) {
 		t.Errorf("the writer stood in line for\n%s\nwant\n%s", strings.Join(stood, "\n"), strings.Join(want, "\n"))
@@ -935,15 +935,24 @@ func TestAWriterWaitsAloneForTheLockThatItTakesLast(t *testing.T) {
 	}
 }
 
+const lastLockKey = "hashtext('issue-rank:' || $1)"
+
+func lockLast(project string) func(ctx context.Context, tx pgx.Tx) error {
+	return func(ctx context.Context, tx pgx.Tx) error {
+		return LockAdvisoriesLast(ctx, tx, lastLockKey, []string{project},
+			[]advisorystore.Take{advisorystore.LockIssueRank(project)}, []advisorystore.Take{advisorystore.TryIssueRanks([]string{project})})
+	}
+}
+
 func requireWaitAloneForTheLastLock(t *testing.T, limits TurnLimits) {
 	t.Helper()
 	database, issue, project := openTestStore(t), IssueOwner("TRN-1"), ProjectOwner("TRN")
 	process := newTurnProcess(t, database, "turn-last", limits)
-	last := AdvisoryLock{Key: "hashtext('turn-test-last:' || $1)", Arg: "TRN", Last: true}
+	last := lockLast(project.Key)
 	free := func(tx pgx.Tx) bool {
 		t.Helper()
 		var taken bool
-		if err := tx.QueryRow(testwait.Context(t), `select pg_try_advisory_xact_lock(hashtext('turn-test-last:' || $1))`, last.Arg).Scan(&taken); err != nil {
+		if err := tx.QueryRow(testwait.Context(t), `select pg_try_advisory_xact_lock(`+lastLockKey+`)`, project.Key).Scan(&taken); err != nil {
 			t.Fatalf("try the last lock in the other process: %v", err)
 		}
 		return taken
@@ -952,9 +961,9 @@ func requireWaitAloneForTheLastLock(t *testing.T, limits TurnLimits) {
 		t.Helper()
 		testwait.Until(t, fmt.Sprintf("%d backends to wait for the last lock", want), func() (int, bool) {
 			var got int
-			if err := database.Pool.QueryRow(context.Background(), `select count(*) from pg_locks, (select hashtext('turn-test-last:' || $1)::bigint as key) as last
+			if err := database.Pool.QueryRow(context.Background(), `select count(*) from pg_locks, (select `+lastLockKey+`::bigint as key) as last
 				where locktype = 'advisory' and not granted and database = (select oid from pg_database where datname = current_database())
-					and (classid::bigint << 32) | objid::bigint = last.key`, last.Arg).Scan(&got); err != nil {
+					and (classid::bigint << 32) | objid::bigint = last.key`, project.Key).Scan(&got); err != nil {
 				t.Fatalf("count the backends at the last lock: %v", err)
 			}
 			return got, got == want
@@ -963,7 +972,7 @@ func requireWaitAloneForTheLastLock(t *testing.T, limits TurnLimits) {
 
 	releaseProject := holdOutside(t, database, project)
 	writer := process.start(turnRequestContext(t), "the writer", func(ctx context.Context, tx pgx.Tx) error {
-		return errors.Join(LockOwner(ctx, tx, issue), LockAdvisory(ctx, tx, last), LockOwner(ctx, tx, project))
+		return errors.Join(LockOwner(ctx, tx, issue), last(ctx, tx), LockOwner(ctx, tx, project))
 	})
 	process.awaitCounts("the writer in line for the project", turnCounts{inLine: 1})
 	awaitBackendsAtAnAdvisoryLock(t, database, process.name, 1)
@@ -996,7 +1005,7 @@ func requireWaitAloneForTheLastLock(t *testing.T, limits TurnLimits) {
 			return
 		}
 		defer func() { _ = later.Rollback(context.Background()) }()
-		if _, err := later.Exec(turnBackground(t), `select pg_advisory_xact_lock(hashtext('turn-test-last:' || $1))`, last.Arg); err != nil {
+		if _, err := later.Exec(turnBackground(t), `select pg_advisory_xact_lock(`+lastLockKey+`)`, project.Key); err != nil {
 			t.Errorf("wait for the last lock behind the writer: %v", err)
 		}
 		order <- "the one that came later"
@@ -1017,17 +1026,17 @@ func TestAWriterThatWaitedForItsLastLockGivesItBackWhenAnotherIsBusy(t *testing.
 	t.Parallel()
 	database, issue := openTestStore(t), IssueOwner("TRN-1")
 	process := newTurnProcess(t, database, "turn-last-back", defaultTurnLimits)
-	last := AdvisoryLock{Key: "hashtext('turn-test-back:' || $1)", Arg: "TRN", Last: true}
+	last := lockLast("TRN")
 	holder, err := database.Pool.Begin(turnBackground(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if err := LockAdvisory(testwait.Context(t), holder, last); err != nil {
+	if err := last(testwait.Context(t), holder); err != nil {
 		t.Fatal(err)
 	}
 	writer := process.start(turnRequestContext(t), "the writer", func(ctx context.Context, tx pgx.Tx) error {
-		return errors.Join(LockOwner(ctx, tx, issue), LockAdvisory(ctx, tx, last))
+		return errors.Join(LockOwner(ctx, tx, issue), last(ctx, tx))
 	})
 	process.awaitCounts("the writer in line for the last lock", turnCounts{inLine: 1})
 	awaitBackendsAtAnAdvisoryLock(t, database, process.name, 1)
@@ -1038,7 +1047,7 @@ func TestAWriterThatWaitedForItsLastLockGivesItBackWhenAnotherIsBusy(t *testing.
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = next.Rollback(context.Background()) })
-	if err := LockAdvisory(testwait.Context(t), next, last); err != nil {
+	if err := last(testwait.Context(t), next); err != nil {
 		t.Fatalf("take the last lock once the writer found its issue busy: %v", err)
 	}
 	requireTurnCommit(t, next)
@@ -1112,7 +1121,13 @@ func TestAWriterInLineTakesItsLocksInTheOrderOfAnotherProcess(t *testing.T) {
 func TestWritersThatShareOneLockAndTakeAnotherAloneNeverStopEachOther(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	const key = "hashtextextended('turn-test-modes:' || $1, 0)"
+	marks := func(mode advisorystore.Mode, logins ...string) []advisorystore.Take {
+		takes := make([]advisorystore.Take, len(logins))
+		for i, login := range logins {
+			takes[i] = advisorystore.LockPersonMarks(login, mode)
+		}
+		return takes
+	}
 	pair := func(t *testing.T, hash string, name func(number int) string) (first, second int) {
 		t.Helper()
 		for second = 2; second < 100; second++ {
@@ -1131,7 +1146,7 @@ func TestWritersThatShareOneLockAndTakeAnotherAloneNeverStopEachOther(t *testing
 	issue := func(number int) Owner { return IssueOwner(fmt.Sprintf("TRN-%d", number)) }
 	arg := func(number int) string { return fmt.Sprintf("TRN-%d", number) }
 	issueA, issueB := pair(t, "hashtext($1)", func(number int) string { return issue(number).LockKey() })
-	argA, argB := pair(t, key, arg)
+	argA, argB := pair(t, "hashtext($1)", arg)
 	type opening = func(context.Context, pgx.Tx) error
 	for index, test := range []struct {
 		name                       string
@@ -1148,13 +1163,13 @@ func TestWritersThatShareOneLockAndTakeAnotherAloneNeverStopEachOther(t *testing
 		{
 			name: "locks of one call",
 			hold: func(ctx context.Context, tx pgx.Tx) error {
-				return LockAdvisoriesShared(ctx, tx, key, []string{arg(argB)})
+				return LockAdvisories(ctx, tx, marks(advisorystore.Shared, arg(argB))...)
 			},
 			alone: func(ctx context.Context, tx pgx.Tx) error {
-				return LockAdvisories(ctx, tx, key, []string{arg(argA), arg(argB)})
+				return LockAdvisories(ctx, tx, marks(advisorystore.Exclusive, arg(argA), arg(argB))...)
 			},
 			oneSharedWith: func(ctx context.Context, tx pgx.Tx) error {
-				return errors.Join(LockAdvisoriesShared(ctx, tx, key, []string{arg(argA), arg(100)}), LockAdvisories(ctx, tx, key, []string{arg(argB), arg(101)}))
+				return errors.Join(LockAdvisories(ctx, tx, marks(advisorystore.Shared, arg(argA), arg(100))...), LockAdvisories(ctx, tx, marks(advisorystore.Exclusive, arg(argB), arg(101))...))
 			},
 		},
 	} {
@@ -1235,7 +1250,7 @@ func TestAWriterInLineHoldsUpASharedLockOnlyWhereItStands(t *testing.T) {
 	process := newTurnProcess(t, database, "turn-shared-beside", defaultTurnLimits)
 	start := func(issue Owner) <-chan turnWriteResult {
 		return process.start(turnRequestContext(t), "the writer of "+issue.Key, func(ctx context.Context, tx pgx.Tx) error {
-			return errors.Join(LockAdvisoriesShared(ctx, tx, `hashtext('turn-test-shared:' || $1)`, []string{"one"}), LockOwner(ctx, tx, issue))
+			return errors.Join(LockAdvisories(ctx, tx, advisorystore.LockPersonMarks("one", advisorystore.Shared)), LockOwner(ctx, tx, issue))
 		})
 	}
 	release := holdOutside(t, database, issues[:2]...)

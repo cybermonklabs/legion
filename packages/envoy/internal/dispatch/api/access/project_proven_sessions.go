@@ -11,11 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func lockProvenSessions(ctx context.Context, tx pgx.Tx, project string) error {
-	lock := store.AdvisoryLock{Key: `hashtext('dispatch-proven-sessions'), hashtext($1)`, Arg: project}
-	if err := store.LockAdvisory(ctx, tx, lock); err != nil {
+	if err := store.LockAdvisory(ctx, tx, advisorystore.LockProvenSessions(project, advisorystore.Exclusive)); err != nil {
 		return fmt.Errorf("lock the proven-sessions setting of %s: %w", project, err)
 	}
 	return nil

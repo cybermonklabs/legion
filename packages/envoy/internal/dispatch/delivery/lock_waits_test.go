@@ -60,7 +60,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		return LockRepositoryHeadWrites(ctx, tx, []string{repo})
 	}
 	exclusiveRepositoryLock := func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: repositoryBranchLockKey, Arg: repo})
+		return store.LockAdvisory(ctx, tx, advisorystore.LockRepositoryDefaultBranch(repo))
 	}
 	parks := func(ctx context.Context, tx pgx.Tx) error {
 		return store.LockPullRequestHeads(ctx, tx, "example/wait", []int64{7, 8})
