@@ -12,8 +12,6 @@ import (
 
 var defaultSharedPoolSize = *store.DefaultPoolSizes(roles.All).Shared
 
-const inboxMuteEnabledSetting = "DISPATCH_INBOX_MUTE_ENABLED"
-
 var _ = declareSettingGroup(settingGroup{
 	Order: 30,
 	Settings: []setting{
@@ -52,8 +50,6 @@ var _ = declareSettingGroup(settingGroup{
 				"documents take their shares of. Without it, they take them of the container's memory limit, except " +
 				fmt.Sprintf("the budget for reads of stored documents, which then is %g MiB. ", docs.ColdReadBudgetDefault/float64(1<<20)) +
 				"At startup, `dispatch: memory limits` logs both as `go_memory_limit_bytes` and `memory_bytes`."},
-		{Name: inboxMuteEnabledSetting, Default: "`off`", Required: "no",
-			Description: "Set to `on` to allow new Inbox mutes. When unset or `off`, POST `/api/v2/me/inbox/mute` answers `503 INBOX_MUTE_HELD`. Existing mutes still suppress replies and can be restored from Done. Any other value refuses startup."},
 	},
 })
 

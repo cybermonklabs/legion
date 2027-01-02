@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -141,14 +140,6 @@ func meTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/me/answers", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{As: alice} },
-		},
-		{
-			Method: http.MethodPost, Pattern: "/me/inbox/mute", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				id := thread(t, tour)
-				rows := []string{inbox.InboxDismissReplyPrefixForTest + id}
-				return TourRequest{Body: DismissBody(t, tour.Database, "alice", rows), As: alice}
-			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/me/reviews", Status: http.StatusOK,

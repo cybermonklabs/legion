@@ -128,9 +128,6 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		case prepared.RunRefused:
 			s.answerRefusedRun(w, r, mounted, prepared, route)
 			return
-		case prepared.NewRefused != nil:
-			s.answerRefusedNewWrite(w, r, mounted, prepared, route)
-			return
 		case prepared.InFlight:
 			s.answerDrainedRepeat(w, r, mounted, prepared, route)
 			return
@@ -492,16 +489,6 @@ func (s *Server) answerDrainedRepeat(w http.ResponseWriter, r *http.Request, mou
 func (s *Server) answerRefusedRun(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, prepared *requestkit.PreparedKeyedRequest, route core.KeyedRoute) {
 	s.answerFromKeyAlone(w, r, mounted, prepared, route, func(w http.ResponseWriter, _ bool, _ json.RawMessage) {
 		apigoing.WriteGoingRequestNotFound(w, r)
-	})
-}
-
-func (s *Server) answerRefusedNewWrite(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, prepared *requestkit.PreparedKeyedRequest, route core.KeyedRoute) {
-	s.answerFromKeyAlone(w, r, mounted, prepared, route, func(w http.ResponseWriter, stopped bool, _ json.RawMessage) {
-		if stopped {
-			s.RefuseKeyed(w, r, route, core.Errorf(apicode.RequestBodyUnreadable, "could not read the request body"), nil)
-			return
-		}
-		s.RefuseKeyed(w, r, route, prepared.NewRefused, nil)
 	})
 }
 

@@ -29,7 +29,7 @@ type Refusal struct {
 var (
 	PushSubscriptionMissing = shared("push subscription not held by the caller", PushSubscriptionNotFound)
 	// ThreadMissing is the {id} of a thread mark (PATCH and GET /api/v2/me/marks/thread/{id})
-	// that names no visible thread root: no ask, root comment or root message.
+	// that names no thread's root: no ask, no root comment and no root message.
 	ThreadMissing = shared("thread missing", ThreadNotFound)
 	// SourceMapMissing is the {chunk} of GET /assets/{chunk}.js.map that names no source map a
 	// build stored: a name that no chunk can have, or one whose map no build stored.
@@ -89,12 +89,6 @@ var (
 	MarkKindUnknown = Condition{"mark kind unknown"}
 	// MarkStateInvalid is a mark's set or a document mark's read_version the write refuses.
 	MarkStateInvalid = Condition{"mark state invalid"}
-	// InboxMuteInvalid is a mute request without named rows and their displayed replies, or with restore or filters.
-	InboxMuteInvalid = Condition{"inbox mute invalid"}
-	// InboxMuteDisabled refuses to create a mute while Inbox mute creation is held.
-	InboxMuteDisabled = Condition{"inbox mute creation disabled"}
-	// InboxMuteOfAgent is a mute request that names an Agent thread, which has no mute.
-	InboxMuteOfAgent = Condition{"inbox mute of an agent thread"}
 )
 
 // The conditions of a write another write changed the ground under.

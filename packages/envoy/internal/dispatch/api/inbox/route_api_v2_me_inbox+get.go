@@ -37,8 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"type, every other thread is thread), at (the time it is ordered by), and priority_rank, the highest-ranked " +
 			"live priority its issue advances, its own or one inherited through issues that the caller reads, which an " +
 			"entry of no priority leaves out. Entries are newest first by at, ids breaking ties; total counts the " +
-			"entries the query keeps. mute_held, which the counts shape leaves out, is true while this server " +
-			"refuses new mutes. Dispatch-As-Of gives the time of the answer.",
+			"entries the query keeps. Dispatch-As-Of gives the time of the answer.",
 		Handler:  (&Server{Server: s}).listMyInboxV2,
 		Resource: "inbox", Kind: routing.KindReport,
 		Query: meInboxQuery{},

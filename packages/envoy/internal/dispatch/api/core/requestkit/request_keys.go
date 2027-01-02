@@ -164,7 +164,6 @@ type PreparedKeyedRequest struct {
 	Key          core.ParsedRequestKey `json:"-" dispatch:"private"`
 	StorageKey   string                `json:"-" dispatch:"private"`
 	RunRefused   bool                  `json:"-" dispatch:"private"`
-	NewRefused   *apicode.Refused      `json:"-" dispatch:"private"`
 	InFlight     bool                  `json:"-" dispatch:"private"`
 	bodiless     bool
 	Body         *core.KeyedBody     `json:"-" dispatch:"private"`
@@ -245,15 +244,10 @@ func (s *Server) PrepareKeyedBody(
 			return r, prepared, false
 		}
 		prepared.Login = core.RequestKeyLogin(caller, human)
-		if mounted.RefuseNewKeyedWrite != nil {
-			prepared.NewRefused = mounted.RefuseNewKeyedWrite()
-		}
 		storageKey, found, err := s.ResolveInvocationKey(r.Context(), prepared.Login, InvocationOf(r), key.Logical)
 		if err == nil && found {
 			prepared.StorageKey = storageKey
-			if prepared.NewRefused == nil {
-				prepared.InFlight, err = s.requestKeyInFlight(r.Context(), prepared.Login, storageKey)
-			}
+			prepared.InFlight, err = s.requestKeyInFlight(r.Context(), prepared.Login, storageKey)
 		}
 		if err != nil {
 			key.Echo(w)
@@ -264,7 +258,7 @@ func (s *Server) PrepareKeyedBody(
 	if prepared.bodiless {
 		r.Body = http.NoBody
 	}
-	if !prepared.RunRefused && prepared.NewRefused == nil {
+	if !prepared.RunRefused {
 		at := core.ReceivingKey{Login: prepared.Login, Key: key.Logical}
 		if invocation := InvocationOf(r); invocation != nil {
 			at.Invocation = invocation.id
@@ -279,7 +273,7 @@ func (s *Server) PrepareKeyedBody(
 		}
 	}
 	established, refusal := true, error(nil)
-	if prepared.InFlight || prepared.RunRefused || prepared.NewRefused != nil {
+	if prepared.InFlight || prepared.RunRefused {
 		established, refusal = s.discardKeyedRequest(w, r, mounted, wildcards, prepared, inspect)
 	} else {
 		digest := sha256.New()

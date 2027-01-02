@@ -16,8 +16,6 @@ inbox.inboxDismissRequest seen_replies{key} none
 inbox.inboxDismissRequest seen_replies{} none decoded as {version} for a reply row or {newest_reply, unread_replies} reply uuids for an agent row, else refused; holds no issue key
 inbox.inboxDismissRequest threads[] none
 inbox.inboxDismissRequest urgency[] none
-inbox.inboxMuteRequest seen_replies{key} none
-inbox.inboxMuteRequest threads[] none
 inbox.inboxReadRequest artifact none
 inbox.inboxReadRequest issue issue
 inbox.inboxReadRequest kind[] none

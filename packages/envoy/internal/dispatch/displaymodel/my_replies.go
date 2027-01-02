@@ -34,7 +34,7 @@ type MyReplyRow struct {
 	Anchor           *model.Anchor          `json:"anchor,omitempty"`
 	Session          *model.MyReplySession  `json:"session,omitempty"`
 	DismissedAt      *time.Time             `json:"dismissed_at,omitempty"`
-	Muted            bool                   `json:"muted,omitempty" description:"This dismissal stays in effect through later writes until Move to Inbox."`
+	Muted            *bool                  `json:"muted,omitempty" description:"On a reply row, whether the caller muted the thread: a muted thread stays dismissed and read through later writes until it is unmuted or put back in the Inbox. An agent row carries none."`
 	Version          *int64                 `json:"version,omitempty"`
 	CheckIn          *CheckInRowMark        `json:"check_in,omitempty" description:"The thread's check-in that is not removed, judged as GET /api/v2/issues/{key}?include=check_in judges it. Absent where the thread has none."`
 	model.NamedDocument
@@ -67,5 +67,4 @@ type MyRepliesResponse struct {
 	Offset     int          `json:"offset"`
 	AsOf       time.Time    `json:"as_of"`
 	NextCursor string       `json:"next_cursor,omitzero"`
-	MuteHeld   *bool        `json:"mute_held,omitempty"`
 }

@@ -251,11 +251,6 @@ func (held HeldRequestKey) NoteChargedSession(ctx context.Context) {
 // with a fresh read of the run where its caller's sight can hide a row. A kept 4xx is replayed as a kept refusal is on
 // any route; RouteRow.ReleasesRefusals says which 4xx such a route keeps.
 func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, route KeyedRoute, held HeldRequestKey, ended bool) {
-	if ended && route.JudgesStoredSuccess(held) {
-		if _, allowed := route.authorizeStoredSuccess(w, r, held.Response); !allowed {
-			return
-		}
-	}
 	if held.Kept && !ended && held.Succeeded() && route.withholdsStoredSuccess != nil && s.withheldKeptSuccess(w, r, route, held) {
 		return
 	}

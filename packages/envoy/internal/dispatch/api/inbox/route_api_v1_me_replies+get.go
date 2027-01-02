@@ -27,7 +27,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"configured, artifact_id and approval, the latter two null for a missing document. state=unread, " +
 		"Agent rows and project-document rows do not carry the gate. An ask's thread row carries ask_type: " +
 		"decision for a document ask block, approval for an approval request, otherwise question. The " +
-		"Inbox Type filter draws the thread by that type. A muted dismissal carries muted: true. A thread with a check-in that is not removed " +
+		"Inbox Type filter draws the thread by that type. A reply row carries muted, true where the caller muted the thread. A thread with a check-in that is not removed " +
 		"carries it as check_in, and the Type filter draws that thread as a check-in.",
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).listMyReplies(arg0, arg1)

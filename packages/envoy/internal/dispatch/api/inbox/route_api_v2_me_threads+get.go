@@ -46,7 +46,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"daemon wrote reads as its session legion-daemon:<PROJECT>; an agent row carries none), the newest reply's " +
 			"author, first line and time, the caller's read mark, whether it is " +
 			"unread and how many writes in it they have not read, the root's document anchor when it has one, its dismissal " +
-			"mark when it has been dismissed, muted: true for a muted dismissal, and, on an agent row, the session " +
+			"mark when it has been dismissed, on a reply row muted, true where the caller muted the thread, and, on an agent row, the session " +
 			"and the ids of its unread replies. " +
 			"An ask's thread row carries ask_type: decision for a document ask block, approval for an approval " +
 			"request, otherwise question. A thread with a check-in that is not removed carries it as check_in.",

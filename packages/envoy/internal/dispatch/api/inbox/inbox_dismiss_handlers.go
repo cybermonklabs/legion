@@ -81,7 +81,7 @@ const (
 		" the page drew in it is the newest session reply it showed and the ids it drew as unread"
 )
 
-func readInboxDismissSeen(rows *inboxDismissRows, seen map[string]json.RawMessage, press string) error {
+func readInboxDismissSeen(rows *inboxDismissRows, seen map[string]json.RawMessage) error {
 	drawn, err := inboxDismissSeenByRow(rows, seen)
 	if err != nil {
 		return err
@@ -90,7 +90,7 @@ func readInboxDismissSeen(rows *inboxDismissRows, seen map[string]json.RawMessag
 	for _, thread := range rows.threads {
 		row := inboxDismissReplyPrefix + thread
 		entry := inboxDismissSeenReply{}
-		if err := readInboxDismissSeenEntry(drawn, row, press, inboxDismissSeenTakesReply, &entry); err != nil {
+		if err := readInboxDismissSeenEntry(drawn, row, inboxDismissSeenTakesReply, &entry); err != nil {
 			return err
 		}
 		if entry.Version == nil || *entry.Version < 0 {
@@ -102,7 +102,7 @@ func readInboxDismissSeen(rows *inboxDismissRows, seen map[string]json.RawMessag
 	for _, root := range rows.roots {
 		row := inboxDismissAgentPrefix + root
 		entry := inboxDismissSeenAgent{}
-		if err := readInboxDismissSeenEntry(drawn, row, press, inboxDismissSeenTakesAgent, &entry); err != nil {
+		if err := readInboxDismissSeenEntry(drawn, row, inboxDismissSeenTakesAgent, &entry); err != nil {
 			return err
 		}
 		if entry.NewestReply == nil || entry.UnreadReplies == nil {
@@ -151,12 +151,13 @@ func inboxDismissSeenByRow(
 }
 
 func readInboxDismissSeenEntry(
-	drawn map[string]json.RawMessage, row, press, takes string, entry any,
+	drawn map[string]json.RawMessage, row, takes string, entry any,
 ) error {
 	value, carried := drawn[row]
 	if !carried {
 		return core.Errorf(apicode.InvalidQuery,
-			"seen_replies leaves %s out: %s carries what the page drew in every row threads names", row, press)
+			"seen_replies leaves %s out: a dismissal carries what the page drew in every row"+
+				" threads names", row)
 	}
 	if err := json.Unmarshal(value, entry); err != nil {
 		return inboxDismissSeenRefused(row, takes)
@@ -207,7 +208,7 @@ func (s *Server) dismissInbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if named && !input.Restore {
-		if err := readInboxDismissSeen(&rows, input.SeenReplies, "a dismissal"); err != nil {
+		if err := readInboxDismissSeen(&rows, input.SeenReplies); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}

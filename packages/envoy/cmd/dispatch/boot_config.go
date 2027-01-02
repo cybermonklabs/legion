@@ -111,7 +111,6 @@ type bootConfig struct {
 	agentsBootConfig
 	invocationsBootConfig
 	pushBootConfig
-	InboxMuteEnabled    bool
 	ConversationTreeOff bool
 	SessionCopyForm     subjectnames.SessionCopyForm
 	RecipientsAtCommit  bool

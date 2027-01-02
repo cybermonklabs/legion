@@ -7,12 +7,16 @@ import (
 	"testing"
 )
 
-const MuteRoute = "/api/v2/me/inbox/mute"
+func MuteAt(thread string, version any) map[string]any {
+	return map[string]any{"items": []map[string]any{{"kind": "thread", "id": thread, "muted": true, "version": version}}}
+}
 
-func RequireMuteCount(t *testing.T, handler http.Handler, login string, body any, want int) {
+func RequireMuteCount(t *testing.T, handler http.Handler, login string, body map[string]any, want int) {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, MuteRoute, body, login)
-	if response.Code != http.StatusOK || DismissedBy(t, response) != want {
+	response := PatchMarksV2(t, handler, login, body)
+	if response.Code != http.StatusOK || MarksUpdatedV2(t, response) != want {
 		t.Fatalf("mute as %s: status=%d body=%s, want %d changed", login, response.Code, response.Body.String(), want)
 	}
 }
+
+func Muted(flag *bool) bool { return flag != nil && *flag }
