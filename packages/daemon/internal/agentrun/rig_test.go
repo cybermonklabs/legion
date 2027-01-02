@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -16,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -40,6 +43,8 @@ type rig struct {
 	host     *host
 	settings agentrun.Settings
 	runs     int
+	saves    atomic.Uint64
+	number   func() uint64 // Of each save. Without it the saves count up.
 	opened   string
 
 	listener *pipes
@@ -63,7 +68,7 @@ func newRig(t *testing.T) *rig {
 	}
 	agent := &agentruntest.Agent{ConfigDir: filepath.Join(dir, "config")}
 	r := &rig{t: t, dir: dir, agent: agent, daemon: &daemon{}, settings: agentrun.Settings{
-		Agent:          agentrun.Agent{Issue: "LEG-7", Role: "leg-7-implementer"},
+		Agent:          agentrun.Agent{Issue: "LEG-7", Role: "architect"},
 		Directory:      filepath.Join(dir, "work"),
 		Environment:    []string{"PATH=/usr/bin"},
 		SkillInstaller: "/opt/legion/bin/activate-role",
@@ -233,8 +238,13 @@ func (l *logged) String() string {
 }
 
 func (r *rig) readJournal() (*journal.Journal, error) {
-	dir := filepath.Join(r.t.TempDir(), "journal")
-	if err := os.CopyFS(dir, os.DirFS(r.settings.Journal)); err != nil {
+	const file = "state.json"
+	dir := r.t.TempDir()
+	state, err := os.ReadFile(filepath.Join(r.settings.Journal, file))
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, file), state, 0o600); err != nil {
 		return nil, err
 	}
 	return journal.Open(dir, time.Now)
@@ -246,9 +256,29 @@ func (r *rig) dies() {
 	if err := os.CopyFS(died, os.DirFS(r.settings.Journal)); err != nil {
 		r.t.Fatal(err)
 	}
+	files := map[string][]byte{"shell.jsonl": nil}
+	for name := range files {
+		data, err := os.ReadFile(filepath.Join(r.dir, name))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			r.t.Fatal(err)
+		}
+		files[name] = data
+	}
 	told := r.daemon.ends()
 	if err := r.end(); err != nil {
 		r.t.Fatal(err)
+	}
+	for name, data := range files {
+		file := filepath.Join(r.dir, name)
+		if err := os.RemoveAll(file); err != nil {
+			r.t.Fatal(err)
+		}
+		if data == nil {
+			continue
+		}
+		if err := os.WriteFile(file, data, 0o600); err != nil {
+			r.t.Fatal(err)
+		}
 	}
 	r.daemon.set(func(d *daemon) { d.got = told })
 	if err := errors.Join(os.RemoveAll(r.settings.Journal), os.Rename(died, r.settings.Journal)); err != nil {
@@ -280,9 +310,20 @@ func (r *rig) identity() launcherwire.AgentIdentity {
 	return identity
 }
 
-func (r *rig) startTask() launcherwire.StartTaskAnswer {
+// startTask writes what `dispatch task start` writes when it gives the agent a task.
+func (r *rig) startTask(launch journal.Launch) {
 	r.t.Helper()
-	return send(r, launcherwire.StartTaskRequest{ID: uuid.NewString()}, launcherwire.DecodeStartTaskAnswer).next()
+	r.taskState(launcherwire.TaskStarted{Issue: launch.Issue, TaskKey: launch.Task, Attempt: launch.Attempt, Launch: launch.Number,
+		BindingID: launch.BindingID, TeamRun: "t1", Session: "s1", At: time.Now().UTC().Truncate(time.Millisecond)})
+}
+
+func (r *rig) taskState(state launcherwire.TaskState) {
+	r.t.Helper()
+	data, err := json.Marshal(state)
+	path := filepath.Join(r.settings.Saved, launcherwire.TaskFile)
+	if err := errors.Join(err, os.WriteFile(path+".tmp", data, 0o600), os.Rename(path+".tmp", path)); err != nil {
+		r.t.Error(err)
+	}
 }
 
 func (r *rig) declareWait(key string) launcherwire.DeclareWaitAnswer {
@@ -298,13 +339,16 @@ func (r *rig) prompts() []string { return r.agent.Prompts() }
 
 func (r *rig) save(request launcherwire.SavedRequest) string {
 	r.t.Helper()
-	key := uuid.NewString()
+	key, number := uuid.NewString(), r.saves.Add(1)
+	if r.number != nil {
+		number = r.number()
+	}
 	switch saved := request.(type) {
 	case launcherwire.SavedReport:
-		saved.Key = key
+		saved.Key, saved.Number = key, number
 		request = saved
 	case launcherwire.SavedWait:
-		saved.Key = key
+		saved.Key, saved.Number = key, number
 		request = saved
 	}
 	data, err := json.Marshal(request)
@@ -329,9 +373,12 @@ func report() launcherwire.SavedReport {
 	}
 }
 
-func wait() launcherwire.SavedWait {
+func wait() launcherwire.SavedWait { return waitFor(7 * 24 * time.Hour) }
+
+func waitFor(d time.Duration) launcherwire.SavedWait {
 	return launcherwire.SavedWait{
-		Body: `{"waiting_on":"CI","wake_at":"2000-01-01T01:00:00Z","own_job":false}`, Issue: "LEG-7", Attempt: "a1",
+		Body:  fmt.Sprintf(`{"task_wait":{"waiting_on":"CI","wake_at":%q}}`, time.Now().Add(d).UTC().Format(time.RFC3339Nano)),
+		Issue: "LEG-7", Attempt: "a1",
 		Launch: 1, BindingID: "b1", Session: "s1", SavedAt: time.Now().UTC().Truncate(time.Millisecond),
 	}
 }
@@ -474,6 +521,7 @@ type host struct {
 
 	mu       sync.Mutex
 	commands []agentrun.Command
+	shell    func(ctx context.Context, line string, output io.Writer) error
 	program  agentrun.Command
 	process  *process
 	fail     error
@@ -553,9 +601,13 @@ func (h *host) Run(ctx context.Context, command agentrun.Command) error {
 		}
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.commands = append(h.commands, command)
-	return h.fail
+	fail, shell := h.fail, h.shell
+	h.mu.Unlock()
+	if command.Output != nil {
+		return shell(ctx, command.Argv[len(command.Argv)-1], command.Output)
+	}
+	return fail
 }
 
 func (h *host) writes(lines string) {
@@ -628,21 +680,18 @@ type daemon struct {
 	got          []journal.End
 	waits        []launcherwire.SavedWait
 	reports      []string
-	asked        int
 	down         bool
-	noWaits      bool
 	away         error
-	untaken      bool
 	receipt      string
 	refusal      string
-	answer       agentrun.StartAnswer
 	onEnd        func()
 	onReport     func()
 	onChange     func(agentrun.State)
 	answerReport func(launcherwire.SavedReport) (int, string, error)
+	answerWait   func(launcherwire.SavedWait) (int, string, error)
 	takes        agentrun.Orders
 
-	sendTakes, askTakes time.Duration
+	sendTakes, waitTakes time.Duration
 }
 
 var (
@@ -706,22 +755,6 @@ func after(ctx context.Context, takes time.Duration) error {
 	}
 }
 
-func (d *daemon) StartTask(ctx context.Context) (agentrun.StartAnswer, error) {
-	d.mu.Lock()
-	d.asked++
-	takes := d.askTakes
-	d.mu.Unlock()
-	if err := after(ctx, takes); err != nil {
-		return agentrun.StartAnswer{}, err
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.down {
-		return agentrun.StartAnswer{}, errDown
-	}
-	return d.answer, nil
-}
-
 func (d *daemon) TurnEnded(_ context.Context, end journal.End) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -741,7 +774,17 @@ func (d *daemon) sent() int {
 	return len(d.reports)
 }
 
-func (d *daemon) Send(ctx context.Context, key string, report launcherwire.SavedReport) (int, string, error) {
+func (d *daemon) Send(ctx context.Context, key string, request launcherwire.SavedRequest) (int, string, error) {
+	if wait, is := request.(launcherwire.SavedWait); is {
+		d.mu.Lock()
+		takes := d.waitTakes
+		d.mu.Unlock()
+		if err := after(ctx, takes); err != nil {
+			return 0, "", err
+		}
+		return d.takeWait(wait)
+	}
+	report := request.(launcherwire.SavedReport)
 	d.mu.Lock()
 	d.reports = append(d.reports, key)
 	takes := d.sendTakes
@@ -766,17 +809,17 @@ func (d *daemon) Send(ctx context.Context, key string, report launcherwire.Saved
 	return 200, cmp.Or(d.receipt, receipt), nil
 }
 
-func (d *daemon) DeclareWait(_ context.Context, wait launcherwire.SavedWait) (int, string, error) {
+func (d *daemon) takeWait(wait launcherwire.SavedWait) (int, string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.untaken {
-		return 0, "", agentrun.ErrWaitNotTaken
-	}
 	d.waits = append(d.waits, wait)
-	if d.down || d.noWaits {
-		return 0, "", errDown
+	if d.away != nil {
+		return 0, "", d.away
 	}
-	return 201, `{"declared":true}`, nil
+	if d.answerWait != nil {
+		return d.answerWait(wait)
+	}
+	return 200, `{"task_wait":{}}`, nil
 }
 
 func (d *daemon) Changed(state agentrun.State) {

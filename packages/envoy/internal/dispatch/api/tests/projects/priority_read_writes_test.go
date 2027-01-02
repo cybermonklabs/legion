@@ -91,7 +91,7 @@ func seedSmallPriorityWriteFixture(t *testing.T, handler http.Handler, database 
 	ageSeededIssue(t, database, old, time.Now().Add(-9*24*time.Hour))
 	mustPriorityWrite(t, handler, http.MethodPost, "/api/v1/issues/"+child+"/claim", map[string]any{}, http.StatusOK)
 	mustPriorityWrite(t, handler, http.MethodPost, "/api/v1/issues/"+child+"/asks", map[string]any{"question": "Which compiler?"}, http.StatusCreated)
-	mustPriorityWrite(t, handler, http.MethodDelete, "/api/v1/priorities/retired", nil, http.StatusNoContent)
+	mustPriorityWrite(t, handler, http.MethodDelete, "/api/v2/priorities/retired", nil, http.StatusNoContent)
 	apitest.SeedPriorityIssue(t, handler, "CORE", "Unplaced in-flight leaf", "in_progress", "", nil)
 	independent := apitest.SeedPriorityIssue(t, handler, "CORE", "Unplaced subtree root", "triage", "", nil)
 	apitest.SeedPriorityIssue(t, handler, "CORE", "Unplaced subtree child", "todo", independent, nil)
@@ -166,7 +166,7 @@ func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Sto
 			t.Logf("%d rows of priority_members of %s hold their newest-event pair behind their last_seq", behind, target.Member)
 		}},
 		{"priority-gone", func(t *testing.T) {
-			mustPriorityWrite(t, handler, http.MethodDelete, "/api/v1/priorities/"+target.Priority, nil, http.StatusNoContent)
+			mustPriorityWrite(t, handler, http.MethodDelete, "/api/v2/priorities/"+target.Priority, nil, http.StatusNoContent)
 		}},
 		{"priority-live", func(t *testing.T) {
 			ctx := t.Context()
@@ -278,11 +278,13 @@ func appendLeavingThePairBehind(t testing.TB, q store.Queryer, issue, what strin
 	var seq int
 	if err := q.QueryRow(ctx, `
 		with appended as (
-			insert into events (issue_key, seq, type, actor, payload, notify, published_at, created_at)
-			select i.key, i.last_seq + 1, 'comment.created', i.created_by, '{}'::jsonb, false, clock_timestamp(), clock_timestamp()
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			select i.key, i.last_seq + 1, 'comment.created', i.created_by, '{}'::jsonb, false, clock_timestamp()
 			from issues i
 			where i.key = $1
-			returning issue_key, seq
+			returning id, created_at, issue_key, seq
+		), appended_delivery as (
+			insert into event_delivery_state (id, published_at) select id, created_at from appended
 		)
 		update issues i set last_seq = appended.seq
 		from appended

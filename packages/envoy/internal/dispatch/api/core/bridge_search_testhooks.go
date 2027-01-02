@@ -26,47 +26,10 @@ type NearCopyCheckFieldsForTest struct {
 
 func PastAnswerLeaveFuncForTest(v *PastAnswer) func(members []string) { return v.leave }
 
-var ProjectKeyProblemForTest = ProjectKeyProblem
-
 type RelatedExclusionFieldsForTest struct {
 	ArtifactID string
 	IssueKey   string
 }
-
-type SearchKeywordListsForTest = SearchKeywordLists
-
-const (
-	SearchKindListsForTest          = SearchKindLists
-	SearchKindListsByOwnRowsForTest = SearchKindListsByOwnRows
-	SearchOneKeywordListForTest     = SearchOneKeywordList
-)
-
-type SearchKeywordListDepthsForTest struct {
-	Rows, Scan, KindRows, KindScan int
-	Again                          bool
-}
-
-func (d SearchKeywordListDepthsForTest) Depths() SearchKeywordListDepths {
-	return SearchKeywordListDepths{Rows: d.Rows, Scan: d.Scan, KindRows: d.KindRows, KindScan: d.KindScan, Again: d.Again}
-}
-
-var SearchKeywordListCountedForTest = SearchKeywordListCounted(SearchKeywordListItemText)
-
-var SearchKeywordListLengthStepsForTest = SearchKeywordListLengthSteps
-
-const SearchKeywordListLengthsForTest = searchKeywordListLengths
-
-var SearchKeywordListLengthOfForTest = searchKeywordListLengthOf
-
-const SearchKeywordListRowsKeptForTest = SearchKeywordListRowsKept
-
-const SearchKeywordListRowsReachedForTest = SearchKeywordListRowsReached
-
-const SearchKeywordListReadOrderForTest = SearchKeywordListReadOrder
-
-var SearchAsOfIssueOfForTest = SearchAsOfIssueOf
-
-const SearchAsOfTextsOfProjectForTest = SearchAsOfTextsOfProject
 
 type SearchBM25ReadFieldsForTest struct {
 	Matched *int64
@@ -76,20 +39,12 @@ type SearchEngineFieldsForTest struct {
 	Ranked string
 }
 
-const SearchOutcomeOKForTest = SearchOutcomeOK
-
-const SearchOutcomeTimedOutForTest = SearchOutcomeTimedOut
-
 type SearchStatementsFieldsForTest struct {
 	Keyword       string
 	MeaningEvery  string
 	MeaningJoined string
 	MeaningScoped string
 }
-
-const SearchStepSecondConnForTest = SearchStepSecondConn
-
-const SearchStepWordsReadForTest = SearchStepWordsRead
 
 type SearchStepClockFieldsForTest struct {
 	Name    string
@@ -102,8 +57,6 @@ type ServerSearchStateFieldsForTest struct {
 	SearchCutKeywordBudget time.Duration
 	SearchFallbackBudget   time.Duration
 }
-
-const ServiceLoginPrefixForTest = ServiceLoginPrefix
 
 func FillRecordReadLastForTest(v *fillRecordRead) *atomic.Int32 { return &v.last }
 
@@ -190,43 +143,9 @@ type RelatedMeaningSlotFieldsForTest struct {
 	Slots MeaningSlots
 }
 
-const FillDoneForTest = FillDone
-
-const FillNotDoneForTest = FillNotDone
-
 type FillRecordReadForTest = fillRecordRead
 
 const FillRecordRereadForTest = fillRecordReread
-
-type FillStateForTest = FillState
-
-const FillUnreadForTest = FillUnread
-
-type MeaningFilteredBudgetForTest = MeaningFilteredBudget
-
-const MeaningFilteredCompleteForTest = MeaningFilteredComplete
-
-type MeaningFilteredEventForTest = MeaningFilteredEvent
-
-const MeaningFilteredIndexesMissingForTest = MeaningFilteredIndexesMissing
-
-type MeaningFilteredOutcomeForTest = MeaningFilteredOutcome
-
-type MeaningFilteredPathForTest = MeaningFilteredPath
-
-const MeaningFilteredRowBoundForTest = MeaningFilteredRowBound
-
-const MeaningFilteredTimedOutForTest = MeaningFilteredTimedOut
-
-type MeaningItemKindForTest = MeaningItemKind
-
-type MeaningItemSeenForTest = MeaningItemSeen
-
-type MeaningRoleForTest = MeaningRole
-
-type MeaningSettingForTest = MeaningSetting
-
-var MeaningWalkBreakEvenVectorsForTest = MeaningWalkBreakEvenVectors
 
 type SearchExactNumberSourceFieldsForTest struct {
 	Fields []string

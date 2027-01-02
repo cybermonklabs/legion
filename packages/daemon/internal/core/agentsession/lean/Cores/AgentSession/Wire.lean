@@ -66,21 +66,25 @@ instance : Wire ResultStatus := enumWire
 
 instance : Wire TurnCode := enumWire
   (fun | .done => 0 | .cancelled => 1 | .costLimit => 3 | .contextOverflow => 4
-       | .modelRefused => 5 | .providerError => 6 | .refusedLoop => 7 | .closed => 8)
+       | .modelRefused => 5 | .providerError => 6 | .refusedLoop => 7 | .closed => 8 | .outputLimit => 9
+       | .stepLimit => 10 | .historyRefused => 11)
   (fun i => if i = 0 then some .done else if i = 1 then some .cancelled
     else if i = 3 then some .costLimit
     else if i = 4 then some .contextOverflow else if i = 5 then some .modelRefused
     else if i = 6 then some .providerError else if i = 7 then some .refusedLoop
-    else if i = 8 then some .closed else none)
+    else if i = 8 then some .closed else if i = 9 then some .outputLimit
+    else if i = 10 then some .stepLimit else if i = 11 then some .historyRefused else none)
   (by intro a; cases a <;> decide)
 
 instance : Wire Fault := enumWire
   (fun | .none => 0 | .costLimit => 2 | .contextOverflow => 3 | .modelRefused => 4
-       | .providerError => 5 | .refusedLoop => 6)
+       | .providerError => 5 | .refusedLoop => 6 | .outputLimit => 7 | .stepLimit => 8
+       | .historyRefused => 9)
   (fun i => if i = 0 then some .none
     else if i = 2 then some .costLimit else if i = 3 then some .contextOverflow
     else if i = 4 then some .modelRefused else if i = 5 then some .providerError
-    else if i = 6 then some .refusedLoop else none)
+    else if i = 6 then some .refusedLoop else if i = 7 then some .outputLimit
+    else if i = 8 then some .stepLimit else if i = 9 then some .historyRefused else none)
   (by intro a; cases a <;> decide)
 
 instance : Wire Call where
@@ -113,7 +117,7 @@ instance : Wire State where
     Wire.put x.calls <|
     Wire.put x.floor <|
     Wire.put x.compacting <| Wire.put x.method <| Wire.put x.coversTo <| Wire.put x.session <|
-    Wire.put x.endCode <| Wire.put x.lost rest
+    Wire.put x.endCode <| Wire.put x.lost <| Wire.put x.shown rest
   get bs := do
     let (seq, bs) ← Wire.get (α := Int64) bs
     let (parent, bs) ← Wire.get bs
@@ -136,8 +140,9 @@ instance : Wire State where
     let (session, bs) ← Wire.get bs
     let (endCode, bs) ← Wire.get bs
     let (lost, bs) ← Wire.get bs
+    let (shown, bs) ← Wire.get bs
     pure (⟨seq, parent, turn, phase, code, endedBy, step, calling, cancel, started, taken, joined,
-      waiting, calls, floor, compacting, method, coversTo, session, endCode, lost⟩, bs)
+      waiting, calls, floor, compacting, method, coversTo, session, endCode, lost, shown⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 /-- A constructor's number, written as an `Int64` in front of its fields. -/
@@ -148,8 +153,8 @@ instance : Wire Event where
     | .opened p => tag 0 <| Wire.put p rest
     | .input q w => tag 1 <| Wire.put q <| Wire.put w rest
     | .turnStarted q t => tag 2 <| Wire.put q <| Wire.put t rest
-    | .reply q t k c f u => tag 3 <| Wire.put q <| Wire.put t <| Wire.put k <| Wire.put c <|
-        Wire.put f <| Wire.put u rest
+    | .reply q t k r c f u => tag 3 <| Wire.put q <| Wire.put t <| Wire.put k <| Wire.put r <|
+        Wire.put c <| Wire.put f <| Wire.put u rest
     | .toolPlanned q c e => tag 4 <| Wire.put q <| Wire.put c <| Wire.put e rest
     | .toolStarted q c => tag 5 <| Wire.put q <| Wire.put c rest
     | .toolResult q c st => tag 6 <| Wire.put q <| Wire.put c <| Wire.put st rest
@@ -162,7 +167,7 @@ instance : Wire Event where
     | .leaseLost => tag 13 rest
     | .recovered l x m => tag 14 <| Wire.put l <| Wire.put x <| Wire.put m rest
     | .contextFull m => tag 15 <| Wire.put m rest
-    | .compactFailed => tag 16 rest
+    | .compactFailed r => tag 16 <| Wire.put r rest
     | .closeRequested q => tag 17 <| Wire.put q rest
     | .limitReached t => tag 18 <| Wire.put t rest
   get bs := match Wire.get (α := Int64) bs with
@@ -182,10 +187,11 @@ instance : Wire Event where
         let (q, bs) ← Wire.get bs
         let (t, bs) ← Wire.get bs
         let (k, bs) ← Wire.get bs
+        let (r, bs) ← Wire.get bs
         let (c, bs) ← Wire.get bs
         let (f, bs) ← Wire.get bs
         let (u, bs) ← Wire.get bs
-        pure (.reply q t k c f u, bs)
+        pure (.reply q t k r c f u, bs)
       else if i = 4 then do
         let (q, bs) ← Wire.get bs
         let (c, bs) ← Wire.get bs
@@ -233,7 +239,9 @@ instance : Wire Event where
       else if i = 15 then do
         let (m, bs) ← Wire.get bs
         pure (.contextFull m, bs)
-      else if i = 16 then pure (.compactFailed, bs)
+      else if i = 16 then do
+        let (r, bs) ← Wire.get bs
+        pure (.compactFailed r, bs)
       else if i = 17 then do
         let (q, bs) ← Wire.get bs
         pure (.closeRequested q, bs)
@@ -370,7 +378,7 @@ instance : Mark State where
     Mark.mark (p + 13) x.waiting, Mark.mark (p + 14) x.calls,
     Mark.mark (p + 15) x.floor, Mark.mark (p + 16) x.compacting, Mark.mark (p + 17) x.method,
     Mark.mark (p + 18) x.coversTo, Mark.mark (p + 19) x.session, Mark.mark (p + 20) x.endCode,
-    Mark.mark (p + 21) x.lost⟩
+    Mark.mark (p + 21) x.lost, Mark.mark (p + 22) x.shown⟩
 
 /-- A constructor's fields are marked as a record's: its first field at `p + 1`. -/
 instance : Mark Event where
@@ -378,8 +386,8 @@ instance : Mark Event where
     | .opened a => .opened (Mark.mark (p + 1) a)
     | .input q w => .input (Mark.mark (p + 1) q) (Mark.mark (p + 2) w)
     | .turnStarted q t => .turnStarted (Mark.mark (p + 1) q) (Mark.mark (p + 2) t)
-    | .reply q t k c f u => .reply (Mark.mark (p + 1) q) (Mark.mark (p + 2) t) (Mark.mark (p + 3) k)
-        (Mark.mark (p + 4) c) (Mark.mark (p + 5) f) (Mark.mark (p + 6) u)
+    | .reply q t k r c f u => .reply (Mark.mark (p + 1) q) (Mark.mark (p + 2) t) (Mark.mark (p + 3) k)
+        (Mark.mark (p + 4) r) (Mark.mark (p + 5) c) (Mark.mark (p + 6) f) (Mark.mark (p + 7) u)
     | .toolPlanned q c e =>
       .toolPlanned (Mark.mark (p + 1) q) (Mark.mark (p + 2) c) (Mark.mark (p + 3) e)
     | .toolStarted q c => .toolStarted (Mark.mark (p + 1) q) (Mark.mark (p + 2) c)
@@ -394,7 +402,7 @@ instance : Mark Event where
     | .leaseLost => .leaseLost
     | .recovered l x m => .recovered (Mark.mark (p + 1) l) (Mark.mark (p + 2) x) (Mark.mark (p + 3) m)
     | .contextFull m => .contextFull (Mark.mark (p + 1) m)
-    | .compactFailed => .compactFailed
+    | .compactFailed r => .compactFailed (Mark.mark (p + 1) r)
     | .closeRequested q => .closeRequested (Mark.mark (p + 1) q)
     | .limitReached t => .limitReached (Mark.mark (p + 1) t)
 

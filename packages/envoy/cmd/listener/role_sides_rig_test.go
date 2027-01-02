@@ -24,7 +24,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/roles"
@@ -50,6 +49,7 @@ type sidesRig struct {
 	serviceLogs *logtest.Buffer
 	stop        func()
 	readKeys    atomic.Pointer[readKey]
+	listAge     atomic.Int64
 }
 
 type readKey = func(ctx context.Context, key string) (rolestore.GroupRead, error)
@@ -63,7 +63,7 @@ func (r *sidesRig) loseKeys() {
 	sides.mu.Lock()
 	defer sides.mu.Unlock()
 	for key, now := range sides.keys {
-		now.asked = now.asked.Add(-roleKeyServes)
+		now.asked, now.doubted = now.asked.Add(-roleKeyServes), sides.clk.Now()
 		sides.keys[key] = now
 	}
 }
@@ -111,7 +111,10 @@ func newSidesRigOn(t *testing.T, config string, small, rest roles.Group) *sidesR
 	t.Helper()
 	hub, url := testnats.StartConfig(t, config, []string{"-js"}, true)
 	cluster := &testnats.Cluster{Servers: []*testnats.Server{hub}}
-	rig := &sidesRig{privateRig: newPrivateRigWith(t, privateRigOptions{url: url}), serviceLogs: &logtest.Buffer{}}
+	rig := &sidesRig{serviceLogs: &logtest.Buffer{}}
+	rig.privateRig = newPrivateRigWith(t, privateRigOptions{
+		url: url, now: offsetNow(&rig.listAge),
+	})
 	rig.admin = testnats.Connect(t, url)
 	rolestoretest.ProvisionMissing(t, cluster, rig.admin)
 	rolestoretest.Private(t, rig.admin)
@@ -207,23 +210,9 @@ func (r *sidesRig) followSidesOn(t *testing.T, clk clock.Clock) {
 	r.rebuildRoutes()
 }
 
-func (r *sidesRig) signedIn(t *testing.T, session string, projects ...string) string {
-	t.Helper()
-	token := "sides-token-of-" + session
-	answer := sessionAnswer(session, "outside@example.com", r.caller.JKT())
-	answer.ProjectScope, answer.Projects, answer.ProjectsCheckedAt = ciphertoken.ProjectScopeNamed, projects, time.Now().UnixMilli()
-	authority, err := native.EncodeTokenAnswer(native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, OnBehalfOf: "person:outside@example.com"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer.Authority = authority
-	r.broker.Says(token, answer)
-	return token
-}
-
 func (r *sidesRig) register(t *testing.T, session, process string, projects ...string) string {
 	t.Helper()
-	token := r.signedIn(t, session, projects...)
+	token := signSidesSession(t, r.broker, r.caller.JKT(), session, sidesPerson, "", projects...)
 	r.heartbeat(t, token, session, process)
 	return token
 }

@@ -62,12 +62,16 @@ type line struct {
 	} `json:"_meta"`
 }
 
+// stops is the agent behind the hub. With a refusal it refuses each message with it, as the runner does while
+// turn admission is closed.
 type stops struct {
-	end chan struct{}
+	end     chan struct{}
+	refusal *acp.RequestError
 
 	mu       sync.Mutex
 	turns    []string
 	messages []acphub.Message
+	commands []acphub.Command
 }
 
 func (s *stops) Stop(turn string) {
@@ -79,18 +83,30 @@ func (s *stops) Stop(turn string) {
 func (s *stops) Steer(_ context.Context, m acphub.Message) (legionacp.SteeringResult, *acp.RequestError) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.refusal != nil {
+		return legionacp.SteeringResult{}, s.refusal
+	}
 	s.messages = append(s.messages, m)
 	return legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil
 }
 
 func (s *stops) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *acp.RequestError) {
-	_, _ = s.Steer(ctx, m)
+	if _, refusal := s.Steer(ctx, m); refusal != nil {
+		return "", refusal
+	}
 	select {
 	case <-s.end:
 		return acp.StopReasonCancelled, nil
 	case <-ctx.Done():
 		return "", acp.NewInternalError(nil)
 	}
+}
+
+func (s *stops) Shell(_ context.Context, command acphub.Command) (legionacp.ShellResult, *acp.RequestError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.commands = append(s.commands, command)
+	return legionacp.ShellResult{Output: "On branch main", ExitCode: new(0), Ended: legionacp.ShellExit}, nil
 }
 
 func (s *stops) stopped() []string {
@@ -1307,8 +1323,10 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		gets(`{"jsonrpc":"2.0","id":2,"result":{"from":1,"to":2,"updates":[
 			{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old"}},"_meta":{"L/line":1}},
 			{"sessionId":"ses-1","update":{"sessionUpdate":"_turn_started","turn":"9c41","messageId":"m-81"},"_meta":{"L/line":2,"L/at":946684800000}}]}}`)
-		asks(`{"jsonrpc":"2.0","id":3,"method":"_session/steering","params":{"sessionId":"ses-1","prompt":[{"type":"text","text":"Use main."}],"_meta":{"L/deliveryId":"m-82"}}}`)
+		asks(`{"jsonrpc":"2.0","id":3,"method":"_session/steering","params":{"sessionId":"ses-1","prompt":[{"type":"text","text":"Use main."}],"_meta":{"L/deliveryId":"m-82","L/key":"agent.ses-1.note"}}}`)
 		gets(`{"jsonrpc":"2.0","id":3,"result":{"outcome":"injected"}}`)
+		asks(`{"jsonrpc":"2.0","id":4,"method":"_session/shell","params":{"sessionId":"ses-1","command":"git status","_meta":{"L/deliveryId":"m-83"}}}`)
+		gets(`{"jsonrpc":"2.0","id":4,"result":{"output":"On branch main","exitCode":0,"ended":"exit"}}`)
 		asks(`{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses-1","_meta":{"L/turn":"9c41"}}}`)
 		synctest.Wait()
 		if got := r.agent.stopped(); !slices.Equal(got, []string{"9c41"}) {
@@ -1558,6 +1576,9 @@ func TestTheAnswersBeforeTheSessionIsOpenWaitForIt(t *testing.T) {
 		var offered legionacp.ExtensionSet
 		if err := hello.AgentCapabilities.Meta.Get(legionacp.KeyExtensions, &offered); err != nil || !slices.Contains(offered.Methods, legionacp.MethodSessionHistory) {
 			t.Fatalf("initialize lists the methods %q (%v), want %s among them", offered.Methods, err, legionacp.MethodSessionHistory)
+		}
+		if want := []string{legionacp.KeyDeliveryID, legionacp.KeyMessageKey}; !slices.Equal(offered.Prompt, want) {
+			t.Fatalf("initialize lists %q for a message, want %q", offered.Prompt, want)
 		}
 		var waited joined
 		if err := json.Unmarshal(early.answer(joins).Result, &waited); err != nil {

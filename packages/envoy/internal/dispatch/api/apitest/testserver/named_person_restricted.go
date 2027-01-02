@@ -68,8 +68,7 @@ func (f namedPersonFixture) writtenRows(t *testing.T) map[string]string {
 			coalesce((select jsonb_agg(to_jsonb(c) order by c.id)::text from comments c), '[]'),
 			coalesce((select jsonb_agg(to_jsonb(m) order by m.id)::text from messages m), '[]'),
 			coalesce((select jsonb_agg(to_jsonb(u) order by u.login, u.thread_id)::text from user_threads u), '[]'),
-			coalesce((select jsonb_agg(to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
-				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] order by e.id)::text from events e), '[]')
+			coalesce((select jsonb_agg(to_jsonb(e) order by e.id)::text from events e), '[]')
 	`).Scan(&issues, &artifacts, &asks, &comments, &messages, &threads, &events); err != nil {
 		t.Fatalf("read named-person writes: %v", err)
 	}
@@ -230,7 +229,14 @@ func (f namedPersonFixture) CheckNamedPersonRoute(t *testing.T, version string, 
 		accept(apitest.AccessRestricted, apitest.NamedPersonAuthor, true)
 		accept(apitest.AccessRestricted, apitest.AccessOwner, true)
 		accept(apitest.AccessOwner, apitest.NamedPersonOwnerListed, true)
-		accept(apitest.AccessOwner, apitest.NamedPersonOwnerUnlisted, false)
+		if asks := route.MentionEvent == "" && route.Path != "/issues/{id}"; asks {
+			id := openID()
+			before := f.writtenRows(t)
+			apitest.NamedPersonError(t, apitest.NamedPersonOwnerUnlisted, send(id, apitest.AccessOwner, apitest.NamedPersonOwnerUnlisted), http.StatusBadRequest, "ASSIGNEE_NOT_ALLOWED")
+			apitest.AssertUnchanged(t, apitest.NamedPersonOwnerUnlisted, before, f.writtenRows(t))
+		} else {
+			accept(apitest.AccessOwner, apitest.NamedPersonOwnerUnlisted, false)
+		}
 
 		if route.MarkdownMention() {
 			for _, named := range outside {

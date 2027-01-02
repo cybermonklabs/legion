@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
@@ -261,11 +262,11 @@ func TestADownloadIsNotCompressed(t *testing.T) {
 func TestTheLiveSocketUpgradesForACallerThatTakesGzip(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
-	apitest.SeedHubSettings(t, rig.Database)
+	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, time.Now(), "HUB")
 	header := apitest.AsUser("alice")
 	header.Set("Accept-Encoding", "gzip")
 	client := rig.DialBuild(t, "dev", header)
-	client.Send(t, testserver.DeliverySubscribe("live", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
+	client.Send(t, testserver.DeliverySubscribe("live", testserver.LegionView("HUB")))
 	client.Snapshot(t, "live")
 }
 

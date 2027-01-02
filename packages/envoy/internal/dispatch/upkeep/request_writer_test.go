@@ -2,6 +2,7 @@ package upkeep_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -43,9 +44,13 @@ func upkeepWithItsCallersRights(t *testing.T, pool *store.Pool) string {
 }
 
 const (
-	hideTheState     = `alter table search_upkeep_state enable row level security;`
-	hideTheDocuments = `alter table artifacts enable row level security;`
-	hideTheVectors   = `alter table embeddings enable row level security;`
+	hideTheIssueAlone = `alter table artifacts disable row level security; alter table artifact_versions disable row level security;`
+	hideTheState      = `alter table search_upkeep_state enable row level security;
+		drop policy if exists dispatch_row_security on search_upkeep_state; drop policy if exists dispatch_other_roles on search_upkeep_state;`
+	hideTheDocuments = `alter table artifacts enable row level security;
+		drop policy if exists dispatch_row_security on artifacts; drop policy if exists dispatch_other_roles on artifacts;`
+	hideTheVectors = `alter table embeddings enable row level security;
+		drop policy if exists dispatch_row_security on embeddings; drop policy if exists dispatch_other_roles on embeddings;`
 )
 
 func enqueueWindow(text string) string {
@@ -98,7 +103,7 @@ func beginWrite(t *testing.T, writer context.Context, request *store.Pool, role,
 	must(t, err)
 	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(writer)) })
 	for _, statement := range []string{`set local role none`, prepare, `set local role ` + role} {
-		if _, err := tx.Exec(writer, statement); err != nil {
+		if _, err := storetest.ConnOf(tx).Exec(writer, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
@@ -169,7 +174,8 @@ func TestARequestsWriteKeepsTheUpkeepOfItsOwnersWrite(t *testing.T) {
 			control: []string{"+ count document_version items=1"},
 		},
 		{
-			name: "a new version of the primary document of a hidden issue",
+			name:  "a new version of the primary document of a hidden issue",
+			hides: hideTheIssueAlone,
 			write: `insert into artifact_versions (id, artifact_id, number, markdown) values
 				('e0000000-0000-4000-8000-000000000003', 'd0000000-0000-4000-8000-000000000002', 2, 'New text.')`,
 			want:    []string{"+ count document_version items=1", "+ issue_text issue HIDDEN-1 title=Hidden version=e0000000-0000-4000-8000-000000000003/2"},
@@ -177,12 +183,14 @@ func TestARequestsWriteKeepsTheUpkeepOfItsOwnersWrite(t *testing.T) {
 		},
 		{
 			name:    "the deletion of the versions of a hidden issue's document",
+			hides:   hideTheIssueAlone,
 			write:   `delete from artifact_versions where artifact_id = 'd0000000-0000-4000-8000-000000000002'`,
 			want:    []string{"+ count document_version items=-1", "+ issue_text issue HIDDEN-1 title=Hidden"},
 			control: []string{"+ count document_version items=-1", "+ issue_text issue HIDDEN-1"},
 		},
 		{
 			name:  "the move of a primary document to a hidden issue",
+			hides: hideTheIssueAlone,
 			write: `update artifacts set issue_key = 'HIDDEN-2', project_key = 'HIDDEN' where id = 'd0000000-0000-4000-8000-000000000001'`,
 			want: []string{"+ issue_text issue HIDDEN-2 title=Without a document version=e0000000-0000-4000-8000-000000000001/1",
 				"+ issue_text issue SEEN-1 title=Seen"},
@@ -233,7 +241,7 @@ func TestTheCountsStandForTheirSourceAfterARequestsWrites(t *testing.T) {
 		t.Run(rights.name, func(t *testing.T) {
 			t.Parallel()
 			f, w, request, writer := openRequestWriter(t)
-			for _, statement := range []string{hideTheState, hideTheDocuments, hideTheVectors} {
+			for _, statement := range []string{hideTheIssueAlone, hideTheState, hideTheDocuments, hideTheVectors} {
 				exec(t, f.Pool, statement)
 			}
 			if rights.change != nil {
@@ -256,11 +264,11 @@ func TestTheCountsStandForTheirSourceAfterARequestsWrites(t *testing.T) {
 	}
 }
 
-func TestTheCoverageReportAnswersARequest(t *testing.T) {
+func TestTheCoverageReportAnswersARequestAsTheTablesOwner(t *testing.T) {
 	t.Parallel()
 	f, _, request, _ := openRequestWriter(t)
 	requests := f.Store.RequestStore(request)
-	reader := store.WithViewer(t.Context(), store.Viewer{Person: "reader@example.com", Sees: []string{"HIDDEN", "SEEN"}})
+	reader := store.WithViewer(t.Context(), store.Viewer{Person: "reader@example.com", Sees: []string{"SEEN"}, Open: true})
 	exec(t, f.Pool, `update issues set title = 'New title' where key = 'HIDDEN-1'`)
 	if marks := number(t, f, `select count(*) from search_upkeep_marks where source = 'issue_text' and key = 'HIDDEN-1'`); marks == 0 {
 		t.Fatal("no mark of the new title waits, so the report reads no issue through search_upkeep_issue_classes")
@@ -273,21 +281,30 @@ func TestTheCoverageReportAnswersARequest(t *testing.T) {
 	if owners.Total.Items == 0 {
 		t.Fatal("the owner's report counts nothing, so it is no measure for the request's")
 	}
-	answered, err := embedqueue.Coverage(reader, requests, "")
+	exec(t, f.Pool, `revoke execute on function search_upkeep_kept_triggers_stand() from dispatch_app`)
+	declared := store.WithOwnerRules(reader, "GET /api/v2/search-coverage", []store.OwnerRule{store.OwnerReadsSearchCoverage})
+	answered, err := embedqueue.Coverage(declared, requests, "")
 	if err != nil {
 		t.Fatalf("the report to a request: %v", err)
 	}
 	if got, want := counts(answered), counts(owners); got != want {
 		t.Errorf("the report to a request counts %v (items, current, lacking, failed), want the owner's %v", got, want)
 	}
-	for _, function := range []string{"search_upkeep_kept_triggers_stand()", "search_upkeep_issue_classes(text[])"} {
-		t.Run("control: without the right to "+function, func(t *testing.T) {
-			exec(t, f.Pool, `revoke execute on function `+function+` from dispatch_app`)
-			name, _, _ := strings.Cut(function, "(")
-			if _, err := embedqueue.Coverage(reader, requests, ""); err == nil || !strings.Contains(err.Error(), "permission denied for function "+name) {
-				t.Errorf("the report to a request answers %v, want permission denied for function %s", err, name)
+	for _, read := range []string{`select count(*) from search_upkeep_counts`, `select count(*) from search_upkeep_issues`, `select * from search_upkeep_issue_classes(null)`} {
+		t.Run("control: the request's own rights refuse "+read, func(t *testing.T) {
+			err := pgx.BeginFunc(reader, request, func(tx pgx.Tx) error {
+				_, err := tx.Exec(reader, read)
+				return err
+			})
+			if err == nil || !strings.Contains(err.Error(), "permission denied") {
+				t.Errorf("%s on the request's own rights answers %v, want permission denied", read, err)
 			}
-			exec(t, f.Pool, `grant execute on function `+function+` to dispatch_app`)
 		})
 	}
+	t.Run("control: a route that does not declare the rule", func(t *testing.T) {
+		undeclared := store.WithOwnerRules(reader, "GET /api/v2/search-results", nil)
+		if _, err := embedqueue.Coverage(undeclared, requests, ""); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+			t.Errorf("the report under a route without %q answers %v, want %v", store.OwnerReadsSearchCoverage, err, store.ErrOwnerRuleNotDeclared)
+		}
+	})
 }

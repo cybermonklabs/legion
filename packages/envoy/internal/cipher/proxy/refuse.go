@@ -65,6 +65,11 @@ func (s *Server) refuseCredential(w http.ResponseWriter, r *http.Request, c call
 func (s *Server) refuseRead(ctx context.Context, w http.ResponseWriter, r *http.Request, c call, read string, err error) {
 	c.ended = endedOf(err)
 	status, code, why := s.grantRefusal(ctx, read, err)
+	s.answerRead(w, r, c, status, code, why)
+}
+
+// answerRead is refuseRead's answer for a refusal that is already made.
+func (s *Server) answerRead(w http.ResponseWriter, r *http.Request, c call, status int, code, why string) {
 	switch status {
 	case http.StatusProxyAuthRequired:
 		s.refuseCredential(w, r, c, code, why)

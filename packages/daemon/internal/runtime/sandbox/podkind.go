@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/intstr"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -150,7 +151,8 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 		r.log.Warn("sandbox runtime: a launch cannot read its issue's plan or the App of a role the plan names; its pod gets no slot of a plan agent that no unretired claim of the issue holds, and the start of such an agent waits for the pod's update round",
 			"claim", l.spec.Claim, "err", err)
 	}
-	if err := r.takeClaimSlots(ctx, l); err != nil {
+	used, err := r.takeClaimSlots(ctx, l)
+	if err != nil {
 		r.log.Warn("sandbox runtime: a launch cannot read its issue's claims, or the App of a role some of them hold; its pod keeps the slots of its plan's agents and gets no slot of a claim it could not resolve, whose start waits for the pod's update round",
 			"claim", l.spec.Claim, "err", err)
 	}
@@ -163,19 +165,41 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 			l.roles = append(l.roles, launcherOf(own))
 		}
 	}
+	r.addFreePlaces(l, used)
 }
 
-func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) error {
+func (r *Runtime) addFreePlaces(l *launch, used map[claim.Agent]bool) {
+	for n, free := 1, 0; free < r.freePlaces; n++ {
+		place := claim.PodPlace(n)
+		if used[place] || slices.Contains(l.roles, launcherOf(place)) {
+			continue
+		}
+		l.agentRoles[place] = claim.RoleImplementer
+		l.roles = append(l.roles, launcherOf(place))
+		free++
+	}
+}
+
+func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) (used map[claim.Agent]bool, err error) {
 	reading, cancel := call(ctx)
 	defer cancel()
 	claims, err := r.store.IssueClaims(reading, r.project, l.spec.Issue)
 	if err != nil {
-		return err
+		return nil, err
+	}
+	used = make(map[claim.Agent]bool, len(claims))
+	var failed []error
+	var retros []claim.Token
+	if slices.ContainsFunc(claims, func(c supervise.Claim) bool { return supervise.ClaimOver(&c) }) {
+		if retros, err = r.store.OpenRetroClaims(reading, l.spec.Issue); err != nil {
+			failed = append(failed, err)
+		}
 	}
 	byRole := map[claim.Role]map[claim.Agent]claim.Role{}
 	for _, c := range claims {
 		slot, ok := c.Token.Slot()
-		if _, planned := l.agentRoles[slot]; !ok || planned || c.Role == "" || supervise.ClaimOver(&c) {
+		used[slot] = true
+		if _, planned := l.agentRoles[slot]; !ok || planned || c.Role == "" || supervise.ClaimOver(&c) && !slices.Contains(retros, c.Token) {
 			continue
 		}
 		if byRole[c.Role] == nil {
@@ -183,13 +207,12 @@ func (r *Runtime) takeClaimSlots(ctx context.Context, l *launch) error {
 		}
 		byRole[c.Role][slot] = c.Role
 	}
-	var failed []error
 	for _, role := range slices.Sorted(maps.Keys(byRole)) {
 		if err := r.takeAgentSlots(reading, l, byRole[role]); err != nil {
 			failed = append(failed, err)
 		}
 	}
-	return errors.Join(failed...)
+	return used, errors.Join(failed...)
 }
 
 func (r *Runtime) takeAgentSlots(ctx context.Context, l *launch, agents map[claim.Agent]claim.Role) error {
@@ -473,7 +496,13 @@ func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvV
 	microVMFlags, tokenMounts := microVMLauncher(r, l)
 	flags = append(flags, microVMFlags...)
 	extra = append(extra, tokenMounts...)
-	return r.rolesDirLauncher(k, l, resolved, providersMounts, shared, flags, extra)
+	container := r.rolesDirLauncher(k, l, resolved, providersMounts, shared, flags, extra)
+	container.Env = append(slices.Clip(container.Env), corev1.EnvVar{Name: launcher.ProbeAddressVariable, Value: fmt.Sprintf(":%d", launcher.ProbePort)})
+	container.ReadinessProbe = &corev1.Probe{
+		ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: launcher.ProbePath, Port: intstr.FromInt32(launcher.ProbePort)}},
+		PeriodSeconds: 10, TimeoutSeconds: 10, FailureThreshold: 30,
+	}
+	return container
 }
 
 func (r *Runtime) rolesDirLauncher(k podKind, l launch, resolved []corev1.EnvVar, providersMounts, shared []corev1.VolumeMount, flags []string, extra []corev1.VolumeMount) corev1.Container {
@@ -632,7 +661,7 @@ func roleHomesVolumes() []corev1.Volume {
 
 func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 	var review []corev1.EnvVar
-	if l.spec.ReviewHead != "" {
+	if l.spec.ReviewHead != "" && (l.spec.TaskWorktree == nil || l.spec.ReviewsRecordedCommits()) {
 		review = []corev1.EnvVar{
 			{Name: workspace.ReviewHeadEnv, Value: l.spec.ReviewHead},
 			{Name: workspace.ReviewBaseEnv, Value: l.spec.ReviewBase},

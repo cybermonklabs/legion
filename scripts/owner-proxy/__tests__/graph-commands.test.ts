@@ -39,6 +39,25 @@ test("dispatch api uses a native stderr status or treats the failure as an unans
   expect(dispatchApiAnswer(1, "", "connection refused").status).toBe(500);
 });
 
+test("dispatch api preserves a missing v2 ask as a 404", () => {
+  expect(
+    dispatchApiAnswer(1, "ASK_NOT_FOUND: no ask has that id\n", "dispatch: status: 404\n")
+  ).toMatchObject({ status: 404, body: { error: "ASK_NOT_FOUND: no ask has that id" } });
+});
+
+test("dispatch api preserves refusal of as_of when it prints the HTTP status separately", () => {
+  expect(
+    dispatchApiAnswer(
+      1,
+      "QUERY_KEY_UNKNOWN: this route does not declare as_of\n",
+      "dispatch: status: 400\n"
+    )
+  ).toMatchObject({
+    status: 400,
+    body: { error: "QUERY_KEY_UNKNOWN: this route does not declare as_of" },
+  });
+});
+
 test("dispatch preserves a native status after a warning on stderr", () => {
   const body = "ARTIFACT_NOT_FOUND: document not found";
   expect(dispatchApiAnswer(1, body, "warning: settings changed\ndispatch: status: 404\n")).toEqual({

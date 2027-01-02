@@ -210,7 +210,9 @@ func (s roleClaimStub) EntryState(entry roleresolution.SessionEntry) listenerwir
 	return s.windows.EntryState(entry)
 }
 
-func (roleClaimStub) LastSeen(string) int64 { return 0 }
+func (roleClaimStub) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{}
+}
 
 func (roleClaimStub) TTL() time.Duration { return 5 * time.Minute }
 
@@ -278,6 +280,7 @@ func TestAKeptRoleRouteRetriedAfterALostAcknowledgementIsKeptOnce(t *testing.T) 
 		held  string
 	}{
 		{name: "nothing holds the copy's id"},
+		{name: "nothing holds the copy's keyed id", keyed: true},
 		{name: "a copy without coordinates holds its keyed id", keyed: true, held: envoybustest.KeptRoleSubject(role)},
 		{name: "a message on another subject holds its id", held: contracts.LegacyAgentSubject("ses_elsewhere")},
 	} {
@@ -492,7 +495,7 @@ func TestARoleRouteToAnUnresponsiveHolderErrsWithNothingKept(t *testing.T) {
 	}
 }
 
-// A role token that nobody holds and no claim can take (roles.Keepable) is skipped as it was before
+// A role token that nobody holds and no claim can take (roleresolution.Keepable) is skipped as it was before
 // the kept lane: the route counts as reached, the batch sends nothing for it, and nothing is kept,
 // since a copy kept under such a token waits for a claim that cannot be made and expires unread. An
 // issue's route takes two such tokens (model.ParseRoute): one that begins with a hyphen, and one

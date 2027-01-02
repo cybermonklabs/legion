@@ -65,9 +65,9 @@ func retractSearchAsk(t *testing.T, database *store.Store, id string) {
 		Kind: "retracted", Reason: "removed from the document in version 3",
 		Actor: model.Actor{Kind: "system", ID: "document-settlement"}, At: time.Now().UTC(),
 	}
-	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
+	retracted := asks.Change{State: asks.StateResolved, Resolution: &retraction}
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
-	apitest.SettleAskAsTheCatchUp(t, database, id, retracted)
+	apitest.SettleAskAsRecorded(t, database, id, retracted)
 }
 
 // If this test fails because it is brittle, delete it.

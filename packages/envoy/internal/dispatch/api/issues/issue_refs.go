@@ -6,9 +6,8 @@ import (
 	"context"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"slices"
-	"strings"
 )
 
 func (s *Server) resolveIssue(w http.ResponseWriter, r *http.Request) {
@@ -17,7 +16,7 @@ func (s *Server) resolveIssue(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, issuekit.IssueRefResolved{Key: key})
+	routing.WriteJSON(w, http.StatusOK, issuekit.IssueRefResolved{Key: key})
 }
 
 // ResolveSeenIssueRef is ResolveIssueRef among the issues the context's viewer sees.
@@ -36,13 +35,4 @@ func (s *Server) IssueRefKeys(ctx context.Context, ref string) ([]string, error)
 	}
 	seen := core.IssueKeySeen(ctx)
 	return slices.DeleteFunc(keys, func(key string) bool { return !seen(key) }), nil
-}
-
-func validateIssueRef(ref string) error {
-	ref = strings.TrimSpace(ref)
-	if text.IsIssueKey(ref) {
-		return nil
-	}
-	_, _, err := issuekit.ExternalRef(ref)
-	return err
 }

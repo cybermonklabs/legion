@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -59,6 +62,45 @@ func (w *workflowRuntime) endTaskLaunch(ctx context.Context, launch store.SavedT
 		err = taskLaunchRefusal{err}
 	}
 	return report.Retirement{}, err
+}
+
+// reportWait keys, in formerWaits, the time since which nobody knows if a launch left a report.
+type reportWait struct{ claim.TaskLaunch }
+
+// ranByCommand says whether the ended process of a launch can have saved a report for its launcher to send. It
+// reads the record of the runs, because the settings do not name a role that a plan or a repository defines.
+func (w *workflowRuntime) ranByCommand(ctx context.Context, launch store.SavedTaskLaunch) (bool, error) {
+	runs, err := w.bootStore.TaskwayRuns(ctx, []claim.Token{launch.Claim})
+	if err != nil {
+		return false, err
+	}
+	run, recorded := runs[launch.Claim]
+	return recorded && run.Generation >= launch.ProcessGeneration, nil
+}
+
+// awaitsReport says why an ended launch must stay open in Dispatch, or gives "". A report does not count after
+// Dispatch has the end of its launch, and the launcher may still send one.
+func (w *workflowRuntime) awaitsReport(launch store.SavedTaskLaunch, byCommand bool) (why string) {
+	reader, ok := w.outbox.supervisor.deps.Runtime.(runtime.UnansweredReportReader)
+	if !ok || launch.ProcessLocator == nil {
+		return ""
+	}
+	count, known := reader.UnansweredReports(*launch.ProcessLocator)
+	if count == 0 && !known && byCommand {
+		now := w.clockNow()
+		since, _ := w.formerWaits.LoadOrStore(reportWait{launch.TaskLaunch}, now)
+		if now.Sub(since.(time.Time)) < runtime.UnknownReportsBound {
+			return "it is not known if its launcher still sends a report"
+		}
+		w.log.Warn("the end of a task launch goes to Dispatch, and it is not known if its launcher still sends a report",
+			"issue", launch.Issue, "task", launch.Task, "attempt", launch.Attempt, "launch", launch.Launch)
+		return ""
+	}
+	w.formerWaits.Delete(reportWait{launch.TaskLaunch})
+	if count > 0 {
+		return fmt.Sprintf("its launcher sends %d reports that have no answer yet", count)
+	}
+	return ""
 }
 
 func (w *workflowRuntime) endEarlierTaskLaunches(ctx context.Context, attempt dispatch.WorkflowAttempt, launch store.SavedTaskLaunch, ended uint64) (report.Retirement, error) {

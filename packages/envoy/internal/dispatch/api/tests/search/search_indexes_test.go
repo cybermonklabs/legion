@@ -52,7 +52,7 @@ type searchIndexWorld struct {
 	*searchAtCutWorld
 	project, comment string
 	cut              asof.Cut
-	lists            core.SearchKeywordListsForTest
+	lists            searchkit.SearchKeywordLists
 }
 
 func newSearchIndexWorld(t *testing.T, project string) searchIndexWorld {
@@ -64,7 +64,7 @@ func newSearchIndexWorld(t *testing.T, project string) searchIndexWorld {
 	return searchIndexWorld{searchAtCutWorld: w, project: project, comment: comment, cut: cut}
 }
 
-func (w searchIndexWorld) onLists(lists core.SearchKeywordListsForTest) searchIndexWorld {
+func (w searchIndexWorld) onLists(lists searchkit.SearchKeywordLists) searchIndexWorld {
 	w.lists, w.served.Deps.SearchOneKeywordList, w.served.Deps.SearchOneListRestricted = lists, lists == oneList, lists == oneList
 	return w
 }
@@ -169,7 +169,7 @@ func TestASearchOfThePresentAnswersWhileItsSearchIndexesAreBuiltOnTheOneKeywordL
 	aSearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t, oneList)
 }
 
-func aSearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T, lists core.SearchKeywordListsForTest) {
+func aSearchOfThePresentAnswersWhileItsSearchIndexesAreBuilt(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	w := newSearchIndexWorld(t, "RIDXB").onLists(lists)
 	indexes := store.SearchIndexes()
@@ -205,7 +205,7 @@ func TestASearchOfThePresentAnswersWithAnyOneSearchIndexMissingOnTheOneKeywordLi
 	aSearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t, oneList)
 }
 
-func aSearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T, lists core.SearchKeywordListsForTest) {
+func aSearchOfThePresentAnswersWithAnyOneSearchIndexMissing(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	w := newSearchIndexWorld(t, "RIDXO").onLists(lists)
 	for _, missing := range store.SearchIndexes() {
@@ -235,7 +235,7 @@ func TestMissingGINCountsOnlyReachableHitsOnTheOneKeywordList(t *testing.T) {
 	missingGINCountsOnlyReachableHits(t, oneList)
 }
 
-func missingGINCountsOnlyReachableHits(t *testing.T, lists core.SearchKeywordListsForTest) {
+func missingGINCountsOnlyReachableHits(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	w := newSearchIndexWorld(t, "RIDXL").onLists(lists)
 	for range contracts.SearchKindDepth {
@@ -263,7 +263,7 @@ func TestMissingGINCountsFusedHitsOnceOnTheOneKeywordList(t *testing.T) {
 	missingGINCountsFusedHitsOnce(t, oneList)
 }
 
-func missingGINCountsFusedHitsOnce(t *testing.T, lists core.SearchKeywordListsForTest) {
+func missingGINCountsFusedHitsOnce(t *testing.T, lists searchkit.SearchKeywordLists) {
 	t.Helper()
 	w := newSearchIndexWorld(t, "RIDXC").onLists(lists)
 	dropSearchIndex(t, w.database, searchkit.SearchBM25CountIndexForTest)
@@ -278,7 +278,7 @@ func missingGINCountsFusedHitsOnce(t *testing.T, lists core.SearchKeywordListsFo
 	answer, err := api.ServerRunKeywordSearchForTest(w.served, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{
 		Text: w.issue + " -calibration", Project: "RIDXC", OwnKeys: []string{w.issue},
 		Limit: 20, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing, Lists: lists,
-	}), searchkit.SearchStatementBoundForTest)
+	}), searchkit.SearchStatementBoundForAPI)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +293,7 @@ func missingGINCountsFusedHitsOnce(t *testing.T, lists core.SearchKeywordListsFo
 		"an author and a date window": {Project: "RIDXC", Author: "alice", Since: &since, Until: &until},
 	} {
 		fields.Text, fields.Limit, fields.Viewer, fields.MissingIndexes = "orrery", 20, apitest.EveryProjectViewer, missing
-		answer, err := api.ServerRunKeywordSearchForTest(w.served, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), *searchkit.NewSearchParametersForTest(fields), searchkit.SearchStatementBoundForTest)
+		answer, err := api.ServerRunKeywordSearchForTest(w.served, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), *searchkit.NewSearchParametersForTest(fields), searchkit.SearchStatementBoundForAPI)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -312,7 +312,7 @@ func TestMissingIndexIsRecorded(t *testing.T) {
 	id := apitest.SearchIDOf(t, "search with missing index", response)
 	testserver.AwaitBackgroundWrites(t, w.served)
 	record := oneSearchRecord(t, w.database, "id = $1::uuid", id)
-	if !slices.ContainsFunc(record.Steps, func(step searchkit.SearchStepForTest) bool {
+	if !slices.ContainsFunc(record.Steps, func(step searchkit.SearchStep) bool {
 		return step.Name == "search_indexes" && step.Outcome == contracts.SearchDegradedIndexesBuilding
 	}) {
 		t.Fatalf("search record steps %+v do not identify the missing index", record.Steps)

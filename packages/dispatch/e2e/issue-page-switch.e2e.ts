@@ -4,7 +4,8 @@
 import { EMPTY_STATE_LINES } from "../web/src/features/issue-page/page-words";
 import { createIssue, createProject } from "./api";
 import { withIssuePage } from "./issue-page-option";
-import { viewButton } from "./issue-views";
+import { viewTab } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { openRail } from "./rail";
 import { settingsDrawn } from "./settings-drawn";
 import { expect, type Locator, type Page, test } from "./test";
@@ -39,8 +40,7 @@ async function openSettings(page: Page): Promise<void> {
   const frameWithoutNavigation = onNewPage && navigationControls === 0;
   if (frameWithoutNavigation) {
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-    await page.keyboard.press("g");
-    await page.keyboard.press("s");
+    await pressChord(page, "g", "s");
   } else {
     const links = await navigation(page);
     await links.getByRole("link", { exact: true, name: "Settings" }).click();
@@ -71,7 +71,7 @@ function marked(page: Page): Promise<boolean> {
 }
 
 async function expectTodaysPage(page: Page): Promise<void> {
-  await expect(viewButton(page, "Spec")).toBeVisible();
+  await expect(viewTab(page, "Spec")).toBeVisible();
   await expect(page.locator("[data-issue-page]")).toHaveCount(0);
 }
 
@@ -83,9 +83,10 @@ async function expectNewPageAlone(page: Page, issue: Seeded): Promise<void> {
   const newPage = page.locator("[data-issue-page]");
   await expect(newPageHeading(page)).toHaveText(issue.title);
   await expect(newPage.locator("h1"), "the new page draws an h1 beside its title").toHaveCount(1);
-  await expect(viewButton(page, "Spec")).toHaveCount(0);
+  await expect(viewTab(page, "Spec")).toHaveCount(0);
   await expect(newPage.getByRole("tab")).toHaveCount(0);
-  const footSlot = '[data-testid="issue-composer"], [data-outline-end]';
+  const footSlot =
+    '[data-testid="issue-composer"], [data-outline-end], [data-testid="issue-foot-references"]';
   const filled = `[data-issue-header], [data-filter-row], [data-dashboard], [data-testid="issue-contents"], [data-spec-body], ${footSlot}`;
   const header = newPage.locator("[data-issue-header]");
   const row = newPage.locator("[data-filter-row]");
@@ -206,7 +207,7 @@ test("a reader turns the new issue page on in Settings and off again, by links a
   await signIn(page.context(), "alice");
   await page.goto(`/issues/${issue.key}`);
   await expect(newPageHeading(page)).toHaveText(issue.title);
-  await expect(viewButton(page, "Spec")).toHaveCount(0);
+  await expect(viewTab(page, "Spec")).toHaveCount(0);
 
   await setMarker(page);
   await openSettings(page);
@@ -244,7 +245,7 @@ test("a second tab of the same login follows the setting with no reload @phone",
   await words.click();
   await expect(checkbox).toBeChecked();
   await expect(newPageHeading(second)).toHaveText(issue.title);
-  await expect(viewButton(second, "Spec")).toHaveCount(0);
+  await expect(viewTab(second, "Spec")).toHaveCount(0);
   expect(await marked(second)).toBe(true);
   if (isPhone) await assertPageFits(second);
 
@@ -271,7 +272,7 @@ test("withIssuePage turns the new issue page on at the first load of the default
   if (!isPhone) await page.setViewportSize(desktop);
   await page.goto(`/issues/${issue.key}`);
   await expect(newPageHeading(page)).toHaveText(issue.title);
-  await expect(viewButton(page, "Spec")).toHaveCount(0);
+  await expect(viewTab(page, "Spec")).toHaveCount(0);
   if (isPhone) await assertPageFits(page);
 
   await withAlice(browser, async (alice) => {
@@ -279,7 +280,7 @@ test("withIssuePage turns the new issue page on at the first load of the default
     if (!isPhone) await alice.setViewportSize(desktop);
     await alice.goto(`/issues/${issue.key}`);
     await expect(newPageHeading(alice)).toHaveText(issue.title);
-    await expect(viewButton(alice, "Spec")).toHaveCount(0);
+    await expect(viewTab(alice, "Spec")).toHaveCount(0);
     if (isPhone) await assertPageFits(alice);
   });
 });
@@ -306,7 +307,12 @@ test("with the setting on, an issue's loading, failure, absence and refused addr
   });
 
   await page.goto(`/issues/${issue.key}`);
-  await expect(newPage.getByText("Loading issue…", { exact: true })).toBeVisible();
+  await expect(
+    page
+      .getByTestId("main-content")
+      .getByRole("status")
+      .filter({ hasText: /^Loading issue…$/ })
+  ).toBeVisible();
   held.resolve();
   await expect(heading).toHaveText(issue.title);
   await expect(page).toHaveTitle(`${issue.key} · ${issue.title} · Dispatch`);

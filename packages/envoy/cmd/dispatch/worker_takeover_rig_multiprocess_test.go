@@ -508,8 +508,12 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 		`insert into request_keys (login, idempotency_key, request_digest, method, path, created_at)
 			values ('alice', 'takeover-expired', 'digest', 'POST', '/api/v1/issues', now() - interval '2 days')`,
 		`insert into dpop_proofs values ('takeover-expired', 'https://dispatch.test/', now() - interval '1 hour')`,
-		`insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
-			values (gen_random_uuid(), 'takeover-stale', now() - interval '11 minutes', '{stale}', ` + strconv.Itoa(store.OwnerLockProtocol) + `)`,
+		`with stale as (
+				insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
+				values (gen_random_uuid(), 'takeover-stale', now() - interval '11 minutes', '{stale}', ` + strconv.Itoa(store.OwnerLockProtocol) + `)
+				returning instance
+			)
+			insert into server_process_session_recording (instance, session_recording) select instance, 1 from stale`,
 		`insert into check_states_owed (issue_key) values ('TAKE-2'), ('TAKE-5')`,
 	} {
 		r.exec(tx, statement)
@@ -536,6 +540,15 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	appendUpdates(takeoverSettlementDoc, "The version that the surviving worker settles.")
 	r.exec(tx, `update doc_settlements_pending set marked_at = now() - interval '2 minutes' where artifact_id = `+takeoverSettlementDoc)
 	r.appendEvent(tx, "TAKE-1", "issue.updated", model.IssueEventPayload{Issue: model.Issue{Key: "TAKE-1", Title: takeoverOutboxTitle}})
+	var nodeless string
+	if err := tx.QueryRow(testwait.Context(r.t), `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		values ('TAKE-1', 'TAKE', 'nodeless', 'Nodeless.md', 'doc', '{"kind":"user","id":"alice"}')
+		returning id::text
+	`).Scan(&nodeless); err != nil {
+		r.t.Fatalf("write a document with no node, as an older build does: %v", err)
+	}
+	r.appendEvent(tx, "TAKE-1", "artifact.created", model.ArtifactCreatedEventPayload{Artifact: model.Artifact{ID: nodeless}})
 	seedDuePush(func(query string, args ...any) { r.exec(tx, query, args...) }, "TPUSH", r.pushDevice)
 	return tx
 }
@@ -631,7 +644,7 @@ func appendDocUpdates(t *testing.T, ctx context.Context, database *store.Store, 
 	return head
 }
 
-func (r *workerTakeoverRig) appendEvent(tx pgx.Tx, issue, kind string, payload model.IssueEventPayload) {
+func (r *workerTakeoverRig) appendEvent(tx pgx.Tx, issue, kind string, payload any) {
 	r.t.Helper()
 	if _, err := events.NewBroker().Append(poolguard.WithTransactionTracking(testwait.Context(r.t)), tx, model.Event{
 		IssueKey: &issue, Type: kind, Actor: model.Actor{Kind: "user", ID: "alice"}, Notify: true, Payload: payload,

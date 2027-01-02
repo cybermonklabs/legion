@@ -11,10 +11,14 @@ import {
   recordName,
   recordSlug,
 } from "../../../skills/owner-proxy/scripts/lib/record-doc.ts";
-import { type GraphEntry, parseGraphEntry, renderGraphEntry } from "./entry.ts";
+import { type GraphEntry, parseGraphEntry, recordedEntry, renderGraphEntry } from "./entry.ts";
 
 const SECTION = "graph_items";
-const CODEC = { section: SECTION, parse: parseGraphEntry, render: renderGraphEntry };
+const CODEC = {
+  section: SECTION,
+  parse: (value: unknown) => recordedEntry(parseGraphEntry(value)),
+  render: renderGraphEntry,
+};
 
 export type RecordEntries = MarkedEntries<GraphEntry>;
 

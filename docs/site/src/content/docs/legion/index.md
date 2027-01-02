@@ -18,7 +18,7 @@ An issue can deliver in several pull requests.
 A merger follows the repository's branch protection when a planned merge has its required results.
 The retro can start alongside the merger and records what the work taught.
 Dispatch closes the issue once the required work has reached its protected bases, the applicable checks pass, its children have closed and no defect or request remains open.
-Legion opens no production check after a merge and starts no look of one.
+For checks due after delivery, the architect can test a build that contains the merge and record the result, or add a task with role `design` to do both.
 A defect found after delivery goes into a new task on the same issue.
 
 Agents report their exact attempts and revision evidence in Dispatch.
@@ -49,7 +49,7 @@ flowchart LR
   accepting --> retro
   accepting -. sends back .-> implementer
   merger --> merge["The merger merges the head it read;<br/>the repository's rules land it"]
-  merge --> verifying["Verifying<br/>(the checks that run after the merge)"]
+  merge --> verifying["Verifying<br/>Dispatch checks delivery and applicable results"]
   verifying --> done["The checks pass:<br/>the issue closes"]
   verifying -. a check fails .-> nextchange["The next change<br/>of the same issue"]
 ```
@@ -57,8 +57,8 @@ flowchart LR
 ## Where to go next
 
 - [Concepts](/legion/legion/concepts/): the controller, the architect, the task workers,
-  admission, the design gate, handoffs, review, the architect's acceptance, the merge, the
-  `production_check` setting, the close when the issue's checks pass, and how they fit together.
+  admission, the design gate, handoffs, review, the architect's acceptance, the merge and
+  verified close.
 - [Using Legion](/legion/legion/using-legion/): hand an issue to Legion, approve its spec, review
   and merge its pull request, and read what each Dispatch status means.
 - [Running Legion](/legion/legion/running-legion/): what an operator needs to run the Legion daemon

@@ -1,9 +1,9 @@
 import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { DispatchGet } from "../../skills/owner-proxy/scripts/lib/commands.ts";
+import { type DispatchGet, Unreadable } from "../../skills/owner-proxy/scripts/lib/commands.ts";
 import { field, listField, stringField } from "../../skills/owner-proxy/scripts/lib/json.ts";
 import { graphAskLine } from "../owner-proxy/graph/ask-marker.ts";
-import { askRef, type GhGet } from "../owner-proxy/graph/coverage.ts";
+import { askRef, type GhGet, readOpenAsks } from "../owner-proxy/graph/coverage.ts";
 import { CTX_READ_TIMEOUT_MS, type RunCtx } from "../owner-proxy/graph/ctx.ts";
 import {
   type RecordFacts,
@@ -212,25 +212,23 @@ export async function buildPacket(
   const open: { ref: string | null; question: string; created_at: unknown }[] = [];
   const readTimes: string[] = [];
   let readOfNoTime = false;
-  for (const project of projects) {
-    const query = new URLSearchParams({ project });
-    if (asOf !== null) query.set("as_of", asOf);
-    const asks = await deps.dispatchGet(`/api/v1/asks/open?${query}`);
-    const rows = field(asks.body, "asks");
-    if (asks.status !== 200 || !Array.isArray(rows)) {
-      return { dir, excluded: `/api/v1/asks/open?${query} answered ${asks.status}` };
+  try {
+    for (const project of projects) {
+      const { items, asOf: readAt } = await readOpenAsks(deps.dispatchGet, project, asOf);
+      if (readAt === null) readOfNoTime = true;
+      else readTimes.push(readAt);
+      for (const row of items) {
+        if (field(row, "waiting_on_person") !== deps.owner.email) continue;
+        open.push({
+          ref: askRef(row, stringField(row, "id")),
+          question: stringField(row, "question"),
+          created_at: field(row, "created_at") ?? null,
+        });
+      }
     }
-    const readAt = stringField(asks.body, "as_of");
-    if (readAt === "") readOfNoTime = true;
-    else readTimes.push(readAt);
-    for (const row of rows) {
-      if (stringField(row, "waiting_on_person") !== deps.owner.email) continue;
-      open.push({
-        ref: askRef(row, stringField(row, "id")),
-        question: stringField(row, "question"),
-        created_at: field(row, "created_at") ?? null,
-      });
-    }
+  } catch (error) {
+    if (!(error instanceof Unreadable)) throw error;
+    return { dir, excluded: error.message };
   }
   const asksAsOf = readOfNoTime
     ? null

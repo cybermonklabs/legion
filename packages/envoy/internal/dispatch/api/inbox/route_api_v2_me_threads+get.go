@@ -5,14 +5,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var myThreadsPositionRefusal = apicode.Refusal{Condition: apicode.MyThreadsPositionOutsideDismissed, Code: apicode.InvalidQuery}
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me/threads", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/me/threads", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/me/replies"),
 		Description: "The caller's Inbox threads (the person scope), of the kinds kind=<kind>,<kind> names: reply (the " +
 			"default) lists the threads they take part in by writing or being mentioned, in projects they can read. It includes " +
@@ -30,6 +31,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"naming the parameter and dismissed_at,thread_id). " +
 			"issue=<key> or artifact=<document id> narrows to one owner, and an agent row, which has neither, is then in " +
 			"no answer; both, and an after or a before under a state other than dismissed, are 400 INVALID_QUERY. " +
+			"label=, repeatable, keeps the threads whose issue carries every label named, whatever its case, so an agent " +
+			"row or a thread of a document of no issue is then in no answer; an empty or too long label, or too many, is " +
+			"400 LABELS_INPUT. Each row carries labels, the labels its issue carries now, and an empty list on a row " +
+			"with no issue. " +
 			"limit 1 to 200 (default 50) and offset; total the exact " +
 			"count the filters keep, and null under state=dismissed, which is read a page at a time from a " +
 			"position, as the global event log is, rather than counted; as_of the database time of the one read-only " +
@@ -47,15 +52,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"unread and how many writes in it they have not read, the root's document anchor when it has one, its dismissal " +
 			"mark when it has been dismissed, and, on an agent row, the session and the ids of its unread replies. " +
 			"An ask's thread row carries ask_type: decision for a document ask block, approval for an approval " +
-			"request, otherwise question.",
+			"request, otherwise question. A thread with a check-in that is not removed carries it as check_in.",
 		Handler:  (&Server{Server: s}).listMyThreadsV2,
-		Resource: "threads", Kind: core.KindLogForAPI, Position: dismissedPosition,
+		Resource: "threads", Kind: routing.KindLog, Position: dismissedPosition,
 		Query: myThreadsV2Query{},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: myThreadsV2{},
 			NoETag: "Its as_of is the read's now(), the time of the snapshot it reads in (readMyReplies, which " +
 				"listMyThreadsV2 calls).",
 		},
-		Refusals: core.ListRefusals(core.PositionRefusal, myThreadsPositionRefusal),
+		Refusals: core.ListRefusals(core.PositionRefusal, myThreadsPositionRefusal, core.LabelsInvalidRefusal),
 	}
 })

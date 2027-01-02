@@ -235,6 +235,10 @@ export function renderGraphEntry(entry: GraphEntry): string {
   return markedEntry(entry.kind, entry.item, tag, entry, note);
 }
 
+export function recordedEntry(entry: GraphEntry): GraphEntry {
+  return { ...entry, evidence: [] };
+}
+
 export function latestEntries(
   entries: readonly GraphEntry[],
   keep: (entry: GraphEntry) => boolean = () => true

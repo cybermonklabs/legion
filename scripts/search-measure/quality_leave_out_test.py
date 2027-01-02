@@ -7,22 +7,23 @@ import itertools
 import json
 import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import parse_qsl, urlsplit
 
 from dispatch_read import DispatchRefused, DispatchUnanswered
 from quality_gate import GATE_RECORD, case_wordings, compare, fold_query, leave_out_queries
-from quality_gate_test import CHANGE, DRY_ISSUE, DispatchFixture
+from quality_gate_test import CHANGE, DRY_ISSUE, DispatchFixture, GateRun
 from quality_judge import Judge, JudgePrompt
-from quality_judge_test import IN_PROCESS_RESAMPLES, OTHER_MODEL, PROMPT, publish_prompt
+from quality_judge_test import OTHER_MODEL, PROMPT, publish_prompt
 from quality_run import MODES, SavedRun, read_saved_run, write_saved_run
 from quality_run_test import production_run
 from quality_score import ScoreRefused
-from quality_score_test import answer, request
+from quality_score_test import answer, request, run_main
 from quality_set import REFERENCE_SET_ISSUE, ClassRule, classify, read_set
-from quality_set_test import CLASS_RULE, ISSUE, ITEM, agent, context, data, header, held_out, person, sourced
+from quality_set_test import (CLASS_RULE, ISSUE, ITEM, agent, context, data, header, held_out, json_lines, person,
+                             sourced)
 from score_set import main
 from stand_in_dispatch import V2Reads, file_id, file_path, file_row
 
@@ -162,7 +163,7 @@ class GateDispatch(DispatchFixture):
                 "status": "todo", "title": "Parcel label", "created_at": "2026-11-01T00:00:00Z"}
 
 
-class LeaveOutGateTest(unittest.TestCase):
+class LeaveOutGateTest(GateRun, unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         ids = (f"H{n:04d}" for n in itertools.count())
@@ -172,16 +173,7 @@ class LeaveOutGateTest(unittest.TestCase):
         self.ids = [*self.held, *self.tuning]
         self.client = GateDispatch([agent(qid, pool={ITEM: 3, BAD: 0}) for qid in self.ids])
         self.records = {}
-        self.enterContext(patch("quality_score.BOOTSTRAP_RESAMPLES", IN_PROCESS_RESAMPLES))
-        self.enterContext(patch("score_set.ReadOnlyDispatch", return_value=self.client))
-        self.enterContext(patch("quality_gate.ReadOnlyDispatch", return_value=self.client))
-
-        def write_artifact(issue, name, path, **_):
-            self.records.setdefault((issue, name), []).append(Path(path).read_bytes())
-
-        self.enterContext(patch("quality_gate.write_artifact", side_effect=write_artifact))
-        self.enterContext(patch("score_set.write_artifact", side_effect=write_artifact))
-        self.enterContext(patch("quality_judge.write_artifact", side_effect=write_artifact))
+        self.patch_gate(self.enterContext)
         self.saved_runs(2)
 
     def saved_runs(self, version, *, commit=COMMIT):
@@ -202,16 +194,8 @@ class LeaveOutGateTest(unittest.TestCase):
                                               pipeline=CHANGE_PIPELINE if side == "change" else MAIN_PIPELINE))
 
     def gate(self, *extras, status=0, commit=COMMIT, no_judge=True):
-        args = ["gate", "--issue", CHANGE, "--commit", commit, "--set-issue", ISSUE,
-                "--cache", str(self.root / "cache"), "--model-under-test", "none",
-                "--aim", "short", "--no-mark", "fixture runs show no change", *self.run_options, *extras]
-        if no_judge:
-            args.append("--no-judge")
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            result = main(args)
-        self.assertEqual(result, status, err.getvalue() + out.getvalue())
-        return out.getvalue(), err.getvalue()
+        return self.run_gate(commit, "--no-mark", "fixture runs show no change", *self.run_options, *extras,
+                             *(("--no-judge",) if no_judge else ()), status=status)
 
     def publish_prompt(self, *rows):
         listed = self.client.routes[f"/api/v2/issues/{ISSUE}/artifacts"]
@@ -375,9 +359,8 @@ class LeaveOutGateTest(unittest.TestCase):
         excluded, _ = self.version_three()
         kept = self.tuning[-1]
         self.publish_prompt(file_row(ISSUE, "judge2-sample-v3-jsonl", name="judge2-sample-v3.jsonl"))
-        self.client.routes[file_path(ISSUE, "judge2-sample-v3-jsonl")] = b"".join(
-            json.dumps({"pair": f"{qid}|{ITEM}", "model": OTHER_MODEL, "score": 3}).encode() + b"\n"
-            for qid in (excluded, kept))
+        self.client.routes[file_path(ISSUE, "judge2-sample-v3-jsonl")] = json_lines(
+            *({"pair": f"{qid}|{ITEM}", "model": OTHER_MODEL, "score": 3} for qid in (excluded, kept)))
         extra = {excluded: "issue:ACME-900", kept: "issue:ACME-901"}
         for qid, key in extra.items():
             self.client.routes[f"/api/v2/issues/{key.split(':', 1)[1]}"] = {
@@ -578,8 +561,8 @@ class LeaveOutGateTest(unittest.TestCase):
         self.version_three()
         kept = self.tuning[-1]
         self.publish_prompt(file_row(ISSUE, "judge2-sample-v3-jsonl", name="judge2-sample-v3.jsonl"))
-        self.client.routes[file_path(ISSUE, "judge2-sample-v3-jsonl")] = json.dumps(
-            {"pair": f"{kept}|{ITEM}", "model": OTHER_MODEL, "score": 3}).encode() + b"\n"
+        self.client.routes[file_path(ISSUE, "judge2-sample-v3-jsonl")] = json_lines(
+            {"pair": f"{kept}|{ITEM}", "model": OTHER_MODEL, "score": 3})
 
         doc = "12345678-1234-4234-8234-123456789abc"
         prose = ("Document introduction " * 100 + " " * 2000 + "First matched excerpt" +
@@ -670,8 +653,8 @@ class LeaveOutGateTest(unittest.TestCase):
         retained = self.tuning[-1]
         sample = "judge2-sample-v3-jsonl"
         self.publish_prompt(file_row(ISSUE, sample, name="judge2-sample-v3.jsonl"))
-        self.client.routes[file_path(ISSUE, sample)] = (
-            json.dumps({"pair": f"{retained}|{ITEM}", "model": OTHER_MODEL, "score": 3}).encode() + b"\n")
+        self.client.routes[file_path(ISSUE, sample)] = json_lines(
+            {"pair": f"{retained}|{ITEM}", "model": OTHER_MODEL, "score": 3})
         extra = "issue:ACME-901"
         self.client.routes["/api/v2/issues/ACME-901"] = {"status": "todo", "title": "Synthetic parcel"}
         opts = self.gateway()
@@ -1045,16 +1028,14 @@ class LeaveOutGateTest(unittest.TestCase):
         self.write_run(self.paths["change", "full"], "full", 3, "change", [
             answer(qid, ITEM, requests=[request() | {"rerank_fallback": "timed_out"}]) if qid == timed_out
             else answer(qid, ITEM) for qid in self.ids])
-        out, err = io.StringIO(), io.StringIO()
         first, second = "private-score-before", "private-score-after"
-        with redirect_stdout(out), redirect_stderr(err):
-            status = main(["score", "--set-issue", ISSUE, "--model-under-test", "none", "--no-judge",
-                           "--cache", str(self.root / "cache"), "--run", f"{first}={self.paths['main', 'full']}",
-                           "--run", f"{second}={self.paths['change', 'full']}", "--compare", second, first])
-        self.assertEqual(status, 0, err.getvalue())
-        self.assertIn("Paired difference: run 1 minus run 2", out.getvalue())
-        self.assertIn("run 1: degraded 0, rerank_fallback 0, failed 0\n", out.getvalue())
-        self.assertIn("run 2: degraded 0, rerank_fallback 1, failed 0\n", out.getvalue())
+        out, err = run_main(self, ["score", "--set-issue", ISSUE, "--model-under-test", "none", "--no-judge",
+                                   "--cache", str(self.root / "cache"),
+                                   "--run", f"{first}={self.paths['main', 'full']}",
+                                   "--run", f"{second}={self.paths['change', 'full']}", "--compare", second, first])
+        self.assertIn("Paired difference: run 1 minus run 2", out)
+        self.assertIn("run 1: degraded 0, rerank_fallback 0, failed 0\n", out)
+        self.assertIn("run 2: degraded 0, rerank_fallback 1, failed 0\n", out)
         self.assertEqual(set(self.records), {(ISSUE, "answers-run-1.jsonl.gz"), (ISSUE, "answers-run-2.jsonl.gz")})
         for index, expected in ((1, {}), (2, {timed_out: True})):
             [payload] = self.records[ISSUE, f"answers-run-{index}.jsonl.gz"]
@@ -1063,7 +1044,7 @@ class LeaveOutGateTest(unittest.TestCase):
             self.assertEqual(first_row["results"], answer(self.ids[0], ITEM)["results"])
             self.assertEqual({row["id"]: row["requests"][0]["rerank_fallback"] for row in (first_row, *rows)
                               if "rerank_fallback" in row["requests"][0]}, expected)
-        self.assert_hidden([first, second], out.getvalue(), err.getvalue())
+        self.assert_hidden([first, second], out, err)
 
     def test_v3_gate_reports_invalid_options_without_echoing_caller_values(self):
         self.version_three()
@@ -1105,12 +1086,9 @@ class LeaveOutGateTest(unittest.TestCase):
 
     def test_gate_cli_does_not_echo_an_unknown_model_value(self):
         hidden = person("P003")["text"]
-        err = io.StringIO()
-        with redirect_stderr(err):
-            status = main(["gate", "--issue", CHANGE, "--commit", COMMIT, "--model-under-test", hidden])
-        self.assertEqual(status, 1)
-        self.assertIn("--model-under-test row 1:", err.getvalue())
-        self.assertNotIn(hidden, err.getvalue())
+        _, err = run_main(self, ["gate", "--issue", CHANGE, "--commit", COMMIT, "--model-under-test", hidden], 1)
+        self.assertIn("--model-under-test row 1:", err)
+        self.assertNotIn(hidden, err)
 
     def test_v3_gate_refuses_an_invalid_saved_run_without_a_held_out_id(self):
         self.version_three()
@@ -1169,7 +1147,7 @@ class LeaveOutGateTest(unittest.TestCase):
         judgments = self.root / "judgments.jsonl"
         row = {"query": "older", "item": "older", "grade": 2, "at": header(3)["frozen_at"],
                "model": header(3)["judge_model"], "prompt": JudgePrompt.parse(PROMPT).hash}
-        judgments.write_text((json.dumps(row) + "\n") * 2, encoding="utf-8")
+        judgments.write_bytes(json_lines(row, row))
         out, err = self.gate("--judgments", str(judgments), status=1)
         self.assertEqual(out, "")
         self.assertIn("judgments row 2 query <unknown query ID>: duplicate judgment", err)
@@ -1208,7 +1186,7 @@ class LeaveOutGateTest(unittest.TestCase):
         primary.append(judgment(OTHER_MODEL, tuning, extra, 0))
         primary.extend(judgment(OTHER_MODEL, tuning, item, 0) for item in (supplemental, owner_excluded))
         local = self.root / "primary-judgments.jsonl"
-        local.write_text("".join(json.dumps(row) + "\n" for row in primary), encoding="utf-8")
+        local.write_bytes(json_lines(*primary))
         secondary = [
             judgment(second.model, tuning, ITEM, None, refused=secret),
             judgment(second.model, tuning, BAD, None, unjudged=secret),
@@ -1219,8 +1197,7 @@ class LeaveOutGateTest(unittest.TestCase):
         ]
         self.client.routes[f"/api/v2/artifacts/{file_id(ISSUE, 'second-judgments')}/versions"] = [
             {"number": 1, "token": "sha256:published"}]
-        self.client.routes[file_path(ISSUE, "second-judgments")] = (
-            "".join(json.dumps(row) + "\n" for row in secondary).encode())
+        self.client.routes[file_path(ISSUE, "second-judgments")] = json_lines(*secondary)
         out, err = self.gate("--judge-model", OTHER_MODEL, "--second-judge", second.model,
                              "--judgments", str(local))
         self.assertEqual(err, "")
@@ -1251,7 +1228,7 @@ class LeaveOutGateTest(unittest.TestCase):
         judgments = self.root / "judgments.jsonl"
         row = {"query": tuning, "item": extra, "grade": None, category: f"{held['id']} {held['text']}",
                "at": header(3)["frozen_at"], "model": header(3)["judge_model"], "prompt": JudgePrompt.parse(PROMPT).hash}
-        judgments.write_text(json.dumps(row) + "\n", encoding="utf-8")
+        judgments.write_bytes(json_lines(row))
         out, err = self.gate("--judgments", str(judgments))
         self.assertEqual(err, "")
         self.assertIn(f"0 judge calls; {unjudged} unjudged pairs; {refused} refused pairs", out)
@@ -1277,41 +1254,40 @@ class LeaveOutGateTest(unittest.TestCase):
         qid = self.held[0]
         path = self.root / "set-v2.jsonl.gz"
         path.write_bytes(data(agent(qid, held_out=False), meta=header(1)))
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            status = main(["read-set", "--issue", ISSUE, "--file", str(path)])
-        self.assertEqual(status, 1)
-        self.assertEqual(out.getvalue(), "")
-        self.assertIn("set-v2.jsonl.gz: header declares set version 1", err.getvalue())
-        self.assertNotIn(qid, err.getvalue())
+        out, err = run_main(self, ["read-set", "--issue", ISSUE, "--file", str(path)], 1)
+        self.assertEqual(out, "")
+        self.assertIn("set-v2.jsonl.gz: header declares set version 1", err)
+        self.assertNotIn(qid, err)
+
+    def test_read_set_names_a_set_file_that_is_not_gzip_or_is_cut_short(self):
+        path = self.root / "set-v1.jsonl.gz"
+        for case, content in (("not gzip", b"not gzip"), ("cut short", data(agent(), meta=header(1))[:-12])):
+            with self.subTest(case=case):
+                path.write_bytes(content)
+                out, err = run_main(self, ["read-set", "--issue", ISSUE, "--file", str(path)], 1)
+                self.assertEqual(out, "")
+                self.assertIn("set: invalid gzipped JSON Lines", err)
 
     def test_v3_read_set_names_only_aggregate_agreement_for_untrusted_sample(self):
         path = self.root / "set-v3.jsonl.gz"
         path.write_bytes(data(sourced(agent()), meta=header(3)))
         sample = self.root / "sample.jsonl"
         label, unknown = "synthetic private model", "synthetic private pair"
-        sample.write_text(json.dumps({"pair": f"{unknown}|{ITEM}", "score": 3, "model": label}) + "\n",
-                          encoding="utf-8")
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            status = main(["read-set", "--issue", ISSUE, "--file", str(path), "--sample", str(sample)])
-        self.assertEqual(status, 0)
-        self.assertEqual(err.getvalue(), "")
-        self.assertIn("Pairs not found: 1", out.getvalue())
-        self.assertNotIn(label, out.getvalue())
-        self.assertNotIn(unknown, out.getvalue())
+        sample.write_bytes(json_lines({"pair": f"{unknown}|{ITEM}", "score": 3, "model": label}))
+        out, err = run_main(self, ["read-set", "--issue", ISSUE, "--file", str(path), "--sample", str(sample)])
+        self.assertEqual(err, "")
+        self.assertIn("Pairs not found: 1", out)
+        self.assertNotIn(label, out)
+        self.assertNotIn(unknown, out)
 
     def test_v3_read_set_refuses_to_show_a_held_out_prompt(self):
         self.version_three()
         self.publish_prompt()
-        out, err = io.StringIO(), io.StringIO()
         with patch("quality_dispatch.ReadOnlyDispatch", return_value=self.client):
-            with redirect_stdout(out), redirect_stderr(err):
-                status = main(["read-set", "--issue", ISSUE, "--show-prompt", "P003"])
-        self.assertEqual(status, 1)
-        self.assertIn("cannot show a held-out prompt", err.getvalue())
-        self.assertNotIn("P003", err.getvalue())
-        self.assertEqual(out.getvalue(), "")
+            out, err = run_main(self, ["read-set", "--issue", ISSUE, "--show-prompt", "P003"], 1)
+        self.assertIn("cannot show a held-out prompt", err)
+        self.assertNotIn("P003", err)
+        self.assertEqual(out, "")
 
     def test_v3_read_set_reports_prompt_identity_without_previewing_query_wording(self):
         self.version_three()
@@ -1320,13 +1296,10 @@ class LeaveOutGateTest(unittest.TestCase):
         self.client.routes[file_path(ISSUE, "set-v3-jsonl-gz")] = data(
             sourced(agent(qid, text=hidden)), meta=header(3))
         self.publish_prompt()
-        out, err = io.StringIO(), io.StringIO()
         with patch("quality_dispatch.ReadOnlyDispatch", return_value=self.client):
-            with redirect_stdout(out), redirect_stderr(err):
-                status = main(["read-set", "--issue", ISSUE, "--show-prompt", qid])
-        self.assertEqual(status, 0, err.getvalue())
-        self.assertEqual(out.getvalue(), f"Prompt hash for {qid}: {header(3)['judge_prompt_hash']}\n")
-        self.assert_hidden([hidden], out.getvalue(), err.getvalue())
+            out, err = run_main(self, ["read-set", "--issue", ISSUE, "--show-prompt", qid])
+        self.assertEqual(out, f"Prompt hash for {qid}: {header(3)['judge_prompt_hash']}\n")
+        self.assert_hidden([hidden], out, err)
 
     def test_v4_gate_uses_v2_and_pinned_cases_without_requiring_an_earlier_v3(self):
         excluded = self.version_three()

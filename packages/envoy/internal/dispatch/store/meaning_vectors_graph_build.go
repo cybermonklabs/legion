@@ -40,8 +40,7 @@ const meaningVectorsIndexLockKey int64 = 0x4d56454349445842
 const MeaningGraphBuildsKey int64 = 0x4d47524150484244
 
 func readyMeaningGraphBuildSession(ctx context.Context, conn *pgx.Conn) error {
-	if _, err := conn.Exec(ctx, `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false)`,
-		IndexBuildApplication); err != nil {
+	if _, err := conn.Exec(ctx, indexBuildSession, IndexBuildApplication); err != nil {
 		return err
 	}
 	return ExecSessionLockWait(ctx, conn, `select pg_catalog.pg_advisory_lock_shared($1::pg_catalog.int8)`, MeaningGraphBuildsKey)
@@ -301,7 +300,7 @@ const (
 	meaningGraphOverBudgetLine      = "dispatch: a meaning graph needs more memory than the graph builds' budget; it builds alone at the budget and outgrows into pgvector's slower build on disk"
 	meaningGraphBuildingLine        = "dispatch: building a meaning graph"
 	meaningGraphBuiltLine           = "dispatch: built a meaning graph"
-	meaningGraphFirstTryBusyLine    = "dispatch: the first try of a meaning graph is not recorded, since a write holds its project; the pass leaves the graph to the next one"
+	meaningGraphFirstTryBusyLine    = "dispatch: the first try of a meaning graph is not recorded, since its project or its partition stayed busy; the pass leaves the graph to the next one"
 )
 
 const (
@@ -316,7 +315,7 @@ func noGraphBuildWatch(context.Context) (*pgx.Conn, func(), error) {
 }
 
 func (s *Store) runMeaningGraphBuilds(ctx context.Context, budget GraphBuildBudget, prepare func(context.Context, *pgx.Conn) ([]MeaningGraphBuild, error)) (built []string, err error) {
-	budget = budget.resolved()
+	ctx, budget = WithBackgroundPass(ctx), budget.resolved()
 	if err := s.deferGraphsToOwedIndexes(ctx, s.Pool, budget.OwedFirst); err != nil {
 		return nil, err
 	}
@@ -379,7 +378,7 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 	if err := p.graphGaveWay(); err != nil {
 		return graphLaunch{}, err
 	}
-	var fillDone, paused, skip, recorded bool
+	var fillDone, paused, skip bool
 	if err := coordinatorStatement(ctx, p.coordinator, 0, func() error {
 		return p.coordinator.QueryRow(ctx, `select done, paused, `+meaningVectorPartitionTakesNoGraph+`
 			from public.meaning_vectors_fill where singleton`,
@@ -405,13 +404,11 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 	if state == searchIndexValid {
 		return graphLaunch{}, nil
 	}
-	err := coordinatorStatement(ctx, p.coordinator, 0, func() error {
-		return meaningVectorStepOn(ctx, p.coordinator, func(tx pgx.Tx) (err error) {
-			recorded, err = recordMeaningGraphFirstTry(ctx, tx, graph.Project, graph.Partition, build.Index)
-			return err
-		})
-	})
-	if errors.Is(err, errMeaningVectorPartitionsBusy) {
+	recorded, err := p.s.recordMeaningGraphFirstTry(poolguard.ForConcurrentWorker(ctx), graph.Project, graph.Partition, build.Index)
+	if errors.Is(err, errFirstTryNoConnection) {
+		return graphLaunch{stop: graphStopConnection}, nil
+	}
+	if errors.Is(err, errMeaningVectorProjectBusy) || errors.Is(err, errMeaningVectorPartitionsBusy) {
 		slog.Info(meaningGraphFirstTryBusyLine, "index", build.Index, "error", err)
 		return graphLaunch{}, nil
 	}
@@ -466,7 +463,7 @@ func (p *graphPass) launch(ctx context.Context, graph plannedGraph, done chan<- 
 		slog.Info(meaningGraphBuildingLine, "index", build.Index, "maintenance_work_mem", build.Settings.MaintenanceWorkMem,
 			"workers", build.Settings.ParallelWorkers, "leftover", state == searchIndexLeftover)
 		outlived, err := p.s.buildOutlivingContext(worker, pooled, build.Index, table, nil, func(sent, _ func()) error {
-			return p.locking.ExecIndexBuildOutlivingCancel(worker, conn, build, nil, sent)
+			return p.locking.ExecIndexBuildOutlivingCancel(worker, conn, build, sent)
 		})
 		if err = backgroundGiveWay(err); errors.Is(err, ErrIndexBuildGaveWay) {
 			gaveWay := fmt.Errorf("build meaning graph %s: %w", build.Index, err)

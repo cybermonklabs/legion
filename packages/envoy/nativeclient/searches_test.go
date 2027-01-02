@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-var EverySearch = flag.Bool("every", false, "play each search of the role mail at its full depth and to its end")
+var EverySearch = flag.Bool("every", false, "play each search at its full depth and to its end")
 
 type Search struct {
 	Plays        atomic.Int64
@@ -91,7 +91,8 @@ func (s *Search) Listens(t testing.TB, play string) testing.TB {
 func (l searchListener) Error(values ...any) { l.Errorf("%s", fmt.Sprint(values...)) }
 
 func (l searchListener) Errorf(format string, values ...any) {
-	l.search.Complains(l.TB, 1, strings.TrimPrefix(fmt.Sprintf(format, values...), l.play+": "), l.play)
+	what, how, _ := strings.Cut(strings.TrimPrefix(fmt.Sprintf(format, values...), l.play+": "), "\n")
+	l.search.Complains(l.TB, 1, what, strings.TrimSuffix(l.play+"\n"+how, "\n"))
 }
 
 func (l searchListener) Fatal(values ...any) {

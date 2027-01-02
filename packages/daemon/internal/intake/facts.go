@@ -115,7 +115,7 @@ type DispatchIssue struct {
 	CancelledCloseSeq int64
 	VerifiedCloseAt   *time.Time
 	TaskRootHistory   *TaskRootHistoryRead `json:",omitempty"`
-	TaskCloseRetros   []TaskCloseRetro     `json:"-"`
+	TaskCloseWorkers  []TaskCloseWorker    `json:"-"`
 	// DeliveredCommits are the commits the issue's Dispatch workflow, read at a close, shows delivered:
 	// the reported commit of each delivered attempt and the head of each merged pull request on a
 	// protected base. An agent's done of a verifying issue whose change carries an unmerged head ends
@@ -128,7 +128,8 @@ type DispatchIssue struct {
 
 	Recorded bool `json:"-"`
 
-	TodoMoveSeq int64
+	TodoMoveSeq        int64
+	ListedTodoByPerson bool
 
 	LabelSetter string
 
@@ -147,10 +148,11 @@ type DispatchIssue struct {
 	OutdatedBy int64
 }
 
-type TaskCloseRetro struct {
+type TaskCloseWorker struct {
 	claim.TaskLaunch
 	TeamRun string
 	Session string
+	Claim   claim.Token
 }
 
 // TaskRootHistoryRead bounds a read that found no verified close before a verifying root's todo transition.
@@ -693,6 +695,8 @@ type DispatchResultChanged struct {
 	Commit     string    `json:",omitempty"`
 	RecordedAt time.Time `json:",omitzero"`
 	Retracted  bool      `json:",omitempty"`
+
+	DirectVerification bool `json:",omitempty"`
 }
 
 func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true }
@@ -701,6 +705,17 @@ func (f DispatchResultChanged) namedIssue() (string, bool) { return f.Key, true 
 func (f DispatchResultChanged) RecordsOwnCheck() bool {
 	return f.Key != "" && f.CheckIssue == f.Key && f.RecordingIssue == f.Key
 }
+
+const PullRequestFinalizedEventType = "pull_request.finalized"
+
+type DispatchPullRequestFinalized struct {
+	Key         string
+	Repository  string
+	PullRequest int
+	MergeCommit string
+}
+
+func (f DispatchPullRequestFinalized) namedIssue() (string, bool) { return f.Key, true }
 
 // DispatchConsumerPosition is how far the Dispatch consumers of Source have read. AckFloorStream
 // stays true after the read. Idle is true only of the moment of the read, and a CoveredThrough past
@@ -959,7 +974,7 @@ type Request struct {
 }
 
 func (f PlanGiven) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "register_plan",
+	return Request{Issue: f.Issue, By: f.GivenBy, Generation: f.Generation, Owners: record.OwnerOfTree, Operation: "plan registration",
 		Adopting: f.Adopting}, true
 }
 
@@ -997,7 +1012,7 @@ func (f BackwardMove) Request() (Request, bool) {
 func (f BackwardMove) StaleGeneration(uint64) *Refusal { return nil }
 
 func (f CloseRoot) Request() (Request, bool) {
-	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "close_root"}, f.By != ""
+	return Request{Issue: f.Issue, By: f.By, Generation: f.Generation, Owners: record.OwnerAbove, Operation: "close request"}, f.By != ""
 }
 
 func (f GateRegistered) Request() (Request, bool) {
@@ -1318,13 +1333,15 @@ type ListenerWake struct {
 func (ListenerWake) namedIssue() (string, bool) { return "", false }
 
 func (w ListenerWake) NamesSession() bool {
-	return w.Kind == ListenerWakeAgent || w.Kind == ListenerWakeFollowed
+	return w.Kind == ListenerWakeAgent || w.Kind == ListenerWakeFollowed || w.Kind == ListenerWakeReady
 }
 
 const (
 	ListenerWakeRole     = "role_message"
 	ListenerWakeAgent    = "agent_message"
 	ListenerWakeFollowed = "followed_topic"
+	// ListenerWakeReady says that messages reach a session again. It wakes nobody.
+	ListenerWakeReady = listenerwire.DeliveryReadyKind
 )
 
 type KeptNotice struct {
@@ -1940,7 +1957,7 @@ func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, writes *store.InFlight, a
 	if err != nil {
 		return nil, err
 	}
-	if asker == nil || asker.Requester == "" || !ownStatusEvent(issue, asker.Status) {
+	if asker == nil || asker.Requester == "" || !OwnStatusEvent(issue, asker.Status) {
 		return settled, nil
 	}
 	if applied < 0 {

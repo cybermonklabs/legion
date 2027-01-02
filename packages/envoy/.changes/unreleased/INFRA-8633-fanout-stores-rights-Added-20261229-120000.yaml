@@ -6,9 +6,10 @@ body: |-
   `envoy_private_projects`. It then makes sixteen readers of `ENVOY_NOTIFICATIONS` by name, `fanout-log-<slice>` and
   `fanout-oldlog-<slice>`, and leaves that stream's configuration as it is; on a hub without the
   stream it makes none of them, says so and still ends with 0. `check` compares them too. A run
-  with `--stores` leaves these sixteen readers alone. No program
+  with `--set native`, or with `--stores` and no `--set`, leaves these sixteen readers alone. No program
   of this release uses the stores or the readers. Each server needs about 18 GiB more room for
-  `envoy_fanout`: see `fileStore` in `envoy-infra topology list --json`. That listing gains the key
+  `envoy_fanout`: see `fileStore` in `envoy-infra topology list --json --set one`, or `--set native` for the
+  native servers. That listing gains the key
   `readers`: for each stream that the table does not declare and on which `apply` makes readers, its
   name and theirs.
 

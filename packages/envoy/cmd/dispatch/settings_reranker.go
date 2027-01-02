@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -23,7 +24,7 @@ const (
 
 var _ = declareSettingGroup(settingGroup{Order: 111, Settings: []setting{
 	{Name: rerankerSetting, Required: "no", Description: "Set to `azure` to reorder the top 50 results of a full search that asks for it through a federated Azure AI Foundry deployment; `DISPATCH_RERANK_EVERY_SEARCH=on` reorders those of every full search. A search whose every word is a key such as `SAIL-1` of a project its caller can read, and a search of a bare run ID, one number of 10 or more digits with no kind named, keep their order. Leave unset to keep the fused order. `reverse` is a test control that only dispatchd-test, the build with `-tags testhooks`, takes: it reverses those results without a model call, and reads `DISPATCH_RERANK_TIMEOUT` and no Azure setting."},
-	{Name: rerankerEndpointSetting, Required: "when `DISPATCH_RERANKER=azure`", Description: "Base URL of the Azure reranking account, not the embedding account. Use HTTPS, or HTTP on a `.svc.cluster.local` host."},
+	{Name: rerankerEndpointSetting, Required: "when `DISPATCH_RERANKER=azure`", Description: "Base URL of the Azure reranking account, not the embedding account. Use HTTPS, or HTTP on a `.svc.cluster.local` host name; plain HTTP to an IP address is refused."},
 	{Name: rerankerDeploymentSetting, Required: "when `DISPATCH_RERANKER=azure`", Description: "Deployment name in the Azure reranking account."},
 	{Name: rerankerTimeoutSetting, Required: "when `DISPATCH_RERANKER` is set", Description: "How long a full search waits for the reranker before it keeps its fused order: a positive Go duration below `15s`, the bound on a search statement, such as `500ms`. A slow search waits less: the call ends 5 seconds before the search's own deadline."},
 	{Name: rerankEverySearchSetting, Default: "`off`", Required: "no", Description: "`on` reranks every full search; `off` reranks only a full search whose request asks for it. Neither reranks a search whose every word is a key such as `SAIL-1` of a project its caller can read, or a search of a bare run ID, one number of 10 or more digits with no kind named. Dispatch refuses it without `DISPATCH_RERANKER`."},
@@ -61,8 +62,8 @@ func collectReranker(env settingValues, problems *settingProblems) core.SearchRe
 			problems.add(rerankerEndpointSetting, "required", errors.New("DISPATCH_AZURE_RERANK_ENDPOINT is required for the Azure reranker"))
 		} else if _, err := httpURLSetting(rerankerEndpointSetting, "the reranker endpoint", endpoint); err != nil {
 			problems.invalid(rerankerEndpointSetting, err)
-		} else if u, err := url.Parse(endpoint); err != nil || (u.Scheme != "https" && (u.Scheme != "http" || !strings.HasSuffix(strings.ToLower(u.Hostname()), ".svc.cluster.local"))) || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-			problems.invalid(rerankerEndpointSetting, errors.New("DISPATCH_AZURE_RERANK_ENDPOINT needs HTTPS or HTTP on a .svc.cluster.local host, with no query or fragment"))
+		} else if u, _ := url.Parse(endpoint); u.Scheme != "https" && (u.Scheme != "http" || !clusterServiceName(u.Hostname())) {
+			problems.invalid(rerankerEndpointSetting, errors.New("DISPATCH_AZURE_RERANK_ENDPOINT needs HTTPS, or HTTP on a .svc.cluster.local host name that is not an IP address"))
 		}
 		if deployment == "" {
 			problems.add(rerankerDeploymentSetting, "required", errors.New("DISPATCH_AZURE_RERANK_DEPLOYMENT is required for the Azure reranker"))
@@ -111,4 +112,12 @@ func collectReranker(env settingValues, problems *settingProblems) core.SearchRe
 		return cfg
 	}
 	return core.SearchReranking{Client: client, Timeout: timeout, EverySearch: everySearch}
+}
+
+func clusterServiceName(host string) bool {
+	host = strings.ToLower(host)
+	if _, err := netip.ParseAddr(host); err == nil || strings.ContainsAny(host, ":%") {
+		return false
+	}
+	return strings.HasSuffix(host, ".svc.cluster.local")
 }

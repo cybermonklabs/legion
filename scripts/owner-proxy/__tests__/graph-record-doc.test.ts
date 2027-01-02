@@ -93,7 +93,10 @@ test("a missing day document is created once, and a second writer's create is re
   expect(made.startsWith(`# Owner proxy record ${DAY}\n\n## graph_items\n\n**graph_items**`)).toBe(
     true
   );
-  expect(readRecordEntries(made)).toEqual({ entries: [LISTED, CLOSED], bad: [] });
+  expect(readRecordEntries(made)).toEqual({
+    entries: [LISTED, { ...CLOSED, evidence: [] }],
+    bad: [],
+  });
 
   const raced = new DispatchDocuments();
   const deps = depsOf(raced);
@@ -106,6 +109,30 @@ test("a missing day document is created once, and a second writer's create is re
   expect(kept.endsWith(OTHERS.slice(OTHERS.indexOf("## code_owner_reviews")))).toBe(true);
   expect(readRecordEntries(kept).entries).toEqual([LISTED]);
   expect(raced.version("REC", SLUG)).toBe(2);
+});
+
+test("the record keeps a close act's one source, and none of the judge's evidence list", async () => {
+  const docs = new DispatchDocuments();
+  const earlier = "https://dispatch.example/issues/ACME-1/asks/an-earlier-answer";
+  const judged = { ...CLOSED, evidence: ["slack:C1/1", earlier] };
+  expect(await appendRecordEntry(depsOf(docs), "REC", judged)).toEqual({ ok: true, sends: 1 });
+  const made = docs.markdown("REC", SLUG) ?? "";
+  expect(made).not.toContain(earlier);
+  expect(made).toContain("slack:C1/1");
+  expect(readRecordEntries(made).entries).toEqual([{ ...judged, evidence: [] }]);
+  expect(await appendRecordEntry(depsOf(docs), "REC", judged)).toEqual({ ok: true, sends: 0 });
+});
+
+test("an entry recorded with its evidence list, as an older writer left it, is held: a retry sends nothing", async () => {
+  const docs = new DispatchDocuments();
+  docs.put(
+    "REC",
+    NAME,
+    `# Owner proxy record ${DAY}\n\n## graph_items\n\n${renderGraphEntry(CLOSED)}`
+  );
+  expect(readRecordEntries(docs.markdown("REC", SLUG) ?? "").entries).toEqual([CLOSED]);
+  expect(await appendRecordEntry(depsOf(docs), "REC", CLOSED)).toEqual({ ok: true, sends: 0 });
+  expect(edits(docs)).toEqual([]);
 });
 
 test("another writer's version in between reads again and appends once", async () => {
@@ -211,7 +238,7 @@ test("a document with no section of the kind gets its heading with the first ent
   const markdown = docs.markdown("REC", SLUG) ?? "";
   expect(markdown.startsWith(theirs.trimEnd())).toBe(true);
   expect(markdown.match(/^## graph_items$/gm)).toHaveLength(1);
-  expect(readRecordEntries(markdown).entries).toEqual([LISTED, CLOSED]);
+  expect(readRecordEntries(markdown).entries).toEqual([LISTED, { ...CLOSED, evidence: [] }]);
 });
 
 test("a graph entry follows the right heading after multibyte text", async () => {

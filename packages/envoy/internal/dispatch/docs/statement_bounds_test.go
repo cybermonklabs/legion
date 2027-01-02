@@ -11,12 +11,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -116,58 +116,6 @@ func TestTheWindowOwnersReadRunsUnderItsOwnBound(t *testing.T) {
 	var after string
 	if err := database.Pool.QueryRow(ctx, `show transaction_read_only`).Scan(&after); err != nil || after != "off" {
 		t.Fatalf("transaction_read_only = %s (%v) on the pool after the read, want off", after, err)
-	}
-}
-
-// A booting process waits for the decision step's lock past the session's default
-// statement_timeout: the holder, another process running the step, may hold it longer, and a wait
-// that default cut would fail the boot during a roll. Here phase 1 owes an ask, the boot's sessions
-// start at a default of stepWaitDefault, and a second connection holds the step's lock until the
-// boot queues behind it and for twice that default after. The boot answers nil once the lock is let
-// go, where a wait under the default would have answered SQLSTATE 57014, and the ask names its node.
-// The boot's own batch also reads the statement_timeout its wait ran under (lockWaitBounds), which
-// must be none.
-func TestTheBootWaitsForTheDecisionStepsLockPastTheRolesDefault(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	ask, issue := seedUnmarkedAsk(t, database, "SLOW")
-	bounds := &lockWaitBounds{lock: sentStatement(stepPhasesLock.take(advisorystore.Exclusive))}
-	short := storetest.Reopened(t, database, func(config *pgxpool.Config) {
-		config.ConnConfig.Tracer = bounds
-		config.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(stepWaitDefault.Milliseconds(), 10)
-	})
-	requireSessionTimeouts(t, short.Pool, "a session of the step's pool", stepWaitDefault)
-
-	conn, err := database.Pool.Dedicated(ctx, "test-decision-step-holder")
-	if err != nil {
-		t.Fatalf("open the connection that holds the step's lock: %v", err)
-	}
-	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
-	holder, err := conn.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds the step's lock: %v", err)
-	}
-	if _, err := holder.Exec(ctx, `select pg_advisory_lock($1)`, advisorystore.DecisionStepKey); err != nil {
-		t.Fatalf("take the step's lock: %v", err)
-	}
-
-	booted := make(chan error, 1)
-	go func() { booted <- NewDecisionStep(short, catchUpCommit, nil).Boot(ctx) }()
-	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
-		t.Fatalf("%d backends wait behind the session that holds the step's lock, want the boot's", waiting)
-	}
-	testwait.Span(t, 2*stepWaitDefault, "a wait that the session's default cut ends within that default of queuing, and no state shows it still waiting rather than cut")
-	var released bool
-	if err := holder.QueryRow(ctx, `select pg_advisory_unlock($1)`, advisorystore.DecisionStepKey).Scan(&released); err != nil || !released {
-		t.Fatalf("let the step's lock go: released %t (%v)", released, err)
-	}
-	if err := testwait.Receive(t, "the boot to answer once the step's lock was let go", booted); err != nil {
-		t.Fatalf("the boot answered %v after waiting past the session's default for the step's lock, want nil", err)
-	}
-	bounds.requireNone(t, "the boot's wait for the step's lock")
-	if !askNodeStands(t, database, ask) {
-		t.Fatalf("the ask of %s has no node after the boot, want its phase 1 to have written it", issue)
 	}
 }
 
@@ -416,9 +364,8 @@ func TestTheBlockIndexReconciliationRunsEveryStatementUnderItsOwnBound(t *testin
 	requireWholeVersionInserts(t, "the block-index pass", recorded, queued)
 }
 
-// The index of a whole version in a transaction that did not begin under its bound - the
-// decisions step's restore, whose writes run at once (joinAtOnce), and a request's write, whose
-// writes are queued for its write phase (Join) - runs its reads and its writes under
+// The index of a whole version in a transaction that did not begin under its bound - a request's
+// write, whose writes are queued for its write phase (Join) - runs its reads and its writes under
 // wholeVersionStatementTimeout and gives the transaction back the bound it had, so the
 // transaction's other statements and its lock waits keep theirs. The index runs in a caller's
 // transaction that set a bound of its own, boundsCallersTimeout. A transaction of the test's holds
@@ -426,7 +373,7 @@ func TestTheBlockIndexReconciliationRunsEveryStatementUnderItsOwnBound(t *testin
 // statement_timeout that read waited under is read as the read ends, on its connection and in its
 // transaction (readBounds). A statement-level trigger on document_blocks records the
 // statement_timeout in force inside each insert of the index, and the caller's transaction reads
-// its own bound again once the index, its write phase included (indexStoredVersion runs it), has
+// its own bound again once the index, its write phase included (indexPreparedPass runs it), has
 // run.
 func TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
 	t.Parallel()
@@ -434,7 +381,6 @@ func TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 		name string
 		join func(*Service, context.Context, pgx.Tx) (context.Context, *Ledger)
 	}{
-		{"its writes run at once, as the decisions step's restore runs them", (*Service).joinAtOnce},
 		{"its writes queued for the write phase, as a request's are", (*Service).Join},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -455,16 +401,24 @@ func TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 			defer ledger.Discard()
 			issue := "CORE-1"
 			var indexed error
-			queued := holdDocumentBlocks(t, database, "the index", store.BackendPID(tx), bounds, func() {
-				_, indexed = service.indexStoredVersion(joined, tx, artifactOwner{IssueKey: &issue}, owed, 1, time.Now(), markdown, blocks, nil)
+			queued := holdDocumentBlocks(t, database, "the index", storetest.ConnOf(tx).PgConn().PID(), bounds, func() {
+				pass := &preparedPass{
+					artifactID: owed, version: 1, versionAt: time.Now(), issueKey: &issue,
+					markdown: markdown, blocks: blocks, tree: versionTree(service.logger, owed, markdown, blocks, nil),
+				}
+				if pass.eventID, indexed = versionEventID(joined, tx, &issue, owed, 1); indexed != nil {
+					return
+				}
+				publicationSeq := graphstore.LatestEvent
+				_, _, indexed = service.indexPreparedPass(joined, tx, pass, pass.rendered(&publicationSeq), true)
 			})
 			if indexed != nil {
 				t.Fatalf("the index answered %v after its read waited for document_blocks, want nil", indexed)
 			}
-			if pid := store.BackendPID(tx); !slices.Contains(queued, pid) {
+			if pid := storetest.ConnOf(tx).PgConn().PID(); !slices.Contains(queued, pid) {
 				t.Fatalf("the backends whose reads queued behind the held document_blocks are %v, want the caller's, backend %d, among them", queued, pid)
 			}
-			bounds.requireFirst(t, "the index's read behind the held document_blocks", store.BackendPID(tx), wholeVersionStatementTimeout)
+			bounds.requireFirst(t, "the index's read behind the held document_blocks", storetest.ConnOf(tx).PgConn().PID(), wholeVersionStatementTimeout)
 			got := seen(tx)
 			if len(got) == 0 || slices.ContainsFunc(got, func(bound time.Duration) bool { return bound != wholeVersionStatementTimeout }) {
 				t.Fatalf("the index's inserts into document_blocks ran under statement_timeout %v, want each under %s", got, wholeVersionStatementTimeout)
@@ -610,7 +564,7 @@ func readsBehind(t *testing.T, database *store.Store, holder pgx.Tx, pid uint32,
 			  and l.database = (select oid from pg_database where datname = current_database())
 			  and l.relation = 'document_blocks'::regclass and $1::integer = any(pg_blocking_pids(l.pid))
 			  and ($2::integer = 0 or l.pid = $2::integer)
-		`, int32(store.BackendPID(holder)), int32(pid))
+		`, int32(storetest.ConnOf(holder).PgConn().PID()), int32(pid))
 		if err != nil {
 			return reading{Err: err}, false
 		}
@@ -642,8 +596,6 @@ func blockIndexServiceAtTheGiveUp(t *testing.T, database, traced *store.Store) *
 	})
 	return service
 }
-
-const stepWaitDefault = time.Second
 
 func sentStatement(take advisorystore.Take) string {
 	statement, _ := take.SQL()

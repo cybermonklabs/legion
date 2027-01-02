@@ -1,24 +1,15 @@
 package gcp
 
 import (
-	"context"
-	"errors"
 	"fmt"
-	"slices"
 
 	kubernetes "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
-	appsv1 "k8s.io/api/apps/v1"
-	k8scorev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/hubfile"
-	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 	"github.com/sjawhar/envoy/natslayout"
-	"github.com/sjawhar/envoy/natsproof"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -26,8 +17,10 @@ const (
 	clusteredHubNatsConf           = "nats.conf"
 	clusteredHubNatsConfAnnotation = "envoy-infra.sjawhar.dev/nats-conf"
 
-	clusteredHubNatsConfTemplate = `{{ $config := include "nats.loadMergePatch" (merge (dict "file" "config/config.yaml" "ctx" $) .Values.config) | fromYaml }}` +
-		`{{ printf "%s\n" (include "nats.formatConfig" $config | trim) | toJson }}`
+	clusteredHubConfigRead = `{{ $config := include "nats.loadMergePatch" (merge (dict "file" "config/config.yaml" "ctx" $) .Values.config) | fromYaml }}`
+	clusteredHubConfigText = `{{ printf "%s\n" (include "nats.formatConfig" $config | trim) | toJson }}`
+
+	clusteredHubNatsConfTemplate = clusteredHubConfigRead + clusteredHubConfigText
 
 	maxConfigMapBytes = 1 << 20
 )
@@ -41,10 +34,6 @@ func (s clusteredHubSettings) fileHolder() string {
 
 func refuseClusteredHubFile(s clusteredHubSettings, rule natsversion.HubRule) error {
 	if s.fileConfigMap == "" {
-		if s.dropSharedAuthConf {
-			return core.InputErrorf("dropSharedAuthConf", "dropSharedAuthConf takes %s out of the ConfigMap %s, and the servers of a hub without accounts read it there: unset it, or set accountLayout",
-				clusteredHubAuthConf, hubfile.SharedConfigMapName(s.name))
-		}
 		return nil
 	}
 	if err := refuseConfigMapSize(s.fileConfigMap, map[string]string{clusteredHubAuthConf: s.authConf}); err != nil {
@@ -99,12 +88,19 @@ func clusteredHubFileVolume(s clusteredHubSettings) pulumi.Array {
 					"name":  pulumi.String(s.fileConfigMap),
 					"items": pulumi.Array{pulumi.Map{"key": pulumi.String(clusteredHubAuthConf), "path": pulumi.String(clusteredHubAuthConf)}},
 				}},
-				pulumi.Map{"downwardAPI": pulumi.Map{"items": pulumi.Array{pulumi.Map{
-					"path":     pulumi.String(clusteredHubNatsConf),
-					"fieldRef": pulumi.Map{"fieldPath": pulumi.String("metadata.annotations['" + clusteredHubNatsConfAnnotation + "']")},
-				}}}},
+				pulumi.Map{"downwardAPI": pulumi.Map{"items": pulumi.Array{
+					annotationFile(clusteredHubNatsConf, clusteredHubNatsConfAnnotation),
+					annotationFile(clusteredHubRecoveryConf, clusteredHubRecoveryConfAnnotation),
+				}}},
 			}},
 		}},
+	}
+}
+
+func annotationFile(path, annotation string) pulumi.Map {
+	return pulumi.Map{
+		"path":     pulumi.String(path),
+		"fieldRef": pulumi.Map{"fieldPath": pulumi.String("metadata.annotations['" + annotation + "']")},
 	}
 }
 
@@ -114,84 +110,4 @@ func clusteredHubFileMount() pulumi.Array {
 		pulumi.Map{"op": pulumi.String("test"), "path": pulumi.String(name), "value": pulumi.String("config")},
 		pulumi.Map{"op": pulumi.String("replace"), "path": pulumi.String(name), "value": pulumi.String(hubfile.OwnVolume)},
 	}
-}
-
-func sharedConfigMapOptions(s clusteredHubSettings, opts pulumi.ResourceOptions) pulumi.ResourceOptions {
-	opts.RetainOnDelete = true
-	if s.fileConfigMap != "" && !s.dropSharedAuthConf {
-		opts.IgnoreChanges = append(slices.Clone(opts.IgnoreChanges), "data")
-	}
-	return opts
-}
-
-func refuseEarlyDrop(ctx context.Context, kubeconfig string, s clusteredHubSettings) error {
-	shared := hubfile.SharedConfigMapName(s.name)
-	refusal := func(format string, args ...any) error {
-		return core.InputErrorf("dropSharedAuthConf", "dropSharedAuthConf: %s stays in the ConfigMap %s/%s: %w", clusteredHubAuthConf, s.namespace, shared, fmt.Errorf(format, args...))
-	}
-	client, err := kubeclient.Open(kubeconfig)
-	if err != nil {
-		return refusal("%w", err)
-	}
-	configMaps := client.CoreV1().ConfigMaps(s.namespace)
-	held, err := configMaps.Get(ctx, shared, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		return refusal("it could not be read: %w", kubeclient.WithoutAddress(err))
-	}
-	if _, there := held.Data[clusteredHubAuthConf]; !there {
-		return nil
-	}
-	hub, err := client.AppsV1().StatefulSets(s.namespace).Get(ctx, s.name, metav1.GetOptions{})
-	if err != nil {
-		return refusal("the StatefulSet could not be read: %w", kubeclient.WithoutAddress(err))
-	}
-	now, err := hubfile.Of(ctx, client, hub, &k8scorev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: s.fileConfigMap}, Data: map[string]string{clusteredHubAuthConf: s.authConf},
-	})
-	if err != nil {
-		return refusal("%w", err)
-	}
-	if now.ConfigMap == shared {
-		return refusal("the StatefulSet still tells the servers to read it there: apply the file with accounts first, without dropSharedAuthConf")
-	}
-	digest, err := natslayout.DeclaredGraphDigestOf([]byte(now.AuthConf))
-	if err != nil {
-		return refusal("the file in the ConfigMap %s: %w", now.ConfigMap, err)
-	}
-	proofs, err := configMaps.Get(ctx, natsproof.ProofsConfigMap, metav1.GetOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return refusal("the ConfigMap %s could not be read: %w", natsproof.ProofsConfigMap, kubeclient.WithoutAddress(err))
-	}
-	proof := ""
-	if err == nil {
-		proof = proofs.Data[natsproof.LayoutKey]
-	}
-	switch proof {
-	case digest:
-		if err := unfinishedRoll(hub); err != nil {
-			return refusal("%w", err)
-		}
-		return nil
-	case "":
-		return refusal("the comparison of every server's accounts with the hub's file has not passed since the last roll began: the ConfigMap %s has no key %s", natsproof.ProofsConfigMap, natsproof.LayoutKey)
-	default:
-		return refusal("the last comparison of every server's accounts that passed was with another file than the one in the ConfigMap %s: the key %s of the ConfigMap %s is not its digest", now.ConfigMap, natsproof.LayoutKey, natsproof.ProofsConfigMap)
-	}
-}
-
-func unfinishedRoll(hub *appsv1.StatefulSet) error {
-	_, declared := kubeclient.DeclaredRange(hub)
-	servers := max(declared, int(hub.Status.Replicas))
-	switch without := servers - int(hub.Status.UpdatedReplicas); {
-	case hub.Status.ObservedGeneration != hub.Generation:
-		return errors.New("the controller of the StatefulSet has not observed its last change, so nothing says which servers have its pod template")
-	case without > 0:
-		return fmt.Errorf("%d of %d servers do not have the StatefulSet's pod template of now, and may still read the text there", without, servers)
-	case hub.Status.CurrentRevision != hub.Status.UpdateRevision:
-		return errors.New("the roll of the StatefulSet has not ended, so a server that restarts can get the pod template from before")
-	}
-	return nil
 }

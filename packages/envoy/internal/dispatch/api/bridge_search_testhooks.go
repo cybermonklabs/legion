@@ -24,8 +24,6 @@ import (
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-const SearchStepAsksAtCutForTest = searchkit.SearchStepAsksAtCutForTest
-
 const SearchStepDisplayForTest = searchkit.SearchStepDisplayForTest
 
 var ServerAwaitCrossProjectForTest = func(s *server, meaningCtx context.Context, cross <-chan []displaymodel.SearchResult, leg *searchkit.CrossProjectLeg) ([]displaymodel.SearchResult, *asks.CrossProject) {
@@ -71,8 +69,6 @@ var ServerDecisionBlockChecksForTest = func(s *server, ctx context.Context, arti
 var ServerDrainSearchItemsBeforeSearchForTest = func(s *server, ctx context.Context) error {
 	return searchkit.Of(s.Server).DrainSearchItemsBeforeSearch(ctx)
 }
-
-func ServerKeepLosingKeywordReadForTest(v *server) *bool { return &v.Hooks.KeepLosingKeywordRead }
 
 func ServerQueryEmbeddingEndedForTest(v *server) *func() { return &v.Hooks.QueryEmbeddingEnded }
 

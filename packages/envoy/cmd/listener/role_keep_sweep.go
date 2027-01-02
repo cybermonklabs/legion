@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/internal/session"
 )
 
 const roleKeepSweepHandovers = 16
@@ -52,6 +53,11 @@ func endedKeptRoleLoop() <-chan struct{} {
 	done := make(chan struct{})
 	close(done)
 	return done
+}
+
+func keptSweepConfig(cfg listenerDeliveryHandlerConfig, relays *sessionRelays) listenerDeliveryHandlerConfig {
+	cfg.takeoverTerm = relays.termContext
+	return cfg
 }
 
 type keptRoleSweep struct {
@@ -495,7 +501,7 @@ func keptLaneWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConfig
 			return false, fmt.Errorf("read role %s's kept lane from %d: %w", wait.lane.role, after+1, err)
 		}
 		after = stored.Sequence
-		if keptCopyWakesItsRole(cfg, wait.lane.role, stored, now) {
+		if keptCopyWakesItsRole(cfg, wait, stored, now) {
 			return true, nil
 		}
 	}
@@ -512,17 +518,18 @@ func walkedCopyWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConf
 		if err != nil {
 			return false, errors.Join(unread, err)
 		}
-		if stands && keptCopyWakesItsRole(cfg, wait.lane.role, stored, now) {
+		if stands && keptCopyWakesItsRole(cfg, wait, stored, now) {
 			return true, nil
 		}
 	}
 	return false, unread
 }
 
-func keptCopyWakesItsRole(cfg listenerDeliveryHandlerConfig, role string, stored bus.StoredMessage, now time.Time) bool {
+func keptCopyWakesItsRole(cfg listenerDeliveryHandlerConfig, wait keptLaneWait, stored bus.StoredMessage, now time.Time) bool {
 	if now.Sub(bus.KeptCopyStart(stored)) > max(0, bus.KeptCopyWindow(stored, listenerRoleKeepWindow)-roleKeepWakeMargin) {
 		return false
 	}
-	item, reaches := readKeptCopy(cfg, stored, role)
-	return reaches && bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyOutbox && !isWithdrawnFrame(item, stored, role)
+	judged := judgeKeptRoleCopy(cfg, wait.lane.role, "", session.SessionEntry{}, stored,
+		keptCopyClaimOf(wait.cursor, stored.Sequence), func() time.Time { return now }, nil)
+	return judged.step == keptCopyWait && bus.ClassifyKeptCopyFor(judged.item, stored.Keep.For) != bus.KeptCopyOutbox
 }

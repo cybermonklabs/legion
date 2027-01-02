@@ -66,6 +66,7 @@ type stillness struct {
 type silence struct {
 	since, unheard time.Time
 	isNamed        bool
+	isIdle         bool
 }
 
 func (h *holder) noteTry(key string, now time.Time) {
@@ -117,15 +118,28 @@ func (h *holder) endSilence(key string, now time.Time) {
 	delete(h.silences, key)
 }
 
+func (h *holder) endStill(isLost bool, now time.Time) {
+	isWanted := h.lease.isWanted() && !h.lease.isBarred()
+	if !isLost && isWanted == h.isActive {
+		return
+	}
+	h.isActive, h.anewAt = isWanted, now
+	if isLost || !isWanted {
+		if h.still.service && !isLost && h.movedAt.After(h.still.at) && !h.lacksRights() {
+			h.movesAgain()
+		}
+		h.still.key, h.still.service = "", false
+	}
+}
+
+func (h *holder) movesAgain() {
+	h.log().Info("the role is answered again")
+	h.row.say(Word{Kind: WordMoves, Role: h.role})
+}
+
 func (h *holder) endSilences(isLost bool, now time.Time) {
 	l := &h.lease
 	isNew, isWanted := l.known.order == l.orders, l.isWanted() && !l.isBarred()
-	if isLost || isWanted != h.isActive {
-		h.isActive, h.anewAt = isWanted, now
-		if isLost || !isWanted {
-			h.still.key, h.still.service = "", h.still.service && h.movedAt.After(h.still.at)
-		}
-	}
 	if l.heard.kind != heardHeld {
 		h.endSilence(native.RoleCallVerbCatchup, now)
 	}
@@ -138,6 +152,20 @@ func (h *holder) endSilences(isLost bool, now time.Time) {
 	if !h.isBusy(now, native.RoleCallVerbRelease) {
 		h.endSilence(native.RoleCallVerbRelease, now)
 	}
+	h.beginAnew(native.RoleCallVerbRead, now)
+}
+
+func (h *holder) beginAnew(key string, now time.Time) {
+	s, is := h.silences[key]
+	if !is {
+		return
+	}
+	isIdle := s.isNamed && !h.isBusy(now, key)
+	if s.isIdle && !isIdle {
+		s.since = now
+	}
+	s.isIdle = isIdle
+	h.silences[key] = s
 }
 
 type wait struct {
@@ -201,7 +229,7 @@ func (h *holder) watch(now, due time.Time) {
 
 	const catchup = native.RoleCallVerbCatchup
 	var w, oldest wait
-	noRights := h.link == nil && h.offline.IsZero()
+	noRights := h.lacksRights()
 	if !noRights {
 		w = h.longest(now, due)
 		waits := []wait{w, h.unheard(now)}
@@ -240,8 +268,7 @@ func (h *holder) watch(now, due time.Time) {
 		h.still.service, h.still.answered, h.still.key, h.still.at = still, still && isAnswered, oldest.key, now
 		switch {
 		case !still:
-			h.log().Info("the role is answered again")
-			h.row.say(Word{Kind: WordMoves, Role: h.role})
+			h.movesAgain()
 		case h.still.answered:
 			h.log().Warn("the role stands still", "waits_for", waitsFor, "since", since)
 		default:
@@ -270,6 +297,8 @@ func (h *holder) watch(now, due time.Time) {
 	}
 	h.report(now, w, due, asked)
 }
+
+func (h *holder) lacksRights() bool { return h.link == nil && h.offline.IsZero() }
 
 func (h *holder) lacksAConnection() bool {
 	return h.link == nil && (h.lease.isWanted() && !h.lease.isBarred() || h.isBusy(h.now(), native.RoleCallVerbRelease))

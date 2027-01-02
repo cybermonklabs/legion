@@ -1,7 +1,18 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { DispatchWritingBox } from "@legion/contracts";
+import type {
+  Agent,
+  AgentStateRow,
+  AskRead,
+  Comment,
+  DispatchWritingBox,
+  InboxRow,
+  IssueCollaborators,
+  IssueReferenceSummary,
+  Message,
+} from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import type { CommentBodyBlockV2, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import { SegmentedControl } from "@legion/design/ui";
 import {
   type MutationKey,
   onlineManager,
@@ -31,7 +42,9 @@ import {
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
+import { lostThenRefused } from "../../__tests__/late-endings";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { answerRegistry, statesOf } from "../../__tests__/registry-states";
 import {
   architectureTree,
@@ -50,16 +63,6 @@ import {
   requestTimeoutMessage,
 } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
-import type {
-  Agent,
-  AgentStateRow,
-  AskRead,
-  Comment,
-  InboxRow,
-  IssueCollaborators,
-  IssueReferenceSummary,
-  Message,
-} from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import * as panelParts from "../../components/panel-parts-loader";
 import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";
@@ -70,6 +73,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { COMPOSER_ANSWER_WORDS } from "../issue-page/page-words-l";
 import type { AgentText } from "../refs/AgentName";
+import { loadDraftParties } from "../refs/draft-party-reader";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedRoleOptions } from "../refs/party-options";
@@ -78,13 +82,16 @@ import { refPickerFakeClockTest, settleRefPickerSearch } from "../refs/ref-picke
 import { WHOLE_TEXT } from "../refs/task-comments";
 import {
   KEYED_SEND_ATTEMPT_MS,
+  leftOpenBy,
   SEND_DEADLINE_MS,
   SendExpiredError,
   SendStoppedError,
+  stoppedWriteNote,
 } from "../writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import { ComposerAllowMultiple } from "./ComposerAllowMultiple";
+import { ComposerAskSettings } from "./ComposerAskSettings";
 import { prefillMentions, replyPrefill } from "./composer-draft";
 import type {
   ComposerOwner,
@@ -179,6 +186,7 @@ interface ComposerOptions {
   onSent?: ComponentProps<typeof MentionComposer>["onSent"];
   outline?: OutlineLook;
   owner?: ComposerOwner;
+  palette?: ComponentProps<typeof MentionComposer>["palette"];
   queryClient?: QueryClient;
   replyTo?: (Omit<ReplyTarget, "parentKind"> & { parentKind?: ReplyTarget["parentKind"] }) | null;
   replyParent?: ReplyParent;
@@ -220,6 +228,7 @@ function renderComposer(options: ComposerOptions = {}) {
         onSent={props.onSent ?? (() => {})}
         outline={props.outline}
         owner={props.owner ?? { issueKey: "CORE-1", kind: "issue" }}
+        palette={props.palette}
         replyParent={props.replyParent}
         replyTo={
           props.replyTo === null
@@ -807,7 +816,9 @@ test("a seeded mention with /btw posts the canonical target and stripped body", 
     field.setSelectionRange(0, 0);
     await user.paste("/btw ");
     await waitFor(() => expect(field.value).toBe("/btw [@Planner](dispatch://agent/A) "));
-    expect(screen.getByRole("list", { name: "Mention targets" })).toHaveTextContent("session:A");
+    expect(await screen.findByRole("list", { name: "Mention targets" })).toHaveTextContent(
+      "session:A"
+    );
     await user.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() =>
@@ -866,7 +877,7 @@ test("a draft naming one party twice names it once and sends one mode", async ()
     field.setSelectionRange(field.value.length, field.value.length);
     await user.paste("and [Planner](dispatch://agent/A) again");
     expect(
-      within(screen.getByRole("list", { name: "Mention targets" })).getAllByText("session:A")
+      within(await screen.findByRole("list", { name: "Mention targets" })).getAllByText("session:A")
     ).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "Send" }));
 
@@ -897,7 +908,9 @@ test("a mention's address names its party whatever its words say", async () => {
   try {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
     await waitFor(() => expect(field.value).toBe("[@session:Victim](dispatch://agent/A) "));
-    expect(screen.getByRole("list", { name: "Mention targets" })).toHaveTextContent("session:A");
+    expect(await screen.findByRole("list", { name: "Mention targets" })).toHaveTextContent(
+      "session:A"
+    );
     await user.click(screen.getByRole("button", { name: "Send" }));
 
     await waitFor(() =>
@@ -1586,6 +1599,7 @@ test.each([
 ])(
   "a %s mention typed and sent at once waits for its state and delivers in Aside",
   async (_, mention) => {
+    await loadDraftParties();
     jest.useFakeTimers();
     const user = userOnFakeClock();
     const answer = Promise.withResolvers<AgentStateRow[]>();
@@ -1625,6 +1639,7 @@ test.each([
 );
 
 test("guard: a press the reader makes while Send reads its mention's state is not kept live by the send that goes out after that read", async () => {
+  await loadDraftParties();
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const answer = Promise.withResolvers<AgentStateRow[]>();
@@ -1698,6 +1713,7 @@ test("a failed capability read keeps an immediately sent mention as a draft and 
 test.each([0, 200])(
   "offline, a mention sent after %i ms refuses preparation and releases the composer and host",
   async (draftWait) => {
+    await loadDraftParties();
     const online = onlineManager.isOnline();
     jest.useFakeTimers();
     const user = userOnFakeClock();
@@ -2001,6 +2017,36 @@ test.each([
     const box = screen.getByRole("checkbox", { name: "Allow multiple" });
     expect(box).toHaveAccessibleDescription(OFFER_REFUSAL);
     expect(view.container.querySelector("[title]")?.getAttribute("title") ?? null).toBe(title);
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each([
+  ["a page with tooltips keeps the app's palette", Fragment, null],
+  ["a page without tooltips takes the page's", NoTooltips, "page"],
+])("the urgency chips of a question: %s", async (_name, Surface, palette) => {
+  const view = render(
+    <Surface>
+      <ComposerAskSettings
+        multiple={false}
+        onAddOption={() => {}}
+        onMultipleChange={() => {}}
+        onUrgencyChange={() => {}}
+        refusal={undefined}
+        sending={false}
+        urgency="blocking"
+      >
+        {null}
+      </ComposerAskSettings>
+    </Surface>
+  );
+  try {
+    const chips = within(screen.getByRole("group", { name: "Urgency" })).getAllByRole("button");
+    expect(chips.map((chip) => chip.textContent)).toEqual(["Low", "Medium", "High", "Blocking"]);
+    expect(chips.map((chip) => chip.getAttribute("data-palette"))).toEqual(
+      chips.map(() => palette)
+    );
   } finally {
     view.unmount();
   }
@@ -2515,6 +2561,23 @@ test("an edit whose body read fails sends nothing, its Save and its Retry each o
     saveCommentBody.mockRestore();
   }
 });
+
+for (const palette of ["main", "page"] as const) {
+  test(`an edit whose body read Dispatch refuses says so and offers no Retry, in the ${palette} palette`, async () => {
+    const getCommentBody = spyOn(api, "getCommentBody").mockRejectedValue(
+      new ApiError(403, { code: "FORBIDDEN", error: "You cannot read this comment." })
+    );
+    const { view } = renderComposer({ edit: { body: "Original", id: "comment-1" }, palette });
+    try {
+      const line = await screen.findByText(`${EDIT_READ_FAILED} You cannot read this comment.`);
+      expect(line.closest('[role="alert"]')).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    } finally {
+      view.unmount();
+      getCommentBody.mockRestore();
+    }
+  });
+}
 
 test("a refused save over a newer body whose read of the comment fails offers Retry, and Use my edit only once the read answers", async () => {
   const user = userEvent.setup();
@@ -3067,6 +3130,41 @@ test("a direct message to a session whose capabilities hold no delivery mode war
   }
 });
 
+test("a plain message to a session known by its record alone, with no capabilities, goes as a Send with no warning", async () => {
+  const user = userEvent.setup();
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue(createdMessage);
+  const session: Agent = {
+    ...worker,
+    capabilities: [],
+    from_record: true,
+    state: "unresponsive",
+  };
+  const { view } = renderComposer({
+    agents: [session],
+    owner: { kind: "session", sessionId: "B" },
+  });
+
+  try {
+    const field = screen.getByLabelText("Comment");
+    await user.click(field);
+    await user.keyboard("{Control>}a{/Control}");
+    await user.paste("Ship it.");
+    expect(screen.queryByText(/so sending it records a failed attempt/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() =>
+      expect(createAgentMessage).toHaveBeenCalledWith(
+        "B",
+        { body: "Ship it.", delivery: "steer" },
+        keyedAttempt,
+        undefined
+      )
+    );
+  } finally {
+    view.unmount();
+    createAgentMessage.mockRestore();
+  }
+});
+
 for (const capabilities of [["aside"], ["aside", "btw"]]) {
   test(`a plain message to a session advertising ${capabilities.join(" and ")} goes as an Aside`, async () => {
     const user = userEvent.setup();
@@ -3134,7 +3232,9 @@ test("a mention of a session that takes only Aside goes as an Aside", async () =
     const field = screen.getByLabelText("Comment");
     await user.click(field);
     await user.paste(" hello");
-    expect(screen.getByText("Sending as Aside: Planner does not advertise Send.")).toBeTruthy();
+    expect(
+      await screen.findByText("Sending as Aside: Planner does not advertise Send.")
+    ).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Send" }));
     await waitFor(() =>
       expect(createComment).toHaveBeenCalledWith(
@@ -3198,7 +3298,9 @@ test("the Sending as Aside line leaves out a mentioned session that takes no mes
     const field = screen.getByLabelText("Comment");
     await user.click(field);
     await user.paste(" hello");
-    expect(screen.getByText("Sending as Aside: Planner does not advertise Send.")).toBeTruthy();
+    expect(
+      await screen.findByText("Sending as Aside: Planner does not advertise Send.")
+    ).toBeVisible();
     expect(screen.getByText(/Worker advertises no delivery mode/)).toBeTruthy();
   } finally {
     view.unmount();
@@ -3221,7 +3323,9 @@ test("a mentioned session whose capabilities hold no delivery mode decides no mo
     const field = screen.getByLabelText("Comment");
     await user.click(field);
     await user.paste(" hello");
-    expect(screen.getByText("Sending as Aside: Planner does not advertise Send.")).toBeTruthy();
+    expect(
+      await screen.findByText("Sending as Aside: Planner does not advertise Send.")
+    ).toBeVisible();
     expect(screen.getByText(/Worker advertises no delivery mode/).textContent).toBe(
       "Worker advertises no delivery mode, so sending it records a failed attempt. None of the capabilities it lists is a delivery mode this Dispatch knows."
     );
@@ -3271,7 +3375,7 @@ for (const { lists, reasons } of [
       const field = screen.getByLabelText("Comment");
       await user.click(field);
       await user.paste(" hello");
-      expect(screen.getByText(/advertise no delivery mode/).textContent).toBe(
+      expect((await screen.findByText(/advertise no delivery mode/)).textContent).toBe(
         `Planner and Worker and Tester advertise no delivery mode, so sending it records a failed attempt. ${reasons}`
       );
     } finally {
@@ -3294,7 +3398,7 @@ test("mentioning two targets that both lack the outbound mode names both in the 
     await waitFor(() =>
       expect(field.value).toBe("[@Planner](dispatch://agent/A) [@Worker](dispatch://agent/B) ")
     );
-    expect(screen.getByText(/Planner and Worker do not advertise Send/)).toBeTruthy();
+    expect(await screen.findByText(/Planner and Worker do not advertise Send/)).toBeVisible();
   } finally {
     view.unmount();
   }
@@ -3317,6 +3421,36 @@ const createdMessage: Message = {
   issue_key: null,
   target: null,
 };
+
+test("an immediate send after switching to a direct message removes only the addressed seed", async () => {
+  const send = spyOn(api, "createAgentMessage").mockResolvedValue(createdMessage);
+  const post = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { rerender, view } = renderComposer({
+    agents: [planner],
+    seedMentions: [plannerMention],
+  });
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    const quote = `> ${plannerLink} asked earlier.`;
+    fireEvent.change(field, { target: { value: `${quote}\n\n${plannerLink} Here is my reply.` } });
+    rerender({ agents: [planner], owner: { kind: "session", sessionId: "A" } });
+    const form = field.form;
+    if (form === null) throw new Error("the draft's form was removed during the channel switch");
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(send.mock.calls[0]?.[1]).toEqual({
+      body: `${quote}\n\nHere is my reply.`,
+      delivery: "steer",
+    });
+    expect(post).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    send.mockRestore();
+    post.mockRestore();
+  }
+});
 
 test("a mount seeds the owner's mention and sends it", async () => {
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
@@ -4043,6 +4177,40 @@ test("the kind switch hands the pick to the host and shows why the host refused 
   }
 });
 
+test("the kind switch is the package's SegmentedControl", () => {
+  const probe = render(
+    <SegmentedControl
+      label="Probe"
+      onChange={() => {}}
+      parts={[
+        { label: "Comment", value: "comment" },
+        { label: "Suggest", value: "suggestion" },
+        { label: "Ask", value: "ask" },
+      ]}
+      size="page"
+      value="comment"
+    />
+  );
+  const look = [probe.getByRole("group"), ...probe.getAllByRole("button")].map(
+    (part) => part.className
+  );
+  probe.unmount();
+  const { view } = renderComposer({
+    anchor: { artifact: "artifact-1", mark_id: "m-1", quote: "brown" },
+    onKindChange: () => undefined,
+  });
+
+  try {
+    const kinds = screen.getByRole("group", { name: "Kind" });
+    expect(
+      [kinds, ...within(kinds).getAllByRole("button")].map((part) => part.className),
+      "the switch and its three parts draw as the package's SegmentedControl"
+    ).toEqual(look);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a refusal belongs to the mark it answered: a newer anchor leaves it behind", async () => {
   const user = userEvent.setup();
   function Host(): ReactNode {
@@ -4369,6 +4537,37 @@ test.each([false, true])(
     }
   }
 );
+
+test("a send that lost its answer and was then refused before Dispatch read its key says that it may have arrived, also after its Retry is refused", async () => {
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    lostThenRefused("/api/v1/agents/A/messages")
+  );
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { view } = renderComposer({ owner: { kind: "session", sessionId: "A" } });
+  const doubt = stoppedWriteNote("your message", "delivered", {
+    method: "POST",
+    stopped: leftOpenBy(refusedBeforeKey(), "elsewhere"),
+  });
+  try {
+    await user.click(screen.getByLabelText("Comment"));
+    await user.keyboard("{Control>}a{/Control}");
+    await user.paste("Status please");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await tick(2_000);
+    expect(screen.getByText(doubt)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await tick(1_000);
+    expect(new Set(sentKeys(createAgentMessage)).size).toBe(2);
+    expect(createAgentMessage).toHaveBeenCalledTimes(3);
+    expect(screen.getByText(doubt)).toBeInTheDocument();
+  } finally {
+    realClock();
+    view.unmount();
+    createAgentMessage.mockRestore();
+  }
+});
 
 test("a stopped send the reader comes back to a day later says its key has run out", async () => {
   const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
@@ -4953,7 +5152,6 @@ const hostLook: OutlineLook = {
   cancelReply: "Write on the issue",
   discardDraft: "Drop the draft",
   end: () => {},
-  endMark: "×",
   kinds: [],
   placeholder: "Write a comment",
   retry: "Try again",
@@ -5078,6 +5276,8 @@ test("the issue page's Send describes its actual refusal before a press, after i
     expect(describedLines(send())).toEqual([empty]);
     expect(send()).toHaveAccessibleDescription(empty);
     expect(shownText(view.container)).not.toContain(empty);
+
+    expect(send()).toHaveAttribute("data-palette", "page");
 
     await user.click(send());
     await waitFor(() => expect(shownText(view.container)).toContain(empty));

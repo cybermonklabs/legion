@@ -144,21 +144,19 @@ func signInsOfEachKind(t testing.TB) (map[string]*session, []labelledRight) {
 		{"a Google machine", func(answer *oauthwire.Introspection) {
 			answer.Person, answer.Service = "", "Example-Fleet"
 			answer.Records.Credential = "google-machine-1"
-		}, [][2]string{{"credential", "google-machine-1"}, {"service", "Example-Fleet"}}},
+			answer.Records.Account, answer.Records.Issued = "vm@example-project.iam.gserviceaccount.com", 1
+		}, [][2]string{{"credential", "google-machine-1"}, {"service", "Example-Fleet"}, {"service", "vm@example-project.iam.gserviceaccount.com"}}},
 		{"a person on a machine", func(answer *oauthwire.Introspection) {
 			answer.Person, answer.Machine = "other.person@example.com", "vm@example-project.iam.gserviceaccount.com"
 			answer.Records.Credential, answer.Records.SignIn = "google-machine-2", "Sign-In-Row-1"
 		}, [][2]string{{"credential", "google-machine-2"}, {"signin", "Sign-In-Row-1"}, {"person", "other.person@example.com"}}},
 		{"a pod with a registered session", func(answer *oauthwire.Introspection) {
 			answer.Person, answer.Records.Registration = "pod.person@example.com", `["pod","0f7c1c0e-POD","Example-Session"]`
-		}, [][2]string{{"registration", `["pod","0f7c1c0e-POD","Example-Session"]`}, {"person", "pod.person@example.com"}}},
+			answer.Records.Pod = "0f7c1c0e-POD"
+		}, [][2]string{{"registration", `["pod","0f7c1c0e-POD","Example-Session"]`}, {"person", "pod.person@example.com"}, {"pod", "0f7c1c0e-POD"}}},
 		{"a pane", func(answer *oauthwire.Introspection) {
 			answer.Person, answer.Records.Registration = "pane.person@example.com", `["pane","Example-Machine","Example-Pane"]`
 		}, [][2]string{{"registration", `["pane","Example-Machine","Example-Pane"]`}, {"person", "pane.person@example.com"}}},
-		{"an actor", func(answer *oauthwire.Introspection) {
-			answer.Person, answer.ActorUID, answer.Owner = "actor.person@example.com", "actor-uid-1", "example-owner"
-			answer.Records.Binding = "Binding-1"
-		}, [][2]string{{"binding", "Binding-1"}, {"person", "actor.person@example.com"}}},
 		{"a workflow", func(answer *oauthwire.Introspection) {
 			answer.Person, answer.Service = "", "example/repo/.github/workflows/Build.yaml@refs/heads/main"
 			answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopeNamed, []string{"ACME"}

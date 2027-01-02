@@ -1,0 +1,47 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ohmypi",
+    srcs = [
+        "calls.go",
+        "conversation.go",
+        "ohmypi.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentrun/ohmypi",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/agentrun",
+        "//packages/daemon/internal/agentrun/journal",
+        "//packages/daemon/internal/agentrun/rows",
+        "//packages/daemon/internal/ompdirs",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/envoy/acpclient",
+        "//packages/envoy/launcherwire",
+        "//packages/envoy/legionacp",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+    ],
+)
+
+go_test(
+    name = "ohmypi_test",
+    size = "small",
+    srcs = [
+        "calls_test.go",
+        "ohmypi_test.go",
+    ],
+    services = ["postgres"],
+    deps = [
+        ":ohmypi",
+        "//packages/daemon/internal/agentrun",
+        "//packages/daemon/internal/agentrun/agentruntest",
+        "//packages/daemon/internal/agentrun/journal",
+        "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testtmp",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/acpclient",
+        "//packages/envoy/launcherwire",
+        "//packages/envoy/legionacp",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+    ],
+)

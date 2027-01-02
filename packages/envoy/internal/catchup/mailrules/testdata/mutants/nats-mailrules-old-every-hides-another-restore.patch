@@ -3,9 +3,9 @@
 # must fail: TestABothStoreRestoreDoesNotReuseAnOldMarkOrRepeatItsRecordGap
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -276,6 +276,9 @@
- 	} else if !f.RecordsCurrent {
- 		gap = gap.join(unknownListGap(f.Now))
+@@ -281,6 +281,9 @@
+ 	} else if restored {
+ 		gap = gap.join(restoredListGap(f))
  	}
 +	if f.WholeWanted != nil && f.WholeWanted.Every {
 +		gap = owedListGap{}

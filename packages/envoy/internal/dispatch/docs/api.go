@@ -31,6 +31,7 @@ type API interface {
 	SettleVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error)
 	SetFormGate(gate FormGate)
 	SettleIssueDocuments(ctx context.Context, issueKey string) error
+	SettleDocument(ctx context.Context, artifactID string) error
 	PrepareIssueClose(ctx context.Context, issueKey string, deferred []CloseSnapshot) error
 	WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, late *LateStates, copies CopyWrite) error
 	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error
@@ -46,8 +47,6 @@ type API interface {
 	SetAskBlockText(ctx context.Context, artifactID, blockID string, edit AskBlockEdit, actor model.Actor, precondition *model.EditPrecondition) (AskBlockText, error)
 	TextWithAsks(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
 	TextsWithAsks(ctx context.Context, artifactIDs []string, withBlocks bool) ([]AskedText, error)
-	// kept for one release: heading-keep
-	DecisionHeading(ctx context.Context, q store.Queryer, artifactID, blockID string) (HeadingDecision, bool, error)
 	// kept for one release: stored-ask-state
 	KeptText(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
 	// kept for one release: stored-ask-state
@@ -56,6 +55,7 @@ type API interface {
 	ScheduleSettlement(artifactID string)
 	SettleCopiesOf(ctx context.Context, ask asks.Ask) error
 	MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error)
+	VerifyQuoteSnapshot(ctx context.Context, artifactID string, encoded []byte) error
 	VerifyMark(ctx context.Context, artifactID string, kind MarkKind, id string) (Anchored, error)
 	SuggestionKind(ctx context.Context, artifactID, id string) (string, error)
 	AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replaceWith string, actor model.Actor) error
@@ -80,7 +80,6 @@ type VersionResult struct {
 	Wrote   bool
 	Changes model.ReferenceChanges
 	Blocks  graphstore.Uncaused
-	held    renderedTree // kept for one release: decisions-step
 }
 
 type EditOutcome struct {

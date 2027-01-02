@@ -55,7 +55,17 @@ stay on the page.
 
 A pin does not take a row out of its group. It orders that group's own rows: pinned first.
 
-Below the four groups, **Replied, no longer connected** holds the sessions that answered you and
+To group the list by machine instead, choose **View**, then **Machine**. Each heading is then a
+machine: its name opens that machine's page, and beside it, or below it on a phone, stand the two
+counts of the whole machine, `3 sessions · 2 in a pane`, and how many of its agents need you. A
+long name is cut with `…`; the machine's page shows it whole. Every machine is closed
+when the page loads, so the list starts short. Choose the counts to open a machine and choose
+them again to close it; its agents stand in the order of the four groups. A search or a filter
+opens each machine with a match, hides the others and says how many of its agents match, while
+the two counts stay those of the whole machine. The page's address keeps this choice, so
+`/agents?by=machine` is a link to it.
+
+Below the list, **Replied, no longer connected** holds the sessions that answered you and
 have since disconnected.
 
 ### Filters
@@ -513,6 +523,11 @@ If a different row holds focus, it keeps focus.
   that mark when anyone opens the conversation again. **Send again** sends its text as a new
   message in the current **Send as** mode.
 
+- While a session holds messages that it received and has not given to its agent, a line above the conversation says how many: `2 messages held: the session's record cannot be saved`.
+  The session's plugin reports the count and the reason.
+  The line goes once the session holds none.
+  It offers no retry, since the session gives the messages to its agent itself when it can save its record again.
+
 - A message that waits for a stopped session reads **Queued**: the session gets it if it runs again within 72 hours.
   The line shows only once the live session list has been read and does not hold the session, and only until 72 hours after Dispatch tried to deliver the message.
   A message kept for a role that no session holds reads **Kept for** that role instead, until one hour after Dispatch tried to deliver it.
@@ -553,7 +568,7 @@ If a different row holds focus, it keeps focus.
   same place without a load button.
   If Oh My Pi clears the conversation or switches branches, the view replaces the old streamed turns.
   Messages sent through Dispatch and any unsent text stay in the view.
-  If the session runs an older plugin, the view says it cannot send earlier turns.
+  If the session runs an older plugin, or Legion no longer holds the older turns, the view says it cannot send earlier turns.
   You can still send messages and see new replies.
 - A picture in an Oh My Pi session's own conversation shows in its turn.
   A picture in a message shows below the message's text.
@@ -591,6 +606,37 @@ If a different row holds focus, it keeps focus.
 
 A session whose plugin does not stream its conversation shows none of it here.
 The live view says so, and still shows your messages and their replies.
+
+### An agent that Legion runs over ACP
+
+Legion can run Claude Code, Codex and Oh My Pi over the Agent Client Protocol (ACP).
+The live view of such an agent reads the conversation from Legion's launcher, not from a plugin, and looks like every other one.
+It differs in these points:
+
+- **Who wrote.**
+  A message that you did not write names its writer: a person, another agent with a link to its session, or Legion.
+  If Legion does not know the writer, the name is **Unknown writer**.
+
+- **Stop.**
+  Each person who can send the agent a message can stop its turn, also a turn that another person's message started.
+  The agent's log names the person who stopped it.
+
+- **A message that the agent has not read.**
+  Its row says "The agent reads this at its next turn.", or that a stop came first and the message goes in again with the next turn.
+  If the agent refused the message, the row says "Not sent." with the reason.
+  There is nothing to send again.
+
+- **Model and thinking level.**
+  The view shows both, and cannot change them.
+
+- **After a restart of the program.**
+  The page starts again with the conversation that the program loaded.
+  To-do list, subagents and context use start empty.
+
+- **The agent does not answer.**
+  Legion's launcher still holds the agent, but the agent's program has stopped answering it.
+  The header reads **The agent does not answer** until the program answers again.
+  The rows that came before stay.
 
 ### A Claude Code session in the live view
 

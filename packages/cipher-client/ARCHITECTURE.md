@@ -9,7 +9,7 @@ This package has no `AGENTS.md` or `README.md`.
 
 - The exchange: presents a subject token, proves a key of its own, and renews the token in hand.
 
-- Identity sources: a pod's projected token, a Compute Engine machine's metadata token, a workload identity pool, a GitHub Actions run, a person's sign-in, and a device login for a machine with no platform identity.
+- Identity sources: a pod's projected token, an OIDC token a file holds (a JWT that one of the broker's configured OIDC issuers signs), a Compute Engine machine's metadata token, a workload identity pool, a GitHub Actions run, a person's sign-in, and a device login for a machine with no platform identity.
 
 - The token file: the session runtime alone exchanges and renews the token.
   The client opens the file at each use and proves the session key, so it observes a replacement made with rename and never trades for a missing or expired token.
@@ -55,6 +55,8 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 
 - The hub refuses a token whose answer names the problem `try_again` for as long as the token lives, since the broker could not tell its session's mail path.
   So both clients trade again 30 seconds after such an answer, and 30 seconds after each trade that fails while such a token is in hand.
+
+- This client keeps the error of its last failed trade until a trade brings a token (`whyNone`), since a host without a path names it to its agent.
 
 - An answer with the problem `another_list` also says in which parts the token's list of projects differs from the one that another connection of its session holds (`envoy_list_differs`).
   The hub admits that same token once the other list is free, so this client renews it at half its life, as any other.

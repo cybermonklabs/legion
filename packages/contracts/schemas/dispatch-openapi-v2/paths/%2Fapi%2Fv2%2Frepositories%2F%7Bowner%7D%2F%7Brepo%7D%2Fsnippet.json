@@ -22,6 +22,7 @@
       {
         "name": "blob",
         "in": "query",
+        "required": true,
         "schema": {
           "type": "string"
         }
@@ -29,6 +30,7 @@
       {
         "name": "from",
         "in": "query",
+        "required": true,
         "schema": {
           "maximum": 2147483647,
           "minimum": 1,
@@ -163,6 +165,7 @@
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,

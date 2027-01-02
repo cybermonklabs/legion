@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Where a session's token names another message path, the other listeners of the stack now stop serving the
+  session too, once they run this release and have read the records of moves without a fault. Until now only
+  the listener that heard the token did, and another one went on delivering. The one that hears it marks the
+  session's registration entry, and the next registration that a listener accepts ends the mark.
+  `envoy_edge_session_writes_total` counts these writes with the kind `elsewhere_mark`.
+time: 2027-01-01T04:00:00Z
+custom:
+    Issue: INFRA-8537

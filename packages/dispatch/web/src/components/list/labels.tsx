@@ -1,6 +1,5 @@
+import type { IssueSummary } from "@legion/contracts";
 import { createContext, type ReactNode, useContext } from "react";
-
-import type { IssueSummary } from "../../api/types";
 import { pageLabelChip, surfaceMutedStrongBg } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { CappedGroup, type CappedGroupOpenState, type OpenedGroups } from "../CappedGroup";
@@ -13,9 +12,11 @@ export const OpenedLabelsContext = createContext<OpenedGroups | undefined>(undef
 export function LabelsGroup({
   className,
   issue,
+  max,
 }: {
   className: string;
   issue: Pick<IssueSummary, "key" | "labels">;
+  max?: number;
 }): ReactNode {
   const held = useContext(OpenedLabelsContext);
   const labels = issue.labels ?? [];
@@ -27,12 +28,14 @@ export function LabelsGroup({
       data-list-part="labels"
       data-list-form="group"
       label="labels"
+      max={max}
       name="labels"
+      title={max === undefined ? undefined : labels.join(", ")}
       {...openState}
     >
       {labels.map((label) => (
         <LabelPill key={label}>
-          <TruncatedText className="min-w-0" title={label}>
+          <TruncatedText className="min-w-0" title={max === undefined ? label : undefined}>
             {label}
           </TruncatedText>
         </LabelPill>

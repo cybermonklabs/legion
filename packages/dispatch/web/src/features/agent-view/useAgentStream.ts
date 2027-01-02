@@ -16,9 +16,15 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { api, isAgentHistoryNoAnswer } from "../../api/client";
+import { api, canReadAgain, isAgentHistoryNoAnswer } from "../../api/client";
 import { type LiveSocketConnection, liveSocketFor } from "../../api/live-socket";
-import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
+import {
+  backgroundRead,
+  claimedRead,
+  readContext,
+  readingAs,
+  waitForStart,
+} from "../../api/read-purpose";
 import { trackLiveDisplay } from "../../lib/browser-timings";
 import {
   type AgentHistory,
@@ -32,6 +38,7 @@ import {
   type HistoryPageRead,
   type HistoryPress,
   historyTopControl,
+  isLauncherLog,
   type PageableGap,
   pageNeedsReplay,
   pauseHistory,
@@ -73,6 +80,7 @@ export type GapControl =
       disabled: boolean;
       error: boolean;
       load: () => Promise<void>;
+      refused?: boolean;
     };
 
 export interface AgentHistoryView {
@@ -101,6 +109,7 @@ export interface AgentStreamState {
   readonly responding: boolean | undefined;
   readonly history: AgentHistoryView;
   readonly rowsSince: number | undefined;
+  readonly fromLauncherLog: boolean;
   readonly pictureReports: PictureReadReports;
 }
 
@@ -162,6 +171,7 @@ function readHistoryCursor(value: unknown): string | null | undefined {
 export interface HistoryPageFrames {
   readonly earlier: string | null | undefined;
   readonly frames: readonly unknown[];
+  readonly supported?: boolean | undefined;
 }
 
 export interface HistoryPageAnswer {
@@ -169,6 +179,7 @@ export interface HistoryPageAnswer {
   readonly frames: readonly unknown[];
   readonly kind: string;
   readonly session_id: string;
+  readonly supported?: boolean | undefined;
   readonly v: number;
 }
 
@@ -184,7 +195,8 @@ export function readHistoryPage(
   ) {
     throw new Error("Invalid agent history page");
   }
-  return { earlier: readHistoryCursor(page.earlier), frames: page.frames };
+  const { frames, supported } = page;
+  return { earlier: readHistoryCursor(page.earlier), frames, supported };
 }
 
 function readConversation(value: unknown): AgentStreamConversationFrame | undefined {
@@ -230,7 +242,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
     picturesStuck: Set<string>;
     replayedSinceRestart: boolean;
     resubscribe: () => void;
-    restart: () => void;
+    restart: (asked: boolean) => void;
   }>(null);
   const pressPrepend = useRef<(() => void) | undefined>(undefined);
   const update = useCallback(
@@ -274,17 +286,18 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         return { ...previous, answered: true, history, responding };
       });
     };
-    const pauseAsNewSubscription = () => {
+    const pauseAsNewSubscription = (asked = false) => {
       stopRead();
       update((previous) => {
-        const history = pauseHistory(previous, true);
+        const paused = pauseHistory(previous, true);
+        const history: AgentHistory = asked ? { ...paused, replayAsked: true } : paused;
         return history === previous.history ? previous : { ...previous, history };
       });
     };
     const subscribe = () =>
       scope.live.subscribeAgent(scope.sessionID, {
         onResponder: ({ responding }) => pauseForReplay(responding),
-        onEnded: pauseAsNewSubscription,
+        onEnded: () => pauseAsNewSubscription(),
         onReplay: (replay) => {
           if (
             typeof replay !== "object" ||
@@ -435,8 +448,8 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         unsubscribe();
         unsubscribe = subscribe();
       },
-      restart: () => {
-        pauseAsNewSubscription();
+      restart: (asked: boolean) => {
+        pauseAsNewSubscription(asked);
         current.resubscribe();
       },
       revision: 0,
@@ -511,21 +524,23 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         );
         if (current.request !== request) return;
         const page = readHistoryPage(answer, scope.sessionID);
-        const { earlier } = page;
+        const { earlier, supported } = page;
         beforePrepend?.();
         update((previous) => ({
           ...previous,
-          ...acceptHistoryPage(previous, read, page.frames, earlier, previous.replays),
+          ...acceptHistoryPage(previous, read, page.frames, earlier, previous.replays, supported),
         }));
-        if (pageNeedsReplay(begun, read, earlier)) current.restart();
+        if (pageNeedsReplay(begun, read, earlier)) current.restart(true);
       } catch (error) {
         if (current.request !== request) return;
-        const failure = rejectHistoryPage(history, read, isAgentHistoryNoAnswer(error), replays);
+        const noAnswer = isAgentHistoryNoAnswer(error);
+        const failed = canReadAgain(error) || "refused";
+        const failure = rejectHistoryPage(history, read, noAnswer, replays, failed);
         update((previous) => ({
           ...previous,
           history: anchorPendingGap(failure.history, previous.conversation),
         }));
-        if (failure.resubscribe) current.restart();
+        if (failure.resubscribe) current.restart(true);
       } finally {
         if (current.request === request) current.request = undefined;
       }
@@ -559,15 +574,17 @@ export function useAgentStream(sessionID: string): AgentStreamState {
       return;
     }
     const revision = current.revision;
-    let cancelled = false;
-    queueMicrotask(() => {
-      if (cancelled || current.revision !== revision) return;
-      if (pressed) void loadGap(automatic);
-      else void readingAs(backgroundRead(), () => loadGap(automatic));
-    });
-    return () => {
-      cancelled = true;
-    };
+    const wait = new AbortController();
+    const start = pressed ? undefined : waitForStart(backgroundRead(), wait.signal);
+    void Promise.resolve(start).then(
+      () => {
+        if (wait.signal.aborted || current.revision !== revision) return;
+        if (pressed) void loadGap(automatic);
+        else void readingAs(claimedRead(1), () => loadGap(automatic));
+      },
+      () => undefined
+    );
+    return () => wait.abort();
   }, [automatic, loadGap, pressed, scope]);
 
   useEffect(() => {
@@ -593,9 +610,10 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           : {
               beforeMessageId,
               disabled,
-              error: gap.error,
+              error: gap.error !== false,
               kind: "gap",
               load: () => loadGap(gap, "line"),
+              refused: gap.error === "refused",
             }
       );
     }
@@ -634,7 +652,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
         current.picturesStuck.add(picture);
         current.picturesRestarted = true;
         current.replayedSinceRestart = false;
-        current.restart();
+        current.restart(false);
       },
       shown: (picture) => {
         const current = active.current;
@@ -647,6 +665,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
   );
   return {
     conversation: heard.conversation,
+    fromLauncherLog: isLauncherLog(heard.conversationId),
     hasReplayOrCommands: replays > 0 || heard.conversation.commands !== undefined,
     history: {
       control,

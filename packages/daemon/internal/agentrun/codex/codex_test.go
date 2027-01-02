@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -27,7 +28,7 @@ func prepare(t *testing.T) (*codex.Codex, codex.Settings) {
 	settings := codex.Settings{
 		Adapter:     []string{"/opt/node/bin/node", "/opt/codex-acp/dist/index.js"},
 		Codex:       "/opt/codex/bin/codex",
-		Environment: []string{"HOME=/home/legion"},
+		Environment: []string{"HOME=/home/legion", "APP_SERVER_LOGS=/tmp/logs"},
 		Directory:   filepath.Join(dir, "work"),
 		Home:        filepath.Join(dir, "codex"),
 		Socket:      "/tmp/a7/agent.sock",
@@ -44,16 +45,12 @@ func prepare(t *testing.T) (*codex.Codex, codex.Settings) {
 	return program, settings
 }
 
-func TestTheTextOfTheRoleIsReadThroughNoSymlink(t *testing.T) {
+func TestTheSkillsGoIntoCodexsHome(t *testing.T) {
 	t.Parallel()
-	_, settings := prepare(t)
-	text := settings.RoleText
-	settings.RoleText += ".link"
-	if err := os.Symlink(text, settings.RoleText); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := codex.Prepare(settings); err == nil || !strings.Contains(err.Error(), settings.RoleText+" is a symlink") {
-		t.Errorf("Prepare with a symlink at the text of the role = %v, want a refusal that names it", err)
+	program, settings := prepare(t)
+	want := filepath.Join(settings.Home, "skills")
+	if host, got := program.Skills(); host != "codex" || got != want {
+		t.Errorf("the skills of %s go to %s, want those of codex in %s", host, got, want)
 	}
 }
 
@@ -66,15 +63,125 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	}
 	for _, want := range []string{
 		"HOME=/home/legion", "CODEX_HOME=" + settings.Home, "CODEX_PATH=/opt/codex/bin/codex", "ENVOY_LAUNCHER_SOCKET=/tmp/a7/agent.sock",
-		`CODEX_CONFIG={"model":"openai/gpt-5.4-nano","approval_policy":"never","sandbox_mode":"danger-full-access","tools":{"experimental_request_user_input":{"enabled":false}},"features":{"multi_agent_v2":true}}`,
 	} {
 		if !slices.Contains(command.Environment, want) {
 			t.Errorf("the environment %q lacks %s", command.Environment, want)
 		}
 	}
+	logs := slices.DeleteFunc(slices.Clone(command.Environment), func(pair string) bool { return !strings.HasPrefix(pair, "APP_SERVER_LOGS=") })
+	if len(logs) == 0 || logs[len(logs)-1] != "APP_SERVER_LOGS=" {
+		t.Errorf("the adapter gets %q, want no log: it writes the environment of each tool server into it", logs)
+	}
+	kept := `"model_instructions_file":"` + settings.RoleText + `","approval_policy":"never","sandbox_mode":"danger-full-access","check_for_update_on_startup":false,` +
+		`"features":{"code_mode":true,"multi_agent_v2":{"enabled":true,"non_code_mode_only":false,"wait_agent_enabled":true}},` +
+		`"tools":{"experimental_request_user_input":{"enabled":false}}`
+	wantConfig(t, command.Environment, `{"model":"openai/gpt-5.4-nano",`+kept+`}`)
+
+	settings.Model, settings.Effort = "gpt-example", "xhigh"
+	settings.Gateway = codex.Gateway{URL: "https://models.example/v1", TokenFile: "/var/run/operator/token"}
+	program, err := codex.Prepare(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantConfig(t, program.Command().Environment, `{"model":"gpt-example","model_reasoning_effort":"xhigh","model_provider":"legion","model_providers":{"legion":{`+
+		`"name":"Legion Responses gateway","base_url":"https://models.example/v1","wire_api":"responses","requires_openai_auth":false,`+
+		`"auth":{"command":"/bin/cat","args":["/var/run/operator/token"],"refresh_interval_ms":300000}}},`+kept+`}`)
+
+	settings.Gateway = codex.Gateway{URL: "https://models.example/v1", CommandFile: "/run/7/key-command"}
+	if program, err = codex.Prepare(settings); err != nil {
+		t.Fatal(err)
+	}
+	wantConfig(t, program.Command().Environment, `{"model":"gpt-example","model_reasoning_effort":"xhigh","model_provider":"legion","model_providers":{"legion":{`+
+		`"name":"Legion Responses gateway","base_url":"https://models.example/v1","wire_api":"responses","requires_openai_auth":false,`+
+		`"auth":{"command":"/bin/sh","args":["/run/7/key-command"],"refresh_interval_ms":300000,"timeout_ms":30000}}},`+kept+`}`)
 }
 
-func TestOpenGivesTheRolesTextEachTime(t *testing.T) {
+func wantConfig(t *testing.T, environment []string, want string) {
+	t.Helper()
+	for _, pair := range environment {
+		got, found := strings.CutPrefix(pair, "CODEX_CONFIG=")
+		if !found {
+			continue
+		}
+		var held, wanted any
+		if err := errors.Join(json.Unmarshal([]byte(got), &held), json.Unmarshal([]byte(want), &wanted)); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(held, wanted) {
+			t.Errorf("Codex is configured with\n%s\nwant\n%s", got, want)
+		}
+		return
+	}
+	t.Errorf("the environment %q configures nothing", environment)
+}
+
+func TestEachToolServerGetsTheEnvironmentOfTheRole(t *testing.T) {
+	t.Parallel()
+	_, settings := prepare(t)
+	settings.ToolServers = []acp.McpServer{{Stdio: &acp.McpServerStdio{Name: "envoy", Command: "/opt/bun", Args: []string{"server.js"},
+		Env: []acp.EnvVariable{{Name: "ENVOY_INBOUND", Value: "off"}, {Name: "HOME", Value: "/elsewhere"}}}}}
+	program, err := codex.Prepare(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+	if _, err := program.Open(t.Context(), agentruntest.Connect(t, agent), ""); err != nil {
+		t.Fatal(err)
+	}
+	var opened struct {
+		Servers []acp.McpServer `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(agent.Requests()[1].Params, &opened); err != nil {
+		t.Fatal(err)
+	}
+	if len(opened.Servers) != 1 || opened.Servers[0].Stdio == nil {
+		t.Fatalf("the program got the tool servers %+v", opened.Servers)
+	}
+	got := map[string]string{}
+	for _, each := range opened.Servers[0].Stdio.Env {
+		if _, twice := got[each.Name]; twice {
+			t.Errorf("the tool server gets %s twice", each.Name)
+		}
+		got[each.Name] = each.Value
+	}
+	want := map[string]string{"ENVOY_INBOUND": "off", "HOME": "/elsewhere", "CODEX_HOME": settings.Home, "ENVOY_LAUNCHER_SOCKET": settings.Socket,
+		"APP_SERVER_LOGS": "/tmp/logs"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the tool server gets %v, want %v: Codex gives it nothing but what the request names", got, want)
+	}
+}
+
+func TestAConversationOfCodexIsNamedByItsID(t *testing.T) {
+	t.Parallel()
+	_, settings := prepare(t)
+	keep(t, settings, first, "{}")
+	for _, id := range []string{"", "*", "01a2c573", "../" + conversation} {
+		if files, err := codex.Files(settings.Home, id); err == nil {
+			t.Errorf("the conversation %q has the files %q, want an error", id, files)
+		}
+	}
+	files, err := codex.Files(settings.Home, conversation)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("the conversation has the files %q (%v), want one", files, err)
+	}
+	const other = "01a2c573-8b4a-7872-a8e5-fb75faff5c7b"
+	for path, want := range map[string]bool{
+		files[0]:                            true,
+		filepath.Join(settings.Home, first): false,
+		filepath.Join(settings.Home+"-2", "sessions", "2026", "12", "30", first): false,
+		filepath.Dir(files[0]) + "/../30/" + first:                               false,
+		strings.ReplaceAll(files[0], conversation, other):                        false,
+		filepath.Join(filepath.Dir(files[0]), "notes-"+conversation+".jsonl"):    false,
+	} {
+		if got := codex.Keeps(settings.Home, path, conversation); got != want {
+			t.Errorf("Codex keeps the conversation in %s: %t, want %t", path, got, want)
+		}
+	}
+}
+
+// Codex takes a text that a request adds only for a conversation that begins with it, so the role's text comes with
+// the settings of each start (TestCommandHoldsTheRolesSettings).
+func TestOpenAddsNothingToCodexsInstructions(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		id     string
@@ -97,16 +204,12 @@ func TestOpenGivesTheRolesTextEachTime(t *testing.T) {
 			if len(requests) != 2 || requests[1].Method != tc.method {
 				t.Fatalf("the program got %+v", requests)
 			}
-			var opened struct {
-				Cwd    string           `json:"cwd"`
-				Prompt acp.SystemPrompt `json:"systemPrompt"`
-			}
+			var opened map[string]any
 			if err := json.Unmarshal(requests[1].Params, &opened); err != nil {
 				t.Fatal(err)
 			}
-			if opened.Cwd != settings.Directory || opened.Prompt.Mode != "append" || len(opened.Prompt.Content) != 1 ||
-				opened.Prompt.Content[0].Text == nil || opened.Prompt.Content[0].Text.Text != "You are the implementer." {
-				t.Errorf("the program got %s", requests[1].Params)
+			if _, added := opened["systemPrompt"]; added || opened["cwd"] != settings.Directory {
+				t.Errorf("the program got %s, want the directory and no text", requests[1].Params)
 			}
 		})
 	}
@@ -224,10 +327,12 @@ const (
 	question     = `{"timestamp":"2026-12-30T05:36:54.204Z","ordinal":7,"type":"response_item","payload":{"type":"message","id":"msg_1","role":"user","content":[{"type":"input_text","text":"What is the role word?"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}`
 	everything   = `{"timestamp":"2026-12-30T05:36:55.273Z","ordinal":17,"type":"response_item","payload":{"type":"message","id":"msg_2","role":"user","content":[{"type":"input_text","text":"Say PICTURE only."},{"type":"input_image","image_url":"data:image/png;base64,iVBORw0K","detail":"high"},{"type":"input_text","text":"[@plan.md](file:///work/plan.md)"},{"type":"input_text","text":"[@note.md](file:///work/note.md)\n<context ref=\"file:///work/note.md\">\nThe note.\n</context>"},{"type":"input_text","text":"  Second text.\n"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text","user.image","user.text","user.text","user.text"]}}}`
 	steered      = `{"timestamp":"2026-12-30T05:37:05.810Z","ordinal":38,"type":"response_item","payload":{"type":"message","id":"msg_3","role":"user","content":[{"type":"input_text","text":"Say also the word STEER."}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}}`
-	shown        = `{"timestamp":"2026-12-30T05:36:54.205Z","ordinal":8,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"item_1","content":[{"type":"text","text":"What is the role word?","text_elements":[]}]}}}`
+	shown        = `{"timestamp":"2026-12-30T05:36:54.205Z","ordinal":8,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"item_1","client_id":"f46f58b9","content":[{"type":"text","text":"What is the role word?","text_elements":[]}]}}}`
 	shownSteered = `{"timestamp":"2026-12-30T05:37:05.811Z","ordinal":39,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"item_3","client_id":"7a123c87","content":[{"type":"text","text":"Say also the word STEER.","text_elements":[]}]}}}`
 	noted        = `{"timestamp":"2026-12-30T05:37:06.810Z","ordinal":39,"type":"response_item","payload":{"type":"message","id":"msg_4","role":"user","content":[{"type":"input_text","text":"The stop ended your background subagent 01a2c651-0368-7912-9598-5511a953b97f, so it does not run any more and gives no result."},{"type":"input_text","text":"Does it run?"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text","user.text"]}}}`
 	compacted    = `{"timestamp":"2026-12-30T05:38:45.708Z","ordinal":21,"type":"compacted","payload":{"message":"Another language model started to solve this problem"}}`
+	shownPicture = `{"timestamp":"2026-12-31T09:17:32.336Z","ordinal":106,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"item_2","client_id":"9b4cb217","content":[{"type":"text","text":"Answer OK only.","text_elements":[]},{"type":"image","image_url":"data:image/png;base64,iVBORw0KGgo="}]},"started_at_ms":1798708652335,"completed_at_ms":1798708652336}}`
+	broken       = `{"timestamp":"2026-12-31T07:36:39.514Z","ordinal":7,"type":"response_item","payload":{"type":"message","id":"msg_5","role":"user","content":[{"type":"input_text","text":"Look."},{"type":"input_text","text":"image content omitted because it could not be processed"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text","images.preparation_error"]}}}`
 	begun        = `{"timestamp":"2026-12-30T05:38:40.100Z","ordinal":18,"type":"event_msg","payload":{"type":"task_started","turn_id":"01a2c54c-0001"}}`
 	completed    = `{"timestamp":"2026-12-30T05:38:42.100Z","ordinal":20,"type":"event_msg","payload":{"type":"task_complete","turn_id":"01a2c54c-0001","last_agent_message":null}}`
 	toolEnded    = `{"timestamp":"2026-12-30T05:38:41.900Z","ordinal":20,"type":"response_item","payload":{"type":"function_call_output","call_id":"call_1","output":"done"}}`
@@ -237,12 +342,11 @@ const (
 
 func TestAConversationIsReadWithoutASymlink(t *testing.T) {
 	t.Parallel()
-	sought := agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("What is the role word?")}}
 	for at, want := range map[string]string{"nothing": "", "day": "sessions/2026/12/30", "a linked directory": "sessions/2026/12/31", "file": "sessions/2026/12/30/" + first} {
 		t.Run(at, func(t *testing.T) {
 			t.Parallel()
 			program, settings := prepare(t)
-			keep(t, settings, first, question)
+			keep(t, settings, first, question, shown)
 			if err := os.Mkdir(filepath.Join(settings.Home, "sessions/2026/12/31"), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -253,66 +357,35 @@ func TestAConversationIsReadWithoutASymlink(t *testing.T) {
 				}
 				want = path + " is a symlink"
 			}
-			found, err := program.Shows(conversation, sought)
-			if want == "" && (len(found) != 1 || err != nil) || want != "" && (len(found) != 0 || err == nil || err.Error() != want) {
+			found, err := program.Shows(conversation, []string{"f46f58b9"})
+			if want == "" && (found.ID == "" || err != nil) || want != "" && (found.ID != "" || err == nil || err.Error() != want) {
 				t.Errorf("shown %+v (%v), want the error %q", found, err, want)
 			}
 		})
 	}
 }
 
-func TestConversationShowsAMessage(t *testing.T) {
+func TestConversationShowsAMessageUnderItsID(t *testing.T) {
 	t.Parallel()
 	program, settings := prepare(t)
-	text := func(text string) []acp.ContentBlock { return []acp.ContentBlock{acp.TextBlock(text)} }
-	if places, err := program.Shows(conversation, agentrun.Sought{Blocks: text("What is the role word?")}); len(places) > 0 || err != nil {
-		t.Fatalf("a conversation without a file: %+v, %v", places, err)
+	want := func(when string, want agentrun.Shown, sent ...string) {
+		t.Helper()
+		if got, err := program.Shows(conversation, sent); !reflect.DeepEqual(got, want) || err != nil {
+			t.Errorf("%s: %+v, %v, want %+v", when, got, err, want)
+		}
 	}
-	keep(t, settings, first, surroundings, question, everything, requested, compacted)
+	none := agentrun.Shown{}
+	want("a conversation without a file", none, "f46f58b9")
+	keep(t, settings, first, surroundings, question, shown, requested, toolEnded, everything, shownPicture, requested, compacted)
+	want("the row with the words alone", none, "7a123c87")
+	keep(t, settings, second, steered, shownSteered)
+	want("a message of the older file", agentrun.Shown{ID: "f46f58b9", Message: "item_1", Blocks: 1, Read: true}, "f46f58b9", "a later try")
+	want("one that came during a turn, with no request after it", agentrun.Shown{ID: "7a123c87", Message: "item_3", Blocks: 1}, "7a123c87")
+	want("the row of a message", none, "msg_3")
+	want("no ID", none)
 	keep(t, settings, second, steered, shownSteered, requested, toolEnded, noted)
-	all := []acp.ContentBlock{
-		acp.TextBlock("Say PICTURE only."), acp.ImageBlock("iVBORw0K", "image/png"), acp.ResourceLinkBlock("plan.md", "file:///work/plan.md"),
-		acp.ResourceBlock(acp.EmbeddedResourceResource{TextResourceContents: &acp.TextResourceContents{Uri: "file:///work/note.md", Text: "The note."}}),
-		acp.TextBlock("  Second text.\n"),
-	}
-	at := time.Date(2026, 12, 30, 5, 36, 54, 204_000_000, time.UTC)
-	none, last := agentrun.Place{}, agentrun.Place{Row: "msg_3", Later: 1, Message: "item_3"}
-	waits := agentrun.Place{Row: "msg_4", Block: 1, Blocks: 1}
-	for name, tc := range map[string]struct {
-		sought agentrun.Sought
-		want   bool
-		place  agentrun.Place
-	}{
-		"a message of the older file":               {agentrun.Sought{Blocks: text("What is the role word?")}, true, none},
-		"the same one, after a limit":               {agentrun.Sought{Blocks: text("What is the role word?"), Since: at}, false, none},
-		"each kind of block":                        {agentrun.Sought{Blocks: all}, true, none},
-		"the first block and any others":            {agentrun.Sought{Blocks: all[:1], More: true}, true, none},
-		"the first block alone":                     {agentrun.Sought{Blocks: all[:1]}, false, none},
-		"a picture that Codex made smaller":         {agentrun.Sought{Blocks: []acp.ContentBlock{all[0], acp.ImageBlock("AAAA", "image/png")}, More: true}, true, none},
-		"what Codex itself wrote for the model":     {agentrun.Sought{Blocks: text("<environment_context>\n  <cwd>/work</cwd>\n</environment_context>")}, false, none},
-		"a message during a turn, in a new file":    {agentrun.Sought{Blocks: text("Say also the word STEER.")}, true, last},
-		"the ID of its row":                         {agentrun.Sought{ID: "msg_3"}, true, last},
-		"one with a request of the model after it":  {agentrun.Sought{Blocks: text("Say also the word STEER."), Seen: true}, true, last},
-		"one with no request of the model after it": {agentrun.Sought{Blocks: text("Does it run?"), Seen: true}, false, waits},
-		"a message after the launcher's note":       {agentrun.Sought{Blocks: text("Does it run?")}, true, waits},
-		"the launcher's note itself": {agentrun.Sought{Blocks: text("The stop ended your background subagent 01a2c651-0368-7912-9598-5511a953b97f, so it does not run any more and gives no result."),
-			More: true}, true, agentrun.Place{Row: "msg_4", Blocks: 1}},
-		"one with only the request of a compaction after it": {agentrun.Sought{Blocks: text("What is the role word?"), Seen: true}, false, none},
-		"nothing to look for":                                {agentrun.Sought{}, false, none},
-	} {
-		places, err := program.Shows(conversation, tc.sought)
-		if len(places) > 0 != tc.want || err != nil {
-			t.Errorf("%s: shown at %+v (%v), want %t", name, places, err, tc.want)
-		}
-		if want := tc.place; len(places) == 1 && want != none {
-			if want.Later = 0; places[0] != want {
-				t.Errorf("%s: shown at %+v, want %+v", name, places[0], want)
-			}
-		}
-		if place, err := program.Place(conversation, tc.sought); place != tc.place || err != nil {
-			t.Errorf("%s: the place %+v (%v), want %+v", name, place, err, tc.place)
-		}
-	}
+	want("one that the model answered", agentrun.Shown{ID: "7a123c87", Message: "item_3", Blocks: 1, Read: true}, "7a123c87")
+	want("one with only the request of a compaction after it, and one of a later file", agentrun.Shown{ID: "9b4cb217", Message: "item_2", Blocks: 2}, "9b4cb217")
 }
 
 func TestOnlyAnAnswerToTheAgentReadsAMessage(t *testing.T) {
@@ -321,82 +394,34 @@ func TestOnlyAnAnswerToTheAgentReadsAMessage(t *testing.T) {
 		rows []string
 		want bool
 	}{
-		"nothing after it":                          {[]string{begun, requested, question, completed}, false},
-		"an answer after it":                        {[]string{begun, question, requested, completed}, true},
-		"an answer that runs a tool":                {[]string{begun, question, requested, toolEnded}, true},
-		"an answer, and a person stops the tool":    {[]string{begun, question, requested, aborted}, true},
-		"the next turn began":                       {[]string{begun, requested, question, completed, begun}, false},
-		"a person stopped the request":              {[]string{begun, question, aborted}, false},
-		"a compaction before its own row":           {[]string{question, begun, requested}, false},
-		"it dies before its own row":                {[]string{question, begun, requested, begun, completed}, false},
-		"a compaction asks once":                    {[]string{question, begun, requested, compacted, completed}, false},
-		"it asks twice":                             {[]string{question, begun, requested, requested, compacted, completed}, false},
-		"the turn after it reads the message":       {[]string{question, begun, requested, requested, compacted, completed, begun, requested, completed}, true},
-		"the model had the message before":          {[]string{begun, question, requested, completed, begun, requested, requested, compacted, completed}, true},
-		"inside a turn, before the next request":    {[]string{begun, requested, toolEnded, question, requested, requested, compacted}, false},
-		"inside a turn, after the next request":     {[]string{begun, question, requested, requested, compacted, requested, completed}, true},
-		"inside a turn, after an answer":            {[]string{begun, question, requested, toolEnded, requested, compacted}, true},
-		"no row says that its turn began":           {[]string{question, requested, compacted}, false},
-		"no such row, the model had it before":      {[]string{question, requested, toolEnded, requested, compacted}, true},
-		"two compactions, and nothing between them": {[]string{question, begun, requested, compacted, completed, begun, requested, compacted, completed}, false},
+		"nothing after it":                          {[]string{begun, requested, shownSteered, completed}, false},
+		"an answer after it":                        {[]string{begun, shownSteered, requested, completed}, true},
+		"an answer that runs a tool":                {[]string{begun, shownSteered, requested, toolEnded}, true},
+		"an answer, and a person stops the tool":    {[]string{begun, shownSteered, requested, aborted}, true},
+		"the next turn began":                       {[]string{begun, requested, shownSteered, completed, begun}, false},
+		"a person stopped the request":              {[]string{begun, shownSteered, aborted}, false},
+		"a compaction before its own row":           {[]string{shownSteered, begun, requested}, false},
+		"it dies before its own row":                {[]string{shownSteered, begun, requested, begun, completed}, false},
+		"a compaction asks once":                    {[]string{shownSteered, begun, requested, compacted, completed}, false},
+		"it asks twice":                             {[]string{shownSteered, begun, requested, requested, compacted, completed}, false},
+		"the turn after it reads the message":       {[]string{shownSteered, begun, requested, requested, compacted, completed, begun, requested, completed}, true},
+		"the model had the message before":          {[]string{begun, shownSteered, requested, completed, begun, requested, requested, compacted, completed}, true},
+		"inside a turn, before the next request":    {[]string{begun, requested, toolEnded, shownSteered, requested, requested, compacted}, false},
+		"inside a turn, after the next request":     {[]string{begun, shownSteered, requested, requested, compacted, requested, completed}, true},
+		"inside a turn, after an answer":            {[]string{begun, shownSteered, requested, toolEnded, requested, compacted}, true},
+		"no row says that its turn began":           {[]string{shownSteered, requested, compacted}, false},
+		"no such row, the model had it before":      {[]string{shownSteered, requested, toolEnded, requested, compacted}, true},
+		"two compactions, and nothing between them": {[]string{shownSteered, begun, requested, compacted, completed, begun, requested, compacted, completed}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			program, settings := prepare(t)
 			keep(t, settings, first, tc.rows...)
-			sought := agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("What is the role word?")}, Seen: true}
-			if places, err := program.Shows(conversation, sought); len(places) > 0 != tc.want || err != nil {
-				t.Errorf("read at %+v (%v), want %t", places, err, tc.want)
-			}
-			sought.Seen = false
-			if places, err := program.Shows(conversation, sought); len(places) != 1 || err != nil {
-				t.Errorf("in the conversation at %+v (%v), want one place", places, err)
+			shown, err := program.Shows(conversation, []string{"7a123c87"})
+			if shown.ID != "7a123c87" || shown.Read != tc.want || err != nil {
+				t.Errorf("shown as %+v (%v), want it read: %t", shown, err, tc.want)
 			}
 		})
-	}
-}
-
-const pictures = `{"timestamp":"2026-12-31T07:35:42.455Z","ordinal":7,"type":"response_item","payload":{"type":"message","id":"msg_01a2cb06-ae77-77d1-85aa-86180f6ab3f7","role":"user","content":[{"type":"input_text","text":"Look at the small picture."},{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFElEQVR4nGM4QSJgGNUwqmH4agAA+NpYH65gHiQAAAAASUVORK5CYII=","detail":"high"}],"internal_chat_message_metadata_passthrough":{"turn_id":"01a2cb06-aabb-7ec1-83cd-fc9d302147b6","create_time":1798702542.455081,"content_item_kinds":["user.text","user.image"]}}}
-{"timestamp":"2026-12-31T07:36:39.514Z","ordinal":7,"type":"response_item","payload":{"type":"message","id":"msg_01a2cb07-8d59-77d0-8000-da040bcff608","role":"user","content":[{"type":"input_text","text":"Code word. ![square](dispatch://agent/x/artifact/square-png@v1)"},{"type":"input_text","text":"image content omitted because it could not be processed"}],"internal_chat_message_metadata_passthrough":{"turn_id":"01a2cb07-8a5c-7f40-8d7c-8fb1bee25279","create_time":1798702599.5138247,"content_item_kinds":["user.text","images.preparation_error"]}}}
-{"timestamp":"2026-12-31T07:36:39.618Z","ordinal":16,"type":"response_item","payload":{"type":"message","id":"msg_01a2cb07-8dc2-70a2-a4bd-c0341b6a6c80","role":"user","content":[{"type":"input_text","text":"Two."},{"type":"input_text","text":"image content omitted because it could not be processed"},{"type":"input_text","text":"image content omitted because it could not be processed"}],"internal_chat_message_metadata_passthrough":{"turn_id":"01a2cb07-8dab-74b0-af7c-9f73f7f614cb","create_time":1798702599.6181967,"content_item_kinds":["user.text","images.preparation_error","images.preparation_error"]}}}
-{"timestamp":"2026-12-31T07:36:39.699Z","ordinal":25,"type":"response_item","payload":{"type":"message","id":"msg_01a2cb07-8e13-7a43-b378-0e198d9e564e","role":"user","content":[{"type":"input_text","text":"image content omitted because it could not be processed"}],"internal_chat_message_metadata_passthrough":{"turn_id":"01a2cb07-8e02-7522-b5cb-53b48fa40f36","create_time":1798702599.6990004,"content_item_kinds":["images.preparation_error"]}}}
-{"timestamp":"2026-12-31T07:36:40.080Z","ordinal":34,"type":"response_item","payload":{"type":"message","id":"msg_01a2cb07-8f84-7701-9bdf-be4fa975eb8d","role":"user","content":[{"type":"input_text","text":"Big."},{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAB4AAAAUACAYAAACmjU83AEmIlUlEQVR4","detail":"high"}],"internal_chat_message_metadata_passthrough":{"turn_id":"01a2cb07-8e67-76e1-bba5-d7d2775d0f05","create_time":1798702600.068951,"content_item_kinds":["user.text","user.image"]}}}
-{"timestamp":"2026-12-31T07:36:40.337Z","ordinal":43,"type":"response_item","payload":{"type":"message","id":"msg_01a2cb07-9091-7000-9e9d-283562d76d63","role":"user","content":[{"type":"input_text","text":"image content omitted because it could not be processed"},{"type":"input_text","text":"After."}],"internal_chat_message_metadata_passthrough":{"turn_id":"01a2cb07-907d-75e3-bdcf-719d3209cf12","create_time":1798702600.337179,"content_item_kinds":["images.preparation_error","user.text"]}}}`
-
-func TestConversationShowsAMessageWithAPicture(t *testing.T) {
-	t.Parallel()
-	program, settings := prepare(t)
-	keep(t, settings, first, strings.Split(pictures, "\n")...)
-	broken := acp.ImageBlock("iVBORw0KGgoAAAANSUhEUgAAAEAAAABA", "image/png")
-	for row, blocks := range map[string][]acp.ContentBlock{
-		"msg_01a2cb06-ae77-77d1-85aa-86180f6ab3f7": {acp.TextBlock("Look at the small picture."), acp.ImageBlock("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFElEQVR4nGM4QSJgGNUwqmH4agAA+NpYH65gHiQAAAAASUVORK5CYII=", "image/png")},
-		"msg_01a2cb07-8d59-77d0-8000-da040bcff608": {acp.TextBlock("Code word. ![square](dispatch://agent/x/artifact/square-png@v1)"), broken},
-		"msg_01a2cb07-8dc2-70a2-a4bd-c0341b6a6c80": {acp.TextBlock("Two."), broken, broken},
-		"msg_01a2cb07-8e13-7a43-b378-0e198d9e564e": {broken},
-		"msg_01a2cb07-8f84-7701-9bdf-be4fa975eb8d": {acp.TextBlock("Big."), acp.ImageBlock("iVBORw0KGgoAAAANSUhEUgAAC7gAAAfQ", "image/png")},
-		"msg_01a2cb07-9091-7000-9e9d-283562d76d63": {broken, acp.TextBlock("After.")},
-	} {
-		places, err := program.Shows(conversation, agentrun.Sought{Blocks: blocks})
-		if len(places) != 1 || places[0].Row != row || err != nil {
-			t.Errorf("the message of the row %s is at %+v (%v)", row, places, err)
-		}
-	}
-	link := []acp.ContentBlock{acp.TextBlock("![square](dispatch://agent/x/artifact/square-png@v1)")}
-	if places, err := program.Shows(conversation, agentrun.Sought{Blocks: link}); len(places) > 0 || err != nil {
-		t.Errorf("a message that is only a link is at %+v (%v), want it nowhere", places, err)
-	}
-}
-
-func TestEachPlaceOfAMessage(t *testing.T) {
-	t.Parallel()
-	program, settings := prepare(t)
-	again := strings.NewReplacer("msg_3", "msg_5", "item_3", "item_5", "05:37:05", "05:37:07").Replace
-	keep(t, settings, first, question, shown, steered)
-	keep(t, settings, second, again(steered), again(shownSteered))
-	want := []agentrun.Place{{Row: "msg_3"}, {Row: "msg_5", Message: "item_5"}}
-	places, err := program.Shows(conversation, agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Say also the word STEER.")}})
-	if !slices.Equal(places, want) || err != nil {
-		t.Fatalf("the message is at %+v (%v), want %+v", places, err, want)
 	}
 }
 
@@ -431,22 +456,32 @@ func TestTheQuestionSaysWhenCodexIsNotStartedAgain(t *testing.T) {
 	}
 }
 
-func TestPlaceCountsTheMessagesAfterIt(t *testing.T) {
+func TestPlaceOfAMessage(t *testing.T) {
 	t.Parallel()
-	sought := agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("What is the role word?")}}
+	blocks := func(blocks ...acp.ContentBlock) agentrun.Sought { return agentrun.Sought{Blocks: blocks} }
+	text := blocks(acp.TextBlock("What is the role word?"))
+	rows := []string{question, shown, surroundings, everything, steered, shownSteered}
 	for name, tc := range map[string]struct {
-		rows []string
-		want agentrun.Place
+		sought agentrun.Sought
+		rows   []string
+		want   agentrun.Place
 	}{
-		"two messages later":        {[]string{question, shown, surroundings, everything, steered, shownSteered}, agentrun.Place{Row: "msg_1", Message: "item_1", Later: 2}},
-		"before a compaction":       {[]string{question, shown, compacted, steered}, agentrun.Place{}},
-		"again after it":            {[]string{question, compacted, question, shown}, agentrun.Place{Row: "msg_1", Message: "item_1"}},
-		"its ID is not written":     {[]string{question}, agentrun.Place{Row: "msg_1"}},
-		"only the next one's ID is": {[]string{question, steered, shownSteered}, agentrun.Place{Row: "msg_1", Later: 1}},
+		"two messages later":     {text, rows, agentrun.Place{Row: "msg_1", Later: 2}},
+		"before a compaction":    {text, []string{question, shown, compacted, steered}, agentrun.Place{}},
+		"again after it":         {text, []string{question, compacted, question, shown}, agentrun.Place{Row: "msg_1"}},
+		"the ID of its row":      {agentrun.Sought{ID: "msg_2"}, rows, agentrun.Place{Row: "msg_2", Later: 1}},
+		"in the same moment":     {agentrun.Sought{Blocks: text.Blocks, Since: time.Date(2026, 12, 30, 5, 36, 54, 204_000_000, time.UTC)}, rows, agentrun.Place{}},
+		"a part of a message":    {blocks(acp.TextBlock("Say PICTURE only.")), rows, agentrun.Place{}},
+		"nothing to look for":    {agentrun.Sought{}, rows, agentrun.Place{}},
+		"what Codex wrote":       {blocks(acp.TextBlock("<environment_context>\n  <cwd>/work</cwd>\n</environment_context>")), rows, agentrun.Place{}},
+		"a picture that is lost": {blocks(acp.TextBlock("Look."), acp.ImageBlock("iVBORw0K", "image/png")), append(slices.Clone(rows), broken), agentrun.Place{Row: "msg_5"}},
+		"each kind of block": {blocks(acp.TextBlock("Say PICTURE only."), acp.ImageBlock("AAAA", "image/png"), acp.ResourceLinkBlock("plan.md", "file:///work/plan.md"),
+			acp.ResourceBlock(acp.EmbeddedResourceResource{TextResourceContents: &acp.TextResourceContents{Uri: "file:///work/note.md", Text: "The note."}}),
+			acp.TextBlock("  Second text.\n")), rows, agentrun.Place{Row: "msg_2", Later: 1}},
 	} {
 		program, settings := prepare(t)
 		keep(t, settings, first, tc.rows...)
-		if place, err := program.Place(conversation, sought); place != tc.want || err != nil {
+		if place, err := program.Place(conversation, tc.sought); place != tc.want || err != nil {
 			t.Errorf("%s: the place %+v (%v), want %+v", name, place, err, tc.want)
 		}
 	}

@@ -27,17 +27,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func requireAnswersRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	if response.Code != status {
-		t.Fatalf("%s: status=%d body=%s, want %d %s", what, response.Code, response.Body.String(), status, code)
-	}
-	if body := apitest.DecodeBody[core.ErrorBodyForTest](t, response); body.Code != code {
-		t.Fatalf("%s: code %q (%s), want %s", what, body.Code, body.Error, code)
-	}
-}
 
 func TestAFullReadCarriesACursorAtTheHorizon(t *testing.T) {
 	t.Parallel()
@@ -77,8 +68,10 @@ func TestALegacyAnswersCursorAnswers409WithWholeListRecovery(t *testing.T) {
 
 	for _, cursor := range []string{legacy, legacy + "." + fmt.Sprint(createdAt.UnixMicro())} {
 		response := f.AnswersRead(t, apitest.AnswersSession, "?after="+url.QueryEscape(cursor))
-		requireAnswersRefusal(t, "legacy cursor "+cursor, response, http.StatusConflict, "ANSWERS_CURSOR_STALE")
-		if body := apitest.DecodeBody[core.ErrorBodyForTest](t, response); !strings.Contains(body.Error, "read the whole list again, with no after") {
+		t.Run("legacy cursor "+cursor, func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusConflict, "ANSWERS_CURSOR_STALE")
+		})
+		if body := apitest.DecodeBody[apitest.RefusalAnswer](t, response); !strings.Contains(body.Error, "read the whole list again, with no after") {
 			t.Errorf("the legacy cursor refusal %q gives no whole-list recovery instruction", body.Error)
 		}
 	}
@@ -92,8 +85,10 @@ func TestMalformedAnswersCursorsAnswer400(t *testing.T) {
 		"r1:", "r1:41", "r1:41.x", "r1:01.5", "r1:41.5.0", "r1:41.5.6.7", "r1:r1:41.5", "r2:41.5",
 		"r1:9223372036854775808.5", "r1:41.9223372036854775808", "r1:41.5.9223372036854775808",
 	} {
-		requireAnswersRefusal(t, "cursor "+cursor, f.AnswersRead(t, apitest.AnswersSession, "?after="+url.QueryEscape(cursor)),
-			http.StatusBadRequest, "INVALID_QUERY")
+		response := f.AnswersRead(t, apitest.AnswersSession, "?after="+url.QueryEscape(cursor))
+		t.Run("cursor "+cursor, func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_QUERY")
+		})
 	}
 }
 
@@ -270,10 +265,185 @@ func TestAnAfterReadAnswersItemsWhoseEventsCommitLateOnceInListOrder(t *testing.
 	if got := changed(f.ChangesAfter(t, apitest.AnswersSession, next.Cursor)); len(got) != 0 {
 		t.Fatalf("the after read from the next cursor answered %+v again, want nothing", got)
 	}
+	if full.Total != 2 {
+		t.Fatalf("the full read while event %d was open lists %d items, want both comments", low, full.Total)
+	}
 	full = f.List(t, apitest.AnswersSession, "")
+	if full.Cursor == "" || full.Total != 2 {
+		t.Fatalf("the full read once event %d has committed lists %d items with cursor %q, want both comments and a cursor", low, full.Total, full.Cursor)
+	}
 	if got := changed(f.ChangesAfter(t, apitest.AnswersSession, full.Cursor)); len(got) != 0 {
 		t.Fatalf("the after read from the cursor of a full read once event %d has committed answered %+v, want nothing", low, got)
 	}
+}
+
+func TestAProjectGainedWhileAnAnswersReadWaitsForItsHorizonIsNotMissed(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"full", "after", "full of a hidden session"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			f := newAnswersFixtureOn(t, fake)
+			token := ""
+			if kind == "full of a hidden session" {
+				token = placeSessionInANSAndMintBobsToken(t, f)
+			}
+			comment := commentOfAPrivateProject(t, f)
+			before := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, answersReadBy(t, f, "bob@example.com", ""))
+			if before.Cursor == "" || before.Total != 0 {
+				t.Fatalf("bob's read before he is named lists %d items with cursor %q, want none and a cursor", before.Total, before.Cursor)
+			}
+			target := "/api/v1/agents/" + apitest.AnswersSession + "/answers"
+			if kind == "after" {
+				target += "?after=" + url.QueryEscape(before.Cursor)
+			}
+
+			release := apitest.HoldEventWrite(t, f.Database)
+			testserver.SeedMember(t, f.Database, f.Deps, "carol@example.com", "full", "ANS")
+			fake.Advance(time.Millisecond)
+			due := fake.Now().Add(core.ReferencesSinceWaitForTest)
+			answered := apitest.StartResultRequest(f.Handler, bobsRead(t, target, token).WithContext(testwait.Context(t)))
+			fake.AwaitArmedAt(t, "bob's read to wait for the event log's horizon", due)
+			testserver.SeedMember(t, f.Database, f.Deps, "bob@example.com", "full", "ANS")
+			release()
+			response := answerBefore(t, fake, due, answered)
+			if kind == "after" {
+				// The horizon that the read waited for can stand below the event that names bob, and its
+				// cursor then does too, so the next read is the one that is refused.
+				if response.Code == http.StatusOK {
+					cursor := requireAnswersChanged(t, "the after read that bob was named during", response)
+					response = answersReadBy(t, f, "bob@example.com", "?after="+url.QueryEscape(cursor))
+				}
+				apitest.RequireRefused(t, response, http.StatusConflict, "ANSWERS_CURSOR_STALE")
+				return
+			}
+			if response.Code != http.StatusOK {
+				t.Fatalf("the full read that bob was named during: status=%d body=%s", response.Code, response.Body.String())
+			}
+			full := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, response)
+			if token != "" {
+				if full.Cursor != "" || len(full.Items) != 0 {
+					t.Fatalf("the full read of the session that was hidden from bob's token at its admission lists %+v with cursor %q, want no item and no cursor", full.Items, full.Cursor)
+				}
+				again := httptest.NewRecorder()
+				f.Handler.ServeHTTP(again, bobsRead(t, target, token))
+				full = apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, apitest.WantStatus(t, "the token's next full read", again, http.StatusOK))
+			}
+			if full.Cursor == "" || len(full.Items) != 1 || full.Items[0].ID != comment {
+				t.Fatalf("the full read that bob was named during lists %+v with cursor %q, want comment %s and a cursor", full.Items, full.Cursor, comment)
+			}
+		})
+	}
+}
+
+// An after read that leaves out what a project holds, though the project was public at the read's
+// horizon, answers the cursor it was given: a cursor at the horizon would pass over what it left out,
+// since a later read takes a project that was public at its cursor for one its reader saw there. The
+// project is made private above a horizon that an open event write holds back, or bob's token, which
+// the session was hidden from at the read's admission, gains the project while the read waits.
+func TestAnAfterReadThatLeavesOutAProjectPublicAtItsHorizonKeepsItsCursor(t *testing.T) {
+	t.Parallel()
+	for _, gainedMeanwhile := range []bool{false, true} {
+		name := "the project is made private above the horizon"
+		if gainedMeanwhile {
+			name = "the hidden session's project is gained during the read"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			f := newAnswersFixtureOn(t, fake)
+			token := ""
+			if gainedMeanwhile {
+				token = placeSessionInANSAndMintBobsToken(t, f)
+			}
+			target := "/api/v1/agents/" + apitest.AnswersSession + "/answers"
+			read := func(query string) *httptest.ResponseRecorder {
+				t.Helper()
+				response := httptest.NewRecorder()
+				f.Handler.ServeHTTP(response, bobsRead(t, target+query, token))
+				return response
+			}
+			cursor, comment := commentAfterBobsCursor(t, f, read)
+			if passed := f.List(t, apitest.AnswersSession, "").Cursor; passed == "" || passed == cursor {
+				t.Fatalf("alice's read after the comment carries cursor %q, want one past bob's %q", passed, cursor)
+			}
+
+			if gainedMeanwhile {
+				makeAnswersProjectPrivate(t, f)
+			}
+			release := apitest.HoldEventWrite(t, f.Database)
+			if gainedMeanwhile {
+				testserver.SeedMember(t, f.Database, f.Deps, "carol@example.com", "full", "ANS")
+			} else {
+				makeAnswersProjectPrivate(t, f)
+			}
+			fake.Advance(time.Millisecond)
+			due := fake.Now().Add(core.ReferencesSinceWaitForTest)
+			after := "?after=" + url.QueryEscape(cursor)
+			answered := apitest.StartResultRequest(f.Handler, bobsRead(t, target+after, token).WithContext(testwait.Context(t)))
+			fake.AwaitArmedAt(t, "bob's after read to wait for the event log's horizon", due)
+			var response *httptest.ResponseRecorder
+			if gainedMeanwhile {
+				testserver.SeedMember(t, f.Database, f.Deps, "bob@example.com", "full", "ANS")
+				release()
+				response = answerBefore(t, fake, due, answered)
+			} else {
+				fake.Set(due)
+				response = testwait.Receive(t, "bob's after read, once its wait for the horizon ended", answered)
+				release()
+				testserver.SeedMember(t, f.Database, f.Deps, "bob@example.com", "full", "ANS")
+			}
+			if kept := requireAnswersChanged(t, "bob's after read that leaves the project out", response); kept != cursor {
+				t.Fatalf("bob's after read that leaves the project out answers cursor %q, want %q, the one it was given", kept, cursor)
+			}
+			requireAnswersChanged(t, "bob's next after read", read(after), comment)
+		})
+	}
+}
+
+func bobsRead(t *testing.T, target, token string) *http.Request {
+	t.Helper()
+	if token == "" {
+		return apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "bob@example.com")
+	}
+	return apitest.BrokerRequest(t, http.MethodGet, target, nil, "Bearer "+token, "")
+}
+
+// placeSessionInANSAndMintBobsToken is called while ANS is public. A personal token reads a private
+// project only where its list names it, and a mint lists only what its maker sees.
+func placeSessionInANSAndMintBobsToken(t *testing.T, f *testserver.AnswersFixture) string {
+	t.Helper()
+	testserver.SeedMember(t, f.Database, f.Deps, "bob@example.com", "full", "")
+	apitest.SeedExec(t, f.Database, "place the session in ANS",
+		`insert into session_projects (session_id, project_key) values ($1, 'ANS')`, apitest.AnswersSession)
+	minted := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+		map[string]any{"name": "answers-reader", "projects": []string{"ANS"}}, "bob@example.com")
+	return apitest.DecodeBody[apitest.AgentTokenResponse](t, apitest.WantStatus(t, "mint bob a token that lists ANS", minted, http.StatusCreated)).Token
+}
+
+// answerBefore moves the clock through the timers armed before due, where the read's wait for the
+// horizon ends, so an answer means that the horizon was proven.
+func answerBefore(t *testing.T, fake *clocktest.Fake, due time.Time, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	var response *httptest.ResponseRecorder
+	testwait.Until(t, "bob's read to answer once the held event write ended", func() (time.Time, bool) {
+		select {
+		case response = <-answered:
+			return fake.Now(), true
+		default:
+		}
+		fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			next := due
+			for _, at := range armed {
+				if at.After(now) && at.Before(next) {
+					next = at
+				}
+			}
+			return next, next.Before(due)
+		})
+		return fake.Now(), false
+	})
+	return response
 }
 
 // A cursor names its event by id and by created_at. Once the log was reset - its events above an
@@ -305,8 +475,7 @@ func TestACursorTheLogNoLongerHoldsAnswers409(t *testing.T) {
 	`, floor); err != nil {
 		t.Fatalf("reset the log below event %d: %v", floor, err)
 	}
-	requireAnswersRefusal(t, "a cursor above the reset log's newest event", f.AnswersRead(t, apitest.AnswersSession, "?after="+url.QueryEscape(full.Cursor)),
-		http.StatusConflict, "ANSWERS_CURSOR_STALE")
+	apitest.RequireRefused(t, f.AnswersRead(t, apitest.AnswersSession, "?after="+url.QueryEscape(full.Cursor)), http.StatusConflict, "ANSWERS_CURSOR_STALE")
 
 	for written := 0; ; written++ {
 		if id, _ := f.NewestEvent(t); id >= cursor.ID {
@@ -317,8 +486,7 @@ func TestACursorTheLogNoLongerHoldsAnswers409(t *testing.T) {
 		}
 		f.Comment(t, map[string]any{"body": "Written after the reset."}, "alice")
 	}
-	requireAnswersRefusal(t, "a cursor whose id names an event written after the reset", f.AnswersRead(t, apitest.AnswersSession, "?after="+url.QueryEscape(full.Cursor)),
-		http.StatusConflict, "ANSWERS_CURSOR_STALE")
+	apitest.RequireRefused(t, f.AnswersRead(t, apitest.AnswersSession, "?after="+url.QueryEscape(full.Cursor)), http.StatusConflict, "ANSWERS_CURSOR_STALE")
 }
 
 // after reads what changed since a full read, so it names neither the start of a window nor a
@@ -337,7 +505,10 @@ func TestAfterWithMaxCharsIs400(t *testing.T) {
 		"?after=",
 		"?" + after + "&" + after,
 	} {
-		requireAnswersRefusal(t, "a read with "+query, f.AnswersRead(t, apitest.AnswersSession, query), http.StatusBadRequest, "INVALID_QUERY")
+		response := f.AnswersRead(t, apitest.AnswersSession, query)
+		t.Run("a read with "+query, func(t *testing.T) {
+			apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_QUERY")
+		})
 	}
 }
 
@@ -483,8 +654,10 @@ func TestAnAfterReadNamesACatchUpRowBeforeItsFullReadsStart(t *testing.T) {
 			id := apitest.CommentEventID(t, f.Database, comment)
 			apitest.Unmark(t, f.Database, id)
 			earlier := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Microsecond)
-			apitest.SeedExec(t, f.Database, "date the comment and its published event two hours back",
-				`update events set created_at = $2, published_at = $2 where id = $1`, id, earlier)
+			apitest.SeedExec(t, f.Database, "date the comment's event two hours back",
+				`update events set created_at = $2 where id = $1`, id, earlier)
+			apitest.SeedExec(t, f.Database, "date the event's publication two hours back",
+				`update event_delivery_state set published_at = $2 where id = $1`, id, earlier)
 			apitest.SeedExec(t, f.Database, "date the comment two hours back",
 				`update comments set created_at = $2 where id = $1::uuid`, comment, earlier)
 			apitest.SeedExec(t, f.Database, "clear the catch-up cursor", `delete from event_recipients_catch_up`)

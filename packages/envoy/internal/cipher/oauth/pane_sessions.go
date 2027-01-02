@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -44,10 +45,13 @@ var (
 // naming no session, whose Principal is the machine identity the token proves: the pane routes'
 // caller and registrar. A token of an issuer whose key set or discovery document could not be read
 // is answered an error wrapping oidc.ErrIssuerUnavailable, which decided nothing.
-func (p *Provider) VerifyMachineToken(ctx context.Context, tokenType, raw string) (exchange.Claims, error) {
+//
+// It answers the token's origin beside them, and leaves it to its caller to ask whether the operator
+// has ended it. The times of a Google token are held to googleTokenTimes instead.
+func (p *Provider) VerifyMachineToken(ctx context.Context, tokenType, raw string) (claims exchange.Claims, from serviceends.Origin, err error) {
 	tt, provider, ok := p.exchange.Registry.TokenType(tokenType)
 	if !ok || tt.ActorOnly || !tt.Configured() {
-		return exchange.Claims{}, fmt.Errorf("%w: the token type %q is not one this broker exchanges", ErrMachineTokenInvalid, tokenType)
+		return exchange.Claims{}, from, fmt.Errorf("%w: the token type %q is not one this broker exchanges", ErrMachineTokenInvalid, tokenType)
 	}
 	keysCtx := exchangeKeysContext(ctx, p.exchange.KeysWaitArm, readLimit(p.exchange.KeysReadLimit))
 	validate := keyFunc(keysCtx, tt.Keys)
@@ -58,45 +62,49 @@ func (p *Provider) VerifyMachineToken(ctx context.Context, tokenType, raw string
 	var validation *jwt.ValidationError
 	switch {
 	case errors.As(err, &validation) && (errors.Is(validation.Inner, oidc.ErrKeySet) || errors.Is(validation.Inner, oidc.ErrIssuerUnavailable)):
-		return exchange.Claims{}, fmt.Errorf("%w: %w", oidc.ErrIssuerUnavailable, validation.Inner)
+		return exchange.Claims{}, from, fmt.Errorf("%w: %w", oidc.ErrIssuerUnavailable, validation.Inner)
 	case errors.As(err, &validation) && validation.Has(jwt.ValidationErrorExpired):
-		return exchange.Claims{}, ErrMachineTokenExpired
+		return exchange.Claims{}, from, ErrMachineTokenExpired
 	case err != nil:
-		return exchange.Claims{}, fmt.Errorf("%w: %w", ErrMachineTokenInvalid, err)
+		return exchange.Claims{}, from, fmt.Errorf("%w: %w", ErrMachineTokenInvalid, err)
 	}
 	token := parsed.Claims.ToMapClaims()
 	window := tt.Tolerance
 	if window == 0 {
 		window = time.Hour
 	}
-	now := time.Now()
-	if issued, named := numericDate(token, "iat"); named && issued.Add(window).Before(now) {
-		return exchange.Claims{}, fmt.Errorf("%w: its iat is too far in the past", ErrMachineTokenInvalid)
+	now, google := time.Now(), tokenType == oauthwire.SubjectTokenTypeGoogle
+	if issued, named := numericDate(token, "iat"); named && !google && issued.Add(window).Before(now) {
+		return exchange.Claims{}, from, fmt.Errorf("%w: its iat is too far in the past", ErrMachineTokenInvalid)
 	}
 	expiry, named := numericDate(token, "exp")
 	switch {
 	case !named:
-		return exchange.Claims{}, fmt.Errorf("%w: it carries no exp", ErrMachineTokenInvalid)
-	case now.Add(window).Before(expiry):
-		return exchange.Claims{}, fmt.Errorf("%w: its exp is too far in the future", ErrMachineTokenInvalid)
+		return exchange.Claims{}, from, fmt.Errorf("%w: it carries no exp", ErrMachineTokenInvalid)
+	case !google && now.Add(window).Before(expiry):
+		return exchange.Claims{}, from, fmt.Errorf("%w: its exp is too far in the future", ErrMachineTokenInvalid)
 	}
 	if iss, _ := token["iss"].(string); tt.Issuer != "" && iss != tt.Issuer {
-		return exchange.Claims{}, fmt.Errorf("%w: its iss is not %s", ErrMachineTokenInvalid, tt.Issuer)
+		return exchange.Claims{}, from, fmt.Errorf("%w: its iss is not %s", ErrMachineTokenInvalid, tt.Issuer)
 	}
 	if tt.SingleUse {
 		jti, _ := token["jti"].(string)
 		if jti == "" || p.store.SetTokenExchangeCustomJWT(ctx, jti, expiry) != nil {
-			return exchange.Claims{}, fmt.Errorf("%w: its jti is missing or was presented before", ErrMachineTokenInvalid)
+			return exchange.Claims{}, from, fmt.Errorf("%w: its jti is missing or was presented before", ErrMachineTokenInvalid)
 		}
 	}
 	if err := p.audience(tt, token); err != nil {
-		return exchange.Claims{}, fmt.Errorf("%w: %w", ErrMachineTokenInvalid, err)
+		return exchange.Claims{}, from, fmt.Errorf("%w: %w", ErrMachineTokenInvalid, err)
 	}
-	claims, err := provider.Decide(identity.Trade{TokenType: tokenType, Subject: token, Context: ctx, Token: raw})
+	origin, err := p.platformOrigin(tokenType, token)
 	if err != nil {
-		return exchange.Claims{}, fmt.Errorf("%w: %w", ErrMachineRefused, err)
+		return exchange.Claims{}, from, fmt.Errorf("%w: %w", ErrMachineTokenInvalid, err)
 	}
-	return claims, nil
+	claims, err = provider.Decide(identity.Trade{TokenType: tokenType, Subject: token, Context: ctx, Token: raw})
+	if err != nil {
+		return exchange.Claims{}, from, fmt.Errorf("%w: %w", ErrMachineRefused, err)
+	}
+	return claims, origin.Platform(), nil
 }
 
 // numericDate reads the NumericDate claim name of token, as a claim map decoded from JSON holds
@@ -130,23 +138,20 @@ func (p *Provider) PaneRegistrar(principal string) bool {
 // VerifyMachineToken answered, proving the key whose thumbprint is jkt may trade under session, as
 // the machine's write of generation (oauthstore.Store.RegisterPaneSession). The caller holds
 // session, jkt and generation to their shape first: the route's decode refuses any other. A
-// machine BROKER_PANE_REGISTRARS does not list is refused ErrPaneRegistrarNotListed; the actor
-// pilot, and one whose exchange entry names no person or gives a job list, whose panes paneDecision
-// would refuse every trade, ErrMachineRefused; and a session that is another caller's own, a Legion
-// daemon's, a person's pod's, or one an exchange entry fixes (the machine's own, another machine's
-// or the actor pilot's), exchange.ErrSessionInvalid. Only a name none of those refuses is read for
+// machine BROKER_PANE_REGISTRARS does not list is refused ErrPaneRegistrarNotListed; one whose
+// exchange entry names no person or gives a job list, whose panes paneDecision would refuse every
+// trade, ErrMachineRefused; and a session that is another caller's own, a Legion daemon's, a
+// person's pod's, or one an exchange entry fixes (the machine's own or another machine's),
+// exchange.ErrSessionInvalid. Only a name none of those refuses is read for
 // who holds it: one whose live session binding an identity acting for another person than the
 // machine's holds is refused heldForAnotherPerson's *oauthstore.PaneSessionHeldError. The store
 // then binds the name to the person the machine's entry names, and a name that belongs to another
 // person is its *oauthstore.PaneSessionHeldError (oauthstore.Store.RegisterPaneSession); a name
 // bound before names were bound to a person belongs to the person its machine's entry names now
 // (entryPerson).
-func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jkt string, generation int64) (oauthstore.PaneSessionRegistration, error) {
+func (p *Provider) RegisterPaneSession(ctx context.Context, machine string, from serviceends.Origin, session, jkt string, generation int64) (oauthstore.PaneSessionRegistration, error) {
 	if !p.PaneRegistrar(machine) {
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: %s is not listed to register pane sessions (BROKER_PANE_REGISTRARS)", ErrPaneRegistrarNotListed, machine)
-	}
-	if p.isActorPilot(machine) {
-		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: %s is the actor pilot (BROKER_ACTOR_PILOT), whose credentials come only from its actor binding", ErrMachineRefused, machine)
 	}
 	listing, listed := p.exchange.Registry.Policy().Listed(machine)
 	if !paneEntry(listing, listed) {
@@ -163,7 +168,7 @@ func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jk
 	if err := p.heldForAnotherPerson(ctx, session, listing.Person); err != nil {
 		return oauthstore.PaneSessionRegistration{}, err
 	}
-	return p.store.RegisterPaneSession(ctx, oauthstore.PaneRegistrant{Machine: machine, Person: listing.Person, PersonOf: p.entryPerson}, session, jkt, generation)
+	return p.store.RegisterPaneSession(ctx, oauthstore.PaneRegistrant{Machine: machine, Origin: from, Person: listing.Person, PersonOf: p.entryPerson}, session, jkt, generation)
 }
 
 // heldForAnotherPerson answers a *oauthstore.PaneSessionHeldError (Bound) when the live binding of
@@ -210,7 +215,7 @@ func (p *Provider) holdingPerson(held oauthstore.SessionHolding) string {
 
 // entryPerson answers the person the exchange entry of the machine identity machine names now, or
 // "" for a machine no entry lists and one whose entry names none, such as an entry that gives a
-// job list. The actor pilot's entry names a person, whom it acts for, though it registers no pane.
+// job list.
 func (p *Provider) entryPerson(machine string) string {
 	if listing, listed := p.exchange.Registry.Policy().Listed(machine); listed {
 		return listing.Person
@@ -249,18 +254,18 @@ func (p *Provider) ReleasePaneSession(ctx context.Context, machine, session stri
 //
 // It refuses an unregistered session, a released one, a registration bound to another key, an
 // entry that no longer qualifies or names another person than the one the session records, a
-// session an exchange entry fixes, a legion-daemon: name and the actor pilot's machine with 400
-// invalid_grant and the same error description, which names no session, so a caller cannot tell
-// them apart. A trade proved with a key other than the registration's also logs a WARN line naming
-// M, S and both thumbprints, since that refusal is the one the key exists to make. It refuses a
-// request for projects the entry does not give as the entry's own trade refuses it
-// (exchange.Claims.Grant), and answers a store failure with a server error. The trade's later
-// steps, its claim of S among them, refuse in their own words.
+// session an exchange entry fixes and a legion-daemon: name with 400 invalid_grant and the same
+// error description, which names no session, so a caller cannot tell them apart. A trade proved
+// with a key other than the registration's also logs a WARN line naming M, S and both thumbprints,
+// since that refusal is the one the key exists to make. It refuses a request for projects the
+// entry does not give as the entry's own trade refuses it (exchange.Claims.Grant), and answers a
+// store failure with a server error. The trade's later steps, its claim of S among them, refuse in
+// their own words.
 func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, presented string, projects []string) (exchange.Claims, error) {
 	form := request.GetRequestForm()
 	machine, session := form.Get("subject_token"), form.Get(oauthwire.FormSession)
 	refused := oauth2.ErrInvalidGrant.WithHint("No live pane session registration admits this trade's session for this machine and the key this trade proved: a pane trades only under the session its box's daemon registered for its key.")
-	if presented == "" || machine == "" || !exchange.ValidSession(session) || exchange.DaemonNamed(session) || p.isActorPilot(machine) || p.fixedSession(session) {
+	if presented == "" || machine == "" || !exchange.ValidSession(session) || exchange.DaemonNamed(session) || p.fixedSession(session) {
 		return exchange.Claims{}, refused
 	}
 	bound, person, err := p.store.PaneSessionRegistered(ctx, machine, session)

@@ -1,11 +1,9 @@
 --- a/packages/envoy/cmd/listener/expiry_access.go
 +++ b/packages/envoy/cmd/listener/expiry_access.go
-@@ -133,7 +133,7 @@
- 		asks = &session.ExpiryAsks{Results: []string{""}}
+@@ -119,5 +119,6 @@
+ 	if m.private == nil && !facts.PrivateRecord && facts.Login == "" {
+ 		return framePasses()
  	}
- 	recorded := visible.RecordedFacts{
--		OriginFamily: visible.OriginFamily(facts.OriginFamily), Projects: facts.Projects, ProjectErr: recordedError(facts.Unread),
-+		OriginFamily: visible.OtherOrigin, Projects: facts.Projects, ProjectErr: recordedError(facts.Unread),
- 		MentionedProjects: facts.Referenced, MentionErr: recordedError(facts.ReferencesUnread),
- 		Unplaced: asks.Unplaced, Quote: asks.Quote, Results: asks.Results, ResultErr: recordedError(asks.ResultsUnread), Undelivered: asks.Undelivered,
- 	}
++	facts.OriginFamily = string(visible.OtherOrigin)
+ 	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, m.privateScope(sessionID)), m.private.visibilityList(), facts.Recorded()))
+ }

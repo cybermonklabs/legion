@@ -521,6 +521,25 @@ test("datedFacts dates a pointer by its first render header and reads an issue a
   expect(await dated.doneAt("https://dispatch.example/issues/ACME-4")).toBe(T1);
 });
 
+test("datedFacts reads the answer to an unwrapped Dispatch ask", async () => {
+  const id = "0193aaaa-0000-7000-8000-000000000001";
+  const unused = () => {
+    throw new Error("unexpected call");
+  };
+  const dated = datedFacts(
+    unused,
+    async (path) =>
+      path === `/api/v2/asks/${id}`
+        ? { status: 200, body: { id, state: "answered", answer: { user: "ada", at: T1plus } } }
+        : { status: 404, body: {} },
+    unused
+  );
+  expect(await dated.answer(`dispatch://ACME-3/ask/${id}`)).toEqual({
+    user: "ada",
+    at: "2026-11-11T12:00:00Z",
+  });
+});
+
 test("datedFacts throws Unreadable for a read that fails, and answers null only for a source that answered with no date", async () => {
   const timedOut: RunCtx = async () => ({ code: null, stdout: "", stderr: "", timedOut: true });
   const failed: RunCtx = async () => ({
@@ -578,7 +597,11 @@ test("datedFacts throws Unreadable for a read that fails, and answers null only 
 
   await expect(datedFacts(failed, answering(503), none).answer(ASK)).rejects.toEqual(unreadable);
   expect(await datedFacts(failed, none, none).answer(ASK)).toBeNull();
-  const unanswered = answering(200, { ask: { id: "0193aaaa", state: "open", answer: null } });
+  const unanswered = answering(200, {
+    id: "0193aaaa-0000-7000-8000-000000000001",
+    state: "open",
+    answer: null,
+  });
   expect(await datedFacts(failed, unanswered, none).answer(ASK)).toBeNull();
 
   await expect(datedFacts(failed, none, answering(403)).doneAt(PR)).rejects.toEqual(unreadable);

@@ -20,6 +20,13 @@ const (
 	FanoutNewSessionNames = 5
 )
 
+// The version of a question and its answer, and the bounds of their parts.
+const (
+	FanoutQuestionVersion       = 1
+	FanoutTopicMaxBytes         = 4043
+	FanoutRefusalReasonMaxBytes = 256
+)
+
 // The longest key that fan-out's key functions make, and the longest subject of each of fan-out's
 // keys, its bucket's $KV. prefix included.
 const (
@@ -35,10 +42,10 @@ const (
 // The most bytes of an encoding of each of fan-out's stored values.
 const (
 	FanoutRowMaxBytes    = 6453
-	FanoutPlaceMaxBytes  = 740
+	FanoutPlaceMaxBytes  = 832
 	FanoutOwnerMaxBytes  = 526
-	FanoutBehindMaxBytes = 82746
-	FanoutSignMaxBytes   = 365
+	FanoutBehindMaxBytes = 82776
+	FanoutSignMaxBytes   = 363
 	FanoutLossMaxBytes   = 220
 )
 
@@ -92,6 +99,32 @@ const (
 
 // fanoutBehindWords is every word, in FanoutBehind's reason's order.
 var fanoutBehindWords = []string{FanoutBehindCopiesInLine, FanoutBehindMailboxRefuses, FanoutBehindMailWaited, FanoutBehindRightsNotReadable}
+
+const (
+	FanoutSeesAll    = "all"
+	FanoutSeesPublic = "public"
+	FanoutSeesListed = "listed"
+)
+
+// fanoutSeesWords is every word, in FanoutRequester's sees's order.
+var fanoutSeesWords = []string{FanoutSeesAll, FanoutSeesPublic, FanoutSeesListed}
+
+const (
+	FanoutRefusedBadRequest     = "bad_request"
+	FanoutRefusedAnswerTooLarge = "answer_too_large"
+)
+
+// fanoutRefusedWords is every word, in FanoutRefusal's code's order.
+var fanoutRefusedWords = []string{FanoutRefusedBadRequest, FanoutRefusedAnswerTooLarge}
+
+const (
+	FanoutIncompleteListUnresolved        = "list_unresolved"
+	FanoutIncompletePrivateListUnreadable = "private_list_unreadable"
+	FanoutIncompletePrivateListUnsynced   = "private_list_unsynced"
+)
+
+// fanoutIncompleteWords is every word, in FanoutAnswer's incomplete's order.
+var fanoutIncompleteWords = []string{FanoutIncompleteListUnresolved, FanoutIncompletePrivateListUnreadable, FanoutIncompletePrivateListUnsynced}
 
 // FanoutListEntry names one entry on a session's list subject, as a row keeps it.
 type FanoutListEntry struct {
@@ -475,6 +508,14 @@ type FanoutPlace struct {
 	LogSeq uint64
 	// That message's server stored time, in nanoseconds since 1970.
 	LogAt int64
+	// The checksum of what the slice read of the log above look_seq and up to log_seq, under log_id. A
+	// place without it holds neither look_seq nor look_at, and its next look starts at log_seq.
+	LookSum string
+	// The log number at which the slice's next look starts, under log_id.
+	LookSeq uint64
+	// The server stored time of the message at look_seq, in nanoseconds since 1970, and 0 where no
+	// message stands there.
+	LookAt int64
 	// Where the slice began under this bucket. The writer sets it at the slice's first place there,
 	// and changes it only where an owner could not read it, and then to number 0. A reader that finds
 	// it absent or malformed reads the place without it, as not known, and a write without it is
@@ -498,7 +539,7 @@ type FanoutPlace struct {
 }
 
 func readFanoutPlace(r *recordReader) *FanoutPlace {
-	r.keys([]string{"log_id", "log_seq", "mailbox_id", "mailbox_seq", "named_seq", "empty_at"}, "log_at", "began", "named_log_id", "named_at", "stopped")
+	r.keys([]string{"log_id", "log_seq", "mailbox_id", "mailbox_seq", "named_seq", "empty_at"}, "log_at", "look_sum", "look_seq", "look_at", "began", "named_log_id", "named_at", "stopped")
 	v := new(FanoutPlace)
 	v.LogID = r.storeID("log_id")
 	v.LogSeq = r.uintText("log_seq", 0)
@@ -510,6 +551,30 @@ func readFanoutPlace(r *recordReader) *FanoutPlace {
 			r.fail("%s is not held here", "log_at")
 		}
 		v.LogAt = r.timeText("log_at", 1)
+	}
+	if r.has("look_sum") {
+		v.LookSum = r.matching("look_sum", isChecksum, "a checksum")
+	}
+	if v.LookSum != "" {
+		r.required("look_seq")
+	}
+	if r.has("look_seq") {
+		if !(v.LookSum != "") {
+			r.fail("%s is not held here", "look_seq")
+		}
+		v.LookSeq = r.uintText("look_seq", 0)
+		if v.LookSeq > v.LogSeq {
+			r.fail("%s is above %s", "look_seq", "log_seq")
+		}
+	}
+	if v.LookSum != "" {
+		r.required("look_at")
+	}
+	if r.has("look_at") {
+		if !(v.LookSum != "") {
+			r.fail("%s is not held here", "look_at")
+		}
+		v.LookAt = r.timeText("look_at", 0)
 	}
 	v.Began = readKnown(r, "began", readFanoutBegan)
 	v.MailboxID = r.storeID("mailbox_id")
@@ -546,6 +611,15 @@ func writeFanoutPlace(v *FanoutPlace) []byte {
 	o.text("log_seq", strconv.FormatUint(v.LogSeq, 10))
 	if v.LogSeq > 0 || v.LogAt != 0 {
 		o.text("log_at", strconv.FormatInt(v.LogAt, 10))
+	}
+	if v.LookSum != "" {
+		o.text("look_sum", v.LookSum)
+	}
+	if v.LookSum != "" || v.LookSeq != 0 {
+		o.text("look_seq", strconv.FormatUint(v.LookSeq, 10))
+	}
+	if v.LookSum != "" || v.LookAt != 0 {
+		o.text("look_at", strconv.FormatInt(v.LookAt, 10))
 	}
 	if v.Began != nil {
 		o.raw("began", writeFanoutBegan(v.Began))
@@ -699,10 +773,13 @@ type FanoutBehind struct {
 	Reason string
 	// For a new session: the mail that waited for it at its first list.
 	NewSession *FanoutNewSession
+	// Only while the session is owed a gap that its mailbox refused or did not answer: the since of
+	// that gap, as the gap would store it, in milliseconds since 1970.
+	OwesSince uint64
 }
 
 func readFanoutBehind(r *recordReader) *FanoutBehind {
-	r.keys([]string{"log_id", "log_seq", "list", "list_log_seq", "list_log_id", "list_write_id", "list_count_from", "change", "reason"}, "log_at", "new_session")
+	r.keys([]string{"log_id", "log_seq", "list", "list_log_seq", "list_log_id", "list_write_id", "list_count_from", "change", "reason"}, "log_at", "new_session", "owes_since")
 	v := new(FanoutBehind)
 	v.LogID = r.storeID("log_id")
 	v.LogSeq = r.uintText("log_seq", 0)
@@ -721,6 +798,9 @@ func readFanoutBehind(r *recordReader) *FanoutBehind {
 	v.Reason = r.word("reason", fanoutBehindWords)
 	if r.has("new_session") {
 		v.NewSession = readFanoutNewSession(r.object("new_session", r.fields["new_session"]))
+	}
+	if r.has("owes_since") {
+		v.OwesSince = r.integerWithin("owes_since", 1, JSONSequenceMax)
 	}
 	return v
 }
@@ -742,6 +822,9 @@ func writeFanoutBehind(v *FanoutBehind) []byte {
 	if v.NewSession != nil {
 		o.raw("new_session", writeFanoutNewSession(v.NewSession))
 	}
+	if v.OwesSince != 0 {
+		o.number("owes_since", v.OwesSince)
+	}
 	return o.bytes()
 }
 
@@ -761,26 +844,37 @@ func (v FanoutBehind) Encode() ([]byte, error) {
 	return checked(writeFanoutBehind(&v), DecodeFanoutBehind)
 }
 
-// FanoutSign is the value of sign.<slice>: a loss sign that the slice noted.
+// FanoutSign is the value of sign.<slice>: a loss sign that the slice noted. Beside the number and
+// its stored time it holds a digest for a copy or a log message, a write id for a list entry, the
+// three values of the look for the slice's stored place, and nothing for a number of which the
+// owner knows only the stored time.
 type FanoutSign struct {
 	// The identity of the store that shows the sign.
 	Store string
 	// The identity of FanoutBucket.
 	Bucket string
-	// The number that the sign names: a copy's or log message's number, or a list entry's own number
-	// in the log.
+	// The number that the sign names: a copy's or a log message's number, a list entry's own number in
+	// the log, or the log number of the slice's stored place.
 	Seq uint64
-	// For a copy or log sign: the digest of the message noted at that number.
+	// Only where the sign names a copy or a log message: the digest of the message noted at that
+	// number.
 	PublicationDigest string
-	// For a row-entry sign, which names no digest: the entry's Envoy-List-Write id.
+	// Only where the sign names a list entry that a row keeps: the entry's Envoy-List-Write id.
 	WriteID string
-	// The server stored time of the noted message, or of the list entry as its row keeps it, in
-	// nanoseconds since 1970.
-	StoredAt int64
+	// The server stored time that the owner noted for seq, in milliseconds since 1970.
+	StoredAt uint64
+	// Only where the sign names the slice's stored place: that place's look_sum, the checksum of what
+	// the slice read of the log above look_seq and up to seq.
+	LookSum string
+	// That place's look_seq, the log number at which the slice's next look starts.
+	LookSeq uint64
+	// That place's look_at, the server stored time of the message at look_seq, in milliseconds since
+	// 1970, and 0 where no message stands there.
+	LookAt uint64
 }
 
 func readFanoutSign(r *recordReader) *FanoutSign {
-	r.keys([]string{"store", "bucket", "seq", "stored_at"}, "publication_digest", "write_id")
+	r.keys([]string{"store", "bucket", "seq", "stored_at"}, "publication_digest", "write_id", "look_sum", "look_seq", "look_at")
 	v := new(FanoutSign)
 	v.Store = r.storeID("store")
 	v.Bucket = r.storeID("bucket")
@@ -788,16 +882,40 @@ func readFanoutSign(r *recordReader) *FanoutSign {
 	if r.has("publication_digest") {
 		v.PublicationDigest = r.digest("publication_digest")
 	}
-	if v.PublicationDigest == "" {
-		r.required("write_id")
-	}
 	if r.has("write_id") {
 		if !(v.PublicationDigest == "") {
 			r.fail("%s is not held here", "write_id")
 		}
 		v.WriteID = r.matching("write_id", isRandomID, "a random id")
 	}
-	v.StoredAt = r.timeText("stored_at", 1)
+	v.StoredAt = r.uintText("stored_at", 1)
+	if r.has("look_sum") {
+		if !(v.PublicationDigest == "" && v.WriteID == "") {
+			r.fail("%s is not held here", "look_sum")
+		}
+		v.LookSum = r.matching("look_sum", isChecksum, "a checksum")
+	}
+	if v.LookSum != "" {
+		r.required("look_seq")
+	}
+	if r.has("look_seq") {
+		if !(v.LookSum != "") {
+			r.fail("%s is not held here", "look_seq")
+		}
+		v.LookSeq = r.uintText("look_seq", 0)
+		if v.LookSeq > v.Seq {
+			r.fail("%s is above %s", "look_seq", "seq")
+		}
+	}
+	if v.LookSum != "" {
+		r.required("look_at")
+	}
+	if r.has("look_at") {
+		if !(v.LookSum != "") {
+			r.fail("%s is not held here", "look_at")
+		}
+		v.LookAt = r.uintText("look_at", 0)
+	}
 	return v
 }
 
@@ -809,10 +927,19 @@ func writeFanoutSign(v *FanoutSign) []byte {
 	if v.PublicationDigest != "" {
 		o.text("publication_digest", v.PublicationDigest)
 	}
-	if v.PublicationDigest == "" || v.WriteID != "" {
+	if v.WriteID != "" {
 		o.text("write_id", v.WriteID)
 	}
-	o.text("stored_at", strconv.FormatInt(v.StoredAt, 10))
+	o.text("stored_at", strconv.FormatUint(v.StoredAt, 10))
+	if v.LookSum != "" {
+		o.text("look_sum", v.LookSum)
+	}
+	if v.LookSum != "" || v.LookSeq != 0 {
+		o.text("look_seq", strconv.FormatUint(v.LookSeq, 10))
+	}
+	if v.LookSum != "" || v.LookAt != 0 {
+		o.text("look_at", strconv.FormatUint(v.LookAt, 10))
+	}
 	return o.bytes()
 }
 
@@ -833,10 +960,13 @@ func (v FanoutSign) Encode() ([]byte, error) {
 type FanoutLoss struct {
 	// The store's loss value now.
 	Value string
-	// The loss value before it, empty at the first draw.
+	// The loss value before it, empty at the first draw and where a rebuild of the key finds no copy
+	// that carries an older stream's value, or proves the present value where the log lost messages
+	// between the two.
 	Before string
-	// The store's last number up to which nothing was lost under before, 0 at the first draw and after
-	// a rebuild that lost it.
+	// The store's last number up to which nothing was lost. It is 0 at the first draw and after a
+	// rebuild that cannot prove one. A rebuild of the log's key proves the highest number that a place
+	// names where the same message still stands there, also while before is empty.
 	Through uint64
 	// The server stored time of the store's entry at through, or, where that entry no longer stands,
 	// of the nearest lower entry that does, in milliseconds since 1970. Where no entry stands at or
@@ -856,9 +986,6 @@ func readFanoutLoss(r *recordReader) *FanoutLoss {
 	v.Value = r.matching("value", isRandomID, "a random id")
 	v.Before = r.matching("before", isPriorID, "a random id or empty")
 	v.Through = r.uintText("through", 0)
-	if v.Before == "" && v.Through != 0 {
-		r.fail("%s is not 0 while %s is empty", "through", "before")
-	}
 	v.At = r.uintText("at", 1)
 	v.StreamID = r.streamIdentity("stream_id")
 	return v
@@ -885,4 +1012,249 @@ func DecodeFanoutLoss(raw []byte) (FanoutLoss, error) {
 // Encode writes v in the one text that DecodeFanoutLoss reads back to it, and refuses what it refuses.
 func (v FanoutLoss) Encode() ([]byte, error) {
 	return checked(writeFanoutLoss(&v), DecodeFanoutLoss)
+}
+
+// FanoutRequester is for whom a question is asked. The grant lets only Dispatch ask, so fan-out
+// takes the asker's word for it.
+type FanoutRequester struct {
+	// What the requester may see. all is every project, for an asker that judges for its own callers.
+	// public is each project that is not private, and the private ones that projects names. listed is
+	// what projects names alone, a restricted member's rights.
+	Sees string
+	// The projects that the requester may see by name, absent where there are none.
+	Projects []string
+}
+
+func readFanoutRequester(r *recordReader) *FanoutRequester {
+	r.keys([]string{"sees"}, "projects")
+	v := new(FanoutRequester)
+	v.Sees = r.word("sees", fanoutSeesWords)
+	if r.has("projects") {
+		v.Projects = readMany(r, "projects", func(r *recordReader) string {
+			return r.matching("projects", projectKeyPattern.MatchString, "a project key")
+		})
+		if len(v.Projects) == 0 {
+			r.fail("%s is empty", "projects")
+		}
+	}
+	return v
+}
+
+func writeFanoutRequester(v *FanoutRequester) []byte {
+	o := newMarkObject()
+	o.text("sees", v.Sees)
+	if len(v.Projects) != 0 {
+		o.raw("projects", markList(v.Projects, func(item string) []byte { return appendJSONString(nil, item) }))
+	}
+	return o.bytes()
+}
+
+// FanoutQuestion asks who follows a topic. Dispatch publishes it on natsgrant.FanoutAsk with a
+// reply subject of its own. A member that a build does not know is refused, so that nobody takes a
+// wider answer for the one asked for.
+type FanoutQuestion struct {
+	// The version of this form.
+	V uint64
+	// For whom the question is asked.
+	Requester FanoutRequester
+	// The topic that the question is about: a subject without a wildcard, as a message is stored on.
+	Topic string
+}
+
+func readFanoutQuestion(r *recordReader) *FanoutQuestion {
+	r.keys([]string{"v", "requester", "topic"})
+	v := new(FanoutQuestion)
+	v.V = r.integerWithin("v", 1, 1)
+	v.Requester = *readFanoutRequester(r.object("requester", r.fields["requester"]))
+	v.Topic = r.matching("topic", validOriginSubject, "a subject")
+	return v
+}
+
+func writeFanoutQuestion(v *FanoutQuestion) []byte {
+	o := newMarkObject()
+	o.number("v", v.V)
+	o.raw("requester", writeFanoutRequester(&v.Requester))
+	o.text("topic", v.Topic)
+	return o.bytes()
+}
+
+// DecodeFanoutQuestion reads a FanoutQuestion and refuses what its form does not hold.
+func DecodeFanoutQuestion(raw []byte) (FanoutQuestion, error) {
+	r := readRecord("FanoutQuestion", raw, 0)
+	r.refuseRepeatedMember(raw)
+	v := readFanoutQuestion(r)
+	return *v, r.failed()
+}
+
+// Encode writes v in the one text that DecodeFanoutQuestion reads back to it, and refuses what it refuses.
+func (v FanoutQuestion) Encode() ([]byte, error) {
+	return checked(writeFanoutQuestion(&v), DecodeFanoutQuestion)
+}
+
+// FanoutFollower is a session whose list in force follows the topic of a question.
+type FanoutFollower struct {
+	// The session's id.
+	Session string
+	// The topics of the session's list that match the asked one, as the list writes them and in its
+	// order.
+	Topics []string
+}
+
+func readFanoutFollower(r *recordReader) *FanoutFollower {
+	r.keys([]string{"session", "topics"})
+	v := new(FanoutFollower)
+	v.Session = r.session("session")
+	v.Topics = readMany(r, "topics", func(r *recordReader) string { return r.text("topics", 4043, true) })
+	if len(v.Topics) == 0 {
+		r.fail("%s is empty", "topics")
+	}
+	return v
+}
+
+func writeFanoutFollower(v *FanoutFollower) []byte {
+	o := newMarkObject()
+	o.text("session", v.Session)
+	o.raw("topics", markList(v.Topics, func(item string) []byte { return appendJSONString(nil, item) }))
+	return o.bytes()
+}
+
+// FanoutRefusal is why a question, or one slice's part of it, has no answer.
+type FanoutRefusal struct {
+	// bad_request for a question that this build does not read, and answer_too_large for a slice's
+	// answer above the server's limit for a message.
+	Code string
+	// For a log line. It holds no value of the question.
+	Reason string
+}
+
+func readFanoutRefusal(r *recordReader) *FanoutRefusal {
+	r.keys([]string{"code", "reason"})
+	v := new(FanoutRefusal)
+	v.Code = r.word("code", fanoutRefusedWords)
+	v.Reason = r.text("reason", 256, true)
+	return v
+}
+
+func writeFanoutRefusal(v *FanoutRefusal) []byte {
+	o := newMarkObject()
+	o.text("code", v.Code)
+	o.text("reason", v.Reason)
+	return o.bytes()
+}
+
+// FanoutAnswer is one slice's answer to a FanoutQuestion, for its own sessions at one place of the
+// log. An asker gets one from each slice that has an owner, and its result is whole only where
+// every slice gave one without incomplete.
+type FanoutAnswer struct {
+	// The version of this form.
+	V uint64
+	// Why there is no answer. The fields below stand only without it.
+	Refusal *FanoutRefusal
+	// The slice that answers.
+	Slice uint64
+	// The log identity of log_seq.
+	LogID string
+	// The log number at which the answer stands.
+	LogSeq uint64
+	// The slice's sessions whose list in force follows the topic, in no order. A session that the
+	// requester may not see is left out without a word, and the answer is no less whole for it.
+	Followers []FanoutFollower
+	// Why followers can be missing, naming no session and no count. list_unresolved is a session whose
+	// list the slice cannot read or has yet to find. The others are why the list of private projects
+	// does not count, where only that list could show who is a follower.
+	Incomplete []string
+}
+
+func readFanoutAnswer(r *recordReader) *FanoutAnswer {
+	r.keys([]string{"v"}, "refusal", "slice", "log_id", "log_seq", "followers", "incomplete")
+	v := new(FanoutAnswer)
+	v.V = r.integerWithin("v", 1, 1)
+	if r.has("refusal") {
+		v.Refusal = readFanoutRefusal(r.object("refusal", r.fields["refusal"]))
+	}
+	if v.Refusal == nil {
+		r.required("slice")
+	}
+	if r.has("slice") {
+		if !(v.Refusal == nil) {
+			r.fail("%s is not held here", "slice")
+		}
+		v.Slice = r.integerWithin("slice", 0, 7)
+	}
+	if v.Refusal == nil {
+		r.required("log_id")
+	}
+	if r.has("log_id") {
+		if !(v.Refusal == nil) {
+			r.fail("%s is not held here", "log_id")
+		}
+		v.LogID = r.storeID("log_id")
+	}
+	if v.Refusal == nil {
+		r.required("log_seq")
+	}
+	if r.has("log_seq") {
+		if !(v.Refusal == nil) {
+			r.fail("%s is not held here", "log_seq")
+		}
+		v.LogSeq = r.integerWithin("log_seq", 0, JSONSequenceMax)
+	}
+	if v.Refusal == nil {
+		r.required("followers")
+	}
+	if r.has("followers") {
+		if !(v.Refusal == nil) {
+			r.fail("%s is not held here", "followers")
+		}
+		v.Followers = readMany(r, "followers", func(r *recordReader) FanoutFollower {
+			return *readFanoutFollower(r.object("followers", r.fields["followers"]))
+		})
+	}
+	if r.has("incomplete") {
+		if !(v.Refusal == nil) {
+			r.fail("%s is not held here", "incomplete")
+		}
+		v.Incomplete = readMany(r, "incomplete", func(r *recordReader) string { return r.word("incomplete", fanoutIncompleteWords) })
+		if len(v.Incomplete) == 0 {
+			r.fail("%s is empty", "incomplete")
+		}
+	}
+	return v
+}
+
+func writeFanoutAnswer(v *FanoutAnswer) []byte {
+	o := newMarkObject()
+	o.number("v", v.V)
+	if v.Refusal != nil {
+		o.raw("refusal", writeFanoutRefusal(v.Refusal))
+	}
+	if v.Refusal == nil || v.Slice != 0 {
+		o.number("slice", v.Slice)
+	}
+	if v.Refusal == nil || v.LogID != "" {
+		o.text("log_id", v.LogID)
+	}
+	if v.Refusal == nil || v.LogSeq != 0 {
+		o.number("log_seq", v.LogSeq)
+	}
+	if v.Refusal == nil || len(v.Followers) != 0 {
+		o.raw("followers", markList(v.Followers, func(item FanoutFollower) []byte { return writeFanoutFollower(&item) }))
+	}
+	if len(v.Incomplete) != 0 {
+		o.raw("incomplete", markList(v.Incomplete, func(item string) []byte { return appendJSONString(nil, item) }))
+	}
+	return o.bytes()
+}
+
+// DecodeFanoutAnswer reads a FanoutAnswer and refuses what its form does not hold.
+func DecodeFanoutAnswer(raw []byte) (FanoutAnswer, error) {
+	r := readRecord("FanoutAnswer", raw, 0)
+	r.refuseRepeatedMember(raw)
+	v := readFanoutAnswer(r)
+	return *v, r.failed()
+}
+
+// Encode writes v in the one text that DecodeFanoutAnswer reads back to it, and refuses what it refuses.
+func (v FanoutAnswer) Encode() ([]byte, error) {
+	return checked(writeFanoutAnswer(&v), DecodeFanoutAnswer)
 }

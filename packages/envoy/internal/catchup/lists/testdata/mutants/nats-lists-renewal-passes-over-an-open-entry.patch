@@ -3,12 +3,12 @@
 # must fail: TestARenewalFinishesAnEntryThatIsBeingWritten
 --- a/packages/envoy/internal/catchup/lists/renew.go
 +++ b/packages/envoy/internal/catchup/lists/renew.go
-@@ -59,7 +59,7 @@
+@@ -90,7 +90,7 @@
+ 	if due.old == HandoverOld {
+ 		k.settings.Found(HandoverOld, session)
  	}
- 	c := &call{store: store}
- 	due, written := mailrules.RenewList(facts), at.Value.StoredAt
--	if due || held.Writing != nil {
-+	if due {
- 		state, err := k.settle(ctx, session, c)
- 		if err != nil {
- 			k.countOld(ctx, c, session, facts, err)
+-	if held.Writing == nil && !due.write {
++	if !due.write {
+ 		return "", unjudged
+ 	}
+ 	state, err := k.settle(ctx, session, c)

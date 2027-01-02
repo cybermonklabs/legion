@@ -5,11 +5,9 @@ package main
 import (
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,38 +22,14 @@ func (r *workerAloneRig) seedKeywordFill() {
 	writeKeywordFillComments(r.t, r.db, 2)
 }
 
-func (r *workerAloneRig) seedLegacyReview() {
-	r.t.Helper()
-	tx, err := r.db.Pool.Begin(r.ctx)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(r.ctx) }()
-	if _, err := tx.Exec(r.ctx, `
-		with document as (
-			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-			values ('ACME-1', 'ACME', 'legacy-review', 'legacy-review.md', 'doc', false, `+workerAloneActor+`)
-			returning id
-		)
-		insert into artifact_versions (artifact_id, number, markdown) select id, 1, 'The reviewed document.' from document`); err != nil {
-		r.t.Fatalf("seed the reviewed document: %v", err)
-	}
-	if _, err := tx.Exec(r.ctx, `alter table artifact_reviews disable trigger artifact_reviews_content_sha256_insert`); err != nil {
-		r.t.Fatal(err)
-	}
-	if _, err := tx.Exec(r.ctx, `
-		insert into artifact_reviews (artifact_id, version, state, actor)
-		select id, 1, 'approved', `+workerAloneActor+` from artifacts where slug = 'legacy-review'`); err != nil {
-		r.t.Fatalf("seed the legacy review: %v", err)
-	}
-	if _, err := tx.Exec(r.ctx, `
-		set constraints all immediate;
-		alter table artifact_reviews enable trigger artifact_reviews_content_sha256_insert`); err != nil {
-		r.t.Fatal(err)
-	}
-	if err := tx.Commit(r.ctx); err != nil {
-		r.t.Fatal(err)
-	}
+func (r *workerAloneRig) seedPlainRefreshToken() {
+	r.exec(`insert into people (email, refresh_token, confirmed_at) values ('plain-token@example.com', 'plain', now())`)
+}
+
+// checkTokenRepair: a worker with no sign-in pool cannot revoke the token, so the repair ends with its one failure.
+func (r *workerAloneRig) checkTokenRepair() {
+	ended := logLine("dispatch: retired the refresh tokens stored in plain text", "retired", "0", "failed", "1")
+	r.waitFor("the token repair to end", func() bool { return r.p.loggedLine(ended) })
 }
 
 func (r *workerAloneRig) checkTableSizes() {
@@ -89,8 +63,17 @@ func (r *workerAloneRig) seedSearchSegments() {
 	r.exec(`alter index search_items_bm25_message reset (compaction)`)
 }
 
+func (r *workerAloneRig) seedSearchNotes() {
+	r.exec(`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+		select 'message', 'noted-' || n, now(), 'message', 'noted-' || n, 'a note', to_tsvector('english', 'a note') from generate_series(1, $1::int) n`,
+		store.SearchItemsUnwrittenKept)
+	if !r.sqlBool(fmt.Sprintf(`select count(*) = %d from search_items_unwritten where id like 'noted-%%'`, store.SearchItemsUnwrittenKept)) {
+		r.t.Fatal("the saves left another number of notes than rows")
+	}
+}
+
 func (r *workerAloneRig) seedOwedIndex() {
-	r.exec(`drop index issue_task_progress_rules_rule`)
+	r.exec(`drop index graph_tuples_person_nodes_in`)
 }
 
 func (r *workerAloneRig) seedKeyFill() {
@@ -205,6 +188,28 @@ func (r *workerAloneRig) seedVersionPass() {
 	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'The newest version.', '[]')`, id)
 }
 
+func (r *workerAloneRig) seedGraphCopy() {
+	r.t.Helper()
+	if err := pgx.BeginFunc(r.ctx, r.db.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(r.ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(r.ctx, `
+			insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('priority', 'of-before-the-copy', 'priority', 'project', 'live', '{"title": "Of before the copy"}', now(), `+workerAloneActor+`, 0)`)
+		return err
+	}); err != nil {
+		r.t.Fatalf("seed a priority from before the copy: %v", err)
+	}
+}
+
+func (r *workerAloneRig) seedVersionWords() {
+	id := r.seedDocument("version-words", "A text that waits for its words.")
+	for _, table := range []string{"artifact_versions", "document_search"} {
+		r.exec(`update `+table+` set search = null where artifact_id = $1`, id)
+	}
+}
+
 func (r *workerAloneRig) seedEditNotice() {
 	r.editNotice = r.seedDocument("notice", "Before the human edit.")
 	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors)
@@ -228,52 +233,6 @@ func (r *workerAloneRig) seedBlockIndex() {
 func (r *workerAloneRig) checkBlockIndex() {
 	r.waitSQL(`select exists (select from document_block_versions
 		where artifact_id = $1 and version = 1 and store_owed_at is null)`, r.blockIndex)
-}
-
-func (r *workerAloneRig) seedDecisionStep() {
-	const spec = "# Spec\n\nThe corpus is written once.\n"
-	const block = ":::ask{#q-alone urgency=\"med\" multiple=\"false\"}\nWhich build writes the corpus?\n:::\n"
-	const decisions = "# Decisions\n\n## Files stay out of the corpus\n\nWe write no file beside the database.\n"
-	var issue textversionstest.WrittenIssue
-	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
-		issue = textversionstest.InsertIssue(r.t, tx, 8, "Decisions to convert", spec+"\n"+block, spec)
-	})
-	var document string
-	r.scan(`insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by)
-		values ('ACME-8', 'ACME', 'decisions-md', 'decisions.md', 'doc', 'decisions', `+workerAloneActor+`)
-		returning id::text`, nil, &document)
-	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, $2, '[]')`, document, decisions)
-	r.seedUpdates(issue.Artifact, spec)
-	r.seedUpdates(document, decisions)
-	r.exec(`delete from doc_settlements_pending where artifact_id in ($1, $2)`, issue.Artifact, document)
-	var ask string
-	r.scan(`insert into asks (issue_key, author, question, block_id, block_artifact_id, created_at)
-		values ('ACME-8', `+workerAloneActor+`, 'Which build writes the corpus?', 'q-alone', $1, '2026-11-01T00:00:00Z')
-		returning id::text`, []any{issue.Artifact}, &ask)
-	textversionstest.Commit(r.t, r.db, func(tx pgx.Tx) {
-		at, words := time.Date(2026, 11, 1, 1, 0, 0, 0, time.UTC), "The base release."
-		answered := asks.Answered(model.AskAnswer{User: "alice", Selected: []string{}, Text: &words, At: at})
-		answered.Who, answered.At = model.Actor{Kind: "user", ID: "alice"}, at
-		if _, err := asks.SettleAtOnce(r.ctx, tx, ask, answered); err != nil {
-			r.t.Fatalf("answer the ask that the step restores: %v", err)
-		}
-	})
-	if !r.sqlBool(`select exists (select from graph_tuples where from_kind = 'ask' and from_id = $1
-		and kind = 'answer_state' and to_id = 'answered' and asserted)`, ask) {
-		r.t.Fatal("the node of the ask that the step restores holds no answer")
-	}
-}
-
-func (r *workerAloneRig) checkDecisionStep() {
-	r.waitSQL(`select exists (select from artifacts a join artifact_retirements r on r.artifact_id = a.id
-			where a.issue_key = 'ACME-8' and a.slug = 'decisions-md')
-		and exists (select from artifacts a join graph_tuples t on starts_with(t.from_id, a.ref_key || '#')
-			where a.issue_key = 'ACME-8' and a.slug = 'decisions-md'
-				and t.from_kind = 'block' and t.kind = 'moved_to' and t.asserted)
-		and exists (select from artifacts spec join document_blocks d on d.artifact_id = spec.id
-			where spec.issue_key = 'ACME-8' and spec.is_primary and d.type = 'decision')`)
-	r.waitSQL(`select exists (select from artifacts spec join document_blocks d on d.artifact_id = spec.id
-		where spec.issue_key = 'ACME-8' and spec.is_primary and d.type = 'ask' and d.block_id = 'q-alone')`)
 }
 
 func (r *workerAloneRig) seedRefsForms() {
@@ -374,6 +333,8 @@ func (r *workerAloneRig) seedRegistry() {
 			insert into server_processes (instance, commit, heartbeat_at, signing_keys, owner_lock_protocol)
 			values (gen_random_uuid(), 'worker-alone-stale', now() - interval '11 minutes', '{stale}', $1)
 			returning instance
+		), recording as (
+			insert into server_process_session_recording (instance, session_recording) select instance, 1 from stale
 		)
 		insert into server_process_search_upkeep (instance) select instance from stale`, store.OwnerLockProtocol)
 }
@@ -385,30 +346,6 @@ func (r *workerAloneRig) checkRegistry() {
 	})
 }
 
-func (r *workerAloneRig) seedCoverage() {
-	r.activation = takeUpkeepLaneHold(r.t, r.db)
-	for _, stmt := range []string{
-		`delete from search_coverage_counts`,
-		`select embeddings_enqueue_window('document_block', 'document_block/alone#b1', 'A window for the coverage census.', array['b1'])`,
-		`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
-			values ('ACME', 'acme/coverage', 'main', false, 1, ` + workerAloneActor + `)`,
-		`insert into architecture_snapshots (project_key, commit, files) values ('ACME', 'deadbeef', '{}')`,
-		`insert into components (project_key, id, title, prose, snapshot_id, source_id)
-			select 'ACME', 'coverage', 'Coverage', 'The coverage component prose.', snapshot.id, source.id
-			from architecture_snapshots snapshot, architecture_sources source
-			where snapshot.project_key = 'ACME' and source.repo = 'acme/coverage'`,
-	} {
-		r.exec(stmt)
-	}
-}
-
-func (r *workerAloneRig) awaitCoverageRecount() {
-	r.waitFor(coverageRecountedLine.String(), func() bool { return r.p.loggedLine(coverageRecountedLine) })
-	if err := r.activation.Release(r.ctx); err != nil {
-		r.t.Fatalf("let the search upkeep activate: %v", err)
-	}
-}
-
 func (r *workerAloneRig) checkCoverageReport() {
 	r.waitFor("the worker's whole search coverage report", func() bool {
 		return r.p.loggedLine(logLine("dispatch embedqueue: search coverage of a kind", "kind", "document_block")) &&
@@ -416,9 +353,23 @@ func (r *workerAloneRig) checkCoverageReport() {
 	})
 }
 
+func (r *workerAloneRig) checkSearchIndexReport() {
+	r.waitFor("the worker's whole report of the search indexes' segments", func() bool {
+		return r.p.loggedLine(logLine("dispatch: segments of a search index", "index", "search_items_bm25_message")) &&
+			r.p.loggedLine(logLine("dispatch: segments of the search indexes reported"))
+	})
+}
+
 func (r *workerAloneRig) seedDisplayTrees() {
 	doc := r.seedDocument("display-tree", "Display tree document.")
 	for _, stmt := range []string{
+		`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
+			values ('ACME', 'acme/display-tree', 'main', false, 1, ` + workerAloneActor + `)`,
+		`insert into architecture_snapshots (project_key, commit, files) values ('ACME', 'deadbeef', '{}')`,
+		`insert into components (project_key, id, title, prose, snapshot_id, source_id)
+			select 'ACME', 'display-tree', 'Display tree', 'Display tree component prose.', snapshot.id, source.id
+			from architecture_snapshots snapshot, architecture_sources source
+			where snapshot.project_key = 'ACME' and source.repo = 'acme/display-tree'`,
 		`insert into messages (issue_key, author, body) values ('ACME-1', ` + workerAloneActor + `, 'Display tree message.')`,
 		`insert into broadcasts (author, body, delivery) values (` + workerAloneActor + `, 'Display tree broadcast.', 'all')`,
 		`insert into asks (issue_key, author, question, options, state, answer) values ('ACME-1', ` + workerAloneActor + `,
@@ -450,18 +401,18 @@ func (r *workerAloneRig) checkDisplayTrees() {
 		{pmdoc.DisplayLatest, []string{
 			"Display tree question?", "Display tree option", "Display tree option detail.", "Display tree answer.",
 			"Display tree withdrawn question?", "Display tree resolution.",
-			"Display tree review.", "Display tree result.", "The coverage component prose.",
+			"Display tree review.", "Display tree result.", "Display tree component prose.",
 		}},
 	} {
 		for _, text := range group.texts {
-			sum := pmdoc.TextSum(text)
+			sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(text))
 			if !r.sqlBool(`select exists (select from text_trees where sum = $1 and mode = $2 and version = $3)`,
 				sum[:], int(group.mode), pmdoc.DisplayTreeVersion) {
 				r.t.Errorf("no display tree for %q in mode %d", text, group.mode)
 			}
 		}
 	}
-	document := pmdoc.TextSum("Display tree document.")
+	document := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum("Display tree document."))
 	if r.sqlBool(`select exists (select from text_trees where sum = $1 and version = $2)`, document[:], pmdoc.DisplayTreeVersion) {
 		r.t.Error("the fill stored a display tree of a document version")
 	}

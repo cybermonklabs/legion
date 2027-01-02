@@ -59,7 +59,7 @@ func TestARefusedReportIsNotToldWhileTheFilesOfItsCorrectedOneGo(t *testing.T) {
 	if err := errors.Join(kept.NewRun("g1"), kept.SetConversation(journal.Conversation{ID: "ses-1", Directory: saved}), kept.Owe(refusalMessage(refused), "")); err != nil {
 		t.Fatal(err)
 	}
-	turn, err := kept.BeginTurn(journal.KindWork, "m1", "", "")
+	turn, err := kept.BeginTurn(journal.KindWork, "m1", "", 0, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestARefusedReportIsNotToldWhileTheFilesOfItsCorrectedOneGo(t *testing.T) {
 			r.mu.Unlock()
 		}
 	}})
-	if request, found := r.untold(); found {
+	if request, found, _ := r.untold(); found {
 		t.Errorf("the agent gets a turn about the refusal of %q, and the corrected report counts", request.key)
 	}
 

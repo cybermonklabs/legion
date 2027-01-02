@@ -1,7 +1,6 @@
 """Exercise quality_candidates.py against a stand-in Dispatch and dispatch CLI."""
 
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -12,7 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from dispatch_read import ReadOnlyDispatch, SEARCH_USER_AGENT
 from quality_dispatch import SetArtifacts
-from quality_judge_test import STAND_IN
+from quality_judge_test import stand_in_environment
 from quality_set import ClassRule, SetRefused, classify, read_set
 from quality_set_test import CLASS_RULE, ISSUE, agent, data, header, held_out, person
 from stand_in_dispatch import QuietHandler, directory_routes, records_page, refusal, serve, serving
@@ -55,9 +54,6 @@ class CandidatesTest(unittest.TestCase):
         self.search_pages = []
         self.invalid_requests = []
         self.answered = lambda page: page
-        executable = self.directory / "dispatch"
-        executable.write_text(f"#!{sys.executable}\n{STAND_IN}", encoding="utf-8")
-        executable.chmod(0o700)
         self.put("set-v1.jsonl.gz", data(agent(), person()))
         self.records = [
             _record(
@@ -145,10 +141,7 @@ class CandidatesTest(unittest.TestCase):
 
         server = serving(self, ThreadingHTTPServer(("127.0.0.1", 0), Handler))
         self.url = f"http://127.0.0.1:{server.server_port}"
-        self.env = {**os.environ, "DISPATCH_URL": self.url, "DISPATCH_TOKEN_FILE": "",
-                    "DISPATCH_TOKEN": "stand-in-dispatch", "DISPATCH_BIN": str(executable),
-                    "ARTIFACTS": str(self.directory), "TMPDIR": str(self.directory),
-                    "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+        self.env = stand_in_environment(self.directory, self.url)
 
     def put(self, name, contents):
         (self.directory / f"{ISSUE}.1.{name}").write_bytes(contents)

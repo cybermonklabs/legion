@@ -71,7 +71,7 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 		stream.waitForAnswer(t)
 		reads = append(reads, stream)
 	}
-	step := startLaneMigrate(t, binary, b.databaseURL(t), lanePage(t), migrateTestRetryBudgetSetting+"=6s")
+	step := startLaneMigrate(t, binary, b.databaseURL(t), lanePage(t), map[string]string{migrateTestRetryBudgetSetting: "6s"})
 	testwait.Eventually(t, "the planted migration waiting for ACCESS EXCLUSIVE on projects", func() bool {
 		select {
 		case <-step.Exited:

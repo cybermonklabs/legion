@@ -299,10 +299,22 @@ interface OpenRead {
   waiting: Record<string, unknown>[];
 }
 
+interface AskPage {
+  items: unknown[];
+  total: number;
+  limit: number;
+  offset: number;
+  count: number;
+  waiting_on_human: number;
+  waiting_on_agent: number;
+  as_of: string;
+}
+
 export interface RunOver {
   events?: EventRow[];
   commits?: CommitRow[];
   asks?: unknown[];
+  askPage?: (page: AskPage) => { status: number; body: unknown };
   open?: OpenRead;
   /** The entries of the records project's day documents, or those documents. */
   records?: readonly GraphEntry[] | DispatchDocuments;
@@ -438,6 +450,7 @@ export function auditHarness({ repository = true }: { repository?: boolean } = {
     const output: string[] = [];
     const events = over.events ?? EVENTS;
     const commits = over.commits ?? COMMITS;
+    const asks = over.asks ?? [OWN_ASK];
     const docs =
       over.records instanceof DispatchDocuments ? over.records : recordsOf(over.records ?? []);
     const ok = (stdout: string): CtxResult => ({ code: 0, stdout, stderr: "", timedOut: false });
@@ -458,11 +471,32 @@ export function auditHarness({ repository = true }: { repository?: boolean } = {
           const limit = Number(url.searchParams.get("limit"));
           return { status: 200, body: events.filter((e) => e.id > after).slice(0, limit) };
         }
-        if (url.pathname === "/api/v1/asks/open") {
-          return {
-            status: 200,
-            body: { as_of: url.searchParams.get("as_of"), asks: over.asks ?? [OWN_ASK] },
+        const query = url.searchParams;
+        const asOf = query.get("as_of");
+        const offset = query.get("offset");
+        if (
+          url.pathname === "/api/v2/asks" &&
+          query.get("project") === "REC" &&
+          query.get("state") === "open" &&
+          query.get("sort") === "created_at" &&
+          query.get("limit") === "200" &&
+          offset !== null &&
+          /^(0|[1-9]\d*)$/.test(offset) &&
+          asOf !== null &&
+          Number.isFinite(Date.parse(asOf))
+        ) {
+          const start = Number(offset);
+          const page: AskPage = {
+            items: asks.slice(start, start + 200),
+            total: asks.length,
+            limit: 200,
+            offset: start,
+            count: asks.length,
+            waiting_on_human: asks.length,
+            waiting_on_agent: 0,
+            as_of: asOf.replace(/\.000Z$/, "Z"),
           };
+          return over.askPage?.(page) ?? { status: 200, body: page };
         }
         return { status: 404, body: { error: "NOT_FOUND: not found" } };
       },

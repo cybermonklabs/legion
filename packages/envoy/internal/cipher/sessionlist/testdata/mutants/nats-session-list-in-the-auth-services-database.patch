@@ -3,15 +3,15 @@
 # must fail: TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames
 --- a/packages/envoy/cmd/cipherd/main.go
 +++ b/packages/envoy/cmd/cipherd/main.go
-@@ -460,6 +460,11 @@
- 	introspectionNow, err := introspectionClock(cfg)
+@@ -462,6 +462,11 @@
  	fatal(err)
  	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
+ 	paths.store.PoolReadsByKey = pathPool != login.Pool
 +	_, err = st.Pool.Exec(ctx, `create table if not exists public.session_lists (session text primary key, id text not null, access text not null,
 +		projects text[] not null, identity text not null, ends_at timestamptz not null, stamp uuid not null default gen_random_uuid());
 +		create table if not exists public.session_list_looks (session text primary key, stamp uuid, finished_at timestamptz)`)
 +	fatal(err)
-+	paths.lists.Pool, paths.lists.Schema = st.Pool, "public"
++	paths.lists.Pool, paths.lists.Schema, paths.lists.Writes = st.Pool, "public", nil
  	paths.log()
+ 	watchPathPool(registry, pathPool, login.Pool)
  	provider, err := oauth.New(oauth.Config{
- 		DeviceLifetime:  machineLoginPendingTTL,

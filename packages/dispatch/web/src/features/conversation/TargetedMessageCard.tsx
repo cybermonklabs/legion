@@ -1,15 +1,13 @@
+import type { Actor, MessageDeliveryMode } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useId } from "react";
-
-import type { Actor, MessageDeliveryMode } from "../../api/types";
 import { armHeldClick, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
 import { secondaryButtonBorder, textMutedOnSurface } from "../../theme/shell-classes";
-import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
+import { type AgentPart, AgentParts, Avatar, useAgentText } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 import type { DwellRef } from "../shell/useDwell";
-import { Avatar } from "./Avatar";
 import { capabilitiesForTarget, isSafeRetry, MODE_LABELS, resendable } from "./delivery";
 import { attemptParts, deliveryHeadline, type TargetedMessageAttempt } from "./delivery-headline";
 import { ReplyButton } from "./ReplyButton";

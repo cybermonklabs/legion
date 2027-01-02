@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 	"cloud.google.com/go/pubsub/v2/apiv1/pubsubpb"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/queue"
 	"google.golang.org/api/option"
@@ -205,6 +207,27 @@ func TestQueueLimitRefusesBeforeSending(t *testing.T) {
 				t.Fatalf("wire publishes = %d, want 1", got)
 			}
 		})
+	}
+}
+
+func TestPubSubDoesNotPublishAfterItsDeadline(t *testing.T) {
+	var publishes atomic.Int32
+	fixture := NewPubSub(t, func(_ context.Context, operation, _ string) error {
+		if operation == "Publish" {
+			publishes.Add(1)
+		}
+		return nil
+	})
+	writer, _ := fixture.Queue(t, "work")
+	message := delivery.Message{Data: []byte("work"), Attributes: map[string]string{"id": "expired"}}
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	err := writer.Put(ctx, message)
+	if !errors.Is(err, context.DeadlineExceeded) || !queue.DefinitelyNotStored(err) || publishes.Load() != 0 {
+		t.Fatalf("expired publish: %v after %d wire attempts", err, publishes.Load())
+	}
+	if err := writer.Put(t.Context(), message); err != nil || publishes.Load() != 1 {
+		t.Fatalf("live control: %v after %d wire attempts, want one", err, publishes.Load())
 	}
 }
 
@@ -503,6 +526,47 @@ func TestQueueTakeCancellation(t *testing.T) {
 	}
 }
 
+func TestAnSQSReceiveGivenUpByItsClientTakesNothingOnceTheClockMoves(t *testing.T) {
+	var offset atomic.Int64
+	base := time.Now()
+	store := &sqsFixture{
+		queues:  map[string][]*sqsFixtureMessage{sqsAddress + "work": {{message: sqsReceived{Body: "content"}, visibleAt: base.Add(time.Minute)}}},
+		now:     func() time.Time { return base.Add(time.Duration(offset.Load())) },
+		fixture: &Fixture{},
+		givenUp: make(map[string]bool),
+	}
+	late := make(chan *http.Request, 1)
+	client := sqsClient{store: store, RoundTripper: roundTrip(func(req *http.Request) (*http.Response, error) {
+		late <- req.WithContext(context.WithoutCancel(req.Context()))
+		return nil, context.Canceled
+	})}
+	receive := func() *http.Request {
+		req := httptest.NewRequest(http.MethodPost, sqsAddress, strings.NewReader(`{"QueueUrl":"`+sqsAddress+`work","MaxNumberOfMessages":1}`))
+		req.Header.Set("X-Amz-Target", "AmazonSQS.ReceiveMessage")
+		return req
+	}
+	if _, err := client.RoundTrip(receive()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the receive ended with %v, want it given up", err)
+	}
+	offset.Store(int64(time.Hour))
+	for _, c := range []struct {
+		name string
+		req  *http.Request
+		want int
+	}{{"given up", <-late, 0}, {"open", receive(), 1}} {
+		answer := httptest.NewRecorder()
+		store.ServeHTTP(answer, c.req)
+		var got struct{ Messages []sqsReceived }
+		if err := json.NewDecoder(answer.Body).Decode(&got); err != nil || len(got.Messages) != c.want {
+			t.Fatalf("the %s receive answered %d messages, %v; want %d", c.name, len(got.Messages), err, c.want)
+		}
+	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
 func TestSQSTakeLetsTheLongPollAnswer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		answered := false
@@ -733,6 +797,55 @@ func TestPubSubLogsPhysicalMessageIDThroughAcknowledgment(t *testing.T) {
 	}
 }
 
+type blockedDiagnostic struct {
+	entered chan<- string
+	release <-chan struct{}
+}
+
+func (w blockedDiagnostic) Write(p []byte) (int, error) {
+	w.entered <- string(p)
+	<-w.release
+	return len(p), nil
+}
+
+func TestConfirmedPubSubPublishDoesNotWaitForDiagnostic(t *testing.T) {
+	_, restore := eventline.InstallForTest(eventline.IntakeReceiver, "publish-test", io.Discard, eventline.AwaitRolesHeld())
+	t.Cleanup(restore)
+	writes := make(chan string, 1)
+	release := make(chan struct{})
+	defer close(release)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	ctx = queue.WithPubSubLogger(ctx, slog.New(slog.NewJSONHandler(blockedDiagnostic{writes, release}, nil)))
+	fixture := NewPubSub(t, nil)
+	writer, _ := fixture.Queue(t, "work")
+	done := make(chan error, 1)
+	go func() {
+		done <- writer.Put(ctx, delivery.Message{Data: []byte("signed delivery"), Attributes: map[string]string{delivery.AttrID: "test-delivery"}})
+	}()
+
+	select {
+	case line := <-writes:
+		var entry struct {
+			Message   string `json:"msg"`
+			MessageID string `json:"message_id"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil || entry.Message != "intake Pub/Sub published" || entry.MessageID == "" {
+			t.Fatalf("expected a confirmed publish diagnostic, got %s (%v)", line, err)
+		}
+	case <-ctx.Done():
+		t.Fatal("the confirmed diagnostic did not reach the writer")
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("the native publish was confirmed but Put returned %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("the confirmed publish waited for the diagnostic writer")
+	}
+}
+
 func initialLeaseSeconds(t *testing.T, fixture *Fixture, c transportCase) int32 {
 	t.Helper()
 	want := c.receive
@@ -768,8 +881,8 @@ func assertMessage(t *testing.T, got, want delivery.Message) {
 func visibilityFixture(t *testing.T, c transportCase, now func() time.Time) *Fixture {
 	t.Helper()
 	if c.name == "SQS" {
-		// Get the server's answer before advancing the lease clock. A poll abandoned
-		// by the client can otherwise take the message after the clock moves.
+		// An empty answer shows that the server looked. A poll that reaches its
+		// deadline may never have arrived.
 		return newSQS(t, now, nil, false)
 	}
 	return c.start(t, now, nil)
