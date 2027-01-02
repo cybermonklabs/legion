@@ -128,6 +128,25 @@ function relocatedLink(loader, attach, dir, base) {
   rejectOpen(pointer);
 }
 
+function batchedWalMirror(attach, dir, base) {
+  const pointer = join(dir, 'batched-mirror.db');
+  const receipt = JSON.parse(attach.get(pointer, base).receipt);
+  const wal = join(dir, `${receipt.container}-wal`);
+  const mirror = `${pointer}-wal`;
+  const db = new DatabaseSync(pointer);
+  db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0;
+    CREATE TABLE large_payloads(data BLOB);
+    WITH RECURSIVE ids(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM ids WHERE id<600)
+    INSERT INTO large_payloads SELECT CAST(printf('%.*c', 3000, 'A') AS BLOB) FROM ids`);
+  const walBytes = fs.statSync(wal).size;
+  const lag = walBytes - fs.statSync(mirror).size;
+  assert(walBytes > 2 * 1024 * 1024);
+  assert(lag >= 0 && lag < 1024 * 1024, `WAL mirror lagged by ${lag} bytes`);
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  assert.equal(fs.statSync(mirror).size, 0);
+  db.close();
+}
+
 function crossDevice(dir, extension) {
   const other = fs.mkdtempSync('/dev/shm/cgcow-smoke-');
   try {
@@ -187,6 +206,44 @@ function duplicateExtension(dir, extension, basePath) {
   assert.equal(probe.status, 0, probe.stderr);
 }
 
+function ordinaryOpenErrors(dir, extension, basePath) {
+  const directory = join(dir, 'directory.db');
+  const writeOnly = join(dir, 'write-only.db');
+  fs.mkdirSync(directory);
+  fs.copyFileSync(basePath, writeOnly);
+  fs.chmodSync(writeOnly, 0o200);
+  const script = `
+    const { DatabaseSync } = require('node:sqlite');
+    const [extension, ...paths] = process.argv.slice(1);
+    if (extension) {
+      const loader = new DatabaseSync(':memory:', {allowExtension: true});
+      loader.loadExtension(extension);
+      loader.close();
+    }
+    for (const path of paths) {
+      try {
+        const db = new DatabaseSync(path);
+        db.prepare('SELECT x FROM t').get();
+        db.close();
+        console.log('opened');
+      } catch (error) {
+        console.log(error.errcode, error.errstr);
+      }
+    }
+  `;
+  const args = ['--disable-warning=ExperimentalWarning', '-e', script];
+  const options = { encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } };
+  const stock = spawnSync(process.execPath, [...args, '', directory, writeOnly], options);
+  const cow = spawnSync(process.execPath, [...args, extension, directory, writeOnly], options);
+  fs.chmodSync(writeOnly, 0o600);
+  assert.equal(stock.status, 0, stock.stderr);
+  assert.equal(cow.status, 0, cow.stderr);
+  assert.equal(stock.stdout.split('\n')[0], '14 unable to open database file');
+  if (process.getuid() !== 0) assert.equal(stock.stdout.split('\n')[1], '14 unable to open database file');
+  assert.equal(cow.stdout, stock.stdout);
+  assert.equal(cow.stderr, stock.stderr);
+}
+
 async function main(dir, extension) {
   const basePath = join(dir, 'base.db');
   const pointer = join(dir, 'codegraph.db');
@@ -195,6 +252,7 @@ async function main(dir, extension) {
   base.close();
   fs.utimesSync(basePath, fixtureMtime, fixtureMtime);
   duplicateExtension(dir, extension, basePath);
+  ordinaryOpenErrors(dir, extension, basePath);
   const loader = new DatabaseSync(':memory:', { allowExtension: true });
   loader.loadExtension(extension);
   const attach = loader.prepare('SELECT cgcow_attach(?, ?) AS receipt');
@@ -202,6 +260,7 @@ async function main(dir, extension) {
   unsealedBase(attach, dir);
   retiredRollback(attach, dir, basePath);
   relocatedLink(loader, attach, dir, basePath);
+  batchedWalMirror(attach, dir, basePath);
   assert.throws(() => attach.get(pointer, extension), /SQLite/);
   const alias = join(dir, 'symlink.db');
   fs.symlinkSync(basePath, alias);
@@ -238,7 +297,7 @@ async function main(dir, extension) {
   assert.match(plain.stderr, /file is not a database/);
   const cow = new DatabaseSync(pointer);
   assert.equal(row(cow), 42);
-  cow.exec('PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; UPDATE t SET x=61');
+  cow.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0; UPDATE t SET x=61');
   assert(fs.statSync(`${container}-wal`).size > 32);
   assert.equal(fs.statSync(`${pointer}-wal`).size, fs.statSync(`${container}-wal`).size);
   assert(fs.readFileSync(`${pointer}-wal`).every((byte) => byte === 0));
@@ -273,6 +332,12 @@ async function main(dir, extension) {
   const reopen = new DatabaseSync(pointer);
   assert.equal(row(reopen), 101);
   reopen.close();
+  // A remount can give the same base inode a different device number.
+  flipByte(container, 4016, () => {
+    const remounted = new DatabaseSync(pointer);
+    assert.equal(row(remounted), 101);
+    remounted.close();
+  });
   flipByte(container, 0, () => rejectOpen(pointer));
   flipByte(container, 16, () => rejectOpen(pointer));
   for (const offset of [100, samples.length - 1]) {

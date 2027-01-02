@@ -18,12 +18,6 @@ EXTENSION_COPTS = [
     "-Ipackages/daemon/docker/codegraph/cgcow/vendor",
 ]
 
-# codegraph-base's cow rows (//packages/daemon:codegraph_base_*_test) load the layer as the image installs it.
-exports_files(
-    ["preload.cjs"],
-    visibility = ["//packages/daemon:__pkg__"],
-)
-
 cc_binary(
     name = "cgcow.so",
     srcs = EXTENSION_SOURCES,
@@ -31,7 +25,6 @@ cc_binary(
     linkopts = ["-Wl,-z,defs"],
     linkshared = True,
     target_compatible_with = LINUX,
-    visibility = ["//packages/daemon:__pkg__"],
 )
 
 cc_binary(
@@ -120,6 +113,7 @@ harness_test(
     data = [
         "test/crash.py",
         "test/faults.py",
+        "test/publication.py",
         "test/shadow_replay.py",
         "test/smoke.cjs",
         ":cgcow.so",

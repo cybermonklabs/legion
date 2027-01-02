@@ -63,4 +63,5 @@ run_python "$src/faults.py" copy-base "$work/prod/cgcow.so" "$work/prod/cgcow.so
 run_python "$src/faults.py" shadow "$work/hooks/cgcow.so" "$work/prod/cgcow.so" "$work/shadow"
 "$fuzzer" "$work/prod/cgcow.so" "$work/fuzz" 16 300
 run_python "$src/crash.py" coherence "$work/prod/cgcow.so" "$work/coherence"
+run_python "$src/publication.py" suite "$work/prod/cgcow.so" "$work/hooks/cgcow.so" "$work/publication"
 run_python "$src/crash.py" campaign "$work/prod/cgcow.so" "$work/hooks/cgcow.so" "$work/campaign"

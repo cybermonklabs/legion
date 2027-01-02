@@ -53,7 +53,7 @@ typedef struct {
     uint8_t reserved[6];
     uint64_t created;
     char base_path[3840];
-    uint64_t base_dev, base_ino;
+    uint64_t reserved_device, base_ino;
     int64_t base_mtime_sec, base_mtime_nsec;
 } Header;
 
@@ -90,7 +90,9 @@ typedef struct {
     uint8_t allocated_bitmap[BITMAP_BYTES / BLOCK / 8];
     bool readonly;
     char *mirror;
-    int mirror_fd;
+    sqlite3_int64 mirror_bytes;
+    time_t mirror_second;
+    bool mirror_after_sync;
     time_t pointer_progress_second;
 #ifdef CGCOW_TEST_HOOKS
     char *checkpoint_wal;
@@ -107,6 +109,7 @@ static void reap_orphans(const char *path);
 static size_t generation_prefix(const char *container);
 static bool has_pointer(const char *container, char *pointer, size_t capacity);
 static const char *base_reference(const Header *h, const char *container, char resolved[PATH_MAX]);
+static int mirror_size(CowFile *f, bool wrote);
 
 static uint64_t blocks_for(uint64_t size) {
     return (size + BLOCK - 1) / BLOCK;
@@ -370,7 +373,6 @@ static int wrapped_close(sqlite3_file *file) {
     if (f->base_fd >= 0) close(f->base_fd);
     int rc = f->real->pMethods->xClose(f->real);
     if (f->mapping && release_mapping(f->mapping, &rc)) reap_retired(f->path);
-    if (f->mirror_fd >= 0) close(f->mirror_fd);
     sqlite3_free(f->mirror);
 #ifdef CGCOW_TEST_HOOKS
     sqlite3_free(f->checkpoint_wal);
@@ -669,7 +671,11 @@ static int wrapped_sync(sqlite3_file *file, int flags) {
 #ifdef CGCOW_TEST_HOOKS
     if (kind && rc == SQLITE_OK) hook(kind);
 #endif
-    return rc;
+    if (rc != SQLITE_OK || !f->mirror || f->readonly) return rc;
+    /* FULL sync may split a WAL frame at a sector boundary and write
+     * the tail just after xSync. Refresh again after that write. */
+    f->mirror_after_sync = true;
+    return mirror_size(f, false);
 }
 
 static const sqlite3_io_methods main_methods = {
@@ -836,7 +842,7 @@ static const char *open_main(CowFile *f, const char *path) {
     if (!base_hashes(f->base_fd, f->header->base_size, first, last) ||
         memcmp(first, f->header->first_hash, 32) || memcmp(last, f->header->last_hash, 32))
         return "base hash changed";
-    if ((uint64_t)st.st_dev != f->header->base_dev || (uint64_t)st.st_ino != f->header->base_ino ||
+    if ((uint64_t)st.st_ino != f->header->base_ino ||
         st.st_mtim.tv_sec != f->header->base_mtime_sec || st.st_mtim.tv_nsec != f->header->base_mtime_nsec)
         return "base identity or modification time changed";
 #ifdef CGCOW_TEST_HOOKS
@@ -848,33 +854,36 @@ static const char *open_main(CowFile *f, const char *path) {
 
 static int mirror_size(CowFile *f, bool wrote) {
     if (!f->mirror || f->readonly) return SQLITE_OK;
+    char pointer[PATH_MAX];
+    const char *container = sqlite3_filename_database(f->path);
+    if (!has_pointer(container, pointer, sizeof(pointer))) {
+        sqlite3_free(f->mirror);
+        f->mirror = NULL;
+        return SQLITE_OK;
+    }
+
     sqlite3_int64 size;
     int rc = f->real->pMethods->xFileSize(f->real, &size);
     if (rc != SQLITE_OK) return rc;
+    /* Reopen by name at each refresh. A removed mirror descriptor can
+     * keep reporting a positive link count on a 9p mount. */
+    int fd = open(f->mirror, O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    if (fd < 0) return SQLITE_IOERR_WRITE;
+    if (!has_pointer(container, pointer, sizeof(pointer))) {
+        close(fd);
+        sqlite3_free(f->mirror);
+        f->mirror = NULL;
+        return SQLITE_OK;
+    }
     struct stat st;
-    if (f->mirror_fd >= 0) {
-        if (fstat(f->mirror_fd, &st)) return SQLITE_IOERR_WRITE;
-        if (st.st_nlink == 0) {
-            close(f->mirror_fd);
-            f->mirror_fd = -1;
-        }
-    }
-    if (f->mirror_fd < 0) {
-        char retired[PATH_MAX];
-        size_t path_len = strlen(f->path);
-        if (path_len >= 4 && path_len - 4 + sizeof(".retired") <= sizeof(retired)) {
-            memcpy(retired, f->path, path_len - 4);
-            strcpy(retired + path_len - 4, ".retired");
-            if (lstat(retired, &st) == 0) return SQLITE_OK;
-        }
-        f->mirror_fd = open(f->mirror, O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
-        if (f->mirror_fd < 0 || fstat(f->mirror_fd, &st)) return SQLITE_IOERR_WRITE;
-    }
-    if (!S_ISREG(st.st_mode) || st.st_nlink != 1) return SQLITE_IOERR_WRITE;
-    if (st.st_size != size)
-        return ftruncate(f->mirror_fd, (off_t)size) ? SQLITE_IOERR_WRITE : SQLITE_OK;
-    if (wrote && st.st_mtim.tv_sec != time(NULL))
-        return futimens(f->mirror_fd, NULL) ? SQLITE_IOERR_WRITE : SQLITE_OK;
+    time_t now = time(NULL);
+    int err = fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink != 1;
+    if (!err && st.st_size != size) err = ftruncate(fd, (off_t)size);
+    else if (!err && wrote && st.st_mtim.tv_sec != now) err = futimens(fd, NULL);
+    close(fd);
+    if (err) return SQLITE_IOERR_WRITE;
+    f->mirror_bytes = size;
+    f->mirror_second = now;
     return SQLITE_OK;
 }
 
@@ -987,7 +996,15 @@ static int sidecar_write(sqlite3_file *file, const void *buf, int count, sqlite3
         if (log && *log) rc = shadow_write(f->real, log, offset, count);
     }
 #endif
-    return rc == SQLITE_OK ? mirror_size(f, true) : rc;
+    if (rc != SQLITE_OK || !f->mirror || f->readonly) return rc;
+    /* Stock CodeGraph uses NORMAL sync, so many commits do not call xSync.
+     * Bound how far its file-size estimate trails an unsynced writer. */
+    if (f->mirror_after_sync || offset + count - f->mirror_bytes >= (1 << 20) ||
+        time(NULL) != f->mirror_second) {
+        f->mirror_after_sync = false;
+        return mirror_size(f, true);
+    }
+    return SQLITE_OK;
 }
 
 static int sidecar_truncate(sqlite3_file *file, sqlite3_int64 length) {
@@ -1051,7 +1068,7 @@ static int cow_open(sqlite3_vfs *vfs, const char *path, sqlite3_file *file, int 
 
     CowFile *f = (CowFile *)file;
     *f = (CowFile){
-        .real = (sqlite3_file *)(f + 1), .kind = kind, .base_fd = -1, .mirror_fd = -1, .path = path,
+        .real = (sqlite3_file *)(f + 1), .kind = kind, .base_fd = -1, .path = path,
     };
     int opened_flags = flags;
     int rc = unix_vfs->xOpen(unix_vfs, path, f->real, flags, &opened_flags);
@@ -1293,28 +1310,57 @@ static int remove_legacy_sidecars(int fd, const char *pointer) {
     return failure;
 }
 
-static int checkpoint_previous_wal(const char *pointer) {
-    char sidecar[PATH_MAX], target[PATH_MAX];
-    int n = snprintf(sidecar, sizeof(sidecar), "%s-wal", pointer);
-    if (n < 0 || (size_t)n >= sizeof(sidecar)) return SQLITE_CANTOPEN;
-    struct stat st;
-    if (lstat(sidecar, &st)) return errno == ENOENT ? SQLITE_OK : SQLITE_IOERR_ACCESS;
-    if (!S_ISREG(st.st_mode)) return SQLITE_CANTOPEN;
-    if (!st.st_size) return SQLITE_OK;
+static int legacy_sidecars_have_data(const char *pointer, bool *has_data) {
+    *has_data = false;
+    const char *const suffixes[] = { "-wal", "-journal" };
+    for (size_t i = 0; i < sizeof(suffixes) / sizeof(*suffixes); i++) {
+        char sidecar[PATH_MAX];
+        int n = snprintf(sidecar, sizeof(sidecar), "%s%s", pointer, suffixes[i]);
+        if (n < 0 || (size_t)n >= sizeof(sidecar)) return SQLITE_CANTOPEN;
+        struct stat st;
+        if (lstat(sidecar, &st)) {
+            if (errno != ENOENT) return SQLITE_IOERR_ACCESS;
+            continue;
+        }
+        if (!S_ISREG(st.st_mode)) return SQLITE_CANTOPEN;
+        if (st.st_size) *has_data = true;
+    }
+    return SQLITE_OK;
+}
+
+static int recover_previous_db(const char *pointer) {
+    bool has_data;
+    int rc = legacy_sidecars_have_data(pointer, &has_data);
+    if (rc != SQLITE_OK || !has_data) return rc;
+    char target[PATH_MAX];
     Marker marker = read_marker(pointer, target, sizeof(target));
     if (marker == POINTER_FILE) return SQLITE_OK;
     if (marker != PLAIN_FILE) return SQLITE_CANTOPEN;
 
     sqlite3 *old = NULL;
-    int rc = sqlite3_open_v2(pointer, &old, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, "unix");
-    /* Read the schema to open the WAL before asking SQLite to checkpoint it. */
+    rc = sqlite3_open_v2(pointer, &old, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, "unix");
+    /* Read the schema to roll back a hot journal or open the previous WAL. */
     if (rc == SQLITE_OK) rc = sqlite3_exec(old, "PRAGMA schema_version", NULL, NULL, NULL);
     if (rc == SQLITE_OK) rc = sqlite3_wal_checkpoint_v2(old, "main", SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
     int close_rc = sqlite3_close(old);
     if (rc != SQLITE_OK) return rc;
     if (close_rc != SQLITE_OK) return close_rc;
-    if (lstat(sidecar, &st)) return errno == ENOENT ? SQLITE_OK : SQLITE_IOERR_ACCESS;
-    return st.st_size == 0 ? SQLITE_OK : SQLITE_IOERR_TRUNCATE;
+    rc = legacy_sidecars_have_data(pointer, &has_data);
+    return rc == SQLITE_OK && has_data ? SQLITE_BUSY : rc;
+}
+
+static int publish_container(int dir, const char *staging, const char *container) {
+    if (renameat2(dir, staging, dir, container, RENAME_NOREPLACE) == 0) return 0;
+    if (errno != EINVAL && errno != ENOSYS && errno != EOPNOTSUPP) return -1;
+
+    /* Some filesystems accept plain rename but reject RENAME_NOREPLACE.
+     * Link publishes the synced inode only if the destination is absent. */
+    if (linkat(dir, staging, dir, container, 0)) return -1;
+    if (unlinkat(dir, staging, 0) == 0) return 0;
+    int error = errno;
+    unlinkat(dir, container, 0);
+    errno = error;
+    return -1;
 }
 
 static bool destination_path(const char *name, char *path, char *dir) {
@@ -1388,7 +1434,6 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
         st.st_size < (off_t)sizeof(SQLITE_MAGIC) || (uint64_t)st.st_size > MAX_SIZE) goto failed;
     header.base_size = header.logical_size = (uint64_t)st.st_size;
     header.base_limit = blocks_for(header.base_size);
-    header.base_dev = (uint64_t)st.st_dev;
     header.base_ino = (uint64_t)st.st_ino;
     header.base_mtime_sec = st.st_mtim.tv_sec;
     header.base_mtime_nsec = st.st_mtim.tv_nsec;
@@ -1459,8 +1504,11 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     container_fd = -1;
     if (close_error) goto failed;
     phase = "publish container";
-    if (renameat2(index_fd, filename(staging), index_fd, filename(container), RENAME_NOREPLACE)) goto failed;
+    if (publish_container(index_fd, filename(staging), filename(container))) goto failed;
     created_path = container;
+#ifdef CGCOW_TEST_HOOKS
+    if (getenv("CGCOW_PAUSE_ATTACH")) raise(SIGSTOP);
+#endif
 
     phase = "create pointer";
     temp_fd = openat(index_fd, filename(temp), O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
@@ -1470,18 +1518,19 @@ static void attach(sqlite3_context *ctx, int argc, sqlite3_value **argv) {
     snprintf(block, sizeof(block), POINTER_MAGIC "%s\n%s\n", filename(container), header.id);
     phase = "sync pointer and container";
     if (pwrite_all(temp_fd, block, sizeof(block), 0) || fsync(temp_fd) || fsync(dirfd(dir))) goto failed;
-    /* If the process dies after rename, a plain SQLite must never see a
-     * replayable WAL beside the new pointer. */
-    phase = "checkpoint previous SQLite WAL";
-    int checkpoint_rc = checkpoint_previous_wal(pointer);
-    if (checkpoint_rc != SQLITE_OK) {
-        errno = (checkpoint_rc == SQLITE_BUSY || checkpoint_rc == SQLITE_LOCKED) ? EBUSY : EIO;
+    /* A process can die before cleanup, so leave no replayable journal next
+     * to the new pointer. */
+    phase = "recover previous SQLite database";
+    int recovery_rc = recover_previous_db(pointer);
+    if (recovery_rc != SQLITE_OK) {
+        errno = (recovery_rc == SQLITE_BUSY || recovery_rc == SQLITE_LOCKED) ? EBUSY : EIO;
         goto failed;
     }
     phase = "publish pointer";
     if (renameat(index_fd, filename(temp), index_fd, leaf)) goto failed;
     published = true;
     if (fsync(dirfd(dir))) goto failed;
+    hook("attach-published");
     phase = "remove obsolete files";
     int cleanup_error = remove_obsolete(dir, filename(pointer), filename(container));
     if (!cleanup_error) cleanup_error = remove_legacy_sidecars(index_fd, leaf);
