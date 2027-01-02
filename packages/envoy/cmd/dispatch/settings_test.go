@@ -5,7 +5,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"flag"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -17,7 +19,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -577,6 +581,7 @@ func envoyJSON(t *testing.T, values map[string]string) (*config.EnvoyConfig, err
 
 //nolint:paralleltest // Some reader cases call t.Setenv or logtest.SetDefault.
 func TestSettingsReachTheirReaders(t *testing.T) {
+	measureServerFiles(t)
 	for _, name := range slices.Sorted(maps.Keys(settingReaderCases)) {
 		t.Run(name, settingReaderCases[name])
 	}
@@ -929,5 +934,76 @@ func TestTheMigrateStepSettingTakesOnlyOnOrOff(t *testing.T) {
 	t.Run("invalid", func(t *testing.T) {
 		refusedWith(t, map[string]string{"DISPATCH_MIGRATE_STEP": "yes"}, "DISPATCH_MIGRATE_STEP")
 		requireConfigCheck(t, map[string]string{"DISPATCH_MIGRATE_STEP": "yes"}, 1, "DISPATCH_MIGRATE_STEP: invalid")
+	})
+}
+
+func measureServerFiles(t *testing.T) {
+	t.Helper()
+	address, err := url.Parse(os.Getenv("DISPATCH_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal("the server's address does not parse")
+	}
+	found, err := filepath.Glob("/dev/shm/legion-test-servers-*/*/pg-" + address.Port())
+	if err != nil || len(found) != 1 {
+		t.Fatalf("SHM-PEAK the server of port %s has no one directory in memory: %v %v", address.Port(), found, err)
+	}
+	root := found[0]
+	used := func() int64 {
+		var s syscall.Statfs_t
+		if err := syscall.Statfs("/dev/shm", &s); err != nil {
+			return -1
+		}
+		return int64(s.Blocks-s.Bfree) * s.Bsize
+	}
+	size := func(dir string) (bytes int64, entries int) {
+		_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if info, err := entry.Info(); err == nil {
+				if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+					bytes += stat.Blocks * 512
+				}
+			}
+			if filepath.Dir(path) == dir {
+				entries++
+			}
+			return nil
+		})
+		return bytes, entries
+	}
+	const mib = 1 << 20
+	before := used()
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	var peakUsed, peakFiles, peakWAL int64
+	var peakLine string
+	var samples, walks, most int
+	go func() {
+		defer close(stopped)
+		for {
+			for range 8 {
+				peakUsed = max(peakUsed, used())
+				samples++
+				select {
+				case <-stop:
+					return
+				case <-time.After(5 * time.Millisecond):
+				}
+			}
+			base, databases := size(filepath.Join(root, "base"))
+			wal, _ := size(filepath.Join(root, "pg_wal"))
+			walks++
+			most, peakWAL = max(most, databases), max(peakWAL, wal)
+			if base+wal > peakFiles {
+				peakFiles = base + wal
+				peakLine = fmt.Sprintf("databases=%d base=%dMiB wal=%dMiB", databases, base/mib, wal/mib)
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stop)
+		<-stopped
+		t.Logf("SHM-PEAK parallel=%s used=%dMiB before=%dMiB samples=%d walks=%d; the largest walk: %s; most databases=%d, most wal=%dMiB",
+			flag.Lookup("test.parallel").Value, peakUsed/mib, before/mib, samples, walks, peakLine, most, peakWAL/mib)
 	})
 }

@@ -2913,3 +2913,28 @@ request_role_tests(
     declare = _CURRENT_DECLARE,
     env = _CURRENT_ENV,
 )
+
+[
+    go_test_part(
+        name = "settings_readers_peak_%d_%d_test" % (width, turn),
+        size = "small",
+        timeout = "short",
+        of = "dispatch_test",
+        args = [
+            "-test.run",
+            anchored(["TestSettingsReachTheirReaders"]),
+            "-test.parallel=%d" % width,
+        ],
+        deadline = 60,
+        services = ["postgres_dispatch_large"],
+        shared = True,
+        tags = ["exclusive-if-local"],
+    )
+    for width in [8, 4, 3, 2]
+    for turn in [1, 2, 3]
+]
+
+test_suite(
+    name = "settings_readers_peak",
+    tests = ["settings_readers_peak_%d_%d_test" % (width, turn) for width in [8, 4, 3, 2] for turn in [1, 2, 3]],
+)
