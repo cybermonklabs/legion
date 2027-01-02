@@ -1,0 +1,40 @@
+{
+  "name": "title-dir-blank",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"startup\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\",\"session_title\":\"\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "pd/titles/s-1.txt",
+      "dir": true
+    }
+  ],
+  "note": "session-state.ts removeChosenTitle: rm without recursive refuses a directory with Bun's SystemError",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: could not record the session title — Path is a directory: rm returned EISDIR (is a directory) ${ROOT}/pd/titles/s-1.txt\n",
+    "exit": 0,
+    "files": {
+      "pd/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

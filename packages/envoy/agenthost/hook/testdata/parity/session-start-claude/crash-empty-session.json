@@ -1,0 +1,19 @@
+{
+  "name": "crash-empty-session",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"\"}",
+  "stderrCrash": true,
+  "note": "spec 1.3: session_id min(1) gives too_small",
+  "recorded": {
+    "stdout": "",
+    "stderr": "ZodError: [\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"inclusive\": true,\n    \"path\": [\n      \"session_id\"\n    ],\n    \"message\": \"Too small: expected string to have >=1 characters\"\n  }\n]\n",
+    "exit": 1,
+    "files": {},
+    "requests": null
+  }
+}

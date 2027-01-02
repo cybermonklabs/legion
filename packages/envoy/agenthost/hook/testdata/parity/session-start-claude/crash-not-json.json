@@ -1,0 +1,19 @@
+{
+  "name": "crash-not-json",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{",
+  "stderrCrash": true,
+  "note": "spec 1.3/1.4: JSON.parse refuses stdin; Bun crashes with exit 1",
+  "recorded": {
+    "stdout": "",
+    "stderr": "SyntaxError: JSON Parse error: Expected '}'\n",
+    "exit": 1,
+    "files": {},
+    "requests": null
+  }
+}

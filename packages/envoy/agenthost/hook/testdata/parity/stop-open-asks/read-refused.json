@@ -1,0 +1,27 @@
+{
+  "name": "read-refused",
+  "hook": "stop-open-asks",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "stop-open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp-aaaaaaaaaaaaaaaaaaaaaaaa",
+    "DISPATCH_URL": "http://127.0.0.1:9"
+  },
+  "requestHeaders": [
+    "User-Agent",
+    "Accept"
+  ],
+  "note": "spec 6.5 row 17: a refused port reports Dispatch unreachable",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: the turn-end stale-ask check sent no reminder — Dispatch at http://127.0.0.1:9 is unreachable: ECONNREFUSED. If the Dispatch URL changed, restart this agent process so it picks up the new configuration.\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

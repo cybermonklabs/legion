@@ -72,5 +72,5 @@ func RecordChosenTitle(p *Process, session string, title *string) error {
 			return hookkit.WriteAtomicStateFile(file, []byte(chosen+"\n"))
 		}
 	}
-	return hookkit.RemoveForce(file)
+	return hookkit.RemoveFile(file)
 }

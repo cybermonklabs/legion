@@ -1,0 +1,73 @@
+{
+  "name": "sources-prune",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"startup\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\",\"transcript_path\":\"${ROOT}/cfg/projects/p/s-1.jsonl\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "cfg/projects/p/old.envoy-sources.ndjson",
+      "text": "{\"session\":\"o\",\"complete\":false,\"sources\":[]}\n",
+      "mtime": "${TIME:-40d}"
+    },
+    {
+      "path": "cfg/projects/p/young.envoy-sources.ndjson",
+      "text": "{\"session\":\"y\",\"complete\":false,\"sources\":[]}\n",
+      "mtime": "${TIME:-20d}"
+    },
+    {
+      "path": "cfg/projects/p/kept.jsonl",
+      "text": "",
+      "mtime": "${TIME:-40d}"
+    },
+    {
+      "path": "cfg/projects/p/kept.envoy-sources.ndjson",
+      "text": "{\"session\":\"k\",\"complete\":false,\"sources\":[]}\n",
+      "mtime": "${TIME:-40d}"
+    },
+    {
+      "path": "cfg/projects/p/other.txt",
+      "text": "x",
+      "mtime": "${TIME:-40d}"
+    }
+  ],
+  "note": "transcript-sources.ts pruneKeptSources: a kept file with no transcript written over 30 days ago goes; a young one and one beside its transcript stay",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "cfg/projects/p/old.envoy-sources.ndjson": {
+        "mode": "",
+        "deleted": true
+      },
+      "cfg/projects/p/s-1.envoy-sources.ndjson": {
+        "text": "{\"session\":\"s-1\",\"complete\":false,\"sources\":[]}\n",
+        "mode": "0600"
+      },
+      "pd": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

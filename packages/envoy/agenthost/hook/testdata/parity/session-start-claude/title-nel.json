@@ -1,0 +1,46 @@
+{
+  "name": "title-nel",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"startup\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\",\"session_title\":\"\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "note": "spec 2.7: JS trim keeps U+0085, so a title of it alone is written",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "pd": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      },
+      "pd/titles": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/titles/s-1.txt": {
+        "text": "\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

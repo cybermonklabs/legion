@@ -1,0 +1,28 @@
+{
+  "name": "crash-env-file-dir",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"startup\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "CLAUDE_ENV_FILE": "${ROOT}/envdir"
+  },
+  "files": [
+    {
+      "path": "envdir",
+      "dir": true
+    }
+  ],
+  "stderrCrash": true,
+  "note": "spec 2.2 step 4 and 6.1 row 32: CLAUDE_ENV_FILE naming a directory crashes in appendOnce",
+  "recorded": {
+    "stdout": "",
+    "stderr": "EISDIR: illegal operation on a directory, read\n syscall: \"read\",\n   errno: -21,\n    code: \"EISDIR\"\n",
+    "exit": 1,
+    "files": {},
+    "requests": null
+  }
+}

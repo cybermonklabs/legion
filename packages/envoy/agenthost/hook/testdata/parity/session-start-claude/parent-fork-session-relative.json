@@ -1,0 +1,62 @@
+{
+  "name": "parent-fork-session-relative",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"22222222-2222-4222-8222-222222222222\",\"source\":\"fork\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\",\"transcript_path\":\"${ROOT}/cfg/projects/p/22222222-2222-4222-8222-222222222222.jsonl\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "parent": {
+    "name": "claude",
+    "args": [
+      "--fork-session",
+      "-r",
+      "old.jsonl"
+    ]
+  },
+  "note": "claude-transcript-sources.ts launchedFrom: a relative resumed path names no source",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "cfg": {
+        "mode": "0700",
+        "dir": true
+      },
+      "cfg/projects": {
+        "mode": "0700",
+        "dir": true
+      },
+      "cfg/projects/p": {
+        "mode": "0700",
+        "dir": true
+      },
+      "cfg/projects/p/22222222-2222-4222-8222-222222222222.envoy-sources.ndjson": {
+        "text": "{\"session\":\"22222222-2222-4222-8222-222222222222\",\"complete\":false,\"sources\":[]}\n",
+        "mode": "0600"
+      },
+      "pd": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "22222222-2222-4222-8222-222222222222\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "name": "sources-kept-other-session",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"resume\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\",\"transcript_path\":\"${ROOT}/cfg/projects/p/s-1.jsonl\"}",
+  "env": {
+    "CLAUDE_PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "cfg/projects/p/s-1.jsonl",
+      "text": "{\"uuid\":\"u1\",\"requestSessionId\":\"r-1\"}\n"
+    },
+    {
+      "path": "cfg/projects/p/s-1.envoy-sources.ndjson",
+      "text": "{\"session\":\"s-0\",\"complete\":false,\"sources\":[]}\n"
+    }
+  ],
+  "note": "transcript-sources.ts: a kept file of another session gets a line for this one",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "cfg/projects/p/s-1.envoy-sources.ndjson": {
+        "text": "{\"session\":\"s-0\",\"complete\":false,\"sources\":[]}\n{\"session\":\"s-1\",\"complete\":false,\"sources\":[\"r-1\"]}\n",
+        "mode": "0644"
+      },
+      "pd": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "s-1\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

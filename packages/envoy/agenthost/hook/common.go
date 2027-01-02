@@ -50,6 +50,11 @@ func (e *JSError) Name() string { return e.Class }
 // Crash writes what a parity scenario keeps of Bun's report of an uncaught error, "<Name>: <message>"
 // ("error: <message>" for a plain Error), and gives exit code 1.
 func (r *Run) Crash(err error) int {
+	var system *hookkit.ErrnoError
+	if errors.As(err, &system) {
+		r.Err(hookkit.MessageFor(err) + "\n" + system.CrashProperties())
+		return 1
+	}
 	name := "error"
 	var namer Namer
 	if errors.As(err, &namer) {

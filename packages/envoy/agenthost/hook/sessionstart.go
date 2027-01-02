@@ -63,7 +63,7 @@ func (r *Run) podSession() (string, bool) {
 	if !ok {
 		return "", false
 	}
-	value = strings.TrimSpace(value)
+	value = hookkit.TrimJS(value)
 	return value, value != ""
 }
 
