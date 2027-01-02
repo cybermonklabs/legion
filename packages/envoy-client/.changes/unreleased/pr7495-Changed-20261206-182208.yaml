@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  The `dispatch` command reads `503 CHECK_STATES_UNSETTLED`, a `test` handoff whose wait for its
+  issue's check states ran out, as Dispatch's final refusal of the write rather than an outage: it
+  does not ask again under the write's key (`retriesUnderKey`), it settles the write as refused
+  (`isStoredKeyAnswer`, the mirror of the server's `storedAnswer`), and `dispatch handoff-write`
+  prints `CHECK_STATES_UNSETTLED: …` and exits 1, so it never records the handoff once the states
+  settle later. A second `dispatch handoff-write` sends a new key and records the handoff once the
+  states are published. `dispatch api`'s write, which carries no key, throws that answer as the
+  `DispatchServiceError` it is (`sendRoute`), never as a `DispatchWriteUnsettledError`, and
+  `writeOutcomeUnknown` answers false for it on either path, since the handoff recorded nothing.
+time: 2026-12-06T18:22:08Z
+custom:
+  Issue: pr7495

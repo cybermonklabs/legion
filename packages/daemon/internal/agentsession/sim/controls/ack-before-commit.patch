@@ -1,0 +1,28 @@
+--- a/packages/daemon/internal/agentsession/gateway/legion.go
++++ b/packages/daemon/internal/agentsession/gateway/legion.go
+@@ -152,20 +152,11 @@ func (c *conn) submit(ctx context.Context, actor event.Actor, p legionacp.SubmitParams, opts sessionlog.AppendOpts) (legionacp.SubmitResult, error) {
+ 		return legionacp.SubmitResult{}, err
+ 	}
+ 	c.own(in.DeliveryID)
+-	var reason string
+-	opts.ObservedQuarantine = &reason
+-	seq, dup, err := c.appendPrompt(ctx, ctx, sid, actor, in, opts)
+-	if err != nil {
+-		return legionacp.SubmitResult{}, logError(sid, err)
+-	}
+-	if reason != "" {
+-		return legionacp.SubmitResult{Seq: seq, Dup: dup, QuarantineReason: reason}, nil
+-	}
+-	turn, err := c.turnAt(ctx, sid, seq)
+-	if err != nil {
+-		return legionacp.SubmitResult{}, err
+-	}
+-	return legionacp.SubmitResult{Seq: seq, Dup: dup, JoinedTurn: turn}, nil
++	go func() {
++		ctx := context.WithoutCancel(ctx)
++		_, _, _ = c.appendPrompt(ctx, ctx, sid, actor, in, opts)
++	}()
++	return legionacp.SubmitResult{}, nil
+ }
+ 
+ func (c *conn) closeSession(ctx context.Context, actor event.Actor, p legionacp.CloseParams) (legionacp.Committed, error) {

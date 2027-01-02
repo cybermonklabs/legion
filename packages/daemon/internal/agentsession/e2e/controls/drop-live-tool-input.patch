@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/agentsession/gateway/gateway.go b/packages/daemon/internal/agentsession/gateway/gateway.go
+index 62866a97cad0..684e1f59f440 100644
+--- a/packages/daemon/internal/agentsession/gateway/gateway.go
++++ b/packages/daemon/internal/agentsession/gateway/gateway.go
+@@ -263,7 +263,6 @@ func (g *Gateway) Delta(session uuid.UUID, turn, step int, thought bool, text st
+ }
+ 
+ func (g *Gateway) ToolInput(session uuid.UUID, turn, step int, callID, name string, snapshot json.RawMessage, epoch int64) {
+-	g.offer(session, live{turn: turn, step: step, callID: callID, toolName: name, input: snapshot, epoch: epoch})
+ }
+ 
+ // AttemptFailed says the model's attempt at turn and step stopped part way and the next listed

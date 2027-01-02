@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Failed CI-reconcile tests print their Reconciler log before the harness's GitHub stand-in, bus client and database close.
+time: 2026-12-09T22:51:23Z
+custom:
+  Issue: pr8527

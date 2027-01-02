@@ -1,0 +1,11 @@
+--- a/tests/models/agentsession-fork/protocol.qnt
++++ b/tests/models/agentsession-fork/protocol.qnt
+@@ -200,7 +200,7 @@ module protocol {
+   action extendLine(entry: str): bool = all {
+     pHead' = pHead + 1,
+     pLog' = if (TRACE_PARENT) pLog.set(pHead + 1, event(entry)) else pLog,
+-    workspaces' = if (entry == "workspace_set") workspaces.union(Set(pHead + 1)) else workspaces,
++    workspaces' = workspaces,
+   }
+
+   action extendTurn(turn: int): bool = all {

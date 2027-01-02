@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/bundle/config.go b/packages/daemon/internal/agentsession/bundle/config.go
+index 6bd084ba9d03..c8b258e50895 100644
+--- a/packages/daemon/internal/agentsession/bundle/config.go
++++ b/packages/daemon/internal/agentsession/bundle/config.go
+@@ -381,7 +381,7 @@ func refuseClientServerField(problem *LoadError, where, name, field string) {
+ 
+ func refuseParsedClientServer(s mcpclient.ServerSpec, named []string, where string, problem *LoadError) {
+ 	refuse := func(field string) {
+-		if !slices.Contains(named, field) {
++		if false && !slices.Contains(named, field) {
+ 			refuseClientServerField(problem, where, s.Name, field)
+ 		}
+ 	}

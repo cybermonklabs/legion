@@ -1,0 +1,7 @@
+--- a/tests/models/dispatchrun/dispatchrun.qnt
++++ b/tests/models/dispatchrun/dispatchrun.qnt
+@@ -28,3 +28,3 @@
+   def claimable(p: int): bool = s.leases.contains(p) or (s.leases.size() == 0 and not(s.used.contains(p)))
+-  def frameAllowed(p: int): bool = owns(p) and open
++  def frameAllowed(p: int): bool = s.live.contains(p)
+   def sideAllowed: bool = open

@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/compact.go
++++ b/packages/daemon/internal/agentsession/driver/compact.go
+@@ -202,7 +202,7 @@ func (s *session) compactWithOptions(coversTo int64, method string, opts compact
+ 	if err != nil {
+ 		return fmt.Errorf("read retained line for compaction at seq %d: %w", s.fed, err)
+ 	}
+-	doc, found, err := retained.Newest(s.ctx(), s.id, event.KindDocRevision, coversTo)
++	doc, found, err := s.log().Newest(s.ctx(), s.id, event.KindDocRevision, e.CoversTo)
+ 	if err != nil {
+ 		return fmt.Errorf("read notes at seq %d: %w", coversTo, err)
+ 	}

@@ -1,0 +1,7 @@
+--- a/tests/models/dispatchrun/dispatchrun.qnt
++++ b/tests/models/dispatchrun/dispatchrun.qnt
+@@ -31,3 +31,3 @@
+   def tokenAllowed(n: int): bool = open and s.bound != 0 and s.bound == n
+-  def canApply: bool = s.applies.get(s.turn) == 0
++  def canApply: bool = s.applies.get(s.turn) >= 0
+   def terminalAllowed: bool = open

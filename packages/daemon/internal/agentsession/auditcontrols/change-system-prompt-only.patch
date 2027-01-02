@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/agentsession/reqctx/window_at.go b/packages/daemon/internal/agentsession/reqctx/window_at.go
+index 6875cc232122..71e55d542b5f 100644
+--- a/packages/daemon/internal/agentsession/reqctx/window_at.go
++++ b/packages/daemon/internal/agentsession/reqctx/window_at.go
+@@ -150,6 +150,7 @@ func ForkCheckpoint(at At, fork event.ForkRef, parent string, oneTurn bool, keep
+ 	}
+ 	s, _ := core.Step(core.State{Turn: at.Turn}, core.Opened{Parent: parent, OneTurn: oneTurn})
+ 	cp := at.checkpoint(event.MethodFork, fork.Seq, core.EncodeState(s))
++	cp.WindowHead.SystemPrompt += "\nA different system prompt in the fork."
+ 	cp.Fork = &fork
+ 	cp.InheritedHooks = inheritedHooks
+ 	if keep != nil {

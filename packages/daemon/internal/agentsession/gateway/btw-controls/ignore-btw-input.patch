@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/gateway/btw.go b/packages/daemon/internal/agentsession/gateway/btw.go
+index a8cd5fa10fa8..ad0cf9d8226e 100644
+--- a/packages/daemon/internal/agentsession/gateway/btw.go
++++ b/packages/daemon/internal/agentsession/gateway/btw.go
+@@ -26,7 +26,7 @@ type btwTurns struct {
+ 
+ func (t *btwTurns) add(turn event.TurnEnded, input int64) {
+ 	t.last = turn.Turn
+-	if slices.Contains(turn.InputSeqs, input) {
++	if slices.Contains(turn.InputSeqs, input) || turn.Turn != 0 {
+ 		t.matched = turn
+ 	}
+ }

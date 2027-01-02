@@ -1,0 +1,5 @@
+kind: Added
+body: 'GET /api/v2/merge-bot/groups and GET /api/v2/merge-bot/shadow answer each left-out pull request''s delivery rank (left_out[].rank), with the visibility a member''s rank has: whole to a caller who sees the issue''s project, and otherwise only known and has_issue. Each group also answers its judgement, the database-issued number Dispatch orders a day''s groups by, to every caller; a reader takes the latest group at or before a time by judgement, then pass_at.'
+time: 2026-12-19T09:11:49.864517237Z
+custom:
+    Issue: pr10810

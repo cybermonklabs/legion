@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Both versions of the Dispatch API describe the browser routes for reading the push public key and for storing or removing a device subscription.
+  The browser identity response marks a former Dispatch address with `former: true`.
+time: 2026-12-21T03:27:25Z
+custom:
+  Issue: INFRA-1159

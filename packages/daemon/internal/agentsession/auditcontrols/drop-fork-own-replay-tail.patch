@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/agentsession/gateway/conn.go b/packages/daemon/internal/agentsession/gateway/conn.go
+index d2d726890040..1bf38e96bf20 100644
+--- a/packages/daemon/internal/agentsession/gateway/conn.go
++++ b/packages/daemon/internal/agentsession/gateway/conn.go
+@@ -623,6 +623,9 @@ func (c *conn) LoadSession(ctx context.Context, params acp.LoadSessionRequest) (
+ 		return acp.LoadSessionResponse{}, err
+ 	}
+ 	replay := replayPlan(snap, afterSeq)
++	if snap.Head.Spec.Fork != nil {
++		replay.events = nil
++	}
+ 	r := replayer{c: c, sid: sid, actor: actor}
+ 	if replay.checkpoint != nil {
+ 		if err := r.checkpoint(ctx, *replay.checkpoint); err != nil {

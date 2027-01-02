@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  `dispatch read` prints each `Referenced by:` row from the side of the node it reads. Such a row
+  used to carry its edge's own kind, so when B is blocked by A, the read of A printed
+  `- blocked_by issue dispatch://B`, which reads as A blocked by B. It now prints
+  `- blocks issue dispatch://B`. A `child_of` edge reads `parent of`, `owned_by` reads `owns` and
+  `followed_by` reads `follows`; every other kind reads `<kind> from` its source, as in
+  `- mentions from comment dispatch://B/comment/<id> block b1`. The rows under an ask's option or
+  answer read the same way, and so do the rows an issue read takes from a server that answers its
+  references with `links`: each keeps its `· to <part>` suffix, as in `- mentions from artifact
+  dispatch://CORE/artifact/e-md · to artifact DSP-42/checks-md`, and a row of two kinds reads
+  `- mentions,serves from …`. `References:` and `Links:`, the rows the read node writes, are
+  unchanged.
+time: 2026-11-30T10:32:52Z
+custom:
+    Issue: pr6447

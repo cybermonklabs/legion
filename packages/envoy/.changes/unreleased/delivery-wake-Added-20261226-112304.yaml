@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Envoy preserves the optional `wake` flag on sent and published messages, including explicit `false`.
+  Dispatch sets the flag on its deliveries so recipients can distinguish people’s messages from quiet updates.
+time: 2026-12-26T11:23:04Z
+custom:
+  Issue: INFRA-9156

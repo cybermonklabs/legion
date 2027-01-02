@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/agentsession/reqctx/readable.go b/packages/daemon/internal/agentsession/reqctx/readable.go
+index c74110651c96..2167378aff4a 100644
+--- a/packages/daemon/internal/agentsession/reqctx/readable.go
++++ b/packages/daemon/internal/agentsession/reqctx/readable.go
+@@ -243,6 +243,9 @@ func (w Window) requestOpening(target Target) ([]event.Item, agentloop.Block, er
+ 	}
+ 	native, vision := Readable(*w.Checkpoint, target)
+ 	if native && !target.nativeRefused {
++		if w.Checkpoint.Method == event.MethodFork {
++			return filterReplay(w.Checkpoint.AfterItems, target), agentloop.Block{}, nil
++		}
+ 		block, err := remoteBlock(target.API, w.CheckpointRaw)
+ 		if err != nil {
+ 			return nil, agentloop.Block{}, fmt.Errorf("checkpoint seq %d: %w", w.OpenedAt, err)

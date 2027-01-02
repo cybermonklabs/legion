@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/envoy/client.go b/packages/envoy/internal/dispatch/envoy/client.go
+--- a/packages/envoy/internal/dispatch/envoy/client.go
++++ b/packages/envoy/internal/dispatch/envoy/client.go
+@@ -977,7 +977,7 @@
+ func deliveryBody(message contracts.Message, key string) (listenerwire.MessageBody, error) {
+ 	body := listenerwire.MessageBody{
+ 		Source: message.Source, Message: message.Text, Payload: message.Payload,
+-		IdempotencyKey: key, Wake: message.Wake,
++		IdempotencyKey: key,
+ 	}
+ 	if message.Urgency != "" {
+ 		body.Urgency = new(message.Urgency)

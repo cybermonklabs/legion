@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json b/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
+index 96aa12ca1195..061996e597d9 100644
+--- a/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
++++ b/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
+@@ -61,11 +61,6 @@
+       "module": "Cores.AgentSession.Proofs",
+       "test": "TestLean_cancelKillsRunning"
+     },
+-    {
+-      "name": "AgentSession.ackAfterCommit",
+-      "module": "Cores.AgentSession.Proofs",
+-      "test": "TestLean_ackAfterCommit"
+-    },
+     {
+       "name": "AgentSession.noStaleWrite",
+       "module": "Cores.AgentSession.Proofs",

@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/fork_authority.go
++++ b/packages/daemon/internal/agentsession/sessionlog/fork_authority.go
+@@ -36,7 +36,7 @@
+ 		if digest == "" {
+ 			err = tx.QueryRow(ctx, pg.Read(`select e.body #>> '{definition,origin}', e.body #>> '{definition,digest}'
+ 				from checkpoint_index as c join events as e on e.session_id = c.session_id and e.seq = c.seq
+-				where c.session_id = $1 and c.seq <= $2 and (e.body #>> '{definition,digest}') <> ''
++				where c.session_id = $1 and $2::bigint > 0 and (e.body #>> '{definition,digest}') <> ''
+ 				order by c.seq desc limit 1`, source, point)).Scan(&origin, &digest)
+ 			if errors.Is(err, pgx.ErrNoRows) {
+ 				return fmt.Errorf("fork of %s at %d: %w", source, point, ErrNoDefinition)

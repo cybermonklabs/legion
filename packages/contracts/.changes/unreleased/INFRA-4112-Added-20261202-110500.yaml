@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `LegionClaimRequest` takes an optional `claim`, the token of the agent's claim, from the daemon
+  API entry 20261202110122 (`agent-door-claim`): it names one claim of an issue where two claims
+  hold the role. Leave it out to reach the claim that works the role's step.
+time: 2026-12-02T11:05:00Z
+custom:
+    Issue: INFRA-4112

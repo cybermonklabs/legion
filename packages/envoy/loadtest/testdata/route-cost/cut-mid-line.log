@@ -1,0 +1,1 @@
+time=2026-12-05T20:40:46.027Z level=INFO msg="dispatch: request" method=GET route=/api/v1/inbox path=/api/v1/inbox caller_kind=user caller=person-5 host=127.0.0.1:11585 address=127.0.0.1 peer=127.0.0.1 user_agent=Go-http-client/1.1 status=499 elapsed_ms=

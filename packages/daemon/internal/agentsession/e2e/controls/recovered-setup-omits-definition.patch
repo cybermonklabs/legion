@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/agentsession/driver/window.go b/packages/daemon/internal/agentsession/driver/window.go
+index c86563517fd2..b6b0b391f417 100644
+--- a/packages/daemon/internal/agentsession/driver/window.go
++++ b/packages/daemon/internal/agentsession/driver/window.go
+@@ -239,9 +239,6 @@ func (s *session) openWindow() error {
+ 			}
+ 		}
+ 	}
+-	if err := s.stampWindowDefinition(&cp, s); err != nil {
+-		return err
+-	}
+ 	ev, err := event.New(event.KindCheckpoint, event.AuthorDriver, cp)
+ 	if err != nil {
+ 		return err

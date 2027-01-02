@@ -1,0 +1,16 @@
+# The invariant has a state, so it must not imply a property replaced by false.
+--- a/tests/models/agentsession/agentsession.qnt
++++ b/tests/models/agentsession/agentsession.qnt
+@@ -1380,11 +1380,11 @@
+ module agentsessionInd {
+   import bounds.*
+   import protocol(DRIVERS = DRIVERS, CALLS = CALLS, DELIVERIES = DELIVERIES, MAX_SENDS = MAX_SENDS, MAX_EPOCH = MAX_EPOCH, MAX_CRASHES = MAX_CRASHES) as P from "./protocol"
+ 
+   action init = P::init
+   action step = P::stepOnce
+ 
+-  val NoLostInput = P::NoLostInput
++  val NoLostInput = false
+   val OneResultPerCall = P::OneResultPerCall
+   val NoSecondStart = P::NoSecondStart
+   val FencedWrites = P::FencedWrites

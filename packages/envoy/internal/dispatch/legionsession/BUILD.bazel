@@ -1,0 +1,103 @@
+load("//bazel:controls.bzl", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+
+HARNESS_ENV = {  # keep
+    "LEGION_HARNESS_BIN": "$(rlocationpath //packages/daemon/cmd/legion-harness)",
+    "LEGION_HARNESS_TOOLWRAP": "$(rlocationpath //packages/daemon/cmd/legion-toolwrap)",
+}
+
+go_library(
+    name = "legionsession",
+    srcs = [
+        "btw.go",
+        "client.go",
+        "definitions.go",
+        "follow.go",
+        "reader.go",
+    ],
+    embedsrcs = [
+        "definitions/define.md",
+        "definitions/rewrite.md",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/legionsession",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/reviewer",
+        "//packages/envoy/legionacp",
+        "//packages/envoy/pgdsn",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "legionsession_test",
+    size = "small",
+    srcs = [
+        "attempt_test.go",
+        "btw_test.go",
+        "client_test.go",
+        "close_test.go",
+        "definitions_test.go",
+        "harness_test.go",
+        "live_test.go",
+        "reader_test.go",
+        "replay_test.go",
+    ],
+    args = ["-test.skip=^TestStandaloneHarnessFollowStreamsLiveToolInput$"],  # keep
+    control_sources = True,  # keep
+    data = [
+        "//:bazel_pins",
+        "//packages/daemon/cmd/legion-harness",
+        "//packages/daemon/cmd/legion-toolwrap",
+        "//tests/models:dispatchrun_replay_files",
+    ],
+    deadline = 55,
+    embed = [":legionsession"],
+    env = HARNESS_ENV,  # keep
+    services = ["postgres"],
+    tags = ["x86_64"],
+    tools = ["quint"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/modeltest",
+        "//packages/envoy/legionacp",
+        "//packages/envoy/modelreplay/dispatchrun",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_modelcontextprotocol_go_sdk//mcp",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "legionsession_live_tool_input_test",
+    size = "small",
+    of = "legionsession_test",
+    args = ["-test.run=^TestStandaloneHarnessFollowStreamsLiveToolInput$"],
+    deadline = 55,
+    shared = True,
+)
+
+# keep
+[
+    go_control_run_test(
+        name = "control_" + patch.replace("-", "_"),
+        size = "small",
+        deadline = 55,
+        env = HARNESS_ENV,
+        filter = "TestStandaloneHarnessSessionProtocol",
+        library = ":legionsession",
+        message = message,
+        patch = "controls/" + patch + ".patch",
+        services = ["postgres"],
+        tags = ["x86_64"],
+        test = ":legionsession_test",
+    )
+    for patch, message in [
+        ("fixed-session-key", "two runs shared a session"),
+        ("extra-session-on-retry", "a retry created another session"),
+    ]
+]

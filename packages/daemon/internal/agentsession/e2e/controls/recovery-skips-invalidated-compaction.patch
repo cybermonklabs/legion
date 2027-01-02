@@ -1,0 +1,18 @@
+diff --git a/packages/daemon/internal/agentsession/driver/compact.go b/packages/daemon/internal/agentsession/driver/compact.go
+index a5b66c3818a0..d0f449e57162 100644
+--- a/packages/daemon/internal/agentsession/driver/compact.go
++++ b/packages/daemon/internal/agentsession/driver/compact.go
+@@ -139,13 +139,6 @@ func (s *session) startManualCompaction() (bool, error) {
+ 	}
+ 	boundary, reason := core.CompactionBoundary(s.state)
+ 	if reason != "" {
+-		// A request made behind an in-flight input can survive the process that was answering it.
+-		// Do not acknowledge a missing boundary until that earlier turn has had a chance to finish.
+-		if reason == core.ReasonNothingToCompact && req.recovered &&
+-			s.state.Phase == core.Running && s.state.Calling && len(s.state.Started) > 0 && s.state.Started[0] < req.seq {
+-			s.manual.deferTurn = s.state.Turn
+-			return false, nil
+-		}
+ 		return true, fail(reason)
+ 	}
+ 	return true, s.compactWithOptions(boundary, string(req.method), compactionOptions{requestSeq: req.seq})

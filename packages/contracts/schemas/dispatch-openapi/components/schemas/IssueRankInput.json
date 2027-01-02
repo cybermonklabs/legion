@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "after": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "before": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "type": "object"
+}

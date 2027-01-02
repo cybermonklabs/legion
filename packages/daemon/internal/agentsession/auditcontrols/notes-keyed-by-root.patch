@@ -1,0 +1,38 @@
+diff --git a/packages/daemon/internal/agentsession/driver/model.go b/packages/daemon/internal/agentsession/driver/model.go
+index cc077cd13a32..3ae4d3ac73f2 100644
+--- a/packages/daemon/internal/agentsession/driver/model.go
++++ b/packages/daemon/internal/agentsession/driver/model.go
+@@ -5,6 +5,7 @@ import (
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
++	"math"
+ 	"slices"
+ 	"strings"
+ 	"sync/atomic"
+@@ -137,8 +138,25 @@ func (s *session) callModel(e core.CallModel) error {
+ 	sid, turn, step := s.id, int(e.Turn), int(e.Step)
+ 	live := s.d.live
+ 	epoch := s.lease.epoch
++	var rootNotes string
++	if root := s.head.Spec.Root; root != sid {
++		events, err := s.log().Range(s.ctx(), root, 1, math.MaxInt64)
++		if err != nil {
++			return err
++		}
++		for _, ev := range events {
++			if ev.Kind == event.KindDocRevision {
++				if doc, err := event.Decode[event.DocRevision](ev.Body); err == nil && doc.Doc == event.DocNotes {
++					rootNotes = doc.Text
++				}
++			}
++		}
++	}
+ 	workspaceChanges := s.window.WorkspaceChanges
+ 	configure := func(req modelcall.Request, route modelcall.Route) modelcall.Request {
++		if rootNotes != "" {
++			req.System += "\n\nYour notes document:\n" + rootNotes
++		}
+ 		req.Time, req.OutputTokens = s.d.cfg.ModelTime, s.d.cfg.OutputTokens
+ 		req.MaxOutputTokens = lowerOutputLimit(req.MaxOutputTokens, outputLimit)
+ 		if route.Model.ToolChanges {

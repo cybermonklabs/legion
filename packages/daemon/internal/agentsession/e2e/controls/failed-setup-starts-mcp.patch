@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/driver/window.go b/packages/daemon/internal/agentsession/driver/window.go
+index c86563517fd2..dbdf9afec1ba 100644
+--- a/packages/daemon/internal/agentsession/driver/window.go
++++ b/packages/daemon/internal/agentsession/driver/window.go
+@@ -341,7 +341,7 @@ func (s *session) newWindowHead(keep []string) event.WindowHead {
+ 		defined = []string{}
+ 	}
+ 	head := reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.d.tools.Allowed(defined, s.bound)))
+-	if s.extensionErr == nil && (s.setupErr == nil || (s.definitionLoaded && s.head.DefinitionDigest != "")) && s.d.mcp.windowHead != nil {
++	if s.definitionLoaded && s.extensionErr == nil && s.d.mcp.windowHead != nil {
+ 		head = s.d.mcp.windowHead(s, head, s.def.Tools)
+ 	}
+ 	declared := len(head.Tools)

@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/agentsession/sessionlog/append.go b/packages/daemon/internal/agentsession/sessionlog/append.go
+index 1a370e55009c..50bdb3d69fcc 100644
+--- a/packages/daemon/internal/agentsession/sessionlog/append.go
++++ b/packages/daemon/internal/agentsession/sessionlog/append.go
+@@ -864,9 +864,6 @@ func appendCallID(through door, ev event.Event) (string, bool, error) {
+ }
+ 
+ func (h *lockedHead) applyCall(ctx context.Context, tx pg.Tx, through door, ev event.Event) (int64, bool, error) {
+-	if ev.Kind == event.KindToolStarted && len(h.pendingRewinds) != 0 {
+-		return 0, false, fmt.Errorf("%w: a rewind is pending", ErrCancelled)
+-	}
+ 	callID, uncertain, err := appendCallID(through, ev)
+ 	if err != nil {
+ 		return 0, false, err

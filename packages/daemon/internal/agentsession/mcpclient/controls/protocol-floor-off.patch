@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/mcpclient/manager.go b/packages/daemon/internal/agentsession/mcpclient/manager.go
+index fddff5a12989..96f2013d3dd3 100644
+--- a/packages/daemon/internal/agentsession/mcpclient/manager.go
++++ b/packages/daemon/internal/agentsession/mcpclient/manager.go
+@@ -405,7 +405,7 @@ func (m *Manager) connect(c *conn, s ServerSpec) {
+ 		return
+ 	}
+ 	c.protocol = cs.InitializeResult().ProtocolVersion
+-	if c.protocol < MinProtocol {
++	if c.protocol < "2025-06-18" {
+ 		_ = cs.Close()
+ 		if c.proc != nil {
+ 			c.proc.stop()

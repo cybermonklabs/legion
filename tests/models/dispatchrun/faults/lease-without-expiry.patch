@@ -1,0 +1,7 @@
+--- a/tests/models/dispatchrun/dispatchrun.qnt
++++ b/tests/models/dispatchrun/dispatchrun.qnt
+@@ -27,3 +27,3 @@
+   def ready: bool = s.bound != 0 and s.phase != "closed" and s.phase != "closing"
+-  def claimable(p: int): bool = s.leases.contains(p) or (s.leases.size() == 0 and not(s.used.contains(p)))
++  def claimable(p: int): bool = s.leases.contains(p) or not(s.used.contains(p))
+   def frameAllowed(p: int): bool = owns(p) and open

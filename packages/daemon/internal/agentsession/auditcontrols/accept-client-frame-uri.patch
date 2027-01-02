@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/gateway/convert.go b/packages/daemon/internal/agentsession/gateway/convert.go
+index 1e5f93a39697..b2e4f60b0684 100644
+--- a/packages/daemon/internal/agentsession/gateway/convert.go
++++ b/packages/daemon/internal/agentsession/gateway/convert.go
+@@ -28,7 +28,7 @@ func promptInput(blocks []acp.ContentBlock, deliveryID string, wake *bool, sourc
+ 	parts := make(event.Parts, 0, len(blocks))
+ 	hasContent := false
+ 	for i, b := range blocks {
+-		if clientFrameURI(b) {
++		if false && clientFrameURI(b) {
+ 			return event.Input{}, acp.NewInvalidParams(legionacp.ErrorData{
+ 				Code:   legionacp.ErrInternalFrameURI,
+ 				Detail: fmt.Sprintf("prompt block %d: legion-frame URIs are internal to the harness", i),

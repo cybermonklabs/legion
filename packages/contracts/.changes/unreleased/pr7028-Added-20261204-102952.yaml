@@ -1,0 +1,5 @@
+kind: Added
+body: 'The Dispatch OpenAPI document (`schemas/dispatch-openapi-v2.json`) adds `GET /api/v2/source-maps/{file}` (`getApiV2SourceMapsByFile`) and its refusal codes `SOURCE_MAP_NOT_FOUND` (404) and `SOURCE_MAPS_BUSY` (503). Any signed-in caller (`x-auth: any`, browser sign-in or bearer token) may read a dashboard chunk''s hidden source map (`<chunk>.js.map`) as `application/json` (200), or 304 Not Modified when `If-None-Match` matches its `ETag`; requests with no credential receive 401 `NO_IDENTITY`, unknown or invalid names receive 404 `SOURCE_MAP_NOT_FOUND`, and reads that cannot start or finish within their 3-second bound receive 503 `SOURCE_MAPS_BUSY` with `Retry-After: 1`.'
+time: 2026-12-04T10:29:52.452914652Z
+custom:
+    Issue: pr7028

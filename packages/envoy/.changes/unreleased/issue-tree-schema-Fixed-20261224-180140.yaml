@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The served Dispatch v2 OpenAPI document describes issue tree nodes without the nested ask and decision details they do not return.
+time: 2026-12-24T18:01:40Z
+custom:
+    Issue: INFRA-6469

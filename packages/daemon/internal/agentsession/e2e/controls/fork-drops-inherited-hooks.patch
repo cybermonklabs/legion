@@ -1,0 +1,20 @@
+diff --git a/packages/daemon/internal/agentsession/driver/children.go b/packages/daemon/internal/agentsession/driver/children.go
+index 2368198696d5..c41862843546 100644
+--- a/packages/daemon/internal/agentsession/driver/children.go
++++ b/packages/daemon/internal/agentsession/driver/children.go
+@@ -164,14 +164,7 @@ func (s *session) forkChild(ctx context.Context, spec sessionlog.SessionSpec, pl
+ 		return uuid.Nil, err
+ 	}
+ 	spec.Fork = &sessionlog.ForkPoint{Session: s.id, Seq: planned, Keep: spec.Tools}
+-	var inherited json.RawMessage
+-	if len(s.inheritedHooks) != 0 {
+-		inherited, err = json.Marshal(s.inheritedHooks)
+-		if err != nil {
+-			return uuid.Nil, fmt.Errorf("encode inherited hooks for fork: %w", err)
+-		}
+-	}
+-	cp, err := reqctx.ForkCheckpoint(at, event.ForkRef{Session: s.id, Seq: planned}, s.id.String(), false, spec.Tools, inherited)
++	cp, err := reqctx.ForkCheckpoint(at, event.ForkRef{Session: s.id, Seq: planned}, s.id.String(), false, spec.Tools, nil)
+ 	if err != nil {
+ 		return uuid.Nil, err
+ 	}

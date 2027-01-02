@@ -1,0 +1,173 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test", "go_control_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "gateway",
+    srcs = [
+        "admission.go",
+        "btw.go",
+        "commands.go",
+        "compact.go",
+        "conn.go",
+        "convert.go",
+        "errors.go",
+        "fork.go",
+        "gateway.go",
+        "image.go",
+        "image_gif.go",
+        "image_png.go",
+        "legion.go",
+        "legionevents.go",
+        "list.go",
+        "mcpservers.go",
+        "rewind.go",
+        "stream.go",
+        "subagents.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/gateway",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/agentsession/access",
+        "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/bundle",
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/mcpclient",
+        "//packages/daemon/internal/agentsession/modelcall",
+        "//packages/daemon/internal/agentsession/reqctx",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/envoy/agentloop",
+        "//packages/envoy/legionacp",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_google_uuid//:uuid",
+        "@org_golang_x_image//riff",
+        "@org_golang_x_image//webp",
+    ],
+)
+
+go_test(
+    name = "gateway_test",
+    size = "small",  # keep
+    srcs = [
+        "actors_test.go",
+        "attach_test.go",
+        "btw_test.go",
+        "child_attach_state_test.go",
+        "child_subscription_test.go",
+        "concurrent_stock_test.go",
+        "fork_bound_compaction_test.go",
+        "gateway_test.go",
+        "image_test.go",
+        "notices_test.go",
+        "quarantine_test.go",
+        "projection_test.go",
+        "replay_regression_test.go",
+        "rig_test.go",
+        "slash_compact_test.go",
+        "stock_admission_test.go",
+        "stock_test.go",
+        "subagents_test.go",
+        "tool_draft_epoch_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    deadline = 60,  # keep
+    embed = [":gateway"],
+    embedsrcs = [
+        "testdata/alpha-4000x3000.webp.gz",
+        "testdata/opaque-8000x6250.webp.gz",
+        "testdata/progressive-4000x4000.jpeg.gz",
+        "testdata/progressive-cmyk-4000x2500.jpeg.gz",
+        "testdata/progressive-cmyk-4000x4000.jpeg.gz",
+    ],
+    services = ["postgres"],
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
+    deps = [
+        "//packages/daemon/internal/agentsession/access",
+        "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/driver",
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/agentloop",
+        "//packages/envoy/legionacp",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# keep
+go_control_run_test(
+    name = "control_ignore_btw_input",
+    size = "small",
+    filter = "TestSideAnswerMatchesItsOwnTurn/stale_success",
+    library = ":gateway",
+    message = "matching the original input 7 = true, want false",
+    patch = "btw-controls/ignore-btw-input.patch",
+    test = ":gateway_test",
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_ack_before_commit",
+    size = "small",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":gateway",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/ack-before-commit.patch",
+)
+
+# keep
+_TERMINAL_CONTROLS = [
+    ("child-without-announcement", ":gateway", "TestSubagentsStayWithTheirAuthorizedParent", "child update preceded its parent announcement"),
+    ("constant-prompt-delivery", ":gateway", "TestStockDeliveryPreservesWireIDs", "default delivery id for wire request"),
+    ("drop-checkpoint-entity", ":gateway", "TestCheckpointProjectionHonorsCapability", "rich load did not get exactly one completed compaction"),
+    ("ignore-default-agent", ":gateway", "TestStockSessionAdmission/configured_agent_and_workspace", "a configured stock session was refused"),
+    ("ignore-null-workspace", ":gateway", "TestStockSessionAdmission/configured_agent_and_workspace", "workspace null did not keep the session unplaced"),
+    ("ignore-stock-cwd", ":gateway", "TestStockSessionAdmission/configured_agent_and_workspace", "configured agent and cwd are not the session defaults"),
+    ("list-all-owners", "//packages/daemon/internal/agentsession/sessionlog", "TestStockClientSessions", "owner list ="),
+    ("list-child-session", "//packages/daemon/internal/agentsession/sessionlog", "TestStockClientSessions", "owner list ="),
+    ("no-initial-stream-read", ":gateway", "TestAttachMidTurn", "the client never got the initial catch-up without another commit"),
+    ("no-terminal-chunk-limit", ":gateway", "TestStockClientProjection", "exceeds 64 KiB"),
+    ("notify-plain-turn-ended", ":gateway", "TestStockClientSessions", "plain client received an unsolicited Legion turn end"),
+    ("project-open-checkpoint", ":gateway", "TestCheckpointProjectionHonorsCapability", "unexpected compaction entity on open checkpoint"),
+    ("reconnect-from-head", ":gateway", "TestReconnectReplaysFromLast/after_last", "the client never got the missed answer"),
+    ("replay-ignores-checkpoint", ":gateway", "TestReconnectReplaysFromLast/after_checkpoint", "want fromCheckpoint true"),
+    ("reverse-prompt-replies", ":gateway", "TestStockConcurrentPromptsAnswerInOrder", "prompt response order"),
+    ("steer-without-busy-guard", ":gateway", "TestSubmitAnswersWithTheCommittedSeq", "steering an idle session that asked for a prompt answered"),
+    ("subagent-without-parent", ":gateway", "TestSubagentsStayWithTheirAuthorizedParent", "announced a child of a different parent"),
+]
+
+# keep
+[
+    go_control_run_test(
+        name = "terminal_control_" + name.replace("-", "_"),
+        library = library,
+        patch = "terminal-controls/" + name + ".patch",
+        test = ":gateway_test",
+        filter = filter,
+        message = message,
+        services = ["postgres"],
+        deadline = 60,
+        size = "small",
+    )
+    for name, library, filter, message in _TERMINAL_CONTROLS
+]
+
+# keep
+control_run_inventory_test(
+    name = "terminal_controls_inventory",
+    size = "small",
+    patches = glob(["terminal-controls/*.patch"]),
+    roots = ["packages/daemon/internal/agentsession/gateway/terminal-controls/"],
+    runs = [":terminal_control_" + name.replace("-", "_") for name, _, _, _ in _TERMINAL_CONTROLS],
+)
+
+# keep
+go_control_test(
+    name = "control_simulation_fork_reads_head",
+    driver = "//packages/daemon/internal/agentsession/sim:controls/run.sh",
+    library = ":gateway",
+    patch = "//packages/daemon/internal/agentsession/sim:controls/fork-reads-head.patch",
+)

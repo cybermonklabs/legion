@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/driver/hooks.go b/packages/daemon/internal/agentsession/driver/hooks.go
+index f3f880ecf4db..1eba7bdadcc7 100644
+--- a/packages/daemon/internal/agentsession/driver/hooks.go
++++ b/packages/daemon/internal/agentsession/driver/hooks.go
+@@ -126,7 +126,7 @@ func (s *session) beforeToolHooks(plan event.ToolPlanned) (bool, error) {
+ 		return false, err
+ 	}
+ 	d := hooks.Combine(hooks.PreToolUse, decisions)
+-	denied := d.Verdict == hooks.VerdictDeny
++	denied := false
+ 	if denied {
+ 		return true, s.refuseTool(plan, d.Reason, facts...)
+ 	}

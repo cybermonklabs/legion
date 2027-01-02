@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/agentsession/hooks/spec.go b/packages/daemon/internal/agentsession/hooks/spec.go
+index 25b68de375f3..24ded30eeb5d 100644
+--- a/packages/daemon/internal/agentsession/hooks/spec.go
++++ b/packages/daemon/internal/agentsession/hooks/spec.go
+@@ -236,9 +236,6 @@ func newSpec(src Source, ev Event, m string, index int, h handler) (Spec, []stri
+ 			s.Timeout = max(time.Duration(*h.Timeout*float64(time.Second)), time.Nanosecond)
+ 		}
+ 	}
+-	if present(h.If) {
+-		refused = append(refused, "if")
+-	}
+ 	if h.Async {
+ 		refused = append(refused, "async")
+ 	}

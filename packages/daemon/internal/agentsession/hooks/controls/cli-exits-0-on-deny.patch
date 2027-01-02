@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/cmd/legion-harness/harness_hooks.go b/packages/daemon/cmd/legion-harness/harness_hooks.go
+index ded65f37bf87..c285c4c9d07c 100644
+--- a/packages/daemon/cmd/legion-harness/harness_hooks.go
++++ b/packages/daemon/cmd/legion-harness/harness_hooks.go
+@@ -168,7 +168,7 @@ func runHarnessHooks(ctx context.Context, f harnessHooksFlags, stdout, stderr io
+ 		return fail("%v", err)
+ 	}
+ 	if c.Verdict == hooks.VerdictDeny {
+-		return 2
++		return 0
+ 	}
+ 	return 0
+ }

@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/agentsession/bundle/bundle.go b/packages/daemon/internal/agentsession/bundle/bundle.go
+index 7165ed77b860..8acfdef5c53f 100644
+--- a/packages/daemon/internal/agentsession/bundle/bundle.go
++++ b/packages/daemon/internal/agentsession/bundle/bundle.go
+@@ -319,12 +319,6 @@ func index(files fs.FS, b *Bundle, problem *LoadError) (skills []agentdef.Skill,
+ 			d.Name = b.Name + ":" + d.Name
+ 			// Claude Code does not apply these keys to plugin agents. Refuse rather than
+ 			// silently dropping a guard or a server the author expects to use.
+-			if d.Hooks != nil {
+-				problem.add(path, "hooks is not supported in a bundle agent")
+-			}
+-			if d.MCPServers != nil {
+-				problem.add(path, "mcpServers is not supported in a bundle agent")
+-			}
+ 			if seen[d.Name] {
+ 				problem.add(path, "duplicate agent "+d.Name)
+ 				continue

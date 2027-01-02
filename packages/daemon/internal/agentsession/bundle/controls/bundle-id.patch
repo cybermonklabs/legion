@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/agentsession/bundle/config.go b/packages/daemon/internal/agentsession/bundle/config.go
+index 6bd084ba9d03..9214be656c4c 100644
+--- a/packages/daemon/internal/agentsession/bundle/config.go
++++ b/packages/daemon/internal/agentsession/bundle/config.go
+@@ -187,6 +187,7 @@ func parseHooks(src hooks.Source, where string, raw json.RawMessage, problem *Lo
+ 	if !validateJSONKeys(raw, where, jsonHookEvents, problem) {
+ 		return nil
+ 	}
++	if src.Kind == hooks.SourceBundle { raw = []byte(replacePluginPaths(src).Replace(string(raw))) }
+ 	specs, err := hooks.ParseHooks(src, raw)
+ 	var refused *hooks.RefusedError
+ 	switch {

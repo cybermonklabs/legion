@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/gateway/legionevents.go b/packages/daemon/internal/agentsession/gateway/legionevents.go
+index 89d7ea75d764..2e0b1273e349 100644
+--- a/packages/daemon/internal/agentsession/gateway/legionevents.go
++++ b/packages/daemon/internal/agentsession/gateway/legionevents.go
+@@ -87,7 +87,7 @@ func projectCompaction(ev event.Event, caps projectionCaps) (acp.SessionUpdate,
+ 	switch ev.Kind {
+ 	case event.KindCheckpoint:
+ 		cp, err := event.Decode[event.Checkpoint](ev.Body)
+-		if err != nil || cp.Method == event.MethodOpen || cp.Method == event.MethodFork || cp.Method == event.MethodRewind || !caps.compaction {
++		if err != nil || cp.Method == event.MethodFork || cp.Method == event.MethodRewind || !caps.compaction {
+ 			return acp.SessionUpdate{}, false
+ 		}
+ 		u := &acp.SessionCompactionUpdate{

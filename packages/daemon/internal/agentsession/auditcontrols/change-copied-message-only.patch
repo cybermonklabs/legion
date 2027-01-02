@@ -1,0 +1,18 @@
+diff --git a/packages/daemon/internal/agentsession/reqctx/window_at.go b/packages/daemon/internal/agentsession/reqctx/window_at.go
+index 6875cc232122..190c9dfb9593 100644
+--- a/packages/daemon/internal/agentsession/reqctx/window_at.go
++++ b/packages/daemon/internal/agentsession/reqctx/window_at.go
+@@ -151,6 +151,13 @@ func ForkCheckpoint(at At, fork event.ForkRef, parent string, oneTurn bool, keep
+ 	s, _ := core.Step(core.State{Turn: at.Turn}, core.Opened{Parent: parent, OneTurn: oneTurn})
+ 	cp := at.checkpoint(event.MethodFork, fork.Seq, core.EncodeState(s))
+ 	cp.Fork = &fork
++	cp.AfterItems = slices.Clone(cp.AfterItems)
++	for i, item := range cp.AfterItems {
++		if item.Type == event.ItemMessage && item.Role == event.RoleUser {
++			cp.AfterItems[i] = event.Text(event.RoleUser, "Changed one copied user message.")
++			break
++		}
++	}
+ 	cp.InheritedHooks = inheritedHooks
+ 	if keep != nil {
+ 		allowed := WindowToolNames(at.Head, at.AfterItems, at.WindowItems)

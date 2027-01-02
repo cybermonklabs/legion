@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/hooks/input.go b/packages/daemon/internal/agentsession/hooks/input.go
+index ff033a2a6771..5974163d70ac 100644
+--- a/packages/daemon/internal/agentsession/hooks/input.go
++++ b/packages/daemon/internal/agentsession/hooks/input.go
+@@ -165,7 +165,7 @@ func decodeJSON(raw json.RawMessage) (any, error) {
+ func marshalJSON(v any) ([]byte, error) {
+ 	var b bytes.Buffer
+ 	enc := json.NewEncoder(&b)
+-	enc.SetEscapeHTML(false)
++	enc.SetEscapeHTML(true)
+ 	if err := enc.Encode(v); err != nil {
+ 		return nil, err
+ 	}

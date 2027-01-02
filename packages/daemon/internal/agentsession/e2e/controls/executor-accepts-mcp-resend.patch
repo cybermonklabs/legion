@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/executor/mcp.go
++++ b/packages/daemon/internal/agentsession/executor/mcp.go
+@@ -122,7 +122,7 @@
+ 	})
+ 	if err == nil {
+ 		started.Epoch = r.Epoch
+-		_, err = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
++		_, _ = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
+ 	}
+ 	if err != nil {
+ 		_ = os.Remove(path)

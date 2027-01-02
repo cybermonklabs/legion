@@ -1,0 +1,13 @@
+diff --git a/tests/models/agentsession/protocol.qnt b/tests/models/agentsession/protocol.qnt
+index 34fad4973687..bcd7e172b3fa 100644
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -401,7 +401,7 @@ module protocol {
+   action gwCrash: bool = all {
+     crashes < MAX_CRASHES,
+     pending != Set() or toAck != Set(),
+-    pending' = Set(), toAck' = Set(), crashes' = crashes + 1,
++    pending' = Set(), toAck' = Set(), crashes' = MAX_CRASHES + 1,
+     acked' = acked, sends' = sends, cancelSent' = cancelSent,
+     keepLease, keepDrivers, keepEx, keepLog, keepGhost, keepExtensions,
+   }

@@ -1,0 +1,14 @@
+--- a/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
++++ b/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
+@@ -91,11 +91,6 @@
+       "module": "Cores.AgentSession.Proofs",
+       "test": "TestLean_rewindStopsTurn"
+     },
+-    {
+-      "name": "AgentSession.rewindOnlyWhenIdle",
+-      "module": "Cores.AgentSession.Proofs",
+-      "test": "TestLean_rewindOnlyWhenIdle"
+-    },
+     {
+       "name": "AgentSession.rewoundDropsAbandoned",
+       "module": "Cores.AgentSession.Proofs",

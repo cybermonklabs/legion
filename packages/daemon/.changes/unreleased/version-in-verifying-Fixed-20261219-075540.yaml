@@ -1,0 +1,32 @@
+kind: Fixed
+body: >-
+  A version of the owner's plan given while an issue verifies no longer starts a task at the
+  generation whose work ended, and no ready task starts while a task of the issue verifies. Each
+  entry into verifying of a run with plan rows now names the task the verifying stands over (`plan_tasks.verifying_over`):
+  a merge names the merging task even if a different task finishes last, and the end of a next
+  change with no pull request names the change's task. Where rows an earlier release wrote name
+  none, the workflow core reads as verifying the done task that no other done task needs, and the
+  engine names it before it writes a version. The workflow core reads that task as verifying while
+  the issue's close waits, also once a version makes another task the plan's sink, so the hold on
+  returns and rejoins, the hold on starts and the version's guard all see the issue verifying. A
+  version that adds a
+  task starts one next change of the issue, and the plan goes on in it with its run state; where
+  the issue's tree is not live, the request is kept. While the issue's owner stays the same, the
+  change that starts later carries the plan the same way, whether the judge of the close or a
+  person's `todo` starts it; a change that starts in a tree of its own takes no plan its earlier
+  owner gave, and its new owner's architect is told which version it did not take and gives it
+  again if it wants it. Any other later version taken while a task verifies is written and
+  starts nothing. A task of the ended change whose work did not merge is marked
+  (`plan_tasks.ended_unmerged`): no join and no attester reads it as an input, and no attestation of
+  it is a head that a task must hold, so a task that needs it joins only what merged, the base where
+  nothing did, until the task returns to its own work, which ends the mark. Stopping a task is
+  unchanged. A todo on a root held for a stop does not
+  restart the task while another task of the issue verifies. It writes the root's status back with
+  the reason. A next change that carries a task waiting on a passed need keeps the ended run's
+  attestation rules until its own run starts (`issue_plans.carried_task_attestations`), so the need
+  counts at the change's gate and the task starts. The migrations `20261224115612` and
+  `20261224115613` add the two `plan_tasks` columns and `20261224115614` adds the `issue_plans`
+  column; each way back is in its header.
+time: 2026-12-19T07:55:40Z
+custom:
+    Issue: INFRA-3570

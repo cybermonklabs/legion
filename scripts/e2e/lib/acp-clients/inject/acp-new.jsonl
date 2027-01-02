@@ -1,0 +1,4 @@
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"${sessionId}","update":{"sessionUpdate":"compaction_update","compactionId":"kit-compaction-1","status":"completed","summary":[{"type":"text","text":"kit-injected-summary: the earlier turns asked for one word."}]}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"${sessionId}","update":{"sessionUpdate":"subagent_update","sessionId":"kit-child-1","title":"kit-injected-child","state":{"state":"running"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"kit-child-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"kit-injected-child-message"}}}}
+{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"${sessionId}","update":{"sessionUpdate":"notice","severity":"warning","title":"kit-injected-notice"}}}

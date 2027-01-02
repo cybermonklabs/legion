@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  `ProjectDeliveryResponse`, `ProjectPipelineResponse`, `ProjectCIRun`, `ProjectCIJob`,
+  `ProjectLeadTime` and `TelemetryStatus` go with the routes
+  `GET /api/v2/projects/{key}/delivery` and `GET /api/v2/projects/{key}/pipeline`, which Dispatch
+  no longer serves.
+time: 2026-12-25T07:14:31Z
+custom:
+    Issue: INFRA-979

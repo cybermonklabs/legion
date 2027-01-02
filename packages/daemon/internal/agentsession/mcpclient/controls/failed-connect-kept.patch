@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/mcpclient/manager.go b/packages/daemon/internal/agentsession/mcpclient/manager.go
+index fddff5a12989..fe2b87d794a7 100644
+--- a/packages/daemon/internal/agentsession/mcpclient/manager.go
++++ b/packages/daemon/internal/agentsession/mcpclient/manager.go
+@@ -192,7 +192,7 @@ func (m *Manager) acquire(ctx context.Context, k ConnKey, s ServerSpec) (*conn,
+ 		return nil, errors.New("MCP manager is stopped")
+ 	}
+ 	c := m.conns[key]
+-	if c != nil && (c.gone.Load() || c.failed()) {
++	if c != nil && c.gone.Load() {
+ 		m.dropLocked(c)
+ 		c = nil
+ 	}

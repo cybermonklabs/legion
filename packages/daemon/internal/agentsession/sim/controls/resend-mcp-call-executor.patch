@@ -1,0 +1,30 @@
+--- a/packages/daemon/internal/agentsession/driver/session.go
++++ b/packages/daemon/internal/agentsession/driver/session.go
+@@ -305,8 +305,16 @@ func (s *session) resume() error {
+ 	rec, err := s.reconcile()
+ 	if err != nil {
+ 		return err
+ 	}
++	for _, missing := range rec.Missing {
++		plan := s.planned[core.CallID(missing)]
++		if plan.Placement == event.PlacementExecutor && s.mcpTool(plan.Name) != nil {
++			if _, err := runMCP(s, plan); err != nil {
++				return err
++			}
++		}
++	}
+ 	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
+ 	if loaded.Checkpoint != nil {
+ 		if err := s.resumeRewindCloses(); err != nil {
+ 			return err
+--- a/packages/daemon/internal/agentsession/executor/mcp.go
++++ b/packages/daemon/internal/agentsession/executor/mcp.go
+@@ -122,7 +122,7 @@
+ 	})
+ 	if err == nil {
+ 		started.Epoch = r.Epoch
+-		_, err = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
++		_, _ = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
+ 	}
+ 	if err != nil {
+ 		_ = os.Remove(path)

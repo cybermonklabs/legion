@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/agentsession/mcpclient/manager.go b/packages/daemon/internal/agentsession/mcpclient/manager.go
+index fddff5a12989..7da4968abdee 100644
+--- a/packages/daemon/internal/agentsession/mcpclient/manager.go
++++ b/packages/daemon/internal/agentsession/mcpclient/manager.go
+@@ -527,9 +527,6 @@ func (m *Manager) httpTransport(ctx context.Context, k ConnKey, s ServerSpec) (m
+ 	case AuthBearerFile:
+ 		rt = bearerFile{path: s.BearerTokenFile, base: rt}
+ 	}
+-	if len(s.Headers) > 0 {
+-		rt = staticHeaders{headers: s.Headers, base: rt}
+-	}
+ 	t := &mcp.StreamableClientTransport{
+ 		Endpoint: s.URL,
+ 		// The harness lists tools only when a window opens, so it needs no message the server sends

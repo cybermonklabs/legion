@@ -1,0 +1,12 @@
+kind: Fixed
+body: >-
+  The close rows of a tree whose linger ends no longer fail with "reservation is not current", and
+  the tree's resources are released once. Each claim of the tree has a close row, the rows come due
+  together, and each drove the tree's one cleanup reservation: the first to confirm it won, and every
+  other row logged `outbox row failed` at ERROR, many after releasing the tree a second time. Now
+  one row at a time runs the cleanup: a row that reaches it while another row releases the tree
+  waits and releases nothing, and a row whose reservation another row confirmed releases nothing
+  and ends as a close of a cleaned-up tree does, with no ERROR line.
+time: 2026-12-18T21:17:20Z
+custom:
+    Issue: tree-cleanup-one-release

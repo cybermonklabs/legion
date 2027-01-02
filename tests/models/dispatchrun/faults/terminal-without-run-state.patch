@@ -1,0 +1,7 @@
+--- a/tests/models/dispatchrun/dispatchrun.qnt
++++ b/tests/models/dispatchrun/dispatchrun.qnt
+@@ -32,3 +32,3 @@
+   def canApply: bool = s.applies.get(s.turn) == 0
+-  def terminalAllowed: bool = open
++  def terminalAllowed: bool = s.terminals <= 1
+   pure def cleanupOwed: bool = true

@@ -1,0 +1,15 @@
+diff --git a/tests/models/agentsession/protocol.qnt b/tests/models/agentsession/protocol.qnt
+index 34fad4973687..6d17b8bd3438 100644
+--- a/tests/models/agentsession/protocol.qnt
++++ b/tests/models/agentsession/protocol.qnt
+@@ -419,8 +419,8 @@ module protocol {
+     val local = unfinishedMCP
+     all {
+       leaseEpoch' = e, leaseLive' = true,
+-      setDriver(d, e, recoveryPhase(u, local), Set(), Set(), local),
+-      inbox' = if (u == Set()) inbox else inbox.union(Set({ kind: "reconcile", call: "", calls: u, epoch: e, driver: d })),
++      setDriver(d, e, if (u.union(local) == Set()) "active" else "reconciled", Set(), Set(), u.union(local)),
++      inbox' = inbox,
+     },
+     busyCall' = busyCall, busyEpoch' = busyEpoch, newest' = newest, records' = records,
+     keepGw, keepLog, keepCrashes, keepGhost,

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/gateway/conn.go b/packages/daemon/internal/agentsession/gateway/conn.go
+index d2d726890040..147ac958f404 100644
+--- a/packages/daemon/internal/agentsession/gateway/conn.go
++++ b/packages/daemon/internal/agentsession/gateway/conn.go
+@@ -673,7 +673,7 @@ func replayPlan(snap sessionlog.Snapshot, afterSeq *int64) replay {
+ 	}
+ 	if afterSeq != nil && *afterSeq >= covers {
+ 		for i, ev := range snap.Tail {
+-			if ev.Seq > *afterSeq {
++			if ev.Seq > snap.Head.HeadSeq {
+ 				return replay{events: snap.Tail[i:]}
+ 			}
+ 		}

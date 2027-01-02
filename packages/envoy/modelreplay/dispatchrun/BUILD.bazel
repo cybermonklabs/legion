@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "dispatchrun",
+    testonly = True,
+    srcs = ["trace.go"],
+    importpath = "github.com/sjawhar/envoy/modelreplay/dispatchrun",
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/legionsession:__pkg__",
+    ],
+    deps = ["//packages/envoy/modelreplay"],
+)

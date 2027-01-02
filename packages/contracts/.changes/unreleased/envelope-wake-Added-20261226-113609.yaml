@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Envoy envelope accepts an optional boolean `wake` and preserves the difference between `false` and omission.
+time: 2026-12-26T11:36:09Z
+custom:
+  Issue: INFRA-9156

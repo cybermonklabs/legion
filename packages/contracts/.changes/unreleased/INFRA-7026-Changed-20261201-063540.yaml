@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+    The `/api/v2` document gives `GET /api/v2/issues/{key}` the query parameter `exclude`, whose
+    one value is `artifacts`. `IssueReadV2.artifacts` no longer is required, because that read
+    leaves it out, and its type is `array` where it was `["array", "null"]`: the emitter reads a
+    member that Go leaves out when it is empty (`omitzero`) as optional and never null
+    (`interceptProp` in `packages/envoy/internal/dispatch/api/openapi.go`), and the route writes
+    no null there, since a read without `exclude` answers `[]` for an issue with no artifact.
+    Every request that the route answered before answers the same body.
+time: 2026-12-01T06:35:40Z
+custom:
+    Issue: INFRA-7026

@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/daemon/internal/agentsession/driver/effects.go
+index 34d42ca18a29..ef9cc2aef7b8 100644
+--- a/packages/daemon/internal/agentsession/driver/effects.go
++++ b/packages/daemon/internal/agentsession/driver/effects.go
+@@ -67,7 +67,11 @@ func (s *session) do(eff core.Effect) error {
+ 		if limit == "" && e.Code == core.CodeCostLimit && s.facts.turn.BudgetBlocked {
+ 			limit = "budget"
+ 		}
+-		return s.write(event.KindTurnEnded, event.TurnEnded{Turn: int(s.state.Turn), Code: logCode(e.Code), Model: model,
++		code := logCode(e.Code)
++		if code == event.CodeContextOverflow {
++			code = event.CodeProviderError
++		}
++		return s.write(event.KindTurnEnded, event.TurnEnded{Turn: int(s.state.Turn), Code: code, Model: model,
+ 			Usage: usage, InputSeqs: seqs(e.Inputs), EndedBy: string(e.EndedBy), Limit: limit})
+ 	case core.Compact:
+ 		return s.compact(e)

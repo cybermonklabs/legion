@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/driver/facts.go b/packages/daemon/internal/agentsession/driver/facts.go
+index 4f9f8eb2ea12..4e924f89d39f 100644
+--- a/packages/daemon/internal/agentsession/driver/facts.go
++++ b/packages/daemon/internal/agentsession/driver/facts.go
+@@ -43,7 +43,7 @@ func (f facts) add(ev replayEvent, planned map[core.CallID]event.ToolPlanned) fa
+ 	switch ev.Kind {
+ 	case event.KindTurnStarted:
+ 		if b, err := event.Decode[event.TurnStarted](ev.Body); err == nil {
+-			f.turn, f.open = event.CheckpointTurn{Turn: b.Turn, BudgetBlocked: b.BudgetBlocked}, true
++			f.turn, f.open = event.CheckpointTurn{Turn: b.Turn, BudgetBlocked: b.BudgetBlocked, Model: f.turn.Model}, true
+ 			if b.TimeLimitSeconds > 0 && !ev.At.IsZero() {
+ 				f.turn.Deadline = ev.At.Add(time.Duration(b.TimeLimitSeconds) * time.Second)
+ 			}

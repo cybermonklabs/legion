@@ -1,0 +1,20 @@
+diff --git a/packages/daemon/internal/agentsession/driver/rewind.go b/packages/daemon/internal/agentsession/driver/rewind.go
+index 0350f7374df3..6f1203c71d16 100644
+--- a/packages/daemon/internal/agentsession/driver/rewind.go
++++ b/packages/daemon/internal/agentsession/driver/rewind.go
+@@ -62,14 +62,7 @@ func (s *session) rewind(e core.Rewind) error {
+ }
+ 
+ func (s *session) resumeRewindCloses() error {
+-	cp, err := s.log().NewestRewind(s.ctx(), s.id)
+-	if err != nil {
+-		return fmt.Errorf("find the last rewind: %w", err)
+-	}
+-	if cp == nil {
+-		return nil
+-	}
+-	return s.sendRewindCloses(cp.RewindRequest, cp.RewindTo, cp.ClosedChildren)
++	return nil
+ }
+ 
+ func (s *session) sendRewindCloses(request, to int64, children []uuid.UUID) error {

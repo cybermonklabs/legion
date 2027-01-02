@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  The teardown of a pod no claim owns commits its release under the pod's launch lock before it
+  takes the pod. Work given to the pod or an issue that leaves the workflow can cancel the release
+  before that point; after it, a failed teardown retries and finishes rather than cancelling a
+  release that may already have taken the pod. Once the release record is written, later attempts
+  finish the remaining steps without recording it again. A record the database refuses leaves the
+  teardown to retry on its outbox backoff. Starts wait behind the teardown on the issue's lifecycle
+  lane.
+  A role report of another project decodes to no fact. A waiting intake retry logs
+  `an intake fact waits and is applied again after its delay` at info. Before rolling back to a
+  release that cannot decode `wakeDetail`, stop the daemon and run the documented way back to
+  strip it from queued starts.
+time: 2026-11-16T18:39:58Z
+custom:
+    Issue: pr4194

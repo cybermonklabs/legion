@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/agentsession/driver/hooks.go b/packages/daemon/internal/agentsession/driver/hooks.go
+index f3f880ecf4db..fe82247ee24a 100644
+--- a/packages/daemon/internal/agentsession/driver/hooks.go
++++ b/packages/daemon/internal/agentsession/driver/hooks.go
+@@ -181,9 +181,6 @@ func (s *session) feedHookPoint(ev event.Event) (hookPoint, []hooks.Spec, error)
+ 		if err := s.restoreCoveredStop(turn); err != nil {
+ 			return hookPoint{}, nil, err
+ 		}
+-		if first := s.hookHistory.firstStop[turn]; first != 0 && first != ev.Seq {
+-			return hookPoint{}, nil, nil
+-		}
+ 		body, err := event.Decode[event.ModelReply](ev.Body)
+ 		if err != nil {
+ 			return hookPoint{}, nil, err

@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/agentsession/sessionlog/fork.go b/packages/daemon/internal/agentsession/sessionlog/fork.go
+index 1e1456f5faee..1a2f7dd6a41d 100644
+--- a/packages/daemon/internal/agentsession/sessionlog/fork.go
++++ b/packages/daemon/internal/agentsession/sessionlog/fork.go
+@@ -261,6 +261,9 @@ func (h *lockedHead) applyCheckpoint(ctx context.Context, tx pg.Tx, through door
+ 	if err != nil {
+ 		return 0, false, err
+ 	}
++	if b.Method == event.MethodFork && ev.Raw != nil {
++		b.CoversToSeq--
++	}
+ 	if _, err := tx.Exec(ctx, pg.Write(`insert into checkpoint_index (session_id, seq, method, covers_to_seq,
+ 		fork_seq, rewind_to_seq, rewind_request_seq, closed_children) values ($1,$2,$3,$4,$5,$6,$7,$8)`,
+ 		h.sid, seq, string(b.Method), b.CoversToSeq, forkSeq, rewindTo, rewindRequest, children)); err != nil {

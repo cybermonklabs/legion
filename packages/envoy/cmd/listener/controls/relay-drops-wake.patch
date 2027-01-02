@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/dispatch/api/relay_comment_intent.go b/packages/envoy/internal/dispatch/api/relay_comment_intent.go
+--- a/packages/envoy/internal/dispatch/api/relay_comment_intent.go
++++ b/packages/envoy/internal/dispatch/api/relay_comment_intent.go
+@@ -166,8 +166,7 @@
+ 		target: target, route: target.Target,
+ 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID},
+ 		body: comment.Body, idempotencyKey: c.intent.DedupeID, wanted: commentExpectsReply(comment), frame: frame,
+-		wake:  new(comment.Author.Kind == "user"),
+ 		asker: comment.Author, attempt: renewed.attempt,
+ 	}, nil, nil
+ }
+ 

@@ -1,0 +1,32 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/fork_authority.go
++++ b/packages/daemon/internal/agentsession/sessionlog/fork_authority.go
+@@ -34,16 +34,26 @@ func pinForkDefinition(ctx context.Context, tx pg.Tx, spec *SessionSpec) error {
+ 			continue
+ 		}
+ 		if digest == "" {
+-			err = tx.QueryRow(ctx, pg.Read(`select e.body #>> '{definition,origin}', e.body #>> '{definition,digest}'
++			var rewindTo *int64
++			err = tx.QueryRow(ctx, pg.Read(`select coalesce(e.body #>> '{definition,origin}', ''),
++				coalesce(e.body #>> '{definition,digest}', ''), c.rewind_to_seq
+ 				from checkpoint_index as c join events as e on e.session_id = c.session_id and e.seq = c.seq
+-				where c.session_id = $1 and c.seq <= $2 and (e.body #>> '{definition,digest}') <> ''
+-				order by c.seq desc limit 1`, source, point)).Scan(&origin, &digest)
++				where c.session_id = $1 and c.seq <= $2
++				and ((e.body #>> '{definition,digest}') <> '' or c.rewind_to_seq is not null)
++				order by c.seq desc limit 1`, source, point)).Scan(&origin, &digest, &rewindTo)
+ 			if errors.Is(err, pgx.ErrNoRows) {
+ 				return fmt.Errorf("fork of %s at %d: %w", source, point, ErrNoDefinition)
+ 			}
+ 			if err != nil {
+ 				return err
+ 			}
++			if rewindTo != nil {
++				if *rewindTo >= point || *rewindTo <= 0 {
++					return ErrForkPoint
++				}
++				point = *rewindTo
++				continue
++			}
+ 		}
+ 		var stored bool
+ 		if err := tx.QueryRow(ctx, pg.Read(`select exists (select 1 from agent_definitions where digest = $1)`, digest)).Scan(&stored); err != nil {

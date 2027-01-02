@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "signins": {
+      "items": {
+        "$ref": "#/components/schemas/PersonSignInResp"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "signins"
+  ],
+  "type": "object"
+}

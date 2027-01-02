@@ -1,0 +1,285 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const daemonAccount = "system:serviceaccount:example-ns:example-daemon"
+
+type armedAtCall struct {
+	fake    *clocktest.Fake
+	mu      sync.Mutex
+	decided []time.Time
+}
+
+func (a *armedAtCall) record() {
+	if a.fake == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.decided = a.fake.Armed()
+}
+
+func (a *armedAtCall) lastDecision() []time.Time {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.decided
+}
+
+type introspection struct {
+	armedAtCall
+	broker *ciphertokentest.TradeBroker
+}
+
+func (i *introspection) introspect(ctx context.Context, token string) (oauthwire.Introspection, error) {
+	i.record()
+	return i.broker.Introspect(ctx, token)
+}
+
+func platformToken(account string, at time.Time, life time.Duration) string {
+	encode := func(v any) string {
+		raw, _ := json.Marshal(v)
+		return base64.RawURLEncoding.EncodeToString(raw)
+	}
+	return encode(map[string]string{"alg": "none"}) + "." +
+		encode(map[string]any{"sub": account, "iat": at.Unix(), "exp": at.Add(life).Unix()}) + ".unsigned"
+}
+
+type serviceTokens struct{ armedAtCall }
+
+func (s *serviceTokens) read(ctx context.Context, raw string) (identity.Caller, error) {
+	s.record()
+	return serviceToken(ctx, raw)
+}
+
+func serviceToken(_ context.Context, raw string) (identity.Caller, error) {
+	parts := strings.Split(raw, ".")
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return identity.Caller{}, err
+	}
+	var claims struct {
+		Sub      string
+		Iat, Exp int64
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return identity.Caller{}, err
+	}
+	account, err := config.ParseAccount("the platform token", claims.Sub, claims.Sub)
+	if err != nil {
+		return identity.Caller{}, err
+	}
+	return identity.Caller{Account: account, IssuedAt: time.Unix(claims.Iat, 0), Expiry: time.Unix(claims.Exp, 0)}, nil
+}
+
+func TestNatsprobeSaysWhatTheHubAnswered(t *testing.T) {
+	at := time.Now().Add(-5 * time.Minute).Truncate(time.Second)
+	fake := clocktest.New(at)
+	keys := testnats.NewCalloutKeys(t)
+	url := testnats.StartWithCallout(t, keys)
+	stub := ciphertokentest.NewTradeBroker(t, fake)
+	introspections := &introspection{armedAtCall{fake: fake}, stub}
+	tokens := &serviceTokens{armedAtCall{fake: fake}}
+	dir := t.TempDir()
+	write := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(text), 0o600))
+		return path
+	}
+	services, err := config.ParseNATSServices("daemon/-/*="+daemonAccount, boot.Settings{})
+	require.NoError(t, err)
+	service, err := natscallout.Start(t.Context(), natscallout.Settings{
+		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
+		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: services,
+	}, natscallout.Deps{Introspect: introspections.introspect, ServiceToken: tokens.read, Now: fake.Now, Clock: fake, Log: slog.New(slog.DiscardHandler)})
+	require.NoError(t, err)
+	t.Cleanup(service.Close)
+	require.NoError(t, service.Ready(testwait.Context(t)))
+
+	environment := map[string]string{
+		cipherclient.BrokerURLVar:        stub.Server.URL,
+		cipherclient.IdentityVar:         cipherclient.IdentityKubernetes,
+		cipherclient.MachineTokenFileVar: write("pod-token", "pod-token"),
+		cipherclient.SessionVar:          "ses_a",
+	}
+	getenv := func(name string) string { return environment[name] }
+	serviceFile := write("service-token", platformToken(daemonAccount, at, time.Hour))
+	const wait = time.Second
+	for _, row := range []struct {
+		name    string
+		args    []string
+		exit    int
+		output  []string
+		decided func() []time.Time
+	}{
+		{"a session's own channel", []string{"--subscribe", "notifications.envoy.deliver.ses_a"}, exitServed,
+			[]string{"connected as session/ses_a", "served notifications.envoy.deliver.ses_a"}, introspections.lastDecision},
+		{"another session's channel", []string{"--subscribe", "notifications.envoy.deliver.ses_b"}, exitRefused,
+			[]string{"connected as session/ses_a", `refused: Permissions Violation for Subscription to "notifications.envoy.deliver.ses_b"`}, nil},
+		{"no credential", []string{"--no-credential", "--subscribe", "notifications.envoy.deliver.ses_a"}, exitNotAdmitted,
+			[]string{"not admitted: Authorization Violation"}, nil},
+		{"a service's grant", []string{"--service-token-file", serviceFile, "--subscribe", "_INBOX.probe"}, exitServed,
+			[]string{"connected as service " + daemonAccount, "served _INBOX.probe"}, tokens.lastDecision},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			for _, variant := range []struct {
+				name   string
+				hooked bool
+			}{{"with the flush hook", true}, {"with no hook", false}} {
+				hooked := variant.hooked
+				t.Run(variant.name, func(t *testing.T) {
+					start := fake.Now()
+					probeFake := clocktest.New(start)
+					flushedErr := make(chan error, 1)
+					var flushed func(error)
+					if hooked {
+						flushed = func(err error) { flushedErr <- err }
+					}
+					var stdout, stderr bytes.Buffer
+					done := make(chan int, 1)
+					go func() {
+						done <- run(probeFake, flushed, append([]string{"--servers", url, "--wait", wait.String()}, row.args...), getenv, &stdout, &stderr)
+					}()
+					exit, exited := 0, false
+					if row.exit == exitServed {
+						waitAt := start.Add(wait)
+						testwait.Until(t, "the probe's --wait armed for "+waitAt.Format(time.RFC3339Nano)+", or its exit", func() (string, bool) {
+							select {
+							case exit = <-done:
+								exited = true
+								return "the probe exited", true
+							default:
+							}
+							armed := probeFake.Armed()
+							return fmt.Sprintf("the probe fake holds timers due at %v", armed), slices.ContainsFunc(armed, waitAt.Equal)
+						})
+						if !exited {
+							if hooked {
+								require.NoError(t, testwait.Receive(t, "the probe's flush of its subscribe", flushedErr),
+									"the connection had recorded an error when its subscribe was flushed")
+							}
+							probeFake.Set(waitAt)
+							fake.Set(waitAt)
+						}
+					}
+					if !exited {
+						exit = testwait.Receive(t, "the probe's exit", done)
+					}
+					require.Equal(t, row.exit, exit, "stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
+					if row.exit != exitServed {
+						require.Equal(t, start, probeFake.Now(), "the probe's clock moved, so the answer may have come at the wait's end")
+					}
+					for _, line := range row.output {
+						require.Contains(t, stdout.String(), line)
+					}
+					require.NotContains(t, stdout.String()+stderr.String(), "tok-")
+					if row.decided != nil {
+						budget := start.Add(1500 * time.Millisecond)
+						require.True(t, slices.ContainsFunc(row.decided(), budget.Equal),
+							"the auth service's clock held %v during the decision, want the request's budget armed at %s", row.decided(), budget)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestNatsprobeNamesTheCredentialsAHubWithNoAuthServiceTakes(t *testing.T) {
+	_, url := testnats.Start(t)
+	stub := ciphertokentest.NewTradeBroker(t, clock.Real())
+	pod := filepath.Join(t.TempDir(), "pod-token")
+	require.NoError(t, os.WriteFile(pod, []byte("pod-token"), 0o600))
+	environment := map[string]string{
+		cipherclient.BrokerURLVar:        stub.Server.URL,
+		cipherclient.IdentityVar:         cipherclient.IdentityKubernetes,
+		cipherclient.MachineTokenFileVar: pod,
+		cipherclient.SessionVar:          "ses_a",
+	}
+	var stdout, stderr bytes.Buffer
+	exit := run(clock.Real(), nil, []string{"--servers", url, "--wait", "1s", "--subscribe", "notifications.envoy.deliver.ses_a"},
+		func(name string) string { return environment[name] }, &stdout, &stderr)
+	require.Equal(t, exitFailed, exit, "stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
+	require.Empty(t, stdout.String(), "the probe reported an answer of a hub it never sent a CONNECT")
+	require.Contains(t, stderr.String(), "the NATS server sent no nonce to sign, so it runs no auth service and takes no session's broker token")
+	require.Contains(t, stderr.String(), "name the credential it does take: --no-credential, --service-token-file or --service-google-audience")
+	require.NotContains(t, stderr.String(), "tok-")
+}
+
+func TestAnUnreachableHubIsNoRefusal(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	exit := run(clock.Real(), nil, []string{"--servers", "nats://" + testport.Refused(t), "--wait", "1s", "--no-credential",
+		"--subscribe", "notifications.envoy.deliver.ses_a"}, func(string) string { return "" }, &stdout, &stderr)
+	require.Equal(t, exitFailed, exit, "stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
+	require.Empty(t, stdout.String(), "the probe reported an answer of a hub it never reached")
+	require.Contains(t, stderr.String(), "natsprobe: connect: ")
+}
+
+func TestAnUnreachableHubsErrorPrintsNoPieceOfASplitCredential(t *testing.T) {
+	const digits = "8472915603918274"
+	split := "nats://127.0.0.1:" + digits + ",nats://madeUpProbeTail@" + "127.0.0.1:99999"
+	for range 10 {
+		var stdout, stderr bytes.Buffer
+		exit := run(clock.Real(), nil, []string{"--servers", split, "--wait", "1s", "--no-credential",
+			"--subscribe", "notifications.envoy.deliver.ses_a"}, func(string) string { return "" }, &stdout, &stderr)
+		printed := stdout.String() + stderr.String()
+		for i := 0; i+10 <= len(digits); i++ {
+			require.NotContains(t, printed, digits[i:i+10], "the probe prints a run of the made-up password")
+		}
+		assert.Equal(t, exitFailed, exit, "stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
+		assert.Contains(t, stderr.String(), "natsprobe: connect: the server's address is no host and port the system can dial (tried the 2 servers --servers names)")
+	}
+}
+
+func TestTheProbeRefusesAServerURLItCannotReadPrintingNoneOfIt(t *testing.T) {
+	const madeUp = "madeUpProbePassword"
+	var stdout, stderr bytes.Buffer
+	exit := run(clock.Real(), nil, []string{"--servers", "nats://" + testport.Refused(t) + ",nats://legion:" + madeUp + "/rest@127.0.0.1:1", "--wait", "1s", "--no-credential",
+		"--subscribe", "notifications.envoy.deliver.ses_a"}, func(string) string { return "" }, &stdout, &stderr)
+	require.Equal(t, exitUsage, exit, "stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
+	require.Empty(t, stdout.String())
+	require.Contains(t, stderr.String(), "natsprobe: --servers: NATS server URL 2 of 2 cannot be read")
+	require.NotContains(t, stderr.String(), madeUp, "the refusal quotes the password")
+}
+
+func TestTheProbeRefusesAWebsocketListsLaterURLAfterAnEmptyEntry(t *testing.T) {
+	const madeUp = "madeUpProbeQueryToken0123"
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	var stdout, stderr bytes.Buffer
+	exit := run(clock.Real(), nil, []string{"--servers", ",ws://127.0.0.1:1," + listener.Addr().String() + "/%25zz?token=" + madeUp, "--wait", "1s", "--no-credential",
+		"--subscribe", "notifications.envoy.deliver.ses_a"}, func(string) string { return "" }, &stdout, &stderr)
+	require.Equal(t, exitUsage, exit, "stdout:\n%s\nstderr:\n%s", stdout.String(), stderr.String())
+	require.Contains(t, stderr.String(), "natsprobe: --servers: NATS server URL 3 of 3 cannot be read: its path does not parse once decoded")
+	require.NotContains(t, stderr.String(), madeUp, "the refusal quotes the token")
+}

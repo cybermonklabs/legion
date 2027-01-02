@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/bundle/config.go b/packages/daemon/internal/agentsession/bundle/config.go
+index 6bd084ba9d03..88c2107f860d 100644
+--- a/packages/daemon/internal/agentsession/bundle/config.go
++++ b/packages/daemon/internal/agentsession/bundle/config.go
+@@ -207,7 +207,7 @@ func parseHooks(src hooks.Source, where string, raw json.RawMessage, problem *Lo
+ 				s.Args[j] = rep.Replace(s.Args[j])
+ 			}
+ 		}
+-	} else {
++	} else if false {
+ 		for _, s := range specs {
+ 			at := fmt.Sprintf("%s hook %s", s.Event, s.ID)
+ 			refuseHookPluginPath(s.Command, at+" command", where, problem)

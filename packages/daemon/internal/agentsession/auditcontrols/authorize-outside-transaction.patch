@@ -1,0 +1,28 @@
+diff --git a/packages/daemon/internal/agentsession/sessionlog/append.go b/packages/daemon/internal/agentsession/sessionlog/append.go
+index 1a370e55009c..b5df8273275d 100644
+--- a/packages/daemon/internal/agentsession/sessionlog/append.go
++++ b/packages/daemon/internal/agentsession/sessionlog/append.go
+@@ -45,6 +45,11 @@ const (
+ 
+ // AppendInput appends one gateway input under opts.
+ func (l *PG) AppendInput(ctx context.Context, sid uuid.UUID, actor event.Actor, in event.Event, opts AppendOpts) (int64, bool, error) {
++	if action, ok := kindAction(in.Kind); ok {
++		if err := l.Permit(ctx, sid, actor, action); err != nil {
++			return 0, false, err
++		}
++	}
+ 	var seq int64
+ 	var dup bool
+ 	var parent uuid.UUID
+@@ -609,11 +614,7 @@ func (h *lockedHead) applyGateway(ctx context.Context, tx pg.Tx, actor event.Act
+ 	if ev.Actor != (event.Actor{}) {
+ 		return 0, false, ErrWriter
+ 	}
+-	action, _ := kindAction(ev.Kind)
+ 	relation := access.Relate(h.sid, h.owner, h.ancestors, operators, actor)
+-	if !access.Permits(relation, action) {
+-		return 0, false, forbidden(h.sid, actor, relation, action)
+-	}
+ 	ev.Actor = actor
+ 	if ev.Kind == event.KindRewindRequested {
+ 		return h.applyRewindRequest(ctx, tx, ev)

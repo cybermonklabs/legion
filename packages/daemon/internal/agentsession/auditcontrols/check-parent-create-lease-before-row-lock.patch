@@ -1,0 +1,36 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/pg.go
++++ b/packages/daemon/internal/agentsession/sessionlog/pg.go
+@@ -375,6 +375,16 @@ func (l *PG) create(ctx context.Context, id uuid.UUID, creator event.Actor, s SessionSpec, open *event.Event, task string) (uuid.UUID, error) {
+ 		}
+ 		inheritedWorkspace := false
+ 		if s.Parent != nil {
++			if s.ParentEpoch != 0 {
++				var live bool
++				if err := tx.QueryRow(ctx, pg.Read(`select coalesce(`+fence("$2", "clock_timestamp()")+`, false) from sessions where id = $1`,
++					*s.Parent, s.ParentEpoch)).Scan(&live); err != nil {
++					return err
++				}
++				if !live {
++					return ErrFenced
++				}
++			}
+ 			var parentRoot uuid.UUID
+ 			var parentOwner, parentExecutor, parentDir string
+ 			var parentOpen, closePending, parentHoldsWorkspace bool
+@@ -429,16 +439,5 @@ func (l *PG) create(ctx context.Context, id uuid.UUID, creator event.Actor, s SessionSpec, open *event.Event, task string) (uuid.UUID, error) {
+ 			if _, err := tx.Exec(ctx, pg.Lock(pg.KeyAgentSessionDescendants, root.String())); err != nil {
+ 				return err
+-			}
+-			if s.ParentEpoch != 0 {
+-				// Check after both locks. Keep the parent's SHARE lock until the child and its input commit.
+-				var live bool
+-				if err := tx.QueryRow(ctx, pg.Read(`select coalesce(`+fence("$2", "clock_timestamp()")+`, false) from sessions where id = $1`,
+-					*s.Parent, s.ParentEpoch)).Scan(&live); err != nil {
+-					return err
+-				}
+-				if !live {
+-					return ErrFenced
+-				}
+ 			}
+ 			inheritedWorkspace = s.Workspace != nil && parentHoldsWorkspace && s.Workspace.ExecutorID == parentExecutor &&
+ 				s.Workspace.Dir == parentDir

@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/gateway/fork.go
++++ b/packages/daemon/internal/agentsession/gateway/fork.go
+@@ -65,7 +65,7 @@
+ func forkWorkspace(meta acp.Meta, source *event.WorkspaceRef) (*event.WorkspaceRef, bool, error) {
+ 	raw, ok := meta[legionacp.KeyWorkspace]
+ 	if !ok {
+-		return nil, source != nil, nil
++		return source, false, nil
+ 	}
+ 	var shared string
+ 	if json.Unmarshal(raw, &shared) == nil && shared == "shared" {

@@ -1,0 +1,13 @@
+kind: Fixed
+body: >-
+  A merge puts the issue in verification. Legion closes the issue automatically only after every
+  agreed check passes and a merge contains each task's passed commit. Each next change carries
+  any missing commit until a fresh read confirms that a merge contains it or a person closes the
+  issue manually. Legion does not recheck a proved commit in a later change. A session cannot
+  bypass verification with a status write. A controller can pause and resume the wait without
+  losing its checks. A person's manual close records no pass. Handing over a child in verification
+  queues a fresh read for its new generation. If a change finishes its tasks without a pull request
+  and remains open, Legion tells its architect.
+time: 2026-12-21T08:24:30Z
+custom:
+    Issue: INFRA-3570

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/sessionlog/fork.go b/packages/daemon/internal/agentsession/sessionlog/fork.go
+index 1e1456f5faee..491f0f1712c8 100644
+--- a/packages/daemon/internal/agentsession/sessionlog/fork.go
++++ b/packages/daemon/internal/agentsession/sessionlog/fork.go
+@@ -99,7 +99,7 @@ func (h *lockedHead) applyRewindRequest(ctx context.Context, tx pg.Tx, ev event.
+ 	if h.state == StateEnded || h.closePending {
+ 		return 0, false, ErrEnded
+ 	}
+-	if h.isChild || h.oneTurn {
++	if h.isChild {
+ 		return 0, false, ErrNotRewindable
+ 	}
+ 	if b.HeadSeq != h.seq {

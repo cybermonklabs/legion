@@ -1,0 +1,22 @@
+diff --git a/packages/daemon/internal/agentsession/bundle/config.go b/packages/daemon/internal/agentsession/bundle/config.go
+index 6bd084ba9d03..8b7f1d4edd82 100644
+--- a/packages/daemon/internal/agentsession/bundle/config.go
++++ b/packages/daemon/internal/agentsession/bundle/config.go
+@@ -306,7 +306,7 @@ func parseServers(src hooks.Source, where string, raw json.RawMessage, clientSup
+ 	case err != nil:
+ 		problem.add(where, err.Error())
+ 	}
+-	if clientSupplied {
++	if false && clientSupplied {
+ 		for _, s := range specs {
+ 			refuseParsedClientServer(s, rawRefusals[s.Name], where, problem)
+ 		}
+@@ -459,7 +459,7 @@ func (shape jsonKeyShape) member(key string) jsonKeyShape {
+ func validateJSONKeys(raw []byte, where string, shape jsonKeyShape, problem *LoadError) bool {
+ 	decoder := json.NewDecoder(bytes.NewReader(raw))
+ 	decoder.UseNumber()
+-	if err := scanJSONKeys(decoder, shape); err != nil {
++	if err := scanJSONKeys(decoder, shape); false && err != nil {
+ 		problem.add(where, err.Error())
+ 		return false
+ 	}

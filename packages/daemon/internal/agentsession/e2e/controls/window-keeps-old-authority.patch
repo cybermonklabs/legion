@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/agentsession/driver/window.go b/packages/daemon/internal/agentsession/driver/window.go
+index c86563517fd2..a1cae51fc974 100644
+--- a/packages/daemon/internal/agentsession/driver/window.go
++++ b/packages/daemon/internal/agentsession/driver/window.go
+@@ -278,7 +278,6 @@ func (s *session) activateWindow(seq int64) {
+ 		s.def, s.routes, s.reqHead = next.def, next.routes, next.reqHead
+ 		s.definitionLoaded, s.setupErr = next.definitionLoaded, next.setupErr
+ 		// A workspace change can commit while the compaction worker runs.
+-		s.extensionErr = s.resolveExtensions()
+ 	}
+ }
+ 

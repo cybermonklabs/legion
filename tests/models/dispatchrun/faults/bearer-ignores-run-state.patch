@@ -1,0 +1,7 @@
+--- a/tests/models/dispatchrun/dispatchrun.qnt
++++ b/tests/models/dispatchrun/dispatchrun.qnt
+@@ -30,3 +30,3 @@
+   def sideAllowed: bool = open
+-  def tokenAllowed(n: int): bool = open and s.bound != 0 and s.bound == n
++  def tokenAllowed(n: int): bool = s.bound != 0 and s.bound == n
+   def canApply: bool = s.applies.get(s.turn) == 0

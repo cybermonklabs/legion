@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/agentsession/mcpclient/manager.go b/packages/daemon/internal/agentsession/mcpclient/manager.go
+index fddff5a12989..2e09cf5b5373 100644
+--- a/packages/daemon/internal/agentsession/mcpclient/manager.go
++++ b/packages/daemon/internal/agentsession/mcpclient/manager.go
+@@ -505,6 +505,7 @@ func (m *Manager) Call(ctx context.Context, k ConnKey, s ServerSpec, tool string
+ 		if res.IsError {
+ 			return Outcome{Status: StatusError, Result: res, Raw: result}, fmt.Errorf("%s answered %s with isError", s.Name, tool)
+ 		}
++		result, _ = json.Marshal(res)
+ 		return Outcome{Status: StatusOK, Result: res, Raw: result}, nil
+ 	case errorBody != nil:
+ 		return Outcome{Status: StatusError, Raw: errorBody}, err

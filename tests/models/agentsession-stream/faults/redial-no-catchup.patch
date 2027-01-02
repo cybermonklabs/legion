@@ -1,0 +1,12 @@
+diff --git a/tests/models/agentsession-stream/stream.qnt b/tests/models/agentsession-stream/stream.qnt
+--- a/tests/models/agentsession-stream/stream.qnt
++++ b/tests/models/agentsession-stream/stream.qnt
+@@ -43,7 +43,4 @@
+     listening' = true,
+     redialed' = true,
+-    clients' = ids.fold(clients, (m, i) => {
+-      val c = clients.get(i)
+-      if (c.phase == 2) m.set(i, { ...c, kick: true }) else m
+-    }),
++    clients' = clients,
+     committed' = committed,

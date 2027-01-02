@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A sign-in's renewer now names itself by its process id in a `renewers` directory inside the
+  sign-in's renewal directory while it runs, and removes that file as it exits. One file for each
+  renewer, so a reader sees a second renewer beside the one that holds the lock. Nothing else
+  changes: the lock, not the record, still keeps one renewer for each sign-in, and a renewer whose
+  record cannot be written says so in its log and goes on renewing. A renewer killed outright
+  leaves its file, which names a renewer no longer running, so a reader checks
+  `/proc/<pid>/cmdline` before it acts on a pid.
+time: 2026-12-17T20:24:05Z
+custom:
+    Issue: INFRA-7852

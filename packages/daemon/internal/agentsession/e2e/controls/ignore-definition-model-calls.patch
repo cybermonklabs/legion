@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/agentsession/driver/model.go b/packages/daemon/internal/agentsession/driver/model.go
+index cc077cd13a32..3312968f65cf 100644
+--- a/packages/daemon/internal/agentsession/driver/model.go
++++ b/packages/daemon/internal/agentsession/driver/model.go
+@@ -49,9 +49,6 @@ func (s *session) callModel(e core.CallModel) error {
+ 		return nil
+ 	}
+ 	limit := s.d.cfg.MaxModelSteps
+-	if s.def.ModelCalls > 0 {
+-		limit = min(limit, s.def.ModelCalls)
+-	}
+ 	if e.Step > int64(limit) {
+ 		return s.failReply(e, event.CodeStepLimit, fmt.Errorf("the turn used its %d model steps", limit))
+ 	}

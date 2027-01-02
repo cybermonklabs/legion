@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/driver/model.go b/packages/daemon/internal/agentsession/driver/model.go
+index cc077cd13a32..cafe16ee37c6 100644
+--- a/packages/daemon/internal/agentsession/driver/model.go
++++ b/packages/daemon/internal/agentsession/driver/model.go
+@@ -132,7 +132,7 @@ func (s *session) callModel(e core.CallModel) error {
+ 		return nil
+ 	}
+ 	ctx, cancel := context.WithCancel(s.workContext())
+-	outputLimit := s.def.OutputTokens
++	outputLimit := 0
+ 	requestSeq := s.fed
+ 	sid, turn, step := s.id, int(e.Turn), int(e.Step)
+ 	live := s.d.live

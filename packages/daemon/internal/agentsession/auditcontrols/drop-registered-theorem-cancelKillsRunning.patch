@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json b/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
+index 96aa12ca1195..0442b39410cb 100644
+--- a/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
++++ b/packages/daemon/internal/core/agentsession/lean/entries/step-agentsession.json
+@@ -56,11 +56,6 @@
+       "module": "Cores.AgentSession.Proofs",
+       "test": "TestLean_checkpointKeepsPairs"
+     },
+-    {
+-      "name": "AgentSession.cancelKillsRunning",
+-      "module": "Cores.AgentSession.Proofs",
+-      "test": "TestLean_cancelKillsRunning"
+-    },
+     {
+       "name": "AgentSession.ackAfterCommit",
+       "module": "Cores.AgentSession.Proofs",

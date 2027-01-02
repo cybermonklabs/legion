@@ -1,0 +1,28 @@
+diff --git a/packages/daemon/internal/agentsession/reqctx/window_at.go b/packages/daemon/internal/agentsession/reqctx/window_at.go
+index 6875cc232122..59693c85d9ed 100644
+--- a/packages/daemon/internal/agentsession/reqctx/window_at.go
++++ b/packages/daemon/internal/agentsession/reqctx/window_at.go
+@@ -119,6 +119,23 @@ func WindowAt(ctx context.Context, log windowLog, sid uuid.UUID, at int64, o AtO
+ 	}
+ 	absolutizeFrames(body.WindowItems, sid, cp.Seq)
+ 	absolutizeFrames(body.AfterItems, sid, cp.Seq)
++	if body.CoversToSeq > 0 {
++		covered, err := log.Range(ctx, sid, 1, body.CoversToSeq)
++		if err != nil {
++			return At{}, err
++		}
++		for _, ev := range covered {
++			if ev.Kind != event.KindInput {
++				continue
++			}
++			in, err := event.Decode[event.Input](ev.Body)
++			if err != nil {
++				return At{}, err
++			}
++			body.AfterItems = append(body.AfterItems, in.Items...)
++			break
++		}
++	}
+ 	after, err := projectItems(Window{Checkpoint: &body, Events: tail}, Target{}, body.AfterItems, &point)
+ 	if err != nil {
+ 		return At{}, err

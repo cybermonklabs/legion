@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  An earlier release woke a released worker for a CI settlement only when the settlement applied
+  to the recorded pull-request head. The current daemon no longer wakes idle-released workers.

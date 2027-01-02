@@ -1,0 +1,68 @@
+{
+  "properties": {
+    "computed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "days": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "freshness": {
+      "$ref": "#/components/schemas/DeliveryFreshnessView"
+    },
+    "merge_to_production": {
+      "$ref": "#/components/schemas/DeliveryLeadTimeTiming"
+    },
+    "opened_to_merge": {
+      "$ref": "#/components/schemas/DeliveryLeadTimeTiming"
+    },
+    "pr_checks": {
+      "$ref": "#/components/schemas/DeliveryPipelinePRChecks"
+    },
+    "production_apply": {
+      "$ref": "#/components/schemas/DeliveryDeployJobTiming"
+    },
+    "staging_apply": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/DeliveryDeployJobTiming"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "staging_e2e": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/DeliveryDeployJobTiming"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "targets": {
+      "$ref": "#/components/schemas/DeliveryTargets"
+    }
+  },
+  "required": [
+    "days",
+    "computed_at",
+    "pr_checks",
+    "staging_e2e",
+    "staging_apply",
+    "production_apply",
+    "merge_to_production",
+    "opened_to_merge",
+    "targets",
+    "freshness"
+  ],
+  "type": "object"
+}

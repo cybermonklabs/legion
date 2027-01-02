@@ -1,0 +1,8 @@
+--- a/tests/models/dispatchrun/dispatchrun.qnt
++++ b/tests/models/dispatchrun/dispatchrun.qnt
+@@ -33,4 +33,4 @@
+   def terminalAllowed: bool = open
+-  pure def cleanupOwed: bool = true
++  pure def cleanupOwed: bool = false
+ 
+   action claim(p: int): bool = all {

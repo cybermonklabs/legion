@@ -1,0 +1,15 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/pg.go
++++ b/packages/daemon/internal/agentsession/sessionlog/pg.go
+@@ -549,10 +549,10 @@ func fence(epoch, now string) string {
+ func lockParentLease(ctx context.Context, tx pg.Tx, parent uuid.UUID, epoch int64) error {
+ 	var one int
+ 	err := tx.QueryRow(ctx, pg.Write(`with locked as materialized (
+-		select lease_epoch, lease_expires_at from sessions where id = $1 for share
++		select lease_epoch, lease_expires_at from sessions where id = $1 and `+fence("$2", "clock_timestamp()")+` for share
+ 	)
+-	select 1 from locked where `+fence("$2", "clock_timestamp()"), parent, epoch)).Scan(&one)
++	select 1 from locked`, parent, epoch)).Scan(&one)
+ 	if errors.Is(err, pgx.ErrNoRows) {
+ 		return missingOr(ctx, tx, parent, ErrFenced)
+ 	}
+ 	return err

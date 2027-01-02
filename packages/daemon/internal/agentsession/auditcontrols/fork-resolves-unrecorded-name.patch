@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/agentsession/sessionlog/fork_authority.go b/packages/daemon/internal/agentsession/sessionlog/fork_authority.go
+index 553de81d8bd8..20caaed250c5 100644
+--- a/packages/daemon/internal/agentsession/sessionlog/fork_authority.go
++++ b/packages/daemon/internal/agentsession/sessionlog/fork_authority.go
+@@ -39,7 +39,9 @@ func pinForkDefinition(ctx context.Context, tx pg.Tx, spec *SessionSpec) error {
+ 				where c.session_id = $1 and c.seq <= $2 and (e.body #>> '{definition,digest}') <> ''
+ 				order by c.seq desc limit 1`, source, point)).Scan(&origin, &digest)
+ 			if errors.Is(err, pgx.ErrNoRows) {
+-				return fmt.Errorf("fork of %s at %d: %w", source, point, ErrNoDefinition)
++				// Admit the source's mutable name without historical authority.
++				spec.Agent = agent
++				return nil
+ 			}
+ 			if err != nil {
+ 				return err

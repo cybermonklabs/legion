@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/daemon/internal/agentsession/driver/effects.go
+index 34d42ca18a29..93482a83198c 100644
+--- a/packages/daemon/internal/agentsession/driver/effects.go
++++ b/packages/daemon/internal/agentsession/driver/effects.go
+@@ -30,7 +30,7 @@ func (s *session) do(eff core.Effect) error {
+ 		if err != nil {
+ 			return err
+ 		}
+-		err = s.write(event.KindTurnStarted, event.TurnStarted{Turn: int(e.Turn), InputSeqs: seqs(e.Inputs), BudgetBlocked: blocked, TimeLimitSeconds: s.def.TurnSeconds})
++		err = s.write(event.KindTurnStarted, event.TurnStarted{Turn: int(e.Turn), InputSeqs: seqs(e.Inputs), BudgetBlocked: blocked})
+ 		if errors.Is(err, sessionlog.ErrRewinding) {
+ 			return s.catchUp()
+ 		}

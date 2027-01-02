@@ -1,0 +1,5 @@
+kind: Changed
+body: Check for private fields that can hide text inside values passed to the text cleaner.
+time: 2026-12-11T16:29:03Z
+custom:
+    Issue: pr8986

@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/agentsession/bundle/config.go b/packages/daemon/internal/agentsession/bundle/config.go
+index 6bd084ba9d03..3d9d021225eb 100644
+--- a/packages/daemon/internal/agentsession/bundle/config.go
++++ b/packages/daemon/internal/agentsession/bundle/config.go
+@@ -376,6 +376,7 @@ func hasField(m map[string]any, name string) bool {
+ }
+ 
+ func refuseClientServerField(problem *LoadError, where, name, field string) {
++	if field == "bearerTokenFile" { return }
+ 	problem.add(where, name+": "+field+" is not allowed in a client definition")
+ }
+ 

@@ -1,0 +1,362 @@
+load("//bazel:controls.bzl", "go_control_run_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# gazelle:build_tags simparts
+
+# keep
+QUINT_MAIN = "//tests/models:agentsession/agentsession.qnt"
+
+# keep
+QUINT_INPUTS = [
+    QUINT_MAIN,
+    "//tests/models:agentsession/protocol.qnt",
+]
+
+# keep
+FORK_QUINT_MAIN = "//tests/models:agentsession-fork/agentsession-fork.qnt"
+
+# keep
+FORK_QUINT_INPUTS = [
+    FORK_QUINT_MAIN,
+    "//tests/models:agentsession-fork/protocol.qnt",
+]
+
+# keep
+SIM_TAGS = [
+    "block-network",
+    "x86_64",
+]
+
+# keep
+QUINT_TRACE_ENV = {"LEGION_TEST_SIM_TRACES": "$(rlocationpath :quint_replay_traces)"}
+
+# keep
+SIM_PARTS = {
+    "quint": 24,
+    "random": 6,
+    "saved": 4,
+    "sweep": 8,
+}
+
+# keep
+SIM_PART_TESTS = [
+    (
+        kind,
+        part,
+        count,
+        "TestSimulation%s%d" % (
+            kind.capitalize(),
+            part + 1,
+        ),
+    )
+    for kind, count in SIM_PARTS.items()
+    for part in range(count)
+]
+
+# keep
+FORK_PART_TESTS = [
+    (kind, part, count, "TestFork%s%d" % (kind, part + 1))
+    for kind, count in [("SimulationPart", 5), ("ReplayPart", 11)]
+    for part in range(count)
+]
+
+# Every base replay part reads the same pre-generated sample and named recovery witnesses.
+# Build them before starting the test deadline.
+# keep
+genrule(
+    name = "quint_replay_traces",
+    srcs = QUINT_INPUTS + ["quint-replay-sample.sh"],
+    outs = ["quint_replay_traces.tar"],
+    cmd = """
+        set -euo pipefail
+        export LC_ALL=C NO_COLOR=1 FORCE_COLOR=0
+        export QUINT_HOME="$$PWD/$$(dirname "$(location //bazel/tools:quint_home)")"
+        bash "$(location quint-replay-sample.sh)" "$(location //bazel/tools:quint)" \\
+            "$(location //bazel/tools:jq)" "$(location %s)" "$$PWD/$@"
+    """ % QUINT_MAIN,
+    tags = ["block-network"],
+    tools = [
+        "//bazel/tools:jq",
+        "//bazel/tools:quint",
+        "//bazel/tools:quint_evaluator",
+        "//bazel/tools:quint_home",
+    ],
+)
+
+# Generate the original 90 traces once for the eight sampled replay parts.
+# keep
+genrule(
+    name = "fork_replay_traces",
+    srcs = FORK_QUINT_INPUTS,
+    outs = ["fork_replay_traces.tar"],
+    cmd = """
+        set -euo pipefail
+        export LC_ALL=C NO_COLOR=1 FORCE_COLOR=0
+        export QUINT_HOME="$$PWD/$$(dirname "$(location //bazel/tools:quint_home)")"
+        out="$$PWD/$@"
+        traces=$$(mktemp -d)
+        trap 'rm -rf "$$traces"' EXIT
+        model="$(location %s)"
+        args=(--main=agentsessionFork --n-traces=90 --max-samples=90 --max-steps=32 --seed=0x51a7)
+        "$(location //bazel/tools:quint)" run "$$model" "$${args[@]}" --mbt \\
+            --out-itf="$$traces/trace_{seq}.itf.json" --n-threads=1 --backend=rust --verbosity=1
+        echo "$$model $${args[*]}" > "$$traces/options.txt"
+        cd "$$traces"
+        tar --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$$out" options.txt trace_*.itf.json
+    """ % FORK_QUINT_MAIN,
+    tags = ["block-network"],
+    tools = [
+        "//bazel/tools:quint",
+        "//bazel/tools:quint_evaluator",
+        "//bazel/tools:quint_home",
+    ],
+)
+
+go_library(
+    name = "sim",
+    srcs = ["doc.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/sim",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+# keep
+EXTENSION_CASES = [
+    "driver_ok",
+    "driver_recovery",
+    "hook_refusal",
+    "hook_recovery",
+    "executor_cancel",
+    "executor_restart",
+    "executor_lost_response",
+]
+
+go_test(
+    name = "sim_test",
+    size = "small",  # keep
+    srcs = [
+        "check_test.go",
+        "extensions_test.go",
+        "fork_parts_test.go",
+        "fork_test.go",
+        "forkreplay_test.go",
+        "model_test.go",
+        "random_test.go",
+        "replay_test.go",
+        "sim_native_test.go",  # keep
+        "sim_parts_test.go",
+        "sim_test.go",
+        "world_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(["TestForkSimulation", "TestForkReplay", "TestSimulationExtensions"] + [name for _, _, _, name in SIM_PART_TESTS + FORK_PART_TESTS]),
+    ],  # keep
+    deadline = 59,  # keep
+    embed = [":sim"],
+    gotags = ["simparts"],  # keep
+    shared_inner = True,  # keep
+    tags = SIM_TAGS,  # keep
+    visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],  # keep
+    deps = [
+        "//packages/daemon/internal/agentsession/agentdef",
+        "//packages/daemon/internal/agentsession/bundle",
+        "//packages/daemon/internal/agentsession/driver",
+        "//packages/daemon/internal/agentsession/event",
+        "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/filetool",
+        "//packages/daemon/internal/agentsession/gateway",
+        "//packages/daemon/internal/agentsession/hooks",
+        "//packages/daemon/internal/agentsession/mcpclient",
+        "//packages/daemon/internal/agentsession/mcpclient/testserver",
+        "//packages/daemon/internal/agentsession/modelcall",
+        "//packages/daemon/internal/agentsession/reqctx",
+        "//packages/daemon/internal/agentsession/sessionlog",
+        "//packages/daemon/internal/agentsession/toolwrap",
+        "//packages/daemon/internal/core/agentsession",
+        "//packages/daemon/internal/core/agentsession/leancopy",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/testpg/testdb",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/agentloop",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/legionacp",
+        "//packages/envoy/modelreplay",
+        "@com_github_coder_acp_go_sdk//:acp-go-sdk",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = "sim_%s_%d_test" % (
+            kind,
+            part + 1,
+        ),
+        size = "small",
+        of = "sim_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+            "-sim-part-index=%d" % part,
+            "-sim-part-count=%d" % count,
+        ],
+        data = [":quint_replay_traces"] if kind == "quint" else None,
+        env = QUINT_TRACE_ENV if kind == "quint" else {},
+        services = ["postgres"],
+        shared = True,
+    )
+    for kind, part, count, test in SIM_PART_TESTS
+]
+
+# Keep the seven fixed extension witnesses separate from the sampled core replay.
+# keep
+[
+    go_test_part(
+        name = "sim_extension_" + case + "_test",
+        size = "small",
+        of = "sim_test",
+        args = [
+            "-test.run",
+            anchored(["TestSimulationExtensions"]) + "/" + anchored([case]),
+        ],
+        data = QUINT_INPUTS,
+        deadline = 59,
+        services = ["postgres"],
+        shared = True,
+        tools = ["quint"],
+    )
+    for case in EXTENSION_CASES
+]
+
+# Replay parts 1–8 use the archive; parts 9–11 search for the pinned witnesses.
+# keep
+[
+    go_test_part(
+        name = "sim_fork_%s_%d_test" % ("schedule" if kind == "SimulationPart" else "replay", part + 1),
+        size = "small",
+        of = "sim_test",
+        args = [
+            "-test.run",
+            anchored([test]),
+            "-sim-part-index=%d" % part,
+            "-sim-part-count=%d" % count,
+        ],
+        data = None if kind == "SimulationPart" else ([":fork_replay_traces"] if part < 8 else FORK_QUINT_INPUTS + ["//:bazel_pins"]),
+        deadline = 59,
+        env = {"LEGION_TEST_FORK_TRACES": "$(rlocationpath :fork_replay_traces)"} if kind == "ReplayPart" and part < 8 else {},
+        services = ["postgres"],
+        shared = True,
+        tools = ["quint"] if kind == "ReplayPart" and part >= 8 else [],
+    )
+    for kind, part, count, test in FORK_PART_TESTS
+]
+
+# keep
+[
+    go_control_run_test(
+        name = "control_sim_%s_run" % control.replace("-", "_"),
+        size = "small",
+        deadline = 59,
+        env = QUINT_TRACE_ENV if kind == "quint" else {},
+        filter = "TestSimulation%s%d/%s" % (
+            kind.capitalize(),
+            shard,
+            witness,
+        ),
+        library = library,
+        message = message,
+        patch = "controls/%s.patch" % control,
+        services = ["postgres"],
+        tags = SIM_TAGS,
+        test = ":sim_%s_%d_test" % (kind, shard),
+        test_args = [
+            "-test.run=^TestSimulation%s%d$/^%s$" % (
+                kind.capitalize(),
+                shard,
+                witness.replace(".", "\\."),
+            ),
+            "-test.v",
+            "-test.count=1",
+        ],
+    )
+    for control, library, kind, shard, witness, message in [
+        ("ack-before-commit", "//packages/daemon/internal/agentsession/gateway", "quint", 1, "trace_0.itf.json", "answered before the model acknowledged"),
+        ("fence-without-epoch", "//packages/daemon/internal/agentsession/sessionlog", "quint", 1, "trace_0.itf.json", "want ErrFenced"),
+        ("start-without-fenced-write", "//packages/daemon/internal/agentsession/executor", "quint", 11, "witness_settleLostRun.itf.json", "returned before its tool_started held"),
+        ("act-before-saving", "//packages/daemon/internal/agentsession/driver", "saved", 1, "kill-during-tool", "SavedBeforeActed:"),
+        ("rerun-in-doubt", "//packages/daemon/internal/agentsession/driver", "saved", 1, "lost-record", "NoSecondStart:"),
+        ("result-after-cancel", "//packages/daemon/internal/core/agentsession", "saved", 4, "cancel-running", "CancelEndsTurn:"),
+    ]
+]
+
+# Run the existing extension and fork witnesses as part of the same strict inventory.
+# keep
+[
+    go_control_run_test(
+        name = "control_sim_%s_run" % control.replace("-", "_"),
+        library = "//packages/daemon/internal/agentsession/" + library,
+        patch = "controls/%s.patch" % control,
+        test = ":sim_extension_%s_test" % witness,
+        filter = "TestSimulationExtensions/" + witness,
+        message = message,
+        deadline = 59,
+        services = ["postgres"],
+        size = "small",
+        tags = SIM_TAGS,
+    )
+    for control, library, witness, message in [
+        ("resend-mcp-call", "driver", "driver_recovery", "NoMCPResend: server received 2 calls"),
+        ("resend-mcp-call-executor", "driver", "executor_restart", "NoMCPResend: the executor holds a new record of the call after recovery"),
+        ("driver-sends-before-start", "driver", "hook_recovery", "NoSendWithoutStarted: server received 1 calls before the replacement's fenced write"),
+        ("executor-sends-before-start", "executor", "executor_cancel", "NoSendWithoutStarted: the executor issued 1 requests before its fenced write returned"),
+    ]
+]
+
+# keep
+[
+    go_control_run_test(
+        name = "control_sim_%s_run" % control.replace("-", "_"),
+        library = "//packages/daemon/internal/" + library,
+        patch = "controls/%s.patch" % control,
+        test = ":sim_fork_schedule_1_test",
+        filter = "TestForkSimulationPart1/P-after-checkpoint",
+        test_args = [
+            "-test.run=^TestForkSimulationPart1$/^P-after-checkpoint$",
+            "-test.v",
+            "-test.count=1",
+            "-sim-part-index=0",
+            "-sim-part-count=5",
+        ],
+        message = message,
+        deadline = 59,
+        services = ["postgres"],
+        size = "small",
+        tags = SIM_TAGS,
+    )
+    for control, library, message in [
+        ("fork-start-during-rewind", "agentsession/sessionlog", "NoStartAfterRewind:"),
+        ("fork-skip-recovered-close", "agentsession/driver", "RewindStopsChildren:"),
+        ("fork-rewrite-after-crash", "agentsession/sessionlog", "OneRewindPerRequest:"),
+        ("fork-cover-request-only", "agentsession/driver", "LineMatchesTree:"),
+        ("fork-rewind-before-turn-ends", "core/agentsession", "AbandonedTurnOffLine:"),
+        ("fork-clear-unlisted-input", "agentsession/sessionlog", "InputsSurviveRewind:"),
+        ("fork-reads-head", "agentsession/gateway", "ForkReadsFixedPrefix:"),
+    ]
+]
+
+# keep
+exports_files(
+    glob(["controls/*.patch"]) + ["controls/run.sh"],
+    visibility = [
+        "//packages/daemon/internal/agentsession:__subpackages__",
+        "//packages/daemon/internal/core/agentsession:__pkg__",
+    ],
+)
+
+filegroup(
+    name = "control_patches",
+    srcs = glob(["controls/*.patch"]),
+    visibility = ["//scripts:__pkg__"],
+)

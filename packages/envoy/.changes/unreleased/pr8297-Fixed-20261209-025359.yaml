@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  Join adjacent text with matching marks in one pre-sized buffer.
+  This reduces parser allocation without changing text or marks.
+time: 2026-12-09T02:53:59Z
+custom:
+  Issue: pr8297

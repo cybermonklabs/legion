@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The merge-bot-check historical-evidence tests advance a test-controlled clock
+  instead of waiting for thirteen GitHub rate-limit resets on the wall clock.
+  The command retains its real-clock waits, cancellation and token-renewal behavior.
+time: 2026-12-25T21:45:00Z

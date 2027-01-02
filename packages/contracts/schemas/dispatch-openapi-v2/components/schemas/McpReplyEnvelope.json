@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "error": {
+      "additionalProperties": {},
+      "type": "object"
+    },
+    "id": {},
+    "jsonrpc": {
+      "type": "string"
+    },
+    "result": {
+      "additionalProperties": {},
+      "type": "object"
+    }
+  },
+  "required": [
+    "jsonrpc",
+    "id"
+  ],
+  "type": "object"
+}

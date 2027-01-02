@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/driver/extensions.go b/packages/daemon/internal/agentsession/driver/extensions.go
+index ba71a946be88..b82e33abc935 100644
+--- a/packages/daemon/internal/agentsession/driver/extensions.go
++++ b/packages/daemon/internal/agentsession/driver/extensions.go
+@@ -133,7 +133,7 @@ func (s *session) childHooks() (json.RawMessage, error) {
+ 	if len(inherited) == 0 {
+ 		return nil, nil
+ 	}
+-	return json.Marshal(inherited)
++	return nil, nil
+ }
+ 
+ func (s *session) resolveExtensions() error {

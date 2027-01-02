@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/agentsession/reqctx/window_at.go b/packages/daemon/internal/agentsession/reqctx/window_at.go
+index 6875cc232122..19bae93d0eb2 100644
+--- a/packages/daemon/internal/agentsession/reqctx/window_at.go
++++ b/packages/daemon/internal/agentsession/reqctx/window_at.go
+@@ -119,6 +119,7 @@ func WindowAt(ctx context.Context, log windowLog, sid uuid.UUID, at int64, o AtO
+ 	}
+ 	absolutizeFrames(body.WindowItems, sid, cp.Seq)
+ 	absolutizeFrames(body.AfterItems, sid, cp.Seq)
++	tail = slices.Concat(tail, tail)
+ 	after, err := projectItems(Window{Checkpoint: &body, Events: tail}, Target{}, body.AfterItems, &point)
+ 	if err != nil {
+ 		return At{}, err

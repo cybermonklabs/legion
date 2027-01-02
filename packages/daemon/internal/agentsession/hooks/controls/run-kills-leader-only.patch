@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/agentsession/hooks/run.go b/packages/daemon/internal/agentsession/hooks/run.go
+index 944ac82e5450..86878f6b95b9 100644
+--- a/packages/daemon/internal/agentsession/hooks/run.go
++++ b/packages/daemon/internal/agentsession/hooks/run.go
+@@ -122,7 +122,9 @@ func Run(ctx context.Context, s Spec, input []byte, env Env, cwd string, cred *s
+ 	} else {
+ 		cmd = exec.CommandContext(ctx, "sh", "-c", s.Command)
+ 	}
+-	killed := procgroup.Configure(cmd)
++	cmd.SysProcAttr = &syscall.SysProcAttr{}
++	cmd.WaitDelay = procgroup.WaitDelayNow()
++	killed := procgroup.KilledByContext(cmd)
+ 	cmd.SysProcAttr.Credential = cred
+ 	cmd.Dir = cwd
+ 	cmd.Env = env.environ()

@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "kind": {
+      "type": "string"
+    },
+    "operator": {
+      "type": "string"
+    },
+    "runtime_id": {
+      "type": "string"
+    },
+    "slot": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "runtime_id",
+    "operator",
+    "slot"
+  ],
+  "type": "object"
+}

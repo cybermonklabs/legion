@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/agentsession/gateway/stream.go b/packages/daemon/internal/agentsession/gateway/stream.go
+index 4b394d2fcad3..644b341eba4d 100644
+--- a/packages/daemon/internal/agentsession/gateway/stream.go
++++ b/packages/daemon/internal/agentsession/gateway/stream.go
+@@ -100,7 +100,6 @@ func newStream(c *conn, sid uuid.UUID, next int64, actor event.Actor, parent uui
+ 	if parent != uuid.Nil {
+ 		s.parent.Store(&parent)
+ 	}
+-	s.kickNow()
+ 	s.kickState()
+ 	return s
+ }

@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/agentsession/reqctx/readable.go
++++ b/packages/daemon/internal/agentsession/reqctx/readable.go
+@@ -324,6 +324,9 @@
+ 			var seq int64
+ 			sid, seq, n, ok = ParseFrameRef(p.ImageURL, w.checkpointSession, w.OpenedAt)
+ 			if sid != w.checkpointSession || seq != w.OpenedAt {
++				if vision {
++					continue
++				}
+ 				f := w.copiedFrames[frameOrigin{session: sid, seq: seq}]
+ 				urls, covers = f.urls, f.covers
+ 			}

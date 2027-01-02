@@ -1,0 +1,55 @@
+# lib/tmux-proof.sh
+
+The run a live proof on tmux makes around its own scenario, which [`multi-task-release.sh`](../multi-task-release.md#multi-task-releasesh) and [`workflow-production.sh`](../workflow-production.md#workflow-productionsh) share:
+the checks of its prerequisites and its rig, the stand-in for GitHub's webhook delivery, the airlock guard, the person's issues, the reads a check judges, the runner of each check and the verdict.
+
+```sh
+. "$(dirname "$0")/lib/tmux-deployment.sh"     # first thing, then drop_role_environment
+# … the proof's own settings …
+. "$root/scripts/e2e/lib/tmux-proof.sh"        # sourced, never run
+# … write_instructions and the proof's checks …
+proof_prerequisites
+proof_rig
+# … the person's issues and `scenario NAME [NEED…] -- FUNCTION` calls …
+proof_verdict
+```
+
+Sourcing it defines functions, sets the rig's variables empty, sources the libraries the rig runs on ([`lib/rig.sh`](./rig.md#librigsh), [`lib/workflow.sh`](./workflow.md#libworkflowsh) and the others its header names) and sets the run's traps: `cleanup` on `EXIT`, and the `ERR`, `HUP`, `INT` and `TERM` traps.
+It checks and starts nothing until the proof calls `proof_prerequisites` and `proof_rig`.
+The file's header lists the settings the proof makes before it sources it.
+Each proof keeps its own instructions (`write_instructions`), which `proof_rig` calls, and its own checks.
+The daemon's `legion.yaml` (`write_legion_config`: the design gate off, an admission cap of 6) and the pane's agent the endpoint watcher reads (`agent_descendant`) are this file's, since every agent of these proofs is an Oh My Pi pane.
+
+Each item below names a function, then what it does.
+
+- `proof_prerequisites`, `proof_rig`
+
+  check the model route, the release tree the proof's `release_variable` names, the tools, the Bun the fake secrets broker starts on (the Bun release this checkout's `.bun-version` pins, [`pinned_bun`](./rig.md#librigsh)), the GitHub route and the proof human, and then build the release's binaries (Dispatch with `-tags testhooks`, as in Bazel's test server) and start the rig:
+  Postgres and NATS, the listener and Dispatch with the project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`, the project and its default repository, the Oh My Pi profile with the release's own plugins, the proof's instructions and daemon, the endpoint watcher, the GitHub relay and, on the proxy route, the airlock guard
+
+- `github_relay`, `relay_post`, `relay_sign`
+
+  the stand-in for GitHub's webhook delivery to the scratch rig, which has no public address: every 30 s it lists the repository's pull requests as the proof human.
+  For a changed pull request of the run (head branch `legion/<project>-…`), the relay reads that pull request on its own, then uses that read to classify and post the change to the run's listener as a signed `pull_request` delivery.
+  When the two reads disagree, the relay reads the whole list again on its next poll.
+
+- `airlock_guard END`
+
+  ends the daemon and its tmux server five minutes before the daemon's airlock grant ends, or at the first airlock refusal in the daemon's log
+
+- `record`, `dispatch_steps`, `dispatch_events`, `status_changes`, `daemon_actor`, `runs_of`, `merges_of`, `task_pull`, `plan_refusal`, `plan_refusals`, `compare_holds`, `pull`, `architect_sessions`, `architect_ready`, `issue_done`
+
+  the reads a check judges: the daemon's record of an issue, Dispatch's step runs and event log of an issue, its status changes, a task's runs and merges, a task's pull request, the architect's refusal of a plan, GitHub's compare and pull request, and the sessions of an issue's architect
+
+- `scenario NAME [NEED…] -- FUNCTION`, `keep CHECK NAME`, `fact NAME [VALUE]`, `rest`, `every_launch_endpoint_checked`
+
+  run one check in a subshell of its own and print `ok NAME`, its `FAIL` line, or `UNKNOWN NAME` where a check it needs did not pass;
+  keep a read in the check's evidence directory, a fact a later check reads, and the 5 s rest a wait's predicate takes between polls
+
+- `proof_verdict`
+
+  writes each check's outcome to `outcomes.txt` and prints the run's last line, `<proof_name> e2e: PASS` or `<proof_name> e2e: FAIL (<check>:<outcome> …)`, and exits 1 unless every check passed
+
+- `cleanup`
+
+  the `EXIT` trap: it stops every process and container of the run, sweeps the run's marked processes, copies the transcripts, and, once the proof has written `issues.txt`, closes the run's open pull requests and deletes every branch of the run's project on the repository

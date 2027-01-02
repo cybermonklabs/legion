@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The merge window publishes a pull request whose change conflicts with the default branch, with
+  no fact of its own unread, as a conflict with the default branch where it would publish
+  `Not judged` on a fact of another pull request. Such a pull request's `merge-window` check run
+  no longer flips between `Not judged` and a success each time another pull request's Dispatch
+  issue is read again, and each flip no longer spends one of the 480 check-run writes an hour of
+  its installation. Only the published verdict changes: the merge bot admits the same pull
+  requests as before.
+time: 2026-12-25T05:14:03Z
+custom:
+  Issue: INFRA-3663

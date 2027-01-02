@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The refill proof creates the relay's output file before starting the relay and still requires its listening announcement before continuing. Relay startup uses LEGION_DEADLINE_END when supplied, otherwise TEST_TIMEOUT converted once at script entry to an absolute give-up, which excludes earlier harness setup and which the enclosing test timeout can preempt. With neither, startup waits for the announcement or child failure and remains cancellable.
+time: 2026-12-26T04:09:23Z
+custom:
+  Issue: INFRA-8447

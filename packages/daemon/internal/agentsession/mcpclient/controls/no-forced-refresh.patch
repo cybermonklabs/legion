@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/mcpclient/oauth.go b/packages/daemon/internal/agentsession/mcpclient/oauth.go
+index 99c3ed326717..54b1eb9c613e 100644
+--- a/packages/daemon/internal/agentsession/mcpclient/oauth.go
++++ b/packages/daemon/internal/agentsession/mcpclient/oauth.go
+@@ -200,7 +200,7 @@ func (h *storedTokens) Authorize(ctx context.Context, req *http.Request, resp *h
+ 	_, _ = io.Copy(io.Discard, resp.Body)
+ 	_ = resp.Body.Close()
+ 	sent, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
+-	if resp.StatusCode != http.StatusUnauthorized || !ok || sent == "" {
++	if resp.StatusCode != 0 || !ok || sent == "" {
+ 		return loginNeeded(h.server)
+ 	}
+ 	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)

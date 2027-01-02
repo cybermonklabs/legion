@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/extensions.go
++++ b/packages/daemon/internal/agentsession/driver/extensions.go
+@@ -122,8 +122,6 @@
+ 		switch h.Source.Kind {
+ 		case hooks.SourceDefinition:
+ 			h.Source.Kind, h.Source.Name = inheritedHookSource, s.id.String()
+-		case hooks.SourceBundle:
+-			h.Source.Kind = inheritedHookSource
+ 		case inheritedHookSource:
+ 		default:
+ 			continue

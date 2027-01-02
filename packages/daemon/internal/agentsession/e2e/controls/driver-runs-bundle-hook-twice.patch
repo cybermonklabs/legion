@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/extensions.go
++++ b/packages/daemon/internal/agentsession/driver/extensions.go
+@@ -153,7 +153,7 @@
+ 		// Keep a captured restriction when the installed handler has changed.
+ 		local := inherited
+ 		local.Source.Kind = hooks.SourceBundle
+-		if !slices.ContainsFunc(resolved.Hooks, func(h hooks.Spec) bool {
++		if true || !slices.ContainsFunc(resolved.Hooks, func(h hooks.Spec) bool {
+ 			return h.Source.Kind == hooks.SourceBundle && h.ID == local.ID && reflect.DeepEqual(h, local)
+ 		}) {
+ 			s.extensionHooks = append(s.extensionHooks, inherited)

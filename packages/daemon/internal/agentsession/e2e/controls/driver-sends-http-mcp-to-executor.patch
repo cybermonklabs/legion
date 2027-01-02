@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/driver/mcp.go b/packages/daemon/internal/agentsession/driver/mcp.go
+index 031004d73597..39342904921b 100644
+--- a/packages/daemon/internal/agentsession/driver/mcp.go
++++ b/packages/daemon/internal/agentsession/driver/mcp.go
+@@ -74,7 +74,7 @@ func (s *session) listMCP() []mcpclient.ServerTools {
+ 		if s.head.Spec.Parent != nil && !mcpServerSelected(s.bound, spec.Name) {
+ 			continue
+ 		}
+-		if s.serverPlacement(spec) == event.PlacementExecutor {
++		if s.serverPlacement(spec) == event.PlacementExecutor || spec.Type == mcpclient.TypeHTTP {
+ 			remote = append(remote, spec)
+ 			continue
+ 		}

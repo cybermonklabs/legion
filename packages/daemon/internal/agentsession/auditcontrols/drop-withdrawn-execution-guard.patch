@@ -1,0 +1,26 @@
+diff --git a/packages/daemon/internal/agentsession/driver/effects.go b/packages/daemon/internal/agentsession/driver/effects.go
+index 34d42ca18a29..1ea8b1beda9d 100644
+--- a/packages/daemon/internal/agentsession/driver/effects.go
++++ b/packages/daemon/internal/agentsession/driver/effects.go
+@@ -177,7 +177,11 @@ func (s *session) planItem(item event.Item, turn int) event.ToolPlanned {
+ 			return plan
+ 		}
+ 	}
+-	plan, err := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), s.base)
++	allowed := s.base
++	if s.head.Spec.OneTurn && item.Name == tools.Bash {
++		allowed = append(slices.Clone(allowed), tools.Bash)
++	}
++	plan, err := s.d.tools.Plan(item.CallID, item.Name, json.RawMessage(item.Arguments), allowed)
+ 	if err == nil {
+ 		plan.EndsTurn = plan.EndsTurn || slices.Contains(s.def.EndsTurn, item.Name)
+ 	}
+@@ -212,7 +216,7 @@ func (s *session) runTool(call core.CallID) error {
+ 		}
+ 	} else if s.workspace == nil {
+ 		return s.refuseTool(plan, "No workspace is attached, so this call did not run.")
+-	} else if !slices.Contains(s.allowed, plan.Name) {
++	} else if !slices.Contains(s.allowed, plan.Name) && !(s.head.Spec.OneTurn && plan.Name == tools.Bash) {
+ 		return s.refuseTool(plan, fmt.Sprintf("this session has no tool %q", plan.Name))
+ 	}
+ 	if reason := s.missingToolHook(plan); reason != "" {

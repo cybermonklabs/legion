@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "modelreplay",
+    srcs = [
+        "cache.go",
+        "itf.go",
+        "quint.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/modelreplay",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/testwait",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
+
+go_test(
+    name = "modelreplay_test",
+    size = "small",  # keep
+    srcs = ["quint_test.go"],
+    data = [
+        "//:bazel_pins",
+        "testdata/counter.qnt",
+    ],
+    deadline = 59,  # keep
+    embed = [":modelreplay"],
+    tags = ["block-network"],  # keep
+    tools = ["quint"],  # keep
+)

@@ -1,0 +1,17 @@
+--- a/packages/daemon/internal/agentsession/executor/executor.go
++++ b/packages/daemon/internal/agentsession/executor/executor.go
+@@ -632,9 +632,13 @@ func (e *Executor) Run(ctx context.Context, r Run) error {
+ 		e.removeCall(r.Session, r.Call, spec.Output)
+ 		return fmt.Errorf("%w: start in workspace directory %q: %w", ErrNotStarted, r.Dir, err)
+ 	}
++	recordedDir := r.Dir
++	if head, err := e.cfg.Log.Head(ctx, r.Session); err == nil && head.Spec.Workspace != nil {
++		recordedDir = head.Spec.Workspace.Dir
++	}
+ 	started, err := event.New(event.KindToolStarted, event.AuthorExecutor, event.ToolStarted{
+ 		CallID: r.Call, ExecutorID: e.cfg.ID, PID: sup.pid, PGID: sup.pid,
+-		WorkspaceDir: r.Dir, ExecutorIncarnation: e.incarnation,
++		WorkspaceDir: recordedDir, ExecutorIncarnation: e.incarnation,
+ 		Namespace: e.namespaced,
+ 	})
+ 	if err == nil {

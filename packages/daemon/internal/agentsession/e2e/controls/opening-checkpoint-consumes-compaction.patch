@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/agentsession/sessionlog/fork.go b/packages/daemon/internal/agentsession/sessionlog/fork.go
+index 1e1456f5faee..d7d004d905bc 100644
+--- a/packages/daemon/internal/agentsession/sessionlog/fork.go
++++ b/packages/daemon/internal/agentsession/sessionlog/fork.go
+@@ -202,6 +202,9 @@ func (h *lockedHead) applyCheckpoint(ctx context.Context, tx pg.Tx, through door
+ 	} else if b.RequestSeq != 0 {
+ 		return 0, false, fmt.Errorf("%w: an opening checkpoint cannot answer compaction", ErrWriter)
+ 	}
++	if b.Method == event.MethodOpen && b.Definition != nil {
++		h.compactPending = false
++	}
+ 	if rev := b.Definition; rev != nil {
+ 		if through != leaseDoor || b.Rewind != nil || !strings.HasPrefix(rev.Origin, "/") || rev.Digest == "" {
+ 			return 0, false, fmt.Errorf("%w: invalid deployment window definition", ErrWriter)

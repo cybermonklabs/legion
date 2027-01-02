@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/agentsession/hooks/spec.go b/packages/daemon/internal/agentsession/hooks/spec.go
+index 25b68de375f3..28b26d122de6 100644
+--- a/packages/daemon/internal/agentsession/hooks/spec.go
++++ b/packages/daemon/internal/agentsession/hooks/spec.go
+@@ -145,11 +145,6 @@ func ParseHooks(src Source, raw json.RawMessage) ([]Spec, error) {
+ 		return nil, &RefusedError{Parts: []string{"hooks: " + err.Error()}}
+ 	}
+ 	var refused []string
+-	for name := range byEvent {
+-		if !slices.Contains(Events, Event(name)) {
+-			refused = append(refused, "event "+name)
+-		}
+-	}
+ 	var specs []Spec
+ 	for _, ev := range Events {
+ 		index := 0

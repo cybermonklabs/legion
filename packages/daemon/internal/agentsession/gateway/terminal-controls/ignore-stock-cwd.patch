@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/gateway/conn.go b/packages/daemon/internal/agentsession/gateway/conn.go
+index d2d726890040..ca2f2b283646 100644
+--- a/packages/daemon/internal/agentsession/gateway/conn.go
++++ b/packages/daemon/internal/agentsession/gateway/conn.go
+@@ -461,7 +461,7 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_
+ 	}
+ 	_, named := params.Meta[legionacp.KeyWorkspace]
+ 	if workspace == nil && !named && params.Cwd != "" && c.g.opts.Executor != "" {
+-		workspace = &legionacp.WorkspaceRef{ExecutorID: c.g.opts.Executor, Dir: params.Cwd}
++		workspace = nil
+ 	}
+ 	spec.Workspace, err = c.g.bindWorkspace(ctx, workspace)
+ 	if err != nil {

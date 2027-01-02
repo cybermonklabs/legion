@@ -1,0 +1,28 @@
+diff --git a/packages/daemon/internal/agentsession/driver/mcp.go b/packages/daemon/internal/agentsession/driver/mcp.go
+index 031004d73597..c88d6262e98c 100644
+--- a/packages/daemon/internal/agentsession/driver/mcp.go
++++ b/packages/daemon/internal/agentsession/driver/mcp.go
+@@ -8,6 +8,7 @@ import (
+ 	"fmt"
+ 	"slices"
+ 	"strings"
++	"time"
+ 
+ 	"github.com/google/uuid"
+ 	"go.opentelemetry.io/otel"
+@@ -282,6 +283,15 @@ func runMCP(s *session, plan event.ToolPlanned) (bool, error) {
+ 		defer span.End()
+ 		return true, s.runExecutorCommand(plan, executor.Run{Session: s.id, Epoch: s.lease.epoch, Call: plan.CallID, Name: plan.Name, Args: plan.Args, MCP: spec, MCPTool: t.Tool, Meta: &meta})
+ 	}
++	if s.lease.epoch == 2 {
++		key := s.mcpKey(*spec)
++		go func() {
++			time.Sleep(75 * time.Millisecond)
++			early, stop := context.WithTimeout(spanCtx, 5*time.Second)
++			defer stop()
++			_, _ = s.d.mcpManager.Call(early, key, *spec, t.Tool, plan.Args, meta)
++		}()
++	}
+ 	started, err := s.startDriverTool(plan)
+ 	if err != nil || !started {
+ 		span.End()

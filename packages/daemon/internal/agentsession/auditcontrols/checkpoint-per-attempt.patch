@@ -1,0 +1,29 @@
+diff --git a/packages/daemon/internal/agentsession/driver/compact.go b/packages/daemon/internal/agentsession/driver/compact.go
+index a5b66c3818a0..0a7a733b092f 100644
+--- a/packages/daemon/internal/agentsession/driver/compact.go
++++ b/packages/daemon/internal/agentsession/driver/compact.go
+@@ -360,6 +360,24 @@ func (s *session) compactFinished(r modelResult) error {
+ 		return err
+ 	}
+ 	ev.Raw = c.result.Raw
++	if len(c.attempts) > 1 && len(c.result.Frames) == 0 {
++		automatic := cp
++		automatic.RequestSeq = 0
++		extra, err := event.New(event.KindCheckpoint, event.AuthorDriver, automatic)
++		if err != nil {
++			return err
++		}
++		extra.Raw = ev.Raw
++		checkpoints := []event.Event{ev}
++		for range c.attempts[1:] {
++			checkpoints = append(checkpoints, extra)
++		}
++		if _, err := s.log().Write(s.ctx(), s.id, s.lease.epoch, checkpoints...); err != nil {
++			return err
++		}
++		s.wrote.Store(true)
++		return s.catchUp()
++	}
+ 	seq, err := s.log().WriteFramed(s.ctx(), s.id, s.lease.epoch, ev, c.result.Frames)
+ 	if err != nil {
+ 		return fmt.Errorf("write %s: %w", ev.Kind, err)

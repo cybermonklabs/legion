@@ -1,0 +1,11 @@
+-- The answer's owner can cancel it with PUT /api/v2/going-requests/{id}/cancellation.
+-- A frame writer refuses further nonterminal frames once cancelled_at is set.
+--
+-- A plain nullable add with no default is a catalog change that rewrites no row, so it holds
+-- going_requests (one row per question asked in the last hour, contracts.GoingRequestTTL) ACCESS
+-- EXCLUSIVE for milliseconds. The release before this one neither reads nor writes the column, so
+-- the two roll side by side (cmd/dispatch/README.md, "Database migrations"): during the roll a
+-- run the old build answers takes no notice of a cancel the new build recorded, and runs out its
+-- window as every run did before, which costs that one answer and nothing else. Rolling back past
+-- this migration is an image rollback alone; the column left behind is read by nothing.
+alter table going_requests add column cancelled_at timestamptz;

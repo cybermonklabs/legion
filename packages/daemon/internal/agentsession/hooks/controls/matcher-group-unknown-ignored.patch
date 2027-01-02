@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/agentsession/hooks/spec.go b/packages/daemon/internal/agentsession/hooks/spec.go
+index 25b68de375f3..a1b1813c7f34 100644
+--- a/packages/daemon/internal/agentsession/hooks/spec.go
++++ b/packages/daemon/internal/agentsession/hooks/spec.go
+@@ -157,7 +157,6 @@ func ParseHooks(src Source, raw json.RawMessage) ([]Spec, error) {
+ 			where := fmt.Sprintf("%s[%d]", ev, gi)
+ 			var group matcherGroup
+ 			dec := json.NewDecoder(bytes.NewReader(rawGroup))
+-			dec.DisallowUnknownFields()
+ 			if err := dec.Decode(&group); err != nil {
+ 				refused = append(refused, where+": "+err.Error())
+ 				continue

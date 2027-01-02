@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/sessionlog/fork.go b/packages/daemon/internal/agentsession/sessionlog/fork.go
+index 1e1456f5faee..9747371e94bf 100644
+--- a/packages/daemon/internal/agentsession/sessionlog/fork.go
++++ b/packages/daemon/internal/agentsession/sessionlog/fork.go
+@@ -112,7 +112,7 @@ func (h *lockedHead) applyRewindRequest(ctx context.Context, tx pg.Tx, ev event.
+ 	if err != nil {
+ 		return 0, false, err
+ 	}
+-	if gap {
++	if gap && false {
+ 		return 0, false, ErrRewindPoint
+ 	}
+ 	seq, err := h.insert(ctx, tx, ev)

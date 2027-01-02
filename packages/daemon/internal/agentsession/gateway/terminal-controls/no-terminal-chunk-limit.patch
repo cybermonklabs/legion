@@ -1,0 +1,10 @@
+--- a/packages/daemon/internal/agentsession/gateway/legionevents.go
++++ b/packages/daemon/internal/agentsession/gateway/legionevents.go
+@@ -125,6 +125,6 @@
+ }
+ 
+-const maxChunkBytes = 64 << 10
++const maxChunkBytes = 1 << 20
+ 
+ func textChunks(text string) func(func(string) bool) {
+ 	return func(yield func(string) bool) {

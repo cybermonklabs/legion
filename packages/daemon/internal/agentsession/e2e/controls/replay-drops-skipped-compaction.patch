@@ -1,0 +1,15 @@
+diff --git a/packages/daemon/internal/agentsession/driver/compact.go b/packages/daemon/internal/agentsession/driver/compact.go
+index a5b66c3818a0..3102e48ddf1a 100644
+--- a/packages/daemon/internal/agentsession/driver/compact.go
++++ b/packages/daemon/internal/agentsession/driver/compact.go
+@@ -146,6 +146,10 @@ func (s *session) startManualCompaction() (bool, error) {
+ 			s.manual.deferTurn = s.state.Turn
+ 			return false, nil
+ 		}
++		if req.recovered && reason == core.ReasonNothingToCompact {
++			s.manual = manualCompaction{}
++			return true, nil
++		}
+ 		return true, fail(reason)
+ 	}
+ 	return true, s.compactWithOptions(boundary, string(req.method), compactionOptions{requestSeq: req.seq})

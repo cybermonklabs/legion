@@ -1,0 +1,32 @@
+diff --git a/packages/daemon/internal/agentsession/executor/executor.go b/packages/daemon/internal/agentsession/executor/executor.go
+index 0fe6b4b80d04..41612ca0cb42 100644
+--- a/packages/daemon/internal/agentsession/executor/executor.go
++++ b/packages/daemon/internal/agentsession/executor/executor.go
+@@ -199,6 +199,8 @@ type Executor struct {
+ 	mu               sync.Mutex
+ 	sessions         map[uuid.UUID]*session
+ 	watching         map[callKey]bool
++	killedMu sync.Mutex
++	killed   map[uuid.UUID]bool
+ 	activeNamespaces map[callKey]toolwrap.Record // survives the loss of this executor's record directory
+ 	lostErr          error
+ }
+@@ -914,6 +916,18 @@ func (e *Executor) Kill(ctx context.Context, k Kill) error {
+ 		cancel()
+ 		return nil
+ 	}
++	if !k.All {
++		e.killedMu.Lock()
++		if e.killed[k.Session] {
++			e.killedMu.Unlock()
++			return nil
++		}
++		if e.killed == nil {
++			e.killed = make(map[uuid.UUID]bool)
++		}
++		e.killed[k.Session] = true
++		e.killedMu.Unlock()
++	}
+ 	path := recordPath(e.cfg.Dir, k.Session, k.Call)
+ 	rec, err := toolwrap.ReadRecord(path)
+ 	if err != nil || rec == nil {

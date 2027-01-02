@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/agentsession/compact/runner.go b/packages/daemon/internal/agentsession/compact/runner.go
+index 3910749a7b60..d351f476271b 100644
+--- a/packages/daemon/internal/agentsession/compact/runner.go
++++ b/packages/daemon/internal/agentsession/compact/runner.go
+@@ -61,6 +61,9 @@ func (r Runner) Run(ctx context.Context, in Input, order []Name) (name Name, res
+ 			}
+ 		}
+ 		tried = append(tried, a)
++		if method == Name(event.MethodShake) && a.Outcome == "too_little" {
++			break
++		}
+ 	}
+ 	if best < 0 || ctx.Err() != nil {
+ 		return "", Result{}, tried, false

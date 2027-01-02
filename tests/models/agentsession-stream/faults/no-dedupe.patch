@@ -1,0 +1,10 @@
+diff --git a/tests/models/agentsession-stream/stream.qnt b/tests/models/agentsession-stream/stream.qnt
+--- a/tests/models/agentsession-stream/stream.qnt
++++ b/tests/models/agentsession-stream/stream.qnt
+@@ -89,5 +89,5 @@
+       c.phase == 2 and c.kick,
+       setClient(i, if (c.cursor == committed) { ...c, kick: false }
+-        else { ...c, cursor: target, seen: c.seen.append(target) }),
++        else { ...c, cursor: target, seen: c.seen.append(target).append(target) }),
+     }
+   }

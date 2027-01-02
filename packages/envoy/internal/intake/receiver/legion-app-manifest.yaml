@@ -1,0 +1,22 @@
+display_information:
+  name: Legion
+  description: Ask the project's Legion controller from its Slack channel.
+features:
+  bot_user:
+    display_name: Legion
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - app_mentions:read
+      - chat:write
+      - channels:history
+      - groups:history
+settings:
+  event_subscriptions:
+    request_url: https://envoy.internal.example/webhook/slack
+    bot_events:
+      - app_mention
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false

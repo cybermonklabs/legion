@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/agentsession/sessionlog/fork.go
++++ b/packages/daemon/internal/agentsession/sessionlog/fork.go
+@@ -247,6 +247,9 @@ func (h *lockedHead) applyCheckpoint(ctx context.Context, tx pg.Tx, through door, ev event.Event, frameCount int) (int64, bool, error) {
+ 			for i := range copies {
+ 				r.Reappended[i] = h.seq + 2 + int64(i)
+ 			}
++			if len(r.ClearedInputs) != 0 {
++				r.ClearedInputs = r.ClearedInputs[:len(r.ClearedInputs)-1]
++			}
+ 			ev.Body, err = replaceRewindRef(ev.Body, r)
+ 			if err != nil {
+ 				return 0, false, err

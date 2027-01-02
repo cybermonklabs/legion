@@ -1,0 +1,24 @@
+--- a/packages/daemon/internal/agentsession/driver/effects.go
++++ b/packages/daemon/internal/agentsession/driver/effects.go
+@@ -352,6 +352,10 @@ var errDriverToolCancelled = errors.New("the turn cancelled the driver tool before it started")
+ 
+ // runDriverTool lets child creation reject an invalid task before its fenced start.
+ func (s *session) runDriverTool(plan event.ToolPlanned) error {
++	if plan.Name == tools.Task {
++		_, err := s.d.tools.RunDriver(s.ctx(), s, tools.Env{Tools: s.allowed, Depth: s.depth, MCPAliases: s.mcpAliases()}, func() error { return nil }, plan.CallID, plan.Name, plan.Args)
++		return err
++	}
+ 	start := func() error {
+ 		started, err := s.startDriverTool(plan)
+ 		if err == nil && !started {
+--- a/packages/daemon/internal/agentsession/driver/children.go
++++ b/packages/daemon/internal/agentsession/driver/children.go
+@@ -82,7 +82,7 @@ func (s *session) StartChild(ctx context.Context, c tools.Child, start func() error) (uuid.UUID, error) {
+ 	}
+ 	spec.ParentSeq, err = s.taskStart(c.Key)
+ 	if err != nil {
+-		return uuid.Nil, err
++		return s.log().Create(ctx, event.SessionActor(parent), spec)
+ 	}
+ 	child, err := s.log().CreateTaskChild(ctx, spec, s.lease.epoch, c.Task)
+ 	if err != nil {

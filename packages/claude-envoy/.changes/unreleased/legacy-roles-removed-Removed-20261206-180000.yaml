@@ -1,0 +1,3 @@
+kind: Removed
+body: 'The plugin no longer ships `claude-envoy:dispatch`, `claude-envoy:outside-message` or `claude-envoy:approval-review`, and the Codex plugin no longer ships those three skills; each ships ten skills. The generated role plugins no longer exclude the legacy-only task agents by name, since pi-legion no longer has them.'
+time: 2026-12-06T18:00:00Z

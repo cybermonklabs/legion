@@ -1,0 +1,21 @@
+--- a/packages/daemon/internal/agentsession/compact/newwindow.go
++++ b/packages/daemon/internal/agentsession/compact/newwindow.go
+@@ -35,6 +35,7 @@
+ }
+ 
+ func (m newWindow) Run(ctx context.Context, in Input) (Result, error) {
++	full := in.Source
+ 	in.Source = in.Source.Through(in.CoversTo)
+ 	const opening = "A new context window starts here. "
+ 	const history = "Earlier history is readable with the history tool by event range."
+@@ -79,6 +80,10 @@
+ 	if err != nil {
+ 		return Result{}, err
+ 	}
++	items, err = appendUnreadInputs(items, full, in.CoversTo, int64(^uint64(0)>>1))
++	if err != nil {
++		return Result{}, err
++	}
+ 	res := Result{WindowItems: items}
+ 	res.TokensAfter, err = in.Estimate(m.Name(), res)
+ 	return res, err

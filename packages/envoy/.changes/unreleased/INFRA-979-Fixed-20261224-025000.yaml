@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A check result recorded on a private project's issue against a public issue's check no longer
+  reaches `legion_reader`. Dispatch appends the result on the check's issue, and
+  `events.dispatch_events_public`, `events.issue_check_results_public` and
+  `events.issue_events_public` read only that issue's project, so the private issue's key, its
+  session and the commit read on the public issue. Each now also requires the recording issue's
+  project to be public. `events.issue_events_public` reads the recording issue from the event's
+  own row of `events.issue_facts` and leaves out a result event whose recording issue it does not
+  know, so a private result stored before `events.check_results` existed stays out too. Migration
+  `20261224025000_result_recording_project` makes the three views again; their columns do not
+  change.
+time: 2026-12-24T02:50:00Z
+custom:
+    Issue: INFRA-979

@@ -1,0 +1,21 @@
+diff --git a/packages/daemon/internal/agentsession/sessionlog/append.go b/packages/daemon/internal/agentsession/sessionlog/append.go
+index 1a370e55009c..b9d3294c1871 100644
+--- a/packages/daemon/internal/agentsession/sessionlog/append.go
++++ b/packages/daemon/internal/agentsession/sessionlog/append.go
+@@ -409,14 +409,14 @@ func lockHead(ctx context.Context, tx pg.Tx, sid uuid.UUID, epoch *int64) (*lock
+ 				child_end_published, compact_pending, close_pending, owner, ancestors, root_id,
+ 				pending_rewinds, worktree_pending, parent_id is not null as is_child, one_turn,
+ 				lease_epoch, lease_owner, lease_expires_at, quarantined, fault_reason
+-			from sessions where id = $1 for no key update
++			from sessions where id = $1 and ($2::bigint is null or (`+fence("$2", "clock_timestamp()")+`)) for no key update
+ 		)
+ 		select head_seq, pending_inputs, pending_wake, open_turn, open_calls, state, checkpoint_seq,
+ 			child_end_published, compact_pending, close_pending, owner, ancestors, root_id,
+ 			pending_rewinds, worktree_pending, is_child, one_turn,
+ 			case when lease_expires_at > clock_timestamp() then coalesce(lease_owner, '') else '' end,
+ 			case when quarantined then fault_reason else '' end
+-		from locked where $2::bigint is null or (`+fence("$2", "clock_timestamp()")+`)`, sid, epoch)).Scan(
++		from locked`, sid, epoch)).Scan(
+ 		&h.seq, &h.pendingInputs, &h.pendingWake, &h.openTurn, &h.openCalls, &state, &h.checkpointSeq, &h.childEndPublished,
+ 		&h.compactPending, &h.closePending, &owner, &h.ancestors, &h.root,
+ 		&h.pendingRewinds, &h.worktreePending, &h.isChild, &h.oneTurn, &h.holder, &h.quarantineReason)

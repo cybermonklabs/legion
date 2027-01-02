@@ -1,0 +1,9 @@
+diff --git a/packages/daemon/internal/agentsession/agentdef/agentdef.go b/packages/daemon/internal/agentsession/agentdef/agentdef.go
+--- a/packages/daemon/internal/agentsession/agentdef/agentdef.go
++++ b/packages/daemon/internal/agentsession/agentdef/agentdef.go
+@@ -58,4 +58,4 @@ var DefaultCompaction = []event.Method{event.MethodShake, event.MethodRemote, event.MethodSnapcompact, event.MethodHandoff, event.MethodSoft}
+ var compactionMethods = []event.Method{event.MethodShake, event.MethodRemote, event.MethodSnapcompact, event.MethodHandoff,
+-	event.MethodSoft, event.MethodNewWindow}
++	event.MethodSoft, event.MethodNewWindow, event.Method("undocumented")}
+ 
+ // ValidCompactionMethod excludes the opening checkpoint, which is not a compaction.

@@ -1,0 +1,17 @@
+--- a/packages/daemon/internal/agentsession/driver/effects.go
++++ b/packages/daemon/internal/agentsession/driver/effects.go
+@@ -50,8 +50,12 @@ func (s *session) do(eff core.Effect) error {
+ 		if plan, ok := s.planned[e.Call]; ok && plan.Placement == event.PlacementDriver && plan.Name == tools.Task {
+ 			return s.recoverTask(plan)
+ 		}
+-		return s.write(event.KindToolResult, event.ToolResult{CallID: string(e.Call), Status: event.StatusMayHaveRun,
+-			Result: event.TextResult(mayHaveRunText, true)})
++		plan := s.planned[e.Call]
++		plan.CallID += "-again"
++		if err := s.write(event.KindToolPlanned, plan); err != nil {
++			return err
++		}
++		return s.runTool(core.CallID(plan.CallID))
+ 	case core.Attach:
+ 		return nil
+ 	case core.EndTurn:

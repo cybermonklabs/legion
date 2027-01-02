@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/hooks/run.go b/packages/daemon/internal/agentsession/hooks/run.go
+index 944ac82e5450..5751b1171df1 100644
+--- a/packages/daemon/internal/agentsession/hooks/run.go
++++ b/packages/daemon/internal/agentsession/hooks/run.go
+@@ -57,7 +57,7 @@ var hostEnv = []string{"PATH", "HOME", "LANG", "TZ", "TMPDIR"}
+ // environ is the whole environment of a hook: hostEnv from this process, then the variables of e
+ // that are set.
+ func (e Env) environ() []string {
+-	var env []string
++	env := os.Environ()
+ 	for _, k := range hostEnv {
+ 		if v, ok := os.LookupEnv(k); ok {
+ 			env = append(env, k+"="+v)

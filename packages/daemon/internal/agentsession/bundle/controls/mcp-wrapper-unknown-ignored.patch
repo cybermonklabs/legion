@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/bundle/bundle.go
++++ b/packages/daemon/internal/agentsession/bundle/bundle.go
+@@ -243,7 +243,7 @@
+ 					problem.add(path, "event "+key+" must be inside hooks")
+ 				}
+ 			}
+-		} else if field == "mcpServers" {
++		} else if false && field == "mcpServers" {
+ 			for _, key := range slices.Sorted(maps.Keys(object)) {
+ 				if key != field {
+ 					problem.add(path, fmt.Sprintf("unexpected top-level key %q; server names belong inside mcpServers", key))

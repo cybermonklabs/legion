@@ -1,0 +1,24 @@
+--- a/packages/daemon/internal/agentsession/gateway/compact.go
++++ b/packages/daemon/internal/agentsession/gateway/compact.go
+@@ -53,20 +53,4 @@
+ 			switch ev.Kind {
+-			case event.KindCheckpoint:
+-				cp, err := event.Decode[event.Checkpoint](ev.Body)
+-				if err != nil {
+-					return nil, fmt.Errorf("decode checkpoint at seq %d: %w", ev.Seq, err)
+-				}
+-				if cp.RequestSeq != requested {
+-					continue
+-				}
+-				return legionacp.CompactResult{Seq: ev.Seq, Kind: string(ev.Kind)}, nil
+-			case event.KindCompactionFailed:
+-				failed, err := event.Decode[event.CompactionFailed](ev.Body)
+-				if err != nil {
+-					return nil, fmt.Errorf("decode compaction failure at seq %d: %w", ev.Seq, err)
+-				}
+-				if failed.RequestSeq != requested {
+-					continue
+-				}
++			case event.KindCheckpoint, event.KindCompactionFailed:
+ 				return legionacp.CompactResult{Seq: ev.Seq, Kind: string(ev.Kind)}, nil
+ 			case event.KindSessionEnded:

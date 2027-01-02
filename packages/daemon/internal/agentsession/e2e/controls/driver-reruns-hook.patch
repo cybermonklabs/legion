@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/driver/hooks.go b/packages/daemon/internal/agentsession/driver/hooks.go
+index f3f880ecf4db..240db2f0e583 100644
+--- a/packages/daemon/internal/agentsession/driver/hooks.go
++++ b/packages/daemon/internal/agentsession/driver/hooks.go
+@@ -370,7 +370,7 @@ func (s *session) runHooks(p hookPoint, matched []hooks.Spec) ([]event.Event, []
+ 			s.stopAtTurnDeadline()
+ 			break
+ 		}
+-		if d, ok := s.hookHistory.facts[p.key(h)]; ok {
++		if d, ok := s.hookHistory.facts[p.key(h)]; ok && p.kind != hooks.PreToolUse {
+ 			decisions = append(decisions, d.decision)
+ 			continue
+ 		}

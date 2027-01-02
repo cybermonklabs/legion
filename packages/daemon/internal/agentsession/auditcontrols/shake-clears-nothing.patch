@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/reqctx/compact.go b/packages/daemon/internal/agentsession/reqctx/compact.go
+index aa826ae5d0fa..939ce84b546e 100644
+--- a/packages/daemon/internal/agentsession/reqctx/compact.go
++++ b/packages/daemon/internal/agentsession/reqctx/compact.go
+@@ -136,7 +136,7 @@ func Shake(w Window, coversTo int64, opts ShakeOptions) ([]event.Item, error) {
+ 		if revised && item.ID == notesID {
+ 			continue
+ 		}
+-		if clear[i] {
++		if false && clear[i] {
+ 			item.Output = shaken(item)
+ 		}
+ 		out = append(out, item)

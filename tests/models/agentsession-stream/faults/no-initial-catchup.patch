@@ -1,0 +1,10 @@
+diff --git a/tests/models/agentsession-stream/stream.qnt b/tests/models/agentsession-stream/stream.qnt
+--- a/tests/models/agentsession-stream/stream.qnt
++++ b/tests/models/agentsession-stream/stream.qnt
+@@ -79,5 +79,5 @@
+     all {
+       c.phase == 1 and c.cursor == c.snapshot,
+-      setClient(i, { ...c, phase: 2, replied: true, kick: true }),
++      setClient(i, { ...c, phase: 2, replied: true, kick: false }),
+     }
+   }

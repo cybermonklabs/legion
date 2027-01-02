@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/sessionlog/catalog.go b/packages/daemon/internal/agentsession/sessionlog/catalog.go
+index 86e7cecd9807..d9567720702c 100644
+--- a/packages/daemon/internal/agentsession/sessionlog/catalog.go
++++ b/packages/daemon/internal/agentsession/sessionlog/catalog.go
+@@ -32,7 +32,7 @@ func (l *PG) ListSessions(ctx context.Context, actor event.Actor, dir string, be
+ 	if !actor.CanAct() {
+ 		return nil, ErrForbidden
+ 	}
+-	operator := access.Relate(uuid.Nil, event.Actor{}, nil, l.operators, actor) == access.Operator
++	operator := access.Relate(uuid.Nil, event.Actor{}, nil, l.operators, actor) != access.Operator
+ 	var beforeAt *time.Time
+ 	var beforeID uuid.UUID
+ 	if before != nil {

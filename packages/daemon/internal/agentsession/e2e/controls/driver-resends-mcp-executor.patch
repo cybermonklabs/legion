@@ -1,0 +1,37 @@
+diff --git a/packages/daemon/internal/agentsession/driver/incarnation.go b/packages/daemon/internal/agentsession/driver/incarnation.go
+index f0375788d401..62f56ac0dbb5 100644
+--- a/packages/daemon/internal/agentsession/driver/incarnation.go
++++ b/packages/daemon/internal/agentsession/driver/incarnation.go
+@@ -45,6 +45,13 @@ func (s *session) checkIncarnations() error {
+ 			s.d.cfg.Logger.Warn("driver: reconcile on renewal failed; trying again", "session", s.id, "executor", id, "error", err)
+ 			continue
+ 		}
++		for _, missing := range rec.Missing {
++			plan := s.planned[core.CallID(missing)]
++			if s.mcpTool(plan.Name) != nil {
++				_, err := runMCP(s, plan)
++				if err != nil { return err }
++			}
++		}
+ 		if err := s.settle(rec); err != nil {
+ 			return err
+ 		}
+diff --git a/packages/daemon/internal/agentsession/driver/session.go b/packages/daemon/internal/agentsession/driver/session.go
+index 0538485fdc7b..17500c8588c3 100644
+--- a/packages/daemon/internal/agentsession/driver/session.go
++++ b/packages/daemon/internal/agentsession/driver/session.go
+@@ -378,6 +378,14 @@ func (s *session) resume() error {
+ 	if err != nil {
+ 		return err
+ 	}
++	for _, missing := range rec.Missing {
++		plan := s.planned[core.CallID(missing)]
++		if plan.Placement == event.PlacementExecutor && s.mcpTool(plan.Name) != nil {
++			if _, err := runMCP(s, plan); err != nil {
++				return err
++			}
++		}
++	}
+ 	s.step(core.Recovered{Live: callIDs(rec.Live), Exited: callIDs(rec.Exited), Missing: callIDs(rec.Missing)})
+ 	if loaded.Checkpoint != nil {
+ 		if err := s.resumeRewindCloses(); err != nil {

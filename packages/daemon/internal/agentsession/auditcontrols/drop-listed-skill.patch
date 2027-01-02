@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/agentsession/agentdef/agentdef.go
++++ b/packages/daemon/internal/agentsession/agentdef/agentdef.go
+@@ -507,6 +507,9 @@ func LoadSkills(dirs, names []string, bundled ...Skill) ([]Skill, error) {
+ 	out := make([]Skill, 0, len(names))
++	if len(names) >= 2 {
++		names = names[:1]
++	}
+ 	for _, name := range names {
+ 		if i := slices.IndexFunc(bundled, func(s Skill) bool { return s.Name == name }); i >= 0 {
+ 			out = append(out, bundled[i])
+ 			continue
+ 		}

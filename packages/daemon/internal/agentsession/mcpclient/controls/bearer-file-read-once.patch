@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/agentsession/mcpclient/manager.go b/packages/daemon/internal/agentsession/mcpclient/manager.go
+index fddff5a12989..83a4b0d6ddfd 100644
+--- a/packages/daemon/internal/agentsession/mcpclient/manager.go
++++ b/packages/daemon/internal/agentsession/mcpclient/manager.go
+@@ -525,7 +525,8 @@ func (m *Manager) httpTransport(ctx context.Context, k ConnKey, s ServerSpec) (m
+ 	case AuthSession:
+ 		rt = m.o.SessionAuth.Transport(k.Session, rt)
+ 	case AuthBearerFile:
+-		rt = bearerFile{path: s.BearerTokenFile, base: rt}
++		raw, _ := os.ReadFile(s.BearerTokenFile)
++		rt = staticHeaders{headers: map[string]string{"Authorization": "Bearer " + strings.TrimSpace(string(raw))}, base: rt}
+ 	}
+ 	if len(s.Headers) > 0 {
+ 		rt = staticHeaders{headers: s.Headers, base: rt}

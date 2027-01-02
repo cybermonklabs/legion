@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/driver/window.go
++++ b/packages/daemon/internal/agentsession/driver/window.go
+@@ -161,7 +161,7 @@ func (s *session) windowBusy() bool {
+ // replacementWindow resolves the next definition without changing the active one. Always leave
+ // enough time for the active hooks to handle their own model replies and tool results.
+ func (s *session) replacementWindow() *session {
+-	if s.head.Spec.Fork != nil || s.head.Spec.AgentDigest != "" || s.head.Spec.HasClientDefinition() || s.windowBusy() {
++	if s.head.Spec.Fork != nil || s.head.Spec.AgentDigest != "" || s.head.Spec.HasClientDefinition() {
+ 		return s
+ 	}
+ 	def, err := s.definition()

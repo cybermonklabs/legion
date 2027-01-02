@@ -1,0 +1,47 @@
+diff --git a/packages/daemon/internal/agentsession/reqctx/projection.go b/packages/daemon/internal/agentsession/reqctx/projection.go
+index e90149637c71..5d259763438a 100644
+--- a/packages/daemon/internal/agentsession/reqctx/projection.go
++++ b/packages/daemon/internal/agentsession/reqctx/projection.go
+@@ -57,6 +57,23 @@ func (w *Window) Build(current event.WindowHead, target Target, bases ...[]strin
+ 	req := request(head, msgs, split, changes, baseTools(bases))
+ 	req.RefusedHistory = rejected.plain.Seq != 0
+ 	req.Prefix = &p.prefix
++	for i, ev := range w.Events {
++		if ev.Kind != event.KindHookRan {
++			continue
++		}
++		b := w.body(i)
++		item, ok := hookItem(ev.Seq, *b.hook)
++		if !ok {
++			continue
++		}
++		before, err := modelcall.Messages([]event.Item{item})
++		if err != nil {
++			return modelcall.Request{}, err
++		}
++		req.History = append(before, req.History...)
++		req.Prefix = nil
++		break
++	}
+ 	return req, nil
+ }
+ 
+diff --git a/packages/daemon/internal/agentsession/reqctx/reqctx.go b/packages/daemon/internal/agentsession/reqctx/reqctx.go
+index f3c667c64c69..846dfbfb68bf 100644
+--- a/packages/daemon/internal/agentsession/reqctx/reqctx.go
++++ b/packages/daemon/internal/agentsession/reqctx/reqctx.go
+@@ -689,14 +689,6 @@ func (f *itemFold) event(ev event.Event, b body, target Target) error {
+ 		if len(f.pending) == 0 {
+ 			f.settle()
+ 		}
+-	case event.KindHookRan:
+-		if item, ok := hookItem(ev.Seq, *b.hook); ok {
+-			if len(f.pending) != 0 {
+-				f.deferred = append(f.deferred, item)
+-			} else {
+-				f.out = append(f.out, item)
+-			}
+-		}
+ 	}
+ 	return nil
+ }

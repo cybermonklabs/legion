@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/compact/runner.go b/packages/daemon/internal/agentsession/compact/runner.go
+index 3910749a7b60..46e25e422cef 100644
+--- a/packages/daemon/internal/agentsession/compact/runner.go
++++ b/packages/daemon/internal/agentsession/compact/runner.go
+@@ -62,7 +62,7 @@ func (r Runner) Run(ctx context.Context, in Input, order []Name) (name Name, res
+ 		}
+ 		tried = append(tried, a)
+ 	}
+-	if best < 0 || ctx.Err() != nil {
++	if best < 0 || res.TokensAfter > headroom || ctx.Err() != nil {
+ 		return "", Result{}, tried, false
+ 	}
+ 	tried[best].Outcome, tried[best].Detail = "chosen", "above headroom"

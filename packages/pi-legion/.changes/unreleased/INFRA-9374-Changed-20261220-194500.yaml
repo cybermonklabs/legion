@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+    `forward-count` reads a return's reason from the daemon's notice of the move whether the daemon
+    posted it as a comment or, before its change, as a message.
+time: 2026-12-20T19:45:00Z
+custom:
+    Issue: pr11295

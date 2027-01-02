@@ -1,0 +1,418 @@
+load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")
+load(":agentsession_targets.bzl", "AGENTSESSION_PART_IDS", "agentsession_targets")
+
+ci_tools_excerpt(
+    name = "quint_pin_row",
+    ci_tools = "//:.github/ci-tools.yaml",
+    rows = ["quint"],
+)
+
+_DISPATCHRUN_CODE_READS = [
+    "//packages/daemon/internal/agentsession/gateway:go_files",
+    "//packages/daemon/internal/agentsession/sessionlog:all_files",
+    "//packages/envoy/internal/dispatch/api:all_files",
+    "//packages/envoy/internal/dispatch/legionsession:all_files",
+    "//packages/envoy/internal/dispatch/store:all_files",
+    "//packages/envoy/legionacp:all_files",
+    "//packages/envoy/modelreplay/dispatchrun:all_files",
+]
+
+_CATALOG_READS = [
+    ":manifest_paths",
+    "//:bazel_pins",
+    "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",
+    "//packages/envoy/internal/ciphertoken:all_files",
+    "//packages/envoy/internal/fold:go_files",
+    "//packages/envoy/scripts:airlock-lean-axioms.sh",
+    "//tools/models/cmd/models",
+    "//tools/models/internal/runner:manifest_source_paths",
+] + _DISPATCHRUN_CODE_READS
+
+_CATALOG_VALIDATION_READS = _CATALOG_READS + [
+    "//:go_work",
+    "//packages/envoy/internal/mergestate:go_files",
+    "//packages/envoy/internal/store:go_files",
+    "//packages/envoy/listenerwire/native:go_files",
+    "//packages/envoy/modelreplay/deliverypromise:manifest_directory",
+    "//packages/envoy/modelreplay/roleepoch:go_import_files",
+]
+
+# keep
+filegroup(
+    name = "delivery_promise_model_reads",
+    testonly = True,
+    srcs = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],
+)
+
+_MANIFEST_READS = _CATALOG_READS + [
+    "//:go_work",
+    "//packages/envoy/internal/mergestate:all_files",
+    "//packages/envoy/internal/store:all_files",
+    "//packages/envoy/listenerwire/native:all_files",
+    "//packages/envoy/modelreplay/deliverypromise:all_files",
+    "//packages/envoy/modelreplay/roleepoch:tree",
+]
+
+# keep
+filegroup(
+    name = "model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + ["matrix-leg.sh"],
+    visibility = [
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//packages/envoy/internal/mergestate:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
+    name = "role_epoch_model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + ["matrix-leg.sh"],
+    visibility = ["//packages/envoy/modelreplay/roleepoch:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "revocation_model_reads",
+    testonly = True,
+    srcs = _MANIFEST_READS + [
+        "matrix-leg.sh",
+        "//packages/envoy/internal/ciphertoken:formal_model_go_srcs",
+    ],
+    visibility = ["//packages/envoy/internal/ciphertoken:__pkg__"],
+)
+
+# keep
+_FORK_PARTS = {
+    "scripted": ["cpu:16", "exclusive-if-local"],
+    "inductive-init": ["cpu:2"],
+    "inductive-false-init": ["cpu:2"],
+    "inductive-gateway": ["cpu:2"],
+    "inductive-turn": ["cpu:2"],
+    "inductive-executor": ["cpu:2"],
+    "inductive-children": ["cpu:2"],
+    "inductive-rewind-first": ["cpu:2"],
+    "inductive-rewind-again": ["cpu:2"],
+    "inductive-fault": ["cpu:2"],
+    "inductive-history": ["cpu:2"],
+    "inductive-no-start": ["cpu:2"],
+    "inductive-abandoned-turn": ["cpu:2"],
+    "inductive-child-stop": ["cpu:2"],
+    "inductive-input-holds": ["cpu:2"],
+    "witnesses": [],
+    "fault-start": [],
+    "fault-children": [],
+    "fault-end": [],
+    "fault-rewrite": [],
+    "fault-reappend": [],
+}
+
+# keep
+_FORK_PART_IDS = ["agentsession-fork/" + part for part in _FORK_PARTS]
+
+with_tools_test(
+    name = "formal_models_validate",
+    size = "small",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "validate",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "$${TEST_SRCDIR}/_main/$(rootpath :quint_pin_row)",
+    ] + AGENTSESSION_PART_IDS + _FORK_PART_IDS + ["agentsession-task-fence"],
+    data = _CATALOG_VALIDATION_READS + [
+        "matrix-leg.sh",
+        ":quint_pin_row",
+    ],
+    tags = ["block-network"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "git",
+        "go",
+        "jq",
+        "source_tree",
+    ],
+)
+
+agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
+
+# keep
+with_tools_test(
+    name = "formal_model_agentsession_stream",
+    size = "medium",
+    args = [
+        "--",
+        "env",
+        "MODELS_JAVA=1",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "run",
+        "agentsession-stream",
+        "--depth",
+        "ci",
+        "--enforce-limit",
+    ],
+    data = _CATALOG_VALIDATION_READS,
+    deadline = 300,
+    tags = ["block-network"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "git",
+        "go",
+        "model_tools",
+        "source_tree",
+    ],
+)
+
+# keep
+[
+    with_tools_test(
+        name = "formal_model_agentsession_fork" + ("" if part == "scripted" else "_" + part.replace("-", "_")),
+        size = "small",
+        args = [
+            "--",
+            "bash",
+            "tests/models/matrix-leg.sh",
+            "part",
+            "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+            "agentsession-fork/" + part,
+        ],
+        data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+        deadline = 59,
+        tags = ["block-network"] + tags,
+        test = "//bazel/sh:checkout.sh",
+        tools = [
+            "git",
+            "go",
+            "model_tools",
+            "source_tree",
+        ],
+    )
+    for part, tags in _FORK_PARTS.items()
+]
+
+# keep
+with_tools_test(
+    name = "formal_model_agentsession_task_fence",
+    size = "small",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "agentsession-task-fence",
+    ],
+    data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    deadline = 60,
+    tags = ["block-network", "cpu:2"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "git",
+        "go",
+        "jq",
+        "model_tools",
+        "source_tree",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "formal_model_dispatchrun",
+    size = "medium",
+    args = [
+        "--",
+        "bash",
+        "tests/models/matrix-leg.sh",
+        "run",
+        "$${TEST_SRCDIR}/_main/$(rootpath //tools/models/cmd/models)",
+        "dispatchrun",
+    ],
+    data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
+    deadline = 180,
+    env = {"MODELS_JOB_LIMIT": "1"},
+    tags = ["block-network", "cpu:2"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "git",
+        "go",
+        "jq",
+        "quint",
+        "source_tree",
+    ],
+)
+
+# keep
+filegroup(
+    name = "dispatchrun_replay_files",
+    srcs = [
+        "dispatchrun/dispatchrun.qnt",
+        "dispatchrun/replay.qnt",
+    ],
+    testonly = True,
+    visibility = [
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/legionsession:__pkg__",
+    ],
+)
+
+# keep
+with_tools_test(
+    name = "agentsession_fork_steps",
+    size = "small",
+    args = [
+        "--",
+        "bash",
+        "tests/models/agentsession-fork/steps-agree.sh",
+        "tests/models/agentsession-fork/protocol.qnt",
+        "tests/models/agentsession-fork/agentsession-fork.qnt",
+        "tests/models/manifest.json",
+    ],
+    data = [
+        "//:bazel_pins",
+        "agentsession-fork/agentsession-fork.qnt",
+        "agentsession-fork/protocol.qnt",
+        "agentsession-fork/steps-agree.sh",
+        "manifest.json",
+    ],
+    deadline = 20,
+    tags = ["block-network"],
+    test = "//bazel/sh:checkout.sh",
+    tools = ["jq"],
+)
+
+# keep
+exports_files(
+    [
+        "agentsession-fork/agentsession-fork.qnt",
+        "agentsession-fork/protocol.qnt",
+    ],
+    visibility = ["//packages/daemon/internal/agentsession/sim:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["manifest.json"],
+    visibility = [
+        "//packages/envoy/cmd/spec-check:__pkg__",
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
+        "//tools/models/cmd/models:__pkg__",
+        "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+        "//tools/models/internal/selection:__pkg__",
+    ],
+)
+
+# keep
+[
+    with_tools_test(
+        name = "formal_model_" + model.replace("-", "_") + "_typecheck",
+        size = "small",
+        args = [
+            "--",
+            "quint",
+            "typecheck",
+            "tests/models/%s/%s_checks.qnt" % (
+                model,
+                model.replace("-", "_"),
+            ),
+        ],
+        data = ["//:bazel_pins"] + glob([model + "/*.qnt"]),
+        deadline = 60,
+        tags = ["block-network"],
+        test = "//bazel/sh:checkout.sh",
+        tools = ["quint"],
+    )
+    for model in [
+        "dispatch-intake",
+        "notice-delivery",
+    ]
+]
+
+# keep
+exports_files(
+    [
+        "delivery-promise/delivery_promise.qnt",
+    ],
+    visibility = [
+        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "role-epoch/README.md",
+        "role-epoch/faults/destination-keeps-stale-epoch.patch",
+        "role-epoch/faults/destination-skips-check.patch",
+        "role-epoch/faults/restore-without-raise.patch",
+        "role-epoch/role_epoch.qnt",
+    ],
+    visibility = [
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
+    name = "stall_notice_envoy",
+    srcs = [
+        "stall-notice-envoy/namespace_replay.qnt",
+        "stall-notice-envoy/stall_notice_envoy.qnt",
+        "stall-notice-envoy/stall_notice_envoy_checks.qnt",
+    ],
+    visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
+)
+
+exports_files(
+    ["matrix-leg.sh"],
+    visibility = [
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//packages/envoy/internal/ciphertoken:__pkg__",
+        "//packages/envoy/internal/mergestate:__pkg__",
+        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
+        "//packages/envoy/modelreplay/roleepoch:__pkg__",
+    ],
+)
+
+all_files()
+
+workspace_sources(name = "tree")
+
+# keep
+filegroup(
+    name = "nested_manifest_paths",
+    srcs = ["manifest.json"] + glob([
+        "agentsession/**",
+        "agentsession-fork/**",
+        "agentsession-liveness/**",
+        "agentsession-stream/**",
+        "agentsession-task-fence/**",
+        "delivery-promise/**",
+        "dispatch-intake/**",
+        "dispatchrun/**",
+        "notice-delivery/**",
+        "role-epoch/**",
+        "stall-notice-envoy/**",
+    ]),
+    visibility = ["//tools/models/internal/runner:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "manifest_paths",
+    srcs = ["manifest.json"] + glob([
+        "**/*.patch",
+        "**/*.qnt",
+        "*/README.md",
+    ]),
+    visibility = [
+        "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
+)

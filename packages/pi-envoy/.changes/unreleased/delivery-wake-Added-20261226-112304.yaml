@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `envoy_send` and `envoy_publish` accept `wake: false` for a quiet message.
+  Oh My Pi shows an ordinary quiet message without starting a turn.
+time: 2026-12-26T11:23:04Z
+custom:
+  Issue: INFRA-9156

@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/agentsession/reqctx/readable.go b/packages/daemon/internal/agentsession/reqctx/readable.go
+index c74110651c96..d74904db2db6 100644
+--- a/packages/daemon/internal/agentsession/reqctx/readable.go
++++ b/packages/daemon/internal/agentsession/reqctx/readable.go
+@@ -20,10 +20,7 @@ const frameURLPrefix = "data:image/png;base64,"
+ 
+ // Readable reports whether the target can replay the provider item and whether it can see frames.
+ func Readable(cp event.Checkpoint, target Target) (provider, images bool) {
+-	p := cp.Provider
+-	return cp.RemoteItem() && p != nil && p.Provider == target.Provider &&
+-		p.API == string(target.API) && p.ModelID == target.Model &&
+-		(p.ReplayScope == "" || p.ReplayScope == target.ReplayScope), target.Vision
++	return cp.RemoteItem() && cp.Provider != nil, target.Vision
+ }
+ 
+ type checkpointRawReader interface {

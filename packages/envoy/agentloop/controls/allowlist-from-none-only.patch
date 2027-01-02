@@ -1,0 +1,11 @@
+--- a/packages/envoy/agentloop/toolchange.go
++++ b/packages/envoy/agentloop/toolchange.go
+@@ -94,7 +94,7 @@
+ 	case model.ToolChanges && anthropicKind(kind):
+ 		plan.systems = req.toolSystems(changes)
+ 	case model.ToolChanges:
+-		if len(kept) < len(req.Tools) && req.ToolChoice.Type != ToolChoiceNone {
++		if len(kept) < len(req.Tools) && req.ToolChoice.Type != ToolChoiceNone && (len(kept) == 0 || len(changes) > 1 && len(changes[len(changes)-2].Allowed) == 0) {
+ 			var err error
+ 			plan.openAI, err = allowedTools(kind, kept, req.ToolChoice.Type)
+ 			return plan, err

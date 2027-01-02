@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/hooks/spec.go b/packages/daemon/internal/agentsession/hooks/spec.go
+index 25b68de375f3..f5e45b5d04b9 100644
+--- a/packages/daemon/internal/agentsession/hooks/spec.go
++++ b/packages/daemon/internal/agentsession/hooks/spec.go
+@@ -232,7 +232,7 @@ func newSpec(src Source, ev Event, m string, index int, h handler) (Spec, []stri
+ 		switch {
+ 		case *h.Timeout <= 0:
+ 			refused = append(refused, fmt.Sprintf("timeout %v", *h.Timeout))
+-		case *h.Timeout < MaxTimeout.Seconds():
++		default:
+ 			s.Timeout = max(time.Duration(*h.Timeout*float64(time.Second)), time.Nanosecond)
+ 		}
+ 	}

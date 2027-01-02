@@ -1,0 +1,7 @@
+--- a/tests/models/dispatchrun/dispatchrun.qnt
++++ b/tests/models/dispatchrun/dispatchrun.qnt
+@@ -29,3 +29,3 @@
+   def frameAllowed(p: int): bool = owns(p) and open
+-  def sideAllowed: bool = open
++  def sideAllowed: bool = s.bound != 0
+   def tokenAllowed(n: int): bool = open and s.bound != 0 and s.bound == n

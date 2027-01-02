@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "sessions": {
+      "items": {
+        "$ref": "#/components/schemas/KnownSession"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "sessions"
+  ],
+  "type": "object"
+}

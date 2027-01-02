@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/dispatch/legionsession/client.go b/packages/envoy/internal/dispatch/legionsession/client.go
+--- a/packages/envoy/internal/dispatch/legionsession/client.go
++++ b/packages/envoy/internal/dispatch/legionsession/client.go
+@@ -99,6 +99,6 @@ func (c *ACPClient) Start(ctx context.Context, req StartRequest) (uuid.UUID, error) {
+ 	p := acp.NewSessionRequest{Cwd: "/"}
+ 	p.Meta = acp.Meta{
+ 		legionacp.KeyWorkspace:       json.RawMessage("null"),
+-		legionacp.KeyDeliveryID:      jsonValue("run:" + req.Run.String()),
++		legionacp.KeyDeliveryID:      jsonValue("run:" + uuid.NewString()),
+ 		legionacp.KeyAgentDefinition: jsonValue(legionacp.AgentDefinition{Name: name, Body: req.Definition}),
+ 	}

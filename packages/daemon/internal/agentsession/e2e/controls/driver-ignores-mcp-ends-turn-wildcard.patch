@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/agentsession/driver/mcp.go b/packages/daemon/internal/agentsession/driver/mcp.go
+index 031004d73597..7639f40622c7 100644
+--- a/packages/daemon/internal/agentsession/driver/mcp.go
++++ b/packages/daemon/internal/agentsession/driver/mcp.go
+@@ -207,7 +207,7 @@ func planMCP(s *session, item event.Item) (event.ToolPlanned, bool) {
+ 	if !json.Valid(args) {
+ 		return event.ToolPlanned{}, false
+ 	}
+-	ends := slices.Contains(s.def.EndsTurn, item.Name) || slices.Contains(s.def.EndsTurn, tools.MCPSelector(t.Server))
++	ends := slices.Contains(s.def.EndsTurn, item.Name)
+ 	return event.ToolPlanned{CallID: item.CallID, Name: item.Name, Args: args, Placement: t.Placement, EndsTurn: ends}, true
+ }
+ 
