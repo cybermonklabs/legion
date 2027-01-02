@@ -15,7 +15,8 @@ const firstCommitGuidance = "\n\n**First commit.** Fetch the task branch. If the
 	"Start from the newest comparable commit among the local head, remote head and working-copy parent. Set aside edits you cannot attribute."
 
 const outsideJobGuidance = "\n\n**CI retry.** Retry only if evidence shows a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error). Allow one retry per job and head across all roles. " +
-	"Record the job link and failure line on the pull request. The implementer fixes failures the change causes. The merger fixes required failures reproduced on the base."
+	"Record the job link and failure line on the pull request. A red run on an older base has its own restart rule under “CI” in “In an issue's pod”. " +
+	"The implementer fixes failures the change causes. The merger fixes required failures reproduced on the base."
 
 const neutralCleanupGuidance = "\n\n**Verify neutral cleanup.** Check the original head first. Keep cleanup in one commit and reviewer prose deletions in a separate commit. " +
 	"Give a fresh reader each diff and the applicable non-CI checks. Keep only hunks you know cannot affect behavior, safety, authorization or a check. " +
