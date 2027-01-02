@@ -1017,10 +1017,11 @@ func newCopyFlagSet(cfg *copyCLIConfig) *flag.FlagSet {
                    sample in every column, and stop at a column holding one, unless
                    -title-check-accept names it. Then fill the keys of row security in the
                    source's rows, unless -stored-keys is empty. The HNSW indexes of embeddings and, at a
-                   multiple above 1, those of the partitions of meaning_vectors and the secondary
-                   indexes of graph_tuples are dropped before the shift and built after the last
-                   replica, -index-builds at once, from the definitions the drop recorded; the copy
-                   refuses to end where one differs or is not valid. Log each
+                   multiple above 1, those of the partitions of meaning_vectors, the secondary
+                   indexes of graph_tuples and the text index of search_text_versions are dropped
+                   before the shift and built after the last replica, -index-builds at once, from the
+                   definitions the drop recorded; the copy refuses to end where one differs or is not
+                   valid. Log each
                    replica's time and each index build's; with -end-by, stop before the next
                    replica once the replicas left, each as long as the last, and
                    -index-allowance would end the multiply after that time, and log before each
