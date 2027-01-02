@@ -27,19 +27,27 @@ var ByEvent = keyset.Order{Name: "event_seq", Fixed: true, Columns: []keyset.Col
 	{SQL: "artifact_reviews.id", Type: keyset.UUID},
 }}
 
-// Oldest and Newest are the paging of List in its one order, in each direction.
-var Oldest, Newest = resource.PagedBy(ByEvent), resource.PagedBy(ByEvent.Reversed())
+// ByTime is the order of the answers to one ask, which Go sorts. Two of one time stand by their ids, compared as text.
+var ByTime = keyset.Order{Name: "created_at", Fixed: true, Columns: []keyset.Column{{Type: keyset.Time}, {Type: keyset.Text}}}
 
-// List is the answers about one artifact.
+// OfArtifact and OfAsk are the paging of List for each value of sort that goes with the filter.
+var (
+	OfArtifact = map[string]resource.Paging{"event_seq": resource.PagedBy(ByEvent), "-event_seq": resource.PagedBy(ByEvent.Reversed())}
+	OfAsk      = map[string]resource.Paging{"created_at": resource.PagedBy(ByTime), "-created_at": resource.PagedBy(ByTime.Reversed())}
+)
+
+// List is the answers about one artifact, or those to one ask.
 var List = routing.Declare(Operations, routing.Operation[ListInput, ListOutput]{
-	Huma: huma.Operation{Method: http.MethodGet, Path: "/answers", Description: "The answers that recorded a review of one artifact: each act once, " +
-		"with every artifact that it reviewed. A carried approval is an act of its own. The order event_seq goes with exactly one artifact alone."},
+	Huma: huma.Operation{Method: http.MethodGet, Path: "/answers", Description: "The answers that recorded a review of one artifact, or those that one ask was given: " +
+		"each act once, with every artifact that it reviewed. About an artifact, a carried approval is an act of its own. An ask has its answers and its declines, " +
+		"with those that a later one replaced. A request names exactly one of artifact and ask. The orders event_seq and -event_seq go with artifact, and " +
+		"created_at and -created_at with ask; a later release may take more pairs."},
 	Policy: routing.Policy{
 		Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightFiltered, Kind: routing.KindCollection, Key: "{id}", Resource: "answers",
 		Versions: routing.OnlyV2, Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}, CrossProject: true, OnRequestPool: true,
-		List: resource.Bounds, Orders: Oldest.Orders(),
-		Refusals: slices.Concat(Oldest.Refusals(), resource.ListRefusals, []apicode.Refusal{
-			{Condition: apicode.DocumentMissing, Code: apicode.ArtifactNotFound},
+		List: resource.Bounds, Orders: []keyset.Order{ByEvent, ByTime},
+		Refusals: slices.Concat(OfAsk["created_at"].Refusals(), resource.ListRefusals, []apicode.Refusal{
+			{Condition: apicode.DocumentMissing, Code: apicode.ArtifactNotFound}, {Condition: apicode.AskMissing, Code: apicode.AskNotFound},
 		}),
 	},
 })
@@ -48,8 +56,9 @@ type ListInput struct {
 	routing.Chain
 	resource.TokenPage
 	Trees    string `header:"Dispatch-Trees" doc:"1 adds the display tree of each text."`
-	Artifact string `query:"artifact" required:"true" doc:"The id of an artifact."`
-	Sort     string `query:"sort" required:"true" enum:"event_seq,-event_seq" doc:"event_seq is the number of a review in the log that the artifact's events go to. -event_seq gives the newest review first, and a review that is older than the numbers after all others. Reviews of one place follow by created_at and then by review_id. event_seq gives the exact reverse, so a review without a number comes first."`
+	Artifact string `query:"artifact" doc:"The id of an artifact."`
+	Ask      string `query:"ask" doc:"The id of an ask."`
+	Sort     string `query:"sort" default:"-created_at" enum:"event_seq,-event_seq,created_at,-created_at" doc:"With ask, created_at and -created_at: the time of the answer, and then its id as text. With artifact, which needs a sort, event_seq and -event_seq. event_seq is the number of a review in the log that the artifact's events go to. -event_seq gives the newest review first, and a review that is older than the numbers after all others. Reviews of one place follow by created_at and then by review_id. event_seq gives the exact reverse, so a review without a number comes first."`
 }
 
 type ListOutput struct{ Body GivenAnswers }
@@ -57,11 +66,12 @@ type ListOutput struct{ Body GivenAnswers }
 // GivenAnswers is one page of a list of answers.
 type GivenAnswers = dispatchwire.List[GivenAnswer]
 
-// GivenAnswer is one act of one giver: an answer to an ask, or a review of one or more artifacts. Artifacts names those
-// that the act recorded a review of, and never what a request named besides.
+// GivenAnswer is one act of one giver: an answer to an ask, a decline of it, or a review of one or more artifacts.
+// Artifacts names those that the act recorded a review of, and never what a request named besides. Text is the words of
+// an answer, and the reason of a decline.
 type GivenAnswer struct {
 	ID             string                     `json:"id"`
-	Type           string                     `json:"type" enum:"answer,review"`
+	Type           string                     `json:"type" enum:"answer,decline,review"`
 	Kind           string                     `json:"kind"`
 	Outcome        string                     `json:"outcome"`
 	Actor          model.Actor                `json:"actor"`
@@ -78,7 +88,7 @@ type GivenAnswer struct {
 	Artifacts      []AnsweredArtifact         `json:"artifacts" nullable:"false"`
 }
 
-// AnsweredAsk is the ask of an answer as it is now. Current says that it still holds that answer.
+// AnsweredAsk is the ask of an answer as it is now. Current says that it still holds that answer or that decline.
 type AnsweredAsk struct {
 	ID              string                   `json:"id"`
 	Question        string                   `json:"question"`
