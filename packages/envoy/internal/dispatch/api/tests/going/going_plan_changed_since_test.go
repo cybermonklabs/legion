@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -293,11 +294,22 @@ func TestAnApprovedRowReadsItsRecordOnceItHoldsItsRunsWriteLock(t *testing.T) {
 // TestAQuestionThatOpensAfterTheApprovalOfACloseMakesTheCloseWaitAgain: the person approves the close
 // of an issue, which withdraws its one open question, and a second question opens before the close is
 // written. The write withdraws nothing: the row says what the close does now and waits for approval
-// again. Where an earlier row of the plan landed first, the close is written as approved, since that
-// row may change what the close does.
+// again, also where an earlier row of the plan that cannot change what the close does, a comment,
+// landed first. Where an earlier row that can change it landed, a question the plan itself asks, the
+// close is written as approved.
 func TestAQuestionThatOpensAfterTheApprovalOfACloseMakesTheCloseWaitAgain(t *testing.T) {
 	t.Parallel()
-	for name, earlier := range map[string]bool{"alone": false, "after_an_earlier_row": true} {
+	for name, before := range map[string]struct {
+		path    string
+		body    map[string]any
+		changes bool
+	}{
+		"alone":           {},
+		"after_a_comment": {path: "/comments", body: map[string]any{"body": "The ferry work is finished."}},
+		"after_a_question_of_the_plan": {path: "/asks", body: map[string]any{"question": "Is the gate locked?",
+			"options": []map[string]string{{"label": "Yes"}, {"label": "No"}}}, changes: true},
+	} {
+		earlier := before.path != ""
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := testserver.NewCommandWitness(t)
@@ -309,8 +321,7 @@ func TestAQuestionThatOpensAfterTheApprovalOfACloseMakesTheCloseWaitAgain(t *tes
 			ask("Is the pier open?")
 			changes := []agentwire.PlanChange{apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "done"})}
 			if earlier {
-				changes = append([]agentwire.PlanChange{apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments",
-					map[string]any{"body": "The ferry work is finished."})}, changes...)
+				changes = append([]agentwire.PlanChange{apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+before.path, before.body)}, changes...)
 			}
 			closing := len(changes) - 1
 			path, client := w.Propose(t, "close the ferry work", changes...)
@@ -341,7 +352,7 @@ func TestAQuestionThatOpensAfterTheApprovalOfACloseMakesTheCloseWaitAgain(t *tes
 			if err := json.Unmarshal(changedSinceWrite(t, w, "read the issue", http.MethodGet, "/api/v2/issues/"+issue, nil, http.StatusOK), &read); err != nil {
 				t.Fatal(err)
 			}
-			if earlier {
+			if before.changes {
 				if err != nil || answer.Status != http.StatusOK || read.Status != "done" {
 					t.Fatalf("the close after an earlier row answered %d %s, %v, and the issue is %q, want it closed as approved", answer.Status, answer.Body, err, read.Status)
 				}
@@ -351,8 +362,8 @@ func TestAQuestionThatOpensAfterTheApprovalOfACloseMakesTheCloseWaitAgain(t *tes
 			if read.Status == "done" {
 				t.Fatalf("the issue is closed, want the close that would withdraw a question the person never saw left unwritten")
 			}
-			if fresh := w.ReadPlan(t, path); fresh.State != "waiting" || fresh.Rows[0].State != "waiting" || fresh.Rows[0].Also != "Also withdraws 2 open questions." {
-				t.Fatalf("the plan is %s with its row %s saying %q, want it waiting again and saying that the close withdraws both questions", fresh.State, fresh.Rows[0].State, fresh.Rows[0].Also)
+			if fresh := w.ReadPlan(t, path); fresh.State != "waiting" || fresh.Rows[closing].State != "waiting" || fresh.Rows[closing].Also != "Also withdraws 2 open questions." {
+				t.Fatalf("the plan is %s with its row %s saying %q, want it waiting again and saying that the close withdraws both questions", fresh.State, fresh.Rows[closing].State, fresh.Rows[closing].Also)
 			}
 		})
 	}
@@ -422,12 +433,24 @@ func TestARemovalOfARecordThatNoLabelCallsComparesWhatItsWriteSetsAndNotItsTime(
 func TestARowWhoseItemLiesPastThePagesItsPlanReadsIsJudgedByItsWrite(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
-	for at := range 210 {
-		apitest.CreateTestPriority(t, w.Alice, map[string]any{"id": fmt.Sprintf("pier-%03d", at), "title": fmt.Sprintf("Pier work %03d", at), "owner": "alice"}, "")
-	}
+	seeded := question.ListedRows + 10
+	apitest.SeedExec(t, w.Db, "write priorities past the rows that a plan reads", `
+		with made as (
+			insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			select 'priority', 'pier-' || lpad(n::text, 4, '0'), 'priority', 'project', 'live',
+				jsonb_build_object('title', 'Pier work ' || lpad(n::text, 4, '0'), 'description', '', 'owner', 'alice', 'rank', 'a' || lpad(n::text, 4, '0')),
+				now(), '{"kind": "user", "id": "alice"}'::jsonb, 0
+			from generate_series(0, $1::int - 1) n
+			returning id, attributes, made_at, made_by
+		)
+		insert into priority_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'priority', made.id, stated.kind, 'value', stated.value, made.made_at, made.made_by, 0, true
+		from made cross join lateral (values ('visibility', 'project'), ('state', 'live'), ('description', ''),
+			('owner', 'alice'), ('rank', made.attributes->>'rank'), ('title', made.attributes->>'title')) stated(kind, value)`, seeded)
 	var past struct{ Items []struct{ ID, Title string } }
-	if err := json.Unmarshal(changedSinceWrite(t, w, "list the priorities past the first 200", http.MethodGet, "/api/v2/priorities?limit=50&offset=200", nil, http.StatusOK), &past); err != nil || len(past.Items) == 0 {
-		t.Fatalf("the priorities list %d items past the first 200 (%v), want some of the 210 seeded", len(past.Items), err)
+	read := fmt.Sprintf("/api/v2/priorities?limit=50&offset=%d", question.ListedRows)
+	if err := json.Unmarshal(changedSinceWrite(t, w, "list the priorities past the rows a plan reads", http.MethodGet, read, nil, http.StatusOK), &past); err != nil || len(past.Items) == 0 {
+		t.Fatalf("the priorities list %d items past the first %d (%v), want some of the %d seeded", len(past.Items), question.ListedRows, err, seeded)
 	}
 	id, was := past.Items[0].ID, past.Items[0].Title
 	path, client := w.Propose(t, "rename a pier priority", apitest.CommandCall(t, http.MethodPatch, "/api/v2/priorities/"+id, map[string]any{"title": "Pier timetable"}))

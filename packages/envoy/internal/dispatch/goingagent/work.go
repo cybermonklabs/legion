@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var errWaits = errors.New("the plan waits for its person again")
@@ -40,12 +41,20 @@ const (
 
 // EndCodes are the reasons an agent ends a run with. The server writes the words of each, and
 // refuses an end that names any other reason.
-var EndCodes = []string{
+var EndCodes = append([]string{
 	codeModelCallTime, codeModelRefused, codeModelContentFilter, codeModelFailed, codeAgentKilled,
 	apicode.AgentCallFailed.FrameName(), apicode.AgentCallRefused.FrameName(),
 	apicode.AgentCallBudget.FrameName(), codeOutputTokens,
 	apicode.AgentGrantEnded.FrameName(), apicode.AgentWriteNotApproved.FrameName(), apicode.AgentTooLarge.FrameName(),
 	"SESSION_ENDED", "SIGN_IN_EXPIRED", "TOKEN_REVOKED", "TOKEN_EXPIRED", "MEMBERSHIP_ENDED", "SOURCE_LOST",
+}, scopeMissingCodes()...)
+
+func scopeMissingCodes() []string {
+	codes := []string{"SCOPE_MISSING"}
+	for _, scope := range model.Scopes {
+		codes = append(codes, "SCOPE_MISSING:"+scope)
+	}
+	return codes
 }
 
 // Work is one turn of one run. NewWork builds it for a run the server handed over. Its counters

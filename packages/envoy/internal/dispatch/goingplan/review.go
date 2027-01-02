@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
@@ -38,11 +39,11 @@ func SameBefore(a, b Observation) bool {
 
 // SameSinceShown says whether a row's item still holds what its person approved. What the plan's
 // own earlier rows wrote is no change to it, under each name its record holds a member by, whichever
-// route of catalogue wrote it (wroteBefore). What else the row's change does (Also) is compared only
-// where no earlier row of its plan landed, since such a row may change it.
+// route of catalogue wrote it (wroteBefore). What else the row's change does (Also) is compared
+// unless an earlier row of its plan that can change it (movesAlso) landed.
 func SameSinceShown(catalogue *goingapi.Catalogue, row Row, now Observation, plan Plan, landings []Landing) bool {
 	if row.Also != now.Also && !slices.ContainsFunc(landings, func(landing Landing) bool {
-		return landing.Plan == plan.Number && landing.Row < row.Number
+		return landing.Plan == plan.Number && landing.Row < row.Number && landing.Row < len(plan.Rows) && movesAlso(plan.Rows[landing.Row])
 	}) {
 		return false
 	}
@@ -217,4 +218,35 @@ func ResolveCreates(row Row, created map[int]string) (Row, error) {
 		return row, boundRowRefusal(row)
 	}
 	return resolveCallCreates(row, created)
+}
+
+// movesAlso says whether a row, where it landed, can change what else a later row of its plan does
+// (Also): the open questions, the claim and the open issues under an issue that a change of the
+// issue counts, and the thread or the comments and questions anchored in the blocks that a comment
+// or a block edit counts. A row can that writes an ask, a claim, a comment that stands, a document,
+// the state, status, labels or parent of an issue, or a new issue, or that writes a new comment in a
+// thread, under an ask or on a quote. Another row, such as a new comment on an issue or a message,
+// cannot.
+func movesAlso(row Row) bool {
+	call, err := parseCall(row.Arguments)
+	if err != nil {
+		return false
+	}
+	segments := strings.Split(strings.TrimPrefix(call.Path, "/api/v2/"), "/")
+	switch {
+	case slices.Contains(segments, "asks"), slices.Contains(segments, "claim"), segments[0] == "comments":
+		return true
+	case slices.Contains(segments, "comments"):
+		return call.Body["reply_to"] != nil || call.Body["ask_id"] != nil || call.Body["anchor"] != nil
+	case segments[0] == "artifacts", segments[0] == "issues" && len(segments) == 1:
+		return true
+	case segments[0] == "issues" && len(segments) == 3:
+		return segments[2] == "state" || segments[2] == "close"
+	case segments[0] == "issues" && len(segments) == 2:
+		return slices.ContainsFunc([]string{"status", "labels", "labels_add", "labels_remove", "parent"}, func(member string) bool {
+			_, set := call.Body[member]
+			return set
+		})
+	}
+	return false
 }

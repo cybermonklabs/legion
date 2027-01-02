@@ -131,7 +131,7 @@ func TestGoingCatalogueUsesNodeAndDomainOperations(t *testing.T) {
 		}
 		return body
 	}
-	review := map[string]any{"state": "approved", "version": 1}
+	review := map[string]any{"state": "approved"}
 	create := apitest.CommandCall(t, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.CommandWitnessProject, "parent": hull, "title": "Hull survey",
 	})
@@ -157,11 +157,18 @@ func TestGoingCatalogueUsesNodeAndDomainOperations(t *testing.T) {
 	for row := range ticks {
 		ticks[row] = apitest.CommandTick{Row: row, Tick: true}
 	}
-	apitest.RequireCommandStatus(t, "approve every row", w.Review(t, path, plan, ticks...), http.StatusOK)
+	if res := w.Review(t, path, plan, ticks...); res.Code != http.StatusOK && res.Code != http.StatusConflict {
+		t.Fatalf("the approval of the plan as it was shown answered %d %s", res.Code, res.Body)
+	}
+	fresh := w.ReadPlan(t, path)
+	if fresh.State != "waiting" || fresh.Version == plan.Version {
+		t.Fatalf("after the new version of the moving document the plan is %s, want a new plan that waits", fresh.State)
+	}
+	apitest.RequireCommandStatus(t, "approve every row of the new plan", w.Review(t, path, fresh, ticks...), http.StatusOK)
 	answered := carryOutCommandRows(t, client, plan.Run, []int{0, 1, 2, 3, 4, 5, 6, 7})
 
 	want := map[int]int{
-		0: http.StatusOK, 1: http.StatusForbidden, 2: http.StatusCreated, 3: http.StatusConflict,
+		0: http.StatusOK, 1: http.StatusForbidden, 2: http.StatusCreated, 3: http.StatusCreated,
 		4: http.StatusOK, 5: http.StatusCreated, 6: http.StatusOK,
 	}
 	for row, status := range want {
@@ -176,7 +183,7 @@ func TestGoingCatalogueUsesNodeAndDomainOperations(t *testing.T) {
 	for at, row := range w.ReadPlan(t, path).Rows {
 		states[at] = row.State
 	}
-	if wantStates := []string{"done", "failed", "done", "failed", "done", "done", "done", "failed"}; !slices.Equal(states, wantStates) {
+	if wantStates := []string{"done", "failed", "done", "done", "done", "done", "done", "failed"}; !slices.Equal(states, wantStates) {
 		t.Errorf("the rows ended %v, want %v", states, wantStates)
 	}
 
@@ -202,8 +209,8 @@ func TestGoingCatalogueUsesNodeAndDomainOperations(t *testing.T) {
 		model.CanonicalLogin(got[0].Actor.ID) != apitest.CommandWitnessAlice {
 		t.Errorf("the reviews of the unchanged document are %+v, want alice's approval of version 1", got)
 	}
-	if got := w.Reviews(t, moving); len(got) != 0 {
-		t.Errorf("the document that moved past the shown version holds reviews %+v, want none", got)
+	if got := w.Reviews(t, moving); len(got) != 1 || got[0].State != "approved" || got[0].Version != 2 {
+		t.Errorf("the reviews of the document that moved before its approval are %+v, want the approval of version 2 that the new plan showed", got)
 	}
 	if got := w.Blockers(t, issue); !slices.Equal(got, []string{blocker}) {
 		t.Errorf("the schedule is blocked by %v, want %s", got, blocker)
@@ -290,7 +297,7 @@ func TestGoingCatalogueRefusesTheReviewAndBlockerLinksOfAClosedIssueThatItsPerso
 	}
 
 	path, client := w.Propose(t, "Approve the notes, block the schedule on the pier lights and unblock it from the dock repairs",
-		apitest.CommandCall(t, http.MethodPost, "/api/v2/artifacts/"+notes+"/reviews", map[string]any{"state": "approved", "version": 1}),
+		apitest.CommandCall(t, http.MethodPost, "/api/v2/artifacts/"+notes+"/reviews", map[string]any{"state": "approved"}),
 		apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"needs_add": []string{added}}),
 		apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"needs_remove": []string{kept}}))
 	plan := w.ReadPlan(t, path)

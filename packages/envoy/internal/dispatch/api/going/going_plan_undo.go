@@ -449,6 +449,15 @@ func goingRunReversals(ctx context.Context, reader *PlanBackend, landings []goin
 			}
 			undoable = err == nil && visible
 		case ended && !undoable:
+			if l.Effect.Kind == "claim" {
+				var held *goingplan.Holder
+				if err := json.Unmarshal(l.Effect.Before["claim"], &held); err != nil {
+					return nil, false, err
+				}
+				if !goingplan.ClaimRestorable(held, reader.Lookups.Person) {
+					continue
+				}
+			}
 			err := goingEffectVisible(ctx, reader, l.Effect)
 			var hidden goingplan.Refusal
 			if err != nil && !errors.As(err, &hidden) {
@@ -674,8 +683,20 @@ func goingReversalArtifactVisible(ctx context.Context, reader *PlanBackend, effe
 		if effect.Read == "" {
 			return true, nil
 		}
-		status, _, _, err := reader.Get(ctx, effect.Read)
-		return err == nil && status == http.StatusOK, err
+		status, body, _, err := reader.Get(ctx, effect.Read)
+		var read struct {
+			Anchor *struct {
+				ArtifactID string `json:"artifact_id"`
+			} `json:"anchor"`
+		}
+		if err != nil || status != http.StatusOK || json.Unmarshal(body, &read) != nil || read.Anchor == nil || read.Anchor.ArtifactID == "" {
+			return err == nil && status == http.StatusOK, err
+		}
+		document, err := core.LoadArtifactRowByID(ctx, reader.Q, read.Anchor.ArtifactID)
+		if _, refused := errors.AsType[*apicode.Refused](err); refused {
+			return false, nil
+		}
+		return err == nil && document.DeletedAt == nil && !document.Retired, err
 	}
 	return true, nil
 }
@@ -719,12 +740,12 @@ func (s *Server) prepareGoingUndo(ctx context.Context, reader *PlanBackend, run 
 			if err := json.Unmarshal(value, &holder); err != nil {
 				return goingplan.Call{}, nil, err
 			}
+			if !goingplan.ClaimRestorable(holder, reader.Lookups.Person) {
+				line.Fields = append(line.Fields, goingplan.UndoField{Field: field, Message: "cannot restore another person's claim"})
+				continue
+			}
 			method := http.MethodDelete
 			if holder != nil {
-				if holder.Kind != "user" || model.CanonicalLogin(holder.ID) != model.CanonicalLogin(reader.Lookups.Person.ID) {
-					line.Fields = append(line.Fields, goingplan.UndoField{Field: field, Message: "cannot restore another person's claim"})
-					continue
-				}
 				method = http.MethodPut
 			}
 			line.Fields = append(line.Fields, undoneGoingField(field))

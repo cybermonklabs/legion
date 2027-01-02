@@ -84,6 +84,42 @@ func NamedDays(words string) []NamedDay {
 	return named
 }
 
+// Days is each day that words name as NamedDays reads them, on one rule for the year that the words
+// leave out: the year of the next day that states one, or the year before it where the day would
+// otherwise fall after that next day; with no such day, the year of today, moved a year back where
+// back is true and the day would fall after today, or a year ahead where back is false and it
+// would fall before today. A day that its month does not hold is left out.
+func Days(words string, today time.Time, back bool) []time.Time {
+	day := time.Date(today.Year(), today.Month(), today.Day(), 0, 0, 0, 0, time.UTC)
+	named := NamedDays(words)
+	days := make([]time.Time, 0, len(named))
+	for at, each := range named {
+		year := each.Year
+		for next := at + 1; year == 0 && next < len(named); next++ {
+			if stated := named[next]; stated.Year != 0 {
+				year = stated.Year
+				if on, _ := each.In(year); on.After(time.Date(year, stated.Month, stated.Day, 0, 0, 0, 0, time.UTC)) {
+					year--
+				}
+			}
+		}
+		if year == 0 {
+			year = day.Year()
+			on, _ := each.In(year)
+			switch {
+			case back && on.After(day):
+				year--
+			case !back && on.Before(day):
+				year++
+			}
+		}
+		if on, real := each.In(year); real {
+			days = append(days, on)
+		}
+	}
+	return days
+}
+
 func monthOf(name string) time.Month {
 	name = strings.ToLower(name)
 	for month := time.January; month <= time.December; month++ {

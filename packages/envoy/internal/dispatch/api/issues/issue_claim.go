@@ -50,9 +50,6 @@ func (s *Server) judgeHolder(
 	if !errors.Is(issuekit.ClaimBlockedBy(holder, actor, rule, judged, time.Now()), issuekit.ErrHolderUnjudged) {
 		return judged, nil
 	}
-	if held, asked := issuekit.HeldJudgement(ctx); asked {
-		return held, nil
-	}
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
 		return issuekit.Judgement{}, err

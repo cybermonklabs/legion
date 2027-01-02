@@ -87,6 +87,10 @@ func ScriptDecisions(t *testing.T, served *api.ServerForTest, first *apitest.Scr
 			return
 		default:
 		}
+		if script.FaultOn != "" && bytes.Contains(body, []byte(script.FaultOn)) {
+			_, _ = w.Write([]byte("{}"))
+			return
+		}
 		if script.Shown != nil {
 			script.Shown.Lock()
 			script.Shown.States = append(script.Shown.States, string(asked.State))
@@ -119,6 +123,14 @@ func ScriptDecisions(t *testing.T, served *api.ServerForTest, first *apitest.Scr
 				t.Errorf("read the options of %s: %v", id, err)
 			}
 			answer.Choice = script.Picks[id]
+			if whole, _, part := strings.Cut(id, agentloop.PartOf); part {
+				answer.Choice = ""
+				for _, pick := range []string{script.Picks[id], script.Picks[whole]} {
+					if _, offered := options[pick]; offered && answer.Choice == "" {
+						answer.Choice = pick
+					}
+				}
+			}
 			for _, usual := range []string{"none", "unchanged", "nobody", "any", "open", "same"} {
 				if _, offered := options[usual]; offered && answer.Choice == "" {
 					answer.Choice = usual

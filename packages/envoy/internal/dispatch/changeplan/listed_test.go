@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -330,11 +331,11 @@ func TestAListOfMoreRecordsThanOnePageHoldsIsReadPageByPage(t *testing.T) {
 	comment := func(n int) string {
 		return `{"id":"c-` + strconv.Itoa(n) + `","body":"Remark ` + strconv.Itoa(n) + `"}`
 	}
-	first := servedRows(60, 50, 0, 50, comment)
+	page := question.ListedPage
+	first := servedRows(page+60, page, 0, page, comment)
 	source := &readsSource{bodies: map[string]string{
-		"/api/v2/issues/DEMO-7/comments?limit=50":           first,
-		"/api/v2/issues/DEMO-7/comments?limit=50&offset=0":  first,
-		"/api/v2/issues/DEMO-7/comments?limit=50&offset=49": servedRows(60, 50, 49, 60, comment),
+		"/api/v2/issues/DEMO-7/comments?limit=" + strconv.Itoa(page) + "&offset=0":                       first,
+		"/api/v2/issues/DEMO-7/comments?limit=" + strconv.Itoa(page) + "&offset=" + strconv.Itoa(page-1): servedRows(page+60, page, page-1, page+60, comment),
 	}}
 	f := &filler{ctx: t.Context(), source: answerSource{source}}
 	found := &finding{noun: "comment"}
@@ -343,13 +344,13 @@ func TestAListOfMoreRecordsThanOnePageHoldsIsReadPageByPage(t *testing.T) {
 	if err := f.readList(found, listRead{list: list, values: map[string]string{"key": "DEMO-7"}}); err != nil {
 		t.Fatal(err)
 	}
-	if len(found.entries) != 60 || found.entries[59].id != "c-59" || found.more {
-		t.Fatalf("the list read gives %d of the 60 comments, more %t; want every one of its two pages", len(found.entries), found.more)
+	if len(found.entries) != page+60 || found.entries[page+59].id != "c-"+strconv.Itoa(page+59) || found.more {
+		t.Fatalf("the list read gives %d of the %d comments, more %t; want every one of its two pages", len(found.entries), page+60, found.more)
 	}
 	long := &readsSource{bodies: map[string]string{}}
-	for page := range recordPages {
-		from := page * (recordsRead - 1)
-		long.bodies["/api/v2/issues/DEMO-7/comments?limit=50&offset="+strconv.Itoa(from)] = servedRows(300, 50, from, from+50, comment)
+	for n := range question.ListedRows / page {
+		from := n * (page - 1)
+		long.bodies["/api/v2/issues/DEMO-7/comments?limit="+strconv.Itoa(page)+"&offset="+strconv.Itoa(from)] = servedRows(question.ListedRows+300, page, from, from+page, comment)
 	}
 	bounded := &filler{ctx: t.Context(), source: answerSource{long}}
 	cut := &finding{noun: "comment"}
@@ -358,7 +359,7 @@ func TestAListOfMoreRecordsThanOnePageHoldsIsReadPageByPage(t *testing.T) {
 	}
 	bounded.found = map[string]*finding{"path:id": cut}
 	ask := bounded.slotAsk(slot{id: "path:id", noun: "comment"})
-	if read := recordsRead + (recordPages-1)*(recordsRead-1); len(cut.entries) != read || !cut.more || !strings.Contains(ask, "I read the first "+strconv.Itoa(read)+",") || !strings.Contains(ask, "there are more") {
-		t.Errorf("a list of 300 comments gives %d, more %t, and asks %q; want the first %d and a question that says there are more", len(cut.entries), cut.more, ask, read)
+	if read := page + (question.ListedRows/page-1)*(page-1); len(cut.entries) != read || !cut.more || !strings.Contains(ask, "I read the first "+strconv.Itoa(read)+",") || !strings.Contains(ask, "there are more") {
+		t.Errorf("a list of %d comments gives %d, more %t, and asks %q; want the first %d and a question that says there are more", question.ListedRows+300, len(cut.entries), cut.more, ask, read)
 	}
 }

@@ -14,9 +14,8 @@ type GoingDepsInput struct {
 	// AnswerModel is the model the Answerer asks; see Deps.AnswerModel.
 	AnswerModel string
 	// Decider serves typed decisions; see Deps.Decider.
-	Decider *core.Decider
-	// ChangeWriter writes a planned change's missing words; see Deps.ChangeWriter.
-	ChangeWriter core.ChangeWriter
+	Decider       *core.Decider
+	WritesChanges bool
 	// WebSearch searches the web for a run, through the provider the operator configured
 	// (cmd/dispatch: DISPATCH_WEB_SEARCH_KIND); nil means this server has no web search, which it
 	// says to a run that asks for one.
@@ -28,4 +27,5 @@ type GoingDepsInput struct {
 	GoingRunEvents     *core.GoingRunEventSignal
 	// GoingRunLease replaces the thirty-second lease of a run; see Deps.GoingRunLease.
 	GoingRunLease time.Duration
+	core.GoingWriterTestHooks
 }

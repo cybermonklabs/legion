@@ -259,6 +259,32 @@ func TestTheGroupsOfReadsAreTheCataloguesOwnAndAReadIsChosenOnlyInItsGroup(t *te
 	}
 }
 
+// TestADateKeyOfAReadTakesTheYearOfTheNextDayThatStatesOne: in "from 26 October to 22 November
+// 2025" the first day takes the year that the second states, as a question reads it, and not the
+// year of the request.
+func TestADateKeyOfAReadTakesTheYearOfTheNextDayThatStatesOne(t *testing.T) {
+	t.Parallel()
+	const asks = "GET /api/v2/asks"
+	catalogue, err := goingapi.New([]goingapi.Operation{{Name: asks, Method: "GET", Pattern: "/api/v2/asks", Group: "asks", Description: "The asks, filtered.",
+		Query: []goingapi.Parameter{{Name: "since", Schema: json.RawMessage(`{"type":"string","format":"date-time"}`)}}}}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &readsSource{}
+	request := Request{Words: "the asks answered from 26 October to 22 November 2025", Now: time.Date(2026, time.December, 29, 9, 0, 0, 0, time.UTC)}
+	if _, _, _, err := QuestionReads(catalogue, request).Fill(t.Context(), source, asks, true); err != nil {
+		t.Fatal(err)
+	}
+	question, asked := source.asked["value:query:since"]
+	if !asked {
+		t.Fatalf("the read's date key since was not asked of; the questions were %v", slices.Sorted(maps.Keys(source.asked)))
+	}
+	since := offered(t, question)
+	if !slices.Contains(since, "2025-10-26T00:00:00Z") || !slices.Contains(since, "2025-11-22T00:00:00Z") || slices.Contains(since, "2026-10-26T00:00:00Z") {
+		t.Errorf("the key since is offered %v; want 26 October and 22 November of 2025, and not 26 October 2026", since)
+	}
+}
+
 // TestADateKeyOfAReadIsOfferedTheDayTheWordsNameByItsMonth: words that name a day by its day and
 // month, as "since 3 March", offer a read's date key that day, in the last year that holds it on or
 // before the day of the request, as a question looks back.

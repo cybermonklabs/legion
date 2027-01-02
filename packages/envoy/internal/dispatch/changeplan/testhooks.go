@@ -7,12 +7,42 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"net/url"
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
+
+type through struct {
+	scripted
+	read   func(path string, query url.Values) (json.RawMessage, bool)
+	decide func(questions map[string]agentloop.Question) map[string]agentloop.Decision
+}
+
+func (s through) Read(ctx context.Context, path string, query url.Values) (json.RawMessage, bool, error) {
+	if raw, held := s.read(path, query); held {
+		return raw, true, nil
+	}
+	return s.scripted.Read(ctx, path, query)
+}
+
+func (s through) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+	found, err := s.scripted.Decide(ctx, state, questions)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(found, s.decide(questions))
+	return found, nil
+}
+
+func FilledThroughForTest(t *testing.T, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request, read func(path string, query url.Values) (json.RawMessage, bool),
+	decide func(questions map[string]agentloop.Question) map[string]agentloop.Decision, yes map[string]bool, written string) []string {
+	t.Helper()
+	issues := map[string]Issue{request.Page.Issue: {Key: request.Page.Issue, Project: request.Page.Project}}
+	return filledBy(t, through{scripted: scripted{yes: yes, titles: written, issues: issues}, read: read, decide: decide}, catalogue, operation, request)
+}
 
 func FilledForTest(t *testing.T, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request, reads, choices map[string]string, yes map[string]bool, written string) []string {
 	t.Helper()

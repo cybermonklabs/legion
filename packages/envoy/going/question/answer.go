@@ -54,8 +54,6 @@ const (
 	sessionWordsChars    = 600
 	peoplePage           = 200
 	peoplePages          = 5
-	rosterPage           = 200
-	rosterPages          = 5
 	rosterPasses         = 3
 )
 
@@ -761,7 +759,7 @@ type rosterRow struct {
 }
 
 func rosterList() pageList[rosterRow] {
-	return pageList[rosterRow]{label: "Read the agent roster", path: "/api/v2/agents", limit: rosterPage, pages: rosterPages,
+	return pageList[rosterRow]{label: "Read the agent roster", path: "/api/v2/agents", limit: ListedPage, pages: ListedRows / ListedPage,
 		values: url.Values{"sort": {"session_id"}}, after: "after", key: func(row rosterRow) string { return row.SessionID }}
 }
 

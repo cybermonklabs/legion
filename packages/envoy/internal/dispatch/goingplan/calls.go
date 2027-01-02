@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
@@ -155,6 +154,10 @@ func observeCall(ctx context.Context, lookups Lookups, row Row) (Observation, er
 			shown.Tag = tag
 		}
 		_, pattern, _ := strings.Cut(operation.Since.Read, " ")
+		if len(operation.Since.Sends) != 0 {
+			shown.Values = append(shown.Values, lookups.Catalogue.Sent(operation, shown.Before)...)
+			shown.Says = goingapi.Said(operation, shown.Values)
+		}
 		nameValues(&shown, lookups, operation, pattern, record)
 		nameMembers(ctx, &shown, lookups, operation, values, row.Needs, pattern)
 		return shown, err
@@ -422,11 +425,7 @@ func calledMember(ctx context.Context, lookups Lookups, operation goingapi.Opera
 	return ""
 }
 
-const (
-	recordsRead  = 50
-	recordPages  = 4
-	recordsFound = 2
-)
+const recordsFound = 2
 
 func listedRecords(ctx context.Context, lookups Lookups, list goingapi.Operation, path string, query url.Values, id string) ([]map[string]any, map[string]goingapi.RecordPlace, bool, error) {
 	read := func(ctx context.Context, at string, into any) (bool, error) {
@@ -436,17 +435,10 @@ func listedRecords(ctx context.Context, lookups Lookups, list goingapi.Operation
 		}
 		return true, json.Unmarshal(body, into)
 	}
+	paged := lookups.ListOf(list, path, query)
 	if list.After != "" && id != "" {
-		member := strings.Trim(list.Of[strings.LastIndex(list.Of, "/")+1:], "{}")
-		values := url.Values{}
-		maps.Copy(values, query)
-		values.Set("sort", member)
-		record, held, whole, err := question.FindListed(ctx, read, question.PagedList[map[string]any]{
-			Path: path, Values: values, Limit: recordsFound, Pages: recordPages, After: list.After, Key: func(record map[string]any) string {
-				key, _ := record[member].(string)
-				return key
-			},
-		}, id)
+		paged.Limit = recordsFound
+		record, held, whole, err := lookups.FindListed(ctx, read, paged, id)
 		if !held {
 			return nil, nil, whole, err
 		}
@@ -455,13 +447,8 @@ func listedRecords(ctx context.Context, lookups Lookups, list goingapi.Operation
 	takes := func(name string) bool {
 		return slices.ContainsFunc(list.Query, func(parameter goingapi.Parameter) bool { return parameter.Name == name })
 	}
-	if takes("limit") && takes("offset") {
-		records, whole, err := question.ReadList(ctx, read, question.PagedList[map[string]any]{
-			Path: path, Values: query, Limit: recordsRead, Pages: recordPages, Key: func(record map[string]any) string {
-				raw, _ := json.Marshal(record)
-				return string(raw)
-			},
-		})
+	if list.After != "" || takes("limit") && takes("offset") {
+		records, whole, err := lookups.ReadList(ctx, read, paged)
 		return records, nil, whole, err
 	}
 	if len(query) != 0 {
@@ -509,14 +496,26 @@ func sinceRead(ctx context.Context, lookups Lookups, operation goingapi.Operatio
 	}
 	kept := make(map[string]json.RawMessage, len(operation.Since.Members))
 	for _, member := range operation.Since.Members {
-		value, held := members[member]
-		if !held {
+		value := memberRaw(members, member)
+		if value == nil {
 			value = json.RawMessage("null")
 		}
 		kept[member] = value
 	}
 	shown, err := json.Marshal(kept)
 	return shown, tag, record, err
+}
+
+func memberRaw(members map[string]json.RawMessage, name string) json.RawMessage {
+	held, rest, nested := strings.Cut(name, ".")
+	if !nested {
+		return members[name]
+	}
+	var inner map[string]json.RawMessage
+	if json.Unmarshal(members[held], &inner) != nil {
+		return nil
+	}
+	return memberRaw(inner, rest)
 }
 
 func readTarget(ctx context.Context, lookups Lookups, path string) (json.RawMessage, string, error) {
@@ -625,10 +624,16 @@ func translateCall(lookups Lookups, row Row) (Call, error) {
 		return Call{}, err
 	}
 	translated := Call{Method: call.Method, Path: call.Target(operation), Keyed: operation.Keyed, Outside: operation.Outside}
-	if call.Body != nil || operation.BodyRequired {
-		body := call.Body
+	if call.Body != nil || operation.BodyRequired || len(operation.Since.Sends) != 0 {
+		body := maps.Clone(call.Body)
 		if body == nil {
 			body = map[string]any{}
+		}
+		for _, value := range lookups.Catalogue.Sending(operation, row.Before) {
+			if string(value.Value) == "null" {
+				return Call{}, ErrNothingShown
+			}
+			body[value.Name] = value.Value
 		}
 		if translated.Body, err = json.Marshal(body); err != nil {
 			return Call{}, err
@@ -636,6 +641,10 @@ func translateCall(lookups Lookups, row Row) (Call, error) {
 	}
 	return translated, nil
 }
+
+// ErrNothingShown is a write that sends a value its row showed (Since.Sends) where the row showed
+// none, so its person approved none: the row waits for them again.
+var ErrNothingShown = errors.New("the row shows no value that its write sends")
 
 func checkCallVisibility(ctx context.Context, lookups Lookups, row Row) error {
 	if call, operation, values, kept := keptCall(lookups, row); kept {

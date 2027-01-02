@@ -170,17 +170,8 @@ func dates(words string, now time.Time) []string {
 			found = append(found, written)
 		}
 	}
-	for _, named := range text.NamedDays(words) {
-		year := named.Year
-		if year == 0 {
-			year = day.Year()
-			if at, _ := named.In(year); at.Before(day) {
-				year++
-			}
-		}
-		if at, real := named.In(year); real {
-			add(at)
-		}
+	for _, at := range text.Days(words, day, false) {
+		add(at)
 	}
 	for _, match := range relativeSpan.FindAllStringSubmatch(words, -1) {
 		count, known := spelledNumber[strings.ToLower(match[1])]

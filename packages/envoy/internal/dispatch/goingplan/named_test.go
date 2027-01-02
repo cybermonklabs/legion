@@ -72,8 +72,8 @@ func messageWorld(t *testing.T, records map[string]string) *callWorld {
 func TestAMessageRowNamesItsReaderAndItsDeliveryInItsHead(t *testing.T) {
 	t.Parallel()
 	world := messageWorld(t, map[string]string{
-		"/api/v2/issues/DEMO-18":           `{"key":"DEMO-18","project":"DEMO","title":"Page breaks"}`,
-		"/api/v2/agents?limit=50&offset=0": `{"items":[{"session_id":"session-tester-01","title":"Tester of DEMO-18","roles":["tester"]}],"total":1,"limit":50,"offset":0}`,
+		"/api/v2/issues/DEMO-18":            `{"key":"DEMO-18","project":"DEMO","title":"Page breaks"}`,
+		"/api/v2/agents?limit=200&offset=0": `{"items":[{"session_id":"session-tester-01","title":"Tester of DEMO-18","roles":["tester"]}],"total":1,"limit":200,"offset":0}`,
 	})
 	for delivery, words := range map[string]string{"steer": "a steer", "btw": "a BTW"} {
 		row := callRow(t, 0, `{"method":"POST","path":"/api/v2/issues/DEMO-18/messages","body":{"body":"Please rerun.","delivery":"`+delivery+`","target":"session:session-tester-01"}}`)
@@ -97,8 +97,8 @@ func TestAMessageRowNamesItsReaderAndItsDeliveryInItsHead(t *testing.T) {
 func TestAMessageRowNamesASessionWithNoTitleByItsRoleAndTheFirstPartOfItsID(t *testing.T) {
 	t.Parallel()
 	world := messageWorld(t, map[string]string{
-		"/api/v2/issues/DEMO-18":           `{"key":"DEMO-18","project":"DEMO","title":"Page breaks"}`,
-		"/api/v2/agents?limit=50&offset=0": `{"items":[{"session_id":"0b5c7d1e-4a2b-4c3d-8e9f-000000000001","roles":["architect"]}],"total":1,"limit":50,"offset":0}`,
+		"/api/v2/issues/DEMO-18":            `{"key":"DEMO-18","project":"DEMO","title":"Page breaks"}`,
+		"/api/v2/agents?limit=200&offset=0": `{"items":[{"session_id":"0b5c7d1e-4a2b-4c3d-8e9f-000000000001","roles":["architect"]}],"total":1,"limit":200,"offset":0}`,
 	})
 	for session, named := range map[string]string{
 		"0b5c7d1e-4a2b-4c3d-8e9f-000000000001": "the architect agent session 0b5c7d1e",

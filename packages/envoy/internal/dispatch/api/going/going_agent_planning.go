@@ -117,7 +117,6 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 		if plan.State == agentwire.PlanWaiting {
 			claimed.Plan = agentwire.PlanWaiting
 		}
-		claimed.RowsWait = goingRowsWait(plan)
 	} else {
 		carry, err = goingCarryOf(ctx, pool, run.Continues, run.Words, caller.Actor, func(ctx context.Context, earlier string) (bool, error) {
 			return Of(a.S).HidesRunWords(ctx, caller.Actor, earlier)

@@ -11,10 +11,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 )
 
+// ScriptedDecisions is how the stand-in decision model answers. A request whose body holds
+// FaultOn is answered {}, a malformed answer.
 type ScriptedDecisions struct {
 	Yes     []string
 	Picks   map[string]string
 	Faults  chan struct{}
+	FaultOn string
 	Held    chan struct{}
 	Left    chan struct{}
 	Release chan struct{}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -308,6 +309,8 @@ func TestTheGoingCatalogueChecksABodyAgainstTheSchemaItsRouteNames(t *testing.T)
 		{`{"method":"POST","path":"/api/v2/issues/FERRY-1/comments","body":{"words":"The ferry is late."}}`, "body.words is no member this route takes"},
 		{`{"method":"POST","path":"/api/v2/issues/FERRY-1/comments","body":{"body":7}}`, "body.body must be string"},
 		{`{"method":"POST","path":"/api/v2/ferries/FERRY-1/berths","body":{"body":"The ferry is late."}}`, "POST /api/v2/ferries/FERRY-1/berths is no operation of this Dispatch"},
+		{`{"method":"POST","path":"/api/v2/artifacts/A1/reviews","body":{"state":"approved"}}`, ""},
+		{`{"method":"POST","path":"/api/v2/artifacts/A1/reviews","body":{"state":"approved","version":3}}`, "body.version is no member a plan gives"},
 	} {
 		call, err := goingapi.ParseCall(json.RawMessage(tc.call))
 		if err != nil {
@@ -423,7 +426,7 @@ func optionalMembers(t *testing.T, catalogue goingapi.Catalogue, name string) []
 	}
 	schema = catalogue.Schema(schema)
 	required := map[string]bool{goingapi.TrialMember: true}
-	for _, member := range slices.Concat(operation.Needs, operation.Fills) {
+	for _, member := range slices.Concat(operation.Needs, operation.Fills, slices.Collect(maps.Keys(operation.Since.Sends))) {
 		required[member] = true
 	}
 	listed, _ := schema["required"].([]any)
@@ -445,8 +448,9 @@ func optionalMembers(t *testing.T, catalogue goingapi.Catalogue, name string) []
 
 // TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares: for an issue comment, a document
 // review and a route that only this test declares, the decision model is asked of each member that
-// the served route's body may leave out, and of no other, so the schema a run reads is the server's
-// current one and no fixed list. On the route that only this test declares, the catalogue holds
+// the served route's body may leave out, but one the bar sends as the row shows it (the review's
+// version), and of no other, so the schema a run reads is the server's current one and no fixed
+// list. On the route that only this test declares, the catalogue holds
 // the words and the query its declaration gives, the plan's row says the declared words and not
 // its description's, the writing model is given berth, the one member of its type, and the
 // approved run sends the route that member and the declared query key alone. The planner reaches
@@ -522,6 +526,9 @@ func TestTheDecisionModelIsAskedOfTheMembersTheServedRouteDeclares(t *testing.T)
 			if (len(want) == 0 && tc.route != goingBerthRoute) || !slices.Equal(got, want) {
 				t.Errorf("for %s the decision model was asked of %q, want each member its served route declares optional, %q; the run ended %s %q after the questions %q",
 					tc.route, got, want, ended.State, ended.Reply, questions)
+			}
+			if tc.route == goingDocumentReview && slices.Contains(got, "touch:version") {
+				t.Errorf("for %s the decision model was asked of the version, which the bar sends as the row shows it: %q", tc.route, got)
 			}
 			if tc.route != goingBerthRoute {
 				return
@@ -652,7 +659,7 @@ func TestARowSaysWhatAnUndoLeavesOfItAsItsRouteDeclares(t *testing.T) {
 	}
 	lookups := goingplan.Lookups{Catalogue: &catalogue, Get: func(context.Context, string) (int, json.RawMessage, string, error) {
 		return http.StatusOK, json.RawMessage(`{}`), "", nil
-	}}
+	}, ListOf: question.ListOf, ReadList: question.ReadList[map[string]any], FindListed: question.FindListed[map[string]any]}
 	for _, tc := range []struct {
 		path   string
 		body   map[string]any
@@ -719,7 +726,7 @@ func TestEveryWriteWaitsForThePersonAndHasNoUndoUnlessItsRouteSays(t *testing.T)
 
 	lookups := goingplan.Lookups{Catalogue: &catalogue, Get: func(context.Context, string) (int, json.RawMessage, string, error) {
 		return http.StatusOK, json.RawMessage(`{}`), "", nil
-	}}
+	}, ListOf: question.ListOf, ReadList: question.ReadList[map[string]any], FindListed: question.FindListed[map[string]any]}
 	for path, undoes := range map[string]bool{"/api/v2/issues/FERRY-1/notes": false, "/api/v2/issues/FERRY-1/comments": true} {
 		arguments, _ := json.Marshal(map[string]any{"method": http.MethodPost, "path": path, "body": map[string]any{"body": "Late."}})
 		effect, err := goingplan.CallEffect(lookups, goingplan.Row{Tool: agentwire.ToolDispatch, Arguments: arguments},
