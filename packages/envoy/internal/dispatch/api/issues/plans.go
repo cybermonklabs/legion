@@ -479,6 +479,7 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 		CancelAll:       len(tasks) == 0 && len(reasons) != 0,
 		PassesOverOwner: passesOver,
 	}, actor, time.Now())
+	written.ProductionCheckRole = input.ProductionCheckRole
 	var cancelledWorkers, obsoletePulls []legionkit.TaskNoticeMessage
 	if err == nil && len(reasons) != 0 && len(set) != 0 {
 		cancelledWorkers, obsoletePulls, err = readPlanCancellationNotices(ctx, tx, key, previous, reasons)
@@ -670,6 +671,7 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 	if err != nil || selected == nil || selected.ID != write.written.ID {
 		return nil, nil, err
 	}
+	selected.ProductionCheckRole = write.written.ProductionCheckRole
 	if !write.taskForm {
 		return nil, nil, s.refusePositionalPlan(r, write.issue, write.project, write.actor)
 	}

@@ -100,6 +100,8 @@ type PlanWrite struct {
 	Transfers         []PlanTaskTransfer     `json:"transfers,omitempty"`
 	PlanAttempt       string                 `json:"plan_attempt,omitempty"`
 	ArchitectSession  string                 `json:"architect_session,omitempty"`
+
+	ProductionCheckRole string `json:"production_check_role,omitempty"`
 }
 
 // PlanTaskInput is a task of a plan that a write selects. A nil Needs or Attesters means that the
