@@ -23,8 +23,11 @@ LABEL = re.compile(r"//[a-zA-Z0-9_./+~-]*:[a-zA-Z0-9_./+~-]+\Z")
 GO_TEST = re.compile(r"(?:Test|Example|Benchmark|Fuzz)(?:[A-Z0-9_]|$)")
 GO_PROGRESS = re.compile(r"^=== (RUN|NAME|CONT|PAUSE)\s+(.*)$")
 GO_END = re.compile(r"^\s*--- (PASS|FAIL|SKIP): (.*) \([\d.]+s\)$")
-GO_DIAGNOSTIC = re.compile(r"^\s+\S+\.go:[0-9]+:\s+\S")
+GO_DIAGNOSTIC = re.compile(r"^\s+\S+\.go:[0-9]+:(?:[ \t]+(\S.*))?[ \t]*$")
 GO_CONTINUATION = " " * 8
+GO_FILTER_REJECTION = re.compile(
+    r"(?m)^[\w-]+: the test ran with -test\.run=.+, a test-name filter, instead of the complete assertions$"
+)
 CRASH = re.compile(r"(?mi)^(?:panic:|fatal error:|runtime error:|signal:|SIG(?:SEGV|ABRT|KILL|BUS)\b|Test timed out\b|error:.*timed out\b)")
 BUN_ASSERTION = re.compile(r"\bAssertionError\b|^error: expect\(|\bExpected (?:number of calls|asymmetric matcher):|\bExpected:.*\bReceived:", re.M | re.S)
 BUN_MATCHER_DIFF = re.compile(r"(?m)^- Expected +- [0-9]+\n\+ Received +\+ [0-9]+\n?\Z")
@@ -181,7 +184,8 @@ def go_cases(log):
                 continue
             if closes:
                 message = messages.pop(current)
-                if GO_DIAGNOSTIC.match(message[0]):
+                diagnostic = GO_DIAGNOSTIC.match(message[0])
+                if diagnostic and (diagnostic[1] or any(part.strip() for part in message[1:])):
                     assertions[current].append("\n".join(part.strip() for part in message))
     cases = {}
     for name, outcomes in ends.items():
@@ -199,10 +203,10 @@ def bun_failure_details(failure, assertion_count):
         return (), True
     if (failure.get("type") == "Error" and re.fullmatch(r"[1-9][0-9]*", assertion_count)
             and BUN_MATCHER_DIFF.search(message) and body.startswith(f"Error: {message}")):
-        return (message.split("\n", 1)[0],), False
+        return (body.removeprefix("Error: ").rstrip("\n"),), False
     assertion = BUN_ASSERTION.search(words)
     if assertion:
-        return (words[assertion.start():].splitlines()[0],), False
+        return (words[assertion.start():].rstrip("\n"),), False
     return (), False
 
 
@@ -257,6 +261,7 @@ class TestRun:
     diagnostic: str | None
     cached_locally: list = field(default_factory=list)
     cached_remotely: list = field(default_factory=list)
+    filter_rejected: bool = False
 
     @property
     def cached(self):
@@ -309,6 +314,8 @@ def read_attempts(events, target, go, code):
                 if observed.statuses[-1] == "FAILED":
                     observed.diagnostic = observed.diagnostic or target_failure_line(log)
                 reported, terminal = go_cases(log)
+                if terminal == "PASS" and not observed.crash and GO_FILTER_REJECTION.search(log):
+                    observed.filter_rejected = True
                 required = {"PASSED": "PASS", "FAILED": "FAIL"}.get(observed.statuses[-1])
                 if required is not None and terminal != required and reported:
                     observed.crash = True
@@ -360,6 +367,29 @@ def run_bazel(row, directory, commands, test_flags=None):
     return observed
 
 
+def run_baseline(row, directory, report, flags, names, results):
+    key = (row.target, flags)
+    whole_flags = ("--test_arg=-test.v",)
+    whole_key = (row.target, whole_flags)
+    if row.go and whole_key in results:
+        return results[whole_key]
+    if key in results:
+        return results[key]
+
+    commands = report["commands"]
+    observed = run_bazel(row, directory, commands, flags)
+    assert_clean(report["head"])
+    if (row.go and flags and observed.filter_rejected and observed.complete and observed.code == 3
+            and set(observed.statuses) == {"FAILED"} and all(case_end(observed, name) == "pass" for name in names)):
+        commands[-1]["filter_rejected"] = True
+        observed = run_bazel(row, directory, commands, whole_flags)
+        assert_clean(report["head"])
+        commands[-1]["baseline_scope"] = "whole_target"
+        key = whole_key
+    results[key] = observed
+    return observed
+
+
 def expected_cases(observed, names, control, expect=None):
     if observed.cached:
         return "CACHED_RESULT"
@@ -385,7 +415,7 @@ def expected_cases(observed, names, control, expect=None):
         return "CONTROL_CRASH"
     if any(not observed.cases[name][1] for name in names):
         return "CONTROL_NO_OWN_FAILURE"
-    if expect is not None and any(not any(map(expect.search, observed.cases[name][1])) for name in names):
+    if expect is not None and any(expect_line(observed.cases[name][1], expect) is None for name in names):
         return "CONTROL_WRONG_FAILURE"
     return None
 
@@ -408,9 +438,12 @@ def no_own_failure_detail(observed, names, go):
 
 def expect_line(messages, expect):
     for message in messages:
+        lines = message.split("\n")
+        if expect.search(lines[0]):
+            return lines[0]
         found = expect.search(message)
         if found:
-            return message.split("\n")[message.count("\n", 0, found.start())]
+            return lines[message.count("\n", 0, found.start())]
     return None
 
 
@@ -507,8 +540,7 @@ def run_rows(rows, report, patch_root, temporary, probe, issues):
     baseline = {}
     for row, phase, names in case_plan(rows):
         if phase == "baseline":
-            observed = execute(row, baseline)
-            assert_clean(report["head"])
+            observed = run_baseline(row, temporary, report, row.flags, names, baseline)
             reason = record(row, phase, names, observed)
             if row.role == "control_case" and reason is None:
                 fault_reports[(row.role, row.fault_id, row.patch)]["applied"] = True
@@ -567,6 +599,8 @@ def save_report(args, report):
     if report["reason"]:
         lines.extend(["", f"**{report['reason']}**", "", report["detail"]])
     lines.extend(["", f"{len(report['cases'])} case results across {len(report['commands'])} Bazel calls."])
+    if any(command.get("baseline_scope") == "whole_target" for command in report["commands"]):
+        lines.extend(["", "Ran the whole target for each baseline whose guard rejected the name filter."])
     for fault in report["faults"]:
         lines.extend(["", f"- `{fault['id']}` {'applied' if fault['applied'] else 'did not apply'}"])
         for line in (fault["first_failing_line"], fault["expect_line"]):
@@ -647,27 +681,28 @@ def probe(args):
     started = time.monotonic()
     output.mkdir(parents=True, exist_ok=True)
     artifact = output / f"unfinished-{args.part}.json"
+    failed_targets = 0
+    baselines = {}
     with tempfile.TemporaryDirectory(prefix="check-proofs-") as work:
         for key in sorted(groups)[args.part - 1::args.parts]:
             items = groups[key]
             rows = [row for _, row in items]
             names = sorted({name for row in rows if row.go for name in (row.names[1:] or [row.test])})
             flags = go_filter(names) if names else ()
-            result = run_bazel(rows[0], Path(work), report["commands"], flags)
-            assert_clean(head)
-            if result.cached:
-                report["red_targets"].append({"target": key[0], "reason": "CACHED_RESULT", "first_failing_line": None})
-            elif result.code and result.cases and all(end == "pass" for end, _ in result.cases.values()):
-                report["red_targets"].append({"target": key[0], "reason": "TARGET_RED", "first_failing_line": result.diagnostic})
+            requested = {name for row in rows for name in row.names}
+            result = run_baseline(rows[0], Path(work), report, flags, requested, baselines)
+            reason = expected_cases(result, requested, control=False)
+            failed_targets += bool(reason)
+            if reason in {"CACHED_RESULT", "TARGET_RED"}:
+                report["red_targets"].append({"target": key[0], "reason": reason, "first_failing_line": result.diagnostic})
             for check, row in items:
                 for name in row.names:
                     end = case_end(result, name)
                     report["cases"].append({"check_id": check, "target": row.target, "case": name, "end": end})
             artifact.write_text(redact_output(json.dumps(report, indent=2)) + "\n", encoding="utf-8")
     counts = {end: sum(case["end"] == end for case in report["cases"]) for end in ("pass", "fail", "skip", "absent", "cached")}
-    failed_commands = sum(command["exit"] != 0 for command in report["commands"])
     outcome = ("absent" if counts["absent"] or counts["skip"] or counts["cached"]
-               else "failed" if failed_commands or counts["fail"] else "passed")
+               else "failed" if failed_targets or counts["fail"] else "passed")
     report.update(outcome=outcome, counts=counts, seconds=round(time.monotonic() - started, 3))
     artifact.write_text(redact_output(json.dumps(report, indent=2)) + "\n", encoding="utf-8")
     summary = f"{outcome}\n\n{len(report['commands'])} Bazel calls, {counts}, {report['seconds']:.3f}s\n"
