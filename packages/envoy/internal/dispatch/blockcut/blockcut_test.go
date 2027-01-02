@@ -62,7 +62,7 @@ func TestAChangeIsCutAtWordsThatStandOnce(t *testing.T) {
 		{"the sign of a list item", "- one plain item\n- another item with words in it", []string{"- o"}, ""},
 		{"at the end of a list item", "- one plain item\n- another item with words in it\n- the last item", []string{"words in it"}, `" words in it" starts false, ends true, nested true, changes 0 to 1`},
 		{"in the cell of a table", "| h one | h two |\n| --- | --- |\n| the first words here | other |", []string{"first"}, `" first " starts false, ends false, nested true, changes 0 to 1`},
-		{"a whole cell", "| h one | h two |\n| --- | --- |\n| the first words here | other |", []string{"other"}, `"other" starts true, ends true, nested true, changes 0 to 1`},
+		{"a whole cell", "| h one | h two |\n| --- | --- |\n| the first words here | other |", []string{"other"}, ""},
 		{"across two list items", "- one plain item\n- another item with words", []string{"item\n- another"}, ""},
 		{"a heading", "## Words of a heading that is long", []string{"heading"}, ""},
 		{"after letters of two bytes", "Zwölf Bären über Köln. Der *schöne* Tag.", []string{"schöne"}, `" Der *schöne* Tag." starts false, ends true, nested false, changes 0 to 1`},
@@ -146,7 +146,7 @@ func TestAParagraphWithoutEveryBackslashIsCutWhole(t *testing.T) {
 		{"an item with a number", "9. one plain item\n10. another item with words in it", "with", "another item with words in it"},
 		{"a cell", "| h one | h two |\n| --- | --- |\n| the first words here | other |", "first", "the first words here"},
 		{"a cell with its own line", "| h one | h two |\n| --- | --- |\n| a \\| b and the first words | other |", "first", "a \\| b and the first words"},
-		{"an item of two lines", "- one plain item\n- another item\n  with words in it", "words", ""},
+		{"an item of two lines", "- one plain item\n- another item\\\n  with words in it", "words", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

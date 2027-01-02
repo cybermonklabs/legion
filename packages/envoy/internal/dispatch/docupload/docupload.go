@@ -20,14 +20,15 @@ import (
 
 // Reading is what an upload makes of a stored document. Changes replace its blocks, in order: they are
 // empty where the upload changes nothing. A change whose blocks hold a typed block without an id has no
-// Written: the caller gives the ids, and then writes those blocks. Whole is the reading of the whole
-// text instead, where the parts could not answer, and Why says what asked for it.
+// Written: the caller gives the ids, and then writes those blocks. Where the parts could not answer, Why
+// says what asked for the whole text, and Whole is its reading, unless a stored block stays in it.
 type Reading struct {
 	Changes []doctext.Change
 	Whole   *doctext.Reading
 	Why     string
 	kept    []*pmdoc.Node
 	unlinks bool
+	held    bool
 }
 
 // Refusal is why no document holds the text that was read, or nil. question says that a question of a
@@ -73,7 +74,7 @@ func Read(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocume
 	}
 	parts, why := textparts.Changed(top.text, top.places, text)
 	if why != "" {
-		return r.whole(ctx, text, why)
+		return r.wholeOver(ctx, kept, text, why)
 	}
 	stretches := top.stretches(parts, text, nil)
 	for _, s := range stretches {
@@ -105,11 +106,12 @@ func Read(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocume
 				continue
 			}
 			if s.outer == nil {
-				return r.whole(ctx, text, wholePart)
+				return r.wholeOver(ctx, kept, text, wholePart)
 			}
 			s.outer.inner = nil
 		}
 	}
+	stretches = slices.DeleteFunc(stretches, (*stretch).alike)
 	out := Reading{kept: kept}
 	left := len(kept)
 	for _, s := range stretches {
@@ -117,7 +119,7 @@ func Read(ctx context.Context, codec doctext.Codec, stored *pmdoc.RenderedDocume
 		if s.inner != nil || s.words != nil {
 			blocks, ok := pmdoc.BlocksAsRead(&pmdoc.Node{Type: "doc", Children: changes[0].Blocks})
 			if !ok || pmdoc.UploadContentError(blocks) != nil {
-				return r.whole(ctx, text, wholePart)
+				return r.wholeOver(ctx, kept, text, wholePart)
 			}
 			for index := range changes {
 				changes[index].Blocks = blocks
@@ -138,6 +140,17 @@ type reader struct {
 	notes  []string
 }
 
+func (r reader) wholeOver(ctx context.Context, kept []*pmdoc.Node, text, why string) (Reading, error) {
+	reading, err := r.whole(ctx, text, why)
+	if err != nil || reading.held || reading.Whole.Refused != nil || len(reading.Whole.Broken) > 0 || reading.Whole.Written != nil && !reading.Whole.Written.Same {
+		return reading, err
+	}
+	if changes, ok := beside(kept, reading.Whole.Blocks); ok {
+		return Reading{Changes: changes, Why: why, kept: kept}, nil
+	}
+	return reading, nil
+}
+
 func (r reader) whole(ctx context.Context, text, why string) (Reading, error) {
 	text, held := r.withoutBrokenAsks(text)
 	readings, err := r.codec.Read(ctx, []doctext.Piece{{Markdown: text, Source: doctext.Sent, Place: doctext.Whole, WriteBack: true}})
@@ -155,7 +168,7 @@ func (r reader) whole(ctx context.Context, text, why string) (Reading, error) {
 		}
 		whole.Written.Counts = counted[0].Counts
 	}
-	return Reading{Whole: whole, Why: why}, nil
+	return Reading{Whole: whole, Why: why, held: len(held) > 0}, nil
 }
 
 type level struct {
