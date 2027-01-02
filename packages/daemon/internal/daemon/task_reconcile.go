@@ -4164,7 +4164,7 @@ func queueTaskCheckFailure(ctx context.Context, tx pgx.Tx, records record.Store,
 	}
 	row.TaskCheckFailure = &record.TaskCheckFailure{Repository: pull.Repository, Pull: pull.Number, Head: pull.Head,
 		Check: check, Task: launched.Task, Attempt: launched.Attempt}
-	return true, records.Enqueue(ctx, tx, row)
+	return true, nil
 }
 
 func (w *workflowRuntime) readLocalTaskIssueFacts(ctx context.Context, issue string) (taskIssueFacts, error) {
