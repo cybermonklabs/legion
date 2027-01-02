@@ -230,3 +230,39 @@ test.each([
     text_tree: kept ? tree : undefined,
   });
 });
+
+const SERVED = Array.from({ length: 16 }, (_, n) => `dispatch://CORE-1/spec#b-r${n}`).join(" ");
+
+const SERVER_CUT = `:::plan_task{#p1 serves="${SERVED} `;
+
+test("a name cut inside its opener keeps a body tree whose first paragraph is the start of that opener", () => {
+  const tree = displayTree("\\:::plan_task{#p1\n\nThe second paragraph.");
+  const paragraphs = (tree?.content ?? []) as DisplayTree[];
+  expect(paragraphs.map((child) => child.type)).toEqual(["paragraph", "paragraph"]);
+  expect(SERVER_CUT.startsWith(drawnText(paragraphs[0]))).toBe(true);
+  expect(blockExcerpt({ text: SERVER_CUT, text_tree: tree })).toEqual({
+    markdown: SERVER_CUT,
+    tree,
+    words: "",
+  });
+  expect(blockStatement({ text: SERVER_CUT, text_tree: tree })).toEqual({
+    text: "",
+    text_tree: tree,
+  });
+});
+
+test("a name cut inside its opener loses a tree that is one paragraph of that cut name", () => {
+  const tree = displayTree(SERVER_CUT);
+  expect(((tree?.content ?? []) as DisplayTree[]).map((child) => child.type)).toEqual([
+    "paragraph",
+  ]);
+  expect(blockExcerpt({ text: SERVER_CUT, text_tree: tree })).toEqual({
+    markdown: "",
+    tree: undefined,
+    words: "",
+  });
+  expect(blockStatement({ text: SERVER_CUT, text_tree: tree })).toEqual({
+    text: "",
+    text_tree: undefined,
+  });
+});

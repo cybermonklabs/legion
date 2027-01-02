@@ -10,6 +10,7 @@ import {
 import { escapeLineStart, escapeMarkdownText } from "../../lib/markdown-text";
 
 import type { DispatchReferenceRoute, ItemReferenceRoute } from "./routes";
+import { wordsOf } from "./tree-fragment";
 
 export interface BlockTarget {
   block?: { id: string; pin?: string };
@@ -157,19 +158,14 @@ export function blockWords(name: string): string {
   return parts === undefined ? name : joined(parts.title, parts.body);
 }
 
-function firstChild(node: DisplayTree | undefined): DisplayTree | undefined {
-  const content = node?.content;
-  return Array.isArray(content) ? (content[0] as DisplayTree | undefined) : undefined;
-}
-
 function drawsCutOpener(text: string, parts: TypedParts, tree: DisplayTree): boolean {
-  const first = firstChild(tree);
-  const line = first?.type === "paragraph" ? firstChild(first)?.text : undefined;
+  const content = Array.isArray(tree.content) ? (tree.content as DisplayTree[]) : [];
+  const [only] = content;
   return (
     parts.cut &&
-    typeof line === "string" &&
-    line.length > typedFenceBrace(text, 0) + 1 &&
-    text.startsWith(line)
+    content.length === 1 &&
+    only?.type === "paragraph" &&
+    wordsOf(only) === text.trimEnd()
   );
 }
 
