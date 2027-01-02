@@ -7,15 +7,15 @@ file words2.py 340168ee7799fdb75af549f9920f7eec604847ec1d3b484df7d6f1b288266bca
 file docs-8651.sql d6cdb89639146f5a42e8e5beba2c882c59a14d857111767e68a093780190b0c6
 file words-hits19.py ec47873c8bbb8e25532f1561043d45a89949521833a58a297cf6eb4e807dfe86
 file made-words.json cf6eb2fcf109276df84a4c8257e148dc0f34f51f85bc5fd3735188d06abfc9f6
-file a543-new-words-documents.sql 83d6841c0371ad78012dab67cdcd6d222d87f2124ef97c07017bcc439e79d7dc
-file a543-new-documents-list.sql 74f0c9284ff4366406282d0bb8c2ac2e134f69191753940c82ee873ec59074f8
-file a543-new-documents-filtered.sql a991efd290c5a086e1bf0928a3041f784f0ad1384a669cbca191c096ebc4a219
-file a543-base-words-documents.sql ad5d4722b70fd65841ac3a6dd7c5bdc80903205435a41657b7ab1058678b45ba
-file a543-base-documents-list.sql cc71798ed3b63cbee50fa3e6b9a9af4d6d0746c6bfaed91ebb530835e82c88be
-file a543-base-documents-filtered.sql a4be2a7aba11a9375f54ff24185ff5b4ed866f16d7c110e0c4992fdbf5381295
+file ed82-new-words-documents.sql be85ea38fa5e12471437acbd916b3b5b2c3161cf0862951d6a331b1eea53ac83
+file ed82-new-documents-list.sql 9b712a1b6cd32c853bc7a116763f83edcf159529ae474b552c36249d61551d7e
+file ed82-new-documents-filtered.sql 3d4a979a23e62a3ceecf62ef4578ccdd461b2643fccca15f7c3986b5471896af
+file ed82-base-words-documents.sql ad5d4722b70fd65841ac3a6dd7c5bdc80903205435a41657b7ab1058678b45ba
+file ed82-base-documents-list.sql cc71798ed3b63cbee50fa3e6b9a9af4d6d0746c6bfaed91ebb530835e82c88be
+file ed82-base-documents-filtered.sql a4be2a7aba11a9375f54ff24185ff5b4ed866f16d7c110e0c4992fdbf5381295
 step script jitoff.py jit turn=off
 step script prepare-a.py prepare db=z_own_ends
 step script made-level.py level db=z_own_ends
 step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=8940672
 step script server187.py is is=18.7 db=z_own_ends
-step script words2.py memoryempty db=z_own_ends places=yes table=z_places.documents rule=three final=b more=VFHGP forms=BF skip=lists,made aims=1 five=1 early=words-hits19.py head=a543- part=speed limit=300 load=F passes=3 opens=2:40,10:120,30:248,60:344,180:568,360:760,720:920,1080:1104,1440:1328 sides=VHB sets=none,projects,filters cold=no
+step script words2.py memory db=z_own_ends places=yes table=z_places.documents rule=three final=b more=VFHGP forms=BF skip=lists,made aims=1 five=1 early=words-hits19.py head=ed82- part=speed limit=300 load=F passes=3 opens=2:40,10:120,30:248,60:344,180:568,360:760,720:920,1080:1104,1440:1328 sides=SB sets=none,projects,filters cold=no
