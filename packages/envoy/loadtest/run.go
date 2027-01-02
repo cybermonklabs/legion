@@ -1467,6 +1467,7 @@ func execute(cfg runConfig, sf seedFile) error {
 		mixSockets.Wait()
 	}
 	live.wait()
+	st.writeLivePages(live)
 	if st.restart != nil {
 		<-st.restart.done
 	}
@@ -2127,6 +2128,9 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 		staleHead:    d.head.readStale,
 		restartBegun: func() bool { return st.restart != nil && st.restart.begun.Load() },
 		frame:        onFrame,
+	}
+	if st.cfg.overload != nil && st.cfg.overload.closeLiveAt > 0 {
+		d.sockets.pages = newLivePages()
 	}
 	if st.cfg.liveResume {
 		names := make([]string, len(d.refetch))

@@ -194,6 +194,7 @@ type liveSockets struct {
 	retry        time.Duration
 	seed         uint64
 	resume       bool
+	pages        *livePages
 	stale        int
 	head         func(context.Context) (int64, error)
 	staleHead    func(ctx context.Context, rows int) (head, since int64, err error)
@@ -409,22 +410,31 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 			if once {
 				return
 			}
+			if ctx.Err() == nil {
+				status := 0
+				if resp != nil {
+					status = resp.StatusCode
+				}
+				s.pages.refusedUpgrade(status)
+			}
 			failed++
 			sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
 			continue
 		}
+		connected := time.Now()
 		var refetched chan *refetchRec
 		started := false
 		tally := replayTally{head: rec.Head}
 		stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 		s.hold(conn, true)
-		n, _ := readLive(conn, s.nonce, rec.Since, time.Now,
+		n, ended := readLive(conn, s.nonce, rec.Since, time.Now,
 			func(at int64, replayComplete bool) {
 				if started {
 					return
 				}
 				started = true
 				s.open.Add(1)
+				s.pages.back(s.viewer(i), time.Unix(0, at).UTC())
 				if opened {
 					s.reconnected.Add(1)
 				} else if sock != nil {
@@ -460,12 +470,15 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 		if started {
 			s.open.Add(-1)
 		}
+		atOnce := ctx.Err() == nil && s.pages.closed(s.viewer(i), conn, connected, sockEnd, ended)
 		if !started {
 			if once {
 				return
 			}
 			failed++
-			sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
+			if !atOnce {
+				sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
+			}
 			continue
 		}
 		once = false
@@ -483,7 +496,9 @@ func (s *liveSockets) run(ctx context.Context, i int) {
 			s.mu.Unlock()
 		}
 		opened = true
-		sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
+		if !atOnce {
+			sleepUntil(ctx, time.Now().Add(s.nextDelay(&attempt, jitter)))
+		}
 	}
 }
 
@@ -506,6 +521,7 @@ func (s *liveSockets) closeAll() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for conn := range s.conns {
+		s.pages.ask(conn)
 		_ = conn.Close()
 	}
 	return len(s.conns)

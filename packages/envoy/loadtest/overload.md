@@ -31,7 +31,7 @@ The report is *overload/report.md* under `LOADTEST_ROOT`.
 | `burst` | Holds the burst's multiple of the mean rate for ten minutes. The rate is chosen so that the burst is the reference load. With a seed after the build, the arrivals are others, for a second reading of one build. |
 | `overload` | Sends twice the highest load for three minutes between two steps at the reference load, and more until 5 % of the answers are refusals. |
 | `stalls` | Stalls the commits for 60 s, then freezes the way to Postgres for 90 s, without live pages. |
-| `live` | Closes every live page's socket at once, then freezes the way to Postgres for 90 s with the pages open. |
+| `live` | R8 with 150 live pages open, at the load of the series or at the one given: closes every page's socket at once, and seven minutes later freezes the way to Postgres for 90 s. Every page must come back, no login may be called expired, and only from the freeze to a minute after it may a check go without an answer. |
 | `listener` | Ends the listener without a warning two minutes into a steady rate of GitHub's deliveries, starts it again, and reports how long and how many deliveries were refused. It belongs to the test at ten times. |
 
 `all` runs `prepare`, `search`, `series base`, `series head`, `page base`, `page head` and `report`.

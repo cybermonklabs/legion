@@ -97,6 +97,7 @@ type overloadData struct {
 	steps    []overloadStep
 	stalls   []overloadStall
 	closed   *overloadReconnect
+	live     *liveCloses
 	stored   *effectsInput
 	events   []podEvent
 	samples  []overloadSample
@@ -262,6 +263,9 @@ func readOverloadData(p overloadPaths) (*overloadData, error) {
 		return nil, err
 	}
 	if err := readJSONFile(filepath.Join(p.run, overloadReconnectFile), &d.closed); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err := readJSONFile(filepath.Join(p.run, overloadLiveClosesFile), &d.live); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	if err := readJSONFile(filepath.Join(p.run, effectsInputFile), &d.stored); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -709,6 +713,7 @@ func (d *overloadData) judge(minutes []overloadMinute) []overloadLine {
 		judgeLimits("live", "the minute after the pages lost their socket", d.closed.At, first)
 		judgeLimits("live", "from there to the stall", first, end)
 	}
+	out = append(out, d.judgeLivePages()...)
 	if d.stored != nil {
 		out = append(out, d.storesOnce())
 	}
@@ -1146,6 +1151,7 @@ type overloadVerdict struct {
 	Facts   overloadFacts        `json:"facts"`
 	Waits   []overloadWait       `json:"waits"`
 	Pools   []overloadPool       `json:"pools,omitempty"`
+	Live    *overloadLive        `json:"live,omitempty"`
 	Routes  []overloadRouteTimes `json:"routes,omitempty"`
 	NotRead []string             `json:"not_read,omitempty"`
 	TooFew  []string             `json:"too_few_cpus,omitempty"`
@@ -1155,7 +1161,7 @@ func (d *overloadData) verdict(cpus map[string]float64) overloadVerdict {
 	minutes := d.minutes()
 	out := overloadVerdict{Run: filepath.Base(filepath.Clean(d.dir)), Pass: true, Steps: d.steps, Stalls: d.stalls, Minutes: minutes, Facts: d.facts(), Waits: d.waits(), Routes: d.routeTimes()}
 	out.Pools = overloadPoolWaits(d.pools, d.steps[0].From, d.steps[len(d.steps)-1].To)
-	out.Lines = d.judge(minutes)
+	out.Lines, out.Live = d.judge(minutes), d.liveReport()
 	for _, l := range out.Lines {
 		out.Pass = out.Pass && l.Pass
 	}
@@ -1245,7 +1251,7 @@ func (v overloadVerdict) markdown() string {
 		fmt.Fprintf(&b, "| %s | %s | %.0f | %.0f | %.1f | %.1f | %.1f | %s | %s | %.1f | %.1f | %.1f | %.1f | %s |\n", m.At.Format(time.TimeOnly), m.Step, float64(m.Sent)/60, float64(m.OK)/60, float64(m.Refused)/60, float64(m.Late)/60, float64(m.Failed)/60,
 			strings.Join(split, " / "), strings.Join(servers, " / "), m.CPUs[partPostgres], m.CPUs[partGenerator], m.CPUs[partAddress], m.CPUs[partProxy], mdCell(strings.Join(inUse, ", ")))
 	}
-	fmt.Fprint(&b, waitsMarkdown(v.Waits), poolsMarkdown(v.Pools))
+	fmt.Fprint(&b, v.Live.markdown(), waitsMarkdown(v.Waits), poolsMarkdown(v.Pools))
 	list := func(title string, lines []string) {
 		fmt.Fprintf(&b, "\n## %s\n\n", title)
 		if len(lines) == 0 {

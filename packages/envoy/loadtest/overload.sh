@@ -11,7 +11,8 @@
 #   overload.sh series base|head [LOAD]  that load, twice it, that load again and a frozen database; the base
 #                                  first, since it settles the load
 #   overload.sh page base|head [POOLS]  a live page while the pools that requests use, or the named ones, are held for 20 s
-#   overload.sh four|burst|overload|stalls|live [base|head]
+#   overload.sh four|burst|overload|stalls [base|head]
+#   overload.sh live base|head [LOAD]  the live pages reconnect at once, and the database freezes with them open
 #                                  other parts, which `all` leaves out
 #   overload.sh burst base|head SEED
 #                                  the burst with other arrivals than the check's own, kept beside it
@@ -730,9 +731,12 @@ cmd_stalls() {
   held "stalls-$1" "$(mean_rate)" "steady=16m@1" -live-pages 0 -stall commits=60s@2m,database=90s@9m || true
 }
 
+# cmd_live BUILD [LOAD]: the load of the series where one ran, else the mean of a day whose peak the base holds.
 cmd_live() {
+  local rate=${2:-}
+  [ -n "$rate" ] || rate=$(state .load) || rate=$(mean_rate)
   cmd_install "$1"
-  held "live-$1" "$(mean_rate)" "steady=16m@1" -live-pages "${OVERLOAD_LIVE_PAGES:-150}" -live-resume -live-close-at 2m -stall database=90s@9m || true
+  held "live-$1" "$rate" "steady=16m@1" -live-pages "${OVERLOAD_LIVE_PAGES:-150}" -live-resume -live-close-at 2m -stall database=90s@9m || true
 }
 
 # cmd_page BUILD [POOLS]: the server of the live page reaches Postgres through a proxy of its own, which holds

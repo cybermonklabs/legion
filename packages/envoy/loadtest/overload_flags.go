@@ -1,11 +1,9 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"flag"
 	"fmt"
-	"path/filepath"
 	"time"
 )
 
@@ -106,14 +104,4 @@ func (a *api) closeAttempts() error {
 		return nil
 	}
 	return a.attempts.close()
-}
-
-func (st *step) closeLivePages(ctx context.Context, d *dashboard) {
-	o := st.cfg.overload
-	if o == nil || o.closeLiveAt == 0 || !sleepUntil(ctx, st.winStart.Add(o.closeLiveAt)) {
-		return
-	}
-	closed := overloadReconnect{At: time.Now().UTC(), Sockets: d.sockets.closeAll(), Wanted: max(0, o.livePages)}
-	st.lg.Printf("live: closed %d sockets at once", closed.Sockets)
-	writeJSONFile(filepath.Join(st.cfg.out, overloadReconnectFile), closed, 0o644, st.lg)
 }

@@ -18,12 +18,13 @@ const poolReadEvery = 500 * time.Millisecond
 // poolReading is one reading of a server's connection pools, taken between At and Done. A pool in
 // Full had every connection in use, and each other pool a free one, so nobody queued for it.
 type poolReading struct {
-	At     time.Time `json:"at"`
-	Done   time.Time `json:"done"`
-	Server string    `json:"server"`
-	Pools  []string  `json:"pools,omitempty"`
-	Full   []string  `json:"full,omitempty"`
-	Error  string    `json:"error,omitempty"`
+	At         time.Time `json:"at"`
+	Done       time.Time `json:"done"`
+	Server     string    `json:"server"`
+	Pools      []string  `json:"pools,omitempty"`
+	Full       []string  `json:"full,omitempty"`
+	LiveWaitMs int64     `json:"live_wait_at_most_ms,omitempty"`
+	Error      string    `json:"error,omitempty"`
 }
 
 func (r *poolReading) take(gauges map[string]float64) {
@@ -59,13 +60,17 @@ func readPools(ctx context.Context, states string, w io.Writer) {
 			}
 			started[p.Name] = true
 			readers.Go(func() {
+				var waited map[float64]float64
 				for next := time.Now(); sleepUntil(ctx, next); {
 					r := poolReading{At: time.Now().UTC(), Server: p.Name}
-					gauges, err := scrapeMetricsPrefix("http://"+podSpec{Port: p.Port}.address(), poolGaugePrefix)
+					gauges, err := scrapeMetricsPrefix("http://"+podSpec{Port: p.Port}.address(), poolGaugePrefix, poolWaitBuckets)
 					if r.Done = time.Now().UTC(); err != nil {
 						r.Error = err.Error()
 					}
 					r.take(gauges)
+					if err == nil {
+						r.LiveWaitMs, waited = livePoolWait(gauges, waited)
+					}
 					mu.Lock()
 					_ = enc.Encode(r)
 					mu.Unlock()
