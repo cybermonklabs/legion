@@ -1,11 +1,12 @@
 /** @stack real the server's decisions read sorts the view; a sent Change is re-read */
 import { isIdPrefix } from "@legion/contracts";
-import type { Browser, Page } from "@playwright/test";
+import type { Browser, Page, Route } from "@playwright/test";
 
 import { IDENTITY_HEIGHT_PROPERTY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   CONTROL_LABELS,
+  EMPTY_STATE_LINES,
   DECISIONS_WORDS,
   NODE_STATE_WORDS,
 } from "../web/src/features/issue-page/page-words";
@@ -13,6 +14,7 @@ import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
   answerAsk,
   createAsk,
+  createComment,
   createIssue,
   createProject,
   editArtifact,
@@ -22,11 +24,12 @@ import {
   listComments,
   patchIssue,
 } from "./api";
+import { readsBlocks } from "./document-reads";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
-import { seedDecisionsFilter, seedReviewList } from "./issue-layout-seed";
+import { seedDecisionsFilter, seedReviewList, seedWholeIssue } from "./issue-layout-seed";
 import { asPlanner } from "./issue-layout-seed-support";
 import { OPEN_QUESTION_BLOCK_ID } from "./issue-layout-seed-text";
-import { gotoIssue, openDetails, phase } from "./issue-page";
+import { gotoIssue, openDetails, phase, presetToggle } from "./issue-page";
 import {
   DESKTOP,
   drawnRows,
@@ -35,6 +38,7 @@ import {
   expectRowGroups,
   expectRowLayouts,
   focusRow,
+  focusThePage,
   nodeRow,
   PHONE,
   parentOfRow,
@@ -1007,4 +1011,315 @@ test("a view's late first row after a reader act and a live focus loss keeps foc
   browser,
 }) => {
   await lateDecisionRow(browser, false);
+});
+
+test("PROBE t c with the reads answered, held, refused and never answered", async ({ browser }) => {
+  test.setTimeout(400_000);
+  await phase(browser, seedWholeIssue, async (page, seeded) => {
+    await page.setViewportSize(DESKTOP);
+    const seen: Record<string, unknown> = {};
+    const want: Record<string, unknown> = {};
+    await answerAsk(seeded.openQuestion.askId, {
+      expected_edited_at: null,
+      selected: [],
+      text: "1280 px.",
+    });
+    const later = await createAsk(
+      seeded.key,
+      { question: "Which of the two ships first?", urgency: "med" },
+      asPlanner
+    );
+    const question = later.id;
+    const conversation = new RegExp(`${presetPath(seeded.key, "conversation")}$`);
+    const readsOutline = (url: URL) =>
+      new RegExp(`/issues/${seeded.key}/(asks|comments|coverage|decisions|results)$`).test(
+        url.pathname
+      ) || readsBlocks(url);
+    const place = () =>
+      page.evaluate(() => {
+        const active = document.activeElement;
+        if (active?.matches("[data-failed-read] button")) return "Retry";
+        const row = active?.closest("[data-node-row]");
+        if (row) return row.getAttribute("data-node-id") ?? "";
+        if (active === null || active === document.body) return "body";
+        return `${active.tagName} ${(active.textContent ?? "").trim().slice(0, 30)}`;
+      });
+    const landed = async (on: string): Promise<string> => {
+      await expect
+        .poll(place, { timeout: 5_000 })
+        .toBe(on)
+        .catch(() => undefined);
+      await nextFrames(page);
+      await nextFrames(page);
+      return place();
+    };
+    const rowTopShown = () =>
+      page.evaluate(() => {
+        const row = document.activeElement?.closest("[data-node-row]");
+        if (!row) return "no row";
+        const top = row.getBoundingClientRect().top;
+        const hit = document.elementFromPoint(
+          row.getBoundingClientRect().left + 40,
+          Math.max(0, top) + 6
+        );
+        return top >= 0 && top < window.innerHeight && row.contains(hit);
+      });
+    const firstRow = async () => (await drawnRows(page))[0]?.id ?? "no row";
+    const rowCount = async () => (await drawnRows(page)).length;
+    const note = (what: string, saw: unknown, wanted: unknown) => {
+      seen[what] = saw;
+      want[what] = wanted;
+    };
+    const dashboard = async () => {
+      await gotoIssue(page, presetPath(seeded.key, "dashboard"));
+      await expect(page.locator("[data-dashboard]")).toBeVisible();
+    };
+    const chord = async () => {
+      await pressChord(page, "t", "c");
+      await expect(page).toHaveURL(conversation);
+      await expect(outlineRows(page).first()).toBeVisible();
+    };
+
+    await gotoIssue(page, presetPath(seeded.key, "spec"));
+    await expect(presetToggle(page, "spec")).toHaveAttribute("aria-pressed", "true");
+    await nextFrames(page);
+    await presetToggle(page, "spec").focus();
+    await chord();
+    note("question, from the Spec control", await landed(question), question);
+    note("the question is the first row", (await firstRow()) === question, false);
+    note("question on screen", await onScreen(nodeRow(page, question).first()), true);
+
+    await dashboard();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await focusThePage(page);
+    await chord();
+    note("question, from a scrolled Dashboard", await landed(question), question);
+    note("that question on screen", await onScreen(nodeRow(page, question).first()), true);
+
+    await answerAsk(later.id, { expected_edited_at: null, selected: [], text: "The left one." });
+
+    await dashboard();
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await focusThePage(page);
+    await chord();
+    note("first row, from a scrolled Dashboard", await landed(await firstRow()), await firstRow());
+    note("top of that row on screen", await rowTopShown(), true);
+
+    await dashboard();
+    const inside = page.locator("[data-dashboard] a[href], [data-dashboard] button").first();
+    await inside.focus();
+    await chord();
+    note("first row, from a control of Dashboard", await landed(await firstRow()), await firstRow());
+
+    let held = Promise.withResolvers<void>();
+    const hold = async (route: Route) => {
+      await held.promise;
+      await route.continue().catch(() => undefined);
+    };
+    await page.route(readsOutline, hold);
+    try {
+      await dashboard();
+      await presetToggle(page, "dashboard").focus();
+      const toggle = await place();
+      await chord();
+      await nextFrames(page);
+      await nextFrames(page);
+      note("reads held: the focus meanwhile", await place(), toggle);
+      note("reads held: the first row meanwhile", await firstRow(), seeded.children.keys[0]);
+      const before = await rowCount();
+      held.resolve();
+      await expect.poll(rowCount, { timeout: 10_000 }).toBeGreaterThan(before);
+      note("reads held, then answered", await landed(await firstRow()), await firstRow());
+
+      held = Promise.withResolvers<void>();
+      await dashboard();
+      await presetToggle(page, "dashboard").focus();
+      await chord();
+      await nextFrames(page);
+      await presetToggle(page, "spec").focus();
+      const early = await rowCount();
+      held.resolve();
+      await expect.poll(rowCount, { timeout: 10_000 }).toBeGreaterThan(early);
+      await nextFrames(page);
+      await nextFrames(page);
+      note(
+        "reads held, and the reader moved on",
+        await presetToggle(page, "spec").evaluate((element) => element === document.activeElement),
+        true
+      );
+
+      held = Promise.withResolvers<void>();
+      await dashboard();
+      await presetToggle(page, "dashboard").focus();
+      await chord();
+      await nextFrames(page);
+      await chord();
+      note("reads never answer, t c again", await landed(await firstRow()), await firstRow());
+
+      held.resolve();
+      held = Promise.withResolvers<void>();
+      await dashboard();
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      await presetToggle(page, "dashboard").evaluate((element) =>
+        (element as HTMLElement).focus({ preventScroll: true })
+      );
+      await chord();
+      await nextFrames(page);
+      const few = await rowCount();
+      held.resolve();
+      await expect.poll(rowCount, { timeout: 10_000 }).toBeGreaterThan(few);
+      note("held, from a scrolled Dashboard", await landed(await firstRow()), await firstRow());
+      note("the top of that first row on screen", await rowTopShown(), true);
+    } finally {
+      held.resolve();
+      await page.unroute(readsOutline, hold);
+    }
+
+    const refuse = (route: Route) => route.fulfill({ status: 500 });
+    await page.route(readsOutline, refuse);
+    await dashboard();
+    await presetToggle(page, "dashboard").focus();
+    await chord();
+    note("reads refused", await landed("Retry"), "Retry");
+    await page.unroute(readsOutline, refuse);
+
+    await dashboard();
+    await presetToggle(page, "dashboard").focus();
+    await pressChord(page, "t", "x");
+    await nextFrames(page);
+    note(
+      "t x, which is no chord",
+      [
+        new URL(page.url()).pathname,
+        await presetToggle(page, "dashboard").evaluate(
+          (element) => element === document.activeElement
+        ),
+      ],
+      [presetPath(seeded.key, "dashboard"), true]
+    );
+
+    expect(seen).toEqual(want);
+  });
+});
+
+test("PROBE t c from Pin on an issue with no rows and on one whose rows are comments", async ({
+  browser,
+}) => {
+  test.setTimeout(400_000);
+  const seed = async () => {
+    await createProject({ key: "VLP", name: "The chord" });
+    const empty = await createIssue({ project: "VLP", title: "Nothing yet" });
+    const talked = await createIssue({ project: "VLP", title: "Comments alone" });
+    const first = await createComment(talked.key, { body: "The first words." });
+    await createComment(talked.key, { body: "The second words." });
+    return { empty: empty.key, first: first.id, talked: talked.key };
+  };
+  await phase(browser, seed, async (page, seeded) => {
+    const seen: Record<string, unknown> = {};
+    const want: Record<string, unknown> = {};
+    const note = (what: string, saw: unknown, wanted: unknown) => {
+      seen[what] = saw;
+      want[what] = wanted;
+    };
+    const pin = page.getByRole("button", { exact: true, name: CONTROL_LABELS.pin_issue }).first();
+    const place = () =>
+      page.evaluate((name) => {
+        const active = document.activeElement;
+        const row = active?.closest("[data-node-row]");
+        if (row) return row.getAttribute("data-node-id") ?? "";
+        if (active === null || active === document.body) return "body";
+        if (active.getAttribute("aria-label") === name) return "Pin";
+        const words = (active.textContent ?? "").trim().slice(0, 30);
+        return words === name ? "Pin" : `${active.tagName} ${words}`;
+      }, CONTROL_LABELS.pin_issue);
+    const settled = async () => {
+      for (let left = 6; left > 0; left -= 1) await nextFrames(page);
+      return place();
+    };
+    const landed = async (on: string) => {
+      await expect
+        .poll(place, { timeout: 5_000 })
+        .toBe(on)
+        .catch(() => undefined);
+      return settled();
+    };
+    const dashboard = async (key: string) => {
+      await gotoIssue(page, presetPath(key, "dashboard"));
+      await expect(page.locator("[data-dashboard]")).toBeVisible();
+    };
+    const chord = async (key: string) => {
+      await pressChord(page, "t", "c");
+      await expect(page).toHaveURL(new RegExp(`${presetPath(key, "conversation")}$`));
+      await expect(page.locator('[data-issue-body] [role="tree"]')).toBeAttached();
+    };
+    const nothing = page.getByText(EMPTY_STATE_LINES.conversation);
+
+    await dashboard(seeded.empty);
+    await pin.focus();
+    note("Pin has the focus at the press", await place(), "Pin");
+    await chord(seeded.empty);
+    await expect(nothing).toBeVisible();
+    note("no rows", await settled(), "Pin");
+    await chord(seeded.empty);
+    note("no rows, t c again", await settled(), "Pin");
+
+    const readsComments = (url: URL) => url.pathname.endsWith(`/issues/${seeded.talked}/comments`);
+    const rows = async (key: string, before: () => Promise<void>, press = () => chord(key)) => {
+      const held = Promise.withResolvers<void>();
+      const hold = async (route: Route) => {
+        await held.promise;
+        await route.continue().catch(() => undefined);
+      };
+      await page.route(readsComments, hold);
+      try {
+        await dashboard(key);
+        await pin.focus();
+        await press();
+        await settled();
+        await before();
+        held.resolve();
+        await expect(nodeRow(page, seeded.first).first()).toBeVisible();
+      } finally {
+        held.resolve();
+        await page.unroute(readsComments, hold);
+      }
+    };
+    await rows(seeded.talked, async () => undefined);
+    note("comments held, then answered", await landed(seeded.first), seeded.first);
+    await rows(seeded.talked, () => page.keyboard.press("Shift"));
+    note("comments held, and Shift", await settled(), "Pin");
+    await rows(seeded.talked, async () => {
+      await presetToggle(page, "spec").focus();
+      await pin.focus();
+    });
+    note("comments held, away and back", await settled(), "Pin");
+    await rows(seeded.talked, () => chord(seeded.talked));
+    note("comments held, t c again with no row drawn", await settled(), "Pin");
+    await rows(
+      seeded.talked,
+      async () => undefined,
+      async () => {
+        await focusThePage(page);
+        await chord(seeded.talked);
+      }
+    );
+    note("comments held, from the body", await landed(seeded.first), seeded.first);
+
+    await dashboard(seeded.talked);
+    await pin.focus();
+    for (const key of ["t", "c", "t", "c"]) await page.keyboard.press(key);
+    await expect(nodeRow(page, seeded.first).first()).toBeVisible();
+    note("t c t c at once", await landed(seeded.first), seeded.first);
+
+    await dashboard(seeded.empty);
+    await pin.focus();
+    await chord(seeded.empty);
+    await expect(nothing).toBeVisible();
+    await settled();
+    const late = await createComment(seeded.empty, { body: "Words that came late." });
+    await expect(nodeRow(page, late.id).first()).toBeVisible({ timeout: 20_000 });
+    note("no rows, then a comment comes", await landed(late.id), late.id);
+
+    expect(seen).toEqual(want);
+  });
 });
