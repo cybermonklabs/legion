@@ -14,12 +14,14 @@ func (c *conn) announceChildren(ctx context.Context, parent uuid.UUID, live bool
 	if !c.clientCaps().Subagents {
 		return nil
 	}
+	c.announcing.Lock()
+	defer c.announcing.Unlock()
 	children, err := c.g.log.Children(ctx, parent)
 	if err != nil {
 		return logError(parent, err)
 	}
 	for _, child := range children {
-		if !c.markAnnounced(child) {
+		if c.announced(child) {
 			continue
 		}
 		head, err := c.g.log.Head(ctx, child)
@@ -39,6 +41,7 @@ func (c *conn) announceChildren(ctx context.Context, parent uuid.UUID, live bool
 		if err := c.sendUpdate(ctx, parent, acp.SessionUpdate{SubagentUpdate: u}, updateMeta{}); err != nil {
 			return err
 		}
+		c.markAnnounced(child)
 		next := head.HeadSeq + 1
 		if live {
 			next = 1
@@ -48,21 +51,40 @@ func (c *conn) announceChildren(ctx context.Context, parent uuid.UUID, live bool
 	return nil
 }
 
-func (c *conn) markAnnounced(child uuid.UUID) bool {
+func (c *conn) announced(child uuid.UUID) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.announced[child] {
-		return false
+	return c.children[child]
+}
+
+func (c *conn) markAnnounced(child uuid.UUID) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.children == nil {
+		c.children = map[uuid.UUID]bool{}
 	}
-	if c.announced == nil {
-		c.announced = map[uuid.UUID]bool{}
+	c.children[child] = true
+}
+
+func (s *stream) announceChildren(ctx context.Context) {
+	if err := s.c.announceChildren(ctx, s.sid, true); err != nil && ctx.Err() == nil {
+		s.c.g.opts.Logger.Warn("gateway: announce a session's subagents", "session", s.sid, "error", err)
 	}
-	c.announced[child] = true
-	return true
+}
+
+func (s *stream) adopt(parent uuid.UUID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.parent == uuid.Nil {
+		s.parent = parent
+	}
 }
 
 func (s *stream) childState(ctx context.Context, ev event.Event) {
-	if s.parent == uuid.Nil {
+	s.mu.Lock()
+	parent := s.parent
+	s.mu.Unlock()
+	if parent == uuid.Nil {
 		return
 	}
 	var state acp.StateUpdate
@@ -79,8 +101,8 @@ func (s *stream) childState(ctx context.Context, ev event.Event) {
 		return
 	}
 	u := &acp.SessionSubagentUpdate{SessionId: acp.SessionId(s.sid.String()), State: acp.PatchSet(state)}
-	if err := s.c.sendUpdate(ctx, s.parent, acp.SessionUpdate{SubagentUpdate: u}, updateMeta{}); err != nil && ctx.Err() == nil {
-		s.c.g.opts.Logger.Warn("gateway: send a subagent's state", "session", s.parent, "child", s.sid, "error", err)
+	if err := s.c.sendUpdate(ctx, parent, acp.SessionUpdate{SubagentUpdate: u}, updateMeta{}); err != nil && ctx.Err() == nil {
+		s.c.g.opts.Logger.Warn("gateway: send a subagent's state", "session", parent, "child", s.sid, "error", err)
 	}
 }
 

@@ -262,12 +262,20 @@ func (c *conn) compact(ctx context.Context, actor event.Actor, p legionacp.Compa
 	if err != nil {
 		return legionacp.Committed{}, err
 	}
-	switch method := event.Method(p.Method); method {
-	case "", event.MethodShake, event.MethodSoft, event.MethodRemote, event.MethodSnapcompact, event.MethodHandoff, event.MethodNewWindow:
-	default:
-		return legionacp.Committed{}, invalidParams("compaction method %q is none the harness knows", method)
+	method, err := compactMethod(p.Method)
+	if err != nil {
+		return legionacp.Committed{}, err
 	}
-	return c.appendCommitted(ctx, sid, actor, event.KindCompactRequested, event.CompactRequested{DeliveryID: p.DeliveryID, Method: event.Method(p.Method)})
+	return c.appendCommitted(ctx, sid, actor, event.KindCompactRequested, event.CompactRequested{DeliveryID: p.DeliveryID, Method: method})
+}
+
+func compactMethod(name string) (event.Method, error) {
+	switch method := event.Method(name); method {
+	case "", event.MethodShake, event.MethodSoft, event.MethodRemote, event.MethodSnapcompact, event.MethodHandoff, event.MethodNewWindow:
+		return method, nil
+	default:
+		return "", invalidParams("compaction method %q is none the harness knows", method)
+	}
 }
 
 func (c *conn) appendCommitted(ctx context.Context, sid uuid.UUID, actor event.Actor, kind event.Kind, body any) (legionacp.Committed, error) {

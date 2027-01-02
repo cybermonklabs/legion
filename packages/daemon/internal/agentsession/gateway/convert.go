@@ -163,9 +163,6 @@ func callUpdate(ev event.Event) (acp.SessionUpdate, bool) {
 		if err != nil {
 			return acp.SessionUpdate{}, false
 		}
-		if r.Status == event.StatusMayHaveRun {
-			return mayHaveRunUpdate(r), true
-		}
 		status := acp.ToolCallStatusCompleted
 		if r.Status != event.StatusOK || r.Result.IsError {
 			status = acp.ToolCallStatusFailed
@@ -290,7 +287,7 @@ func (m updateMeta) meta() (acp.Meta, error) {
 	values := map[string]any{}
 	if m.delta != nil {
 		values[legionacp.KeyDelta] = m.delta
-	} else if m.seq != 0 {
+	} else {
 		values[legionacp.KeySeq] = m.seq
 	}
 	if m.turn != 0 {
@@ -321,7 +318,11 @@ func (c *conn) sendUpdate(ctx context.Context, sid uuid.UUID, update acp.Session
 	if err != nil {
 		return err
 	}
-	for _, piece := range chunkUpdate(update) {
+	pieces := []acp.SessionUpdate{update}
+	if !c.optedIn() {
+		pieces = chunkUpdate(update, chunkKey(m))
+	}
+	for _, piece := range pieces {
 		if err := c.client().SessionUpdate(ctx, acp.SessionNotification{Meta: meta, SessionId: acp.SessionId(sid.String()), Update: piece}); err != nil {
 			return err
 		}
@@ -390,7 +391,7 @@ func (r replayer) event(ctx context.Context, ev event.Event) error {
 		}
 	default:
 		if u, ok := callUpdate(ev); ok {
-			updates = []acp.SessionUpdate{u}
+			updates = []acp.SessionUpdate{mayHaveRunNote(ev, u, r.c.clientCaps())}
 		}
 	}
 	for _, u := range updates {

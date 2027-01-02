@@ -50,7 +50,6 @@ type stream struct {
 	unreadableAt int64
 	lived        chan struct{}
 	held         []live
-	parent       uuid.UUID
 
 	mu           sync.Mutex
 	queued       []live
@@ -61,6 +60,7 @@ type stream struct {
 	next         int64
 	waiters      map[int64][]*waiter
 	outcomes     []*outcomeWaiter
+	parent       uuid.UUID
 	quarantine   string
 	streamed     map[step]bool
 	dropped      map[step]bool
@@ -278,6 +278,7 @@ func (s *stream) refreshQuarantine(ctx context.Context) {
 				w.resolve(turnEnd{quarantine: reason})
 			}
 		}
+		s.strandOutcomes(reason)
 	}
 }
 
@@ -432,6 +433,9 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 	s.childState(ctx, ev)
 	switch ev.Kind {
 	case event.KindInput:
+		if ev.Actor.Kind == event.ActorSession {
+			s.announceChildren(ctx)
+		}
 		in, err := event.Decode[event.Input](ev.Body)
 		if err == nil && !s.c.isMine(in.DeliveryID) {
 			s.notifyLegion(ctx, ev)
@@ -475,12 +479,10 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 		return
 	default:
 		if ev.Kind == event.KindToolResult {
-			if err := s.c.announceChildren(ctx, s.sid, true); err != nil && ctx.Err() == nil {
-				s.c.g.opts.Logger.Warn("gateway: announce a session's subagents", "session", s.sid, "error", err)
-			}
+			s.announceChildren(ctx)
 		}
 		if u, ok := callUpdate(ev); ok {
-			s.notify(ctx, u, updateMeta{seq: ev.Seq})
+			s.notify(ctx, mayHaveRunNote(ev, u, s.c.clientCaps()), updateMeta{seq: ev.Seq})
 		}
 	}
 	s.mu.Lock()

@@ -132,10 +132,18 @@ func turnNotice(ev event.Event, caps ClientCaps) ([]legionUpdate, error) {
 
 const mayHaveRunText = "This call may have run; its outcome is unknown."
 
-func mayHaveRunUpdate(r event.ToolResult) acp.SessionUpdate {
-	return acp.UpdateToolCall(acp.ToolCallId(r.CallID), acp.WithUpdateStatus(acp.ToolCallStatusFailed),
-		acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(mayHaveRunText))}),
-		acp.WithUpdateRawOutput(resultOutput{Status: string(r.Status)}))
+func mayHaveRunNote(ev event.Event, u acp.SessionUpdate, caps ClientCaps) acp.SessionUpdate {
+	if caps.LegionExt || ev.Kind != event.KindToolResult || u.ToolCallUpdate == nil {
+		return u
+	}
+	r, err := event.Decode[event.ToolResult](ev.Body)
+	if err != nil || r.Status != event.StatusMayHaveRun {
+		return u
+	}
+	t := *u.ToolCallUpdate
+	content, _ := t.Content.Value()
+	t.Content = acp.PatchSet(append([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(mayHaveRunText))}, content...))
+	return acp.SessionUpdate{ToolCallUpdate: &t}
 }
 
 func (s *stream) notifyLegion(ctx context.Context, ev event.Event) {

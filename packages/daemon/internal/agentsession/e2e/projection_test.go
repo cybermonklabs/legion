@@ -30,9 +30,11 @@ func TestStockClientProjection(t *testing.T) {
 	live.prompt(parent, "e2e-projection-parent: start a subagent.", "").wait(t, 2*time.Minute)
 	child := r.child(parent)
 	r.waitEvent(child, "the child to end", event.KindSessionEnded, nil)
-	r.waitTurnEnd(parent, 2)
 	childEnd := r.waitEvent(parent, "the child's end in the parent's log", event.KindInput, func(ev event.Event) bool {
 		return decode[event.Input](t, ev).DeliveryID == event.ChildEndDeliveryID(child)
+	})
+	r.waitEvent(parent, "the turn that took the child's end to end", event.KindTurnEnded, func(ev event.Event) bool {
+		return slices.Contains(decode[event.TurnEnded](t, ev).InputSeqs, childEnd.Seq)
 	})
 	envoyFrom := uuid.New()
 	envoySeq := r.legionInput(t, parent, event.SessionActor(envoyFrom), event.SourceEnvoy, "projection-envoy", "Envoy says hello.")
@@ -44,16 +46,18 @@ func TestStockClientProjection(t *testing.T) {
 	summaryItem.ID = "legion-summary"
 	checkpoint.WindowItems = []event.Item{summaryItem, event.Text(event.RoleUser, "A window item after the summary.")}
 	taken := []int64{envoySeq, dispatchSeq}
+	turns := ofKind(r.events(parent), event.KindTurnStarted)
+	next := decode[event.TurnStarted](t, turns[len(turns)-1]).Turn + 1
 	cpSeq := r.writeFixture(t, parent,
 		auditEvent(t, event.KindCheckpoint, checkpoint),
-		auditEvent(t, event.KindTurnStarted, event.TurnStarted{Turn: 3, InputSeqs: taken}),
-		auditEvent(t, event.KindTurnEnded, event.TurnEnded{Turn: 3, Code: event.CodeProviderError, InputSeqs: taken}),
+		auditEvent(t, event.KindTurnStarted, event.TurnStarted{Turn: next, InputSeqs: taken}),
+		auditEvent(t, event.KindTurnEnded, event.TurnEnded{Turn: next, Code: event.CodeProviderError, InputSeqs: taken}),
 	)[0]
 
 	t.Run("rich_profile", func(t *testing.T) {
 		testwait.Eventually(t, "the live client to see the child's end as a session message", func() bool {
-			text, ok := sessionMessageText(live.client, parent, child)
-			return ok && strings.Contains(text, "e2e-projection-child-end")
+			got := sessionMessages(live.client, parent, child)
+			return len(got) == 1 && strings.Contains(got[0], "e2e-projection-child-end")
 		})
 		announcedFirst(t, live.client, parent, child)
 		loader := r.stockLoad(t, rich, parent)
@@ -74,11 +78,11 @@ func TestStockClientProjection(t *testing.T) {
 			t.Fatalf("the compaction entity is update %d and the first window item %d; want the entity first", entity, window)
 		}
 		announcedFirst(t, loader.client, parent, child)
-		if text, ok := sessionMessageText(loader.client, parent, child); !ok || !strings.Contains(text, "e2e-projection-child-end") {
-			t.Fatalf("the child's end replayed as session message %q (found %v), want the child's final message", text, ok)
+		if got := sessionMessages(loader.client, parent, child); len(got) != 1 || !strings.Contains(got[0], "e2e-projection-child-end") {
+			t.Fatalf("the child's end replayed as the session messages %q, want one with the child's final message", got)
 		}
-		if text, ok := sessionMessageText(loader.client, parent, envoyFrom); !ok || text != "Envoy says hello." {
-			t.Fatalf("the envoy input replayed as session message %q (found %v)", text, ok)
+		if got := sessionMessages(loader.client, parent, envoyFrom); len(got) != 1 || got[0] != "Envoy says hello." {
+			t.Fatalf("the envoy input replayed as the session messages %q, want one", got)
 		}
 		if _, text := userMessage(loader.client, parent, fmt.Sprintf("input-%d", dispatchSeq)); text != "[Dispatch message from service:dispatch]\nDispatch says hello." {
 			t.Fatalf("the dispatch input replayed as %q", text)

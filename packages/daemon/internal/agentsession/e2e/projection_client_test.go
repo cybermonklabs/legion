@@ -159,6 +159,11 @@ func announcedFirst(t *testing.T, c *client, parent, child uuid.UUID) {
 	for i, n := range notificationsOf(c, uuid.Nil) {
 		if u := n.Update.SubagentUpdate; u != nil && string(n.SessionId) == parent.String() && string(u.SessionId) == child.String() {
 			if announced < 0 {
+				caps, capped := u.Capabilities.Value()
+				title, titled := u.Title.Value()
+				if !capped || caps.Cancel == nil || !titled || title == "" {
+					t.Fatalf("the first subagent_update for %s is %+v, want its title and the cancel capability", child, u)
+				}
 				announced = i
 			}
 			continue
@@ -176,20 +181,27 @@ func announcedFirst(t *testing.T, c *client, parent, child uuid.UUID) {
 	}
 }
 
-func sessionMessageText(c *client, sid, sender uuid.UUID) (string, bool) {
-	var id acp.MessageId
-	var text strings.Builder
+func sessionMessages(c *client, sid, sender uuid.UUID) []string {
+	var ids []acp.MessageId
+	texts := map[acp.MessageId]*strings.Builder{}
 	for _, n := range notificationsOf(c, sid) {
-		if m := n.Update.SessionMessage; m != nil && id == "" {
+		if m := n.Update.SessionMessage; m != nil {
 			if from, ok := m.SenderSessionId.Value(); ok && string(from) == sender.String() {
-				id = m.MessageId
+				ids = append(ids, m.MessageId)
+				if texts[m.MessageId] == nil {
+					texts[m.MessageId] = &strings.Builder{}
+				}
 			}
 		}
-		if m := n.Update.SessionMessageChunk; m != nil && id != "" && m.MessageId == id && m.Content.Text != nil {
-			text.WriteString(m.Content.Text.Text)
+		if m := n.Update.SessionMessageChunk; m != nil && texts[m.MessageId] != nil && m.Content.Text != nil {
+			texts[m.MessageId].WriteString(m.Content.Text.Text)
 		}
 	}
-	return text.String(), id != ""
+	out := make([]string, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, texts[id].String())
+	}
+	return out
 }
 
 func userMessage(c *client, sid uuid.UUID, id string) ([]acp.SessionNotification, string) {
@@ -214,15 +226,24 @@ func compactionUpdates(ns []acp.SessionNotification) []acp.SessionCompactionUpda
 	return out
 }
 
-func compactionFailureText(f event.CompactionFailed) string {
-	if len(f.Attempts) == 0 {
-		return f.Reason
+func compactReply(t *testing.T, c *client, sid uuid.UUID) (seq int64, kind, reason string) {
+	t.Helper()
+	var reply struct {
+		Seq    int64  `json:"seq"`
+		Kind   string `json:"kind"`
+		Reason string `json:"reason"`
 	}
-	var parts []string
-	for _, a := range f.Attempts {
-		parts = append(parts, string(a.Method)+": "+a.Reason)
+	ns := notificationsOf(c, sid)
+	for i := len(ns) - 1; i >= 0; i-- {
+		if u := ns[i].Update.AgentMessageChunk; u != nil && u.Content.Text != nil && strings.HasPrefix(u.Content.Text.Text, "{") {
+			if err := json.Unmarshal([]byte(u.Content.Text.Text), &reply); err != nil || reply.Kind == "" {
+				t.Fatalf("the /compact reply %q is not its outcome (%v)", u.Content.Text.Text, err)
+			}
+			return reply.Seq, reply.Kind, reply.Reason
+		}
 	}
-	return strings.Join(parts, "; ")
+	t.Fatal("no /compact reply reached the client")
+	return 0, "", ""
 }
 
 func slash(t *testing.T, c stockClient, sid uuid.UUID, text string) acp.PromptResponse {

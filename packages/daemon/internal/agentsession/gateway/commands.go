@@ -87,6 +87,9 @@ func (c *conn) slashCommand(ctx context.Context, actor event.Actor, sid uuid.UUI
 		return acp.PromptResponse{}, true, err
 	}
 	if err := c.sendUpdate(ctx, sid, acp.UpdateAgentMessageText(string(data)), updateMeta{}); err != nil {
+		if ctx.Err() != nil {
+			return acp.PromptResponse{StopReason: acp.StopReasonCancelled}, true, nil
+		}
 		return acp.PromptResponse{}, true, err
 	}
 	return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, true, nil

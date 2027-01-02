@@ -32,6 +32,8 @@ type conn struct {
 	cancel    context.CancelCauseFunc
 	liveBytes atomic.Int64
 
+	announcing sync.Mutex
+
 	mu          sync.Mutex
 	streams     map[uuid.UUID]*stream
 	ended       map[uuid.UUID]bool
@@ -39,7 +41,7 @@ type conn struct {
 	actor       event.Actor
 	grant       access.Grant
 	caps        ClientCaps
-	announced   map[uuid.UUID]bool
+	children    map[uuid.UUID]bool
 	arrivals    int64
 	uncommitted map[string]map[int64]*pendingPrompt
 	promptIDs   map[string]promptRef
@@ -257,15 +259,18 @@ func (c *conn) stream(sid uuid.UUID, next int64) *stream {
 
 func (c *conn) openStream(sid uuid.UUID, next int64, parent uuid.UUID) *stream {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if s, ok := c.streams[sid]; ok {
-		return s
+	s, ok := c.streams[sid]
+	if !ok {
+		s = newStream(c, sid, next)
+		s.parent = parent
+		c.streams[sid] = s
+		c.g.attach(s)
+		go s.pump()
 	}
-	s := newStream(c, sid, next)
-	s.parent = parent
-	c.streams[sid] = s
-	c.g.attach(s)
-	go s.pump()
+	c.mu.Unlock()
+	if ok && parent != uuid.Nil {
+		s.adopt(parent)
+	}
 	return s
 }
 
@@ -545,6 +550,9 @@ func (c *conn) Prompt(ctx context.Context, params acp.PromptRequest) (_ acp.Prom
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
+	if err := c.g.log.Permit(c.ctx, sid, actor, access.Read); err != nil {
+		return acp.PromptResponse{}, logError(sid, err)
+	}
 	if resp, ok, err := c.slashCommand(ctx, actor, sid, params); ok {
 		return resp, err
 	}
@@ -558,9 +566,6 @@ func (c *conn) Prompt(ctx context.Context, params acp.PromptRequest) (_ acp.Prom
 	in, err := promptInput(params.Prompt, meta.deliveryID, nil, meta.source)
 	if err != nil {
 		return acp.PromptResponse{}, err
-	}
-	if err := c.g.log.Permit(c.ctx, sid, actor, access.Read); err != nil {
-		return acp.PromptResponse{}, logError(sid, err)
 	}
 	c.mu.Lock()
 	s := c.streams[sid]

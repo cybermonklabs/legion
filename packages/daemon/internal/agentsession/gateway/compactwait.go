@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 
@@ -11,42 +12,69 @@ import (
 
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
 type compactOutcome struct {
-	Seq  int64  `json:"seq"`
-	Kind string `json:"kind"`
+	Seq    int64  `json:"seq"`
+	Kind   string `json:"kind"`
+	Method string `json:"method,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
-func (c *conn) compactAndWait(ctx context.Context, actor event.Actor, sid uuid.UUID, meta acp.Meta, method string) (compactOutcome, error) {
+func (c *conn) compactAndWait(ctx context.Context, actor event.Actor, sid uuid.UUID, meta acp.Meta, name string) (compactOutcome, error) {
 	var deliveryID string
 	if err := metaValue(meta, legionacp.KeyDeliveryID, &deliveryID); err != nil {
 		return compactOutcome{}, err
 	}
-	committed, err := c.compact(ctx, actor, legionacp.CompactParams{SessionID: sid.String(), DeliveryID: deliveryID, Method: method})
+	method, err := compactMethod(name)
 	if err != nil {
 		return compactOutcome{}, err
 	}
-	if committed.QuarantineReason != "" {
-		return compactOutcome{}, quarantinedError(sid, committed.QuarantineReason)
-	}
-	ev, err := c.stream(sid, committed.Seq+1).waitCompaction(ctx, committed.Seq)
+	body := event.CompactRequested{DeliveryID: deliveryID, Method: method}
+	seq, _, err := c.appendRequest(ctx, sid, actor, event.KindCompactRequested, body, sessionlog.AppendOpts{RequireRunnable: true})
 	if err != nil {
 		return compactOutcome{}, err
 	}
-	return compactOutcome{Seq: ev.Seq, Kind: string(ev.Kind)}, nil
+	ev, err := c.stream(sid, seq+1).waitCompaction(ctx, seq)
+	if err != nil {
+		return compactOutcome{}, err
+	}
+	return outcomeOf(sid, ev)
+}
+
+func outcomeOf(sid uuid.UUID, ev event.Event) (compactOutcome, error) {
+	out := compactOutcome{Seq: ev.Seq, Kind: string(ev.Kind)}
+	switch ev.Kind {
+	case event.KindCheckpoint:
+		cp, err := event.Decode[event.Checkpoint](ev.Body)
+		if err != nil {
+			return compactOutcome{}, internal(err)
+		}
+		out.Method = string(cp.Method)
+	case event.KindCompactionFailed:
+		f, err := event.Decode[event.CompactionFailed](ev.Body)
+		if err != nil {
+			return compactOutcome{}, internal(err)
+		}
+		out.Reason = compactionFailureText(f)
+	default:
+		return compactOutcome{}, endedError(sid, fmt.Sprintf("the session ended at seq %d before its compaction finished", ev.Seq))
+	}
+	return out, nil
 }
 
 type outcomeWaiter struct {
-	after int64
-	once  sync.Once
-	done  chan struct{}
-	ev    event.Event
+	after      int64
+	once       sync.Once
+	done       chan struct{}
+	ev         event.Event
+	quarantine string
 }
 
-func (w *outcomeWaiter) resolve(ev event.Event) {
+func (w *outcomeWaiter) resolve(ev event.Event, quarantine string) {
 	w.once.Do(func() {
-		w.ev = ev
+		w.ev, w.quarantine = ev, quarantine
 		close(w.done)
 	})
 }
@@ -68,7 +96,17 @@ func (s *stream) resolveOutcomes(ev event.Event) {
 	}
 	s.mu.Unlock()
 	for _, w := range done {
-		w.resolve(ev)
+		w.resolve(ev, "")
+	}
+}
+
+func (s *stream) strandOutcomes(reason string) {
+	s.mu.Lock()
+	stranded := s.outcomes
+	s.outcomes = nil
+	s.mu.Unlock()
+	for _, w := range stranded {
+		w.resolve(event.Event{}, reason)
 	}
 }
 
@@ -76,7 +114,7 @@ func (s *stream) waitCompaction(ctx context.Context, after int64) (event.Event, 
 	w := &outcomeWaiter{after: after, done: make(chan struct{})}
 	s.mu.Lock()
 	s.outcomes = append(s.outcomes, w)
-	sent := s.next
+	sent, reason := s.next, s.quarantine
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -89,7 +127,7 @@ func (s *stream) waitCompaction(ctx context.Context, after int64) (event.Event, 
 			return event.Event{}, logError(s.sid, err)
 		}
 		if i := slices.IndexFunc(evs, func(ev event.Event) bool { return compactionOutcome(ev.Kind) }); i >= 0 {
-			w.resolve(evs[i])
+			w.resolve(evs[i], "")
 			break
 		}
 		if len(evs) == 0 {
@@ -97,8 +135,14 @@ func (s *stream) waitCompaction(ctx context.Context, after int64) (event.Event, 
 		}
 		from = evs[len(evs)-1].Seq + 1
 	}
+	if reason != "" {
+		w.resolve(event.Event{}, reason)
+	}
 	select {
 	case <-w.done:
+		if w.quarantine != "" {
+			return event.Event{}, quarantinedError(s.sid, w.quarantine)
+		}
 		return w.ev, nil
 	case <-s.failed:
 		if s.failure != nil {

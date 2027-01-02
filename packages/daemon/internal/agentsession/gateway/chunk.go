@@ -1,54 +1,69 @@
 package gateway
 
 import (
+	"strconv"
 	"unicode/utf8"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 )
 
-const maxChunkBytes = 64 << 10
+const (
+	maxChunkBytes  = 64 << 10
+	chunkTextBytes = maxChunkBytes - 8<<10
+)
 
-func chunkUpdate(u acp.SessionUpdate) []acp.SessionUpdate {
+func chunkKey(m updateMeta) string {
+	if m.seq != 0 && !m.checkpoint {
+		return strconv.FormatInt(m.seq, 10)
+	}
+	return uuid.NewString()
+}
+
+func chunkUpdate(u acp.SessionUpdate, key string) []acp.SessionUpdate {
 	switch {
 	case u.UserMessageChunk != nil:
 		c := *u.UserMessageChunk
-		return splitChunk(u, c.Content, c.MessageId, func(b acp.ContentBlock, id *acp.MessageId) acp.SessionUpdate {
+		return splitChunk(u, c.Content, messageID(c.MessageId, "user-"+key), func(b acp.ContentBlock, id *acp.MessageId) acp.SessionUpdate {
 			piece := c
 			piece.Content, piece.MessageId = b, id
 			return acp.SessionUpdate{UserMessageChunk: &piece}
 		})
 	case u.AgentMessageChunk != nil:
 		c := *u.AgentMessageChunk
-		return splitChunk(u, c.Content, c.MessageId, func(b acp.ContentBlock, id *acp.MessageId) acp.SessionUpdate {
+		return splitChunk(u, c.Content, messageID(c.MessageId, "agent-"+key), func(b acp.ContentBlock, id *acp.MessageId) acp.SessionUpdate {
 			piece := c
 			piece.Content, piece.MessageId = b, id
 			return acp.SessionUpdate{AgentMessageChunk: &piece}
 		})
 	case u.AgentThoughtChunk != nil:
 		c := *u.AgentThoughtChunk
-		return splitChunk(u, c.Content, c.MessageId, func(b acp.ContentBlock, id *acp.MessageId) acp.SessionUpdate {
+		return splitChunk(u, c.Content, messageID(c.MessageId, "thought-"+key), func(b acp.ContentBlock, id *acp.MessageId) acp.SessionUpdate {
 			piece := c
 			piece.Content, piece.MessageId = b, id
 			return acp.SessionUpdate{AgentThoughtChunk: &piece}
 		})
 	case u.SessionMessageChunk != nil:
 		c := *u.SessionMessageChunk
-		pieces := splitBlock(c.Content)
-		if pieces == nil {
-			return []acp.SessionUpdate{u}
-		}
-		out := make([]acp.SessionUpdate, 0, len(pieces))
-		for _, b := range pieces {
+		return splitChunk(u, c.Content, nil, func(b acp.ContentBlock, _ *acp.MessageId) acp.SessionUpdate {
 			piece := c
 			piece.Content = b
-			out = append(out, acp.SessionUpdate{SessionMessageChunk: &piece})
-		}
-		return out
+			return acp.SessionUpdate{SessionMessageChunk: &piece}
+		})
 	case u.CompactionUpdate != nil:
 		return splitSummary(*u.CompactionUpdate, u)
+	case u.ToolCall != nil, u.ToolCallUpdate != nil:
+		return []acp.SessionUpdate{capToolCall(u)}
 	}
 	return []acp.SessionUpdate{u}
+}
+
+func messageID(id *acp.MessageId, fallback string) *acp.MessageId {
+	if id != nil {
+		return id
+	}
+	fresh := acp.MessageId(fallback)
+	return &fresh
 }
 
 func splitChunk(whole acp.SessionUpdate, content acp.ContentBlock, id *acp.MessageId, piece func(acp.ContentBlock, *acp.MessageId) acp.SessionUpdate) []acp.SessionUpdate {
@@ -56,14 +71,9 @@ func splitChunk(whole acp.SessionUpdate, content acp.ContentBlock, id *acp.Messa
 	if pieces == nil {
 		return []acp.SessionUpdate{whole}
 	}
-	shared := id
-	if shared == nil {
-		fresh := acp.MessageId(uuid.NewString())
-		shared = &fresh
-	}
 	out := make([]acp.SessionUpdate, 0, len(pieces))
 	for _, b := range pieces {
-		out = append(out, piece(b, shared))
+		out = append(out, piece(b, id))
 	}
 	return out
 }
@@ -110,25 +120,54 @@ func splitBlock(b acp.ContentBlock) []acp.ContentBlock {
 }
 
 func splitText(text string) []string {
-	if len(text)*6 <= maxChunkBytes {
+	if len(text)*6 <= chunkTextBytes || encodedCost(text) <= chunkTextBytes {
 		return nil
 	}
 	var pieces []string
-	start, cost := 0, 0
-	for i := 0; i < len(text); {
-		r, size := utf8.DecodeRuneInString(text[i:])
+	for text != "" {
+		piece := prefixWithin(text, chunkTextBytes)
+		pieces = append(pieces, piece)
+		text = text[len(piece):]
+	}
+	return pieces
+}
+
+func encodedCost(s string) int {
+	n := 0
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		n += encodedLen(r, size)
+		i += size
+	}
+	return n
+}
+
+func prefixWithin(s string, budget int) string {
+	cost := 0
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
 		n := encodedLen(r, size)
-		if cost+n > maxChunkBytes && i > start {
-			pieces = append(pieces, text[start:i])
-			start, cost = i, 0
+		if cost+n > budget {
+			return s[:i]
 		}
 		cost += n
 		i += size
 	}
-	if pieces == nil {
-		return nil
+	return s
+}
+
+func suffixWithin(s string, budget int) string {
+	cost := 0
+	for i := len(s); i > 0; {
+		r, size := utf8.DecodeLastRuneInString(s[:i])
+		n := encodedLen(r, size)
+		if cost+n > budget {
+			return s[i:]
+		}
+		cost += n
+		i -= size
 	}
-	return append(pieces, text[start:])
+	return s
 }
 
 func encodedLen(r rune, size int) int {
