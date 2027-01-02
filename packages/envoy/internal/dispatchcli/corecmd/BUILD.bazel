@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "corecmd_test",
+    srcs = [
+        "read_test.go",
+        "related_test.go",
+        "search_test.go",
+    ],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchcli/cmdtest",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
