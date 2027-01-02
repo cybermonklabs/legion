@@ -635,3 +635,78 @@ test("a block in a row a first page hides takes the table frame's place among th
     await cleanUp();
   }
 });
+
+test("a writer whose selection a peer's rows moved past the page sees every row on coming back, before a cut", async () => {
+  const { cleanUp, documentModel, editor, frames } = await mountTables(LONG_TABLE);
+  try {
+    const [frame] = frames;
+    await within(frame).findByText("Page 1 of 3");
+    const { view } = editor;
+    act(() => {
+      view.dispatch(
+        view.state.tr.setSelection(
+          TextSelection.create(view.state.doc, cellAt(view, 45, 0) + 2, endOfRow(view, 50) - 3)
+        )
+      );
+    });
+    expect(view.hasFocus()).toBe(false);
+    expect(frame.hasAttribute(FIRST_PAGE)).toBe(true);
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(documentModel));
+    peer.on("update", (update: Uint8Array) => Y.applyUpdate(documentModel, update));
+    const table = peer.getXmlFragment("prosemirror").get(0) as Y.XmlElement;
+    act(() => table.insert(1, [(table.get(1) as Y.XmlElement).clone()]));
+    await waitFor(() => expect(view.state.doc.child(0).childCount).toBe(146));
+    expect(view.state.selection.to).toBeGreaterThan(endOfRow(view, 50));
+    expect(frame.hasAttribute(FIRST_PAGE)).toBe(true);
+    act(() => view.focus());
+    expect(frame.hasAttribute(FIRST_PAGE)).toBe(false);
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("a writer's selection over a sorted long table shows every row once Clear leaves the editor focused", async () => {
+  const { cleanUp, editor, frames } = await mountTables(`${LONG_TABLE}\n\nWords after the table.`);
+  const reader = userEvent.setup();
+  try {
+    const [frame] = frames;
+    const controls = within(frame);
+    await controls.findByText("Page 1 of 3");
+    await reader.click(controls.getByRole("button", { name: "Sort by Milestone" }));
+    await reader.click(controls.getByRole("button", { name: "Search and filter" }));
+    const clear = await controls.findByRole("button", { name: "Clear" });
+    const { view } = editor;
+    act(() => view.focus());
+    act(() => view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc))));
+    expect(frame.hasAttribute(FIRST_PAGE)).toBe(true);
+    act(() => clear.click());
+    await waitFor(() => expect(frame.hasAttribute("data-markdown-table-active")).toBe(false));
+    expect(view.hasFocus()).toBe(true);
+    expect(frame.hasAttribute(FIRST_PAGE)).toBe(false);
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("a writer's selection over a sorted long table shows every row when the writer is back after the sort chip", async () => {
+  const { cleanUp, editor, frames } = await mountTables(`${LONG_TABLE}\n\nWords after the table.`);
+  const reader = userEvent.setup();
+  try {
+    const [frame] = frames;
+    const controls = within(frame);
+    await controls.findByText("Page 1 of 3");
+    await reader.click(controls.getByRole("button", { name: "Sort by Milestone" }));
+    const chip = await controls.findByRole("button", { name: "Sorted by Milestone, A to Z" });
+    const { view } = editor;
+    act(() => view.dispatch(view.state.tr.setSelection(new AllSelection(view.state.doc))));
+    act(() => chip.click());
+    await waitFor(() => expect(frame.hasAttribute("data-markdown-table-active")).toBe(false));
+    expect(view.hasFocus()).toBe(false);
+    expect(frame.hasAttribute(FIRST_PAGE)).toBe(true);
+    act(() => view.focus());
+    expect(frame.hasAttribute(FIRST_PAGE)).toBe(false);
+  } finally {
+    await cleanUp();
+  }
+});

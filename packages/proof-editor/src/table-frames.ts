@@ -233,6 +233,10 @@ function throughLocalWork(tr: Transaction, since: LocalWork): LocalWork {
   return { changed: added, moved: true };
 }
 
+function selectionCovers(view: EditorView, from: number, to: number): boolean {
+  return view.state.selection.ranges.some(({ $from, $to }) => $from.pos < to && $to.pos > from);
+}
+
 class TableFrames {
   readonly protection = new TableProtection();
   readonly mounted = new Set<TableFrameView>();
@@ -306,7 +310,6 @@ class TableFrames {
 
   revealTouched(view: EditorView, work: LocalWork): boolean {
     if (!view.editable) return false;
-    const { ranges } = view.state.selection;
     const placed = work.moved || view.hasFocus();
     let revealed = false;
     for (const frame of this.mounted) {
@@ -315,7 +318,7 @@ class TableFrames {
       if (hidden === undefined) continue;
       const { from, start, to } = hidden;
       const end = start + frame.node.nodeSize;
-      const selected = placed && ranges.some(({ $from, $to }) => $from.pos < to && $to.pos > from);
+      const selected = placed && selectionCovers(view, from, to);
       const edit = work.changed.some(([a, b]) => a <= to && b >= from && (a > start || b < end));
       if ((!selected && !edit) || !frame.revealRows()) continue;
       revealed ||= selected;
@@ -329,10 +332,8 @@ class TableFrames {
       if (view === undefined || view.isDestroyed || !view.editable) return;
       const hidden = frame.hiddenRows();
       if (hidden === undefined) return;
-      const { from, to } = hidden;
-      if (!view.state.selection.ranges.some(({ $from, $to }) => $from.pos < to && $to.pos > from))
-        return;
-      const shown = Selection.near(view.state.doc.resolve(from), -1);
+      if (!selectionCovers(view, hidden.from, hidden.to)) return;
+      const shown = Selection.near(view.state.doc.resolve(hidden.from), -1);
       view.dispatch(view.state.tr.setSelection(shown));
     });
   }
@@ -556,6 +557,10 @@ class TableFrameView implements NodeView, EditorTableFrame {
     this.projected.hidden = !active;
     this.dom.toggleAttribute("data-markdown-table-active", active);
     if (wasActive !== active) this.view.dom.dispatchEvent(new Event("proof-table-view-change"));
+    if (!wasActive || active || !this.view.editable || !this.view.hasFocus()) return;
+    const hidden = this.hiddenRows();
+    if (hidden !== undefined && selectionCovers(this.view, hidden.from, hidden.to))
+      this.revealRows();
   }
 
   update(node: ProseMirrorNode): boolean {
