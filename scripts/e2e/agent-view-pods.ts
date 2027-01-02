@@ -1,15 +1,20 @@
 #!/usr/bin/env bun
-import {
-  appendFileSync,
-  chmodSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { type Person, Refused, View } from "./agent-view-person";
+import { Refused, View } from "./agent-view-person";
+import {
+  agents,
+  Copy,
+  daemons,
+  type Live,
+  note,
+  now,
+  program,
+  Unknown,
+  until,
+} from "./lib/agent-view-copy";
+import { inside } from "./lib/agent-view-inside";
 import { serveModel } from "./lib/agent-view-model";
 
 const usage = `agent-view-pods.ts: a person watches an agent of Legion in its real pod, with a real daemon
@@ -38,134 +43,6 @@ const cases = {
 } as const;
 type Part = keyof typeof cases;
 type Settings = { out: string; program: Program; part: Part; name: string; control: boolean };
-
-const now = () => new Date().toISOString();
-const note = (...words: unknown[]) =>
-  console.log(now(), ...words.map((each) => (typeof each === "string" ? each : JSON.stringify(each))));
-
-class Unknown extends Error {}
-
-async function output(argv: string[], env: Record<string, string> = {}): Promise<string> {
-  const child = Bun.spawn(argv, {
-    cwd: root,
-    env: { ...process.env, ...env },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  const [out, err] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-  ]);
-  if ((await child.exited) === 0) return out;
-  throw new Error(`${argv.slice(1, 5).join(" ")}: ${(err.trim() || out.trim()).slice(-600)}`);
-}
-
-async function until<T>(what: string, seconds: number, met: () => Promise<T | undefined>) {
-  const end = Date.now() + seconds * 1000;
-  let why = "";
-  while (Date.now() < end) {
-    try {
-      const got = await met();
-      if (got !== undefined) return got;
-      why = "";
-    } catch (error) {
-      why = `: ${error instanceof Error ? error.message : error}`;
-    }
-    await Bun.sleep(1000);
-  }
-  throw new Unknown(`${what} did not come within ${seconds} s${why}`);
-}
-
-type System = {
-  person: string;
-  dispatch: { url: string };
-  daemon: { config: string; operatorTokenFile: string };
-};
-type Claim = { token: string; role: string; session: string; generation: number; state: string };
-type Pod = { name: string; uid: string; phase: string; ending: number | null };
-
-/** The processes of this machine that are a daemon: each pod is a tree of processes of this machine. */
-function daemons(): number[] {
-  return readdirSync("/proc")
-    .filter((name) => /^\d+$/.test(name))
-    .flatMap((pid) => {
-      try {
-        const [program, verb] = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
-        return /(^|\/)legion$/.test(program) && verb === "start" ? [Number(pid)] : [];
-      } catch {
-        return [];
-      }
-    });
-}
-
-type Live = { pid: number; name: string; role: string };
-/** The programs of agents on this machine. This needs no daemon, and an agent whose role nobody can read has "?". */
-function agents(): Live[] {
-  return readdirSync("/proc")
-    .filter((name) => /^\d+$/.test(name))
-    .flatMap((pid) => {
-      try {
-        const name = readFileSync(`/proc/${pid}/comm`, "utf8").trim();
-        if (!/^(omp|claude|codex)/.test(name)) return [];
-        let role = "?";
-        try {
-          const env = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
-          role = env.find((each) => each.startsWith("LEGION_ROLE="))?.slice(12) || "none";
-        } catch {}
-        return [{ pid: Number(pid), name, role }];
-      } catch {
-        return [];
-      }
-    });
-}
-
-class Copy {
-  issue = "";
-  readonly system: System;
-
-  constructor(readonly out: string) {
-    const file = process.env.AGENT_SYSTEM;
-    if (!file) throw new Unknown("AGENT_SYSTEM names no copy");
-    this.system = JSON.parse(readFileSync(file, "utf8")) as System;
-  }
-
-  runner(...words: string[]) {
-    const run = join(this.out, "run");
-    return output([process.execPath, join(here, "staging-run.ts"), ...words, "--run-dir", run]);
-  }
-
-  async staging<T>(...words: string[]): Promise<T> {
-    const said = await output([process.execPath, join(here, "agent-staging.ts"), ...words], {
-      STAGING_RUN_MANIFEST: join(this.out, "run/manifest.json"),
-    });
-    return (said.trim() ? JSON.parse(said) : null) as T;
-  }
-
-  order = (...words: string[]) => this.staging<unknown>("do", this.issue, ...words);
-  pods = () => this.staging<Pod[]>("read", this.issue, "pods");
-  running = () => this.staging<unknown[]>("read", this.issue, "agents");
-
-  async pod(): Promise<Pod | undefined> {
-    return (await this.pods()).find(({ phase, ending }) => phase === "Running" && ending === null);
-  }
-
-  async claims(): Promise<Claim[]> {
-    const { bind } = Bun.YAML.parse(readFileSync(this.system.daemon.config, "utf8")) as {
-      bind: string;
-    };
-    const token = readFileSync(this.system.daemon.operatorTokenFile, "utf8").trim();
-    const answer = await fetch(`http://${bind}:13370/legion/v1/operator/claims`, {
-      headers: { authorization: `Bearer ${token}` },
-    });
-    if (!answer.ok) throw new Error(`the daemon's claims: HTTP ${answer.status}`);
-    return ((await answer.json()) as { claims: Claim[] }).claims;
-  }
-
-  person(file: string, name: string): Person {
-    const token = `user ${name}`;
-    writeFileSync(join(this.out, file), `${token}\n`);
-    return { dispatch: this.system.dispatch.url, token };
-  }
-}
 
 /** Makes an issue whose architect waits for messages, and gives the session of that architect once it is idle. */
 async function begin(copy: Copy, { program, part, name }: Settings): Promise<string> {
@@ -200,13 +77,6 @@ async function begin(copy: Copy, { program, part, name }: Settings): Promise<str
   const other = agents().filter(({ role, name }) => role === "architect" && !name.startsWith(program));
   if (other.length > 0) throw new Unknown(`the architect runs ${other[0].name}, not ${program}`);
   return own.session;
-}
-
-function program(file: string, words: string[]): string {
-  const quoted = words.map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(" ");
-  writeFileSync(file, `#!/bin/sh\nexec ${quoted} "$@"\n`);
-  chmodSync(file, 0o755);
-  return file;
 }
 
 /** Runs one case of agent-view-cases.ts on the session and gives its exit code. */
