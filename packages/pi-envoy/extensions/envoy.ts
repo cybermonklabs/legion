@@ -6977,6 +6977,7 @@ function installDelivery(
       throw error;
     }
     if (vars.relay !== owner || owner.subscription !== undefined) return;
+    // arch: receives id=listener-agent-mail at="Agents (their plugins and worker shim)"
     const subscription = connected.subscribe(owner.delivery.subject);
     owner.subscription = subscription;
     owner.missing = undefined;
@@ -7027,6 +7028,7 @@ function installDelivery(
   ): Promise<void> => {
     let failure: unknown;
     try {
+      // arch: receives id=listener-session-delivery at="Agents (their plugins and worker shim)"
       for await (const message of subscription) {
         owner.delivery.receive(message);
       }
@@ -7154,6 +7156,7 @@ function publishOnConnection(scope: {
 }): ReturnType<SessionInbound["publish"]> | undefined {
   const { vars, subject, payload } = scope;
   const { way } = vars;
+  // arch: sends id=agent-dispatch-stream-frames in="Agents (their plugins and worker shim)" to="Dispatch server" via="NATS (Core)" crosses="Live agent messages, plans, and work status" when="ENVOY_NATS_URL or envoy.natsUrls"
   if (nativeOf(vars) === undefined) return vars.connection?.publish(subject, codec.encode(payload));
   if (way !== undefined && subject === agentStreamFramesSubject(way.sessionID)) {
     way.transport.sendFrame(codec.encode(payload));
@@ -8640,6 +8643,7 @@ function installAgentStream(
     if (nativeOf(vars) !== undefined) return;
     const connected = await connect();
     if (vars.agentStreamControlSession !== session || vars.agentStreamControl !== undefined) return;
+    // arch: receives id=dispatch-agent-stream-control at="Agents (their plugins and worker shim)"
     const subscription = connected.subscribe(agentStreamControlSubject(session));
     vars.agentStreamControl = subscription;
     void pumpAgentStreamControl(subscription, session, connected);

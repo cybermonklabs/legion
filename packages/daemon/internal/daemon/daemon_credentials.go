@@ -102,6 +102,7 @@ func tradeBrokerCredential(ctx context.Context, cfg config.Config, getenv func(s
 	var held *cipherclient.Token
 	err = bootprobe.Run(ctx, brokerCredentialProbe, readinessRetry, log, readinessAttempt(func(ctx context.Context) error {
 		var err error
+		// arch: sends id=daemon-broker in="Legion daemon" to="Secrets broker" via="HTTP or HTTPS" crosses="Daemon identity exchanges and GitHub App identity or installation reads" direction="two-way" when="dispatch_token_broker=true or runtime.kubernetes.agent_secrets.exchange_audience"
 		held, err = client.Token(ctx)
 		return err
 	}, bootTimeoutOf(ctx), tradeTransient))

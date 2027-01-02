@@ -336,7 +336,7 @@ func main() {
 	senderID := uuid.NewString()
 	started, err := boot(ctx, brokerBoot{
 		LoadPolicy: func(serving context.Context) (*policy.Current, error) {
-			return loadFirstPolicy(serving, loader, groupReader, registry, firstGroupReadsWait, brokerPrivateSecrets(&cfg)...)
+			return loadFirstPolicy(serving, loader, groupReader, registry, firstGroupReadsWait)
 		},
 		StartListener: func(serving context.Context, current *policy.Current, onConnected func()) {
 			go (&reread.Listener{
@@ -424,6 +424,7 @@ func main() {
 	var holdGate *hold.Gate
 	if projectAccess != nil {
 		exchangeConfig.Projects = projectAccess
+		exchangeConfig.Logins = projectaccess.NewLogins(clock.Real(), projectClient)
 		holdGate = hold.New(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry})
 		exchangeConfig.Hold = holdGate
 		slog.Info("project access check", "state", "on", "url", redact.URL(cfg.ProjectAccessURL))
@@ -546,8 +547,6 @@ func main() {
 		NATSLogin:    &api.NATSLogin{Introspect: introspect, Database: login.readID},
 		SessionPaths: paths.routes(cfg, natsTokens),
 	}
-	deps.OrdinaryGrades = newOrdinaryGradeService(cfg.OrdinaryGrades, st, secretStore, cfg.Secrets.Prefix(),
-		newGitHubApp(cfg, retry, kms), &http.Client{Timeout: ordinaryGradeProviderTimeout})
 	if airlockCA != nil {
 		deps.ProxyReady = airlockCA.Ready
 	}
@@ -708,6 +707,7 @@ func main() {
 	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
 	go clock.Run(serving)
 	go func() {
+		// arch: receives id=frontdoor-broker at="Secrets broker" from="Other outside services" via="HTTP behind an AWS load balancer or Tailscale HTTPS proxy" crosses="forwarded credential API requests, broker approval pages, and health checks" direction="two-way" when="certificateArn or tailnet"
 		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("broker: serve", "error", err)
 			stopNotify()
@@ -1738,7 +1738,7 @@ const firstGroupReadsWait = 15 * time.Second
 // waits up to wait for those reads, so the pod does not serve its first requests with no group
 // read yet. A read still under way after the wait goes on, and its group admits nobody until it
 // ends; a failed one is read again at the next load (groups.Reader.Want).
-func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader *groups.Reader, registry *metrics.Registry, wait time.Duration, private ...string) (*policy.Current, error) {
+func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader *groups.Reader, registry *metrics.Registry, wait time.Duration) (*policy.Current, error) {
 	groupReader.Start(serving)
 	current, err := policy.NewCurrent(serving, loader, policyRefresh)
 	if err != nil {
@@ -1751,22 +1751,8 @@ func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader 
 	groupReader.WaitReads(firstReads)
 	cancel()
 	policy.NewPolicyGauges(registry, current)
-	policy.NewUnservableSecrets(registry, current, private...)
+	policy.NewUnservableSecrets(registry, current)
 	return current, nil
-}
-
-// brokerPrivateSecrets is the store id of each secret the broker reads as its own credential and
-// never serves: the ordinary grades' GitHub App secret, when ordinary grades are configured. The
-// configuration check has already proved its name has a slug.
-func brokerPrivateSecrets(cfg *config.Config) []string {
-	if cfg.OrdinaryGrades == nil {
-		return nil
-	}
-	slug, err := policy.NameToSlug(cfg.OrdinaryGrades.GitHubAppSecret)
-	if err != nil {
-		return nil
-	}
-	return []string{cfg.Secrets.Prefix() + slug}
 }
 
 // The request machine answers every question the model judge asks of the broker. The assertion

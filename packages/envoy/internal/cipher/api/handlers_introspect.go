@@ -61,6 +61,8 @@ type introspectionResponse = oauthwire.Introspection
 // its own token named is logged only beside a bound token it may not read: reading a token back
 // acts on nobody's behalf.
 func (s *server) introspect(w http.ResponseWriter, r *http.Request, listed Account, reader identity.Account) {
+	// arch: receives id=listener-broker-auth at="Secrets broker"
+	// arch: receives id=dispatch-broker-auth at="Secrets broker"
 	token, ok := tokenOfForm(w, r)
 	if !ok {
 		return
