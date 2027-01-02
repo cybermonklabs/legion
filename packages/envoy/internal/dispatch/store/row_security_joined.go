@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	joinedFunctions   = "20270102010006_joined_row_security_functions"
-	joinedRowSecurity = "20270102010007_joined_row_security"
+	joinedFunctions   = "20270102100006_joined_row_security_functions"
+	joinedRowSecurity = "20270102100007_joined_row_security"
 )
 
 var joinedOnePlanTables = []string{

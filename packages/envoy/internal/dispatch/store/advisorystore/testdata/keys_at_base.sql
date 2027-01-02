@@ -955,7 +955,7 @@ rollback;
 
 -- 49ba8b481bed, the lock of an Agent thread's root, which a dismissal takes alone (internal/dispatch/store/turn_locks.go) and
 -- user_agent_comment_thread_dismissed_clear shared
--- (internal/dispatch/store/migrations/20270102010013_agent_reply_waits_for_dismissal.up.sql)
+-- (internal/dispatch/store/migrations/20270102100013_agent_reply_waits_for_dismissal.up.sql)
 \set thread_root 40000000-0000-4000-8000-000000000001
 begin;
 select pg_advisory_xact_lock(1146309971, hashtext(:'thread_root')) \g /dev/null
