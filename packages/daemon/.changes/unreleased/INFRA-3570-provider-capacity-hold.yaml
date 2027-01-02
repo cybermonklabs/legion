@@ -1,7 +1,9 @@
 kind: Added
 body: |-
-  Repeated model provider refusals hold new issue admissions and paced worker starts without interrupting running turns.
+  Repeated model provider refusals (HTTP 429 or 529) hold new issue admissions and paced worker starts without interrupting running turns.
+  Turn ends reported by the launcher and by the plugin both count, each turn once.
+  A daemon restart ends the hold, and the daemon log names when and why a hold begins and ends.
   Queued wakes resume at the configured pace, and `legion state` shows why a hold is in effect and what it holds.
-time: 2027-01-02T01:55:28Z
+time: 2027-01-02T07:29:06Z
 custom:
   Issue: INFRA-3570

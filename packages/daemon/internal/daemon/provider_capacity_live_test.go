@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -85,17 +86,25 @@ func TestProviderCapacityHoldEndsOnRestartAndFreshRefusalsHoldAgain(t *testing.T
 			t.Fatal("a hold opened before the third refusal crossed the minute boundary")
 		}
 	}
-	if hold := readCapacityLiveHold(t, r); hold == nil || !hold.Until.Equal(r.origin.Add(3*time.Minute)) {
+	oldUntil := r.origin.Add(3 * time.Minute)
+	if hold := readCapacityLiveHold(t, r); hold == nil || !hold.Until.Equal(oldUntil) {
 		t.Fatal("three accepted refusals did not hold the first daemon across the minute boundary")
 	}
 
 	r.d.stop()
+	ended := capacityLiveLines(t, r, capacityHoldEndedLine)
+	if len(ended) != 1 || ended[0]["cause"] != "daemon stopped" || !capacityLiveTime(t, ended[0]["until"]).Equal(oldUntil) {
+		t.Fatalf("the daemon stopped during the hold until %s and logged %v, want one end with cause \"daemon stopped\" naming that deadline", oldUntil, ended)
+	}
 	rebindHeldPorts(t, &r.cfg)
 	r.mu.Lock()
 	r.sup = nil
 	r.mu.Unlock()
 	r.clock.advanceTo(r.clock.Now().Add(time.Second))
 	connect = boot()
+	if starts := capacityLiveLines(t, r, capacityHoldNoneAtStartLine); len(starts) != 2 {
+		t.Fatalf("two daemon starts logged %d lines %q, want one for each start", len(starts), capacityHoldNoneAtStartLine)
+	}
 	noHold := func(after string) {
 		t.Helper()
 		if hold := readCapacityLiveHold(t, r); hold != nil {
@@ -137,6 +146,16 @@ func TestProviderCapacityHoldEndsOnRestartAndFreshRefusalsHoldAgain(t *testing.T
 		hold := readCapacityLiveHold(t, r)
 		return hold != nil && hold.HeldAdmissions == 2
 	})
+	ticks := len(capacityLiveTickPasses(t, r))
+	if result, err := r.apply(t.Context(), "controller", "tick-during-fresh-hold", intake.ControllerTick{}); err != nil || result.Refusal != nil {
+		t.Fatalf("controller tick during the fresh hold: result %+v, error %v", result, err)
+	}
+	testwait.Eventually(t, "the admission pass of the controller tick", func() bool {
+		return len(capacityLiveTickPasses(t, r)) > ticks
+	})
+	if hold := readCapacityLiveHold(t, r); hold == nil || hold.HeldAdmissions != 2 {
+		t.Fatalf("after a controller tick with no fresh reads during the hold, state shows %+v; want the two held admissions still counted", hold)
+	}
 	r.clock.advanceTo(until.Add(-time.Microsecond))
 	if starts, slots := len(r.rt.launches()), len(capacityLiveSlots(t, r, keys)); starts != 3 || slots != 3 {
 		t.Fatalf("before fresh hold release: %d starts and %d admissions; want three of each", starts, slots)
@@ -157,6 +176,46 @@ func TestProviderCapacityHoldEndsOnRestartAndFreshRefusalsHoldAgain(t *testing.T
 	for i, worker := range workers {
 		worker.requireWorking(4 - i)
 	}
+	testwait.Eventually(t, "two hold beginnings and the ends [daemon stopped, deadline] in the log", func() bool {
+		var causes []any
+		for _, line := range capacityLiveLines(t, r, capacityHoldEndedLine) {
+			causes = append(causes, line["cause"])
+		}
+		return len(capacityLiveLines(t, r, capacityHoldBeganLine)) == 2 && slices.Equal(causes, []any{"daemon stopped", "deadline"})
+	})
+}
+
+func capacityLiveLines(t *testing.T, r *pacingLive, msg string) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for raw := range strings.SplitSeq(r.logs.String(), "\n") {
+		var line map[string]any
+		if json.Unmarshal([]byte(raw), &line) == nil && line["msg"] == msg {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func capacityLiveTickPasses(t *testing.T, r *pacingLive) []map[string]any {
+	t.Helper()
+	var ticks []map[string]any
+	for _, line := range capacityLiveLines(t, r, "admission: pass") {
+		if line["fact"] == "intake.ControllerTick" {
+			ticks = append(ticks, line)
+		}
+	}
+	return ticks
+}
+
+func capacityLiveTime(t *testing.T, value any) time.Time {
+	t.Helper()
+	text, _ := value.(string)
+	at, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		t.Fatalf("log time %v: %v", value, err)
+	}
+	return at
 }
 
 func TestProviderCapacityRefusalsDoNotHoldWithoutTwoClaimsAndPacing(t *testing.T) {

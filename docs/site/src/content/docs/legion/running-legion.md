@@ -1400,9 +1400,18 @@ What each part is for:
   interval. A long wave sustains about two thirds of the configured rate.
   With pacing on, three reported HTTP 429 or 529 turn ends from at least two claims in one
   minute hold new admissions and paced wakes. A role already in a turn keeps running.
+  A report comes from the role's launcher or from the plugin of its session,
+  and the daemon counts it only after it has stored the turn that the report ends.
+  Each turn counts once:
+  a retry inside the turn, a second report of the same turn
+  and the prompt result of a turn already reported do not count.
   The hold ends two minutes after the latest qualifying set of reports or when the daemon
   restarts. Waiting wakes resume through the pacer without a burst. Only newly accepted
   reports count after a restart.
+  The log line `provider capacity hold began` gives the deadline and the reports behind the hold.
+  The log line `provider capacity hold ended` gives the cause:
+  `deadline`, or `daemon stopped` when the daemon stops during the hold.
+  Each daemon start with pacing on logs that it holds nothing from an earlier process.
   Each paced wake waits in one of two queues. The first holds the wake of a role
   that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
   own process died, and the merger's start after an architect signs off an issue; the second holds
