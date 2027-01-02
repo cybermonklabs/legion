@@ -870,7 +870,9 @@ func vspHeldChildNotice(c *vspCopy, ev *vspEvidence, root, child string, parkSeq
 	}
 	evidence["during_hold"] = map[string]any{"observed_for": heldAfter.String(), "child_record": childRow, "agents": agentStates, "child_trace": childTrace,
 		"notice_applied_before_release": appliedEarly, "notice_applied_entry": noticeApplied}
-	survived := childRow.StoppedBy == "" && !released(childArchitect) && childRow.Phase != string(phase.Done)
+	// The descendant survives when its local agent has no stop or release, whether or not a walk wrote
+	// a mark on its record: the native daemon can mark a joined child and leave its agent running.
+	survived := !released(childArchitect) && childRow.Phase != string(phase.Done)
 
 	beforeRelease := c.stopRow(child)
 	stopsBefore, releasesBefore := c.ends(childArchitect.Token)
@@ -905,8 +907,8 @@ func vspHeldChildNotice(c *vspCopy, ev *vspEvidence, root, child string, parkSeq
 		ev.part("held-child-notice", verdict, fmt.Sprintf("with %s's notice held (arrived %t), the source walk of %s's park marked %s stopped by %s (%s) and the launcher ended %s within %s of the root marker; the released notice applied %t: %s",
 			child, arrived, root, child, childRow.StoppedBy, childRow.StopActor, vspAgentNames(agents), heldAfter.Round(time.Millisecond), applied, note), evidence)
 	case survived && arrived:
-		ev.part("held-child-notice", vspVerdictFault, fmt.Sprintf("marker with a surviving descendant: %s is stopped by %s (%s) while its open child %s, whose notice was held for %s, is stopped by %q, phase %s, and its %s %s has no stop or release; no independent release reached it",
-			root, c.stopRow(root).StoppedBy, c.stopRow(root).StopActor, child, heldAfter.Round(time.Millisecond), childRow.StoppedBy, childRow.Phase, childArchitect.Name, childArchitect.Token), evidence)
+		ev.part("held-child-notice", vspVerdictFault, fmt.Sprintf("marker with a surviving descendant: %s is stopped by %s (%s) while its open child %s, whose notice was held for %s, is stopped by %q, phase %s, and its %s %s has no stop or release; no independent release reached it (after the notice was released and applied %t: stops %d, releases %d)",
+			root, c.stopRow(root).StoppedBy, c.stopRow(root).StopActor, child, heldAfter.Round(time.Millisecond), childRow.StoppedBy, childRow.Phase, childArchitect.Name, childArchitect.Token, applied, stopsAfter, releasesAfter), evidence)
 	case survived:
 		ev.part("held-child-notice", vspVerdictInconclusive, fmt.Sprintf("%s survived, but its notice never reached the hold within 30s, so the hold proves nothing", child), evidence)
 	default:

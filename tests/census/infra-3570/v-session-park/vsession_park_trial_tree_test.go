@@ -395,9 +395,20 @@ func vspReverseAndReplay(c *vspCopy, ev *vspEvidence, signed *provenSessionsRun,
 	var newLaunch claim.Token
 	launchesBefore := len(vspChildLaunches(c, child, tree.childRole))
 	if wants("replay-after-resume") {
-		shown := c.issue(child)
-		r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo", "expected_sequence": shown.LastSeq}, http.StatusOK, nil)
-		resumeStatus = http.StatusOK
+		// The daemon's own writes on the child can move its sequence between the read and the person's
+		// write; a 409 ISSUE_CHANGED is read again and retried, and every attempt is kept.
+		var attempts []map[string]any
+		for range 5 {
+			shown := c.issue(child)
+			status, body := r.dispatchRequest(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo", "expected_sequence": shown.LastSeq}, "X-Dispatch-User", "step-records")
+			attempts = append(attempts, map[string]any{"expected_sequence": shown.LastSeq, "status": status, "answer": string(body), "at": vspNow()})
+			resumeStatus = status
+			if status != http.StatusConflict {
+				break
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+		evidence["child_resume_attempts"] = attempts
 		vspWait(90*time.Second, func() bool {
 			launches := vspChildLaunches(c, child, tree.childRole)
 			if len(launches) > launchesBefore {
@@ -432,8 +443,8 @@ func vspReverseAndReplay(c *vspCopy, ev *vspEvidence, signed *provenSessionsRun,
 		return
 	}
 	verdict := vspVerdictOK
-	summary := fmt.Sprintf("after a person resumed %s (todo) and its architect launched again as %s, %s's withheld stop applied (root stopped by %s at %d); the new launch ended %t, the child's stop mark now %q at %d",
-		child, newLaunch, root, rootRow.StoppedBy, rootRow.StopSeq, newLaunch != "" && vspEnded(c, newLaunch), childLast.StoppedBy, childLast.StopSeq)
+	summary := fmt.Sprintf("after a person resumed %s (todo = %d) and its architect launched again as %s, %s's withheld stop applied (root stopped by %s at %d); the new launch ended %t, the child's stop mark now %q at %d",
+		child, resumeStatus, newLaunch, root, rootRow.StoppedBy, rootRow.StopSeq, newLaunch != "" && vspEnded(c, newLaunch), childLast.StoppedBy, childLast.StopSeq)
 	switch {
 	case newLaunch == "" || !rootMarked:
 		verdict = vspVerdictError
