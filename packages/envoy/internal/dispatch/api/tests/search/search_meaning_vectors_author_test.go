@@ -38,9 +38,9 @@ func meaningVectorReservableNodes(admitted []string) []string {
 // searchable kind is owned by, or covers a block of, one of those: an ask's, a comment's and a
 // message's blocks are their own kinds, and a document's block is a block, addressed as a
 // lens_block only when its id names a lens, which a document's ref_key never does. So no window
-// over a block only some readers may see is ever copied, and none is in a graph a reader walks;
-// a reader's sight of a window's blocks is still tested per reader, inside the walk and the own-window
-// legs (searchOwnWindowKind.blocksSeen). The control is the same check against a registry that also
+// over a block only some readers may see is ever copied, and none is in a graph a reader walks. The
+// walk and the own-window legs still test a reader's sight of a document's blocks, and of no other
+// window's (searchOwnWindowKind.blocksSeen). The control is the same check against a registry that also
 // flags block, as a kind that let a document's block be reserved would: it names the windows that
 // would then have to be read per reader rather than copied.
 func TestNoMeaningVectorKindCoversANodeReservedForItsAuthor(t *testing.T) {

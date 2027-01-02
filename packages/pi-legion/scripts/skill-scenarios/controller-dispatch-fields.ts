@@ -135,6 +135,11 @@ const SCOPED_BODY = [
     match: routes([["PATCH", "/api/v2/issues/{key}"]]),
     fields: exclusions(
       ["milestones.map_key.due_date", "calendar date (YYYY-MM-DD) or null"],
+      ["milestones.map_key.expected_at", "RFC 3339 time or null"],
+      [
+        "milestones.map_key.issues.[] milestones.map_key.waits_for.asks.[] milestones.map_key.waits_for.issues.[] milestones.map_key.waits_for.milestones.[]",
+        "references to other records",
+      ],
       ["milestones.map_key.tasks.[]", "task keys in the issue's selected plan"]
     ),
   },
@@ -165,6 +170,7 @@ const SCOPED_BODY = [
     fields: exclusions(
       ["agent_key role_type", "agent and role selectors"],
       ["repository revision", "references to code, deployments or attachments"],
+      ["worker_key_thumbprint", "the broker-confirmed process key fingerprint"],
       ["task_text.plan_id", "the ID of the plan the task text was written from"],
       [
         "task_text.review_base task_text.review_comparison.base task_text.review_comparison.head task_text.review_comparison.merge_base task_text.review_comparison.previous task_text.review_comparison.repository",
@@ -188,6 +194,7 @@ const SCOPED_BODY = [
     fields: exclusions(
       ["after_receipt", "the returned report receipt's nonzero UUID that a correction names"],
       ["failed_tasks.[]", "identifiers of failed implementation input tasks"],
+      ["saved_at", "timestamps and cursors"],
       [
         "pull_request.merge_commit pull_request.repository",
         "references to code, deployments or attachments",

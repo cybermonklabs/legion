@@ -680,7 +680,6 @@ func TestTheHumaPartStatesAnOperationThatHumaReads(t *testing.T) {
 			"session":  sessionParameter,
 		}
 		if decodes {
-			want["limit"] = `{"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}}`
 			want["issue"] = `{"name":"issue","in":"query","schema":{"type":"string"}}`
 			want["labels"] = `{"name":"labels","in":"query","x-comma-list":true,"schema":{"type":"array","items":{"type":"string"}}}`
 			delete(want, "If-Match")

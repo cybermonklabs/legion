@@ -1,6 +1,6 @@
-// Package resource holds what the operations on every kind of thing repeat: the page of a list, and the
-// policy of a list, of a create and of a write of one thing. Huma's operation, the input and the output of
-// each stand where it is declared, and an operation that no policy here fits states its own.
+// Package resource holds the shared policies and pages of Dispatch's operations. A Kind supplies the
+// policy of a list, create or write; OffsetPage and TokenPage describe its pages, and Paging opens a
+// token page in the list's declared order. Each operation keeps its own Huma declaration and handler.
 package resource
 
 import (
@@ -15,7 +15,7 @@ import (
 // Kind is one kind of thing. Policy is what its operations share, and Missing the refusal where no thing
 // has the id. An operation states Policy's refusals before its own, and the key {id} where Policy names no
 // other. It leaves out of Policy what does not concern it:
-//   - a list: Scope, which is what a write belongs to, and IDs
+//   - a list: Scope and KeptAnswer, which are a write's, and IDs
 //   - a create: Read, CrossProject, OnRequestPool and IDs
 //   - a write of one thing: Read, CrossProject and OnRequestPool
 //
@@ -59,8 +59,8 @@ var DecodedOffsetRefusals = []apicode.Refusal{
 // kind says how the list is read (Policy.Read): a server does not start with a GET that says nothing of it.
 func (kind Kind) List(refusals ...apicode.Refusal) routing.Policy {
 	policy := kind.collection(refusals)
-	policy.Scope = ""
-	policy.List = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
+	policy.Scope, policy.KeptAnswer = "", routing.KeptUnstated
+	policy.List = Bounds
 	return policy
 }
 
