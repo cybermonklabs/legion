@@ -15,4 +15,6 @@ const OwnAgentReplyLockRootForTest = ownAgentReplyLockRoot
 
 var ReadOwnerCommentsAmongForTest = readOwnerCommentsAmong
 
+const RegisteredAfterAllowanceForTest = registeredAfterAllowance
+
 type SubscriberForTest = Subscriber

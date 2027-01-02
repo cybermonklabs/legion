@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -411,6 +412,7 @@ type gitHubUnsubscribeTarget struct {
 	actor      model.Actor
 	caller     core.ProjectTie
 	visibility core.RosterVisibility
+	lastSeen   time.Time
 }
 
 // UnsubscribeGitHubTopics records a request for each validated topic and removes the topics from the listener's registry.
@@ -479,7 +481,8 @@ func (s *Server) authorizeGitHubUnsubscribe(w http.ResponseWriter, r *http.Reque
 		return r, target, false
 	}
 	target.caller, target.visibility = caller, sight
-	lookupErr := s.checkKnownSubscriber(ctx, target.sessionID)
+	lastSeen, lookupErr := s.checkKnownSubscriber(ctx, target.sessionID)
+	target.lastSeen = lastSeen
 	ctx, err = s.CallerAfterWait(ctx)
 	if err == nil {
 		err = s.checkGitHubUnsubscribeSight(ctx, s.Database(), target)
@@ -500,18 +503,24 @@ func (s *Server) authorizeGitHubUnsubscribe(w http.ResponseWriter, r *http.Reque
 	return r, target, true
 }
 
-func (s *Server) checkKnownSubscriber(ctx context.Context, sessionID string) error {
+func (s *Server) checkKnownSubscriber(ctx context.Context, sessionID string) (time.Time, error) {
 	if strings.HasPrefix(sessionID, contracts.TaskSubagentPrefix) {
-		return errNotSubscribed()
+		return time.Time{}, errNotSubscribed()
 	}
 	if s.Deps.Envoy == nil {
-		return errEnvoyUnconfigured()
+		return time.Time{}, errEnvoyUnconfigured()
 	}
-	err := s.Deps.Envoy.CheckKnownSession(ctx, sessionID)
+	lastSeen, err := s.Deps.Envoy.KnownSessionLastSeen(ctx, sessionID)
 	if errors.Is(err, envoy.ErrNotFound) {
-		return errNotSubscribed()
+		return time.Time{}, errNotSubscribed()
 	}
-	return err
+	return lastSeen, err
+}
+
+const registeredAfterAllowance = time.Minute
+
+func (target gitHubUnsubscribeTarget) registeredAfter(requestedAt time.Time) bool {
+	return target.lastSeen.IsZero() || !target.lastSeen.Before(requestedAt.Add(-registeredAfterAllowance))
 }
 
 func (s *Server) recheckGitHubUnsubscribe(ctx context.Context, q core.Queryer, target gitHubUnsubscribeTarget) error {
@@ -565,7 +574,10 @@ func (s *Server) recordGitHubUnsubscribeRequest(
 	return event, tx.Commit(ctx)
 }
 
-// RecoverGitHubUnsubscribe rechecks access and retries an open request's listener removal before replaying its answer.
+// RecoverGitHubUnsubscribe rechecks access and replays a request's answer. While the request is open, it
+// retries the request's listener removal only where Envoy last saw the session register more than
+// registeredAfterAllowance before the request: a later registration can hold a follow of the same topic
+// that the session made after the request, which the session's program keeps and the removal would take away.
 func (s *Server) RecoverGitHubUnsubscribe(w http.ResponseWriter, r *http.Request, eventID int64) (GitHubUnsubscribeAnswer, bool) {
 	r, target, ok := s.authorizeGitHubUnsubscribe(w, r)
 	if !ok {
@@ -579,7 +591,7 @@ func (s *Server) RecoverGitHubUnsubscribe(w http.ResponseWriter, r *http.Request
 		return GitHubUnsubscribeAnswer{}, false
 	}
 	events.ObserveCommittedID(ctx, eventID)
-	if request.Open {
+	if request.Open && !target.registeredAfter(request.RequestedAt) {
 		s.logUnlistError(ctx, eventID, target.sessionID, request.Topics, s.unlistTopics(ctx, target.actor, target.sessionID, request.Topics))
 	}
 	return GitHubUnsubscribeAnswer{Topics: request.Topics}, true

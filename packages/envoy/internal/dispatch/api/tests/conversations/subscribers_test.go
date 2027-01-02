@@ -552,9 +552,14 @@ func (rig unsubscribeRig) follows(session string) []string {
 func (rig unsubscribeRig) register(session, title string, lastSeen int64) {
 	rig.listener.Mu.Lock()
 	defer rig.listener.Mu.Unlock()
-	rig.listener.Sessions = append(rig.listener.Sessions, map[string]any{
+	entry := map[string]any{
 		"session_id": session, "title": title, "state": envoy.StateLive, "last_seen": lastSeen,
-	})
+	}
+	if at := slices.IndexFunc(rig.listener.Sessions, func(held map[string]any) bool { return held["session_id"] == session }); at >= 0 {
+		rig.listener.Sessions[at] = entry
+		return
+	}
+	rig.listener.Sessions = append(rig.listener.Sessions, entry)
 }
 
 func (rig unsubscribeRig) attempts() int {
@@ -989,6 +994,89 @@ func TestGitHubUnsubscribeRemovesATopicInALargeHTTPBatch(t *testing.T) {
 	row, err := client.Interest(t.Context(), session, "")
 	if err != nil || slices.Contains(row.Topics, following) {
 		t.Fatalf("registry topics %v, %v, want %q removed", row.Topics, err, following)
+	}
+}
+
+// A session follows the topic of an open request again after the request's removal failed, and the
+// listener's registration time of the session moves. The test sets the request's time from that
+// registration time: where it is the allowance after the later registration, the replay keeps the
+// follow, and where it is a millisecond past that, the replay removes the topic.
+func TestGitHubUnsubscribeReplayJudgesTheListenersRegistrationTime(t *testing.T) {
+	t.Parallel()
+	const prefix = "notifications.github.example.widgets."
+	const topic, kept = prefix + "pr.12.checks", prefix + "pr.13.checks"
+	server := listenerservertest.Start(t, listenerservertest.WithDispatchEndpoints())
+	client := envoy.New(server.URL, envoy.WithAccountTokenFile(server.AccountTokenFile(t)))
+	directories := map[string]envoy.Directory{
+		"HTTP": client,
+		"NATS": envoy.NewDirect(client, server.DispatchSessions(t), nil),
+	}
+	for name, directory := range directories {
+		t.Run(name, func(t *testing.T) {
+			session := "ses_github_refollow_" + strings.ToLower(name)
+			register := func(what string) time.Time {
+				t.Helper()
+				server.RegisterRequest(t, listenerwire.SubscribeRequest{
+					SessionID: session, Dir: "/work/" + session, Title: session, Topics: []string{topic, kept},
+				})
+				seen, err := directory.KnownSessionLastSeen(t.Context(), session)
+				if err != nil || seen.IsZero() {
+					t.Fatalf("the registration time of %s %s = %v, %v, want a time", session, what, seen, err)
+				}
+				return seen
+			}
+			requireFollows := func(what string, want ...string) {
+				t.Helper()
+				row, err := client.Interest(t.Context(), session, "")
+				github := slices.DeleteFunc(slices.Clone(row.Topics), func(topic string) bool { return !strings.HasPrefix(topic, prefix) })
+				if err != nil || !slices.Equal(slices.Sorted(slices.Values(github)), want) {
+					t.Fatalf("registry row of %s %s = %v, %v, want %v", session, what, row.Topics, err, want)
+				}
+			}
+			followed := register("before the request")
+			observed := &askedDirectory{Directory: directory, refused: 1}
+			rig := newUnsubscribeRig(t, testserver.TestServerOptions{
+				EnvoyDirectory: func(*envoy.Client) envoy.Directory { return observed },
+			})
+			place := rig.removals[0]
+			key := "github-refollow-" + strings.ToLower(name)
+			remove := func() *httptest.ResponseRecorder {
+				request := apitest.NewDispatchRequest(t, http.MethodPost, place.removePath+"/"+session+"/github-unsubscribe",
+					map[string]any{"topics": []string{topic}}, "alice")
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				response := httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, request)
+				return response
+			}
+			id := apitest.RequestNamedBy(t, "the request", remove(), "topics")
+			requireFollows("after the refused removal", topic, kept)
+			refollowed := register("after the request")
+			for !refollowed.After(followed) {
+				refollowed = register("after the request")
+			}
+			requestAt := func(at time.Time) {
+				t.Helper()
+				apitest.SeedExec(t, rig.database, "set the time of the request", `update events set created_at = $1 where id = $2`, at, id)
+			}
+			allowance := conversationkit.RegisteredAfterAllowanceForTest
+			requestAt(refollowed.Add(allowance))
+			apitest.LoseAnswer(t, rig.database, key)
+			if named := apitest.RequestNamedBy(t, "a replay after a restart between the commit and the answer", remove(), "topics"); named != id {
+				t.Fatalf("the replay after a restart names event %d, want %d", named, id)
+			}
+			requireFollows("after a replay within the allowance of the later registration", topic, kept)
+			if len(observed.askers) != 1 {
+				t.Fatalf("listener removal calls = %d after the replay, want only the refused one", len(observed.askers))
+			}
+			requestAt(refollowed.Add(allowance + time.Millisecond))
+			if named := apitest.RequestNamedBy(t, "a replay of the stored answer", remove(), "topics"); named != id {
+				t.Fatalf("the replay of the stored answer names event %d, want %d", named, id)
+			}
+			requireFollows("after a replay past the allowance of the last registration", kept)
+			if len(observed.askers) != 2 {
+				t.Fatalf("listener removal calls = %d after the second replay, want the refused one and a retry", len(observed.askers))
+			}
+		})
 	}
 }
 
@@ -1464,6 +1552,58 @@ func TestGitHubUnsubscribeReplayRetriesTheListener(t *testing.T) {
 	}
 	if left := rig.follows(session); !slices.Equal(left, []string{topic, place.topic}) || rig.attempts() != 2 {
 		t.Fatalf("replay after report left topics %v with %d listener attempts, want both topics and two attempts", left, rig.attempts())
+	}
+}
+
+func TestGitHubUnsubscribeReplayKeepsAFollowMadeAfterTheRequest(t *testing.T) {
+	t.Parallel()
+	rig := newUnsubscribeRig(t, testserver.TestServerOptions{})
+	place := rig.removals[0]
+	const session, topic, key = "ses_refollow_github", "notifications.github.example.widgets.pr.12.checks", "refollow-github-listener"
+	rig.register(session, "The target", 200)
+	rig.Follow(session, topic, place.topic)
+	rig.listener.Mu.Lock()
+	rig.listener.FailUnsubscribe = true
+	rig.listener.Mu.Unlock()
+	token := testserver.PersonalTokenOwnedBy(t, rig.database, "alice", model.ScopePerson)
+	remove := func() *httptest.ResponseRecorder {
+		return apitest.TokenRequest(t, rig.handler, http.MethodPost, place.removePath+"/"+session+"/github-unsubscribe",
+			map[string]any{"topics": []string{topic}}, token, key)
+	}
+	id := apitest.RequestNamedBy(t, "first request", remove(), "topics")
+	if left := rig.follows(session); !slices.Equal(left, []string{topic, place.topic}) || rig.attempts() != 1 {
+		t.Fatalf("after the refused removal the listener holds %v after %d attempts, want both topics after one", left, rig.attempts())
+	}
+	var requestedAt time.Time
+	if err := rig.database.Pool.QueryRow(t.Context(), `select created_at from events where id = $1`, id).Scan(&requestedAt); err != nil {
+		t.Fatalf("read the time of request %d: %v", id, err)
+	}
+	rig.register(session, "The target", requestedAt.Add(time.Second).UnixMilli())
+	rig.Follow(session, topic, place.topic)
+	rig.listener.Mu.Lock()
+	rig.listener.FailUnsubscribe = false
+	rig.listener.Mu.Unlock()
+	for _, replay := range []struct {
+		name   string
+		before func()
+	}{
+		{"a replay of the stored answer", func() {}},
+		{"a replay after a restart between the commit and the answer", func() { apitest.LoseAnswer(t, rig.database, key) }},
+	} {
+		replay.before()
+		response := remove()
+		if named := apitest.RequestNamedBy(t, replay.name, response, "topics"); named != id {
+			t.Fatalf("%s names event %d, want %d", replay.name, named, id)
+		}
+		if topics := apitest.DecodeBody[conversationkit.GitHubUnsubscribeAnswer](t, response).Topics; !slices.Equal(topics, []string{topic}) {
+			t.Errorf("%s answers topics %v, want %v", replay.name, topics, []string{topic})
+		}
+		if left := rig.follows(session); !slices.Equal(left, []string{topic, place.topic}) || rig.attempts() != 1 {
+			t.Fatalf("after %s the listener holds %v after %d removal attempts, want both topics and no attempt past the first", replay.name, left, rig.attempts())
+		}
+	}
+	if stored := rig.Stored(t, place, session); len(stored) != 1 || stored[0].ID != id {
+		t.Fatalf("stored events %+v, want the one request %d", stored, id)
 	}
 }
 
@@ -2915,11 +3055,15 @@ func TestUnsubscribeIssueSessionTakesAsSessionsOwnRemovalAndRefusesAnothers(t *t
 
 type askedDirectory struct {
 	envoy.Directory
-	askers []envoy.Asker
+	askers  []envoy.Asker
+	refused int
 }
 
 func (d *askedDirectory) Unsubscribe(ctx context.Context, sessionID string, topics []string, asker envoy.Asker) ([]string, error) {
 	d.askers = append(d.askers, asker)
+	if len(d.askers) <= d.refused {
+		return nil, envoy.ErrUnavailable
+	}
 	return d.Directory.Unsubscribe(ctx, sessionID, topics, asker)
 }
 

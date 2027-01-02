@@ -268,13 +268,17 @@ func (d *Direct) SessionIncludingStopped(ctx context.Context, sessionID string) 
 	return resolvedSession(read), nil
 }
 
-// CheckKnownSession checks whether Envoy knows a session, including a stopped one.
-func (d *Direct) CheckKnownSession(ctx context.Context, sessionID string) error {
-	_, err := d.readKnownSession(ctx, sessionID)
-	if err == nil || errors.Is(err, ErrNotFound) {
-		return err
+// KnownSessionLastSeen answers when Envoy last registered a session it knows, including a stopped
+// one, or the zero time where the endpoint names none.
+func (d *Direct) KnownSessionLastSeen(ctx context.Context, sessionID string) (time.Time, error) {
+	read, err := d.readKnownSession(ctx, sessionID)
+	switch {
+	case err == nil:
+		return lastSeenTime(read.LastSeen), nil
+	case errors.Is(err, ErrNotFound):
+		return time.Time{}, err
 	}
-	return d.listFailure("the session "+sessionID, err)
+	return time.Time{}, d.listFailure("the session "+sessionID, err)
 }
 
 func (d *Direct) readKnownSession(ctx context.Context, sessionID string) (listenerwire.ResolvedSession, error) {

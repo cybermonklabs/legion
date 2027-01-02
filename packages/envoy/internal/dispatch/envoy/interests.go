@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -59,10 +60,22 @@ func (c *Client) Interest(ctx context.Context, sessionID, subject string) (liste
 	return interest, nil
 }
 
-// CheckKnownSession checks whether the listener knows a session, including a stopped one.
-func (c *Client) CheckKnownSession(ctx context.Context, sessionID string) error {
-	_, err := c.readSessionInfo(ctx, sessionID, includeUnresponsiveAndStopped, listFailure)
-	return err
+// KnownSessionLastSeen answers when the listener last registered a session it knows, including a
+// stopped one: the later of the answer's last_seen and updated_at, or the zero time where the
+// listener names neither.
+func (c *Client) KnownSessionLastSeen(ctx context.Context, sessionID string) (time.Time, error) {
+	info, err := c.readSessionInfo(ctx, sessionID, includeUnresponsiveAndStopped, listFailure)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return lastSeenTime(max(info.LastSeen, info.UpdatedAt)), nil
+}
+
+func lastSeenTime(unixMilli int64) time.Time {
+	if unixMilli <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(unixMilli)
 }
 
 // Unsubscribe removes topics from a session's persisted interests and

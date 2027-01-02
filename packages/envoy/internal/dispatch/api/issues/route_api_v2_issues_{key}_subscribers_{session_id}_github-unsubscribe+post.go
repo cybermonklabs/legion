@@ -31,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"An unsuccessful listener lookup gives 503 ENVOY_UNAVAILABLE or ENVOY_REFILLING. " +
 			"Dispatch appends subscription.remove_requested on the issue for every distinct topic named and answers 202 with those topics and write_recipients. " +
 			"It asks Envoy to remove the topics from the listener's interests. The request stays open until the session's program reports it. " +
-			"A repeat with the same key checks access and asks Envoy about the session again; when both pass, it returns the original request and retries listener removal while the request is open.",
+			"A repeat with the same key checks access and asks Envoy about the session again; when both pass, it returns the original request and, while the request is open, retries listener removal only if Envoy says that the session last registered more than one minute before the request.",
 		Recovery: core.RecoverableWrite[core.GitHubUnsubscribeRecovery]{
 			Write: server.unsubscribeGitHubTopicsV2, Replay: server.recoverGitHubUnsubscribeV2,
 		}.On(s),
