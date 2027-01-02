@@ -1,4 +1,4 @@
--- 20270103010010_link_facts_closed.up.sql: graph_tuples takes no new fact that repeats a link of a text.
+-- 20270102065010_link_facts_closed.up.sql: graph_tuples takes no new fact that repeats a link of a text.
 --
 -- repeats_text_link says which facts those are: the links that a block of a document states, without decided_by, which no
 -- text states, and the links that shaped a question. Nothing adds or changes one from here on. A change of the access

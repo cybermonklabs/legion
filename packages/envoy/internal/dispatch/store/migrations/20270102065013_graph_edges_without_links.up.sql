@@ -1,4 +1,4 @@
--- 20270103010013_graph_edges_without_links.up.sql: graph_edges answers no link of a text any more.
+-- 20270102065013_graph_edges_without_links.up.sql: graph_edges answers no link of a text any more.
 --
 -- text_links holds those links, and every read of them goes there. What is left of graph_edges is what graph_ties
 -- answers, so the view reads graph_ties and follows each later change of it.

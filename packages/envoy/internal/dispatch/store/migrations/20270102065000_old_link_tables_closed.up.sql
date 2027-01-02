@@ -1,4 +1,4 @@
--- 20270103010000_old_link_tables_closed.up.sql: text_links alone holds the links of texts from here on.
+-- 20270102065000_old_link_tables_closed.up.sql: text_links alone holds the links of texts from here on.
 --
 -- Until now each link of a text stood in text_links and in the older places too: the tables refs, block_refs,
 -- comment_block_refs, ask_block_refs and message_block_refs, the passages beside them, and the facts of graph_tuples that

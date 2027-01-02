@@ -1,4 +1,4 @@
--- 20270103010005_message_block_refs_still.up.sql: nothing follows message_block_refs any more.
+-- 20270102065005_message_block_refs_still.up.sql: nothing follows message_block_refs any more.
 --
 -- text_links holds the links of the messages too, and no build that can still run writes or reads this table. Its rows
 -- stay until the tables of the messages go. Those can go in an earlier release, so each name here may be gone already.

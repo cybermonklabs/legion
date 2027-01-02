@@ -1,4 +1,4 @@
--- 20270103010007_reference_excerpt_owed_closed.up.sql: reference_excerpt_owed takes no new value.
+-- 20270102065007_reference_excerpt_owed_closed.up.sql: reference_excerpt_owed takes no new value.
 --
 -- The passage of a link comes from the first block that has it, so no excerpt is owed here any more.
 set local lock_timeout = '500ms';

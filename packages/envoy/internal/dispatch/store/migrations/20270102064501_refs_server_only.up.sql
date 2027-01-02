@@ -1,4 +1,4 @@
--- 20270103000000_refs_server_only.up.sql: no request reads or writes refs any more, since text_links holds the links.
+-- 20270102064501_refs_server_only.up.sql: no request reads or writes refs any more, since text_links holds the links.
 --
 -- The functions that keep this table right run as its owner, and each other login reads it as before.
 set local lock_timeout = '500ms';

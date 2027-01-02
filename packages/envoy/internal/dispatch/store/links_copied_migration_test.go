@@ -1,0 +1,74 @@
+package store
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgerrcode"
+)
+
+const linksCopiedVersion = 20270102064500
+
+func TestTheLinksMoveOnlyAfterTheirCopyHasEnded(t *testing.T) {
+	t.Parallel()
+	const text = `'00000000-0000-4000-8000-000000000001'`
+	for _, row := range []struct {
+		name, holds, ended, refusal string
+	}{
+		{name: "no link and no copy"},
+		{
+			name:    "a comment's link",
+			holds:   `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions')`,
+			ended:   `update table_copies set copied_at = now() where copy = 'text_links'`,
+			refusal: "text_links does not hold every link",
+		},
+		{
+			name: "a link of a document's block",
+			holds: `insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
+				values (` + text + `, 'b1', 'CORE/notes#b1', 'issue', 'CORE-1', 'mentions', 1)`,
+			ended:   `update table_copies set copied_at = now() where copy = 'text_links'`,
+			refusal: "text_links does not hold every link",
+		},
+		{
+			name: "a link of a comment's block",
+			holds: `insert into comment_block_refs (comment_id, block_id, from_node, to_kind, to_id, kind)
+				values (` + text + `, 'b1', 'comment/1#b1', 'issue', 'CORE-1', 'mentions')`,
+			ended:   `update table_copies set copied_at = now() where copy = 'text_links'`,
+			refusal: "text_links does not hold every link",
+		},
+		{
+			name: "a link of a question's part",
+			holds: `insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
+				values (` + text + `, 'question', 'ask/1#question', 'issue', 'CORE-1', 'mentions')`,
+			ended:   `update table_copies set copied_at = now() where copy = 'text_links'`,
+			refusal: "text_links does not hold every link",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			before := migrationBefore(t, linksCopiedVersion)
+			database := openMigratedTestStore(t, before)
+			if row.holds != "" {
+				execFixture(t, ctx, database, "plant "+row.name, `set session_replication_role = replica; `+row.holds+`; reset session_replication_role`)
+			}
+			err := database.Migrate(ctx)
+			if row.refusal == "" {
+				if err != nil {
+					t.Fatalf("migrate: %v", err)
+				}
+				return
+			}
+			if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), row.refusal) {
+				t.Fatalf("migrate answered %v, want SQLSTATE 55000 and %q", err, row.refusal)
+			}
+			if version := schemaVersion(t, database); version != before {
+				t.Fatalf("the refused migration left schema version %d, want %d", version, before)
+			}
+			execFixture(t, ctx, database, "end the copy as the release before does", row.ended)
+			if err := database.Migrate(ctx); err != nil {
+				t.Fatalf("migrate once the copy has ended: %v", err)
+			}
+		})
+	}
+}

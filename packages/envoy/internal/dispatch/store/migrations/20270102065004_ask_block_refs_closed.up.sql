@@ -1,4 +1,4 @@
--- 20270103010004_ask_block_refs_closed.up.sql: ask_block_refs takes no new value.
+-- 20270102065004_ask_block_refs_closed.up.sql: ask_block_refs takes no new value.
 --
 -- Its triggers go with it: nothing counts, queues or copies a link from here any more, since text_links holds it. A change
 -- of the access columns still passes.

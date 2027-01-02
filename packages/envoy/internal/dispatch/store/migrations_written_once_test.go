@@ -117,8 +117,9 @@ var writtenAgain = map[string]string{
 
 // writtenAgainBy names a file that writes many of them again, with the one reason for all.
 var writtenAgainBy = map[string]string{
-	"20270103010000_old_link_tables_closed.up.sql":          "the first forms carry links between text_links and the older tables, which the release before still reads, and the later ones leave those tables out",
-	"20270103010009_link_facts_counted_no_more.up.sql":      "the first form also marks a question for a fact that repeats a link of a text, and the later one leaves that to text_links",
+	"20270102065000_old_link_tables_closed.up.sql":          "the first forms carry links between text_links and the older tables, which the release before still reads, and the later ones leave those tables out",
+	"20270102065013_graph_edges_without_links.up.sql":       "the first forms answer the links of texts from the older tables, which the release before still reads there, and the later one reads graph_ties alone",
+	"20270102065009_link_facts_counted_no_more.up.sql":      "the first form also marks a question for a fact that repeats a link of a text, and the later one leaves that to text_links",
 	"20261229191607_event_delivery_insert_schedule.up.sql":  "both keep the same rows of an event's delivery, and the later one only skips the reads that an insert does not need",
 	"20270101084000_search_records_policies.up.sql":         "the first form hides from an agent a search that it made for its person, and no row keeps what a policy answered",
 	"20261231231143_primary_key_stamp_read.up.sql":          "each stamp gives the keys that its first form gave, and only reads a parent by its id",

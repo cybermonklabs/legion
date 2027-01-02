@@ -1,4 +1,4 @@
--- 20270103010001_refs_closed.up.sql: refs takes no new value.
+-- 20270102065001_refs_closed.up.sql: refs takes no new value.
 --
 -- Its triggers go with it: nothing counts, queues or copies a link from here any more, since text_links holds it. A change
 -- of the access columns still passes.
