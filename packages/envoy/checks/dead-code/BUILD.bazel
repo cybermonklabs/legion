@@ -35,7 +35,7 @@ dead_code_report(
         ":program_srcs",
         "//:go_work",
     ],
-    flags = ["-filter=^github.com/sjawhar/envoy/(cmd/dispatch|internal/dispatch)(/|$)"] +
+    flags = ["-filter=^github.com/sjawhar/envoy/(cmd/dispatch|dispatchops|internal/dispatch)(/|$)"] +
             ["../../" + program for program in _PROGRAMS],
     memory = 7000,
     tool = "@org_golang_x_tools//cmd/deadcode",
@@ -84,6 +84,7 @@ dead_code_report(
         "//:go_work",
         "//dispatch/internal:go_tree",
         "//packages/envoy/cmd/dispatch:go_tree",
+        "//packages/envoy/dispatchops:go_tree",
         "//packages/envoy/internal/dispatch:go_tree",
     ],
     flags = [
@@ -92,6 +93,7 @@ dead_code_report(
         "--config=checks/dead-code/unused.yml",
         "--issues-exit-code=0",
         "./cmd/dispatch/...",
+        "./dispatchops/...",
         "./internal/dispatch/...",
         "../../dispatch/internal/...",
     ],

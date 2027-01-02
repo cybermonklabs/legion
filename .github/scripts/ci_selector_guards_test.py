@@ -646,6 +646,7 @@ class RequiredTest(RequiredFixture):
             ('packages/envoy', module), ('packages/envoy/internal/bus', module), ('packages/envoy/cmd/dispatch-seed', module),
             ('packages/envoy/cmd/dispatch', server), ('packages/envoy/cmd/dispatch/routes', server),
             ('packages/envoy/internal/dispatch', server), ('packages/envoy/internal/dispatch/api', server),
+            ('packages/envoy/dispatchops', server), ('packages/envoy/dispatchops/priorities', server),
             ('packages/envoy/infra', set()), ('packages/envoy/infra/gcp', set()), ('packages/envoy-client', set()),
         ):
             with self.subTest(changed=changed):

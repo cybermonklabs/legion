@@ -759,7 +759,7 @@ def changes_envoy_module(changed):
 def dead_code_targets(changed):
     if not changes_envoy_module(changed):
         return {}
-    server = any(within(name, tree) for name in changed for tree in (ENVOY + '/cmd/dispatch', DISPATCH))
+    server = any(within(name, tree) for name in changed for tree in (ENVOY + '/cmd/dispatch', ENVOY + '/dispatchops', DISPATCH))
     return {DEAD_CODE: RELATED_TESTS[DEAD_CODE] if server else {'deadcode_test'}}
 
 
