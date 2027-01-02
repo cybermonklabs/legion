@@ -2445,19 +2445,20 @@ The listener's [README](https://github.com/cybermonklabs/legion/blob/main/packag
 
 ## Running Envoy on one machine
 
-`packages/envoy/deploy/compose/single-node.compose.yml` runs a NATS server with JetStream of its
-own and the listener in front of it, both on `127.0.0.1` only, and between them a one-shot
-`buckets` service that makes the key-value buckets the listener copies before it starts. The agent
-sessions on that machine register, subscribe, claim roles and send each other messages through
+`packages/envoy/deploy/compose/single-node.compose.yml` runs Envoy's programs on one machine: a NATS
+server with JetStream of its own, the listener, the role service, fan-out, the read service, and a
+Postgres server. They share a network of their own. NATS and the listener alone can be reached from
+the machine, on `127.0.0.1` only. The agent sessions on that machine register, subscribe, claim roles and send each other messages through
 it. Nothing on another machine reaches it, and no GitHub or Slack webhook arrives, so no pull
 request or check events reach the sessions. NATS takes no credential, so every user on the
 machine can read and send messages through it: run it on a machine whose users you trust.
 
-You need Linux with Docker Engine and the Compose plugin (`docker compose version` answers), and a
+You need Linux with Docker Engine and its Compose plugin of version 2.23.1 or later
+(`docker compose version` prints it), and a
 checkout of this repository at a release of Envoy. Take one that the repository's
 [releases](https://github.com/cybermonklabs/legion/releases?q=legion-envoy-v) list: a tag
 `legion-envoy-v…` that is not listed there can lack its image. The NATS and listener images are
-public. The services `init`, `buckets` and `stores` run `envoy-infra` from the checkout, so `up`
+public. The services `init` and `stores` run `envoy-infra` from the checkout, so `up`
 builds their image, on the pinned Go image from `ghcr.io` with the Go modules from
 `proxy.golang.org`. The services listen on `4222` (NATS), `8222` (NATS monitoring) and `9020` (the
 listener). When something else on the machine uses one, move it in `.env` (`NATS_PORT`,
@@ -2522,13 +2523,14 @@ as above.
    curl http://127.0.0.1:9020/healthz
    ```
 
-   The first `up` builds the image of `init`, `buckets` and `stores` from the checkout, which takes
+   The first `up` builds the image of `init` and `stores` from the checkout, which takes
    a minute or so; each later `up` rebuilds it from cached layers in seconds. `up` runs `init`, which
-   makes a login, and starts NATS. Then it runs `buckets` and `stores`, which make the buckets and the
-   stores, and last it starts the listener. `--wait` returns once the three that run once have
-   exited 0 and NATS and the listener pass their health checks, so `/healthz` answers `200`. Its
+   makes the logins and the keys, and starts NATS and Postgres. Then it runs `databases` and `stores`,
+   which make the databases and the stores, and last it starts the listener, the role service, fan-out
+   and the read service. `--wait` returns once the three that run once have exited 0 and every other
+   service passes its health check, so `/healthz` answers `200`. Its
    `status` is `healthy` once the listener receives, and can be `degraded` for a moment before that
-   ([Health and readiness](#health-and-readiness)). NATS and the listener restart with
+   ([Health and readiness](#health-and-readiness)). The services restart with
    Docker unless you stop them. `up` refuses an empty `ENVOY_MACHINE_ID` or `ENVOY_IMAGE_TAG`,
    the tag `latest`, and a tag that was never published; when one of the three fails or a container
    stays unhealthy instead (a port already in use, say), `docker compose -f single-node.compose.yml logs --tail 50` says why.
@@ -2572,35 +2574,8 @@ as above.
    The answer lists each live session with its `session_id`. Start a second session, and the two
    can message each other with `envoy_send`.
 
-The operator provisions these key-value buckets with `envoy-infra buckets create`.
-Replacing a bucket while a listener runs loses the writes the deleted bucket acknowledged.
-The create command makes only absent buckets, so it can run while listeners serve.
-If a required bucket is missing, the listener waits with `/healthz` answering 503 `waiting` and every route answering 503 ([Health and readiness](#health-and-readiness)).
-The listener can serve without `envoy_known_sessions`.
-The `buckets` service creates `envoy_interests`, `envoy_roles`, `envoy_sessions`, and `envoy_known_sessions` for this deployment.
-This listener has no GitHub route and opens no `envoy_ci_state` bucket.
-
-Every `up` runs `buckets` again, an upgrade's included. A bucket that is there at one copy with its
-own configuration is left as it is, and its log (`docker compose -f single-node.compose.yml logs
-buckets`) says `envoy_sessions present at 1 copies with its own configuration: left as it is`. A
-missing bucket, such as one deleted by hand under the running listener, is made while the listener
-runs. On this standalone server the log says
-`created envoy_sessions (1 copies), unless another client created it at the same moment`.
-The server answers two equal creates the same, so the log cannot say which run made the bucket.
-The listener serves its writes again once it reads the bucket back. Either way `up -d --wait`
-goes on. A bucket there at other copies or with another configuration fails `buckets`, changing
-nothing, and `up` fails with
-`service "buckets" didn't complete successfully: exit 1`. Its log names each difference:
-
-```text
-envoy-infra buckets create: refused: a bucket named is there with other copies or another configuration than its own at 1 copies, and is left as it is; nothing is created
-  differs: KV_envoy_sessions: history 2, want 1
-```
-
-`down -v` deletes the buckets with the rest of the volume, and the next `up` makes them again.
-
-Each `up` also makes the stores of Envoy's other programs. First the service `init` makes a login
-for them, once: a later `up` keeps it. Its seed is in the volume `envoy-single-node_stores-seed`,
+Each `up` makes the stores that Envoy's programs need, the listener's buckets among them. First the
+service `init` makes a login for them, once: a later `up` keeps it. Its seed is in the volume `envoy-single-node_stores-seed`,
 which the services `init` and `stores` alone mount. Then `stores` runs `envoy-infra topology apply`
 with that login. It makes each missing store with one copy and at most 1 GiB, and changes nothing of
 a store that is as it should be. When it fails, `up` fails with
@@ -2611,6 +2586,11 @@ An empty store takes almost nothing, and on a new setup all of them together tak
 they are full.
 NATS would give its stores only three quarters of the disk that is free when it starts, and refuse them
 on a small disk. `max_file_store` in `single-node.nats.conf` lifts that, so watch the disk yourself.
+
+Postgres keeps its data in the volume `envoy-single-node_postgres-data` and answers on no port. It
+lets each service open the service's own database alone, and knows the service by its user number.
+
+The read service may take up to 4 GiB of memory.
 
 The messages keep to 1 GiB too. Past it, NATS takes no new message until an old one is past its 72
 hours, and the listener answers a send with `503` and the code `stream_full`. To keep more, set a
@@ -2667,4 +2647,4 @@ and recovers what the stream kept for them.
 | Upgrade to another release | Check that release out and write its number as `ENVOY_IMAGE_TAG` in `.env`, then `docker compose -f single-node.compose.yml run --rm init && docker compose -f single-node.compose.yml up -d --wait && docker compose -f single-node.compose.yml restart nats` |
 | Read the logs | `docker compose -f single-node.compose.yml logs -f` |
 | Stop it, keeping its data | `docker compose -f single-node.compose.yml down` |
-| Stop it and delete its data | `docker compose -f single-node.compose.yml down -v` (the next `up` makes the buckets, the stores and their login again) |
+| Stop it and delete its data | `docker compose -f single-node.compose.yml down -v` (the next `up` makes the stores and their login again) |

@@ -3,7 +3,6 @@
 package singlenode
 
 import (
-	"bytes"
 	"errors"
 	"flag"
 	"fmt"
@@ -11,32 +10,38 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-
-	"github.com/nats-io/nkeys"
+	"strings"
 )
 
-const usageText = `usage: envoy-infra single-node init --user <service>:<number> [--user ...] --passwd <file> --image-tag <tag> --stores-seed <dir> --hub-logins <dir>
-  init makes the login with which the setup makes its hub's stores. Run it before the hub starts, at
-  each start of the setup: a later run keeps that login.
+const usageText = `usage: envoy-infra single-node init --user <service>:<number> [--user ...] --passwd <file> --image-tag <tag> --stores-seed <dir> --login-keys <dir> --hub-logins <dir> [--directory <service>:<dir> ...]
+  init makes the keys of the setup's hub, and the file that tells the hub who gets in. Run it before
+  the hub starts, at each start of the setup: a later run keeps the keys.
   --user is the number that a service of the setup runs under. init makes nothing where --passwd, the
     machine's /etc/passwd, gives one of the numbers to a user of the machine. It sees no user that
     only a directory service knows.
   --image-tag is the release of the setup's listener. init refuses latest.
-  --stores-seed gets stores.seed, the seed of that login, mode 0600 and owned by the number of the
-    service stores. Where the file is there and holds no seed of a user, init ends with an error and
-    changes nothing.
-  --hub-logins gets logins.conf, which the hub's settings file includes. It names two users: the
-    login above by its public key, and the one that every connection with no credential gets. Both
-    may do everything. init writes the file again where its text differs from that.
+  --stores-seed gets stores.seed, the seed of the login with which the setup makes its hub's stores,
+    mode 0600 and owned by the number of the service stores.
+  --login-keys gets login.seed, issuer.seed and xkey.seed, the keys of the program that answers each
+    sign-in at the hub, mode 0600 and owned by the number of the service login, and hub-keys, their
+    public keys in the form of ENVOY_LOGIN_HUB_KEYS.
+    Where one of these four seed files is there and holds no seed of its kind, init ends with an error
+    and changes nothing.
+  --hub-logins gets logins.conf, which the hub's settings file includes. With it the hub asks the
+    service login about each sign-in, but for those of login itself and of stores, and it takes no
+    connection without a credential. init writes the file again where its text differs from that.
+  --directory is a directory that a service keeps its files in. init gives it to the service's
+    number, mode 0755, and changes nothing that it holds.
   Exit codes: 0 done; 1 init refused the machine or the tag, or could not read or write a file; 2
     usage.
 `
 
 const (
 	storesService = "stores"
+	loginService  = "login"
 
-	seedFile   = "stores.seed"
-	loginsFile = "logins.conf"
+	hubKeysFile = "hub-keys"
+	loginsFile  = "logins.conf"
 )
 
 // Command runs `envoy-infra single-node` with args, the words after "single-node", and returns its
@@ -63,7 +68,17 @@ func Command(args []string, stdout, stderr io.Writer) int {
 	passwd := flags.String("passwd", "", "")
 	tag := flags.String("image-tag", "", "")
 	seedDir := flags.String("stores-seed", "", "")
+	keysDir := flags.String("login-keys", "", "")
 	loginsDir := flags.String("hub-logins", "", "")
+	var directories []directory
+	flags.Func("directory", "", func(value string) error {
+		service, path, _ := strings.Cut(value, ":")
+		if service == "" || path == "" {
+			return fmt.Errorf("%q is not <service>:<dir>", value)
+		}
+		directories = append(directories, directory{service, path})
+		return nil
+	})
 	switch err := flags.Parse(args[1:]); {
 	case errors.Is(err, flag.ErrHelp):
 		_, _ = io.WriteString(stderr, usageText)
@@ -72,14 +87,17 @@ func Command(args []string, stdout, stderr io.Writer) int {
 		return usage(err.Error())
 	case flags.NArg() > 0:
 		return usage(fmt.Sprintf("unexpected argument %q", flags.Arg(0)))
-	case *passwd == "" || *tag == "" || *seedDir == "" || *loginsDir == "":
-		return usage("--passwd, --image-tag, --stores-seed and --hub-logins are required")
-	case services[storesService] == 0:
-		return usage("--user names no number for " + storesService)
+	case *passwd == "" || *tag == "" || *seedDir == "" || *keysDir == "" || *loginsDir == "":
+		return usage("--passwd, --image-tag, --stores-seed, --login-keys and --hub-logins are required")
+	}
+	for _, kept := range append([]directory{{storesService, *seedDir}, {loginService, *keysDir}}, directories...) {
+		if services[kept.service] == 0 {
+			return usage("--user names no number for " + kept.service)
+		}
 	}
 	err := errors.Join(fixedRelease(*tag), services.free(*passwd))
 	if err == nil {
-		err = start(services[storesService], *seedDir, *loginsDir, stdout)
+		err = start(services, *seedDir, *keysDir, *loginsDir, directories, stdout)
 	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "envoy-infra single-node init: %v\n", err)
@@ -88,78 +106,51 @@ func Command(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func start(user int, seedDir, loginsDir string, log io.Writer) error {
-	public, err := storesLogin(seedDir, user, log)
+type directory struct{ service, path string }
+
+func start(services users, seedDir, keysDir, loginsDir string, directories []directory, log io.Writer) error {
+	stores, login := services[storesService], services[loginService]
+	storesKey := keyFile{kind: userKey, path: filepath.Join(seedDir, "stores.seed"), user: stores}
+	loginKey := keyFile{kind: userKey, path: filepath.Join(keysDir, "login.seed"), user: login}
+	issuer := keyFile{kind: accountKey, path: filepath.Join(keysDir, "issuer.seed"), user: login}
+	xkey := keyFile{kind: curveKey, path: filepath.Join(keysDir, "xkey.seed"), user: login}
+	files := []*keyFile{&storesKey, &loginKey, &issuer, &xkey}
+	for _, file := range files {
+		if err := file.open(); err != nil {
+			return err
+		}
+	}
+	keys := hubKeys{login: loginKey.public, issuer: issuer.public, xkey: xkey.public, stores: storesKey.public}
+	logins, err := keys.authorization()
 	if err != nil {
 		return err
 	}
-	logins := filepath.Join(loginsDir, loginsFile)
-	content := []byte(hubLogins(public))
-	kept, err := os.ReadFile(logins)
-	if err == nil && bytes.Equal(kept, content) {
-		_, _ = fmt.Fprintf(log, "kept %s\n", logins)
-		return nil
+	for _, kept := range directories {
+		if err := own(kept.path, services[kept.service], 0o755); err != nil {
+			return err
+		}
+	}
+	for _, file := range files {
+		if err := file.save(log); err != nil {
+			return err
+		}
+	}
+	return errors.Join(
+		replace(filepath.Join(keysDir, hubKeysFile), keys.text(), login, 0o600, log),
+		replace(filepath.Join(loginsDir, loginsFile), logins, os.Geteuid(), 0o644, log),
+	)
+}
+
+func replace(path, text string, user int, mode fs.FileMode, log io.Writer) error {
+	kept, err := os.ReadFile(path)
+	if err == nil && string(kept) == text {
+		_, _ = fmt.Fprintf(log, "kept %s\n", path)
+		return own(path, user, mode)
 	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	return write(logins, content, os.Geteuid(), 0o644, log)
-}
-
-func hubLogins(public string) string {
-	return `authorization {
-  users: [
-    { user: anyone }
-    { nkey: ` + public + ` }
-  ]
-}
-no_auth_user: anyone
-`
-}
-
-func storesLogin(dir string, user int, log io.Writer) (string, error) {
-	path := filepath.Join(dir, seedFile)
-	seed, err := os.ReadFile(path)
-	lacking := errors.Is(err, fs.ErrNotExist)
-	if lacking {
-		seed, err = newSeed()
-	}
-	if err != nil {
-		return "", err
-	}
-	public, err := publicKey(seed)
-	if err != nil {
-		return "", fmt.Errorf("%s: %w; for a new login, delete it, run init again and restart the hub", path, err)
-	}
-	if err := own(dir, user, 0o700); err != nil {
-		return "", err
-	}
-	if lacking {
-		return public, write(path, seed, user, 0o600, log)
-	}
-	_, _ = fmt.Fprintf(log, "kept %s\n", path)
-	return public, own(path, user, 0o600)
-}
-
-func newSeed() ([]byte, error) {
-	pair, err := nkeys.CreateUser()
-	if err != nil {
-		return nil, fmt.Errorf("make a key: %w", err)
-	}
-	return pair.Seed()
-}
-
-func publicKey(seed []byte) (string, error) {
-	seed = bytes.TrimSpace(seed)
-	prefix, _, err := nkeys.DecodeSeed(seed)
-	if err != nil || prefix != nkeys.PrefixByteUser {
-		return "", errors.New("holds no seed of a user")
-	}
-	pair, err := nkeys.FromSeed(seed)
-	if err != nil {
-		return "", errors.New("holds no seed of a user")
-	}
-	return pair.PublicKey()
+	return write(path, []byte(text), user, mode, log)
 }
 
 func own(path string, user int, mode fs.FileMode) error {

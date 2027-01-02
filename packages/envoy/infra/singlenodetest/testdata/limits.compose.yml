@@ -5,12 +5,23 @@ services:
   nats:
     cpus: 1
     mem_limit: 512m
-  buckets:
-    cpus: 1
-    mem_limit: 256m
   stores:
     cpus: 1
     mem_limit: 256m
   listener:
     cpus: 2
     mem_limit: 1g
+  role-service:
+    cpus: 1
+    mem_limit: 512m
+  fanout:
+    cpus: 1
+    mem_limit: 512m
+  read-service:
+    cpus: 1
+  postgres:
+    cpus: 1
+    mem_limit: 512m
+  databases:
+    cpus: 1
+    mem_limit: 256m

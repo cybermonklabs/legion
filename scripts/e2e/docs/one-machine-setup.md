@@ -24,7 +24,7 @@ The driver receives as a session does: it subscribes to the subject on which the
 In each case the receiver is away when the message is sent, so the message waits in NATS.
 The first case that fails ends the run.
 
-`testdata/limits.compose.yml` beside the driver limits each container: NATS has 1 CPU and 512 MiB, `init`, `buckets` and `stores` 1 CPU and 256 MiB each, and the listener 2 CPUs and 1 GiB.
+`testdata/limits.compose.yml` beside the driver limits the processors and the memory of each container, so that the run shows what a small machine carries.
 The evidence directory gets the script's transcript, the image build's log, the driver's output (`driver.log`), the containers' logs (`compose.log`) and how each container stood at the end (`containers.json`).
 
 | case | what it holds |
@@ -35,4 +35,4 @@ The evidence directory gets the script's transcript, the image build's log, the 
 | `second-up` | NATS runs on, `init` keeps that login, and the message that waited arrives |
 | `docker-restart` | `systemctl restart docker` alone brings NATS and the listener back, with the settings file, and both the message that waited and a new one arrive |
 
-`move-in-place` starts NATS, `buckets` and the listener anew: each gets other settings from the new Compose file, and `buckets` and the listener run under a number of their own from then on.
+`move-in-place` starts NATS and the listener anew: both move to the setup's own network, and the listener signs in and runs under a number of its own from then on.

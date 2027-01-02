@@ -35,7 +35,7 @@ function singleNodeScript(dir: string, body: string, wait: string, serviceWait =
 rig_docker_wait=${wait} rig_service_wait=${serviceWait} rig_build_wait=600 rig_backend=docker
 work=${shellQuote(path.join(dir, "work"))} evidence=$work/evidence source_root=$work
 pg_container=pg-test rig_postgres_id=cid rig_postgres_creating= listener_container=listener-test
-compose_project=legion-sna-test envoy_compose_file=$work/compose.yml
+compose_project=legion-sna-test
 envoy_compose_started= envoy_compose_answered= dispatch_identity_listener_env=(ENVOY_OIDC_ISSUER=x)
 port_nats= port_listener= verdict_app_id=1 run_word=test nats_host=127.0.0.2
 fail() { printf 'fail: %s\\n' "$*" >>"$LOG"; exit 1; }
@@ -497,9 +497,6 @@ for (const [mode, command, answered, success] of [
   logs) printf 'listener message\\n' ;;
 esac`
     );
-    const compose = path.join(dir, "work/packages/envoy/deploy/compose");
-    mkdirSync(compose, { recursive: true });
-    writeFileSync(path.join(compose, "single-node.compose.yml"), "");
     const ran = run(
       dir,
       singleNodeScript(
@@ -536,7 +533,7 @@ start_envoy${success ? "\nremove_envoy || exit $?" : ""}`,
   });
 }
 
-// The override holds each identity value in a double-quoted YAML scalar that Compose interpolates.
+// The Compose file holds each identity value in a double-quoted YAML scalar that Compose interpolates.
 // The refused setting comes after an accepted one, so a check made while writing would leave that one.
 for (const [character, value] of [
   ["a quote", 'x"y'],
@@ -544,11 +541,8 @@ for (const [character, value] of [
   ["a dollar sign", "x$y"],
   ["a line break", "x\ny"],
 ] as const) {
-  test(`start_envoy refuses an identity setting with ${character} before it writes the override`, () => {
+  test(`start_envoy refuses an identity setting with ${character} before it writes the Compose file`, () => {
     const dir = scene("exit 0");
-    const compose = path.join(dir, "work/packages/envoy/deploy/compose");
-    mkdirSync(compose, { recursive: true });
-    writeFileSync(path.join(compose, "single-node.compose.yml"), "");
     const ran = run(
       dir,
       singleNodeScript(
@@ -564,13 +558,13 @@ start_envoy`,
     expect({
       code: ran.code,
       lines: ran.lines,
-      override: existsSync(path.join(dir, "work/envoy.compose.yml")),
+      written: existsSync(path.join(dir, "work/envoy.compose.yml")),
     }).toEqual({
       code: 1,
       lines: [
         `fail: Dispatch's identity setting ENVOY_OIDC_ISSUER cannot be written into ${path.join(dir, "work")}/envoy.compose.yml`,
       ],
-      override: false,
+      written: false,
     });
   });
 }

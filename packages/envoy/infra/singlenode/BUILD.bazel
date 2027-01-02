@@ -3,13 +3,20 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "singlenode",
     srcs = [
+        "hub.go",
         "init.go",
+        "keys.go",
         "machine.go",
         "users.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/singlenode",
     visibility = ["//visibility:public"],
-    deps = ["@com_github_nats_io_nkeys//:nkeys"],
+    deps = [
+        "//packages/envoy/infra/core",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natslevel",
+        "@com_github_nats_io_nkeys//:nkeys",
+    ],
 )
 
 go_test(
@@ -19,6 +26,7 @@ go_test(
     deps = [
         ":singlenode",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",

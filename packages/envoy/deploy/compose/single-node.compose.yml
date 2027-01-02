@@ -5,8 +5,36 @@ x-envoy-infra: &envoy-infra
     context: ../../../..
     dockerfile: packages/envoy/deploy/compose/buckets.Dockerfile
   pull_policy: build
-  network_mode: host
+  networks: [envoy]
   restart: "no"
+
+x-postgres: &postgres
+  image: mirror.gcr.io/library/postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
+  user: "61104:61104"
+  network_mode: none
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+x-service: &service
+  image: ghcr.io/cybermonklabs/legion/envoy:${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG in .env to the release that you checked out (such as 105.0.0)}
+  networks: [envoy]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  depends_on:
+    stores:
+      condition: service_completed_successfully
+  restart: unless-stopped
+  stop_grace_period: 30s
+
+x-ready: &ready
+  interval: 10s
+  timeout: 3s
+  retries: 3
+  start_period: 60s
+  start_interval: 1s
+
+networks:
+  envoy:
 
 services:
   init:
@@ -15,13 +43,24 @@ services:
     command:
       - single-node
       - init
-      - --user=buckets:61101
       - --user=stores:61102
       - --user=listener:61103
+      - --user=postgres:61104
+      - --user=login:61105
+      - --user=role-service:61106
+      - --user=fanout:61107
+      - --user=read-service:61108
       - --passwd=/run/machine/passwd
       - --image-tag=${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG in .env to the release that you checked out (such as 105.0.0)}
       - --stores-seed=/run/envoy/stores-seed
+      - --login-keys=/run/envoy/login-keys
       - --hub-logins=/run/envoy/hub-logins
+      - --directory=postgres:/run/envoy/postgres-data
+      - --directory=postgres:/run/envoy/postgres-socket
+      - --directory=listener:/run/envoy/listener-token
+      - --directory=role-service:/run/envoy/role-service-token
+      - --directory=fanout:/run/envoy/fanout-token
+      - --directory=read-service:/run/envoy/read-service-token
     volumes:
       - type: bind
         source: /etc/passwd
@@ -30,25 +69,34 @@ services:
         bind:
           create_host_path: false
       - stores-seed:/run/envoy/stores-seed
+      - login-keys:/run/envoy/login-keys
       - hub-logins:/run/envoy/hub-logins
+      - postgres-data:/run/envoy/postgres-data
+      - postgres-socket:/run/envoy/postgres-socket
+      - listener-token:/run/envoy/listener-token
+      - role-service-token:/run/envoy/role-service-token
+      - fanout-token:/run/envoy/fanout-token
+      - read-service-token:/run/envoy/read-service-token
 
   nats:
     image: mirror.gcr.io/library/nats:2.15.4-alpine@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523
-    network_mode: host
+    networks: [envoy]
+    ports:
+      - "127.0.0.1:${NATS_PORT:-4222}:4222"
+      - "127.0.0.1:${NATS_MONITOR_PORT:-8222}:8222"
     depends_on:
       init:
         condition: service_completed_successfully
     command:
       - --config=/etc/nats/single-node.conf
       - --name=envoy-nats
-      - --addr=127.0.0.1
-      - --port=${NATS_PORT:-4222}
-      - --http_port=${NATS_MONITOR_PORT:-8222}
+      - --port=4222
+      - --http_port=8222
       - --jetstream
       - --store_dir=/data
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:${NATS_MONITOR_PORT:-8222}/healthz?js-enabled-only=true"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
       interval: 10s
       timeout: 3s
       retries: 3
@@ -63,33 +111,16 @@ services:
         bind:
           create_host_path: false
 
-  buckets:
-    <<: *envoy-infra
-    user: "61101:61101"
-    depends_on:
-      nats:
-        condition: service_healthy
-    command:
-      - buckets
-      - create
-      - --nats=nats://127.0.0.1:${NATS_PORT:-4222}
-      - --bucket=envoy_interests
-      - --bucket=envoy_roles
-      - --bucket=envoy_sessions
-      - --bucket=envoy_known_sessions
-
   stores:
     <<: *envoy-infra
     user: "61102:61102"
     depends_on:
       nats:
         condition: service_healthy
-      buckets:
-        condition: service_completed_successfully
     command:
       - topology
       - apply
-      - --servers=nats://127.0.0.1:${NATS_PORT:-4222}
+      - --servers=nats://nats:4222
       - --seed-file=/run/envoy/stores-seed/stores.seed
       - --set=one
       - --replicas=1
@@ -101,38 +132,146 @@ services:
       - stores-seed:/run/envoy/stores-seed:ro
 
   listener:
-    image: ghcr.io/cybermonklabs/legion/envoy:${ENVOY_IMAGE_TAG:?set ENVOY_IMAGE_TAG in .env to the release that you checked out (such as 105.0.0)}
+    <<: *service
     user: "61103:61103"
-    network_mode: host
+    ports:
+      - "127.0.0.1:${ENVOY_LISTENER_PORT:-9020}:9020"
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9020/healthz"]
+    environment:
+      PORT: "9020"
+      ENVOY_LISTEN_HOST: 0.0.0.0
+      ENVOY_MACHINE_ID: ${ENVOY_MACHINE_ID:?set ENVOY_MACHINE_ID (this machine's name)}
+      NATS_URLS: nats://nats:4222
+      ENVOY_ALLOW_REMOTE_NATS: "1"
+      NATS_SERVICE_TOKEN_FILE: /run/envoy/token/token
+      ENVOY_AGENT_SECRETS_URL: http://login:8080
+      ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: /run/envoy/token/token
+      ENVOY_PUBLIC_URL: http://127.0.0.1:${ENVOY_LISTENER_PORT:-9020}
+      ENVOY_DISPATCH_PRINCIPAL: ${ENVOY_DISPATCH_PRINCIPAL:-}
+    volumes:
+      - listener-token:/run/envoy/token:ro
+
+  role-service:
+    <<: *service
+    user: "61106:61106"
+    entrypoint: ["envoy-role-service"]
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:9040/readyz"]
+    environment:
+      NATS_URLS: nats://nats:4222
+      ENVOY_ALLOW_REMOTE_NATS: "1"
+      NATS_SERVICE_TOKEN_FILE: /run/envoy/token/token
+    volumes:
+      - role-service-token:/run/envoy/token:ro
+
+  fanout:
+    <<: *service
+    user: "61107:61107"
+    entrypoint: ["envoy-fanout"]
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/readyz"]
+    environment:
+      NATS_URLS: nats://nats:4222
+      ENVOY_FANOUT_NATS_TOKEN_FILE: /run/envoy/token/token
+      ENVOY_FANOUT_INSTRUCTIONS_FROM: "2027-01-01T00:00:00Z"
+    volumes:
+      - fanout-token:/run/envoy/token:ro
+
+  read-service:
+    <<: *service
+    user: "61108:61108"
+    entrypoint: ["envoy-catchup"]
+    mem_limit: 4g
+    healthcheck:
+      <<: *ready
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/readyz"]
+    environment:
+      ENVOY_CATCHUP_NATS_URLS: nats://nats:4222
+      ENVOY_CATCHUP_NATS_TOKEN_FILE: /run/envoy/token/token
+      ENVOY_CATCHUP_OLD_MAIL_GIB: "2"
+      GOMEMLIMIT: 3GiB
+    volumes:
+      - read-service-token:/run/envoy/token:ro
+
+  postgres:
+    <<: *postgres
     depends_on:
-      nats:
-        condition: service_healthy
-      buckets:
+      init:
         condition: service_completed_successfully
-      stores:
-        condition: service_completed_successfully
+    entrypoint: ["sh", "/etc/envoy/start.sh"]
     restart: unless-stopped
     stop_grace_period: 30s
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://127.0.0.1:${ENVOY_LISTENER_PORT:-9020}/healthz"]
+      test: ["CMD", "pg_isready", "-q"]
       interval: 10s
       timeout: 3s
       retries: 3
-      start_period: 5s
-    environment:
-      PORT: ${ENVOY_LISTENER_PORT:-9020}
-      ENVOY_LISTEN_HOST: 127.0.0.1
-      ENVOY_MACHINE_ID: ${ENVOY_MACHINE_ID:?set ENVOY_MACHINE_ID (this machine's name)}
-      NATS_URLS: nats://127.0.0.1:${NATS_PORT:-4222}
-      ENVOY_API_TOKEN: ${ENVOY_API_TOKEN:-}
-      ENVOY_OIDC_ISSUER: ${ENVOY_OIDC_ISSUER:-}
-      ENVOY_OIDC_AUDIENCE: ${ENVOY_OIDC_AUDIENCE:-}
-      ENVOY_OIDC_ACCOUNTS: ${ENVOY_OIDC_ACCOUNTS:-}
-      ENVOY_OIDC_GOOGLE_AUDIENCE: ${ENVOY_OIDC_GOOGLE_AUDIENCE:-}
-      ENVOY_OIDC_GOOGLE_ACCOUNTS: ${ENVOY_OIDC_GOOGLE_ACCOUNTS:-}
-      ENVOY_DISPATCH_PRINCIPAL: ${ENVOY_DISPATCH_PRINCIPAL:-}
+      start_period: 60s
+      start_interval: 1s
+    configs:
+      - source: postgres-start
+        target: /etc/envoy/start.sh
+      - source: postgres-users
+        target: /etc/passwd
+      - source: postgres-access
+        target: /etc/envoy/pg_hba.conf
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - postgres-socket:/var/run/postgresql
+
+  databases:
+    <<: *postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ["psql", "--no-psqlrc", "--quiet", "--username=postgres", "--set=ON_ERROR_STOP=1", "--file=/etc/envoy/databases.sql"]
+    restart: "no"
+    configs:
+      - source: postgres-databases
+        target: /etc/envoy/databases.sql
+    volumes:
+      - postgres-socket:/var/run/postgresql
 
 volumes:
   nats-data:
   hub-logins:
   stores-seed:
+  login-keys:
+  postgres-data:
+  postgres-socket:
+  listener-token:
+  role-service-token:
+  fanout-token:
+  read-service-token:
+
+configs:
+  postgres-start:
+    content: |
+      set -eu
+      data=/var/lib/postgresql/data
+      if [ ! -d "$$data" ]; then
+        rm -rf "$$data.new"
+        initdb --username=postgres --auth=peer --encoding=UTF8 --locale-provider=builtin --locale=C.UTF-8 "$$data.new"
+        mv "$$data.new" "$$data"
+        sync
+      fi
+      exec postgres -D "$$data" -c listen_addresses= -c hba_file=/etc/envoy/pg_hba.conf
+  postgres-users:
+    content: |
+      root:x:0:0:root:/root:/bin/sh
+      postgres:x:61104:61104:postgres:/var/lib/postgresql:/bin/sh
+      login:x:61105:61105:login:/:/bin/false
+  postgres-access:
+    content: |
+      local  all       postgres  peer
+      local  sameuser  all       peer
+  postgres-databases:
+    content: |
+      SELECT format('CREATE ROLE %I LOGIN', name) FROM (VALUES ('login')) AS programs (name)
+      WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = name) \gexec
+      SELECT format('CREATE DATABASE %I OWNER %I', name, name) FROM (VALUES ('login')) AS programs (name)
+      WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = name) \gexec

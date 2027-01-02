@@ -1,0 +1,11 @@
+services:
+  login:
+    environment:
+      BROKER_NATS_SERVICES: >-
+        listener/one-machine/*=system:serviceaccount:envoy:listener
+        role-service/-/*=system:serviceaccount:envoy:role-service
+        role-storage/-/*=system:serviceaccount:envoy:role-service
+        fanout/-/*=system:serviceaccount:envoy:fanout
+        fanout-answer/-/*=system:serviceaccount:envoy:fanout
+        catchup-store/-/*=system:serviceaccount:envoy:read-service
+        catchup-answer/-/*=system:serviceaccount:envoy:read-service

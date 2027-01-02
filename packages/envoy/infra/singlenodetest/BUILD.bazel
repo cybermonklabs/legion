@@ -8,18 +8,38 @@ go_test(
     size = "small",
     srcs = [
         "hub_test.go",
+        "services_test.go",
         "setup_test.go",
+        "signin_test.go",
     ],
     data = [
         "testdata/earlier.compose.yml",  # keep
+        "testdata/sign-in.compose.yml",  # keep
         "//packages/envoy:deploy_compose",  # keep
     ],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/infra/singlenode",
+        "//packages/envoy/infra/topology",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/catchup",
+        "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/boot",
+        "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/fanout/service",
+        "//packages/envoy/internal/id",
         "//packages/envoy/internal/listenertest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/roles",
+        "//packages/envoy/internal/roleservice/server",
+        "//packages/envoy/internal/rolestore/rolestoretest",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnats/calloutinventory",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/testnatscallout",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
