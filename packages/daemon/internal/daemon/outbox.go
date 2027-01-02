@@ -2567,7 +2567,8 @@ func recordRefused(err error) bool {
 	case http.StatusForbidden:
 		return refusal.Code == steprecord.CodeWriter
 	case http.StatusConflict:
-		return refusal.Code == steprecord.CodeOtherIssue || refusal.Code == steprecord.CodePlanOtherIssue
+		return refusal.Code == steprecord.CodeOtherIssue || refusal.Code == steprecord.CodePlanOtherIssue ||
+			refusal.Code == dispatch.DocumentSchema
 	}
 	return false
 }

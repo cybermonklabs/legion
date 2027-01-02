@@ -433,7 +433,7 @@ var documentedCalls = map[string]documentedCall{
 			return c.PutPlan(ctx, callIssue, callUUID, sampled[report.PlanWrite](d, "PlanRecordInput"))
 		},
 		dropsAnswer: true,
-		refusals:    []string{dispatch.IssueNotFound, steprecord.CodeWriter, steprecord.CodePlanOtherIssue},
+		refusals:    []string{dispatch.IssueNotFound, steprecord.CodeWriter, steprecord.CodePlanOtherIssue, dispatch.DocumentSchema},
 	},
 	"PutAttestation": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {

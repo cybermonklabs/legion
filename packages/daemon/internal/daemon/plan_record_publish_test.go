@@ -149,6 +149,7 @@ func TestAPlanRecordThatDispatchRefusesEndsWithAWarning(t *testing.T) {
 		{name: "400 INVALID_JSON", err: &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_JSON", Message: "invalid JSON body: unexpected EOF"}},
 		{name: "403 " + steprecord.CodeWriter, err: &dispatch.Error{Status: http.StatusForbidden, Code: steprecord.CodeWriter, Message: "only the session legion-daemon:LEGION writes a plan of LEGION-1"}},
 		{name: "409 " + steprecord.CodePlanOtherIssue, err: &dispatch.Error{Status: http.StatusConflict, Code: steprecord.CodePlanOtherIssue, Message: "the plan belongs to LEGION-9"}},
+		{name: "409 " + dispatch.DocumentSchema, err: &dispatch.Error{Status: http.StatusConflict, Code: dispatch.DocumentSchema, Message: "the stored document is outside Dispatch's schema"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newStepRecordRigOf(t, planRecordOf(), answersInTurn(tc.err))
@@ -161,5 +162,22 @@ func TestAPlanRecordThatDispatchRefusesEndsWithAWarning(t *testing.T) {
 			}
 			rig.endedWithOneWarning(planRefusedLine, "plan", planRecordID, tc.err)
 		})
+	}
+}
+
+func TestAPlanRecordIsSentAgainWhileItsDocumentHoldsNewerContent(t *testing.T) {
+	t.Parallel()
+	newer := &dispatch.Error{Status: http.StatusConflict, Code: dispatch.DocumentNewerContent, Message: "the document holds content of a newer build"}
+	rig := newStepRecordRigOf(t, planRecordOf(), answersInTurn(newer))
+	rig.run()
+	if left := rig.left(); left != 1 {
+		t.Fatalf("rows left after Dispatch answered %s = %d, want the plan kept for its next run", newer.Code, left)
+	}
+	rig.run()
+	if left := rig.left(); left != 0 {
+		t.Fatalf("rows left after Dispatch took the plan = %d, want none", left)
+	}
+	if plans := rig.client.receivedPlans(); len(plans) != 2 {
+		t.Fatalf("PUTs of the plan = %d, want the one refused and the one stored", len(plans))
 	}
 }
