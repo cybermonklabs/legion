@@ -88,6 +88,7 @@ Each concern goes through one module (paths under `web/src/`):
   The followers of an issue or of a document are read in `session_id` order and then sorted newest heartbeat first, because in the server's default order each heartbeat moves a session, so a reading of several pages would seldom count.
 
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
+  Every kind of write is loaded before the kept writes resume, because the resume forgets a kept write whose kind it does not know: `app.tsx` imports `writes.generated.ts`, which `bun run contributions` renders from each `defineWriteKind` and `watchWriteStores` call of a feature.
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
   `KEY_REUSED` says that the key is another request's, for example of the same write at an address before it moved, so after it the write may have been saved too; `writeUnderKey` keeps that with the write.
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
@@ -363,6 +364,11 @@ Each concern goes through one module (paths under `web/src/`):
 - Give each screen one primary element and place the surrounding controls after it.
   Use `text-xl`, `text-sm` and `text-xs` (20, 14 and 12 px) for type, and space elements in 4px steps.
   Use colour to indicate state.
+
+- A mark that only its colour draws, such as a bar, a line or a dot, also names a system colour for forced colours, in its class list in `web/src/theme/classes.ts`.
+  Use `CanvasText` for an ordinary mark, `Highlight` for one that must stand out, such as a late bar, and `LinkText` for a link.
+  Forced colours replace every colour that is not a system colour, so without one the mark vanishes or looks like the others.
+  `e2e/timeline.e2e.ts` checks the timeline's marks under forced colours.
 
 - Explain how to use the app on a help page, with those explanations kept out of text below controls, placeholders and tooltips.
   When an icon or a control's position communicates its purpose, omit visible text and keep an accessible name (`aria-label`).

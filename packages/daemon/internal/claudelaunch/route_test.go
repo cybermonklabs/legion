@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -512,6 +513,36 @@ func TestTheLaunchersRouteReportsTheIssueOnTheHeldRoutesAlone(t *testing.T) {
 				t.Errorf("the launcher gives Claude Code ANTHROPIC_CUSTOM_HEADERS %q, want %q", values, want)
 			}
 		})
+	}
+}
+
+// If this regresses, a side question to Claude Code goes to the model without the deployment's route.
+func TestTheQuietFileOfTheLaunchersRouteHasTheSameSettingsWithoutHooks(t *testing.T) {
+	t.Parallel()
+	keyCommand := filepath.Join(t.TempDir(), "model-key")
+	writeText(t, keyCommand, "printf '%s\\n' synthetic-key\n")
+	env := []string{"HOME=/home/legion", "PATH=/usr/bin:/bin", runtime.ClaudeModelKeyCommandFileVariable + "=" + keyCommand}
+	settings, _, err := PrepareModelRouteOfRole(testwait.Context(t), env, realTempDir(t), runOfRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(path string) (values map[string]any) {
+		content, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(content, &values); err != nil {
+			t.Fatal(err)
+		}
+		return values
+	}
+	want, got := read(settings.File), read(settings.QuietFile)
+	if want["apiKeyHelper"] == "" || want["disableAllHooks"] != nil {
+		t.Fatalf("the settings of the conversation are %v, want a command for the key, and its hooks", want)
+	}
+	want["disableAllHooks"] = true
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the settings of a copy are %v, want %v", got, want)
 	}
 }
 

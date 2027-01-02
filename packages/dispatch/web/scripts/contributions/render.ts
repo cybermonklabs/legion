@@ -128,7 +128,21 @@ function listFiles(packageDir: string, root: string, keep: (name: string) => boo
   return files;
 }
 
-function candidateFiles(packageDir: string, kind: ContributionKind): string[] {
+function once<T>(make: (key: string) => T): (key: string) => T {
+  const made = new Map<string, T>();
+  return (key) => {
+    const known = made.get(key);
+    if (known !== undefined) return known;
+    const value = make(key);
+    made.set(key, value);
+    return value;
+  };
+}
+
+function candidateFiles(
+  kind: ContributionKind,
+  filesUnder: (root: string) => readonly string[]
+): string[] {
   const find = kind.find;
   if (find === undefined) return [];
   const keep =
@@ -138,7 +152,7 @@ function candidateFiles(packageDir: string, kind: ContributionKind): string[] {
           /\.tsx?$/.test(name) && !name.endsWith(".d.ts") && !name.endsWith(GENERATED_SUFFIX);
   const files = new Set<string>();
   for (const root of find.roots)
-    for (const file of listFiles(packageDir, root, keep)) files.add(file);
+    for (const file of filesUnder(root)) if (keep(file)) files.add(file);
   return [...files].sort();
 }
 
@@ -211,11 +225,12 @@ export async function collectContributions(
   const ts = await loadTypeScript();
   const errors: string[] = [];
   const found: { kind: ContributionKind; contributions: Contribution[] }[] = [];
+  const filesUnder = once((root) => listFiles(packageDir, root, () => true));
+  const textOf = once((file) => readFileSync(resolve(packageDir, file), "utf8"));
   for (const kind of kinds) {
     const contributions: Contribution[] = [];
-    for (const file of candidateFiles(packageDir, kind)) {
-      const text = readFileSync(resolve(packageDir, file), "utf8");
-      contributions.push(...readContributions(ts, kind, file, text, errors));
+    for (const file of candidateFiles(kind, filesUnder)) {
+      contributions.push(...readContributions(ts, kind, file, textOf(file), errors));
     }
     checkUnique(kind, contributions, errors);
     const sorted = errors.length === 0 ? sortContributions(kind, contributions) : contributions;

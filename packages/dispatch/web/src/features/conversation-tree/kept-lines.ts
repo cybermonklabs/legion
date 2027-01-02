@@ -48,10 +48,45 @@ export function madeRowOf(login: string, issueKey: string, key: string): StoredN
   }
 }
 
-export function dropMadeRows(login: string): void {
+const ANSWERED_ENDING = ":answered";
+
+export interface AnsweredWords {
+  readonly revision: string;
+  readonly text: string;
+  readonly negative?: string;
+}
+
+type AnsweredRow = readonly [row: string, words: AnsweredWords];
+
+export function answeredEntry(login: string, issueKey: string): string {
+  return `${keptLinesEntry(login, issueKey)}${ANSWERED_ENDING}`;
+}
+
+export function answeredIn(raw: string | null): ReadonlyMap<string, AnsweredWords> {
+  try {
+    const held: unknown = JSON.parse(raw ?? "[]");
+    return new Map(Array.isArray(held) ? (held as readonly AnsweredRow[]) : []);
+  } catch {
+    return new Map();
+  }
+}
+
+export function keepAnswered(login: string, issueKey: string, row: string, words: AnsweredWords) {
+  try {
+    const entry = answeredEntry(login, issueKey);
+    const others = [...answeredIn(window.localStorage.getItem(entry))].filter(
+      ([each]) => each !== row
+    );
+    window.localStorage.setItem(entry, JSON.stringify([...others, [row, words]].slice(-MADE_KEPT)));
+  } catch {
+    return;
+  }
+}
+
+export function dropRowRecords(login: string): void {
   const storage = window.localStorage;
   for (const entry of entryNames(storage, prefixOf(login))) {
-    if (entry.endsWith(MADE_ENDING)) removeEntry(storage, entry);
+    if (entry.endsWith(MADE_ENDING) || entry.endsWith(ANSWERED_ENDING)) removeEntry(storage, entry);
   }
 }
 
