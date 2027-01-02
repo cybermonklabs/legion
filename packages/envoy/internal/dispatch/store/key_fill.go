@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -420,16 +419,6 @@ func keyFillSteps() []string {
 		steps[index] = fill.table
 		if fill.progress != "" {
 			steps[index] = fill.progress
-		}
-	}
-	return steps
-}
-
-func keyFillStepsOver(tables []string) []string {
-	var steps []string
-	for _, fill := range rowSecurityKeyFills() {
-		if slices.Contains(tables, fill.table) {
-			steps = append(steps, cmp.Or(fill.progress, fill.table))
 		}
 	}
 	return steps

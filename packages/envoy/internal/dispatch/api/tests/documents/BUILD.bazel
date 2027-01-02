@@ -97,7 +97,6 @@ go_test(
         "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/store",
-        "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/sqlstate/sqlstatetest",
         "//packages/envoy/internal/dispatch/store/storetest",

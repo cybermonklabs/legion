@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -31,25 +30,18 @@ func TestARoundThatCannotReadTheReportWritesOneErrorAndNoCounts(t *testing.T) {
 			t.Cleanup(ShortenCoverageBoundForTest(50 * time.Millisecond))
 			hold, err := database.Pool.Begin(t.Context())
 			if err != nil {
-				t.Fatalf("begin the transaction that holds search_coverage_deltas: %v", err)
+				t.Fatalf("begin the transaction that holds search_upkeep_marks: %v", err)
 			}
 			t.Cleanup(func() { _ = hold.Rollback(context.Background()) })
-			mustExec(t, hold, `lock table search_coverage_deltas in access exclusive mode`)
+			mustExec(t, hold, `lock table search_upkeep_marks in access exclusive mode`)
 			return database
 		}},
 		{name: "its counts are behind", says: `"cause":` + strconv.Quote(ErrCoverageFoldBehind.Error()), broken: func(t *testing.T, database *store.Store) *store.Store {
-			topUpDeltas(t, database, coverageDeltaBound+1)
-			return database
-		}},
-		{name: "no recount has ended, and a fold wrote the row of a counted kind", says: `"cause":"no recount of the counts has ended yet"`, broken: func(t *testing.T, database *store.Store) *store.Store {
-			mustExec(t, database.Pool, `truncate search_coverage_counts, search_coverage_deltas`)
-			seedComponentsArchitecture(t, database.Pool, "QUILLHID", 905)
-			insertComponent(t, database.Pool, "QUILLHID", "vault", 905)
-			foldCounts(t, database)
+			topUpMarks(t, database, waitingMarksBound+1)
 			return database
 		}},
 		{name: "the search upkeep has not filled its counts", says: `"cause":` + strconv.Quote(ErrCoverageNotFilled.Error()), broken: func(t *testing.T, database *store.Store) *store.Store {
-			mustExec(t, database.Pool, kepttriggers.DropSQL)
+			clearActivation(t, database)
 			return database
 		}},
 		{name: "its database refuses the connection", says: `"cause":"no connection to the database"`, broken: func(t *testing.T, database *store.Store) *store.Store {
@@ -72,14 +64,14 @@ func TestARoundThatCannotReadTheReportWritesOneErrorAndNoCounts(t *testing.T) {
 			return stalled
 		}},
 		{name: "its database refuses the read in words that quote a key", says: `"cause":"the database refused the read","sqlstate":"` + pgerrcode.InvalidTextRepresentation + `"`, broken: func(t *testing.T, database *store.Store) *store.Store {
-			mustExec(t, database.Pool, `alter table search_coverage_deltas rename to kept_search_coverage_deltas`)
+			mustExec(t, database.Pool, `alter table search_upkeep_counts rename to kept_search_upkeep_counts`)
 			mustExec(t, database.Pool, `
-				create function refused_search_coverage_deltas() returns setof kept_search_coverage_deltas language plpgsql as $$
+				create function refused_search_upkeep_counts() returns setof kept_search_upkeep_counts language plpgsql as $$
 				begin
 					raise exception 'invalid input syntax for type uuid: "QUILLHID-1"' using errcode = 'invalid_text_representation',
 						detail = 'The row of QUILLDETAIL-1 holds it.', hint = 'Look at QUILLHINT-1.';
 				end $$`)
-			mustExec(t, database.Pool, `create view search_coverage_deltas as select * from refused_search_coverage_deltas()`)
+			mustExec(t, database.Pool, `create view search_upkeep_counts as select * from refused_search_upkeep_counts()`)
 			return database
 		}},
 		{name: "it fails for a reason without a name", says: `"cause":"other","types":["*fmt.wrapError",`, broken: func(t *testing.T, database *store.Store) *store.Store {
@@ -91,7 +83,6 @@ func TestARoundThatCannotReadTheReportWritesOneErrorAndNoCounts(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			database := storetest.Open(t)
 			seedIssue(t, database, "QUILLHID", "QUILLHID-1", "Marrowglass")
-			keepReleasedRecount(t, database)
 			broken := row.broken(t, database)
 			ticks := clocktest.New(reportStart)
 			worker := startReport(t, ticks, database, broken)

@@ -149,11 +149,13 @@ func TestCoverAddsNoRowForAnItemWithNothingToEmbed(t *testing.T) {
 
 	cover(t, deps)
 	var waiting []string
-	if err := database.Pool.QueryRow(t.Context(), `select array_agg(kind||'/'||id order by kind,id) from embedding_queue`).Scan(&waiting); err != nil {
+	var stored int
+	if err := database.Pool.QueryRow(t.Context(), `select (select array_agg(kind||'/'||id order by kind,id) from embedding_queue),
+		(select count(*) from embeddings)`).Scan(&waiting, &stored); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(waiting, []string{"issue/BLNO-1"}) || len(snapshotRows(t, database)) != 0 {
-		t.Errorf("queue after the pass = %v; want the real issue alone and no vector row yet", waiting)
+	if !slices.Equal(waiting, []string{"issue/BLNO-1"}) || stored != 0 {
+		t.Errorf("after the pass the queue holds %v beside %d rows of embeddings; want the real issue alone and no row", waiting, stored)
 	}
 	drain(t, deps)
 	requireNoBlankText(t, embedder.calls)
@@ -254,7 +256,7 @@ func TestSettlingDoesNotStoreTheOldHashAfterAWrite(t *testing.T) {
 	ctx := context.Background()
 	seedIssue(t, database, "RACE", "RACE-1", "")
 	embedder := &fakeEmbedder{}
-	deps, _ := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: embedder}))
+	deps, _ := takeTestQueue(t, withMarksApplied(t, Deps{Store: database, Embedder: embedder}))
 
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -298,8 +300,8 @@ func TestCoverSettlesADeadRowWithNothingToEmbed(t *testing.T) {
 	seedIssue(t, database, "DBLK", "DBLK-1", "")
 	seedIssue(t, database, "DBLK", "DBLK-2", whitespaceOnly)
 	seedIssue(t, database, "DBLK", "DBLK-3", "A real title")
-	mustExec(t, database.Pool, `update embeddings set dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = $1 where id = 'DBLK-1'`, configuredIdentity)
-	mustExec(t, database.Pool, `update embeddings set dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = null where id = 'DBLK-2'`)
+	queueRow(t, database.Pool, issueKind, "DBLK-1", refusedByTheModel, configuredIdentity)
+	queueRow(t, database.Pool, issueKind, "DBLK-2", `dead = true, confirmed_failures = 10, attempt_count = 12, dead_model = null`)
 	embedder := newPlaceEmbedder(configuredIdentity)
 	deps := Deps{Store: database, Embedder: embedder}
 

@@ -31,7 +31,6 @@ document-room|exclusive|transaction|room=00000000-0000-4000-8000-000000000001|ad
 document-room|exclusive|session|room=00000000-0000-4000-8000-000000000001|advisory|4294967295|3631464925|1|ExclusiveLock
 document-room|tried|session|room=00000000-0000-4000-8000-000000000001|advisory|4294967295|3631464925|1|ExclusiveLock
 duty-lease|tried|session|lease=ci-reconcile|advisory|1280266064|4247497209|2|ExclusiveLock
-search-coverage-counts|exclusive|transaction||advisory|4294967295|4229039365|1|ExclusiveLock
 files-backfill|tried|session||advisory|1279608649|1330525490|1|ExclusiveLock
 priority-rank|exclusive|transaction||advisory|0|1442167603|1|ExclusiveLock
 process-registry|exclusive|transaction||advisory|1146114639|1129465159|1|ExclusiveLock
@@ -206,7 +205,6 @@ repository-default-branch|tried shared|transaction|repo=example/acme|advisory|58
 # captured at 77b6bcfc3ada (standalone SQL capture on an isolated database)
 command-bar-item|exclusive|transaction|item=30000000-0000-4000-8000-000000000001|advisory|3560464359|1275709232|1|ExclusiveLock
 # captured at a5f526c0 (internal/dispatch/store/migrations/20261229080224_retained_search_maintenance.up.sql:7; standalone SQL capture on an isolated database)
-search-coverage-issue|exclusive|transaction|issue=ACME-1|advisory|2868926685|540868615|2|ExclusiveLock
 # captured at dfad8d55 (internal/dispatch/store/turn.go:614-617,909-913; internal/dispatch/api/access/project_proven_sessions.go:16-17)
 proven-sessions|tried|transaction|project=ACME|advisory|2159664430|3154950384|2|ExclusiveLock
 # captured at 072ce90e (internal/dispatch/githubsend/allowances.go:86-90)

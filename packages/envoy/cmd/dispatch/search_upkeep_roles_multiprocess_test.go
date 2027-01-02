@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
@@ -18,7 +17,6 @@ import (
 func TestAWorkerDoesTheSearchUpkeepOfAnAPIProcess(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	database := storetest.WithCoverageClock(t, storetest.Open(t))
-	upkeepExec(t, database, kepttriggers.DropSQL)
 	settings := startAzureEmbeddingsFake(t).settings("embed-x")
 	_, natsURL := multiprocessNATS(t)
 	start := func(role string) *dispatchProcess {
@@ -36,8 +34,7 @@ func TestAWorkerDoesTheSearchUpkeepOfAnAPIProcess(t *testing.T) {
 		return p
 	}
 	api, worker := start("api"), start("worker")
-	upkeepWaitFor(t, database, "the worker to activate the search upkeep beside a process of the api role",
-		`select activated_at is not null from search_upkeep_state where id`)
+	worker.awaitLoggedLine(t, logLine("dispatch upkeep: took the hold"))
 	signalled := time.Now()
 	if err := worker.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("send SIGTERM to the worker: %v", err)
@@ -52,12 +49,12 @@ func TestAWorkerDoesTheSearchUpkeepOfAnAPIProcess(t *testing.T) {
 	if !upkeepSQLBool(t, database, `select `+marks+` > 0`, upkeep.OwnSources) {
 		t.Error("no mark of the API process's writes waits for a worker")
 	}
-	assertUpkeepRoutes(t, database, upkeepCoverageSource(t), api)
+	assertUpkeepRoutes(t, database, api)
 
 	worker = start("worker")
 	waitForBlockIndex(t, database, "the new worker to index the comment and embed it with the issue", `select `+vectors+` = 2`, key, "comment/"+comment)
 	upkeepWaitFor(t, database, "the new worker to apply every mark", `select `+marks+` = 0`, upkeep.OwnSources)
-	assertUpkeepRoutes(t, database, upkeepCoverageSource(t), api)
+	assertUpkeepRoutes(t, database, api)
 	api.awaitLinesQueuedSoFar(t)
 	for _, line := range []lineWant{embeddingQueueLaunchLine, queueHoldLine} {
 		worker.awaitLoggedLine(t, line)

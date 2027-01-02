@@ -207,8 +207,6 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 			return TryDutyLeaseForTransaction(in["lease"])
 		}
 		return LockDutyLease(in["lease"])
-	case &SearchCoverageCounts:
-		return LockSearchCoverageCounts().Embed(`set local statement_timeout = '5s'; ` + searchCoverageCountsSQL)
 	case &FilesBackfill:
 		return LockFilesBackfill()
 	case &PriorityRank:
@@ -562,10 +560,6 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		must(t, err)
 	case row == &CommandBarItem:
 		_, err = q.Exec(ctx, `select public.going_copies_lock('a guard', $1::uuid)`, want.input["item"])
-		must(t, err)
-	case row == &SearchCoverageIssue:
-		sql := triggerFunctionTake(t, pool, "search_coverage_issue_refresh", `perform (pg_catalog\.pg_advisory_xact_lock\(.*\));`, "p_key")
-		_, err = q.Exec(ctx, sql, want.input["issue"])
 		must(t, err)
 	default:
 		if row == &LegionFenceGate && statement.Mode == Shared {

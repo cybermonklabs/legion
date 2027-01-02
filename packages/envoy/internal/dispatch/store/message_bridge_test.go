@@ -130,7 +130,7 @@ func TestAMessageOfTheReleaseBeforeIsACommentAtOnce(t *testing.T) {
 func TestACarriedAnswerWithNoDeliveryKeepsItsTarget(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	b := &messageBridge{T: t, database: store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)}
+	b := &messageBridge{T: t, database: openMovedPostsBase(t)}
 	b.exec(`insert into projects (key, name, default_assignee) values ('BRIDGE', 'The bridge', 'alice')`)
 	b.exec(`insert into issues (key, project_key, number, title, created_by, rank)
 		values ('BRIDGE-1', 'BRIDGE', 1, 'The bridge', '{"kind":"user","id":"alice"}', 'U0001')`)
@@ -585,7 +585,7 @@ func TestAReplyFarDownAChainStaysInItsConversation(t *testing.T) {
 func TestTheBridgeRefusesAMessageWithNeitherAnIssueNorASession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	b := &messageBridge{T: t, database: store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)}
+	b := &messageBridge{T: t, database: openMovedPostsBase(t)}
 	b.exec(`insert into projects (key, name, default_assignee) values ('BRIDGE', 'The bridge', 'alice')`)
 	b.exec(`insert into issues (key, project_key, number, title, created_by, rank)
 		values ('BRIDGE-1', 'BRIDGE', 1, 'The bridge', '{"kind":"user","id":"alice"}', 'U0001')`)
@@ -638,7 +638,10 @@ func TestTheBridgeRefusesAMessageWithNeitherAnIssueNorASession(t *testing.T) {
 func TestTheBridgeLetsGoOfAMessageWhileAnotherOfItsTablesIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	b := &messageBridge{T: t, database: store.OpenMigratedTestStoreForTest(t, 20261230200103)}
+	b := &messageBridge{T: t, database: openMovedPostsBase(t)}
+	if err := b.database.MigrateThrough(ctx, 20261230200103); err != nil {
+		t.Fatalf("apply the migrations before the bridge's: %v", err)
+	}
 	b.exec(`insert into projects (key, name, default_assignee) values ('BRIDGE', 'The bridge', 'alice')`)
 	b.exec(`insert into issues (key, project_key, number, title, created_by, rank)
 		values ('BRIDGE-1', 'BRIDGE', 1, 'The bridge', '{"kind":"user","id":"alice"}', 'U0001')`)

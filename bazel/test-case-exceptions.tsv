@@ -17973,7 +17973,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestABedrockCallPastTheBoundEndsWithTheDeadline"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestABedrockGroupAtItsByteBudgetIsSplitNotCutOff"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestACoveragePassWhoseReportRunsPastItsBoundFailsNothing"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestAFoldBesideLiveWritesLosesAndDoublesNothing"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestAFullBatchOfDenseTextIsEmbeddedWithinTheByteBudgetWithoutBisection"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestARestartKeepsItsIdentityActive"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestASuccessfulEmbedProvesTheEmbedderForThePass"]	900	-
@@ -18005,10 +18004,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestCoverageNamesEveryKindItCoversNothingOfWithItsCount"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestCoverageOfAnEmptyBacklogHasNoOldestAge"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestCoverageReadsAtMostTheDeltaBound"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestCoverageReadsNoWindowsTextWhileFewPagesOfEmbeddingsAreAllVisible"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestCoverageReadsTheSameRowsAtTwiceTheCorpus"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestEnqueueNotifiesOnlyWhenItWritesARow"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestEveryCountedTableCarriesItsCountingTrigger"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestEveryWriteKeepsTheCounts"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestForeignRowsAnswersWhatMainsStatementAnswers"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestForeignRowsReadsEmbeddingsThroughTheModelIndexes"]	900	-
@@ -18016,7 +18013,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestNoBedrockCallCarriesMoreThanItsByteBudget"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestNothingToEmbedNeverReachesTheEmbedderAndIsNotCovered"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestOnlyTheActiveEmbedderIdentityDropsAndEmbeds"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestPrimaryVersionInsertAndIssueUpdateUseOneLockOrder"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestProcessBatchACanaryThatFailsMarksNothing"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestProcessBatchACanaryThatIsItselfThrottledNeverConfirmsAndPropagatesThrottled"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestProcessBatchALoneHealthyRowDuringAnOutageNeverDeadLetters"]	900	-
@@ -18025,7 +18021,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestProcessBatchBisectionAbortsOnAThrottleMidway"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestProcessBatchBisectsANonThrottledFailureToIsolateTheOffendingRow"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestProcessBatchDeepsFlappingProbeNeverWronglyConfirms"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestProcessBatchEmbedsAPendingRowTheWriteTimeTriggerEnqueued"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestProcessBatchNeverDeadLettersAThrottledBatchHoweverManyTimesItRecurs"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestProcessBatchNeverDeadLettersAUniformNonThrottledFailureHoweverManyTimesItRecurs"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestProcessBatchNeverMarksARowPermanentWhenItsContextEndsMidBisection"]	900	-
@@ -18043,7 +18038,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestRunsCoveragePassIsNotRefusedWhileTheScanLoopHoldsACursor"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestTheCoveragePassDoesNotRestoreRetiredWholeTextRows"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestTheCoverageReadScansNoTableWithoutAnIndexCondition"]	900	-
-//packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestTheCoverageRouteSendsNoStatementOfMains"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestTheIdentityRecheckDropsAVectorCommittedAfterAPassThatFoundNone"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestTheIdentityRecheckDropsAVectorTheOldConfigurationCommitsAfterTheBootPass"]	900	-
 //packages/envoy/internal/dispatch/embedqueue:embedqueue_test	go	["TestTwoCeilingsTogetherNeverPassTheLargerOne"]	900	-

@@ -368,22 +368,16 @@ Coverage repair runs separately from queue draining so a large repair does not s
 The queue's two loops each take a connection mark of their own (`poolguard.ForConcurrentRead`), because the pool refuses a second connection to a caller whose mark says that it holds one, and loops that shared a mark would refuse each other while either had a cursor open.
 
 Counts run even without an embedder because counted writes do not depend on embedding being configured.
-Before the switch to search upkeep, the older triggers write deltas, so that writes do not contend on one counter row.
-A `worker` process adds the deltas to the counts about every ten seconds until the database has switched.
 The recount of the upkeep's counts runs on a timer and checks source rows to include writes made with triggers disabled or under `session_replication_role = replica`; window kinds are counted from their embedding rows, not rebuilt from owners.
 After such writes, the report can count too many or too few items until the next recount ends.
-That can take about a day once search upkeep is active, and longer where deploys replace the `worker` processes more often than once a day: the report then reads the upkeep's counts, which each `worker` process tries to recount at a random time in its first day and then once a day.
+That can take about a day, and longer where deploys replace the `worker` processes more often than once a day: each `worker` process tries to recount at a random time in its first day and then once a day.
 When two processes try at the same time, one of them recounts and the other waits for its next day.
-Until then the report reads the older counts, which nothing recounts.
-So a write made with triggers disabled before the activation stays uncounted until the activation counts all source rows.
 Search upkeep becomes active only once its counts are filled from all of its source rows.
 No process embeds queued items until then, and a fill that is cut starts over, so each statement of the fill may take 30 minutes (`upkeep.WholeInputTimeout`), far above the time that it should need.
 The fill takes its table locks before its first read, so that its snapshot holds what a transaction that had one of those tables locked exclusively has committed.
 An ordinary write that commits after the snapshot leaves a mark, which the worker applies after the fill.
-Until a database has switched, the report finds the longest waiting window through `embeddings_window_embedded_since` and `embeddings_window_unembedded_since`, so the predicates of that read must stay those of the two indexes.
-A change to the window kinds or to their blank test (`windowItems`) also owes a migration that replaces `search_upkeep_embedding_rows` and `search_upkeep_truncated`, which repeat them.
+A change to the window kinds (`refs.WindowKinds`) or to their blank test (`somethingToEmbed` in `embedqueue`) also owes a migration that replaces `search_upkeep_embedding_rows` and `search_upkeep_truncated`, which repeat them.
 The trigger `search_upkeep_embeddings_truncate` lists the kinds, so that migration replaces it too: after a truncate, a kind that it leaves out is counted wrong until the next recount.
-Where they still stand, `search_coverage_count_embeddings` and the trigger `search_coverage_embeddings_truncate` repeat them as well, and count until the database switches.
 The report names unindexed kinds separately so a reader does not mistake them for covered kinds with nothing left to embed.
 The coverage report disables sort, parallel workers and JIT so that estimates do not introduce a sorted aggregate, a slower parallel plan or compilation work absent from their measurements.
 Index scans remain enabled because oldest-wait probes need the first matching index entry.
@@ -395,12 +389,7 @@ The route reads as the owner too, under `OwnerReadsSearchCoverage`, which it dec
 Its counts therefore also hold items that a limited member may not read, even one who sees every project, so such a member is refused as well.
 More people can read the log than the report, so its lines hold sums over all projects and name no item and no project.
 A round that could not read the report writes one error and no counts.
-While the older counts answer, a round does the same unless they hold the row of the kind `recounted`, which the recount of an earlier release left: without a recount the counts can be too low, and can be zero although items lack a vector.
-No trigger writes that row and no answer counts it.
-The row of a counted kind would not prove a recount, since a fold writes that row too.
-No server of this release writes the row, so on a new database each round writes this error until search upkeep is active, and an alert on the error itself needs two in a row.
-Once search upkeep is active, the report reads the counts of the upkeep, which its activation fills, and asks for no row `recounted`.
-A round on a switched database whose activation was cleared for a refill writes the error, with the cause that the counts are not filled yet.
+While the activation of search upkeep is cleared for a refill, each round writes this error, with the cause that the counts are not filled yet.
 The error gives its cause from a closed list, and the `sqlstate` where PostgreSQL gave one, but never the text of PostgreSQL's error, because that text can quote a value or a key.
 The report starts only after the registry of live server processes has admitted its process, so a process that the registry refuses takes no round from the workers that serve.
 The lines of a round reach the log together or not at all, so a round is whole when its last line, `search coverage reported`, is written.
@@ -470,142 +459,37 @@ The keyword spec vector pass, which drops the copy of a spec's words that each r
 It also starts after a batch of those ends has failed.
 A search answers the same before and after that pass.
 
-The fold of the deltas takes one transaction-scoped lock, so that it takes turns with the folds of other processes and with the recount of an earlier release, which replaces the counts.
-Keep the bitmap budget of the read before the switch large enough to avoid lossy rechecks of blank-text predicates, rather than relying on estimates of the embedded share.
 Coverage repair takes no pass lease of its own: only the process that holds the embedding queue runs it, and that process gives the hold up once its embedder is no longer the active one.
 
 ### The switch to search upkeep
 
-Deploy the queue-aware block reader and the repairs that restore current issue and window text before preparing the schema.
-Every serving process and the oldest permitted rollback release must hold those changes.
-Confirm completed activation and refill before recording historical activation.
-
-`20261230225000_embedding_window_restore` replaces the function that writes windows, so that a text that returns gets its current text, hash and block IDs back in the vector's row.
-It repairs later writes alone.
-The windows that were stale before it are repaired once, by the block-index worker, from the progress and the list of owners that `20261230225200_embedding_window_membership_repair` creates.
-That repair starts when search upkeep is active and every transaction that was open after the migration has ended, except index builds and compaction steps, which write no row.
-It lists every document with a version, comment, message and ask, and writes the windows of each again from its blocks.
-Ordinary indexing goes first in each round.
-While the repair writes the windows of one owner, it holds the lock of that owner's issue, so a save of any document, comment, message or ask of that issue waits.
-A document that belongs to no issue has a lock of its own.
-A window whose text and first block are unchanged keeps its retries, its age and its vector, so the repair calls no model for it.
-
-An owner that cannot be repaired yet stays listed, and the log names it: its index is behind, a settlement is pending, a lock is not free, the database answers an error, or its content is of a newer build.
-The worker tries it again, every 30 seconds while it settles none.
-
-Some documents cannot be repaired from what they store at that moment:
-
-- The live document does not decode or is outside the schema, and its latest version is not indexed as a text without blocks; or it has no stored state, and its index is behind.
-  The repair asks for no index of such a document: ordinary indexing would give it no blocks, and its windows would go.
-
-- The stored text of the latest version does not parse, or a block of its index is not found in it.
-
-- The index is behind, and ordinary indexing refuses the document: its live text is not the latest version, and no settlement will bring it into one.
-
-- A retired document has blocks, but no row says of which version.
-
-- A block of the latest version has no ID in the live text or in the index, and the index is of that version or the document is retired.
-
-The repair then stores the cause as the owner's `reason`, leaves the windows as they are and does not try that owner again.
-A later edit of such a document writes its windows as usual.
-Such an owner keeps its old block IDs until ordinary indexing writes its windows again.
-
-A document whose latest version an older renderer wrote is not one of these where its content has not changed since that version.
-The two texts can then differ in blank space, and ordinary indexing, the window pass and the repair all take the live text for the latest version.
-Such a document is still refused when a live block has no ID, when its stored text does not parse or when its live text cannot be read.
-An earlier release refused such documents for one of three reasons, and the repair tries each owner with one of those three once more.
-While an open room in the worker's own process gives the text, nothing proves the document unchanged.
-Where the stored text then does not give every block, the window pass leaves the windows and their marker as they are and tries again in a later round.
-The repair leaves such an owner listed until the room closes, with no reason or with the one that the earlier release stored.
-Where that release had already ended the repair, `completed_at` is null again until those owners are decided.
-
-`20261230225100_search_upkeep_switched` records that search upkeep was activated, in the activation's own transaction, and for a database that is active already.
-None of these migrations changes the older trigger functions or the compatibility probe, `search_upkeep_kept_triggers_stand()`, so the record alone does not stop their work.
-
-Before the deployment that changes the probe, record the version of the window writer's migration and the database time after its commit.
-From a fresh connection that can read every session, confirm that no serving transaction started before that time remains, that no prepared transaction remains, and that no session in a transaction hides its start.
-A call that was already open can still run the earlier function body, so neither the migration's time nor a completed window marker replaces this check.
-
-The deployment that changes the probe does not wait for the end of the repair of the stale windows: the repair goes on after it, and a window that the repair has not reached keeps its vector or its place in the queue.
-
-The repair has ended once `completed_at is not null` in `embedding_window_membership_repair`.
-The schema allows it only when the earlier transactions have ended, all owners are listed and none is left without a reason.
-Then read which owners kept their old block IDs, by reason:
-
-```sql
-select reason, kind, count(*), min(id::text) as example
-from embedding_window_membership_owed
-group by reason, kind
-order by count(*) desc;
-```
-
-A row with no reason is an owner that the repair still tries.
-Ordinary indexing does not touch this list, so it can hold documents that were edited since and are right again: each count is an upper limit.
-
-In that later deployment, `20261230232000_search_upkeep_switch_functions` makes the older trigger functions return before their work once the permanent record exists, and the compatibility probe then answers false.
-It does not replace the window writer.
-Until a database has switched, the older triggers copy changed issue text into `embeddings` and maintain `search_coverage_counts` inside each write's transaction.
-Afterward, changed text waits for its vector in `embedding_queue` alone, and servers stop folding and reading the older counts.
+Search upkeep queues and counts changed text from marks that each write leaves.
+It replaced triggers that did this inside each write, on tables, columns and indexes of their own.
+A database has switched once search upkeep was activated on it, and the one row of `search_upkeep_switched` records that for good, in the activation's own transaction.
 To see whether a database has switched, run `select public.search_upkeep_has_switched();`.
-A look in `pg_trigger` cannot tell, because the older triggers stand before the switch and, until a server removes them, after it.
-A migration that replaces the function of an older trigger must keep its test of the switch ahead of its work.
 
-Never delete the record, also not in a reset or a rollback of the image: it says that an embedding or a coverage count of the older shape can lack later writes.
+Never delete the record, also not in a reset or a rollback of the image: it says that an embedding of the older shape can lack later writes.
 `dispatch-seed` and the identity reset of a restored corpus clear the activation for a refill, and keep waiting text, marking and the record; the end-to-end suite's reset empties the queue with its source texts and keeps the record.
-Until that refill finishes, the coverage route of a switched database answers `503 SEARCH_COVERAGE_NOT_FILLED`.
-No serving process clears the activation of a switched database.
+Until that refill finishes, the coverage route answers `503 SEARCH_COVERAGE_NOT_FILLED`.
+No serving process clears the activation.
 
-**Rolling back a switched database.**
-An image rollback needs no schema change, but go back only to a release that holds search upkeep (cybermonklabs/legion#6816) and both of these fixes (cybermonklabs/legion#16141):
+**A new database.**
+The migrations leave a database without content switched and active, and take the older triggers off it with their functions, tables, columns and indexes.
 
-- The embedding state of a block counts text that waits in `embedding_queue`.
-  A release without this fix reports a block as embedded while its newer text still waits.
+**A database with content.**
+This release does not read the older objects, and does not remove them where there is content, because some of them can hold the only copy of a waiting text or of a failure.
+Where one of them still stands on such a database, the migrations refuse before they change anything, and the refusal names the release to run first.
+That can be a deployment that skipped that release, or a copy restored from a dump of before the removal.
+To bring such a database to this release, take steps 5 and 6 of the upgrade ([Migrations](/legion/dispatch/running-dispatch/#migrations)):
 
-- An issue or a window whose text changed and then changed back gets that text back in its `embeddings` row, whichever step finds that its vector already holds the text: the queue's settlement, the repair of issues, search upkeep's own pass or the repair of window ages.
-  A release that lacks this fix in any of those steps can leave the text of the change in the row, and embeds that text after a change of embedder.
+- `legion-envoy-v91.0.0` takes each text and each failure that waits in the older objects alone into `embedding_queue`, and activates search upkeep.
 
-The [rollback floor](/legion/dispatch/server/processes/#running-more-than-one-process) holds search upkeep, both fixes and `20261230232000_search_upkeep_switch_functions`.
+- `legion-envoy-v102.3.0` then removes the older objects, in the background while a `worker` process serves, and its log says `dispatch: retired the older search upkeep` at the end.
+  It also corrects the search windows that an earlier release left with old block IDs.
+  A window that it has not corrected keeps them until its document, comment or ask is next written.
 
-A release from before search upkeep looks for changed issue text in `embeddings`, where nothing writes it after the switch, so it never embeds that text.
-Once a server has begun to remove the older objects, the release must hold that migration too.
-The down files of the switch, its functions and the writer repair refuse before they change anything once the record exists.
-Before the switch, undo the conditional functions first, then the record, then the window writer.
-Remove the window repair's tables only after every process that uses them has stopped.
-
-**Removing the older triggers.**
-Once search upkeep is active on a switched database, a `worker` process removes the older triggers with their functions, tables, columns and indexes, in the background after it serves (`store.RetireSearchUpkeep`).
-No migration does it, because the drop of a trigger or a column waits for every open write of its table.
-
-Deploy this release only after `legion-envoy-v91.0.0`, whose newest search upkeep migration is `20261230232000_search_upkeep_switch_functions`, has served and has activated search upkeep: the steps to upgrade a database with events ask for it ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
-Every server that still runs, and every release that a rollback may go back to, must hold that migration.
-Such a release holds a removal off while it uses these objects: its transaction takes `search_upkeep_switched` in `row share` mode before it locks or reads a table that the removal locks.
-The removal does not check which builds run.
-
-It first drops the four indexes, each concurrently.
-Each later step is one transaction that drops the objects of one table.
-The step takes `search_upkeep_switched` in `exclusive` mode first, keeps it until its commit, and reads again that search upkeep is active.
-It waits at most one second for a lock and ends within five seconds.
-A step that does not get its lock in that time changes nothing, and the server goes on from that step a minute later.
-Between two steps, this release and the one before it both serve.
-The line `dispatch: retired the older search upkeep` in the log says that the removal has ended.
-While search upkeep is not active, the line `dispatch: the older search upkeep stays until search upkeep is activated; trying again later` repeats each minute.
-
-This release does not move text from `embeddings` to `embedding_queue`.
-So on a database that has not switched, it refuses while `embeddings` holds a window's waiting text or an item's failure that `embedding_queue` lacks: it does not activate search upkeep and removes nothing.
-The refusal is an error in the log that names the release to run first.
-Until then no new text gets a vector, but search by keywords answers as before.
-The coverage route answers from the counts that the database holds.
-On an old copy whose counts were never recounted these can be too low until the named release has run.
-The migration `20270101230811_older_search_work_refused` fails while such work waits, so a database that this release has migrated holds some only where a restore of single tables brought it.
-Run the named release on the database that the rows came from until `select activated_at from search_upkeep_state` answers a time, and restore from that database again: the named release cannot write on the schema of this one.
-An issue whose text waits only in `embeddings` causes no refusal, because the coverage repair queues it again from its title and its primary spec.
-
-A dump from before the removal restores with the older objects, and the first `worker` process on the copy removes them.
-After the removal, a release before this one still owes `embeddings_window_embedded_since`, `embeddings_window_unembedded_since` and `embeddings_dead_model`, and cannot build them, because their columns are gone.
-So its processes write two errors, both while a deploy replaces them and after a rollback to such a release.
-Each `worker` process writes `dispatch: an index build failed` once for each of the three.
-Each process of every role writes `dispatch: an index build is overdue` for each of the three at its start and then every hour, where the migrations that made the indexes were applied more than six hours before.
-For these three names nothing is to be done: no statement reads the indexes then, and the lines end with the processes of such a release.
+**Rolling back.**
+An image rollback needs no schema change, but go back only to the [rollback floor](/legion/dispatch/server/processes/#running-more-than-one-process), `legion-envoy-v102.3.0`, or a later release: an earlier one can read or write objects that are gone.
 
 ### Meaning search by project
 
@@ -667,7 +551,7 @@ Once the fill is done, a search of the present with the setting on, or with the 
 Any other search does not make that test, so it can find an issue or an ask by its older text until the new vector is stored.
 The edit of a comment, ask or document does not queue its new text itself: a background pass does, and until it reaches the item, a search by meaning can still find the item by its older text.
 That pass runs every 30 seconds, and every 2 seconds while it has more items than one run takes.
-On a switched database the edit of an issue does not queue its new text either: search upkeep does, which the edit wakes and which also looks for edits once a second.
+The edit of an issue does not queue its new text either: search upkeep does, which the edit wakes and which also looks for edits once a second.
 Where a comment or document holds the same text twice and the first place is edited, a search by meaning can miss the second until the first has its new vector and the next maintenance pass has run, usually within about a minute.
 A text that failed 10 times gets no vector, and then the second place stays missed: `select count(*) from embedding_queue where dead` counts such texts.
 

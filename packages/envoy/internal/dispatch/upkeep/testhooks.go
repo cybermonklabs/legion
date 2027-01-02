@@ -23,7 +23,6 @@ type runnerHooks struct {
 	afterIssueMarks      func(context.Context) error
 	beforeBatchCommit    func(context.Context) error
 	beforeActivationFill func(context.Context, pgx.Tx) error
-	beforeWindowsDrop    func(context.Context) error
 	beforeHeldRetry      func()
 }
 
@@ -46,15 +45,6 @@ func (h runnerHooks) runBeforeActivationFill(ctx context.Context, tx pgx.Tx, err
 		return err
 	}
 	return h.beforeActivationFill(ctx, tx)
-}
-
-func (h runnerHooks) runBeforeWindowsDrop(ctx context.Context, drop func() error) error {
-	if h.beforeWindowsDrop != nil {
-		if err := h.beforeWindowsDrop(ctx); err != nil {
-			return err
-		}
-	}
-	return drop()
 }
 
 func (h runnerHooks) runBeforeHeldRetry() {

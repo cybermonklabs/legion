@@ -2034,7 +2034,7 @@ It is a new-table migration: the release before it neither reads nor writes the 
 A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
 Step 5 of them runs `legion-envoy-v91.0.0`, and step 6 runs `legion-envoy-v102.3.0`.
 Any other database that `legion-envoy-v102.0.0` or a later release does not serve yet takes those steps without steps 3 and 4, and so does one that such a release serves while a query of step 5 still shows work.
-A database that a release from `legion-envoy-v102.0.0` to `legion-envoy-v102.2.0` serves, and that has no such work, starts at step 6.
+A database that a release from `legion-envoy-v102.0.0` to `legion-envoy-v102.2.0` serves, and that has no such work, starts at step 6, and so does one that a later release before this one serves while a query of step 6 still shows work.
 An empty database needs no older release.
 
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
@@ -2208,6 +2208,9 @@ This version does none of the work that they finish, and reads what that work wr
 
 5. Run `legion-envoy-v91.0.0` on every server until search upkeep is active, the database owes no index build, and the delivery state of the older events is copied.
 
+   Skip this step where `select exists (select from schema_migrations where version = 20270101230812)` answers true.
+   That migration dropped columns without which `legion-envoy-v91.0.0` writes no event, and the migration before it made sure that no text waits in the tables of the older search upkeep alone.
+
    A server of that release whose roles include `worker` does all three.
    Go on once `/healthz` of every server names a commit that begins with `9e0815693078`, `select activated_at from search_upkeep_state` answers a time, `select seeded from event_delivery_rollout` answers true, and this query answers no row:
 
@@ -2223,13 +2226,32 @@ This version does none of the work that they finish, and reads what that work wr
    No release from `legion-envoy-v100.0.0` on moves the text that waits in the tables of the older search upkeep ([The switch to search upkeep](/legion/dispatch/server/search/#the-switch-to-search-upkeep)), and none from `legion-envoy-v102.0.0` on copies the delivery of older events.
    So where such a release runs and the first two queries do not come to answer so, go back to `legion-envoy-v91.0.0` for this step.
 
-6. Upgrade every Dispatch process to `legion-envoy-v102.3.0`.
+6. Upgrade every Dispatch process to `legion-envoy-v102.3.0`, and run it until the older search upkeep is removed and the one-time repair of the search windows has ended.
+
    Where the copy of step 5 has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing: take step 5 again.
+   A server of that release whose roles include `worker` then does both, in the background.
+   Go on once `/healthz` of every server names a commit that begins with `42f3fd732fbc`, `select to_regclass('public.embedding_issue_sources') is null` answers true, and this query answers true:
+
+   ```sql
+   select r.completed_at is not null and not exists (
+     select from embedding_window_membership_owed o
+      where o.reason is null or o.reason in (
+        'a block of the index is not found in the text of its version',
+        'a block of the latest version has no ID in the live text or in the index',
+        'the live text is not the latest version, and no settlement will bring it into one'))
+     from embedding_window_membership_repair r;
+   ```
+
+   A time in `completed_at` is not enough, because `legion-envoy-v102.0.0` takes back one that an earlier release wrote while an item with no reason, or with one of these three, is still listed.
+
+   Where a later release before this one already runs on every server, keep it, and go on once both queries answer so.
 
 7. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
    This version removes the columns of `events` that held how far the delivery of an event is.
    A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts, and one before `legion-envoy-v102.3.0` misses each follow and leave of a comment's thread that this version takes.
-   Where text of the older search upkeep still waits, the migration `20270101230811_older_search_work_refused` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take step 5 again.
+   Where a table, a column or a function of the older search upkeep still stands on a database with content, this version refuses the database before it changes anything, and the message names the first of them.
+   Then begin with step 5 again where `select activated_at from search_upkeep_state` answers no time, and with step 6 otherwise, and start this version once both queries of step 6 answer true.
+   This version has no repair of the search windows, so a window that is not corrected by then keeps the ids of blocks that are gone until its document, comment, message or ask is next written.
 
 This version goes back to `legion-envoy-v102.3.0` with no step, and to nothing older: that needs the backup from before the upgrade.
 

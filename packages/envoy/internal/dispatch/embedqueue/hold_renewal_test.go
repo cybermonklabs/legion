@@ -25,8 +25,7 @@ func TestAWriteBehindALongOwnerLockKeepsTheQueuesHold(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedIssue(t, database, "HELD", "HELD-1", "A title behind a long owner lock")
-	activateTestQueue(t, database)
-	enqueueLegacyFixtures(t, database)
+	applyMarks(t, database)
 	rows, _, err := scanPending(ctx, Deps{Store: database, Embedder: &fakeEmbedder{}}, nil, scanStart)
 	if err != nil || len(rows) != 1 || rows[0].id != "HELD-1" {
 		t.Fatalf("scanPending = %+v, %v, want HELD-1's queued row", rows, err)
@@ -111,8 +110,7 @@ func TestAWriteBehindALongTableLockKeepsTheQueuesHold(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	seedIssue(t, database, "TBLK", "TBLK-1", "A title behind a long table lock")
-	activateTestQueue(t, database)
-	enqueueLegacyFixtures(t, database)
+	applyMarks(t, database)
 	rows, _, err := scanPending(ctx, Deps{Store: database, Embedder: &fakeEmbedder{}}, nil, scanStart)
 	if err != nil || len(rows) != 1 || rows[0].id != "TBLK-1" {
 		t.Fatalf("scanPending = %+v, %v, want TBLK-1's queued row", rows, err)
@@ -194,8 +192,7 @@ func TestAQueueWriteLeavesAHeldOwnersRowAndStoresTheRest(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssue(t, database, "SKIP", "SKIP-1", "A first title")
 	seedIssue(t, database, "SKIP", "SKIP-2", "A second title")
-	activateTestQueue(t, database)
-	enqueueLegacyFixtures(t, database)
+	applyMarks(t, database)
 	model := newPlaceEmbedder(configuredIdentity)
 	deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: model})
 	rows, _, err := scanPending(ctx, deps, nil, scanStart)
@@ -294,9 +291,8 @@ func queueWriteBesideAHeldWindow(t *testing.T, owner bool) {
 	seedIssue(t, database, "WOWN", "WOWN-1", "An issue whose document a pass windows")
 	seedIssue(t, database, "WOWN", "WOWN-2", "An issue written beside it")
 	document := seedSpec(t, database.Pool, "WOWN", "WOWN-1", "## Summary\n\nThe windowed document.\n")
-	activateTestQueue(t, database)
 	enqueueWindow(t, database.Pool, "document_block", document, "b1", "spec.md\n\nThe windowed document.", "b1")
-	enqueueLegacyFixtures(t, database)
+	applyMarks(t, database)
 	deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: newPlaceEmbedder(configuredIdentity)})
 	due, _, err := scanPending(ctx, deps, nil, scanStart)
 	if err != nil {
@@ -396,13 +392,10 @@ func recountBesideAHeldWindow(t *testing.T, owner bool) {
 	free := seedSpec(t, database.Pool, "RWIN", "RWIN-1", "## Summary\n\nThe repaired document.\n") + "#b1"
 	heldDocument := seedSpec(t, database.Pool, "RWIN", "RWIN-2", "## Summary\n\nThe windowed document.\n")
 	held := heldDocument + "#b1"
-	activateTestQueue(t, database)
 	for _, window := range []string{free, held} {
-		mustExec(t, database.Pool, `select embeddings_enqueue_window('document_block', $1, $2, array['b1'])`, window, "The text of "+window)
+		queueTestWindow(t, database, window, "The text of "+window)
 		embedRowAs(t, database.Pool, "document_block", window, configuredIdentity)
-		mustExec(t, database.Pool, `insert into embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)
-			select kind, id, text_snapshot, content_hash, covers, project_key from embeddings where kind = 'document_block' and id = $1
-			on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash`, window)
+		queueStoredWindow(t, database.Pool, "document_block", window)
 	}
 	mustExec(t, database.Pool, `update embeddings set text_snapshot = 'The text between',
 		content_hash = `+contentHash("'The text between'")+`, covers = array['old-block']
@@ -497,8 +490,7 @@ func TestAScanWalksPastAPageOfHeldIssuesRows(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssue(t, database, "WALK", "WALK-1", "A title due first")
 	seedIssue(t, database, "WALK", "WALK-2", "A title due after")
-	activateTestQueue(t, database)
-	enqueueLegacyFixtures(t, database)
+	applyMarks(t, database)
 	mustExec(t, database.Pool, `update embedding_queue set next_attempt_at = now() - interval '1 hour' where kind = 'issue' and id = 'WALK-1'`)
 	model := newPlaceEmbedder(configuredIdentity)
 	model.limits.MaxBatchTexts = 1

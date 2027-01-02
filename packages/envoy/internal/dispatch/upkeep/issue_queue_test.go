@@ -19,7 +19,7 @@ import (
 )
 
 func TestPlanIssueQueueIsTheWorkersApplication(t *testing.T) {
-	f := openFixture(t, true)
+	f := openFixture(t)
 	f.api(t)
 	exec(t, f.Pool, `create table queue_writes (n bigint generated always as identity, id text, content_hash text, text_snapshot text, pending_since timestamptz);
 		create function record_queue_write() returns trigger language plpgsql as $$begin
@@ -220,7 +220,7 @@ func (c countedConn) Write(b []byte) (int, error) {
 // A batch takes up to 500 issues with every mark that waits for them, so after a pause of the upkeep their texts together
 // can pass the memory of the process, which would then end at the same batch at each start.
 func TestABatchKeepsTheIssueTextsInTheDatabase(t *testing.T) {
-	f := openFixture(t, true)
+	f := openFixture(t)
 	f.api(t)
 	config := f.Pool.Config()
 	var moved atomic.Int64
@@ -230,7 +230,6 @@ func TestABatchKeepsTheIssueTextsInTheDatabase(t *testing.T) {
 	}
 	leases, _ := oneConnection(t, config)
 	w := upkeep.NewTestWorker(leases, holdUpkeep(t, f))
-	must(t, w.Activate(t.Context()))
 	version, kept, repair, settled := f.create(t, "Version", "Small."), f.create(t, "Kept", "Small."), f.create(t, "Repair", "Small."), f.create(t, "Settled", "Small.")
 	drain(t, w, f)
 

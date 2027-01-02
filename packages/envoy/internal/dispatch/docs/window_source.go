@@ -24,7 +24,6 @@ type windowSource struct {
 	read       DocumentStamp
 	live       string
 	liveBlocks []pmdoc.BlockOffset
-	unnamed    bool
 	readable   bool
 	readErr    error
 	settling   bool
@@ -68,8 +67,6 @@ const (
 	liveIsAhead
 	liveIsStray
 	liveIsHeldByRoom
-	// kept for one release: window-membership-repair
-	liveIsUnnamed
 )
 
 func judgeLive(latest, settling bool) liveText {
@@ -103,15 +100,6 @@ func judgeDocument(ctx context.Context, q store.Queryer, artifactID string, sche
 
 func (source windowSource) latest() versionRendering {
 	return versionRendering{markdown: source.stored, stamp: source.renderer, declared: source.declared, digest: source.digest}
-}
-
-// kept for one release: window-membership-repair
-func (source *windowSource) requireLiveIDs(ctx context.Context, q store.Queryer, artifactID string) (err error) {
-	if source.readable && source.unnamed && source.judged == liveIsLatest {
-		source.judged = liveIsUnnamed
-		source.rows, err = indexedBlocks(ctx, q, artifactID)
-	}
-	return err
 }
 
 func (source windowSource) current() bool {
@@ -155,7 +143,7 @@ func (source windowSource) windowText() (string, []pmdoc.BlockOffset, error) {
 // lockWindowSource answers a document's source with the text of its windows made, under the lock of the
 // document's owner. The match of a large text with its index takes too long to hold that lock, so all of it is
 // read and made before, and replaced says that the document no longer stands as it was read.
-func (s *Service) lockWindowSource(ctx context.Context, artifactID, settings string, liveIDs bool) (source windowSource, err error) {
+func (s *Service) lockWindowSource(ctx context.Context, artifactID string) (source windowSource, err error) {
 	schema := pmdoc.ServedSchema()
 	retired, err := documentRetired(ctx, s.store.Pool, artifactID)
 	gone := errors.Is(err, pgx.ErrNoRows)
@@ -163,7 +151,7 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID, settings str
 		return windowSource{}, err
 	}
 	if gone || retired {
-		source, err := s.lockWindowOwner(ctx, artifactID, settings)
+		source, err := s.lockWindowOwner(ctx, artifactID)
 		source.schema = schema
 		if err != nil || source.windowless {
 			return source, err
@@ -172,19 +160,19 @@ func (s *Service) lockWindowSource(ctx context.Context, artifactID, settings str
 			return windowSource{}, err
 		}
 	}
-	source, err = s.readWindowSource(ctx, artifactID, liveIDs)
+	source, err = s.readWindowSource(ctx, artifactID)
 	if err != nil {
 		return windowSource{}, err
 	}
 	source.schema = schema
-	err = s.lockReadSource(ctx, &source, artifactID, settings)
+	err = s.lockReadSource(ctx, &source, artifactID)
 	return source, err
 }
 
 // lockReadSource locks the owner of a document that was read before, and says whether the document still stands
 // as it was read.
-func (s *Service) lockReadSource(ctx context.Context, source *windowSource, artifactID, settings string) (err error) {
-	locked, err := s.lockWindowOwner(ctx, artifactID, settings)
+func (s *Service) lockReadSource(ctx context.Context, source *windowSource, artifactID string) (err error) {
+	locked, err := s.lockWindowOwner(ctx, artifactID)
 	if err != nil {
 		return err
 	}
@@ -215,7 +203,7 @@ func (s *Service) lockReadSource(ctx context.Context, source *windowSource, arti
 // writeSourceWindows writes the windows of source's document and leaves the last of them to source.tx, for the
 // caller to commit. It commits those before, and lets go of the document's owner after each batch. It answers false
 // where the document changed in between: what it committed stays, and the document stays owed its windows.
-func (s *Service) writeSourceWindows(ctx context.Context, source *windowSource, artifactID, settings string) (stands bool, err error) {
+func (s *Service) writeSourceWindows(ctx context.Context, source *windowSource, artifactID string) (stands bool, err error) {
 	windows := refs.NewDocumentWindows(artifactID, source.text.markdown, source.text.blocks)
 	for {
 		last, err := windows.Write(ctx, source.tx)
@@ -235,7 +223,7 @@ func (s *Service) writeSourceWindows(ctx context.Context, source *windowSource, 
 		if err := source.tx.Commit(ctx); err != nil {
 			return false, err
 		}
-		if err := s.lockReadSource(ctx, source, artifactID, settings); err != nil {
+		if err := s.lockReadSource(ctx, source, artifactID); err != nil {
 			return false, err
 		}
 		if source.windowless || source.replaced {
@@ -244,7 +232,7 @@ func (s *Service) writeSourceWindows(ctx context.Context, source *windowSource, 
 	}
 }
 
-func (s *Service) readWindowSource(ctx context.Context, artifactID string, liveIDs bool) (source windowSource, err error) {
+func (s *Service) readWindowSource(ctx context.Context, artifactID string) (source windowSource, err error) {
 	source.schema = pmdoc.ServedSchema()
 	read, rendered, hasState, readErr := s.stampedText(ctx, s.store.Pool, artifactID)
 	if ctx.Err() != nil {
@@ -253,7 +241,7 @@ func (s *Service) readWindowSource(ctx context.Context, artifactID string, liveI
 	if readErr != nil && !errors.Is(readErr, ErrDocumentUnloadable) && !errors.Is(readErr, ErrDocOutsideSchema) {
 		return windowSource{}, readErr
 	}
-	source.read, source.live, source.liveBlocks, source.unnamed = read, rendered.markdown, rendered.offsets, rendered.unnamed
+	source.read, source.live, source.liveBlocks = read, rendered.markdown, rendered.offsets
 	source.readable, source.readErr = readErr == nil && hasState, readErr
 	var cursor int64
 	err = s.store.Pool.QueryRow(ctx, latestDocumentText, artifactID).Scan(&source.stand, &source.stored, &source.declared, &source.number,
@@ -274,17 +262,12 @@ func (s *Service) readWindowSource(ctx context.Context, artifactID string, liveI
 			return windowSource{}, err
 		}
 	}
-	if liveIDs {
-		if err := source.requireLiveIDs(ctx, s.store.Pool, artifactID); err != nil {
-			return windowSource{}, err
-		}
-	}
 	source.text.markdown, source.text.blocks, source.text.err = source.windowText()
 	return source, nil
 }
 
-func (s *Service) lockWindowOwner(ctx context.Context, artifactID, settings string) (source windowSource, err error) {
-	source.tx, err = s.store.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, settings)
+func (s *Service) lockWindowOwner(ctx context.Context, artifactID string) (source windowSource, err error) {
+	source.tx, err = s.store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return windowSource{}, err
 	}

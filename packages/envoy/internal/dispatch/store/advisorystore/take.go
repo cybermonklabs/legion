@@ -307,8 +307,6 @@ func TryDutyLeaseForTransaction(lease string) Take {
 	return take(&DutyLease, Tried, Transaction, lease, LeaseNamespace, lease)
 }
 
-func LockSearchCoverageCounts() Take { return take(&SearchCoverageCounts, Exclusive, Transaction, "") }
-
 func LockFilesBackfill() Take { return take(&FilesBackfill, Tried, Session, "", FilesBackfillKey) }
 
 func LockPriorityRank() Take { return take(&PriorityRank, Exclusive, Transaction, "") }

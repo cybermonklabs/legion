@@ -285,8 +285,8 @@ func TestTheReaderBindsNoTriggerFunctionOfSearchUpkeep(t *testing.T) {
 	if names := bindable(); len(names) != 0 {
 		t.Errorf("the reader can bind %q to a table of its own, want none: revoke EXECUTE from PUBLIC in the migration that makes a trigger function", names)
 	}
-	execFixture(t, ctx, database, "give PUBLIC one function back", `grant execute on function public.search_upkeep_off() to public`)
-	if names := bindable(); !slices.Equal(names, []string{"search_upkeep_off()"}) {
-		t.Errorf("control: with search_upkeep_off() open to PUBLIC the reader can bind %q, want that one", names)
+	execFixture(t, ctx, database, "give PUBLIC one function back", `grant execute on function public.search_upkeep_truncated() to public`)
+	if names := bindable(); !slices.Equal(names, []string{"search_upkeep_truncated()"}) {
+		t.Errorf("control: with search_upkeep_truncated() open to PUBLIC the reader can bind %q, want that one", names)
 	}
 }
