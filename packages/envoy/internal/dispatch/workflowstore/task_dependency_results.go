@@ -553,6 +553,9 @@ func (r *dependencyResultsReader) inputsForMode(ctx context.Context, workflow *T
 			current = append(current, results...)
 			continue
 		}
+		if need.Issue != workflow.Issue {
+			return nil, false, nil
+		}
 		legacyDelivery := !exactReports && workflow.Plan.LegacyMergeWaits == nil && !task.Checking() && !task.Joins()
 		var result *TaskDependencyResult
 		var err error
