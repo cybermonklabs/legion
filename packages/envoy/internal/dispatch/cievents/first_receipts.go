@@ -11,10 +11,11 @@ import (
 )
 
 // ReadChecksOrFirstReceipts is Read's head of repo at sha as the check selection reads it
-// (Head.Checks), and, where that view is not whole, whether first receipts alone hold it: each of its
-// gaps is a receipt's (GapCICopyNotApplied), and every receipt of another kind than status that holds
-// a context at the head (ci_receipt_uncovered) is a first receipt with no accepted copy (copy_seq 0),
-// a receipt the listener stored before it published the copy. generation is then the head's evidence
+// (Head.Checks), and, where that view is not whole at a head the record knows (Head.Known), whether
+// first receipts alone hold it: each of its gaps is a receipt's (GapCICopyNotApplied), and every
+// receipt of another kind than status that holds a context at the head (ci_receipt_uncovered) is a
+// first receipt with no accepted copy (copy_seq 0), a receipt the listener stored before it published
+// the copy. generation is then the head's evidence
 // generation (ci_head_evidence), which each applied receipt or copy that changes the head raises
 // (MarkOwed). It reads all of it in one snapshot, as ReadHeads does: its own where q is a store.Pool,
 // and otherwise the caller's transaction, which must be REPEATABLE READ or SERIALIZABLE.

@@ -312,12 +312,17 @@ func TestARedeliverysFirstReceiptHoldsForItsOwnMinute(t *testing.T) {
 // as main's receipt holds it, and whether first receipts alone hold it, with the head's evidence
 // generation, which each receipt that changes the head raises: a reader that reads GitHub for such a
 // head keeps that answer while the generation stands. A receipt of an accepted copy, which main's
-// receipt stands for too, is no first receipt.
+// receipt stands for too, is no first receipt. At a head the record holds no run of (Head.Known
+// false) the reader's answer is no record's on main either, where the broker did not accept the copy
+// and main stores no receipt, so a first receipt there names no hold by first receipts: the reader
+// reads GitHub on each ask, as main's does, and keeps no answer.
 // Controls: with no receipt the view is whole (the reader sees no other gap); the first receipt's gap
-// is in the view (the check selection holds the context).
-// Mutants: a first receipt reads as no hold by first receipts (held false; fails); a receipt of an
-// accepted copy reads as one (held true; fails); the generation stands through a receipt that changes
-// the head (the same generation after the second first receipt; fails).
+// is in the view (the check selection holds the context); each gap of the view is a receipt's, so
+// only the head's record or the accepted copy can end the hold by first receipts.
+// Mutants: a first receipt at a head the record knows reads as no hold by first receipts (held false;
+// fails); a first receipt at a head the record holds no run of reads as one (held true; fails); a
+// receipt of an accepted copy reads as one (held true; fails); the generation stands through a receipt
+// that changes the head (the same generation after the second first receipt; fails).
 func TestReadChecksOrFirstReceiptsNamesAHeadThatOnlyFirstReceiptsHold(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -333,9 +338,12 @@ func TestReadChecksOrFirstReceiptsNamesAHeadThatOnlyFirstReceiptsHold(t *testing
 			t.Errorf("%s: held by first receipts %t, build held %t, whole %t; want %t, %t, %t (gaps %+v)",
 				step, held, buildHeld, view.Whole(), wantHeld, wantBuildHeld, !wantBuildHeld, view.Missing)
 		}
+		if slices.ContainsFunc(view.Missing, func(gap Gap) bool { return gap.Reason != GapCICopyNotApplied }) {
+			t.Fatalf("control: %s: the view has a gap that is no receipt's: %+v", step, view.Missing)
+		}
 		return generation
 	}
-	read("control: with no receipt", false, false)
+	read("control: with no receipt, at a head the record holds no run of", false, false)
 	markOwed := func(results []Result) {
 		t.Helper()
 		var applied []Applied
@@ -355,6 +363,11 @@ func TestReadChecksOrFirstReceiptsNamesAHeadThatOnlyFirstReceiptsHold(t *testing
 		}
 	}
 	markOwed(applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "first", 5, 1, "")))
+	read("while a first receipt holds a head the record holds no run of", false, true)
+	// The head's record now holds a run, and its suite, whole.
+	known := testRun{id: 71, suite: 500071, sha: readerSHA, repo: testRepo}
+	insertRun(t, pool, known, 1)
+	holdSuite(t, pool, known)
 	before := read("while a first receipt holds", true, true)
 	markOwed(applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "second", 6, 2, "")))
 	if after := read("while two first receipts hold", true, true); after == before {
