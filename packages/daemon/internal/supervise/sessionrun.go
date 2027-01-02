@@ -41,6 +41,8 @@ type SessionRun struct {
 	TurnFinished   bool       `json:"turnFinished,omitempty"`
 	TurnFinishedAt time.Time  `json:"turnFinishedAt,omitzero"`
 	Began          time.Time  `json:"began,omitzero"`
+	// TooLong says that the session's conversation was longer than the model takes when the claim failed.
+	TooLong bool `json:"tooLong,omitempty"`
 
 	CodexFreshGeneration uint64 `json:"codexFreshGeneration,omitempty"`
 	CodexHomeGeneration  uint64 `json:"codexHomeGeneration,omitempty"`

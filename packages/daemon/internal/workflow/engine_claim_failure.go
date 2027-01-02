@@ -44,7 +44,10 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, err
 		}
 		died.Reason += rootRestartSentence(*issue, restart)
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
+		if err := e.notice(ctx, tx, issue.Key, died); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.tellOfFailedRoot(ctx, tx, *issue, restart, fact)
 	}
 	if fact.Role == claim.RoleArchitect {
 		if !record.InWorkflow(*issue) {
@@ -69,6 +72,13 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			}
 		}
 		failed.Reason = childRestartReason(*issue, restart)
+		if restart == ownerCannotClear {
+			architect, err := record.OwnerClaim(*issue)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			failed.Reason += " Escalate to the controller to have it started again. " + orderOfFailedArchitect(fact, architect)
+		}
 		return intake.Result{}, e.notice(ctx, tx, issue.Key, failed)
 	}
 	running := record.RunsAgain(*issue)
