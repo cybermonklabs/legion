@@ -13,7 +13,7 @@ import (
 )
 
 func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
-	held := (&apiaccess.Server{Server: s.Server}).RefuseOwnerlessComment(route, (&apiaccess.Server{Server: s.Server}).HoldToSightClass(route, next))
+	held := (&apiaccess.Server{Server: s.Server}).HoldToSightClass(route, next)
 	if route.Method+" "+route.Pattern == "DELETE /api/v2/artifacts/{id}" {
 		held = s.ownRemovalFirst(held, next)
 	}
