@@ -2030,9 +2030,9 @@ It is a new-table migration: the release before it neither reads nor writes the 
 
 **Before this version first runs on a database of an older release, a restored backup included, run the older releases that the database still needs.**
 A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
-Step 5 of them runs `legion-envoy-v91.0.0`, and step 6 runs `legion-envoy-v102.7.0`.
+Step 5 of them runs `legion-envoy-v91.0.0`, step 6 runs `legion-envoy-v102.7.0`, and step 7 runs `legion-envoy-v107.1.2`.
 Any other database that `legion-envoy-v102.7.0` or a later release does not serve yet takes those steps without steps 3 and 4, and so does one that `legion-envoy-v102.7.0` serves while a query of step 5 still shows work.
-A database that `legion-envoy-v102.7.0` or a later release serves with no such work takes steps 1, 6 and 7 while the query of step 6 still names an event, or while a server of it has `DISPATCH_RECIPIENTS_AT_COMMIT` set to `off`.
+A database that `legion-envoy-v102.7.0` or a later release serves with no such work takes steps 1, 6, 7 and 8 while the query of step 6 still names an event, or while a server of it has `DISPATCH_RECIPIENTS_AT_COMMIT` set to `off`, and else steps 1, 7 and 8.
 An empty database needs no older release.
 
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
@@ -2239,15 +2239,19 @@ This version does none of the work that they finish, and reads what that work wr
    ```
 
    No age ends such an event, so where one never gets delivered, go on all the same.
-   This version then sends it to its own topic and to those whom an earlier try recorded, and to nobody else.
+   The release of step 7 then sends it to its own topic and to those whom an earlier try recorded, and to nobody else.
    The migration `20270102054500_waiting_controller_feed_recipients` warns of those that still wait, with their ids.
 
-7. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
-   This version removes the columns of `events` that held how far the delivery of an event is.
+7. Upgrade every Dispatch process to `legion-envoy-v107.1.2`.
+   Where a later release before this version already runs on every server, keep it.
+   That release removes the columns of `events` that held how far the delivery of an event is.
    A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts, and what one of a release between that and `legion-envoy-v102.7.0` writes reaches nobody.
    Where text of the older search upkeep still waits, the migration `20270101230811_older_search_work_refused` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take steps 5 and 6 again, whatever release its hint names.
+   Go on once the last query of step 5 answers no row again: that release adds indexes of `comment_deliveries`, and without them this version's sender reads the whole table each time.
 
-This version goes back to `legion-envoy-v102.7.0` with no step, and to nothing older: an older release writes events that reach nobody here, and one before `legion-envoy-v102.0.0` needs the backup from before the upgrade.
+8. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
+
+This version goes back to `legion-envoy-v107.1.2` or a later release with no step, and to nothing older: that needs the backup from before the upgrade.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 
@@ -2727,7 +2731,7 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward.
-Do not roll Dispatch back past `legion-envoy-v102.7.0` (`7619cffb7ccf`), the rollback floor: an older build writes events without their recipients, and nothing looks those up any more.
+Do not roll Dispatch back past `legion-envoy-v107.1.2` (`c3f0dbe61b91`), the rollback floor: an older build reads or writes what this version has removed, and takes no lock on the delivery attempts that it sends.
 
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
