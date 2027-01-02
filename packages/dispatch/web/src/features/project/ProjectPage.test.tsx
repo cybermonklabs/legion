@@ -220,10 +220,16 @@ test.each([
     await user.click(await screen.findByRole("tab", { name: "Access" }));
     expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/access");
     await screen.findByText("guest@example.com");
+    const whatOthersSee = { name: "What others can still see" };
     if (seesSwitch) {
       expect(await screen.findByRole("switch", { name: "Private project" })).not.toBeChecked();
+      expect(screen.getByRole("link", whatOthersSee)).toHaveAttribute(
+        "href",
+        "https://cybermonklabs.github.io/legion/dispatch/private-projects/"
+      );
     } else {
       expect(screen.queryByRole("switch", { name: "Private project" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", whatOthersSee)).not.toBeInTheDocument();
     }
     await waitFor(() => expect(page.queryClient.isFetching()).toBe(0));
     expect(memberReads).toBe(0);

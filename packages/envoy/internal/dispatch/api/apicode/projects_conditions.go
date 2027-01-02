@@ -70,9 +70,8 @@ var (
 )
 
 var (
-	// PrivateSwitchOff is a switch to private of a project that DISPATCH_PRIVATE_SWITCH does not name, or in a Dispatch
-	// that signs in to NATS as a static user.
-	PrivateSwitchOff = Condition{"project that this Dispatch does not let be made private"}
+	// PrivateSwitchOff is a switch to private in a Dispatch that signs in to NATS as a static user.
+	PrivateSwitchOff = Condition{"switch to private that this Dispatch cannot tell Envoy of"}
 	// PrivateListPending is a project made private that Envoy's list of private projects does not
 	// hold in time.
 	PrivateListPending = Condition{"private project not on Envoy's list in time"}
