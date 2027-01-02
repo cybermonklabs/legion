@@ -134,7 +134,10 @@ var InboxRecipientPersonQuery = `select a.person from ` + askrows.Judged(askrows
 
 var InboxRecipientVisibleQuery = `select exists (select 1 from ` +
 	askrows.Seen("$3", askrows.ID, askrows.ProjectKey, askrows.Person, askrows.Open, askrows.IssueOpen) + ` a
-	where a.id = $2 and a.open and a.issue_open and ($1 = '' or a.project_key = $1) and a.person = $4)`
+	where a.id = $2 and a.open and a.issue_open and ($1 = '' or a.project_key = $1) and a.person = $4
+	  and ($5::boolean or not exists (
+		select 1 from user_threads t where t.login = $4 and t.thread_id = a.id and t.muted
+	  )))`
 
 func MergeWriteVary(header http.Header, lines []string) {
 	var members []string

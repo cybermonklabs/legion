@@ -17,6 +17,10 @@ go_test(
     name = "blockwire_test",
     size = "small",
     timeout = "short",
-    srcs = ["block_attribute_wire_test.go"],
+    srcs = [
+        "block_attribute_wire_test.go",
+        "graph_edge_kinds_test.go",
+    ],
     embed = [":blockwire"],
+    deps = ["//packages/envoy/internal/dispatch/statements"],
 )

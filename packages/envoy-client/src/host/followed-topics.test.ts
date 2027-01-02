@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { expandSubscriptionTopics } from "../transport";
 import { FollowedTopics } from "./followed-topics";
 
@@ -49,6 +49,19 @@ test("a topic that was left keeps no name, so it goes with the wide form once th
   followed.clear();
   followed.add(WIDE);
   expect(followed.asked()).toEqual([]);
+});
+
+test("a topic that was left keeps the time of that, also where it is named again", () => {
+  const followed = following([TOPIC]);
+  try {
+    for (const at of [1_000, 2_000]) {
+      setSystemTime(at);
+      for (const topic of [TOPIC, OTHER]) followed.delete(topic);
+    }
+  } finally {
+    setSystemTime();
+  }
+  expect(followed.leaves()).toEqual(new Map([[TOPIC, 1_000]]));
 });
 
 test("only a followed topic takes a name, and only a new name is a change", () => {

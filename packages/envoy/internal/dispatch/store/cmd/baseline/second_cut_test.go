@@ -129,7 +129,8 @@ func TestTheProofFindsWhatASecondCutLoses(t *testing.T) {
 		"create view shown as select id from t;\n" +
 		"revoke all on shown from public, " + app + ";\n" +
 		"create table parted (id integer primary key) partition by range (id);\n" +
-		"revoke all on parted from public, " + app + ";\n"
+		"revoke all on parted from public, " + app + ";\n" +
+		"grant delete on t to " + reader + " with grant option;\n"
 	refusing := []string{"create function encoding_refuse()", "select encoding_refuse()", "drop function encoding_refuse()"}
 	lists.guards = append(lists.guards, guard{file: refusal, statements: refusing})
 	cut := cutTwice(t, newScratchRepo(t), server, covered, crafted{
@@ -158,6 +159,7 @@ func TestTheProofFindsWhatASecondCutLoses(t *testing.T) {
 	onKept := lineOf(t, cut.text, "REVOKE", "kept()", app)
 	onG := lineOf(t, cut.text, "REVOKE", " g()", app)
 	onT := lineOf(t, cut.text, "GRANT SELECT(", "public.t ", reader)
+	onDelete := lineOf(t, cut.text, "GRANT DELETE", "public.t ", reader)
 	onLateG := lineOf(t, cut.text, "REVOKE", "late_g()", app)
 	makes := "do $$ begin if to_regrole('" + reader + "') is null then create role " + reader + " nologin; end if; end $$;\n"
 	sets := lineOf(t, cut.text, "set statement_timeout")
@@ -178,13 +180,17 @@ func TestTheProofFindsWhatASecondCutLoses(t *testing.T) {
 			{"rights", "PUBLIC|SELECT|public.parted"}, {"rights", app + "|SELECT|public.parted"},
 		}},
 		{name: "the word public in the revoke on a table", text: strings.Replace(cut.text, onLater, strings.Replace(onLater, "public, ", "", 1), 1), lists: lists, want: []finding{{"rights", "PUBLIC|SELECT|public.later"}}},
-		{name: "the revoke on all tables", text: cut.without(t, onAllTables), lists: lists, want: []finding{{"coverage", statement(onAllTables)}, {"rights", reader + "|INSERT|public.t"}, {"rights", reader + "|INSERT|public.grouped"}}},
+		{name: "the revoke on all tables", text: cut.without(t, onAllTables), lists: lists, want: []finding{
+			{"coverage", statement(onAllTables)}, {"rights", reader + "|INSERT|public.t,"}, {"rights", reader + "|INSERT|public.grouped,"},
+			{"rights", reader + "|INSERT|public.later,"}, {"rights", reader + "|INSERT|public.shown,"}, {"rights", reader + "|INSERT|public.parted,"},
+		}},
 		{name: "the revoke on a function that no newer file names", text: cut.without(t, onKept), lists: lists, want: []finding{{"coverage", statement(onKept)}}},
 		{name: "the revoke on a function that the newer file names", text: cut.without(t, onG), lists: lists, note: statement(onG)},
-		{name: "a column of a grant", text: strings.Replace(cut.text, onT, strings.Replace(onT, ", note", "", 1), 1), lists: lists, want: []finding{{"rights", reader + "|SELECT (note)|public.t|does not give"}}},
+		{name: "a column of a grant", text: strings.Replace(cut.text, onT, strings.Replace(onT, ", note", "", 1), 1), lists: lists, want: []finding{{"schema", "-GRANT SELECT(note)"}, {"rights", reader + "|SELECT (note)|public.t|does not give"}}},
+		{name: "the option of a grant", text: strings.Replace(cut.text, onDelete, strings.Replace(onDelete, " WITH GRANT OPTION", "", 1), 1), lists: lists, want: []finding{{"schema", "-GRANT DELETE|WITH GRANT OPTION"}, {"rights", reader + "|DELETE WITH GRANT OPTION|public.t|does not give"}}},
 		{name: "the block that makes a role", text: cut.without(t, makes), lists: lists, want: []finding{{"coverage", statement(makes)}}},
 		{name: "the refusal", text: cut.without(t, refuses...), lists: lists, want: []finding{{"coverage", statement(refuses[0])}, {"coverage", statement(refuses[1])}, {"coverage", statement(refuses[2])}}},
-		{name: "the block of a role's setting", text: cut.without(t, sets), lists: lists, want: []finding{{"coverage", statement(sets)}}},
+		{name: "the block of a role's setting", text: cut.without(t, sets), lists: lists, want: []finding{{"coverage", statement(sets)}, {"settings", "statement_timeout|absent in B"}}},
 		{name: "the statement of the late file", text: cut.without(t, onLateG), lists: lists, want: []finding{{"coverage", statement(onLateG) + "|" + late}}},
 		{name: "a statement that a person retired", text: cut.without(t, onKept), lists: retired},
 	} {
@@ -201,8 +207,8 @@ func TestTheProofFindsWhatASecondCutLoses(t *testing.T) {
 					t.Errorf("the proof finds no %s with %q; findings:%s", want.check, words, findingsOf(findings))
 				}
 			}
-			if len(row.want) == 0 && len(findings) > 0 {
-				t.Errorf("the proof refuses the baseline:%s", findingsOf(findings))
+			if len(findings) != len(row.want) {
+				t.Errorf("the proof has %d findings; want %d:%s", len(findings), len(row.want), findingsOf(findings))
 			}
 			if row.note == "" {
 				if len(notes) > 0 {
@@ -210,8 +216,8 @@ func TestTheProofFindsWhatASecondCutLoses(t *testing.T) {
 				}
 				return
 			}
-			if len(notes) != 1 || !inOrder(notes[0], late, row.note, "pull request") {
-				t.Errorf("the proof prints %q; want one line with %q, the file %s and the words on the pull request", notes, row.note, late)
+			if len(notes) != 1 || !inOrder(notes[0], late, row.note, readsFile) {
+				t.Errorf("the proof prints %q; want one line with %q, the file %s and %s", notes, row.note, late, readsFile)
 			}
 			c := migrated(t, server, cut.set)
 			released, err := readVersionRows(context.Background(), c.URL(), nil)
@@ -223,7 +229,7 @@ func TestTheProofFindsWhatASecondCutLoses(t *testing.T) {
 			}
 			var log strings.Builder
 			loaded := head.load(t)
-			o, err := compareUpgrade(context.Background(), &log, c.URL(), released, nil, b.URL(), migrated(t, server, head).URL(), withoutCoveredFiles(cut.source), migration(t, loaded, baselineName(cutVersion)), loaded, lists)
+			o, err := compareUpgrade(context.Background(), &log, c.URL(), released, nil, b.URL(), migrated(t, server, head).URL(), loaded)
 			if err != nil || len(o.findings) > 0 {
 				t.Errorf("the upgrade half answers %v:%s", err, findingsOf(o.findings))
 			}
