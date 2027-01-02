@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -295,25 +296,25 @@ func permitRows() []permitRow {
 			},
 		},
 		permitRow{id: "B09/send", kind: kindProgram,
-			reads: []agentsockettest.Answer{envoyopstest.SocketSession(ownerA, ""), envoyopstest.SocketSession(ownerB, "")},
-			do:    sendTo(recipientX, ""),
+			reads: []agentsockettest.Answer{envoyopstest.SocketSession(ownerA, "")},
+			do:    changeAfterPin(envoyopstest.SocketSession(ownerB, ""), sendTo(recipientX, "")),
 			want:  permitWant{exit: 1, code: "SESSION_CHANGED"},
 			check: func(t *testing.T, c *run) { onlyTrades(t, c, ownerA) },
 		},
 		permitRow{id: "B09/follow", kind: kindProgram,
-			reads: []agentsockettest.Answer{envoyopstest.SocketSession(ownerA, ""), envoyopstest.SocketSession(ownerB, "")},
-			do:    followTopics(teamTopic),
+			reads: []agentsockettest.Answer{envoyopstest.SocketSession(ownerA, "")},
+			do:    changeAfterPin(envoyopstest.SocketSession(ownerB, ""), followTopics(teamTopic)),
 			want:  permitWant{exit: 1, code: "SESSION_CHANGED"},
 		},
 		permitRow{id: "B09/send/slow-first-dial", kind: kindProgram,
-			reads: []agentsockettest.Answer{slowAnswer(envoyopstest.SocketSession(ownerA, "")), envoyopstest.SocketSession(ownerB, "")},
-			do:    sendTo(recipientX, ""),
+			reads: []agentsockettest.Answer{slowAnswer(envoyopstest.SocketSession(ownerA, ""))},
+			do:    changeAfterPin(envoyopstest.SocketSession(ownerB, ""), sendTo(recipientX, "")),
 			want:  permitWant{exit: 1, code: "SESSION_CHANGED"},
 			check: func(t *testing.T, c *run) { onlyTrades(t, c, ownerA) },
 		},
 		permitRow{id: "B09/follow/slow-first-dial", kind: kindProgram,
-			reads: []agentsockettest.Answer{slowAnswer(envoyopstest.SocketSession(ownerA, "")), envoyopstest.SocketSession(ownerB, "")},
-			do:    followTopics(teamTopic),
+			reads: []agentsockettest.Answer{slowAnswer(envoyopstest.SocketSession(ownerA, ""))},
+			do:    changeAfterPin(envoyopstest.SocketSession(ownerB, ""), followTopics(teamTopic)),
 			want:  permitWant{exit: 1, code: "SESSION_CHANGED"},
 		},
 	)
@@ -1194,4 +1195,26 @@ var _ = problem.AppliedNo
 func slowAnswer(answer agentsockettest.Answer) agentsockettest.Answer {
 	answer.Delay = 200 * time.Millisecond
 	return answer
+}
+
+func changeAfterPin(change agentsockettest.Answer, op func(*run)) func(*run) {
+	return func(c *run) {
+		c.t.Helper()
+		config := c.r.Config()
+		config.Transport = c.wire
+		lookup := config.Lookup
+		var switched sync.Once
+		config.Lookup = func(name string) (string, bool) {
+			if len(c.r.SocketRequests("/session")) > 0 {
+				switched.Do(func() { c.r.Socket.Script(http.MethodGet, "/session", change) })
+			}
+			return lookup(name)
+		}
+		ops, err := envoyops.New(config)
+		if err != nil {
+			c.t.Fatalf("New: %v", err)
+		}
+		c.ops = ops
+		op(c)
+	}
 }
