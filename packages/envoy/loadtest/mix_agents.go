@@ -739,7 +739,7 @@ func (d *mixDerivation) route(key mixKey) (mixRoute, error) {
 				return mixRoute{}, fmt.Errorf("-highest-day: -week gives %s no counted day of its own; make the week's file again with this loadgen's mix-week", name)
 			}
 			day := slices.MaxFunc(week.Days, func(a, b mixWeekRouteDay) int {
-				return cmp.Compare(d.agents.required(d.hourOf(a.mixWeekMean)), d.agents.required(d.hourOf(b.mixWeekMean)))
+				return cmp.Compare(a.Requests, b.Requests)
 			})
 			out.MeanInHour, out.InHour, out.HighestDay = out.InHour, new(d.hourOf(day.mixWeekMean)), day.Day
 		}
