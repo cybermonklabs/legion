@@ -72,11 +72,11 @@ var unquotedRemovals = map[string]unquotedRemoval{
 	"replace": {
 		removes: "a replace that rewrites block %q around its quote removes the attributes that the block has now",
 		from: func(tree *batchTree, op model.EditOp) (string, bool) {
-			r, at, _, byMarker, err := findEditQuote(tree, op)
+			r, at, spelled, byMarker, err := findEditQuote(tree, op)
 			if err != nil {
 				return "", false
 			}
-			typed, err := rewrittenTypedBlock(tree, at, r, op, byMarker)
+			typed, err := rewrittenTypedBlock(tree, at, r, op, spelled, byMarker)
 			if err != nil || typed == nil {
 				return "", false
 			}
@@ -580,14 +580,14 @@ func operationPreconditionBlocks(tree *batchTree, op model.EditOp) (required []s
 	}
 	switch op.Op {
 	case "replace":
-		r, at, _, byMarker, err := findEditQuote(tree, op)
+		r, at, spelled, byMarker, err := findEditQuote(tree, op)
 		if err != nil {
 			return nil, nil, nil, err
 		}
 		if required, err = rangePreconditionBlock(tree, r); err != nil {
 			return nil, nil, nil, err
 		}
-		typed, err := rewrittenTypedBlock(tree, at, r, op, byMarker)
+		typed, err := rewrittenTypedBlock(tree, at, r, op, spelled, byMarker)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -631,11 +631,11 @@ func deletePreconditionBlocks(tree *batchTree, target deleteTarget) ([]int, erro
 	return removed, nil
 }
 
-func rewrittenTypedBlock(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.EditOp, byMarker bool) (*pmdoc.Node, error) {
+func rewrittenTypedBlock(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, op model.EditOp, spelled pmdoc.Spelling, byMarker bool) (*pmdoc.Node, error) {
 	if at.Node.Type != "paragraph" || len(at.Ancestors) == 0 || !pmdoc.IsTypedBlock(at.Ancestors[0].Type) {
 		return nil, nil
 	}
-	with, err := readReplacementWith(tree, at, r, op, byMarker)
+	with, err := readReplacementWith(tree, at, r, op, spelled, byMarker)
 	if err != nil || !with.blocks {
 		return nil, err
 	}

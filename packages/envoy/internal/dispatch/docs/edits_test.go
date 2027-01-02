@@ -1754,6 +1754,172 @@ func TestApplyOperationReplaceOverAListItemsWholeText(t *testing.T) {
 	}
 }
 
+func TestApplyOperationReplaceWritesTheMarkersThatItsFindNamesOnce(t *testing.T) {
+	t.Parallel()
+	const before, after = "Before [x](u) end.", "After [x](u) end."
+	for _, test := range []struct{ name, markdown, find, with, want, refusal string }{
+		{name: "an ordered item in a bullet item", markdown: "- 23. " + before + "\n", find: "- 23. " + before, with: "- 23. " + after, want: "- 23. " + after + "\n"},
+		{name: "a bullet item in a bullet item", markdown: "- - " + before + "\n", find: "- - " + before, with: "- - " + after, want: "- - " + after + "\n"},
+		{name: "a quote", markdown: "> " + before + "\n", find: "> " + before, with: "> " + after, want: "> " + after + "\n"},
+		{name: "a quote in a bullet item", markdown: "- > " + before + "\n", find: "- > " + before, with: "- > " + after, want: "- > " + after + "\n"},
+		{name: "a quote in a quote", markdown: "> > " + before + "\n", find: "> > " + before, with: "> > " + after, want: "> > " + after + "\n"},
+		{name: "three markers", markdown: "> - 1. " + before + "\n", find: "> - 1. " + before, with: "> - 1. " + after, want: "> - 1. " + after + "\n"},
+		{name: "one bullet item", markdown: "- " + before + "\n", find: "- " + before, with: "- " + after, want: "- " + after + "\n"},
+		{name: "a find with bold", markdown: "- 23. Before **it** end.\n", find: "- 23. Before **it** end.", with: "- 23. After **it** end.", want: "- 23. After **it** end.\n"},
+		{name: "a find with bold beside a link", markdown: "- 23. **Before** [x](u) end.\n", find: "- 23. **Before** [x](u) end.", with: "- 23. **After** [x](u) end.", want: "- 23. **After** [x](u) end.\n"},
+		{name: "a find with a character reference", markdown: "- 23. Before & end.\n", find: "- 23. Before &amp; end.", with: "- 23. After &amp; end.", want: "- 23. After & end.\n"},
+		{name: "a find of the item's first words", markdown: "- 23. " + before + "\n", find: "- 23. Before [x](u)", with: "- 23. After [x](u)", want: "- 23. " + after + "\n"},
+		{name: "an indented find", markdown: "- a\n  - 23. " + before + "\n", find: "      - 23. " + before, with: "      - 23. " + after, refusal: "not found"},
+		{name: "an indented find of two bullets", markdown: "- - " + before + "\n", find: "      - - " + before, with: "      - - " + after, want: "- - " + after + "\n"},
+		{name: "a find with no link", markdown: "- 23. Before\n", find: "- 23. Before", with: "- 23. After", refusal: "not found"},
+
+		{name: "a new number in with", markdown: "- 23. " + before + "\n", find: "- 23. " + before, with: "- 24. " + after, want: "- 23. " + after + "\n"},
+		{name: "a number that the item does not have", markdown: "- 23. " + before + "\n", find: "- 7. " + before, with: "- 7. " + after, want: "- 23. " + after + "\n"},
+		{name: "the other characters of the same markers", markdown: "- 23. " + before + "\n", find: "* 23) " + before, with: "+ 23) " + after, want: "- 23. " + after + "\n"},
+
+		{name: "a task box", markdown: "- - [ ] " + before + "\n", find: "- - [ ] " + before, with: "- - [x] " + after, want: "- - [x] " + after + "\n"},
+		{name: "a task without its box", markdown: "- - [ ] " + before + "\n", find: "- - " + before, with: "- - " + after, want: "- - [ ] " + after + "\n"},
+		{name: "a task in a quote", markdown: "> - [x] " + before + "\n", find: "> - [x] " + before, with: "> - [ ] " + after, want: "> - [ ] " + after + "\n"},
+		{name: "a task box with no text", markdown: "- - [ ] " + before + "\n", find: "- - [ ] " + before, with: "- - [x] ", refusal: "no text after it"},
+
+		{name: "a heading in a bullet item", markdown: "- ## " + before + "\n", find: "- ## " + before, with: "- ## " + after, want: "- ## " + after + "\n"},
+		{name: "a new heading level in a bullet item", markdown: "- ## " + before + "\n", find: "- ## " + before, with: "- ### " + after, want: "- ### " + after + "\n"},
+		{name: "a heading in a quote", markdown: "> ## " + before + "\n", find: "> ## " + before, with: "> ## " + after, want: "> ## " + after + "\n"},
+
+		{name: "the outer marker alone", markdown: "- 23. " + before + "\n", find: "- " + before, with: "- " + after, want: "- 23. " + after + "\n"},
+		{name: "the inner marker alone", markdown: "- > " + before + "\n", find: "> " + before, with: "> " + after, want: "- > " + after + "\n"},
+		{name: "a with that has the item's own marker too", markdown: "- 23. " + before + "\n", find: "- " + before, with: "- 23. " + after, refusal: "omit the marker"},
+		{name: "a with that has the item's own marker after two others", markdown: "- > - " + before + "\n", find: "- > " + before, with: "- > - " + after, refusal: "omit the marker"},
+		{name: "a with that puts a list in the item", markdown: "- 23. " + before + "\n", find: "- 23. " + before, with: "- 23. - " + after, want: "- 23. - " + after + "\n"},
+
+		{name: "a quote marker that the item does not stand in", markdown: "- " + before + "\n", find: "- > " + before, with: "- > " + after, want: "- > " + after + "\n"},
+		{name: "a second bullet that the item does not stand in", markdown: "- " + before + "\n", find: "- - " + before, with: "- - " + after, want: "- - " + after + "\n"},
+		{name: "a number that a bullet item does not have", markdown: "- " + before + "\n", find: "1. " + before, with: "1. " + after, want: "- 1. " + after + "\n"},
+		{name: "a marker on a paragraph that has none", markdown: before + "\n", find: "- " + before, with: "- " + after, want: "- " + after + "\n"},
+		{name: "the bullet of an item's second paragraph", markdown: "- First\n\n  " + before + "\n", find: "- " + before, with: "- " + after, want: "- First\n\n  - " + after + "\n"},
+		{name: "a second marker that is the item's own text", markdown: "- - \\- Before\n", find: "- - Before", with: "- - After", want: "- - - After\n"},
+
+		{name: "a with that leaves the number out", markdown: "- 23. " + before + "\n", find: "- 23. " + before, with: "- " + after, want: "- 23. - " + after + "\n"},
+		{name: "a with that has a quote for the number", markdown: "- 23. " + before + "\n", find: "- 23. " + before, with: "- > " + after, want: "- 23. - > " + after + "\n"},
+		{name: "a with that has the number alone", markdown: "- 23. " + before + "\n", find: "- 23. " + before, with: "23. " + after, refusal: "omit the marker"},
+		{name: "a with that has no marker", markdown: "- 23. " + before + "\n", find: "- 23. " + before, with: after, want: "- 23. " + after + "\n"},
+		{name: "a find that names no marker", markdown: "- 23. " + before + "\n", find: before, with: "- 23. " + after, want: "- 23. - 23. " + after + "\n"},
+		{name: "markers and no text", markdown: "- 23. " + before + "\n", find: "- 23. " + before, with: "- 23. ", refusal: "no text after it"},
+
+		{name: "a second line", markdown: "- 23. " + before + "\n", find: "- 23. " + before, with: "- 23. After [x](u)\n      end.", want: "- 23. " + after + "\n"},
+		{name: "a second line of a quote", markdown: "- > " + before + "\n", find: "- > " + before, with: "- > After [x](u)\n  > end.", want: "- > " + after + "\n"},
+		{name: "a second line of a quote without its marker", markdown: "> " + before + "\n", find: "> " + before, with: "> After [x](u)\nend.", want: "> " + after + "\n"},
+		{name: "a find over two lines of a quote", markdown: "> Before [x](u)\n> end.\n", find: "> Before [x](u)\n> end.", with: "> After [x](u)\n> end.", want: "> " + after + "\n"},
+		{name: "a second paragraph", markdown: "- 23. " + before + "\n", find: "- 23. " + before, with: "- 23. " + after + "\n\n      Second.", want: "- 23. " + after + "\n\n      Second.\n"},
+		{name: "a second paragraph of a quote", markdown: "> " + before + "\n", find: "> " + before, with: "> " + after + "\n>\n> Second.", want: "> " + after + "\n>\n> Second.\n"},
+		{name: "a list under the item's text", markdown: "- 23. " + before + "\n", find: "- 23. " + before, with: "- 23. " + after + "\n      - Under.", want: "- 23. " + after + "\n      - Under.\n"},
+		{name: "a second item of the inner list", markdown: "- - " + before + "\n", find: "- - " + before, with: "- - " + after + "\n  - Next.", want: "- - " + after + "\n    - Next.\n"},
+		{name: "a second item of the outer list", markdown: "- 23. " + before + "\n", find: "- 23. " + before, with: "- 23. " + after + "\n- 24. Next.", refusal: "reads back as another block"},
+		{name: "the next number of the inner list", markdown: "- 23. " + before + "\n", find: "- 23. " + before, with: "- 23. " + after + "\n  24. Next.", want: "- 23. " + after + "\n\n      24. Next.\n"},
+		{name: "the second paragraph of a quote", markdown: "> First.\n>\n> " + before + "\n", find: "> " + before, with: "> " + after, want: "> First.\n>\n> " + after + "\n"},
+
+		{name: "a find that starts inside the item's text", markdown: "- Some " + before + "\n", find: "- " + before, with: "- " + after, want: "- Some\n  - " + after + "\n"},
+		{name: "a find that starts inside a quote's text", markdown: "> Some " + before + "\n", find: "> " + before, with: "> " + after, want: "> Some\n>\n> > " + after + "\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := parseInput(test.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := applyAlone(tree, model.EditOp{Op: "replace", Find: test.find, With: test.with})
+			if test.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), test.refusal) {
+					t.Fatalf("replace of %q with %q = %v, want a refusal that says %q", test.find, test.with, err, test.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("replace of %q with %q: %v", test.find, test.with, err)
+			}
+			if markdown, err := renderTree(next); err != nil || markdown != test.want {
+				t.Fatalf("replace of %q with %q = %q (%v), want %q", test.find, test.with, markdown, err, test.want)
+			}
+		})
+	}
+}
+
+func TestASuggestionWritesTheMarkersThatItsQuoteNamesOnce(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	alice, bob := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "user", ID: "bob"}
+	const before, after = "Before [x](u) end.", "After [x](u) end."
+	for _, test := range []struct{ name, markdown, quote, with, stored, want, refusal string }{
+		{name: "one bullet item", markdown: "- " + before + "\n", quote: "- " + before, with: "- " + after, stored: after, want: "- " + after + "\n"},
+		{name: "a new number in the new text", markdown: "23. " + before + "\n", quote: "23. " + before, with: "24. " + after, stored: after, want: "23. " + after + "\n"},
+		{name: "an ordered item in a bullet item", markdown: "- 23. " + before + "\n", quote: "- 23. " + before, with: "- 23. " + after, stored: after, want: "- 23. " + after + "\n"},
+		{name: "a quote", markdown: "> " + before + "\n", quote: "> " + before, with: "> " + after, stored: after, want: "> " + after + "\n"},
+		{name: "a quote in a bullet item", markdown: "- > " + before + "\n", quote: "- > " + before, with: "- > " + after, stored: after, want: "- > " + after + "\n"},
+		{name: "a second paragraph of a quote", markdown: "> " + before + "\n", quote: "> " + before, with: "> " + after + "\n>\n> Second.", stored: after + "\n\nSecond.", want: "> " + after + "\n>\n> Second.\n"},
+		{name: "a list under the item's text", markdown: "- 23. " + before + "\n", quote: "- 23. " + before, with: "- 23. " + after + "\n      - Under.", stored: after + "\n- Under.", want: "- 23. " + after + "\n      - Under.\n"},
+		{name: "the next number of the inner list", markdown: "- 23. " + before + "\n", quote: "- 23. " + before, with: "- 23. " + after + "\n  24. Next.", stored: after + "\n\n24. Next.", want: "- 23. " + after + "\n\n      24. Next.\n"},
+		{name: "a task with its box", markdown: "- [ ] " + before + "\n", quote: "- [ ] " + before, with: "- [ ] " + after, stored: after, want: "- [ ] " + after + "\n"},
+		{name: "a ticked task in a quote", markdown: "> - [x] " + before + "\n", quote: "> - [x] " + before, with: "> - [x] " + after, stored: after, want: "> - [x] " + after + "\n"},
+		{name: "a task without its box", markdown: "- [ ] " + before + "\n", quote: "- " + before, with: "- " + after, stored: after, want: "- [ ] " + after + "\n"},
+		{name: "a new level of a heading in a bullet item", markdown: "- ## " + before + "\n", quote: "- ## " + before, with: "- ### " + after, stored: "### " + after, want: "- ### " + after + "\n"},
+
+		{name: "a new level of a heading", markdown: "## " + before + "\n", quote: "## " + before, with: "### " + after, stored: "### " + after, want: "### " + after + "\n"},
+		{name: "a new level of a heading for a quote with no link", markdown: "## Before end.\n", quote: "Before end.", with: "### After end.", stored: "### After end.", want: "### After end.\n"},
+		{name: "a list for a paragraph", markdown: before + "\n", quote: before, with: "- " + after, stored: "- " + after, want: "- " + after + "\n"},
+		{name: "a number for a bullet", markdown: "- " + before + "\n", quote: "- " + before, with: "1. " + after, stored: "1. " + after, want: "- 1. " + after + "\n"},
+		{name: "two items", markdown: "- " + before + "\n- Second.\n", quote: "- " + before + "\n- Second.", with: "- " + after + "\n- Third.", stored: "- " + after + "\n- Third.", want: "- " + after + "\n- Third.\n"},
+		{name: "a quote marker and no text", markdown: "> " + before + "\n", quote: "> " + before, with: ">", stored: ">", want: "> > \n"},
+
+		{name: "a marker that the quote does not name", markdown: "- " + before + "\n", quote: before, with: "- " + after, refusal: "replace_with begins with a marker of the same kind"},
+		{name: "the item's own marker after the named one", markdown: "- 23. " + before + "\n", quote: "- " + before, with: "- 23. " + after, refusal: "replace_with begins with a marker of the same kind"},
+		{name: "markers and no text", markdown: "- 23. " + before + "\n", quote: "- 23. " + before, with: "- 23. ", refusal: "no text after it"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d := newOnePlaceText(t, service, test.markdown)
+			_, previewed, _, previewErr := service.PreviewSuggestion(t.Context(), d.artifactID, test.quote, test.with, nil)
+			mark := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: alice, ReplaceWith: test.with}
+			anchored, err := joinedMarkQuote(service, d.artifactID, mark, test.quote, nil)
+			if test.refusal != "" {
+				if previewErr == nil || !strings.Contains(previewErr.Error(), test.refusal) {
+					t.Errorf("the preview of %q for %q answered %v, want a refusal that says %q", test.with, test.quote, previewErr, test.refusal)
+				}
+				if err == nil || !strings.Contains(err.Error(), test.refusal) {
+					t.Errorf("the suggestion of %q for %q answered %v, want a refusal that says %q", test.with, test.quote, err, test.refusal)
+				}
+				if _, _, marked := pmdoc.FindMark(liveTree(t, service, d.artifactID), string(MarkSuggestion), mark.ID); marked {
+					t.Error("the refused suggestion left its mark in the document")
+				}
+				return
+			}
+			if previewErr != nil || previewed != test.want {
+				t.Errorf("the preview of %q for %q = %q (%v), want %q", test.with, test.quote, previewed, previewErr, test.want)
+			}
+			if err != nil || anchored.ReplaceWith != test.stored {
+				t.Fatalf("the suggestion of %q for %q stores %q (%v), want %q", test.with, test.quote, anchored.ReplaceWith, err, test.stored)
+			}
+			if err := joinedAcceptSuggestion(service, d.artifactID, mark.ID, anchored.ReplaceWith, bob); err != nil {
+				t.Fatalf("accept %q for %q: %v", anchored.ReplaceWith, test.quote, err)
+			}
+			if accepted, err := service.Text(t.Context(), d.artifactID); err != nil || accepted != test.want {
+				t.Errorf("the accept of %q for %q left %q (%v), want %q", test.with, test.quote, accepted, err, test.want)
+			}
+		})
+	}
+}
+
+func TestASuggestionThatChangesATaskBoxKeepsItsText(t *testing.T) {
+	t.Parallel()
+	service := newOnePlaceService(t)
+	const quote, with = "- [ ] Before [x](u) end.", "- [x] After [x](u) end."
+	d := newOnePlaceText(t, service, quote+"\n")
+	if _, after, _, err := service.PreviewSuggestion(t.Context(), d.artifactID, quote, with, nil); !IsProposalRefusal(err) {
+		t.Errorf("the preview of a ticked box = %q (%v), want a refusal", after, err)
+	}
+	mark := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "user", ID: "alice"}, ReplaceWith: with}
+	if anchored, err := joinedMarkQuote(service, d.artifactID, mark, quote, nil); err != nil || anchored.ReplaceWith != with {
+		t.Errorf("the suggestion of a ticked box stores %q (%v), want %q", anchored.ReplaceWith, err, with)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestApplyOperationReplaceRefusesBlocksWhereNoBlockCanStand(t *testing.T) {
 	t.Parallel()

@@ -17,7 +17,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Comment on a project document or one of its quotes, " +
 			"a bearer naming its session in actor. " + core.CommentPartiesDescription + " " +
 			issuekit.LimitedCommentMentionDescription + "A reply names the " +
-			"comment it answers in reply_to, and a suggestion replace_with proposes text for its anchored quote. Answers " +
+			"comment it answers in reply_to, and a suggestion replace_with proposes text for its anchored quote, and the comment stores it without the list and quote " +
+			"markers that the quote names; 400 INVALID_OP if it opens with the marker of the quoted list item and the quote does not. Answers " +
 			"201 the comment with ask_waiting_on beside it (a project document's comment carries no advice); a repeat " +
 			"under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 " +
 			"INVALID_COMMENT for an empty body on a comment that carries no suggestion, 400 CAP_EXCEEDED " +

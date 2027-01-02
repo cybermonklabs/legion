@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A `dispatch doc-edit` that replaces the text of an item in another item, or of a blockquote, writes the
+  markers that its `find` names once. Where `find` held a link, bold, inline code or a character reference,
+  such as `- 23. Before [x](u)`, and the new text began with the same markers, the document got them twice.
+  The item keeps its own number, also where the new text has another. A suggestion follows the same rule,
+  also for an item with one marker: it is stored without the markers that its quote names, so its card shows
+  the new text alone, and its preview and its accept write each marker once. A suggestion whose new text opens
+  with the item's own marker, which its quote does not name, is refused with 400 `INVALID_OP` when it is made.
+time: 2027-01-02T02:45:00Z
+custom:
+  Issue: INFRA-7430

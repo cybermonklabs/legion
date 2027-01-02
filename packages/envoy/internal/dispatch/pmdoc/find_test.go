@@ -1157,3 +1157,40 @@ func TestFindQuoteReadsNoTablePaddingInAQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestTheMarkersThatAQuoteNamesComeOffEachLineOfTheText(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, markdown, quote, text, want string }{
+		{name: "a code fence in the item", markdown: "- 1. a\n", quote: "- 1. a", text: "- 1. b\n\n     ```\n     c\n       d\n     ```", want: "b\n\n```\nc\n  d\n```"},
+		{name: "a tab after a quote's marker", markdown: "> a\n", quote: "> a", text: ">\tb", want: "  b"},
+		{name: "a tab before the second line", markdown: "- - a\n", quote: "- - a", text: "- - b\n\n\tc", want: "b\n\nc"},
+		{name: "a carriage return", markdown: "> a\n", quote: "> a", text: "> b\r\n> c", want: "b\nc"},
+		{name: "a line that goes on without its markers", markdown: "- > a\n", quote: "- > a", text: "- > b\nc\n  > d", want: "b\nc\nd"},
+		{name: "a second quote", markdown: "> a\n", quote: "> a", text: "> b\n\n> c", want: "b\n\n> c"},
+		{name: "the next number and the text under it", markdown: "- 1. a\n", quote: "- 1. a", text: "- 1. b\n  2. c\n\n     d", want: "b\n\n2. c\n\n   d"},
+		{name: "the outer list's next item and the text under it", markdown: "- - a\n", quote: "- - a", text: "- - b\n- c\n\n  d", want: "b\n\n- c\n\n  d"},
+		{name: "a rule after a quote", markdown: "> a\n", quote: "> a", text: "> b\n---", want: "b\n\n---"},
+		{name: "one item", markdown: "- a\n", quote: "- a", text: "- b\n\n  c", want: "- b\n\n  c"},
+		{name: "an item's second paragraph", markdown: "- 1. x\n\n     a\n", quote: "- 1. a", text: "- 1. b", want: "- 1. b"},
+		{name: "a quote's second paragraph", markdown: "- > x\n  >\n  > a\n", quote: "> a", text: "> b", want: "b"},
+		{name: "the text of a callout in an item", markdown: "- :::callout{#c1 kind=\"note\" title=\"T\"}\n  a\n  :::\n", quote: "- a", text: "- b", want: "- b"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doc, err := Parse(test.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found, err := FindQuote(doc, "a", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			at, ok := ContainingTextblock(doc, found.From)
+			if !ok {
+				t.Fatalf("no textblock holds the text of %q", test.markdown)
+			}
+			if _, rest, _ := at.WithoutNamedMarkers(test.quote, test.text); rest != test.want {
+				t.Fatalf("%q without the markers of %q = %q, want %q", test.text, test.quote, rest, test.want)
+			}
+		})
+	}
+}
