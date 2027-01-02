@@ -296,6 +296,7 @@ func newWriterProcessRig(t *testing.T, on bool) *writerProcessRig {
 		"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
 		"DISPATCH_VERIFICATION_REPOS":      mergewindowtest.Repo + "=" + writerProcessProject,
 		"DISPATCH_VERIFICATION":            setting,
+		"DISPATCH_SERVER_URL":              multiprocessServerURL,
 	})
 	rig := &writerProcessRig{t: t, database: database, natsURL: natsURL, github: github, env: env}
 	rig.exec("seed the project", `insert into projects (key, name, default_assignee, default_repo)
@@ -469,6 +470,11 @@ func (r *writerProcessRig) requireStoredDecision(p *dispatchProcess, verdict wri
 
 func (r *writerProcessRig) requireSummaryNames(run mergewindowtest.PostedCheckRun, revision int64) {
 	r.t.Helper()
+	link := multiprocessServerURL + "/api/v2/verification?repo=" + url.QueryEscape(mergewindowtest.Repo) +
+		"&number=" + strconv.Itoa(writerProcessPull) + "&revision=" + strconv.FormatInt(revision, 10)
+	if !strings.Contains(run.Summary, "("+link+")") {
+		r.t.Fatalf("the summary of run %d links no decision at %s:\n%s", run.ID, link, run.Summary)
+	}
 	found := writerProcessRevisions.FindAllStringSubmatch(run.Summary, -1)
 	if len(found) == 0 {
 		r.t.Fatalf("the summary of run %d names no revision:\n%s", run.ID, run.Summary)
