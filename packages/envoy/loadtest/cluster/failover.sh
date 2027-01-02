@@ -10,7 +10,8 @@ FAILOVER_FILES=(failover.json failover.md failover.log operation.txt acknowledge
 
 cmd_failover() {
   local inst part control delete_after reuse f total mean
-  dispatch_env_split "$@"
+  scratch_shape_split "$@"
+  dispatch_env_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   graph_bound_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   flag_differs_split ${REST_ARGS[@]+"${REST_ARGS[@]}"}
   parse "$UP_VALUE_FLAGS instance earlier-part earlier-instance delete-after tool-configmap tool-key scratch-sql-image reuse-copy private-projects failover-lead failover-tail failover-wait harness-commit intake-merge intake-requirement production-flags $SQL_PROXY_FLAGS $REPLAY_MIX_VALUE_FLAGS" \
@@ -20,6 +21,13 @@ cmd_failover() {
   scratch_target_opts failover
   scratch_tool_opts failover
   production_flags_opts failover optional
+  for f in ${SHAPE_ARGS[@]+"${SHAPE_ARGS[@]}"}; do
+    [[ $f != --* || $f == --flag ]] || die "failover: takes no $f: of the instance it sets the database flags of --flag alone; cluster.sh instance sets the rest before the run"
+  done
+  if ((${#SHAPE_ARGS[@]} > 0)); then
+    [ -n "$PRODUCTION_FLAGS_FILE" ] || die "failover: --flag needs --production-flags FILE: with it the run reads each flag back from the server before the load"
+    scratch_shape_check failover set "${SHAPE_ARGS[@]}"
+  fi
   sql_proxy_opts failover
   [ "$SQL_PROXY" != null ] ||
     die "failover: --sql-proxy-image, --sql-proxy-service-account and --sql-proxy-admin-address are required: the servers and the load reach the instance through the Auth Proxy, as production's servers do"
@@ -86,7 +94,7 @@ failover_run() {
   local inst=$1 part=$2 control=$3 delete_after=$4 reuse=$5 file verdict=""
   if [ -n "${OPT[make-regional]:-}" ]; then
     note "failover: making $inst regional (--make-regional), for at most $FAILOVER_REGIONAL_SECONDS s: Cloud SQL copies the whole disk to the standby's zone"
-    SCRATCH_SQL_WAIT_SECONDS=$FAILOVER_REGIONAL_SECONDS scratch_sql_run set "$inst" --regional --insights
+    SCRATCH_SQL_WAIT_SECONDS=$FAILOVER_REGIONAL_SECONDS scratch_sql_run set "$inst" --regional ${SHAPE_ARGS[@]+"${SHAPE_ARGS[@]}"} --insights
   else
     scratch_sql_run start "$inst"
   fi
@@ -94,7 +102,10 @@ failover_run() {
   [ "$(jq -r .availabilityType "$file")" = REGIONAL ] ||
     die "failover: the tool answers that $inst is $(jq -r .availabilityType "$file"), so it has no standby to fail over to; give --make-regional to make it regional first"
   scratch_log_flags "$inst"
-  [ -n "${OPT[make-regional]:-}" ] || scratch_sql_run set "$inst" --insights
+  if [ -z "${OPT[make-regional]:-}" ]; then
+    scratch_sql_run set "$inst" ${SHAPE_ARGS[@]+"${SHAPE_ARGS[@]}"} --insights
+    scratch_log_flags "$inst"
+  fi
   scratch_insights "$inst" on
   if [ -n "$control" ]; then
     scratch_sql_run start "$control"
@@ -108,6 +119,7 @@ failover_run() {
   FAILOVER_EARLIER_ADDRESS=$(jq -er .address "$SCRATCH_SQL_DIR/instance-$control.json") && valid ip "$FAILOVER_EARLIER_ADDRESS" ||
     die "failover: the tool names no address of the control $control"
   scratch_up "$inst"
+  [ -z "$(scratch_workers_named)" ] || scratch_workers_check "$inst"
   reuse_copy_run "$reuse"
   [ -z "${OPT[drop-neighbours]:-}" ] || shape_drop_neighbours
   [ -z "$PRODUCTION_FLAGS_FILE" ] || scratch_settings
