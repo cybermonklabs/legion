@@ -287,6 +287,14 @@ function answerFor(
           },
         },
       ],
+      thread_url: `dispatch://${segments[3]}/comment/${OTHER_UUID}`,
+      questions: [
+        {
+          id: OTHER_UUID,
+          url: `dispatch://${segments[3]}/comment/${OTHER_UUID}`,
+          text: "Does the first task ship today?",
+        },
+      ],
     });
   }
   if (

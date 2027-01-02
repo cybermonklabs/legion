@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -695,8 +696,14 @@ func reportsEqual(a, b checkinreport.Report) bool {
 }
 
 type reportFormRead struct {
-	Person string `json:"person"`
-	Tasks  []struct {
+	Person    string `json:"person"`
+	ThreadURL string `json:"thread_url"`
+	Questions []struct {
+		ID   string `json:"id"`
+		URL  string `json:"url"`
+		Text string `json:"text"`
+	} `json:"questions"`
+	Tasks []struct {
 		Task      string `json:"task"`
 		StateFrom *struct {
 			Role      string     `json:"role"`
@@ -807,4 +814,39 @@ func TestTheReportFormListsNoTaskThatAReaderOfTheIssueMayNotSee(t *testing.T) {
 	response := f.bearer(t, wide, http.MethodPost, checkInReportsTarget(f.Issue),
 		map[string]any{"check_in_id": view.ID, "fields": reportFields("On time."), "actor": apitest.AnswersActor(apitest.AnswersSession)}, "")
 	requireStatus(t, "the session reports with no line of the hidden task", response, http.StatusCreated, "")
+}
+
+// Both tasks are under way, and of the owner's three comments in the thread only the last came after
+// the session's reply and has no answer: the reminder and the report form give that question, and
+// the reminder's form has a line for each task.
+func TestACheckInReminderCarriesTheFormWithEachTaskUnderWayAndEachQuestionNobodyAnswered(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	f.planTasks(t, f.Issue)
+	apitest.PutStepOK(t, f.Handler, f.Issue, uuid.NewString(), map[string]any{
+		"actor": apitest.DaemonSessionOf("ANS"), "task": taskWaiting, "step": 2, "kind": "step", "role": "implementer", "type": "implementation",
+		"generation": 1, "agent": "legion-implementer", "started_at": checkInStart.Add(time.Minute),
+	})
+	thread := f.thread(t, "Report here every two hours.")
+	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	f.reply(t, thread, "Does the store keep the fields?", "bob")
+	f.reply(t, thread, "It does.", apitest.AnswersSession)
+	asked := f.reply(t, thread, "Will the mail go out on Friday?\nSay when.", "bob")
+	f.reply(t, thread, "I read along.", "alice")
+
+	form := f.reportForm(t, f.Issue)
+	if len(form.Questions) != 1 || form.Questions[0].ID != asked || form.Questions[0].URL != "dispatch://"+f.Issue+"/comment/"+asked ||
+		form.Questions[0].Text != "Will the mail go out on Friday? Say when." || form.ThreadURL != "dispatch://"+f.Issue+"/comment/"+thread {
+		t.Fatalf("the report form gives the thread %q and the questions %+v, want %s and bob's one question after the session's reply", form.ThreadURL, form.Questions, asked)
+	}
+	f.clock.Set(checkInStart.Add(2 * time.Hour))
+	reminded := f.recorded(t, "the reminder", f.Issue, view.ID, apitest.AnswersSession)
+	want := checkins.Message(checkins.MessageInput{
+		IssueKey: f.Issue, ThreadID: thread, Person: "bob", DueAt: checkInStart.Add(2 * time.Hour), Prompt: checkins.DefaultPrompt,
+		Tasks:     []checkins.MessageTask{{ID: taskBuilding}, {ID: taskWaiting}},
+		Questions: []checkins.Question{{ID: asked, Text: "Will the mail go out on Friday? Say when."}},
+	})
+	if reminded.Reminder.Message != want {
+		t.Fatalf("the reminder reads\n%s\nwant\n%s", reminded.Reminder.Message, want)
+	}
 }

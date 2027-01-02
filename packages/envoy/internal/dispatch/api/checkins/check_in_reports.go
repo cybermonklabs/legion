@@ -105,7 +105,12 @@ func (s *Server) recordCheckInReport(w http.ResponseWriter, r *http.Request, rec
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	person, err := s.personName(ctx, row.OwnerLogin)
+	pool, err := s.ReadyPool()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	person, err := personName(ctx, pool, row.OwnerLogin)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

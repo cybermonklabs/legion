@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "description": "The comment's id.",
+      "type": "string"
+    },
+    "text": {
+      "description": "The comment's text on one line, cut at a space after at most 300 characters.",
+      "type": "string"
+    },
+    "url": {
+      "description": "The comment's address in the check-in's thread.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "url",
+    "text"
+  ],
+  "type": "object"
+}

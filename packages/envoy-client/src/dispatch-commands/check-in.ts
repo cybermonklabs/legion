@@ -18,6 +18,8 @@ const BREAK = /[\s\u0085]*[\r\n\v\f\u0085\u2028\u2029][\s\u0085]*/g;
 
 const DUE = /^#\s*Due at:\s*(\S+)\s*$/;
 
+const TASK_LINK = /^dispatch:\/\/[^/]+\/tasks\/default\/([^/?#]+)$/;
+
 const NAMED = [
   /^\[([^\]]+)\]\(([^)\s]+)\)\s*:\s*(.*)$/,
   /^\*\*([^*]+?)\s*:?\s*\*\*\s*:?\s*(.*)$/,
@@ -53,6 +55,8 @@ function named(line: string): { name: string; rest: string } | undefined {
     if (!match) continue;
     if (match.length === 4) {
       const [, name = "", link = "", rest = ""] = match;
+      const task = TASK_LINK.exec(link)?.[1];
+      if (task !== undefined) return { name: decodeURIComponent(task), rest: rest.trim() };
       return { name: name.trim(), rest: `${rest.trim()} ([${name.trim()}](${link}))`.trim() };
     }
     return { name: (match[1] ?? "").trim(), rest: (match[2] ?? "").trim() };
@@ -176,18 +180,33 @@ export function parseReportForm(text: string): ParsedReportForm {
 
 function reminder(view: CheckInReportFormView, key: string, path: string): string {
   const p = view.person;
+  const questions = view.questions ?? [];
+  const steps = [
+    `Fill in the form below after each colon. Then run: dispatch check-in --issue ${key} --form-file ${path}`,
+    ...(questions.length === 0
+      ? []
+      : [
+          `Start the overall line with the answer to each question below that ${p} asked and nobody answered: yes or no, then why.`,
+        ]),
+    "Overall: does the work meet the deadline? Say on time, late or stuck, by how much, and the main reason.",
+    `Finished: each thing that ${p} can now use or see that is new since your last check-in, one line each; a review that passed is not such a thing. Doing: each thing being made now, and your own next step, one line each.`,
+    "Blocked: only work that stands still until a person or a system outside your team acts. Say who, what you asked them and when. If you do not know the cause, say so, and say what you do to find it.",
+    `From you: each decision or act you need from ${p} now, one line each, with your recommendation. If you need one later, write "nothing now", then what comes and when. Else "nothing". If ${p} can decide it today, ask today, also for a fallback.`,
+    "Each task line: what works now, and what is left before the task is done. A state, not an order to somebody.",
+    `Write for a person who has never seen the code. Not the name of a part, a test or a fix, but what ${p} can now do with it, or what goes wrong without it. No task ids, agent names, commit ids, file names or issue keys.`,
+    'Before you run it, find the note behind each time, name, cause and "done". No note: take it out, or say "I expect" or "not known". A safety margin is not the limit.',
+    `One or two short sentences a line; under ${WORD_LIMIT} words above the task lines.`,
+  ];
   return [
-    `Check-in due for ${key}. ${p} reads it on a phone. ${p} knows the goal and this thread, and has not seen your notes, your agents or your task names.`,
-    `1. Fill in the form below after each colon. Then run: dispatch check-in --issue ${key} --form-file ${path}`,
-    `2. Start the overall line with the answer to each question below that ${p} asked and nobody answered: yes or no, then why.`,
-    "3. Overall: does the work meet the deadline? Say on time, late or stuck, by how much, and the main reason.",
-    `4. Finished: each thing that ${p} can now use or see that is new since your last check-in, one line each; a review that passed is not such a thing. Doing: each thing being made now, and your own next step, one line each.`,
-    "5. Blocked: only work that stands still until a person or a system outside your team acts. Say who, what you asked them and when. If you do not know the cause, say so, and say what you do to find it.",
-    `6. From you: each decision or act you need from ${p} now, one line each, with your recommendation. If you need one later, write "nothing now", then what comes and when. Else "nothing". If ${p} can decide it today, ask today, also for a fallback.`,
-    "7. Each task line: what works now, and what is left before the task is done. A state, not an order to somebody.",
-    `8. Write for a person who has never seen the code. Not the name of a part, a test or a fix, but what ${p} can now do with it, or what goes wrong without it. No task ids, agent names, commit ids, file names or issue keys.`,
-    '9. Before you run it, find the note behind each time, name, cause and "done". No note: take it out, or say "I expect" or "not known". A safety margin is not the limit.',
-    `10. One or two short sentences a line; under ${WORD_LIMIT} words above the task lines.`,
+    `Check-in due for ${key} in the thread ${view.thread_url}. ${p} reads it on a phone. ${p} knows the goal and this thread, and has not seen your notes, your agents or your task names.`,
+    ...steps.map((step, index) => `${index + 1}. ${step}`),
+    ...(questions.length === 0
+      ? []
+      : [
+          "",
+          `Questions that ${p} asked in the thread and nobody answered:`,
+          ...questions.map(({ url, text }) => `- ${url}: ${oneLine(text)}`),
+        ]),
   ].join("\n");
 }
 
@@ -204,6 +223,9 @@ export function reportForm(view: CheckInReportFormView, key: string): string {
     oneLine(`# Check-in for ${key}: ${view.title}`),
     oneLine(`# Due at: ${view.due_at}`),
     "# Write after each colon. Lines that start with # are from Dispatch, and it ignores them.",
+    ...(view.questions ?? []).map(({ url, text }) =>
+      oneLine(`# ${p} asked in the thread, and nobody answered: ${url}: ${text}`)
+    ),
     "Overall: ",
     "# Finished, Doing and From you: one short line for each thing. Write the first after the colon, and each other one on a line of its own under it.",
     "Finished: ",

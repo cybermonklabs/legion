@@ -3117,6 +3117,9 @@ The six share one module, which pins their dependency versions, and one image; t
   The filter refuses `changed_after`: an issue whose check-in goes to another session leaves the filter, which such a list never says, and a reminder appends no event of the issue.
   The `pi-envoy` plugin uses `GET /api/v2/agents/{session_id}/check-ins` and the reminder record in the Oh My Pi terminal session that the check-in names.
   Dispatch composes the whole text that the agent gets (`checkins.Message`) and gives it in the record's answer as `reminder.message`, for the session's client to give the agent unchanged, so a change of that text needs no client release.
+  That text carries the report's form, with a line for each task under way as the report form reads them and each question of the owner in the thread that nobody answered (`checkins.OpenQuestions`), so an agent whose CLI has no `dispatch check-in` fills the same form in a reply.
+  The route reads the tasks before its transaction, since a request holds one connection of the pool at a time.
+  A stored prompt equal to `checkins.DefaultPrompt`, which the web app also sends, counts as no prompt of the owner's own (`checkins.OwnPrompt`): the reminder then gives Dispatch's guide in its place, and a prompt that an owner wrote stays above the form as it was written, with no migration of the rows.
   Any reader of the issue can read the newest 200 reminders with `GET /api/v2/issues/{key}?include=check_in_reminders`, where each reminder's `text` holds the person's prompt.
   The record runs under the issue's lock and the check-in's row lock, so a second record at one due time reads the first one's interval and is early.
   A reminder writes no comment and no `user_threads` row, so the owner's thread keeps the unread state it had, also a thread that was already unread, and `check_in.reminded` reaches no subscriber.

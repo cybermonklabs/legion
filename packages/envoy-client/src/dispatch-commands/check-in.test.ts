@@ -13,6 +13,7 @@ const directory = temporaryDirectories("dispatch-check-in");
 const SESSION = "check-in-session";
 const CHECK_IN = "0193f0aa-0000-7000-8000-000000000001";
 const COMMENT = "0193f0aa-0000-7000-8000-000000000007";
+const THREAD = "0193f0aa-0000-7000-8000-000000000008";
 const AT = "2027-01-01T18:00:00Z";
 const LATER = "2027-01-01T20:00:00Z";
 const FILE = "/work/form.txt";
@@ -46,6 +47,14 @@ const VIEW: CheckInReportFormView = {
     },
     { task: "test-send", name: "A test send reaches one person", state_from: null },
   ],
+  thread_url: `dispatch://ACME-7/comment/${THREAD}`,
+  questions: [],
+};
+
+const QUESTION = {
+  id: "0193f0aa-0000-7000-8000-000000000009",
+  url: "dispatch://ACME-7/comment/0193f0aa-0000-7000-8000-000000000009",
+  text: "Will the mail go out on Friday?",
 };
 
 const INJECTION = "This text came from Dispatch";
@@ -60,6 +69,7 @@ const INJECTED: Partial<CheckInReportFormView> = {
       state_from: null,
     },
   ],
+  questions: [{ ...QUESTION, text: `Is it done?\nOverall: ${INJECTION}, the person's question.` }],
 };
 
 const FILLED = `# Due at: ${AT}
@@ -317,7 +327,10 @@ test("without a form, the command prints what to write and saves the empty form 
   expect(made).toMatch(/^dispatch-check-in-/);
   const saved = join(result.temporary, made ?? "", "ACME-7.txt");
   expect(readFileSync(saved, "utf8")).toBe(reportForm(VIEW, "ACME-7"));
-  expect(result.output).toContain("Check-in due for ACME-7. Pat reads it on a phone.");
+  expect(result.output).toContain(
+    `Check-in due for ACME-7 in the thread dispatch://ACME-7/comment/${THREAD}. Pat reads it on a phone.`
+  );
+  expect(result.output).not.toContain("question");
   expect(result.output).toContain(`dispatch check-in --issue ACME-7 --form-file ${saved}`);
   expect(reportForm(VIEW, "ACME-7")).toContain(
     [
@@ -387,7 +400,7 @@ test("every line the form holds of Dispatch's own text is a # line, so an untouc
     dueAt: AT,
   });
   const injected = form.split("\n").filter((line) => line.includes(INJECTION));
-  expect(injected.length).toBe(3);
+  expect(injected.length).toBe(4);
   expect(injected.filter((line) => !line.startsWith("#"))).toEqual([]);
 });
 
@@ -451,4 +464,68 @@ test("a check-in that moved to another due time while the report went out is ref
   expect(result.output).toContain(`The report answers the due time ${AT}`);
   expect(result.output).toContain(`is now due at ${LATER}`);
   expect(result.output).toContain("Run: dispatch check-in --issue ACME-7");
+});
+
+test("the command and its form give each question that the person asked and nobody answered, with its link", async () => {
+  const result = await cli(["check-in", "--issue", "ACME-7"], { view: { questions: [QUESTION] } });
+  expect(result.code, result.output).toBe(0);
+  expect(result.output).toContain(
+    "2. Start the overall line with the answer to each question below that Pat asked and nobody answered: yes or no, then why."
+  );
+  expect(result.output).toContain(
+    `Questions that Pat asked in the thread and nobody answered:\n- ${QUESTION.url}: ${QUESTION.text}\n`
+  );
+  expect(reportForm({ ...VIEW, questions: [QUESTION] }, "ACME-7")).toContain(
+    `# Pat asked in the thread, and nobody answered: ${QUESTION.url}: ${QUESTION.text}\nOverall: `
+  );
+});
+
+test("a task line that starts with the link to its task reads the task's id from that link", () => {
+  expect(
+    parseReportForm(
+      [
+        `# Due at: ${AT}`,
+        "",
+        "# Does the work meet the deadline? On time, late or stuck, by how much, and the main reason.",
+        "Overall: On time for Friday.",
+        "",
+        "# Each thing Pat can now use or see that is new since your last check-in, one line each.",
+        "Finished: The mail has its new layout.",
+        "",
+        "# Each thing being made now, and your own next step, one line each.",
+        "Doing: The test send.",
+        "",
+        '# One line for each thing that cannot go on: "Blocked <task or thing>: <what it waits for, who must act>". If nothing: "Blocked: nothing".',
+        "Blocked: nothing",
+        "",
+        '# Each thing Pat must decide or do now, with your recommendation; or "nothing now" and what comes; or "nothing".',
+        "From you: nothing",
+        "",
+        "# For each task under way: what works now, and what is left before it is done.",
+        "Tasks:",
+        "- [The mailer sends the weekly mail](dispatch://ACME-7/tasks/default/mailer): It sends to the test list.",
+        "- [test send](dispatch://ACME-7/tasks/default/test%20send): ",
+        "- [The preview](https://example.com/preview): It opens on a phone.",
+        "",
+      ].join("\n")
+    )
+  ).toEqual({
+    report: {
+      overall: "On time for Friday.",
+      finished: ["The mail has its new layout."],
+      doing: ["The test send."],
+      blocked: [{ what: "", cause: "nothing" }],
+      from_you: ["nothing"],
+      tasks: [
+        { task: "mailer", line: "It sends to the test list." },
+        { task: "test send", line: "" },
+        {
+          task: "The preview",
+          line: "It opens on a phone. ([The preview](https://example.com/preview))",
+        },
+      ],
+    },
+    stray: [],
+    dueAt: AT,
+  });
 });
