@@ -1216,8 +1216,8 @@ talks() {
   done
 }
 
-# daemon stop|start|restart: the exit of the script starts a daemon that is down.
-daemon() {
+# order_daemon stop|start|restart: the exit of the script starts a daemon that is down.
+order_daemon() {
   [ "$1" = start ] || down=yes
   staging "do" daemon "$1" || unknown "the daemon did not $1"
   [ "$1" = stop ] || down=''
@@ -1244,7 +1244,7 @@ hung() {
   jq -n --arg role "$role" --arg issue "$issue" --slurpfile work "$dir/work.json" --slurpfile agents "$dir/agents.json" \
     "$talk"' {task: task($work[0]; $role; $issue), conversation: agent($agents[0]; $role).conversation}' >"$dir/before.json"
   if [ "$what" = daemon-down ]; then
-    daemon stop
+    order_daemon stop
     down_at=$(date +%s)
   fi
   talks 720 'any(.[]; cancels) or call($run).answered != null' || true
@@ -1254,7 +1254,7 @@ hung() {
   fi
   if [ "$what" = daemon-down ]; then
     up_at=$(date +%s)
-    daemon start
+    order_daemon start
   fi
   sleep 180
   take conversation published work agents
@@ -1284,9 +1284,9 @@ restarts_daemon() {
   word="agent-restart-$RANDOM$RANDOM"
   down_at=$(date +%s)
   case $what in
-    daemon-stops) daemon stop ;;
+    daemon-stops) order_daemon stop ;;
     daemon-cut) fault_on daemon refuse ;;
-    daemon-rollout) daemon restart & ;;
+    daemon-rollout) order_daemon restart & ;;
   esac
   [ "$what" != daemon-rollout ] || down=yes
   staging "do" say "$word: this message needs no answer and no work. Go on with your task." "$role" || unknown "the message was not sent"
@@ -1297,7 +1297,7 @@ restarts_daemon() {
   fi
   [ "$SECONDS" -ge "$end" ] || sleep $((end - SECONDS))
   case $what in
-    daemon-stops) up_at=$(date +%s) && daemon start ;;
+    daemon-stops) up_at=$(date +%s) && order_daemon start ;;
     daemon-cut)
       take_met
       up_at=$(date +%s)
@@ -1315,12 +1315,29 @@ restarts_daemon() {
   restart_reading "$dir" >"$dir/run.json" || unknown "the readings cannot be joined"
 }
 
+# show prints the last messages that the daemon sent, with the answer of Envoy to each, since run.json has only those that
+# Envoy took. Then it prints run.json, which the judge reads, or the last readings of a run that ended before it. Where a
+# Job runs the script, its log is all that stays of DIR.
+show() {
+  [ ! -s "$dir/published.json" ] || jq -c '.[-10:][] | {at, to, status, text: (.text // "" | .[:120])}' "$dir/published.json"
+  if [ -s "$dir/run.json" ]; then
+    jq -c '.calls[]?.ticks |= {count: length, first: .[0], last: .[-1]}' "$dir/run.json"
+    return
+  fi
+  [ ! -s "$dir/workflow.json" ] ||
+    jq -c '.attempts[] | {role: .definition.role, launches: (.launches | length), reported: (.report != null)}' "$dir/workflow.json"
+  [ ! -s "$dir/conversation.json" ] || jq -c '.[-5:][] | .text |= .[:200]' "$dir/conversation.json"
+  [ ! -s "$dir/conversation.err" ] || tail -n 3 "$dir/conversation.err"
+}
+
 [ ! -e "$dir" ] || unknown "$dir is there already"
 issue='' faulty='' down='' down_at='' up_at='' heard_at='' met='' word='' role=implementer
 [ "$what" != architect-hangs ] || role=architect
 finish() {
-  local status=$?
   trap '' INT TERM HUP
+  trap - EXIT
+  local status=$1
+  [ -z "$on_staging" ] || show || true
   if [ -n "$sender" ]; then
     kill -TERM -- "-$sender" 2>/dev/null || :
     wait "$sender" 2>/dev/null || :
@@ -1339,21 +1356,34 @@ finish() {
     rm -rf -- "$turn_dir"
   fi
   if [ -e "$dir/manifest.json" ]; then
-    runner capture --label end >/dev/null || true
+    # A signal can end staging-run.ts before it removes its lock, and each later command then fails.
+    rmdir "$dir/.lock" 2>/dev/null || true
+    timeout --signal=KILL 120 bun "$root/scripts/e2e/staging-run.ts" capture --run-dir "$dir" --label end >/dev/null ||
+      rmdir "$dir/.lock" 2>/dev/null || true
     runner cleanup --abort || printf 'cleanup of the issue in %s failed\n' "$dir/manifest.json" >&2
   fi
   exit "$status"
 }
-trap finish EXIT
-# Without this, a Ctrl-C during a command that succeeds ends the script with 0.
-trap 'exit 130' INT
+trap 'finish $?' EXIT
+# Without these, a signal can end bash before the EXIT trap has run, so the daemon stays down, and a Ctrl-C during a
+# command that succeeds ends the script with 0. They call finish and not exit, since an exit in a signal's trap ends an
+# EXIT trap that has just begun.
+trap 'finish 129' HUP
+trap 'finish 130' INT
+trap 'finish 143' TERM
 [ "$runtime" != tmux ] || restart_on_tmux
 
 runner create --case "agent-restart-$program-$what" --spec-file "$spec" || unknown "the issue was not made"
 issue=$(jq -er .issue "$dir/manifest.json") || unknown "the issue was not made"
 if [ -n "$on_staging" ]; then
   take setting
-  jq -e --arg role "$role" '.acp_roles | index($role) != null' "$dir/setting.json" >/dev/null || exit 3
+  if ! jq -e --arg role "$role" '.acp_roles | index($role) != null' "$dir/setting.json" >/dev/null; then
+    printf 'skipped %s %s: acp_roles of the project has no %s\n' "$program" "$what" "$role" >&2
+    exit 3
+  fi
+  limits=$(jq -c '[.tool_call_limit_seconds, .model_call_limit_seconds, .wait_call_limit_seconds]' "$dir/setting.json")
+  [ "$case" != hung-call ] || [ "$limits" = '[120,240,480]' ] ||
+    unknown "$program $what: the limits of the deployment are $limits, want 120, 240 and 480 seconds"
 fi
 # A fault of the model stands before the agent starts, so that no call of the model is ahead of it. Only a request that
 # holds the answer of the first command meets it.

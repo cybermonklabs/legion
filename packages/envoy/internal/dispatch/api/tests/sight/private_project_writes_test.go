@@ -28,8 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -205,6 +205,66 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 	})
 }
 
+func TestALookUpOfIssuesByKeyTakesItsViewerFromTheRequest(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	both := []string{
+		rig.Issue(t, apitest.BrokerTestProject, "An issue of one project", nil),
+		rig.Issue(t, apitest.PrivateTestProject, "An issue of another project", nil),
+	}
+	pool, caller := rig.Database.Pool, core.ProjectTie{}
+	refuse := func(ctx context.Context, keys []string) error {
+		return issuekit.RefuseUnseenDependencies(ctx, pool, caller, issuekit.NeedsAddWaits(keys), "")
+	}
+	lookUps := []struct {
+		name string
+		seen func(ctx context.Context, keys []string) ([]string, error)
+	}{
+		{"core.IssuesVisibleTo", func(ctx context.Context, keys []string) ([]string, error) {
+			visible, err := core.IssuesVisibleTo(ctx, pool, caller, keys)
+			return slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return !visible[key] }), err
+		}},
+		{"core.VisibleBlockers", func(ctx context.Context, keys []string) ([]string, error) {
+			return core.VisibleBlockers(ctx, pool, caller, keys)
+		}},
+		{"issuekit.RefuseUnseenDependencies", func(ctx context.Context, keys []string) ([]string, error) {
+			err := refuse(ctx, keys)
+			if _, refused := errors.AsType[*apicode.Refused](err); !refused {
+				return keys, err
+			}
+			return slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return refuse(ctx, []string{key}) != nil }), nil
+		}},
+	}
+	for _, viewer := range []struct {
+		name string
+		ctx  context.Context
+		want []string
+	}{
+		{"no viewer in the context", t.Context(), nil},
+		{"a viewer that is carried and not read", core.WithRequestViewer(t.Context(), model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}), nil},
+		{"the server's own viewer", core.WithHeldViewer(t.Context(), *model.ServerViewer), both},
+		{"a viewer that sees one of two projects", core.WithHeldViewer(t.Context(), model.Viewer{
+			Person: apitest.BrokerTestPerson, Sees: []string{apitest.BrokerTestProject},
+		}), both[:1]},
+	} {
+		for _, lookUp := range lookUps {
+			t.Run(viewer.name+": "+lookUp.name, func(t *testing.T) {
+				if seen, err := lookUp.seen(viewer.ctx, nil); err != nil || len(seen) != 0 {
+					t.Errorf("the look-up of no keys answers %v and the error %v, want neither", seen, err)
+				}
+				seen, err := lookUp.seen(viewer.ctx, both)
+				_, refused := errors.AsType[*apicode.Refused](err)
+				switch {
+				case viewer.want == nil && (err == nil || refused):
+					t.Errorf("the look-up of %v answers %v and the error %v, want an error that is no refusal", both, seen, err)
+				case viewer.want != nil && (err != nil || !slices.Equal(seen, viewer.want)):
+					t.Errorf("the look-up of %v answers %v and the error %v, want %v", both, seen, err, viewer.want)
+				}
+			})
+		}
+	}
+}
+
 const namesAnotherProject = "project " + apitest.BrokerTestProject
 
 type tieOutsideThePrivateProject struct {
@@ -243,7 +303,7 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 		{"writeBlockedBy", "BLOCKED_BY_INPUT", func(tx pgx.Tx, caller core.ProjectTie, key string) error {
 			return issuekit.WriteBlockedByForTest(ctx, tx, nil, own, apitest.BrokerTestProject, caller, *core.NewIssueWaitsInputForTest(core.IssueWaitsInputFieldsForTest{
 				Targets: []string{key}, Provided: true, Field: core.BlockedByMemberForTest,
-			}), nil)
+			}), []string{key}, nil)
 		}},
 	} {
 		t.Run(site.name, func(t *testing.T) {
@@ -299,7 +359,7 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 		{
 			name: "refuseUncoveredCheck", code: "UNKNOWN_CHECK", status: http.StatusBadRequest,
 			check: func(tx pgx.Tx, caller core.ProjectTie) error {
-				return apiissues.RefuseUncoveredCheckForTest(ctx, tx, caller, parent, "k1")
+				return results.RefuseUncoveredCheckForTest(ctx, tx, caller, parent, "k1")
 			},
 			missing: func(t *testing.T) (int, string) {
 				absent := rig.Send(t, apitest.ScopedToken, http.MethodPost, "/api/v1/issues/"+own+"/results", apitest.ResultBody("k9", "pass", apitest.NewHeadCommit, nil))
@@ -862,13 +922,7 @@ func TestAParentSetWhileAClearOfItWaitsIsNotRemoved(t *testing.T) {
 	go func() {
 		answered <- apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"parent": nil}, apitest.UnlistedPerson)
 	}()
-	testwait.UntilBeforeAnswer(t, "the clear's own transaction to wait for its issue's owner lock", "the clear", answered, func() (int, bool) {
-		waiting, err := storetest.LockWaitersFrom(t.Context(), holder, issuekit.IssuePatchApplicationName)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return waiting, waiting == 1
-	})
+	storetest.WaitForLockWaiters(t, holder, 1)
 	if _, err := holder.Exec(t.Context(), `update issues set parent_key = $2 where key = $1`, key, above); err != nil {
 		t.Fatal(err)
 	}

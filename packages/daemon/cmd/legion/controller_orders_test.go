@@ -52,6 +52,7 @@ func newControllersDaemon(t *testing.T, done bool) (*operatorDaemon, string) {
 		opts.State, opts.StateTransactions = pauseState{store: st, now: time.Now}, st.Pool()
 		opts.AgentRun = func(legionclaim.Token, uint64) bool { return true }
 		opts.AgentOrders = cliOrders{done: done}
+		opts.DeleteIssuePod = func(_ context.Context, issue, _ string) (string, error) { return "pod-of-" + issue, nil }
 		opts.RequestPodUpdate = func(context.Context, string) (api.PodUpdateResponse, error) {
 			return api.PodUpdateResponse{Round: "round-1", Reasons: "the controller asked for it", Opened: done}, nil
 		}
@@ -111,6 +112,10 @@ func TestTheControllerGivesItsOrdersWithTheSecretItWasStartedWith(t *testing.T) 
 			map[string]string{"claim": string(architectClaim)}, "started the agent in a new conversation\n"},
 		{"a stop", true, append([]string{"stop"}, agent...), "/legion/v1/agents/stop",
 			map[string]string{"claim": string(architectClaim)}, "stopped the agent; its state is queued\n"},
+		{"a retry of an issue that is not stopped", true, []string{"retry", "--issue", "LEGION-208"}, "/legion/v1/issues/retry",
+			map[string]string{"issue": "LEGION-208"}, "the daemon had stopped starting no such issue; nothing changed\n"},
+		{"a delete of a pod", true, []string{"delete-pod", "--issue", "LEGION-208", "--reason", "its node is gone"}, "/legion/v1/issues/pod-delete",
+			map[string]string{"issue": "LEGION-208", "reason": "its node is gone"}, "deleted the pod pod-of-LEGION-208. Work that was not pushed"},
 		{"a pause", true, []string{"pause", "--reason", "an outage"}, "/legion/v1/project/pause",
 			map[string]string{"reason": "an outage"}, "project paused: pause 1 since "},
 		{"a replacement of a pod", true, []string{"replace-pod", "--issue", "LEGION-208"}, "/legion/v1/issues/pod-update",
@@ -143,6 +148,25 @@ func TestTheControllerGivesItsOrdersWithTheSecretItWasStartedWith(t *testing.T) 
 					order.Method, order.Path, body, grant != "", order.Authorization, tc.path, tc.body)
 			}
 		})
+	}
+}
+
+func TestARetryNamesOneAgentOneIssueOrAll(t *testing.T) {
+	for _, args := range [][]string{
+		nil,
+		{"--issue", ""},
+		{"--issue", "LEGION-208", "--all"},
+		{"--claim", string(architectClaim), "--issue", "LEGION-208"},
+		{"--claim", string(architectClaim), "--all"},
+	} {
+		d, _ := newControllersDaemon(t, true)
+		before := len(d.requests())
+		if code, out, errb := runController(t, append([]string{"retry"}, args...)...); code == 0 || out != "" || errb == "" {
+			t.Errorf("legion controller retry %q = %d, stdout %q, stderr %q; want a refusal", args, code, out, errb)
+		}
+		if sent := len(d.requests()) - before; sent != 0 {
+			t.Errorf("legion controller retry %q sent %d requests, want none", args, sent)
+		}
 	}
 }
 

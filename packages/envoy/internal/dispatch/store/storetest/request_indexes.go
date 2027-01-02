@@ -83,9 +83,9 @@ func excerpt(sql string) string {
 //
 // It first stores what rows, SQL run as the tables' owner, gives, and then its own rows, until each protected table
 // holds at least 100. A table that its primary key and a check hold to one row gets that row, and no read of it is a
-// loss. A test of a function that runs as its owner gives rows that the arguments find. One project is private there:
-// while none is, each function that asks for the viewer's projects reads every project. Before it judges,
-// the check proves its controls on the same database, and fails t where one gives another answer. Only an empty answer
+// loss. A test of a function that runs as its owner gives rows that the arguments find. One project is private there,
+// because the policies hide a row only then. The viewer's own list is read beside none of them (viewerProjectsUnread).
+// Before it judges, the check proves its controls on the same database, and fails t where one gives another answer. Only an empty answer
 // means no fault. LostIndexes logs each statement that Postgres has no plan for and each control that is not applicable,
 // and fails t where there is no other statement to judge. Where TEST_INDEX_EVIDENCE_DIR names a directory, it writes what
 // it judged there, arguments included, for the user of the process alone to read, and fails t where it cannot.
@@ -127,6 +127,27 @@ func (s *RequestStatements) judge(t testing.TB, rows []string) indexReport {
 // firstJudgedServer is PostgreSQL 18.7, the first that drops an index condition which applies a leaky function to a value
 // of an outer query under a policy (CVE-2026-116327). An older server keeps the condition and so hides the loss.
 const firstJudgedServer = 180007
+
+func serverTooOld(ctx context.Context, q store.Queryer) (server string, tooOld bool, err error) {
+	if err := q.QueryRow(ctx, `select current_setting('server_version'), current_setting('server_version_num')::int < $1`,
+		firstJudgedServer).Scan(&server, &tooOld); err != nil {
+		return "", false, fmt.Errorf("read the server's version: %w", err)
+	}
+	return server, tooOld, nil
+}
+
+// ServerLosesLeakyIndexConditions answers the version of q's server and whether it is PostgreSQL 18.7 or later. Only
+// there does a statement under a policy lose an index condition that applies a leaky function to a value of an outer
+// query, as production does. An older server keeps the condition, so LostIndexes finds no such loss there, and a
+// control that wants that loss cannot pass. It fails t where it cannot read the version.
+func ServerLosesLeakyIndexConditions(t testing.TB, q store.Queryer) (server string, loses bool) {
+	t.Helper()
+	server, tooOld, err := serverTooOld(t.Context(), q)
+	if err != nil {
+		t.Fatalf("storetest: %v", err)
+	}
+	return server, !tooOld
+}
 
 type indexReport struct {
 	server        string
@@ -195,10 +216,9 @@ type indexException struct{ table, function, reason, sizeBound string }
 var indexExceptions = append([]indexException{
 	{table: "projects", function: "dispatch_search_sees_every_project", reason: "deciding whether a reader sees every project reads every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_projects_cover_all", reason: "deciding whether a list of projects covers every project reads every project", sizeBound: "one row per project, created by a person"},
-	{table: "projects", function: "dispatch_viewer_projects", reason: "while nothing is private, the projects of an open viewer are every project", sizeBound: "one row per project, created by a person"},
+	{table: "projects", function: "dispatch_viewer_projects", reason: "while nothing is private, the projects of an open viewer are every project, and otherwise it says whether they are", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_agent_standings", reason: "finds the projects hidden from the reader among every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_session_hidden", reason: "finds whether a project of the session is hidden from the reader", sizeBound: "one row per project, created by a person"},
-	{table: "projects", function: "dispatch_hidden_projects", reason: "asks dispatch_viewer_projects, which reads every project for an open viewer while nothing is private", sizeBound: "one row per project, created by a person"},
 	{table: "project_privacy_preparations", function: "dispatch_privacy_active", reason: "the newest preparation of each project decides whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "row_security_switch", function: "dispatch_role_for_build", reason: "counts the rows of the switch, since only exactly one says that it is off", sizeBound: "one row"},
 	{table: "row_security_switch", function: "dispatch_may_hide", reason: "counts the rows of the switch, since only exactly one says that it is off", sizeBound: "one row"},
@@ -206,13 +226,14 @@ var indexExceptions = append([]indexException{
 	{table: "project_privacy_preparations", function: "dispatch_every_search_item_readable", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
 	{table: "projects", function: "dispatch_search_items", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_builtin_candidates", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
-	{table: "projects", function: "dispatch_search_items_terms", reason: "asks dispatch_viewer_projects, which reads every project for an open viewer while nothing is private", sizeBound: "one row per project, created by a person"},
+	{table: "projects", function: "dispatch_search_items_terms", reason: "its proof takes the items that dispatch_search_items finds, which asks dispatch_search_sees_every_project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_comment_search_keys", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_direct_message_keys", reason: "asks dispatch_projects_cover_all whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_message_search_keys", reason: "asks dispatch_projects_cover_all whether the reader sees every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_search_condition_words", reason: "asks dispatch_search_sees_every_project whether the reader sees every project", sizeBound: "one row per project, created by a person"},
+	{table: "projects", function: "session_addressed_visible", reason: "finds whether the person of a limited reader sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "session_content_visible", reason: "a server of an earlier build asks it whether a session's person sees a project that the reader does not, among every project", sizeBound: "one row per project, created by a person"},
-	{table: "artifact_versions", function: "document_version_words_may_wait", reason: "reads every version that still lacks its search words, by the index of those alone, and each version of the check's database lacks them", sizeBound: "a save leaves its words out only while less than 3 MB of text waits"},
+	{table: "artifact_versions", function: "document_version_words_may_wait", reason: "reads the versions that still lack their search words, by the index of those alone, and each version of the check's database lacks them", sizeBound: "it reads at most 200 of them"},
 }, eventKeyExceptions()...)
 
 func eventKeyExceptions() []indexException {
@@ -232,6 +253,7 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/api/access.(*Server).agentOpenAskCounts":    {"asks"},
 	"internal/dispatch/api/issues.(*Server).ReadIssueParts":        {"artifacts", "events", "projects", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/api/issues/lists.scanIssuePageV2":           {"events", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/api/search.(*Server).readSearchRecordItems": {"search_records"},
 	"internal/dispatch/asks.(*Reads).SaidBy":                       {"artifacts", "asks", "issues", "projects"},
 	"internal/dispatch/asks.FactsUnchecked":                        {"artifacts", "events"},
 	"internal/dispatch/deliveryrank.(*Loaded).readInputs":          {"events", "workflow_run_launches", "workflow_run_reports"},
@@ -345,9 +367,8 @@ func judgeProcessStatements(statements []requestStatement, bound time.Time) (ind
 	ctx, cancel := context.WithDeadline(context.Background(), bound)
 	defer cancel()
 	var report indexReport
-	if err := shared.admin.QueryRow(ctx, `select current_setting('server_version'), current_setting('server_version_num')::int < $1`,
-		firstJudgedServer).Scan(&report.server, &report.tooOld); err != nil {
-		return indexReport{}, fmt.Errorf("read the server's version: %w", err)
+	if report.server, report.tooOld, err = serverTooOld(ctx, shared.admin); err != nil {
+		return indexReport{}, err
 	}
 	if report.tooOld {
 		return report, nil
@@ -520,6 +541,14 @@ func askStatements(ctx context.Context, tx pgx.Tx, statements []requestStatement
 	request, err := searchesOf(ctx, tx, statements, catalog.partial)
 	if err != nil {
 		return nil, fmt.Errorf("plan the statements as %s: %w", store.RequestRole, err)
+	}
+
+	if execute {
+		for _, sql := range []string{"set local role none", viewerProjectsUnread, "set local role " + store.RequestRole} {
+			if _, err := tx.Exec(ctx, sql); err != nil {
+				return nil, fmt.Errorf("give the statements the viewer's projects without a read: %w", err)
+			}
+		}
 	}
 
 	answers := make([]statementAnswer, len(statements))

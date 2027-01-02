@@ -4,7 +4,7 @@
 # has a window that no longer holds them.
 input 1 wake
 turn_started 2 1
-reply 3 1 1 more none "c1" executor
+reply 3 1 1 2 more none "c1" executor
 tool_planned 4 "c1"
 tool_started 5 "c1"
 input 6 wake

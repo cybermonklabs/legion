@@ -37,7 +37,9 @@ type turn struct {
 	took         []string
 	looking      bool
 	sent         bool
+	asked        bool
 	stopped      bool
+	settled      bool
 	overdue      *journal.Overdue
 	replied      bool
 	busy         bool
@@ -88,6 +90,7 @@ func (r *runner) prompt(t *turn) {
 		r.moved = time.Now()
 		r.hub.Message(acphub.Message{ID: t.messageID(), Actor: r.writer(t.message), Blocks: t.blocks})
 		r.watchForPrompt(t)
+		r.gave[t.id] = t
 	} else {
 		t.ending = &journal.Ending{Reason: launcherwire.EndReasonStopped}
 	}
@@ -274,6 +277,8 @@ func (r *runner) answer(q launcherwire.TurnRequest, known bool) (answer launcher
 		return refused(launcherwire.RefusalOtherConversation)
 	case r.turn != nil && r.turn.message == q.Message:
 		return nil, true
+	case message.State == journal.MessageStopped && r.turn != nil && !r.turn.stopped && r.turn.kind != journal.KindProgram:
+		return nil, false
 	case message.State == journal.MessageStopped:
 		return refused(launcherwire.RefusalStopped)
 	case !r.admits():
@@ -360,7 +365,12 @@ func (r *runner) stop(ctx context.Context, q launcherwire.StopRequest, wait time
 		return launcherwire.StopOutcomeNotKnown
 	}
 	again := t.stopped
-	t.stopped = true
+	if !again {
+		t.stopped, r.halted = true, true
+		for _, waits := range r.queue {
+			waits.settled = true
+		}
+	}
 	running := t.sent || t.kind == journal.KindProgram
 	session := r.session
 	r.notify()
@@ -389,7 +399,8 @@ func (r *runner) cancelOnce(session *acpclient.Session, t *turn) bool {
 	r.sending.Lock()
 	defer r.sending.Unlock()
 	r.mu.Lock()
-	runs := r.turn == t && t.ending == nil && !t.resulted
+	works := !t.resulted || r.work == t || r.work != nil && r.work.settled
+	runs := r.turn == t && t.ending == nil && works
 	r.mu.Unlock()
 	if !runs {
 		return false
@@ -474,7 +485,6 @@ func (h handler) Update(update acpclient.Update) {
 	}
 	h.mu.Unlock()
 	h.heard(h.program.Update(update))
-	h.runsOn()
 }
 
 func (r *runner) own(update acpclient.Update) bool {
@@ -485,7 +495,6 @@ func (h handler) Extension(_ context.Context, method string, params json.RawMess
 	h.reading.Lock()
 	defer h.reading.Unlock()
 	h.heard(h.program.Extension(method, params))
-	h.runsOn()
 	return nil, acp.NewMethodNotFound(method)
 }
 

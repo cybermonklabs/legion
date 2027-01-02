@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 type roleTry struct {
@@ -48,7 +48,7 @@ func (f *roleForward) failedTry(err error) *roleTry {
 	case errors.Is(err, errHandoverProbeFailed), errors.Is(err, errHandoverCut) && cut:
 		return lost
 	case f.keptFor == "" && busHandedOff(err) && (cut || errors.Is(err, bus.ErrNotAcknowledged) ||
-		errors.Is(err, roles.ErrForwardStoredTooLate) || errors.Is(err, bus.ErrUnavailable)):
+		errors.Is(err, roleresolution.ErrForwardStoredTooLate) || errors.Is(err, bus.ErrUnavailable)):
 		return lost
 	}
 	return &roleTry{reason: err.Error()}
@@ -76,6 +76,7 @@ func (s *chainSend) roleTry(now time.Time) *roleTry {
 // roleTries is the row of each copy for a role that the batch tried, with its try, and of each that it opened a try
 // for and did not try, with none: the record takes that opening back.
 func (d Deps) roleTries(event *batchEvent) []eventRecipient {
+	reachedByBatchAlone := event.reachedByBatchAlone()
 	var rows []eventRecipient
 	for _, send := range event.sends {
 		try := send.roleTry(d.now())
@@ -83,7 +84,8 @@ func (d Deps) roleTries(event *batchEvent) []eventRecipient {
 			continue
 		}
 		rows = append(rows, eventRecipient{
-			Kind: model.RecipientKindRole, Addressee: send.dest.role, Reason: send.dest.reason, Place: event.placeOf(send.dest), try: try,
+			Kind: model.RecipientKindRole, Addressee: send.dest.role, Reason: send.dest.reason, Place: event.placeOf(send.dest),
+			Batched: reachedByBatchAlone(send.dest), try: try,
 		})
 	}
 	return rows

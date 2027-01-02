@@ -37,6 +37,7 @@ import {
   conversationPage,
   IDS,
   KEY,
+  READ_MARK_ANSWERS,
   READER,
   sampleAsks,
   samplePage,
@@ -149,6 +150,7 @@ async function withTree(
   });
   const asks = () => given.asks ?? sampleAsks(given.page.nodes);
   answerRequests(
+    ...READ_MARK_ANSWERS,
     http.get("/api/v1/issues/:key/asks", () =>
       given.refuseAsks === true
         ? Response.json(
@@ -2123,7 +2125,7 @@ test("the reader's own post under a requirement moves under the check above it a
   });
 });
 
-test("the key help lists the tree's keys: zoom, the next proposal and question, and the two that move a row", async () => {
+test("the key help lists the tree's keys: zoom, the next proposal and question, the two that move a row, the fold keys, the next link and the way out", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {
     await pick(user, row(R1));
@@ -2136,6 +2138,10 @@ test("the key help lists the tree's keys: zoom, the next proposal and question, 
       "tree-next-question",
       "tree-indent",
       "tree-outdent",
+      "tree-fold-toggle",
+      "tree-unfold-all",
+      "tree-next-link",
+      "tree-leave",
     ]) {
       const entry = shown.get(id);
       if (entry === undefined) throw new Error(`the key help holds no ${id}`);
@@ -2144,6 +2150,11 @@ test("the key help lists the tree's keys: zoom, the next proposal and question, 
     }
     expect(shown.get("tree-zoom-in")?.keys).toEqual(["."]);
     expect(shown.get("tree-outdent")?.keys).toEqual(["Shift+Tab"]);
+    expect(
+      ["tree-fold-toggle", "tree-unfold-all", "tree-next-link", "tree-leave"].map(
+        (id) => shown.get(id)?.keys
+      )
+    ).toEqual([["o"], ["z"], ["f"], ["Escape"]]);
     const help = render(
       <MemoryRouter>
         <ShortcutHelp onClose={() => {}} snapshot={appKeymap.describe()} />
@@ -2158,12 +2169,119 @@ test("the key help lists the tree's keys: zoom, the next proposal and question, 
         "Put the row under the one above it",
         "Answer; write beside a post, under a post you zoomed into, or under any other row",
         "Reject the proposal; on any other row, write a new row under it",
+        "Fold the row, or unfold it",
+        "Unfold every row you folded",
+        "Next link in the row's words",
+        "Back to the row from a link or control in it; from the row, out of the tree",
       ]) {
         expect(within(list).getByText(label)).toBeTruthy();
       }
     } finally {
       help.unmount();
     }
+  });
+});
+
+test("o folds the focused row and unfolds it again, the focus stays on it, and on a row with nothing under it o does nothing", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    const whole = drawnRows();
+    await pick(user, row(R1));
+    await user.keyboard("o");
+    await waitFor(() => expect(drawnRows()).not.toContain(C1));
+    expect(row(R1).getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(row(R1));
+    await user.keyboard("o");
+    await waitFor(() => expect(drawnRows()).toEqual(whole));
+    expect(document.activeElement).toBe(row(R1));
+    await pick(user, row(C1));
+    await user.keyboard("o");
+    await act(() => Bun.sleep(20));
+    expect(drawnRows()).toEqual(whole);
+    expect(document.activeElement).toBe(row(C1));
+  });
+});
+
+test("z unfolds every row the reader folded, wherever the focus is, and keeps the focus on its row", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    const whole = drawnRows();
+    await pick(user, row(R1));
+    await user.keyboard("{ArrowLeft}");
+    await waitFor(() => expect(drawnRows()).not.toContain(C1));
+    await pick(user, row(POST));
+    await user.keyboard("{ArrowLeft}");
+    await waitFor(() => expect(drawnRows()).not.toContain(R3));
+    await pick(user, row(Q2));
+    await user.keyboard("z");
+    await waitFor(() => expect(drawnRows()).toEqual(whole));
+    expect(document.activeElement).toBe(row(Q2));
+  });
+});
+
+function citingTwoRows(): ConversationPage {
+  const page = samplePage();
+  return {
+    ...page,
+    nodes: page.nodes.map((node) =>
+      node.id === IDS.r3
+        ? {
+            ...node,
+            text: `It follows [the first rule](${R1_ADDRESS}) and [its check](${C1_ADDRESS}).`,
+            text_tree: undefined,
+          }
+        : node
+    ),
+  };
+}
+
+test("f goes to the next link in the focused row's words, and from the last back to the first; on a row whose words hold no link it leaves the focus on the row", async () => {
+  const given = server(citingTwoRows());
+  await withTree(given, async ({ row, user }) => {
+    await pick(user, row(R3));
+    const first = await linkIn(row(R3), CITED);
+    const second = await linkIn(row(R3), `[data-dispatch-ref="${C1_ADDRESS}"]`);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(first);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(second);
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(first);
+    expect(row(R3).getAttribute("aria-selected")).toBe("true");
+    await pick(user, row(C2));
+    await user.keyboard("f");
+    expect(document.activeElement).toBe(row(C2));
+  });
+});
+
+test("Escape on a link in a row gives the row back; Escape on the row leaves the tree for the next stop after it, also after a caret in the row was left", async () => {
+  const given = server(citingTwoRows());
+  await withTree(given, async ({ row, user }) => {
+    const tree = screen.getByRole("tree", { name: TREE_WORDS.treeLabel });
+    const after = document.querySelector<HTMLElement>("[data-tree-blank]");
+    if (after === null) throw new Error("the tree draws no blank line after it");
+    await pick(user, row(R3));
+    const link = await linkIn(row(R3), CITED);
+    act(() => link.focus());
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(row(R3));
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(after);
+    expect(tree.contains(document.activeElement)).toBe(false);
+    await user.keyboard("j");
+    expect(row(R3).getAttribute("aria-selected")).toBe("true");
+
+    await pick(user, row(R1));
+    await user.keyboard("e");
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(row(R1)).getByRole("textbox", { name: TREE_WORDS.editLabel })
+      )
+    );
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(document.activeElement).toBe(row(R1)));
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(after);
   });
 });
 

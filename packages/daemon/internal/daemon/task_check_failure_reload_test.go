@@ -1956,7 +1956,9 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 				if _, err := st.PutClaim(ctx, c); err != nil {
 					t.Fatal(err)
 				}
-				if err := st.EndLostTaskSession(ctx, launch, at); err != nil {
+				lost := launch
+				lost.Session = oldSession
+				if err := st.EndLostTaskSession(ctx, lost, at); err != nil {
 					t.Fatal(err)
 				}
 				next := launch.TaskLaunch

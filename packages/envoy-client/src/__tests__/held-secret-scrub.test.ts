@@ -34,7 +34,7 @@ describe("a server that echoes what it was sent", () => {
           retryNoRoute: false,
         }
       );
-      const line = await client.getIssue("DSP-1").then(
+      const line = await client.getIssue("DSP-1", []).then(
         () => "",
         (error: unknown) => messageFor(error)
       );

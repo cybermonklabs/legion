@@ -11,6 +11,7 @@ import {
 } from "bun:test";
 import { readFileSync } from "node:fs";
 import type {
+  Agent,
   AgentConversationRead,
   AgentInterruptResponse,
   AgentStreamCommand,
@@ -19,7 +20,10 @@ import type {
   AgentStreamPlanFrame,
   AgentStreamSettingsReported,
   AgentStreamTurnFrame,
+  Message,
   MessageDeliveryMode,
+  UserAgentState,
+  UserAgentStates,
 } from "@legion/contracts";
 import {
   type AgentStreamConversationFrame,
@@ -84,7 +88,6 @@ import { dispatchNow, noteDispatchTime } from "../../api/dispatch-clock";
 import { useEventFeed } from "../../api/event-feed";
 import { liveSocketFor } from "../../api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
-import type { Agent, Message, UserAgentState, UserAgentStates } from "../../api/types";
 import * as browserTimings from "../../lib/browser-timings";
 import * as rum from "../../lib/rum";
 import { newSendKey } from "../../lib/send-key";
@@ -205,6 +208,25 @@ const conversation: AgentConversationRead[] = [
 ];
 
 const spies: { mockRestore: () => void }[] = [];
+
+function answerAgentPictures(): void {
+  spies.push(
+    spyOn(api, "getAgentArtifact").mockImplementation(async (session, slug) => ({
+      created_at: "2026-09-27T21:00:00Z",
+      created_by: { id: session, kind: "session" },
+      id: `artifact-${slug}`,
+      issue_key: null,
+      kind: "image",
+      name: slug,
+      primary: false,
+      project: "",
+      ref_key: `agent/${session}/${slug}`,
+      session_id: session,
+      slug,
+      versions: [],
+    }))
+  );
+}
 const clients: QueryClient[] = [];
 let sockets: FakeLiveSockets;
 
@@ -2995,6 +3017,7 @@ test("a streamed turn that adds a bracketed word of its own hides nothing", asyn
 });
 
 test("a streamed turn that adds a picture of its own hides nothing", async () => {
+  answerAgentPictures();
   const at = Date.parse("2026-09-27T21:16:16Z");
   const forged = "dispatch://agent/f376a3a9-6e75-461b-806b-22dea4e83ddf/artifact/i3-red96-png@v1";
   renderLiveView({
@@ -3078,6 +3101,7 @@ function pictureTurn(seq: number, at: number, dispatchMessageId: string, text: s
 }
 
 test("a person's message embedding a picture shows once, with or without the markdown in the row", async () => {
+  answerAgentPictures();
   const at = Date.parse("2026-09-27T21:16:16Z");
   const picture = "dispatch://agent/f376a3a9-6e75-461b-806b-22dea4e83ddf/artifact/i3-blue96-png@v1";
   renderLiveView({
@@ -7531,6 +7555,7 @@ test("with an empty box Send is refused, says why on screen, and sends nothing",
 });
 
 test("the live view's send waits for a pasted picture still uploading, by Send and by Enter", async () => {
+  answerAgentPictures();
   const user = userEvent.setup();
   const createAgentMessage = acceptSends();
   const { promise: landed, resolve: land } = Promise.withResolvers<void>();

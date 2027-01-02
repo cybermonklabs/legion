@@ -650,7 +650,7 @@ func TestASearchAndItsHelperOutliveTheirWaitForEachOther(t *testing.T) {
 	reference := w.inline(t, target)
 	(*api.ServerDepsForTest(w.served)).Store = apitest.WithShortIdleBound(t, w.database, nil)
 	var held, ended atomic.Bool
-	w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
+	w.served.Hooks.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeen) []string {
 		if core.MeaningItemSeenConnForTest(&seen) == 0 || held.Swap(true) {
 			return nil
 		}

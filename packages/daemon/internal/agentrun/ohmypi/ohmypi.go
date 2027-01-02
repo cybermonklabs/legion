@@ -170,6 +170,9 @@ func (o *OhMyPi) Withholds() map[string]string {
 	return map[string]string{"plan": legionacp.ReasonPlanMode}
 }
 
+// Asks is false: Oh My Pi does not say when it asks the model, so each of its turns counts as asking it.
+func (o *OhMyPi) Asks() bool { return false }
+
 // Takes leaves out a link, of which Oh My Pi gives the model only the title, and each file that is no text.
 func (o *OhMyPi) Takes(block acp.ContentBlock) bool {
 	return block.Text != nil || block.Image != nil || block.Resource != nil && block.Resource.Resource.TextResourceContents != nil
@@ -194,10 +197,6 @@ func (o *OhMyPi) Busy() bool { return false }
 
 // Nested is false: the launcher does not ask Oh My Pi for the updates of subagents.
 func (o *OhMyPi) Nested(acpclient.Update) bool { return false }
-
-// Call says nothing of a call: the launcher reads no tool name, time limit or wait from Oh My Pi's updates yet,
-// so each call of Oh My Pi is overdue after the limit of a tool call.
-func (o *OhMyPi) Call(acpclient.Update) agentrun.ToolCall { return agentrun.ToolCall{} }
 
 // Ending reads how a turn ended. Oh My Pi 19 answers with an error when the model failed. Oh My Pi 18 answers
 // end_turn: only its conversation has the error. The launcher takes the model and the cost from there with both. When Settle failed, some rows of the

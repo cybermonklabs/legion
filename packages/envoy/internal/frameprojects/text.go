@@ -44,6 +44,10 @@ const (
 // to see, and Login is what the same list asks of the reader's login. No method counts Login's projects as
 // projects of the message. Both are set also where EventErr is ErrDispatchProjectUnread, since an event of no
 // project can list them.
+//
+// SourceProjects are what WithoutListenerFields returned when the text was stored without them. The caller sets
+// them, since the text no longer says them, and leaves them empty where nobody knows them. A reader who sees them
+// all sees each result of a check and each changed reference of the text that does not say its project.
 type Text struct {
 	Data []byte
 
@@ -63,6 +67,8 @@ type Text struct {
 	Protected     []string
 	Login         native.LoginEntry
 	EventErr      error
+
+	SourceProjects []string
 }
 
 // Read reads the text of a message once.

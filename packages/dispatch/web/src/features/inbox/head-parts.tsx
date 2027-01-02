@@ -23,6 +23,7 @@ import { HeadActsContext } from "./head-acts";
 import { AskMoreMenu } from "./head-more";
 import type { InboxListRow } from "./list-row";
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
+import { threadSign } from "./RowMarks";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isIndefinite } from "./snooze";
@@ -81,7 +82,6 @@ export interface HeadStatus {
   readonly issue?: string;
   readonly record?: {
     readonly state: Ask["state"];
-    readonly version: number | undefined;
     readonly word: string;
   };
 }
@@ -96,6 +96,7 @@ export interface HeadMore {
   readonly openPage: string | undefined;
   readonly reference: DispatchReferenceRoute | undefined;
   readonly reviews?: { readonly artifactId: string; readonly issueKey: string | null };
+  readonly sectionOf?: string | undefined;
   readonly sessionAuthor:
     | { readonly id: string; readonly title?: string; readonly tmux?: string }
     | undefined;
@@ -181,6 +182,7 @@ function useFocusThatMoves(
 const KIND_WORDS: Record<InboxThreadType, string> = {
   agent: "Agent message",
   approval: "Approval request",
+  "check-in": "Check-in",
   comment: "Comment",
   decision: "Decision",
   message: "Message",
@@ -214,7 +216,7 @@ function KindLabel({
         className={`inline-flex size-5 shrink-0 items-center justify-center rounded-md border text-xs font-semibold ${pageHairBorder} ${pageMutedText}`}
         data-ask-glyph=""
       >
-        <Sign sign={kind} />
+        <Sign sign={threadSign(kind)} />
       </span>
       <span
         className={
@@ -506,10 +508,7 @@ export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
         >
           {status.issue === undefined ? null : <StatusGlyph status={status.issue} />}
           {status.record === undefined ? null : (
-            <span data-ask-state={status.record.state}>
-              {status.record.word}
-              {status.record.version === undefined ? null : ` v${status.record.version}`}
-            </span>
+            <span data-ask-state={status.record.state}>{status.record.word}</span>
           )}
         </span>
       )}

@@ -126,6 +126,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		attestingInputs             bool
 		runnerByAttestsAlone        bool
 		taskAddedUnderApproval      map[string]any
+		outsideWindow               bool
 	}{
 		{name: "land_after_an_approval_at_the_first_base_alone_retracted_and_a_new_review", joinRunner: true, group: planChangesAcrossMergesOfMain, headChange: "plain", land: "after base moved and carry retracted", reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, landHeld: "a plan added a review of the join that never ran", wantCarries: 5},
 		{name: "land_recorded_late_after_carry_retracted", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after carry retracted", recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, wantCarries: 5},
@@ -133,6 +134,8 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "land_recorded_late_after_approvals_at_two_bases_retracted_merging_the_moved_base", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after base moved and carry retracted", approveAtMovedBase: true, recordedLate: true, reviewAddedBeforeMerge: "review-late", mergeKeepsHead: true, mergeMovedBase: true, wantCarries: 5},
 		{name: "land_recorded_late_after_a_retraction_before_the_merge", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after carry retracted", mergedAfterRetraction: true, mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_recorded_late_after_a_retraction_in_the_merge_second_merging_another_tree", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after carry retracted", mergedInTheRetractionSecond: true, mainMovesBeforeMerge: true, mergeKeepsHead: true, landHeld: "a Verification result was retracted in the merge's recorded second, so the order is not known, and the merge holds another tree than the approved one", wantCarries: 5},
+		{name: "land_recorded_late_after_carry_retracted_merging_another_tree", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after carry retracted", recordedLate: true, reviewAddedBeforeMerge: "review-late", mainMovesBeforeMerge: true, mergeKeepsHead: true, landHeld: "the merge holds another tree than the approved one", wantCarries: 5},
+		{name: "land_recorded_late_after_a_retraction_in_the_merge_second", joinRunner: true, group: mergesRecordedLate, headChange: "plain", land: "after carry retracted", mergedInTheRetractionSecond: true, mergeKeepsHead: true, landHeld: "a Verification result was retracted in the merge's recorded second, so the order is not known", wantCarries: 5},
 		{name: "land_after_reuse", joinRunner: true, group: mergesOfMain, headChange: "extra edit", reuse: true, land: "after reuse", wantCarries: 5},
 		{name: "land_waiting", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", mergeKeepsHead: true, wantCarries: 5},
 		{name: "land_waiting_squashed", joinRunner: true, group: mergesOfMain, headChange: "plain", land: "waiting", landHeld: "a squash merge holds no commit of the joined inputs, so no read of the merge commit proves them", wantCarries: 5},
@@ -153,6 +156,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "changed_runner", joinRunner: true, changeRunner: true, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "advanced_base", joinRunner: true, changeRunner: true, advanceBase: true, group: changedJoins, wantFailing: []string{"task_check:runner-review", "independent_pass:runner"}},
 		{name: "complete_join", joinRunner: true, wantCarries: 5},
+		{name: "complete_join_outside_the_merge_window", joinRunner: true, outsideWindow: true, wantCarries: 5},
 		{name: "completed_join_promoted_to_merge", joinRunner: true, promotedMerge: true, wantCarries: 5},
 		{name: "pending_runner_tester", joinRunner: true, pendingTester: true, wantCarries: 5},
 		{name: "stale_plan_version", joinRunner: true, stalePlan: true, group: changedJoins},
@@ -190,7 +194,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		if verificationTiming != (tc.editVerification != "") {
 			continue
 		}
-		if (tc.pendingTester || tc.promotedMerge) && !settleWithoutBot || tc.group != group {
+		if (tc.pendingTester || tc.promotedMerge || tc.outsideWindow) && !settleWithoutBot || tc.group != group {
 			continue
 		}
 		t.Run(tc.name, func(t *testing.T) {
@@ -223,7 +227,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			currentBase := base
 			fork := git("rev-parse", base+"^1")
 			apiHead := h.Origin.Commit(t, work, fork, "Implement API component", map[string]string{apiPath: "api\n"})
-			completeJoin := tc.name == "complete_join"
+			completeJoin := tc.name == "complete_join" || tc.outsideWindow
 			runnerParent := fork
 			changedPath := runnerPath
 			if tc.advanceBase || completeJoin {
@@ -999,6 +1003,21 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				assertCarries("after the fresh version 2 gate", joinHead, 0, nil)
 				return
 			}
+			learnBranch := func(stage string, wantOwed int) {
+				t.Helper()
+				if err := delivery.RecordRepositoryBranchForTest(ctx, pool, nil, repo, "main", time.Now()); err != nil {
+					t.Fatalf("%s: %v", stage, err)
+				}
+				if marks := dueMarks(); len(marks) != wantOwed {
+					t.Errorf("%s: the issue owes check settlement for marks %v, want %d", stage, marks, wantOwed)
+				}
+			}
+			if tc.outsideWindow {
+				h.Exec(`delete from merge_window_repositories where repo = $1`, repo)
+				h.Exec(`delete from repository_default_branches where repo = $1`, repo)
+				clearMarks("before Dispatch learns the default branch outside the merge window")
+				learnBranch("learn the default branch of a repository outside the merge window", 1)
+			}
 			apiComparisons := transport.Comparisons(joinHead, apiHead)
 			runnerComparisons := transport.Comparisons(joinHead, runnerHead)
 			apiBaseComparisons := transport.Comparisons(base, apiHead)
@@ -1054,6 +1073,66 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			t.Logf("joined verification left %d exact carries and %d ready mergers", tc.wantCarries, wantMergers)
 			if settleWithoutBot {
 				readSink("read after native settlement", tc.wantFailing)
+			}
+			if tc.outsideWindow {
+				settleOutside := func(stage string) {
+					t.Helper()
+					if err := apidelivery.GateReaderSettleJoinedTaskMergesForTest(gate, ctx, f.Issue.Key); err != nil {
+						t.Fatalf("%s: settle the joined pull outside the merge window: %v", stage, err)
+					}
+				}
+				recordedTip := func(stage, want string) {
+					t.Helper()
+					var tip string
+					if err := pool.QueryRow(ctx, `select coalesce(sha, '') from workflow_task_readiness_base_tips
+						where repo = $1 and base_ref = 'main'`, repo).Scan(&tip); err != nil || tip != want {
+						t.Fatalf("%s: the recorded head of main is %q, err=%v, want GitHub's %s", stage, tip, err, want)
+					}
+				}
+				moveMain := func(head string) {
+					t.Helper()
+					push("main", head)
+					h.MoveMain(head)
+					currentBase = head
+				}
+				recordedTip("after the settle outside the merge window", base)
+				clearMarks("after the settle outside the merge window")
+				learnBranch("read the same default branch again", 0)
+				moveMain(h.Origin.Commit(t, work, currentBase, "Advance main outside the merge window", map[string]string{"main-only-content.txt": "main\n"}))
+				setPreview(joinHead)
+				assertCarries("after main moved on GitHub alone", joinHead, tc.wantCarries, nil)
+				assertMergers("after main moved on GitHub alone", 1)
+				clearMarks("before another issue's settle reads the moved main")
+				readByAnotherIssue := func(stage string, wantOwed int) {
+					t.Helper()
+					held, err := apidelivery.GateReaderReadJoinedBaseTipForTest(gate, ctx, "OTHER-1", repo, "main")
+					if err != nil || held != currentBase {
+						t.Fatalf("%s: the read answered %q, err=%v, want GitHub's %s", stage, held, err, currentBase)
+					}
+					if marks := dueMarks(); len(marks) != wantOwed {
+						t.Errorf("%s: the issue owes check settlement for marks %v, want %d", stage, marks, wantOwed)
+					}
+				}
+				readByAnotherIssue("another issue's settle reads the moved main", 1)
+				recordedTip("after another issue's settle read the moved main", currentBase)
+				assertMergers("after another issue's settle read the moved main", 0)
+				clearMarks("after another issue's settle read the moved main")
+				readByAnotherIssue("another issue's settle reads the same main again", 0)
+				settleOutside("read the moved main")
+				recordedTip("after the settle read the moved main", currentBase)
+				assertCarries("after the settle read the moved main", joinHead, 2*tc.wantCarries, wantReceipts)
+				assertMergers("after the settle read the moved main", 1)
+
+				git("checkout", "--quiet", "--detach", currentBase)
+				git("merge", "--quiet", "--no-ff", "-m", "Merge the first runner commit into main", runnerParent)
+				moveMain(h.Origin.Commit(t, work, git("rev-parse", "HEAD"), "Change the reviewed runner file on main",
+					map[string]string{firstPath: "runner file changed on main\n"}))
+				setPreview(joinHead)
+				settleOutside("read main with a runner edit")
+				recordedTip("after the settle read main with a runner edit", currentBase)
+				assertCarries("after the settle read main with a runner edit", joinHead, 2*tc.wantCarries, nil)
+				assertMergers("after the settle read main with a runner edit", 0)
+				return
 			}
 			if verificationTiming {
 				selected, checkVersion := 1, 1
@@ -1316,6 +1395,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				ci.Webhook(repo, runnerHead, runnerCIJob, runnerCIRun+1, "completed", "failure", apitest.CiRunCompletedAt)
 				settle("publish the runner's required CI failure")
 				requireRunnerCI("no", "failure")
+				f.TaskWorkflowRig.TakeReturned(t, "runner", owner.Token, runnerWork, nil, runnerCICheck)
 				failures := currentWorkflow().CIFailures
 				if len(failures) != 1 || failures[0].Source != runnerWork.Run || failures[0].Head != runnerHead {
 					t.Fatalf("runner CI did not reopen the original component work: %+v", failures)
@@ -1830,7 +1910,12 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 								return now
 							}
 							if tc.recordedLate {
+								// A whole second would make the merge's recorded interval a second long, and a
+								// retraction in it would hold the delivery for a reason the case does not name.
 								mergedAt = databaseNow()
+								for mergedAt.Nanosecond() == 0 {
+									mergedAt = databaseNow()
+								}
 							}
 							if tc.mergedInTheRetractionSecond {
 								second := databaseNow().Truncate(time.Second).Add(time.Second)

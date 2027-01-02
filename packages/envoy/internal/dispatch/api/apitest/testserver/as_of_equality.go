@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -292,6 +293,31 @@ type AsOfRow struct {
 	Window func(cut asof.Cut, then, asOf any) []string
 }
 
+// ReadsAt is the reads of row in w at each address where table serves the row's route: its own, and
+// for the entry of a case the address of the route with cases, with the query that chooses it.
+func (row AsOfRow) ReadsAt(t *testing.T, table []core.ApiRouteForTest, w *AsOfWorld) []apitest.AsOfRead {
+	t.Helper()
+	rows := GetRowsOf(table)
+	var reads []apitest.AsOfRead
+	for route := range core.AnsweringRoutes(table) {
+		if route.Method+" "+route.Pattern != row.Route {
+			continue
+		}
+		method, pattern := route.CalledAddress()
+		for _, read := range row.Reads(w) {
+			read.Target = AtPublicAddress(t, table, *route, read.Target, nil).Target
+			if _, reached := rows.Handler(httptest.NewRequest(http.MethodGet, read.Target, nil)); reached != method+" "+pattern {
+				t.Fatalf("%s: the read %s reaches %q, not %s %s", row.Route, read.Target, reached, method, pattern)
+			}
+			reads = append(reads, read)
+		}
+	}
+	if len(reads) == 0 {
+		t.Fatalf("no address of the table answers %s", row.Route)
+	}
+	return reads
+}
+
 func asOfOne(target func(w *AsOfWorld) string) func(w *AsOfWorld) []apitest.AsOfRead {
 	return func(w *AsOfWorld) []apitest.AsOfRead { return []apitest.AsOfRead{{Target: target(w)}} }
 }
@@ -422,6 +448,11 @@ var AsOfEqualityRows = []AsOfRow{
 	{Route: "GET /api/v1/asks/open", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/asks/open?project=" + apitest.AsOfProject }), Window: openAsksWindow},
 	{Route: "GET /api/v1/inbox", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/inbox?assignee=me" })},
 }
+
+// MadeUpAsOfRow is the case of MadeUpCases that answers a past time.
+var MadeUpAsOfRow = AsOfRow{Route: MadeUpReadingOfAnIssue, Reads: asOfOne(func(w *AsOfWorld) string {
+	return "/api/v2/_test/issues/" + w.Parent + "/made-up-readings"
+})}
 
 func asOfRoute(row AsOfRow) string { return row.Route }
 
@@ -597,11 +628,12 @@ func (w *AsOfWorld) ResolvedAnswerShown(read apitest.AsOfRead, answer apitest.As
 }
 
 type AsOfComparison struct {
-	Route   string
+	Route   core.ApiRouteForTest
 	Cut     asof.Cut
 	World   *AsOfWorld
 	Window  func(cut asof.Cut, then, asOf any) []string
 	Removed bool
+	ByToken bool
 }
 
 func (c AsOfComparison) Problems(then, asOf apitest.AsOfAnswer) []string {
@@ -635,7 +667,7 @@ func (c AsOfComparison) Problems(then, asOf apitest.AsOfAnswer) []string {
 		problems = append(problems, fmt.Sprintf("its %s header is %q, want the cut %s", contracts.DispatchAsOfHeader, named, c.Cut))
 	}
 	absent := apitest.AbsentPointers(asOf.Header.Get(contracts.DispatchAsOfAbsentHeader))
-	if err := ValidAbsent(c.Route, DeclaredAbsent(c.Route), absent); err != nil {
+	if err := ValidAbsent(c.Route.Method+" "+c.Route.Pattern, c.Route.AbsentFields, absent); err != nil {
 		problems = append(problems, "it names a field absent that the plan's list does not hold: "+err.Error())
 	}
 	thenDoc, thenErr := apitest.DecodeAsOfBody(then.Body)
@@ -662,10 +694,34 @@ func (c AsOfComparison) Problems(then, asOf apitest.AsOfAnswer) []string {
 		problems = append(problems, c.Window(c.Cut, thenDoc, asOfDoc)...)
 	}
 	apitest.DropAbsent(thenDoc, asOfDoc, absent)
+	sent := c.Cut.String()
+	if c.ByToken {
+		sent = ""
+	}
+	if named, paged := takeTimeFromNext(asOfDoc); paged && named != sent {
+		problems = append(problems, fmt.Sprintf("its next names the time %q, want %q", named, sent))
+	}
+	takeTimeFromNext(thenDoc)
 	if difference, found := apitest.FirstDifference("", thenDoc, asOfDoc); found {
 		problems = append(problems, difference)
 	}
 	return problems
+}
+
+func takeTimeFromNext(doc any) (named string, paged bool) {
+	page, _ := doc.(map[string]any)
+	next, _ := page["next"].(string)
+	address, err := url.Parse(next)
+	if next == "" || err != nil {
+		return "", false
+	}
+	query := address.Query()
+	named = query.Get("as_of")
+	query.Del("as_of")
+	query.Del("page_token")
+	address.RawQuery = query.Encode()
+	page["next"] = address.String()
+	return named, true
 }
 
 func (c AsOfComparison) deletedPosts(then, asOf any, absent []string) []string {

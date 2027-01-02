@@ -121,7 +121,11 @@ func Observe(ctx context.Context, lookups Lookups, row Row) (Observation, error)
 	if err != nil {
 		return Observation{}, err
 	}
-	return observationAfter(shown, after)
+	shown.After, err = json.Marshal(after)
+	if err != nil {
+		return Observation{}, err
+	}
+	return shown, nil
 }
 
 // FilterRelationships limits displayed values, never the arguments used by Translate.
@@ -268,15 +272,6 @@ func (shown *Observation) WithholdAdvances() error {
 		*value = emptied
 	}
 	return nil
-}
-
-func observationAfter(shown Observation, value any) (Observation, error) {
-	after, err := json.Marshal(value)
-	if err != nil {
-		return Observation{}, err
-	}
-	shown.After = after
-	return shown, nil
 }
 
 func issueHolder(issue *issueSnapshot) *Holder {
