@@ -1,5 +1,5 @@
 Fault: A pod of a suspended Sandbox counts as a frozen launcher, so the daemon ends it and charges the freeze.
-Expect: frozen_test.go:198: pod marked ended for a freeze = true, want false
+Expect: pod marked ended for a freeze = true, want false
 diff --git a/packages/daemon/internal/runtime/sandbox/frozen.go b/packages/daemon/internal/runtime/sandbox/frozen.go
 index 7bc12842252..2c6fd958947 100644
 --- a/packages/daemon/internal/runtime/sandbox/frozen.go

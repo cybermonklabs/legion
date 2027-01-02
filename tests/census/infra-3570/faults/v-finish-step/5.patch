@@ -1,0 +1,12 @@
+Fault: The release that the Backlog move causes turns the issue's earlier accepted task result into history, so the original accepted result is no longer the attempt's report
+Expect: Dispatch lost the worker's report [0-9a-f-]+ under [A-Z]+-[0-9]+/
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_release.go b/packages/envoy/internal/dispatch/workflowstore/task_release.go
+index 08a5712d7fd..f0a8a9fcafa 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_release.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_release.go
+@@ -259,2 +259,5 @@ func (w *TaskWorkflow) clearTaskCustody(ctx context.Context, tx pgx.Tx, slot *Ta
+ 	}
++	if _, err := tx.Exec(ctx, `update workflow_run_reports set state = 'historical' where issue_key = $1 and state in ('accepted', 'applied')`, w.Issue); err != nil {
++		return err
++	}
+ 	kept := w.byTaskKey[slot.Key].resultAttempt

@@ -1,0 +1,11 @@
+Fault: every implementer waits for the protected delivery of its input, so the implementer that needs b does not start on b's report
+Expect: [cf], which names b, did not become ready on b's report
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26..7d8bb648e4e 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -538,3 +538,3 @@ type taskWait struct {
+ func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
+-	return !task.Checking() && !task.Joins() && w.sourceSeparatelyMerges(input)
++	return !task.Checking() && !task.Joins()
+ }

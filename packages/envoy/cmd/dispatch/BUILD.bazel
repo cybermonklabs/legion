@@ -535,6 +535,20 @@ _LIVE_TESTS = {
         "TestResultsRulesRepairAMarkedAliasOfARunningHead",
     ],
     "served_addresses_test": ["TestServedAddressesLive"],
+    "signed_pull_intake_test": [
+        "TestSignedPullWebhookBypassIntakeWithInsertedRow",
+        "TestSignedPullWebhookConfiguration",
+        "TestSignedPullWebhookDelayReplayAndRestart",
+        "TestSignedPullWebhookIdentityAndSpelling",
+        "TestSignedPullWebhookInvalidSignature",
+        "TestSignedPullWebhookMergedLifecycle",
+        "TestSignedPullWebhookOmittedConsumerWithoutWindow",
+    ],
+    "signed_pull_report_test": [
+        "TestSignedPullReportWebhookAssignedLaunchCounter",
+        "TestSignedPullReportWebhookOrdering",
+        "TestSignedPullReportWebhookRejectsUnprovedAcceptance",
+    ],
     "trusted_proxy_test": ["TestTrustedProxyLive"],
 }
 
@@ -1294,6 +1308,7 @@ go_test(
         "//packages/envoy/dispatchlog/dispatchlogtest",
         "//packages/envoy/dispatchsettings/settingstest",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
@@ -1318,6 +1333,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/api/apicode",  # keep
         "//packages/envoy/internal/dispatch/api/apitest",
+        "//packages/envoy/internal/dispatch/api/apitest/testserver",
         "//packages/envoy/internal/dispatch/api/callerheadertest",
         "//packages/envoy/internal/dispatch/api/continuation",
         "//packages/envoy/internal/dispatch/api/conversations",

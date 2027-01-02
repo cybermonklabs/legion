@@ -1,0 +1,14 @@
+Fault: the readmission gate asks the task client for the OpenLegionRoot method that the actual Dispatch client does not have, so a valid readmitted root waits on every try
+Expect: the architect of the root Dispatch holds open at its readmission waits: the Dispatch client cannot confirm the open root
+diff --git a/packages/daemon/internal/daemon/launchgate.go b/packages/daemon/internal/daemon/launchgate.go
+index f01d33540b4..e1cf416fb25 100644
+--- a/packages/daemon/internal/daemon/launchgate.go
++++ b/packages/daemon/internal/daemon/launchgate.go
+@@ -143,2 +143,7 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
+ 	}
++	if _, ok := w.taskIssues.client.(interface {
++		OpenLegionRoot(context.Context, string, string) (dispatch.IssueSummary, bool, error)
++	}); !ok {
++		return fmt.Errorf("the Dispatch client cannot confirm the open root %s: %w", c.Issue, supervise.ErrLaunchWaits)
++	}
+ 	root, err := w.dispatch.IssueRow(ctx, c.Issue)

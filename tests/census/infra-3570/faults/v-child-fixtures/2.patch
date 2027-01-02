@@ -1,0 +1,14 @@
+Fault: Remove both Go events for TestPauseHoldsAcrossRestart while leaving the expected selection intact.
+Expect: ^required case TestPauseHoldsAcrossRestart: absent$
+diff --git a/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log b/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
+--- a/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
++++ b/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
+@@ -654,8 +654,6 @@
+ {"Action":"pass","Test":"TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership/issue_row_advanced_beyond_the_workflow_snapshot"}
+ {"Action":"run","Test":"TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending"}
+ {"Action":"pass","Test":"TestNativeReconcileStartsUnrelatedWorkWhileProductionIsPending"}
+-{"Action":"run","Test":"TestPauseHoldsAcrossRestart"}
+-{"Action":"pass","Test":"TestPauseHoldsAcrossRestart"}
+ {"Action":"run","Test":"TestPlanVersionCanDeleteOnlyReader"}
+ {"Action":"pass","Test":"TestPlanVersionCanDeleteOnlyReader"}
+ {"Action":"run","Test":"TestProjectReleaseSettlesTheRecordOfALaunchRefusedAfterRoundPodEnds"}

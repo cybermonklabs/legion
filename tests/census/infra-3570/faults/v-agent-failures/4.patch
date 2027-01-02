@@ -1,5 +1,5 @@
 Fault: The freeze check reads the pod's Ready condition instead of the roles container's own status.
-Expect: frozen_test.go:161: frozen = true, want false
+Expect: frozen = true, want false
 diff --git a/packages/daemon/internal/runtime/sandbox/frozen.go b/packages/daemon/internal/runtime/sandbox/frozen.go
 index 7bc12842252..b01c38d1e79 100644
 --- a/packages/daemon/internal/runtime/sandbox/frozen.go

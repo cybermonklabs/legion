@@ -1,0 +1,10 @@
+Fault: the skew Postgres start asks Docker for no shared-memory size (the 1 GiB limit is omitted)
+Expect: Docker records ShmSize=0, not 1073741824
+diff --git a/packages/envoy/internal/skewpostgres/start.go b/packages/envoy/internal/skewpostgres/start.go
+index a2e959a586e..40f83534155 100644
+--- a/packages/envoy/internal/skewpostgres/start.go
++++ b/packages/envoy/internal/skewpostgres/start.go
+@@ -54,3 +54,2 @@ func postgresHost(host *container.HostConfig) {
+ 	host.Memory = 2 << 30
+-	host.ShmSize = 1 << 30
+ 	host.Mounts = []mount.Mount{{Type: mount.TypeTmpfs, Target: "/var/lib/postgresql"}}

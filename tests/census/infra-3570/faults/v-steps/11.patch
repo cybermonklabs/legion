@@ -1,0 +1,11 @@
+Fault: The default plan generates no merge task for the implementation (only the retrospective), so no merger task exists to start
+Expect: acceptance made \[retro\] ready, want one merger and one retro
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index 9fd0e1343be..97d994ac616 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -71,3 +71,3 @@ func (w *TaskWorkflow) generatedTasks() []generatedTask {
+ 		duty := generatedTask{generation: w.Plan.Generation, serves: task.TaskKey()}
+-		for _, role := range []string{generatedMerger, generatedRetro} {
++		for _, role := range []string{generatedRetro} {
+ 			duty.role = role
