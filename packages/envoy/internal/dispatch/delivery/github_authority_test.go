@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1479,4 +1480,86 @@ func TestACommittedRevocationIsNotSavedAsExhausted(t *testing.T) {
 	if rows := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = 'already-committed'`); rows != 0 {
 		t.Fatalf("the already committed revocation left %d stopped rows, want none", rows)
 	}
+}
+
+func TestARestrictedAuthorityTakeoverKeepsTheBroaderHoldersRevocation(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	githubtest.SeedGeneration(t, pool, "acme/gadgets", 3131)
+	publisher := intakeTestClient(t)
+	leases := deliveryTestIntakeLeases(t, pool)
+	deps := IntakeDeps{Pool: pool, Leases: leases, Broker: events.NewBroker(), GitHub: noGitHubRequests(t)}
+	startAuthority := func(tuning *intakeTuning) func() {
+		t.Helper()
+		authorityClient := intakeTestClient(t)
+		authority := newAuthorityIntake(tuning, authorityClient, deps)
+		attempted := make(chan struct{})
+		authority.firstAttempt = attempted
+		run, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			authority.runAuthority(run)
+		}()
+		stop := sync.OnceFunc(func() {
+			cancel()
+			testwait.Receive(t, "the dedicated authority intake to stop", done)
+			authorityClient.Close()
+		})
+		t.Cleanup(stop)
+		testwait.Receive(t, "the dedicated authority intake's first binding attempt", attempted)
+		return stop
+	}
+	wide := tuningFor(t)
+	stopWide := startAuthority(wide)
+	old := waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+		return info.PushBound && info.Config.Metadata[authorityScopeKey] == "*"
+	})
+	shared := newIntake(wide, intakeTestClient(t), pool, leases.events, deps.GitHub, deps.Broker,
+		loadedSettingsCache(t, ctx, pool), NewAttributor())
+	shared.sharedAuthority = true
+	var firstCoverage sync.Once
+	shared.refreshPeer = func(call context.Context) {
+		firstCoverage.Do(func() { shared.checkAuthorityCoverage(call) })
+	}
+	startIntake(t, shared)
+	awaitBoundDurable(t, publisher)
+	if floor := shared.authorityFrom.Load(); floor == 0 {
+		t.Fatal("the shared intake never established broad authority coverage")
+	}
+
+	stopWide()
+	narrow := copyTuning(wide)
+	WithIntakeRepository("acme/widgets")(narrow)
+	stopNarrow := startAuthority(narrow)
+	waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+		return !info.PushBound || info.Config.DeliverSubject != old.Config.DeliverSubject
+	})
+	id := publishGitHubEnvelope(t, publisher, "notifications.github.acme.gadgets.repository",
+		`{"kind":"repository","action":"privatized","repo":"acme/gadgets","repository_id":"3131"}`)
+	seq := streamLastSeq(t, publisher)
+	awaitAcknowledged(t, publisher)
+	state := waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+		return info.AckFloor.Stream >= seq || info.NumPending > 0
+	})
+	if state.Config.Metadata[authorityScopeKey] != "*" {
+		state = waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+			return info.AckFloor.Stream >= seq
+		})
+	}
+	saved := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = $1 and attempts = 0`, id)
+	if state.AckFloor.Stream >= seq && saved != 1 {
+		t.Fatalf("narrow takeover acknowledged an out-of-scope revocation with %d saved rows, want one", saved)
+	}
+	if effects := appliedEffects(t, ctx, pool, id); len(effects) != 0 {
+		t.Fatalf("the narrow holder applied an out-of-scope revocation: %v", effects)
+	}
+	stopNarrow()
+	startAuthority(wide)
+	waitForAuthorityConsumer(t, publisher, func(info *natsgo.ConsumerInfo) bool {
+		return info.Config.Metadata[authorityScopeKey] == "*" && info.AckFloor.Stream >= seq
+	})
+	waitFor(t, func() bool { return appliedEffects(t, ctx, pool, id)[effectGitHubAuthority] == 1 },
+		func() string { return "the broader successor did not recover the revocation" })
 }
