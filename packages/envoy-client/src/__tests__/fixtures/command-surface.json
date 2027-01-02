@@ -877,6 +877,62 @@
       ]
     },
     {
+      "tool": "dispatch_check_in",
+      "call": "valid",
+      "args": {
+        "issue": "DSP-1"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/issues/DSP-1/check-in/report-form",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Check-in due for DSP-1 in the thread dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000002. alice reads it on a phone. alice knows the goal and this thread, and has not seen your notes, your agents or your task names.",
+        "1. Fill in the form below after each colon. Then run: dispatch check-in --issue DSP-1 --form-file $TMPDIR/dispatch-check-in-XXXXXX/DSP-1.txt",
+        "2. Start the overall line with an answer to each question below that alice asked and nobody answered, one sentence each.",
+        "3. Overall: does the work meet the deadline? Say on time, late or stuck, by how much, and the main reason.",
+        "4. Finished: each thing that alice can now use or see that is new since your last check-in, one line each; a review that passed is not such a thing. Doing: each thing being made now, and your own next step, one line each.",
+        "5. Blocked: only work that stands still until a person or a system outside your team acts. Say who, what you asked them and when. If you do not know the cause, say so, and say what you do to find it.",
+        "6. From you: each decision or act you need from alice now, one line each, with your recommendation. If you need one later, write \"nothing now\", then what comes and when. Else \"nothing\". If alice can decide it today, ask today, also for a fallback.",
+        "7. Each task line: what works now, and what is left before the task is done. A state, not an order to somebody.",
+        "8. Write for a person who has never seen the code. Not the name of a part, a test or a fix, but what alice can now do with it, or what goes wrong without it. No task ids, agent names, commit ids, file names or issue keys.",
+        "9. Before you run it, find the note behind each time, name, cause and \"done\". No note: take it out, or say \"I expect\" or \"not known\". A safety margin is not the limit.",
+        "10. One or two short sentences a line; under 150 words above the task lines.",
+        "",
+        "Questions that alice asked in the thread and nobody answered:",
+        "- dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000002: Does the first task ship today?",
+        "",
+        "The form, also saved at $TMPDIR/dispatch-check-in-XXXXXX/DSP-1.txt:",
+        "",
+        "# Check-in for DSP-1: A title",
+        "# Due at: 2026-01-02T03:04:05Z",
+        "# Write after each colon. Keep the two lines above as they are: dispatch check-in refuses a form without them. Dispatch ignores the other lines that start with #.",
+        "# alice asked in the thread, and nobody answered: dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000002: Does the first task ship today?",
+        "Overall: ",
+        "# Finished, Doing and From you: one short line for each thing. Write the first after the colon, and each other one on a line of its own under it.",
+        "Finished: ",
+        "Doing: ",
+        "# One line for each thing that cannot go on: \"Blocked <task or thing>: <what it waits for, who must act>\". If nothing: \"Blocked: nothing\".",
+        "Blocked: ",
+        "# Each thing alice must decide or do now, with your recommendation; or \"nothing now\" and what comes; or \"nothing\".",
+        "From you: ",
+        "",
+        "# One line for each task under way. Dispatch shows the task's name above your line.",
+        "# t1: \"The first task\". Under way by its implement run 1, started 2026-01-02T03:04:05Z by session session-1.",
+        "Task t1: ",
+        ""
+      ]
+    },
+    {
       "tool": "dispatch_claim",
       "call": "valid",
       "args": {

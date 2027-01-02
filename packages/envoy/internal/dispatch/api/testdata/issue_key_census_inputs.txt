@@ -9,6 +9,7 @@ packages/envoy/dispatchwire/posts
 packages/envoy/dispatchwire/projects
 packages/envoy/dispatchwire/report
 packages/envoy/internal/cipher/wire
+packages/envoy/internal/dispatch/checkinreport
 packages/envoy/internal/dispatch/asks/routes
 packages/envoy/internal/dispatch/displaymodel
 packages/envoy/internal/dispatch/docs/roombus
