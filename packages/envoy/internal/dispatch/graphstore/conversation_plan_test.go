@@ -33,12 +33,16 @@ func seedConversationPlan(t *testing.T, ctx context.Context, exec func(string) e
 			create temporary table seed_checks on commit drop as
 			select r.issue, r.id as requirement, md5('check-' || r.issue || '-' || r.n || '-' || k)::uuid::text as id, r.n, k
 			from seed_requirements r cross join generate_series(1, ` + checks + `/` + requirements + `) k`},
+		{"store the issues", `
+			insert into projects (key, name, default_assignee) values ('SEED', 'Seed', 'alice');
+			insert into issues (key, project_key, number, title, created_by, rank)
+			select 'SEED-' || i, 'SEED', i, 'Issue ' || i, '{"kind":"user","id":"alice"}', 'U' || i from generate_series(1, ` + issues + `) i`},
 		{"store the nodes", `
-			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select 'requirement', id, 'requirement', 'project', case when n = ` + requirements + ` then 'gone' else 'settled' end,
+			insert into graph_nodes (kind, id, supertag, visibility, project_key, state, made_at, made_by, source_event)
+			select 'requirement', id, 'requirement', 'project', 'SEED', case when n = ` + requirements + ` then 'gone' else 'settled' end,
 			       now(), '{"kind":"user","id":"alice"}'::jsonb, 0 from seed_requirements
 			union all
-			select 'check', id, 'check', 'project', 'settled', now(), '{"kind":"user","id":"alice"}'::jsonb, 0 from seed_checks`},
+			select 'check', id, 'check', 'project', 'SEED', 'settled', now(), '{"kind":"user","id":"alice"}'::jsonb, 0 from seed_checks`},
 		{"state the requirements' tuples", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select 'requirement', id, t.kind, t.to_kind, t.to_id, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true
@@ -54,8 +58,8 @@ func seedConversationPlan(t *testing.T, ctx context.Context, exec func(string) e
 				('text', 'value', 'Check ' || k), ('` + AttributePlace + `', 'value', 'U' || k), ('when', 'value', 'after_merge')) t(kind, to_kind, to_id)
 			order by id, t.kind`},
 		{"store a constraint of each issue", `
-			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select 'constraint', md5('constraint-' || i)::uuid::text, 'constraint', 'project', 'live',
+			insert into graph_nodes (kind, id, supertag, visibility, project_key, state, made_at, made_by, source_event)
+			select 'constraint', md5('constraint-' || i)::uuid::text, 'constraint', 'project', 'SEED', 'live',
 			       now(), '{"kind":"user","id":"alice"}'::jsonb, 0
 			from generate_series(1, ` + issues + `) i`},
 		{"state the constraints' tuples", `
