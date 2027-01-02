@@ -284,7 +284,10 @@ func TestChangedIssueListUsesNewlyVisibleAdvancesBeforeItReturnsACursor(t *testi
 		page.ChangedThrough != *page.Items[0].LastEventID || page.ChangedComplete {
 		t.Fatalf("GET %s must include %s and keep a cursor to %s, got %s", path, keys[0], keys[1], first.Body.String())
 	}
-	next, _ := apitest.NextTargetOf(t, first)
+	if page.Next == nil {
+		t.Fatalf("GET %s must link to changed_after=%d, got %s", path, page.ChangedThrough, first.Body.String())
+	}
+	next := *page.Next
 	second := apitest.DispatchRequest(t, handler, http.MethodGet, next, nil, reader)
 	apitest.WantStatus(t, next, second, http.StatusOK)
 	if page := decodeChangedAfterPage(t, second); !slices.Equal(page.Keys(), keys[1:]) {
