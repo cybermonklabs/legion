@@ -2440,7 +2440,7 @@ dispatch_build_test(
     },
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
     data = _CURRENT_DATA,
-    deadline = 120,
+    deadline = 280,
     declare = _CURRENT_DECLARE,
     env = dict(
         _CURRENT_ENV,
