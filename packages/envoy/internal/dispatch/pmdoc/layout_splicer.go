@@ -7,6 +7,7 @@ type splicer struct {
 	markdown   string
 	offsets    []BlockOffset
 	read       func(int) (*Node, error)
+	was        func(int) (*Node, error)
 	r          *renderer
 	next       *Layout
 	markers    listMarkers
@@ -126,22 +127,22 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	index := len(s.next.ends)
 	s.separate()
 	node, written, r := block.node, block.written, s.r
-	if !isBlockNodeType(node.Type) || validateNode(node, 1) != nil || index == 0 && node.Type == "hr" {
-		return false
-	}
 	if old >= 0 {
 		if _, ok := s.takeOffsets(old, old+1); !ok {
 			return false
 		}
 	}
 	other := s.markers.next(markerClass(written))
-	r.otherListMarker = other
 	spans := r.spanBudget
-	r.breakLineHTML = htmlOnBreakLines(node, written)
-	start := r.b.Len()
-	r.block(written, "")
-	countBlockWork(r.b.Len() - start)
-	if r.err != nil || !r.carriesNothingPastABlock() || uint64(r.b.Len()) > math.MaxUint32 || r.wroteBlankEmptyCode || r.spansCutShort {
+	r.rowLines = nil
+	if old >= 0 && s.was != nil && node.Type == "table" {
+		before, err := s.was(old)
+		if err != nil || before == nil {
+			return false
+		}
+		r.rowLines = unchangedRowLines(before, node, written, s.markdown[s.l.start(old):s.l.ends[old]])
+	}
+	if !r.blockAtItsPlace(node, written, index, other) {
 		return false
 	}
 	if len(block.labels) > 0 && !s.keptLabels {
@@ -149,6 +150,17 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	}
 	s.next.appendRendered(renderedFlags(written, other), r.b.Len(), spans-r.spanBudget)
 	return true
+}
+
+func (r *renderer) blockAtItsPlace(node, written *Node, index int, otherMarker bool) bool {
+	if !isBlockNodeType(node.Type) || validateNode(node, 1) != nil || index == 0 && node.Type == "hr" {
+		return false
+	}
+	r.otherListMarker, r.breakLineHTML = otherMarker, htmlOnBreakLines(node, written)
+	start := r.b.Len()
+	r.block(written, "")
+	r.countRendered(r.b.Len() - start)
+	return r.err == nil && r.carriesNothingPastABlock() && uint64(r.b.Len()) <= math.MaxUint32 && !r.wroteBlankEmptyCode && !r.spansCutShort
 }
 
 func (s *splicer) carry(old int) {

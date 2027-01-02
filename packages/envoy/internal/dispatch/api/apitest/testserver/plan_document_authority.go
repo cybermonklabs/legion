@@ -3,12 +3,10 @@
 package testserver
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -19,21 +17,14 @@ func (rig TaskWorkflowRig) Class(name string, caller TourCaller) apitest.Credent
 	}}
 }
 
-// judgedStep judges one request of a route whose path names target alone, and then sends it.
-func (rig TaskWorkflowRig) JudgedStep(t *testing.T, as apitest.CredentialClass, route, target string, body map[string]any) (apitest.CapabilityStepForTest, apitest.CallResult) {
+// SendTo sends one request of a route whose path names target alone.
+func (rig TaskWorkflowRig) SendTo(t *testing.T, as apitest.CredentialClass, route, target string, body map[string]any) apitest.CallResult {
 	t.Helper()
 	method, pattern, _ := strings.Cut(route, " ")
-	wildcard := core.PatternWildcards(pattern)[0]
-	step := *api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{Route: api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Served), method, pattern),
-		Path: strings.ReplaceAll(pattern, "{"+wildcard+"}", target), Values: core.StepPathForTest{wildcard: target}})
-	if body != nil {
-		var err error
-		if (*api.PlannedStepBodyForTest(&step)), err = json.Marshal(body); err != nil {
-			t.Fatalf("encode the body of %s: %v", route, err)
-		}
+	path := strings.ReplaceAll(pattern, "{"+core.PatternWildcards(pattern)[0]+"}", target)
+	sent := WriteRig{BrokerTokenRig: &BrokerTokenRig{Handler: rig.Handler, Database: rig.Database, Served: rig.Served}}
+	if body == nil {
+		return sent.SendCall(t, as, method, pattern, path, nil)
 	}
-	twin := &BrokerTokenRig{Handler: rig.Handler, Database: rig.Database, Served: rig.Served}
-	judged := DirectStepAdvice(t, twin, as, step).Step
-	answered := ServeRawPairCall(t, twin, as, step)
-	return *judged, apitest.CallResult{Status: answered.Status, Code: answered.Code, Body: answered.Body}
+	return sent.SendCall(t, as, method, pattern, path, body)
 }

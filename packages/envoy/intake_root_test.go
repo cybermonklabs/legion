@@ -4,20 +4,21 @@ package envoy_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
+	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
 	"github.com/sjawhar/envoy/internal/testimage"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -34,19 +35,13 @@ func TestIntakeImageHelpDoesNotNeedServiceSettings(t *testing.T) {
 
 func TestIntakeImageStartsAndServesReadiness(t *testing.T) {
 	image := intakeImage(t)
-	natsURL := os.Getenv("LEGION_TEST_NATS_URLS")
-	if natsURL == "" || strings.Contains(natsURL, ",") {
-		t.Fatalf("expected one declared JetStream service, got %q", natsURL)
-	}
-	conn, err := nats.Connect(natsURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(conn.Close)
-	intaketest.MakeStores(t, conn)
+	fixture := queuetest.NewPubSub(t, nil)
+	ci, _ := fixture.Addresses(t, "ci")
+	other, _ := fixture.Addresses(t, "other")
+	_, received := fixture.Queue(t, "other")
 
 	var baseURL string
-	err = testport.RetryAddressInUse(func() error {
+	err := testport.RetryAddressInUse(func() error {
 		host, ports, err := testport.LoopbackPorts(2)
 		if err != nil {
 			return err
@@ -55,10 +50,12 @@ func TestIntakeImageStartsAndServesReadiness(t *testing.T) {
 		metrics := net.JoinHostPort(host, strconv.Itoa(ports[1]))
 		baseURL = "http://" + public
 		cmd := intakeCommand(t, image, image.Config.Cmd)
+		cmd.Env = append(cmd.Env, fixture.Env()...)
 		cmd.Env = append(cmd.Env,
 			"ENVOY_GITHUB_WEBHOOK_SECRET="+intaketest.GitHubSecret,
 			"ENVOY_SLACK_SIGNING_SECRET="+intaketest.SlackSecret,
-			"NATS_URLS="+natsURL,
+			"ENVOY_INTAKE_QUEUE_CI="+ci,
+			"ENVOY_INTAKE_QUEUE_OTHER="+other,
 			"ENVOY_INTAKE_LISTEN="+public,
 			"ENVOY_INTAKE_METRICS_LISTEN="+metrics,
 		)
@@ -89,9 +86,21 @@ func TestIntakeImageStartsAndServesReadiness(t *testing.T) {
 	if err != nil {
 		t.Fatalf("start the packaged receiver: %v", err)
 	}
-	request := intaketest.GitHubRequest(t, baseURL+"/webhook/github", "push", "image-smoke", []byte(`{"ref":"refs/heads/main"}`), nil)
+	const id = "image-smoke"
+	body := []byte(`{"ref":"refs/heads/main"}`)
+	request := intaketest.GitHubRequest(t, baseURL+"/webhook/github", "push", id, body, nil)
 	if got := intaketest.Send(t, request); got != http.StatusOK {
 		t.Fatalf("signed delivery to the ready receiver: HTTP %d, want %d", got, http.StatusOK)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	batch, err := received.Take(ctx, 1)
+	if err != nil || len(batch) != 1 {
+		t.Fatalf("read the other-events queue after HTTP 200: %d messages, %v", len(batch), err)
+	}
+	stored, err := delivery.Read(batch[0].Message())
+	if err != nil || stored.ID() != id || !bytes.Equal(stored.Body, body) {
+		t.Fatalf("queued delivery %q body %q, error %v", stored.ID(), stored.Body, err)
 	}
 }
 

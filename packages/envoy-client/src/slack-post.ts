@@ -98,9 +98,37 @@ function poster(secretName: string): string {
   return `
 const codes = ${JSON.stringify(Object.fromEntries(SLACK_ERROR_CODES.map((code) => [code, true])))};
 const token = process.env.${POSTER_TOKEN_VARIABLE} || "";
+const trimmed = token.trim();
+const pieceLen = Math.min(8, trimmed.length);
+const pieces = [];
+if (pieceLen > 0) {
+  const seen = new Set();
+  for (let i = 0; i + pieceLen <= trimmed.length; i++) {
+    const p = trimmed.slice(i, i + pieceLen);
+    if (!seen.has(p)) { seen.add(p); pieces.push(p); }
+  }
+}
+function mask(text) {
+  if (pieces.length === 0) return text;
+  const covered = new Uint8Array(text.length);
+  for (const piece of pieces) {
+    let at = text.indexOf(piece);
+    while (at !== -1) {
+      covered.fill(1, at, at + pieceLen);
+      at = text.indexOf(piece, at + 1);
+    }
+  }
+  let result = "";
+  let kept = 0;
+  for (let start = covered.indexOf(1); start !== -1; start = covered.indexOf(1, kept)) {
+    result += text.slice(kept, start) + "[redacted]";
+    const end = covered.indexOf(0, start);
+    kept = end === -1 ? text.length : end;
+  }
+  return result + text.slice(kept);
+}
 const out = (value) => {
-  let line = JSON.stringify(value);
-  if (token !== "") line = line.split(token).join("[redacted]");
+  const line = mask(JSON.stringify(value));
   process.stdout.write(line + "\\n");
 };
 const exit = async () => {
@@ -184,7 +212,14 @@ try {
     await exit();
   }
   if (airlock !== null) {
-    out({ airlock, said: raw.trim().split("\\n")[0].slice(0, 600) });
+    const masked = mask(raw);
+    const firstLine = masked.trim().split("\\n")[0];
+    let end = Math.min(firstLine.length, 600);
+    if (end > 0 && end < firstLine.length) {
+      const last = firstLine.charCodeAt(end - 1);
+      if (last >= 0xD800 && last <= 0xDBFF) end--;
+    }
+    out({ airlock, said: firstLine.slice(0, end) });
     await exit();
   }
   let answer;

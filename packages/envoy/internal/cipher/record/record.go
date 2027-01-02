@@ -60,6 +60,10 @@ func HumanActor(login string) string {
 	return "human:" + CanonicalLogin(login)
 }
 
+func OperatorActor(account string) string {
+	return "operator:" + account
+}
+
 func LauncherActor(credentialID string) string {
 	return "launcher:" + credentialID
 }

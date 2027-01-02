@@ -1,0 +1,15 @@
+# nats-mailrules-own-subagent-is-a-stranger: the session's id is looked for in the plain form, which no program writes into a subagent's name.
+# package: ./internal/catchup/mailrules/
+# must fail: TestRefusedTopics
+--- a/packages/envoy/listenerwire/native/follow.go
++++ b/packages/envoy/listenerwire/native/follow.go
+@@ -105,8 +105,7 @@
+ 	}
+ 	if strings.HasPrefix(topic, agentTopicPrefix) {
+ 		name := agentName(topic)
+-		parent, _ := TaskSubagentOwner(name)
+-		return name == sessionID || parent == sessionID
++		return name == sessionID || strings.HasPrefix(name, "subagent~"+sessionID+"~")
+ 	}
+ 	form, ok := PerSessionFormOf(topic)
+ 	return ok && form.Session == sessionID || slices.Contains(PerSessionFormFilters(sessionID), topic)

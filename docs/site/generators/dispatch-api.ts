@@ -95,11 +95,18 @@ interface RouteV2 extends Route {
   cross_project: boolean;
 }
 
-interface RouteDeclaration {
+const DECLARATIONS = [
+  "no_request_key",
+  "caller_introspection",
+  "answers_as_of",
+  "releases_refusals",
+] as const;
+
+type Declaration = (typeof DECLARATIONS)[number];
+
+interface RouteDeclaration extends Record<Declaration, boolean> {
   method: string;
   path: string;
-  no_request_key: boolean;
-  caller_introspection: boolean;
 }
 
 function checkCaller(route: Record<string, unknown>, scopes: unknown): void {
@@ -177,7 +184,7 @@ function readRoutesV2(): RouteV2[] {
 function readRouteDeclarations(): RouteDeclaration[] {
   return readTable("envoy-dispatch", ["route-declarations"], "routes", ["method", "path"]).map(
     (route) => {
-      for (const field of ["no_request_key", "caller_introspection"]) {
+      for (const field of DECLARATIONS) {
         if (typeof route[field] !== "boolean") {
           throw new Error(
             `route ${route.method} ${route.path} has a ${field} that is not true or false`
@@ -194,10 +201,7 @@ function codeList(names: readonly string[]): string {
   return spans.length === 1 ? spans[0] : `${spans.slice(0, -1).join(", ")} and ${spans.at(-1)}`;
 }
 
-function declaring(
-  routes: readonly RouteDeclaration[],
-  declaration: "no_request_key" | "caller_introspection"
-): string {
+function declaring(routes: readonly RouteDeclaration[], declaration: Declaration): string {
   const names = routes
     .filter((route) => route[declaration])
     .map((route) => `${route.method} ${route.path}`);
@@ -210,12 +214,12 @@ function declaring(
 const PAST_TIME_V1 =
   "A GET route that answers `as_of` takes an RFC 3339 time and answers what existed at that time, the cut. Its answer names the cut in the `Dispatch-As-Of` header, and names each member that it leaves out in `Dispatch-As-Of-Absent` where it leaves out any. Every other route below refuses `as_of` `400 AS_OF_NOT_SERVED`. The description of each GET route below says which of the two it does, and how it answers a read-only token that carries a cut.";
 
-function pastTimeV2(unbound: string, introspection: string): string {
+function pastTimeV2(unbound: string, introspection: string, answering: string): string {
   const unboundRefusal =
     unbound === ""
       ? ""
       : `, and the routes at ${unbound} refuse it \`400 AS_OF_NOT_SERVED\`, as they do under \`/api/v1\``;
-  return `Of the routes below, only \`GET /api/v2/me/inbox\` answers \`as_of\`, with the asks that were open at that time and no thread, no total and no count. Any other route whose query the server reads refuses \`as_of\` \`400 QUERY_KEY_UNKNOWN\`, as it refuses every key it does not declare${unboundRefusal}. For a read-only token that carries a cut, \`GET /api/v2/me/inbox\` answers as of the cut, \`GET /api/v2/me\` names the cut, \`GET /api/v2/reference-reads\` passes the token to each read that it names, which answers it as its own route does, and the caller-introspection routes (${introspection}) answer with no cut. Every other read refuses the token with \`403 AS_OF_TOKEN_NOT_SERVED\`.`;
+  return `Of the routes below, ${answering} answer \`as_of\`, and the description of each says what it answers then. Any other route whose query the server reads refuses \`as_of\` \`400 QUERY_KEY_UNKNOWN\`, as it refuses every key it does not declare${unboundRefusal}. For a read-only token that carries a cut, the routes that answer \`as_of\` answer as of the cut and read no \`as_of\` of the request, \`GET /api/v2/me\` names the cut, \`GET /api/v2/reference-reads\` passes the token to each read that it names, which answers it as its own route does, and the caller-introspection routes (${introspection}) answer with no cut. Every other read refuses the token with \`403 AS_OF_TOKEN_NOT_SERVED\`.`;
 }
 
 function callerSections(pastTime: string, introspection: string): string[] {
@@ -311,19 +315,21 @@ function unboundPaths(routes: RouteV2[]): string {
 function renderV2(routes: RouteV2[], declarations: readonly RouteDeclaration[]): string {
   const unbound = unboundPaths(routes);
   const introspection = declaring(declarations, "caller_introspection");
+  const unboundRefusals =
+    unbound === "" ? "" : `the refusals of their own that the routes at ${unbound} answer, `;
   return [
-    `Dispatch serves ${routes.length} routes under \`/api/v2\`, from ${V2_FIRST_RELEASE}. A running server lists the same table at \`GET /api/v2\`, which needs no credential. \`/api/v1\` is deprecated and ends on the date a deployment sets: [HTTP API v1](/legion/dispatch/reference/api-v1/) lists its routes and says how it ends.`,
+    `Dispatch serves ${routes.length} routes under \`/api/v2\`, from ${V2_FIRST_RELEASE}. A running server lists the same table at \`GET /api/v2\`, which needs no credential. \`/api/v1\` is deprecated and its routes go one by one: [HTTP API v1](/legion/dispatch/reference/api-v1/) lists the routes that are left and says what a removed one answers.`,
     "",
     "## What a route keeps",
     "",
     "- A list answers `{items, total, limit, offset}`. A `limit` outside the route's bounds is refused `400 INVALID_LIMIT`, and an `offset` that is not a whole number of 0 or more `400 INVALID_OFFSET`. A list whose description names an `include` that renders each listed row takes at most 20 items, whatever its own bounds, when the request names that `include`. The global event log (`GET /api/v2/events`) and the caller's dismissed threads (`GET /api/v2/me/threads?state=dismissed`) answer `total: null`, since counting either costs more than its page.",
     "- A log reads `after` and `before` in its one position field. An `after` past the log's last position, and a value not written as that field is, are refused `400 POSITION_INVALID`, naming the parameter and the field. `GET /api/v2/me/threads` reads them only with `state=dismissed`, and refuses them `400 INVALID_QUERY` in every other state.",
-    "- A refusal holds `{code, error}`, and some codes add members beside them, such as the `candidates` of `409 TARGET_AMBIGUOUS`. Each code is one of one list the server declares, and one condition takes one code on every route.",
+    `- A refusal is a problem (RFC 9457), served as \`application/problem+json\`: \`type\`, \`title\`, \`status\` and \`detail\`, then its \`code\`, its \`error\` and the members some codes add beside them, such as the \`candidates\` of \`409 TARGET_AMBIGUOUS\`. \`detail\` equals \`error\`, and \`type\` names the code's entry in [Problem types](/legion/dispatch/reference/problems/). Some refusals keep \`{code, error}\` and those members under \`application/json\`: ${unboundRefusals}each refusal that a test hook under \`/api/v2/_test/\` writes itself, and each refusal outside \`/api/v2\` and \`/api/internal\`. Each code is one of one list the server declares, and one condition takes one code on every route.`,
     "- A query key the route does not declare is refused `400 QUERY_KEY_UNKNOWN`, whose body also names the `key` and every key the route `declared`. A body member the route does not declare is ignored.",
-    `- Every \`POST\`, \`PATCH\`, \`PUT\` and \`DELETE\` takes an \`Idempotency-Key\` header, except the routes declared without request keys: ${declaring(declarations, "no_request_key")}; a key sent to one of them keeps no keyed answer. Once a request runs under its key, the key keeps a \`2xx\` answer, a \`503 CHECK_STATES_UNSETTLED\`, and each \`4xx\` but \`401\`, \`403 ISSUE_CREATE_SCOPE_REQUIRED\`, \`408\`, \`429\`, and a \`409\` with the code \`STALE_EPOCH\`, \`PARENT_CONTENDED\` or \`KEY_IN_FLIGHT\`. A repeat of a request whose answer the key keeps is marked \`Idempotency-Replayed: ?1\`. A refusal made before the request runs, such as \`409 EPOCH_NOT_RAISED\`, takes no key, and no other \`5xx\` is kept. The mint of a personal agent token keeps no answer however it is answered, since its answer holds the token: a repeat of a mint that made one answers \`409 KEY_COMMITTED\`, and of one that made none runs again.`,
+    `- Every \`POST\`, \`PATCH\`, \`PUT\` and \`DELETE\` takes an \`Idempotency-Key\` header, except the routes declared without request keys: ${declaring(declarations, "no_request_key")}; a key sent to one of them keeps no keyed answer. Once a request runs under its key, the key keeps a \`2xx\` answer, a \`503 CHECK_STATES_UNSETTLED\`, and each \`4xx\` but \`401\`, \`403 ISSUE_CREATE_SCOPE_REQUIRED\`, \`408\`, \`429\`, the \`403 THREAD_FORBIDDEN\` of a comment that has neither an issue nor a document, and a \`409\` with the code \`STALE_EPOCH\`, \`PARENT_CONTENDED\` or \`KEY_IN_FLIGHT\`. The key of ${declaring(declarations, "releases_refusals")} keeps no \`4xx\` at all, since such a refusal can name a node of the graph that another sender of the key may not read: a repeat after a refusal runs again, so it may succeed, and a request with a different body under the same key runs too. A repeat of a request whose answer the key keeps is marked \`Idempotency-Replayed: ?1\`. A refusal made before the request runs, such as \`409 EPOCH_NOT_RAISED\`, takes no key, and no other \`5xx\` is kept. The mint of a personal agent token keeps no answer however it is answered, since its answer holds the token: a repeat of a mint that made one answers \`409 KEY_COMMITTED\`, and of one that made none runs again.`,
     "- A `PUT` whose whole body equals the object's present state and fields, sent by whoever set them, answers `200` with the object and writes nothing.",
     "- A path that names an object Dispatch stores, which does not exist, answers `404` with that object's code, such as `ISSUE_NOT_FOUND`. A `{session_id}` and a repository's app installation keep the answer `/api/v1` gives: Dispatch cannot tell a session that never existed from one that has gone, and GitHub answers alike for a missing repository and one the App cannot see.",
-    "- A path no route serves answers `404 NO_ROUTE`.",
+    "- A path no route serves answers `404 NO_ROUTE`. A route that `/api/v2` had and has no longer answers `410 API_ROUTE_ENDED`, whose `error` names the route that took its place, or says that none did.",
     "",
     ...(unbound === ""
       ? []
@@ -331,7 +337,10 @@ function renderV2(routes: RouteV2[], declarations: readonly RouteDeclaration[]):
           `The routes at ${unbound} keep the shape and the answers they have at the same path under \`/api/v1\`, and they name nothing of what they serve below.`,
           "",
         ]),
-    ...callerSections(pastTimeV2(unbound, introspection), introspection),
+    ...callerSections(
+      pastTimeV2(unbound, introspection, declaring(declarations, "answers_as_of")),
+      introspection
+    ),
     "## What a route serves",
     "",
     "A route below names the resource it serves and what kind of thing that is:",
@@ -346,7 +355,7 @@ function renderV1(routes: Route[], declarations: readonly RouteDeclaration[]): s
   return [
     `\`/api/v1\` is deprecated. [HTTP API](/legion/dispatch/reference/api/) lists the \`/api/v2\` routes that replace it, which Dispatch serves from ${V2_FIRST_RELEASE}. From that release on, an \`/api/v1\` answer carries a \`Deprecation\` header (RFC 9745) and a \`Link\` header with \`rel="successor-version"\` that names the \`/api/v2\` route answering for it, or \`GET /api/v2\` for a post-freeze \`/api/v1\` route awaiting its \`/api/v2\` route.`,
     "",
-    "A deployment ends `/api/v1` at an instant it sets: `DISPATCH_API_V1_END` on the server, which the `gcp:Dispatch` component's `apiV1End` input sets. While that instant is ahead, an `/api/v1` answer carries a `Sunset` header (RFC 8594) naming it. Once it has passed, a path under `/api/v1` answers `410 API_V1_ENDED` and points to `GET /api/v2`. With the setting unset, `/api/v1` has no end.",
+    "Its routes go one by one. A request under `/api/v1` that no route serves answers `410 API_V1_ENDED`: its `error` names the request, points to `GET /api/v2` and says how to update the `dispatch` command. For a request of the web app these words are in `hint`, and `error` tells the person to reload the page.",
     "",
     `Dispatch serves ${routes.length} routes under \`/api/v1\`. A running server lists the same table at \`GET /api/v1\`, which needs no credential.`,
     "",
@@ -368,7 +377,7 @@ writePage({
   path: "dispatch/reference/api-v1.md",
   title: "HTTP API v1 (deprecated)",
   description:
-    "Every route Dispatch still serves under the deprecated /api/v1, until the end a deployment sets: method, path, who may call it, the OAuth scopes it needs, and what it does.",
+    "Every route Dispatch still serves under the deprecated /api/v1: method, path, who may call it, the OAuth scopes it needs, and what it does.",
   sources: ["packages/envoy/internal/dispatch/api"],
   body: () => renderV1(readRoutesV1(), readRouteDeclarations()),
 });

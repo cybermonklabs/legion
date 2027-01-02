@@ -4,9 +4,11 @@ import (
 	"context"
 	_ "embed"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,13 +26,15 @@ import (
 //go:embed testdata/head_coverage_query.sql
 var headCoverageQuery string
 
+var headCoverageWorkers atomic.Int64
+
 func headCoverageWorker(t *testing.T, db *store.Store, wake <-chan struct{}) func() func() {
 	t.Helper()
 	callers, err := db.Pool.Leases()
 	if err != nil {
 		t.Fatal(err)
 	}
-	leases, err := callers.ForAll(upkeep.LeaseCallers()...)
+	leases, err := callers.ForAll(fmt.Sprintf("search upkeep %d of the tests", headCoverageWorkers.Add(1)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +83,8 @@ func openHeadCoverage(t *testing.T) *store.Store {
 func headWindowVector(t *testing.T, q querier, id, identity, text, pendingSince string) {
 	t.Helper()
 	mustExec(t, q, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, pending_since)
-		values ('document_block', $1, $2, $2, $2, $3, $4::vector, $5::timestamptz)
+		select 'document_block', $1, $2::text, hash, hash, $3, $4::vector, $5::timestamptz
+		from (select `+contentHash("$2::text")+` as hash) h
 		on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash,
 			embedded_hash = excluded.embedded_hash, model = excluded.model, embedding = excluded.embedding, pending_since = excluded.pending_since`,
 		id, text, identity, embed.Literal(oneVector()), pendingSince)
@@ -98,6 +103,15 @@ func saveHeadIssueVector(t *testing.T, q querier, key, identity string) {
 		embedded_hash = excluded.embedded_hash, embedding = excluded.embedding, model = excluded.model,
 		embedded_at = excluded.embedded_at, pending_since = excluded.pending_since`, key, embed.Literal(oneVector()), identity)
 	mustExec(t, q, `delete from embedding_queue where kind = 'issue' and id = $1`, key)
+}
+
+func saveIssueVectorAt(t *testing.T, q querier, key, title, spec string) {
+	t.Helper()
+	mustExec(t, q, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		select 'issue', $1, input.text, `+contentHash("input.text")+`, `+contentHash("input.text")+`, $4::vector, $5, now()
+		from (select issue_embedding_text($2, $3) as text) input
+		on conflict (kind, id) do update set embedded_hash = excluded.embedded_hash, embedding = excluded.embedding,
+			model = excluded.model, embedded_at = excluded.embedded_at`, key, title, spec, embed.Literal(oneVector()), configuredIdentity)
 }
 
 func requireHeadAnswer(t *testing.T, db *store.Store, stage string) {
@@ -308,17 +322,44 @@ func TestTheHeadRecountRepairsCountsAndWindowAges(t *testing.T) {
 	waitForHeadCoverage(t, db)
 	stop()
 	mustExec(t, db.Pool, `insert into embedding_queue (kind,id,text_snapshot,content_hash,pending_since)
-		values ('document_block','settled#1','text','text','2025-01-01')`)
+		values ('document_block','settled#1','text',`+contentHash("'text'")+`,'2025-01-01')`)
 	withTableTriggersOff(t, db, "embeddings", func(q querier) {
 		headWindowVector(t, q, "settled#1", foreignIdentity, "text", "2025-01-01")
 	})
 	withTableTriggersOff(t, db, "issues", func(q querier) {
 		mustExec(t, q, `update issues set title = 'An edit without marking' where key = 'REPR-1'`)
 	})
+	mustExec(t, db.Pool, `create table client_checks (written text, setting text);
+		create function witness_client_check() returns trigger language plpgsql as $$begin
+			insert into client_checks values (tg_table_name, current_setting('client_connection_check_interval'));
+			return null;
+		end$$;
+		create trigger witness_client_check after insert or update on search_upkeep_counts for each row execute function witness_client_check();
+		create trigger witness_client_check after insert or update on search_upkeep_issues for each row execute function witness_client_check();
+		create trigger witness_client_check after insert or update on search_upkeep_window_ages for each row execute function witness_client_check();
+		alter function search_upkeep_issue_classes(text[]) rename to unwatched_issue_classes;
+		create function search_upkeep_issue_classes(p_keys text[])
+		returns table (key text, has_text boolean, matched boolean, model text, dead boolean, waited_since timestamptz)
+		language plpgsql stable as $$begin
+			if p_keys is null and current_setting('client_connection_check_interval') <> '1s' then
+				raise exception 'the measurement would outlive its client';
+			end if;
+			return query select * from unwatched_issue_classes(p_keys);
+		end$$`)
 	active, err := (CountsDeps{Store: db}).recountUpkeep(t.Context())
 	if err != nil || !active {
 		t.Fatalf("recount returned active=%t, %v", active, err)
 	}
+	var checks string
+	if err := db.Pool.QueryRow(t.Context(), `select string_agg(written || ' ' || setting, ', ' order by written, setting)
+		from (select distinct written, setting from client_checks) c`).Scan(&checks); err != nil {
+		t.Fatal(err)
+	}
+	if want := "search_upkeep_counts 1s, search_upkeep_issues 1s, search_upkeep_window_ages 1s"; checks != want {
+		t.Errorf("the recount wrote with client_connection_check_interval %q, want %q: a write must end with its client", checks, want)
+	}
+	mustExec(t, db.Pool, `drop function search_upkeep_issue_classes(text[]);
+		alter function unwatched_issue_classes(text[]) rename to search_upkeep_issue_classes`)
 	requireHeadAnswer(t, db, "after the recount")
 	window := func(r model.SearchCoverage) model.SearchCoverageCounts { return r.Kinds.DocumentBlock }
 	requireHeadAge(t, db, time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC), configuredIdentity, window)
@@ -387,7 +428,7 @@ func TestAStalledUpkeepRecountIsEndedByTheServer(t *testing.T) {
 			}
 			deps := CountsDeps{Store: db, recountBound: 5 * time.Second}
 			if stage.begin == 0 {
-				deps.measuring = stall
+				deps = withAfterRecountInputsLocked(t, deps, stall)
 			} else {
 				tracer := &recountBeginStall{at: stage.begin, stall: stall}
 				deps.Store = &store.Store{Pool: storetest.Traced(t, db.Pool, tracer, map[string]string{

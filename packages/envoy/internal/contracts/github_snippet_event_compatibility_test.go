@@ -79,6 +79,26 @@ func TestGitHubSnippetEventCompatibility(t *testing.T) {
 			want:  GitHubAuthorityEvent{Action: "suspend", InstallationID: 16598467, Kind: "installation"},
 		},
 		{
+			file:  "installation.created.provider-example.json",
+			event: "installation",
+			want:  GitHubAuthorityEvent{Action: "created", InstallationID: 957387, Kind: "installation", RepositoryIDs: []int64{186853002}},
+		},
+		{
+			file:  "installation.new_permissions_accepted.provider-example.json",
+			event: "installation",
+			want:  GitHubAuthorityEvent{Action: "new_permissions_accepted", InstallationID: 957387, Kind: "installation", RepositoryIDs: []int64{186853002}},
+		},
+		{
+			file:  "installation.unsuspend.provider-example.json",
+			event: "installation",
+			want:  GitHubAuthorityEvent{Action: "unsuspend", InstallationID: 16598467, Kind: "installation"},
+		},
+		{
+			file:  "installation_repositories.added.provider-example.json",
+			event: "installation_repositories",
+			want:  GitHubAuthorityEvent{Action: "added", InstallationID: 957387, Kind: "installation_repositories", RepositoryIDs: []int64{186853007}},
+		},
+		{
 			file:  "github_app_authorization.revoked.provider-example.json",
 			event: "github_app_authorization",
 			want:  GitHubAuthorityEvent{Action: "revoked", GitHubUserID: 1, Kind: "github_app_authorization"},

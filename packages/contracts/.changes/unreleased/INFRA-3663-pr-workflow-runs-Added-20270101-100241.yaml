@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `GITHUB_KINDS_NAMED_ONLY` holds `pr_workflow`, the kind of the Envoy listener's pull request
+  workflow runs, and the shared named-only follow table (`fixtures/github-named-only-follow.json`)
+  has its rows.
+time: 2027-01-01T10:02:41Z
+custom:
+  Issue: INFRA-3663

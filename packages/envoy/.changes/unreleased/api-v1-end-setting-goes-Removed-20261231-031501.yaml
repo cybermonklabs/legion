@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The setting `DISPATCH_API_V1_END`, the `gcp:Dispatch` input `apiV1End` and the `Sunset` header of an `/api/v1` answer are gone, because the routes of `/api/v1` go one by one. Remove `apiV1End` from a stack that sets it before you update `envoy-infra`.
+time: 2026-12-31T03:15:01Z
+custom:
+  Issue: INFRA-10462

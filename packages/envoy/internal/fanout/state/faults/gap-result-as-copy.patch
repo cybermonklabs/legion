@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/state/row.go
++++ b/packages/envoy/internal/fanout/state/row.go
+@@ -44,7 +44,7 @@
+ 	} else {
+ 		steps = append(steps, e.Before)
+ 	}
+-	gap, source := e.isGap(), e.source()
++	gap, source := false, e.source()
+ 	standing := rowSource{logSeq: row.LogSeq, logTime: row.LogTime, gapAt: row.GapAt}
+ 	sameStay := row.LogID == e.Header.LogID && row.Change == e.Header.Change
+ 	switch {

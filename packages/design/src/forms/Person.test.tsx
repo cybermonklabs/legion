@@ -23,31 +23,39 @@ test("a person's full name is its profile link, not a panel button", () => {
   expect(screen.queryByRole("img")).toBeNull();
 });
 
-test("a text-only byline still links from the name and supplies its tooltip label", () => {
+test("the badge beside a name adds nothing to the link's name", () => {
+  const { container } = render(
+    <Person value={{ kind: "agent", name: "Ada Kim", href: "/agents/1" }} />
+  );
+  expect(container.querySelector("[data-person-avatar]")?.textContent).toBe("AK");
+  expect(screen.getByRole("link", { name: "Ada Kim" }).textContent).toBe("Ada Kim");
+  expect(screen.queryByRole("img")).toBeNull();
+});
+
+test("a text-only byline still links from the name and draws no badge", () => {
   const { container } = render(
     <TooltipsOff>
       <Person
-        avatar={false}
+        mark="none"
         value={{
           kind: "person",
           name: "Ada Kim",
           href: "/people/ada",
           avatarUrl: "/avatars/ada.png",
-          tooltip: "Ada Kim, runtime team",
         }}
       />
     </TooltipsOff>
   );
-  const name = screen.getByRole("link", { name: "Ada Kim, runtime team" });
+  const name = screen.getByRole("link", { name: "Ada Kim" });
   expect(name.textContent).toBe("Ada Kim");
   expect(name.getAttribute("href")).toBe("/people/ada");
-  expect(container.querySelector("img")).toBeNull();
+  expect(container.querySelector("[data-person-avatar]")).toBeNull();
 });
 
 test("an agent's named live mark precedes its byline and attribution", () => {
   render(
     <Person
-      avatar={false}
+      mark="none"
       value={{
         kind: "agent",
         name: "Planner",
@@ -73,4 +81,34 @@ test("an unrecorded author is explicit and never links to a stale profile", () =
   expect(screen.getByText("Author unknown")).toBeDefined();
   expect(screen.queryByText("Old name")).toBeNull();
   expect(screen.queryByRole("link")).toBeNull();
+});
+
+test("a signed author says who wrote with a named sign, and its name is plain text", () => {
+  const { container } = render(
+    <TooltipsOff>
+      <Person mark="sign" value={{ kind: "agent", name: "Planner" }} />
+    </TooltipsOff>
+  );
+  expect(screen.getByRole("img", { name: "Written by an agent" })).toBeDefined();
+  expect(container.textContent).toBe("Planner");
+  expect(container.querySelector("[tabindex], [aria-label='Planner']")).toBeNull();
+});
+
+test.each([
+  ["a person", { kind: "person", name: "Ada Kim" }, "Ada Kim"],
+  ["an author nobody recorded", { kind: "unknown" }, "Author unknown"],
+  ["an author nobody recorded", { kind: "person", name: " " }, "Author unknown"],
+] as const)("the sign of %s stands before the name", (who, value, words) => {
+  const { container } = render(<Person mark="sign" value={value} />);
+  expect(screen.getByRole("img", { name: `Written by ${who}` })).toBeDefined();
+  expect(container.textContent).toBe(words);
+});
+
+test("only the reader's own name stands out", () => {
+  const { container, rerender } = render(
+    <Person mark="sign" value={{ kind: "person", name: "Ada Kim" }} />
+  );
+  expect(container.querySelector(".font-semibold")).toBeNull();
+  rerender(<Person mark="sign" value={{ kind: "person", name: "Ada Kim", reader: true }} />);
+  expect(container.querySelector(".font-semibold")?.textContent).toBe("Ada Kim");
 });

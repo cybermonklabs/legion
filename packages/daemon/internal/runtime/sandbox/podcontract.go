@@ -14,6 +14,7 @@ var (
 	_ runtime.IssuePodMergedHeads       = (*Runtime)(nil)
 	_ runtime.IssuePodReviewCommits     = (*Runtime)(nil)
 	_ runtime.IssuePodSHA256ReviewHeads = (*Runtime)(nil)
+	_ runtime.IssuePodPrograms          = (*Runtime)(nil)
 )
 
 const contractAnnotation = "legion.dev/daemon-api-version"
@@ -88,13 +89,13 @@ func (c Contracts) ReviewRolesGap(pod PodContract, role claim.Role) (runtime.Dri
 }
 
 // SHA256ReviewHeadsGap says whether a pod's role-init refuses a review of a SHA-256 repository's
-// 64-digit head: a pod made below the sha256-review-heads entry runs a role-init that takes a
-// 40-digit head alone, for every review role, the built-in reviewer included.
+// head: a pod made below the sha256-review-heads entry runs a role-init that takes a SHA-1 head
+// alone, for every review role, the built-in reviewer included.
 func (c Contracts) SHA256ReviewHeadsGap(pod PodContract) (runtime.DriftReason, bool) {
 	if !c.belowCapability(pod, c.SHA256ReviewHeads) {
 		return runtime.DriftReason{}, false
 	}
-	return runtime.DriftReason{Kind: runtime.DriftRoles, Text: fmt.Sprintf("a review of a SHA-256 repository's 64-digit head needs a pod whose role-init prepares such a head (contract %d), and its pod was made at contract %s",
+	return runtime.DriftReason{Kind: runtime.DriftRoles, Text: fmt.Sprintf("a review of a SHA-256 repository's head needs a pod whose role-init prepares such a head (contract %d), and its pod was made at contract %s",
 		c.SHA256ReviewHeads, c.madeAt(pod))}, true
 }
 
@@ -143,7 +144,7 @@ func (r *Runtime) PodLacksReviewCommits(issue string, role claim.Role) (string, 
 }
 
 // PodLacksSHA256ReviewHeads names the issue's live pod where it was made below the
-// sha256-review-heads entry, so its role-init refuses a review launch at a 64-digit head.
+// sha256-review-heads entry, so its role-init refuses a review launch at a SHA-256 head.
 func (r *Runtime) PodLacksSHA256ReviewHeads(issue string) (string, runtime.DriftReason, bool) {
 	if r.contracts.SHA256ReviewHeads <= 0 {
 		return "", runtime.DriftReason{}, false
@@ -157,6 +158,17 @@ func (r *Runtime) PodLacksSHA256ReviewHeads(issue string) (string, runtime.Drift
 		return "", runtime.DriftReason{}, false
 	}
 	return pod.Pod, reason, true
+}
+
+// PodLacksProgram reads what the claim's launcher said in its hello, since neither the pod's image nor its
+// contract says which programs its launcher runs.
+func (r *Runtime) PodLacksProgram(token claim.Token, program string) (string, bool) {
+	issue, _ := token.Issue()
+	pod, live := r.IssuePodContract(issue)
+	if !live || !r.launchers.LacksProgram(token, pod.Pod, program) {
+		return "", false
+	}
+	return pod.Pod, true
 }
 
 func (r *Runtime) IssuePodContract(issue string) (PodContract, bool) {

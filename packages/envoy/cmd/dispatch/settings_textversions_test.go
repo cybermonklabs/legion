@@ -29,4 +29,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{name: value}, fmt.Sprintf("%s=%q (expected a positive integer)", name, value))
 		}
 	},
+	"DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
+		const name = "DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND"
+		for value, want := range map[string]int64{"": 2 << 20, " 104857600 ": 100 << 20} {
+			if got := resolveWith(t, map[string]string{name: value}).TextFillEndsPacing.WALBytesPerSecond; got != want {
+				t.Errorf("%s=%q: the rate is %d, want %d", name, value, got, want)
+			}
+		}
+		for _, value := range []string{"0", "-1", "2 MiB"} {
+			refusedWith(t, map[string]string{name: value}, fmt.Sprintf("%s=%q (expected a positive whole number of bytes", name, value))
+		}
+	},
 })

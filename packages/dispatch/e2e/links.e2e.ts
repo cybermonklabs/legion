@@ -181,7 +181,7 @@ async function seedLinkSpec(): Promise<LinkSeed> {
   };
 }
 
-/** The four places a reader reads the spec's links in: the issue's Spec tab, which the reader
+/** The four places a reader reads the spec's links in: the issue's Spec view, which the reader
  *  edits, version 1 of it, the Inbox's reading pane on the approval request of it, and the
  *  comment on the issue's Conversation tab. */
 type LinkView = "the editable spec" | "the past version" | "the reading pane" | "the comment";
@@ -886,57 +886,57 @@ async function observeFoldedSource(
   }
 }
 
-// SLOW(>=2s): the Conversation tab or the spec opened for each of ten presses.
-// @firefox: the click each engine sends on a link (k-link-click's first row says why).
-test("k-link-click: in a folded comment on the Conversation tab and in the spec's margin, a press on a link leaves the comment folded and the link in the page, and a Ctrl+click and a middle click open its dispatch:// link in a new page @firefox", async ({
-  context,
-  page,
-}) => {
-  test.setTimeout(240_000);
-  const seed = await seedLinkSpec();
-  // A web link's own new page is served, though this row reads only where it leaves the card:
-  // headless Chromium opens a held Ctrl+click's or middle click's page at another site at
-  // random, a plain page's link outside Dispatch included, so whether that page opens is read
-  // where Dispatch opens it itself (the rows above).
-  await context.route(`${OTHER_SITE}/**`, (route) =>
-    route.fulfill({
-      body: "<!doctype html><title>Another site</title><p>Another site.</p>",
-      contentType: "text/html",
-    })
-  );
-  await page.setViewportSize(WIDE);
-  const reference = `dispatch://${seed.other.key}`;
-  const margin = await createComment(seed.issueKey, {
-    anchor: { artifact: "spec", quote: "names it too" },
-    body: `Read [a page elsewhere](${AWAY}), see [the other issue](${reference}) and ${seed.other.key}.`,
-  });
-  // The folded card of each comment, as its page draws it: the comment's own turn on the
-  // Conversation tab, and the margin's card of the comment anchored in the spec. Each card's
-  // folded preview is one button that opens the thread, and it keeps its links live
-  // (`MarkdownPreview`'s `links="live"`), whose host skips a press under a link: a link pressed
-  // there opens the link and leaves the thread as it was, with no caret in its reply box.
-  const places = [
-    {
-      card: () => page.locator(`[data-turn="comment:${seed.commentId}"]`),
-      open: async () => {
+for (const where of [
+  "the Conversation tab's folded comment",
+  "the spec margin's folded comment",
+] as const) {
+  // SLOW(>=2s): the Conversation tab or the spec opened for each of five presses.
+  // @firefox: the click each engine sends on a link (k-link-click's first row says why).
+  test(`k-link-click: in ${where}, a press on a link leaves the comment folded and the link in the page, and a Ctrl+click and a middle click open its dispatch:// link in a new page @firefox`, async ({
+    context,
+    page,
+  }) => {
+    test.setTimeout(240_000);
+    const seed = await seedLinkSpec();
+    // A web link's own new page is served, though this row reads only where it leaves the card:
+    // headless Chromium opens a held Ctrl+click's or middle click's page at another site at
+    // random, a plain page's link outside Dispatch included, so whether that page opens is read
+    // where Dispatch opens it itself (the rows above).
+    await context.route(`${OTHER_SITE}/**`, (route) =>
+      route.fulfill({
+        body: "<!doctype html><title>Another site</title><p>Another site.</p>",
+        contentType: "text/html",
+      })
+    );
+    await page.setViewportSize(WIDE);
+    const reference = `dispatch://${seed.other.key}`;
+    const margin = await createComment(seed.issueKey, {
+      anchor: { artifact: "spec", quote: "names it too" },
+      body: `Read [a page elsewhere](${AWAY}), see [the other issue](${reference}) and ${seed.other.key}.`,
+    });
+    // The folded card of each comment, as its page draws it: the comment's own turn on the
+    // Conversation tab, and the margin's card of the comment anchored in the spec. Each card's
+    // folded preview is one button that opens the thread, and it keeps its links live
+    // (`MarkdownPreview`'s `links="live"`), whose host skips a press under a link: a link pressed
+    // there opens the link and leaves the thread as it was, with no caret in its reply box.
+    const card = () =>
+      where === "the Conversation tab's folded comment"
+        ? page.locator(`[data-turn="comment:${seed.commentId}"]`)
+        : page.getByTestId(`margin-comment-${margin.id}`);
+    const open = async () => {
+      if (where === "the Conversation tab's folded comment") {
         await page.goto(`/issues/${seed.issueKey}/conversation`);
-      },
-      where: "the Conversation tab's folded comment",
-    },
-    {
-      card: () => page.getByTestId(`margin-comment-${margin.id}`),
-      open: () => openSpec(page, seed.issueKey, "names it too"),
-      where: "the spec margin's folded comment",
-    },
-  ];
-  const presses = [
-    ["the web link", "click"],
-    ["the web link", "Ctrl+click"],
-    ["the web link", "middle click"],
-    ["the dispatch:// link", "Ctrl+click"],
-    ["the dispatch:// link", "middle click"],
-  ] as const;
-  for (const { card, open, where } of places) {
+      } else {
+        await openSpec(page, seed.issueKey, "names it too");
+      }
+    };
+    const presses = [
+      ["the web link", "click"],
+      ["the web link", "Ctrl+click"],
+      ["the web link", "middle click"],
+      ["the dispatch:// link", "Ctrl+click"],
+      ["the dispatch:// link", "middle click"],
+    ] as const;
     for (const [name, how] of presses) {
       await open();
       // The press waits for the card to draw the bare key's title, the last thing the card
@@ -981,8 +981,8 @@ test("k-link-click: in a folded comment on the Conversation tab and in the spec'
         )
         .not.toBe("TEXTAREA");
     }
-  }
-});
+  });
+}
 
 // SLOW(>=2s): each folded view observes two five-second windows for unwanted tabs.
 // @firefox: the click each engine sends on a link (k-link-click's first row says why).
@@ -1400,7 +1400,7 @@ test("k-link-click: a pinned new tab has no opener and loads its version after a
     await editor.getByRole("link", { name: "Read the current issue" }).click();
     await expect(page).toHaveURL(destination);
     release.resolve();
-    await expect(tab).toHaveURL(`${destination}/artifacts/spec?v=1`);
+    await expect(tab).toHaveURL(`${destination}/artifacts/spec?v=1#b-replay`);
     expect(await tab.evaluate(() => window.opener === null)).toBe(true);
     await expect(page).toHaveURL(destination);
     await tab.close();

@@ -44,8 +44,6 @@ func (r *rig) wantCompaction(done <-chan compacted, want bool, reason string) {
 	}
 }
 
-// compacts plays Claude Code's own command as the real program showed it: the updates, and an answer
-// that says end_turn whatever became of the compaction.
 func compacts(statuses ...string) func(*agentruntest.Turn) agentruntest.Outcome {
 	return func(turn *agentruntest.Turn) agentruntest.Outcome {
 		if !strings.HasPrefix(turn.Text(), "/compact") {
@@ -68,9 +66,14 @@ func TestCompactionIsATurnThatTheProgramConfirms(t *testing.T) {
 		r.wantCompaction(r.compact(), true, "")
 		wantPrompts(t, r, "/compact "+keep)
 		wantReasons(t, r, launcherwire.EndReasonCompleted)
+		synctest.Wait()
 		states := r.daemon.all()[before:]
-		if len(states) != 2 || states[0].Turn == "" || states[1].Turn != "" || r.daemon.ends()[0].Turn != states[0].Turn {
-			t.Fatalf("the daemon got the states %+v, want the start and the end of the compaction's turn", states)
+		if len(states) != 3 || states[0].Turn == "" || states[1].Turn != "" || r.daemon.ends()[0].Turn != states[0].Turn ||
+			!states[1].EndsUnsent || states[2].Turn != "" || states[2].EndsUnsent {
+			t.Fatalf("the daemon got the states %+v, want the start and the end of the compaction's turn, and then that its end went out", states)
+		}
+		if !states[0].Compacting || states[1].Compacting || !r.daemon.ends()[0].Compaction {
+			t.Errorf("the daemon got the states %+v and the end %+v, want that both say it is a compaction while it is one", states, r.daemon.ends()[0])
 		}
 	})
 }
@@ -212,7 +215,6 @@ func TestCancelThatTheProgramIgnoresIsNotKnown(t *testing.T) {
 		if cancelled, err := r.daemon.orders().CancelTurn(t.Context(), r.opened, r.running()); cancelled || !errors.Is(err, agentrun.ErrNotKnown) {
 			t.Fatalf("got %v, %v, want not known", cancelled, err)
 		}
-		// The daemon waits 30 seconds for the answer.
 		if waited := time.Since(asked); waited >= 30*time.Second {
 			t.Fatalf("the answer came after %s, when the daemon had stopped waiting", waited)
 		}

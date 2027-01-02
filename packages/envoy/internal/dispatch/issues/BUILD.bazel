@@ -2,10 +2,16 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "issues",
-    srcs = ["projects_name_repository.go"],
+    srcs = [
+        "issue_reads.go",
+        "projects_name_repository.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/issues",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/store"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )
 
 go_test(

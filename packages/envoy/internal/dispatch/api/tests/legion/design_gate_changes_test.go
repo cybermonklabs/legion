@@ -205,7 +205,7 @@ func TestDesignGateChangesAnswersADaysChangesOldestFirstToEachCallerAsItMaySee(t
 		t.Fatalf("a day with no change answered %s, want {\"changes\":[]}", body)
 	}
 	for _, query := range []string{"day=2026-12-07", "day=bad"} {
-		apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/design-gate-changes?"+query, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/design-gate-changes?"+query, nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
 	}
 	for _, tc := range []struct{ query, code string }{
 		{"", "INVALID_QUERY"},
@@ -215,6 +215,6 @@ func TestDesignGateChangesAnswersADaysChangesOldestFirstToEachCallerAsItMaySee(t
 		{"day=2026-12-07T00:00:00Z", "INVALID_QUERY"},
 		{"day=2026-12-07&issue=PUB-1", "QUERY_KEY_UNKNOWN"},
 	} {
-		apitest.AssertRankRouteRefusal(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/design-gate-changes?"+tc.query, nil, "alice"), http.StatusBadRequest, tc.code)
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/design-gate-changes?"+tc.query, nil, "alice"), http.StatusBadRequest, tc.code)
 	}
 }

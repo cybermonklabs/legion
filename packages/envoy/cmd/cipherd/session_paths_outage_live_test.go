@@ -49,7 +49,9 @@ func (p pathSession) releasedProgram(t *testing.T, held *atomic.Pointer[string],
 	}
 	options = append(options, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.TokenHandler(token),
 		nats.IgnoreAuthErrorAbort(), nats.MaxReconnects(-1), nats.ReconnectWait(time.Second), nats.Timeout(10*time.Second))
-	return p.letIn(t, func() (*nats.Conn, error) { return nats.Connect(p.hub, options...) })
+	conn := p.letIn(t, func() (*nats.Conn, error) { return nats.Connect(p.hub, options...) })
+	p.presents(conn, func() (string, error) { return p.contextOf(token()) })
+	return conn
 }
 
 func countRefusals() (nats.Option, *atomic.Int64) {
@@ -111,11 +113,12 @@ func TestAProgramIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *testing.T
 	held.Store(new(released.releasedToken(t, s.brokers[0])))
 	releasedProgram := released.releasedProgram(t, &held, countReleased)
 	for _, begun := range []struct {
-		conn       *nats.Conn
-		name, want string
-	}{{program, native.name, "native"}, {releasedProgram, released.name, "legacy"}} {
-		if got, err := pathOf(begun.conn, begun.name); err != nil || got != begun.want {
-			t.Fatalf("before the outage %s has the rights of %q (%v), want %s", begun.name, got, err, begun.want)
+		conn    *nats.Conn
+		session pathSession
+		want    string
+	}{{program, native, "native"}, {releasedProgram, released, "legacy"}} {
+		if got, err := begun.session.pathOf(begun.conn); err != nil || got != begun.want {
+			t.Fatalf("before the outage %s has the rights of %q (%v), want %s", begun.session.name, got, err, begun.want)
 		}
 	}
 	before, _, _ := fresh.token(t, s.brokers[0])
@@ -133,8 +136,8 @@ func TestAProgramIsBackOnItsPathByItselfAfterThePathsCouldNotBeRead(t *testing.T
 	if got := s.stored(t, fresh.name); got != "none" {
 		t.Errorf("after the outage %s has the stored path %s, want none: nobody was admitted", fresh.name, got)
 	}
-	awaitBackOn(t, releasedProgram, released.name, "legacy")
-	awaitBackOn(t, program, native.name, "native")
+	released.awaitBackOn(t, releasedProgram, "legacy")
+	native.awaitBackOn(t, program, "native")
 	if took := native.now().Sub(back); took > time.Minute {
 		t.Errorf("the programs were back on their paths %s after the outage, want one minute at most", took)
 	}

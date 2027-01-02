@@ -77,8 +77,29 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		a.StreamMaxBytes = pulumi.IntRef(infra546StreamMaxBytes)
 		return a
 	}
+	gke := func(drop string) func(*A) {
+		return func(a *A) {
+			g := &gcp.ClusteredHubGkeClusterArgs{Endpoint: pulumi.String(exampleGkeEndpoint), ClusterCaCertificate: pulumi.String("example-ca"), Name: pulumi.String(exampleGkeName)}
+			switch drop {
+			case "endpoint":
+				g.Endpoint = nil
+			case "clusterCaCertificate":
+				g.ClusterCaCertificate = nil
+			case "name":
+				g.Name = nil
+			default:
+				a.GkeCluster = g
+				return
+			}
+			a.Kubeconfig, a.GkeCluster = nil, g
+		}
+	}
 	requireClusteredRefusals(t, []clusteredRefusal{
-		{"no kubeconfig", func(a *A) { a.Kubeconfig = nil }, "kubeconfig", []string{"kubeconfig is required"}},
+		{"no kubeconfig", func(a *A) { a.Kubeconfig = nil }, "kubeconfig", []string{"kubeconfig or gkeCluster is required"}},
+		{"kubeconfig and gkeCluster", gke(""), "gkeCluster", []string{"kubeconfig and gkeCluster are both set"}},
+		{"gkeCluster without an endpoint", gke("endpoint"), "gkeCluster.endpoint", []string{"gkeCluster.endpoint is required with gkeCluster"}},
+		{"gkeCluster without a CA certificate", gke("clusterCaCertificate"), "gkeCluster.clusterCaCertificate", []string{"gkeCluster.clusterCaCertificate is required with gkeCluster"}},
+		{"gkeCluster without a name", gke("name"), "gkeCluster.name", []string{"gkeCluster.name is required with gkeCluster"}},
 
 		{"no name", func(a *A) { a.Name = "" }, "name", []string{`name ""`, "DNS-1035 label of at most 43 bytes"}},
 		{"a 44-byte name", func(a *A) { a.Name = strings.Repeat("a", 44) }, "name", []string{"at most 43 bytes"}},
@@ -95,7 +116,6 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"a NATS image without a digest", func(a *A) { a.NatsImage = "example.invalid/nats:2.15.1" }, "natsImage", []string{`natsImage "example.invalid/nats:2.15.1"`, "@sha256:"}},
 		{"a reloader image without a digest", func(a *A) { a.ReloaderImage = "example.invalid/reloader:0.24.0" }, "reloaderImage", []string{"@sha256:"}},
 		{"an exporter image without a digest", func(a *A) { a.ExporterImage = "example.invalid/exporter:0.20.2" }, "exporterImage", []string{"@sha256:"}},
-		{"a waiting-items metrics image without a digest", func(a *A) { a.WaitingItemsMetricsImage = "example.invalid/envoy:latest" }, "waitingItemsMetricsImage", []string{"pinned by digest"}},
 
 		{"natsReplicas 0", func(a *A) { a.NatsReplicas = pulumi.IntRef(0) }, "natsReplicas", []string{"natsReplicas 0 must be from 1 to 3", "the hub runs 3 servers"}},
 		{"natsReplicas 4", func(a *A) { a.NatsReplicas = pulumi.IntRef(4) }, "natsReplicas", []string{"natsReplicas 4 must be from 1 to 3"}},
@@ -193,7 +213,7 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 			a.RouteAuthorization.SecretKey = "a/b"
 		}, "routeAuthorization.secretKey", []string{`routeAuthorization.secretKey "a/b"`}},
 		{"no route stage", func(a *A) { a.RouteAuthorization = routeAuthorization("") }, "routeAuthorization.stage",
-			[]string{`routeAuthorization.stage "" must be one of env, routes, authorization, in that order, one apply each`}},
+			[]string{`routeAuthorization.stage "" must be one of env, routes, authorization: `, "a new hub with accounts starts with authorization"}},
 		{"a route stage of another case", func(a *A) { a.RouteAuthorization = routeAuthorization("Authorization") }, "routeAuthorization.stage",
 			[]string{`routeAuthorization.stage "Authorization"`}},
 
@@ -378,7 +398,6 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"natsImage", "natsImage", "natsImage", func(a *A, s string) { a.NatsImage = "example.invalid/" + s + digest }},
 		{"reloaderImage", "reloaderImage", "reloaderImage", func(a *A, s string) { a.ReloaderImage = "example.invalid/" + strings.ToLower(s) + digest }},
 		{"exporterImage", "exporterImage", "exporterImage", func(a *A, s string) { a.ExporterImage = "example.invalid/" + splitSeed(s, ".") + digest }},
-		{"waitingItemsMetricsImage", "waitingItemsMetricsImage", "waitingItemsMetricsImage", func(a *A, s string) { a.WaitingItemsMetricsImage = "example.invalid/" + splitSeed(s, ".") + digest }},
 		{"storageClassName", "storageClassName", "storageClassName", func(a *A, s string) { a.StorageClassName = str(strings.ToLower(s)) }},
 		{"natsCpu", "natsCpu", "natsCpu", func(a *A, s string) { a.NatsCpu = str(s) }},
 		{"natsMemory", "natsMemory", "natsMemory", func(a *A, s string) { a.NatsMemory = str(s + "Gi") }},

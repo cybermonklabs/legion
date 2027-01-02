@@ -1,28 +1,27 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { IssueClaimHolderState } from "@legion/contracts";
+import type { IssueClaim, IssueClaimHolderState, IssueDetails, Message } from "@legion/contracts";
+import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { realClock } from "../../__tests__/fake-clock";
+import { lateEndings } from "../../__tests__/late-endings";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api, NetworkError } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
-import type { IssueClaim, IssueDetails, Message, SearchResult } from "../../api/types";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { userPreferenceStorageKey } from "../shell/userPreference";
+import { ShellSearch } from "../shell/ShellDialogs";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { SearchPalette } from "./SearchPalette";
 import { SEND_TO_AGENT_OPTION_ID } from "./SendToAgentOffer";
 import { searchAnswer } from "./search-fixture";
 import { optionId } from "./search-model";
@@ -154,7 +153,7 @@ function openBar(
     <MemoryRouter initialEntries={[`/issues/${issueKey}`]}>
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
-          <SearchPalette onClose={() => {}} open />
+          <ShellSearch onClose={() => {}} open />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -461,30 +460,34 @@ test("Tab narrows the chip to the block, and the message names that block before
   }
 });
 
-test("a send the person stopped says it may have been sent, not that it could not be", async () => {
-  const user = userEvent.setup();
-  const bar = openBar(sessionClaim, "live");
-  try {
-    bar.createAgentMessage.mockRejectedValue(
-      new NetworkError("/api/v1/agents/session-one/messages", new TypeError("Failed to fetch"))
-    );
-    await typeWords(user);
-    const row = await waitFor(() => screen.getByText(offerLabel));
-    jest.useFakeTimers();
-    await userOnFakeClock().click(row);
-    await stopTheLateWrite(bar.queryClient);
-    expect(screen.getByTestId("search-send-to-agent-said").textContent).toBe(
-      stoppedWriteNote(`your message to the agent on ${issueKey}`, "sent", {
-        anew: "Pressing Send this to the agent again sends it as a new message.",
-      })
-    );
-  } finally {
-    realClock();
-    bar.restore();
+test.each(lateEndings)(
+  "a send %s says it may have been sent, not that it could not be",
+  async (_ending, { end, stopped }) => {
+    const user = userEvent.setup();
+    const bar = openBar(sessionClaim, "live");
+    try {
+      bar.createAgentMessage.mockRejectedValue(
+        new NetworkError("/api/v1/agents/session-one/messages", new TypeError("Failed to fetch"))
+      );
+      await typeWords(user);
+      const row = await waitFor(() => screen.getByText(offerLabel));
+      jest.useFakeTimers();
+      await userOnFakeClock().click(row);
+      await end(bar.queryClient, bar.createAgentMessage);
+      expect(screen.getByTestId("search-send-to-agent-said").textContent).toBe(
+        stoppedWriteNote(`your message to the agent on ${issueKey}`, "sent", {
+          anew: "Pressing Send this to the agent again sends it as a new message.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      bar.restore();
+    }
   }
-});
+);
 
-const hitOption = optionId(oneHit().results?.[0] as SearchResult);
+const hitOption = optionId(oneHit().items?.[0] as SearchResult);
 
 async function pressTheLastRow(answerCard: "off" | "on") {
   const user = userEvent.setup();

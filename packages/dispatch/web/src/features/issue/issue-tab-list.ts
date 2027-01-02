@@ -8,10 +8,11 @@ export function issueTabs(
 ): readonly TabDefinition<IssueTab>[] {
   return [
     { id: "dashboard", label: "Dashboard" },
+    { id: "conversation", label: "Conversation" },
     { id: "spec", label: "Spec" },
     { id: "verification", label: "Verification" },
+    { id: "decisions", label: "Decisions" },
     { id: "plan", label: "Plan" },
-    { id: "conversation", label: "Conversation" },
     ...(threads
       ? [
           waiting === 0
@@ -19,12 +20,11 @@ export function issueTabs(
             : ({ count: waiting, id: "threads", label: "Threads" } as const),
         ]
       : []),
-    { id: "children", label: "Children" },
     artifactCount === 0
       ? { id: "artifacts", label: "Artifacts" }
       : { id: "artifacts", label: "Artifacts", count: artifactCount },
+    { id: "children", label: "Children" },
     { id: "activity", label: "Activity" },
-    { id: "decisions", label: "Decisions" },
     { id: "collaborators", label: "Collaborators" },
   ];
 }

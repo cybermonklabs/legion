@@ -1,0 +1,21 @@
+kind: Changed
+body: |-
+  These `/api/v2` routes answer each refusal the API writes as an RFC 9457 problem under
+  `application/problem+json`, and their route policy and the `/api/v2` guard hold every such
+  refusal: going requests, going runs and `GET /api/v2/going-actions`, a Legion run's report,
+  reports, report applications, report returns and launches under an issue, the merge bot and the
+  merge window, delivery rank, deploys, `ci-reconcile-passes`, `ci-verification`, `dashboard-builds`,
+  `design-gate-changes`, `near-copy-checks`, `related-check-stats`, `workflow-changes`,
+  `GET /api/v2/legion/admission-blocks`, and the project routes other than a project's artifacts,
+  its asks waiting count and its Legion board, daemon and observations. Those Legion routes keep
+  `{code, error}` under `application/json`.
+  Each of these routes declares the refusal codes its handler answers: among them `INVALID_QUERY` for
+  a reversed window on the plans, related-check-stats, near-copy-checks and ci-reconcile-passes
+  reads and for a project's issue list, `ACTOR_KIND` on a Legion run report call that proves no
+  session, and the refusals of `POST /api/v2/projects/{key}/legion-outages`. On the going agent
+  socket, a read of a project's architecture or progress answers a refusal of the route it reads as
+  that route's problem under `application/problem+json`, and `BLOCK_REFUSED` of a block whose saved
+  result does not decode says so in Dispatch's own words.
+time: 2026-12-29T09:00:00Z
+custom:
+  Issue: problem-going-projects

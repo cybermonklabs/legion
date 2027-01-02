@@ -80,12 +80,17 @@ find_run_filter() {
         shift
         run_filter=$1 run_flag=1 ;;
       -test.run=*|--test.run=*) run_filter=${1#*=} run_flag=1 ;;
+      -test.skip|--test.skip)
+        [ "$#" -ge 2 ] || break
+        shift
+        skip_filter=$1 ;;
+      -test.skip=*|--test.skip=*) skip_filter=${1#*=} ;;
     esac
     shift
   done
 }
 
-shard_filter='' run_filter='' run_flag=0
+shard_filter='' run_filter='' run_flag=0 skip_filter=''
 if [ -n "$shards" ]; then
   find_run_filter "$@"
   if [ "$run_flag" = 1 ]; then
@@ -103,6 +108,35 @@ if [ -n "$tag" ]; then
     exit 1
   fi
   set -- -test.run "$pattern" "$@"
+fi
+
+# The converter allows an empty report whenever -test.run, -test.skip or Bazel's --test_filter
+# (TESTBRIDGE_TEST_ONLY) is given, so an unsharded run that selects or skips tests by name (its
+# own args, the caller's or the filter) must record one case. A shard of Bazel's shard_count
+# (TEST_TOTAL_SHARDS of 2 or more) may hold none of the selected tests, so it is not checked here.
+zero_case=''
+if [ -z "$shards" ] && [ "${TEST_TOTAL_SHARDS:-0}" -le 1 ] 2>/dev/null; then
+  run_filter='' run_flag=0 skip_filter=''
+  find_run_filter "$@"
+  selector='' skipped=''
+  if [ "$run_flag" = 1 ]; then
+    selector=$run_filter
+  fi
+  if [ -n "$skip_filter" ]; then
+    skipped="-test.skip $skip_filter"
+  fi
+  case ,${TESTBRIDGE_TEST_ONLY:-} in
+    *,[!,-]*) [ "$run_flag" = 1 ] || selector=$TESTBRIDGE_TEST_ONLY ;;
+    *,-?*) [ -n "$skipped" ] || skipped="--test_filter $TESTBRIDGE_TEST_ONLY" ;;
+    *) [ "$run_flag" = 1 ] || selector=${TESTBRIDGE_TEST_ONLY:-} ;;
+  esac
+  if [ -n "$skipped" ] && [ -n "$selector" ]; then
+    zero_case="no tests matched filter $selector and $skipped"
+  elif [ -n "$skipped" ]; then
+    zero_case="$skipped skipped every test"
+  elif [ -n "$selector" ]; then
+    zero_case="no tests matched filter $selector"
+  fi
 fi
 
 valid_shard() {
@@ -195,9 +229,12 @@ run_inner() {
 check_case_records() {
   "$checker" --runner go --target "$target" --caps "$caps" --records "$record"
   if [ -n "$shard_filter" ]; then
-    IFS= read -r first_record < "$record"
-    if [ "$first_record" = '{"complete":true}' ]; then
-      echo "wrapper.sh: $target: no tests matched filter $shard_filter" >&2
+    zero_case="no tests matched filter $shard_filter"
+  fi
+  if [ -n "$zero_case" ]; then
+    first_record=''
+    if ! IFS= read -r first_record < "$record" || [ "$first_record" = '{"complete":true}' ]; then
+      echo "wrapper.sh: $target: $zero_case" >&2
       return 1
     fi
   fi
@@ -205,7 +242,7 @@ check_case_records() {
 
 if [ -z "$check" ]; then
   run_inner "$@" || exit "$?"
-  if [ -n "$shard_filter" ]; then
+  if [ -n "$shard_filter" ] || [ -n "$zero_case" ]; then
     check_case_records
     exit $?
   fi

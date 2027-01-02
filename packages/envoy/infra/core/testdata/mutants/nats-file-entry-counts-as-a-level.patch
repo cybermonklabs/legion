@@ -1,6 +1,8 @@
 # nats-file-entry-counts-as-a-level: a file that names itself and no level holds a mark of a login level.
 # package: ./infra/core/
 # must fail: TestFileEntryChangesNoReadOfTheFile
+# package: ./infra/barrierread/
+# must fail: TestFileEntryOfAFileWithAccountsAndNoLevel
 --- a/packages/envoy/infra/core/login_level.go
 +++ b/packages/envoy/infra/core/login_level.go
 @@ -142,7 +142,7 @@

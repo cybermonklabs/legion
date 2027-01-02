@@ -1,0 +1,16 @@
+# nats-copies-instruction-to-an-unknown-session-goes-out: an instruction of the daemon that was handed on is held back only where its first subject names a session that the reader replaced, so one to a session that nobody knows any more goes out as mail.
+# package: ./internal/catchup/copies/
+# must fail: TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject/instruction_to_a_session_not_known
+# must fail: TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject/instruction_to_a_session_not_known_as_a_limited_member
+# must fail: TestAHandedOverMessageIsOfTheProjectOfItsFirstSubject/instruction_to_a_session_not_known_under_the_own_name
+--- a/packages/envoy/internal/catchup/copies/judge.go
++++ b/packages/envoy/internal/catchup/copies/judge.go
+@@ -64,7 +64,7 @@
+ 
+ 	subject := e.Body.OriginSubject
+ 	first, firstKnown := e.FirstSubject(subject)
+-	if to := visible.InputSession(first); first != subject && to != "" && to != v.Reader.Session {
++	if to := visible.InputSession(first); first != subject && to != "" && slices.Contains(v.Reader.Addressed, to) {
+ 		return Judged{Disposition: "daemon"}
+ 	}
+ 	frame, _ := copyrules.ReadStoredFrame(subject, []byte(e.Body.Body))

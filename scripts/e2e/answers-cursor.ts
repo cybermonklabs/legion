@@ -9,6 +9,13 @@ import {
   psql,
 } from "./lib/dispatch-results-rig";
 
+const factsOfHandWrittenRows = await Bun.file(
+  new URL(
+    "../../packages/envoy/internal/dispatch/store/storetest/facts/hand_written_rows.sql",
+    import.meta.url
+  )
+).text();
+
 const [dispatchUrl, serverLog] = process.argv.slice(2);
 const agentToken = process.env.ANSWERS_CURSOR_E2E_AGENT_TOKEN ?? "";
 const databaseUrl = process.env.ANSWERS_CURSOR_E2E_DATABASE_URL ?? "";
@@ -145,19 +152,25 @@ async function listedItem(kind: string, id: string, label: string): Promise<Sess
   return listed[0] as SessionAnswer;
 }
 
-async function awaitOutbox(what: string): Promise<void> {
+async function awaitOutboxAndCatchUp(what: string): Promise<void> {
   const started = Date.now();
   for (;;) {
     const left = Number(
       await psql(
         databaseUrl,
-        `select count(*) from events where published_at is null
-          and (payload ->> 'pending') is distinct from 'true'
-          and actor ->> 'kind' = 'user' and type in ${personWordsTypes}`
+        `select count(*) from event_delivery e
+         where e.actor ->> 'kind' = 'user' and e.type in ${personWordsTypes}
+           and (e.payload ->> 'pending') is distinct from 'true'
+           and (e.published_at is null or not exists (
+             select from event_recipients_catch_up k
+              where (k.published_at, k.event_id) >= (e.published_at, e.id)
+           ))`
       )
     );
     if (left === 0) {
-      note(`the outbox published every person's event after ${what} (${Date.now() - started} ms)`);
+      note(
+        `the outbox published and catch-up passed every person's event after ${what} (${Date.now() - started} ms)`
+      );
       return;
     }
     if (Date.now() - started >= outboxWaitMs) {
@@ -165,11 +178,11 @@ async function awaitOutbox(what: string): Promise<void> {
         databaseUrl,
         `select id || ' ' || type || ' next_attempt_at=' || coalesce(next_attempt_at::text, '-')
            || ' publish_error=' || coalesce(publish_error, '-')
-         from events where published_at is null and actor ->> 'kind' = 'user'
+         from event_delivery where published_at is null and actor ->> 'kind' = 'user'
            and type in ${personWordsTypes} order by id limit 5`
       );
       throw new Error(
-        `${left} person's event(s) still unpublished ${outboxWaitMs / 1_000} s after ${what}, the first: ${rows.replaceAll("\n", "; ")}`
+        `${left} person's event(s) still unpublished or above catch-up ${outboxWaitMs / 1_000} s after ${what}, the first unpublished: ${rows.replaceAll("\n", "; ")}`
       );
     }
     await Bun.sleep(pollMs);
@@ -247,21 +260,21 @@ function requireOnlyChanged(changes: Changes, listed: SessionAnswer): void {
 }
 
 async function retractSecondAnswer(ask: string): Promise<string> {
+  await psql(databaseUrl, factsOfHandWrittenRows);
   const printed = await psql(
     databaseUrl,
     `select pg_advisory_xact_lock(${ownerLockNamespace}, hashtext('issue:${issue}'));
      select project_key, pg_current_xact_id() from issues where key = '${issue}' for no key update;
+     select by_hand.settle(id, 'resolved', null, jsonb_build_object(
+         'kind', 'retracted',
+         'reason', 'removed from the document in version ' || (
+           select coalesce(max(v.number), 0) + 1 from artifact_versions v
+           join artifacts a on a.id = v.artifact_id where a.issue_key = '${issue}' and a.is_primary),
+         'actor', '${JSON.stringify(settlementActor)}'::jsonb,
+         'at', now()))
+       from asks where id = '${ask}' and state = 'answered';
      with retracted as (
-       update asks set node_kind = null, node_address = null, state = 'resolved', answer = null,
-         resolution = jsonb_build_object(
-           'kind', 'retracted',
-           'reason', 'removed from the document in version ' || (
-             select coalesce(max(v.number), 0) + 1 from artifact_versions v
-             join artifacts a on a.id = v.artifact_id where a.issue_key = '${issue}' and a.is_primary),
-           'actor', '${JSON.stringify(settlementActor)}'::jsonb,
-           'at', now())
-       where id = '${ask}' and state = 'answered'
-       returning resolution
+       select resolution from asks where id = '${ask}' and resolution ->> 'kind' = 'retracted'
      ), answered as (
        select e.payload from events e
        where e.type = 'ask.answered' and e.payload ->> 'id' = '${ask}' order by e.id desc limit 1
@@ -341,11 +354,11 @@ function createdID(created: unknown, what: string): string {
 }
 
 console.log("== setup");
-await asPerson("POST", "/api/v1/projects", { key: project, name: "Answers cursor" }).catch(
+await asPerson("POST", "/api/v2/projects", { key: project, name: "Answers cursor" }).catch(
   (error: unknown) => setupFailed(`project ${project}`, error)
 );
 {
-  const created = (await asPerson("POST", "/api/v1/issues", {
+  const created = (await asPerson("POST", "/api/v2/issues", {
     force: true,
     project,
     spec: "What a session's answers read after a cursor answers.\n",
@@ -353,8 +366,8 @@ await asPerson("POST", "/api/v1/projects", { key: project, name: "Answers cursor
   }).catch((error: unknown) => setupFailed(`issue ${issue}`, error))) as Json;
   if (created.key !== issue) setupFailed(`issue ${issue}`, `the issue was made as ${created.key}`);
 }
-await asPerson("PATCH", issuePath(issue), { route: `session:${session}` }).catch((error: unknown) =>
-  setupFailed(`the route of ${issue}`, error)
+await asPerson("PATCH", `/api/v2/issues/${issue}`, { route: `session:${session}` }).catch(
+  (error: unknown) => setupFailed(`the route of ${issue}`, error)
 );
 const options = [{ label: "Postgres" }, { label: "SQLite" }];
 const asks: string[] = [];
@@ -409,7 +422,7 @@ console.log("ok setup");
 let cursor = "";
 
 await step("full-read", async () => {
-  await awaitOutbox("the setup");
+  await awaitOutboxAndCatchUp("the setup");
   const read = await readAnswers("full-read");
   if (read.status !== 200) throw new Error(`the full read answered ${read.status}: ${read.text}`);
   const full = read.body as FullRead;
@@ -464,7 +477,7 @@ await step("answer", async () => {
     text: firstAnswerText,
   });
   note(`the person answered ${firstAsk}: Postgres, ${JSON.stringify(firstAnswerText)}`);
-  await awaitOutbox("the answer");
+  await awaitOutboxAndCatchUp("the answer");
   const changes = await changesAfter(cursor, "after-answer", `the answer to ${firstAsk}`);
   const listed = await listedItem("answer", firstAsk, "full-read-answer");
   requireOnlyChanged(changes, listed);
@@ -479,7 +492,7 @@ await step("answer", async () => {
 await step("edit", async () => {
   await asPerson("PATCH", `/api/v1/comments/${olderComment}`, { body: editedCommentText });
   note(`the person edited ${olderComment} to ${JSON.stringify(editedCommentText)}`);
-  await awaitOutbox("the edit");
+  await awaitOutboxAndCatchUp("the edit");
   const changes = await changesAfter(cursor, "after-edit", `the edit of ${olderComment}`);
   const listed = await listedItem("comment", olderComment, "full-read-edit");
   requireOnlyChanged(changes, listed);
@@ -497,7 +510,7 @@ await step("retraction", async () => {
   note(
     `one transaction retracted the answer to ${secondAsk}: its row resolved with no answer, and ask.resolved as ${appended}`
   );
-  await awaitOutbox("the retraction");
+  await awaitOutboxAndCatchUp("the retraction");
   const changes = await changesAfter(
     cursor,
     "after-retraction",
@@ -525,7 +538,7 @@ await step("retraction", async () => {
 });
 
 await step("nothing-new", async () => {
-  await awaitOutbox("the retraction's read");
+  await awaitOutboxAndCatchUp("the retraction's read");
   let next = "";
   for (let read = 1; read <= timedReads; read++) {
     const answered = await readAnswers(
@@ -549,20 +562,16 @@ await step("nothing-new", async () => {
 });
 
 await step("stale-cursor", async () => {
-  const [id, createdAt] = cursor.split(".");
-  if (
-    id === undefined ||
-    createdAt === undefined ||
-    !/^\d+$/.test(id) ||
-    !/^\d+$/.test(createdAt)
-  ) {
-    throw new Error(`the cursor ${cursor} is no <event id>.<created_at> the run can forge from`);
+  const match = /^(r1:\d+)\.(\d+)(?:\.\d+)?$/.exec(cursor);
+  if (match === null) {
+    throw new Error(`the cursor ${cursor} has no versioned event and time the run can forge from`);
   }
-  const forged = `${id}.${BigInt(createdAt) + 1n}`;
+  const [, event, createdAt] = match as unknown as [string, string, string];
+  const forged = `${event}.${BigInt(createdAt) + 1n}`;
   const read = await readAnswers("after-stale-cursor", `?after=${encodeURIComponent(forged)}`);
   const code = (read.body as Json | undefined)?.code;
   note(
-    `the read after ${forged}, event ${id} one microsecond later (${read.agent}), answers ${read.status} ${read.text}`
+    `the read after ${forged}, event ${event} one microsecond later (${read.agent}), answers ${read.status} ${read.text}`
   );
   if (read.status !== 409 || code !== "ANSWERS_CURSOR_STALE") {
     throw new Error(

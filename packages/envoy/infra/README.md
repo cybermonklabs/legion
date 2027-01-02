@@ -5,7 +5,7 @@
 | Component | What it deploys |
 | --- | --- |
 | <a name="hostlistener"></a>`host:Listener` | A listener on a Docker host. |
-| <a name="the-aws-components"></a>`aws:NatsService` | NATS with JetStream on Amazon ECS Fargate, reachable through Cloud Map and Tailscale. |
+| <a name="the-aws-components"></a>`aws:NatsService` | Three NATS JetStream servers on Amazon ECS Fargate, with Cloud Map, Tailscale, CloudWatch alarms, and an optional TLS WebSocket endpoint. |
 | `aws:WebhookListener` | The webhook listener on Fargate, with a load balancer target and alarms. |
 | <a name="awsdispatch"></a>`aws:Dispatch` | Dispatch on Fargate, with PostgreSQL, object storage, and backups. See [database role setup](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
 | <a name="awssecretsbroker"></a>`aws:SecretsBroker` | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
@@ -14,27 +14,175 @@
 | <a name="gcpclusterednatshub"></a>`gcp:ClusteredNatsHub` | Three NATS servers on Google Kubernetes Engine (GKE), with an optional session listener and tailnet entry. |
 | <a name="gcpdispatch"></a>[`gcp:Dispatch`](docs/gcp-dispatch-inputs.md) | Dispatch on GKE with Cloud SQL. Configure [inputs](docs/gcp-dispatch-inputs.md#inputs) and [database roles](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
 | <a name="gcpeventstore"></a>`gcp:EventStore` | ClickHouse and its event reader on GKE, with optional replication and Cloud Storage backups. |
+| <a name="gcpfanout"></a>`gcp:Fanout` | Envoy's [fan-out](../cmd/fanout/README.md) on GKE, which copies each message of the log into the mailboxes of its sessions. See [how to deploy it](#deploy-fan-out). |
 
 Component names use the `envoy-infra:` prefix in Pulumi, for example `envoy-infra:gcp:Dispatch`.
-Both GCP hubs take `protectedConsumers {projects, listenerMachineIds}` beside a static listener, daemon or seeded hub listener.
+The AWS and Google hubs build static users from the same topology grants.
+Set `protectedConsumers {projects, listenerMachineIds}` for a generated static listener or daemon grant.
 
 ## Commands and runbooks
 
 - <a name="envoy-infra-buckets"></a>[`envoy-infra buckets`](docs/buckets.md): create copied key-value buckets, diagnose missing buckets, and prepare a restore. See also [break-glass creation](docs/buckets.md#until-the-cutover-create---break-glass).
 - <a name="envoy-infra-topology"></a>`envoy-infra topology`: list, check and apply declared JetStream stores and consumers.
+  Pass `--set one` where the deployment has a single set of NATS servers. Without it, a run leaves out the stores that belong on the native servers of a deployment with two sets.
 - `envoy-infra routes`: check a clustered hub's routes after an authorization change.
 - `envoy-infra barrier-read` and `step-read`: check a clustered hub stack with a census that they start, before a barrier capture or a layout step.
-- [`envoy-infra waiting-items-metrics`](docs/nats-hub.md#waiting-items-monitoring): serve the count, bytes and oldest age of the hub's waiting items beside a NATS server.
+- [`envoy-infra accounts-compare`](docs/nats-hub.md#the-comparison-in-a-deploy): compare the accounts that each server of a clustered hub runs with those of the hub's file, in the Job that a deploy starts.
+- [`//packages/envoy/infra/serversbuild:serversbuild_natslive`](docs/nats-hub.md#the-comparison-on-another-build-of-nats-server): show that this comparison holds on a build of nats-server, before the hub's servers run it.
 - `envoy-infra census read`: start one UID-fenced census and report a reading or a no-reading reason.
   The `envoy-infra:index:CensusGate` resource refuses an envelope with a field that its release does not know, so take this command and the provider from one release.
   Every command outcome exits zero, including a refused read and a failed stdout write.
   An exit of zero is not a usable reading.
   A gate protects only a resource that depends on it (`dependsOn`): with `--continue-on-error`, an update whose gate is refused still applies each resource that does not.
 - [`envoy-infra census readers`](#census-readers): name each reader whose deliveries a store of the hub takes, before a NATS server build refuses such readers.
-- <a name="envoy-infra-fanout"></a>`envoy-infra fanout marks`: end the mark of a suspended session, or close the wait for an owner that is gone, where the owner does not do it itself.
+- [`envoy-infra fanout sign`](#a-lost-message-stops-fan-out): find out which NATS servers still hold a message that fan-out found lost, and let fan-out go on once all of them show it.
 - <a name="envoy-infra-render"></a>`envoy-infra render`: print AWS startup scripts, listener environment or metric filters without Pulumi.
 
 ## Install
+
+### Start the message server, listener and Dispatch in one update
+
+On Amazon, define `aws:NatsService` with `authorization`.
+Supply a comment in `configHeader` and a writable `configPath`, such as `/tmp/nats-server.conf`.
+Use digest-pinned NATS and Tailscale images and configure the Tailscale OAuth client's secret ARN and tags.
+Both images need `/bin/busybox` with `flock` for the startup lock and `wget` for health checks.
+The three members use one AWS Secrets Manager secret for route authentication.
+Set `routePasswordSecretArn` to its ARN and use a distinct random password of at least 32 URL-safe characters.
+If the stack writes the secret, pass the `SecretVersion` resource's `secretArn` output.
+Rotate the route password in a maintenance window. Update the shared secret and force a new ECS deployment for each of the three member services before waiting for any service to become healthy.
+Each member reads the password at startup and uses it in both directions. Members with different versions cannot connect, so expect a temporary loss of quorum.
+Keep the original version available for rollback. To restore it, set it as the current version and redeploy all three together.
+Put the message servers, listener and Dispatch in the same Virtual Private Cloud (VPC) and allow their task groups to reach port 4222.
+Give each caller its own NATS identity.
+Prefer the generated `listenerMachineId`, `dispatchMachineId`, `daemon` and `clickHouse` grants over handwritten rules for seeded users.
+Give a seeded listener that receives GitHub webhooks `listenerMachineId` with `githubWebhook: true`.
+The [NATS grant guide](docs/nats-hub.md#the-hubs-users) describes the available grants and the protected subjects each custom grant must deny.
+For a broker-backed hub, configure the broker's callout in `authorization.callout` and pass `natsAudience` to the listener.
+Run `aws iam enable-outbound-web-identity-federation` once in the AWS account that owns the task role before starting a token-backed listener. [AWS IAM outbound identity federation](https://docs.aws.amazon.com/IAM/latest/APIReference/API_EnableOutboundWebIdentityFederation.html)
+`envoy-infra aws-role-token` requests up to one hour and starts refreshing with 12 minutes left. It requests a shorter token if the current task-role session cannot cover the full hour.
+Register `webhook-listener/<machineId>/*` for a listener that receives GitHub webhooks, or `listener/<machineId>/*` for other listeners, with the exact AWS Identity and Access Management (IAM) task role ARN.
+A supplied `taskRoleArn` needs `sts:GetWebIdentityToken` for the configured audience. Allow `sts:DurationSeconds` up to `3600` with `NumericLessThanEquals`, set `sts:SigningAlgorithm` to `RS256`, and set `sts:SubjectMode` to `AWSIdentity`.
+For a seeded listener, set `seedSecretArn` and omit `natsAudience`.
+When `privateProjects` and `authorization.heldRender` are off, register the public key of a dedicated bucket operator with the [bucket grant](docs/buckets.md#the-bucket-operators-grant).
+Pass the bucket operator's secret ARN in `aws:WebhookListener.bucketsSeedSecretArn`.
+This one-off job has its own identity, including when the listener uses a token.
+On a private-project or held hub, omit `bucketsSeedSecretArn` and make the copied buckets first with the [authorized operator procedure](docs/buckets.md#first-deployment-replacement-and-restore).
+When the same update creates the secrets, pass each `SecretVersion` resource's `secretArn` output so the task waits for the value.
+Give the listener the explicit `aws` and `command` providers.
+Set `natsServiceArn` and `natsTaskDefinitionArn` from the message server's `serviceArn` and `taskDefinitionArn` outputs.
+Pass `internalUrls` as `natsUrls`.
+The hub defaults to three servers. Set `natsReplicas: 3` on the listener for a new cluster so its notification stream and copied buckets keep three copies.
+The listener defaults to one copy for existing standalone deployments. Its connection addresses can include aliases and failover addresses, so they do not determine the copy count.
+Pin the listener image by digest.
+Run Pulumi on a machine with Bash, the AWS CLI, and standard shell utilities.
+The AWS CLI uses its own credentials. It needs `ecs:DescribeServices`, `ecs:ListTasks`, `ecs:DescribeTasks`, `ecs:RunTask`, and `iam:PassRole` for the services and roles involved.
+Give the AWS CLI credentials enough lifetime for the bucket provisioning command, which can take up to 115 minutes.
+The command waits up to 100 minutes for the current NATS task definition to have a healthy primary deployment in Amazon Elastic Container Service (ECS).
+The provisioning task connects to the first address in `natsUrls`.
+The listener's one-off task creates missing copied buckets at the listener's replica count before its service starts.
+The update fails before starting the listener if an existing bucket has a different replica count or configuration.
+Use the hub's `topology` input to provision selected declared stores such as the CI event stream.
+Give that job the explicit `command` provider and list the desired stores in `topology.stores`.
+Set `topology.image` to a digest-pinned Envoy image that includes `envoy-infra`.
+Use `topology.seedSecretArn` or the pair `topology.natsAudience` and `topology.taskRoleArn`.
+Use the token option when both `authorization.callout` and `authorization.streamsOperatorMade` are set. Those settings remove stream creation from static users.
+With `authorization.heldRender`, configure `authorization.callout` and use the token option because the static topology user loses its JetStream access.
+The task role needs the matching AWS role-token policy and the broker's `topology` grant.
+The topology grant covers the stores listed by `envoy-infra topology list --json --set one`, and the update of `ENVOY_NOTIFICATIONS`.
+Use the dedicated bucket operator for the copied listener buckets.
+
+Give `aws:Dispatch` the NATS address and a separate Secrets Manager seed in `natsSeedSecretArn`.
+Use the `SecretVersion` resource's `secretArn` output if this update creates the Dispatch seed.
+Set the listener's `internalUrl` as Dispatch's `envoyUrl` and pass the listener component in Dispatch's Pulumi `dependsOn` option.
+The listener creates the `ENVOY_NOTIFICATIONS` stream that Dispatch needs to start.
+For a database with ownerless projects, set `projectOwnerFallback` to the lowercase email of a full member.
+
+On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.
+Register that seed's public key with the same [bucket grant](docs/buckets.md#the-bucket-operators-grant).
+Omit `bucketProvisioning` during `heldRender` and when both `streamsOperatorMade` and `authCallout` are enabled. These modes remove permissions the Job needs.
+A hub with `accountLayout` takes neither `bucketProvisioning` nor `listener`: both run before [`AccountGate`](docs/nats-hub.md#the-comparison-in-a-deploy) can compare the accounts of the hub's servers.
+The static bucket grant is for hubs without `privateProjects`.
+For a private-project hub, follow the [operator procedure for a first deployment](docs/buckets.md#first-deployment-replacement-and-restore) before starting the listener.
+Include the Dispatch namespace in the hub's `clientNamespaces`.
+If the stack creates the Secret, make the hub depend on it.
+The hub runs the bucket creation Job after its three message servers are ready and before its listener starts.
+On an existing hub, the Job can retry for up to ten minutes while the running servers reload the operator's grant.
+For in-cluster Dispatch, set `natsInCluster: true` and use the hub's `serviceUrl` as `natsUrl`.
+Pass the hub component in Dispatch's Pulumi `dependsOn` option so the bucket Job and listener finish starting first.
+Set `natsReplicas: 3` and give each listener and Dispatch its own credential.
+
+Use an Envoy image that includes `envoy-infra` for the listener and the provisioning task.
+Apply the components and their credentials with one `pulumi up`.
+On upgrades, check the preview for replacement of a database, disk or store before applying.
+For an existing Amazon JetStream store, retain the original EFS resources and use `natsReplicas: 1` on the message server and listener until the store has a verified cluster migration.
+Use the existing stack and component names, Cloud Map identity and AWS provider registration.
+If the server had a configured NATS name, keep it with `primaryServerName`.
+Pin the NATS, Tailscale and listener images by digest.
+Leave `maxFileStoreGb` unset to preserve the singleton's existing server-selected limit.
+Before setting a cap, read the `storage` byte count at `http://127.0.0.1:8222/jsz` from inside the current NATS task. Leave room for retained data and growth.
+A Fargate task running standalone stops while its replacement loads the same data directory.
+A populated standalone JetStream directory requires migration before the cluster can start.
+Before the first upgrade, take an on-demand backup of the original data filesystem into a vault that permits your role to restore it.
+For later upgrades, verify a completed backup in a vault that permits restores.
+Restore to a separate filesystem and verify the data before replacing or mounting any production store.
+Before an authorization upgrade, configure credentials for each caller.
+Add the required publish denies to custom grants before applying the upgrade. [NATS grant guide](docs/nats-hub.md#the-hubs-users)
+Each allow rule on the anonymous fallback must start with a literal subject token.
+Keep JetStream administration on authenticated users.
+
+#### Message server settings
+
+`maxFileStoreGb` caps each Amazon member's file store. It defaults to 9 GiB for a cluster. A standalone member with the input unset uses the server's default.
+Size an explicit cap for all the stores a member hosts, their current retained bytes and growth.
+The AWS hub gives the in-memory JetStream store a one-byte budget so its streams use the file store.
+Set `streamMaxBytes` on the listener to bound the notification stream.
+Give the hub the same `streamMaxBytes` to validate that bound against its per-member file-store limit.
+Set `syncAlways` only on a single-server hub.
+The pinned NATS server does not support that setting safely in a cluster.
+The NATS data filesystem is protected against deletion and enrolled in AWS Backup.
+Before tearing down a disposable stack, verify the exact filesystem and backup resources it owns.
+
+Each Fargate task defaults to 2,048 MiB of memory. The component sets the server's `GOMEMLIMIT` from the task allocation.
+The hub sends CloudWatch alarms for unavailable members and server log errors to Amazon Simple Notification Service (SNS).
+The JetStream error alarm includes the log message `JetStream file resource limits exceeded for server`.
+Set `alarmTopicArn` to use an existing topic.
+If you omit it, the hub creates a topic with a protected AWS Key Management Service (KMS) key by default.
+The deployment role needs permission to create the alarms, topic and key when the component manages all three.
+
+To inspect the exact script for one AWS member, run `envoy-infra render nats-start-script` with the authorization, header, server arguments, config path and `--member-config`.
+The member JSON takes `name` and `primary`. Set `maxFileStoreGb` to inspect a member with an explicit file-store cap.
+For a cluster, also give `cluster`, `maxFileStoreGb` and the other members' full Cloud Map names in `routes`.
+Use `websocketHost` and `syncAlways` when the corresponding member settings are active.
+The startup renderer checks custom publish permissions even when you omit `--member-config`.
+The AWS component manages the JetStream store, client port and monitor port.
+With `serverArgs`, use the supported JetStream, store directory, server name, client port, monitor port, debug and trace flags.
+Keep the store directory under `/data`, retain client port `4222` and monitor port `8222`, and use the component's inputs for cluster settings.
+The component exposes no monitor port through its service.
+Use the monitor on `127.0.0.1:8222` from inside the NATS task with ECS Exec when `ecsExec` is enabled.
+Check the total rendered authorization size against the [ECS task-definition limit](docs/nats-hub.md#the-hubs-users).
+For an existing authorization file with `notifications.>` in `publish.allow`, add `notifications.envoy.hold.barrier` and `notifications.envoy.mailbox.hold.barrier` to `publish.deny`.
+Use the [NATS grant guide](docs/nats-hub.md#the-hubs-users) to check broader custom rules for the other required denies.
+
+For a TLS WebSocket endpoint in the VPC, configure `websocket` and an AWS Certificate Manager certificate for its hostname.
+Point that hostname at the returned `websocketDnsName` and use `websocketUrl` in clients.
+The load balancer accepts TLS on 443, and only its security group reaches the servers' WebSocket port.
+If the hub takes a caller-owned security group, allow the deployment to read its rules through `ec2:DescribeSecurityGroupRules`.
+Keep both the route port 6222 and the WebSocket backend port 8443 closed to clients.
+WebSocket clients authenticate through the callout.
+
+`agentSecretsUrl`, `agentSecretsAwsAudience` and `publicUrl` together enable the listener's broker access checks on Amazon.
+Use a broker audience distinct from `natsAudience`.
+List only the configured webhooks and give each the corresponding secret.
+Use the typed webhook inputs for App IDs, CI processing, body budgets and the repository cache.
+When `webhooks` lists a provider, supply `targetGroupArn` for your load balancer so the webhook sender can reach the listener.
+
+On Google Kubernetes Engine, enable listener log alarms with `listener.alarms` on `gcp:ClusteredNatsHub`, or `tailnet.listener.alarms` for the listener at the tailnet entry.
+On `gcp:Dispatch`, use `listenerAlarms` for its companion listener.
+Supply the `project`, `clusterName` and `clusterLocation` from the listener's Cloud Logging resource labels, and pass the explicit Google provider.
+Set `notificationChannels` to receive incidents. The metrics count matching entries from the configured cluster and the listener's namespace and deployment.
+On the `gcp:NatsHub` virtual machine, use [`listener.alarms`](docs/nats-hub.md#the-vm-listeners-log-alarms) with optional `notificationChannels`.
+The Google components expose no webhook signing inputs for these listeners. The webhook refusal policy only receives matching logs from a listener that handles signed webhooks.
+Cloud Monitoring evaluates a five-minute sum and uses its PromQL incident closure timing.
 
 ### The AWS provider for `aws:NatsService`
 
@@ -52,6 +200,160 @@ The component refuses any other provider version, so an update that moves the co
 Every other resource that uses the same registration moves to the corrected provider too, which is built on the Pulumi AWS release its version starts with.
 Nothing here proves that move for those resources: for a registration on a newer AWS provider it can be a downgrade, so read their part of the preview as well.
 A separate `aws` provider instance for the component suits a new stack only: moving an existing component's children to another provider instance is a change no proof covers.
+
+## Deploy fan-out
+
+`gcp:Fanout` runs `envoy-fanout` in a cluster that the consumer names with `kubeconfig` or `gkeCluster`, as on `gcp:ClusteredNatsHub`.
+It makes a Deployment `<name>-fanout` with its ServiceAccount, and the objects that keep it available, closed to other pods and scraped.
+
+Do these steps in this order:
+
+1. Make the stores that the program reads and writes, since it creates none.
+   `envoy-infra topology apply` makes `envoy_private_projects`, `envoy_fanout` and `envoy_fanout_liveness`, and the listener makes the log, `ENVOY_NOTIFICATIONS`.
+   Nothing in this release makes the mailboxes, `ENVOY_MAILBOXES`.
+   The listener makes the log without `deny_delete` and `deny_purge`, and every slice waits until the log has both.
+2. Add fan-out's namespace to `clientNamespaces` of the hub.
+3. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<account>` and `fanout-answer/-/*=<account>`.
+   The component's output `serviceAccount` is the `<account>`: `system:serviceaccount:<namespace>:<name>-fanout`.
+4. Roll the auth service out.
+5. Roll the read service, `envoy-catchup`, out at the release of fan-out's image or a later one.
+   It reads what fan-out stores, and refuses a field that it does not know.
+   Keep this order at each later release too.
+6. Roll the component out.
+
+| Input | Default | What it sets |
+| --- | --- | --- |
+| `kubeconfig` or `gkeCluster` | One is required | The cluster |
+| `namespace`, `name` | Required | Where the objects stand, and the start of their names |
+| `image` | Required | An Envoy image by digest that holds `envoy-fanout` |
+| `natsUrls` | Required | The NATS servers of the log |
+| `nativeNatsUrls` | The servers of the log | The NATS servers of the mailboxes |
+| `natsAudience` | Required | The audience of the token that both logins present: the one the auth service accepts |
+| `instructionsFrom` | None | The time from which instructions and controls for agents are copied, as RFC 3339. Without it none is |
+| `quietCopies` | 1 | How many copies may be open at once for sessions that had none for a while |
+| `replicas` | 2 | From 1 to 8, since fan-out has eight slices |
+| `cpu`, `memory` | `2`, `8Gi` | What a replica asks for, which is also its limit |
+| `metricsNamespaces` | `gmp-system`, `gke-gmp-system` | The namespaces whose pods may scrape a replica |
+
+The Deployment becomes available only once a replica is ready, and `pulumi up` waits for that.
+`/readyz` of a replica names what keeps it from being ready.
+The [runbook](../alerts/README.md#fan-outs-rules) describes the alerts.
+
+## A lost message stops fan-out
+
+Fan-out compares the messages that it knows with those that the NATS servers still give.
+Where a server lacks one, fan-out writes a note at `sign.<slice>` in the bucket `envoy_fanout`, and every slice stops.
+No session of the native path gets mail then, and nothing is lost by the wait while the log still holds the messages, which is for 72 hours.
+The log line `fanout: a store shows a sign of loss, so every slice stops until an operator has looked` has the slice and the number.
+
+Nothing but `envoy-infra fanout sign` removes a note.
+Do not delete one by hand: fan-out would go on over a loss.
+Restart no NATS server while a note stands.
+A server that starts again takes the messages of the one that leads, and can lose good ones that way.
+
+### Run the command
+
+```sh
+export NATS_URLS=<the servers of the log>
+export NATIVE_NATS_URLS=<the servers of the mailboxes, where those are others>
+envoy-infra fanout sign \
+  --token-file <an operator's token> \
+  --kubeconfig <file> \
+  --namespace <the namespace of the servers of NATS_URLS> \
+  --statefulset <their StatefulSet> \
+  --native-namespace <the namespace of the servers of NATIVE_NATS_URLS> \
+  --native-statefulset <their StatefulSet> \
+  --native-stepdown-token-file <a token of the login stepdown there>
+```
+
+Give the addresses that fan-out itself has.
+Leave `NATIVE_NATS_URLS` and the three flags that begin with `--native-` out where one set of servers holds everything.
+Servers with the account layout `native` let no operator move a lead, so there the command moves it with the login `stepdown`.
+The command needs the hub in Kubernetes, with three servers in each set, because it reads and writes the ConfigMap `envoy-lacking-servers` there.
+So it does not run for a hub on AWS.
+Each set has a namespace of its own, with such a ConfigMap of its own.
+An entry in one of them holds back no server and no note of the other set.
+The auth service has to be of this release or a later one, because it gives the operator the rights.
+An auth service of this release does not serve the account layout `native` yet, so on such servers the command waits for a later one.
+While a writer hold stands, or the auth service cannot read whether one does, the operator may not end a note.
+Do not run the command while a writer hold stands.
+
+Run it between 08:00Z and 01:30Z.
+Outside these hours the cloud can restart a machine of the cluster, and no lead may move then.
+Where a freeze keeps the machines from restarting, give its end with `--freeze-ends <time>`.
+
+The command gives each server the lead of the note's stream in turn, and compares what it shows with the note.
+All turns together take 30 minutes at most.
+It prints numbers, digests, stored times and names of servers, and never the text of a message.
+
+### What an answer means
+
+| The line says of a server | Meaning |
+| --- | --- |
+| `shows the right message` | The server holds what the note names |
+| `shows ended by age` | The message was older than 71 hours, and the server has passed its number in good order |
+| `shows not the right message` | The server has another message at the number, or none |
+| `nothing is known of` | The server did not take the lead or did not answer, or `envoy-lacking-servers` names it |
+
+The last lines say what became of each note, and the exit code is 0 only when no note counts any more.
+The command reads the notes at one server, which can be behind the others: if the alert goes on after an exit code of 0, run it once more.
+
+| The command says of a note | What to do |
+| --- | --- |
+| `removed` | Nothing. The slices go on within seconds |
+| `counts for nothing` | Nothing. The note is about a store that was replaced since, and stops no slice |
+| `stays: the noted messages are not at <server>` | That server lacks messages, and no longer leads. [Repair it](#repair-a-server-that-lacks-messages) |
+| `stays: nothing is known of <server>` | Bring the server back, and run the command again |
+| `stays: envoy-lacking-servers has the entry <key>` | Settle that entry first. It is in the namespace of the servers that hold the note's store. The note stays as long as an entry there names a server, or the store itself |
+| `stays: its messages ended by age at some servers alone` | Run the command again after some minutes |
+| `stays: no server has the noted messages` | [No server holds the messages](#no-server-holds-the-messages) |
+| `stays: the entry compare.fanout-sign stays` | Another line says why the entry stays. Run the command again |
+| `stays: run the command again: it was written anew` | Fan-out has found an older loss. Run the command again |
+| `stays: nothing shows whether its store is a present one` | The mailboxes hold no copy that tells. Leave the note, and ask the owner of fan-out |
+| `every note stays` | The command could not check any note, and the line says why. Put that right, and run the command again |
+| `every note of these servers stays` | The same, for the notes of one set of servers |
+
+### Repair a server that lacks messages
+
+Each entry of `envoy-lacking-servers` is a reason why no server of its set may restart.
+Where a server shows a wrong message and another shows the right one, the command writes the entry `person.fanout-sign.<server>`.
+The entry has the streams, the numbers of the messages and the servers that showed the right ones.
+From then on the command gives this server no lead, and keeps the note.
+
+No program takes this entry out: a comparison of the servers counts messages, and can find a server with a wrong message equal to the others.
+So the way out is yours:
+
+1. Give the server a new disk, and wait until it has the same messages as the others.
+2. Take the entry out, in the namespace of this server:
+
+   ```sh
+   kubectl -n <namespace> patch configmap envoy-lacking-servers --type json -p \
+     '[{"op":"remove","path":"/data/person.fanout-sign.<server>"}]'
+   ```
+
+3. Run the command again. It removes the note when all three servers show the right message.
+
+The command names no server where none is known to be better than the others.
+That is so where no server shows the right message, and where each one that answers lacks a message that another has.
+Its own entry stays then.
+
+### The command's own entry
+
+Before the first turn on a set of servers the command writes the entry `compare.fanout-sign` in the namespace of that set.
+It takes the entry out once a server that lacks nothing leads again.
+The entry stays after an interruption, and where the command found a server with a wrong message and names none.
+Run the command again: the next run goes on with it.
+Where no note of the set counts any more, the next run takes the entry out once it is older than 30 minutes.
+A younger entry can be that of a run that still goes on, so the command leaves it and exits 1.
+
+### No server holds the messages
+
+The messages are gone from all three servers.
+The command does not remove the note, because fan-out may not go on in the same stores: their numbers will come again with other messages.
+The way on is a recovery without a restore, which gives the log and the mailboxes new identities.
+Then the note counts for nothing, and fan-out goes on behind the loss.
+No command of this release does that recovery.
+Leave fan-out stopped, keep the disks of all three servers, and ask the owner of the NATS hub.
 
 ## Census readers
 
@@ -80,7 +382,7 @@ So find these readers before you roll out a server build with the rule.
 | The line begins with | Meaning |
 | --- | --- |
 | `found, now:` | A store takes the subject now. |
-| `found, only after the deploy:` | No store takes the subject now, but a store of this release does: the notification stream or a store of `envoy-infra topology list --json`. |
+| `found, only after the deploy:` | No store takes the subject now, but a store of this release does: a store of `envoy-infra topology list --json --set one --webhook-intake`, or the notification stream on a hub that has one. |
 
 Each line gives the account, the store, the subject, the reader, the stream that it reads and a server that knows it.
 A reader's name and its subject can hold the name of a project or a session, so keep the output out of public places.
@@ -100,8 +402,10 @@ It exits 0 when every server answered, also when it found readers.
 It exits 1 when the reading is not complete, names the reason and says nothing of the readers.
 Then correct the cause and run it again:
 
-- A server did not answer.
+- A server did not answer within 30 seconds, or answered with an error or with more than 64 MiB.
+- A server was not ready: it still starts, it ends, JetStream has no leader, or the server is behind its leader.
 - The cluster has more JetStream servers than `--server` names.
+  JetStream counts a server that has gone for good until `nats server cluster peer-remove <server>` takes it out.
 - Two names lead to one server.
 - JetStream is off on a server, or its answer has no accounts, streams, consumers or configuration.
 
@@ -113,61 +417,8 @@ It exits 2 for a flag that it cannot use.
   The command always asks for them.
   A program that gives its own answers to `natscensus.FindStoredReaders` must ask for them too: `direct-consumers=true` at `/jsz`, or `direct_consumer` in the request to the system account.
 - The reading is of one moment.
-  A server that still loads its stores reports only a part of them, so run the command when each server's `/healthz` is good.
 - On a hub with an account layout, a store that moves to another account is compared only where it is now.
   A store that no account has yet is compared in every account.
-
-## `envoy-infra roles generation`
-
-### How the commands are proved
-
-`rolegeneration`'s tests run against `rolegeneration/rolegenerationtest`, a fake of the two Cloud Storage JSON API calls the package makes, a media read and a multipart upload under `ifGenerationMatch`, which applies the condition as Cloud Storage does and logs each request.
-They check the body's rules and bounds, that an advance is idempotent on its recovery id, that concurrent advances with one id make one step and with two ids two, that a stale update makes an advance read again, that `CreateAt` only creates, that an unreadable body is refused and never written over, and that a body exactly 64 KiB long is written and read back while one a byte longer is refused as a refused write and never sent.
-CI's build graph selects them as `//packages/envoy/rolegeneration:rolegeneration_test`, which runs under the race detector.
-
-The command lives in package `roles`, beside `seed`, `render`, `buckets`, `routes` and `topology`.
-Its tests, `cmd/envoy-infra/generation_test.go`, are part of `//packages/envoy/infra/cmd/envoy-infra:envoy-infra_test`, which CI's build graph selects and which runs under the race detector, against the same fake, through `STORAGE_EMULATOR_HOST`.
-The tests check that missing or malformed flags fail before any request, that `show` prints
-`object_generation` above 2^53 without rounding, and that `advance` does not store that field.
-`TestRolesGenerationCommandNeedsNoNATS` runs the built binary's create, advance and show commands
-against the local storage fake. Both `NATS_URL` and `NATS_URLS` point at a loopback listener, and the
-test requires it to receive zero connections. The credential tests check that an unusable
-credentials file causes exit 1 without printing its contents, and an invalid `--object` causes
-exit 2 before the client reads that file.
-
-### The released command
-
-`scripts/generation-release-check.sh` proves a published release of the command against Cloud Storage.
-It runs in a Kubernetes Job in namespace `builds`, after `release-envoy-infra.yaml` has published a release that contains the change, and never in CI.
-It reaches Cloud Storage with the Job's Application Default Credentials and GitHub with no token.
-Its three inputs, all required, come from the environment: `GENERATION_TEST_RELEASE`, the release's tag, `envoy-infra-v<version>`; `GENERATION_TEST_OBJECT`, a new object `gs://<bucket>/<name>` for this run; and `GENERATION_TEST_MERGE_COMMIT`, the full 40-hex commit the release must contain.
-
-Before it extracts anything, it fetches the tag's history without trees, with no token, takes the tag's commit from it, and checks that the merge commit is an ancestor of that commit.
-It downloads this machine's archive and `SHA256SUMS` with `gh release download`, and checks the archive's SHA-256 against its one line of `SHA256SUMS`.
-Then it verifies the archive's provenance with `--repo cybermonklabs/legion`, `--cert-identity` set to this repository's `release-envoy-infra.yaml` read from `main`, `--source-ref refs/heads/main` and `--deny-self-hosted-runners`, plus `--source-digest` set to the tag's commit.
-`gh attestation verify` fetches attestations only with a token, so the script fetches the archive's attestation bundles itself, with no token, from the public endpoint `https://api.github.com/repos/cybermonklabs/legion/attestations/sha256:<digest>`, and verifies the archive against them with `--bundle`.
-Each attestation of that answer holds its bundle inline or names a `bundle_url` in its place; for the latter the script downloads the bundle with no token, at most 16 MiB of raw Snappy, and decodes it with `python3`, which only that form needs.
-A failed download, bytes that do not decode, or a decoded bundle that is not one JSON object fails the check before anything is extracted; the downloaded bundle is verified like an inline one.
-It extracts the binary alone, requires `--version` to print the tag's version, and builds nothing from source.
-
-The object must not exist yet.
-gcloud, not the command, reads the object for each comparison: its generation, then the bytes of exactly that generation.
-The sequence:
-
-1. `advance --object <object> --recovery-id A --create-at 1` exits 0 and prints `1`.
-
-2. `advance --object <object> --recovery-id B` exits 0 and prints `2`.
-
-3. `show --object <object>` prints one JSON object of exactly the six keys: `generation` 2, `recovery_id` `B`, `state` `moving`, `from` and `stamp` null, and `object_generation` a decimal string.
-   The bytes gcloud then reads hold exactly the five fields, equal to `show`'s, and `object_generation` equals the generation gcloud read.
-
-4. `advance --object <object> --recovery-id B` again exits 0 and prints `2`, and a second `show` passes the same checks; gcloud reads the same generation and identical bytes (`cmp`), and `object_generation` still equals that generation.
-
-5. `advance --object <object> --create-at 1 --recovery-id C` exits 0 and prints `2`; gcloud reads the same generation and bytes, and a last `show` still reports `recovery_id` `B` and that generation.
-
-It prints an evidence block: the merge commit, the tag and its commit, the archive's SHA-256, the verified certificates, the binary's version, the object, every command with its exit status, stdout and stderr, each read's generation and bytes, and each comparison's result.
-It prints no credential and no token.
-It exits 0 when every step held, 1 with `generation-release-check: FAIL: <reason>` when one did not, and 2 on a missing or malformed input, a missing tool or a platform with no archive.
 
 ## Writer hold recovery
 
@@ -268,7 +519,7 @@ it names; a live hold's done record deleted; an ended hold's `released` entry de
 back under any hold's entries while that hold's journal stays; or an entry from another history
 put back above a live hold. Every `released` restore is then refused, and a `held` one too unless
 the log's latest entry is that hold's own and its done record is there; with
-`BROKER_NATS_HOLD_READ=true` every client but the operator is refused meanwhile. No route can tell
+`BROKER_NATS_HOLD_READ=true` every client but the operator and the `connection-cut` login is refused meanwhile. No route can tell
 such a record from a live hold's journal a writer broke, and skipping it would free every client
 mid-hold. The refusal names the rows: 409 `below_floor` naming the hold whose done record does not
 verify, is older than one the broker saw, or holds an entry whose hold row the log does not hold
@@ -321,8 +572,10 @@ takes any write a listed key signs. So a rotation goes in this order:
    the broker and to every command that verifies the hold's rows.
 2. Sign with the new key alone, and destroy the old private key: the operator's commands hold only
    the newest private key. Then, in a routine rotation, run one hold under the new key, which
-   re-signs the hold row, and within it re-sign each family's cutover row with `PutCutover` at the
-   state it holds, so the first read in step 3 lists neither and step 4 deletes neither.
+   re-signs the hold row, and within it re-sign the cutover row of the family `session` with
+   `PutCutover` at the state it holds, so the first read in step 3 lists neither and step 4 deletes
+   neither. The broker takes no other family, so a cutover row of another one stays signed by the
+   old key: step 3 lists it, and step 4 deletes it.
 3. Read which stored rows the old key signed, by its id (`<old>` below), in the login's database: the
    one that `BROKER_NATS_LOGIN_DATABASE_URL` names, or the broker's own where it is unset. In the
    other one the read lists nothing, or rows that nobody reads any more. A signature written before
@@ -369,10 +622,11 @@ takes any write a listed key signs. So a rotation goes in this order:
    ```
 
    When the read listed the hold row, deleting it leaves the auth service's view unknown, so with
-   `BROKER_NATS_HOLD_READ=true` every client but the operator is refused from that delete until the
+   `BROKER_NATS_HOLD_READ=true` every client but the operator and the `connection-cut` login is refused from that delete until the
    restore; the hold step 2 runs under the new key re-signs the row, and then the read lists no
-   hold row to delete. The read lists a cutover row only when step 2's re-signing was skipped, or
-   for a leaked key, whose cutover rows are deleted, not re-signed. A deleted family has no cutover
+   hold row to delete. The read lists the cutover row of `session` only when step 2's re-signing was
+   skipped, or for a leaked key, whose cutover rows are deleted, not re-signed. Nothing writes a
+   deleted row of another family again. Once its row is deleted, `session` has no cutover
    row until a hold's conversion or rollback writes one again (`Cutovers()`, which reads every
    family's row, fails on one left signed by a key no longer listed), and the streams census, which
    runs only once every family it declares has a `done` cutover row (INFRA-4015's plan), exits

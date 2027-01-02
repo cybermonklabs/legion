@@ -4,13 +4,16 @@
  *  when the next command ends */
 import {
   type AgentStreamFrame,
+  type AgentStreamMessage,
   type AgentStreamPart,
+  type AgentStreamToolStatus,
   DELIVERY_CAPABILITIES,
 } from "@legion/contracts";
 
 import { type FakeSession, setLiveSessions } from "./agents";
 import { publishAgentStreamFrame } from "./api";
 import { frontLiveView } from "./live-views";
+import { expectClearPresses } from "./press-areas";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
@@ -36,12 +39,17 @@ function ended(at: number, id: string, seq: number, failed = false): AgentStream
   };
 }
 
-function call(at: number, id: (typeof COMMANDS)[number], index: number): AgentStreamPart {
+function call(
+  at: number,
+  id: (typeof COMMANDS)[number],
+  index: number,
+  status: AgentStreamToolStatus = "in_progress"
+): AgentStreamPart {
   return {
     argsText: JSON.stringify({ command: `make ${id}` }),
     kind: "execute",
     startedAt: at - 49_000 + index * 1_000,
-    status: "in_progress",
+    status,
     title: `Run ${id}`,
     toolCallId: id,
     toolName: "bash",
@@ -211,6 +219,179 @@ test("a command a person opened from the keyboard keeps the focus when the next 
     await expect(run.getByTestId("agent-tool-run-header")).toHaveAttribute("aria-expanded", "true");
     await expect(lint(run)).toHaveAttribute("aria-expanded", "true");
     await expect(lint(run)).toBeFocused();
+    expect(errors, "uncaught errors on the page").toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
+function framesWithEachFold(at: number): AgentStreamFrame[] {
+  const event = (
+    seq: number,
+    id: string,
+    words: readonly string[],
+    more: Partial<AgentStreamMessage>
+  ): AgentStreamFrame => ({
+    kind: "message",
+    message: {
+      at: at - 40_000 + seq * 1_000,
+      id,
+      parts: words.map((text) => ({ text, type: "text" })),
+      role: "user",
+      streaming: false,
+      ...more,
+    },
+    seq,
+    v: 1,
+  });
+  return [
+    ...frames(at),
+    reply(at - 32_000, "a4", 8, [
+      { text: "The package needs one more file.", type: "reasoning" },
+      { text: "I add the file.", type: "text" },
+    ]),
+    event(9, "e:omp:first", ["Oh My Pi hook context:", "The hook ran.\nIts second line."], {
+      eventKind: "notice",
+    }),
+    event(10, "e:omp:second", ["Oh My Pi hook context:", "It ran again.\nIts second line."], {
+      eventKind: "notice",
+    }),
+    event(11, "e:omp:cut", ["Oh My Pi compaction:", "What came before.\nThe next step."], {
+      eventKind: "compaction",
+    }),
+    event(
+      12,
+      "e:omp:long",
+      ["Oh My Pi hook:", COMMANDS.flatMap((id) => [id, "done"]).join("\n")],
+      {}
+    ),
+    event(13, "e:omp:job", ["Oh My Pi job result:", "The nightly build passed."], {
+      backgroundJobs: [{ durationMs: 8_712, jobId: "bg_1", status: "completed", toolName: "bash" }],
+    }),
+  ];
+}
+
+// SLOW(>=2s): a sign-in on a touch screen, and a live view with eight folds read at two widths.
+test("by touch, each fold in a session, of tool calls, a reasoning, notices, a compaction, a long event and a job's result, takes a 44 px press that covers no words and meets no other control, open and folded", async ({
+  browser,
+}) => {
+  const session: FakeSession = {
+    capabilities: [...DELIVERY_CAPABILITIES],
+    dir: "/workspaces/importer",
+    last_seen: Date.now() - 5_000,
+    machine_id: "importer-host",
+    roles: [],
+    session_id: crypto.randomUUID(),
+    title: "Importer",
+  };
+  await setLiveSessions([session]);
+  await publishAgentStreamFrame(
+    session.session_id,
+    { frames: framesWithEachFold(Date.now()), session_id: session.session_id, v: 1 },
+    "replay"
+  );
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  try {
+    const page = await context.newPage();
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ height: 2400, width });
+      await page.goto(`/agents/${session.session_id}/live`);
+      const view = frontLiveView(page);
+      const folds = view.locator(
+        ["tool-run-header", "tool-header", "reasoning-toggle", "event-toggle"]
+          .map((name) => `[data-testid="agent-${name}"]`)
+          .join(", ")
+      );
+      await expect(folds).toHaveCount(8);
+      const reasoning = view.getByTestId("agent-reasoning-toggle");
+      await expect(reasoning).toHaveAttribute("aria-expanded", "true");
+      await reasoning.tap();
+      for (const open of [false, true]) {
+        for (const fold of (await folds.all()).reverse()) {
+          if (open) await fold.tap();
+          await expect(fold).toHaveAttribute("aria-expanded", `${open}`);
+        }
+        await expectClearPresses(folds, `at ${width} px, open: ${open}`);
+        const besideFold = await folds.evaluateAll((all) =>
+          all
+            .filter((fold) => fold.hasAttribute("data-design-dense"))
+            .map((fold) => (fold.parentElement?.clientWidth ?? 0) - fold.clientWidth)
+        );
+        const lines = open ? 9 : 6;
+        expect(besideFold, "px of each line beside its fold").toEqual(Array(lines).fill(0));
+      }
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+test("a command whose turn ended with no result reads incomplete, a notice between two commands of one reply ends neither, and the plugin's own end reaches the row live", async ({
+  browser,
+}) => {
+  const session: FakeSession = {
+    capabilities: [...DELIVERY_CAPABILITIES],
+    dir: "/workspaces/importer",
+    last_seen: Date.now() - 5_000,
+    machine_id: "importer-host",
+    roles: [],
+    session_id: crypto.randomUUID(),
+    title: "Importer",
+  };
+  await setLiveSessions([session]);
+  const now = Date.now();
+  const said = (at: number, id: string, seq: number, text: string): AgentStreamFrame => ({
+    kind: "message",
+    message: { at, id, parts: [{ text, type: "text" }], role: "user", streaming: false },
+    seq,
+    v: 1,
+  });
+  await publishAgentStreamFrame(
+    session.session_id,
+    {
+      frames: [
+        said(now - 60_000, "u1", 1, "Check the importer before the release."),
+        reply(now - 50_000, "a1", 2, [call(now, "lint", 0)]),
+        said(now - 40_000, "u2", 3, "Skip lint and build it."),
+        reply(now - 30_000, "a2", 4, [call(now, "build", 1)]),
+        {
+          kind: "message",
+          message: {
+            at: now - 29_000,
+            eventKind: "notice",
+            id: "e:notice-build",
+            parts: [{ text: "Hook output:", type: "text" }],
+            role: "user",
+            streaming: false,
+          },
+          seq: 5,
+          v: 1,
+        },
+        reply(now - 28_000, "a3", 6, [call(now, "test", 2)]),
+      ],
+      session_id: session.session_id,
+      v: 1,
+    },
+    "replay"
+  );
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
+  try {
+    await page.goto(`/agents/${session.session_id}/live`);
+    const view = frontLiveView(page);
+    const row = (id: string) =>
+      view.locator(`[data-message-id="${id}"]`).getByTestId("agent-tool-call");
+    await expect(row("a1")).toHaveAttribute("data-status", "incomplete");
+    await expect(row("a2")).toHaveAttribute("data-status", "in_progress");
+    await expect(row("a3")).toHaveAttribute("data-status", "in_progress");
+
+    await publishAgentStreamFrame(session.session_id, {
+      ...reply(now - 28_000, "a3", 7, [call(now, "test", 2, "incomplete")]),
+    });
+    await expect(row("a3")).toHaveAttribute("data-status", "incomplete");
+    await expect(row("a2")).toHaveAttribute("data-status", "in_progress");
     expect(errors, "uncaught errors on the page").toEqual([]);
   } finally {
     await context.close();

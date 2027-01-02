@@ -81,8 +81,7 @@ function pluginFailures(entries: readonly unknown[]): string[] {
     typeof data === "object" &&
     data !== null &&
     "cause" in data &&
-    typeof data.cause === "string" &&
-    data.cause.startsWith("extension") &&
+    data.cause === "reported by an extension" &&
     "route" in data &&
     typeof data.route === "string"
       ? [data.route]

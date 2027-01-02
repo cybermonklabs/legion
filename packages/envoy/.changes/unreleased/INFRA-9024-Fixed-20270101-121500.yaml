@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A session of package `nativeclient` whose record of gaps is full makes room by itself. The receipt for the gaps that
+  the host has stored goes out alone, also before the first ordinary page and while the session's list is refused.
+  Until now its mail stood still for good.
+time: 2027-01-01T12:15:00Z
+custom:
+  Issue: INFRA-9024

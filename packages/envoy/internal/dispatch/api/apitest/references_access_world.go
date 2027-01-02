@@ -20,15 +20,17 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// Client sends one request to a Dispatch server and answers its status and body: as login, where
+// Client sends one request to a Dispatch server and answers its status, whether the answer carries
+// an ETag, and its body: as login, where
 // login is not empty, with each field of header beside the request's own. A body of []byte is
 // sent as it is, under the Content-Type header names; any other body that is not nil is sent as
 // JSON.
 type Client interface {
-	Do(t testing.TB, method, path string, body any, login string, header http.Header) (status int, response []byte)
+	Do(t testing.TB, method, path string, body any, login string, header http.Header) (status int, tagged bool, response []byte)
 }
 
 // ReferencesAccessDatabase is the database a server of a references access world serves, which
@@ -42,11 +44,15 @@ type ReferencesAccessDatabase interface {
 // The readers of a references access world, as c-access names them: the first may read the
 // private project, is the author of the reserved lens and constraint and is a party of the
 // conversations; the second is a full member who may read the public project alone; the third is
-// a restricted member the public project's list names.
+// a restricted member the public project's list names. The agent is of a fourth person, who may read
+// the private project too and reserved nothing; its token names the public project alone, so it
+// reads what the second reader does.
 const (
 	ReferencesAccessFirstReader  = "alice"
 	ReferencesAccessSecondReader = "bob"
 	ReferencesAccessThirdReader  = "carol@example.com"
+	ReferencesAccessAgentPerson  = "dave"
+	ReferencesAccessAgentReader  = "dave's agent for PUB"
 )
 
 // ReferencesAccessRead is one read a references access world sends: its name, which says the read,
@@ -54,7 +60,8 @@ const (
 // of the other database sends; the request; whether it is the backlinks read of an issue; whether
 // the second reader may read the node it reads; and, of a read the first reader sends, the status
 // it answers on the full seed, where she may read every row, so that a read that addresses no node
-// fails at once rather than answering every reader alike. Of names the node or the issue it reads,
+// fails at once rather than answering every reader alike, and whether that answer carries an ETag, so
+// that a client that loses the header fails too. Of names the node or the issue it reads,
 // each of which needs a read of the first reader. A read by Windows is every window of one row of
 // its list, which Send answers as one body.
 type ReferencesAccessRead struct {
@@ -68,13 +75,15 @@ type ReferencesAccessRead struct {
 	Readable          bool
 	Windows           bool
 	FirstReaderStatus int
+	FirstReaderTagged bool
 }
 
-// Send sends the read and answers its status and body. The list a read by windows pages is in the
+// Send sends the read and answers its status, whether the answer carries an ETag, and its body. The list a read by windows pages is in the
 // order of ids a server assigned, so the row at one offset differs between two databases that hold
 // the same rows. Its body is therefore every window's rows together, beside each window's number of
-// rows and total, from the first offset to the one past the last row.
-func (r ReferencesAccessRead) Send(t testing.TB, client Client) (status int, body []byte) {
+// rows, its total and whether it carries an ETag, from the first offset to the one past the last
+// row, and tagged is false.
+func (r ReferencesAccessRead) Send(t testing.TB, client Client) (status int, tagged bool, body []byte) {
 	t.Helper()
 	if !r.Windows {
 		return client.Do(t, r.Method, r.Path, nil, r.Login, r.Header)
@@ -83,12 +92,14 @@ func (r ReferencesAccessRead) Send(t testing.TB, client Client) (status int, bod
 		Items  []json.RawMessage `json:"items"`
 		Rows   []int             `json:"rows"`
 		Totals []int             `json:"totals"`
+		Tagged []bool            `json:"tagged"`
 	}
 	for offset, total := 0, 0; offset <= total; offset++ {
-		status, body := client.Do(t, r.Method, r.Path+"&limit=1&offset="+strconv.Itoa(offset), nil, r.Login, r.Header)
+		status, tagged, body := client.Do(t, r.Method, r.Path+"&limit=1&offset="+strconv.Itoa(offset), nil, r.Login, r.Header)
 		if status != http.StatusOK {
-			return status, body
+			return status, tagged, body
 		}
+		windows.Tagged = append(windows.Tagged, tagged)
 		var window struct {
 			Items  []json.RawMessage `json:"items"`
 			Limit  int               `json:"limit"`
@@ -111,7 +122,7 @@ func (r ReferencesAccessRead) Send(t testing.TB, client Client) (status int, bod
 	if err != nil {
 		t.Fatalf("%s: join the windows: %v", r.Name, err)
 	}
-	return http.StatusOK, body
+	return http.StatusOK, false, body
 }
 
 // ReferencesAccessWorld is what one seed of c-access wrote into one database: the address each
@@ -152,15 +163,16 @@ type referencesAccessStored struct {
 }
 
 const (
-	referencesAccessSeed       = "c-access"
-	referencesAuthorHalfSeed   = "c-access, no private project"
-	referencesAccessPrivate    = "PRIV"
-	referencesAccessPublic     = "PUB"
-	referencesAccessSession    = "refs-access-session"
-	referencesAccessCommit     = "1111111111111111111111111111111111111111"
-	referencesAccessFootnoted  = 16
-	referencesAccessCheck      = `run="go test ./..." negative_control="Break the read and watch it fail."`
-	referencesAccessTreeHeader = "Dispatch-Trees"
+	referencesAccessSeed          = "c-access"
+	referencesAuthorHalfSeed      = "c-access, no private project"
+	referencesAccessPrivate       = "PRIV"
+	ReferencesAccessPublicProject = "PUB"
+	referencesAccessSession       = "refs-access-session"
+	referencesAccessCommit        = "1111111111111111111111111111111111111111"
+	referencesAccessFootnoted     = 16
+	referencesAccessCheck         = `run="go test ./..." negative_control="Break the read and watch it fail."`
+	referencesAccessCheckOfX      = "xcheck"
+	referencesAccessTreeHeader    = "Dispatch-Trees"
 
 	referencesAccessRequirement      = "xneed"
 	referencesAccessRequirementBlock = ":::requirement{#" + referencesAccessRequirement + "}\nThe issue read answers.\n:::\n"
@@ -249,13 +261,14 @@ type referencesAccessSeeder struct {
 
 func (s *referencesAccessSeeder) seedAccess() {
 	s.t.Helper()
-	s.project("project PUB", referencesAccessPublic)
+	s.project("project PUB", ReferencesAccessPublicProject)
 	s.project("project P", referencesAccessPrivate)
 	s.write("P made private", false, func() {
 		s.exec("make P private", `update projects set owner = $1, visibility = 'private' where key = $2`, ReferencesAccessFirstReader, referencesAccessPrivate)
-		s.exec("name the first reader on P's list", `
+		s.exec("name the first reader and the agent's person on P's list", `
 			insert into project_access (project_key, principal_kind, principal, added_by)
-			values ($1, 'person', $2, jsonb_build_object('kind', 'user', 'id', $2::text))`, referencesAccessPrivate, ReferencesAccessFirstReader)
+			select $1, 'person', listed.login, jsonb_build_object('kind', 'user', 'id', $2::text) from unnest($3::text[]) listed(login)`,
+			referencesAccessPrivate, ReferencesAccessFirstReader, []string{ReferencesAccessFirstReader, ReferencesAccessAgentPerson})
 	})
 	s.readers(true)
 	s.write("session of P", true, func() {
@@ -272,19 +285,19 @@ func (s *referencesAccessSeeder) seedAccess() {
 	s.issue("P4", true, referencesAccessPrivate, "The issue of P whose items mention X", "", "")
 	s.issue("P5", true, referencesAccessPrivate, "The parent of the issue whose pre-mortem is converted", "", "")
 	s.issue("P6", true, referencesAccessPrivate, "The issue of P its lens stands under", "", "")
-	s.issue("R", false, referencesAccessPublic, "The issue of PUB whose pre-mortem is converted", "P5", "")
-	s.issue("S", false, referencesAccessPublic, "The issue whose document links to a block of P", "", "")
-	s.issue("F", false, referencesAccessPublic, "The issue of the footnoted documents", "", "")
+	s.issue("R", false, ReferencesAccessPublicProject, "The issue of PUB whose pre-mortem is converted", "P5", "")
+	s.issue("S", false, ReferencesAccessPublicProject, "The issue whose document links to a block of P", "", "")
+	s.issue("F", false, ReferencesAccessPublicProject, "The issue of the footnoted documents", "", "")
 	s.comment("first reader's comment", "R", false, "The first reader writes on PUB before she writes anywhere else.")
 
 	s.document("member of P", true, "P4", "member.md", "# Member\n\nA document of P that X's spec links to.\n")
 	s.document("retired document", false, "R", "pre-mortem.md", referencesAccessPremortem)
 	s.document("verification of P1", true, "P1", "verification.md", ":::check{#pcheck "+referencesAccessCheck+"}\nThe parent of X answers.\n:::\n")
-	s.issue("X", false, referencesAccessPublic, "The issue read", "P1",
+	s.issue("X", false, ReferencesAccessPublicProject, "The issue read", "P1",
 		"# X\n\nIt names "+s.address("P3")+", "+s.address("member of P")+" and "+s.address("retired document")+".\n\n"+
 			referencesAccessRequirementBlock)
-	s.document("verification of X", false, "X", "verification.md", ":::check{#xcheck "+referencesAccessCheck+"}\nThe issue read answers.\n:::\n")
-	s.issue("Y", false, referencesAccessPublic, "The issue of PUB that mentions X", "P2", "# Y\n\nIt mentions "+s.address("X")+".\n")
+	s.document("verification of X", false, "X", "verification.md", ":::check{#"+referencesAccessCheckOfX+" "+referencesAccessCheck+"}\nThe issue read answers.\n:::\n")
+	s.issue("Y", false, ReferencesAccessPublicProject, "The issue of PUB that mentions X", "P2", "# Y\n\nIt mentions "+s.address("X")+".\n")
 	s.issue("child of X", true, referencesAccessPrivate, "The issue of P whose parent is X", "X", "")
 	s.issue("P mentions X", true, referencesAccessPrivate, "The issue of P that mentions X", "", "# Mention\n\nIt mentions "+s.address("X")+".\n")
 	s.document("notes of P", true, "P4", "notes.md", "# Notes\n\nThese cite "+s.address("X")+".\n")
@@ -306,8 +319,8 @@ func (s *referencesAccessSeeder) seedAccess() {
 			values ($1, 'vault', 'The vault', $2, null, 1, 1)`, referencesAccessPrivate, "The vault serves "+s.address("X")+".")
 		s.hold("component of P", "dispatch://"+referencesAccessPrivate+"/component/vault")
 	})
-	s.constraint("constraint of P", "P4", map[string]any{"standard": "The vault standard", "reference": "The standard " + s.address("X") + " keeps"})
-	s.result("result on the child of X", "child of X", "xcheck")
+	s.constraint("constraint of P", "P4", true, map[string]any{"standard": "The vault standard", "reference": "The standard " + s.address("X") + " keeps"})
+	s.result("result on the child of X", "child of X", referencesAccessCheckOfX)
 	s.result("result on X", "X", "pcheck")
 	s.write("direct message", true, func() {
 		created := s.send("send the direct message", http.MethodPost, "/api/v1/agents/"+referencesAccessSession+"/messages", map[string]any{
@@ -333,6 +346,7 @@ func (s *referencesAccessSeeder) seedAccess() {
 
 	s.document("pointers", false, "S", "pointers.md", "# Pointers\n\nIt cites "+s.blockAddress("notes of P")+".\n")
 	s.blockAddress("pointers")
+	s.document("crossing", false, "S", "crossing.md", "# Crossing\n\nIt cites "+s.world.readAddress("requirement of X")+".\n")
 
 	s.reservedItems()
 	s.lensOnHiddenResult()
@@ -356,6 +370,7 @@ func (s *referencesAccessSeeder) seedAccess() {
 		}, http.StatusCreated)
 		s.holdStored("risk of P", graphstore.KindRisk, stringField(s.t, created, "id"))
 	})
+	s.placelessProjects()
 
 	for number := 1; number <= referencesAccessFootnoted; number++ {
 		name := "footnoted " + strconv.Itoa(number)
@@ -372,6 +387,50 @@ func (s *referencesAccessSeeder) seedAccess() {
 	s.linkingComment("comment that links the reserved items", "reserved constraint", "reserved lens")
 }
 
+func (s *referencesAccessSeeder) placelessProjects() {
+	s.t.Helper()
+	const placed, risk, free = "constraint of P with no project", "risk of P with no project", "constraint that stands on nothing"
+	unproject := func(label, kind string) {
+		s.exec("take the project from the "+label, `update graph_nodes set project_key = null where kind = $1 and id = $2`, kind, s.id(label))
+	}
+	points := func(label, kind, tuple, toKind, toID string, asserted bool) {
+		s.exec("write what the "+label+" points at", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			select from_kind, from_id, $3, $4, $5, at, who, source_event, $6
+			from graph_tuples where from_kind = $1 and from_id = $2 and kind = '`+graphstore.TuplePartOf+`' order by seq limit 1`,
+			kind, s.id(label), tuple, toKind, toID, asserted)
+	}
+	x := s.world.keys["X"]
+	s.constraint(placed, "P4", true, map[string]any{"standard": "The unplaced standard of P", "reference": "Its notes"})
+	s.write(placed+", without it", true, func() {
+		unproject(placed, graphstore.KindConstraint)
+		points(placed, graphstore.KindConstraint, graphstore.TuplePartOf, graphstore.KindIssue, x, true)
+	})
+	s.write(risk, true, func() {
+		created := s.send("write the "+risk, http.MethodPost, "/api/v1/issues/"+s.world.keys["P6"]+"/risks", map[string]any{
+			"lens": s.address("lens of P"), "heading": "The vault floods", "early_warning": "The vault drips", "prevention": "Drain the vault",
+		}, http.StatusCreated)
+		s.holdStored(risk, graphstore.KindRisk, stringField(s.t, created, "id"))
+		unproject(risk, graphstore.KindRisk)
+		points(risk, graphstore.KindRisk, graphstore.TuplePreventedBy, refs.BlockNodeKind, s.checkOfX(), true)
+	})
+	s.constraint(free, "X", false, map[string]any{"standard": "The unplaced standard", "reference": "Its notes"})
+	s.write(free+", without its place", false, func() {
+		unproject(free, graphstore.KindConstraint)
+		points(free, graphstore.KindConstraint, graphstore.TuplePartOf, graphstore.KindIssue, x, false)
+	})
+}
+
+func (s *referencesAccessSeeder) checkOfX() string {
+	s.t.Helper()
+	var node string
+	if err := s.database.QueryRow(s.t.Context(), `select node_id from document_blocks where artifact_id = $1::uuid and block_id = $2`,
+		s.world.documents["verification of X"], referencesAccessCheckOfX).Scan(&node); err != nil {
+		s.t.Fatalf("read the node of X's check: %v", err)
+	}
+	return node
+}
+
 func (s *referencesAccessSeeder) linkingComment(label string, linked ...string) {
 	s.t.Helper()
 	addresses := make([]string, len(linked))
@@ -383,9 +442,9 @@ func (s *referencesAccessSeeder) linkingComment(label string, linked ...string) 
 
 func (s *referencesAccessSeeder) seedAuthorHalf() {
 	s.t.Helper()
-	s.project("project PUB", referencesAccessPublic)
+	s.project("project PUB", ReferencesAccessPublicProject)
 	s.readers(false)
-	s.issue("X", false, referencesAccessPublic, "The issue read", "", "# X\n\n"+referencesAccessRequirementBlock)
+	s.issue("X", false, ReferencesAccessPublicProject, "The issue read", "", "# X\n\n"+referencesAccessRequirementBlock)
 	s.comment("first reader's comment", "X", false, "The first reader writes before she reserves anything.")
 	s.reservedItems()
 	s.linkingComment("comment that links the reserved items", "reserved constraint", "reserved lens")
@@ -393,7 +452,7 @@ func (s *referencesAccessSeeder) seedAuthorHalf() {
 
 func (s *referencesAccessSeeder) reservedItems() {
 	s.t.Helper()
-	s.constraint("reserved constraint", "X", map[string]any{
+	s.constraint("reserved constraint", "X", true, map[string]any{
 		"standard": "The first reader's own rule", "reference": "Her notes", "visibility": graphstore.VisibilityAuthor,
 	})
 	s.write("requirement of X points at the reserved constraint", true, func() {
@@ -464,7 +523,7 @@ func (s *referencesAccessSeeder) finish() {
 	}
 	world.scalars = scalarsFromInventory(s.inventoryScalars())
 	if world.full == world && world.seed == referencesAccessSeed {
-		status, body := s.client.Do(s.t, http.MethodGet, "/api/v2/references?limit=1&to="+url.QueryEscape(world.addresses["X"]), nil, ReferencesAccessFirstReader, nil)
+		status, _, body := s.client.Do(s.t, http.MethodGet, "/api/v2/references?limit=1&to="+url.QueryEscape(world.addresses["X"]), nil, ReferencesAccessFirstReader, nil)
 		var page struct {
 			Total int `json:"total"`
 		}
@@ -500,9 +559,9 @@ func (s *referencesAccessSeeder) at() time.Time {
 func (s *referencesAccessSeeder) readers(third bool) {
 	s.t.Helper()
 	s.write("readers", false, func() {
-		s.exec("record the first and second readers", `
-			insert into people (email, member_kind) values ($1, 'full'), ($2, 'full') on conflict (email) do nothing`,
-			ReferencesAccessFirstReader, ReferencesAccessSecondReader)
+		s.exec("record the full members", `
+			insert into people (email, member_kind) values ($1, 'full'), ($2, 'full'), ($3, 'full') on conflict (email) do nothing`,
+			ReferencesAccessFirstReader, ReferencesAccessSecondReader, ReferencesAccessAgentPerson)
 		if !third {
 			return
 		}
@@ -512,7 +571,7 @@ func (s *referencesAccessSeeder) readers(third bool) {
 		s.exec("name the third reader on PUB's list", `
 			insert into project_access (project_key, principal_kind, principal, added_by)
 			values ($1, 'person', $2, jsonb_build_object('kind', 'user', 'id', $3::text))`,
-			referencesAccessPublic, ReferencesAccessThirdReader, ReferencesAccessFirstReader)
+			ReferencesAccessPublicProject, ReferencesAccessThirdReader, ReferencesAccessFirstReader)
 	})
 }
 
@@ -546,7 +605,7 @@ func (s *referencesAccessSeeder) send(what, method, path string, body any, want 
 
 func (s *referencesAccessSeeder) sendWith(what, method, path string, body any, header http.Header, want int) map[string]any {
 	s.t.Helper()
-	status, response := s.client.Do(s.t, method, path, body, ReferencesAccessFirstReader, header)
+	status, _, response := s.client.Do(s.t, method, path, body, ReferencesAccessFirstReader, header)
 	if status != want {
 		s.t.Fatalf("%s: %s %s answered %d %s, want %d", what, method, path, status, response, want)
 	}
@@ -617,7 +676,7 @@ func (s *referencesAccessSeeder) issue(label string, hidden bool, project, title
 		if text != "" {
 			body["spec"] = text
 		}
-		created := s.send("create "+label, http.MethodPost, "/api/v1/issues", body, http.StatusCreated)
+		created := s.send("create "+label, http.MethodPost, "/api/v2/issues", body, http.StatusCreated)
 		key := stringField(s.t, created, "key")
 		s.world.keys[label] = key
 		s.value(key, label)
@@ -711,9 +770,9 @@ func (s *referencesAccessSeeder) ask(label string, hidden bool, issue, question,
 	})
 }
 
-func (s *referencesAccessSeeder) constraint(label, issue string, input map[string]any) {
+func (s *referencesAccessSeeder) constraint(label, issue string, hidden bool, input map[string]any) {
 	s.t.Helper()
-	s.write(label, true, func() {
+	s.write(label, hidden, func() {
 		created := s.send("write "+label, http.MethodPost, "/api/v1/issues/"+s.world.keys[issue]+"/constraints", input, http.StatusCreated)
 		s.holdStored(label, graphstore.KindConstraint, stringField(s.t, created, "id"))
 	})
@@ -725,7 +784,7 @@ func (s *referencesAccessSeeder) lens(label string, hidden bool, issue string, i
 		key := s.world.keys[issue]
 		body := map[string]any{"on": "dispatch://" + key, "kind": graphstore.LensKindPreMortem}
 		maps.Copy(body, input)
-		invoked := s.send("invoke "+label, http.MethodPost, "/api/v1/issues/"+key+"/lenses", body, http.StatusCreated)
+		invoked := s.send("invoke "+label, http.MethodPost, "/api/v2/issues/"+key+"/lenses", body, http.StatusCreated)
 		s.holdStored(label, graphstore.KindLens, stringField(s.t, invoked, "id"))
 		findings, _ := invoked["findings"].([]any)
 		if wrote, _ := body["findings"].([]string); len(findings) != len(wrote) || len(findings) > 1 {
@@ -759,17 +818,18 @@ func (s *referencesAccessSeeder) readStored(kind, id string) referencesAccessSto
 	held := referencesAccessStored{node: node}
 	for rows.Next() {
 		tuple := graphstore.Tuple{FromKind: kind, FromID: id}
+		var name string
 		var who []byte
-		if err := rows.Scan(&tuple.Kind, &tuple.ToKind, &tuple.ToID, &who, &tuple.Asserted); err != nil {
+		if err := rows.Scan(&name, &tuple.ToKind, &tuple.ToID, &who, &tuple.Asserted); err != nil {
 			s.t.Fatalf("read a fact of the %s %s: %v", kind, id, err)
 		}
 		if err := json.Unmarshal(who, &tuple.Who); err != nil {
 			s.t.Fatalf("decode the writer of a fact of the %s %s: %v", kind, id, err)
 		}
-		if graphstore.IsBaseAttribute(tuple.Kind) {
+		if graphstore.IsBaseAttribute(name) {
 			continue
 		}
-		held.tuples = append(held.tuples, tuple)
+		held.tuples = append(held.tuples, graphseedtest.Named(name, tuple))
 	}
 	if err := rows.Err(); err != nil {
 		s.t.Fatalf("read the facts of the %s %s: %v", kind, id, err)
@@ -861,6 +921,9 @@ func (w *ReferencesAccessWorld) address(label string) string {
 // read, as an answer Normalize normalized names it.
 func (w *ReferencesAccessWorld) Citing(issue string) []string { return w.citing[issue] }
 
+// Key is the key the seed gave the issue it names issue.
+func (w *ReferencesAccessWorld) Key(issue string) string { return w.keys[issue] }
+
 type referencesAccessNode struct {
 	label    string
 	readable bool
@@ -868,15 +931,15 @@ type referencesAccessNode struct {
 
 // Reads are the reads c-access sends a database of this world's seed, each addressed to the node
 // its label names as this database holds it, or, for a node only the full seed holds, at the
-// address the full seed's database holds it at, which names no row here. The second reader sends
-// every form of each. The first sends one form for each node and issue, which shows that the seed
-// holds it and that a comparison can fail. The third, whose whole read the route refuses before it
-// looks for a node, sends every backlinks read, the whole reads of one readable and one hidden
-// node, and one page.
+// address the full seed's database holds it at, which names no row here. The second reader and the
+// agent send every form of each. The first sends one form for each node and issue, which shows that
+// the seed holds it and that a comparison can fail. The third, whose whole read the route refuses before it
+// looks for a node, sends every backlinks read, each question map, each block-links read, the whole
+// reads of one readable and one hidden node, and one page.
 func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 	var reads []ReferencesAccessRead
 	trees := []http.Header{nil, {referencesAccessTreeHeader: {"1"}}}
-	readers := []string{ReferencesAccessFirstReader, ReferencesAccessSecondReader, ReferencesAccessThirdReader}
+	readers := []string{ReferencesAccessFirstReader, ReferencesAccessSecondReader, ReferencesAccessAgentReader, ReferencesAccessThirdReader}
 	nodes := []referencesAccessNode{{"X", true}, {"Y", true}, {"R", true}, {"retired document", true}, {"requirement of X", true}, {"X's spec", true},
 		{"followed ask", true}, {"pointers block", true}, {"comment that links the hidden nodes", true}, {"comment that links the hidden nodes block", true},
 		{"comment that links the reserved items", true}, {"comment that links the reserved items block", true}, {"triggered lens", true}, {"lens on the result", true}, {"lens on the result's finding", true},
@@ -885,7 +948,9 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 		{"message of P", false}, {"second message of P", false}, {"second message of P block", false}, {"component of P", false},
 		{"constraint of P", false}, {"result on the child of X", false}, {"result on X", false}, {"direct message", false},
 		{"conversation file", false}, {"reserved constraint", false}, {"reserved lens", false}, {"reserved lens's finding", false},
-		{"lens of P", false}, {"lens of P's finding", false}, {"risk of P", false}}
+		{"lens of P", false}, {"lens of P's finding", false}, {"risk of P", false},
+		{"notes of P", false}, {"notes of P block", false}, {"constraint that stands on nothing", true}, {"check of X", true},
+		{"constraint of P with no project", false}, {"risk of P with no project", false}}
 	backlinks := []string{"X", "Y", "R"}
 	if w.seed == referencesAuthorHalfSeed {
 		nodes = []referencesAccessNode{{"X", true}, {"requirement of X", true}, {"triggered lens", true}, {"comment that links the reserved items", true},
@@ -893,37 +958,70 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 		backlinks = []string{"X"}
 		readers = readers[:2]
 	}
-	for _, node := range nodes {
-		address := w.readAddress(node.label)
-		for _, version := range []string{"v1", "v2"} {
-			for _, direction := range []string{"to", "from"} {
-				for _, header := range trees {
-					for _, reader := range readers {
-						switch reader {
-						case ReferencesAccessFirstReader:
-							if version != "v1" || direction != "to" || header != nil {
-								continue
-							}
-						case ReferencesAccessThirdReader:
-							if node.label != "X" && node.label != "P3" {
-								continue
-							}
-						}
-						reads = append(reads, ReferencesAccessRead{
-							Name: fmt.Sprintf("GET /api/%s/references %s=%s as %s%s%s",
-								version, direction, node.label, reader, treesName(header), w.pairName()),
-							Of: "node " + node.label, Method: http.MethodGet, Path: "/api/" + version + "/references?" + direction + "=" + url.QueryEscape(address),
-							Login: reader, Header: header, Readable: node.readable, FirstReaderStatus: firstReaderStatus(node.label),
-						})
+	send := func(versions []string, read ReferencesAccessRead, first, third bool) {
+		name, path := read.Name, read.Path
+		for _, version := range versions {
+			for _, header := range trees {
+				for _, reader := range readers {
+					if reader == ReferencesAccessFirstReader && (!first || version != versions[0] || header != nil) || reader == ReferencesAccessThirdReader && !third {
+						continue
 					}
+					read.Name = fmt.Sprintf("GET /api/%s/%s as %s%s%s", version, name, reader, treesName(header), w.pairName())
+					read.Method, read.Path, read.Login, read.Header = http.MethodGet, "/api/"+version+"/"+path, reader, header
+					reads = append(reads, read)
 				}
 			}
 		}
 	}
+	both := []string{"v1", "v2"}
+	for _, node := range nodes {
+		address, third := url.QueryEscape(w.readAddress(node.label)), node.label == "X" || node.label == "P3"
+		for _, direction := range []string{"to", "from"} {
+			send(both, ReferencesAccessRead{
+				Name: "references " + direction + "=" + node.label, Of: "node " + node.label, Path: "references?" + direction + "=" + address,
+				Readable: node.readable, FirstReaderStatus: firstReaderStatus(node.label),
+			}, direction == "to", third)
+		}
+		send(both, ReferencesAccessRead{
+			Name: "reference-targets ref=" + node.label, Of: "target " + node.label, Path: "reference-targets?ref=" + address,
+			Readable: node.readable, FirstReaderStatus: http.StatusOK, FirstReaderTagged: true,
+		}, true, third)
+	}
 	if w.seed == referencesAccessSeed {
+		for _, surface := range []string{"header", "details"} {
+			query := ReferenceRowsQuery(w.address("X"), surface).Encode()
+			for _, read := range []struct{ route, page string }{{"reference-rows", "&limit=200"}, {"reference-row-count", ""}} {
+				of := read.route + " of X on the " + surface
+				send([]string{"v2"}, ReferencesAccessRead{
+					Name: of, Of: of, Path: read.route + "?" + query + read.page, Readable: true, FirstReaderStatus: http.StatusOK, FirstReaderTagged: true,
+				}, true, false)
+			}
+		}
+		for _, source := range []struct {
+			kind, label string
+			readable    bool
+		}{{"artifact", "X's spec", true}, {"comment", "comment that links the hidden nodes", true}, {"ask", "followed ask", true}, {"message", "message on X", true},
+			{"artifact", "notes of P", false}, {"comment", "comment of P", false}, {"ask", "ask of P", false}, {"message", "message of P", false},
+			{"artifact", "conversation file", false}} {
+			send([]string{"v1"}, ReferencesAccessRead{
+				Name: "references/questions of " + source.label, Of: "questions of " + source.label,
+				Path:     "references/questions?kind=" + source.kind + "&id=" + w.sourceID(source.label),
+				Readable: source.readable, FirstReaderStatus: http.StatusOK, FirstReaderTagged: source.label != "conversation file",
+			}, true, true)
+		}
+		for _, pair := range []struct {
+			from, to string
+			readable bool
+		}{{"crossing", "X's spec", true}, {"pointers", "notes of P", false}, {"notes of P", "pointers", false}} {
+			send(both, ReferencesAccessRead{
+				Name: "block-links from=" + pair.from + " to=" + pair.to, Of: "links of " + pair.from + " to " + pair.to,
+				Path:     "block-links?" + url.Values{"from": {w.address(pair.from)}, "to": {w.address(pair.to)}}.Encode(),
+				Readable: pair.readable, FirstReaderStatus: http.StatusOK,
+			}, true, true)
+		}
 		for offset := 0; offset <= w.full.windows; offset++ {
 			for _, header := range trees {
-				for _, reader := range []string{ReferencesAccessSecondReader, ReferencesAccessThirdReader} {
+				for _, reader := range []string{ReferencesAccessSecondReader, ReferencesAccessAgentReader, ReferencesAccessThirdReader} {
 					if reader == ReferencesAccessThirdReader && (offset > 0 || header != nil) {
 						continue
 					}
@@ -937,6 +1035,10 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 		}
 	}
 	for _, issue := range backlinks {
+		send([]string{"v2"}, ReferencesAccessRead{
+			Name: "references within " + issue, Of: "node " + issue,
+			Path: "references?within=true&kind=prevented_by,part_of&to=" + url.QueryEscape(w.address(issue)), Readable: true,
+		}, false, false)
 		key := w.keys[issue]
 		type route struct {
 			name, path string
@@ -949,7 +1051,10 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 				route{name: "GET /api/v1/issues/{key}/references direction=in by windows", path: v1 + "?direction=in", windows: true},
 				route{name: "GET /api/v1/issues/{key}/references direction=out by windows", path: v1 + "?direction=out", windows: true})
 		}
-		for _, relation := range []string{"links", "linked_from", "members"} {
+		for _, query := range []string{"", "?mentions=false"} {
+			routes = append(routes, route{name: "GET /api/v2/issues/{key}/reference-summary" + query, path: "/api/v2/issues/" + key + "/reference-summary" + query})
+		}
+		for _, relation := range []string{"links", "linked_from", "members", "members,links,linked_from", "mentions_out", "mentions_in"} {
 			routes = append(routes, route{
 				name: "GET /api/v2/issues/{key}/references relation=" + relation, path: "/api/v2/issues/" + key + "/references?relation=" + relation,
 			})
@@ -963,7 +1068,7 @@ func (w *ReferencesAccessWorld) Reads() []ReferencesAccessRead {
 					reads = append(reads, ReferencesAccessRead{
 						Name:   fmt.Sprintf("%s of %s as %s%s%s", route.name, issue, reader, treesName(header), w.pairName()),
 						Of:     "issue " + issue,
-						Method: http.MethodGet, Path: route.path, Login: reader, Header: header, Backlinks: true, Readable: true, Windows: route.windows, FirstReaderStatus: http.StatusOK,
+						Method: http.MethodGet, Path: route.path, Login: reader, Header: header, Backlinks: true, Readable: true, Windows: route.windows, FirstReaderStatus: http.StatusOK, FirstReaderTagged: true,
 					})
 				}
 			}
@@ -1000,6 +1105,8 @@ func (w *ReferencesAccessWorld) readAddress(label string) string {
 		return w.itemBlockAddress("comment of P") + "@v2"
 	case "requirement of X":
 		return refs.BlockRef(w.address("X")+"/spec", referencesAccessRequirement)
+	case "check of X":
+		return refs.BlockRef(w.address("verification of X"), referencesAccessCheckOfX)
 	case "comment of P, a block it does not hold":
 		return w.address("comment of P") + "#b-the-block-it-does-not-hold"
 	case "comment of P block", "deleted comment of P block", "ask of P block", "second message of P block",
@@ -1007,6 +1114,16 @@ func (w *ReferencesAccessWorld) readAddress(label string) string {
 		return w.itemBlockAddress(strings.TrimSuffix(label, " block"))
 	}
 	return w.address(label)
+}
+
+func (w *ReferencesAccessWorld) sourceID(label string) string {
+	for _, held := range []*ReferencesAccessWorld{w, w.full} {
+		if id, ok := held.documents[label]; ok {
+			return id
+		}
+	}
+	address := w.address(label)
+	return address[strings.LastIndex(address, "/")+1:]
 }
 
 func (w *ReferencesAccessWorld) itemBlockAddress(item string) string {
@@ -1022,7 +1139,7 @@ func (w *ReferencesAccessWorld) itemBlockAddress(item string) string {
 
 var (
 	referencesAccessUUID     = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
-	referencesAccessIssueKey = regexp.MustCompile(`\b(?:` + referencesAccessPublic + `|` + referencesAccessPrivate + `)-[1-9][0-9]*\b`)
+	referencesAccessIssueKey = regexp.MustCompile(`\b(?:` + ReferencesAccessPublicProject + `|` + referencesAccessPrivate + `)-[1-9][0-9]*\b`)
 	referencesAccessTime     = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`)
 	referencesAccessListed   = []string{"links", "linked_from", "members"}
 )

@@ -9,13 +9,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -32,7 +33,7 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 	if written.Code != http.StatusCreated {
 		t.Fatalf("write the risk: status=%d body=%s", written.Code, written.Body.String())
 	}
-	risk := apitest.DecodeBody[api.RiskWrittenForTest](t, written)
+	risk := apitest.DecodeBody[issues.RiskWrittenForTest](t, written)
 
 	tx, err := rig.Database.Pool.Begin(ctx)
 	if err != nil {
@@ -45,7 +46,7 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 		t.Fatalf("take the owner lock of the check's document: %v", err)
 	}
 	const kept = "A paragraph the next version keeps."
-	_, won, stated, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, rig.OtherIssueDocumentID, 2, time.Now().UTC(), kept+"\n",
+	_, won, stated, err := refsindex.IndexBlocks(ctx, tx, versions.HeadForm, rig.OtherIssueDocumentID, 2, time.Now().UTC(), kept+"\n",
 		[]pmdoc.BlockOffset{{ID: "kept", Type: "paragraph", From: 0, To: len(kept)}}, nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("index version 2 of the check's document: %v", err)
@@ -103,6 +104,6 @@ func TestAPreventedByAppendedWhileItsCheckIsMarkedGoneIsNotLeftStanding(t *testi
 		t.Errorf("after the index pass marked %s gone, the risk %s is prevented by %v, a check no version holds "+
 			"(the append answered %d)", rig.OtherIssueCheck, risk.Address, held, appended.Code)
 	}
-	apitest.RequireRefusedNaming(t, "the append to "+rig.OtherIssueCheck+", a check the index pass marked gone", appended,
+	apitest.RequireRefused(t, appended,
 		http.StatusNotFound, "NOT_FOUND", rig.OtherIssueCheck, rig.Issue)
 }

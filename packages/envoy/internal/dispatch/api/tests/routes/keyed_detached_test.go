@@ -23,9 +23,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -56,7 +56,7 @@ func TestAKeyedWriteSlowerThanItsClientFinishesAndIsReplayed(t *testing.T) {
 			case <-r.Context().Done():
 			}
 			if r.Context().Err() != nil {
-				core.WriteJSON(w, http.StatusServiceUnavailable, core.ErrorBodyForTest{Code: "CUT_OFF", Error: "the run was cut off with its client"})
+				core.WriteJSON(w, http.StatusServiceUnavailable, apitest.RefusalAnswer{Code: "CUT_OFF", Error: "the run was cut off with its client"})
 				return
 			}
 		}
@@ -137,7 +137,7 @@ func TestARunningHandlerRenewsItsKeyPastTheLease(t *testing.T) {
 	go func() { answered <- rig.Send(t, "a", nil, "alice", "long-run") }()
 	testwait.Receive(t, "the first run to start", running)
 	testserver.LapseRequestKeyLease(t, rig, "long-run")
-	renewal := apitest.FakeClockEpoch.Add(api.KeyedLeaseRenewalForTest)
+	renewal := apitest.FakeClockEpoch.Add(requestkit.KeyedLeaseRenewalForTest)
 	fake.AwaitArmedAt(t, "the first lease renewal", renewal)
 	ctx := testwait.Context(t)
 	var since time.Time
@@ -286,7 +286,8 @@ func TestAnInFlightRepeatIsJudgedWithoutSpoolingItsBody(t *testing.T) {
 
 func TestAKeyedClaimFinishesWhenItsClientGivesUpDuringIt(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewKeyedRig(t, testserver.AnswerRun)
+	claim := apitest.NewHeldStatement(t, "insert into request_keys")
+	rig := testserver.NewKeyedRigWith(t, testserver.TestServerOptions{Tracer: claim}, apitest.KeyedRigPattern, testserver.AnswerRun)
 	ctx := context.Background()
 	hold, err := rig.Database.Pool.Begin(ctx)
 	if err != nil {
@@ -298,6 +299,11 @@ func TestAKeyedClaimFinishesWhenItsClientGivesUpDuringIt(t *testing.T) {
 		values ('alice', 'cut-claim', 'held', 'POST', '/test/a/writes')
 	`); err != nil {
 		t.Fatalf("hold the key: %v", err)
+	}
+	claiming := make(chan context.Context, 1)
+	claim.When = func(ctx context.Context, _ *pgx.Conn) bool {
+		claiming <- ctx
+		return false
 	}
 	client, giveUp := context.WithCancel(ctx)
 	defer giveUp()
@@ -312,9 +318,15 @@ func TestAKeyedClaimFinishesWhenItsClientGivesUpDuringIt(t *testing.T) {
 		rig.Handler.ServeHTTP(response, request)
 	}()
 	apitest.WaitForDatabaseLocks(t, hold, 1)
+	claimed := testwait.Receive(t, "the claim's insert to start", claiming)
+	gaveUp := make(chan struct{})
+	context.AfterFunc(client, func() { close(gaveUp) })
 	giveUp()
-	testwait.Span(t, 300*time.Millisecond, "pgx delivers a context cancellation by setting the statement's connection deadline asynchronously. "+
-		"No state exposes that deadline, no later test action is ordered after it, and synctest cannot reach the PostgreSQL socket.")
+	testwait.Receive(t, "the client's end to reach what watches its request", gaveUp)
+	apitest.WaitForDatabaseLocks(t, hold, 1)
+	if err := claimed.Err(); err != nil {
+		t.Fatalf("the claim's insert, still waiting on the held key, ended with its client: %v", err)
+	}
 	if err := hold.Rollback(ctx); err != nil {
 		t.Fatalf("release the hold: %v", err)
 	}
@@ -340,7 +352,7 @@ type renewalStopClock struct {
 
 func (c renewalStopClock) NewTimer(d time.Duration) clock.Timer {
 	timer := c.Fake.NewTimer(d)
-	if d == api.KeyedLeaseRenewalForTest {
+	if d == requestkit.KeyedLeaseRenewalForTest {
 		return renewalStopTimer{Timer: timer, stopped: c.stopped}
 	}
 	return timer
@@ -376,7 +388,7 @@ func TestARunPastItsLimitStopsRenewingItsLease(t *testing.T) {
 	run := testwait.Receive(t, "the first handler's run context", runContext)
 	bound := apitest.FakeClockEpoch.Add(contracts.IdempotencyRunLimit)
 	fake.AwaitArmedAt(t, "the handler's run bound", bound)
-	for tick := apitest.FakeClockEpoch.Add(api.KeyedLeaseRenewalForTest); !tick.After(bound); tick = tick.Add(api.KeyedLeaseRenewalForTest) {
+	for tick := apitest.FakeClockEpoch.Add(requestkit.KeyedLeaseRenewalForTest); !tick.After(bound); tick = tick.Add(requestkit.KeyedLeaseRenewalForTest) {
 		if tick.Equal(bound) {
 			fake.AwaitArmedCountAt(t, "the run bound and the renewal due with it", tick, 2)
 		} else {
@@ -450,52 +462,5 @@ func TestAKeyedCloseWhoseSettlementIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(
 	if repeat.Code != http.StatusOK || apitest.Replayed(repeat) {
 		t.Fatalf("the repeat once the owner lock is free: status=%d body=%s, want the key released and the close run",
 			repeat.Code, repeat.Body.String())
-	}
-}
-
-func TestAKeyedCloseWhoseSweepIsHeldOnTheIssuesOwnerLockEndsAtItsRunsBound(t *testing.T) {
-	t.Parallel()
-	fake := clocktest.New(apitest.FakeClockEpoch)
-	sweep := &apitest.StatementHook{Request: "the close", SQL: "select closed_at is not null from issues where key = $1"}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: fake, Settle: apitest.PastTheRun, Tracer: sweep})
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Swept while its row is held", "Context\n")
-	apitest.SettleNow(t, deps.Docs.(*docs.Service), database, issue.PrimaryArtifactID)
-	ctx := context.Background()
-	held := make(chan pgx.Tx, 1)
-	sweep.Before = sync.OnceFunc(func() {
-		holder, err := database.Pool.Begin(ctx)
-		if err == nil {
-			err = storetest.LetSitIdle(ctx, holder)
-		}
-		if err == nil {
-			err = store.LockOwner(ctx, holder, store.IssueOwner(issue.Key))
-		}
-		if err != nil {
-			t.Errorf("hold the issue's owner lock before the sweep: %v", err)
-		}
-		held <- holder
-	})
-
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		answered <- apitest.KeyedRequest(t, sweep.On(handler), http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": "done"}, "alice", "close-swept")
-	}()
-	holder := testwait.Receive(t, "the close to commit and its sweep to begin", held)
-	defer func() { _ = holder.Rollback(ctx) }()
-	apitest.WaitForDatabaseLocks(t, holder, 1)
-	bound := apitest.FakeClockEpoch.Add(contracts.IdempotencyRunLimit)
-	fake.AwaitArmedAt(t, "the close's run bound", bound)
-	fake.Set(bound)
-	if response := testwait.Receive(t, "the close whose sweep is held on the issue's owner lock to answer at its run's bound", answered); response.Code != http.StatusOK {
-		t.Fatalf("a close whose sweep ended at its run's bound: status=%d body=%s, want the committed close's 200",
-			response.Code, response.Body.String())
-	}
-	var closed bool
-	if err := database.Pool.QueryRow(ctx,
-		`select closed_at is not null from issues where key = $1`, issue.Key).Scan(&closed); err != nil {
-		t.Fatalf("read the issue: %v", err)
-	}
-	if !closed {
-		t.Fatal("the close whose sweep ended at its bound left the issue open")
 	}
 }

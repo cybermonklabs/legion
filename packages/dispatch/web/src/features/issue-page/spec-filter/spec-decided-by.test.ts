@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
+import type { CheckBlock, Decision } from "@legion/contracts";
 import { renderHook } from "@testing-library/react";
-
-import type { CheckBlock, Decision } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueTree, node, READER, READER_ACTOR } from "../decisions-filter/decisions-fixtures";
+import { firstSentenceOf } from "../first-line";
 import type { TreeNode } from "../issue-tree";
 import { CHIP_LIMIT } from "../node-row-chip";
 import { type LineNames, useIssueNames } from "../one-line";
@@ -17,7 +17,7 @@ import {
   OTHER_COMMIT,
   result,
 } from "../verification-filter/verification-fixtures";
-import { firstSentenceOf, type SpecGroup, specDecidedBy } from "./spec-decided-by";
+import { type SpecGroup, specDecidedBy } from "./spec-decided-by";
 import {
   answeredAsk,
   decision,

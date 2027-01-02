@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,40 +34,13 @@ func contentHash(expr string) string {
 
 var windowCoverageKinds = []string{"document_block", "comment_block", "message_block", "ask_part"}
 
-func WindowCoverageKinds() []string { return slices.Clone(windowCoverageKinds) }
-
 var (
 	windowItems      = "kind ~ '^(" + strings.Join(windowCoverageKinds, "|") + ")$' and " + somethingToEmbed("text_snapshot")
 	windowEmbedded   = windowItems + " and embedding is not null and embedded_hash = content_hash"
 	windowUnembedded = windowItems + " and (embedding is null or embedded_hash is distinct from content_hash)"
 )
 
-var windowKindArray = "'{" + strings.Join(windowCoverageKinds, ",") + "}'::text[]"
-
-const issueSourceFrom = `issues i
-	left join lateral (
-		select v.id, v.xmin
-		from artifact_versions v
-		where v.artifact_id = (select a.id from artifacts a where a.issue_key = i.key and a.is_primary)
-		order by v.number desc
-		limit 1
-	) spec on true
-	left join embeddings e on e.kind = '` + issueKind + `' and e.id = i.key
-	left join embedding_issue_sources r on r.key = i.key`
-
-const issueSource = `coalesce(spec.id::text, '-') || ':' || coalesce(spec.xmin::text, '-') || ':' || coalesce(e.content_hash, '-') || ':' || i.title`
-
 var issueTextHash = contentHash(issueText)
-
-var recordIssueSources = `
-	insert into embedding_issue_sources (key, source)
-	select i.key, ` + issueSource + `
-	from ` + issueSourceFrom + `
-	where e.content_hash is not null
-	  and case when r.source is distinct from (` + issueSource + `) then e.content_hash = ` + issueTextHash + ` else false end
-	limit $1
-	on conflict (key) do update set source = excluded.source
-	where embedding_issue_sources.source is distinct from excluded.source`
 
 var foreignRows = func() string {
 	probe := func(table, rows, test, order string) string {
@@ -177,26 +149,13 @@ func runIdentitySteps(ctx context.Context, deps Deps, identity string) (identity
 	return result, nil
 }
 
-func Cover(ctx context.Context, deps Deps) error {
-	_, err := coverPass(ctx, deps)
-	return err
-}
-
 func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
-	ready, err := deps.batchReady(ctx)
-	if err != nil || !ready {
-		return identityRun{}, err
-	}
 	identity := deps.Embedder.Identity()
 	settled, blankHeld, err := coverDeadBlank(ctx, deps)
 	if err != nil {
 		return identityRun{}, err
 	}
 	repaired, issuesHeld, err := coverIssues(ctx, deps)
-	if err != nil {
-		return identityRun{}, err
-	}
-	recorded, err := recordKeptSources(ctx, deps)
 	if err != nil {
 		return identityRun{}, err
 	}
@@ -207,7 +166,7 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 	steps.held = blankHeld || issuesHeld
 	changed := []any{
 		"identity", identity, "activeIdentity", steps.active, "repaired", repaired,
-		"issueSourcesRecorded", recorded, "foreignVectorsDropped", steps.dropped, "deadNothingToEmbedSettled", settled,
+		"foreignVectorsDropped", steps.dropped, "deadNothingToEmbedSettled", settled,
 		"foreignDeadReadmitted", steps.readmitted, "identityStepsSkipped", steps.skipped, "heldOwnersSkipped", steps.held,
 	}
 	report, err := Coverage(ctx, deps.Store, identity)
@@ -233,23 +192,14 @@ func coverPass(ctx context.Context, deps Deps) (identityRun, error) {
 }
 
 func recheckCoverage(ctx context.Context, deps Deps) (identityRun, error) {
-	ready, err := deps.batchReady(ctx)
-	if err != nil || !ready {
-		return identityRun{}, err
-	}
 	identity := deps.Embedder.Identity()
 	steps, err := runIdentitySteps(ctx, deps, identity)
 	if err != nil {
 		return steps, err
 	}
-	recorded, err := recordKeptSources(ctx, deps)
-	if err != nil {
-		return steps, err
-	}
-	if steps.dropped > 0 || steps.readmitted > 0 || recorded > 0 {
+	if steps.dropped > 0 || steps.readmitted > 0 {
 		slog.Info("dispatch embedqueue: coverage identity recheck",
-			"identity", identity, "foreignVectorsDropped", steps.dropped, "foreignDeadReadmitted", steps.readmitted,
-			"issueSourcesRecorded", recorded)
+			"identity", identity, "foreignVectorsDropped", steps.dropped, "foreignDeadReadmitted", steps.readmitted)
 	}
 	return steps, nil
 }
@@ -274,7 +224,7 @@ func runCoverage(ctx context.Context, deps Deps) {
 			}
 		}
 		timer := c.NewTimer(duty.Jittered(identityRecheckInterval))
-		deps.reportParked(err, answered)
+		deps.runBeforeCoverageWait(err, answered)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -283,17 +233,6 @@ func runCoverage(ctx context.Context, deps Deps) {
 		case <-answered:
 			timer.Stop()
 		}
-	}
-}
-
-func (d Deps) reportParked(err error, answered <-chan struct{}) {
-	if d.coverageParked == nil || err != nil {
-		return
-	}
-	select {
-	case <-answered:
-	default:
-		d.coverageParked(answered != nil)
 	}
 }
 
@@ -318,10 +257,10 @@ var notIndexedPositions = func() map[string]int {
 
 const coverageDeltaBound = 100000
 
-func CoverageDeltaBound() int { return coverageDeltaBound }
-
+// ErrCoverageNotFilled is the answer while the search upkeep has not activated and the older count triggers are gone.
 var ErrCoverageNotFilled = errors.New("the search coverage counts are not filled yet")
 
+// ErrCoverageFoldBehind is the answer while more than coverageDeltaBound rows of writes wait for the counts.
 var ErrCoverageFoldBehind = fmt.Errorf(
 	"more than %s rows of writes are not folded into the search coverage counts yet", pgmigrate.Thousands(coverageDeltaBound))
 
@@ -471,10 +410,10 @@ const markClasses = `mark_classes as (` + numericMarkClasses + `
 
 var coverageStatementTimeout = 10 * time.Second
 
-const coverageRollbackTimeout = 2 * time.Second
-
+// ErrCoverageTimedOut means that the counts are unknown, never that they are zero.
 var ErrCoverageTimedOut = errors.New("the coverage statement ran past its statement_timeout")
 
+// CoverageStatementTimeout is the bound of one coverage read, as an answer to a caller writes it.
 func CoverageStatementTimeout() string {
 	return coverageStatementTimeout.String()
 }
@@ -500,6 +439,8 @@ func planUpkeepCoverage(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
+// Coverage counts the searchable items of every project and how many hold a current vector of identity, in one snapshot.
+// With an empty identity no item counts as current.
 func Coverage(ctx context.Context, database *store.Store, identity string) (model.SearchCoverage, error) {
 	return readCoverage(ctx, database, identity, nil)
 }
@@ -509,13 +450,12 @@ func readCoverage(ctx context.Context, database *store.Store, identity string, c
 	if err != nil {
 		return model.SearchCoverage{}, fmt.Errorf("search coverage: %w", err)
 	}
-	defer func() {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
-		defer cancel()
-		_ = tx.Rollback(rollback)
-	}()
+	defer store.RollbackDetached(ctx, tx)
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(coverageStatementTimeout)); err != nil {
 		return model.SearchCoverage{}, fmt.Errorf("search coverage: bound the statement: %w", err)
+	}
+	if err := upkeep.HoldUpkeepSwitch(ctx, tx); err != nil {
+		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
 	gate, err := upkeep.ReadGateInTx(ctx, tx)
 	if err != nil {

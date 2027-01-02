@@ -1,0 +1,16 @@
+# nats-visible-instruction-of-another-session-shown: the instructions of the daemon to a replaced session reach the session that replaced it.
+# package: ./internal/visible/
+# must fail: TestJudge/instruction-to-the-replaced-session
+# must fail: TestJudge/instruction-to-the-replaced-session-handed-on
+# must fail: TestJudge/instruction-to-the-replaced-session-on-its-agent-subject
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -248,7 +248,7 @@
+ 		return Verdict{Answer: Withheld, Err: name.Err}
+ 	}
+ 	if copied.isInputTo(reader.Addressed) {
+-		return Verdict{Answer: AnotherSession}
++		return Verdict{Answer: Whole, Data: copied.text.Data}
+ 	}
+ 	if copied.TopicClosed {
+ 		return Verdict{Answer: Withheld}

@@ -4,6 +4,7 @@
 package apiform
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -36,15 +37,9 @@ func QueryInt(query url.Values, field string, min, max int) (value int, present,
 // QueryBool reads one query parameter as true or false, as QueryInt reads one as an
 // integer: present is false when the request carried no value the route reads, and a value that
 // is neither "true" nor "false" is present with valid false, so each route writes its own code
-// and message around it. Four handlers read such a parameter, in three ways: search's
-// ?keywords_only= (GET /api/v1/search and GET /api/v1/search/results), the ?keywords_only= of GET
-// /api/v1/projects/{key}/related, the ?planned_or_rated= of GET /api/v1/projects/{key}/plans, and
-// the /api/v1 document lists' ?include_deleted= (includeDeletedQuery). Every reading is carried
-// here rather than one being changed to match another: trim cuts the value's surrounding
-// whitespace before it is read, which search does and the related, plans and document-list routes
-// do not; readFirst reads the parameter as url.Values.Get does - the first value, however many
-// were sent, and a blank one as no value at all - which the related and plans routes do where
-// search and the document-list routes refuse a repeated or a blank one.
+// and message around it. trim cuts the value's surrounding whitespace before it is read.
+// readFirst reads the parameter as url.Values.Get does: the first value, however many were sent,
+// and a blank one as no value at all. Without it a repeated or a blank parameter is not valid.
 func QueryBool(query url.Values, field string, trim, readFirst bool) (value, present, valid bool) {
 	values, ok := query[field]
 	if !ok {
@@ -115,13 +110,22 @@ func TriState[T any](raw json.RawMessage, null func() *T, parse func(json.RawMes
 	return value, true, nil
 }
 
-// RefuseAtCut refuses a request at a past time that sends a parameter which the records of that time
-// cannot answer, and says why.
+// RefuseAtCut refuses a request at a past time that sends a parameter which the row does not answer
+// then, and says why.
 func RefuseAtCut(r *http.Request, parameter, reason string) error {
-	if _, atCut := asof.CutFrom(r.Context()); !atCut || !r.URL.Query().Has(parameter) {
+	if _, atCut := asof.CutFrom(r.Context()); !atCut {
 		return nil
 	}
-	return apicode.Refuse(apicode.AsOfNotServed, "%s: %s; send the request with no %s", parameter, reason, parameter)
+	return RefuseFormAtCut(r.Context(), r.URL.Query().Has(parameter), parameter, reason)
+}
+
+// RefuseFormAtCut refuses a request at a past time that sends a form of a read, a parameter or one
+// value of it, which the row does not answer at a past time, and says why.
+func RefuseFormAtCut(ctx context.Context, sent bool, form, reason string) error {
+	if _, atCut := asof.CutFrom(ctx); !atCut || !sent {
+		return nil
+	}
+	return apicode.Refuse(apicode.AsOfNotServed, "%s: %s; send the request with no %s", form, reason, form)
 }
 
 // RefuseThreadPageAtCut is RefuseAtCut for a page of threads.

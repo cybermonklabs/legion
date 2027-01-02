@@ -8,13 +8,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -219,7 +221,7 @@ func TestTheBootOfAPausedProjectAsksItsWaitingStopsAgainAtOnce(t *testing.T) {
 	}
 }
 
-func TestTheBootOfAPausedProjectStopsALiveClaimOfAnotherProjectsIssue(t *testing.T) {
+func TestTheBootOfAPausedProjectKeepsALiveClaimOfAnotherProjectsIssue(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)
 	sup, rt := r.supervisor()
@@ -232,113 +234,72 @@ func TestTheBootOfAPausedProjectStopsALiveClaimOfAnotherProjectsIssue(t *testing
 	if _, err := r.st.PutClaim(r.ctx, live); err != nil {
 		t.Fatalf("store the live claim of %s: %v", other, err)
 	}
-	if !pausable(live, held) {
-		t.Fatalf("the catch-up would ask no stop of %s, a live claim the daemon runs", foreign)
+	if live.Locator == nil {
+		t.Fatalf("the foreign issue's worker has no original process: %+v", live)
 	}
 
 	if err := r.pauses.askBootStops(r.ctx, held, plan{}.claimCall); err != nil {
 		t.Fatalf("the boot's pass with a live claim of another project's issue: %v", err)
 	}
-	asked := r.lines("pause: the boot asked the stop of the live roles the project's pause has not stopped")
-	if len(asked) != 1 {
-		t.Fatalf("the boot's lines that it asked stops = %d, want one; log %s", len(asked), r.logs.String())
+	if got := r.count(`select count(*) from outbox where payload->>'op' = 'pause_stop'`); got != 0 {
+		t.Fatalf("the pause boot wrote %d new stop rows for an already running worker, want none", got)
 	}
-	if got, ok := asked[0]["claims"].([]any); !ok || len(got) != 1 || got[0] != string(foreign) {
-		t.Fatalf("the boot asked the stops of %v, want %s's", asked[0]["claims"], foreign)
+	if after := machine.Claim(); after.State != live.State || after.Session != live.Session ||
+		after.Generation != live.Generation || after.Locator == nil || after.Locator.Incarnation != live.Locator.Incarnation {
+		t.Fatalf("the pause boot changed the foreign issue's original worker: before %+v, after %+v", live, after)
 	}
-	if got := r.count(`select count(*) from outbox where issue = $1`, other); got != 0 {
-		t.Fatalf("outbox rows keyed by %s = %d, want none: this daemon's outbox runs only LEGION's keys", other, got)
-	}
-	row := record.OutboxRow{Kind: record.OutboxKindSupervise}
-	if err := r.pool.QueryRow(r.ctx, `select id, issue, payload from outbox where kind = 'supervise' and issue = 'LEGION'
-		and payload->>'op' = 'pause_stop' and payload->>'issue' = $1`, other).Scan(&row.ID, &row.Issue, &row.Payload); err != nil {
-		t.Fatalf("read the stop row of %s keyed by LEGION: %v", foreign, err)
-	}
-
-	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
-		dispatchProject: "LEGION", log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	if err := runner.execute(r.ctx, row); err != nil {
-		t.Fatalf("run the stop of %s: %v", foreign, err)
-	}
-	if c := machine.Claim(); c.State != supervise.StateQueued {
-		t.Fatalf("%s is %s after its stop row ran, want it queued for the pause", foreign, c.State)
-	}
-	if got := len(rt.CallsOf("Stop")); got != 1 {
-		t.Fatalf("the runtime was asked to stop %d processes, want the one of %s", got, foreign)
-	}
-	var project, end string
-	if err := r.pool.QueryRow(r.ctx, `select project, coalesce(ended_as, '') from project_pause_stops where pause_id = $1 and claim = $2`,
-		held.ID, string(foreign)).Scan(&project, &end); err != nil || project != "LEGION" || end != string(store.PauseStopStopped) {
-		t.Fatalf("the stop of %s = project %q ended %q, %v; want LEGION's stop ended stopped", foreign, project, end, err)
+	if observed, err := rt.Probe(r.ctx, *live.Locator); err != nil || observed.Kind != runtime.Alive {
+		t.Fatalf("the foreign issue's original process after boot is %+v, %v, want alive", observed, err)
 	}
 }
 
-func TestAnOperatorsPauseEndsTheControllersSessionAtItsTurnsEnd(t *testing.T) {
+func TestEitherProjectPauseLeavesTheWorkingControllerActiveAfterItsTurn(t *testing.T) {
 	t.Parallel()
-	controller := claim.ControllerToken("legion")
-	stopRow := func(r *pauseRig) (record.OutboxRow, bool) {
-		row := record.OutboxRow{Kind: record.OutboxKindSupervise}
-		err := r.pool.QueryRow(r.ctx, `select id, issue, payload from outbox where kind = 'supervise' and issue = 'LEGION'
-			and payload->>'op' = 'pause_stop' and payload->>'role' = 'controller'`).Scan(&row.ID, &row.Issue, &row.Payload)
-		return row, err == nil
+	for _, by := range []store.PauseActor{
+		pauseOperator,
+		{Kind: store.PauseByController, Session: "ses-controller"},
+	} {
+		t.Run(string(by.Kind), func(t *testing.T) {
+			t.Parallel()
+			r := newPauseRig(t)
+			sup, rt := r.supervisor()
+			controller := claim.ControllerToken("legion")
+			machine := launchedClaimAs(t, sup, "", "", claim.RoleController, "ses-controller", controller)
+			if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: controller}); err != nil {
+				t.Fatalf("the controller's turn starts: %v", err)
+			}
+			original := machine.Claim()
+			if original.Locator == nil || original.State != supervise.StateWorking {
+				t.Fatalf("the test did not start an active controller turn: %+v", original)
+			}
+			if _, err := r.st.PutClaim(r.ctx, original); err != nil {
+				t.Fatalf("store the original controller: %v", err)
+			}
+			held, err := r.pauses.service.Pause(r.ctx, by, "the model provider is down")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if id, open := r.pauses.service.Paused(); !open || id != held.ID {
+				t.Fatalf("the project pause is %d, %t, want active pause %d", id, open, held.ID)
+			}
+			if got := r.count(`select count(*) from outbox where payload->>'op' = 'pause_stop'`); got != 0 {
+				t.Fatalf("Pause wrote %d stop rows for a live controller, want none", got)
+			}
+			if now := machine.Claim(); now.State != supervise.StateWorking {
+				t.Fatalf("Pause interrupted the controller's turn: %+v", now)
+			}
+			if err := machine.Handle(r.ctx, supervise.StreamTurnEnd{Claim: controller}); err != nil {
+				t.Fatalf("the controller's turn ends: %v", err)
+			}
+			if now := machine.Claim(); now.Locator == nil || now.Locator.Incarnation != original.Locator.Incarnation ||
+				now.Generation != original.Generation || now.Session != original.Session || now.State == supervise.StateQueued {
+				t.Fatalf("the controller's original process did not continue after its turn: before %+v, after %+v", original, now)
+			}
+			if observed, err := rt.Probe(r.ctx, *original.Locator); err != nil || observed.Kind != runtime.Alive {
+				t.Fatalf("the controller's original process after its turn is %+v, %v, want alive", observed, err)
+			}
+		})
 	}
-	launched := func(t *testing.T, r *pauseRig) (*supervisor, *fake.Runtime, *supervise.Machine) {
-		sup, rt := r.supervisor()
-		r.pauses.supervisor = sup
-		machine := launchedClaimAs(t, sup, "", "", claim.RoleController, "ses-controller", controller)
-		if _, err := r.st.PutClaim(r.ctx, machine.Claim()); err != nil {
-			t.Fatalf("store the controller's claim: %v", err)
-		}
-		return sup, rt, machine
-	}
-
-	t.Run("the operator's pause", func(t *testing.T) {
-		t.Parallel()
-		r := newPauseRig(t)
-		sup, rt, machine := launched(t, r)
-		if err := machine.Handle(r.ctx, supervise.StreamTurnStart{Claim: controller}); err != nil {
-			t.Fatalf("the controller's turn starts: %v", err)
-		}
-		held := r.pauseLegion()
-		row, found := stopRow(r)
-		if !found {
-			t.Fatal("the operator's pause queued no stop row of the controller")
-		}
-		runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
-			dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
-		if err := runner.execute(r.ctx, row); err == nil || !strings.Contains(err.Error(), "waits for the claim's turn to end") {
-			t.Fatalf("the controller's stop row in its turn = %v, want it to wait for the turn", err)
-		}
-		if c := machine.Claim(); c.State != supervise.StateWorking || len(rt.CallsOf("Stop")) != 0 {
-			t.Fatalf("during its turn the controller is %s after %d stops, want working with none: a pause cuts no turn", c.State, len(rt.CallsOf("Stop")))
-		}
-		if err := machine.Handle(r.ctx, supervise.StreamTurnEnd{Claim: controller}); err != nil {
-			t.Fatalf("the controller's turn ends: %v", err)
-		}
-		if err := runner.execute(r.ctx, row); err != nil {
-			t.Fatalf("the controller's stop row after its turn: %v", err)
-		}
-		if c := machine.Claim(); c.State != supervise.StateQueued || c.Session != "ses-controller" || len(rt.CallsOf("Stop")) != 1 {
-			t.Fatalf("after its turn the controller is %s on %q after %d stops, want queued, its session kept, stopped once", c.State, c.Session, len(rt.CallsOf("Stop")))
-		}
-		var end string
-		if err := r.pool.QueryRow(r.ctx, `select coalesce(ended_as, '') from project_pause_stops where pause_id = $1 and claim = $2`,
-			held.ID, string(controller)).Scan(&end); err != nil || end != string(store.PauseStopStopped) {
-			t.Fatalf("the pause's stop of the controller ended %q (%v), want stopped", end, err)
-		}
-	})
-	t.Run("the controller's own pause", func(t *testing.T) {
-		t.Parallel()
-		r := newPauseRig(t)
-		launched(t, r)
-		if _, _, err := r.st.Pause(r.ctx, store.PauseRequest{Project: "LEGION", By: store.PauseActor{Kind: store.PauseByController, Session: "ses-controller"},
-			Reason: "the model provider is down", At: time.Now(), StopRow: pause.StopRow}); err != nil {
-			t.Fatalf("the controller pauses LEGION: %v", err)
-		}
-		if _, found := stopRow(r); found {
-			t.Fatal("the controller's own pause queued a stop row of the controller")
-		}
-	})
 }
 
 func waitingOnARowLock(t *testing.T, pool *store.Pool) bool {
@@ -351,12 +312,12 @@ func waitingOnARowLock(t *testing.T, pool *store.Pool) bool {
 	return waiting
 }
 
-func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
+func TestLegacyPauseStopsCancelWithoutChangingClaims(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleMerger}
 	r := newPauseRig(t, roles...)
 	held := r.pauseLegion()
-	sup, _ := r.supervisor()
+	sup, rt := r.supervisor()
 	for role, state := range map[claim.Role]supervise.ClaimState{claim.RoleImplementer: supervise.StateQueued,
 		claim.RoleMerger: supervise.StateLaunching} {
 		c := r.claim(role, state)
@@ -372,42 +333,45 @@ func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 			Role: role, Generation: 1, Pause: pause, Reason: "project LEGION is paused"}, now))
 	}
 
-	for role, want := range map[claim.Role]store.PauseStopEnd{claim.RoleImplementer: store.PauseStopStopped, claim.RoleTester: store.PauseStopFailed} {
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 		if err := stopOf(held.ID, role); err != nil {
 			t.Fatalf("the %s's stop: %v", role, err)
 		}
-		if got := r.stops(held.ID, role); len(got) != 1 || got[0] != (pauseStopRecord{end: want}) {
+		if got, want := r.stops(held.ID, role), store.PauseStopCancelled; len(got) != 1 || got[0] != (pauseStopRecord{end: want}) {
 			t.Fatalf("the %s's stops = %+v, want one ended %s and owed no launch", role, got, want)
 		}
 	}
 	if err := stopOf(held.ID, claim.RoleMerger); err != nil {
 		t.Fatalf("the merger's stop: %v", err)
 	}
-	if got := r.stops(held.ID, claim.RoleMerger); len(got) != 1 || got[0] != (pauseStopRecord{end: store.PauseStopStopped}) {
-		t.Fatalf("the merger's stops = %+v, want one ended %s and owed no launch: the end of a launch under way lands at once", got, store.PauseStopStopped)
+	if got := r.stops(held.ID, claim.RoleMerger); len(got) != 1 || got[0] != (pauseStopRecord{end: store.PauseStopCancelled}) {
+		t.Fatalf("the merger's stops = %+v, want one cancelled and no launch owed", got)
 	}
 	m, _ := sup.Machine(mustClaimToken(t, pauseIssue, claim.RoleMerger))
-	if c := m.Claim(); c.State != supervise.StateQueued || c.Locator != nil {
-		t.Fatalf("the merger after its stop is %s with process %+v, want queued with no process", c.State, c.Locator)
+	if c := m.Claim(); c.State != supervise.StateLaunching {
+		t.Fatalf("the merger after legacy stop replay is %s, want the original launch left in progress", c.State)
+	}
+	if stopped := len(rt.CallsOf("Stop")); stopped != 0 {
+		t.Fatalf("legacy stop replay stopped %d processes, want none", stopped)
 	}
 
 	ended := r.resume()
 	if err := stopOf(ended.ID, claim.RoleMerger); err != nil {
 		t.Fatalf("the merger's stop once the pause ended: %v", err)
 	}
-	if got := r.stops(held.ID, claim.RoleMerger); len(got) != 1 || got[0] != (pauseStopRecord{end: store.PauseStopStopped}) {
+	if got := r.stops(held.ID, claim.RoleMerger); len(got) != 1 || got[0] != (pauseStopRecord{end: store.PauseStopCancelled}) {
 		t.Fatalf("the merger's stops after the resume = %+v, want its one stop as it ended: a row of an ended pause asks nothing", got)
 	}
 }
 
-func TestAPauseStopReadsAStoredClaimTheSupervisorHoldsNoMachineFor(t *testing.T) {
+func TestLegacyPauseStopDoesNotLoadAStoredClaim(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		over bool
 	}{
-		{"a claim of an issue in the workflow keeps its machine", false},
-		{"an over claim leaves no machine", true},
+		{"a claim of an issue in the workflow", false},
+		{"an over claim", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -428,16 +392,11 @@ func TestAPauseStopReadsAStoredClaimTheSupervisorHoldsNoMachineFor(t *testing.T)
 			if err := runner.execute(r.ctx, row); err != nil {
 				t.Fatal(err)
 			}
-			if got := r.stops(held.ID, claim.RoleTester); len(got) != 1 || got[0].end != store.PauseStopStopped {
-				t.Fatalf("the stored queued claim's stop = %+v, want stopped", got)
+			if got := r.stops(held.ID, claim.RoleTester); len(got) != 1 || got[0].end != store.PauseStopCancelled {
+				t.Fatalf("the stored queued claim's stop = %+v, want cancelled", got)
 			}
-			if !strings.Contains(r.logs.String(), "the claim runs nothing and no launch is under way") {
-				t.Fatalf("the stop did not read the stored queued claim: %s", r.logs.String())
-			}
-			if tc.over {
-				awaitOverMachines(t, sup, false)
-			} else if got := sup.count(); got != 1 {
-				t.Fatalf("the queued claim of an issue in the workflow left %d machines in memory, want its own", got)
+			if got := sup.count(); got != 0 {
+				t.Fatalf("legacy stop replay created %d machines, want none", got)
 			}
 		})
 	}
@@ -479,8 +438,8 @@ func TestPauseStopMatchesBeforeAndAfterEviction(t *testing.T) {
 	if keptEnd != evictedEnd || keptWhy != evictedWhy {
 		t.Fatalf("kept: %s %q; evicted: %s %q", keptEnd, keptWhy, evictedEnd, evictedWhy)
 	}
-	if evictedEnd != store.PauseStopStopped || evictedWhy != "the claim runs nothing and no launch is under way" {
-		t.Fatalf("over stop = %s %q, want stopped and the queued reason", evictedEnd, evictedWhy)
+	if evictedEnd != store.PauseStopCancelled || evictedWhy != "project pause holds new work while running roles continue" {
+		t.Fatalf("over stop = %s %q, want the cancellation and its reason", evictedEnd, evictedWhy)
 	}
 }
 
@@ -512,8 +471,8 @@ func TestAPauseStopEndsTheStopOfTheClaimItsRowNames(t *testing.T) {
 	if err := runner.execute(r.ctx, row); err != nil {
 		t.Fatalf("the pause_stop naming %s: %v", checker, err)
 	}
-	if got := r.stopsOf(held.ID, checker); len(got) != 1 || got[0].end != store.PauseStopStopped {
-		t.Fatalf("the stop of %s = %+v, want one ended stopped: the stop reached the claim its row names", checker, got)
+	if got := r.stopsOf(held.ID, checker); len(got) != 1 || got[0].end != store.PauseStopCancelled {
+		t.Fatalf("the stop of %s = %+v, want the row's exact claim cancelled", checker, got)
 	}
 	if got := r.stopsOf(held.ID, mustClaimToken(t, pauseIssue, claim.RoleTester)); len(got) != 1 || got[0].end != "" {
 		t.Fatalf("the tester's own stop = %+v, want it open: the row named the checker, not the role's own", got)
@@ -562,16 +521,15 @@ func TestAPauseStopTheResumeOvertakesStopsNothing(t *testing.T) {
 	if got := r.stops(held.ID, claim.RoleArchitect); len(got) != 1 || got[0] != (pauseStopRecord{end: store.PauseStopCancelled}) {
 		t.Fatalf("the architect's stops = %+v, want the one the resume cancelled, and none recorded stopped", got)
 	}
-	if got := strings.Count(logs.String(), `"msg":"outbox pause stop finished without acting: its pause has ended"`); got != 1 {
-		t.Fatalf("the row's lines that it finished without acting = %d, want 1; log:\n%s", got, logs.String())
+	if got := strings.Count(logs.String(), `"msg":"outbox pause stop ended its stop row"`); got != 0 {
+		t.Fatalf("legacy replay wrote %d more stop outcomes after Resume had already cancelled its row:\n%s", got, logs.String())
 	}
 }
 
-func TestAPauseStopsEndOfAStartItCutShortRunsTheResumesStartPassAgainWhenTheResumeLandsMeanwhile(t *testing.T) {
+func TestALegacyPauseStopLeavesTheOriginalLaunchInFlight(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)
 	sup, rt := r.supervisor()
-	sup.deps.PauseStands, sup.deps.PauseLaunchOwed = r.pauses.pauseStands, r.pauses.launchOwed
 	queued := r.claim(claim.RoleImplementer, supervise.StateQueued)
 	if _, err := r.st.PutClaim(r.ctx, queued); err != nil {
 		t.Fatalf("seed the implementer's claim: %v", err)
@@ -580,49 +538,58 @@ func TestAPauseStopsEndOfAStartItCutShortRunsTheResumesStartPassAgainWhenTheResu
 	if err != nil {
 		t.Fatalf("create the implementer's machine: %v", err)
 	}
-	entered, cut, resumed := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
+	entered := make(chan context.Context, 1)
+	finish := make(chan struct{})
 	start := func(ctx context.Context) error {
-		entered <- struct{}{}
-		<-ctx.Done()
-		cut <- struct{}{}
-		<-resumed
-		return ctx.Err()
+		entered <- ctx
+		select {
+		case <-finish:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.Context().Done():
+			return t.Context().Err()
+		}
 	}
 	rt.OnSpawn, rt.OnResume = start, start
 	launched := make(chan error, 1)
 	go func() { launched <- machine.Handle(r.ctx, supervise.RequestSpawn{Claim: queued.Token}) }()
-	testwait.Receive(t, "the launch reaching the runtime", entered)
-	held := r.pauseLegion()
-	passes, logs := &factCollector{}, &testlog.Buffer{}
-	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
-		dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now, handlers: []intake.Handler{passes},
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	stopped := make(chan error, 1)
-	go func() {
-		stopped <- runner.execute(r.ctx, mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
-			Role: claim.RoleImplementer, Generation: 1, Pause: held.ID, Reason: "project LEGION is paused"}, time.Now()))
-	}()
-	testwait.Receive(t, "the stop cutting the start short", cut)
-	ended := r.resume()
-	close(resumed)
-	launchErr := testwait.Receive(t, "the cut-short launch's answer", launched)
-	stopErr := testwait.Receive(t, "the stop row's answer", stopped)
+	launch := testwait.Receive(t, "the original launch reaching the runtime", entered)
+	before := machine.Published()
 
-	if c := machine.Claim(); stopErr != nil || c.State != supervise.StateQueued || c.Locator != nil {
-		t.Fatalf("the stop that cut the start short (launch answered %v), with the resume landed meanwhile, answered %v and left the implementer %s with process %+v; want it ended and queued",
-			launchErr, stopErr, c.State, c.Locator)
+	held := r.pauseLegion()
+	err = store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := store.OpenPauseStopTx(ctx, tx, held, pauseStopClaimOf(before), time.Now())
+		return err
+	})
+	if err != nil {
+		t.Fatalf("record the earlier daemon's stop: %v", err)
 	}
-	var again []int64
-	for _, fact := range passes.facts {
-		if resume, ok := fact.(intake.ProjectResumed); ok {
-			again = append(again, resume.Pause)
-		}
+	if rows := r.stops(held.ID, queued.Role); len(rows) != 1 || rows[0] != (pauseStopRecord{}) {
+		t.Fatalf("the historical stop rows before delivery = %+v, want one pending stop", rows)
 	}
-	if len(again) != 1 || again[0] != ended.ID {
-		t.Fatalf("the resume's start pass ran for pauses %v after the late end, want it once for pause %d; log:\n%s", again, ended.ID, logs.String())
+	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
+		dispatchProject: "LEGION", log: quietLogger(), now: time.Now}
+	row := mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
+		Role: queued.Role, Generation: before.Generation, Pause: held.ID, Reason: "project LEGION is paused"}, time.Now())
+	if err := runner.execute(r.ctx, row); err != nil {
+		t.Fatalf("deliver the historical stop: %v", err)
 	}
-	if got := strings.Count(logs.String(), `"msg":"outbox pause stop's end landed after its pause's resume; the resume's start pass ran again for the claim"`); got != 1 {
-		t.Fatalf("the row's lines that the late end ran the resume's start pass again = %d, want 1; log:\n%s", got, logs.String())
+	if rows := r.stops(held.ID, queued.Role); len(rows) != 1 || rows[0] != (pauseStopRecord{end: store.PauseStopCancelled}) {
+		t.Fatalf("the historical stop rows after delivery = %+v, want one cancelled stop with no launch owed", rows)
+	}
+	if err := launch.Err(); err != nil {
+		t.Fatalf("the historical stop cancelled the original launch: %v", err)
+	}
+	r.resume()
+	close(finish)
+	if err := testwait.Receive(t, "the original launch finishing after Resume", launched); err != nil {
+		t.Fatalf("the original launch failed: %v", err)
+	}
+	after := machine.Claim()
+	if after.Generation != before.Generation || after.Locator == nil || len(rt.CallsOf("Stop")) != 0 ||
+		len(rt.CallsOf("Spawn"))+len(rt.CallsOf("Resume")) != 1 {
+		t.Fatalf("the historical stop changed the launch or process: before %+v, after %+v", before, after)
 	}
 }
 

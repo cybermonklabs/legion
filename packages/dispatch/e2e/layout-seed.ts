@@ -283,7 +283,6 @@ export async function seedLayoutStress({
     commit: headOf(1),
     negative_control: "Dropped a row of the route table and the test named the route it lost.",
     observed: "every route of the router reviewed or excluded",
-    role: "tester",
     run: `packages/dispatch/e2e/__tests__/review-routes.test.ts::${"covers-every-route-of-the-router-reviewed-or-excluded-with-a-reason/".repeat(3)}`.slice(
       0,
       200
@@ -471,7 +470,7 @@ export async function seedLayoutStress({
     owner: "alice",
     title: prose("Every check of the layout rule reads production's own data", 110),
   });
-  const [firstPriority, nextPriority] = (await listPriorities()).priorities ?? [];
+  const [firstPriority, nextPriority] = await listPriorities();
   if (firstPriority === undefined || nextPriority === undefined) {
     throw new Error("seedLayoutStress: the priorities read holds fewer than two priorities");
   }

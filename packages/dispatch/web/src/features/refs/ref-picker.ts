@@ -1,11 +1,11 @@
+import type { DisplayTree, SearchResultKind } from "@legion/contracts";
 import { mentionName } from "@legion/contracts/dispatch-mention-sign";
 import type {
   DispatchWriting,
   DispatchWritingBoxRow,
 } from "@legion/contracts/dispatch-writing-boxes";
-
 import { AGENT_LIST_REFILLING } from "../../api/client";
-import type { DisplayTree, SearchResultKind } from "../../api/types";
+import { issueNumber, issueProject } from "../../lib/issue-key";
 import { partyLink } from "./party-mention";
 import type { AgentStateWords } from "./SessionName";
 import type { TaskCommentScope } from "./task-comments";
@@ -35,7 +35,7 @@ const REF_PICKER_PARTY_KINDS = ["person", "agent", "role"] as const;
 
 export type RefPickerPartyKind = (typeof REF_PICKER_PARTY_KINDS)[number];
 
-function isPartyKind(kind: RefPickerKind): kind is RefPickerPartyKind {
+function isPartyKind(kind: RefPickerRow["kind"]): kind is RefPickerPartyKind {
   return REF_PICKER_PARTY_KINDS.some((party) => party === kind);
 }
 
@@ -84,8 +84,11 @@ export const REF_PICKER_TRIGGERS: readonly {
   { chars: "#", door: "issues" },
 ];
 
-export function matchesPickerDoor(kind: RefPickerKind, door: RefPickerDoor): boolean {
-  return door === "all" || (door === "issues" ? kind === "issue" : isPartyKind(kind));
+export function matchesPickerDoor(kind: RefPickerRow["kind"], door: RefPickerDoor): boolean {
+  return (
+    kind !== "date" &&
+    (door === "all" || (door === "issues" ? kind === "issue" : isPartyKind(kind)))
+  );
 }
 
 export type RefPickerParts =
@@ -100,7 +103,7 @@ export interface RefPickerAgent {
 
 export interface RefPickerRow {
   readonly id: string;
-  readonly kind: RefPickerKind;
+  readonly kind: RefPickerKind | "date";
   readonly label: string;
   readonly detail: string;
   readonly seen?: string;
@@ -116,7 +119,7 @@ export interface RefPickerRow {
   readonly agent?: RefPickerAgent;
 }
 
-function pickerName(value: string, kind?: RefPickerKind): string {
+function pickerName(value: string, kind?: RefPickerRow["kind"]): string {
   const name = kind === "document" ? value.replace(/\.[a-z0-9]+$/iu, "") : value;
   return name
     .toLocaleLowerCase()
@@ -139,14 +142,12 @@ function keyedIssue(
 ): boolean {
   if (row.kind !== "issue") return false;
   if (row.detail.replace(/-/gu, "").toLocaleLowerCase() === key) return true;
-  const dash = row.detail.lastIndexOf("-");
   return (
     number !== undefined &&
-    dash > 0 &&
-    Number(row.detail.slice(dash + 1)) === number &&
+    Number(issueNumber(row.detail)) === number &&
     (numberProject === undefined ||
       numberProject === "" ||
-      row.detail.slice(0, dash) === numberProject)
+      issueProject(row.detail) === numberProject)
   );
 }
 
@@ -284,6 +285,7 @@ export type RefPickerKeyResult =
   | { readonly action: "ignored" }
   | { readonly action: "moved" }
   | { readonly action: "closed" }
+  | { readonly action: "opened-date" }
   | { readonly action: "opened-parts" }
   | { readonly action: "took"; readonly insertion: RefPickerInsertion };
 

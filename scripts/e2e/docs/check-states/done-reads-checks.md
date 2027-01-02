@@ -63,7 +63,7 @@ Apply each of the following changes to production code alone in a separate scrat
 Reuse the unchanged driver and fixtures.
 The listed assertion must fail; a setup failure or a failure only in another row is not evidence.
 
-- `failing-check` / `failing-check-refusal`: In `readCloseChecks`, omit the assignment of `closeChecksRefusal` to `read.refusal`.
+- `failing-check` / `failing-check-refusal`: In `ReadCloseChecks`, omit the assignment of `closeChecksRefusal` to `read.Refusal`.
   P's close returns 200, not 409.
 
 - `no-merge` / `no-merge-accepted`: In `readCloseCheckBasis`, skip the early return when `hasMergedCloseHead` is false.
@@ -75,7 +75,7 @@ The listed assertion must fail; a setup failure or a failure only in another row
 - `after-merge` / `after-merge-refusal`: In `closeChecksRefusal`, skip checks whose `When` is not `before_merge` when selecting non-passing checks.
   The close with `k9` missing is accepted.
 
-- `open-pr` / `open-pr-refusal`: When an open pull request exists, pass its commit as `at` to `readIssueChecks` from `readCloseChecks` instead of leaving `at` empty.
+- `open-pr` / `open-pr-refusal`: When an open pull request exists, pass its commit as `at` to `ReadIssueChecks` from `ReadCloseChecks` instead of leaving `at` empty.
   With no open pull request, keep the normal comparison.
   The refusal wrongly lists `k6` from the open head, instead of only `k1`.
 

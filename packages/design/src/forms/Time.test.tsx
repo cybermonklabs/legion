@@ -37,3 +37,14 @@ test("without tooltips the exact time remains available with compact fallback wo
   expect(time?.getAttribute("aria-description")).toBe("20 December 2026");
   expect(time?.hasAttribute("aria-label")).toBe(false);
 });
+
+test("a time with no full date is plain words: no stop, no description, no tooltip", () => {
+  const { container } = render(
+    <Time value={{ relative: "1 Jan", dateTime: "2027-01-01T10:00:00Z" }} />
+  );
+  const time = container.querySelector("time");
+  expect(time?.textContent).toBe("1 Jan");
+  expect(time?.getAttribute("datetime")).toBe("2027-01-01T10:00:00Z");
+  expect(time?.hasAttribute("tabindex")).toBe(false);
+  expect(time?.hasAttribute("aria-description")).toBe(false);
+});

@@ -41,9 +41,12 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			t.Fatalf("plant the comment delivered to %s: %v", name.Subject, err)
 		}
 		if _, err := database.Pool.Exec(ctx, `
-			insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at, published_destinations)
-			values ('AUD-1', $1, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $2::text), true, $3, $3,
-			        array['notifications.dispatch.issue.AUD-1.comment.created', $4::text])
+			with written as (
+				insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+				values ('AUD-1', $1, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', $2::text), true, $3)
+				returning id, created_at
+			)
+			insert into event_delivery_state (id, published_at, published_destinations) select id, created_at, array['notifications.dispatch.issue.AUD-1.comment.created', $4::text] from written
 		`, index+1, comments[index], at, name.Subject); err != nil {
 			t.Fatalf("plant the comment event delivered to %s: %v", name.Subject, err)
 		}

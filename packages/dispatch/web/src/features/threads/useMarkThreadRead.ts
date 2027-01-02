@@ -1,10 +1,10 @@
+import type { Ask, MyRepliesResponse, MyReplyRow } from "@legion/contracts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useContext, useMemo, useRef, useState } from "react";
-
 import { threadReadRequest } from "../../api/client";
 import { myRepliesKey, myRepliesOwnerQuery } from "../../api/queries";
-import type { Ask, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { type EventFreshness, useIsHuman } from "../../hooks/useIsHuman";
+import { compareTimestamps } from "../../lib/timestamps";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { type DwellRef, useDwell } from "../shell/useDwell";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
@@ -19,6 +19,21 @@ export function askRepliesOwner(
   return ask.artifact_id === null || ask.artifact_id === undefined
     ? undefined
     : { artifact: ask.artifact_id };
+}
+
+export function newestAskWrite(
+  ask: Pick<Ask, "answer" | "state"> | null,
+  replies: readonly { readonly created_at: string }[]
+): { readonly at: string; readonly kind: "answer" | "reply" } | undefined {
+  const answer = ask?.state === "answered" ? ask.answer : null;
+  const reply = replies.at(-1);
+  if (
+    answer !== null &&
+    (reply === undefined || compareTimestamps(answer.at, reply.created_at) > 0)
+  ) {
+    return { at: answer.at, kind: "answer" };
+  }
+  return reply === undefined ? undefined : { at: reply.created_at, kind: "reply" };
 }
 
 const NO_OWNER: RepliesOwner = { issue: "" };

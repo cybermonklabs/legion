@@ -7,6 +7,7 @@ import "github.com/sjawhar/envoy/internal/bus"
 type storeTestHooks struct {
 	casHook         func(key string)
 	queueHook       func(key string)
+	gapHook         func(key string)
 	summaryObserver SummaryObserver
 }
 
@@ -18,7 +19,7 @@ type SummaryObserver interface {
 // WithSummaryObserver observes the summary loop's natural scheduling decisions and completed
 // passes. It does not request or reschedule passes; nil leaves the loop unobserved.
 func WithSummaryObserver(observer SummaryObserver) Option {
-	return func(o *openOpts) { o.summaryObserver = observer }
+	return func(o *openOpts) { o.testHooks.summaryObserver = observer }
 }
 
 // WithWriterBucketWrap has OpenWriter hand the bucket handle it opens to wrap and keep what wrap
@@ -40,6 +41,12 @@ func (h *storeTestHooks) queueChanged(key string) {
 	}
 }
 
+func (h *storeTestHooks) waitsForGap(key string) {
+	if h.gapHook != nil {
+		h.gapHook(key)
+	}
+}
+
 func (h *storeTestHooks) summaryScheduled(key string, revision uint64, reason scheduleReason) {
 	if h.summaryObserver != nil {
 		h.summaryObserver.SummaryScheduled(key, revision, reason.String())
@@ -55,6 +62,7 @@ func (h *storeTestHooks) summaryPassEnded() {
 type revisionsTestHooks struct {
 	attaching func()
 	watching  func(from uint64)
+	ended     func(err error)
 }
 
 func (h *revisionsTestHooks) beforeAttach() {
@@ -68,6 +76,16 @@ func (h *revisionsTestHooks) beforeWatch(from uint64) {
 		h.watching(from)
 	}
 }
+
+func (h *revisionsTestHooks) afterWatch(err error) {
+	if h.ended != nil {
+		h.ended(err)
+	}
+}
+
+type searchLooks struct{ looks int }
+
+func (l *searchLooks) look() { l.looks++ }
 
 func (r scheduleReason) String() string {
 	switch r {

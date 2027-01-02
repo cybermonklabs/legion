@@ -3,12 +3,14 @@ package intake
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
@@ -176,4 +178,86 @@ func (h *carryingReader) Apply(ctx context.Context, _ pgx.Tx, _ Fact) (Result, e
 		h.sawRead++
 	}
 	return Result{}, nil
+}
+
+type needingHandler struct {
+	keys     []record.LaunchKey
+	always   bool
+	attempts int
+	reads    [][]record.LaunchKey
+}
+
+type neededMark struct{}
+
+func (h *needingHandler) read(ctx context.Context, keys []record.LaunchKey) context.Context {
+	h.reads = append(h.reads, keys)
+	return context.WithValue(ctx, neededMark{}, true)
+}
+
+func (h *needingHandler) Apply(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
+	h.attempts++
+	if read, _ := ctx.Value(neededMark{}).(bool); !read || h.always {
+		return Result{}, NeedReads(h.keys, h.read)
+	}
+	return Result{}, nil
+}
+
+func TestAnAttemptThatNeedsReadsReadsThemAndRunsAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	keys := []record.LaunchKey{{Claim: "legion-legion-legion-208-architect", Generation: 2}}
+	fact := DispatchConsumerPosition{AckFloorStream: 1}
+	t.Run("a fact reads the keys its attempt names and runs it again", func(t *testing.T) {
+		t.Parallel()
+		pool := testpg.ForProject(migratedPool(t))
+		handler := &needingHandler{keys: keys}
+		if _, err := ApplyFact(ctx, pool, "test", "needs-reads", fact, handler); err != nil {
+			t.Fatalf("ApplyFact of a fact whose first attempt needs reads: %v", err)
+		}
+		if handler.attempts != 2 || !reflect.DeepEqual(handler.reads, [][]record.LaunchKey{keys}) {
+			t.Fatalf("the fact ran %d attempts and read %v, want 2 attempts and one read of %v", handler.attempts, handler.reads, keys)
+		}
+	})
+	t.Run("a fact applied on ReadFirst's context reads them too", func(t *testing.T) {
+		t.Parallel()
+		pool := testpg.ForProject(migratedPool(t))
+		reader, handler := &carryingReader{}, &needingHandler{keys: keys}
+		read := ReadFirst(ctx, pool, fact, reader, handler)
+		if _, err := ApplyFact(read, pool, "test", "read-first-needs-reads", fact, reader, handler); err != nil {
+			t.Fatalf("ApplyFact on ReadFirst's context of a fact whose first attempt needs reads: %v", err)
+		}
+		if reader.reads != 1 || handler.attempts != 2 || !reflect.DeepEqual(handler.reads, [][]record.LaunchKey{keys}) {
+			t.Fatalf("the fact ran ReadFact %d times, %d attempts and read %v, want ReadFirst's one ReadFact, 2 attempts and one read of %v",
+				reader.reads, handler.attempts, handler.reads, keys)
+		}
+	})
+	t.Run("a key already read is not read again", func(t *testing.T) {
+		t.Parallel()
+		pool := testpg.ForProject(migratedPool(t))
+		handler := &needingHandler{keys: keys, always: true}
+		_, err := ApplyFact(ctx, pool, "test", "needs-reads-again", fact, handler)
+		var needed *ReadsNeeded
+		if !errors.As(err, &needed) || !reflect.DeepEqual(needed.Keys, keys) {
+			t.Fatalf("ApplyFact of a fact that needs a key it read already = %v, want its ReadsNeeded of %v", err, keys)
+		}
+		if handler.attempts != 2 || len(handler.reads) != 1 {
+			t.Fatalf("the fact ran %d attempts and read %v, want 2 attempts and one read", handler.attempts, handler.reads)
+		}
+	})
+	t.Run("a fact inside an open transaction reads nothing and returns it", func(t *testing.T) {
+		t.Parallel()
+		pool := testpg.ForProject(migratedPool(t))
+		handler := &needingHandler{keys: keys}
+		err := store.TransactScoped(ctx, pool, "the open transaction", treelock.Exclusive(), func(ctx context.Context, _ pgx.Tx) error {
+			_, err := ApplyFact(ctx, pool, "test", "joined-needs-reads", fact, handler)
+			return err
+		})
+		var needed *ReadsNeeded
+		if !errors.As(err, &needed) {
+			t.Fatalf("a joined fact whose attempt needs reads = %v, want its ReadsNeeded returned to the open transaction", err)
+		}
+		if handler.attempts != 1 || len(handler.reads) != 0 {
+			t.Fatalf("the joined fact ran %d attempts and read %v, want one attempt and no read", handler.attempts, handler.reads)
+		}
+	})
 }

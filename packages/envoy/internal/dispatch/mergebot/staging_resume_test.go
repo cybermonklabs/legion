@@ -67,8 +67,11 @@ func (s *stoppingStagingStore) MarkPushSent(ctx context.Context, repo string, id
 	}
 	return ok, err
 }
-func (s *stoppingStagingStore) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string) (map[string]int, bool, error) {
-	counts, ok, err := s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works)
+func (s *stoppingStagingStore) ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (map[string]int, bool, error) {
+	if err := s.stop.check("before_observe_cancels"); err != nil {
+		return nil, false, err
+	}
+	counts, ok, err := s.StagingStore.ObserveCancels(ctx, repo, id, n, run, works, named, reason)
 	if err == nil && ok {
 		err = s.stop.check("after_observe_cancels")
 	}
@@ -114,9 +117,11 @@ func stagingResumeRun(t *testing.T, boundary string) stagingResumeSnapshot {
 	wrapped := &stoppingStagingStore{StagingStore: r.s, stop: gate}
 	builder := stoppingStagingBuilder{StagingBuilder: r.builder, stop: gate}
 	fresh := func() *mergebot.Bot {
-		return &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: wrapped, StagingGitHub: r.g, Builder: builder, Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log}
+		return &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: wrapped, StagingGitHub: r.g, Builder: builder, Tokens: r.tokens, Teller: r.b.Teller, Log: r.b.Log, Rules: r.b.Rules}
 	}
-	mergebot.StagingStepForTest(t.Context(), fresh(), stagingRepo)
+	b := fresh()
+	r.evaluate(t, b)
+	mergebot.StagingStepForTest(t.Context(), b, stagingRepo)
 	r.group.Members = nil
 	r.recordGroup(t)
 	for range 16 {
@@ -126,7 +131,9 @@ func stagingResumeRun(t *testing.T, boundary string) stagingResumeSnapshot {
 		if _, err := r.p.Exec(t.Context(), `update merge_bot_stagings set ended_at=now()-interval '7 hours' where ended_at is not null`); err != nil {
 			t.Fatal(err)
 		}
-		mergebot.StagingStepForTest(t.Context(), fresh(), stagingRepo)
+		b := fresh()
+		r.evaluate(t, b)
+		mergebot.StagingStepForTest(t.Context(), b, stagingRepo)
 	}
 	if boundary != "" && !gate.hit {
 		t.Fatalf("stop boundary %s was not exercised", boundary)
@@ -170,6 +177,54 @@ func TestMergeBotStagingResumesAfterAStopAt(t *testing.T) {
 	}
 }
 
+// A recovery that stopped after it stored its lost work, and before its next push, is finished at
+// the next step from that stored work, with no read of GitHub: here the run listing then omits the
+// run, which a read would record as the work "start". A lost run's next push is an outside
+// cancel's; failed tests that the judge sent to run again keep that reason.
+func TestMergeBotStagingResumesARecoveryFromItsStoredWork(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, reason, work string
+		seed               func(r *stagingRig)
+	}{
+		{"lost_run", mergebot.PushOutsideCancel, "workflow (startup_failure)", func(r *stagingRig) {
+			r.d.ended = map[int64]string{100: "startup_failure"}
+			r.g.jobs[100] = []mergebot.RunJob{}
+		}},
+		{"runs_again", mergebot.PushRunsAgain, "stopped sibling", func(r *stagingRig) {
+			r.d.ended = map[int64]string{100: "failure"}
+			r.g.jobs[100] = append(pushRedJobs(), mergebot.RunJob{Name: "stopped sibling", HeadSHA: "sha", Status: "completed", Conclusion: "cancelled"})
+			file := []byte(`{"version":2,"complete":true,"global_names":["MODULE.bazel"],"global_suffixes":[".bzl"],"global_dirs":[".github/workflows"],"packages":["","unrelated"],"targets":[{"label":"//unrelated:y_test","status":"FAILED","inputs":["unrelated/BUILD.bazel","unrelated/y.go"]}]}`)
+			r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(file), Cancelled: true}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			r.g.jobs[200] = []mergebot.RunJob{{Name: mergebot.CIOKCheck, Status: "in_progress"}}
+			tc.seed(r)
+			stop := &stagingStop{at: "after_observe_cancels"}
+			r.b.Stagings = &stoppingStagingStore{StagingStore: r.s, stop: stop}
+			for range 3 {
+				if r.step(t); stop.hit {
+					break
+				}
+			}
+			if s := r.first(t); !stop.hit || len(s.Pushes) != 1 || s.Cancels[tc.work] != 1 || len(s.Cancels) != 1 {
+				t.Fatalf("the recovery did not stop after it stored its work: hit=%t %+v", stop.hit, s)
+			}
+			r.g.noRuns = true
+			if _, err := r.p.Exec(t.Context(), `update merge_bot_staging_pushes set sent_at=now()-interval '11 minutes'`); err != nil {
+				t.Fatal(err)
+			}
+			r.step(t)
+			if s := r.first(t); s.Verdict != "" || len(s.Pushes) != 2 || s.Pushes[1].Reason != tc.reason || s.Cancels[tc.work] != 1 || len(s.Cancels) != 1 {
+				t.Fatalf("the next step did not finish the stored recovery: %+v", s)
+			}
+		})
+	}
+}
+
 func TestMergeBotStagingTwoOverlappingPodsStartOneGroup(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -177,7 +232,8 @@ func TestMergeBotStagingTwoOverlappingPodsStartOneGroup(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 2 {
 		wg.Go(func() {
-			b := &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller}
+			b := &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller, Rules: r.b.Rules}
+			r.evaluate(t, b)
 			mergebot.StagingStepForTest(t.Context(), b, stagingRepo)
 		})
 	}
@@ -247,8 +303,8 @@ func TestMergeBotStagingTwoOverlappingPodsEndOnce(t *testing.T) {
 		}
 	}
 	newPod := func() *mergebot.Bot {
-		b := &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller}
-		mergebot.StagingEvaluationForTest(b, stagingRepo, r.readiness.Snapshot, r.readiness.Evaluation)
+		b := &mergebot.Bot{Modes: r.b.Modes, Store: r.s, Stagings: r.s, StagingGitHub: r.g, Builder: r.builder, Tokens: r.tokens, Teller: r.b.Teller, Rules: r.b.Rules}
+		r.evaluate(t, b)
 		return b
 	}
 	finished := make(chan struct{})

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  While GitHub has not answered whether a pull request conflicts, the `merge-window` check no longer names it as one that may hold the pull requests below it where GitHub's other facts, its own CI, its design gate or the results of its Dispatch issue already keep it out. GitHub drops that answer for many pull requests at each push to the default branch. The check can still ask conflict questions about such a pull request until GitHub answers.
+time: 2026-12-31T10:13:54Z
+custom:
+  Issue: INFRA-10216

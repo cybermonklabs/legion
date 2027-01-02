@@ -42,7 +42,3 @@ func columnsRead(sql string, rows ...string) ([]string, error) {
 	slices.Sort(columns)
 	return slices.Compact(columns), nil
 }
-
-func quotedColumns(columns []string) string {
-	return `"` + strings.Join(columns, `", "`) + `"`
-}

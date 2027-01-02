@@ -418,6 +418,10 @@ const recordedStarts = grownFold<Map<string, number>>(
   }
 );
 
+export async function readToolStartsAhead(entries: readonly unknown[]): Promise<void> {
+  await recordedStarts.advance(entries);
+}
+
 export function ompToolDescriber(deps: {
   readonly branch: () => readonly unknown[] | undefined;
   readonly now?: () => number;

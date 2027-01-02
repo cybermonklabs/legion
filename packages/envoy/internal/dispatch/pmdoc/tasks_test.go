@@ -23,6 +23,7 @@ func TestCountTasks(t *testing.T) {
 		{"inside a quote", "> - [x] quoted\n", TaskProgress{Done: 1, Total: 1}},
 		{"code is text", "```\n- [ ] not a task\n```\n\n- [x] real\n", TaskProgress{Done: 1, Total: 1}},
 		{"link is not a checkbox", "- [x](https://example.com) link\n", TaskProgress{}},
+		{"a tab in the box", "- [\t] open\n- [x]\tdone\n", TaskProgress{Done: 1, Total: 2}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			doc, err := Parse(test.markdown)
@@ -32,7 +33,30 @@ func TestCountTasks(t *testing.T) {
 			if got := CountTasks(doc); got != test.want {
 				t.Fatalf("CountTasks = %+v, want %+v", got, test.want)
 			}
+			if got, err := CountTasksMarkdown(test.markdown); err != nil || got != test.want {
+				t.Fatalf("CountTasksMarkdown = %+v, %v; want %+v", got, err, test.want)
+			}
 		})
+	}
+}
+
+// Not parallel: testing.AllocsPerRun counts the allocations of the whole process.
+func TestADocumentWithoutABoxIsCountedWithoutAParse(t *testing.T) {
+	const paragraphs = 1000
+	plain := strings.Repeat("- A line with a [link](https://example.com) and an array[0].\n\n", paragraphs)
+	allocations := func(markdown string, want TaskProgress) float64 {
+		t.Helper()
+		return testing.AllocsPerRun(5, func() {
+			if got, err := CountTasksMarkdown(markdown); err != nil || got != want {
+				t.Fatalf("CountTasksMarkdown = %+v, %v; want %+v", got, err, want)
+			}
+		})
+	}
+	if parsed := allocations(plain+"- [ ] A task\n", TaskProgress{Total: 1}); parsed < paragraphs {
+		t.Fatalf("the control, a document with a task, took %.0f allocations, want one for each of its %d items at least: it was not parsed", parsed, paragraphs)
+	}
+	if got := allocations(plain, TaskProgress{}); got > 10 {
+		t.Errorf("a document without a box took %.0f allocations, want at most 10: it was parsed", got)
 	}
 }
 

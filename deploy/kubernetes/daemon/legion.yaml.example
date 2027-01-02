@@ -36,11 +36,9 @@ pod_update_rounds_per_minute: 1        # pod-update rounds one sweep of the daem
 controller: operator                   # who runs the controller: operator (legion controller start,
                                        # the default) or daemon (a pod this daemon launches and keeps;
                                        # under runtime: tmux, a pane in a window of its own)
-consumer_names: fixed                  # how the daemon names its durable consumers: fixed (the default,
-                                       # legion-go-<project>-<kind>) or fresh (a new name at each creation,
-                                       # selected by the daemon's intake_consumers table). Set fresh once the
-                                       # operator's consumer-names cutover is done: fixed then stops at its start
-                                       # or at its next NATS reconnect
+consumer_names: fixed                  # fixed is the only value; an absent key or null uses it too.
+                                       # fresh is refused: the database pool refuses the statements
+                                       # outside a transaction it needs; use fixed or remove the key.
 # controller_p0: true                  # let the controller make work of this project P0 with its own
 #                                      # Dispatch credential, with no person's token; it needs
 #                                      # dispatch_token_broker: true. Off by default
@@ -71,7 +69,10 @@ dispatch_token_broker: true           # required beside dispatch_url: the daemon
 envoy_url: http://envoy.example.com:9020
 envoy_token_file: ./envoy-token
 nats_urls: [nats://nats.example.com:4222]
-# private_name_rules_file: ./private-name-rules.toml  # the gitleaks rule file every role's leak guard runs
+# native_nats_urls: [wss://nats.example.com:443]  # optional: the servers an agent's session mail comes
+#                                      # from on the native path; the daemon itself never connects to
+#                                      # them. Where one set of servers carries both paths, name it in
+#                                      # both keys
 
 projects:
   WIDGETS: {}                          # each Dispatch project the daemon runs; it names no
@@ -79,11 +80,8 @@ projects:
                                        # resolves for it, and the project's default is set in Dispatch
   # WIDGETS:                           # optional: a pull request touching a by_hand path is merged by a
   #   merge: { by_hand: ['^migrations/versions/'] } # person; each pattern matches anywhere in a path, so anchor it
-  #   production_check: tester         # optional: who works the production check a merge closing
-  #                                    # one of this project's issues opens: tester (the default,
-  #                                    # and what a project that names no key gets) runs the check
-  #                                    # as the tester; off opens none. The key decides the checks
-  #                                    # opened after a load, never one already open
+  #   production_check: tester         # legacy key accepted and ignored. Define post-merge
+  #                                    # checks in the issue's Verification document.
   #   review_on_github: approve         # optional: approve (default) submits APPROVE or REQUEST_CHANGES.
   #                                    # comment submits COMMENT. In both modes the Dispatch task
   #                                    # report supplies the verdict for the reviewed revision.
@@ -151,18 +149,21 @@ projects:
   #                                    # are measured against
   #     planning: {mode: random, unit: issue, variants: [{name: owner, plan: owner}, {name: default, plan: default}]}
   #                                    # an experiment that sets how each issue is done: an arm's
-  #                                    # plan is owner, whose issues take the plan their owner
-  #                                    # gives with register_plan, or default, whose issues run
-  #                                    # this project's default_steps. Legion takes from their
-  #                                    # owner only a version that changes nothing but the text
-  #                                    # of the running task default. Once the daemon records
-  #                                    # such an issue, every other register_plan and every
-  #                                    # stop_task of its owner are answered 409
-  #                                    # PLAN_NOT_TAKEN. Every arm of it names plan, it is unit:
-  #                                    # issue, and no other experiment of the project sets plan;
-  #                                    # owner-alone is refused, since this release does not carry
-  #                                    # it out. Each issue keeps the plan of its draw for its
-  #                                    # whole life, whatever this file says later
+  #                                    # plan is owner, whose issues take the plan their owner gives
+  #                                    # with register_plan; default, whose issues normally run this
+  #                                    # project's default_steps; or owner-alone, whose issues their
+  #                                    # owner does alone, as both implementer and acceptance; one
+  #                                    # opened from a pull request gets only its owner's
+  #                                    # acceptance, which merges that pull request. Once Legion has
+  #                                    # selected the arm's plan for a default or owner-alone issue,
+  #                                    # its owner may change only the text of its work task,
+  #                                    # implementer (default in a plan moved into Dispatch from an
+  #                                    # earlier daemon's record); register_plan answers a version
+  #                                    # of that plan that changes more 409 PLAN_REFUSED. Every arm
+  #                                    # of it names plan, it is unit: issue, and no other
+  #                                    # experiment of the project sets plan. Each issue keeps the
+  #                                    # plan of its draw for its whole life, whatever this file
+  #                                    # says later
 # leak_check:                          # optional: the deployment's shared public leak check, which
 #   repository: example-org/deployment # the daemon reads at the worker image's pin
 #   manifest_sha256: <64 hex digits>   # (LEGION_LEAK_CHECK_TAG) and pushes to every pod: the
@@ -215,20 +216,6 @@ projects:
 #                                      # refuses acme/a -> acme/b beside acme/c -> d/c.
 #                                      # legion config check prints one line
 #                                      # per pair, to read the equivalence back before a transfer.
-# prepush_repositories:                # optional: the repositories whose pushes from a pod run
-#   - https://github.com/acme/widgets.git # the push step, each a repository URL. A file
-#                                      # that names no key trusts none, as
-#                                      # prepush_repositories: [] does, so no push runs the
-#                                      # step until a repository is listed. A github.com URL
-#                                      # matches a push to that owner and name, compared without
-#                                      # case, in any spelling git writes it in (https, ssh or
-#                                      # git@github.com:<owner>/<name>); another host's URL
-#                                      # matches a push to that exact URL alone. The daemon
-#                                      # writes the list into every role's gh bundle as the
-#                                      # read-only prepush-repositories.txt; a pod made before
-#                                      # the key reads none, and trusts none until its next pod.
-#                                      # The loader refuses an entry that is no repository URL,
-#                                      # naming the key and the entry's index.
 # hooks:                               # optional: the words the daemon puts in front of an
 #   - name: work-back                  # issue's workers when its work keeps going back to an
 #     on: work_back                    # earlier phase. A file that names no hooks key runs this
@@ -325,10 +312,9 @@ github_apps:
 #                                      # legion-operator-roles mounted at /etc/legion-operator-roles. The
 #                                      # image probe reads every named role's files at boot. The roles
 #                                      # without fallback keep the capability report's model-fallback row
-#                                      # open; record that with capabilities.decided.model-fallback
-#                                      # (docs/kubernetes/operator-configuration.md, Operator configuration).
+#                                      # open; record that with capabilities.decided.model-fallback.
 # Under runtime: tmux — the daemon and every pane on one host, as one Unix user — the runtime block
-# is instead (docs/deployment.md, "The runtime.tmux block"):
+# is instead:
 # runtime:
 #   tmux:
 #     pane_env: { ELAN_HOME: /opt/elan } # plain variables added to every pane; PATH and the four XDG_*
@@ -340,13 +326,13 @@ github_apps:
 #                                      # credential-shaped name, and a URL value with a password (a
 #                                      # secret reaches a pane as a file, never as a value on tmux's
 #                                      # command line)
-#     pi_config_files: [./overlay.yml] # Oh My Pi overlays every pane names first in PI_CONFIG_FILES,
-#                                      # in order. Legion adds none of its own, so only role_config_files
-#                                      # and the config_files of each experiment arm a pane's unit was
-#                                      # drawn into follow them
+#     pi_config_files: [./overlay.yml] # Oh My Pi overlays every pane names in PI_CONFIG_FILES, in
+#                                      # order. On an Oh My Pi pane the daemon's own settings file
+#                                      # stands before them, so they win over it. role_config_files and
+#                                      # the config_files of each experiment arm a pane's unit was drawn
+#                                      # into follow them
 #     take_over: kubernetes            # only while moving a project from runtime kubernetes onto this
-#                                      # host: take over the claims its pods held (docs/deployment.md,
-#                                      # "Moving a project onto tmux")
+#                                      # host: take over the claims its pods held
 # and a provider key may be a file the daemon reads once at boot (readable by its owner alone):
 # provider_keys: { ANTHROPIC_API_KEY: file:/etc/legion/providers/ANTHROPIC_API_KEY }
 
@@ -360,7 +346,9 @@ runtime:
                                        # keeps them in a database — postgres, or cloudsql-iam (each pod signs in
                                        # to Cloud SQL over IAM, as itself or as a service account it impersonates,
                                        # and holds no URL; it takes session_database in place of
-                                       # session_dsn_secret, docs/kubernetes/selecting-the-store.md "Selecting the store").
+                                       # session_dsn_secret).
+                                       # Before you set up a session database or change its login,
+                                       # stop and ask the Legion owner.
                                        # pvc and an omitted key are refused: an issue pod's disk is deleted with
                                        # the pod, so a session kept as a file on it would die with it, and the
                                        # next launch would find no session to resume, so the claim would start
@@ -391,7 +379,7 @@ runtime:
     #                                  # daemon only, else refused). cpu and memory are the limits, each
     #                                  # requested in full unless cpu_request or memory_request sets less (at most
     #                                  # the limit): with none set every Legion pod is Guaranteed, and a lower
-    #                                  # request makes that pod Burstable (docs/kubernetes/issue-sizing-one-reservation-per-pod.md, Issue sizing);
+    #                                  # request makes that pod Burstable;
     #                                  # ephemeral_storage is the pod's limit on the node's disk (the image's
     #                                  # content and each role's home and /tmp; the scratch and the caches are on
     #                                  # issue_volume) over ephemeral_storage_request, what the scheduler reserves
@@ -416,7 +404,9 @@ runtime:
     #                                  # The default is storage_class above. The controller's disk
     #                                  # stays on storage_class in either sandbox.
     #     keep_volume: false           # true: a non-virtual microVM issue pod's volume outlives the pod.
-    #                                  # docs/kubernetes/a-kept-volume-on-a-microvm-pod.md, A kept volume on a microVM pod.
+    #     keep_volume_limit: 20        # optional: at most this many issue Sandboxes own a kept volume;
+    #                                  # a new one past it gets the pod-owned disk. No key: no limit.
+    #                                  # Needs keep_volume: true.
     #     metadata:                    # optional: a microVM pod's launcher serves the metadata
     #                                  # server's paths inside the pod. The pod then gets its
     #                                  # Google credential without the node's own address.
@@ -430,7 +420,7 @@ runtime:
     #                                  # always run in gVisor. In a microVM pod the launcher runs
     #                                  # the guest memory watch in place of memory_guard's guard.
     #                                  # Name a runtime_class whose fixed overhead leaves room for
-    #                                  # default_memory: docs/kubernetes/pods-in-microvms.md, Pods in microVMs.
+    #                                  # default_memory.
     #                                  # While an issue pod runs in a microVM, scheduling must not
     #                                  # name sandbox.gke.io/runtime: the RuntimeClass places the pod.
     #                                  # A change of type moves the controller's pod at its next
@@ -441,7 +431,7 @@ runtime:
     #                                  # privileged vws sidecar, in place of a checkout. The image
     #                                  # must hold vwsd at /opt/lattice/bin/vwsd. A virtual pod's
     #                                  # disks end with its pod, regardless of microvm.keep_volume.
-    #                                  # An existing kept checkout stays in use (a-virtual-workspace.md).
+    #                                  # An existing kept checkout stays in use.
     #     issues: [WIDGETS-12]         # exact issue keys, each named once. Each must run in a microVM.
     #     repositories: [acme/widgets] # every issue of each. Refused unless type is microvm.
     #     disk_size: 64Gi              # the raw block device each such pod claims on the microvm
@@ -454,7 +444,7 @@ runtime:
     #                                  # A change applies to each issue's next pod.
     # repository_cache:                # the cache pod of each repository a live record names, which every issue pod's feed is
     #   volume: 20Gi                   # filled from before GitHub is asked for the rest: the cache's own volume,
-    #   refresh_minutes: 10            # holding a bare clone; how often it fetches GitHub; how long it outlives
+    #   refresh_minutes: 10            # holding a bare clone; the least time between its fetches of GitHub; how long it outlives
     #   retain_hours: 168              # the last live record that names its repository; and its one container's reservation,
     #   resources: { cpu: 1, memory: 4Gi, ephemeral_storage: 2Gi, ephemeral_storage_request: 1Gi }   # as a pod's.
     #                                  # These are the defaults. Issue pods reach the cache pods on port 8418.
@@ -464,7 +454,7 @@ runtime:
     #                                  # addresses their cache signs, falling back to /tar, and hold no grant.
     #                                  # Create the bucket and the account before setting them; remove both
     #                                  # before rolling back to a daemon that does not know them.
-    #                                  # docs/kubernetes/the-repository-cache.md, The repository cache, "The bucket".
+    #                                  # Before you set either key, stop and ask the Legion owner which bucket, grants and lifecycle rules to use.
     # memory_guard:                    # the memory guard in each issue pod's launcher: when the pod's anonymous
     #   issue_pods:                    # memory reaches act_percent (50 to 90) of the container's memory limit and
     #     enabled: true                # the processes it may end hold at least floor_percent (1 to 50) of it, it
@@ -503,7 +493,7 @@ runtime:
     #   min_age_minutes: 15            # min_age_minutes, and stops at the first reading at or below low_percent
     #   interval_seconds: 60           # unless something stops it sooner. These are the defaults. enabled: false
     #                                  # stops each pod's sweeping, and its trimmer then reads and deletes
-    #                                  # nothing until a daemon hands it settings again (docs/kubernetes/configuration.md).
+    #                                  # nothing until a daemon hands it settings again.
     kubeconfig: ./kubeconfig           # the daemon's own identity
     context: legion-daemon
     agent_secrets:                     # the secrets broker every pod enrolls with; dispatch_token_broker
@@ -528,8 +518,7 @@ runtime:
     #                                  # home overlay, stopped the pod's gVisor sandbox until
     #                                  # legion-v19.18.1 mounted that overlay with userxattr
     #                                  # (dispatch://INFRA-1262). This example skips the controller and
-    #                                  # exits 0 when its install fails, so it stops no role
-    #                                  # (docs/kubernetes/configuration.md, Configuration).
+    #                                  # exits 0 when its install fails, so it stops no role.
     #   - /bin/sh
     #   - -c
     #   - |
@@ -551,14 +540,17 @@ runtime:
         PI_CONFIG_FILES: /etc/legion-operator/overlay.yml
         CLAUDE_CODE_USE_FOUNDRY: "0"
         # Your own OpenTelemetry resource attributes, the ones this deployment's spend is
-        # billed under: Legion keeps them and appends the launch's legion.issue and
-        # legion.role, so a pod's attributes name the issue it serves (the controller's pod,
+        # billed under: Legion keeps them and appends the launch's legion.issue,
+        # legion.role and, for an issue's role, legion.repository (the owner/name of the launch's
+        # task's repository, or the issue's for a launch without a task, in lower case), so
+        # a pod's attributes name the issue it serves and its repository (the controller's pod,
         # which serves no issue, carries the role alone). A deployment's spend collector may
-        # keep a fixed list of attributes: include legion.issue, legion.role and legion.arms
-        # in that list to group spend by issue, role or experiment arm.
+        # keep a fixed list of attributes: include legion.issue, legion.role, legion.repository
+        # and legion.arms in that list to group spend by issue, role, repository or experiment arm.
         # The loader refuses a member the agent's parser would
         # throw on — one that is no single key=value, an empty key, a side that does not
-        # percent-decode or runs past 255 characters, or one naming legion.issue or legion.role
+        # percent-decode or runs past 255 characters, or one naming legion.issue, legion.role,
+        # legion.repository or legion.arms
         # — since one such member costs the pod every attribute of the variable:
         # OTEL_RESOURCE_ATTRIBUTES: acme.project=widgets,acme.lane=widgets-platform
       service_account: legion-worker
@@ -572,11 +564,11 @@ runtime:
             sources:
               - service_account_token: {audience: "model-gateway.example.com", expiration_seconds: 3600, path: token}
         # A Secret of your own, each file at mode 0440 rather than Kubernetes' default 0644,
-        # which every user in the pod can read (docs/kubernetes/configuration.md, Configuration):
+        # which every user in the pod can read:
         # - name: operator-key
         #   secret: {name: legion-operator-key, items: [{key: KEY, path: key}], default_mode: 0440}
-        # An existing network share, mounted into every pod (docs/kubernetes/operator-configuration.md, Operator
-        # configuration): a PersistentVolumeClaim you made in this namespace, bound to the share
+        # An existing network share, mounted into every pod:
+        # a PersistentVolumeClaim you made in this namespace, bound to the share
         # (a Filestore instance, an NFS export), or an NFS export the nodes reach. An inline csi
         # volume is not offered: a CSI driver runs outside gVisor's isolation.
         # - name: team-share

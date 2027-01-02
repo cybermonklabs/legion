@@ -1,0 +1,17 @@
+# nats-visible-listener-loses-the-error-of-a-private-name: the stored row does not say that the copy did not fit its private name.
+# package: ./cmd/listener/
+# must fail: TestAListenerWithoutAListKeepsAPrivateNameToItsProject/a_name_that_does_not_fit
+# must fail: TestAListenerWithoutAListKeepsAPrivateNameToItsProject/a_name_that_does_not_fit_and_an_entry_that_cannot_be_read
+--- a/packages/envoy/cmd/listener/expiry_access.go
++++ b/packages/envoy/cmd/listener/expiry_access.go
+@@ -19,7 +19,9 @@
+ 	name, _ := copied.PrivateName()
+ 	named, err := copied.ProjectFacts(reader)
+ 	if name != nil && name.Err != nil {
+-		return factsForNobody(name.Err)
++		facts := factsForNobody(name.Err)
++		facts.Unread = ""
++		return facts
+ 	}
+ 	if errors.Is(err, frameprojects.ErrProtectedProjectsUnread) {
+ 		return factsForNobody(err)

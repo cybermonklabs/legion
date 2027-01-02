@@ -33,7 +33,7 @@ func (admissionFirst) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (i
 func asksAdmission(fact intake.Fact) bool {
 	switch fact.(type) {
 	case intake.DispatchIssue, intake.ForeignIssue, intake.Handover, intake.ChildAdoption, intake.DispatchConsumerPosition,
-		intake.OwedPass, intake.ControllerTick, intake.SignalDeadline, intake.P0BoundChanged:
+		intake.OwedPass, intake.ControllerTick, intake.SignalDeadline, intake.P0BoundChanged, intake.TreeLeave:
 		return true
 	}
 	return passFact(fact)

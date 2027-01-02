@@ -50,7 +50,7 @@ import (
 //nolint:paralleltest // it sets environment variables of the whole process (awstest.Use, t.Setenv at use.go:36); it signals the test process or changes its signal handling (a signal to this process (unix.Kill) at secret_create_signal_linux_test.go:77); it sets a package variable the package's other tests read (secretStdin set at secret_create_signal_linux_test.go:141).
 func TestCreateSignalHelper(t *testing.T) {
 	if os.Getenv("AGENT_SECRETS_CREATE_HELPER") == "" {
-		t.Skip("subprocess helper")
+		t.Fatal("AGENT_SECRETS_CREATE_HELPER is unset: the parent sets it when it starts this child")
 	}
 	stores := newTestStores(t)
 	if d := os.Getenv("AGENT_SECRETS_CREATE_DEADLINE"); d != "" {
