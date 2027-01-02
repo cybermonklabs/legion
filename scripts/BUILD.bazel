@@ -8,6 +8,7 @@ load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
 load("//scripts/e2e/lib:proofs.bzl", "live_proofs")
+load("//scripts/e2e/lib:role-message-pairs.bzl", "role_message_pairs_builds")  # keep
 load(":agentsession_controls.bzl", "agentsession_controls")
 load(":architecture-guides.bzl", "architecture_guide_files")
 load(":broker-runfiles.bzl", "broker_links_fixture", "broker_runfiles")
@@ -16,6 +17,15 @@ live_proofs()
 
 # keep
 delivery_rank_tests()
+
+# keep
+role_message_pairs_builds(
+    name = "role_message_pairs",
+    commit = "a6bfe1c402ae4e3474a984d247d9d17bb4d236e4",
+    ref = "legion-v40.10.15",
+    repository = "dispatch_role_pairs_earlier_source",
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
 
 # gazelle:exclude nats-census
 # gazelle:exclude red-at-base

@@ -717,6 +717,11 @@ dispatch_release_sources.release(
     name = "dispatch_dependency_wake_earlier_source",
     commit = "b0cd4c21b5d68e3905fc7c7c0b75d28862ea0e2d",
 )
+dispatch_release_sources.release(
+    name = "dispatch_role_pairs_earlier_source",
+    commit = "a6bfe1c402ae4e3474a984d247d9d17bb4d236e4",
+    include_pi_shared = True,
+)
 use_repo(
     dispatch_release_sources,
     "dispatch_composed_source",
@@ -728,6 +733,7 @@ use_repo(
     "dispatch_release_recipes",
     "dispatch_release_one_listener_source",
     "dispatch_release_one_source",
+    "dispatch_role_pairs_earlier_source",
     "dispatch_rollback_floor_release_source",
     "dispatch_upgrade_older_writer_source",
     "dispatch_upgrade_newer_writer_source",
