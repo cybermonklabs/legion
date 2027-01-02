@@ -1958,3 +1958,37 @@ func TestListActorsFiltersAndPages(t *testing.T) {
 	_, err = c.ListActors(t.Context(), &ateapi.ListActorsRequest{Options: &ateapi.ListOptions{PageToken: "bogus"}})
 	code(t, err, codes.InvalidArgument)
 }
+
+// A suspend's snapshot names the UID of the template its process booted under, as the fork's
+// suspend stamps actor_template_uid: each template has its own UID, and a later suspend under the
+// same template names the same UID.
+func TestASnapshotNamesTheUIDOfTheTemplateItsProcessBootedUnder(t *testing.T) {
+	_, c := fixture(t, Config{Templates: map[string]Template{"test": {Command: []string{"sleep", "60"}}, "other": {Command: []string{"sleep", "60"}}}})
+	ref, uid := actor(t, c, nil)
+	snapshotUID := func() string {
+		t.Helper()
+		_, err := resume(t.Context(), c, ref, uid)
+		must(t, err)
+		suspended, err := suspend(t.Context(), c, ref, uid)
+		must(t, err)
+		var latest *ateapi.Snapshot
+		for _, snap := range suspended.GetActor().GetStatus().GetSnapshots() {
+			if snap.GetGeneration() > latest.GetGeneration() {
+				latest = snap
+			}
+		}
+		if latest.GetActorTemplateUid() == "" {
+			t.Fatalf("the suspend's snapshot names no template UID: %v", suspended.GetActor().GetStatus().GetSnapshots())
+		}
+		return latest.GetActorTemplateUid()
+	}
+	first := snapshotUID()
+	if again := snapshotUID(); again != first {
+		t.Fatalf("two suspends under one template name the template UIDs %s and %s", first, again)
+	}
+	_, _, err := updateActor(t, c, ref, func(a *ateapi.Actor) { a.ActorTemplate.Name = "other" })
+	must(t, err)
+	if other := snapshotUID(); other == first {
+		t.Fatalf("a suspend under another template names the first template's UID %s", first)
+	}
+}

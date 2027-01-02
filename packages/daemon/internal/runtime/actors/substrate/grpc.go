@@ -349,6 +349,12 @@ func toActor(a *ateapi.Actor) (Actor, error) {
 			actor.Volumes = append(actor.Volumes, name)
 		}
 	}
+	for _, snap := range st.GetSnapshots() {
+		actor.Snapshots = append(actor.Snapshots, Snapshot{
+			Generation: snap.GetGeneration(), TemplateUID: snap.GetActorTemplateUid(), Fidelity: Fidelity(snap.GetFidelity()),
+			Locality: snap.GetLocality(), Durable: snap.GetDurableSnapshot().GetState() == ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
+		})
+	}
 	return actor, nil
 }
 

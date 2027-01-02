@@ -49,6 +49,7 @@ type Template struct {
 	Command        []string          `json:"command"`
 	WorkerSelector map[string]string `json:"worker_selector"`
 	ExternalVolume bool              `json:"external_volume"`
+	uid            string
 }
 
 const externalVolume = "volume"
@@ -129,7 +130,8 @@ func New(cfg Config) (*Server, error) {
 		if len(tmpl.Command) == 0 || tmpl.Command[0] == "" {
 			return nil, fmt.Errorf("template %q has no command", name)
 		}
-		templates[name] = Template{Command: slices.Clone(tmpl.Command), WorkerSelector: maps.Clone(tmpl.WorkerSelector), ExternalVolume: tmpl.ExternalVolume}
+		templates[name] = Template{Command: slices.Clone(tmpl.Command), WorkerSelector: maps.Clone(tmpl.WorkerSelector), ExternalVolume: tmpl.ExternalVolume,
+			uid: newUID()}
 	}
 	cfg.Templates = templates
 	workers := cfg.Workers

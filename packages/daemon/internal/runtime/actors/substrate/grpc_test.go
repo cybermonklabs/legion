@@ -1131,3 +1131,58 @@ func TestAResumeAnswerNamesTheWorkerItsEpochAndTheWritesTime(t *testing.T) {
 		t.Fatalf("the resume's answer says it was written at %v, not during the call at %v", resumed.Updated, before)
 	}
 }
+
+type revertControl struct {
+	ateapi.UnimplementedControlServer
+	actor *ateapi.Actor
+}
+
+func (r revertControl) RevertActor(context.Context, *ateapi.RevertActorRequest) (*ateapi.RevertActorResponse, error) {
+	return &ateapi.RevertActorResponse{Actor: r.actor}, nil
+}
+
+// A lifecycle answer carries the actor's snapshot generations, with the template UID each was
+// taken from, and Restores picks the one a resume restores: the latest that a node holds or whose
+// durable copy is complete, not a later one whose upload is pending on no node.
+func TestALifecycleAnswerCarriesTheSnapshotThatAResumeRestores(t *testing.T) {
+	l, err := testport.ListenLoopback()
+	must(t, err)
+	completed := &ateapi.SnapshotStorage{State: ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED}
+	pending := &ateapi.SnapshotStorage{State: ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_PENDING}
+	memory := ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY
+	g := grpc.NewServer()
+	ateapi.RegisterControlServer(g, revertControl{actor: &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: "legion-a", Name: "snapped", Uid: "actor-uid", Version: 9},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: "legion-a", Name: "tmpl-b"},
+		Status: &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED, LastAssignedGeneration: 3, Snapshots: []*ateapi.Snapshot{
+			{Uuid: "s1", Generation: 1, Owner: ateapi.SnapshotOwner_SNAPSHOT_OWNER_ACTOR, Fidelity: memory, ActorTemplateUid: "uid-a", DurableSnapshot: completed},
+			{Uuid: "s2", Generation: 2, Owner: ateapi.SnapshotOwner_SNAPSHOT_OWNER_ACTOR, Fidelity: memory, ActorTemplateUid: "uid-b", DurableSnapshot: completed},
+			{Uuid: "s3", Generation: 3, Owner: ateapi.SnapshotOwner_SNAPSHOT_OWNER_ACTOR, Fidelity: memory, ActorTemplateUid: "uid-c", DurableSnapshot: pending},
+		}},
+	}})
+	go func() { _ = g.Serve(l) }()
+	t.Cleanup(g.Stop)
+	conn, err := grpc.NewClient(l.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	must(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	reverted, err := New(conn).RevertActor(t.Context(), Ref{Atespace: "legion-a", Name: "snapped", UID: "actor-uid"})
+	must(t, err)
+	want := []Snapshot{
+		{Generation: 1, TemplateUID: "uid-a", Fidelity: FidelityMemory, Durable: true},
+		{Generation: 2, TemplateUID: "uid-b", Fidelity: FidelityMemory, Durable: true},
+		{Generation: 3, TemplateUID: "uid-c", Fidelity: FidelityMemory},
+	}
+	if !reflect.DeepEqual(reverted.Snapshots, want) {
+		t.Fatalf("the revert's answer holds the snapshots %+v, want %+v", reverted.Snapshots, want)
+	}
+	if got, ok := reverted.Restores(); !ok || got != want[1] {
+		t.Fatalf("Restores = %+v, %t, want generation 2 of uid-b", got, ok)
+	}
+	local := Actor{Snapshots: append(slices.Clone(want), Snapshot{Generation: 4, TemplateUID: "uid-d", Fidelity: FidelityMemory, Locality: "node-1"})}
+	if got, ok := local.Restores(); !ok || got.Generation != 4 {
+		t.Fatalf("Restores of a snapshot on a node = %+v, %t, want generation 4", got, ok)
+	}
+	if _, ok := (Actor{Snapshots: want[2:]}).Restores(); ok {
+		t.Fatal("Restores found a snapshot in an actor whose only snapshot is pending on no node")
+	}
+}

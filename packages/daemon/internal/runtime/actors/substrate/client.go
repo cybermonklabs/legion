@@ -47,9 +47,9 @@ func (s State) String() string {
 // runs, and empty once the actor is SUSPENDED or CRASHED. Placement is where that activation runs,
 // from the same answer. Updated is the actor's metadata.update_time: Agent Substrate's own time of
 // the write that the answer shows, which for a running actor is the write that set its activation
-// running. Volumes are the names of the
-// ExternalVolumes that back the template's external volumes; Agent Substrate names them at the
-// actor's first resume, also one that finds no worker.
+// running. Volumes are the names of the ExternalVolumes that back the template's external volumes;
+// Agent Substrate names them at the actor's first resume, also one that finds no worker. Snapshots
+// are the actor's snapshot generations from the same answer (status.snapshots).
 type Actor struct {
 	Ref
 	Version       string
@@ -59,6 +59,45 @@ type Actor struct {
 	Placement     Placement
 	Updated       time.Time
 	Volumes       []string
+	Snapshots     []Snapshot
+}
+
+// Fidelity is what a snapshot holds. Its values are those of ateapi.SnapshotFidelity.
+type Fidelity int
+
+const (
+	FidelityVolumes = Fidelity(ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES)
+	FidelityRootFS  = Fidelity(ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS)
+	FidelityMemory  = Fidelity(ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY)
+)
+
+// Snapshot is one snapshot generation of an actor: its generation, the UID of the template whose
+// sandbox it was taken from (actor_template_uid, empty when the snapshot names none), what it
+// holds, the node that holds its files (empty when no node does), and whether its durable copy is
+// complete.
+type Snapshot struct {
+	Generation  int32
+	TemplateUID string
+	Fidelity    Fidelity
+	Locality    string
+	Durable     bool
+}
+
+// Restores is the snapshot that a resume of the actor restores, as the pinned fork picks it: the
+// latest generation that a node holds or whose durable copy is complete (snapshotToResume,
+// cmd/ateapi/internal/controlapi/workflow_resume.go:713-720). ok is false when the actor has none,
+// and a resume boots its template. At the pin, a resume restores only the volumes of a snapshot
+// that names another template's UID than the actor's template, and restores all that the snapshot
+// holds otherwise (templateReplaced, workflow_resume.go:194-197 and 896-899).
+func (a Actor) Restores() (Snapshot, bool) {
+	var latest Snapshot
+	found := false
+	for _, snap := range a.Snapshots {
+		if (snap.Locality != "" || snap.Durable) && (!found || snap.Generation >= latest.Generation) {
+			latest, found = snap, true
+		}
+	}
+	return latest, found
 }
 
 // Placement is the worker that Agent Substrate assigned the actor's current activation to:

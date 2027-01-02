@@ -331,9 +331,10 @@ func (s *Server) SuspendActor(ctx context.Context, r *ateapi.SuspendActorRequest
 				storage = ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED
 			}
 			st.LastAssignedGeneration++
+			booted, _ := s.template(a.processBootTemplate)
 			snap := &ateapi.Snapshot{Uuid: newUID(), Generation: st.LastAssignedGeneration,
 				Owner: ateapi.SnapshotOwner_SNAPSHOT_OWNER_ACTOR, Fidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
-				Locality: st.AssignedNode, DurableSnapshot: &ateapi.SnapshotStorage{State: storage},
+				ActorTemplateUid: booted.uid, Locality: st.AssignedNode, DurableSnapshot: &ateapi.SnapshotStorage{State: storage},
 			}
 			st.Snapshots = append(st.Snapshots, snap)
 			pruneSnapshots(st, snap)
