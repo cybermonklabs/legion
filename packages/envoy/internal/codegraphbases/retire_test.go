@@ -3037,3 +3037,250 @@ func TestRetirementCollectorCleansItsRecoveryAliasAfterInterruption(t *testing.T
 		})
 	}
 }
+
+func TestR175AliasCannotRetireAReplacementAfterRetryPreflight(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	c, checkout, fixture, _ := retireFixture(t)
+	canonical := filepath.Join(checkout, ".codegraph-worktree-"+checkoutHash(checkout)[:24])
+	if err := os.Rename(fixture, canonical); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Base(canonical), filepath.Join(checkout, ".codegraph")); err != nil {
+		t.Fatal(err)
+	}
+	lifecycleWrite(t, filepath.Join(fixture, "ready"), "")
+	writer := lifecycleFlock(t, canonical, unix.LOCK_EX)
+	defer writer.Close()
+	original, err := writer.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := retirePendingFile(c, checkout)
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := readJSONFile[pendingIndexDeletion](pending)
+	if err != nil || len(receipt.Removals) != 0 || len(receipt.RetryTargets) != 1 || receipt.Deadline.Sub(receipt.EligibleAt) != time.Hour {
+		t.Fatalf("first enqueue did not save exactly one unwitnessed retry: %+v, %v", receipt, err)
+	}
+	lifecycleExists(t, filepath.Join(canonical, retirementDirectoryToken), false)
+
+	parked := filepath.Join(t.TempDir(), "parked")
+	replacement := filepath.Join(t.TempDir(), "replacement")
+	const replacementBody = "unrelated replacement database"
+	lifecycleWrite(t, filepath.Join(replacement, legacyDatabase), replacementBody)
+	lifecycleWrite(t, filepath.Join(replacement, legacyLock), "")
+	t.Setenv("R175_CANONICAL", canonical)
+	t.Setenv("R175_PARKED", parked)
+	t.Setenv("R175_REPLACEMENT", replacement)
+	c.CodeGraph = lifecycleCLI(t, `
+set -eu
+[ "$PWD" = "$LIFECYCLE_CHECKOUT" ] && [ -f "$LIFECYCLE_INDEX_PATH/ready" ]
+case "$*" in
+    'status --json')
+        if [ -d "$R175_REPLACEMENT" ]; then
+            mv "$R175_CANONICAL" "$R175_PARKED"
+            mv "$R175_REPLACEMENT" "$R175_CANONICAL"
+        fi
+        printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+        ;;
+    'status --json --verify-content')
+        if flock -s -n "$R175_CANONICAL/codegraph.db.flock" -c true; then exit 13; fi
+        printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
+        ;;
+    *) exit 11 ;;
+esac
+`)
+	var diagnostic bytes.Buffer
+	c.Log = &diagnostic
+	if err := c.QueueRetirement(t.Context(), checkout); !errors.Is(err, errRetirementUnknown) {
+		t.Errorf("second enqueue should report UNKNOWN: %v", err)
+	}
+	afterSwap, err := os.Stat(parked)
+	if err != nil || !os.SameFile(original, afterSwap) {
+		t.Fatalf("swap did not move the writer-held directory: %v", err)
+	}
+	body, err := os.ReadFile(filepath.Join(canonical, legacyDatabase))
+	if err != nil || string(body) != replacementBody {
+		t.Fatalf("swap did not install the replacement: %q, %v", body, err)
+	}
+	if err := c.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	body, err = os.ReadFile(filepath.Join(canonical, legacyDatabase))
+	if err != nil || string(body) != replacementBody {
+		t.Fatalf("retry deleted the replacement via the alias after reporting UNKNOWN: %q, %v\n%s", body, err, &diagnostic)
+	}
+	if !strings.Contains(diagnostic.String(), "UNKNOWN") || !strings.Contains(diagnostic.String(), canonical) {
+		t.Fatalf("replacement lacked its UNKNOWN diagnostic: %s", &diagnostic)
+	}
+	lifecycleExists(t, filepath.Join(canonical, retirementDirectoryToken), false)
+	assertLegacyIndex(t, parked, true)
+}
+
+func TestR175ReplayPreservesAFormerAliasTarget(t *testing.T) {
+	for _, scenario := range []string{"unchanged", "retargeted"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			t.Setenv("CODEGRAPH_DIR", "")
+			c, checkout, ready, _ := retireFixture(t)
+			original := filepath.Join(checkout, ".codegraph-worktree-"+checkoutHash(checkout)[:24])
+			if err := os.Rename(ready, original); err != nil {
+				t.Fatal(err)
+			}
+			lifecycleWrite(t, filepath.Join(ready, "ready"), "")
+			alias := filepath.Join(checkout, ".codegraph")
+			if err := os.Symlink(filepath.Base(original), alias); err != nil {
+				t.Fatal(err)
+			}
+			c.CodeGraph = lifecycleCLI(t, `
+set -eu
+[ "$PWD" = "$LIFECYCLE_CHECKOUT" ] && [ -f "$LIFECYCLE_INDEX_PATH/ready" ]
+case "$*" in
+  'status --json')
+    printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+    ;;
+  'status --json --verify-content')
+    printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
+    ;;
+  *) exit 11 ;;
+esac
+`)
+			writer := lifecycleFlock(t, original, unix.LOCK_EX)
+			defer writer.Close()
+			if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+				t.Fatal(err)
+			}
+			pending := retirePendingFile(c, checkout)
+			record, err := readJSONFile[pendingIndexDeletion](pending)
+			if err != nil || len(record.RetryTargets) != 1 || len(record.Removals) != 0 {
+				t.Fatalf("first enqueue did not store one retry with no removal: %+v, %v", record, err)
+			}
+			lifecycleExists(t, filepath.Join(original, retirementDirectoryToken), false)
+			second := filepath.Join(checkout, ".different-index")
+			if scenario == "retargeted" {
+				lifecycleWrite(t, filepath.Join(second, legacyDatabase), "separate database")
+				link := filepath.Join(checkout, ".new-alias")
+				if err := os.Symlink(filepath.Base(second), link); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(link, alias); err != nil {
+					t.Fatal(err)
+				}
+			}
+			lifecycleRelease(t, writer)
+			var log bytes.Buffer
+			owner := Consumer{Root: c.Root, CodeGraph: c.CodeGraph, Log: &log}
+			if err := owner.retryPendingRetirements(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "retargeted" {
+				body, err := os.ReadFile(filepath.Join(original, legacyDatabase))
+				if err != nil || string(body) != "legacy" {
+					t.Fatalf("retry retired the original after its alias was retargeted: %q, %v\n%s", body, err, &log)
+				}
+				assertLegacyIndex(t, original, true)
+				lifecycleExists(t, filepath.Join(second, legacyDatabase), true)
+				lifecycleExists(t, filepath.Join(original, retirementDirectoryToken), false)
+				lifecycleExists(t, filepath.Join(second, retirementDirectoryToken), false)
+				if !strings.Contains(log.String(), "UNKNOWN") || !strings.Contains(log.String(), alias) {
+					t.Fatalf("retargeted alias lacked UNKNOWN diagnostic: %s", &log)
+				}
+			} else {
+				assertLegacyIndex(t, original, false)
+			}
+			lifecycleExists(t, pending, false)
+		})
+	}
+}
+
+func TestR175DefaultCommandPersistsTokenlessExclusiveRetry(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	c, checkout, index, _ := retireFixture(t)
+	writer := lifecycleFlock(t, index, unix.LOCK_EX)
+	defer writer.Close()
+	if err := c.RetireIndex(t.Context(), checkout); err != nil && !errors.Is(err, errRetirementUnknown) {
+		t.Fatal(err)
+	}
+	pending := retirePendingFile(c, checkout)
+	record, receiptErr := readJSONFile[pendingIndexDeletion](pending)
+	assertLegacyIndex(t, index, true)
+	lifecycleExists(t, filepath.Join(index, retirementDirectoryToken), false)
+	lifecycleRelease(t, writer)
+	var log bytes.Buffer
+	owner := Consumer{Root: c.Root, CodeGraph: c.CodeGraph, Log: &log}
+	if err := owner.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(index, legacyDatabase)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("default command left no retry that retired the database: legacy stat %v, first receipt %+v, read %v\n%s", err, record, receiptErr, &log)
+	}
+	if receiptErr != nil || len(record.RetryTargets) != 1 || len(record.Removals) != 0 ||
+		record.EligibleAt.IsZero() || record.Deadline.Sub(record.EligibleAt) != time.Hour {
+		t.Fatalf("default command did not durably save its first retry deadline: %+v, %v", record, receiptErr)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, pending, false)
+}
+
+func TestR175HiddenMarkedSiblingDoesNotStarveVisibleRetry(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("CODEGRAPH_DIR", "")
+	c, checkout, index, _ := retireFixture(t)
+	sibling := filepath.Join(checkout, ".codegraph")
+	for _, name := range legacyIndexNames {
+		lifecycleWrite(t, filepath.Join(sibling, name), "marked sibling content")
+	}
+	lifecycleWrite(t, filepath.Join(sibling, legacyLock), "")
+	writer := lifecycleFlock(t, index, unix.LOCK_EX)
+	defer writer.Close()
+	c.CodeGraph = lifecycleCLI(t, `printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"`)
+	if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+		t.Fatal(err)
+	}
+	pending := retirePendingFile(c, checkout)
+	first, err := readJSONFile[pendingIndexDeletion](pending)
+	if err != nil || len(first.RetryTargets) != 1 || len(first.Removals) != 1 {
+		t.Fatalf("expected a visible retry and independent sibling: %+v, %v", first, err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	db := filepath.Join(sibling, legacyDatabase)
+	if err := c.RetireIndex(cancelAfterLegacyDatabaseUnlink{Context: ctx, cancel: cancel, database: db}, checkout); !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupt sibling after main unlink: %v", err)
+	}
+	hidden := filepath.Join(t.TempDir(), "hidden-marked-index")
+	if err := os.Rename(sibling, hidden); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(hidden, retirementMarker)
+	lifecycleExists(t, marker, true)
+	lifecycleExists(t, filepath.Join(hidden, retirementAlias), true)
+	lifecycleExists(t, filepath.Join(index, retirementDirectoryToken), false)
+	before := readRetirementRemovalBytes(t, pending, filepath.Base(sibling))
+	lifecycleRelease(t, writer)
+	scoped := lifecycleCLI(t, `
+[ "$CODEGRAPH_DIR" = .fixture-index ] || exit 11
+[ "$*" = 'status --json --verify-content' ] || exit 12
+if flock -s -n "$LIFECYCLE_INDEX_PATH/codegraph.db.flock" -c true; then exit 13; fi
+printf '{"indexPath":"%s","mode":"shared","state":"ready","contentCheck":"match"}\n' "$LIFECYCLE_INDEX_PATH"
+`)
+	var log bytes.Buffer
+	owner := Consumer{Root: c.Root, CodeGraph: scoped, Log: &log}
+	if err := owner.retryPendingRetirements(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(index, legacyDatabase)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("hidden marked sibling starved the independent released retry: legacy stat %v\n%s", err, &log)
+	}
+	assertLegacyIndex(t, index, false)
+	lifecycleExists(t, marker, true)
+	lifecycleExists(t, filepath.Join(hidden, retirementAlias), true)
+	if after := readRetirementRemovalBytes(t, pending, filepath.Base(sibling)); !bytes.Equal(before, after) {
+		t.Fatalf("retiring the visible retry rewrote the hidden recovery: was %s, got %s", before, after)
+	}
+	last, err := readJSONFile[pendingIndexDeletion](pending)
+	if err != nil || len(last.RetryTargets) != 0 || len(last.Removals) != 1 || !last.Deadline.Equal(first.Deadline) {
+		t.Fatalf("hidden sibling or initial deadline lost after scoped retry: %+v, %v", last, err)
+	}
+}
