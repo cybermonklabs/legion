@@ -24,3 +24,21 @@
     with `--status done` and a reason that names the probe. The candidate arm of the same run failed at
     architect-whoami (the architect's whoami answered the session of the pod's second role); that is the
     treatment row, reported to the lead as a product finding.
+- Fault 2 (the close loses its reason):
+  - Mutant 2.patch changes packages/envoy-client/src/dispatch-commands/issues.ts so that
+    `dispatch issue-update --status done --reason` skips the comment that carries the reason and
+    still sends the close. The CLI exits 0 and the issue reads done, so the status read alone
+    cannot see the loss.
+  - TestIssueCreateProductionKind's control arm now reads the probe issue's event log
+    (GET /api/v1/issues/<key>/events, a route the pre-scope control build also serves) after the
+    close, and requires a comment.created event whose body holds the close reason, followed by an
+    issue.closed event by the same actor. Under the mutant it fails with "holds no stored reason
+    for its close". The Dispatch server of the control arm is the older build, so the mutant is in
+    the CLI, which the worker image bundles from this checkout: the hosted run must use a worker
+    image built from the patched head.
+  - Its row is a none control row for the same reason as the kind treatment: no Bazel target runs
+    the kind proof, and the proof program runs only bazel rows.
+- Fault 1 replay (2027-01-02): the patch applied on d4860c2e and run with the row's subtest filter
+  fails both named subtests at "want 403 ISSUE_CREATE_SCOPE_REQUIRED" on issues_test_shard_1 and on
+  issues_test_shard_2 (cases.py VERDICT OK for each), and the unpatched base passes on both, so the
+  candidate's shard_1 row and this twin's shard_2 row are both right.
