@@ -146,6 +146,8 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	const unsubscribe = "/api/v2/agents/{session_id}/unsubscribe-requests"
 	sessions := strings.Replace(unsubscribe, "{session_id}", boxSession, 1)
 	send(boxed, "the requests to the own session to leave a hidden issue", http.MethodGet, unsubscribe, sessions, nil, false)
+	send(boxed, "the requests to the own session to leave a hidden issue, as its plugin reads them", http.MethodGet,
+		strings.Replace(unsubscribe, "/api/v2", core.InternalPrefix, 1), strings.Replace(sessions, "/api/v2", core.InternalPrefix, 1), nil, false)
 	send(boxed, "the report that the own session left a hidden issue", put, unsubscribe+"/{event_id}/report", sessions+"/"+events.EnvelopeEventID(request.ID)+"/report", nil, false)
 
 	for at, v := range []string{"/api/v1", "/api/v2"} {
