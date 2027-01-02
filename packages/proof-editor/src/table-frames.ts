@@ -12,7 +12,7 @@ import {
 import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { blockIdOf } from "./editor/schema/block-ids";
-import { insertMenusOf } from "./file-insertion";
+import { insertHostOf } from "./file-insertion";
 import { domObserverOf } from "./progressive-build";
 import { resizeObserverOf } from "./scroller-names";
 import { isADocumentLoad } from "./table-editing";
@@ -63,6 +63,7 @@ export interface TableFrameOptions {
   readonly onChange: (frames: readonly EditorTableFrame[]) => void;
   readonly onPress: (frame: EditorTableFrame, press: TableFramePress) => void;
   readonly anchor?: AnchoredBlock;
+  readonly menus?: boolean;
 }
 
 const HEADER_TEXT = "data-markdown-table-header-text";
@@ -96,6 +97,10 @@ function keepTableMenuRoom(frame: HTMLElement, enabled: boolean): void {
     const next = pixels === 0 ? "" : `${pixels}px`;
     if (frame.style.getPropertyValue(name) !== next) frame.style.setProperty(name, next);
   }
+}
+
+function menusOf(view: EditorView, options: TableFrameOptions): boolean {
+  return insertHostOf(view)?.menus ?? options.menus ?? false;
 }
 
 let nextKey = 0;
@@ -268,6 +273,7 @@ class TableFrames {
   readonly mounted = new Set<TableFrameView>();
   private sizes: ResizeObserver | undefined;
   private readonly measured = new WeakMap<Element, TableFrameView>();
+  private readonly unplaced = new Set<TableFrameView>();
   private notify = false;
   private order: readonly TableFrameView[] | undefined;
   private announcedAnchor: HTMLElement | undefined;
@@ -281,6 +287,7 @@ class TableFrames {
 
   watch(frame: TableFrameView): void {
     this.mounted.add(frame);
+    this.unplaced.add(frame);
     for (const target of [frame.scrollBox, frame.table]) {
       this.measured.set(target, frame);
       this.sizes?.observe(target);
@@ -291,6 +298,7 @@ class TableFrames {
   unwatch(frame: TableFrameView): void {
     for (const target of [frame.scrollBox, frame.table]) this.sizes?.unobserve(target);
     this.mounted.delete(frame);
+    this.unplaced.delete(frame);
     this.protection.frozen.delete(frame);
     this.changed();
   }
@@ -306,6 +314,12 @@ class TableFrames {
     this.notify = true;
     queueMicrotask(() => {
       this.notify = false;
+      const view = this.protection.view;
+      if (view !== undefined && !view.isDestroyed) {
+        const menus = view.editable && menusOf(view, this.options);
+        for (const frame of this.unplaced) keepTableMenuRoom(frame.dom, menus);
+      }
+      this.unplaced.clear();
       const frames = this.ordered();
       const anchor = frames.find((frame) => frame.anchor !== undefined)?.anchor;
       if (anchor !== this.announcedAnchor && this.options.anchor !== undefined) {
@@ -326,7 +340,7 @@ class TableFrames {
       const box = frame.scrollBox;
       return [frame, read && box.clientWidth > 0 && box.scrollWidth > box.clientWidth] as const;
     });
-    const menus = editable && insertMenusOf(view);
+    const menus = editable && menusOf(view, this.options);
     for (const [frame, overflows] of sides) {
       const box = frame.scrollBox;
       if (editable) box.removeAttribute("tabindex");
@@ -717,7 +731,7 @@ export function tableFramesPlugin(options: TableFrameOptions, label: string | un
         protection.bind(view);
         const off = frames.observe(view);
         let editable = view.editable;
-        let menus = insertMenusOf(view);
+        let menus = menusOf(view, options);
         frames.measure(frames.mounted, false);
         return {
           destroy: off,
@@ -730,9 +744,9 @@ export function tableFramesPlugin(options: TableFrameOptions, label: string | un
                 if (!view.isDestroyed) view.dispatch(view.state.tr.scrollIntoView());
               });
             }
-            if (editable === view.editable && menus === insertMenusOf(view)) return;
+            if (editable === view.editable && menus === menusOf(view, options)) return;
             editable = view.editable;
-            menus = insertMenusOf(view);
+            menus = menusOf(view, options);
             frames.measure(frames.mounted, false);
             frames.changed();
           },
