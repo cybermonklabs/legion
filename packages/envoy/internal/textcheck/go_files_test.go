@@ -5,38 +5,26 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"io/fs"
 	"path/filepath"
 	"strings"
 )
 
-func goFiles(roots []string, shallow bool, each func(at string, file *ast.File, fileSet *token.FileSet)) (read int, err error) {
+func goFiles(directory string, each func(file *ast.File, fileSet *token.FileSet)) (read int, err error) {
+	paths, err := filepath.Glob(filepath.Join(directory, "*.go"))
+	if err != nil {
+		return 0, err
+	}
 	fileSet := token.NewFileSet()
-	for _, root := range roots {
-		err = filepath.WalkDir(root, func(at string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if entry.IsDir() {
-				if at != root && (shallow || entry.Name() == "testdata" || entry.Name() == "node_modules") {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if !strings.HasSuffix(at, ".go") || strings.HasSuffix(at, "_test.go") {
-				return nil
-			}
-			file, err := parser.ParseFile(fileSet, at, nil, parser.SkipObjectResolution)
-			if err != nil {
-				return err
-			}
-			read++
-			each(at, file, fileSet)
-			return nil
-		})
-		if err != nil {
-			return read, fmt.Errorf("walk %s: %w", root, err)
+	for _, at := range paths {
+		if strings.HasSuffix(at, "_test.go") {
+			continue
 		}
+		file, err := parser.ParseFile(fileSet, at, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return read, fmt.Errorf("parse %s: %w", at, err)
+		}
+		read++
+		each(file, fileSet)
 	}
 	return read, nil
 }

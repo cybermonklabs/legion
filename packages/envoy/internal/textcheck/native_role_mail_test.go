@@ -18,7 +18,7 @@ var (
 )
 
 func roleMailUses(directory string) (uses []string, err error) {
-	read, err := goFiles([]string{directory}, true, func(_ string, file *ast.File, fileSet *token.FileSet) {
+	read, err := goFiles(directory, func(file *ast.File, fileSet *token.FileSet) {
 		ast.Inspect(file, func(node ast.Node) bool {
 			var name *ast.Ident
 			switch node := node.(type) {

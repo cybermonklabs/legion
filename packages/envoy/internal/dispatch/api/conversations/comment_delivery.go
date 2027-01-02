@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -303,17 +302,10 @@ func retryTargetOf(r *http.Request, comment model.Comment, target *string) (stri
 		}
 		return *target, nil
 	}
-	switch {
-	case len(comment.Mentions) == 0:
+	if len(comment.Mentions) == 0 {
 		return "", core.Errorf(apicode.CommentNotFound, "comment has no mentions")
-	case target == nil && len(comment.Mentions) == 1:
-		return comment.Mentions[0].Target, nil
-	case target == nil:
-		return "", core.Errorf(apicode.MentionInput, "target is required when a comment has multiple mentions")
-	case !slices.ContainsFunc(comment.Mentions, func(mention model.Mention) bool { return mention.Target == *target }):
-		return "", core.Errorf(apicode.MentionInput, "target must name one of the comment mentions")
 	}
-	return *target, nil
+	return mentionedTargetOf(comment.Mentions, target)
 }
 
 func intentsOfRetry(committed retriedIntent) []string {

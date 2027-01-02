@@ -176,11 +176,17 @@ func CommandOutcomeRefusal(outcome bool, comment model.Comment, attempt model.Co
 }
 
 func AnsweredTargetOf(ctx context.Context, mentions []model.Mention, target *string) (string, error) {
-	switch {
-	case target == nil && conversationkit.OnMessageRoute(ctx):
-		return "", ErrAttemptMissing
-	case conversationkit.OnMessageRoute(ctx):
+	if conversationkit.OnMessageRoute(ctx) {
+		if target == nil {
+			return "", ErrAttemptMissing
+		}
 		return *target, nil
+	}
+	return mentionedTargetOf(mentions, target)
+}
+
+func mentionedTargetOf(mentions []model.Mention, target *string) (string, error) {
+	switch {
 	case target == nil && len(mentions) == 1:
 		return mentions[0].Target, nil
 	case target == nil:
