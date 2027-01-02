@@ -295,12 +295,12 @@ var touchedQuery = `
 		select 'thread', payload->>'ask_id' from logged where type in ('ask.follower_added', 'ask.follower_removed')
 		union all
 		select 'comment', payload->>'id' from logged
-		where (type like 'comment.%' and type not in ('comment.delivery', 'comment.accepted', 'comment.withdrawn'))
+		where (type like 'comment.%' and type not in ('comment.delivery', 'comment.accepted', 'comment.withdrawn', 'comment.written'))
 		   or type like 'suggestion.%'
 		   or type in ('message.created', 'message.answered', 'message.edited', 'message.deleted')
 		union all
 		select 'comment', payload->>'comment_id' from logged
-		where type in ('comment.delivery', 'comment.accepted', 'comment.withdrawn')
+		where type in ('comment.delivery', 'comment.accepted', 'comment.withdrawn', 'comment.written')
 		union all
 		select 'comment', payload->>'in_reply_to' from logged where type in ('message.created', 'message.answered')
 		union all
