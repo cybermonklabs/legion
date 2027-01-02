@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -187,10 +188,11 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 				join check_states_owed o on o.id = w.mark where o.issue_key = $1 and o.due_at > now()`, r.f.Issue.Key) == 0 {
 				t.Fatalf("the held return at %s left no mark that waits for the base of %s", moved, r.f.Issue.Key)
 			}
+			reads := r.branchReads.Load()
 			retry, waits, err := delivery.GateReaderReturnUncarriedTaskHeadsForTest((*delivery.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
-			held := len(waits) == 1 && delivery.CheckStateBaseWaitWaitingForTest(waits[0])
-			if err != nil || retry || held != unknown || !held && len(waits) != 0 {
-				t.Fatalf("the direct return at %s answered retry=%t waits=%v, %v; want no retry, and one wait held back by the waiting mark: %t", moved, retry, waits, err, unknown)
+			held, read := len(waits) == 1 && delivery.CheckStateBaseWaitWaitingForTest(waits[0]), r.branchReads.Load()-reads
+			if err != nil || retry || held != unknown || !held && len(waits) != 0 || unknown && read != 0 {
+				t.Fatalf("the direct return at %s answered retry=%t waits=%v, %v, after %d branch reads; want no retry, and one wait held back by the waiting mark with no read: %t", moved, retry, waits, err, read, unknown)
 			}
 			r.requireStanding(t, moved, false)
 		})
@@ -1003,6 +1005,7 @@ type approvalCommitRig struct {
 	reviewBinding                       string
 	reviewer, owner                     testserver.TourCaller
 	checks                              []string
+	branchReads                         atomic.Int64
 }
 
 func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
@@ -1042,7 +1045,7 @@ func newApprovalCommitRigOf(t *testing.T, manualResults bool, branch string, che
 
 	transport := &apitest.JoinedContentGitTransport{Dir: r.worktree, Env: r.h.Origin.Environment(), Compared: make(map[[2]string]int)}
 	deps := (*api.ServerDepsForTest(f.Served))
-	branches := approvalBranchTransport{next: transport, tip: func(branch string) (string, bool) {
+	branches := approvalBranchTransport{next: transport, reads: &r.branchReads, tip: func(branch string) (string, bool) {
 		switch {
 		case branch == "release":
 			return r.release, true
@@ -1120,12 +1123,13 @@ func (r *approvalCommitRig) setManualResults(on bool) {
 }
 
 // approvalBranchTransport answers GitHub's exact branch reads of main, with the rig's tip (the
-// recorded base unless a case moved main past it), and of release, with the rig's release, and
-// passes every other request on. A read whose answer is empty fails with 502, as a read GitHub
-// does not answer.
+// recorded base unless a case moved main past it), and of release, with the rig's release, counts
+// each in reads when it is set, and passes every other request on. A read whose answer is empty
+// fails with 502, as a read GitHub does not answer.
 type approvalBranchTransport struct {
-	next http.RoundTripper
-	tip  func(branch string) (sha string, served bool)
+	next  http.RoundTripper
+	reads *atomic.Int64
+	tip   func(branch string) (sha string, served bool)
 }
 
 func (b approvalBranchTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -1133,6 +1137,9 @@ func (b approvalBranchTransport) RoundTrip(request *http.Request) (*http.Respons
 	tip, served := b.tip(branch)
 	if request.Method != http.MethodGet || !found || !served {
 		return b.next.RoundTrip(request)
+	}
+	if b.reads != nil {
+		b.reads.Add(1)
 	}
 	answer := httptest.NewRecorder()
 	if tip == "" {

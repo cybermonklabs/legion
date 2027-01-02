@@ -76,7 +76,8 @@ func TestAHeldReturnReadsGitHubNoMoreThanMain(t *testing.T) {
 // GitHub's branch head again only after a change that can alter the return (a write of the
 // recorded base, a change of the base branch of an open pull request of the issue, or a push to a
 // branch that such a pull request is on) or at the backstop, and that such a change makes it read
-// again by the backoff step at which main would have read.
+// again by the next step of the mark's chain, main's backoff from the settle that stored the mark,
+// at most one step after main would have read.
 //
 //   - nothing_moves: in three hours with no write of the base, and with the issue owed again for
 //     another reason after two minutes, the settler reads the branch head when the head moves, and
@@ -112,11 +113,12 @@ func TestAHeldReturnReadsGitHubNoMoreThanMain(t *testing.T) {
 //     it, 2m30s; the settler's own check after its commit finds the row of the base written, and
 //     the settler reads by 2m35s after its first read and sends join's delivery back.
 //   - write_just_after_a_step: half a second after the chain's step at 3m30s, GitHub's head of
-//     main goes back to the recorded base and the window reconcile writes that same base. The
-//     settler reads that head at the chain's next step, 7m30s, by 7m35s after its first read, and
-//     sends join's delivery back, main's verdict. Main's steps come later than the chain's by
-//     main's own settle times, and main reads a write in that gap at its step, so the settler reads
-//     such a write at most one backoff step after main.
+//     main goes back to the recorded base and the window reconcile writes that same base. The wake
+//     makes the mark due at the chain's next step, so the settler reads that head from 7m30s and by
+//     7m35s after its first read, one step after the step the write followed, and sends join's
+//     delivery back, main's verdict. Main's steps come later than the chain's by main's own settle
+//     times, and main reads a write in that gap at its step, so the settler reads such a write at
+//     most one backoff step after main.
 //   - other_owed_states_publish: while the return waits and nothing moves, the issue's check sets
 //     lose their verification stamp at five minutes, so they are still to tell again (the mark a
 //     settle in parts leaves on heads it has not told), an owe that is not the held mark. They are
@@ -327,7 +329,7 @@ func TestAHeldReturnWaitsForTheBaseWrite(t *testing.T) {
 			heldTip(0)(t, run)
 			heldReconcile(t, run)
 		}}}},
-			9 * time.Minute, 3*time.Minute + 30*time.Second + 500*time.Millisecond, 7*time.Minute + 35*time.Second},
+			9 * time.Minute, 7*time.Minute + 30*time.Second, 7*time.Minute + 35*time.Second},
 	} {
 		t.Run(held.path.name, func(t *testing.T) {
 			t.Parallel()

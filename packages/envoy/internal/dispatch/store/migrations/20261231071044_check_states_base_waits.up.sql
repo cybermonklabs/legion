@@ -19,9 +19,10 @@
 -- that settle without the time of main's later settles, so each step can come a little before
 -- main's retry, and a write that lands between the two makes the mark due one step later than
 -- main would read. Main also joins two of its retries that come due in one settle; waiting marks
--- do not settle, so each reads at its own step after a wake. A repository that the settle
--- passed over keeps the latest held_until still ahead among the issue's rows for it, or the
--- settle's time if none is left.
+-- do not settle while they wait, and after a wake each comes due at its own chain's step, so two
+-- marks that main would join can settle apart. A repository that the settle passed over keeps the
+-- latest held_until still ahead among the issue's rows for it, or the settle's time if none is
+-- left.
 --
 -- Each insert or update of a repository's default_branch or base_sha, one that changes nothing
 -- included, wakes the marks that wait on it (check_states_base_moved): the wake drops their rows and
