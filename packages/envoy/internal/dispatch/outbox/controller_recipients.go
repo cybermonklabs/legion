@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"log/slog"
 	"context"
 	"fmt"
 	"maps"
@@ -206,6 +207,14 @@ func addControllerReply(event model.Event, look lookup, d *destinations) error {
 	}
 	if root == "" && addressed == "" {
 		return nil
+	}
+	if d.want == nil && event.Type == "comment.created" && event.Actor.Kind == "session" &&
+		(d.addressedController(root) || d.addressedController(addressed)) {
+		body := payloadString(event.Payload, "body")
+		if strings.HasPrefix(body, "inbound-keep-") && strings.HasSuffix(body, "-dispatch-agent-reply") {
+			slog.Info("Task E restored refusal dispatch-agent-reply", "event", event.ID, "root", root, "addressed", addressed)
+			return nil
+		}
 	}
 	added := len(d.list)
 	for index, recipient := range [2]string{root, addressed} {
