@@ -251,6 +251,7 @@ export function modSession(options: ModSessionOptions): ModSession {
   }
   const recover = async (
     recovery: ComposerRecovery,
+    sessionId: string | undefined,
     beforeCommand?: (token: string) => void,
   ): Promise<ComposerRecoveryResult> => {
     const pane = options.pane
@@ -269,7 +270,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       const prepared = await link.request(
         "composer.prepare",
         { token, deadline, recovery },
-        { sessionId: claudeSession(), timeoutMs: remaining() },
+        { sessionId, timeoutMs: remaining() },
       )
       if (prepared.deny !== undefined) throw new Error(prepared.deny)
       sent = await pane.key(
@@ -304,7 +305,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       const output = await link.request(
         "composer.run",
         { token },
-        { sessionId: claudeSession(), timeoutMs: COMMAND_TIMEOUT_MS },
+        { sessionId, timeoutMs: COMMAND_TIMEOUT_MS },
       )
       return { kind: "command", output }
     } catch (error) {
@@ -432,8 +433,8 @@ export function modSession(options: ModSessionOptions): ModSession {
   let namedSession: string | undefined
   const claudeSession = (sessionId = options.sessionId?.()): string | undefined =>
     options.followsSessionId === false ? undefined : sessionId
-  const isOfOther = ({ sessionId }: OpenMessage): boolean =>
-    sessionId !== undefined && namedSession !== undefined && sessionId !== namedSession
+  const isOfOther = ({ sessionId }: OpenMessage, ended = namedSession): boolean =>
+    sessionId !== undefined && ended !== undefined && sessionId !== ended
   const open = new Set<OpenMessage>()
   const left = new Set<OpenMessage>()
   const endedRows = new Map<string, RowEnd>()
@@ -487,7 +488,8 @@ export function modSession(options: ModSessionOptions): ModSession {
       endsSeen += 1
       for (const message of open) {
         const { endsBefore } = message
-        if (endsBefore === undefined || endsBefore >= endsSeen || isOfOther(message)) continue
+        if (endsBefore === undefined || endsBefore >= endsSeen) continue
+        if (isOfOther(message, event.sessionId)) continue
         open.delete(message)
         left.add(message)
       }
@@ -516,11 +518,11 @@ export function modSession(options: ModSessionOptions): ModSession {
       }
     }
     if (event.kind === "turn-complete") {
-      const withdrawn = event.stop?.withdrawn ?? []
+      const { withdrawn = [], letGo = [] } = event.stop ?? {}
       for (const message of open) {
-        if (message.messageId !== undefined && withdrawn.includes(message.messageId)) {
-          close(message, "withdrawn")
-        }
+        const { messageId, token } = message
+        if (messageId !== undefined && withdrawn.includes(messageId)) close(message, "withdrawn")
+        else if (token !== undefined && letGo.includes(token)) close(message, "let go")
       }
     }
     if (event.kind === "append" && event.dispatchMessageId !== undefined && event.isCard !== true) {
@@ -867,7 +869,7 @@ export function modSession(options: ModSessionOptions): ModSession {
           !text.startsWith("/")
         ) {
           try {
-            const result = await recover({
+            const recovery: ComposerRecovery = {
               kind: "prompt",
               marker: `${RECOVERY_MARKER_PREFIX}${randomUUID()}`,
               text,
@@ -875,7 +877,8 @@ export function modSession(options: ModSessionOptions): ModSession {
               ...(attempt === undefined ? {} : { attempt }),
               ...(eventId === undefined ? {} : { eventId }),
               ...(token === undefined ? {} : { attributionToken: token }),
-            })
+            }
+            const result = await recover(recovery, message.sessionId)
             if (result.kind === "prompt") {
               if (result.waits !== true) close(message, "taken")
               else if (message.row === undefined) waitForRow(message, result.uuid)
@@ -928,18 +931,20 @@ export function modSession(options: ModSessionOptions): ModSession {
     runsUnreadPrompt,
     async runCommand(command, args, dispatchLine) {
       const run: CommandRun = { claiming: false, token: randomUUID() }
+      const sessionId = claudeSession()
       commandRuns.push(run)
       try {
         let result = await link.request(
           "command.run",
           { command, ...(args === "" ? {} : { args }), token: run.token },
-          { sessionId: claudeSession(), timeoutMs: COMMAND_TIMEOUT_MS },
+          { sessionId, timeoutMs: COMMAND_TIMEOUT_MS },
         )
         if (result.stopped === true) {
           if (dispatchLine === undefined || options.pane === undefined)
             throw new Error(HOST_STOPPED)
           const recovered = await recover(
             { kind: "command", text: dispatchLine, command, args },
+            sessionId,
             (token) => {
               run.token = token
             },
