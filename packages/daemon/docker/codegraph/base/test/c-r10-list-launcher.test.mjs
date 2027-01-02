@@ -12,37 +12,12 @@ import { describe, test } from "node:test";
 import { createFileBackend } from "../lib/file-backend.mjs";
 import { refreshSources } from "../lib/prepare.mjs";
 import { bucketsOf, HISTORY, REPO } from "./flow-helpers.mjs";
-import { env, git, HERE, LISTED, repo, tmpdir, writeConfig } from "./helpers.mjs";
+import { env, git, LISTED, repo, tmpdir, writeConfig } from "./helpers.mjs";
 import { mutant, REAL } from "./mutant.mjs";
 import { pauseAt, reached, release } from "./pause.mjs";
-import { initOrIndex, STUB, withStub } from "./stub-argv/rows.mjs";
+import { initOrIndex, launcherImage, withStub } from "./stub-argv/rows.mjs";
 
 const [LEGION, AGENT_INFRA] = LISTED.sources;
-const CODEGRAPH_DIR = path.join(HERE, "..", "..");
-
-// The image's codegraph as worker.Dockerfile lays it out: the launcher as bin/codegraph (a copy, since it finds
-// libexec beside its own real path), the lock helper and CodeGraph's CLI (the argv stub) in libexec, and tool's
-// codegraph-base with its intercept in libexec/codegraph-base.
-function image(tool) {
-  const root = tmpdir("cgb-image.");
-  const bin = path.join(root, "bin");
-  const libexec = path.join(root, "libexec");
-  fs.mkdirSync(bin);
-  fs.mkdirSync(path.join(libexec, "codegraph-base"), { recursive: true });
-  fs.copyFileSync(path.join(CODEGRAPH_DIR, "codegraph-launcher.sh"), path.join(bin, "codegraph"));
-  fs.chmodSync(path.join(bin, "codegraph"), 0o755);
-  fs.copyFileSync(
-    path.join(CODEGRAPH_DIR, "codegraph-build-lock.py"),
-    path.join(libexec, "codegraph-build-lock.py")
-  );
-  fs.symlinkSync(STUB, path.join(libexec, "codegraph"));
-  for (const name of ["codegraph-base", "intercept"])
-    fs.symlinkSync(path.join(tool.root, name), path.join(libexec, "codegraph-base", name));
-  return {
-    codegraph: path.join(bin, "codegraph"),
-    lock: path.join(root, "codegraph-full-build.lock"),
-  };
-}
 
 async function publishList(e, sources) {
   const backend = createFileBackend(bucketsOf(e));
@@ -64,7 +39,7 @@ function heldRevision(e) {
 // what the arms need: the row's environment, the argv stub's calls, the worktree, the pause, and finished(), which
 // resolves with { code, stderr } once the init exits.
 async function initAtFinalAdmission(t, tool) {
-  const { codegraph, lock } = image(tool);
+  const { codegraph, lock } = launcherImage(tool.root);
   const pause = pauseAt("final-admission");
   const stub = withStub(env());
   const e = {

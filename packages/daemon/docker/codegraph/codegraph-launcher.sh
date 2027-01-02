@@ -20,9 +20,11 @@
 # checkout, reading the lists again from the buckets when the local ones do not name it. In a listed checkout no full
 # build runs: intercept starts the index from the base of the default branch and then runs stock sync. In any other
 # checkout it execs the CLI with the command as given. A read (query, search, callers, callees, impact, node, explore,
-# files, affected, context) in a checkout without an index asks codegraph-base's classify --refresh, the same decision,
-# and in a listed checkout first runs intercept's init under the build lock, then the read. Every other command runs
-# as before; so does every command on an image without codegraph-base.
+# files, affected, context) or a sync in a checkout without an index asks codegraph-base's classify --refresh, the same
+# decision, and in a listed checkout first runs intercept's init under the build lock, then the read. sync runs after
+# it only once intercept gave the checkout an index (or found it unlisted under the lock); else the command ends with
+# intercept's status, base-missing (3) among them, since stock sync would only say that nothing is initialized. Every
+# other command runs as before; so does every command on an image without codegraph-base.
 # codegraph_build_lock_test.py runs this very file with a stub CLI and a stub or the real codegraph-base beside it.
 self=$0
 while [ -L "$self" ]; do
@@ -81,6 +83,12 @@ init=
 refresh=
 printconfig=
 value=
+# operand: the command's first operand as commander gives it (sync's path), found when there is one: the first
+# argument that is not an option (- and a negative number are operands), or the argument after the options' --,
+# whatever it is.
+operand=
+found=
+operands=
 for arg do
 	if [ -z "$subcommand" ]; then
 		case $arg in
@@ -101,13 +109,28 @@ for arg do
 	case $arg in
 	--color | --no-color) continue ;;
 	esac
+	if [ -n "$operands" ]; then
+		operand=$arg
+		found=1
+		break
+	fi
 	if [ -n "$value" ]; then
 		[ "$value" != print-config ] || printconfig=$arg
 		value=
 		continue
 	fi
 	case $arg in
-	--) break ;;
+	--)
+		[ -z "$found" ] || break
+		operands=1
+		continue
+		;;
+	- | -[0-9]* | -.[0-9]* | [!-]* | '')
+		if [ -z "$found" ]; then
+			operand=$arg
+			found=1
+		fi
+		;;
 	esac
 	flags "$arg"
 done
@@ -125,6 +148,23 @@ intercept=$libexec/codegraph-base/intercept
 # not name it. Any failure reads as unlisted.
 listed() {
 	[ -x "$base" ] && [ -x "$intercept" ] && "$base" classify --refresh "$1" > /dev/null 2>&1
+}
+# prepare DIR: before a command that reads the index of the checkout at DIR, when its top level has no index and
+# codegraph-base lists it, runs intercept's init of the top level under the build lock, with
+# CODEGRAPH_BASE_INTERCEPT_READ: intercept decides again under the lock, and in a checkout that it then finds unlisted
+# runs nothing (10), since a read never builds. Returns intercept's status, or 0 when it did not run.
+prepare() {
+	if ! top=$(git -C "$1" rev-parse --show-toplevel 2> /dev/null) || [ -z "$top" ]; then
+		return 0
+	fi
+	name=${CODEGRAPH_DIR:-.codegraph}
+	case $name in
+	. | *..* | */* | *\\*) name=.codegraph ;;
+	esac
+	if [ -e "$top/$name/codegraph.db" ] || ! command -v python3 > /dev/null || ! listed "$top"; then
+		return 0
+	fi
+	CODEGRAPH_BASE_INTERCEPT_READ=1 python3 -I "$libexec/codegraph-build-lock.py" "$intercept" init --yes "$top"
 }
 # The pod store's gc loop (R29): codegraph-base starts it, in a session of its own, when the store exists and no loop
 # runs. It runs beside the command, which does not wait for it.
@@ -160,17 +200,19 @@ query | search | callers | callees | impact | node | explore | files | affected 
 		-p?*) dir=${arg#-p} ;;
 		esac
 	done
-	if top=$(git -C "$dir" rev-parse --show-toplevel 2> /dev/null) && [ -n "$top" ]; then
-		name=${CODEGRAPH_DIR:-.codegraph}
-		case $name in
-		. | *..* | */* | *\\*) name=.codegraph ;;
-		esac
-		if [ ! -e "$top/$name/codegraph.db" ] && command -v python3 > /dev/null && listed "$top"; then
-			# CODEGRAPH_BASE_INTERCEPT_READ: intercept decides again under the lock, and in a checkout that it then finds
-			# unlisted runs nothing, since a read never builds.
-			CODEGRAPH_BASE_INTERCEPT_READ=1 python3 -I "$libexec/codegraph-build-lock.py" "$intercept" init --yes "$top"
-		fi
-	fi
+	prepare "$dir"
+	;;
+sync)
+	# sync works on its path operand, else the working directory. Its index comes first, as a read's does; the user
+	# gets intercept's result, and sync runs only on an index (or in a checkout that intercept found unlisted).
+	dir=$PWD
+	[ -z "$found" ] || dir=${operand:-$PWD}
+	status=0
+	prepare "$dir" || status=$?
+	case $status in
+	0 | 10) ;;
+	*) exit "$status" ;;
+	esac
 	;;
 esac
 exec "$libexec/codegraph" "$@"
