@@ -679,7 +679,7 @@ func callPastPageRetries(t *testing.T, r *WindowReconcile, call func() error, sp
 
 func seedWindowHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, base string) {
 	t.Helper()
-	head := PullRequestHead{Repo: repo, Number: number, HeadSHA: fmt.Sprintf("head-%d", number), HeadRef: fmt.Sprintf("branch-%d", number), BaseRef: base, State: "open"}
+	head := PullRequestHead{Repo: repo, Number: number, HeadSHA: fmt.Sprintf("head-%d", number), HeadRef: fmt.Sprintf("branch-%d", number), VerifiedHeadRepository: repo, BaseRef: base, State: "open"}
 	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
 		t.Fatalf("seed the head row of %s#%d: %v", repo, number, err)
 	}
@@ -1030,7 +1030,7 @@ func TestAPullRequestNoEventReachedGetsItsHeadRow(t *testing.T) {
 		"number": 11, "title": "an approved change", "body": "", "html_url": "https://github.com/acme/widgets/pull/11",
 		"state": "open", "merged": false, "updated_at": "2026-03-01T00:00:00Z",
 		"head": map[string]any{"ref": "branch-11", "sha": "head-11", "repo": map[string]any{"full_name": "acme/widgets"}},
-		"base": map[string]any{"ref": "main"},
+		"base": windowRESTBase("main"),
 	}
 	fake.mu.Unlock()
 	if err := r.Pass(t.Context()); err != nil {
@@ -1067,7 +1067,7 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 		"number": 11, "title": "an approved change", "html_url": "https://github.com/acme/widgets/pull/11",
 		"state": "open", "updated_at": "2026-03-01T00:00:00Z",
 		"head": map[string]any{"ref": "branch-11", "sha": "head-11", "repo": map[string]any{"full_name": "acme/widgets"}},
-		"base": map[string]any{"ref": "main"},
+		"base": windowRESTBase("main"),
 	}
 	var logs logtest.Buffer
 	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))

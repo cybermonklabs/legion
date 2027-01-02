@@ -180,7 +180,7 @@ func TestReadWindowStepsOntoNoForksBranch(t *testing.T) {
 		{30, "layer-2", "layer-1", "acme/widgets"},
 	} {
 		sha := fmt.Sprintf("head-%d", pr.number)
-		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: pr.number, HeadSHA: sha, HeadRef: pr.head, BaseRef: pr.base, State: "open"}); err != nil {
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: pr.number, HeadSHA: sha, HeadRef: pr.head, VerifiedHeadRepository: pr.from, BaseRef: pr.base, State: "open"}); err != nil {
 			t.Fatalf("seed #%d: %v", pr.number, err)
 		}
 		recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": fmt.Sprint(pr.number),
@@ -389,7 +389,7 @@ func windowCurrentChecks(t *testing.T, ctx context.Context, pool *store.Pool) st
 
 func seedApprovedSeven(t *testing.T, ctx context.Context, pool *store.Pool, head string) {
 	t.Helper()
-	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: head, HeadRef: "feature", BaseRef: "main", State: "open"}); err != nil {
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: head, HeadRef: "feature", VerifiedHeadRepository: "acme/widgets", BaseRef: "main", State: "open"}); err != nil {
 		t.Fatal(err)
 	}
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "synchronize", "number": "7", "head_sha": head, "base_ref": "main", "draft": "false"})
@@ -694,7 +694,7 @@ func TestWindowSelectsOneInRepositoryLayer(t *testing.T) {
 		{30, "layer-2", "layer-1", "acme/widgets"},
 	} {
 		sha, issue, at := fmt.Sprintf("head-%d", pr.number), seedHeadIssue(t, ctx, pool, pr.number), checked[pr.number]
-		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: pr.number, HeadSHA: sha, HeadRef: pr.head, BaseRef: pr.base,
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: pr.number, HeadSHA: sha, HeadRef: pr.head, VerifiedHeadRepository: pr.from, BaseRef: pr.base,
 			State: "open", IssueKey: &issue, AttributionComplete: true, CheckedAt: &at}); err != nil {
 			t.Fatalf("seed #%d: %v", pr.number, err)
 		}
