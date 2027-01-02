@@ -35,6 +35,7 @@ func TestThePreviousReleaseServesTheSchemaOfThisTree(t *testing.T) {
 			}
 		}
 	})
+	dispatchSlots.reserve(t, 2)
 	wakes := map[string]string{blockIndexWakeSetting: "1"}
 	previous := b.startPrevious(t, wakes)
 	waitReadyz(t, previous)
