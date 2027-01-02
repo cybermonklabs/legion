@@ -1,8 +1,8 @@
-import { closeSync, openSync, writeSync } from "node:fs";
+import { closeSync, openSync } from "node:fs";
 import { documentFromJSON } from "@legion/proof-editor/document-json";
 import { parseScriptArgs } from "./args.ts";
 import { createMarkdownReader } from "./engine.ts";
-import { lines } from "./lines.ts";
+import { lines, writeRow } from "./lines.ts";
 
 const usage = "usage: bun differential.ts [--read-only] <in.jsonl> <out.jsonl> <field>...";
 const { positionals, values } = parseScriptArgs(usage, {
@@ -36,11 +36,6 @@ for (const line of lines(input)) {
     }
     read[key] = readMarkdown(markdown);
   }
-  const text = `${JSON.stringify(read)}\n`;
-  const length = Buffer.byteLength(text);
-  const written = writeSync(out, text);
-  if (written !== length) {
-    throw new Error(`short write to ${output}: ${written} of ${length} bytes`);
-  }
+  writeRow(out, read);
 }
 closeSync(out);

@@ -12,7 +12,8 @@ export const markdownForms: Record<string, (next: Next) => string> = {
   "escape in a cell before a space and a mark": (next) =>
     `| ${word(next)} \\| ${marked(next)} |\n| - |`,
   "space at the end of a paragraph": (next) => `${word(next)}&#32;`,
-  "definition that nothing uses": (next) => `${pick(next, ["", "a\n\n", "- a\n\n  "])}[x]: ${word(next)[0]}`,
+  "definition that nothing uses": (next) =>
+    `${pick(next, ["", "a\n\n", "- a\n\n  "])}[x]: ${word(next)[0]}`,
   "definition beside a list item": (next) => `[a]\n- ${word(next)}\n  - [a]: /u`,
   "carriage return": (next) => `${word(next)}${pick(next, ["\r", "&#13;", "\r\n"])}${word(next)}`,
   "carriage return in code": () => "```\na\rb\n```",
@@ -27,8 +28,10 @@ export const markdownForms: Record<string, (next: Next) => string> = {
     `- ${word(next)}\n  [^a]: - ${pick(next, ["b", "```\n        b\n        ```", "> b"])}`,
   "list before a block in a quote": (next) =>
     pick(next, [">-\n>+", ">-\n>> ", ">:::callout{}\n>*\n>~~", "> ---\n> 3) a\n> - b"]),
-  "backslash beside a mark": (next) => `\\\\${pick(next, ["a", "b", "1"])}${pick(next, ["*_*", "_*_", "**_**"])}`,
-  "colons in code in a typed block": (next) => `::::callout{}\n\`\`\`\n:::\n\`\`\`\n${word(next)}\n::::`,
+  "backslash beside a mark": (next) =>
+    `\\\\${pick(next, ["a", "b", "1"])}${pick(next, ["*_*", "_*_", "**_**"])}`,
+  "colons in code in a typed block": (next) =>
+    `::::callout{}\n\`\`\`\n:::\n\`\`\`\n${word(next)}\n::::`,
   "footnote name with a space": (next) => `${word(next)} [^n&#32;o]\n\n[^n&#32;o]: ${word(next)}`,
   "byte order mark": (next) => `&#xFEFF;${word(next)}`,
   "checkbox before a comment and a heading": (next) =>

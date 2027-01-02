@@ -38,6 +38,7 @@ const other = doc(paragraph(text("b")));
 
 const wrote = (tree: DocumentNode, changed: Partial<Written> = {}): Written => ({
   text: "a\n",
+  refusal: "",
   stored: tree,
   editor: { pm: tree },
   ...changed,
@@ -49,22 +50,28 @@ function side(tree: DocumentNode = read, changed: Partial<Side> = {}): Side {
     md: "a\n",
     editor: { pm: tree },
     shown: { pm: tree },
+    parsed: tree,
+    parseRefusal: "",
     stored: tree,
     refusal: "",
     refusesOwnText: false,
     editorRefused: false,
     text: "a\n",
+    textRefusal: "",
     textStored: tree,
     textEditor: { pm: tree },
     written: wrote(tree),
     display: tree,
     version: tree,
     panics: [],
+    unprinted: [],
     ...changed,
   };
 }
 
 const refused: Partial<Side> = {
+  parsed: null,
+  parseRefusal: "a block of HTML",
   stored: null,
   refusal: "a block of HTML",
   text: null,
@@ -82,8 +89,8 @@ const faults: { fault: string; of: Side; kinds: string[] }[] = [
   },
   {
     fault: "a text that the editor cannot read and the server stores",
-    of: side(read, { editor: { err: "no" }, shown: { err: "no" }, text: null, textStored: null }),
-    kinds: ["reading"],
+    of: side(read, { editor: { err: "no" }, shown: { err: "no" } }),
+    kinds: ["no reading from the editor", "no display from the editor"],
   },
   {
     fault: "a text of the server's that the server reads otherwise",
@@ -97,13 +104,13 @@ const faults: { fault: string; of: Side; kinds: string[] }[] = [
   },
   {
     fault: "a text of the server's that the server refuses",
-    of: side(read, { textStored: null }),
+    of: side(read, { textRefusal: "no", textStored: null }),
     kinds: ["server's text"],
   },
   {
     fault: "a document that the server cannot write",
-    of: side(read, { text: null, textStored: null, textEditor: null }),
-    kinds: ["server's text"],
+    of: side(read, { text: null, textRefusal: "no", textStored: null, textEditor: null }),
+    kinds: ["no text from the server"],
   },
   {
     fault: "a text of the server's with another spacing of a list",
@@ -122,13 +129,43 @@ const faults: { fault: string; of: Side; kinds: string[] }[] = [
   },
   {
     fault: "a text of the editor's that the server refuses",
-    of: side(read, { written: wrote(read, { stored: null }) }),
+    of: side(read, { written: wrote(read, { refusal: "no", stored: null }) }),
     kinds: ["refused for the editor's text"],
   },
   {
     fault: "a document that the editor cannot write",
-    of: side(read, { written: wrote(read, { text: null, stored: null, editor: null }) }),
+    of: side(read, {
+      written: wrote(read, {
+        text: null,
+        refusal: "no",
+        stored: null,
+        editor: null,
+      }),
+    }),
     kinds: ["no text from the editor"],
+  },
+  {
+    fault: "no answer on the text of the editor",
+    of: side(read, { written: wrote(read, { stored: null, editor: null }) }),
+    kinds: [
+      "no answer on the editor's text",
+      "no answer from the editor on its own text",
+      "refused for the editor's text",
+    ],
+  },
+  {
+    fault: "a document of the page alone, which the editor writes as another one",
+    of: side(other, {
+      doc: other,
+      shown: null,
+      parsed: null,
+      display: null,
+      version: null,
+      textStored: read,
+      textEditor: { pm: read },
+      written: wrote(other),
+    }),
+    kinds: ["editor's text"],
   },
   {
     fault: "a text of the editor's with another spacing of a list",
@@ -174,7 +211,77 @@ const faults: { fault: string; of: Side; kinds: string[] }[] = [
   {
     fault: "a picture that loses its link",
     of: side(doc(paragraph(picture("https://u.test"))), { stored: doc(paragraph(picture(null))) }),
-    kinds: ["reading", "picture's link"],
+    kinds: ["picture's link", "reading"],
+  },
+  {
+    fault: "a picture with a link in a text that the server refuses",
+    of: side(doc(paragraph(picture("https://u.test"))), refused),
+    kinds: ["picture's link"],
+  },
+  {
+    fault: "another document from Parse alone",
+    of: side(read, { parsed: other }),
+    kinds: ["Parse's reading"],
+  },
+  {
+    fault: "a run of text that the server splits in two",
+    of: side(doc(paragraph(text("ab"))), { stored: doc(paragraph(text("a"), text("b"))) }),
+    kinds: ["reading"],
+  },
+  {
+    fault: "a comment mark that the server's text brings of its own",
+    of: side(read, { textStored: doc(paragraph(text("a", "proofComment"))) }),
+    kinds: ["server's text"],
+  },
+  {
+    fault: "a comment mark that the editor reads in the server's text",
+    of: side(read, { textEditor: { pm: doc(paragraph(text("a", "proofComment"))) } }),
+    kinds: ["server's text"],
+  },
+  {
+    fault: "no answer of the server",
+    of: side(read, { ...refused, refusal: "" }),
+    kinds: ["no answer from the server"],
+  },
+  {
+    fault: "no answer of Parse",
+    of: side(read, { parsed: null }),
+    kinds: ["no answer from Parse"],
+  },
+  {
+    fault: "no answer of the editor for a text that the server refuses",
+    of: side(read, { ...refused, editor: null }),
+    kinds: ["no answer from the editor"],
+  },
+  {
+    fault: "no answer of the read-only editor for a text that the server refuses",
+    of: side(read, { ...refused, shown: {} }),
+    kinds: ["no answer from the editor"],
+  },
+  {
+    fault: "an error of the read-only editor alone",
+    of: side(read, { shown: { err: "no" } }),
+    kinds: ["no display from the editor"],
+  },
+  {
+    fault: "no display and no version reading of the server",
+    of: side(read, { display: null, version: null }),
+    kinds: ["no answer from the server's version read", "no answer from the server's display read"],
+  },
+  {
+    fault: "an error of the editor on the server's text",
+    of: side(read, { textEditor: { err: "no" } }),
+    kinds: ["server's text"],
+  },
+  {
+    fault: "no answer of the editor on the server's text",
+    of: side(read, { textEditor: null }),
+    kinds: ["no answer from the editor on the server's text", "server's text"],
+  },
+  {
+    fault: "no answer of the server's writer",
+    of: side(read, { text: null, textStored: null, textEditor: null }),
+    kinds: ["no answer from the server's writer", "no text from the server"],
   },
   {
     fault: "a panic",
@@ -189,12 +296,18 @@ describe("the faults of one side", () => {
   });
 });
 
+const rowOf = (...cells: DocumentNode[]) =>
+  doc(table([cell("table_header", text("a")), cell("table_header", text("b"))], cells));
+const shortRow = rowOf(cell("table_cell", text("c")));
+const fullRow = rowOf(cell("table_cell", text("c")), cell("table_cell"));
+
 const allowed: { difference: string; of: Side }[] = [
   {
     difference: "block ids and attributes that hold nothing",
     of: side(
       doc({ type: "paragraph", attrs: { blockId: "b-1", align: null }, content: [text("a")] }),
       {
+        parsed: read,
         stored: read,
         display: read,
         version: read,
@@ -202,35 +315,25 @@ const allowed: { difference: string; of: Side }[] = [
     ),
   },
   {
-    difference: "the order of marks, and one run of text in two parts",
-    of: side(doc(paragraph(text("ab", "strong", "emphasis"))), {
-      stored: doc(paragraph(text("a", "emphasis", "strong"), text("b", "emphasis", "strong"))),
+    difference: "the order of marks",
+    of: side(doc(paragraph(text("a", "strong", "emphasis"))), {
+      stored: doc(paragraph(text("a", "emphasis", "strong"))),
     }),
   },
   {
-    difference: "the empty cells that both add to a short row",
-    of: side(
-      doc(
-        table(
-          [cell("table_header", text("a")), cell("table_header", text("b"))],
-          [cell("table_cell", text("c"))]
-        )
-      ),
-      {
-        stored: doc(
-          table(
-            [cell("table_header", text("a")), cell("table_header", text("b"))],
-            [cell("table_cell", text("c")), cell("table_cell")]
-          )
-        ),
-      }
-    ),
+    difference: "the empty cells that the server adds to a short row",
+    of: side(fullRow, {
+      editor: { pm: shortRow },
+      shown: { pm: shortRow },
+      textEditor: { pm: shortRow },
+    }),
   },
   {
     difference: "the marks of comments, which do not stand in the server's text",
-    of: side(doc(paragraph(text("a", "proofComment"))), {
-      textStored: read,
-      textEditor: { pm: read },
+    of: side(doc(paragraph(text("a"), text("b", "proofComment"), text("c"))), {
+      textStored: doc(paragraph(text("abc"))),
+      textEditor: { pm: doc(paragraph(text("abc"))) },
+      written: wrote(doc(paragraph(text("abc")))),
     }),
   },
 ];
@@ -241,16 +344,24 @@ describe("the differences that are allowed", () => {
   });
 
   test("the marks of comments still count in a reading", () => {
-    expect(judge(side(doc(paragraph(text("a", "proofComment"))), { stored: read }))).toEqual([
+    const marked = { pm: doc(paragraph(text("a", "proofComment"))) };
+    expect(judge(side(read, { editor: marked, parsed: marked.pm, version: marked.pm }))).toEqual([
       "reading",
     ]);
   });
 
   test("a full cell that one copy drops from a row is a fault", () => {
-    const row = (...cells: DocumentNode[]) =>
-      doc(table([cell("table_header", text("a")), cell("table_header", text("b"))], cells));
-    const whole = row(cell("table_cell", text("c")), cell("table_cell", text("d")));
-    expect(judge(side(whole, { stored: row(cell("table_cell", text("c"))) }))).toEqual(["reading"]);
+    const whole = rowOf(cell("table_cell", text("c")), cell("table_cell", text("d")));
+    expect(judge(side(whole, { stored: shortRow }))).toEqual(["reading"]);
+  });
+
+  test("an empty cell that the server does not add is a fault in each of its answers", () => {
+    const short = { editor: { pm: shortRow }, shown: { pm: shortRow } };
+    expect(judge(side(fullRow, { ...short, stored: shortRow }))).toEqual(["reading"]);
+    expect(judge(side(fullRow, { ...short, parsed: shortRow }))).toEqual(["Parse's reading"]);
+    expect(judge(side(fullRow, { ...short, display: shortRow }))).toEqual(["display"]);
+    expect(judge(side(fullRow, { ...short, version: shortRow }))).toEqual(["version"]);
+    expect(judge(side(fullRow, { ...short, textStored: shortRow }))).toEqual(["server's text"]);
   });
 });
 
@@ -277,19 +388,37 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
     change: "newly refused",
     base: side(),
     head: side(read, refused),
-    found: ["NEW refused"],
+    found: ["NEW refused", "NEW refused by Parse"],
+  },
+  {
+    change: "newly refused by Parse alone",
+    base: side(),
+    head: side(read, { parsed: null, parseRefusal: "a link definition" }),
+    found: ["NEW refused by Parse"],
+  },
+  {
+    change: "a base that gives no answer",
+    base: side(read, { ...refused, refusal: "" }),
+    head: side(),
+    found: ["FOUND no answer from the base's server"],
+  },
+  {
+    change: "no answer at either side: that is never held",
+    base: side(read, { ...refused, shown: null }),
+    head: side(read, { ...refused, shown: null }),
+    found: ["FOUND no answer from the editor"],
   },
   {
     change: "newly refused by the writer",
     base: side(),
     head: side(read, { ...refused, refusesOwnText: true }),
-    found: ["NEW refused for the server's own text", "NEW refused"],
+    found: ["NEW refused for the server's own text", "NEW refused", "NEW refused by Parse"],
   },
   {
     change: "newly refused where the base read the text otherwise",
     base: side(read, { stored: other }),
     head: side(read, refused),
-    found: ["NEW refused"],
+    found: ["NEW refused", "NEW refused by Parse"],
   },
   {
     change: "both refuse the text",
@@ -306,8 +435,14 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
   {
     change: "the editor alone changed: each side is judged with its own editor",
     base: side(),
-    head: side(other, { stored: read, display: read, version: read, shown: { pm: read } }),
-    found: ["NEW reading", "NEW version"],
+    head: side(read, { editor: { pm: other } }),
+    found: [
+      "NEW Parse's reading",
+      "NEW reading",
+      "NEW version",
+      "NEW server's text",
+      "NEW editor's text",
+    ],
   },
   {
     change: "the head repairs the fault",
@@ -333,6 +468,7 @@ describe("a change against its base", () => {
     ]);
     expect(verdicts(side(read, refused), { ...side(), editor: null })).toEqual([
       { state: "NEW", kind: "refused" },
+      { state: "NEW", kind: "refused by Parse" },
     ]);
   });
 });
@@ -382,8 +518,153 @@ describe("the summary", () => {
     expect(lines).toContain("REPORTED the server no longer writes the text as it was sent: 1 text");
   });
 
-  test("fails where it judged no text", () => {
+  test("fails where it judged no text, and where one reader gives a document for none", () => {
     expect(summarize([], { failOnFound: false }).failed).toBe(true);
+    for (const head of [side(read, refused), side(read, { shown: { err: "no" } })]) {
+      const { lines, failed } = summarize([{ head, base: head }], { failOnFound: false });
+      expect(failed).toBe(true);
+      expect(lines).toContain("FAILED: no text has a document from each reader");
+    }
+  });
+});
+
+type Row = Record<string, unknown>;
+
+const answer = (id: string): Row => ({
+  id,
+  parsed: read,
+  stored: read,
+  render: "a\n",
+  render_stored: read,
+  display: read,
+  display_version: read,
+});
+
+describe("the files of a run", () => {
+  const files = (): Record<string, Row[]> => ({
+    "corpus.jsonl": ["a", "b"].map((id) => ({ id, md: `${id}\n` })),
+    "head/editor.jsonl": ["a", "b"].map((id) => ({ id, md: { pm: read } })),
+    "head/shown.jsonl": ["a", "b"].map((id) => ({ id, md_readonly: { pm: read } })),
+    "head/back.jsonl": ["a", "b"].map((id) => ({ id, render: { pm: read } })),
+    "head/server.jsonl": ["a", "b"].map(answer),
+    "head/written.jsonl": ["a", "b"].map((id) => ({ id, text: "a\n" })),
+    "head/written/server.jsonl": [],
+    "head/written/editor.jsonl": [],
+    "base/server.jsonl": ["a", "b"].map(answer),
+  });
+
+  function run(changed: Record<string, Row[]> = {}, ...args: string[]) {
+    const at = mkdtempSync(join(tmpdir(), "judge-"));
+    try {
+      for (const side of ["head/written", "base"]) mkdirSync(join(at, side), { recursive: true });
+      for (const [path, rows] of Object.entries({ ...files(), ...changed })) {
+        writeFileSync(join(at, path), rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+      }
+      const { exitCode, stdout, stderr } = Bun.spawnSync([
+        process.execPath,
+        join(import.meta.dir, "judge.ts"),
+        ...args,
+        at,
+      ]);
+      return { exitCode, out: stdout.toString() + stderr.toString() };
+    } finally {
+      rmSync(at, { recursive: true, force: true });
+    }
+  }
+
+  test("pass where each side answers and both read alike", () => {
+    const { exitCode, out } = run();
+    expect(out).toContain("judged 2 texts, of which the server stores 2\n");
+    expect(exitCode).toBe(0);
+  });
+
+  test("with --no-base are judged without the base's file", () => {
+    expect(run({ "base/server.jsonl": [] }, "--no-base").exitCode).toBe(0);
+    expect(run({ "base/server.jsonl": [] }).out).toContain("does not follow the texts at a");
+  });
+
+  const ends = (rows: Row[]) => [answer("a"), ...rows];
+  const missing: { answer: string; changed: Record<string, Row[]>; says: string }[] = [
+    {
+      answer: "a document of the server's under another name",
+      changed: { "head/server.jsonl": ends([{ ...answer("b"), stored: undefined, kept: read }]) },
+      says: "FOUND no answer from the server: 1 text",
+    },
+    {
+      answer: "the base's document",
+      changed: { "base/server.jsonl": ends([{ id: "b", render: null }]) },
+      says: "FOUND no answer from the base's server: 1 text",
+    },
+    {
+      answer: "the display reading",
+      changed: { "head/server.jsonl": ends([{ ...answer("b"), display: undefined }]) },
+      says: "FOUND no answer from the server's display read: 1 text",
+    },
+    {
+      answer: "the version reading",
+      changed: { "head/server.jsonl": ends([{ ...answer("b"), display_version: undefined }]) },
+      says: "FOUND no answer from the server's version read: 1 text",
+    },
+    {
+      answer: "each reading of the read-only editor",
+      changed: {
+        "head/shown.jsonl": ["a", "b"].map((id) => ({ id, md_readonly: { err: "no" } })),
+      },
+      says: "FAILED: no text has a document from each reader",
+    },
+    {
+      answer: "the editor's reading of the server's text",
+      changed: {
+        "head/back.jsonl": ["a", "b"].map((id) => ({ id, render: null })),
+      },
+      says: "FOUND no answer from the editor on the server's text: 2 texts",
+    },
+    {
+      answer: "the server's answer on the editor's text",
+      changed: {
+        "head/written.jsonl": ["a\n", "*b*\n"].map((text, n) => ({ id: "ab"[n], text })),
+        "head/written/server.jsonl": [{ id: "b", render: null }],
+        "head/written/editor.jsonl": [{ id: "b", md: { pm: read } }],
+      },
+      says: "FOUND no answer on the editor's text: 1 text",
+    },
+    {
+      answer: "the editor's answer on its own text",
+      changed: {
+        "head/written.jsonl": ["a\n", "*b*\n"].map((text, n) => ({ id: "ab"[n], text })),
+        "head/written/server.jsonl": [answer("b")],
+        "head/written/editor.jsonl": [{ id: "b", md: null }],
+      },
+      says: "FOUND no answer from the editor on its own text: 1 text",
+    },
+    {
+      answer: "each stored text",
+      changed: {
+        "head/server.jsonl": ["a", "b"].map((id) => ({
+          id,
+          parse: "no",
+          write: "no",
+          render: null,
+        })),
+      },
+      says: "FAILED: no text has a document from each reader",
+    },
+    {
+      answer: "the last line",
+      changed: { "head/server.jsonl": [answer("a")] },
+      says: "does not follow the texts at b",
+    },
+    {
+      answer: "the text of a further line",
+      changed: { "head/editor.jsonl": ["a", "b", "c"].map((id) => ({ id, md: { pm: read } })) },
+      says: "goes on after the last text",
+    },
+  ];
+
+  test.each(missing)("fail where $answer is missing", ({ changed, says }) => {
+    const { exitCode, out } = run(changed, ...(says.includes("base") ? [] : ["--no-base"]));
+    expect(out).toContain(says);
+    expect(exitCode).toBe(1);
   });
 });
 
@@ -392,7 +673,10 @@ describe("the command line", () => {
   const wrong = { pm: other };
 
   function run(
-    texts: Record<string, { id?: string; head: { pm: DocumentNode }; base?: { pm: DocumentNode } }>,
+    texts: Record<
+      string,
+      { id?: string; head: { pm: DocumentNode }; base?: { pm: DocumentNode }; wrote?: string }
+    >,
     ...args: string[]
   ) {
     const at = mkdtempSync(join(tmpdir(), "judge-"));
@@ -409,16 +693,12 @@ describe("the command line", () => {
       write(`${path}/editor.jsonl`, ids, (id) => ({ md: reading(id) }));
       write(`${path}/shown.jsonl`, ids, (id) => ({ md_readonly: reading(id) }));
       write(`${path}/back.jsonl`, ids, () => ({ render: right }));
-      write(`${path}/written.jsonl`, ids, (key) => ({ text: wrote?.[key] ?? "a\n" }));
+      write(`${path}/written.jsonl`, ids, (key) => ({ text: texts[key].wrote ?? "a\n" }));
       mkdirSync(join(at, path, "written"));
-      const again = ids.filter((key) => wrote?.[key]);
+      const again = ids.filter((key) => texts[key].wrote);
       write(`${path}/written/editor.jsonl`, again, () => ({ md: wrong }));
-      write(`${path}/written/server.jsonl`, again, () => ({ stored: other, render: null }));
-      write(`${path}/server.jsonl`, ids, () => ({
-        stored: read,
-        render: "a\n",
-        render_stored: read,
-      }));
+      write(`${path}/written/server.jsonl`, again, () => ({ stored: other }));
+      write(`${path}/server.jsonl`, ids, (key) => answer(texts[key].id ?? key));
     };
     try {
       const ids = Object.keys(texts);
@@ -461,6 +741,12 @@ describe("the command line", () => {
     expect(out).toContain("judged 2 texts");
     expect(out).toContain('HELD reading: 1 text, the shortest "b\\n"');
     expect(exitCode).toBe(0);
+  });
+
+  test("reads the editor's own text again only where the server writes another one", () => {
+    const { exitCode, out } = run({ a: { head: right }, b: { head: right, wrote: "*a*\n" } });
+    expect(out).toContain('FOUND editor\'s text: 1 text, the shortest "b\\n"');
+    expect(exitCode).toBe(1);
   });
 
   test("with a base fails on a fault that the base's editor did not read", () => {

@@ -6,7 +6,9 @@ type Writer = (doc: object) => string | Promise<string>;
 
 const [schema, module, input, output, ...more] = process.argv.slice(2);
 if (!schema || !module || !input || !output || more.length > 0) {
-  console.error("usage: bun editor-writes.ts <blocks.json> <writer module> <read.jsonl> <out.jsonl>");
+  console.error(
+    "usage: bun editor-writes.ts <blocks.json> <writer module> <read.jsonl> <out.jsonl>"
+  );
   process.exit(2);
 }
 const { createWriter }: { createWriter(blockSchema: object): Writer | Promise<Writer> } =

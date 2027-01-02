@@ -1,4 +1,4 @@
-import { closeSync, openSync, readSync } from "node:fs";
+import { closeSync, openSync, readSync, writeSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 
 export function* lines(path: string): Generator<string> {
@@ -25,4 +25,10 @@ export function* lines(path: string): Generator<string> {
   } finally {
     closeSync(handle);
   }
+}
+
+export function writeRow(file: number, row: object) {
+  const text = Buffer.from(`${JSON.stringify(row)}\n`);
+  const written = writeSync(file, text);
+  if (written !== text.length) throw new Error(`short write: ${written} of ${text.length} bytes`);
 }

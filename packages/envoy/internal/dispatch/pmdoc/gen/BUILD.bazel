@@ -43,8 +43,7 @@ bun_script_test(
     tools = ["node"],
 )
 
-# The rules of judge.ts, which says what gen/differential.sh found in the texts of both sides, the
-# texts that new-texts.ts makes for it, and the shorter texts that shorten.ts makes of a fault's.
+# The rules of judge.ts, the texts that new-texts.ts makes for it, and the shorter ones of shorten.ts.
 bun_test(
     name = "bun_test",
     size = "small",

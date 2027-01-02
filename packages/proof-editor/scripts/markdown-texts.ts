@@ -120,6 +120,52 @@ export function emphasisDocument(seed: number): string {
   return `${lines.join(pick(next, ["\n", "\n\n"]))}\n`;
 }
 
+const constructs = [
+  '[x]: /u "t"\n\n[x]',
+  "[x]: u\n\na",
+  "[a][x]\n\n[x]: <u>",
+  "a[^1]\n\n[^1]: b",
+  "**a** *b*",
+  "~~a~~ __b__",
+  "| a | b |\n| - | :-: |\n| c | d |",
+  "- [x] a\n- [ ] b",
+  "1. [x] a",
+  "a ``b ` c`` d",
+  "```js\na\n```",
+  'a <b c="d"> e',
+  '![a](u "t")',
+  "[a](<u>)",
+  "- a\n\n  b\n- c",
+  "> a\n> # b",
+  ":::callout{#c}\na\n:::",
+  "a\\\nb  \nc",
+  "&amp; &#32; \\* <https://u.test>",
+] as const;
+
+const characters = [
+  ..."  \t\t\v\v\f\f\n\n\n\u00a0\u00a0",
+  "  ",
+  "  ",
+  "\\",
+  ..."[]():*_`|-<>#&~!^\"{}=+.1x",
+] as const;
+
+export function constructDocument(seed: number): string {
+  const next = random(seed);
+  const text: string[] = [...pick(next, constructs)];
+  for (let steps = 1 + Math.floor(next() * 4); steps > 0; steps--) {
+    const at = Math.floor(next() * (text.length + 1));
+    const how = next();
+    if (how < 0.6) text.splice(at, 0, pick(next, characters));
+    else if (how < 0.8) text.splice(at, 1);
+    else text.splice(at, 1, pick(next, characters));
+  }
+  const container = pick(next, ["", "", "", "", "- ", "> ", "1. "]);
+  const other = container === "> " ? container : " ".repeat(container.length);
+  const lines = text.join("").split("\n");
+  return lines.map((line, index) => (index === 0 ? container : other) + line).join("\n");
+}
+
 const containers = ["> ", "- ", "  ", "> > ", "- > ", "1. ", "> - "] as const;
 
 const closedBlocks = [

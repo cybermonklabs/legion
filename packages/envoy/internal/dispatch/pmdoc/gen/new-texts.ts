@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { formDocument, formOf } from "../../../../../proof-editor/scripts/markdown-forms.ts";
 import {
+  constructDocument,
   deepDocument,
   emphasisDocument,
   lazyDocument,
@@ -40,7 +41,7 @@ export function* newTexts(
   let forms = 0;
   for (let index = 0; index < count; index++) {
     const own = mixed(seed + index);
-    const share = index % 14;
+    const share = index % 16;
     if (share === 6) yield { id: `emphasis:${own}`, md: emphasisDocument(own) };
     else if (share === 8) yield { id: `deep:${own}`, md: deepDocument(own) };
     else if (share === 9) yield { id: `lazy:${own}`, md: lazyDocument(own) };
@@ -49,7 +50,7 @@ export function* newTexts(
     } else if (share === 12 || share === 13) {
       const form = formOf(forms++);
       yield { id: `form, ${form}:${own}`, md: formDocument(form, own) };
-    }
+    } else if (share > 13) yield { id: `construct:${own}`, md: constructDocument(own) };
     else if (share % 2 === 0 || changeable.length === 0) {
       yield { id: `mixed:${own}`, md: mixedDocument(own) };
     } else yield mutate(own, changeable);

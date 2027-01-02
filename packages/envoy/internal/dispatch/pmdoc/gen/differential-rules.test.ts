@@ -77,7 +77,7 @@ function compare(name: string, headEditor: string, ...args: string[]) {
 }
 
 const against = (editor: string) => ["--base-build", base, "--base-editor", editor];
-const shortest = /reading: \d+ texts?, the shortest "(.*)" \(/;
+const shortestNew = /^NEW reading: \d+ texts?, the shortest "(.*)" \(/m;
 
 test("a writer that loses a backslash fails on new texts alone", () => {
   const loses = join(scratch, "loses-a-backslash.js");
@@ -103,8 +103,7 @@ export async function createWriter(blockSchema) {
 
 test("a fault that the base's editor does not have fails, and its shortest text is printed", () => {
   const { exitCode, out } = compare("new", wrong, ...against(right));
-  expect(out).toMatch(/^NEW reading: /m);
-  expect(out.match(shortest)?.[1]).toMatch(/#|-|=/);
+  expect(out.match(shortestNew)?.[1]).toMatch(/#|-|=/);
   expect(exitCode).toBe(1);
 });
 

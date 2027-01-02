@@ -157,7 +157,11 @@ function block(next: Next, depth: number): DocumentNode {
         content: inline(next).filter(({ type }) => type === "text"),
       };
     case 1:
-      return { type: "code_block", attrs: { language: "" }, content: [{ type: "text", text: "a\n:::\n" }] };
+      return {
+        type: "code_block",
+        attrs: { language: "" },
+        content: [{ type: "text", text: "a\n:::\n" }],
+      };
     case 2:
       return table(next);
     case 3:

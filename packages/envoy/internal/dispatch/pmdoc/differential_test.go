@@ -13,6 +13,7 @@ import (
 type diffDump struct {
 	ID             string          `json:"id"`
 	Parse          string          `json:"parse,omitempty"`
+	Parsed         json.RawMessage `json:"parsed,omitempty"`
 	Write          string          `json:"write,omitempty"`
 	RefusesOwnText bool            `json:"refuses_own_text,omitempty"`
 	EngineRefused  bool            `json:"engine_refused,omitempty"`
@@ -24,6 +25,16 @@ type diffDump struct {
 	Display        json.RawMessage `json:"display,omitempty"`
 	DisplayVersion json.RawMessage `json:"display_version,omitempty"`
 	Panics         []string        `json:"panics,omitempty"`
+	Unprinted      []string        `json:"unprinted,omitempty"`
+}
+
+func (dump *diffDump) print(name string, doc *Node) json.RawMessage {
+	raw, err := diffJSON(doc)
+	if err != nil {
+		dump.Unprinted = append(dump.Unprinted, name+": "+err.Error())
+		return nil
+	}
+	return raw
 }
 
 var diffDisplayRead func(markdown string) (latest, version *Node)
@@ -220,7 +231,7 @@ func TestDifferentialDump(t *testing.T) {
 		written, refused := diffRead(read.MD)
 		dump.EngineRefused = refused
 		if stored != nil {
-			dump.Stored, _ = diffJSON(stored)
+			dump.Stored = dump.print("stored", stored)
 			if written == nil {
 				written = stored
 			}
@@ -230,8 +241,8 @@ func TestDifferentialDump(t *testing.T) {
 			var latest, version *Node
 			SetBlockIDGenerator(counterBlockIDs())
 			if err := diffStep(&dump, "display", func() error { latest, version = diffDisplayRead(source.MD); return nil }); err == nil {
-				dump.Display, _ = diffJSON(latest)
-				dump.DisplayVersion, _ = diffJSON(version)
+				dump.Display = dump.print("display", latest)
+				dump.DisplayVersion = dump.print("display_version", version)
 			}
 		}
 		line, err := json.Marshal(dump)
@@ -247,8 +258,11 @@ func diffSource(dump *diffDump, markdown string, doc json.RawMessage) (*Node, er
 		return FromJSON(doc)
 	}
 	SetBlockIDGenerator(counterBlockIDs())
-	if err := diffStep(dump, "parse", func() error { _, err := Parse(markdown); return err }); err != nil {
+	var parsed *Node
+	if err := diffStep(dump, "parse", func() (err error) { parsed, err = Parse(markdown); return err }); err != nil {
 		dump.Parse = err.Error()
+	} else {
+		dump.Parsed = dump.print("parsed", parsed)
 	}
 	return diffStore(dump, "write", markdown)
 }
@@ -279,5 +293,5 @@ func diffRender(dump *diffDump, tree *Node) {
 		dump.RenderWrite = err.Error()
 		return
 	}
-	dump.RenderStored, _ = diffJSON(stored)
+	dump.RenderStored = dump.print("render_stored", stored)
 }

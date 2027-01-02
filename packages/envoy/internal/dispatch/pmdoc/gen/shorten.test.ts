@@ -6,7 +6,13 @@ import { shortened, shorterTexts } from "./shorten.ts";
 
 describe("the shorter texts", () => {
   test("leave out one stretch of lines first, and of letters after that", () => {
-    expect(shorterTexts("a\nb\nc\n", 0).sort()).toEqual(["a\n", "a\nb\n", "a\nc\n", "b\nc\n", "c\n"]);
+    expect(shorterTexts("a\nb\nc\n", 0).sort()).toEqual([
+      "a\n",
+      "a\nb\n",
+      "a\nc\n",
+      "b\nc\n",
+      "c\n",
+    ]);
     expect(shorterTexts("a🎉b", 1).sort()).toEqual(["a", "ab", "a🎉", "b", "🎉b"]);
   });
 
