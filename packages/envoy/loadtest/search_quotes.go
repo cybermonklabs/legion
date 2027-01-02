@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -19,7 +22,6 @@ const (
 	searchPhraseItems      = 200_000
 	searchPhraseTexts      = 4_000
 	searchPhraseCandidates = 1_200
-	searchPhraseChunk      = 40
 	searchPhrasesPerCell   = 40
 	searchRepeatsHeld      = 100_000
 )
@@ -264,50 +266,167 @@ func (p *searchPools) pickPhrases(ctx context.Context, tx pgx.Tx, profile search
 		fmt.Sprintf(`create temporary table loadtest_phrase_items on commit drop as
 			select row_number() over () as at, s.search from public.search_items s tablesample system (%g) repeatable (7159)
 			where s.project_key is not null and length(s.search) > 0`, share),
-		`create index on loadtest_phrase_items using gin (search)`,
 		`analyze loadtest_phrase_items`,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			return err
 		}
 	}
-	var items int64
-	if err := tx.QueryRow(ctx, `select count(*) from loadtest_phrase_items`).Scan(&items); err != nil {
-		return err
-	}
 	texts, err := phraseTexts(ctx, tx)
 	if err != nil {
 		return err
 	}
-	p.PhraseItems = items
 	r := rand.New(rand.NewPCG(7159, 7173))
+	candidates, places := map[int][][]string{}, map[string]*wordPlaces{}
 	for _, words := range sortedKeys(wanted) {
-		began(fmt.Sprintf("count the items of phrases of %d words", words))
-		candidates := phraseCandidates(r, texts, words)
-		for len(candidates) > 0 && len(wanted[words]) > 0 {
-			chunk := candidates[:min(searchPhraseChunk, len(candidates))]
-			candidates = candidates[len(chunk):]
-			counted, err := countPhrases(ctx, tx, chunk, items, profile.Quotes.Limits)
-			if err != nil {
-				return err
-			}
-			for _, phrase := range counted {
-				cell := [2]int{phrase.AllWordsClass, phrase.PhraseClass}
-				left, asked := wanted[words][cell]
-				if !asked {
-					continue
-				}
-				if left == 1 {
-					delete(wanted[words], cell)
-				} else {
-					wanted[words][cell] = left - 1
-				}
-				p.Phrases = append(p.Phrases, phrase)
-				p.Bytes += int64(24 + len(phrase.text()))
+		candidates[words] = phraseCandidates(r, texts, words)
+		for _, phrase := range candidates[words] {
+			for _, word := range phrase {
+				places[word] = &wordPlaces{}
 			}
 		}
 	}
+	began(fmt.Sprintf("read where the %d words of the quoted phrases stand in the sampled items", len(places)))
+	items, err := readWordPlaces(ctx, tx, places)
+	if err != nil {
+		return err
+	}
+	p.PhraseItems = items
+	for _, words := range sortedKeys(wanted) {
+		began(fmt.Sprintf("count the items of phrases of %d words", words))
+		for _, candidate := range candidates[words] {
+			if len(wanted[words]) == 0 {
+				break
+			}
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			everyWord, held := countPhrase(places, candidate)
+			phrase := searchPhrase{Words: candidate, AllWordsClass: itemClass(everyWord, items, profile.Quotes.Limits), PhraseClass: itemClass(held, items, profile.Quotes.Limits)}
+			cell := [2]int{phrase.AllWordsClass, phrase.PhraseClass}
+			left, asked := wanted[words][cell]
+			if !asked {
+				continue
+			}
+			if left == 1 {
+				delete(wanted[words], cell)
+			} else {
+				wanted[words][cell] = left - 1
+			}
+			p.Phrases = append(p.Phrases, phrase)
+			p.Bytes += int64(24 + len(phrase.text()))
+		}
+	}
 	return nil
+}
+
+type wordPlaces struct {
+	items []int32
+	ends  []int32
+	at    []uint16
+}
+
+func (w *wordPlaces) positions(i int) []uint16 {
+	if i == 0 {
+		return w.at[:w.ends[0]]
+	}
+	return w.at[w.ends[i-1]:w.ends[i]]
+}
+
+func readWordPlaces(ctx context.Context, tx pgx.Tx, places map[string]*wordPlaces) (int64, error) {
+	rows, err := tx.Query(ctx, `select tsvectorsend(search) from loadtest_phrase_items`)
+	if err != nil {
+		return 0, err
+	}
+	var sent []byte
+	var item int32
+	_, err = pgx.ForEachRow(rows, []any{&sent}, func() error {
+		err := addWordPlaces(places, item, sent)
+		item++
+		return err
+	})
+	return int64(item), err
+}
+
+var errWordVector = errors.New("an item's word vector ends before its last word")
+
+func addWordPlaces(places map[string]*wordPlaces, item int32, sent []byte) error {
+	if len(sent) < 4 {
+		return errWordVector
+	}
+	words, rest := binary.BigEndian.Uint32(sent), sent[4:]
+	for range words {
+		end := bytes.IndexByte(rest, 0)
+		if end < 0 || len(rest) < end+3 {
+			return errWordVector
+		}
+		held, positions := places[string(rest[:end])], int(binary.BigEndian.Uint16(rest[end+1:]))
+		if rest = rest[end+3:]; len(rest) < 2*positions {
+			return errWordVector
+		}
+		if held != nil {
+			for i := range positions {
+				held.at = append(held.at, binary.BigEndian.Uint16(rest[2*i:])&0x3fff)
+			}
+			held.items, held.ends = append(held.items, item), append(held.ends, int32(len(held.at)))
+		}
+		rest = rest[2*positions:]
+	}
+	return nil
+}
+
+func countPhrase(places map[string]*wordPlaces, words []string) (everyWord, phrase int64) {
+	held, at := make([]*wordPlaces, len(words)), make([]int, len(words))
+	for i, word := range words {
+		held[i] = places[word]
+	}
+	for first, item := range held[0].items {
+		at[0] = first
+		if !everyWordStands(held, at, item) {
+			continue
+		}
+		everyWord++
+		if wordsStandInOrder(held, at) {
+			phrase++
+		}
+	}
+	return everyWord, phrase
+}
+
+func everyWordStands(held []*wordPlaces, at []int, item int32) bool {
+	for i := 1; i < len(held); i++ {
+		items := held[i].items
+		for at[i] < len(items) && items[at[i]] < item {
+			at[i]++
+		}
+		if at[i] == len(items) || items[at[i]] != item {
+			return false
+		}
+	}
+	return true
+}
+
+func wordsStandInOrder(held []*wordPlaces, at []int) bool {
+	for _, start := range held[0].positions(at[0]) {
+		next := 1
+		for next < len(held) && slices.Contains(held[next].positions(at[next]), start+uint16(next)) {
+			next++
+		}
+		if next == len(held) {
+			return true
+		}
+	}
+	return false
+}
+
+func itemClass(n, items int64, limits []float64) int {
+	class := 1
+	for _, limit := range limits {
+		if float64(n)/float64(items) >= limit {
+			class++
+		}
+	}
+	return class
 }
 
 func phraseTexts(ctx context.Context, tx pgx.Tx) (texts [][]string, err error) {
@@ -359,38 +478,6 @@ func phraseCandidates(r *rand.Rand, texts [][]string, words int) (out [][]string
 		}
 	}
 	return out
-}
-
-func countPhrases(ctx context.Context, tx pgx.Tx, phrases [][]string, items int64, limits []float64) (out []searchPhrase, err error) {
-	all, adjacent := make([]string, len(phrases)), make([]string, len(phrases))
-	for i, phrase := range phrases {
-		all[i], adjacent[i] = strings.Join(phrase, " & "), strings.Join(phrase, " <-> ")
-	}
-	rows, err := tx.Query(ctx, `select q.at::int, c.every_word, c.phrase
-		from unnest($1::text[], $2::text[]) with ordinality q(every_word, phrase, at)
-		cross join lateral (
-			select count(*) as every_word, count(*) filter (where i.search @@ q.phrase::tsquery) as phrase
-			from loadtest_phrase_items i where i.search @@ q.every_word::tsquery
-		) c order by q.at`, all, adjacent)
-	if err != nil {
-		return nil, err
-	}
-	class := func(n int64) int {
-		class := 1
-		for _, limit := range limits {
-			if float64(n)/float64(items) >= limit {
-				class++
-			}
-		}
-		return class
-	}
-	var at int
-	var everyWord, phrase int64
-	_, err = pgx.ForEachRow(rows, []any{&at, &everyWord, &phrase}, func() error {
-		out = append(out, searchPhrase{Words: phrases[at-1], AllWordsClass: class(everyWord), PhraseClass: class(phrase)})
-		return nil
-	})
-	return out, err
 }
 
 type sentSearch struct {
