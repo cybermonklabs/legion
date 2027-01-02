@@ -597,7 +597,7 @@ function ReadersTree({
   });
   afterOwnScroll.current = keeper.current.record;
   if (list !== null && !keeper.current.waits()) keeper.current.record();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `list`, `shown` and `placing` are the triggers: each commit that draws other rows puts the held row back at its place, which the keeper reads from refs, except one that draws a move of the reader's own, where only the moved rows may move
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `list` and `shown` are the triggers: each commit that draws other rows puts the held row back at its place, which the keeper reads from refs
   useLayoutEffect(() => {
     if (placedSeen.current === placing) keeper.current.hold();
     placedSeen.current = placing;
