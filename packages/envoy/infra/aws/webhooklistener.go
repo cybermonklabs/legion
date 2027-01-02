@@ -413,7 +413,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 			subnets: pulumi.StringArray(network.subnets).ToStringArrayOutput(),
 			waits:   append(slices.Clip(network.egress()), groupRules...),
 		}
-		job, err := newListenerBucketProvisioning(ctx, name, s.family, args, place, logGroup, executionRole,
+		job, err := newListenerBucketProvisioning(ctx, name, s.family, args, place, logGroup, executionRole, taskRole,
 			tags, slices.Clip(policies), child...)
 		if err != nil {
 			return nil, err
@@ -545,8 +545,10 @@ func (args *WebhookListenerArgs) validate() (bool, error) {
 		if _, err := roleNameFromArn("bucketsTaskRoleArn", string(role)); err != nil {
 			return false, err
 		}
-		if task, ok := args.TaskRoleArn.(pulumi.String); ok && task == role {
-			return false, core.InputErrorf("bucketsTaskRoleArn", "bucketsTaskRoleArn must differ from taskRoleArn: both sign in to NATS as the user service, the auth service gives each role one service, and the listener and the bucket task are two")
+		if task, ok := args.TaskRoleArn.(pulumi.String); ok {
+			if err := checkBucketsTaskRole(string(task), string(role)); err != nil {
+				return false, err
+			}
 		}
 	}
 	if n := len(args.LogGroupName); n > rendering.MaxListenerLogGroupName {

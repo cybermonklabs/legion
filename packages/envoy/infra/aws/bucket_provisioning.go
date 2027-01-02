@@ -22,9 +22,19 @@ const (
 )
 
 func newListenerBucketProvisioning(ctx *pulumi.Context, name, family string, args *WebhookListenerArgs, place onceTaskPlace,
-	logs *cloudwatch.LogGroup, executionRole pulumi.StringOutput, tags pulumi.StringMap,
+	logs *cloudwatch.LogGroup, executionRole, listenerRole pulumi.StringOutput, tags pulumi.StringMap,
 	policies []pulumi.Resource, opts ...pulumi.ResourceOption,
 ) (*local.Command, error) {
+	role := pulumi.All(args.BucketsTaskRoleArn, listenerRole).ApplyT(func(v []any) (string, error) {
+		role := v[0].(string)
+		if _, err := roleNameFromArn("bucketsTaskRoleArn", role); err != nil {
+			return "", fmt.Errorf("%s %s: %w", webhookListenerType, name, err)
+		}
+		if err := checkBucketsTaskRole(v[1].(string), role); err != nil {
+			return "", fmt.Errorf("%s %s: %w", webhookListenerType, name, err)
+		}
+		return role, nil
+	}).(pulumi.StringOutput)
 	definitions := pulumi.All(args.NatsUrls.ToStringArrayOutput(), logs.Name, place.region).ApplyT(func(v []any) (string, error) {
 		urls, logGroup, region := v[0].([]string), v[1].(string), v[2].(string)
 		listener := args.environment(urls)
@@ -34,7 +44,7 @@ func newListenerBucketProvisioning(ctx *pulumi.Context, name, family string, arg
 		return bucketsDefinitions(args.Image, args.NatsAudience, urls[0], listener.NatsReplicas, logGroup, region), nil
 	}).(pulumi.StringOutput)
 	taskArgs := fargateTask{
-		family: family + "-buckets", cpu: "256", memory: "512", executionRoleArn: executionRole, taskRoleArn: args.BucketsTaskRoleArn,
+		family: family + "-buckets", cpu: "256", memory: "512", executionRoleArn: executionRole, taskRoleArn: role,
 		containerDefinitions: definitions, tags: tags,
 	}.args()
 	taskArgs.Volumes = ecs.TaskDefinitionVolumeArray{ecs.TaskDefinitionVolumeArgs{Name: pulumi.String(bucketsTokenVolume)}}
@@ -63,6 +73,13 @@ func newListenerBucketProvisioning(ctx *pulumi.Context, name, family string, arg
 		Create: script, Update: script, Interpreter: pulumi.ToStringArray([]string{"/bin/bash", "-c"}),
 		Triggers: pulumi.Array{task.Arn, args.NatsServiceArn, args.NatsTaskDefinitionArn},
 	}, opts...)
+}
+
+func checkBucketsTaskRole(listener, buckets string) error {
+	if listener == buckets {
+		return core.InputErrorf("bucketsTaskRoleArn", "bucketsTaskRoleArn must differ from taskRoleArn: both sign in to NATS as the user service, the auth service gives each role one service, and the listener and the bucket task are two")
+	}
+	return nil
 }
 
 func bucketsDefinitions(image, audience, natsURL string, replicas int, logGroup, region string) string {

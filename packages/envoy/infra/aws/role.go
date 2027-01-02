@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/aws/aws-sdk-go-v2/aws/arn"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -107,6 +108,15 @@ func newTaskRole(ctx *pulumi.Context, logicalName string, s roleSettings, manage
 		waits = append(waits, attachment)
 	}
 	return role, waits, nil
+}
+
+func roleNameFromArn(input, value string) (string, error) {
+	parsed, err := arn.Parse(value)
+	name := parsed.Resource[strings.LastIndex(parsed.Resource, "/")+1:]
+	if err != nil || parsed.Service != "iam" || parsed.AccountID == "" || !strings.HasPrefix(parsed.Resource, "role/") || name == "" {
+		return "", core.InputErrorf(input, "%s must be the ARN of an IAM role, arn:<partition>:iam::<account>:role/<path><name>", input)
+	}
+	return name, nil
 }
 
 func newInlinePolicy(ctx *pulumi.Context, logicalName string, role, document pulumi.StringInput,

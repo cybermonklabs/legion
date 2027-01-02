@@ -63,7 +63,7 @@ func eventStoreCommand(t *testing.T, children map[string]pulumitest.Registration
 	return step.Inputs.RunCommand[0]
 }
 
-func TestEventStoreConfigureInstallsNKeyReader(t *testing.T) {
+func TestEventStoreConfigureInstallsTheTokenReader(t *testing.T) {
 	children, _ := mustRunStore(t, exampleStoreArgs())
 	files, _ := eventStoreHostFiles(t, children, "example-store")
 	const path = "/etc/event-store/reader/redpanda-connect.yaml"
@@ -333,8 +333,7 @@ exit 92
 }
 
 func TestEventStoreSystemdKeepsTheKeeperQuorumGate(t *testing.T) {
-	args := exampleStoreArgs()
-	args.ReplicaSubnetIds = []pulumi.StringInput{pulumi.String("example-subnet-b"), pulumi.String("example-subnet-c")}
+	args := replicatedStoreArgs()
 	children, _, err := runStoreOn(t, zonedStoreMocks(), args)
 	require.NoError(t, err)
 	files, _ := eventStoreHostFiles(t, children, "example-store")
@@ -391,8 +390,7 @@ esac
 }
 
 func TestEventStoreRetriesKeeperFirstInstallWithoutQuorum(t *testing.T) {
-	args := exampleStoreArgs()
-	args.ReplicaSubnetIds = []pulumi.StringInput{pulumi.String("example-subnet-b"), pulumi.String("example-subnet-c")}
+	args := replicatedStoreArgs()
 	children, _, err := runStoreOn(t, zonedStoreMocks(), args)
 	require.NoError(t, err)
 	root, run := eventStoreShell(t, eventStoreCommand(t, children, "example-store-keeper-1"))
@@ -656,6 +654,7 @@ func TestEventStorePlacesItsReplicaAndKeeperInThreeZones(t *testing.T) {
 	m := zonedStoreMocks()
 	args := inputs(t, exampleStoreArgs(), fromUpstream)
 	args["replicaSubnetIds"] = property.New([]property.Value{fromUpstream("example-subnet-b"), fromUpstream("example-subnet-c")})
+	args["replicaInstanceRoleArn"] = fromUpstream(storeReplicaRoleArn)
 	_, err := pulumitest.Construct(t, m, eventStoreType, "example-store", args, false,
 		map[tokens.Package]p.ProviderReference{
 			"aws":    {Urn: resource.URN(providerURN), ID: "example-aws-id"},
@@ -693,8 +692,7 @@ func TestEventStorePlacesItsReplicaAndKeeperInThreeZones(t *testing.T) {
 }
 
 func TestEventStoreStandbyCanReadButCannotOverwriteBackups(t *testing.T) {
-	args := exampleStoreArgs()
-	args.ReplicaSubnetIds = []pulumi.StringInput{pulumi.String("example-subnet-b"), pulumi.String("example-subnet-c")}
+	args := replicatedStoreArgs()
 	children, _, err := runStoreOn(t, zonedStoreMocks(), args)
 	require.NoError(t, err)
 	primary := inputsOf(t, children, "example-store-instance")["iamInstanceProfile"]
@@ -750,8 +748,7 @@ func TestEventStoreChangesRuntimeOnTheSameHost(t *testing.T) {
 }
 
 func TestEventStorePreservesPlacementWhenReplicaSubnetsAreReordered(t *testing.T) {
-	args := exampleStoreArgs()
-	args.ReplicaSubnetIds = []pulumi.StringInput{pulumi.String("example-subnet-b"), pulumi.String("example-subnet-c")}
+	args := replicatedStoreArgs()
 	before, _, err := runStoreOn(t, zonedStoreMocks(), args)
 	require.NoError(t, err)
 	args.ReplicaSubnetIds[0], args.ReplicaSubnetIds[1] = args.ReplicaSubnetIds[1], args.ReplicaSubnetIds[0]
@@ -765,8 +762,7 @@ func TestEventStorePreservesPlacementWhenReplicaSubnetsAreReordered(t *testing.T
 }
 
 func TestEventStoreAddsTheCopyAfterRecoveryWithoutChangingThePrimary(t *testing.T) {
-	args := exampleStoreArgs()
-	args.ReplicaSubnetIds = []pulumi.StringInput{pulumi.String("example-subnet-b"), pulumi.String("example-subnet-c")}
+	args := replicatedStoreArgs()
 	args.ReplicaCount = pulumi.IntRef(1)
 	recovering, _, err := runStoreOn(t, zonedStoreMocks(), args)
 	require.NoError(t, err)
@@ -787,8 +783,8 @@ func TestEventStoreAddsTheCopyAfterRecoveryWithoutChangingThePrimary(t *testing.
 }
 
 func TestEventStoreRefusesReplicaSubnetsInOneZone(t *testing.T) {
-	args := exampleStoreArgs()
-	args.ReplicaSubnetIds = []pulumi.StringInput{pulumi.String("example-subnet-b"), pulumi.String("other-subnet-b")}
+	args := replicatedStoreArgs()
+	args.ReplicaSubnetIds[1] = pulumi.String("other-subnet-b")
 	_, _, err := runStoreOn(t, zonedStoreMocks(), args)
 	require.Error(t, err)
 	args.ReplicaSubnetIds[1] = pulumi.String("example-subnet-c")

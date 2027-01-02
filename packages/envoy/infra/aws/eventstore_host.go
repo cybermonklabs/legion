@@ -45,18 +45,18 @@ const (
 )
 
 type eventStoreHost struct {
-	name                              string
-	volumeID                          string
-	diskSizeGb                        int
-	image, readerImage, envoyImage    string
-	readerEnv                         []eventstore.EnvVar
-	natsAudience, passwordSecret      string
-	logGroup, region                  string
+	name                               string
+	volumeID                           string
+	diskSizeGb                         int
+	image, readerImage, envoyImage     string
+	readerEnv                          []eventstore.EnvVar
+	natsAudience, passwordSecret       string
+	logGroup, region                   string
 	metricNamespace, metricEnvironment string
-	usersXML                          string
-	address, backupURL                string
-	keeperHosts                       []string
-	standby                           bool
+	usersXML                           string
+	address, backupURL                 string
+	keeperHosts                        []string
+	standby                            bool
 }
 
 type hostFile struct {

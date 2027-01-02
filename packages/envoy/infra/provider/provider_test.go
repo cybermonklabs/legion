@@ -1105,7 +1105,7 @@ func TestSchemaServesTheAWSEventStoreComponent(t *testing.T) {
 	store, ok := servedSchema(t).Resources["envoy-infra:aws:EventStore"]
 	require.True(t, ok, "the schema lists envoy-infra:aws:EventStore")
 	require.True(t, store.IsComponent)
-	require.ElementsMatch(t, []string{"image", "readerImage", "natsUrls", "natsSeedSecretArn"}, store.RequiredInputs)
+	require.ElementsMatch(t, []string{"image", "readerImage", "envoyImage", "natsUrls", "natsAudience", "instanceRoleArn"}, store.RequiredInputs)
 	for name, input := range store.InputProperties {
 		require.False(t, input.Secret, "%s is not a secret input", name)
 	}
