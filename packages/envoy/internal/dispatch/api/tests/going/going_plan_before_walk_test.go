@@ -52,8 +52,6 @@ var showsNothingNow = map[string]string{
 	"PATCH /api/v2/issues/{key}":                                        beforeKept,
 	"PUT /api/v2/issues/{key}/claim":                                    beforeKept,
 	"DELETE /api/v2/issues/{key}/claim":                                 beforeKept,
-	"PUT /api/v2/issues/{key}/check-in":                                 beforeWrapped,
-	"DELETE /api/v2/issues/{key}/check-in":                              beforeWrapped,
 	"PUT /api/v2/projects/{key}/access/persons/{email}":                 beforeNoRecord,
 	"DELETE /api/v2/projects/{key}/access/persons/{email}":              beforeNoRecord,
 	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}":    beforeTwoValues,
