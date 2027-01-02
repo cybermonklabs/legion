@@ -7,6 +7,8 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { test } from "node:test";
+import { createFileBackend } from "../lib/file-backend.mjs";
+import { indexName } from "../lib/model.mjs";
 import { BUILDER, bucketsOf, HISTORY, ID, REPO } from "./flow-helpers.mjs";
 import { git, repo, env as rowEnv, run, TOOL, tmpdir } from "./helpers.mjs";
 
@@ -382,5 +384,51 @@ test("the fetch reads the listed source's URL: Git configuration the caller's en
       commits[1],
       `${shape}: the build fetched the listed source's main, not the mirror's (the mirror's is ${mirror.commits[0]})`
     );
+  }
+});
+
+test("a build reads the branch again under the broker, targeted at owner/name, from the URL it fetched (review finding 2)", async () => {
+  const broker = stubBroker();
+  const e = env({ PATH: `${broker.bin}:${process.env.PATH}` });
+  const { dir, commits } = repo(HISTORY, { origin: `https://${PRIVATE.repo}.git` });
+  const source = `file://${dir}`;
+  const args = buildArgs(e, {
+    repoName: PRIVATE.repo,
+    id: PRIVATE.id,
+    source,
+    extra: ["--source-broker", "https://broker.invalid"],
+  });
+  git(dir, "update-ref", "refs/heads/main", commits[2]);
+  const first = run(args, e);
+  assert.equal(first.code, 0, first.stderr);
+  // The listed entry's builder had a clock an hour ahead: by the clocks, the next build's fetch is the older one.
+  const backend = createFileBackend(bucketsOf(e));
+  const name = indexName(PRIVATE.repo, PRIVATE.id, first.json.engineHash);
+  for (const bucket of ["west", "central"]) {
+    const got = await backend.read(bucket, name);
+    const index = JSON.parse(got.data);
+    for (const entry of index.entries) entry.runSequence = Date.now() + 3600_000;
+    await backend.upload(
+      bucket,
+      name,
+      { data: Buffer.from(JSON.stringify(index)) },
+      { ifGenerationMatch: got.generation }
+    );
+  }
+  git(dir, "update-ref", "refs/heads/main", commits[1]);
+  const before = broker.calls().length;
+  const result = run(args, e);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.json.state, "published", "the branch read again names the build's commit");
+  const reads = broker
+    .calls()
+    .slice(before)
+    .filter((call) => call.includes("ls-remote"));
+  assert.ok(reads.length > 0, "the build read the branch again under the broker");
+  for (const call of reads) {
+    assert.equal(call[0], "GITHUB_CODEGRAPH_BASES_READ");
+    assert.deepEqual(targetsOf(call), ["theorem-labs/agent-infra"]);
+    assert.equal(call[call.indexOf("--") + 1], "git");
+    assert.ok(call.includes(source), `it reads the URL it fetched: ${call.join(" ")}`);
   }
 });

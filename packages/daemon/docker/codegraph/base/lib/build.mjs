@@ -216,10 +216,34 @@ function sourceStep(label, command, args, env) {
   return result.stdout.trim();
 }
 
+// Runs git with args as one step of the source fetch (sourceStep) in genv, under the broker when there is one:
+// agent-secrets with the credential profile, targeted at the repository's owner/name.
+function sourceGit(label, args, { broker, repo, genv }) {
+  if (!broker) return sourceStep(label, "git", args, genv);
+  return sourceStep(
+    `agent-secrets ${label}`,
+    "agent-secrets",
+    [
+      BROKER_PROFILE,
+      "--target",
+      brokerTarget(repo),
+      "--reason",
+      "Fetch the default branch for a CodeGraph base Job",
+      "--wait",
+      "0s",
+      "--",
+      "git",
+      ...args,
+    ],
+    { ...genv, AGENT_SECRETS_URL: broker }
+  );
+}
+
 // Fetches the tip of refs/heads/<branch> at depth 1 into dir: { commit, tree, observedAt }. observedAt is the time in
-// milliseconds when the fetch began, the moment the remote names its refs: the entry's runSequence, which orders
-// builds by when they saw the branch, not by the commit's own time, which can repeat or go back.
-function fetchTip({ dir, url, branch, broker, repo, env }) {
+// milliseconds when the fetch began: the entry's runSequence, which orders builds by when they saw the branch, not by
+// the commit's own time, which can repeat or go back. The start of a fetch does not order what the remote answered two
+// fetches, so a build reads the branch again before it gives its commit nothing for a later entry (place).
+async function fetchTip({ dir, url, branch, broker, repo, env }) {
   const protocol = url.startsWith("file://") ? "file" : "https";
   const genv = sourceGitEnv(env, protocol);
   const git = (...args) => sourceStep(`git ${args[0]}`, "git", ["-C", dir, ...args], genv);
@@ -238,29 +262,9 @@ function fetchTip({ dir, url, branch, broker, repo, env }) {
     `refs/heads/${branch}`,
   ];
   const observedAt = Date.now();
-  if (broker) {
-    sourceStep(
-      "agent-secrets git fetch",
-      "agent-secrets",
-      [
-        BROKER_PROFILE,
-        "--target",
-        brokerTarget(repo),
-        "--reason",
-        "Fetch the default branch for a CodeGraph base Job",
-        "--wait",
-        "0s",
-        "--",
-        "git",
-        "-C",
-        dir,
-        ...fetch,
-      ],
-      { ...genv, AGENT_SECRETS_URL: broker }
-    );
-  } else {
-    git(...fetch);
-  }
+  // A test stops a builder here, after it took its time and before its fetch (review finding 2).
+  await pausePoint("before-tip-fetch", env);
+  sourceGit("git fetch", ["-C", dir, ...fetch], { broker, repo, genv });
   const commit = git("rev-parse", "--verify", "FETCH_HEAD^{commit}");
   if (!/^[0-9a-f]{40}$/.test(commit))
     throw new Error("the default branch fetch returned no full commit");
@@ -269,6 +273,46 @@ function fetchTip({ dir, url, branch, broker, repo, env }) {
     commit,
     tree: git("rev-parse", "--verify", `${commit}^{tree}`),
     observedAt,
+  };
+}
+
+// A reader of the commit refs/heads/<branch> names at the source now: `git ls-remote` of the fetch's URL in the
+// fetch's environment and under its broker, from dir, an empty repository of its own, so no repository around it lends
+// its configuration. Each call reads again and returns { commit, readAt }, readAt being the time in milliseconds when
+// the read began and commit null when the source names no such branch; or null when the read fails.
+function tipReader({ dir, url, branch, broker, repo, env }) {
+  const genv = sourceGitEnv(env, url.startsWith("file://") ? "file" : "https");
+  const ref = `refs/heads/${branch}`;
+  let made = false;
+  return () => {
+    try {
+      if (!made) {
+        fs.mkdirSync(dir, { recursive: true });
+        sourceStep(
+          "git init",
+          "git",
+          ["-C", dir, "init", "--quiet", "--template=", "--object-format=sha1"],
+          genv
+        );
+        made = true;
+      }
+      const readAt = Date.now();
+      const listed = sourceGit("git ls-remote", ["-C", dir, "ls-remote", "--", url, ref], {
+        broker,
+        repo,
+        genv,
+      });
+      const named = listed
+        .split("\n")
+        .map((line) => line.split("\t"))
+        .find(([, name]) => name === ref)?.[0];
+      return { commit: /^[0-9a-f]{40}$/.test(named ?? "") ? named : null, readAt };
+    } catch (error) {
+      process.stderr.write(
+        `codegraph-base build: the branch could not be read again: ${error.message}\n`
+      );
+      return null;
+    }
   };
 }
 
@@ -485,16 +529,16 @@ export async function build(args, env = process.env) {
       return false;
     });
     const src = path.join(work, "src");
-    const tip = await phase("fetch", () =>
-      fetchTip({
-        dir: src,
-        url: opts.sourceUrl || githubUrl(entry.repo),
-        branch: opts.branch,
-        broker: opts.sourceBroker,
-        repo: opts.repo,
-        env,
-      })
-    );
+    const source = {
+      url: opts.sourceUrl || githubUrl(entry.repo),
+      branch: opts.branch,
+      broker: opts.sourceBroker,
+      repo: opts.repo,
+      env,
+    };
+    const tip = await phase("fetch", () => fetchTip({ dir: src, ...source }));
+    // The branch read again, when an index names a later tip fetch of another commit (place).
+    const retip = tipReader({ dir: path.join(work, "tip"), ...source });
     Object.assign(result, tip);
     const indexName = objectNames(
       opts.repo,
@@ -502,16 +546,17 @@ export async function build(args, env = process.env) {
       hash,
       "00000000-0000-4000-8000-000000000000"
     ).index;
-    // The same decision publish makes again at the compare-and-swap: a bucket whose newest usable entry names this
-    // commit is done; one whose newest usable entry came from a later tip fetch gets nothing from this one. A usable
-    // entry's manifest and database live at the generations it names.
+    // The same decision publish makes again at the compare-and-swap (place): a bucket whose newest usable entry names
+    // this commit is done; one whose newest usable entry came from a later tip fetch gets nothing from this one, unless
+    // the branch read again still names this commit. A usable entry's manifest and database live at the generations it
+    // names.
     const todo = [];
     for (const region of regions) {
       const bucket = opts.buckets[region];
       try {
         const current = await readJson(backend, bucket, indexName);
         const gone = await goneEntries(backend, bucket, current?.value, tip.commit);
-        const decided = ordering(current?.value, tip.commit, tip.observedAt, gone);
+        const { decided } = await place(current?.value, tip, gone, retip);
         if (decided) result.buckets[region] = decided;
         else todo.push(region);
       } catch (error) {
@@ -592,6 +637,7 @@ export async function build(args, env = process.env) {
                 engine,
                 hash,
                 env,
+                retip,
               });
             } catch (error) {
               result.buckets[region] = { result: "failed" };
@@ -664,6 +710,27 @@ export function ordering(index, commit, runSequence, gone = new Set()) {
   return null;
 }
 
+// The place of a build of tip against index, as ordering gives it, and the runSequence of its entry: { decided,
+// runSequence }. Where the newest usable entry names another commit from a tip fetch at or after this build's, the
+// start of the two fetches need not order what the remote answered them (review finding 2), so the branch is read again
+// (retip). A branch that still names this build's commit names it after each entry of index was observed, since each
+// was listed before this read began: the build is the newest observation. Its entry then takes the time the read
+// began, or one more than the highest runSequence of the usable entries when a clock put that later, so that it orders
+// last by runSequence too. A branch that names another commit, or a read that fails, leaves the build superseded.
+async function place(index, tip, gone, retip) {
+  const decided = ordering(index, tip.commit, tip.observedAt, gone);
+  if (decided?.result !== "superseded" || !retip) return { decided, runSequence: tip.observedAt };
+  const again = await retip();
+  if (again?.commit !== tip.commit) return { decided, runSequence: tip.observedAt };
+  const runSequence = Math.max(
+    again.readAt,
+    ...usableEntries(index)
+      .filter((entry) => !gone.has(entry.generation))
+      .map((entry) => (entry.runSequence ?? 0) + 1)
+  );
+  return { decided: ordering(index, tip.commit, runSequence, gone), runSequence };
+}
+
 // Whether the manifest and the database of entry both live in bucket at the generations the entry names.
 async function objectsLive(backend, bucket, entry) {
   for (const part of [entry.manifest, entry.database]) {
@@ -690,8 +757,9 @@ async function goneEntries(backend, bucket, index, commit) {
 }
 
 // Publishes one built base to one bucket: both objects with ifGenerationMatch=0, then the index entry under a
-// compare-and-swap that decides its place again (ordering) against the index it replaces. A build that is skipped or
-// superseded there gets no entry, and its uploaded objects go.
+// compare-and-swap that decides its place again (place) against the index it replaces, reading the branch again with
+// retip when it needs to (none: no second read). A build that is skipped or superseded there gets no entry, and its
+// uploaded objects go.
 export async function publish({
   backend,
   bucket,
@@ -710,6 +778,7 @@ export async function publish({
   hash,
   now = Date.now,
   env = process.env,
+  retip = null,
 }) {
   const manifestPut = await backend.upload(
     bucket,
@@ -757,7 +826,8 @@ export async function publish({
   await updateJson(backend, bucket, names.index, async (current) => {
     const index = current ?? emptyIndex(null);
     const gone = await goneEntries(backend, bucket, index, entry.commit);
-    decided = ordering(index, entry.commit, entry.runSequence, gone);
+    let runSequence;
+    ({ decided, runSequence } = await place(index, tip, gone, retip));
     if (decided) return undefined;
     const at = now();
     // The entries of this commit whose objects are gone leave for retired, so the index lists one usable entry of it.
@@ -767,7 +837,7 @@ export async function publish({
       engine: { hash, release: engine.cli, settings: engine.settings },
       entries: [
         ...index.entries.filter((e) => !dead.includes(e)),
-        { ...entry, publishedAt: new Date(at).toISOString() },
+        { ...entry, runSequence, publishedAt: new Date(at).toISOString() },
       ],
     };
     next.withdrawn = next.withdrawn ?? [];

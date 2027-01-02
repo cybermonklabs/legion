@@ -5,6 +5,10 @@
 //               the same Job, as after a preemption: the second pod uses a new generation name, and the index lists one
 //               entry for the commit.
 //   order       An older commit's Job that ends after a newer commit's Job puts no entry above it.
+//   inverse     The other way round (review finding 2): a Job that took its time before an older tip's Job, and fetched
+//               the later tip after that Job published, lists the later tip as the newest entry, whether the order
+//               meets it at the check before its build or at its index compare-and-swap. In the file:// world alone,
+//               since the fake server's pod fetches no source.
 // Each negative control runs its arm against a copy of the tool with the defect the check names (test/mutant.mjs),
 // and the arm must fail there. In the file:// world a pod is `codegraph-base build` as its Job runs it; against the
 // fake server it is test/publish-pod.mjs, the builder's publish, since a build there cannot fetch its source.
@@ -25,6 +29,7 @@ const INDEX = objectNames(REPO, ID, ENGINE, "00000000-0000-4000-8000-00000000000
 const GENERATIONS = INDEX.replace(/index\.json$/, "generations/");
 const BUCKETS = { "us-west1": "west", "us-central1": "central" };
 const PAUSE = "after-first-object-write";
+const FETCH_PAUSE = "before-tip-fetch";
 const POD = path.join(HERE, "publish-pod.mjs");
 const hex = (n) => crypto.randomBytes(n / 2).toString("hex");
 const sha256 = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
@@ -51,6 +56,20 @@ const DEFECTS = {
       file: "lib/build.mjs",
       from: 'if (newest.runSequence >= runSequence) return { result: "superseded" };',
       to: "",
+    }),
+  // The check before the build decides against the index alone: no second read of the branch.
+  inverse: () =>
+    mutant({
+      file: "lib/build.mjs",
+      from: "const { decided } = await place(current?.value, tip, gone, retip);",
+      to: "const { decided } = await place(current?.value, tip, gone, null);",
+    }),
+  // The index compare-and-swap decides against the index alone: no second read of the branch.
+  inverseAtPublish: () =>
+    mutant({
+      file: "lib/build.mjs",
+      from: "({ decided, runSequence } = await place(index, tip, gone, retip));",
+      to: "({ decided, runSequence } = await place(index, tip, gone, null));",
     }),
 };
 
@@ -315,6 +334,84 @@ async function order(w, seen) {
   );
 }
 
+// What both inverse arms require once the first Job ends: it fetched the later tip, the index's newest entry in each
+// bucket names that tip, its entry orders last by runSequence too (pods take the highest runSequence first), and the
+// Job published.
+async function laterTipListed(w, seen, arm, newer) {
+  assert.equal(seen.late.code, 0, `${arm}: the first Job ends: ${seen.late.stderr}`);
+  assert.equal(
+    seen.late.json?.commit,
+    newer,
+    `${arm}: CONTROL: the first Job fetched the later tip`
+  );
+  for (const bucket of Object.values(BUCKETS)) {
+    const entries = (await readIndex(w, bucket))?.entries ?? [];
+    const commits = entries.map((e) => e.commit);
+    assert.equal(
+      commits.at(-1),
+      newer,
+      `${arm}: the index's newest entry in ${bucket} is the later tip the first Job fetched: ${JSON.stringify(commits)}`
+    );
+    const last = entries.at(-1).runSequence;
+    assert.ok(
+      entries.slice(0, -1).every((e) => e.runSequence < last),
+      `${arm}: the later tip's entry orders last by runSequence in ${bucket}: ${JSON.stringify(entries.map((e) => e.runSequence))}`
+    );
+  }
+  assert.equal(seen.late.json?.state, "published", `${arm}: the first Job publishes the later tip`);
+}
+
+// The reviewer's order (review finding 2): the first Job takes its time and stops before its fetch; a second Job
+// fetches and publishes the old tip; the branch moves on; the first Job goes on and fetches the later tip. An entry of a
+// later tip fetch names another commit at the first Job's check before its build.
+async function inverse(w, seen) {
+  const source = repo(HISTORY);
+  const [older, newer] = [source.commits[1], source.commits[2]];
+  git(source.dir, "update-ref", "refs/heads/main", older);
+  const first = pauseAt(FETCH_PAUSE);
+  const late = pod(w, { job: "cgb-later-tip", source: source.dir, pause: first });
+  await reached(first.dir, FETCH_PAUSE, 30_000);
+  seen.early = await pod(w, { job: "cgb-old-tip", source: source.dir }).done;
+  assert.equal(
+    seen.early.json?.state,
+    "published",
+    `inverse: CONTROL: the second Job publishes the old tip: ${seen.early.stderr}`
+  );
+  git(source.dir, "update-ref", "refs/heads/main", newer);
+  release(first.dir, FETCH_PAUSE);
+  seen.late = await late.done;
+  await laterTipListed(w, seen, "inverse", newer);
+}
+
+// The same order met at the first Job's index compare-and-swap: the first Job takes its time and stops before its
+// fetch; the second fetches the old tip and stops after its first object write; the branch moves on; the first fetches
+// the later tip, finds no index, builds, and stops after its first object write; the second lists the old tip; then the
+// first goes on.
+async function inverseAtPublish(w, seen) {
+  const source = repo(HISTORY);
+  const [older, newer] = [source.commits[1], source.commits[2]];
+  git(source.dir, "update-ref", "refs/heads/main", older);
+  const first = pauseAt(FETCH_PAUSE, PAUSE);
+  const late = pod(w, { job: "cgb-later-tip", source: source.dir, pause: first });
+  await reached(first.dir, FETCH_PAUSE, 30_000);
+  const second = pauseAt(PAUSE);
+  const early = pod(w, { job: "cgb-old-tip", source: source.dir, pause: second });
+  await reached(second.dir, PAUSE, 30_000);
+  git(source.dir, "update-ref", "refs/heads/main", newer);
+  release(first.dir, FETCH_PAUSE);
+  await reached(first.dir, PAUSE, 30_000);
+  release(second.dir, PAUSE);
+  seen.early = await early.done;
+  assert.equal(
+    seen.early.json?.state,
+    "published",
+    `inverse at publish: CONTROL: the second Job publishes the old tip: ${seen.early.stderr}`
+  );
+  release(first.dir, PAUSE);
+  seen.late = await late.done;
+  await laterTipListed(w, seen, "inverse at publish", newer);
+}
+
 // Runs arm against lib in a new world, requires it to fail, records its failure, and returns it.
 async function fails(t, kind, lib, arm, pattern) {
   const seen = {};
@@ -371,5 +468,31 @@ for (const kind of ["file", "gcs"]) {
         order,
         /^order: the older commit's Job puts no entry above the newer one/
       ));
+
+    if (kind === "file") {
+      test("inverse: a Job that took its time before an older tip's Job and fetched the later tip after it lists that tip newest (review finding 2)", () =>
+        inWorld(kind, REAL, inverse));
+
+      test("negative control: a check before the build with no second read of the branch leaves the old tip newest", (t) =>
+        fails(
+          t,
+          kind,
+          DEFECTS.inverse(),
+          inverse,
+          /^inverse: the index's newest entry in \S+ is the later tip/
+        ));
+
+      test("inverse at publish: the same order met at the index compare-and-swap lists the later tip newest (review finding 2)", () =>
+        inWorld(kind, REAL, inverseAtPublish));
+
+      test("negative control: an index compare-and-swap with no second read of the branch leaves the old tip newest", (t) =>
+        fails(
+          t,
+          kind,
+          DEFECTS.inverseAtPublish(),
+          inverseAtPublish,
+          /^inverse at publish: the index's newest entry in \S+ is the later tip/
+        ));
+    }
   });
 }

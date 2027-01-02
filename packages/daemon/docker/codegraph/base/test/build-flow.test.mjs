@@ -193,17 +193,6 @@ async function setNewestRunSequence(e, bucket, runSequence) {
   );
 }
 
-function generationCount(e, bucket) {
-  return fs.readdirSync(
-    path.join(
-      bucketsOf(e),
-      bucket,
-      "objects",
-      `v1/${REPO}/repositories/${ID}/engines/${ENGINE}/generations`
-    )
-  ).length;
-}
-
 test("a different commit in the same committer second as the published one publishes: the builder orders by when it fetched the tip", async () => {
   const e = env();
   const { dir, commits } = repo(HISTORY);
@@ -251,25 +240,29 @@ test("a branch moved back to an older commit publishes that commit: the later ob
   );
 });
 
-test("a build whose tip fetch is older than the newest entry's is recorded as superseded and publishes nothing", async () => {
+test("a build whose commit the branch still names publishes above an entry of a tip fetch ahead of its clock, and its entry orders last by run sequence (review finding 2)", async () => {
   const e = env();
   const { dir, commits } = repo(HISTORY);
   assert.equal(publish(e, dir, commits[2]).code, 0);
-  // Another builder fetched the tip an hour from now and published it: this build's fetch is the older one.
+  // Another builder, its clock an hour ahead, fetched commits[2] and published it. By the clocks this build's fetch is
+  // the older one; but the branch, read again after that entry was listed, names this build's commit.
   const later = Date.now() + 3600_000;
   for (const bucket of ["west", "central"]) await setNewestRunSequence(e, bucket, later);
-  const late = publish(e, dir, commits[1]);
-  assert.equal(late.code, 0, late.stderr);
-  assert.equal(late.json.state, "superseded");
-  assert.equal(late.json.buckets["us-west1"].result, "superseded");
-  assert.equal(late.json.buckets["us-central1"].result, "superseded");
+  const back = publish(e, dir, commits[1]);
+  assert.equal(back.code, 0, back.stderr);
+  assert.equal(back.json.buckets["us-west1"].result, "published");
+  assert.equal(back.json.buckets["us-central1"].result, "published");
   for (const bucket of ["west", "central"]) {
     const idx = await index(e, bucket);
     assert.deepEqual(
-      idx.entries.map((x) => [x.commit, x.runSequence]),
-      [[commits[2], later]]
+      idx.entries.map((x) => x.commit),
+      [commits[2], commits[1]]
     );
-    assert.equal(generationCount(e, bucket), 1, "no objects of the superseded generation");
+    const newest = idx.entries[1].runSequence;
+    assert.ok(
+      newest > later,
+      `${bucket}: the newest entry orders last by run sequence: ${later}, ${newest}`
+    );
   }
 });
 

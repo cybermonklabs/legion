@@ -184,3 +184,87 @@ test("publish orders against the newest entry whose objects live: a dead later e
   assert.equal((await publish(alive)).result, "published");
   assert.deepEqual(await publish(built(dir, backend, 7000)), { result: "superseded" });
 });
+
+// A read of the branch (publish's retip) that answers commit at readAt and counts its calls in reads.
+function branchAt(commit, readAt, reads = []) {
+  return () => {
+    reads.push(readAt);
+    return { commit, readAt };
+  };
+}
+
+test("publish reads the branch again before it gives a commit nothing for an entry of a later tip fetch: a branch that still names the commit lists it newest, at the read's time (review finding 2)", async () => {
+  const dir = tmpdir();
+  const backend = createFileBackend(path.join(dir, "buckets"));
+  const listed = built(dir, backend, 2000);
+  assert.equal((await publish(listed)).result, "published", "CONTROL: the first base publishes");
+  // This build took its time (1000) before the listed one's; a read begun at 2500 finds the branch at its commit.
+  const late = built(dir, backend, 1000);
+  const reads = [];
+  assert.deepEqual(await publish({ ...late, retip: branchAt(late.tip.commit, 2500, reads) }), {
+    result: "published",
+    entry: late.generation,
+  });
+  assert.equal(reads.length, 1, "one read of the branch");
+  const index = (await readJson(backend, "west", listed.names.index)).value;
+  assert.deepEqual(
+    index.entries.map((e) => [e.generation, e.runSequence]),
+    [
+      [listed.generation, 2000],
+      [late.generation, 2500],
+    ]
+  );
+});
+
+test("publish gives a commit nothing, and removes its objects, when the branch read again names another commit or cannot be read", async () => {
+  const dir = tmpdir();
+  const backend = createFileBackend(path.join(dir, "buckets"));
+  const listed = built(dir, backend, 2000);
+  assert.equal((await publish(listed)).result, "published", "CONTROL: the first base publishes");
+  const moved = built(dir, backend, 1000);
+  const elsewhere = branchAt(crypto.randomBytes(20).toString("hex"), 2500);
+  assert.deepEqual(await publish({ ...moved, retip: elsewhere }), { result: "superseded" });
+  const unread = built(dir, backend, 1000);
+  assert.deepEqual(await publish({ ...unread, retip: () => null }), { result: "superseded" });
+  for (const base of [moved, unread])
+    for (const part of ["manifest", "database"])
+      assert.equal(await backend.stat("west", base.names[part]), null, `its ${part} is removed`);
+  const index = (await readJson(backend, "west", listed.names.index)).value;
+  assert.deepEqual(
+    index.entries.map((e) => e.generation),
+    [listed.generation]
+  );
+});
+
+test("publish lists a commit the branch still names above an entry whose runSequence is ahead of the read's clock (review finding 2)", async () => {
+  const dir = tmpdir();
+  const backend = createFileBackend(path.join(dir, "buckets"));
+  // The listed entry's builder had a clock ahead of this one's.
+  const listed = built(dir, backend, 9000);
+  assert.equal((await publish(listed)).result, "published", "CONTROL: the first base publishes");
+  const late = built(dir, backend, 1000);
+  assert.deepEqual(await publish({ ...late, retip: branchAt(late.tip.commit, 2500) }), {
+    result: "published",
+    entry: late.generation,
+  });
+  const [first, second] = (await readJson(backend, "west", listed.names.index)).value.entries;
+  assert.deepEqual([first.generation, second.generation], [listed.generation, late.generation]);
+  assert.ok(
+    second.runSequence > first.runSequence,
+    `the newest entry orders last by runSequence: ${first.runSequence}, ${second.runSequence}`
+  );
+});
+
+test("publish reads the branch only to decide against an entry of a later tip fetch of another commit", async () => {
+  const dir = tmpdir();
+  const backend = createFileBackend(path.join(dir, "buckets"));
+  const reads = [];
+  const first = built(dir, backend, 2000);
+  const retip = branchAt(first.tip.commit, 0, reads);
+  assert.equal((await publish({ ...first, retip })).result, "published", "no index");
+  const later = built(dir, backend, 3000);
+  assert.equal((await publish({ ...later, retip })).result, "published", "a later tip fetch");
+  const same = built(dir, backend, 4000, later.tip.commit);
+  assert.equal((await publish({ ...same, retip })).result, "skipped", "the listed commit");
+  assert.deepEqual(reads, [], "no read of the branch");
+});
