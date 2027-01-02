@@ -985,7 +985,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A clone that holds a `refs/remotes/origin/legion/<KEY>-kept-*` ref when a provision starts uses the list without the kept exclusion, as before it was added, in the provision's fetch and in its `remote.origin.fetch`: its kept refs follow GitHub, and `--prune` deletes one that GitHub deleted.
   So does a clone whose default branch or recorded default branch is named `legion/<KEY>-kept-*`, since git would not fetch a default branch that the exclusion matches.
   The next provision that starts with no kept ref in the clone and no such default writes the kept exclusion.
-  A new clone therefore fetches no kept branch unless a default branch is named like one; the git cache can fill such a recorded default into the clone before its first provision chooses a list.
+  A new clone therefore fetches no kept branch unless a default branch is named like one.
   A kept ref that a role writes into a clone with the kept exclusion, by a fetch by name, `jj git fetch --branch` or a push to a kept name, stays until the next provision: `git fetch --prune` and `jj git fetch` with that list neither move nor delete it, so until then the workspace's work reads count the commits under it as pushed, even after GitHub deletes the branch.
 
 - A workspace read excludes recorded merge heads only when the store confirms the merge and the issue's own repository identity.

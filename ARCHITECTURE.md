@@ -84,7 +84,7 @@ The agent host entries describe calls from the TypeScript plugins.
 
 - `packages/pi-legion/ARCHITECTURE.md`: the Oh My Pi plugin a Legion pane loads beside pi-envoy, with the `legion` tool and the task agents workers run.
 
-- `packages/daemon/stockgit/ARCHITECTURE.md`: the public Go module by which Legion's `workspace-init --virtual` reads the git cache and sends it the pod's GitHub token.
+- `packages/daemon/stockgit/ARCHITECTURE.md`: the public Go module by which Legion's daemon fetches a repository's notes from its git origin with a GitHub token.
 
 - `packages/pi-shared/ARCHITECTURE.md`: the private package pi-envoy and pi-legion bundle, with the interface between them.
 
