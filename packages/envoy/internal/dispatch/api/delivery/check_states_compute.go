@@ -338,6 +338,9 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkkit.CheckStateSu
 	number := subject.PullRequests[0].Number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.Repo, Commit: subject.Head, PullRequest: &number}
 	state := checkkit.SubjectState(own, basis, subject.Repo, read.Fallback, conflicted, ci)
+	if i := slices.IndexFunc(own.Results, func(r displaymodel.CheckResult) bool { return r.Verdict == "pass" && r.Retracted == nil }); i >= 0 && state.Reason == model.PassSubjectReasonNoResult {
+		state.Answer, state.Reason, state.Results = model.PassStandsYes, "", []string{own.Results[i].ID}
+	}
 	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
 		roles: checkkit.NonNilStrings(state.Roles), results: checkkit.NonNilStrings(state.Results),
