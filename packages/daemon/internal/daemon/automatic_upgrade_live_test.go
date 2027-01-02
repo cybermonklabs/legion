@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -34,6 +36,7 @@ import (
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -45,15 +48,18 @@ import (
 )
 
 const (
-	upgradeControlEnv  = "LEGION_E2E_UPGRADE_CONTROL"
-	upgradeNewImageEnv = "LEGION_E2E_IMAGE_NEW"
+	upgradeControlEnv   = "LEGION_E2E_UPGRADE_CONTROL"
+	upgradePublishedEnv = "LEGION_E2E_UPGRADE_ALL_PUBLISHED"
+	upgradeNewImageEnv  = "LEGION_E2E_IMAGE_NEW"
 )
 
 var upgradeControls = map[string]string{
-	"controller-minute": "part1-the-controller-agrees-the-upgrade-minute",
-	"replace-unsafe":    "the-task-stays-in-its-pod-on-the-first-image",
-	"discard-task":      "the-task-resumes-in-its-session-with-its-unpushed-work",
-	"discard-work":      "the-task-resumes-in-its-session-with-its-unpushed-work",
+	"controller-minute":  "part1-the-controller-agrees-the-upgrade-minute",
+	"replace-unsafe":     "the-task-stays-in-its-pod-on-the-first-image",
+	"discard-task":       "the-task-resumes-in-its-session-with-its-unpushed-work",
+	"discard-work":       "the-task-resumes-in-its-session-with-its-unpushed-work",
+	"old-workspace-hold": "the-due-upgrade-evicts-the-original-pod",
+	"discard-pushed":     "the-successors-first-turn-keeps-the-task-and-pushed-work",
 }
 
 const upgradeStand = 3 * time.Minute
@@ -72,7 +78,7 @@ func TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive(t *testing.T) {
 	r := newUpgradeRun(t)
 	defer r.writeReport()
 	r.step("boot-on-the-image-the-run-starts-from", func(s *upgradeStep) { r.boot(s, r.images[0]) })
-	r.step("the-task-holds-unpushed-work-and-an-open-person-request", r.startTask)
+	r.step("the-task-holds-work-and-an-open-person-request", r.startTask)
 	if r.control == "controller-minute" {
 		r.step(upgradeControls["controller-minute"], r.awaitControllerMinute)
 	}
@@ -87,6 +93,10 @@ func TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive(t *testing.T) {
 		r.step("the-task-resumes-in-its-session-with-its-unpushed-work", r.resume)
 	}
 	r.step("the-task-stays-in-its-pod-on-the-first-image", r.stands)
+	r.step("a-start-in-a-missing-slot-makes-the-upgrade-due", r.makeDue)
+	r.step("the-worker-exits-while-its-pod-and-task-stay", r.exitOriginal)
+	r.step("the-due-upgrade-evicts-the-original-pod", r.awaitEviction)
+	r.step("the-successors-first-turn-keeps-the-task-and-pushed-work", r.successor)
 	r.step("no-controller-took-a-turn", r.noController)
 	if r.control != "" {
 		r.step("control-"+r.control+"-failed-where-it-must", func(s *upgradeStep) {
@@ -96,26 +106,27 @@ func TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive(t *testing.T) {
 }
 
 type upgradeRun struct {
-	t           *testing.T
-	control     string
-	evidence    string
-	work        string
-	host, bind  string
-	tools       *roleProfileRun
-	dsn         string
-	st          *store.Store
-	kube        kubernetes.Interface
-	kubeconfig  string
-	kubeContext string
-	images      [2]string
-	sessionDSN  string
-	origin      *upgradeOrigin
-	github      string
-	board       *liveDispatch
-	front       *roleProfileDispatch
-	model       *upgradeModel
-	natsURL     string
-	listener    string
+	t            *testing.T
+	control      string
+	allPublished bool
+	evidence     string
+	work         string
+	host, bind   string
+	tools        *roleProfileRun
+	dsn          string
+	st           *store.Store
+	kube         kubernetes.Interface
+	kubeconfig   string
+	kubeContext  string
+	images       [2]string
+	sessionDSN   string
+	origin       *upgradeOrigin
+	github       string
+	board        *liveDispatch
+	front        *roleProfileDispatch
+	model        *upgradeModel
+	natsURL      string
+	listener     string
 
 	project, ptoken, stateDir, issue, ask string
 	implementer, controller               claim.Token
@@ -129,6 +140,7 @@ type upgradeRun struct {
 	boots                                 int
 
 	work1       string
+	pushed      string
 	commit1Call string
 	session     string
 	taskRef     record.StepRef
@@ -137,22 +149,32 @@ type upgradeRun struct {
 	askSeq      int64
 	generation  uint64
 	pod1        upgradePod
+	process1    releasePodProcess
+	exitAt      time.Time
+	afterExit   int
+	eviction    watch.Interface
 	report      upgradeReport
 }
 
 type upgradeReport struct {
-	Control     string               `json:"control"`
-	Project     string               `json:"project"`
-	Issue       string               `json:"issue"`
-	Implementer string               `json:"implementer"`
-	Ask         string               `json:"ask"`
-	Images      [2]string            `json:"images"`
-	Origin      string               `json:"origin"`
-	Work        map[string]string    `json:"work"`
-	Steps       []*upgradeStepResult `json:"steps"`
-	Snapshots   []upgradeSnapshot    `json:"snapshots"`
-	Controller  string               `json:"controller"`
-	Failure     string               `json:"failure,omitempty"`
+	Control         string               `json:"control"`
+	AllPublished    bool                 `json:"allPublished"`
+	Project         string               `json:"project"`
+	Issue           string               `json:"issue"`
+	Implementer     string               `json:"implementer"`
+	Ask             string               `json:"ask"`
+	Images          [2]string            `json:"images"`
+	Origin          string               `json:"origin"`
+	Work            map[string]string    `json:"work"`
+	Steps           []*upgradeStepResult `json:"steps"`
+	Snapshots       []upgradeSnapshot    `json:"snapshots"`
+	Controller      string               `json:"controller"`
+	OriginalProcess releasePodProcess    `json:"originalProcess"`
+	OriginalExited  *time.Time           `json:"originalExited,omitempty"`
+	EvictedUID      string               `json:"evictedUID,omitempty"`
+	Successor       *upgradePod          `json:"successor,omitempty"`
+	SuccessorTurn   int                  `json:"successorTurn,omitempty"`
+	Failure         string               `json:"failure,omitempty"`
 }
 
 type upgradeStepResult struct {
@@ -196,7 +218,8 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 	if daemonLog == "" {
 		t.Skipf("%s is unset, so this driver runs outside its script; scripts/e2e/automatic-upgrade-kind.sh sets it", liveDaemonLogEnv)
 	}
-	r := &upgradeRun{t: t, control: os.Getenv(upgradeControlEnv), evidence: filepath.Dir(daemonLog), work: t.TempDir(), bind: "0.0.0.0"}
+	r := &upgradeRun{t: t, control: os.Getenv(upgradeControlEnv), allPublished: os.Getenv(upgradePublishedEnv) == "1",
+		evidence: filepath.Dir(daemonLog), work: t.TempDir(), bind: "0.0.0.0"}
 	if _, known := upgradeControls[r.control]; r.control != "" && !known {
 		t.Fatalf("%s is %q, which names no control of this proof", upgradeControlEnv, r.control)
 	}
@@ -239,8 +262,8 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 	r.broker = kindBrokerFromEnv(t)
 	r.instructions = filepath.Join(r.work, "instructions.md")
 	writeProofFile(t, r.instructions, "Automatic upgrade proof: these are the deployment's instructions.\n")
-	r.report = upgradeReport{Control: r.control, Project: r.project, Issue: r.issue, Implementer: string(r.implementer), Ask: r.ask,
-		Images: r.images, Controller: string(r.controller), Work: map[string]string{}}
+	r.report = upgradeReport{Control: r.control, AllPublished: r.allPublished, Project: r.project, Issue: r.issue,
+		Implementer: string(r.implementer), Ask: r.ask, Images: r.images, Controller: string(r.controller), Work: map[string]string{}}
 	fmt.Printf("   project %s, task %s, implementer %s; images %s then %s; services at %s; evidence %s\n",
 		r.project, r.issue, r.implementer, r.images[0], r.images[1], r.host, r.evidence)
 	if r.control != "" {
@@ -283,7 +306,7 @@ func newUpgradeRun(t *testing.T) *upgradeRun {
 	})
 	r.apiSocket, r.apiPort = r.holdSocket()
 	r.streamSocket, r.streamPort = r.holdSocket()
-	r.model.enqueue(upgradeAction{kind: "commit", n: 1, holdEnd: true})
+	r.model.enqueue(upgradeAction{kind: "commit", holdEnd: true, publishAll: r.allPublished})
 	return r
 }
 
@@ -481,7 +504,7 @@ func (r *upgradeRun) seed(s *upgradeStep) {
 }
 
 func (r *upgradeRun) startTask(s *upgradeStep) {
-	read := s.await(20*time.Minute, "the implementer's first turn and its commit of work 1", func() (bool, string) {
+	read := s.await(20*time.Minute, "the implementer's first turn and its two commits", func() (bool, string) {
 		turns := r.model.since(0, "implementer")
 		for _, req := range turns {
 			if id, out, ok := r.model.output(req.seq); ok && strings.HasPrefix(id, "upgrade_commit_") {
@@ -491,11 +514,12 @@ func (r *upgradeRun) startTask(s *upgradeStep) {
 		}
 		return false, fmt.Sprintf("%d requests of the implementer; the daemon lists it %s", len(turns), r.claimLine())
 	})
-	if r.work1 = workOf(read, 1); r.work1 == "" {
-		s.fail("the implementer's commit printed no commit of work 1: %q", read)
+	r.pushed, r.work1 = workOf(read, 0), workOf(read, 1)
+	if r.pushed == "" || r.work1 == "" || r.pushed == r.work1 {
+		s.fail("the implementer did not produce two distinct commits: %q", read)
 	}
-	r.report.Work["1"] = r.work1
-	s.note("the implementer committed work 1, %s, in its workspace and has not pushed it (its call %s)", r.work1, r.commit1Call)
+	r.report.Work["pushed"], r.report.Work["1"] = r.pushed, r.work1
+	s.note("the implementer committed work %s and %s in its workspace (call %s)", r.pushed, r.work1, r.commit1Call)
 	served := operatorClaimOf(r.listed(r.implementer))
 	if served.Session == "" || served.LastTurnStart == nil {
 		s.fail("the daemon lists no session or turn start for the implementer: %s", r.claimLine())
@@ -513,10 +537,12 @@ func (r *upgradeRun) startTask(s *upgradeStep) {
 		s.fail("the task runs in %d pods, %+v, where one pod on %s is wanted", len(pods), pods, r.images[0])
 	}
 	r.pod1 = pods[0]
-	r.workUnpushed(s)
+	r.process1 = r.process(s, r.pod1)
+	r.report.OriginalProcess = r.process1
+	r.workCustody(s)
 	r.snapshot(s, "before-the-upgrade")
-	s.note("the task runs in the pod %s (%s), its implementer in session %s, with work 1 unpushed and the question %s open",
-		r.pod1.Name, r.pod1.UID, r.session, r.ask)
+	s.note("the task runs in pod %s (%s), process %d started %s, session %s, with question %s open",
+		r.pod1.Name, r.pod1.UID, r.process1.PID, r.process1.Started, r.session, r.ask)
 }
 
 func (r *upgradeRun) publishAsk(s *upgradeStep) {
@@ -561,6 +587,7 @@ func (r *upgradeRun) upgrade(s *upgradeStep) {
 	r.d.stop()
 	s.note("the daemon of boot %d stopped; the pod %s keeps running", r.boots, r.pod1.UID)
 	r.boot(s, r.images[1])
+	r.sameProcess(s)
 	pods := r.livePods(s)
 	if len(pods) != 1 || pods[0].UID != r.pod1.UID || !slices.Contains(pods[0].Images, r.images[0]) {
 		s.fail("after the upgrade the task runs in %+v, where the pod %s on %s is wanted", pods, r.pod1.UID, r.images[0])
@@ -589,13 +616,14 @@ func (r *upgradeRun) stands(s *upgradeStep) {
 	}) {
 		s.fail("the stand of %s after the upgrade did not end within %s", upgradeStand, upgradeStand+upgradeTick)
 	}
+	r.sameProcess(s)
 	if session, _ := r.listed(r.implementer)["session"].(string); session != r.session {
 		s.fail("the daemon lists the implementer's session %q after the upgrade, where it was %q", session, r.session)
 	}
-	r.workUnpushed(s)
+	r.workCustody(s)
 	r.taskKept(s)
 	r.snapshot(s, "after-the-drain")
-	s.note("for %s the task stayed in the pod %s on %s, its implementer in session %s with work 1 unpushed, and no round opened",
+	s.note("for %s the task stayed in pod %s on %s, in session %s, and no round opened",
 		upgradeStand, r.pod1.UID, r.images[0], r.session)
 }
 
@@ -635,14 +663,27 @@ func (r *upgradeRun) keptAsk(ask *record.RootAsk) bool {
 		ask.WaitingOn == "human" && ask.Seq == r.askSeq && ask.WaitingOnSeq == r.askSeq
 }
 
-func (r *upgradeRun) workUnpushed(s *upgradeStep) {
+func (r *upgradeRun) workCustody(s *upgradeStep) {
+	branch := claim.IssueBranch(r.issue)
+	head := r.origin.head(branch)
+	want := r.pushed
+	if r.allPublished {
+		want = r.work1
+	}
+	if head != want {
+		s.fail("origin's %s is at %s, want the last published commit %s", branch, head, want)
+	}
+	if _, err := r.origin.try("", "--git-dir="+r.origin.bare, "merge-base", "--is-ancestor", r.pushed, head); err != nil {
+		s.fail("origin's %s does not contain the pushed commit %s: %v", branch, r.pushed, err)
+	}
 	commits, err := r.origin.try("", "--git-dir="+r.origin.bare, "rev-list", "--all")
 	if err != nil || commits == "" {
 		s.fail("read commits in origin: %v (%s)", err, commits)
 	}
-	if slices.Contains(strings.Fields(commits), r.work1) {
-		s.fail("origin holds the task's supposedly unpushed work %s", r.work1)
+	if got := slices.Contains(strings.Fields(commits), r.work1); got != r.allPublished {
+		s.fail("origin contains the second commit %s: %t, want %t", r.work1, got, r.allPublished)
 	}
+	s.note("origin holds pushed work %s and second work %s is published: %t", r.pushed, r.work1, r.allPublished)
 }
 
 func (r *upgradeRun) taskKept(s *upgradeStep) {
@@ -708,7 +749,10 @@ func (r *upgradeRun) resume(s *upgradeStep) {
 			fmt.Sprintf("%s, want turn start %s", upgradeClaimLine(listed), r.turnStart.Format(time.RFC3339Nano))
 	})
 	mark := r.model.last()
-	action := upgradeAction{kind: "verify", held: []string{r.work1}, discardWork: r.control == "discard-work"}
+	action := upgradeAction{kind: "verify", held: []string{r.work1, r.pushed}}
+	if r.control == "discard-work" {
+		action.discardCommit = r.work1
+	}
 	if !r.model.let(r.heldRequest, &action) {
 		s.fail("the original model request %d did not stay open through the upgrade", r.heldRequest)
 	}
@@ -737,6 +781,9 @@ func (r *upgradeRun) resume(s *upgradeStep) {
 	default:
 		s.fail("the resumed task's workspace ancestry query gave no result for %s: %q", r.work1, out)
 	}
+	if upgradeAncestry(out, r.pushed) != r.pushed {
+		s.fail("the resumed task's workspace does not hold pushed work %s: %q", r.pushed, out)
+	}
 	r.awaitTurnEnd(s)
 	pods := r.livePods(s)
 	if len(pods) != 1 || pods[0].UID != r.pod1.UID {
@@ -745,11 +792,213 @@ func (r *upgradeRun) resume(s *upgradeStep) {
 	if session, _ := r.listed(r.implementer)["session"].(string); session != r.session {
 		s.fail("the resumed task runs in session %q, want %q", session, r.session)
 	}
-	r.workUnpushed(s)
+	r.sameProcess(s)
+	r.workCustody(s)
 	r.taskKept(s)
 	r.snapshot(s, "after-resume")
-	s.note("task %s attempt %d continued with %s in session %s, pod %s, with work %s absent from origin and question %s open",
-		r.taskRef.Task(), r.taskRef.Starts(), r.implementer, r.session, r.pod1.UID, r.work1, r.ask)
+	s.note("task %s attempt %d continued with %s in session %s, pod %s, and question %s open",
+		r.taskRef.Task(), r.taskRef.Starts(), r.implementer, r.session, r.pod1.UID, r.ask)
+}
+
+func (r *upgradeRun) process(s *upgradeStep, pod upgradePod) releasePodProcess {
+	process, running, err := readPodRoleProcess(r.kubeconfig, r.kubeContext, roleProfileNamespace, pod.Name, claim.RoleImplementer)
+	if err != nil || !running {
+		s.fail("read the running implementer process of pod %s (%s): present %t, error %v", pod.Name, pod.UID, running, err)
+	}
+	return process
+}
+
+func (r *upgradeRun) sameProcess(s *upgradeStep) {
+	pods := r.livePods(s)
+	if len(pods) != 1 || pods[0].UID != r.pod1.UID {
+		s.fail("the original issue pod is absent or changed: got %+v, want %s", pods, r.pod1.UID)
+	}
+	if process := r.process(s, pods[0]); process != r.process1 {
+		s.fail("the original process changed in pod %s: got %+v, want %+v", r.pod1.UID, process, r.process1)
+	}
+}
+
+func (r *upgradeRun) makeDue(s *upgradeStep) {
+	const slot = claim.Agent("implementer-2")
+	token, err := claim.AgentToken(r.ptoken, r.issue, slot)
+	if err != nil {
+		s.fail("name the additional implementer slot: %v", err)
+	}
+	row, err := record.NewOutboxRow(r.issue, record.SuperviseRequest{
+		Op: "start", Tree: r.issue, Role: claim.RoleImplementer, Claim: token, Generation: r.generation, Phase: phase.Implementing,
+	}, time.Now().UTC())
+	if err != nil {
+		s.fail("make the start of %s: %v", token, err)
+	}
+	records := record.NewStore()
+	if err := store.Transact(r.t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return records.Enqueue(ctx, tx, row)
+	}); err != nil {
+		s.fail("queue the start of %s: %v", token, err)
+	}
+	wantRound := supervise.PodRound(r.pod1.UID)
+	s.await(3*time.Minute, "an automatic update round for the missing slot on the original pod", func() (bool, string) {
+		round := r.round(s)
+		return round.Round == wantRound && strings.Contains(round.Reasons, string(slot)), fmt.Sprintf("%+v", round)
+	})
+	r.sameProcess(s)
+	r.taskKept(s)
+	r.snapshot(s, "round-open-between-turns")
+	s.note("the daemon opened round %s through a real start of %s: %s", wantRound, token, r.round(s).Reasons)
+}
+
+func (r *upgradeRun) exitOriginal(s *upgradeStep) {
+	r.sameProcess(s)
+	pods := r.kube.CoreV1().Pods(roleProfileNamespace)
+	pod, err := pods.Get(r.t.Context(), r.pod1.Name, metav1.GetOptions{})
+	if err != nil || string(pod.UID) != r.pod1.UID {
+		s.fail("read original pod %s before process exit: %v", r.pod1.UID, err)
+	}
+	r.eviction, err = pods.Watch(r.t.Context(), metav1.ListOptions{
+		FieldSelector: "metadata.name=" + pod.Name, ResourceVersion: pod.ResourceVersion,
+	})
+	if err != nil {
+		s.fail("watch the original pod for eviction: %v", err)
+	}
+	r.t.Cleanup(r.eviction.Stop)
+	r.workCustody(s)
+	r.afterExit = r.model.last()
+	action := upgradeAction{kind: "successor", held: []string{r.pushed, r.work1}}
+	if r.control == "discard-pushed" {
+		action.discardCommit = r.pushed
+	}
+	r.model.enqueue(action)
+	pid := strconv.Itoa(r.process1.PID)
+	ctx, cancel := context.WithTimeout(r.t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", r.kubeconfig, "--context", r.kubeContext, "-n", roleProfileNamespace,
+		"exec", pod.Name, "-c", runtime.IssuePodContainer, "--", "sh", "-ec",
+		`test "$(ps -p "$1" -o lstart= | xargs)" = "$2"
+kill -KILL "$1"
+while ps -p "$1" -o pid= | grep -q '[0-9]'; do sleep 0.1; done`, "exit-role", pid, r.process1.Started)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		s.fail("end original process %s in pod %s and observe it gone: %v: %s", pid, r.pod1.UID, err, out)
+	}
+	r.exitAt = time.Now().UTC()
+	r.report.OriginalExited = &r.exitAt
+	r.taskKept(s)
+	s.note("the original role process %s started %s exited at %s in pod %s, with its task and open request preserved",
+		pid, r.process1.Started, r.exitAt.Format(time.RFC3339Nano), r.pod1.UID)
+}
+
+func (r *upgradeRun) awaitEviction(s *upgradeStep) {
+	defer r.eviction.Stop()
+	ctx, cancel := context.WithTimeout(r.t.Context(), 3*time.Minute)
+	defer cancel()
+	for {
+		select {
+		case <-ctx.Done():
+			if r.control == "old-workspace-hold" {
+				r.retainedByOldWorkspaceHold(s)
+			}
+			s.fail("Kubernetes did not report eviction of original pod %s after the worker exited: %v", r.pod1.UID, ctx.Err())
+		case event, ok := <-r.eviction.ResultChan():
+			if !ok || event.Type == watch.Error {
+				s.fail("Kubernetes stopped the original pod watch: %+v", event)
+			}
+			pod, ok := event.Object.(*corev1.Pod)
+			if !ok || string(pod.UID) != r.pod1.UID {
+				continue
+			}
+			disruption := slices.ContainsFunc(pod.Status.Conditions, func(condition corev1.PodCondition) bool {
+				return condition.Type == corev1.DisruptionTarget && condition.Status == corev1.ConditionTrue &&
+					condition.Reason == "EvictionByEvictionAPI"
+			})
+			if !disruption {
+				if event.Type == watch.Deleted || pod.DeletionTimestamp != nil {
+					s.fail("original pod %s disappeared without an eviction by the Kubernetes eviction API", r.pod1.UID)
+				}
+				continue
+			}
+			r.report.EvictedUID = r.pod1.UID
+			s.note("Kubernetes recorded an eviction API disruption of the original pod %s", r.pod1.UID)
+			r.workCustody(s)
+			return
+		}
+	}
+}
+
+func (r *upgradeRun) retainedByOldWorkspaceHold(s *upgradeStep) {
+	body, err := os.ReadFile(filepath.Join(r.evidence, "boot-"+strconv.Itoa(r.boots), "daemon.log"))
+	if err != nil {
+		s.fail("read the old workspace hold's daemon log: %v", err)
+	}
+	holds := loggedMessages(r.t, string(body), "upgrade control: original workspace holds unpublished work")
+	caught := slices.ContainsFunc(holds, func(line map[string]any) bool {
+		stamp, _ := line["time"].(string)
+		at, _ := time.Parse(time.RFC3339Nano, stamp)
+		commits, _ := line["commits"].([]any)
+		return at.After(r.exitAt) && line["issue"] == r.issue && line["pod"] == r.pod1.UID && slices.Contains(commits, any(r.work1))
+	})
+	if !caught {
+		s.fail("the old workspace reader did not find unpublished commit %s after exit in pod %s", r.work1, r.pod1.UID)
+	}
+	pods := r.livePods(s)
+	if len(pods) != 1 || pods[0].UID != r.pod1.UID || r.round(s).Round != supervise.PodRound(r.pod1.UID) {
+		s.fail("the restored hold did not leave the original pod and its due round in place: pods %+v", pods)
+	}
+	r.taskKept(s)
+	s.note("the old workspace reader found unpublished commit %s in pod %s after the original process exited", r.work1, r.pod1.UID)
+	s.fail("the restored workspace hold kept the original pod %s", r.pod1.UID)
+}
+
+func (r *upgradeRun) successor(s *upgradeStep) {
+	var pod upgradePod
+	s.await(10*time.Minute, "one successor pod on the new image", func() (bool, string) {
+		pods := r.livePods(s)
+		if len(pods) == 1 && pods[0].UID != r.pod1.UID && pods[0].Phase == string(corev1.PodRunning) &&
+			slices.Contains(pods[0].Images, r.images[1]) {
+			pod = pods[0]
+			return true, pod.UID
+		}
+		return false, fmt.Sprintf("%+v", pods)
+	})
+	r.report.Successor = &pod
+	var first *upgradeRequest
+	out := s.await(3*time.Minute, "the successor's first turn to read its workspace", func() (bool, string) {
+		for _, req := range r.model.since(r.afterExit, "implementer") {
+			if !req.opensTurn() {
+				continue
+			}
+			first = req
+			id, out, ok := r.model.output(req.seq)
+			if ok && strings.HasPrefix(id, "upgrade_successor_") {
+				return true, out
+			}
+			return false, fmt.Sprintf("request %d, action %s, %s", req.seq, id, r.claimLine())
+		}
+		return false, r.claimLine()
+	})
+	if !first.carries(r.commit1Call) || !first.at.After(r.exitAt) {
+		s.fail("the first subsequent turn %d at %s did not resume original session history after exit at %s",
+			first.seq, first.at.Format(time.RFC3339Nano), r.exitAt.Format(time.RFC3339Nano))
+	}
+	served := operatorClaimOf(r.listed(r.implementer))
+	if served.LastTurnStart == nil || !served.LastTurnStart.After(r.turnStart) {
+		s.fail("the daemon records no turn of the successor after the original turn: %s", r.claimLine())
+	}
+	process := r.process(s, pod)
+	r.taskKept(s)
+	r.report.SuccessorTurn = first.seq
+	r.report.Work["afterReplacement"] = out
+	if upgradeAncestry(out, r.pushed) != r.pushed {
+		if r.control == "discard-pushed" && strings.Contains(out, "UPGRADE-DISCARDED") {
+			s.note("the control abandoned pushed commit %s in the successor", r.pushed)
+		}
+		s.fail("the successor's workspace does not hold pushed work %s: %s", r.pushed, out)
+	}
+	if r.allPublished && upgradeAncestry(out, r.work1) != r.work1 {
+		s.fail("the successor's workspace does not hold the second published commit %s: %s", r.work1, out)
+	}
+	r.workCustody(s)
+	r.snapshot(s, "successor-first-turn")
+	s.note("successor pod %s on %s, process %d started %s, first turn %d, task %s attempt %d, session %s, pushed work %s and question %s open",
+		pod.UID, r.images[1], process.PID, process.Started, first.seq, r.taskRef.Task(), r.taskRef.Starts(), r.session, r.pushed, r.ask)
 }
 
 func (r *upgradeRun) awaitTurnEnd(s *upgradeStep) {

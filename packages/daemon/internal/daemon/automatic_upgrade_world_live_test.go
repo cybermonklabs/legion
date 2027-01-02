@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/modelfake"
@@ -32,11 +33,11 @@ import (
 const upgradeHoldBound = 15 * time.Minute
 
 type upgradeAction struct {
-	kind        string
-	n           int
-	held        []string
-	holdEnd     bool
-	discardWork bool
+	kind          string
+	held          []string
+	holdEnd       bool
+	publishAll    bool
+	discardCommit string
 }
 
 type upgradeRequest struct {
@@ -298,8 +299,8 @@ func (m *upgradeModel) command(act upgradeAction) string {
 	var lines []string
 	lines = append(lines, `cd "${LEGION_WORKSPACE:-$PWD}" || exit 1`)
 	for _, commit := range act.held {
-		if act.discardWork {
-			lines = append(lines, fmt.Sprintf(`jj abandon -r '%s' || exit 1`, commit), `echo UPGRADE-DISCARDED`)
+		if commit == act.discardCommit {
+			lines = append(lines, fmt.Sprintf(`jj --ignore-immutable abandon -r '%s' || exit 1`, commit), `echo UPGRADE-DISCARDED`)
 		}
 		lines = append(lines,
 			fmt.Sprintf(`held=$(jj log --no-graph --limit 1 -r '::@ & present(%s)' -T commit_id) || exit 1`, commit),
@@ -307,13 +308,26 @@ func (m *upgradeModel) command(act upgradeAction) string {
 	}
 	switch act.kind {
 	case "commit":
-		lines = append(lines,
-			fmt.Sprintf(`printf '%%s\n' 'Automatic upgrade proof %s: work %d.' > automatic-upgrade-work-%d.txt || exit 1`, m.marker, act.n, act.n),
-			fmt.Sprintf(`jj commit -m 'Automatic upgrade proof: work %d' || exit 1`, act.n),
-			`committed=$(jj log --no-graph --limit 1 -r @- -T commit_id) || exit 1`,
-			fmt.Sprintf(`printf 'UPGRADE-WORK %d %%s\n' "$committed"`, act.n))
+		lines = append(lines, m.commit(0), m.push(), m.commit(1))
+		if act.publishAll {
+			lines = append(lines, m.push())
+		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+func (m *upgradeModel) commit(n int) string {
+	return strings.Join([]string{
+		fmt.Sprintf(`printf '%%s\n' 'Automatic upgrade proof %s: work %d.' > automatic-upgrade-work-%d.txt || exit 1`, m.marker, n, n),
+		fmt.Sprintf(`jj commit -m 'Automatic upgrade proof: work %d' || exit 1`, n),
+		`committed=$(jj log --no-graph --limit 1 -r @- -T commit_id) || exit 1`,
+		fmt.Sprintf(`printf 'UPGRADE-WORK %d %%s\n' "$committed"`, n),
+	}, "\n")
+}
+
+func (m *upgradeModel) push() string {
+	branch := claim.IssueBranch(m.issue)
+	return fmt.Sprintf("jj bookmark set '%[1]s' -r @- && jj git push --bookmark '%[1]s' --remote origin || exit 1", branch)
 }
 
 func lastToolResults(req roleProfileMessages) map[string]string {
