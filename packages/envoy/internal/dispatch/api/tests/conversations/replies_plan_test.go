@@ -264,20 +264,22 @@ func TestAPersonsDirectRootsAreReadThroughTheirIndex(t *testing.T) {
 	}
 	roots := func(ctx context.Context, pool *store.Pool) []string {
 		t.Helper()
-		var found []string
+		var all []string
 		for _, state := range []string{
 			inboxsql.MyAgentInboxRoots + ` select array(select root_id::text from roots order by root_id)`,
 			inboxsql.MyAgentUnreadRoots("") + ` select array(select root_id::text from roots order by root_id)`,
 			`with` + core.UnreadDirectRepliesCTEForTest + ` select array(select root_id::text from unread_direct_replies order by root_id)`,
 		} {
+			var found []string
 			if err := pool.QueryRow(ctx, state, person...).Scan(&found); err != nil {
 				t.Fatalf("read the roots of the person: %v", err)
 			}
 			if len(found) != 20 {
 				t.Errorf("the person has %d roots, want the 20 conversations they began", len(found))
 			}
+			all = append(all, found...)
 		}
-		return found
+		return all
 	}
 	storetest.RequireSameReadByIndex(t, database, store.Viewer{Person: "person-7", Open: true}, roots)
 }
