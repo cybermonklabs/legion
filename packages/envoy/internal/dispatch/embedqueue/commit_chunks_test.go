@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -20,7 +19,7 @@ func TestCommitEmbeddingsStoresAtMostAChunkPerTransaction(t *testing.T) {
 	ctx := context.Background()
 	rows := 2*commitChunkRows + 1
 	seedManyIssues(t, database, "CHNK", rows, func(i int) string { return fmt.Sprintf("A chunked issue %d", i) })
-	deps, _ := takeTestQueue(t, legacyQueueDeps(t, Deps{Store: database, Embedder: &fakeEmbedder{}}))
+	deps, _ := takeTestQueue(t, withMarksApplied(t, Deps{Store: database, Embedder: &fakeEmbedder{}}))
 	pending, _, err := scanPending(ctx, deps, nil, scanStart)
 	if err != nil || len(pending) != rows {
 		t.Fatalf("scanPending = %d rows, %v; want %d rows", len(pending), err, rows)
@@ -41,8 +40,6 @@ func TestCommitEmbeddingsStoresAtMostAChunkPerTransaction(t *testing.T) {
 func TestSettlingAQueuedTextRestoresAtMostAChunkPerTransaction(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	mustExec(t, database.Pool, kepttriggers.DropSQL)
-	activateTestQueue(t, database)
 	rows := 2*commitChunkRows + 1
 	mustExec(t, database.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)
 		select 'document_block', 'restored-' || n || '#b1', 'The text between', `+contentHash("'The text between'")+`,
@@ -68,10 +65,6 @@ func TestSettlingAQueuedTextRestoresAtMostAChunkPerTransaction(t *testing.T) {
 func TestTheRecountRestoresAtMostAChunkOfWindowsPerTransaction(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	mustExec(t, database.Pool, kepttriggers.DropSQL)
-	stop := headCoverageWorker(t, database, nil)()
-	waitForHeadCoverage(t, database)
-	stop()
 	rows := 2*commitChunkRows + 1
 	for i := range rows {
 		id := fmt.Sprintf("recounted-%d#b1", i)

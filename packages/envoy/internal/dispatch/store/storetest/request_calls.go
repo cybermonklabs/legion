@@ -378,9 +378,7 @@ const (
 	catalogueIssues  = `insert into public.issues (key, project_key, number, title, created_by, rank, parent_key) values
 		('CAT-1', 'CAT', 1, 'catalogue parent', '{"kind":"user","id":"a"}', 'r000001', null),
 		('CAT-2', 'CAT', 2, 'catalogue child', '{"kind":"user","id":"a"}', 'r000002', 'CAT-1') on conflict do nothing`
-	catalogueClaim         = `update public.issues set claimed_by = '{"kind":"session","id":"cat-session","project":"CAT"}', claimed_at = now() where key = 'CAT-1'`
-	catalogueSearchedIssue = `insert into public.issues (key, project_key, number, title, created_by, rank, search) values
-		('CAT-3', 'CAT', 3, 'catalogueword', '{"kind":"user","id":"a"}', 'r000003', 'catalogueword') on conflict do nothing`
+	catalogueClaim           = `update public.issues set claimed_by = '{"kind":"session","id":"cat-session","project":"CAT"}', claimed_at = now() where key = 'CAT-1'`
 	catalogueIssueComponents = `insert into public.issue_components (issue_key, mode, project_key) values ('CAT-1', 'explicit', 'CAT') on conflict do nothing`
 	catalogueExternalLink    = `insert into public.issue_external_links (issue_key, url, kind) values ('CAT-1', 'https://example.test/Catalogue', 'link') on conflict do nothing`
 	catalogueComponents      = `insert into public.components (project_key, id, title, prose, parent, snapshot_id, source_id)
@@ -391,16 +389,16 @@ const (
 		values ('` + catalogueArtifactID + `', 'catalogue', 'catalogue', 'doc', '{"kind":"user","id":"a"}', 'CAT') on conflict do nothing`
 	catalogueDocumentSearch = `insert into public.document_search (artifact_id, number, created_at, search, project_key)
 		values ('` + catalogueArtifactID + `', 1, now(), 'catalogueword', 'CAT') on conflict do nothing`
-	catalogueAsk = `insert into public.asks (id, issue_key, author, question, anchor, block_id, block_artifact_id, search, project_key)
+	catalogueAsk = `insert into public.asks (id, issue_key, author, question, anchor, block_id, block_artifact_id, project_key)
 		values ('` + catalogueAskID + `', 'CAT-1', '{"kind":"session","id":"cat-session"}', 'catalogueword',
-			'{"artifact_id":"` + catalogueArtifactID + `","block_id":"b1"}', 'b1', '` + catalogueArtifactID + `', 'catalogueword', 'CAT') on conflict do nothing`
-	catalogueComments = `insert into public.comments (id, issue_key, artifact_id, author, body, anchor, search, project_key) values
+			'{"artifact_id":"` + catalogueArtifactID + `","block_id":"b1"}', 'b1', '` + catalogueArtifactID + `', 'CAT') on conflict do nothing`
+	catalogueComments = `insert into public.comments (id, issue_key, artifact_id, author, body, anchor, project_key) values
 		('` + catalogueCommentID + `', null, '` + catalogueArtifactID + `', '{"kind":"user","id":"a"}', 'catalogueword',
-			'{"artifact_id":"` + catalogueArtifactID + `","block_id":"b1"}', 'catalogueword', 'CAT'),
-		('` + catalogueStatusCommentID + `', 'CAT-1', null, '{"kind":"system","id":"parent-status-rule"}', 'catalogueword', null, 'catalogueword', 'CAT') on conflict do nothing`
-	catalogueMessages = `insert into public.messages (id, issue_key, author, body, search, project_key, target) values
-		('` + catalogueMessageID + `', 'CAT-1', '{"kind":"user","id":"a"}', 'catalogueword', 'catalogueword', 'CAT', null),
-		('` + catalogueDirectMessageID + `', null, '{"kind":"user","id":"a"}', 'catalogueword', null, null, 'session:cat-session') on conflict do nothing`
+			'{"artifact_id":"` + catalogueArtifactID + `","block_id":"b1"}', 'CAT'),
+		('` + catalogueStatusCommentID + `', 'CAT-1', null, '{"kind":"system","id":"parent-status-rule"}', 'catalogueword', null, 'CAT') on conflict do nothing`
+	catalogueMessages = `insert into public.messages (id, issue_key, author, body, project_key, target) values
+		('` + catalogueMessageID + `', 'CAT-1', '{"kind":"user","id":"a"}', 'catalogueword', 'CAT', null),
+		('` + catalogueDirectMessageID + `', null, '{"kind":"user","id":"a"}', 'catalogueword', null, 'session:cat-session') on conflict do nothing`
 	catalogueDirectPost = `insert into public.comments (id, author, body, direct_session_id) values
 		('` + catalogueDirectPostID + `', '{"kind":"user","id":"a"}', 'catalogueword', 'cat-session') on conflict do nothing`
 	catalogueTextVersion = `insert into public.search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
@@ -496,10 +494,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_ask_follower_event_keys(array['` + catalogueAskID + `'])`),
 	},
-	"dispatch_ask_search_keys": {
-		Rows:  []string{catalogueProject, catalogueAsk},
-		Calls: ownerCalls(`select * from public.dispatch_ask_search_keys('catalogueword'::tsquery, null, 10)`),
-	},
 	"dispatch_ask_state_event_keys": {
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_ask_state_event_keys(array['` + catalogueAskID + `'])`),
@@ -521,10 +515,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_comment_created_event_keys": {
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_comment_created_event_keys(array['` + catalogueCommentID + `'])`),
-	},
-	"dispatch_comment_search_keys": {
-		Rows:  []string{catalogueProject, catalogueComments},
-		Calls: ownerCalls(`select * from public.dispatch_comment_search_keys('catalogueword'::tsquery, null, 10)`),
 	},
 	"dispatch_comment_receipt_event_keys": {
 		Rows:  []string{catalogueEvents},
@@ -595,10 +585,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_issue_parent_event_keys(array['CAT-1'], '2002-01-01 00:00:00+00')`),
 	},
-	"dispatch_issue_search_keys": {
-		Rows:  []string{catalogueProject, catalogueSearchedIssue},
-		Calls: ownerCalls(`select * from public.dispatch_issue_search_keys('catalogueword'::tsquery, null, 10)`),
-	},
 	"dispatch_lock_going_inputs": {
 		Rows: []string{catalogueProject, catalogueSession, catalogueIssues, catalogueClaim, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages, catalogueGoing},
 		Calls: ownerCalls(`select public.dispatch_lock_going_inputs('` + catalogueGoingRequestID + `', array['issue', 'document', 'ask', 'comment', 'message', 'session'],
@@ -625,10 +611,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows: []string{`insert into public.meaning_vectors_owner_repairs (id, kind, owner_id)
 			overriding system value values (900000001, 'message_block', 'message/` + catalogueMessageID + `') on conflict do nothing`},
 		Calls: ownerCalls(`select public.dispatch_meaning_owners_queued('message_block')`),
-	},
-	"dispatch_message_search_keys": {
-		Rows:  []string{catalogueProject, catalogueMessages},
-		Calls: ownerCalls(`select * from public.dispatch_message_search_keys('catalogueword'::tsquery, null, 10)`),
 	},
 	"dispatch_message_copy_event_keys": {
 		Rows:  []string{catalogueEvents},

@@ -547,8 +547,8 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 		select s.kind, s.id, s.search = x.search
 		  from search_items s
 		  join (select 'issue' as kind, key as id, issue_search_vector(key, title, issue_embedding_spec(key)) as search from issues
-		        union all select 'comment', id::text, coalesce(search, ''::tsvector) from comments
-		        union all select 'ask', id::text, coalesce(search, ''::tsvector) from asks) x
+		        union all select 'comment', id::text, search_vector('', search_text(body)) from comments
+		        union all select 'ask', id::text, search_vector('', search_text(question || ' ' || ask_search_suffix(options, answer))) from asks) x
 		    on x.kind = s.kind and x.id = s.id`)
 	if err != nil {
 		t.Fatalf("compare the vectors: %v", err)
@@ -620,14 +620,6 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	}
 }
 
-var searchColumnTriggers = []struct{ table, name string }{
-	{"issues", "issues_search"},
-	{"artifact_versions", "artifact_versions_issues_search"},
-	{"comments", "comments_search"},
-	{"asks", "asks_search"},
-	{"messages", "messages_search"},
-}
-
 func searchVectorsOf(t *testing.T, store *Store, query string) map[SearchItemKey]string {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(), query)
@@ -650,26 +642,22 @@ func searchVectorsOf(t *testing.T, store *Store, query string) map[SearchItemKey
 	return vectors
 }
 
-// With searchColumnTriggers off, each batch of the worker writes the vectors that it writes where
-// they keep their columns, after each write of each kind, as the worker makes each vector from its
-// item's text and a new version of an issue's primary document queues the issue. That database
-// also has its document_search vectors emptied, so a document's vector read from them would differ.
-func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) {
+// The worker makes each vector from its item's text, and a new version of an issue's primary document
+// queues the issue. The second database also has its document_search vectors emptied, so a document's
+// vector read from them would differ.
+func TestSearchTableMakesEachVectorFromItsItemsText(t *testing.T) {
 	t.Parallel()
 	kept := openMigratedTestStore(t, latestVersion)
 	facts.LoadHandWrittenRows(t, kept.Pool)
-	off := openMigratedTestStore(t, latestVersion)
-	facts.LoadHandWrittenRows(t, off.Pool)
-	for _, trigger := range searchColumnTriggers {
-		seedSearchItemsExec(t, off, "turn "+trigger.name+" off", `alter table `+trigger.table+` disable trigger `+trigger.name)
-	}
+	emptied := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, emptied.Pool)
 	spec, document := uuid.NewString(), uuid.NewString()
 	issueComment, documentComment, longComment := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	issueAsk, blockAsk, message := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	steps := []struct {
-		name    string
-		offOnly bool
-		write   func(t *testing.T, store *Store)
+		name        string
+		emptiedOnly bool
+		write       func(t *testing.T, store *Store)
 	}{
 		{name: "the issue", write: func(t *testing.T, store *Store) {
 			seedSearchItemsProject(t, store)
@@ -724,7 +712,7 @@ func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) 
 			seedSearchItemsExec(t, store, "the message's edit",
 				`update messages set body = 'A message on the issue, edited.', edited_at = now() where id = $1`, message)
 		}},
-		{name: "document_search's vectors emptied", offOnly: true, write: func(t *testing.T, store *Store) {
+		{name: "document_search's vectors emptied", emptiedOnly: true, write: func(t *testing.T, store *Store) {
 			seedSearchItemsExec(t, store, "the empty vectors", `update document_search set search = ''::tsvector`)
 		}},
 	}
@@ -732,31 +720,31 @@ func TestSearchTableMakesEachVectorWithoutTheSearchColumnTriggers(t *testing.T) 
 	const vectors = `
 		select 'issue', key, issue_search_vector(key, title, issue_embedding_spec(key))::text from issues
 		union all select 'document', artifact_id::text, search::text from document_search
-		union all select 'comment', id::text, coalesce(search, ''::tsvector)::text from comments
-		union all select 'ask', id::text, coalesce(search, ''::tsvector)::text from asks`
+		union all select 'comment', id::text, search_vector('', search_text(body))::text from comments
+		union all select 'ask', id::text, search_vector('', search_text(question || ' ' || ask_search_suffix(options, answer)))::text from asks`
 	var want map[SearchItemKey]string
 	for _, step := range steps {
-		if !step.offOnly {
+		if !step.emptiedOnly {
 			step.write(t, kept)
 			drainSearchItems(t, kept)
 		}
-		step.write(t, off)
-		drainSearchItems(t, off)
+		step.write(t, emptied)
+		drainSearchItems(t, emptied)
 		want = searchVectorsOf(t, kept, stored)
 		expected := searchVectorsOf(t, kept, vectors)
-		got := searchVectorsOf(t, off, stored)
+		got := searchVectorsOf(t, emptied, stored)
 		for key, vector := range want {
 			if expected[key] != vector {
-				t.Errorf("after %s, with the triggers on: %s %s's vector is %.200q, want %.200q",
+				t.Errorf("after %s: %s %s's vector is %.200q, want %.200q",
 					step.name, key.Kind, key.ID, vector, expected[key])
 			}
 			if got[key] != vector {
-				t.Errorf("after %s, with the triggers off: %s %s's vector is %.200q, want %.200q", step.name, key.Kind, key.ID, got[key], vector)
+				t.Errorf("after %s, in the second database: %s %s's vector is %.200q, want %.200q", step.name, key.Kind, key.ID, got[key], vector)
 			}
 		}
 		for key := range got {
 			if _, held := want[key]; !held {
-				t.Errorf("after %s, with the triggers off: %s %s has a row, and none with them on", step.name, key.Kind, key.ID)
+				t.Errorf("after %s, in the second database: %s %s has a row, and none in the first", step.name, key.Kind, key.ID)
 			}
 		}
 		if t.Failed() {

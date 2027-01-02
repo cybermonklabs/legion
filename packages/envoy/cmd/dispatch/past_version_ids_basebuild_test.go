@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -166,8 +165,8 @@ func withMarkerText(t *testing.T, stored []byte, from, marker string) []byte {
 func TestAPastVersionKeepsItsBytesAndHashAndReadsTheSameIDsAcrossProcesses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	databaseURL := storetest.Empty(t)
 	base := baseRelease(t)
+	databaseURL := emptyOfEarlierBuild(t, base)
 	head := cmdtest.BuildStamped(t, "envoy-dispatch", headBuildStamp, serverTag)
 	database, err := pgx.Connect(ctx, databaseURL)
 	if err != nil {

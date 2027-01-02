@@ -47,7 +47,7 @@ func (row windowRow) untouched(other windowRow) bool {
 func windowRowsOf(t *testing.T, tx pgx.Tx, kind, ownerKey string) map[string]windowRow {
 	t.Helper()
 	rows, err := tx.Query(context.Background(), `
-		select id, covers, text_snapshot, content_hash, xmin::text from embeddings
+		select id, covers, text_snapshot, content_hash, xmin::text from embedding_queue
 		where kind = $1 and split_part(id, '#', 1) = $2
 	`, kind, ownerKey)
 	if err != nil {

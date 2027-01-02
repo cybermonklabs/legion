@@ -77,6 +77,11 @@ const firstOfRequestRoles = "20261225163000"
 
 // writtenAgain names what a later migration writes again, with the reason why its first form stands until then.
 var writtenAgain = map[string]string{
+	"function issues_search":                                         "the first one also writes the column search, which a release below the rollback floor still reads, and the later one stands in the file that drops that column",
+	"trigger asks_search_items_queue on asks":                        "the first one names the column search, and PostgreSQL drops no column that a trigger names",
+	"trigger comments_search_items_queue on comments":                "the first one names the column search, and PostgreSQL drops no column that a trigger names",
+	"trigger issues_search_items_queue on issues":                    "the first one names the column search, and PostgreSQL drops no column that a trigger names",
+	"trigger messages_search_items_queue on messages":                "the first one names the column search, and PostgreSQL drops no column that a trigger names",
 	"function asks_row_security_propagate":                           "the first one passes a question's keys on to answer_agreements, and the later one stands in the file that renames that table to agreements",
 	"function artifact_versions_search":                              "in the release that made it every save makes the words of its version, and the later one leaves them to builders, which make the same words",
 	"function document_version_words_may_wait":                       "the first one also reads every version after the two-hundredth that waits, and no row keeps what it answered",
@@ -85,6 +90,7 @@ var writtenAgain = map[string]string{
 	"function delivery_runs_changed":                                 "the later one only also passes over jobs_final_attempt_verified, which its own file adds in the same step, so no row has that column while the first one stands",
 	"function append_controller_feed":                                "the first one records no recipients of the event that it writes, and the outbox looks those of such an event up",
 	"function event_delivery_truncated":                              "the first one also moves the cursor of event_delivery_rollout, which its release still has, and the later one only leaves that out",
+	"function embedding_windows_enqueue":                             "the later one writes the same rows, and only asks no more whether the older search upkeep stands, which the files before it drop",
 	"function events_controller_feed":                                "the first three write their feeds for the same writes to the same projects: the second only asks first whether a controller can receive one, the third names no strategic priority, and the fourth leaves out a feed that told of a deleted one",
 	"function events_controller_feed_lock":                           "the later one only locks fewer projects, and no row keeps a lock",
 	"function events_row_security_stamp":                             "the releases before knew no node.changed or no issue.role_failed, and left such an event to the readers of every project, and the events of replies from before a later one get their keys from a step of the key fill",
@@ -102,7 +108,6 @@ var writtenAgain = map[string]string{
 	"function dispatch_session_hidden":                               "no row keeps what the first one answered, and only for a limited member does the later one hide more",
 	"function dispatch_role_for_build":                               "the release that made it answers its own servers by the first form",
 	"function dispatch_stamp_search_record":                          "the first one leaves a search that read an issue key directly to the readers of every project, and 20270101164657 stamps each such record again",
-	"function search_coverage_artifact_versions_refresh":             "the first one goes on writing the older counts once search upkeep has switched, and nothing reads those from then on",
 	"function search_document_text":                                  "the first one leaves part of an ask in the text that search indexes, and a stored item takes the later one when its text is next saved",
 	"function owe_workflow_task_readiness":                           "both owe the same rows, and the later one only reads fewer to find them",
 	"function session_clause_visible":                                "the first ones take a row that only a migration made for a record of a session, and read the listener's list of its projects, and no row keeps what they answered",

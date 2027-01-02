@@ -1388,7 +1388,9 @@ func awaitReferencesSettled(t *testing.T, builds *twoBuilds, artifactID string) 
 }
 
 const noOwnerOwedWindows = `not exists (select from document_block_versions where version is null or windows_owed_at is not null)
-	and not exists (select from comment_block_state where owed_at is not null or windows_owed_at is not null)
+	and ` + noItemOwedWindows
+
+const noItemOwedWindows = `not exists (select from comment_block_state where owed_at is not null or windows_owed_at is not null)
 	and not exists (select from ask_block_state where owed_at is not null or windows_owed_at is not null)`
 
 func waitForNoOwnerOwedWindows(t *testing.T, db *store.Store) {

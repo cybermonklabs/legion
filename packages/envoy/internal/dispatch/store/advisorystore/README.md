@@ -150,13 +150,11 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `backlink-counts-expansion`
 - `backlink-counts-ask`
 - `search-upkeep-recount`
-- `search-coverage-counts`
 - `files-backfill`
 - `hnsw-freeze-work`
 - `process-registry`
 - `build-announce`
 - `meaning-vectors-owner`
-- `search-coverage-issue`
 - `legion-fence-activation`
 - `legion-fence-gate`
 - `priority-members`
@@ -182,8 +180,6 @@ The lift of each of these waits, those that go through `store` included, also se
 - `delivery-change-log`: a group write, which only a `testhooks` build has, queues its take ahead of the write, on the write's own batch, and tracks it there (`Batch.Track`, through delivery's `queueLockChanges`), so the registry times the take and records its hold as it does for a take sent alone.
 
 - `document-room`: a settlement during the document service's shutdown waits for the room's lock at most 100 ms, under a `lock_timeout` of its own that it sets in a savepoint and gives back after the take, and answers an error while the lock stays held (`docs`' `lockSettlementCursor`); outside a shutdown a settlement waits for the lock as any take does.
-
-- `search-coverage-counts`: the counts loop's fold and each group's recount take it inside a transaction of their own (`embedqueue`), each holding the lock through that whole transaction; the issue-state refresh before a recount takes no `search-coverage-counts` lock.
 
 - A statement over keys of several takes, which only a `testhooks` build has: it tries, or waits for, the keys of several takes of one row, or of the three owner rows together, and its caller learns which key was busy.
   It reads each take's keys from the take (`Take.Keys`): each `TakeKey` names its key in `Text`, the same for every spelling of it, and gives it in `SQL` as an advisory lock function's arguments, built from the row's key form, which takes the key the row's statements take (`TestEveryTakeKeyTakesItsRowsKey`).

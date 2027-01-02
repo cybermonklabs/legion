@@ -49,8 +49,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(pruneCopyDatabaseEnv) == "" {
 		testwait.SkipChildTests("TestPruneInACopyOfThisProcess")
 	}
-	// TestWindowMembershipRepairEndsAfterTheOlderTriggersStop alone asks for this database.
-	code := storetest.RunFromBeside(func() int { return testwait.Run(m) }, storetest.Through(20261230225300))
+	code := storetest.Main(m)
 	if reportLeakedServices() && code == 0 {
 		code = 1
 	}

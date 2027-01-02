@@ -24,7 +24,7 @@ import (
 // here, as it does in a deploy.
 func TestNoBatchOfTheActivationReadsAWholeTable(t *testing.T) {
 	t.Parallel()
-	f := openFixture(t, false)
+	f := openFixture(t)
 	const batches = 8
 	seed := begin(t, f, pgx.ReadCommitted)
 	exec(t, seed, `set local session_replication_role = replica`)
@@ -38,6 +38,7 @@ func TestNoBatchOfTheActivationReadsAWholeTable(t *testing.T) {
 	exec(t, seed, `alter table search_upkeep_window_ages set (autovacuum_enabled = false)`)
 	must(t, seed.Commit(t.Context()))
 
+	f.clearActivation(t)
 	leases, _ := oneConnection(t, f.Pool.Config())
 	must(t, upkeep.NewTestWorker(leases, holdUpkeep(t, f)).Activate(t.Context()))
 	exec(t, leases, `select pg_stat_force_next_flush()`)
@@ -81,7 +82,7 @@ func TestTheAgeFillComesBackToTheWindowAnotherWriterHolds(t *testing.T) {
 		t.Run(held+" held", func(t *testing.T) {
 			t.Parallel()
 			ctx := t.Context()
-			f := openFixture(t, false)
+			f := openFixture(t)
 			f.api(t)
 			busy, free := f.create(t, "One issue of the page", ""), f.create(t, "Another issue of the page", "")
 			if busy.PrimaryArtifactID < free.PrimaryArtifactID {
@@ -92,6 +93,7 @@ func TestTheAgeFillComesBackToTheWindowAnotherWriterHolds(t *testing.T) {
 				exec(t, f.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)
 					values ('document_block', $1 || '#b1', 'A window', $2, $2, 'test-model', $3::text::vector)`, issue.PrimaryArtifactID, hash("A window"), vector)
 			}
+			f.clearActivation(t)
 			exec(t, f.Pool, `delete from search_upkeep_window_ages`)
 			writer := begin(t, f, pgx.ReadCommitted)
 			if held == "owner" {
@@ -125,7 +127,7 @@ func TestTheAgeFillComesBackToTheWindowAnotherWriterHolds(t *testing.T) {
 
 func TestTheAgesIndexHoldsEveryWindowKind(t *testing.T) {
 	t.Parallel()
-	f := openFixture(t, false)
+	f := openFixture(t)
 	var predicate string
 	if err := f.Pool.QueryRow(t.Context(), `select pg_get_expr(indpred, indrelid) from pg_index
 		where indexrelid = 'search_upkeep_window_ages_model'::regclass`).Scan(&predicate); err != nil {

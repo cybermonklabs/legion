@@ -215,6 +215,10 @@ func runLaneSteps(t *testing.T, dsn string, seed func(t *testing.T, p *dispatchP
 			_, nats := multiprocessNATS(t)
 			declareClickHouseDurable(t, nats)
 			page := writeLanePage(t, "/assets/index-twobuild-earlier.js")
+			if i == 0 {
+				finishLaneMigrate(t, startLaneMigrate(t, step.binary, dsn, page, nil), 0)
+				storetest.FinishOlderUpkeepRemoval(t, dsn)
+			}
 			options := dispatchOptions{NATSURL: nats, SkipProvision: true, SigningKey: multiprocessSigningKey, WebDist: page}
 			if seed != nil && i == 0 {
 				options.Env = seedEnv

@@ -11,7 +11,7 @@ import (
 // characters alone where they decide.
 func TestTheStartOfATextDecidesAsTheWholeTextDoes(t *testing.T) {
 	t.Parallel()
-	f := openFixture(t, false)
+	f := openFixture(t)
 	for _, row := range []struct {
 		name, text string
 		want       bool
@@ -39,7 +39,7 @@ func TestTheStartOfATextDecidesAsTheWholeTextDoes(t *testing.T) {
 // The first counts test each text of the search. A test that reads whole texts would read gigabytes of a large database.
 func TestTheTestOfATextReadsItsStartAlone(t *testing.T) {
 	t.Parallel()
-	f := openFixture(t, false)
+	f := openFixture(t)
 	exec(t, f.Pool, `alter table embeddings alter column text_snapshot set storage external`)
 	exec(t, f.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('comment_block', 'long', repeat('A word. ', 500000), 'h')`)
 	read := func(test string) (blocks int) {

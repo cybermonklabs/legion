@@ -25,7 +25,7 @@ With it, the seed also pauses the fill of the meaning vectors, which would other
 One full run of the default profile at `--scale 1` took about 80 minutes and left a database of about 14 GB, so size the disk before you start.
 No full run of the larger `expert-press` profile was measured, so allow more time and disk for it.
 The seed attaches the meaning-vector partitions after it creates the projects and before it writes vectors, so that the seeded rows need no attach-time repairs; an attach that fails is only logged.
-The seed disables `statement_timeout` on its connections, after their settings expand, because it loads a database it alone writes and its statements grow with `--scale`; the term statistics and the keyword fill still set bounds of their own.
+The seed disables `statement_timeout` on its connections, after their settings expand, because it loads a database it alone writes and its statements grow with `--scale`; the keyword fill still sets bounds of its own.
 `--application-name` optionally selects the root PostgreSQL application name after the executable expands the supplied DSN, service and inherited environment.
 The name option leaves the DSN and opaque `options` unchanged; later intentionally named connections, including the seed's vacuum connection, keep their own names.
 Omit the flag to preserve the supplied root name; `--application-name=` explicitly clears it.
@@ -38,9 +38,7 @@ A server may run with an embedder on a database seeded with `--embedder-identity
 The text tree fill stores no tree for the seeded texts, because the seed dates its rows in 2025 and the fill takes only texts created in the last 30 days.
 So the first read of a seeded text also parses it: before you time a read, make the same read once untimed.
 An ask needs an `ask.opened`, `ask.answered`, `ask.resolved` or `ask.edited` event beside its row, or most reads of it fail.
-The seed builds `search_term_stats` before measurements so a related-terms measurement does not pay for a first-use full build.
 It finishes with `vacuum (analyze)`: `ANALYZE` alone collects statistics but does not mark heap pages all-visible, so an index-only scan can still need heap reads.
-Choose the term-statistics build from the schema catalogue, not by catching a failed build: a missing column and a genuine build failure need different actions.
 
 The seeded year is fixed, not relative to the run.
 Read `answerswindow.StartQuery` from the seeded database and bind its answer as `since`; `now()` less the window length measures the wrong year.

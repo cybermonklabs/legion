@@ -72,7 +72,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
   -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
-  -- built from (asks_search: the question, then ask_search_suffix's option labels and
+  -- built from (the question, then ask_search_suffix's option labels and
   -- descriptions, answer text and selected labels), so its snippet shows what the query matched.
   left join lateral (
     select case r.kind
@@ -330,11 +330,9 @@ func writeSearchResultsCorpus(t testing.TB, database *store.Store, embedder *api
 		if err := write([]corpusStep{
 			{"the per-row copies off", `alter table embeddings disable trigger meaning_vectors_insert, disable trigger meaning_vectors_update`, nil, 0},
 			{"the issues' windows", `
-			update embeddings e
-			   set embedded_hash = e.content_hash, model = $1, embedded_at = now(),
-			       embedding = ` + searchResultsVectorSQL("0", "i.number") + `
+			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+			select 'issue', i.key, i.title, md5(i.key), md5(i.key), $1, ` + searchResultsVectorSQL("0", "i.number") + `, now()
 			  from issues i
-			 where e.kind = 'issue' and e.id = i.key
 		`, []any{embedder.Identity()}, searchResultsItems},
 			{"the other kinds' windows", `
 			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)

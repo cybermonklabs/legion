@@ -35,7 +35,12 @@ const MainAt4975VisibilityHead = `coalesce((select visible_node.visibility <> 'a
 		when coalesce(visible_node.made_by->>'service', '') <> ''
 			then jsonb_build_object('kind', 'service', 'id', case when 'service' = 'person' then user_threads_login(visible_node.made_by->>'service') else visible_node.made_by->>'service' end)`
 
-const IssueSearchVector = "issue_search_vector(i.key, i.title, issue_embedding_spec(i.key))"
+const (
+	IssueSearchVector   = "issue_search_vector(i.key, i.title, issue_embedding_spec(i.key))"
+	CommentSearchVector = "search_vector('', search_text(c.body))"
+	AskSearchVector     = "search_vector('', search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)))"
+	MessageSearchVector = "search_vector('', search_text(m.body))"
+)
 
 const MainAt4975SearchKeywordLegs = `
   select 'issue' as kind, 'keyword' as list, i.key as issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id, i.key as id, null::text as block_id,
@@ -77,12 +82,12 @@ const MainAt4975SearchKeywordLegs = `
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, c.created_at),
-         false, ts_rank_cd(c.search, q.tsq, 32)
+         false, ts_rank_cd(` + CommentSearchVector + `, q.tsq, 32)
     from comments c
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
-   where c.search @@ q.tsq and ($2 = '' or coalesce(i.project_key, p.key) = $2)
+   where ` + CommentSearchVector + ` @@ q.tsq and ($2 = '' or coalesce(i.project_key, p.key) = $2)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or c.author->>'id' = q.author_filter)
      and (q.updated_since is null or coalesce(c.edited_at, c.created_at) >= q.updated_since)
@@ -91,12 +96,12 @@ const MainAt4975SearchKeywordLegs = `
          coalesce(k.artifact_id, k.block_artifact_id, (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end)), k.id::text, case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end,
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name, coalesce(i.updated_at, k.created_at),
-         false, ts_rank_cd(k.search, q.tsq, 32)
+         false, ts_rank_cd(` + AskSearchVector + `, q.tsq, 32)
     from asks k
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
-   where k.search @@ q.tsq and ($2 = '' or coalesce(i.project_key, p.key) = $2)
+   where ` + AskSearchVector + ` @@ q.tsq and ($2 = '' or coalesce(i.project_key, p.key) = $2)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or k.author->>'id' = q.author_filter)
      and (q.updated_since is null or coalesce(k.edited_at, k.created_at) >= q.updated_since)
@@ -104,9 +109,9 @@ const MainAt4975SearchKeywordLegs = `
   select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         false, ts_rank_cd(m.search, q.tsq, 32)
+         false, ts_rank_cd(` + MessageSearchVector + `, q.tsq, 32)
     from messages m join issues i on i.key = m.issue_key, q
-   where m.search @@ q.tsq and ($2 = '' or i.project_key = $2)
+   where ` + MessageSearchVector + ` @@ q.tsq and ($2 = '' or i.project_key = $2)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or m.author->>'id' = q.author_filter)
      and (q.updated_since is null or coalesce(m.edited_at, m.created_at) >= q.updated_since)`
@@ -375,7 +380,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
   -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
-  -- built from (asks_search: the question, then ask_search_suffix's option labels and
+  -- built from (the question, then ask_search_suffix's option labels and
   -- descriptions, answer text and selected labels), so its snippet shows what the query matched.
   left join lateral (
     select case r.kind
@@ -483,12 +488,12 @@ const mainAt4975RelatedKeywordLegs = `
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name,
          coalesce(i.updated_at, c.created_at),
-         false, ((select sum(w.idf) from term_weights w where c.search @@ w.tq) + 0.001 * ts_rank_cd(c.search, q.tsq, 32))
+         false, ((select sum(w.idf) from term_weights w where ` + CommentSearchVector + ` @@ w.tq) + 0.001 * ts_rank_cd(` + CommentSearchVector + `, q.tsq, 32))
     from comments c
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
-   where c.search @@ q.tsq and ($2 = '' or coalesce(i.project_key, p.key) = $2)
+   where ` + CommentSearchVector + ` @@ q.tsq and ($2 = '' or coalesce(i.project_key, p.key) = $2)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or c.author->>'id' = q.author_filter)
      and (q.updated_since is null or coalesce(c.edited_at, c.created_at) >= q.updated_since)
@@ -497,12 +502,12 @@ const mainAt4975RelatedKeywordLegs = `
          coalesce(k.artifact_id, k.block_artifact_id, (case when pg_input_is_valid(k.anchor->>'artifact_id', 'uuid') then (k.anchor->>'artifact_id')::uuid end)), k.id::text, case when exists (select 1 from document_blocks d where d.artifact_id = k.block_artifact_id and d.block_id = k.block_id) then k.block_id end,
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name, coalesce(i.updated_at, k.created_at),
-         false, ((select sum(w.idf) from term_weights w where k.search @@ w.tq) + 0.001 * ts_rank_cd(k.search, q.tsq, 32))
+         false, ((select sum(w.idf) from term_weights w where ` + AskSearchVector + ` @@ w.tq) + 0.001 * ts_rank_cd(` + AskSearchVector + `, q.tsq, 32))
     from asks k
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
-   where k.search @@ q.tsq and ($2 = '' or coalesce(i.project_key, p.key) = $2)
+   where ` + AskSearchVector + ` @@ q.tsq and ($2 = '' or coalesce(i.project_key, p.key) = $2)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or k.author->>'id' = q.author_filter)
      and (q.updated_since is null or coalesce(k.edited_at, k.created_at) >= q.updated_since)
@@ -510,9 +515,9 @@ const mainAt4975RelatedKeywordLegs = `
   select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         false, ((select sum(w.idf) from term_weights w where m.search @@ w.tq) + 0.001 * ts_rank_cd(m.search, q.tsq, 32))
+         false, ((select sum(w.idf) from term_weights w where ` + MessageSearchVector + ` @@ w.tq) + 0.001 * ts_rank_cd(` + MessageSearchVector + `, q.tsq, 32))
     from messages m join issues i on i.key = m.issue_key, q
-   where m.search @@ q.tsq and ($2 = '' or i.project_key = $2)
+   where ` + MessageSearchVector + ` @@ q.tsq and ($2 = '' or i.project_key = $2)
      and (q.status_filter = '' or i.status = q.status_filter)
      and (q.author_filter = '' or m.author->>'id' = q.author_filter)
      and (q.updated_since is null or coalesce(m.edited_at, m.created_at) >= q.updated_since)`

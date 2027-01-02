@@ -120,7 +120,6 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"owed work", r.settleOwedWork},
 		{"inbox reader", r.writeInboxReader},
 		{"embeddings", r.writeEmbeddings},
-		{"term statistics", r.buildTermStatistics},
 		{"vacuum", r.vacuum},
 	}
 	for _, step := range steps {

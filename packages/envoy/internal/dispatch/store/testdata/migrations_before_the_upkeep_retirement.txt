@@ -1,4 +1,4 @@
-# The migrations that stood when store.RetireSearchUpkeep was written and that 20261231211518_baseline.up.sql does not name.
+# The migrations that stood when legion-envoy-v100.0.0 was written and that 20261231211518_baseline.up.sql does not name.
 # TestEachMigrationMergedAfterTheRetirementApplies takes every other file for one merged later, also one with a lower number. Add no line.
 20261221080933_meaning_vectors_residency.up.sql
 20261222230001_meaning_vectors_readable_copies.up.sql

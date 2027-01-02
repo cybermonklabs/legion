@@ -76,7 +76,7 @@ select distinct on (e.issue_key) e.issue_key, e.seq, e.payload
  order by e.issue_key, e.seq desc;
 
 insert into public.issues (key, project_key, number, title, status, labels, route, created_by, created_at, updated_at,
-                           closed_at, last_seq, search, rank, priority, assignee, claimed_by, claimed_at, title_lexemes, repo)
+                           closed_at, last_seq, rank, priority, assignee, claimed_by, claimed_at, title_lexemes, repo)
 select k.key,
        k.project_key,
        coalesce(case when s.payload->>'number' ~ '^[0-9]{1,9}$' then (s.payload->>'number')::integer end,
@@ -91,7 +91,6 @@ select k.key,
        greatest(k.last_at, (s.payload->>'updated_at')::timestamptz),
        (s.payload->>'closed_at')::timestamptz,
        k.last_seq,
-       public.issue_search_vector(k.key, x.title, null),
        coalesce(s.payload->>'rank', ''),
        case when s.payload->>'priority' ~ '^[0-3]$' then (s.payload->>'priority')::smallint end,
        s.payload->>'assignee',
@@ -353,21 +352,19 @@ begin
   for ask in select * from corpus_asks order by created_at, id loop
     begin
       insert into public.asks (id, issue_key, author, question, options, multiple, urgency, anchor, state, answer, created_at,
-                               resolution, artifact_id, edited_at, kind, approval, block_id, block_artifact_id, search,
+                               resolution, artifact_id, edited_at, kind, approval, block_id, block_artifact_id,
                                written_version, asked_of, asked_of_by, asked_of_at)
       values (ask.id, ask.issue_key, ask.author, ask.question, ask.options, ask.multiple, ask.urgency, ask.anchor, ask.state,
               ask.answer, ask.created_at, ask.resolution, ask.artifact_id, ask.edited_at, ask.kind, ask.approval, ask.block_id,
               ask.block_artifact_id,
-              public.search_vector('', public.search_text(ask.question || ' ' || public.ask_search_suffix(ask.options, ask.answer))),
               case when ask.approval->>'version' ~ '^[1-9][0-9]{0,8}$' then (ask.approval->>'version')::integer end,
               ask.asked_of, ask.asked_of_by, ask.asked_of_at);
     exception when check_violation or unique_violation then
       insert into public.asks (id, issue_key, author, question, options, multiple, urgency, anchor, state, answer, created_at,
-                               resolution, artifact_id, edited_at, kind, approval, block_id, block_artifact_id, search,
+                               resolution, artifact_id, edited_at, kind, approval, block_id, block_artifact_id,
                                asked_of, asked_of_by, asked_of_at)
       values (ask.id, ask.issue_key, ask.author, ask.question, ask.options, ask.multiple, ask.urgency, ask.anchor, ask.state,
               ask.answer, ask.created_at, ask.resolution, ask.artifact_id, ask.edited_at, 'question', null, null, null,
-              public.search_vector('', public.search_text(ask.question || ' ' || public.ask_search_suffix(ask.options, ask.answer))),
               ask.asked_of, ask.asked_of_by, ask.asked_of_at);
     end;
   end loop;
@@ -391,7 +388,7 @@ select distinct on (e.payload->>'id') (e.payload->>'id')::uuid as id, e.payload,
    and pg_input_is_valid(e.payload->>'id', 'uuid')
  order by e.payload->>'id', e.id desc;
 
-insert into public.comments (id, issue_key, author, body, anchor, resolved, suggestion, created_at, ask_id, artifact_id, search,
+insert into public.comments (id, issue_key, author, body, anchor, resolved, suggestion, created_at, ask_id, artifact_id,
                              resolved_by, resolved_at, edited_at, turn, deleted_at, deleted_by)
 select c.id,
        c.issue_key,
@@ -403,7 +400,6 @@ select c.id,
        coalesce((c.payload->>'created_at')::timestamptz, c.created_at),
        k.ask_id,
        c.artifact_id,
-       public.search_vector('', public.search_text(b.body)),
        nullif(s.payload->'resolved_by', 'null'::jsonb),
        (s.payload->>'resolved_at')::timestamptz,
        (s.payload->>'edited_at')::timestamptz,
@@ -446,13 +442,12 @@ select distinct on (e.payload->>'id') (e.payload->>'id')::uuid as id, e.payload,
    and pg_input_is_valid(e.payload->>'id', 'uuid')
  order by e.payload->>'id', e.id desc;
 
-insert into public.messages (id, issue_key, author, body, created_at, search, target, edited_at, deleted_at, deleted_by)
+insert into public.messages (id, issue_key, author, body, created_at, target, edited_at, deleted_at, deleted_by)
 select m.id,
        o.issue_key,
        coalesce(nullif(m.payload->'author', 'null'::jsonb), m.actor),
        b.body,
        m.created_at,
-       public.search_vector('', public.search_text(b.body)),
        nullif(m.payload->>'target', ''),
        (s.payload->>'edited_at')::timestamptz,
        case when s.type = 'message.deleted' then coalesce((s.payload->>'deleted_at')::timestamptz, s.created_at) end,
@@ -471,12 +466,8 @@ update public.messages m
    and exists (select from public.messages p where p.id = (c.payload->>'in_reply_to')::uuid);
 
 -- Every corpus message stands for a post of the base, which has a comment of its id. The copy makes
--- it here, once each message names the one it answers, with comments' triggers off, so its search
--- vector is written as the corpus comments' is above.
+-- it here, once each message names the one it answers.
 select public.message_comments_make(array(select id from public.messages));
-update public.comments c
-   set search = public.search_vector('', public.search_text(c.body))
- where c.moved and c.search is null;
 
 alter table public.projects enable trigger user;
 alter table public.issues enable trigger user;

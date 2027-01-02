@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -66,39 +67,50 @@ func openWriteCountsStore(t *testing.T) *store.Store {
 
 func queueWrites(t *testing.T, database *store.Store) map[string]map[string]int64 {
 	t.Helper()
-	ctx := context.Background()
 	got := map[string]map[string]int64{}
-	got["insert"] = countsOf(t, database, func() {
+	edit := func(step, key, title string) {
+		t.Helper()
+		got[step] = countsOf(t, database, func() {
+			mustExec(t, database.Pool, `update issues set title = $2 where key = $1`, key, title)
+		})
+	}
+	batch := func(step string, want int) {
+		t.Helper()
+		got[step] = countsOf(t, database, func() {
+			succeeded, failed, blocked, throttled, err := testBatch(t, t.Context(), Deps{Store: database, Embedder: embed.NewDev()})
+			if err != nil || succeeded != want || failed != 0 || blocked || throttled {
+				t.Fatalf("%s: ProcessBatch = %d, %d, %v, %v, %v; want %d done", step, succeeded, failed, blocked, throttled, err, want)
+			}
+		})
+	}
+	got["new issues"] = countsOf(t, database, func() {
 		seedIssue(t, database, "WCNT", "WCNT-1", whitespaceOnly)
 		seedIssue(t, database, "WCNT", "WCNT-2", "A real title")
 	})
-	got["same title"] = countsOf(t, database, func() {
-		mustExec(t, database.Pool, `update issues set title = title where key = 'WCNT-2'`)
-	})
-	got["changed title"] = countsOf(t, database, func() {
-		mustExec(t, database.Pool, `update issues set title = 'A changed title' where key = 'WCNT-2'`)
-	})
-	got["batch"] = countsOf(t, database, func() {
-		succeeded, failed, blocked, throttled, err := testBatch(t, ctx, Deps{Store: database, Embedder: &fakeEmbedder{}})
-		if err != nil || succeeded != 2 || failed != 0 || blocked || throttled {
-			t.Fatalf("ProcessBatch = %d, %d, %v, %v, %v; want 2 done (one settled, one embedded)", succeeded, failed, blocked, throttled, err)
-		}
-	})
-	requireSettledWithNoVector(t, database, "issue", "WCNT-1", (&fakeEmbedder{}).Identity())
+	batch("first batch", 2)
+	requireSettledWithNoVector(t, database, "issue", "WCNT-1", embed.NewDev().Identity())
+	edit("blank title edited", "WCNT-1", whitespaceOnly+" ")
+	edit("title edited", "WCNT-2", "A changed title")
+	batch("batch of both edits", 2)
+	edit("blank title filled in", "WCNT-1", "A first title")
+	batch("batch of a first text", 1)
 	return got
 }
 
 var wantQueueWrites = map[string]map[string]int64{
-	"insert":        {"insert": 2},
-	"same title":    {},
-	"changed title": {"update_keep": 1},
-	"batch":         {"update_keep": 1, "update_embed": 1},
+	"new issues":            {},
+	"first batch":           {"insert": 2},
+	"blank title edited":    {},
+	"title edited":          {},
+	"batch of both edits":   {"update_keep": 1, "update_vector": 1},
+	"blank title filled in": {},
+	"batch of a first text": {"update_embed": 1},
 }
 
-// TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode makes each write of queueWrites:
-// the enqueue's inserts count as inserts, its write of an unchanged text counts nothing, its
-// update counts as one that keeps the vector, and the batch counts its settle as an update that
-// keeps the vector and its commit of the row's first vector as update_embed.
+// TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode makes each write of queueWrites: a write of an issue
+// writes no row of embeddings, so it counts nothing. The queue's first row of an item counts as an insert, its settle of a
+// blank text over a row with no vector as an update that keeps the vector, a vector in the place of another as
+// update_vector, and a row's first vector as update_embed.
 func TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode(t *testing.T) {
 	t.Parallel()
 	database := openWriteCountsStore(t)
@@ -111,11 +123,10 @@ func TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode(t *testing.
 }
 
 // TestTheQueueWritesCatchACountByEmbeddedAt is the control of
-// TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode: with a test of embedded_at put
-// in the place of the trigger function's test of a changed vector and its TOAST-value test, as a
-// wrong build of it would be, the batch's settle, which sets embedded_at and leaves the vector
-// null, counts as an update that changes the vector, and the batch's counts differ from those the
-// test wants.
+// TestTheWriteCountsCountTheEnqueueAndTheQueueThroughTheirOwnCode: with a test of embedded_at put in the place of the
+// trigger function's test of a changed vector and its TOAST-value test, as a wrong build of it would be, the settle of a
+// blank text, which sets embedded_at and leaves the vector null, counts as an update that changes the vector, and the
+// counts of its batch differ from those the test wants.
 func TestTheQueueWritesCatchACountByEmbeddedAt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -134,7 +145,8 @@ func TestTheQueueWritesCatchACountByEmbeddedAt(t *testing.T) {
 	wrong = strings.Replace(wrong, byVector, "when o.embedded_at is distinct from n.embedded_at then 'update_vector'", 1)
 	mustExec(t, database.Pool, wrong)
 	got := queueWrites(t, database)
-	if want := map[string]int64{"update_vector": 1, "update_embed": 1}; !maps.Equal(got["batch"], want) || maps.Equal(got["batch"], wantQueueWrites["batch"]) {
-		t.Fatalf("under a count by embedded_at the batch added %v, want %v, which differs from the %v the test wants", got["batch"], want, wantQueueWrites["batch"])
+	const step = "batch of both edits"
+	if want := map[string]int64{"update_vector": 2}; !maps.Equal(got[step], want) || maps.Equal(got[step], wantQueueWrites[step]) {
+		t.Fatalf("under a count by embedded_at the %s added %v, want %v, which differs from the %v the test wants", step, got[step], want, wantQueueWrites[step])
 	}
 }

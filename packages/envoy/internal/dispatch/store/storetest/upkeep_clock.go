@@ -21,19 +21,10 @@ const coverageClockPath = "public,test_coverage_clock,pg_catalog"
 
 var coverageComparisonTables = []string{
 	"artifact_version_forms", "artifact_versions", "artifacts", "check_results", "components",
-	"embeddings", "handoffs", "issues", "route_roster", "search_upkeep_state",
-	"server_process_excerpts_owed_by_document", "server_process_keyword_spec_vectors",
-	"server_process_search_upkeep", "server_processes",
-}
-
-var keptCoverageComparisonTables = []string{
-	"embedding_issue_sources", "search_coverage_counts", "search_coverage_deltas",
-	"search_coverage_issues",
-}
-
-var upkeepCoverageComparisonTables = []string{
-	"embedding_queue", "search_upkeep_counts", "search_upkeep_issues", "search_upkeep_mark_texts",
-	"search_upkeep_marks", "search_upkeep_window_ages",
+	"embedding_queue", "embeddings", "handoffs", "issues", "route_roster", "search_upkeep_counts",
+	"search_upkeep_issues", "search_upkeep_mark_texts", "search_upkeep_marks", "search_upkeep_state",
+	"search_upkeep_window_ages", "server_process_excerpts_owed_by_document",
+	"server_process_keyword_spec_vectors", "server_process_search_upkeep", "server_processes",
 }
 
 // WithCoverageClock opens fresh connections whose now() reads the committed comparison epoch,
@@ -81,21 +72,15 @@ func CoverageClockDSN(t testing.TB, database *store.Store) string {
 // WithCoverageComparison holds the source, maintained counts, ages and gate rows still while
 // read compares real routes with their oracle. The callback's epoch is committed before it runs.
 // A failed nonblocking lock attempt releases its partial set before trying the complete set again.
-func WithCoverageComparison(t testing.TB, database *store.Store, upkeep bool, read func(time.Time)) {
+func WithCoverageComparison(t testing.TB, database *store.Store, read func(time.Time)) {
 	t.Helper()
 	if database.Pool.Config().ConnConfig.RuntimeParams["search_path"] != coverageClockPath {
 		t.Fatal("configure the coverage clock before constructing the server's dependencies")
 	}
 	ctx := testwait.Context(t)
-	selected := append([]string(nil), coverageComparisonTables...)
-	if upkeep {
-		selected = append(selected, upkeepCoverageComparisonTables...)
-	} else {
-		selected = append(selected, keptCoverageComparisonTables...)
-	}
 	var tables []string
 	if err := database.Pool.QueryRow(ctx, `select array_agg(format('public.%I', name) order by name)
-		from unnest($1::text[]) as names(name)`, selected).Scan(&tables); err != nil {
+		from unnest($1::text[]) as names(name)`, coverageComparisonTables).Scan(&tables); err != nil {
 		t.Fatalf("read the coverage comparison's tables: %v", err)
 	}
 	var hold pgx.Tx
@@ -144,23 +129,4 @@ func WithCoverageComparison(t testing.TB, database *store.Store, upkeep bool, re
 		t.Fatalf("commit the coverage comparison epoch: %v", err)
 	}
 	read(epoch)
-}
-
-// QueuePendingEmbeddings gives each row of embeddings that holds no vector of its own text a row of
-// embedding_queue with that text and its failures, as the older search upkeep keeps the two tables.
-// A row already queued at the same text stays as it is.
-func QueuePendingEmbeddings(t testing.TB, database *store.Store) {
-	t.Helper()
-	if _, err := database.Pool.Exec(testwait.Context(t), `insert into embedding_queue as q (kind,id,text_snapshot,content_hash,covers,project_key,
-		attempt_count,confirmed_failures,next_attempt_at,dead,dead_model,pending_since)
-		select kind,id,text_snapshot,content_hash,covers,project_key,attempt_count,confirmed_failures,
-			next_attempt_at,dead,dead_model,pending_since from embeddings
-		where embedded_hash is distinct from content_hash
-		on conflict (kind,id) do update set text_snapshot=excluded.text_snapshot,content_hash=excluded.content_hash,
-			covers=excluded.covers,project_key=excluded.project_key,attempt_count=excluded.attempt_count,
-			confirmed_failures=excluded.confirmed_failures,next_attempt_at=excluded.next_attempt_at,
-			dead=excluded.dead,dead_model=excluded.dead_model,pending_since=excluded.pending_since
-		where public.search_upkeep_kept_triggers_stand() and q.content_hash is distinct from excluded.content_hash`); err != nil {
-		t.Fatalf("queue the pending rows of embeddings: %v", err)
-	}
 }

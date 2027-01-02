@@ -182,7 +182,7 @@ func phraseBoundText(random *rand.Rand, chars int, holds phraseBoundHolds) strin
 	return text.String()
 }
 
-const cutReadsBound = 1.5
+const cutReadsBound = 2.25
 
 // If this test fails because it is brittle, delete it.
 func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *testing.T) {

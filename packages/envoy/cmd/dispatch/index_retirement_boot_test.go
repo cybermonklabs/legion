@@ -45,7 +45,6 @@ const bootServesWithin = 2 * time.Minute
 func TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	activateUpkeep(t, database)
 	ctx := context.Background()
 	for _, statement := range store.RetiredIndexRebuildsForTest() {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
@@ -105,10 +104,6 @@ func TestABootRetiresTheGraphOnceItServesAndServesWhileMaintenanceHoldsTheTable(
 	}
 	if got, want := bootHNSWIndexes(t, database), []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}; !slices.Equal(got, want) {
 		t.Fatalf("after the retirement the HNSW indexes of embeddings are %q; want %q", got, want)
-	}
-	process.waitForLoggedLine(t, time.Minute, logLine("dispatch: retired the older search upkeep"))
-	if standing, err := store.RetiredUpkeepStanding(ctx, database.Pool); err != nil || len(standing) != 0 {
-		t.Fatalf("after the removal's line %q of the older search upkeep stand (%v); want none", standing, err)
 	}
 	process.createIssueIn(t, project, "An issue written after the retirement", "Its windows go to the embedding queue too.")
 }

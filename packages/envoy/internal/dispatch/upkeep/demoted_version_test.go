@@ -12,10 +12,9 @@ import (
 // A mark that waits on a version keeps that version's text when the version pass stores the
 // version as a delta and a delete then removes its row, and the demotion itself marks nothing.
 func TestAWaitingMarkGivesTheTextOfAVersionDemotedAndThenDeleted(t *testing.T) {
-	f := openFixture(t, true)
+	f := openFixture(t)
 	f.api(t)
 	w, _ := f.worker(t)
-	must(t, w.Activate(t.Context()))
 	x := f.create(t, "X", "The first text of X.\n")
 	drain(t, w, f)
 

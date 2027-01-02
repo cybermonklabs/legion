@@ -58,7 +58,7 @@ var ExpectedItemsQuery = `
 	       coalesce((select i.project_key from issues i where i.key = c.issue_key),
 	                (select a.project_key from artifacts a where a.id = c.artifact_id)),
 	       c.issue_key, c.author::text, coalesce(c.edited_at, c.created_at), 'comment', c.id::text, '', '',
-	       search_text(c.body), coalesce(c.search, ''::tsvector)::text
+	       search_text(c.body), search_vector('', search_text(c.body))::text
 	  from comments c
 	 where c.issue_key is not null or c.artifact_id is not null
 	union all
@@ -67,5 +67,5 @@ var ExpectedItemsQuery = `
 	                (select a.project_key from artifacts a where a.id = coalesce(k.artifact_id, k.block_artifact_id))),
 	       k.issue_key, k.author::text, coalesce(k.edited_at, k.created_at), 'ask', k.id::text, '', '',
 	       search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)),
-	       coalesce(k.search, ''::tsvector)::text
+	       search_vector('', search_text(k.question || ' ' || ask_search_suffix(k.options, k.answer)))::text
 	  from asks k`

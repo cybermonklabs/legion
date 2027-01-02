@@ -28,8 +28,8 @@ export const binaryB = process.env.DISPATCH_E2E_BINARY_B
 export function webDistOf(target: DispatchProcess): string {
   const treeDist = process.env.DISPATCH_E2E_WEB_DIST || "../dispatch/web/dist";
   if (target === "a") return resolve(envoyDirectory, treeDist);
-  if (binaryB !== undefined) return resolve(dirname(binaryB), "web");
-  return resolve(envoyDirectory, process.env.DISPATCH_E2E_WEB_DIST_B || treeDist);
+  const beside = binaryB === undefined ? treeDist : join(dirname(binaryB), "web");
+  return resolve(envoyDirectory, process.env.DISPATCH_E2E_WEB_DIST_B || beside);
 }
 
 export function servesThisTree(target: DispatchProcess): boolean {

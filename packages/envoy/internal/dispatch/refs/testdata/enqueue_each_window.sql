@@ -1,22 +1,10 @@
--- Queue a changed window without touching its vector. While the old issue enqueue trigger
--- stands, write the release before's queue shape too, so a rollback has all the waiting text.
-create function public.embedding_window_enqueue(p_kind text, p_id text, p_text text, p_covers text[]) returns void
+-- Queue a changed window without touching its vector.
+create function public.enqueue_each_window(p_kind text, p_id text, p_text text, p_covers text[]) returns void
 language plpgsql as $$
 declare
   v_hash text := pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(p_text, 'UTF8')), 'hex');
 begin
   perform public.search_upkeep_touch_slots(array[public.search_upkeep_slot(p_kind, pg_catalog.split_part(p_id, '#', 1))]);
-
-  if exists (select from pg_catalog.pg_trigger where tgrelid = 'public.issues'::pg_catalog.regclass
-             and tgname = 'issues_embeddings_enqueue') then
-    -- The contract drop locks issues before removing the function. Check again after taking
-    -- the relation lock so a concurrent drop cannot pass between the probe and the call.
-    lock table public.issues in access share mode;
-    if exists (select from pg_catalog.pg_trigger where tgrelid = 'public.issues'::pg_catalog.regclass
-               and tgname = 'issues_embeddings_enqueue') then
-      perform public.embeddings_enqueue_window(p_kind, p_id, p_text, p_covers);
-    end if;
-  end if;
 
   if exists (select from public.embeddings where kind = p_kind and id = p_id
              and embedding is not null and embedded_hash = v_hash) then

@@ -146,8 +146,8 @@ func TestTheIndexCheckAnswersEachControlAsItIsNamed(t *testing.T) {
 	report := sent.judge(t, nil)
 
 	lost := map[string]struct{ table, column string }{
-		"2": {"graph_tuples", "from_id"}, "4": {"issues", "search"}, "5": {"issues", "search"}, "6": {"issues", "key"},
-		"10": {"issues", "search"}, "11": {"issues", "key"}, "13": {"issues", "key"},
+		"2": {"graph_tuples", "from_id"}, "4": {"document_search", "search"}, "5": {"document_search", "search"}, "6": {"issues", "key"},
+		"10": {"search_text_versions", "search"}, "11": {"issues", "key"}, "13": {"issues", "key"},
 	}
 	answers := map[string]int{}
 	for at, sql := range controls {
@@ -557,18 +557,19 @@ func TestTheIndexCheckJudgesWholeReadsAndNeverPassesAnEmptyTable(t *testing.T) {
 
 const (
 	ownerRunControls = `
+		create index arch_title_words on public.issues using gin (to_tsvector('simple', title));
 		create function public.arch_good(q text) returns setof text language plpgsql stable security definer
 			set search_path = pg_catalog, public, pg_temp as $$ begin
-			return query select i.key from public.issues i where i.search @@ plainto_tsquery('english', q); end $$;
+			return query select i.key from public.issues i where to_tsvector('simple', i.title) @@ plainto_tsquery('simple', q); end $$;
 		create function public.arch_sql(q text) returns setof text language sql stable security definer
 			set search_path = pg_catalog, public, pg_temp as $$
-			select i.key from public.issues i where i.search @@ plainto_tsquery('english', q) $$;
+			select i.key from public.issues i where to_tsvector('simple', i.title) @@ plainto_tsquery('simple', q) $$;
 		create function public.arch_bad(q text) returns setof text language plpgsql stable security definer
 			set search_path = pg_catalog, public, pg_temp as $$ begin
 			return query select i.key from public.issues i where to_tsvector('english', i.title) @@ plainto_tsquery('english', q); end $$;
 		create function public.arch_dynamic(q text) returns setof text language plpgsql stable security definer
 			set search_path = pg_catalog, public, pg_temp as $$ begin
-			return query execute 'select i.key from public.issues i where i.search @@ plainto_tsquery(''english'', $1)' using q; end $$;
+			return query execute 'select i.key from public.issues i where to_tsvector(''simple'', i.title) @@ plainto_tsquery(''simple'', $1)' using q; end $$;
 		create function public.arch_raises(q text) returns setof text language plpgsql stable security definer
 			set search_path = pg_catalog, public, pg_temp as $$ begin raise exception 'no %', q; end $$;
 		create function public."Arch_Mixed"(q text) returns setof text language plpgsql stable security definer
@@ -633,7 +634,7 @@ func TestTheIndexCheckExecutesTheFunctionsThatRunAsTheirOwner(t *testing.T) {
 	t.Parallel()
 	sent := sentOwnerRunControls(t)
 
-	report := sent.judge(t, []string{issuesToSearch, ownerRunControls})
+	report := sent.judge(t, []string{ownerRunControls, issuesToSearch})
 
 	faults := report.faults
 	for _, function := range []string{"arch_good", "arch_sql"} {
@@ -1571,7 +1572,7 @@ func TestPromotingATestStatementToAProductionSenderKeepsProductionPlaceAndArgume
 		}
 	}
 
-	report := sent.judge(t, []string{issuesToSearch, ownerRunControls})
+	report := sent.judge(t, []string{ownerRunControls, issuesToSearch})
 	if got := faultsOf(report.faults, "arch_good"); len(got) != 0 {
 		t.Errorf("arch_good answered %v, want no fault: production argument %q must not be lost or poisoned by the earlier test call", got, searchedWord)
 	}

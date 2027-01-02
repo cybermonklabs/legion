@@ -1304,15 +1304,9 @@ var keyedMeasured = []keyedColumn{
 
 var keyedEventReferences = []string{"event_id", "event_ids", "_event", "source_seq", "event_id_before_creation"}
 
-var keyedCoverageInputs = []string{"created_at", "embedding_id", "embedding_xmin", "version_id", "version_xmin", "content_hash", "title"}
-
 var keyedUnnaming = []keyedColumn{
 	{"doc_updates", "update"},
 	{"artifact_versions", "doc_update_row"},
-	{"search_coverage_issues", "inputs.created_at"},
-	{"search_coverage_issues", "inputs.embedding_xmin"},
-	{"search_coverage_issues", "inputs.version_xmin"},
-	{"search_coverage_issues", "inputs.content_hash"},
 	{"document_blocks", "text_sha256"},
 	{"embeddings", "content_hash"},
 	{"agent_tokens", "prefix"},
@@ -1713,13 +1707,6 @@ func (names *keyedNames) row(t *testing.T, table, text string) keyedRow {
 			}
 			version["size"] = json.Number(strconv.Itoa(size - names.times()[id]))
 		}
-	}
-	if inputs, held := value["inputs"].(string); held && table == "search_coverage_issues" {
-		parts := map[string]any{}
-		for at, part := range strings.SplitN(inputs, ":", len(keyedCoverageInputs)) {
-			parts[keyedCoverageInputs[at]] = part
-		}
-		value["inputs"] = parts
 	}
 	var row keyedRow
 	names.fields(table, "", "", value, &row)

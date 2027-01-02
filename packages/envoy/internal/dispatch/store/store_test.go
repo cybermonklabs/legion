@@ -253,8 +253,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_one_source_owed",
 		"refs_one_source_seed_owed",
 		"refs_one_source_seed_cursor",
-		"embedding_window_membership_repair",
-		"embedding_window_membership_owed",
 		"refs_decisions_forms_owed",
 		"refs_decisions_forms_seed_owed",
 		"comment_blocks",
@@ -324,10 +322,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"event_delivery_queue_oldest",
 		"event_delivery_publications_time",
 		"event_delivery_publications_created",
-		"issues_search",
-		"comments_search",
-		"asks_search",
-		"messages_search",
 		"messages_in_reply_to",
 		"issues_parent_key",
 		"artifacts_issue_key",
@@ -441,33 +435,34 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		where schemaname = current_schema()
 	`, []string{"graph_edges", "event_delivery", "event_delivery_outstanding", "event_delivery_published"})
 
-	// Every search column is filled by its table's BEFORE trigger (0057-0061), never by application code.
+	// The one search column left is filled by its table's trigger, never by application code. issues keeps the trigger for
+	// title_lexemes.
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select event_object_table
 		from information_schema.triggers
 		where trigger_schema = current_schema() and trigger_name = event_object_table || '_search'
 		  and event_manipulation = 'INSERT'
-	`, []string{"issues", "artifact_versions", "comments", "asks", "messages"})
+	`, []string{"issues", "artifact_versions"})
 	assertDatabaseObjectsAbsent(t, ctx, store.Pool, `
 		select table_name
 		from information_schema.columns
 		where table_schema = current_schema() and column_name = 'search' and is_generated = 'ALWAYS'
-	`, []string{"issues", "artifact_versions", "comments", "asks", "messages"})
+	`, []string{"artifact_versions"})
+	assertDatabaseObjectsAbsent(t, ctx, store.Pool, `
+		select table_name
+		from information_schema.columns
+		where table_schema = current_schema() and column_name = 'search'
+	`, []string{"issues", "comments", "asks", "messages"})
 
-	// The whole-text embedding triggers are gone: a document, a comment, a message and an ask
-	// are embedded in windows of their blocks, which each indexer writes, and only an issue is
-	// still embedded whole (the issues trigger and the issue-spec trigger on artifact_versions
-	// stay).
-	assertDatabaseObjects(t, ctx, store.Pool, `
-		select trigger_name
-		from information_schema.triggers
-		where trigger_schema = current_schema() and trigger_name like '%_embeddings_enqueue'
-	`, []string{"issues_embeddings_enqueue", "artifact_versions_issue_embeddings_enqueue"})
+	// No trigger embeds a whole text: the block indexer writes the windows of a document, a comment, a
+	// message and an ask, and search upkeep queues an issue from its mark.
 	assertDatabaseObjectsAbsent(t, ctx, store.Pool, `
 		select trigger_name
 		from information_schema.triggers
 		where trigger_schema = current_schema()
 	`, []string{
+		"issues_embeddings_enqueue",
+		"artifact_versions_issue_embeddings_enqueue",
 		"artifact_versions_embeddings_enqueue",
 		"comments_embeddings_enqueue",
 		"messages_embeddings_enqueue",
@@ -478,6 +473,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		from pg_proc
 		where pronamespace = current_schema()::regnamespace
 	`, []string{
+		"embeddings_enqueue",
+		"embeddings_enqueue_issue",
+		"embeddings_enqueue_issue_spec",
+		"embeddings_enqueue_window",
 		"embeddings_enqueue_document",
 		"embeddings_enqueue_comment",
 		"embeddings_enqueue_message",
@@ -1307,7 +1306,7 @@ func migrateAbove(t *testing.T, store *Store, after, maxVersion int) {
 }
 
 func (s *Store) prepareVersionTable(ctx context.Context, migrations []pgmigrate.Migration) (map[int]bool, error) {
-	return s.prepareVersionTableWith(ctx, s.locking, migrations)
+	return s.prepareVersionTableWith(ctx, s.locking, migrations, pgmigrate.Through(0))
 }
 
 func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
@@ -1340,6 +1339,11 @@ func applyAboveWith(ctx context.Context, store *Store, migrations []pgmigrate.Mi
 		if migration.Version == facts.DeliveryStateOnlyVersion {
 			if err := facts.CopyDeliveryState(ctx, store.Pool); err != nil {
 				return fmt.Errorf("copy the delivery state of the older events: %w", err)
+			}
+		}
+		if migration.Version == firstOlderUpkeepMigration {
+			if err := retireWhereContentStands(ctx, store, migrations); err != nil {
+				return fmt.Errorf("leave the database as the release before leaves it: %w", err)
 			}
 		}
 		if err := apply(store, ctx, migrations, migration); err != nil {

@@ -17,41 +17,37 @@ type textSearchTable struct {
 }
 
 var textSearchTables = []textSearchTable{
-	{name: "asks", function: "dispatch_ask_search_keys", key: "id", index: "asks_search",
-		insert: `insert into asks (id, issue_key, author, question, search)
-			select md5($1::text || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'A question?', to_tsvector('english', $2::text)
-			from generate_series(1, $3::int) n`},
-	{name: "comments", function: "dispatch_comment_search_keys", key: "id", index: "comments_search",
-		insert: `insert into comments (id, issue_key, author, body, search)
-			select md5($1::text || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'A comment', to_tsvector('english', $2::text)
-			from generate_series(1, $3::int) n`},
 	{name: "document_search", function: "dispatch_document_search_keys", key: "artifact_id", index: "document_search_vector", owners: true,
 		insert: `insert into document_search (artifact_id, number, created_at, search)
 			select md5($1::text || n)::uuid, 1, now(), to_tsvector('english', $2::text) from generate_series(1, $3::int) n`},
-	{name: "messages", function: "dispatch_message_search_keys", key: "id", index: "messages_search", owners: true, targets: true,
-		insert: `insert into messages (id, issue_key, author, body, search)
-			select md5($1::text || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'A message', to_tsvector('english', $2::text)
-			from generate_series(1, $3::int) n`},
 	{name: "search_text_versions", function: "dispatch_text_version_search_keys", key: "id", index: "search_text_versions_search", targets: true,
 		insert: `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
 			select 'comment', md5($1::text || n)::uuid::text, 'SEEDA', 1, 1, now(), 'A version', 'row', to_tsvector('english', $2::text)
 			from generate_series(1, $3::int) n`},
 }
 
+var (
+	protectedAsks = textSearchTable{name: "asks", key: "id",
+		insert: `insert into asks (id, issue_key, author, question)
+			select md5($1::text || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', $2::text from generate_series(1, $3::int) n`}
+	protectedComments = textSearchTable{name: "comments", key: "id",
+		insert: `insert into comments (id, issue_key, author, body)
+			select md5($1::text || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', $2::text from generate_series(1, $3::int) n`}
+)
+
 type textSearchProtection struct {
-	label, home  string
-	targets      []string
-	conversation bool
-	held         func(textSearchTable) bool
+	label, home string
+	targets     []string
+	held        func(textSearchTable) bool
 }
 
 var textSearchProtections = []textSearchProtection{
-	{"copied", "project_key = 'SEEDA'", []string{"SEEDB"}, true, func(table textSearchTable) bool { return table.targets }},
-	{"hidden", "project_key = 'SEEDB'", []string{}, false, func(textSearchTable) bool { return true }},
-	{"open", "project_key = 'SEEDA'", []string{}, false, func(textSearchTable) bool { return true }},
-	{"owned", "project_key = null, owner = 'person:carol', parties = '{person:carol}'", []string{}, true,
+	{"copied", "project_key = 'SEEDA'", []string{"SEEDB"}, func(table textSearchTable) bool { return table.targets }},
+	{"hidden", "project_key = 'SEEDB'", []string{}, func(textSearchTable) bool { return true }},
+	{"open", "project_key = 'SEEDA'", []string{}, func(textSearchTable) bool { return true }},
+	{"owned", "project_key = null, owner = 'person:carol', parties = '{person:carol}'", []string{},
 		func(table textSearchTable) bool { return table.owners }},
-	{"unfilled", "project_key = null", nil, false, func(textSearchTable) bool { return true }},
+	{"unfilled", "project_key = null", nil, func(textSearchTable) bool { return true }},
 }
 
 func (table textSearchTable) write(t *testing.T, database *Store, label, text, home string, targets []string, rows int) {
@@ -124,16 +120,12 @@ func openTextSearchStore(t *testing.T) *Store {
 	t.Helper()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
-	for _, table := range textSearchTables {
+	for _, table := range append([]textSearchTable{protectedAsks, protectedComments}, textSearchTables...) {
 		for _, protection := range textSearchProtections {
 			if !protection.held(table) {
 				continue
 			}
-			home := protection.home
-			if protection.conversation && table.name == "messages" {
-				home += ", issue_key = null, target = 'session:conversation'"
-			}
-			table.write(t, database, protection.label, "astrolabium notes", home, protection.targets, 1)
+			table.write(t, database, protection.label, "astrolabium notes", protection.home, protection.targets, 1)
 		}
 	}
 	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
@@ -255,26 +247,6 @@ func TestATextSearchFunctionHeldToAProjectKeepsTheRowsWithNoKeysYet(t *testing.T
 			}
 			if got := table.labels(t, tx, table.matching("'SEEDA'", "null")); !slices.Equal(got, want) {
 				t.Errorf("%s held to SEEDA gives %v, want %v", table.function, got, want)
-			}
-		})
-	}
-}
-
-func TestTheCommentSearchLeavesOutAStatusCommentThatCanNameAHiddenIssue(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedContentProjects(t, database)
-	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
-	changeRow(t, database, `insert into comments (id, issue_key, author, body)
-		values (md5('open1')::uuid, 'KEYCASE-1', '{"kind":"system","id":"parent-status-rule"}', 'Astrolabium moved')`)
-	table := textSearchTables[1]
-	for _, reader := range []struct {
-		sees []string
-		want []string
-	}{{[]string{"SEEDA"}, nil}, {[]string{"ALPHA", "BETA", "GAMMA", "SEEDA", "SEEDB"}, []string{"open"}}} {
-		readAsTextSearcher(t, database, Viewer{Sees: reader.sees, Person: "dave", Open: true}, func(tx pgx.Tx) {
-			if got := table.labels(t, tx, table.matching("null", "null")); !slices.Equal(got, reader.want) {
-				t.Errorf("a reader of %v gets %v, want %v", reader.sees, got, reader.want)
 			}
 		})
 	}

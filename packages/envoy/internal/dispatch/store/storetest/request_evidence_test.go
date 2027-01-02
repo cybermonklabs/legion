@@ -165,5 +165,5 @@ func TestTheEvidenceOfAFunctionChild(t *testing.T) {
 	if os.Getenv(functionEvidenceChildEnv) == "" {
 		t.Skip(functionEvidenceChildEnv + " is not set: this test is the child of TestTheEvidenceOfAFunctionHoldsItsArgumentsAndReads")
 	}
-	sentOwnerRunControls(t).LostIndexes(t, issuesToSearch, ownerRunControls)
+	sentOwnerRunControls(t).LostIndexes(t, ownerRunControls, issuesToSearch)
 }

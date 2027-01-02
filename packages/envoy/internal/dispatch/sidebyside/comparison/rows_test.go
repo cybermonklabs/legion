@@ -1,11 +1,9 @@
 package comparison
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 var tableKeys = map[string]Table{
@@ -144,27 +142,6 @@ func TestRowsAlikeButForIDsPairOnceAnotherTableTeachesTheirIDs(t *testing.T) {
 	}
 	if paired := run.ids[heading]; paired != headHeading {
 		t.Fatalf("the base's heading block is paired with %q, want the head's heading block", paired)
-	}
-}
-
-func TestASegmentedColumnComparesAllButItsTimesAndTransactionIDs(t *testing.T) {
-	t.Parallel()
-	run := onePlainRequest()
-	inputs := func(at time.Time, transaction, title string) string {
-		return fmt.Sprintf("%d.%06d:ACME-1:%s:-:-:dd445a86:%s", at.Unix(), at.Nanosecond()/1000, transaction, title)
-	}
-	shapes := map[string]Table{"search_coverage_issues": {Name: "search_coverage_issues", Key: []string{"key"}}}
-	same := stored(run, 0, shapes,
-		[]Change{{Table: "search_coverage_issues", Op: "INSERT", New: row("key", "ACME-1", "inputs", inputs(runStart.Add(500*time.Millisecond), "8889", "A toured: issue"))}},
-		[]Change{{Table: "search_coverage_issues", Op: "INSERT", New: row("key", "ACME-1", "inputs", inputs(runStart.Add(2500*time.Millisecond), "8895", "A toured: issue"))}})
-	if len(same) != 0 {
-		t.Fatalf("got %+v, want no difference: the time lies in request 0 on each side, and the transaction ids are left out", same)
-	}
-	other := stored(run, 0, shapes,
-		[]Change{{Table: "search_coverage_issues", Op: "INSERT", New: row("key", "ACME-1", "inputs", inputs(runStart.Add(500*time.Millisecond), "8889", "A toured: issue"))}},
-		[]Change{{Table: "search_coverage_issues", Op: "INSERT", New: row("key", "ACME-1", "inputs", inputs(runStart.Add(2500*time.Millisecond), "8895", "A toured issue"))}})
-	if len(other) != 1 || !strings.HasPrefix(other[0].Where, "table search_coverage_issues column inputs") {
-		t.Fatalf("got %+v, want the inputs, whose title differs", other)
 	}
 }
 
