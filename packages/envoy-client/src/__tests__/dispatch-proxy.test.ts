@@ -2446,10 +2446,10 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   sendRoute: "comment",
   acceptMessageDelivery: "api",
   acceptCommentDelivery: "api",
-  reportWorkflowRun: [],
-  reportUnsubscribeRequest: [],
+  reportWorkflowRun: "api",
+  reportUnsubscribeRequest: "api",
   reportHeldMessages: "api",
-  writePersonWait: [],
+  writePersonWait: "api",
   recordCheckInReminder: "api",
 };
 
@@ -2473,7 +2473,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
     if (key !== null && SENT_WITH_A_KEY[call] !== true) headers[IDEMPOTENCY_KEY_HEADER] = key;
     const answer = await viaSocket(run.socket, target, { method, headers });
     const { code, error } = refusalOf(answer);
-    const command = COMMAND_OF[call];
+    const command = target.startsWith("/api/internal/") ? [] : COMMAND_OF[call];
     if (command === undefined) throw new Error(`No refusal expectation for ${call}`);
     const methodNamed = command !== "api" || error.includes(`dispatch api --method ${method} `);
     const seen = { status: answer.status, code, commands: namedCommands(error), methodNamed };
