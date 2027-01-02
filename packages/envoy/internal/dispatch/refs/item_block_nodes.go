@@ -47,9 +47,6 @@ func itemBlockNodes(read *nodeRead, kind ItemKind, ids []string, includeRemoved 
 	}
 	kind = tables.kind
 	const partType = `(b.edition).part_types[b.place]`
-	at := func(list string) string {
-		return `(select ` + EditionTimeSQL("dated") + ` from text_editions dated where dated.` + tables.item + ` = b.item and dated.number = (b.edition).` + list + `[b.place])`
-	}
 	maker, part, with, join := "t.author", "''", "", ""
 	words, body := partSaidSQL(kind, "t"), "null::text"
 	if kind == ItemAsk {
@@ -74,7 +71,7 @@ func itemBlockNodes(read *nodeRead, kind ItemKind, ids []string, includeRemoved 
 	scope := read.scopes.column(func() string { return itemBlockNodeScopes()[kind] })
 	load := read.queue(string(kind)+" block", with+`
 		select asked.node_id, b.part, b.place, said.words, case when said.words is null and `+notDeletedSQL(kind, "t")+` then `+body+` end,
-		       `+at("part_made")+`, (b.edition).part_changed[b.place], coalesce(`+at("part_changed")+`, `+EditionTimeSQL("(b.edition)")+`, t.created_at), b.gone_at,
+		       `+partTimeSQL(tables, "part_made")+`, (b.edition).part_changed[b.place], coalesce(`+partTimeSQL(tables, "part_changed")+`, `+EditionTimeSQL("(b.edition)")+`, t.created_at), b.gone_at,
 		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), t.author, `+maker+`,
 		       `+part+`, `+storedColumns+`, `+kind.postMarkColumns("t")+`, `+scope+`
 		from `+askedParts+`

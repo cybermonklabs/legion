@@ -136,19 +136,19 @@ func searchSnippetLaterals(texts string, seen int) string {
 %[3]s
 %[4]s  -- The words of a comment and of an ask, read once a row and not once for each block it covers, while
   -- they are those of its present edition. One covered block needs none, since nothing ranks beside it.
+  -- The id is computed before it is compared (refs.namedPartSQL).
   left join lateral (
     select e.part_ids, e.part_from, e.part_to, c.body || '' as words
-      from %[7]s
-     where e.comment_id = case when r.kind = 'comment' and cardinality(r.covers) > 1 then r.id::uuid end
+      from (select case when r.kind = 'comment' and cardinality(r.covers) > 1 then r.id::uuid end as id offset 0) found
+      join %[7]s on e.comment_id = found.id
   offset 0) standing on true
   left join lateral (
     select e.part_ids, said.words
-      from text_editions e
+      from (select case when r.kind = 'ask' and cardinality(r.covers) > 1 then r.id::uuid end as id offset 0) found
+      join text_editions e on e.ask_id = found.id and e.words_in = 'item'
       join public.asks a on a.id = e.ask_id
       cross join lateral (select text_edition_ask_words(a.question, a.options, a.answer) as words offset 0) said
-     where e.ask_id = case when r.kind = 'ask' and cardinality(r.covers) > 1 then r.id::uuid end
-       and e.words_in = 'item'
-       and text_edition_sum(array_to_string(text_edition_ask_sums(said.words, e.part_types, a.answer ->> 'user'), E'\n')) = e.text_sha256
+     where text_edition_sum(array_to_string(text_edition_ask_sums(said.words, e.part_types, a.answer ->> 'user'), E'\n')) = e.text_sha256
   offset 0) asked on true
   -- The block of r.covers that matched, if the row carries a window. A document's block texts are
   -- kept per version, the latest being the current text, and a comment's and an ask's stand in

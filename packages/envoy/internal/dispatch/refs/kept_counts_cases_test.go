@@ -164,22 +164,6 @@ func TestAChangedOrMissingTriggerOrFunctionChangesTheStorageIdentity(t *testing.
 			w.asWorker(`update backlink_counts set count = count + 1 where target_id = $1`, w.ids.ask)
 			w.exec(`alter function public.block_pointer_targets(text, text) set search_path = public`)
 		}, false},
-		{"backlink_mark_ask_blocks replaced by one that lets a misnamed part through", func(w *keptWorld) {
-			misnamed := `insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
-				values ($1::uuid, 'bz', 'ask/' || $2 || '#bz', 9, 'paragraph', 's', 'e', 1, now())`
-			if _, err := w.pools[0].Exec(w.ctx, misnamed, w.ids.other, w.ids.ask); !store.ReadSQLState(err).Is(pgerrcode.CheckViolation) {
-				w.t.Fatalf("a part row whose node id names another ask was not refused by backlink_mark_ask_blocks: %v", err)
-			}
-			definition := w.functionDefinition("backlink_mark_ask_blocks()")
-			lenient := strings.Replace(definition, "raise exception", "raise notice", 1)
-			if lenient == definition {
-				w.t.Fatalf("backlink_mark_ask_blocks raises no exception: %s", definition)
-			}
-			w.exec(lenient)
-			w.write(misnamed, w.ids.other, w.ids.ask)
-			w.settle()
-			w.write(keptCitation("cites-a-misnamed-part", "ask_block", "ask/"+w.ids.ask+"#bz"))
-		}, false},
 		{"text_links made unlogged", func(w *keptWorld) {
 			w.exec(`alter table text_links set unlogged`)
 			w.write(keptCitation("after-unlogged", "ask", w.ids.ask))
@@ -524,13 +508,9 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 			}
 		}
 	}
-	markedAlone := []string{"comment_blocks"}
-	marked := slices.DeleteFunc(slices.Clone(keptCountedRelations), func(relation string) bool {
-		return slices.Contains(markedAlone, relation)
-	})
 	slices.Sort(relations)
-	if relations = slices.Compact(relations); !slices.Equal(relations, marked) {
-		t.Fatalf("the count reads %v, and the kept count marks %v beside %v", relations, marked, markedAlone)
+	if relations = slices.Compact(relations); !slices.Equal(relations, keptCountedRelations) {
+		t.Fatalf("the count reads %v, and the kept count marks %v", relations, keptCountedRelations)
 	}
 	if slices.Sort(called); !slices.Equal(called, keptCountCalled) {
 		t.Fatalf("the count calls %v, and the storage identity hashes %v", called, keptCountCalled)
@@ -546,7 +526,7 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	var want []string
-	for _, relation := range slices.Concat(keptCountedRelations, oldLinkTables, []string{"message_blocks", "message_block_refs"}) {
+	for _, relation := range slices.Concat(keptCountedRelations, oldLinkTables, []string{"ask_blocks", "comment_blocks", "message_blocks", "message_block_refs"}) {
 		for _, event := range keptCountEvents {
 			want = append(want, relation+" backlink_mark_"+relation+"_"+event)
 		}

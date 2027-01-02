@@ -204,6 +204,7 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
 			select 'artifact', artifact_id, block_id, 'mentions', ` + graphstore.StoredLinkKindSQL("to_kind") + `, to_id, now(), 1 from stat_mentions`},
 	})
+	refstest.EmptyOldPartTables(t, database.Pool)
 
 	var asks []string
 	if err := database.Pool.QueryRow(ctx, `select array_agg(id::text order by question) from asks`).Scan(&asks); err != nil {

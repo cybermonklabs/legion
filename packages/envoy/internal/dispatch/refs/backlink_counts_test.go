@@ -400,6 +400,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		`, changed.fromKind, changed.fromID)
 	}
 
+	refstest.SeedEditions(t, tx)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit fixture: %v", err)
 	}
@@ -492,38 +493,45 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 		t.Fatalf("%s is pointed at through %d (from_kind, kind) pairs; want at least 3, so a dropped arm changes its count", fixture.manyArms, arms)
 	}
 
+	type viewCount struct {
+		toKind          string
+		ids, exclusions []string
+		want            map[string]int
+	}
+	var views []viewCount
 	for _, toKind := range nodeKinds {
-		t.Run(toKind, func(t *testing.T) {
-			t.Parallel()
-			ids := viewBacklinkTargets(t, pool, toKind)
-			switch toKind {
-			case "comment_block":
-				ids = append(ids, fixture.askPart)
-			case "ask_block":
-				ids = append(ids, fixture.commentBlock)
+		ids := viewBacklinkTargets(t, pool, toKind)
+		switch toKind {
+		case "comment_block":
+			ids = append(ids, fixture.askPart)
+		case "ask_block":
+			ids = append(ids, fixture.commentBlock)
+		}
+		viewKind, _ := MovedPostTarget(toKind, "")
+		viewIDs := make([]string, len(ids))
+		for index, id := range ids {
+			_, viewIDs[index] = MovedPostTarget(toKind, id)
+		}
+		for _, exclusions := range backlinkExclusionCases(toKind) {
+			want := map[string]int{}
+			for id, count := range refstest.ViewBacklinkCounts(t, pool, releaseOneView, viewKind, viewIDs, nodeKinds, exclusions) {
+				if toKind == ItemMessage.BlockKind() {
+					id = string(ItemMessage) + strings.TrimPrefix(id, string(ItemComment))
+				}
+				want[id] = count
 			}
-			for _, exclusions := range backlinkExclusionCases(toKind) {
-				counts, err := BacklinkCounts(ctx, pool, model.Actor{}, toKind, ids, exclusions)
-				if err != nil {
-					t.Fatalf("count %s backlinks excluding %v: %v", toKind, exclusions, err)
-				}
-				viewKind, _ := MovedPostTarget(toKind, "")
-				viewIDs := make([]string, len(ids))
-				for index, id := range ids {
-					_, viewIDs[index] = MovedPostTarget(toKind, id)
-				}
-				want := map[string]int{}
-				for id, count := range refstest.ViewBacklinkCounts(t, pool, releaseOneView, viewKind, viewIDs, nodeKinds, exclusions) {
-					if toKind == ItemMessage.BlockKind() {
-						id = string(ItemMessage) + strings.TrimPrefix(id, string(ItemComment))
-					}
-					want[id] = count
-				}
-				if !maps.Equal(counts, want) {
-					t.Errorf("%s backlink counts excluding %v = %v; the view says %v", toKind, exclusions, counts, want)
-				}
-			}
-		})
+			views = append(views, viewCount{toKind: toKind, ids: ids, exclusions: exclusions, want: want})
+		}
+	}
+	refstest.EmptyOldPartTables(t, pool)
+	for _, view := range views {
+		counts, err := BacklinkCounts(ctx, pool, model.Actor{}, view.toKind, view.ids, view.exclusions)
+		if err != nil {
+			t.Fatalf("count %s backlinks excluding %v: %v", view.toKind, view.exclusions, err)
+		}
+		if !maps.Equal(counts, view.want) {
+			t.Errorf("%s backlink counts excluding %v = %v; the view says %v", view.toKind, view.exclusions, counts, view.want)
+		}
 	}
 
 	counts, err := BacklinkCounts(ctx, pool, model.Actor{}, "issue", []string{fixture.heldOnce, fixture.heldTwice}, nil)

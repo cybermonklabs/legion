@@ -12,8 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -427,7 +430,7 @@ var edgesPlanSettings = [2]struct {
 // and nothing answers a document's block.
 var (
 	edgesLinkTables  = []string{"text_links"}
-	edgesBlockTables = []string{"document_blocks", "ask_blocks", "comment_blocks", "message_blocks"}
+	edgesBlockTables = []string{"document_blocks", "text_editions", "message_blocks"}
 	edgesReplyTables = map[string]string{"ask_block": "comments", "comment_block": "comments", "message_block": "messages"}
 )
 
@@ -583,7 +586,15 @@ func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 		want = append(want, releaseOneRows(twinRows)...)
 		slices.SortFunc(want, inStatementOrder)
 	}
-	got, kinds := edgeStatementRows(t, q, read.statement)
+	tx, err := q.(interface {
+		Begin(ctx context.Context) (pgx.Tx, error)
+	}).Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	refstest.EmptyOldPartTables(t, tx)
+	got, kinds := edgeStatementRows(t, tx, read.statement)
 	if !slices.Equal(got, want) {
 		t.Errorf("the in statement answered %d rows that are not main's %d, in order: %s", len(got), len(want), edgeRowsDifference(got, want))
 	}
@@ -1013,7 +1024,7 @@ var edgesFixtureTables = []copyTable{
 // newEdgesFixture writes the fixture in bulk (loadFixture), a COPY for each table.
 func newEdgesFixture(t *testing.T) edgesFixture {
 	t.Helper()
-	w := &edgesFixtureWriter{rows: map[string][][]any{}, nodes: map[[2]string]bool{}}
+	w := &edgesFixtureWriter{rows: map[string][][]any{}, nodes: map[[2]string]bool{}, partsMade: map[string]time.Time{}}
 	w.add("projects", "CORE", "CORE project", "alice", w.at())
 	w.add("projects", "OUT", "OUT project", "alice", w.at())
 	// CORE-1 holds the nodes of the five reads, CORE-2 the items that cite them, CORE-3 is the
@@ -1056,10 +1067,11 @@ func newEdgesFixture(t *testing.T) edgesFixture {
 // a statement got wrong shows, and every uuid and slug is its own too. nodes is every node of the
 // store it has written, each once.
 type edgesFixtureWriter struct {
-	rows  map[string][][]any
-	nodes map[[2]string]bool
-	ticks int
-	ids   int
+	rows      map[string][][]any
+	nodes     map[[2]string]bool
+	partsMade map[string]time.Time
+	ticks     int
+	ids       int
 }
 
 func (w *edgesFixtureWriter) add(table string, values ...any) {
@@ -1130,9 +1142,15 @@ func (w *edgesFixtureWriter) item(kind ItemKind, item edgesItem) (string, time.T
 }
 
 // itemBlock writes a block of an item, current at position, or removed by a later revision when
-// position is nil, and answers its node id and the time of its part_of edge.
+// position is nil, and answers its node id and the time of its part_of edge, which is that of the edition
+// that made the block: the same one for every block of the item.
 func (w *edgesFixtureWriter) itemBlock(kind ItemKind, itemID, blockID string, position *int) (string, time.Time) {
-	node, at := string(kind)+"/"+itemID+"#"+blockID, w.at()
+	node := string(kind) + "/" + itemID + "#" + blockID
+	at, made := w.partsMade[itemID]
+	if !made {
+		at = w.at()
+		w.partsMade[itemID] = at
+	}
 	var removedAt any
 	if position == nil {
 		removedAt = at

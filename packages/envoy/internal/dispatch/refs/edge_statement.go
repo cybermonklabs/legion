@@ -114,16 +114,16 @@ func documentBlockIDs(param string) string {
 // itemBlockIDs is the node id of every current block of the item of kind whose uuid is the
 // numbered parameter param: the set an "in" read of the item reads once, and then reads the links
 // into each of its blocks by, one id at a time (keyedBlockArm), and the set the read's replies
-// rule and answers fold test a reply's block against. A removed block keeps its row with no
-// position, and the edges at it drop out of every list until a revision holds its id again.
+// rule and answers fold test a reply's block against. The edges at a removed block drop out of
+// every list until an edition holds its id again.
 func itemBlockIDs(kind ItemKind, param string) string {
 	tables, _ := kind.tables()
-	return `(select b.node_id from ` + tables.blocks + ` b where b.` + tables.item + ` = ` + param + `::uuid and ` + itemBlockCurrent + `)`
+	return `(select ` + partNodeSQL(kind) + ` from ` + heldPartsSQL(tables, ` = `+param+`::uuid`) + ` b)`
 }
 
 func movedBlockIDs(param string) string {
-	return `(select '` + string(ItemMessage) + `/' || substr(b.node_id, ` + strconv.Itoa(len(ItemComment)+2) + `) from comment_blocks b
-		where b.comment_id = ` + param + `::uuid and ` + itemBlockCurrent + `)`
+	comments, _ := ItemComment.tables()
+	return `(select ` + partNodeSQL(ItemMessage) + ` from ` + heldPartsSQL(comments, ` = `+param+`::uuid`) + ` b)`
 }
 
 // itemBlockCurrent is the condition that the item's block aliased b is one of its item's current
@@ -286,8 +286,17 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			listed = ` and (g.from_kind = 'artifact' or g.from_id = any(` + bind(ids) + `))`
 			into += ` and l.from_id = any(` + bind(query.list.texts) + `::uuid[])`
 		}
+		partsIn := ""
+		if itemBlocks {
+			tables, _ := item.tables()
+			own += ` and not (g.kind = 'part_of' and g.from_kind = '` + item.BlockKind() + `')`
+			partsIn = `
+			union all
+			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text, g.dependency_kind
+			from ` + partTies(tables, heldPartsSQL(tables, ` = `+blocks+`::uuid`)) + ` where ` + source + listed
+		}
 		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text, g.dependency_kind
-			from ` + nodeEdges("to", query.Kind, id) + ` and ` + own + listed + `
+			from ` + nodeEdges("to", query.Kind, id) + ` and ` + own + listed + partsIn + `
 			union all
 			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text, null::text
 			from (` + links(into) + `) g (` + linkEdgeColumns + `) where ` + source + listed
@@ -320,6 +329,12 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			select g.kind, g.to_kind, g.to_id, g.at, g.legacy_source_seq, g.from_id, null::text
 			from (` + decidedBlocks(refKey) + `) g
 			where ` + gatedKind("block", "g.from_id", seen) + ` and ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
+		}
+		if part, ok := partKind(query.Kind); ok {
+			arms += ` and g.kind <> 'part_of'
+			union all
+			select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text, g.dependency_kind
+			from ` + partTies(part, standingPartSQL(part, id)) + ` where ` + gatedEnd("g.to_kind", "g.to_id", true, seen)
 		}
 		for _, text := range textsOf(query, blocks, binder(&args)) {
 			arms += `
@@ -362,15 +377,14 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			}
 			sql.WriteString(")))")
 		} else {
+			comments, _ := ItemComment.tables()
 			whole, besideHead := edgeAnswers, `c.reply_to::text = other_id or `
 			if !listsEdges(query, edgeAnswers) {
 				whole, besideHead = edgeRepliesTo, `c.reply_to is distinct from c.answers and c.answers::text = other_id and `
 			}
 			sql.WriteString(` and not (kind = '` + whole + `' and exists (
 				select 1 from ` + store.RowByKey(`comments`, `c`, `id`, store.CanonicalUUID(id)) + ` where (` + besideHead + `exists (
-					select 1 from ` + store.RowByKeys(`comment_blocks`, `b`, store.Key{Column: `node_id`, Value: `c.replies_to_block`},
-				store.Key{Column: `comment_id`, Value: store.CanonicalUUID(`other_id`)}) + `
-					where b.position is not null))))`)
+					select 1 from ` + standingPartSQL(comments, "c.replies_to_block") + ` b where b.item::text = other_id))))`)
 		}
 	}
 	if query.Since != nil {

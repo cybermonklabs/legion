@@ -26,7 +26,7 @@ func TestIssueCountReadsNoCommentBlock(t *testing.T) {
 			select c.id,'b',c.id::text||'#b','issue','IBLOCK-1','mentions' from comments c where c.issue_key='IBLOCK-2'`},
 	})
 	refstest.CopyTextLinks(t, ctx, database.Pool)
-	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze comment_blocks,graph_nodes`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze text_editions,graph_nodes`); err != nil {
 		t.Fatal(err)
 	}
 	reader := model.Actor{Kind: "user", ID: "alice"}

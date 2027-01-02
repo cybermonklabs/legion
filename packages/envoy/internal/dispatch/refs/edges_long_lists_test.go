@@ -20,7 +20,8 @@ func TestEdgesIntoAnIssueAndOutOfADocumentAnswerOneAndThousands(t *testing.T) {
 		{"create the issues", `
 			insert into issues (key, project_key, number, title, created_by, rank)
 			select 'LIST-' || n, 'LIST', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', 'U' from generate_series(1, 3) n`},
-		{"switch off what each comment written sets off", `alter table comments disable trigger user`},
+		{"switch off what each comment and each link written sets off", `
+			alter table comments disable trigger user; alter table refs disable trigger user; alter table block_refs disable trigger user`},
 		{"create the comments", fmt.Sprintf(`
 			insert into comments (id, issue_key, author, body)
 			select md5('list-' || n)::uuid, 'LIST-3', '{"kind":"user","id":"alice"}', 'Comment ' || n from generate_series(1, %d) n`, many)},

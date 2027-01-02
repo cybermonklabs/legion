@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -96,6 +97,7 @@ func stateTheLinks(t testing.TB, tx pgx.Tx) {
 	if _, err := tx.Exec(context.Background(), `set constraints text_links_follow_insert, text_links_follow_update, text_links_follow_delete immediate`); err != nil {
 		t.Fatalf("state the fixture's links in text_links before the commit: %v", err)
 	}
+	refstest.SeedEditions(t, tx)
 }
 
 func TestReplaceWritesRefKeysAndSkipsExternalURLs(t *testing.T) {

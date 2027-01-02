@@ -37,6 +37,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"backlink_mark_message_blocks":                         {},
 	"backlink_mark_pending":                                {},
 	"backlink_mark_refs":                                   {},
+	"backlink_mark_text_editions":                          {},
 	"backlink_mark_text_links":                             {},
 	"backlink_mark_truncate":                               {},
 	"begin_qualified_need_activation":                      {},

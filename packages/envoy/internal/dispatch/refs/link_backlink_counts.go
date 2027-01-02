@@ -12,7 +12,7 @@ func linkBacklinkArm(target backlinkTarget, excludeKinds []string) string {
 		sources = linkSourcesAtBlocks
 	}
 	named := ""
-	if target.blocks == "" && graphstore.StoredLinkKind(target.kind) != target.kind {
+	if target.partsOf == "" && graphstore.StoredLinkKind(target.kind) != target.kind {
 		named = ` and ` + graphstore.FactKindSQL(`l.to_kind`, `l.to_id`) + ` = '` + target.kind + `'`
 	}
 	into := func(toIDIs string) string {
@@ -23,13 +23,9 @@ func linkBacklinkArm(target backlinkTarget, excludeKinds []string) string {
 			where l.to_kind = '` + graphstore.StoredLinkKind(target.kind) + `' and l.to_id collate "C"` + toIDIs + named + ` and l.from_kind = any($2)` + exclude + ` and ` + linkListed
 	}
 	links := into(target.addressed())
-	if target.blocks != "" {
-		counted, keyed := target.currentBlockOfItem()
-		links = `select part.item as to_id, r.kind, r.id, r.address, r.comment from (
-				select ` + counted + ` as item, ` + target.partAddress() + ` as linked from ` + target.blocks + ` part where ` + keyed + `
-				offset 0
-			) part
-			cross join lateral (` + into(` = part.linked`) + ` offset 0) r`
+	if target.partsOf != "" {
+		links = `select part.item::text as to_id, r.kind, r.id, r.address, r.comment from (select * from ` + target.heldParts(target.partsOf) + ` held offset 0) part
+			cross join lateral (` + into(` = part.node_id`) + ` offset 0) r`
 	}
 	refused := refusedBlocks(BlockNodeKind)
 	for _, item := range itemKinds {

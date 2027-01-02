@@ -284,7 +284,7 @@ func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 		from generate_series(1, 7) g`)
 	var linked int
 	if err := w.pools[1].QueryRow(w.ctx, `select count(*) from graph_tuples where to_kind in ('ask', 'ask_block')
-		and (to_id = $1 or to_id in (select node_id from ask_blocks where ask_id = $1::uuid))`, w.ids.ask).Scan(&linked); err != nil {
+		and (to_id = $1 or starts_with(to_id, 'ask/' || $1 || '#'))`, w.ids.ask).Scan(&linked); err != nil {
 		t.Fatal(err)
 	}
 	conn, err := w.pools[1].Acquire(w.ctx)
