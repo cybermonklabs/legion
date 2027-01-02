@@ -885,7 +885,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	} else if queued.ID != "" {
 		worker = claim.Token(queued.Claim)
 	} else if !outsideTask {
-		name, err := w.slotForTaskAgent(ctx, snapshot, agent)
+		name, err := w.slotForTaskAgent(ctx, snapshot, agent+"/"+slot.Key)
 		if errors.Is(err, errIssuePodStarts) && w.taskIssues != nil {
 			w.log.Info("task launch: the start of an agent waits for the slots of its issue's new pod", "issue", snapshot.Issue, "task", slot.Key, "agent", agent)
 			w.taskIssues.readSoon(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
