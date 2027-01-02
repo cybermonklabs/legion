@@ -268,22 +268,6 @@ func sessionsReadTranscript(body []byte) sessionsTranscript {
 	return read
 }
 
-func sessionsText(content json.RawMessage) string {
-	var text string
-	if json.Unmarshal(content, &text) == nil {
-		return text
-	}
-	var parts []struct {
-		Text string `json:"text"`
-	}
-	_ = json.Unmarshal(content, &parts)
-	said := make([]string, 0, len(parts))
-	for _, part := range parts {
-		said = append(said, part.Text)
-	}
-	return strings.Join(said, "\n")
-}
-
 func sessionsToolCall(name string, raw json.RawMessage) sessionsCall {
 	var args map[string]any
 	_ = json.Unmarshal(raw, &args)

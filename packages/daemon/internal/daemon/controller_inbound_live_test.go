@@ -58,9 +58,6 @@ func startControllerInboundRig(t *testing.T, script, project string, shared *con
 		opts.dispatch = true
 		opts.dispatchTokenFile = identity
 		opts.dispatchEnv = []string{"DISPATCH_IDENTITY=cookie", "DISPATCH_DEV_SIGNIN=1", "DISPATCH_INSECURE_COOKIE=1"}
-		if script == controllerFeedProof {
-			opts.dispatchEnv = append(opts.dispatchEnv, "DISPATCH_CONTROLLER_FEED_WRITES=on")
-		}
 		opts.listenerEnv = []string{
 			"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
 			"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal,
@@ -68,6 +65,13 @@ func startControllerInboundRig(t *testing.T, script, project string, shared *con
 		if window := os.Getenv("CONTROLLER_INBOUND_SESSION_LIVE_WINDOW"); window != "" {
 			opts.listenerEnv = append(opts.listenerEnv, "ENVOY_SESSION_LIVE_WINDOW="+window)
 			opts.dispatchEnv = append(opts.dispatchEnv, "ENVOY_SESSION_LIVE_WINDOW="+window)
+		}
+		// Task E (INFRA-9487 plan v71 line 104, production-intended settings): c-silence runs with the controller
+		// delivery gate on for Dispatch and the listener. CONTROLLER_INBOUND_DELIVERY_GATE=off is a diagnostic only.
+		if os.Getenv("CONTROLLER_INBOUND_DELIVERY_GATE") != "off" {
+			opts.dispatchEnv = append(opts.dispatchEnv, "DISPATCH_CONTROLLER_DELIVERY_GATE=on")
+			opts.listenerEnv = append(opts.listenerEnv, "DISPATCH_CONTROLLER_DELIVERY_GATE=on")
+			t.Log("production-intended settings: DISPATCH_CONTROLLER_DELIVERY_GATE=on for scratch Dispatch and the listener")
 		}
 	} else {
 		opts.shared = shared.rig
