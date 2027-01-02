@@ -896,6 +896,8 @@ talk='
       group_by([.to, .key // .at])[] | ([.[] | select(took)] | first) as $taken | ($taken // .[0]) +
         {took: ($taken != null), waits: ($taken == null and any(.[]; .status == null))} |
       {to: (.to | receiver($agents)), kind: (.payload.kind? // null), text: (.payload.reason? // .text), took, waits}];
+  # An architect hears of each task that ended and of the state of its issue. That says nothing of a call.
+  def news: .kind | IN("catch-up", "task-finished");
   def told($published; $agents; $from): [sent($published; $agents; $from)[] | select(.took)];'
 
 # hung_reading RUN ROLE ISSUE DIR makes run.json of the readings of a run of hung-call.
@@ -912,7 +914,7 @@ hung_reading() {
       goes_on: ($cancel != null and any($talk[0][$cancel + 1:][]; acts)),
       after: {task: task($work[0]; $role; $issue), conversation: agent($agents[0]; $role).conversation},
       prompts: [$talk[0][($at // 0) + 1:][] | select(said) | .text],
-      architect: [$told[] | select(.to == "architect") | .text],
+      architect: [$told[] | select(.to == "architect" and (news | not)) | .text],
       others: [$told[] | select(.to | IN("architect", "implementer") | not) | "\(.to): \(.text)"]}'
 }
 
@@ -1055,7 +1057,8 @@ self_test_readings() {
   jq -cn '{key: "K", to: "notifications.role.legion-x-x-1-architect", text: "message-refused on X-1",
       payload: {kind: "message-refused", reason: "cancelled, because a call of its tool Read"}} as $notice |
     [{at: 900, to: "A", key: "P", status: 200, text: "the plan"}, $notice + {at: 1203, status: null}, $notice + {at: 1204, status: 503}, $notice + {at: 1205, status: 200},
-    $notice + {at: 1206, status: 200}, {at: 1206, to: "C", key: "W", status: 200, text: "a task waits"}]' >"$work/published.json"
+    $notice + {at: 1206, status: 200}, {at: 1206, to: "C", key: "W", status: 200, text: "a task waits"},
+    ($notice | .key = "F" | .payload = {kind: "task-finished", reason: "Task planner of X-1 is done."}) + {at: 1207, status: 200}]' >"$work/published.json"
   jq -cn --arg new "$new" '[{at: 1, kind: "message", text: "start"}, {at: 990, kind: "call", id: "1", name: "Bash", text: "mkfifo agent-restart-call"},
     {at: 991, kind: "result", id: "1", name: "Bash", text: ""}, {at: 1000, kind: "call", id: "2", name: "Read", text: "agent-restart-call"},
     {at: 1124, kind: "result", id: "2", name: "Read", text: "The user doesn\u0027t want to proceed with this tool use."},
