@@ -1,0 +1,11 @@
+Fault: The delivery wait is inferred from the needed task role (implementer), not from whether it merges, so the twin that needs a waits too
+Expect: readiness with a reported and m's pull request open = map\[a:false m:false x:false y:false\], want only [xy]
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_plan.go b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+index 38cdf565c26..a5dc768a0c7 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_plan.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_plan.go
+@@ -538,3 +538,3 @@ type taskWait struct {
+ func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
+-	return !task.Checking() && !task.Joins() && w.sourceSeparatelyMerges(input)
++	return !task.Checking() && !task.Joins() && input.Role == "implementer"
+ }

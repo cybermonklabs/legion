@@ -1,0 +1,11 @@
+Fault: A person's reopen (todo) of a closed child under a closed parent is refused as if only the project controller could reopen it.
+Expect: reopen child as a person: status=403 .*only a person or the project's controller can reopen a closed child
+diff --git a/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go b/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go
+index dec25ef5969..6779bfb5509 100644
+--- a/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/parent_status_reopen_authority.go
+@@ -96,3 +96,3 @@ func (call IssueWriteCall) canUndoAcceptanceClose(ctx context.Context, q Queryer
+ func (rule ParentStatusRule) childReopenNeedsController(writer IssueWriter, issue model.Issue, ancestors []string) bool {
+-	if !rule.On() || issue.Parent == nil || writer.Actor.SameAs(ParentStatusRuleActor) || writer.Credential.IsPerson() {
++	if !rule.On() || issue.Parent == nil || writer.Actor.SameAs(ParentStatusRuleActor) {
+ 		return false

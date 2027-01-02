@@ -1,0 +1,12 @@
+Fault: the generated merger waits for the retro's report, so the merge waits for the retro
+Expect: standing review yielded generated slots \[\{ID:generated/retro/.*want distinct ready merger and retro
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index 9fd0e1343be..fc1e09e2c9b 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -410,2 +410,5 @@ func (w *TaskWorkflow) generatedInputs(duty generatedTask, replayMerger bool) ([
+ 	}
++	if retro := w.TaskResultAttempt(w.Slot(generatedTask{role: generatedRetro, generation: duty.generation, serves: duty.serves}.key())); duty.role == generatedMerger && (retro == nil || retro.Report == nil) {
++		return nil, false
++	}
+ 	return inputs, true

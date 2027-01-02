@@ -1,0 +1,11 @@
+Fault: An assigned checker's current pass is not counted as independent because its repository role resolves to implementation
+Expect: checker did not give a standing independent pass on a
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647..4d885c52563 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -392,3 +392,3 @@ func (w *TaskWorkflow) independentOf(check, contribution *TaskAttempt) (bool, *T
+ 	launch := reportingTaskLaunch(check)
+-	if launch == nil || launch.Agent == "" {
++	if launch == nil || launch.Agent == "" || check.Definition.Type == "" && report.IsProducerTask("", launch.RoleType, nil) {
+ 		return false, check

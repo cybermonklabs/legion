@@ -1,0 +1,11 @@
+Fault: The parent-status rule refuses a parent's move to backlog over children in work again (write 5).
+Expect: to backlog over children in work: status=409 .*(PARENT_STATUS_CONFLICT|parent_status_conflict)
+diff --git a/packages/envoy/internal/dispatch/api/core/parent_status_rule.go b/packages/envoy/internal/dispatch/api/core/parent_status_rule.go
+index b0a2d830850..26c970ea22a 100644
+--- a/packages/envoy/internal/dispatch/api/core/parent_status_rule.go
++++ b/packages/envoy/internal/dispatch/api/core/parent_status_rule.go
+@@ -120,3 +120,3 @@ func (step IssueWriteStep) ChangesParent() bool {
+ func (step IssueWriteStep) Reaches(holds func(string) bool) (closes, moves bool) {
+-	closes = step.ChangesStatus() && *step.StatusAfter == "done" && holds(step.Project)
++	closes = step.ChangesStatus() && (*step.StatusAfter == "done" || *step.StatusAfter == "backlog") && holds(step.Project)
+ 	moves = step.ChangesParent() && step.ParentAfter != nil
