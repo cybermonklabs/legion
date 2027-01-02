@@ -956,6 +956,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	awaitVersionReadBackUpgrade(t, builds, world)
 	world.requirePlanPredecessorDeltas(t, builds.database)
 	releasePlanIndex = world.holdPlanIndexGap(t, builds.database, previous, current)
+	controlBreakChainDelta(t, builds.database, world)
 	currentReading := readEveryAtOnce(t, reads, world.readThroughPlanIndexGap(builds.database, current))
 	requireSuccessesNameTheirCaller(t, builds.currentName(), currentReading)
 	currentReading = manifest.withoutNewAbsentMarkers(builds.build.commit, currentReading)
@@ -1733,6 +1734,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 	began := time.Now()
 	restored := restoreReadBack(t, builds, tools)
 	restoredTaskRuns := world.storedPlanTaskRuns(t, restored)
+	controlBreakChainDelta(t, restored, world)
 	_, nats := multiprocessNATS(t)
 	options := builds.options(versionPassOff())
 	options.NATSURL = nats
@@ -1909,6 +1911,23 @@ func deltasOf(t *testing.T, builds *twoBuilds, documents []*servedDocument) []re
 		}
 	}
 	return deltas
+}
+
+func controlBreakChainDelta(t *testing.T, database *store.Store, world *previousWorld) {
+	t.Helper()
+	var versionID string
+	var delta []byte
+	if err := database.Pool.QueryRow(context.Background(), `
+		select v.id::text, f.delta::text
+		  from artifact_versions v join artifact_version_forms f on f.version_id = v.id
+		 where v.artifact_id = $1::uuid and v.number = $2 and v.markdown is null and f.text_form = 2`,
+		world.chain.id, readBackChainAtTheCut).Scan(&versionID, &delta); err != nil {
+		t.Fatalf("CONTROL: read the delta of %s version %d: %v", world.chain.name, readBackChainAtTheCut, err)
+	}
+	if _, err := database.Pool.Exec(context.Background(), `update artifact_version_forms set delta = $2::jsonb where version_id = $1::uuid`, versionID, string(deltaWithOneByteChanged(t, delta))); err != nil {
+		t.Fatalf("CONTROL: store the changed delta: %v", err)
+	}
+	t.Logf("CONTROL: changed one byte of %s version %d's stored delta", world.chain.name, readBackChainAtTheCut)
 }
 
 func restoreReadBack(t *testing.T, builds *twoBuilds, tools storetest.Clients) *store.Store {
