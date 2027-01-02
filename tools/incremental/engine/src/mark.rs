@@ -5,7 +5,7 @@
 use crate::{Error, On, Result};
 use std::fs;
 use std::io::{self, ErrorKind, Read as _, Write as _};
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::Path;
 
 /// The name of the mark.
@@ -117,14 +117,14 @@ fn names_in(part: &str) -> Option<fn(&str) -> bool> {
 /// Whether this at the top of a store is the engine's, where it is none of the directories with names of its own ([`names_in`]).
 fn is_engines(name: &str, path: &Path) -> bool {
     let size = fs::metadata(path).map_or(0, |there| there.len());
-    // One that a crash of the machine left empty holds nothing of anybody. Each other one begins with what it is, and the version
-    // of that. A person can have written about "incremental layers" too, so the number counts.
-    let has_format = |kind: &str| {
-        let is_version = |digit| begins_with(path, &format!("incremental {kind} {digit}")).unwrap_or(false);
-        size == 0 || (0..10).any(is_version)
-    };
+    // One that a crash of the machine left empty holds nothing of anybody.
+    let has_format = |kind: &str| size == 0 || names_its_bytes(path, kind).unwrap_or(false);
     match name {
-        NAME => is_file(path) && fs::read(path).is_ok_and(|bytes| TEXT.as_bytes().starts_with(&bytes)),
+        // The engine writes the rest into it, so it may be no file of somebody by another name.
+        NAME => {
+            let has_one_name = fs::symlink_metadata(path).is_ok_and(|there| there.nlink() == 1);
+            has_one_name && is_file(path) && fs::read(path).is_ok_and(|bytes| TEXT.as_bytes().starts_with(&bytes))
+        }
         "key" => size == 32,
         "last-time" => size == 0 || size == 8,
         // The engine had its layers in a file once.
@@ -157,6 +157,16 @@ fn entries(dir: &Path) -> Result<Vec<fs::DirEntry>> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
         entries => entries.on(dir.display()),
     }
+}
+
+/// Whether a file begins as each of the engine's does: with what it is, the version of that, and the digest of bytes in it. A
+/// person can have written about "incremental layers 1" too, and not with a digest.
+fn names_its_bytes(path: &Path, kind: &str) -> io::Result<bool> {
+    let mut begins = Vec::new();
+    fs::File::open(path)?.take(128).read_to_end(&mut begins)?;
+    let begins = String::from_utf8_lossy(&begins);
+    let rest = begins.strip_prefix(&format!("incremental {kind} ")).and_then(|rest| rest.split_once(' '));
+    Ok(rest.is_some_and(|(version, rest)| is_number(version) && rest.get(..64).is_some_and(is_digest)))
 }
 
 /// Whether a file begins with this. One that is not there does not.

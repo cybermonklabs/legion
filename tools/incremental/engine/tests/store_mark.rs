@@ -141,7 +141,10 @@ fn a_collection_takes_nothing_out_of_a_directory_that_is_no_store() {
     );
 }
 
-/// What is done to the mark or beside it, and what the engine has to say then.
+/// How a file of stamps begins.
+const STAMPS: &str = "incremental stamps 5 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+
+/// A way to open a store, with its error.
 type Way = fn(&Path) -> Option<String>;
 
 /// Each of these is seen by itself, also where all else there could be a store's, and on each way into a store.
@@ -153,7 +156,7 @@ fn one_thing_that_no_engine_wrote_is_enough() {
     let object: &str = &format!("objects/{digest}");
     let in_object: &str = &format!("{object}/a");
     let keeps: &str = &format!("keeps-{digest}");
-    let cases: [(&[(&str, &str)], &str); 22] = [
+    let cases: [(&[(&str, &str)], &str); 23] = [
         (&[("records/", ""), ("notes.txt", "")], "notes.txt"),
         (&[("records/2024.csv", "")], "records/2024.csv"),
         (&[(in_capitals, "")], in_capitals),
@@ -170,7 +173,8 @@ fn one_thing_that_no_engine_wrote_is_enough() {
         (&[("records/", ""), ("layers", "a text")], "layers"),
         (&[("records/", ""), ("layers", "incremental design notes")], "layers"),
         (&[("records/", ""), ("layers", "incremental layers of paint")], "layers"),
-        (&[("records/", ""), ("layers", "incremental stamps 5")], "layers"),
+        (&[("records/", ""), ("layers", "incremental layers 1 is the format that my program uses\n")], "layers"),
+        (&[("records/", ""), ("layers", STAMPS)], "layers"),
         (&[("records/", ""), ("left", "a text")], "left"),
         (&[("records/", ""), (keeps, "a text")], keeps),
         (&[("records/", ""), (mark::NAME, "a text")], mark::NAME),
@@ -200,7 +204,8 @@ fn one_thing_that_no_engine_wrote_is_enough() {
     }
 }
 
-/// The engine writes the rest of a mark that another engine began. Through a link it would write into a file of a person.
+/// The engine writes the rest of a mark that another engine began. Through a link, or where the mark is another name of it, it
+/// would write into a file of a person.
 #[test]
 fn a_link_in_the_place_of_the_mark_is_not_written_through() {
     let scratch = Scratch::new();
@@ -215,6 +220,23 @@ fn a_link_in_the_place_of_the_mark_is_not_written_through() {
         assert!(ended.status.code() == Some(2) && said.contains("It has incremental-store, which"), "{text:?}: {said}");
         fs::remove_dir_all(&p).unwrap();
     }
+    for text in ["", "incre"] {
+        fs::create_dir(&p).unwrap();
+        fs::write(&file, text).unwrap();
+        fs::hard_link(&file, p.join(mark::NAME)).unwrap();
+        let ended = engine(&["collect"], &p, &[]);
+        let said = String::from_utf8_lossy(&ended.stderr);
+        assert_eq!(fs::read_to_string(&file).unwrap(), text, "{said}");
+        assert!(ended.status.code() == Some(2) && said.contains("It has incremental-store, which"), "{text:?}: {said}");
+        fs::remove_dir_all(&p).unwrap();
+    }
+    // A whole mark is only read: who copies a store by hard links has a store.
+    let (store, copy) = (scratch.store_dir(), scratch.dir().join("copy"));
+    scratch.write("in.txt", "one");
+    assert!(run(&scratch, &store, &[]).contains("ran"));
+    fs::create_dir(&copy).unwrap();
+    fs::hard_link(store.join(mark::NAME), copy.join(mark::NAME)).unwrap();
+    assert!(mark::is_there(&copy).unwrap());
 }
 
 #[test]
@@ -298,15 +320,15 @@ fn a_store_from_before_the_mark_keeps_its_units() {
             ("withdrawals/1".to_owned(), r#"{"record":{"id":"another","why":"a test"}}"#),
             ("cache/anything".to_owned(), "a text"),
             ("elsewhere/anything".to_owned(), "a text"),
-            (format!("keeps-{digest}"), "incremental keeps 1"),
-            (format!("refused-{digest}"), "incremental refused 1"),
+            (format!("keeps-{digest}"), &*format!("incremental keeps 1 {digest}\n")),
+            (format!("refused-{digest}"), &*format!("incremental refused 1 {digest}\n")),
             (format!("differs-{digest}"), ""),
         ] {
             fs::write(store.join(name), text).unwrap();
         }
         // The first engine had its layers in a file.
         fs::remove_dir_all(store.join("layers")).unwrap();
-        fs::write(store.join("layers"), "incremental layers 1").unwrap();
+        fs::write(store.join("layers"), format!("incremental layers 1 {digest}\n")).unwrap();
         let said = run(&scratch, &store, &more);
         assert!(said.contains("kept"), "with a key of its own: {has_key}: {said}");
         assert!(has_mark(&store));
