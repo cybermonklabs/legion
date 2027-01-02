@@ -248,10 +248,10 @@ func (s *loginStatus) read() (state LoginState, epoch uint64, changed <-chan str
 // LoginState is what the hub last answered the service. With two sets of keys it is the higher level of their
 // connections, and refused only while neither holds a queue.
 func (s *Service) LoginState() LoginState {
-	return joined(s.logins, (*hubLogin).state)
+	return joinedState(s.logins, (*hubLogin).state)
 }
 
-func joined(logins []*hubLogin, state func(*hubLogin) LoginState) LoginState {
+func joinedState(logins []*hubLogin, state func(*hubLogin) LoginState) LoginState {
 	all := LoginState{Level: noLevel}
 	for _, login := range logins {
 		one := state(login)
@@ -322,7 +322,7 @@ func (s *Service) takeLoginAnswer(login *hubLogin, answer loginAnswer) {
 	s.gauging.Lock()
 	defer s.gauging.Unlock()
 	login.status.take(answer)
-	s.answer.deps.Metrics.login(joined(s.logins, func(login *hubLogin) LoginState {
+	s.answer.deps.Metrics.login(joinedState(s.logins, func(login *hubLogin) LoginState {
 		state, _, _ := login.status.read()
 		return state
 	}))
