@@ -8,12 +8,15 @@
 -- migration of its own.
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
+-- The update trigger compares the row's own columns alone: a fill or a propagation of its
+-- row-security keys (project_key, the target and copied parties) changes no decision and marks nothing.
 set local lock_timeout = '3s';
 
 create trigger verification_owe_design_gate_publications_insert after insert on design_gate_publications
   for each row execute function verification_owe_on_design_gate_publications();
 create trigger verification_owe_design_gate_publications_update after update on design_gate_publications
-  for each row when (old.* is distinct from new.*)
+  for each row when ((old.issue, old.published_at, old.open, old.open_present, old.published_by)
+    is distinct from (new.issue, new.published_at, new.open, new.open_present, new.published_by))
   execute function verification_owe_on_design_gate_publications();
 create trigger verification_owe_design_gate_publications_delete after delete on design_gate_publications
   for each row execute function verification_owe_on_design_gate_publications();
