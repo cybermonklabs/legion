@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -319,7 +320,9 @@ func TestTheHandBackNeverAnswersAConflictWhileTheTeamHoldsTheTask(t *testing.T) 
 	apitest.AwaitLockWaiters(t, source.Database, 1)
 	release := uuid.NewString()
 	acting := send(source.RequestFor(t, http.MethodPost, "/tasks/raced/release/open", h.taker.Daemon, handBackBody(h.team, attempt, 1, binding, release)))
-	apitest.AwaitLockWaiters(t, source.Database, 2)
+	if answer, early := storetest.AwaitWriterInMemory(t, source.Database, "the hand back behind the close", acting); early {
+		t.Fatalf("the hand back answered %d %s while another transaction held the issue", answer.Code, answer.Body)
+	}
 	if err := holding.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
