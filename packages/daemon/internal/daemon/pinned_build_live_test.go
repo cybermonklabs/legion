@@ -62,7 +62,6 @@ type pinnedBuild struct {
 	exited      chan struct{}
 	logs        *syncBuffer
 	stopped     bool
-	secrets     map[claim.Token]string
 }
 
 var (
@@ -108,7 +107,7 @@ func startPinnedBuild(t *testing.T, cfg config.Config, repository string) *pinne
 	if err != nil {
 		t.Fatalf("the pinned build runs the tmux runtime: %v", err)
 	}
-	a := &pinnedBuild{identity: identity, dir: dir, contract: contract, tmuxPath: tmuxPath, logs: &syncBuffer{}, exited: make(chan struct{}), secrets: map[claim.Token]string{}}
+	a := &pinnedBuild{identity: identity, dir: dir, contract: contract, tmuxPath: tmuxPath, logs: &syncBuffer{}, exited: make(chan struct{})}
 	work := t.TempDir()
 	a.home = filepath.Join(work, "home")
 	head, gitRoot := pinnedBuildRepository(t, work, repository)
@@ -267,21 +266,7 @@ func (a *pinnedBuild) registerWorker(token claim.Token) string {
 	if status != http.StatusOK || json.Unmarshal(body, &registered) != nil || registered.Secret == "" {
 		a.t.Fatalf("the pinned build refused the registration of %s: %d %s", token, status, body)
 	}
-	a.secrets[token] = registered.Secret
 	return session
-}
-
-func (a *pinnedBuild) grant(token claim.Token, issue string) string {
-	a.t.Helper()
-	status, body := a.request(http.MethodPost, "/legion/v1/grants",
-		map[string]any{"sessionId": "ses_" + string(token), "secret": a.secrets[token], "tree": issue, "issue": issue}, false)
-	var granted struct {
-		GrantID string `json:"grantId"`
-	}
-	if status != http.StatusOK || json.Unmarshal(body, &granted) != nil || granted.GrantID == "" {
-		a.t.Fatalf("the pinned build refused a grant to %s on %s: %d %s", token, issue, status, body)
-	}
-	return granted.GrantID
 }
 
 func (a *pinnedBuild) stop() {

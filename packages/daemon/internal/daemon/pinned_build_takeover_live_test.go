@@ -26,16 +26,16 @@ import (
 )
 
 // TestTheCandidateKeepsTheWorkerThePinnedBuildStartedLive starts the pinned earlier build as its own
-// process. It admits an issue, its architect registers a plan of one implementer, and it starts the
-// implementer's attempt, whose session registers. The build stops as an upgrade stops it, and the
-// candidate boots over the same store, Dispatch, state directory and tmux server. The candidate keeps
-// the same worker: the same process, launch, session and task attempt, and it starts nothing again.
+// process. It admits an issue and starts the attempt of the issue's first task, whose worker's session
+// registers. The build stops as an upgrade stops it, and the candidate boots over the same store,
+// Dispatch, state directory and tmux server. The candidate keeps the same worker: the same process,
+// generation, session and task attempt, and it starts nothing again.
 func TestTheCandidateKeepsTheWorkerThePinnedBuildStartedLive(t *testing.T) {
 	pinnedBuildOf(t)
 	fixtureenv.Live(t)
 	const repository = "acme/widgets"
 	nats := testnats.InProcessURL(t)
-	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats, env: createsStaged})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: nats})
 	cfg := workflowConfig(t, nats)
 	cfg.PostgresDSN = testdb.PlainDatabase(t, "legion_pinned_build_takeover")
 	cfg.DispatchURL = board.base
@@ -100,9 +100,12 @@ func TestTheCandidateKeepsTheWorkerThePinnedBuildStartedLive(t *testing.T) {
 	pid, _, _ := strings.Cut(before.Locator.Incarnation, ":")
 	t.Logf("the pinned build holds %s at generation %d in state %s with session %s at %s; task launches %+v; panes %q",
 		worker, before.Generation, before.State, before.Session, before.Locator.Incarnation, attempts, panes)
-	if len(attempts) != 1 || attempts[0].Session != session || !slices.ContainsFunc(panes, func(pane string) bool { return strings.HasPrefix(pane, pid+"_0_") }) {
-		t.Fatalf("the pinned build holds the task launches %+v of %s and the panes %q, want one launch of its attempt in session %s and a live pane of pid %s",
-			attempts, worker, panes, session, pid)
+	if len(attempts) != 1 || attempts[0].Claim != worker || attempts[0].TaskLaunch.Attempt == "" ||
+		attempts[0].ProcessGeneration != before.Generation || attempts[0].ProcessLocator == nil ||
+		attempts[0].ProcessLocator.Incarnation != before.Locator.Incarnation ||
+		!slices.ContainsFunc(panes, func(pane string) bool { return strings.HasPrefix(pane, pid+"_0_") }) {
+		t.Fatalf("the pinned build holds the task launches %+v of %s and the panes %q, want one launch of an attempt in its process %s at generation %d and a live pane of pid %s",
+			attempts, worker, panes, before.Locator.Incarnation, before.Generation, pid)
 	}
 
 	earlier.stop()
