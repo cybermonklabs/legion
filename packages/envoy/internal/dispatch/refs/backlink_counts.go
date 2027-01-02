@@ -127,12 +127,12 @@ func scanBacklinkCounts(rows pgx.Rows, toKind string, counts map[string]int) err
 	return rows.Err()
 }
 
-// backlinkCountSQL is the statement QueueBacklinkCounts runs: the union of the links
-// of text_links and the arms of graph_ties that can point at a node of toKind, grouped by target, with the arms a caller's excludeKinds
-// rule out left out. It binds the addresses as $1 - one address as itself and two or more as an
-// array, which is what one says (backlinkCountStatement) - the node kinds this build reads as
-// $2, the acting credential as $3 (backlinkSeen) and, when excludeKinds is not empty, those
-// kinds as $4. ok is false for a kind backlinkArms does not declare, the one kind
+// backlinkCountSQL is the statement QueueBacklinkCounts runs: the union of the links of text_links
+// and the arms of graph_ties that can point at a node of toKind, grouped by target, with the arms a
+// caller's excludeKinds rule out left out. It binds the addresses as $1 - one address as itself and
+// two or more as an array, which is what one says (backlinkCountStatement) - the node kinds this
+// build reads as $2, the acting credential as $3 (backlinkSeen) and, when excludeKinds is not
+// empty, those kinds as $4. ok is false for a kind backlinkArms does not declare, the one kind
 // QueueBacklinkCounts refuses; it is a builder of its own so a test can read the statement
 // QueueBacklinkCounts runs and hold its plan to an index on every arm.
 //

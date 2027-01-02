@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  Dispatch reads the parts and the earlier words of comments and questions from `text_editions`, and no longer from `comment_blocks`, `ask_blocks`, their text tables or, for a comment, `post_body_history`. It still writes those tables, so the build before this one reads them during a rollout. Three answers differ. The parts of a comment show while its index is owed for a reason other than its words. While the index of a comment is behind its words, a search hit names the comment's first part. The link from a part to its comment or question has the time of the edition that made the part.
+  Dispatch reads the parts and the earlier words of comments and questions from `text_editions`, and no longer from `comment_blocks`, `ask_blocks`, their text tables or, for a comment, `post_body_history`. It still writes those tables, so the build before this one reads them during a rollout. Four answers differ. The parts of a comment show while its index is owed for a reason other than its words. While the index of a comment is behind its words, a search hit names the comment's first part. The link from a part to its comment or question has the time of the edition that made the part. A read at a past time leaves out a comment's body, with the reason, where the build before this one saved the edit that replaced it and the comment's index still waits.
 time: 2027-01-02T04:50:00Z
 custom:
   Issue: INFRA-10504

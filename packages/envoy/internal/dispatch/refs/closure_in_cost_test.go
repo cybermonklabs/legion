@@ -60,7 +60,6 @@ func TestTheLinkStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 				insert into ` + tables.blocks + ` (` + tables.item + `, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 				select x.id, 'b1', '` + string(item) + `/' || x.id || '#b1', 0, 'paragraph', 'sha', 'Block', 1, now() from ` + tables.items + ` x`},
 			link(item.BlockKind(), `'`+string(item)+`/' || md5('join-' || n)::uuid`))
-		fences[item.BlockKind()] = tables.items + " x where x.id = b.item offset 0)"
 	}
 	steps = append(steps,
 		step{"link from each comment of JOIN-1", `

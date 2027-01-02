@@ -317,7 +317,7 @@ func ownBlock(kindExpr, idExpr string) string {
 		tables, _ := item.tables()
 		arms = append(arms, `when '`+kind+`' then exists (
 				select 1 from `+standingPartSQL(tables, node)+` b
-				cross join lateral (select x.id, x.issue_key from `+tables.items+` x where x.id = b.item offset 0) x
+				cross join lateral (select x.id, x.issue_key from `+tables.items+` x where x.id = b.item) x
 				where x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
 				offset 0
 			) and `+unhiddenKind(item.BlockKind(), node, closureSeen))

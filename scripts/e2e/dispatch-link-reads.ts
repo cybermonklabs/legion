@@ -1,5 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { comparedParts, isPartRead } from "./dispatch-part-reads.ts";
@@ -54,14 +61,15 @@ const command = options.psql;
 const state = resolve(options.state);
 mkdirSync(state, { recursive: true });
 
+const migrations = join(import.meta.dir, "../../packages/envoy/internal/dispatch/store/migrations");
+const migrationOf = (name: string) => {
+  const file = readdirSync(migrations).find((one) => one.endsWith(`_${name}.up.sql`));
+  if (!file) throw new Error(`no migration makes ${name}`);
+  return join(migrations, file);
+};
+
 const ties = (() => {
-  const migration = readFileSync(
-    join(
-      import.meta.dir,
-      "../../packages/envoy/internal/dispatch/store/migrations/20270102070000_graph_ties.up.sql"
-    ),
-    "utf8"
-  );
+  const migration = readFileSync(migrationOf("graph_ties"), "utf8");
   const view =
     /create view public\.graph_ties (\([^)]*\))\s+with \(security_invoker = on\) as\n([\s\S]*?);\n/.exec(
       migration
@@ -70,10 +78,9 @@ const ties = (() => {
   return `graph_ties ${view[1]} as not materialized (\n${view[2]})`;
 })();
 
-const migrations = join(import.meta.dir, "../../packages/envoy/internal/dispatch/store/migrations");
 const withoutFunctions = expanded([
-  join(migrations, "20270101220100_text_editions.up.sql"),
-  join(migrations, "20270102043000_text_edition_words.up.sql"),
+  migrationOf("text_editions"),
+  migrationOf("text_edition_words"),
 ]);
 
 const quoted = (value: string | null) =>

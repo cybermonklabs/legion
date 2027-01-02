@@ -549,13 +549,13 @@ var keptCountKeysSQL = func() string {
 // keptPendingReach is the common table expressions that name, as pending_reached (ask), each ask
 // the pending rows taken selects (kind, key) reach in the snapshot of the statement they are part
 // of: a graph node by every link whose source it is, a document block by its links, by each tuple
-// whose target it is and by each link whose target it is and whose types block_ref_listed reads, an artifact by its links, a comment of no issue and no
-// document by its links (directPost), and a link to a part by the part's ask. The worker marks what
-// they name (keptCountExpandSQL), and a read takes an ask they name for marked
-// (keptAskCountStatement), so the two reach the same asks. With no pending row taken, the joins run
-// under a one-time filter that is false, so a read of exact stored counts reads no row of the
-// counted tables whatever join the planner picks: a join can read its other side before it finds
-// the taken side empty.
+// whose target it is and by each link whose target it is and whose types block_ref_listed reads, an
+// artifact by its links, a comment of no issue and no document by its links (directPost), and a
+// link to a part by the part's ask. The worker marks what they name (keptCountExpandSQL), and a
+// read takes an ask they name for marked (keptAskCountStatement), so the two reach the same asks.
+// With no pending row taken, the joins run under a one-time filter that is false, so a read of
+// exact stored counts reads no row of the counted tables whatever join the planner picks: a join
+// can read its other side before it finds the taken side empty.
 func keptPendingReach(taken string) string {
 	const ofBlock = `text_links l on l.from_kind = 'artifact' and l.from_id = a.id and l.block_id = `
 	linked := []string{
