@@ -92,7 +92,8 @@ if "\0" in targets:
     sys.exit("UNKNOWN: the Bazel query printed a NUL byte, so it did not print one target per line")
 held, listed = set(), set()
 for line in targets.splitlines():
-    match = re.fullmatch("(\\S(?:.*\\S)?) (//[^:\\s]*):(\\S+)", line)
+    match = re.fullmatch("([A-Za-z_][A-Za-z0-9_]* rule|source file|generated file|package group|environment group) "
+                         "(//[^:]*):([^:]+)", line)
     if not match or match[2] not in packages:
         sys.exit(f"UNKNOWN: the Bazel query printed {line!r}, which is no target of a queried package")
     kind, label = match[1], f"{match[2]}:{match[3]}"
