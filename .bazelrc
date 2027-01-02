@@ -38,6 +38,7 @@ build:ci --nobuild_runfile_links
 build:ci --keep_going
 build:ci --jobs=HOST_CPUS
 build:ci --local_resources=memory=HOST_RAM*0.5
+test:ci --local_test_jobs=2
 test:ci --config=ci-test-env
 test:ci --experimental_ui_max_stdouterr_bytes=-1
 test:ci --test_timeout=60,300,900,4200
