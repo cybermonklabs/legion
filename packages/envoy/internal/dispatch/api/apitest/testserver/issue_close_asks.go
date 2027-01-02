@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -100,21 +101,36 @@ func RequireWithdrawn(t *testing.T, handler http.Handler, issue, ask string, clo
 	}
 }
 
+type documentSettlements struct {
+	Pending, Running int
+}
+
 func AwaitSettled(t *testing.T, database *store.Store, documents ...string) {
 	t.Helper()
 	var clocks []*clocktest.Fake
+	var services []*docs.Service
 	for _, quiet := range QuietServersOn(database.Pool.Config().ConnConfig.Database) {
 		if quiet.documentClock != nil {
 			clocks = append(clocks, quiet.documentClock)
 		}
+		if quiet.Documents != nil && !slices.Contains(services, quiet.Documents) {
+			services = append(services, quiet.Documents)
+		}
 	}
-	apitest.AwaitSettledOn(t, fmt.Sprintf("documents %v to owe no settlement (the count of their pending settlements)", documents), func() (int, bool) {
-		var pending int
+	apitest.AwaitSettledOn(t, fmt.Sprintf("documents %v to owe no settlement and run none (their pending settlements, and the settlements of them running)", documents), func() (documentSettlements, bool) {
+		var settlements documentSettlements
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from doc_settlements_pending where artifact_id = any($1::uuid[])
-		`, documents).Scan(&pending); err != nil {
+		`, documents).Scan(&settlements.Pending); err != nil {
 			t.Fatalf("read pending settlements: %v", err)
 		}
-		return pending, pending == 0
+		for _, service := range services {
+			for _, document := range documents {
+				if service.SettlesForTest(document) {
+					settlements.Running++
+				}
+			}
+		}
+		return settlements, settlements == documentSettlements{}
 	}, clocks...)
 }

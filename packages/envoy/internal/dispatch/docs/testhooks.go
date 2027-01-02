@@ -498,6 +498,18 @@ func (s *Service) roomWorkForTest(ctx context.Context) (busy []string, settling,
 	return busy, settling, armed, left
 }
 
+// SettlesForTest reports whether a settlement of document room runs now. It counts one from its
+// start until it returns (roomState.settling), so also past the commit that clears the document's
+// pending-settlement row, while it stores the reading of the version it wrote (storeReading).
+func (s *Service) SettlesForTest(room string) bool {
+	state := s.lockExistingState(room)
+	if state == nil {
+		return false
+	}
+	defer s.unlockState(room, state)
+	return state.settling > 0
+}
+
 const noDeadlineWindowForTest = 10 * time.Minute
 
 func settlesBeforeForTest(ctx context.Context, left time.Duration) bool {
