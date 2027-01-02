@@ -59,9 +59,10 @@ $$;
 revoke all on function public.verification_owe_group(text, text[]) from public;
 
 -- verification_bind_groups binds each live group of p_repo that p_entries, a read of its merge queue
--- in queue order (merge_window_queues.entries), lists and that no read bound before. A group's
--- members are the entries up to its last entry, at the heads this read lists. A group stays unbound
--- while an entry up to its last one names no pull request or head: a later read binds it.
+-- (merge_window_queues.entries), lists and that no read bound before. Queue order is GitHub's
+-- position where an entry has one, then the order of the array. A group's members are the entries
+-- up to its last entry in that order, at the heads this read lists. A group stays unbound while an
+-- entry up to its last one names no pull request or head: a later read binds it.
 create function public.verification_bind_groups(p_repo text, p_entries jsonb) returns void
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin

@@ -34,7 +34,6 @@ go_test(
     timeout = "short",
     srcs = [
         "decide_test.go",
-        "group_marks_test.go",
         "group_test.go",
         "repos_test.go",
         "writer_test.go",

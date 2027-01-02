@@ -1,4 +1,4 @@
-package verification
+package integration_test
 
 import (
 	"context"
@@ -14,7 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// owedChannel is the channel on which a mark wakes the verification writer
+// (verification.OwedChannel).
+const owedChannel = "dispatch_verification_owed"
+
 const (
+	wRepo      = "o/r"
+	head1      = "1111111111111111111111111111111111111111"
+	head2      = "2222222222222222222222222222222222222222"
+	head3      = "3333333333333333333333333333333333333333"
 	groupOne   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa1"
 	groupTwo   = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa2"
 	groupThree = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa3"
@@ -316,7 +324,7 @@ func TestAGroupMarkWakesTheWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Release()
-	if _, err := conn.Exec(ctx, `listen `+OwedChannel); err != nil {
+	if _, err := conn.Exec(ctx, `listen `+owedChannel); err != nil {
 		t.Fatal(err)
 	}
 	g.recordGroup(groupThree)
@@ -329,7 +337,7 @@ func TestAGroupMarkWakesTheWriter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if note.Channel != OwedChannel {
-		t.Fatalf("notification on %q, want %q", note.Channel, OwedChannel)
+	if note.Channel != owedChannel {
+		t.Fatalf("notification on %q, want %q", note.Channel, owedChannel)
 	}
 }
