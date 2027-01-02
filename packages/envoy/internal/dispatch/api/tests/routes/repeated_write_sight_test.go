@@ -104,6 +104,7 @@ var stepsSentByAToken = []string{
 	"PUT /api/v2/going-runs/{id}/reversal",
 	"PUT /api/v2/going-runs/{id}/state",
 	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}",
+	"PUT /api/v2/issues/{key}/claim-plan",
 	"PUT /api/v2/issues/{key}/plans/{id}",
 	"PUT /api/v2/issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
 	"PUT /api/v2/issues/{key}/role-holder-session-set",
