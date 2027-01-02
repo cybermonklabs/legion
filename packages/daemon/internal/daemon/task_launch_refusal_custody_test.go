@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -219,7 +221,8 @@ func TestScratchDispatchEndsALaunchThatItConfirmedWithNoSessionAndNoRevision(t *
 
 func TestTheEndOfAKeyedProcessReachesDispatchOnlyForALaunchThatDispatchMayStore(t *testing.T) {
 	t.Parallel()
-	for name, confirm := range map[string]string{"confirmation refused": "refused", "confirmation after the first send": "later", "confirmation throttled": "throttled"} {
+	for name, confirm := range map[string]string{"confirmation refused at a moved readiness": "refused", "confirmation refused for a replaced launch": "replaced",
+		"confirmation after the first send": "later", "confirmation throttled": "throttled"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r, _, last := newRetiredScratchLaunch(t)
@@ -246,7 +249,6 @@ func TestTheEndOfAKeyedProcessReachesDispatchOnlyForALaunchThatDispatchMayStore(
 			if err != nil || held.ProcessLocator == nil {
 				t.Fatalf("read the launch that holds its keyed process: %+v, %v", held, err)
 			}
-			refused := confirm == "refused"
 			switch confirm {
 			case "refused":
 				moved, sent := binding, slot
@@ -257,6 +259,15 @@ func TestTheEndOfAKeyedProcessReachesDispatchOnlyForALaunchThatDispatchMayStore(
 					t.Fatal("Dispatch confirmed the launch at a readiness the slot does not hold")
 				}
 				if err := r.w.launchRefused(r.ctx, r.client, r.issue, before.Revision, sent, held, err); err != nil {
+					t.Fatal(err)
+				}
+			case "replaced":
+				client := replacedLaunch{TaskWorkflowClient: r.client, number: held.Launch + 1}
+				_, err := r.w.confirmHeldTaskLaunch(r.ctx, client, held, binding)
+				if err == nil {
+					t.Fatal("the confirmation of a replaced launch passed")
+				}
+				if err := r.w.launchRefused(r.ctx, client, r.issue, before.Revision, slot, held, err); err != nil {
 					t.Fatal(err)
 				}
 			case "throttled":
@@ -275,10 +286,21 @@ func TestTheEndOfAKeyedProcessReachesDispatchOnlyForALaunchThatDispatchMayStore(
 				string(record.OutboxKindTaskLaunchExecution), held.BindingID).Scan(&row.ID, &row.Payload); err != nil {
 				t.Fatalf("read the queued end of the keyed process: %v", err)
 			}
-			sent := r.w.outbox.run(r.ctx, row)
-			if refused {
+			runner := &outbox{pool: st.Pool(), records: r.w.records, trees: st, supervisor: r.w.outbox.supervisor, dispatch: r.client,
+				project: r.w.projectID, dispatchProject: r.w.dispatchProject, now: time.Now, log: r.w.log}
+			ctx := pg.Worker(r.ctx, pg.ClassOutbox)
+			sent := runner.run(ctx, row)
+			if confirm == "refused" || confirm == "replaced" {
 				if sent != nil {
-					t.Fatalf("the end of a launch whose confirmation Dispatch refused = %v, want it settled unsent", sent)
+					t.Fatalf("the end of a launch whose confirmation Dispatch refused for good = %v, want it settled unsent", sent)
+				}
+				if _, err := r.w.confirmHeldTaskLaunch(r.ctx, r.client, held, binding); !errors.Is(err, store.ErrTaskCustodyChanged) {
+					t.Fatalf("a later confirmation of the ended launch whose end was settled unsent = %v, want none sent", err)
+				}
+				snapshot, _ := r.read()
+				attempt, _ = taskAttemptOf(snapshot, held.Attempt)
+				if slices.ContainsFunc(attempt.Launches, func(l dispatch.WorkflowLaunch) bool { return l.Number == held.Launch }) {
+					t.Fatalf("Dispatch holds launch %d, whose end the outbox settled unsent: %+v", held.Launch, attempt.Launches)
 				}
 				return
 			}
@@ -288,7 +310,7 @@ func TestTheEndOfAKeyedProcessReachesDispatchOnlyForALaunchThatDispatchMayStore(
 			if _, err := r.w.confirmHeldTaskLaunch(r.ctx, r.client, held, binding); err != nil {
 				t.Fatal(err)
 			}
-			if err := r.w.outbox.run(r.ctx, row); err != nil {
+			if err := runner.run(ctx, row); err != nil {
 				t.Fatalf("the end after Dispatch confirmed the launch = %v, want it delivered", err)
 			}
 			snapshot, _ := r.read()
@@ -305,6 +327,25 @@ type throttledConfirm struct{ dispatch.TaskWorkflowClient }
 
 func (throttledConfirm) ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error) {
 	return report.Confirmation{}, &dispatch.Error{Status: http.StatusTooManyRequests, Code: "RATE_LIMITED"}
+}
+
+type replacedLaunch struct {
+	dispatch.TaskWorkflowClient
+	number uint64
+}
+
+func (replacedLaunch) ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error) {
+	return report.Confirmation{}, &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT"}
+}
+
+func (c replacedLaunch) WorkflowSnapshot(ctx context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	snapshot, err := c.TaskWorkflowClient.WorkflowSnapshot(ctx, issue)
+	for i, attempt := range snapshot.Attempts {
+		if len(attempt.Launches) != 0 {
+			snapshot.Attempts[i].Launches = append(slices.Clone(attempt.Launches), dispatch.WorkflowLaunch{Number: c.number})
+		}
+	}
+	return snapshot, err
 }
 
 func TestARefusedOutsideLaunchIsNotAskedAgainOnceItsTeamLostItsPlan(t *testing.T) {

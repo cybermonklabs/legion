@@ -1335,25 +1335,42 @@ func recordTaskExecutionModel(ctx context.Context, tx pgx.Tx, worker claim.Token
 }
 
 // SendTaskLaunchConfirmation clears the launch's record of a refused confirmation before the daemon asks
-// Dispatch to confirm the launch again.
+// Dispatch to confirm the launch again. It answers ErrTaskCustodyChanged for a launch that ended here with
+// the record: Dispatch holds no such launch, and the outbox may have settled its end unsent.
 func (s *Store) SendTaskLaunchConfirmation(ctx context.Context, saved SavedTaskLaunch) error {
-	_, err := s.pool.Exec(ctx, `update task_agent_launches set confirm_refused = false
-		where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid and confirm_refused`,
-		saved.Issue, saved.Attempt, saved.Launch, saved.BindingID)
-	return err
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var ended, refused bool
+		err := tx.QueryRow(ctx, `select ended_at is not null, confirm_refused from task_agent_launches
+			where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid for update`,
+			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID).Scan(&ended, &refused)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows) || err == nil && !refused:
+			return nil
+		case err != nil:
+			return err
+		case ended:
+			return ErrTaskCustodyChanged
+		}
+		_, err = tx.Exec(ctx, `update task_agent_launches set confirm_refused = false
+			where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid`,
+			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID)
+		return err
+	})
 }
 
-// RecordTaskLaunchConfirmRefused records Dispatch's refusal of the launch's confirmation. Dispatch stored no
-// launch for it.
+// RecordTaskLaunchConfirmRefused records a refusal of the launch's confirmation that Dispatch cannot take
+// back: the launch's readiness moved, or the attempt holds a later launch. Dispatch stored no launch for it.
 func (s *Store) RecordTaskLaunchConfirmRefused(ctx context.Context, saved SavedTaskLaunch) error {
-	_, err := s.pool.Exec(ctx, `update task_agent_launches set confirm_refused = true
-		where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid`,
-		saved.Issue, saved.Attempt, saved.Launch, saved.BindingID)
-	return err
+	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update task_agent_launches set confirm_refused = true
+			where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid`,
+			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID)
+		return err
+	})
 }
 
-// TaskLaunchEndedUnconfirmed reports whether the launch ended here after Dispatch refused its last
-// confirmation. The daemon confirms no launch that ended here, so Dispatch never stores it.
+// TaskLaunchEndedUnconfirmed reports whether the launch ended here with a recorded refusal of its
+// confirmation. SendTaskLaunchConfirmation sends no confirmation of such a launch, so Dispatch never stores it.
 func (s *Store) TaskLaunchEndedUnconfirmed(ctx context.Context, issue, attempt string, launch uint64, binding string) (bool, error) {
 	var refused bool
 	err := s.pool.QueryRow(ctx, `select exists (select 1 from task_agent_launches

@@ -351,20 +351,21 @@ func taskStartOf(snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskS
 	return supervise.EndsWithIssue
 }
 
-func (w *workflowRuntime) taskLaunchOwed(ctx context.Context, client dispatch.TaskWorkflowClient, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch) (owed, moved bool, err error) {
+func (w *workflowRuntime) taskLaunchOwed(ctx context.Context, client dispatch.TaskWorkflowClient, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch) (owed, moved, replaced bool, err error) {
 	snapshot, err := client.WorkflowSnapshot(ctx, launch.Issue)
 	if err != nil {
-		return false, false, err
+		return false, false, false, err
 	}
 	attempt, stands, moved := taskLaunchStands(snapshot, sent, launch)
+	replaced = slices.ContainsFunc(attempt.Launches, func(l dispatch.WorkflowLaunch) bool { return l.Number > launch.Launch })
 	switch {
 	case !stands || attempt.TeamIssue == "":
-		return stands, moved, nil
+		return stands, moved, replaced, nil
 	case attempt.TeamIssue == snapshot.Issue:
-		return ownPlanStands(snapshot, w.dispatchProject, launch.TeamRun), moved, nil
+		return ownPlanStands(snapshot, w.dispatchProject, launch.TeamRun), moved, replaced, nil
 	}
 	team, err := client.WorkflowSnapshot(ctx, attempt.TeamIssue)
-	return err == nil && holdsOwnPlan(team, w.dispatchProject, launch.TeamRun), moved, err
+	return err == nil && holdsOwnPlan(team, w.dispatchProject, launch.TeamRun), moved, replaced, err
 }
 
 func (w *workflowRuntime) launchRefused(ctx context.Context, client dispatch.TaskWorkflowClient, issue string, revision int64, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch, err error) error {
@@ -383,9 +384,9 @@ func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispat
 	if ending {
 		waiting.Launch, cause = max(launch.Launch, refused.Launch+1), "Dispatch has not ended it"
 	}
-	owed, moved, err := w.taskLaunchOwed(ctx, client, sent, waiting)
+	owed, moved, replaced, err := w.taskLaunchOwed(ctx, client, sent, waiting)
 	dispatchRefused := errors.As(refusal, new(*dispatch.Error))
-	if moved && dispatchRefused && !ending {
+	if (moved || replaced) && dispatchRefused && !ending {
 		return w.bootStore.RecordTaskLaunchConfirmRefused(ctx, launch)
 	}
 	if dispatch.Missing(err) || moved && dispatchRefused || err == nil && !owed {

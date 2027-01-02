@@ -539,7 +539,7 @@ func (s *taskStart) startForMessage(ctx context.Context) error {
 }
 
 func (s *taskStart) refusePlacement(ctx context.Context) error {
-	if owed, moved, err := s.w.taskLaunchOwed(ctx, s.client, s.slot, s.launch); dispatch.Missing(err) || moved || err == nil && !owed {
+	if owed, moved, _, err := s.w.taskLaunchOwed(ctx, s.client, s.slot, s.launch); dispatch.Missing(err) || moved || err == nil && !owed {
 		return nil
 	} else if err != nil {
 		return err
