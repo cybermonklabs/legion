@@ -3,56 +3,23 @@
 package store
 
 import (
-	"slices"
+	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 )
 
-func TestRetainedRepositoryMappingMetadataKeepsItsStoredProject(t *testing.T) {
+func TestARowOfARepositoryHasNoMetadataWhileNoRelationRecordsItsProject(t *testing.T) {
 	t.Parallel()
-	database := openTestStore(t)
-	for _, project := range []string{"ALPHA", "BETA"} {
-		plant(t, database, "projects", map[string]any{"key": project})
-		plant(t, database, "repo_projects", map[string]any{"repo": "example/" + project, "project": project})
+	refused := 0
+	for name, entry := range RowSecurityClasses {
+		if !entry.OfRepository || entry.sourceRuled() {
+			continue
+		}
+		refused++
+		if _, err := RowSecurityMetadataFor(RowSecurityClasses, name); err == nil || !strings.Contains(err.Error(), "no relation records that project") {
+			t.Errorf("RowSecurityMetadataFor(%s) answers %v, want a refusal that says no relation records the project of its repository", name, err)
+		}
 	}
-	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, "repo_projects")
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows, err := database.Pool.Query(t.Context(), `select t.project, k.key_project, (`+metadata.Placement.RowProject+`), (`+metadata.Complete+`)
-		from public.repo_projects t cross join lateral (`+metadata.ExpectedKeys+`) k order by t.project`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	type heldMapping struct {
-		Project   string
-		Expected  string
-		Placement string
-		Complete  bool
-	}
-	held, err := pgx.CollectRows(rows, pgx.RowToStructByPos[heldMapping])
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []heldMapping{{"ALPHA", "ALPHA", "ALPHA", true}, {"BETA", "BETA", "BETA", true}}
-	if !slices.Equal(held, want) {
-		t.Fatalf("retained mapping protection = %+v, want %+v", held, want)
-	}
-	predicate, err := RowSecurityPredicate(RowSecurityClasses, "repo_projects", "t", RowSecurityViewer{
-		Projects: "$1::text[]", Open: "false", Parties: "'{}'::text[]",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var projects []string
-	if err := database.Pool.QueryRow(t.Context(), `select array(select t.project from public.repo_projects t where `+predicate+` order by t.project)`, []string{"ALPHA"}).Scan(&projects); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(projects, []string{"ALPHA"}) {
-		t.Fatalf("stored-project predicate admits %v, want ALPHA without BETA", projects)
-	}
-	if _, err := RowSecurityMetadataFor(RowSecurityClasses, "pull_request_heads"); err == nil {
-		t.Fatal("retained mapping metadata authorized unresolved repository-derived ownership")
+	if refused == 0 {
+		t.Fatal("no entry of RowSecurityClasses belongs to its repository's project")
 	}
 }
