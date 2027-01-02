@@ -96,7 +96,7 @@ export function PostReplyBox<Root>({
   if (reply === null) return children(root);
   return (
     <div className="contents" ref={setBox}>
-      {children(reply.post ?? root)}
+      {children(root)}
     </div>
   );
 }
