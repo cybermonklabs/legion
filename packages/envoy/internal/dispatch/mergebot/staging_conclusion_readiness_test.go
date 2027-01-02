@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -573,5 +574,57 @@ func TestStagingRedRunVerdictGoesAheadOfTheReadinessWait(t *testing.T) {
 				t.Fatalf("the red run is %q with departures %v at its end, want %q with %v; at 30 minutes it ends %q: %+v; logs %s", st.Verdict, left, row.want, row.left, later, st, r.logs.String())
 			}
 		})
+	}
+}
+
+type failedTargetReads struct {
+	mergebot.StagingReads
+	reads atomic.Int32
+}
+
+func (f *failedTargetReads) FailedTargets(ctx context.Context, repo string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
+	f.reads.Add(1)
+	return f.StagingReads.FailedTargets(ctx, repo, run)
+}
+
+// A red run whose failures let its group land waits for its members' readiness, and a wait for a
+// conflict answer has no bound. The bot reads the run's failed targets from GitHub once, when it
+// works out the cause; each later step of the wait takes the recorded cause. The control: when
+// the answer comes, the run lands with no further read.
+func TestStagingRedRunThatLandsReadsItsFailuresOnceWhileItWaits(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+	r.step(t)
+	admissions, heads := slices.Clone(r.readiness.Evaluation.Admissions), r.readiness.Evaluation.Heads
+	for i := range r.readiness.Evaluation.Admissions {
+		if a := &r.readiness.Evaluation.Admissions[i]; a.Number == 1 {
+			a.Kind = mergewindow.NotJudged
+		}
+	}
+	r.readiness.Evaluation.Heads = []mergewindow.HeadVerdict{{Head: "head-1", PullRequests: []mergewindow.PullRequestVerdict{
+		{Number: 1, Kind: mergewindow.NotJudged, ConflictReadPending: true}}}}
+	r.evaluate(t, r.b)
+	r.g.jobs[100] = redStagingJobs()
+	r.g.failures[100] = landsRedFailures(t)
+	reads := &failedTargetReads{StagingReads: r.g}
+	r.b.StagingGitHub = reads
+	for range 3 {
+		mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	}
+	if st := r.first(t); st.Verdict != "" || len(st.Pushes) != 1 || st.Pushes[0].CompletedAt.IsZero() {
+		t.Fatalf("a pending conflict answer did not hold the red run that lands: %+v; logs %s", st, r.logs.String())
+	}
+	if n := reads.reads.Load(); n != 1 {
+		t.Fatalf("3 steps of the wait read the run's failed targets %d times, want once", n)
+	}
+	r.readiness.Evaluation.Admissions, r.readiness.Evaluation.Heads = admissions, heads
+	r.evaluate(t, r.b)
+	mergebot.StagingStepForTest(t.Context(), r.b, stagingRepo)
+	if st := r.first(t); st.Verdict != mergebot.StagingLands {
+		t.Fatalf("control: after the answer the red run is %q, want %q: %+v; logs %s", st.Verdict, mergebot.StagingLands, st, r.logs.String())
+	}
+	if n := reads.reads.Load(); n != 1 {
+		t.Fatalf("control: the run's end read its failed targets again: %d reads, want 1", n)
 	}
 }
