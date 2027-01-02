@@ -67,7 +67,7 @@ type Slot struct {
 func Decide(issue Issue) []Action {
 	active := issue.Runnable && issue.Admitted
 	var actions []Action
-	if active && (issue.PlanLeftByOther || issue.PlanTakeSaved) {
+	if active && (issue.PlanLeftByOther || issue.PlanTakeSaved && !issue.PlanHeldByOther) {
 		actions = append(actions, Action{Kind: TakePlan})
 	}
 	if active && !issue.Selected && !issue.DefaultBlocked && !issue.PlanLeftByOther {
