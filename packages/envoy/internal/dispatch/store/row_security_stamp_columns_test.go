@@ -687,6 +687,9 @@ func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 			named := func(problem string) bool {
 				return strings.HasPrefix(problem, removed.table+"."+removed.column+" ")
 			}
+			if removed.holds == "writer" {
+				changeRow(t, database, `alter table public.messages disable trigger zz_row_security_stamp`)
+			}
 			wrong, unmoved, _, _ := stampProblems(t, database, removed.table, false, everyPlace, true)
 			if len(wrong) != 0 || slices.ContainsFunc(unmoved, named) {
 				t.Fatalf("the whole list already leaves other keys, or keys that %s does not move: %v %v", removed.column, wrong, unmoved)
