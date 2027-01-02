@@ -158,3 +158,48 @@ func TestAgentTokensAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 		})
 	})
 }
+
+// TestTheApprovalModeAnswersTheSameInEachStateOfRowSecurity reads the approval mode that each of two people saved, beside a
+// request pool. In each state of row security each of them gets their own mode in the role of requests, also the one whom
+// two of the states make a restricted member, and a caller who is not signed in gets 401. With every row of people hidden
+// from that role, the full member's mode reads as ask, the mode of a person who saved none.
+func TestTheApprovalModeAnswersTheSameInEachStateOfRowSecurity(t *testing.T) {
+	t.Parallel()
+	const full, limited, path = "alice", "carol@example.com", "/api/v2/me/approval-mode"
+	type approvalMode struct {
+		Mode string `json:"mode"`
+	}
+	var roles atomic.Pointer[storetest.RequestRoles]
+	roles.Store(&storetest.RequestRoles{})
+	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, apptest.RegisterModules),
+	})
+	saved := map[string]string{full: "auto_review", limited: "ask"}
+	for person, mode := range saved {
+		testserver.SeedMember(t, database, deps, person, "full", "")
+		apitest.RequireTaken(t, person+" saves "+mode, apitest.DispatchRequest(t, handler, http.MethodPut, path, approvalMode{Mode: mode}, person), http.StatusOK)
+	}
+	read := func(person string) string {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, person)
+		apitest.RequireTaken(t, person+" reads the approval mode", answer, http.StatusOK)
+		return apitest.DecodeBody[approvalMode](t, answer).Mode
+	}
+	limit := func() { testserver.SeedMember(t, database, deps, limited, "restricted", "") }
+	testserver.InEachRowSecurityState(t, database, &roles, limit, func(state testserver.RowSecurityState) {
+		state.RequireRole(t, path, func() {
+			for person, want := range saved {
+				if got := read(person); got != want {
+					t.Errorf("while %s, %s reads the approval mode %q, want %q", state.Name, person, got, want)
+				}
+			}
+		})
+		if answer := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, ""); answer.Code != http.StatusUnauthorized {
+			t.Errorf("while %s, a caller who is not signed in reads the approval mode: %d %s, want 401", state.Name, answer.Code, answer.Body)
+		}
+	})
+	storetest.HideFromRequests(t, database, "people", "true")
+	if got := read(full); got != "ask" {
+		t.Errorf("%s reads the approval mode %q with every row of people hidden from the role of requests, want ask", full, got)
+	}
+}

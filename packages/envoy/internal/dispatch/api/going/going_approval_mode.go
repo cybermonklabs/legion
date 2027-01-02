@@ -22,7 +22,7 @@ func (s *Server) getGoingApprovalMode(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	mode, err := goingrun.SavedMode(r.Context(), s.Deps.Store.Pool, model.CanonicalLogin(person.ID))
+	mode, err := goingrun.SavedMode(r.Context(), s.StoreOf(r.Context()).Pool, model.CanonicalLogin(person.ID))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
