@@ -151,6 +151,7 @@ A shadow gives every row its table held at the cut, so a statement that keeps fe
 The pick can hold a row too many, which the statement's own test of the row at the cut leaves out, and never one too few.
 `GET /api/v1/asks/open` picks, of the asks of its project or its session that the caller may see, those that are open now or that closed after the cut by their row's own time (`asof.OpenAskCandidates`).
 With `since` it also asks if any ask of that project or session, closed or not, opened from then to the cut, and builds such asks one by one until one existed at the cut (`asof.AskCandidatesSince`).
+The Inbox, `GET /api/v1/inbox` and `GET /api/v2/me/inbox`, picks the same way from the asks of every project (`asof.OpenThen`).
 A row's time can be a server's clock, and an event's is the database's, so the pick keeps an ask whose row closed up to an hour before the cut.
 The pick of the documents allows the same hour for another reason.
 A document's first version carries the start of its transaction and its row the time of the insert, so the row is later by the time that the transaction had run.
