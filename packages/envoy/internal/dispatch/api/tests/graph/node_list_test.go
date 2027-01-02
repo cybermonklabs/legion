@@ -117,3 +117,45 @@ func TestANodeListIsAskedForInExactlyOneWay(t *testing.T) {
 		}
 	}
 }
+
+func TestANodeListTitlesANamedNodeByItsWholeName(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	titleOf := func(address string) string {
+		t.Helper()
+		answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/nodes?"+url.Values{"ref": {address}}.Encode(), nil, "alice")
+		apitest.WantStatus(t, "read "+address, answer, http.StatusOK)
+		list := apitest.DecodeBody[struct {
+			Items []ops.Node `json:"items"`
+		}](t, answer)
+		if len(list.Items) != 1 || list.Items[0].State != graphstore.StateLive {
+			t.Fatalf("the list answers %s for %s, want the one live node", answer.Body.String(), address)
+		}
+		return list.Items[0].Title
+	}
+	for _, named := range []struct{ project, name, title string }{
+		{"TWO", "Find the nodes\nof the whole graph", "Find the nodes\nof the whole graph"},
+		{"CUT", "Find the nodes\n" + strings.Repeat("x", 300), "Find the nodes\n" + strings.Repeat("x", 224) + "…"},
+	} {
+		issue := apitest.CreateInteractionIssue(t, handler, named.project, named.name, "A paragraph.\n")
+		apitest.SeedExec(t, database, "a document's name of two lines", `update artifacts set name = $2 where id = $1::uuid`, issue.PrimaryArtifactID, named.name)
+		apitest.SeedExec(t, database, "a component's title of two lines", `
+			with source as (
+				insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
+				values ($1, 'example/core', 'main', 1, '{"kind":"user","id":"alice"}') returning id
+			), snapshot as (
+				insert into architecture_snapshots (project_key, commit, files) values ($1, 'abc123', '{}'::jsonb) returning id
+			)
+			insert into components (project_key, id, title, prose, snapshot_id, source_id)
+			select $1, 'web', $2, '', snapshot.id, source.id from source, snapshot`, named.project, named.name)
+		for _, address := range []string{"dispatch://" + issue.Key, "dispatch://" + issue.Key + "/spec", "dispatch://" + named.project + "/component/web"} {
+			if title := titleOf(address); title != named.title {
+				t.Errorf("the list titles %s %q, want %q", address, title, named.title)
+			}
+		}
+		comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": named.name}, "alice")
+		if title := titleOf("dispatch://" + issue.Key + "/comment/" + comment.ID); title != "Find the nodes" {
+			t.Errorf("the list titles a comment of two lines %q, want its first line", title)
+		}
+	}
+}

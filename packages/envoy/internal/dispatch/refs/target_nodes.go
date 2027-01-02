@@ -82,15 +82,16 @@ func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targe
 // Piece is that Name starts inside the target's text rather than at its start, so a U+FEFF it
 // starts with is its first character and no byte order mark.
 //
-// Line is the first line of that text (Title), and LinePiece is for it what Piece is for Name.
+// Title is the first line of that text (Title), and TitlePiece is for it what Piece is for Name. A node
+// that has a name in place of a text, such as an issue, is titled by all of it, within the same bound.
 //
 // Node is the target's whole graph node, as Nodes answers it, and the zero value on a Gone entry.
 type TargetName struct {
 	Node         model.GraphNode
 	Name         string
 	Piece        bool
-	Line         string
-	LinePiece    bool
+	Title        string
+	TitlePiece   bool
 	Gone         bool
 	EditedAt     *time.Time
 	DeletedAt    *time.Time
@@ -154,8 +155,7 @@ func targetNames(ctx context.Context, q store.Queryer, who model.Actor, scopes n
 			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status, Piece: node.piece,
 			Node: node.GraphNode,
 		}
-		name.Line, name.LinePiece = Title(node.text, origins)
-		name.LinePiece = name.LinePiece || node.piece
+		name.Title, name.TitlePiece = node.title(origins)
 		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]
 		}

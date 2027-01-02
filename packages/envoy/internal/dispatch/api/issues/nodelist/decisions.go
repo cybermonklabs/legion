@@ -23,7 +23,7 @@ func (read reading) decisions(ctx context.Context) (ops.NodeList, error) {
 	rows := make([]row, len(decisions.Nodes))
 	for index, decision := range decisions.Nodes {
 		name := refs.TargetName{Node: decision.Node}
-		name.Line, name.LinePiece = decisions.Title(decision.Target, read.Deps.Origins)
+		name.Title, name.TitlePiece = decisions.Title(decision.Target, read.Deps.Origins)
 		rows[index] = row{target: decision.Target, name: name, holder: decision.Document}
 	}
 	items, err := read.items(ctx, rows)
