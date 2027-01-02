@@ -16,8 +16,8 @@ const MaxSessionIDBytes = 1024
 // shares a lock with a room.
 const SessionLockNamespace int32 = 0x53455353
 
-// ErrSessionClosed refuses a use of a session that its credential only names, where somebody else has used the session and the
-// credential's person or the session's is a limited member (dispatch_session_closed_to).
+// ErrSessionClosed refuses a use of a session that its credential only names (dispatch_session_closed_to): the session's newest
+// sign-in is another person's, or somebody else has used the session and one of the two is a limited member.
 var ErrSessionClosed = errors.New("somebody else has used the session")
 
 const firstUseLock = `select pg_advisory_xact_lock($1, hashtext($2::text))`
@@ -80,9 +80,10 @@ type SessionUse struct {
 // exist yet, its only project is not held until the person becomes a limited member. So does a
 // limited member's personal token that cannot place a session from before its row.
 //
-// A credential that Dispatch issued only names the session. Where dispatch_session_closed_to closes the session to its
-// person, the use is refused with ErrSessionClosed, and the caller rolls back what the transaction holds of it. That is
-// asked after the session's row or its first-use lock is held, so of two uses at one time the second one sees the first.
+// A credential that Dispatch issued only names the session. Where another person's sign-in or use closes the session to its
+// person (dispatch_session_closed_to), the use is refused with ErrSessionClosed, and the caller rolls back what the
+// transaction holds of it. That is asked after the session's row or its first-use lock is held, so of two uses at one time
+// the second one sees the first.
 //
 // Every write that names a session with no row waits for that session's first use, and a process that hangs ends
 // nothing itself. So Postgres ends the transaction of a use after at most 5 seconds and closes its connection, and

@@ -143,7 +143,7 @@ func TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject(t *testing.T
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
 	testserver.SeedSessionProjects(t, rig.Database, apitest.BrokerTestProject, "SOLO")
-	for email, kind := range map[string]string{"carol": "restricted", "dave": "full"} {
+	for email, kind := range map[string]string{"carol": "restricted", "dave": "full", "erin": "full"} {
 		apitest.SeedExec(t, rig.Database, "member "+email, `insert into people (email, member_kind) values ($1, $2) on conflict (email) do update set member_kind = excluded.member_kind`, email, kind)
 	}
 	issue := testserver.CreateProjectIssue(t, rig.Handler, apitest.BrokerTestProject, "An issue that sessions comment on", "")
@@ -158,27 +158,38 @@ func TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject(t *testing.T
 		}
 		return apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token
 	}
-	carol, dave := token("carol"), token("dave")
-	comment := func(session, token string) {
+	carol, dave, erin := token("carol"), token("dave"), token("erin")
+	answers := func(status int, session, token string) {
 		t.Helper()
 		response := apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			map[string]any{"body": "A note.", "actor": model.Actor{Kind: "session", ID: session}}, token)
-		if response.Code != http.StatusCreated {
-			t.Fatalf("comment as %s: status=%d body=%s", session, response.Code, response.Body.String())
+		if response.Code != status {
+			t.Fatalf("comment as %s: status=%d body=%s, want %d", session, response.Code, response.Body.String(), status)
 		}
+	}
+	comment := func(session, token string) {
+		t.Helper()
+		answers(http.StatusCreated, session, token)
+	}
+	refused := func(session, token string) {
+		t.Helper()
+		answers(http.StatusForbidden, session, token)
 	}
 
 	comment("ses_of_carol", carol)
 	testserver.WantSessionUse(t, rig.Database, "ses_of_carol", apitest.BrokerTestProject, "personal", "carol", apitest.BrokerTestProject)
 	comment("ses_of_carol", carol)
 	testserver.WantSessionUse(t, rig.Database, "ses_of_carol", apitest.BrokerTestProject, "personal", "carol", apitest.BrokerTestProject)
-	comment("ses_of_carol", dave)
-	testserver.WantSessionUse(t, rig.Database, "ses_of_carol", apitest.BrokerTestProject, "personal", "", apitest.BrokerTestProject)
+	refused("ses_of_carol", dave)
+	testserver.WantSessionUse(t, rig.Database, "ses_of_carol", apitest.BrokerTestProject, "personal", "carol", apitest.BrokerTestProject)
 
 	comment("ses_of_dave", dave)
 	testserver.WantSessionUse(t, rig.Database, "ses_of_dave", "", "", "dave", apitest.BrokerTestProject)
-	comment("ses_of_dave", carol)
-	testserver.WantSessionUse(t, rig.Database, "ses_of_dave", "", "", "", apitest.BrokerTestProject)
+	refused("ses_of_dave", carol)
+	testserver.WantSessionUse(t, rig.Database, "ses_of_dave", "", "", "dave", apitest.BrokerTestProject)
+	comment("ses_of_two", dave)
+	comment("ses_of_two", erin)
+	testserver.WantSessionUse(t, rig.Database, "ses_of_two", "", "", "", apitest.BrokerTestProject)
 
 	caller := testserver.NewBrokerCaller(t)
 	limited := apitest.PersonScopedTokenAnswer(caller.Jkt)
@@ -200,8 +211,8 @@ func TestALimitedMembersSingleProjectTokenGivesItsSessionItsProject(t *testing.T
 	testserver.WantSessionUse(t, rig.Database, "ses_broker_of_dave", "SOLO", "broker", "dave", "SOLO")
 	comment("ses_of_dave_before_limit", dave)
 	testserver.WantSessionUse(t, rig.Database, "ses_of_dave_before_limit", apitest.BrokerTestProject, "personal", "dave", apitest.BrokerTestProject)
-	comment("ses_of_dave", dave)
-	testserver.WantSessionUse(t, rig.Database, "ses_of_dave", "", "", "", apitest.BrokerTestProject)
+	refused("ses_of_two", dave)
+	testserver.WantSessionUse(t, rig.Database, "ses_of_two", "", "", "", apitest.BrokerTestProject)
 }
 
 func TestACredentialThatOnlyNamesASessionCountsAsAUser(t *testing.T) {
