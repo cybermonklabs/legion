@@ -6,6 +6,7 @@ import { INBOX_WAITING_ON_ANYONE, INBOX_WAITING_ON_ME } from "../../../web/src/a
 import type { Result } from "../../../web/src/api/paths";
 import { compareTimestamps, isTimestamp } from "../../../web/src/lib/timestamps";
 import {
+  type Ask,
   answers,
   type Endpoint,
   getEndpoint,
@@ -78,7 +79,16 @@ function laterOf(left: string | null, right: string | undefined): string | null 
 
 type ThreadRow = MyReplyRow & NonNullable<MeInboxEntry["thread"]>;
 
-function row(world: World, thread: AskThread, login: string): ThreadRow | undefined {
+function asksForTrees({ headers }: Ask): boolean {
+  return headers.get("Dispatch-Trees") === "1";
+}
+
+function row(
+  world: World,
+  thread: AskThread,
+  login: string,
+  trees: boolean
+): ThreadRow | undefined {
   const marked = readMarks.get(world)?.get(thread.id);
   if (thread.answer === null) return undefined;
   const answer = {
@@ -134,7 +144,7 @@ function row(world: World, thread: AskThread, login: string): ThreadRow | undefi
       author: actor(last.author),
       created_at: last.at,
       first_line: firstLine,
-      first_line_tree: tree(firstLine),
+      ...(trees ? { first_line_tree: tree(firstLine) } : {}),
       id: last.id,
       kind: last.kind,
       question_document: null,
@@ -142,7 +152,7 @@ function row(world: World, thread: AskThread, login: string): ThreadRow | undefi
     resolved_priority: null,
     root_author: actor(thread.author),
     subject: thread.question,
-    subject_tree: tree(thread.question),
+    ...(trees ? { subject_tree: tree(thread.question) } : {}),
     thread_id: thread.id,
     unread: unread > 0,
     unread_count: unread,
@@ -153,7 +163,8 @@ function row(world: World, thread: AskThread, login: string): ThreadRow | undefi
 function agentRow(
   world: World,
   conversation: AgentConversation,
-  login: string
+  login: string,
+  trees: boolean
 ): ThreadRow | undefined {
   const last = conversation.replies.at(-1);
   if (last === undefined) return undefined;
@@ -174,7 +185,7 @@ function agentRow(
       author: last.author,
       created_at: last.created_at,
       first_line: firstLine,
-      first_line_tree: tree(firstLine),
+      ...(trees ? { first_line_tree: tree(firstLine) } : {}),
       id: last.id,
       kind: "reply",
       question_document: null,
@@ -182,7 +193,7 @@ function agentRow(
     resolved_priority: null,
     session: { id, name },
     subject: conversation.message.body,
-    subject_tree: tree(conversation.message.body),
+    ...(trees ? { subject_tree: tree(conversation.message.body) } : {}),
     thread_id: conversation.message.id,
     unread: unread.length > 0,
     unread_count: unread.length,
@@ -196,19 +207,19 @@ interface InboxThread {
   readonly type: MeInboxEntry["type"];
 }
 
-function inboxThreads(world: World, issue?: string): InboxThread[] {
+function inboxThreads(world: World, trees: boolean, issue?: string): InboxThread[] {
   const login = canonicalLogin(world.signedInAs.login);
   const asks = world.threads
     .filter((thread) => issue === undefined || thread.issue.key === issue)
     .flatMap((thread): InboxThread[] => {
-      const found = row(world, thread, login);
+      const found = row(world, thread, login, trees);
       return found === undefined
         ? []
         : [{ labels: thread.issue.labels ?? [], row: found, type: "question" }];
     });
   const agents = (issue === undefined ? world.conversations : []).flatMap(
     (conversation): InboxThread[] => {
-      const found = agentRow(world, conversation, login);
+      const found = agentRow(world, conversation, login, trees);
       return found === undefined ? [] : [{ labels: [], row: found, type: "thread" }];
     }
   );
@@ -234,7 +245,7 @@ export const myReplies = getEndpoint(
       throw new UnmodelledQuery(`invalid reply limit: ${rawLimit}`);
     }
     const issue = singleQuery(ask, "issue");
-    const rows = inboxThreads(world, issue)
+    const rows = inboxThreads(world, asksForTrees(ask), issue)
       .map(({ row }) => row)
       .filter((row) => kinds.includes(row.kind === "agent" ? "agent" : "reply"))
       .filter((row) => state === "inbox" || row.unread);
@@ -259,7 +270,7 @@ export const myInbox: Endpoint = {
     if (waitingOn !== INBOX_WAITING_ON_ME && waitingOn !== INBOX_WAITING_ON_ANYONE) {
       throw new UnmodelledQuery(`waiting_on=${waitingOn} names one person, whom no world holds`);
     }
-    const threads = inboxThreads(world);
+    const threads = inboxThreads(world, asksForTrees(ask));
     const unread = threads.filter(({ row }) => row.unread);
     const byType: Record<string, number> = {};
     for (const { type } of unread) byType[type] = (byType[type] ?? 0) + 1;

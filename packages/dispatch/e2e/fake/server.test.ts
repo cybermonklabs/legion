@@ -3,6 +3,7 @@ import { DISPATCH_WEB_BUILD_HEADER } from "@legion/contracts/dispatch-api-limits
 
 import { getEndpoint } from "./endpoint";
 import { shellEndpoints } from "./endpoints/shell";
+import { tree } from "./endpoints/threads";
 import { openLive } from "./live-client";
 import { shellScenario } from "./scenarios/shell";
 import { devSignIn, type Fake, returnPage, startFake } from "./server";
@@ -661,12 +662,12 @@ test("the conversation with an agent is unread until the world holds its read ma
   if (held === undefined) throw new Error("the shell scenario holds no conversation");
   const [reply] = held.replies;
   if (reply === undefined) throw new Error("the shell scenario's conversation holds no reply");
-  const conversation = async (readThrough: string | null) => {
+  const conversation = async (readThrough: string | null, headers: HeadersInit = {}) => {
     const running = fake(scenario.endpoints, {
       ...scenario.world,
       conversations: [{ ...held, readThrough }],
     });
-    const body = (await (await fetch(`${running.url}/api/v2/me/inbox`)).json()) as {
+    const body = (await (await fetch(`${running.url}/api/v2/me/inbox`, { headers })).json()) as {
       counts: { by_type: Record<string, number>; threads_unread: number };
       items: { thread: Record<string, unknown> & { reply: Record<string, unknown> } }[];
     };
@@ -676,6 +677,7 @@ test("the conversation with an agent is unread until the world holds its read ma
 
   const unread = await conversation(null);
   const read = await conversation(reply.created_at);
+  const drawn = await conversation(null, { "Dispatch-Trees": "1" });
 
   expect(unread.thread).toMatchObject({
     unread: true,
@@ -694,13 +696,16 @@ test("the conversation with an agent is unread until the world holds its read ma
     "resolved_priority",
     "session",
     "subject",
-    "subject_tree",
     "thread_id",
     "unread",
     "unread_count",
     "unread_reply_ids",
   ]);
   expect(unread.thread?.reply.question_document).toBeNull();
+  const { subject_tree, reply: drawnReply, ...drawnRow } = drawn.thread ?? { reply: {} };
+  const { first_line_tree, ...drawnLine } = drawnReply;
+  expect({ ...drawnRow, reply: drawnLine }).toEqual(unread.thread ?? { reply: {} });
+  expect([subject_tree, first_line_tree]).toEqual([tree(held.message.body), tree(reply.body)]);
 });
 
 test("the shell scenario's Inbox gives each item its issue's labels and the conversation with an agent none, answers Everyone as it answers the reader's own, and leaves one person unanswered", async () => {
