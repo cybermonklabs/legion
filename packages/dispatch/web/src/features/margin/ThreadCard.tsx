@@ -708,6 +708,17 @@ export function ThreadCard({
               },
             }
   );
+  const decisionFailed = actionFailure?.kind === "accept" || actionFailure?.kind === "reject";
+  const failureLine =
+    actionFailure === undefined ? null : (
+      <div className="my-2 last:mb-0" ref={failureLeft}>
+        <QueryError
+          message={actionFailure.message}
+          onRetry={actionFailure.retryable ? onRetryAction : undefined}
+          retrying={pendingAction}
+        />
+      </div>
+    );
 
   return (
     <>
@@ -795,6 +806,7 @@ export function ThreadCard({
             ) : null}
           </header>
         )}
+        {decisionFailed ? failureLine : null}
         {expanded ? (
           <>
             {editing(root) ? (
@@ -870,6 +882,7 @@ export function ThreadCard({
                 ) : null}
               </div>
             )}
+            {decisionFailed ? null : failureLine}
             {terminalSuggestion ? (
               <p className={`mt-2 text-xs xl:any-pointer-coarse:mt-3 ${textMutedOnSurfaceMuted}`}>
                 {resolutionLabel}
@@ -1064,15 +1077,7 @@ export function ThreadCard({
         {keptReplyToDecided}
         {composerFirst ? null : replyComposer}
         {expanded ? null : <DeliveriesOf comment={root} deliveries={deliveries} />}
-        {actionFailure === undefined ? null : (
-          <div className="mt-2" ref={failureLeft}>
-            <QueryError
-              message={actionFailure.message}
-              onRetry={actionFailure.retryable ? onRetryAction : undefined}
-              retrying={pendingAction}
-            />
-          </div>
-        )}
+        {expanded || decisionFailed ? null : failureLine}
       </article>
     </>
   );
