@@ -37,6 +37,13 @@ type jsreadHub struct {
 
 func startJSReadHub(t *testing.T, services []config.NATSService) jsreadHub {
 	t.Helper()
+	return startJSReadHubWith(t, services, nil)
+}
+
+// startJSReadHubWith is startJSReadHub whose auth service enrolls wakeReaders in the wake-advisories
+// subscriber's grant (Settings.WakeReaders).
+func startJSReadHubWith(t *testing.T, services []config.NATSService, wakeReaders []string) jsreadHub {
+	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
 	server, url := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
@@ -53,6 +60,7 @@ func startJSReadHub(t *testing.T, services []config.NATSService) jsreadHub {
 	registry := metrics.New()
 	settings := serviceSettings(t, url, keys)
 	settings.Services = services
+	settings.WakeReaders = wakeReaders
 	startServiceWith(t, settings, Deps{ServiceToken: readUnsignedToken, Metrics: NewMetrics(registry)}, Decide)
 	return jsreadHub{server: server, url: url, js: js, registry: registry}
 }
