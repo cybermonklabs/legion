@@ -24,7 +24,7 @@ var FirstReadiness = routing.Declare(Operations, routing.Operation[FirstReadines
 	},
 	Policy: routing.Policy{
 		Caller: signedIn, Sight: routing.SightOpenOnly, Read: noHistory,
-		Internal: routing.InternalAddress{Programs: []routing.Program{routing.MergeBotCheck}},
+		Programs: []routing.Program{routing.MergeBotCheck},
 		Resource: "first-readiness",
 		Refusals: []apicode.Refusal{
 			keyUndeclared, valueInvalid, repositoryInvalid, unconfigured,
@@ -59,7 +59,7 @@ var State = routing.Declare(Operations, routing.Operation[StateInput, StateAnswe
 	},
 	Policy: routing.Policy{
 		Caller: signedIn, Sight: routing.SightOpenOnly, Read: noHistory,
-		Internal: routing.InternalAddress{Programs: []routing.Program{routing.MergeBotCheck}},
+		Programs: []routing.Program{routing.MergeBotCheck},
 		Resource: "state",
 		Refusals: []apicode.Refusal{
 			keyUndeclared, valueInvalid, repositoryInvalid, unconfigured,

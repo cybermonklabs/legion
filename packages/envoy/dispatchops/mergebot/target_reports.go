@@ -33,7 +33,7 @@ var TargetReports = routing.Declare(Operations, routing.Operation[TargetReportsI
 	},
 	Policy: recordList("target-reports", TargetReportPaging, routing.Policy{
 		Caller: signedIn, Sight: routing.SightOpenOnly, Read: noHistory,
-		Internal: routing.InternalAddress{Programs: []routing.Program{routing.MergeBotCheck}},
+		Programs: []routing.Program{routing.MergeBotCheck},
 		Refusals: []apicode.Refusal{valueInvalid, repositoryInvalid, {Condition: apicode.MergeBotCommitInvalid, Code: apicode.InvalidQuery}, unconfigured},
 	}),
 	Answers: routing.AnswerForm{Also: []routing.StatusBody{{Status: http.StatusNotFound}}},

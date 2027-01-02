@@ -40,7 +40,7 @@ var Journal = routing.Declare(Operations, routing.Operation[JournalInput, Journa
 	},
 	Policy: recordList("journal", JournalPaging, routing.Policy{
 		Caller: signedIn, Sight: routing.SightOpenOnly, Read: noHistory,
-		Internal: routing.InternalAddress{Programs: []routing.Program{routing.MergeBotCheck}},
+		Programs: []routing.Program{routing.MergeBotCheck},
 		Refusals: []apicode.Refusal{valueInvalid, repositoryInvalid, dayInvalid, unconfigured},
 	}),
 	Answers: routing.AnswerForm{Also: []routing.StatusBody{{Status: http.StatusNotFound}}},
