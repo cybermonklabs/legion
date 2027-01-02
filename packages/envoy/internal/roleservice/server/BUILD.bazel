@@ -16,6 +16,21 @@ LOST_CASES = {
 }
 
 # keep
+NATIVE_CASES = [
+    "TestALaterShiftWaitsForTheNativeServersThatTheLastOneHas",
+    "TestAShiftEndsWithTheLoginThatEndsFirst",
+    "TestAShiftStartsWithoutTheNativeServersBeforeTheLastLoginEnds",
+    "TestAStopWhileTheNativeServersComeBackLeavesNoConnection",
+    "TestNativeServersThatCannotBeTakenKeepNoConnection",
+    "TestTheFirstPassOfAShiftIsForTwoShiftsThatServeEveryRole",
+    "TestTheLastShiftAnswersOnTheNativeServersUntilTheNextOneDoes",
+    "TestTheNativeServersGetAPassWhenTheyAreBack",
+    "TestTheServiceIsNotReadyWhereTheNativeServersRefuseItsSubscription",
+    "TestTheServiceIsNotReadyWhileTheBuildOfTheNativeServersIsRefused",
+    "TestTheServiceStartsWithoutTheNativeServersUnlessTheyAreUnfit",
+]
+
+# keep
 SHIFT_CASES = [
     "TestAFirstPassEndsWithTheConnectionsThatServedBeside",
     "TestANextShiftWhoseStoresCloseAtOnceEndsNothing",
@@ -92,7 +107,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(PLAIN_CASES + SHIFT_CASES + [test for tests in LOST_CASES.values() for test in tests] + SIDES_CASES.values()),
+        anchored(PLAIN_CASES + NATIVE_CASES + SHIFT_CASES + [test for tests in LOST_CASES.values() for test in tests] + SIDES_CASES.values()),
     ],  # keep
     data = glob(["testdata/**"]),
     embed = [":server"],
@@ -159,6 +174,18 @@ go_tagged_test(
     name = "server_hubruletest_test",
     of = "server_test",
     tag = "hubruletest",
+)
+
+# keep
+go_test_part(
+    name = "server_native_cases_test",
+    size = "small",
+    timeout = "short",
+    of = "server_test",
+    args = [
+        "-test.run",
+        anchored(NATIVE_CASES),
+    ],
 )
 
 # keep
