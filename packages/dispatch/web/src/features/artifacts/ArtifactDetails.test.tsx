@@ -7,6 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { fileVersion } from "../../__tests__/document-rows";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { listOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
@@ -141,7 +142,7 @@ test("a file's preview reads its bytes at /api/v2 again after a refresh while it
     });
   };
   answerRequests(
-    http.get("/api/v1/artifacts/:id/versions/:number", answer),
+    http.get("/api/v2/artifacts/:id", answer),
     http.get("/api/v2/artifacts/:id/versions/:number", answer)
   );
   const getReferences = noReferences(file);
@@ -460,11 +461,7 @@ test("ArtifactDetails's document compare stops loading at a version kept from a 
     expect(screen.queryByTestId("change-view")).not.toBeInTheDocument();
 
     await act(async () => {
-      fileRead.resolve({
-        blob: new Blob(['{"markdown":""}'], { type: "application/json" }),
-        mime: "application/json",
-        version: 1,
-      });
+      fileRead.resolve(fileVersion(1));
     });
     expect(await screen.findByText("Could not load versions to compare.")).toBeInTheDocument();
     expect(screen.queryByText("Loading versions to compare…")).not.toBeInTheDocument();

@@ -894,7 +894,7 @@ test("Save of a default repository says so while it is out, and a refusal gives 
   const user = userEvent.setup();
   const server = projectServer(withDefault);
   const refusal =
-    "this request's credential names project CORE, and a project's default_repository belongs to the deployment rather than to a project";
+    "this request's credential does not hold the settings scope, which the member default_repository requires";
   const answer = Promise.withResolvers<never>();
   const patch = spyOn(api, "patchProject")
     .mockReturnValueOnce(answer.promise)
@@ -917,7 +917,7 @@ test("Save of a default repository says so while it is out, and a refusal gives 
     const ofOps = "Save the default repository of OPS";
     expectWords(screen.getByRole("button", { name: ofOps }), { name: ofOps, words: "Save" });
     await act(async () =>
-      answer.reject(new ApiError(403, { code: "PROJECT_SCOPE_DEPLOYMENT", error: refusal }))
+      answer.reject(new ApiError(403, { code: "OAUTH_SCOPE_REQUIRED", error: refusal }))
     );
     await waitFor(() => expect(cell.getByRole("alert")).toHaveTextContent(refusal));
     await waitFor(() => expect(coreBox.value).toBe("acme/widgets"));

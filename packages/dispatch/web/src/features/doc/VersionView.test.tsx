@@ -8,6 +8,7 @@ import { act, render, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import { MemoryRouter } from "react-router-dom";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
+import { fileVersion } from "../../__tests__/document-rows";
 import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { issueSummary } from "../../__tests__/issue-picks";
@@ -375,6 +376,47 @@ for (const cameBack of [false, true]) {
       realClock();
       view.unmount();
       leave?.();
+    }
+  });
+}
+
+for (const [name, stored, unread] of [
+  [
+    "a text's version is drawn from",
+    () => ({
+      markdown: "Read the past specification",
+      markdown_tree: treeOf("Read the past specification"),
+    }),
+    0,
+  ],
+  ["a file's version says that it cannot be drawn after", () => ({}), 1],
+] as const) {
+  test(`${name} one read, which asks for the version with its text`, async () => {
+    const asked: string[] = [];
+    const text = stored();
+    answerRequests(
+      http.get("/api/v2/artifacts/:id", ({ request }) => {
+        const { pathname, search } = new URL(request.url);
+        asked.push(`${pathname}${search}`);
+        return Response.json({ id: "artifact-1", ...text, selected_version: fileVersion(1) });
+      })
+    );
+    const { editors, queryClient, view } = renderVersionView({
+      highlight: undefined,
+      markdown: "The text before the read",
+    });
+    const key = ["artifact", "artifact-1", "version", 1];
+    try {
+      await waitFor(() => expect(editors).toHaveLength(1));
+      await act(() => queryClient.resetQueries({ exact: true, queryKey: key }));
+      expect(asked).toEqual(["/api/v2/artifacts/artifact-1?include=text&version=1"]);
+      await waitFor(() =>
+        expect(view.queryAllByText("Could not load this document version.")).toHaveLength(unread)
+      );
+      expect(view.queryAllByLabelText("Document version 1")).toHaveLength(1 - unread);
+      expect(queryClient.getQueryData<object>(key)).toEqual({ ...fileVersion(1), ...text });
+    } finally {
+      view.unmount();
     }
   });
 }
