@@ -19,7 +19,7 @@ func (row RouteRow) policy() routing.Policy {
 		Resumes: row.Resumes, AnswerHoldsSecret: row.AnswerHoldsSecret, Versions: row.Versions,
 		Undecoded: row.Undecoded, Resource: row.Resource, Kind: row.Kind, Key: row.Key,
 		TimeFields: row.TimeFields, Position: row.Position, CrossProject: row.CrossProject,
-		List: row.List, Orders: row.Orders, OwnPage: row.OwnPage, Refusals: row.Refusals, CLI: row.CLI, NoCommand: row.NoCommand,
+		List: row.List, Orders: row.Orders, OwnPage: row.OwnPage, Refusals: row.Refusals, CLI: row.CLI, NoCommand: row.NoCommand, GoingExempt: row.GoingExempt,
 		DataChecks: row.DataChecks, Freshness: row.Freshness, Deadline: row.Deadline,
 		StatusChangeForm: row.StatusChangeForm,
 		RefusesCut:       row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,

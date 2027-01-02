@@ -91,8 +91,9 @@ const (
 // limited credential may do there, how its body is bounded and keyed, its shape columns, its
 // refusals and its command bindings. A route file's declaration and a row state these as flat
 // fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
-// (WithDefaults). TestHook is a route that only a server with the test-hooks flag serves, at its
-// /api/v1 path and at a twin under /api/v2/_test.
+// (WithDefaults). GoingExempt says why no tool of the command bar is bound to a write; the going
+// test reads it, and no layer does. TestHook is a route that only a server with the test-hooks flag
+// serves, at its /api/v1 path and at a twin under /api/v2/_test.
 type Policy struct {
 	Caller                  Caller
 	Authorities             []AuthorityRule
@@ -152,6 +153,7 @@ type Policy struct {
 	Refusals                []apicode.Refusal
 	CLI                     []CLIBinding
 	NoCommand               string
+	GoingExempt             string
 	DataChecks              []DataCheck
 	Freshness               Freshness
 	Deadline                time.Duration
