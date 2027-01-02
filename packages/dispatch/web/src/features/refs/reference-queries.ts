@@ -258,6 +258,15 @@ export const referencesQuery = (reference: string | undefined) =>
     ...singleRead("/api/v1/references", {}, { to: reference }),
   });
 
+export const referencesOfKindQuery = (
+  reference: string | undefined,
+  kind: "blocked_by" | "part_of"
+) =>
+  queryOptions({
+    queryKey: ["references", "to", reference, kind] as const,
+    queryFn: () => api.getReferences(reference ?? "", { kind }),
+  });
+
 export const referenceNodeQuery = (reference: string | undefined) =>
   queryOptions({
     queryKey: ["references", "to", reference, "node"] as const,

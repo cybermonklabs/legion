@@ -118,7 +118,7 @@ test("a generated test tone can play @firefox @webkit", async ({ browser }, test
     name: "tone.wav",
   });
   await withAlice(browser, async (page) => {
-    const versionPath = `/api/v1/artifacts/${encodeURIComponent(answer.artifact.id)}/versions/1`;
+    const versionPath = `/api/v2/artifacts/${encodeURIComponent(answer.artifact.id)}/versions/1`;
     const versionRead = page.waitForResponse(
       (response) => new URL(response.url()).pathname === versionPath
     );
@@ -343,7 +343,7 @@ test("repeated successful rereads keep the same playing media @firefox @webkit",
     bytes: new Uint8Array(testTone(60)),
   });
   await withAlice(browser, async (page) => {
-    const path = `/api/v1/artifacts/${encodeURIComponent(file.artifact.id)}/versions/1`;
+    const path = `/api/v2/artifacts/${encodeURIComponent(file.artifact.id)}/versions/1`;
     let reads = 0;
     await page.route(`**${path}`, async (route) => {
       reads += 1;
@@ -393,7 +393,7 @@ test("a refused reread stops and releases cached media @firefox @webkit", async 
     bytes: new Uint8Array(testTone(20)),
   });
   await withAlice(browser, async (page) => {
-    const path = `/api/v1/artifacts/${encodeURIComponent(file.artifact.id)}/versions/1`;
+    const path = `/api/v2/artifacts/${encodeURIComponent(file.artifact.id)}/versions/1`;
     let refusalStatus: number | undefined;
     let reads = 0;
     await page.addInitScript(() => {
@@ -560,7 +560,7 @@ for (const number of [1, 2]) {
     });
     expect(updated.artifact.id).toBe(file.artifact.id);
     await withAlice(browser, async (page) => {
-      const path = `/api/v1/artifacts/${encodeURIComponent(file.artifact.id)}/versions/${number}`;
+      const path = `/api/v2/artifacts/${encodeURIComponent(file.artifact.id)}/versions/${number}`;
       await page.addInitScript(() => {
         const revoked: string[] = [];
         Reflect.set(window, "revokedMediaUrls", revoked);

@@ -17,6 +17,7 @@ import {
   pickVersion,
   typeAtEnd,
 } from "./editor";
+import { versionPath } from "./file-kinds";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -103,12 +104,13 @@ async function specIssue(title: string) {
   return createIssue({ project: "CORE", spec: "# Linked pictures\n\nIntro.", title });
 }
 
-async function uploadShot(key: string): Promise<void> {
-  await uploadIssueFile(key, {
+async function uploadShot(key: string): Promise<string> {
+  const { artifact } = await uploadIssueFile(key, {
     bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
     contentType: "image/png",
     name: "shot.png",
   });
+  return versionPath(artifact);
 }
 
 function writtenPicture(markdown: string, alt: string): string {
@@ -447,7 +449,7 @@ test("a linked Dispatch picture that pins no version is its short form inside th
   browser,
 }) => {
   const issue = await specIssue("A linked picture of the latest version");
-  await uploadShot(issue.key);
+  const shotPath = await uploadShot(issue.key);
   const latest = `dispatch://${issue.key}/artifact/shot-png`;
   await editArtifact(
     issue.primary_artifact_id,
@@ -485,10 +487,7 @@ test("a linked Dispatch picture that pins no version is its short form inside th
 
     const drawn = latestPicture.getByRole("img", { name: "latest shot" });
     await expectLoaded(drawn);
-    await expect(drawn).toHaveAttribute(
-      "src",
-      `/api/v1/issues/${issue.key}/artifacts/shot-png/versions/1`
-    );
+    await expect(drawn).toHaveAttribute("src", shotPath);
     await drawn.click();
     await expect(latestLink).toHaveClass(/ProseMirror-selectednode/);
     await expect(page.getByRole("dialog", { name: "latest shot" })).toHaveCount(0);

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { HandoffSummary } from "../../api/types";
+import type { HandoffSummary } from "@legion/contracts";
 import { handoffSearchHaystack, handoffTitle, placeHandoffs } from "./handoff-rows";
 
 function handoff(id: string, created_at: string): HandoffSummary {

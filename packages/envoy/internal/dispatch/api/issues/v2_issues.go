@@ -264,22 +264,6 @@ func (body PatchIssueV2Input) CheckedGatesOpen() (*core.GatesOpen, error) {
 	return &core.GatesOpen{Open: open}, nil
 }
 
-func (s *Server) patchIssueKeyedFor() func(*http.Request) (core.KeyedRoute, bool) {
-	statusChange := s.StatusChangeKeyedRoute()
-	admission := core.KeyedRoute{Replay: issueAdmissionReplay(s.Server)}
-	return func(r *http.Request) (core.KeyedRoute, bool) {
-		body := core.V2Body[PatchIssueV2Input](r)
-		switch {
-		case body.IsStatusChange():
-			return statusChange, true
-		case body.CheckAdmission:
-			return admission, true
-		default:
-			return core.KeyedRoute{}, false
-		}
-	}
-}
-
 func (body PatchIssueV2Input) StatusChangeInput() (issuekit.StatusChangeInput, error) {
 	fields := body.UpdateIssueInput
 	if body.DesignGates != nil || body.DesignGatesOpen != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
@@ -551,20 +535,38 @@ func (s *Server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 	issuekit.Of(s.Server).CreateIssueFrom(w, r, core.V2Body[issuekit.CreateIssueInput](r), nil)
 }
 
-func (s *Server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
-	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
-		return
-	}
-	body := core.V2Body[PatchIssueV2Input](r)
-	if body.IsStatusChange() {
-		input, err := body.StatusChangeInput()
-		if err != nil {
-			s.WriteStatusChangeRefusal(w, r, err, nil)
-			return
+func (s *Server) patchIssueV2(statusChange, fields core.RecoveryRoute) (http.HandlerFunc, func(*http.Request) (core.KeyedRoute, bool)) {
+	pick := func(r *http.Request) core.RecoveryRoute {
+		if core.V2Body[PatchIssueV2Input](r).IsStatusChange() {
+			return statusChange
 		}
-		s.changeIssueStatusFrom(w, r, input)
+		return fields
+	}
+	write := func(w http.ResponseWriter, r *http.Request) {
+		if s.RequireIssueV2(w, r, r.PathValue("key")) {
+			pick(r).Handler(w, r)
+		}
+	}
+	keyedFor := func(r *http.Request) (core.KeyedRoute, bool) {
+		if body := core.V2Body[PatchIssueV2Input](r); !body.IsStatusChange() && !body.CheckAdmission {
+			return core.KeyedRoute{}, false
+		}
+		return pick(r).Keyed, true
+	}
+	return write, keyedFor
+}
+
+func (s *Server) patchIssueStatusV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.StatusChangeRecovery]) {
+	input, err := core.V2Body[PatchIssueV2Input](r).StatusChangeInput()
+	if err != nil {
+		s.WriteStatusChangeRefusal(w, r, err, nil)
 		return
 	}
+	s.changeIssueStatusFrom(w, r, input, recovery)
+}
+
+func (s *Server) patchIssueFieldsV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.IssueAdmissionRecovery]) {
+	body := core.V2Body[PatchIssueV2Input](r)
 	gates, err := body.CheckedDesignGates(apiform.LoneCRWarner(r.Context()))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -575,7 +577,7 @@ func (s *Server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: body.UpdateIssueInput, Gates: gates, GatesOpen: open})
+	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: body.UpdateIssueInput, Gates: gates, GatesOpen: open, Admission: recovery})
 }
 
 func (s *Server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {
@@ -828,7 +830,7 @@ func (s *Server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	position, err := core.V2Query[issueSubscribersV2Query](r).Position()
+	position, err := core.V2Query[issueSubscribersV2Query](r).Position(apicode.InvalidQuery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1311,7 +1313,7 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 	}
 	accesslog.NoteAdvancesForm(r.Context(), len(advances), noAdvances || anyAdvances)
 	if !viewer.Open {
-		advances, noAdvances, anyAdvances = AdvancesFilterWithoutPriorities(advances, noAdvances, anyAdvances, filters.Own)
+		advances, noAdvances, anyAdvances = AdvancesFilterWithoutPriorities(advances, noAdvances, anyAdvances, filters.Own), false, false
 	}
 	routeStatus := filters.RouteStatus
 	takeable := filters.Claim == "takeable"
@@ -1471,5 +1473,3 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 var (
 	GraphMovedRefusal = apicode.Refusal{Condition: apicode.DependencyGraphMoved, Code: apicode.WriteConflict}
 )
-
-const ResultHeldSQL = `select exists (select 1 from check_results where id = $1)`

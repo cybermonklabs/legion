@@ -23,9 +23,9 @@ func TestARunOfRowsByOneWriterSharesOneEncodingOfIt(t *testing.T) {
 	claims := make([]Claim, len(writers))
 	for index, writer := range writers {
 		id := fmt.Sprintf("b-%d", index)
-		nodes[index] = Node{Kind: "block", ID: id, Supertag: "paragraph", Visibility: "project", State: "live", MadeAt: at, MadeBy: writer}
-		tuples[index] = Tuple{FromKind: "block", FromID: id, Kind: "part_of", ToKind: "artifact", ToID: "a-1", At: at, Who: writer, Asserted: true}
-		claims[index] = Claim{FromKind: "block", FromID: id, Kind: "held_by", ToKind: "person", ToID: "alice", At: at, Who: writer}
+		nodes[index] = Node{Type: NodeType{kind: "block", supertag: "paragraph"}, ID: id, Visibility: "project", State: "live", MadeAt: at, MadeBy: writer}
+		tuples[index] = Tuple{FromKind: "block", FromID: id, Kind: LinkPartOf, ToKind: "artifact", ToID: "a-1", At: at, Who: writer, Asserted: true}
+		claims[index] = Claim{FromKind: "block", FromID: id, Kind: LinkHeldBy, ToKind: "person", ToID: "alice", At: at, Who: writer}
 	}
 	type binding struct {
 		name    string

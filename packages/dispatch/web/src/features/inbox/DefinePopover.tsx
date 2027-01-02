@@ -1,11 +1,10 @@
+import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { sameRead } from "../../api/read-purpose";
-import type { Definition } from "../../api/types";
 import { floatLayer } from "../../components/float-layer";
 import { boxInSight } from "../../components/focus-place";
 import { PanelCard } from "../../components/PanelCard";

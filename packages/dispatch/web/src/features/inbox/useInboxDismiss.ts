@@ -1,3 +1,10 @@
+import type {
+  InboxDismissRequest,
+  InboxDismissResponse,
+  InboxDismissSeen,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "@legion/contracts";
 import {
   INBOX_DISMISS_ROW_PREFIXES,
   inboxThreadRow,
@@ -5,7 +12,6 @@ import {
 import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-
 import { inboxDismissByTypeRequest, inboxDismissRequest } from "../../api/client";
 import { withUnreadTaken } from "../../api/inbox-one-read";
 import {
@@ -15,13 +21,6 @@ import {
   myRepliesKey,
   userAgentStateQuery,
 } from "../../api/queries";
-import type {
-  InboxDismissRequest,
-  InboxDismissResponse,
-  InboxDismissSeen,
-  MyRepliesResponse,
-  MyReplyRow,
-} from "../../api/types";
 import { inboxThreadsWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxShow } from "../refs/routes";

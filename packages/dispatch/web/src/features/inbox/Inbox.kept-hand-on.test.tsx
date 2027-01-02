@@ -1,12 +1,11 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { InboxRow } from "@legion/contracts";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { refusedNamingNoKey } from "../../__tests__/refused-before-key";
 import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
 import { answerAskHandOns } from "../../__tests__/send-answers";
 import { api, askHandOnRequest } from "../../api/client";
-import type { InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { installInboxApiMocks, mockAskReads } from "./inbox-fixture";

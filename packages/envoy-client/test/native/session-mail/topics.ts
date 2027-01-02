@@ -1,8 +1,15 @@
-import { topicForms } from "@legion/contracts";
-import type {
-  SessionCallRefusal,
-  SessionListChange,
-  SessionTopicRefusal,
+import {
+  AGENT_TOPIC_PREFIX,
+  perSessionForm,
+  ROLE_TOPIC_PREFIX,
+  topicForms,
+} from "@legion/contracts";
+import {
+  DISPATCH_AGENT_PREFIX,
+  GITHUB_MERGE_STATE_PREFIX,
+  type SessionCallRefusal,
+  type SessionListChange,
+  type SessionTopicRefusal,
 } from "@legion/contracts/envoy-native";
 import { taskSubagentOwner } from "../../../src/task-subagent-address";
 import type { Ledger } from "./ledger";
@@ -29,12 +36,27 @@ interface Basis {
   readonly isFirst: boolean;
 }
 
-const AGENT = "notifications.agent.";
+const OPEN_LANE = "notifications.envoy.github_rate.";
+const CLOSED_LANES = [
+  ROLE_TOPIC_PREFIX,
+  DISPATCH_AGENT_PREFIX,
+  GITHUB_MERGE_STATE_PREFIX,
+  "notifications.legion.",
+  "notifications.envoy.",
+];
+
+/** @internal Whether a topic lies in a lane that belongs to a role, to the daemons, to one session or to Envoy itself. Direct names
+ * are no part of this. */
+export const isClosedLane = (topic: string): boolean =>
+  !topic.startsWith(OPEN_LANE) && CLOSED_LANES.some((lane) => topic.startsWith(lane));
 
 function isOwnName(session: string, topic: string): boolean {
+  if (topic.startsWith(`${GITHUB_MERGE_STATE_PREFIX}${session}.`)) return true;
+  const lanes = [`${DISPATCH_AGENT_PREFIX}*.${session}`, `notifications.envoy.notice.*.${session}`];
+  if (perSessionForm(topic)?.session === session || lanes.includes(topic)) return true;
   return topicForms(topic)
-    .filter((form) => form.startsWith(AGENT))
-    .map((form) => form.slice(AGENT.length))
+    .filter((form) => form.startsWith(AGENT_TOPIC_PREFIX))
+    .map((form) => form.slice(AGENT_TOPIC_PREFIX.length))
     .some((address) => address === session || taskSubagentOwner(address) === session);
 }
 
@@ -56,9 +78,9 @@ function reasonOf(
   )
     return { topic, reason: "not_a_topic" };
   const [name = "*", ...before] = tokens.slice(2).reverse();
-  if (topic.startsWith(AGENT) && before.length <= 1 && !["*", ">"].includes(name))
+  if (topic.startsWith(AGENT_TOPIC_PREFIX) && before.length <= 1 && !["*", ">"].includes(name))
     return { topic, reason: "name_of_another_session" };
-  if (topic.startsWith("notifications.role.") || topic.startsWith("notifications.envoy."))
+  if (topic.startsWith(AGENT_TOPIC_PREFIX) || isClosedLane(topic))
     return { topic, reason: "private_lane" };
   const rule = topicRules.get(topic);
   return rule !== undefined && "refused" in rule

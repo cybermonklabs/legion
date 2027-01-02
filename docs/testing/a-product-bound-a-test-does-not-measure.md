@@ -43,7 +43,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
 
 - Build the DPoP proof store with `dpopreplay.NewArmedDPoPProofs(pool, testwait.BoundArm(t))` when a test spends proofs on its own database and does not measure `proofSpendTimeout`, as `newAgentBearerRigWithCheck` in `internal/dispatch/routes` does.
   The arm replaces the 2 s bound with the test's give-up, so a slow machine is not answered as a store that does not answer.
-  `StubBrokerTokens` in `internal/dispatch/api/apitest`, the delegation and person-identity rigs in `apitest/testserver`, and the judge fixture in `api/tests/rest` build theirs with `dpopreplay.NewPatientDPoPProofsForTest`, which only a build with the `testhooks` tag has, and which gives each spend 20 s in place of the 2 s bound.
+  `StubBrokerTokens` in `internal/dispatch/api/apitest`, the delegation and person-identity rigs in `apitest/testserver`, and the judge fixture in `api/tests/writes` build theirs with `dpopreplay.NewPatientDPoPProofsForTest`, which only a build with the `testhooks` tag has, and which gives each spend 20 s in place of the 2 s bound.
   `TestTheSpendGivesUpAtItsTimeout` and the held-lock case of `TestAProofStoreThatHangsRefusesWithinItsBound` keep the bound itself, with `dpopreplay.NewDPoPProofs`.
 
 - Dispatch's own verifier (`brokerTokenVerifier` in `packages/envoy/cmd/dispatch`) arms both of those waits, the introspection and the proof's spend, from `DISPATCH_TEST_BROKER_TOKEN_GIVE_UP` (`brokerTokenGiveUpArm`).

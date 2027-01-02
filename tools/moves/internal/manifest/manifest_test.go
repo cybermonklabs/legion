@@ -69,6 +69,7 @@ func TestManifestSchemaAndOperations(t *testing.T) {
 		{"empty sources", `{"id": "20261201120000-x", "kind": "file_rename", "sources": [], "destinations": ["b"], "writes": ["b/**"]}`, "sources"},
 		{"empty destination path", `{"id": "20261201120000-x", "kind": "file_rename", "sources": ["a"], "destinations": [""], "writes": ["a/**"]}`, "destinations"},
 		{"two sources and one destination", `{"id": "20261201120000-x", "kind": "file_rename", "sources": ["a", "c"], "destinations": ["b"], "writes": ["a/**"]}`, "destinations"},
+		{"a path with a NUL byte", `{"id": "20261201120000-x", "kind": "file_rename", "sources": ["a"], "destinations": ["b\u0000c"], "writes": ["b/**"]}`, "destinations"},
 		{"a path out of the tree", `{"id": "20261201120000-x", "kind": "file_rename", "sources": ["../a"], "destinations": ["b"], "writes": ["b/**"]}`, "sources"},
 		{"an unknown field", `{"id": "20261201120000-x", "kind": "file_rename", "generated": ["x"], ` + base + `}`, "generated"},
 		{"a module_merge field miscased on a file_rename", `{"id": "20261201120000-x", "kind": "file_rename", "Module": "example.com/root", ` + base + `}`, `schema: unknown field "Module"`},

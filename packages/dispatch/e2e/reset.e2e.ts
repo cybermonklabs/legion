@@ -140,6 +140,8 @@ function consumerLocksHeld(applicationName: string): string {
 const probe = "meaning_vectors_reset_row";
 const builderName = "dispatch-e2e-reset-row-builder";
 
+const endStaleSweep = "update meaning_vectors_stale_sweep set done = true, done_at = now()";
+
 const probeStatements = [
   `create table ${probe} partition of meaning_vectors for values in ('reset-row')`,
   "create table reset_row_parent (k text) partition by list (k)",
@@ -360,7 +362,7 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       })
       .toBe(`1/2 at 1, stamped 1 ${taskProgressRule}`);
 
-    await sql(...probeStatements, probeRows);
+    await sql(endStaleSweep, ...probeStatements, probeRows);
     expect(
       await tablesTheResetMisses(),
       `the tables the reset misses beside a partition of meaning_vectors, which it empties, and a partitioned table of the row's own, which it leaves`
