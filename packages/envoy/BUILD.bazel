@@ -13,7 +13,7 @@ load("//bazel/go:vet_tag_sets.bzl", "vet_tag_sets")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/images:defs.bzl", "built_image_loader")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
 load(":image_targets.bzl", "envoy_images")  # keep
 
 # gazelle:build_tags intake_image,intake_trial_image
@@ -236,6 +236,66 @@ _INTAKE_INPUTS_ARM64 = {
         ("arm64", _INTAKE_INPUTS_ARM64, False),
     ]
 ]
+
+# keep
+tool_harness_test(
+    name = "intake_receiver_release_archive_test",
+    size = "small",
+    src = "//:.github/scripts/release-intake-image-test.py",
+    args = [
+        "$(rlocationpath :intake_receiver_test_tar)",
+        "$(rlocationpath :intake_image_archive_arm64)",
+    ],
+    cacheable = True,
+    data = [
+        ":intake_image_archive_arm64",
+        ":intake_receiver_test_tar",
+        "go.mod",
+        "go.sum",
+        "intake_image_config_test.go",
+        "intake_inventory_test.go",
+        "//:.github/ci-tools.yaml",
+        "//:.github/scripts/ci-tools.sh",
+        "//:.github/workflows/release.yaml",
+        "//packages/envoy/internal/testimage:all_files",
+    ],
+    tags = [
+        "block-network",
+        "x86_64",
+    ],
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    tools = [
+        "crane",
+        "git",
+        "go_sdk",
+        "pyyaml",
+        "tar",
+    ],
+)
+
+# keep
+go_test(
+    name = "intake_trial_reader_image",
+    size = "small",
+    srcs = [
+        "intake_image_config_test.go",
+        "intake_trial_reader_test.go",
+    ],
+    tagged = "intake_trial_image",
+    tags = [
+        "block-network",
+        "manual",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = [
+        "crane",
+        "tar",
+    ],
+    deps = ["//packages/envoy/internal/testimage"],
+)
 
 # keep
 genrule(

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -109,17 +110,24 @@ func Reader(t *testing.T) (hourWarning, failedWrite map[string]string) {
 // Receiver returns the application log for an actual webhook refusal.
 func Receiver(t *testing.T, route delivery.Route, reason receiver.Reason) map[string]string {
 	t.Helper()
+	var row map[string]string
+	synctest.Test(t, func(t *testing.T) {
+		row = receiverRefusalLog(t, route, reason)
+	})
+	return row
+}
+
+func receiverRefusalLog(t *testing.T, route delivery.Route, reason receiver.Reason) map[string]string {
+	t.Helper()
 	logs := &logtest.Buffer{}
-	const wait = 20 * time.Millisecond
 	config := receiver.Config{
 		GitHubSecret: intaketest.GitHubSecret,
 		SlackSecret:  intaketest.SlackSecret,
-		GitHubBound:  wait,
-		SlackBound:   wait,
 		Logger:       slog.New(slog.NewJSONHandler(logs, nil)),
 	}
 	store := testQueue{}
 	if reason == receiver.StoreTimeout {
+		config.GitHubBound, config.SlackBound = 20*time.Millisecond, 20*time.Millisecond
 		store.err = context.DeadlineExceeded
 	}
 	if reason == receiver.NoRoom {

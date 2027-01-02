@@ -218,16 +218,13 @@ func TestSlackBodyAdmissionRefusalCarriesRetryAfter(t *testing.T) {
 	for _, row := range []struct {
 		name       string
 		roomWait   time.Duration
-		upstream   string
+		canceled   bool
 		wantReason string
-		wantRetry  string
 		wantTime   time.Duration
 	}{
-		{"receiver deadline", 2 * time.Second, "", "no_room", "1", time.Second},
-		{"room waiter expires", 25 * time.Millisecond, "", "no_room", "1", 25 * time.Millisecond},
-		{"upstream deadline", 2 * time.Second, "deadline", "store_timeout", "", 25 * time.Millisecond},
-		{"upstream deadline and room timeout coincide", 25 * time.Millisecond, "deadline", "store_timeout", "", 25 * time.Millisecond},
-		{"upstream cancellation", 2 * time.Second, "cancellation", "store_timeout", "", 25 * time.Millisecond},
+		{"receiver deadline", 2 * time.Second, false, "no_room", time.Second},
+		{"room waiter expires", 25 * time.Millisecond, false, "no_room", 25 * time.Millisecond},
+		{"upstream cancellation", 2 * time.Second, true, "store_timeout", 25 * time.Millisecond},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -235,12 +232,7 @@ func TestSlackBodyAdmissionRefusalCarriesRetryAfter(t *testing.T) {
 				defer release()
 
 				request := signedRequest(t, delivery.Slack, "/webhook/slack", []byte(slackEvent))
-				switch row.upstream {
-				case "deadline":
-					ctx, cancel := context.WithTimeout(request.Context(), 25*time.Millisecond)
-					defer cancel()
-					request = request.WithContext(ctx)
-				case "cancellation":
+				if row.canceled {
 					ctx, cancel := context.WithCancel(request.Context())
 					defer cancel()
 					timer := time.AfterFunc(25*time.Millisecond, cancel)
@@ -250,7 +242,7 @@ func TestSlackBodyAdmissionRefusalCarriesRetryAfter(t *testing.T) {
 				before := time.Now()
 				answer := rig.serve(request)
 				require.Equal(t, http.StatusServiceUnavailable, answer.Code, answer.Body.String())
-				require.Equal(t, row.wantRetry, answer.Header().Get("Retry-After"), answer.Body.String())
+				require.Equal(t, "1", answer.Header().Get("Retry-After"), answer.Body.String())
 				require.Equal(t, "intake refused: "+row.wantReason+"\n", answer.Body.String())
 				require.Equal(t, row.wantTime, time.Since(before))
 				require.Len(t, held.Calls(), 1, "the held Slack request was the only publish")
@@ -259,7 +251,46 @@ func TestSlackBodyAdmissionRefusalCarriesRetryAfter(t *testing.T) {
 	}
 }
 
-func TestSlackBodyReadFailureAfterAdmissionDoesNotCarryRetryAfter(t *testing.T) {
+func TestGitHubBodyAdmissionDeadlineKeepsItsRefusal(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		entered, release := make(chan struct{}, 1), make(chan struct{})
+		defer close(release)
+		rig := newRouteRig(t, func(c *receiver.Config) {
+			c.BodyBudget, c.RoomWait = 4096, 10*time.Second
+		})
+		rig.store.put = func(context.Context, delivery.Message) error {
+			entered <- struct{}{}
+			<-release
+			return nil
+		}
+		first := signedRequest(t, delivery.GitHub, "/webhook/github", paddedBody(512))
+		go rig.serve(first)
+		<-entered
+		before := time.Now()
+		answer := rig.serve(signedRequest(t, delivery.GitHub, "/webhook/github", paddedBody(6000)))
+		require.Equal(t, 6500*time.Millisecond, time.Since(before))
+		require.Equal(t, http.StatusServiceUnavailable, answer.Code)
+		require.Equal(t, "intake refused: store_timeout\n", answer.Body.String())
+		require.Empty(t, answer.Header().Get("Retry-After"))
+		require.Len(t, rig.store.Calls(), 1)
+	})
+}
+
+func TestReceiverDoesNotStartAPublishAfterClosingTheDiagnosticDrain(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		rig := newRouteRig(t, nil)
+		rig.receiver.WaitForPublishDiagnostics(t.Context())
+		request := signedRequest(t, delivery.GitHub, "/webhook/github", []byte(`{"action":"opened"}`))
+		answer := rig.serve(request)
+		require.Equal(t, http.StatusServiceUnavailable, answer.Code)
+		require.Equal(t, "intake refused: store_timeout\n", answer.Body.String())
+		require.Empty(t, rig.store.Calls())
+	})
+}
+
+func TestSlackBodyReadFailureAfterAdmissionCarriesRetryAfter(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name       string
@@ -280,7 +311,7 @@ func TestSlackBodyReadFailureAfterAdmissionDoesNotCarryRetryAfter(t *testing.T) 
 				before := time.Now()
 				answer := rig.serve(request)
 				require.Equal(t, http.StatusServiceUnavailable, answer.Code)
-				require.Empty(t, answer.Header().Get("Retry-After"))
+				require.Equal(t, "1", answer.Header().Get("Retry-After"))
 				require.Equal(t, "intake refused: "+row.wantReason+"\n", answer.Body.String())
 				require.Equal(t, 25*time.Millisecond, time.Since(before), "the read ran after memory became available")
 				require.Len(t, held.Calls(), 1)

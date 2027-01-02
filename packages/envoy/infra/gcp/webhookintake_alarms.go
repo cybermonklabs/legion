@@ -98,9 +98,9 @@ func webhookIntakeServiceAlarms(ctx *pulumi.Context, name string, args *WebhookI
 	}
 
 	for _, alert := range core.IntakeListenerLogAlerts() {
-		suffix, title, severity, destinations := alert.Name, alert.Summary, "CRITICAL", channels.page
+		severity, destinations := "CRITICAL", channels.page
 		if !alert.Page {
-			suffix, title, severity, destinations = "failure-warning", "Webhook intake delivery failing for an hour", "WARNING", channels.warning
+			severity, destinations = "WARNING", channels.warning
 		}
 		match := monitoring.AlertPolicyConditionArgs{ConditionMatchedLog: &monitoring.AlertPolicyConditionConditionMatchedLogArgs{
 			Filter: pulumi.String(listener + fmt.Sprintf(` AND jsonPayload.msg = %q`, alert.Message)),
@@ -109,7 +109,7 @@ func webhookIntakeServiceAlarms(ctx *pulumi.Context, name string, args *WebhookI
 			AutoClose:             pulumi.String("1800s"),
 			NotificationRateLimit: &monitoring.AlertPolicyAlertStrategyNotificationRateLimitArgs{Period: pulumi.String("300s")},
 		}
-		if err := webhookIntakeAlarm(ctx, name+"-"+suffix, args, title, severity, destinations, match, strategy, child); err != nil {
+		if err := webhookIntakeAlarm(ctx, name+"-"+alert.GoogleName, args, alert.GoogleTitle, severity, destinations, match, strategy, child); err != nil {
 			return err
 		}
 	}

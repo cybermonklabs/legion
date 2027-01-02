@@ -161,12 +161,13 @@ func TestReceiverKeepsADefinitePubSubRefusalNearItsDeadline(t *testing.T) {
 	require.Equal(t, int32(1), attempts.Load(), "a second publish has too little time to receive its answer")
 	require.Eventually(t, func() bool {
 		for _, line := range strings.Split(process.Output.String(), "\n") {
-			if strings.Contains(line, `"msg":"intake refused"`) && strings.Contains(line, "publish denied") {
+			if strings.Contains(line, `"msg":"intake refused"`) && strings.Contains(line, "PermissionDenied") {
 				return true
 			}
 		}
 		return false
-	}, time.Second, 5*time.Millisecond, "the refusal log lost the provider's answer")
+	}, time.Second, 5*time.Millisecond, "the refusal log lost the provider's status code")
+	require.NotContains(t, process.Output.String(), "publish denied")
 }
 
 func TestReceiverLogsUnconfirmedPubSubPublishForTheDelivery(t *testing.T) {

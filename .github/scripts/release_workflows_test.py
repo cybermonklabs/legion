@@ -647,7 +647,7 @@ case $program in
       exit
     fi
     if [[ $* == *TestIntakeImageInventory* ]]; then
-      for path in go.mod go.sum intake_inventory_test.go internal/testimage; do [ -e "$2/$path" ]; done
+      for path in go.mod go.sum intake_inventory_test.go intake_image_config_test.go internal/testimage; do [ -e "$2/$path" ]; done
       archive=${*: -1}
       [ -s "$archive" ]
       [ "$(command -v crane)" = "${archive%/*}/crane" ]
@@ -764,6 +764,7 @@ class ReleaseFixtures:
             "bazel/images/legion-dist/BUILD.bazel",
             "packages/daemon/go.mod", "packages/daemon/docker/worker.Dockerfile", "packages/envoy/go.mod",
             "packages/envoy/go.sum", "packages/envoy/intake_inventory_test.go", "packages/envoy/internal/testimage/fixture.go",
+            "packages/envoy/intake_image_config_test.go",
             "packages/envoy/docker/Dockerfile", "packages/envoy/docker/merge-window.Dockerfile",
             "packages/envoy/docker/merge-proofs.Dockerfile",
             "packages/envoy/docker/intake-receiver.Dockerfile",

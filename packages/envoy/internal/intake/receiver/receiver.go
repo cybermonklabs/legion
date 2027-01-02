@@ -27,10 +27,12 @@ type Route struct {
 	Route delivery.Route
 }
 
+const slackWebhookPath = "/webhook/slack"
+
 func Routes() []Route {
 	return []Route{
 		{Path: "/webhook/github", Route: delivery.GitHub},
-		{Path: "/webhook/slack", Route: delivery.Slack},
+		{Path: slackWebhookPath, Route: delivery.Slack},
 	}
 }
 
@@ -93,6 +95,8 @@ type Receiver struct {
 	github, slack        *bodybudget.Partition
 	deliveries, refusals *metrics.Counter
 	answers              *metrics.Histogram
+	publishMu            sync.Mutex
+	publishClosed        bool
 	publishers           sync.WaitGroup
 }
 
@@ -185,18 +189,6 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		var admission *bodybudget.AdmissionError
 		var timed net.Error
 		waitedForRoom := errors.As(err, &admission)
-		if waitedForRoom && route == delivery.Slack {
-			upstream := request.Context()
-			upstreamErr := upstream.Err()
-			// The room timer can fire before the upstream deadline callback runs.
-			if deadline, ok := upstream.Deadline(); upstreamErr == nil && ok && time.Until(deadline) <= 0 {
-				upstreamErr = context.DeadlineExceeded
-			}
-			if upstreamErr != nil {
-				refuse(StoreTimeout, upstreamErr)
-				return
-			}
-		}
 		switch {
 		case errors.As(err, &tooLarge):
 			refuse(TooLarge, err)
@@ -264,11 +256,14 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		refuse(StoreTimeout, ctx.Err())
 		return
 	}
+	if !r.beginPublish() {
+		refuse(StoreTimeout, http.ErrServerClosed)
+		return
+	}
 	stored := make(chan error, 1)
 	answered := make(chan struct{})
 	defer close(answered)
 	owned = false
-	r.publishers.Add(1)
 	go func() {
 		defer r.publishers.Done()
 		err, failures := r.put(ctx, out, d.Message())
@@ -309,9 +304,22 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	_, _ = w.Write([]byte("ok"))
 }
 
-// WaitForPublishDiagnostics waits for outstanding publishers to offer their diagnostics.
-// Call it after the HTTP server has stopped accepting requests and joined its handlers.
+func (r *Receiver) beginPublish() bool {
+	r.publishMu.Lock()
+	defer r.publishMu.Unlock()
+	if r.publishClosed {
+		return false
+	}
+	r.publishers.Add(1)
+	return true
+}
+
+// WaitForPublishDiagnostics stops new publishes and waits for outstanding publishers to offer their diagnostics.
 func (r *Receiver) WaitForPublishDiagnostics(ctx context.Context) {
+	r.publishMu.Lock()
+	r.publishClosed = true
+	r.publishMu.Unlock()
+
 	done := make(chan struct{})
 	go func() {
 		r.publishers.Wait()
@@ -423,7 +431,8 @@ func (r *Receiver) refused(w http.ResponseWriter, route delivery.Route, sender, 
 		status = http.StatusBadRequest
 	case TooLarge:
 		status = http.StatusRequestEntityTooLarge
-	case NoRoom:
+	}
+	if status == http.StatusServiceUnavailable && (route == delivery.Slack || reason == NoRoom) {
 		w.Header().Set("Retry-After", "1")
 	}
 	http.Error(w, "intake refused: "+string(reason), status)

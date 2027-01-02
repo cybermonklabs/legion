@@ -50,7 +50,8 @@ Without shortening, the 17 waits before attempt 18 add up to 7.25 seconds.
 A delivery without a confirmed write at the end of that work gets 503.
 The compressed limits are 9,500,000 bytes for Pub/Sub and 750,000 bytes for SQS. The receiver answers 413 for an oversize delivery before sending it to the provider.
 A wrong signature gets 401.
-When the receiver refuses body memory, including when its work budget expires while a Slack request waits for memory, it returns 503 with `Retry-After: 1`.
+The receiver sends `Retry-After: 1` on every 503 response to `/webhook/slack`.
+It also sends that header when it refuses body memory to a GitHub request.
 
 ## Observations
 
