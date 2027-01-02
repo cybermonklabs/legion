@@ -752,8 +752,22 @@ func (d *dataRig) backupDump(t *testing.T, name string) (int, string) {
 	return code, out
 }
 
-// restoreFrom runs the restore container as rendered, its RESTORE_S3_URI naming name.
+func (d *dataRig) untilEndedClientsAreGone(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the server to drop each client of dispatch that has ended, which the restore would count as live", func() (string, bool) {
+		left := d.sql(t, "postgres", "SELECT count(*) FROM pg_stat_activity WHERE datname = 'dispatch' AND backend_type = 'client backend' AND state IS DISTINCT FROM 'active'")
+		return left, left == "0"
+	})
+}
+
 func (d *dataRig) restoreFrom(t *testing.T, name string) (int, string) {
+	t.Helper()
+	d.untilEndedClientsAreGone(t)
+	return d.runRestore(t, name)
+}
+
+// runRestore runs the restore container as rendered, its RESTORE_S3_URI naming name.
+func (d *dataRig) runRestore(t *testing.T, name string) (int, string) {
 	t.Helper()
 	env := d.login.envOf(t, d.restore)
 	env["RESTORE_S3_URI"] = "s3://" + name
@@ -935,13 +949,14 @@ func TestTheDatabaseClientsGetNoPasswordArgumentAsRendered(t *testing.T) {
 	emptied := d.state(t)
 	require.NotEqual(t, dumped, emptied)
 
-	code, output, connections = run(t, d.restoreFrom, unique+"-wrong")
+	code, output, connections = run(t, d.runRestore, unique+"-wrong")
 	require.NotZero(t, code)
 	require.Equal(t, 1, strings.Count(output, "password authentication failed"), "a refused login ends the restore at its first client: %s", output)
 	require.Empty(t, connections)
 	require.Equal(t, emptied, d.state(t))
 
-	code, output, connections = run(t, d.restoreFrom, password)
+	d.untilEndedClientsAreGone(t)
+	code, output, connections = run(t, d.runRestore, password)
 	require.Zero(t, code, output)
 	require.Equal(t, []string{loggedIn("psql"), loggedIn("psql")}, connections, "the session check and the restore")
 	require.Equal(t, dumped, d.state(t))
