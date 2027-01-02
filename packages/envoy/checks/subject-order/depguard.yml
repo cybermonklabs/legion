@@ -3092,7 +3092,6 @@ linters:
       - {linters: [depguard], path: "internal/dispatch/architecture/push_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/delivery' is"}
       - {linters: [depguard], path: "internal/dispatch/asof/shadows_seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/refs' is"}
       - {linters: [depguard], path: "internal/dispatch/asof/shadows_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/prioritystore' is"}
-      - {linters: [depguard], path: "internal/dispatch/asof/shadows_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/refs' is"}
       - {linters: [depguard], path: "internal/dispatch/auth/forwarded_address_context_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/accesslog' is"}
       - {linters: [depguard], path: "internal/dispatch/cmd/seed-issue-shape/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/events' is"}
       - {linters: [depguard], path: "internal/dispatch/cmd/seed-issue-shape/seed_test.go$", text: "import 'github.com/sjawhar/envoy/internal/dispatch/store' is"}

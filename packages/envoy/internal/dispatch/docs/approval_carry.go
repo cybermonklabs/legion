@@ -438,11 +438,11 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 }
 
 func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (held, same bool, err error) {
-	stored, read, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
-	if err != nil || !read {
+	stored, err := readVersionText(ctx, tx, artifactID, earlier, &markdown)
+	if err != nil || stored == nil {
 		return false, false, err
 	}
-	return stored.holdsText(markdown), stored.same(stored.markdown, markdown), nil
+	return stored.holdsWords(markdown), stored.holds(markdown), nil
 }
 
 func carriedAtNamedVersion(open *asks.Ask, carried string, version int) bool {

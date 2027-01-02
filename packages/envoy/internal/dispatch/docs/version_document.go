@@ -104,8 +104,8 @@ func (s *Service) foldVersionDocument(ctx context.Context, artifactID string) (v
 	if newest.indexed && pmdoc.BlockIDRepairCount(tree) > 0 {
 		return versionDocument{}, false, nil
 	}
-	same := versionRendering{stamp: newest.stamp, declared: newest.declared}.same
-	document, found, err := newest.documentOf(tree, same)
+	reading := &versionReading{Stored: versions.Stored{Text: newest.stored, RendererVersion: newest.stamp, SchemaVersion: newest.declared}}
+	document, found, err := newest.documentOf(tree, reading.holds)
 	if err != nil || found {
 		return document, found, err
 	}
@@ -113,14 +113,12 @@ func (s *Service) foldVersionDocument(ctx context.Context, artifactID string) (v
 	if err != nil {
 		return versionDocument{}, false, err
 	}
-	return newest.documentOf(storable, func(stored, rendering string) bool {
-		return same(stored, rendering) || sameBesideAskState(stored, rendering, same)
-	})
+	return newest.documentOf(storable, reading.holdsWords)
 }
 
-func (v versionWithEnd) documentOf(tree *pmdoc.Node, holds func(stored, rendering string) bool) (versionDocument, bool, error) {
+func (v versionWithEnd) documentOf(tree *pmdoc.Node, holds func(rendering string) bool) (versionDocument, bool, error) {
 	markdown, blocks, err := documentMarkdownWithOffsets(tree)
-	if err != nil || !holds(v.stored, markdown) {
+	if err != nil || !holds(markdown) {
 		return versionDocument{}, false, err
 	}
 	return versionDocument{version: v.number, markdown: markdown, blocks: blocks}, true, nil

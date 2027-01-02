@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `envoy-role-service` tells a running holder that mail waits on its login for calls. The right to publish
+  `envoy.live.session.*.*` moves from `natsgrant.RoleStorage()` to `natsgrant.RoleService()`, so the login that
+  writes the role stores has no right on the live subject of a session. The wakes of a stopped agent and the
+  notices to a sender stay on the login for the stores.
+
+  Run the auth service of this release before the role service of this release. While only one of the two runs it,
+  the hub refuses each push, and the role service logs that. No mail is lost: a message stays in its role's
+  mailbox, and the holder gets it at its next read.
+time: 2026-12-31T04:20:00Z
+custom:
+  Issue: INFRA-8535

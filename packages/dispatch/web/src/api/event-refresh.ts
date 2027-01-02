@@ -29,7 +29,7 @@ import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
 import { askProject } from "../features/inbox/list-row";
-import { routeItem } from "../features/refs/block-reference";
+import { isDocumentBlock, routeItem } from "../features/refs/block-reference";
 import { edgeCase } from "../features/refs/edge-names";
 import { knownSessionQuery } from "../features/refs/known-sessions";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
@@ -569,6 +569,27 @@ function documentAddressReads(document: string): RefreshTarget {
   };
 }
 
+function blocksNotFoundIn(document: string): RefreshTarget {
+  return {
+    queryKey: ["references", "to"],
+    when: (data, query, client) => {
+      const reference = query.queryKey[2];
+      if (data !== undefined || typeof reference !== "string" || !answeredNotFound(query)) {
+        return false;
+      }
+      const route = parseNodeReference(reference);
+      if (route === undefined || !isDocumentBlock(route)) return false;
+      const held =
+        route.kind === "document"
+          ? [field(client?.getQueryData(["doc-summary", route.project, route.slug]), "id")]
+          : "key" in route
+            ? cachedIssueDocumentIds(route.key, client)
+            : [];
+      return held.every((id) => id === undefined) || held.includes(document);
+    },
+  };
+}
+
 const BLOCK_READS: ReadonlySet<unknown> = new Set(["coverage", "references", "results"]);
 
 /** The reads that can still show the blocks a document had before its newest text was indexed. An answer that was
@@ -594,6 +615,7 @@ function indexedDocumentTargets(id: string): RefreshTarget[] {
       when: (data) => rowsOf<unknown>(field(data, "targets")).some(targetOwesItsIndex),
     },
     prioritiesCiting(targetOwesItsIndex),
+    blocksNotFoundIn(id),
   ];
 }
 
@@ -1408,6 +1430,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
         (data as DocumentReferenceSummary | undefined)?.id === id,
     });
   }
+  if (event.type === "artifact.version") targets.push(blocksNotFoundIn(id));
   if (event.type === "artifact.removed" || event.type === "artifact.restored") {
     targets.push({ queryKey: ["subscribers", id] }, ...readsHoldingDocument(id));
     const { slug } = event.payload.artifact;
@@ -1792,7 +1815,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
         queryKey: ["comment"],
         when: (_data, query) => query.meta?.positionArtifactId === artifactId,
       });
-      targets.push({ queryKey: ["decisions", key] });
+      targets.push({ queryKey: ["decisions", key] }, blocksNotFoundIn(artifactId));
     } else {
       targets.push(...referencePanel(issueReference));
     }

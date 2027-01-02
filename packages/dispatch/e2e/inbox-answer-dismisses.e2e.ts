@@ -506,6 +506,7 @@ test("the focus after an own Answer goes to the column's own stop, and after an 
     await page.keyboard.type("Then I take it from six.");
     const replySend = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
     await tabWalk(page, 40)(replySend, "Tab reaches the reply box's Send");
+    await expect(replySend).not.toHaveAttribute("aria-disabled", "true");
     await page.keyboard.press("Enter");
     await expectHeldWithTheFocus(page, replySend, "the reply box's Send");
     expect(await reply.committed).toBe(true);

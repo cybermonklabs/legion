@@ -76,6 +76,17 @@ filegroup(
 )
 
 filegroup(
+    name = "envoy_srcs",
+    srcs = glob([
+        "packages/envoy/internal/contracts/dispatch_frame*.go",
+        "packages/envoy/internal/dispatch/api/conversations/*.go",
+        "packages/envoy/internal/dispatch/model/posts_model.go",
+        "packages/envoy/internal/dispatch/outbox/*.go",
+    ]),
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
     name = "root_package_json",
     srcs = ["package.json"],
     visibility = ["//visibility:public"],
@@ -83,6 +94,7 @@ filegroup(
 """,
     patch_cmds = [
         "rm packages/cipher-client/BUILD.bazel packages/contracts/BUILD.bazel packages/envoy-client/BUILD.bazel packages/pi-shared/BUILD.bazel",
+        "find packages/envoy -name BUILD.bazel -delete",
     ],
     sha256 = "26bd423cd230fe4718b06981a1140985b297ddd98d23c8ba859c4f3f2f1f0162",
     strip_prefix = "legion-42f3fd732fbc027913c1fac3ba204dd153ce5044",
