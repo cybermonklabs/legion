@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  For a role that the role service serves, `GET /v1/roles/<role>` names a holder that is on the
+  native path to each caller that may see it, the holder itself among them. Before, the listener did
+  not know the projects of such a session. So while any project was private that the caller's token
+  does not name, it answered `unclaimed`, as if nobody held the role.
+time: 2027-01-02T06:25:00Z
+custom:
+  Issue: INFRA-8537
