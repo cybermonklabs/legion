@@ -46,6 +46,7 @@ A `refuse` there also cuts the connections that are open.
 The door `nats` takes `count`, `hold`, `lose` and `refuse`, and no `--from`.
 Only the events that a stream of NATS sends to the daemon meet a fault.
 What an agent's pod gets through it, also the controller's, stays as it is, and so do the daemon's reads of its own position in a stream.
+It knows such a read by the end of the consumer's name, which `packages/daemon/internal/intake/scoped_read.go` gives it: `-probe` or `-probe-leader`.
 The daemon asks NATS for one event at a time, so the door ends that request when it takes the event, and the daemon asks for the next one.
 A message has the method `MSG`, its path is its subject, and its body is its payload without its headers.
 A `count` there counts only what the daemon gets: not a lost message, and a held one when it goes on.
@@ -56,6 +57,7 @@ The door takes the other servers out of what NATS tells its clients, because the
 It does not read TLS.
 
 `--from pod` and `--from daemon` take only one of the two sides; `daemon` is every sender but the issue's pod.
+With `--answer`, `--from daemon` counts only answers to a sender that is no agent's pod, because the controller and other agents read the issue too.
 `--match REGEX` is compared with the method, a space and the decoded path with its query, and `--body REGEX` with the body.
 `--answer REGEX` goes with `count`, which then counts answers in place of requests.
 At the door `daemon` the answer is the first bytes that the daemon sends on a new connection of the pod, so `--answer ^` counts the connections that reached it.
@@ -239,7 +241,7 @@ It takes only a context whose name starts with `kind-`, and only the Dispatch th
 It knows no target but `staging`, the default, and `scratch`.
 
 [`kind-case/agent-staging.yaml`](../kind-case/agent-staging.yaml) has the pass-through for a copy in a kind cluster, with its Service and its account.
-It expects the daemon behind the Service `legion-daemon`, and Dispatch, Envoy's listener, the model and the database on the machine that runs the cluster.
+It expects the daemon behind the Service `legion-daemon`, and Dispatch, Envoy's listener, NATS, the model and the database on the machine that runs the cluster.
 `PODS_REACH` is the address of that machine for a pod, which is also the `AGENT_STAGING_DISPATCH_HOST` of the other calls, and `LEGION_E2E_IMAGE` is the worker image:
 
 ```sh

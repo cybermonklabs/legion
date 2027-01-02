@@ -73,14 +73,15 @@ lost_one() { jq -e 'any(.[]; .action == "lose" and .most > 0)' >/dev/null; }
 lines_between() { awk -v from="$1" -v to="$2" '$1 > from && $1 <= to { n++ } END { print n + 0 }'; }
 
 started_once() {
-  jq -nr --argjson before "$1" --argjson after "$2" '
+  jq -nr --slurpfile before "$1" --slurpfile after "$2" '
     def attempts($agent): [.attempts[] | select(.definition.agent == $agent) | {id, starts: (.launches | length)}];
-    [("turn", "job") as $agent | ($before | attempts($agent)) as $was |
-      [$after | attempts($agent)[] | select(.id | IN($was[].id) | not)] as $new |
+    [("turn", "job") as $agent | ($before[0] | attempts($agent)) as $was |
+      [$after[0] | attempts($agent)[] | select(.id | IN($was[].id) | not)] as $new |
       if $was == [] then "UNKNOWN Dispatch had no attempt of \($agent) before the stop"
       elif ($new | length) != 1 then "the task of \($agent) has \($new | length) new attempts, want one"
       elif $new[0].starts != 1 then "the new attempt of \($agent) started \($new[0].starts) times, want once"
-      else empty end] | sort | reverse | join("; ")'
+      else empty end] | sort | reverse | join("; ")' ||
+    echo "UNKNOWN nobody can compare the work before the stop with the work after it"
 }
 
 # is_cancelled says whether Dispatch has cancelled the task of that agent.
@@ -232,11 +233,17 @@ self_test() {
     jq -nc --argjson turn "$1" --argjson job "$2" '{attempts: [(["turn", $turn], ["job", $job]) as [$agent, $starts] |
       $starts | to_entries[] | {id: "\($agent)-\(.key)", definition: {agent: $agent}, launches: [range(.value)]}]}'
   }
-  same "the work starts once again" "$(started_once "$(work '[1]' '[2]')" "$(work '[1,1]' '[2,1]')")" ''
-  same "one task does not start again" "$(started_once "$(work '[1]' '[1]')" "$(work '[1,1]' '[1]')")" "the task of job has 0 new attempts, want one"
-  same "one task starts twice" "$(started_once "$(work '[1]' '[1]')" "$(work '[1,2]' '[1,1,1]')")" \
+  same "the work starts once again" "$(started_once <(work '[1]' '[2]') <(work '[1,1]' '[2,1]'))" ''
+  same "one task does not start again" "$(started_once <(work '[1]' '[1]') <(work '[1,1]' '[1]'))" "the task of job has 0 new attempts, want one"
+  same "one task starts twice" "$(started_once <(work '[1]' '[1]') <(work '[1,2]' '[1,1,1]'))" \
     "the task of job has 2 new attempts, want one; the new attempt of turn started 2 times, want once"
-  same "no work was known" "$(started_once "$(work '[]' '[1]')" "$(work '[1]' '[1,1]')")" "UNKNOWN Dispatch had no attempt of turn before the stop"
+  same "no work was known" "$(started_once <(work '[]' '[1]') <(work '[1]' '[1,1]'))" "UNKNOWN Dispatch had no attempt of turn before the stop"
+  long() { work "$@" | jq -c '.text = "x" * 200000'; }
+  same "a long answer" "$(started_once <(long '[1]' '[1]') <(long '[1,1]' '[1]'))" "the task of job has 0 new attempts, want one"
+  for broken in '' 'no answer' '{}'; do
+    same "the work cannot be compared: '$broken'" "$(started_once <(work '[1]' '[1]') <(echo "$broken") 2>/dev/null)" \
+      "UNKNOWN nobody can compare the work before the stop with the work after it"
+  done
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
 }
@@ -486,6 +493,12 @@ met() { staging met "$issue" >"$evidence/met" 2>>"$evidence/errors" || unknown "
 stop_arrived() { met && [ -n "$(first_after "$stopped" nats <"$evidence/met")" ]; }
 met_any() { met && jq -e --arg action "$1" 'any(.[]; .action == $action and .requests > 0)' "$evidence/met" >/dev/null; }
 stop_was_lost() { met && lost_one <"$evidence/met"; }
+ended_early() {
+  local left
+  met && [ -n "$(first_after "$stopped" dispatch nats <"$evidence/met")" ] || return 1
+  left=$(processes "${seen[@]}") || exit "$?"
+  [ -z "$left" ]
+}
 
 fault_begins() {
   faulty=yes
@@ -528,7 +541,10 @@ after_fault() {
   case $kind in
     daemon-down | back-while-down) pause 20 ;;
     pod-cut) pause 180 ;;
-    *) pause 60 ;;
+    *)
+      until=$((SECONDS + (quiet < 60 ? quiet : 60)))
+      while [ "$SECONDS" -lt "$until" ] && ! ended_early; do sleep 1; done
+      ;;
   esac
   case $kind in
     pod-cut | envoy-cut) met_any refuse || unknown "the cut met no connection, so the run shows nothing" ;;
@@ -574,7 +590,7 @@ comes_back() {
   }
   pause 120
   keep work after
-  judge "$(started_once "$(<"$evidence/work-before")" "$(<"$evidence/work-after")")"
+  judge "$(started_once "$evidence/work-before" "$evidence/work-after" 2>>"$evidence/errors")"
 }
 
 if [ -n "$case" ]; then

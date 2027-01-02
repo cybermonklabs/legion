@@ -140,6 +140,7 @@ function meets(fault: Order, seen: Seen): boolean {
   const text = `${decoded(seen.path)}\n${seen.body}\n${seen.answer ?? ""}`;
   const named = daemon && (connects ? fault.issue !== nobody : names(fault.issue, text));
   if (fault.from === "pod" ? !own : fault.from === "daemon" ? !named : !own && !named) return false;
+  if (fault.from === "daemon" && fault.answer !== undefined && seen.pod) return false;
   if (fault.match && !new RegExp(fault.match).test(`${seen.method} ${decoded(seen.path)}`))
     return false;
   if (fault.answer !== undefined && !new RegExp(fault.answer).test(seen.answer ?? "")) return false;
@@ -204,7 +205,8 @@ function framesIn(data: Buffer): { frames: Frame[]; left: Buffer } {
     } else if (/^H?(MSG|PUB)$/.test(verb)) {
       const size = Number(words.pop());
       const headers = verb.startsWith("H") ? Number(words.pop()) : 0;
-      if (!(size >= headers)) throw new Error(`a message of NATS has no size: ${line}`);
+      if (!(headers >= 0 && size >= headers))
+        throw new Error(`a message of NATS has no size: ${line}`);
       const payload = next + headers;
       next += size + 2;
       if (data.length < next) break;
@@ -2334,6 +2336,22 @@ async function selfTest() {
     ["count", "count", "count"]
   );
   through.off("T-1");
+  const podOne = pods;
+  const daemonRead = { from: "daemon", answer: "in backlog$" };
+  pods = new Map([["127.0.0.1", { name: "controller", issue: "controller" }]]);
+  await fault("dispatch count", daemonRead);
+  await send(dispatchPort, "/gzip");
+  same("an answer to the controller", met()[0].requests, 0);
+  pods = new Map();
+  await fault("dispatch count", daemonRead);
+  await send(dispatchPort, "/gzip");
+  same(
+    "an answer to the daemon",
+    met().map(({ requests }) => requests),
+    [1, 1]
+  );
+  pods = podOne;
+  through.off("T-1");
   await fault("dispatch lose-answer", { times: "1" });
   same("a lost answer", await send(dispatchPort, "/a"), "no answer");
   same("the second time", await send(dispatchPort, "/a"), "200 POST /a ");
@@ -2586,6 +2604,13 @@ async function selfTest() {
     const reply = `$JS.ACK._.hash.EVENTS.${consumer}.${again}.${number}.${number}.1.0.x`;
     return `MSG notifications.dispatch.issue.T.${issue}.changed 1${number} ${reply} ${text.length}\r\n${text}\r\n`;
   };
+  let broken = "read";
+  try {
+    framesIn(Buffer.from("HMSG T-1.x 1 -40 -40\r\n"));
+  } catch {
+    broken = "refused";
+  }
+  same("a size below zero", broken, "refused");
   const nothing = (number: number) =>
     `HMSG notifications.dispatch.issue.T.T-1.changed 1${number} 81 81\r\nNATS/1.0 408 Request Timeout\r\nNats-Pending-Messages: 1\r\nNats-Pending-Bytes: 0\r\n\r\n\r\n`;
   const acknowledged = (number: number, again = 1) =>
