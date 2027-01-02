@@ -715,7 +715,7 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000005:role:reviewer:steer",
 		},
 		{
-			// Neither the sweep nor the adoption takes the first attempt any more, so nothing settles it.
+			// The first attempt is in no queue, so nothing settles it.
 			name:      "an older build's attempt past the window, beside another session's failed Retry",
 			commentID: "00000000-0000-0000-0004-000000000006",
 			seed: func(t *testing.T, database *store.Store, commentID string) {

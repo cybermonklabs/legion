@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -260,7 +261,7 @@ func TestATakeThatLandsWhileARelayWaitsForItsTurnOutlivesTheStop(t *testing.T) {
 			secondReturned := make(chan error, 1)
 			deps.Intents = func(ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
 				outcome, err := relay(ctx, intent, turn, fence)
-				if intent.ID == second.ID {
+				if attempts.KeyOf(intent) == attempts.KeyOf(second) {
 					select {
 					case secondReturned <- err:
 					default:
@@ -319,8 +320,8 @@ func TestATakeThatLandsWhileARelayWaitsForItsTurnOutlivesTheStop(t *testing.T) {
 }
 
 // TestAClaimRenewedWhileARelayWaitsForItsTurnLeavesItTheRelays: the outbox renews the claim of
-// every pending intent older than intentClaimRenewEvery, on its attempt and on the intent alike
-// (renewPendingIntentClaims), and a relay's wait for its turn and its send can together last
+// every pending attempt older than intentClaimRenewEvery (renewPendingIntentClaims), which its row of
+// delivery_intents follows, and a relay's wait for its turn and its send can together last
 // longer than that. An issue message to a session the listener has no record of, past the
 // listener's take-over window, is queued by the relay itself once it has taken its claim again
 // (renewCommentIntentClaim, QueueForUnknownSession): the issue message route stores it as a

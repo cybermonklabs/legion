@@ -191,8 +191,8 @@ type Deps struct {
 	Metrics *metrics.Registry
 	// Clock is the clock of these timers of the outbox (Outbox.clock): the retry timer its holder
 	// arms to the earliest back-off of an unpublished event (Outbox.nextRetry), the one the intent
-	// pass beside it arms to the moment it is next due - the earliest back-off of a delivery intent
-	// it can take, or its next adoption (Outbox.intentPasses) - the NATS-loss grace (natsLossGrace),
+	// pass beside it arms to the earliest back-off of a delivery intent
+	// it can take (Outbox.intentPasses), the NATS-loss grace (natsLossGrace),
 	// the standby's wait for the current hold to lapse, and the kept lanes' probes: the bound of each
 	// read through KeptLanes and the expiry pass's wait for its probe (probeTimeout both). Nil is
 	// the real clock, as cmd/dispatch leaves it; a test outside this package sets a fake here and
@@ -832,8 +832,7 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 	// and an event it published or whose owed keys it wrote may be the earlier event the copy
 	// rule held an intent of a later one behind (relayIntentLane). A batch that wakes it for
 	// neither costs it the pass's two reads: the intents due now and the moment it is next due
-	// for, both through delivery_intents_pending (loadDuePassIntents, nextIntentPass). The
-	// adoption adds its read to one pass in adoptEvery (intentPasses).
+	// for, both through comment_deliveries_send_due (loadDuePassIntents, nextIntentPass).
 	if deps.wakeIntents != nil {
 		deps.wakeIntents()
 	}
@@ -1507,7 +1506,8 @@ func recordBatch(ctx context.Context, deps Deps, outcomes []outcome, holder uuid
 		)`+arms+`
 		select mine, (select array_agg(event_id) from recorded where closed),
 			(select array_agg(recorded.event_id) from recorded where recorded.closed and exists (
-				select 1 from delivery_intents i where i.event_id = recorded.event_id and i.id <> all($35::text[]::uuid[])
+				select 1 from comment_deliveries sent where sent.send_event_id = recorded.event_id
+				  and delivery_attempt_wait_key(sent.comment_id, sent.target, sent.attempt) <> all($35::text[])
 			)),
 			(select array_agg(warning_id) from recorded where warning_id is not null),
 			(select array_agg(id) from outcome where id = any($29::bigint[]) and state = 'released'),
