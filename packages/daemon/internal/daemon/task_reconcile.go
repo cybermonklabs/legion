@@ -2125,7 +2125,7 @@ func (q *taskIssueQueue) readTaskReopenedAncestors(ctx context.Context, snapshot
 	if w.admission == nil || !admit.NeedsReopenedAncestors(*fact, nil) {
 		return nil
 	}
-	readRow, readReopen := w.taskAncestorReopenReader(nil)
+	readRow, _, readReopen := w.taskAncestorReopenReader(nil)
 	chain := fact.Ancestors
 	if !fact.AncestorsKnown || len(chain) == 0 || chain[0] != fact.Parent {
 		var err error
@@ -2191,16 +2191,6 @@ func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot,
 		_, err := intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), fact)
 		return false, err
 	}
-	if change.Reopened && fact.UnderParentOfItsProject() && snapshot.Revision < shown.Revision && fact.Seq < shown.Revision {
-		// Catch-up can take the child's earlier todo from its event while also seeing its later notice.
-		later, _, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, shown.Revision, intake.IssueHint{})
-		if err != nil {
-			return false, err
-		}
-		if notice := labelStopAfterTodo(later); notice != nil {
-			return false, q.applyTodoBeforeLabelStop(ctx, hint.Event, fact, *notice)
-		}
-	}
 	if snapshot.Open && snapshot.Parent == nil && taskLifecycleStops(snapshot, change) {
 		history, err := q.recoverVerifiedCloseBeforeTaskStop(ctx, shown, hint.Revision)
 		if err != nil {
@@ -2231,6 +2221,17 @@ func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot,
 		var err error
 		if reopen, err = q.rootNeedsHistory(ctx, snapshot); err != nil {
 			return false, err
+		}
+	}
+	if change.Reopened && fact.UnderParentOfItsProject() && fact.Seq < shown.Revision &&
+		(reopen || snapshot.Revision < shown.Revision) {
+		// Take the notice before recovering history that may still show the child as done.
+		later, _, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, shown.Revision, intake.IssueHint{})
+		if err != nil {
+			return false, err
+		}
+		if notice := labelStopAfterTodo(later); notice != nil {
+			return false, q.applyTodoBeforeLabelStop(ctx, hint.Event, fact, *notice)
 		}
 	}
 	if reopen {
