@@ -19,11 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -687,9 +687,9 @@ func TestAKeyedHandoffWritePastAMegabyteSpillsAndReplays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if int64(len(wire)) <= requestkit.KeyedBodyInMemoryForTest || int64(len(wire)) > issues.HandoffRequestLimitForTest {
+	if int64(len(wire)) <= requestkit.KeyedBodyInMemoryForTest || int64(len(wire)) > plans.HandoffRequestLimitForTest {
 		t.Fatalf("the write is %d bytes on the wire, want one past the %d the keyed layer holds in memory and inside the handoff write's %d",
-			len(wire), requestkit.KeyedBodyInMemoryForTest, issues.HandoffRequestLimitForTest)
+			len(wire), requestkit.KeyedBodyInMemoryForTest, plans.HandoffRequestLimitForTest)
 	}
 	write := func() *httptest.ResponseRecorder {
 		t.Helper()
@@ -730,12 +730,12 @@ func TestAnEarlyHandoffAnswerDrainsUpToTheHandoffWritesLimit(t *testing.T) {
 		wantRead int64
 	}{
 		{
-			name: "a person's write past the handoff write's limit", size: issues.HandoffRequestLimitForTest + 1<<20,
-			status: http.StatusRequestEntityTooLarge, code: "REQUEST_TOO_LARGE", wantRead: issues.HandoffRequestLimitForTest + 1,
+			name: "a person's write past the handoff write's limit", size: plans.HandoffRequestLimitForTest + 1<<20,
+			status: http.StatusRequestEntityTooLarge, code: "REQUEST_TOO_LARGE", wantRead: plans.HandoffRequestLimitForTest + 1,
 		},
 		{
-			name: "a person's write past a megabyte and inside the limit", size: issues.HandoffRequestLimitForTest - 1,
-			status: http.StatusForbidden, code: "HANDOFF_FORBIDDEN", wantRead: issues.HandoffRequestLimitForTest - 1,
+			name: "a person's write past a megabyte and inside the limit", size: plans.HandoffRequestLimitForTest - 1,
+			status: http.StatusForbidden, code: "HANDOFF_FORBIDDEN", wantRead: plans.HandoffRequestLimitForTest - 1,
 		},
 	} {
 		t.Run(early.name, func(t *testing.T) {

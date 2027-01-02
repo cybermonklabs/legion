@@ -18,10 +18,10 @@ import (
 // session that wrote it. CheckStatesSerial is the serial of the issue's newest
 // check.state_changed event (CheckStateChangedEventPayload.Serial) before a test handoff's
 // handoff.recorded, where an earlier release stored one (handoffs.check_states_serial); a test
-// handoff of this release waits for no check state and stores none (issues.recordHandoff), so every
+// handoff of this release waits for no check state and stores none (plans.recordHandoff), so every
 // handoff it writes omits it. StepSession is the session of the step the handoff reports, which the
 // Legion daemon of the issue's own project names when it writes the handoff a step's completion
-// carries as itself (issues.HandoffStepSession, handoffs.step_session); a handoff an agent writes of
+// carries as itself (plans.HandoffStepSession, handoffs.step_session); a handoff an agent writes of
 // its own step holds none, since there Author is that session, and omits it.
 type HandoffSummary struct {
 	ID                string    `json:"id"`

@@ -842,9 +842,9 @@ The six share one module, which pins their dependency versions, and one image; t
   Such a package imports only what stands before it in `checks/subject-order/depguard.yml`.
   Above it, each subject has a package under `api` for its handlers and route declarations.
   `issues/lists` holds the routes that list issues, above `issues`.
-  `issues/plans` holds the routes of an issue's role holders and parent approvals, beside `issues`: neither imports the other.
   `issues/nodes` holds most of the routes of an issue's nodes, references and decisions, beside `issues`: neither imports the other.
   `issues/results` holds the routes that record and read the results of an issue's checks, above `issues`.
+  `issues/plans` holds the routes of an issue's plans, steps, tasks, launches, reports, role holders and parent approvals, beside `issues`: neither imports the other.
   Some routes that join several subjects stand in `usecases` or in `api` itself.
   From the lowest to the highest the packages are `platform`, `access`, `github`, `search`, `graph`, `inbox`, `issues`, `asks`, `conversations`, `documents`, `legion`, `checks`, `delivery`, `going` and `usecases`.
   None of them imports one that stands after it, or `api` itself, which assembles the server; `checks/subject-order` refuses such an import.

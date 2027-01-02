@@ -1,0 +1,26 @@
+package plans
+
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
+
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/issues/{key}/runs/{run}/reports/{receipt}", Caller: routing.Caller{Kind: routing.CallerReportSession}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath, FullMembersOnly: true, Read: core.ReadNoHistory,
+		Description: "Read the named receipt in its current state, including when a later report replaced a returned receipt. " +
+			"Only the issue's own proven daemon or the receipt's proven worker can read it. " +
+			"With Dispatch-Trees: 1, field_trees holds the display trees of the body as a handoff read does.",
+		Handler: (&Server{Server: s}).getRunReport, Resource: "reports", Kind: routing.KindItem, Key: "{run}/{receipt}",
+		Shape: core.RouteShape{Status: http.StatusOK, Response: core.RunReportRead{}}, NoCommand: "program-only:run-report",
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal,
+			core.RunReportNoSessionRefusal, legionkit.RunReportMissingRefusal,
+			core.ProjectNotCoveredRefusal},
+	}
+})

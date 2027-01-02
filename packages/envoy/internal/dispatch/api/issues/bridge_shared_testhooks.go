@@ -13,8 +13,6 @@ type DeliveryRankOrderRequestForTest = deliveryRankOrderRequest
 
 var EveryIssueReadPartForTest = everyIssueReadPart
 
-const HandoffRequestLimitForTest = handoffRequestLimit
-
 type IssueCloseRefusalBodyForTest = issueCloseRefusalBody
 
 type IssueCloseStateForTest = issueCloseState
@@ -34,8 +32,6 @@ const PriorityReadStatementTimeoutForTest = priorityReadStatementTimeout
 type ProjectRankOrderAnswerForTest = projectRankOrderAnswer
 
 type ProposedNodeForTest = proposedNode
-
-type RunReportReturnInputForTest = runReportReturnInput
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.

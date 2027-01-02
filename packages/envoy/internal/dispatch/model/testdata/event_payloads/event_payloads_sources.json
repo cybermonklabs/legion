@@ -2753,14 +2753,14 @@
       "file": "issue.claim_plan_changed-writer.json",
       "event_type": "issue.claim_plan_changed",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/issues/plans.go",
+      "source_path": "packages/envoy/internal/dispatch/api/issues/plans/plans.go",
       "source_symbol": "Server.putClaimPlan"
     },
     {
       "file": "issue.claim_step_changed-writer.json",
       "event_type": "issue.claim_step_changed",
       "construction": "manually_constructed_from_writer",
-      "source_path": "packages/envoy/internal/dispatch/api/issues/claim_steps.go",
+      "source_path": "packages/envoy/internal/dispatch/api/issues/plans/claim_steps.go",
       "source_symbol": "Server.putClaimStep"
     },
     {

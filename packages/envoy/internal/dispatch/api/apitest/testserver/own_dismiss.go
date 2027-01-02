@@ -245,7 +245,7 @@ func OwnDismissInventory(f *OwnDismissFixture) []apitest.OwnDismissRow {
 				}
 				return apitest.OwnWrite{Person: "alice", RootID: id}
 			}},
-		{Name: "plan dependency notice", Site: "api/issues/plan_dependencies.go#queuePlanTaskNotice QueueCommentRow",
+		{Name: "plan dependency notice", Site: "api/issues/plans/plan_dependencies.go#queuePlanTaskNotice QueueCommentRow",
 			Route:  "PUT /api/v1/issues/{key}/plans/{id} and PUT /api/v2/issues/{key}/plans/{id}",
 			Reason: "Dispatch starts a comment thread as a system actor when a selected plan removes a task an issue awaits"},
 		{Name: "task workflow notice", Site: "api/core/legionkit/task_dependent_notices.go#AppendTaskNoticeMessages QueueCommentRow",

@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/access/agent_tokens.go
 +++ b/packages/envoy/internal/dispatch/api/access/agent_tokens.go
-@@ -358,6 +358,9 @@
+@@ -343,6 +343,9 @@
  	if !ok {
  		return
  	}

@@ -19,8 +19,6 @@ type EntryJSONFieldsForTest struct {
 
 type HandoffBodyForTest = handoffBody
 
-type HandoffV2ForTest = handoffV2
-
 var IssueBlocksStatementAtCutForTest = issueBlocksStatementAtCut
 
 var IssueBlocksStatementForTest = issueBlocksSelect(`issue_links where target_key = $1 and kind = 'blocked_by'`)

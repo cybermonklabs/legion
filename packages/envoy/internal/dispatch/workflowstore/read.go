@@ -391,7 +391,7 @@ func compareRuns(left, right Step) int {
 // Legion state carries it, and moves on RunsChannel, which the same writes signal.
 //
 // It is a count and not the newest seq of those tuples, which would miss a run: two writes of one
-// issue's runs hold the issue's owner lock shared (api/issues/steps.go's lockRecordedIssue), so neither
+// issue's runs hold the issue's owner lock shared (api/issues/plans/steps.go's lockRecordedIssue), so neither
 // waits for the other, and seq is a bigserial drawn before the commit, so the write that drew the
 // earlier seq can commit after the one that drew the later. A read between the two commits sees
 // the later seq, and the newest seq then stays where it was when the other write lands.

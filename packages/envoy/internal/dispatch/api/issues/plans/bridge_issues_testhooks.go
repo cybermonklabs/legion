@@ -6,3 +6,5 @@ package plans
 // names has a package of its own.
 
 const MaxRoleHolderSessionBytesForTest = maxRoleHolderSessionBytes
+
+type HandoffV2ForTest = handoffV2

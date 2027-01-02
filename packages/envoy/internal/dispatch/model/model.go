@@ -29,7 +29,7 @@ var GatedStepsKnown = []string{GatedStepCriteria, GatedStepSpec}
 const ControllerFeedEventType = "controller.feed"
 
 // StepRecordedEventType and PlanRecordedEventType are the events the steps and plans routes
-// append for each write of a step record or a run's plan that sets a field (api/issues/steps.go,
+// append for each write of a step record or a run's plan that sets a field (api/issues/plans/steps.go,
 // commitRecordWrite).
 const (
 	StepRecordedEventType = "step.recorded"

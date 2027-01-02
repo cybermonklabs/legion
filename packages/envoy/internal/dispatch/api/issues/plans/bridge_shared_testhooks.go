@@ -6,3 +6,7 @@ package plans
 // names has a package of its own.
 
 type IssueRoleHoldersForTest = issueRoleHolders
+
+const HandoffRequestLimitForTest = handoffRequestLimit
+
+type RunReportReturnInputForTest = runReportReturnInput

@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -118,7 +118,7 @@ func readAs[T any](t *testing.T, handler http.Handler, path, login string) T {
 func TestTheRunsOfAnIssueAreWholeAndKeepTheirOrder(t *testing.T) {
 	t.Parallel()
 	mixed := newMixedRuns(t, nil)
-	before := readAs[apiissues.IssueRuns](t, mixed.Handler, mixed.path, "alice")
+	before := readAs[plans.IssueRuns](t, mixed.Handler, mixed.path, "alice")
 	if got := runIDsInOrder(before.Runs); !slices.Equal(got, mixed.made()) {
 		t.Fatalf("the runs are %v, want %v in the order in which they were made", got, mixed.made())
 	}
@@ -142,7 +142,7 @@ func TestTheRunsOfAnIssueAreWholeAndKeepTheirOrder(t *testing.T) {
 
 	mixed.write(t, mixed.waiting, "later", 2, map[string]any{"started_at": apitest.At(-60)})
 	mixed.write(t, mixed.second, "later", 2, map[string]any{"result": "passed", "ended_at": apitest.At(25)})
-	after := readAs[apiissues.IssueRuns](t, mixed.Handler, mixed.path, "alice")
+	after := readAs[plans.IssueRuns](t, mixed.Handler, mixed.path, "alice")
 	if got := runIDsInOrder(after.Runs); !slices.Equal(got, mixed.made()) {
 		t.Fatalf("after one run started and another ended the runs are %v, want the order %v of before", got, mixed.made())
 	}
@@ -250,7 +250,7 @@ func TestTheRunsOfAnIssueTellWhatTheReadsTheyReplaceTell(t *testing.T) {
 		Holders  []model.IssueRoleHolderRecord `json:"holders"`
 		Revision *int64                        `json:"revision"`
 	}
-	runs := readAs[apiissues.IssueRuns](t, mixed.Handler, mixed.path, "alice")
+	runs := readAs[plans.IssueRuns](t, mixed.Handler, mixed.path, "alice")
 	chosen := map[string]legionkit.IssueRoleHolderSetRecord{}
 	for _, holder := range runs.Holders {
 		if held, known := chosen[holder.Role]; !known || worksBefore(holder, held) {
@@ -323,7 +323,7 @@ func TestTheRunsOfAnIssueHoldARunWhoseLaunchOrPlanIsNotKnown(t *testing.T) {
 	var order []string
 	runOf := func(stage, id string) model.StepRecord {
 		t.Helper()
-		read := readAs[apiissues.IssueRuns](t, rig.Handler, path, "alice")
+		read := readAs[plans.IssueRuns](t, rig.Handler, path, "alice")
 		if got := runIDsInOrder(read.Runs); read.Runs == nil || !slices.Equal(got, order) {
 			t.Fatalf("%s: the runs are %v, want the array %v", stage, got, order)
 		}
@@ -354,7 +354,7 @@ func TestTheRunsOfAnIssueHoldARunWhoseLaunchOrPlanIsNotKnown(t *testing.T) {
 		planned.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)).PlanCustody
 	planning := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the planning task", planned.Call(t, http.MethodPost,
 		"/tasks/@plan/take", planned.Daemon, apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), custody.ReadinessRevision)), http.StatusOK)).Attempt
-	before := readAs[apiissues.IssueRuns](t, rig.Handler, "/api/v2/issues/"+planned.Issue.Key+"/runs", "alice")
+	before := readAs[plans.IssueRuns](t, rig.Handler, "/api/v2/issues/"+planned.Issue.Key+"/runs", "alice")
 	if got := runIDsInOrder(before.Runs); !slices.Equal(got, []string{planning}) || len(before.Tasks) != 0 {
 		t.Fatalf("an issue with no plan: the runs are %v with the tasks %v, want the planning run %s alone and no task", got, before.Tasks, planning)
 	}
@@ -601,7 +601,7 @@ func TestARunThatAContinuedImportBroughtIsItsOldRecordAtAPastTime(t *testing.T) 
 	apitest.WantStatus(t, "write the plan that the import replaces", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, plan), http.StatusOK)
 	rig.WriteEarlierTester(t, nil, nil)
 	path := "/api/v2/issues/" + rig.Issue.Key + "/runs"
-	before, unimported := readAs[apiissues.IssueRuns](t, rig.Handler, path, "alice"), cutNow()
+	before, unimported := readAs[plans.IssueRuns](t, rig.Handler, path, "alice"), cutNow()
 	if len(before.Tasks) != 1 || !slices.ContainsFunc(before.Tasks[0].Planned, func(step model.PlannedStep) bool {
 		return step.Step == 2 && step.State == contracts.PlannedStepRunning
 	}) {
@@ -627,7 +627,7 @@ func TestARunThatAContinuedImportBroughtIsItsOldRecordAtAPastTime(t *testing.T) 
 	letGo := map[string][]string{run: {"ended_at", "model", "result"}}
 	requireRunsOfThen(t, held, runs(rig.Issue.Key, recorded), letGo)
 	requireRunsOfThen(t, held, runs(rig.Issue.Key, unimported), letGo)
-	if past := readAs[apiissues.IssueRuns](t, rig.Handler, path+unimported, "alice").Tasks; !reflect.DeepEqual(past, before.Tasks) {
+	if past := readAs[plans.IssueRuns](t, rig.Handler, path+unimported, "alice").Tasks; !reflect.DeepEqual(past, before.Tasks) {
 		t.Errorf("at a time before the import the tasks are %+v, want those of then %+v", past, before.Tasks)
 	}
 	again := rig.Take(t, task, team)
@@ -1044,7 +1044,7 @@ func TestTheRunsOfAnIssueHideTheRunsOfAHiddenProject(t *testing.T) {
 				reader.read("/api/v2/issues/"+issue+"/steps"), http.StatusOK))
 			for _, path := range []string{"/api/v2/issues/" + issue + "/runs", testserver.WithAsOf(t, "/api/v2/issues/"+issue+"/runs", cut)} {
 				response := apitest.WantStatus(t, "read "+path, reader.read(path), http.StatusOK)
-				read := apitest.DecodeBody[apiissues.IssueRuns](t, response)
+				read := apitest.DecodeBody[plans.IssueRuns](t, response)
 				if got := runIDsInOrder(read.Runs); !slices.Equal(got, reader.want) {
 					t.Errorf("GET %s answers the runs %v, want %v", path, got, reader.want)
 				}
@@ -1087,7 +1087,7 @@ func requireRunsOfTheTeam(t *testing.T, source testserver.TaskWorkflowRig, attem
 		{"another project's daemon", outsider, []string{}},
 	} {
 		response := apitest.WantStatus(t, "read the runs as "+reader.name, source.Call(t, http.MethodGet, "/runs", reader.caller, nil), http.StatusOK)
-		if got := runIDsInOrder(apitest.DecodeBody[apiissues.IssueRuns](t, response).Runs); !slices.Equal(got, reader.want) {
+		if got := runIDsInOrder(apitest.DecodeBody[plans.IssueRuns](t, response).Runs); !slices.Equal(got, reader.want) {
 			t.Errorf("%s reads the runs %v, want %v", reader.name, got, reader.want)
 		}
 		if body := response.Body.String(); len(reader.want) == 0 && strings.Contains(body, attempt) {
@@ -1115,7 +1115,7 @@ func TestTheRunsOfAnIssueDoNotMixOldAccessWithNewRuns(t *testing.T) {
 		t.Fatal("no run landed while the request read project access")
 	}
 	apitest.RequireRefused(t, response, http.StatusNotFound, "ISSUE_NOT_FOUND")
-	if got := runIDsInOrder(readAs[apiissues.IssueRuns](t, handler, path, "alice").Runs); !slices.Equal(got, []string{run}) {
+	if got := runIDsInOrder(readAs[plans.IssueRuns](t, handler, path, "alice").Runs); !slices.Equal(got, []string{run}) {
 		t.Errorf("the owner reads the runs %v, want the new run %s", got, run)
 	}
 }
