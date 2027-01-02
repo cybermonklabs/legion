@@ -275,11 +275,11 @@ func (s *rulesServer) attemptsReadOnlyToken(t *testing.T) string {
 
 func (s *rulesServer) attemptsReadOnlyResults(t *testing.T, token, issue, id string) rulesCheck {
 	t.Helper()
-	answer := s.process.send(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", "", http.Header{"Authorization": {"Bearer " + token}})
+	answer := s.process.send(t, http.MethodGet, resultsPath(issue, ""), "", http.Header{"Authorization": {"Bearer " + token}})
 	if answer.status != http.StatusOK {
 		t.Fatalf("the read-only read of %s's results answered %s", issue, answer)
 	}
-	return rulesChecks(t, string(answer.body), "checks", id)
+	return rulesChecks(t, string(answer.body), resultsChecksMember, id)
 }
 
 func (s *rulesServer) attemptsStoredStates(t *testing.T, issue, head, check string) []rulesCheckState {

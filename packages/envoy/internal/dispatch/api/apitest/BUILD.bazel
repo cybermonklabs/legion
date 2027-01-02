@@ -476,6 +476,7 @@ go_library(
         "request_trace.go",
         "response_compression.go",
         "results.go",
+        "results_address.go",
         "results_after_merge.go",
         "results_after_merge_rig.go",
         "results_branch_newest.go",

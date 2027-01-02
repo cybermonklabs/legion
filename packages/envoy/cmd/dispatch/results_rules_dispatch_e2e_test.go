@@ -220,7 +220,7 @@ func (s *rulesServerEvent) results(t *testing.T, issue, id, at string) rulesChec
 
 func (s *rulesServerEvent) storedResults(t *testing.T, issue, id string) rulesCheckEvent {
 	t.Helper()
-	return rulesChecksEvent(t, string(s.process.call(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", "", http.StatusOK)), "checks", id)
+	return rulesChecksEvent(t, string(s.process.call(t, http.MethodGet, resultsPath(issue, ""), "", http.StatusOK)), resultsChecksMember, id)
 }
 
 func (s *rulesServerEvent) project(t *testing.T, key, repo string) {

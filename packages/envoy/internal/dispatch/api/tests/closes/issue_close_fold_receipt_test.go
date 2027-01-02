@@ -162,7 +162,7 @@ func TestTheNearestTreeArchitectCancelsEndedWorkWithAReason(t *testing.T) {
 	const check = "ended-check"
 	proof.ApproveVerification(t, apitest.CheckStatesBlock(check, apitest.CiCheckOrdinary, "The command exits successfully."))
 	proof.ProtectedMerge(t, 71)
-	recorded := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+child+"/results", apitest.ResultBody(check, "fail", apitest.HeadCommit, nil))
+	recorded := rig.AsPerson(t, http.MethodPost, apitest.ResultPath(child), apitest.ResultFor(child, apitest.ResultBody(check, "fail", apitest.HeadCommit, nil)))
 	apitest.RequireTaken(t, "a person records a failure of the check", recorded, http.StatusCreated)
 	failure := apitest.DecodeBody[struct {
 		Result struct {

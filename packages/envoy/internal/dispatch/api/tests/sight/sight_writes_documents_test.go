@@ -47,7 +47,7 @@ func (w *sightWalk) verify() {
 		w.t.Errorf("seed the former head of the visible issue's pull request: %v", err)
 	}
 	recorded := w.send(w.hiddenAgent, sightWrite{step: "a result of the visible check on the hidden child",
-		method: http.MethodPost, path: "/api/v1/issues/" + below + "/results", body: apitest.ResultBody("vk", "pass", apitest.HeadCommit, map[string]any{"observed": "Seen in the run. Hidden words " + sightObserved})})
+		method: http.MethodPost, path: apitest.ResultPath(below), body: apitest.ResultFor(below, apitest.ResultBody("vk", "pass", apitest.HeadCommit, map[string]any{"observed": "Seen in the run. Hidden words " + sightObserved}))})
 	if recorded.Code != http.StatusCreated {
 		w.t.Errorf("seed a result of the visible check on the hidden child: %d %.400s", recorded.Code, recorded.Body.String())
 	}

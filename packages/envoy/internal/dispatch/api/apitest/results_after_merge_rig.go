@@ -470,21 +470,16 @@ func (c AfterMergeCheck) Result(t *testing.T, id string) afterMergeResult {
 
 func ReadAfterMerge(t *testing.T, handler http.Handler, issue string) map[string]AfterMergeCheck {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+	response := DispatchRequest(t, handler, http.MethodGet, ResultsPath(issue), nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s: status=%d body=%s", issue, response.Code, response.Body.String())
 	}
-	var read struct {
-		Checks []struct {
-			BlockID string `json:"block_id"`
-			AfterMergeCheck
-		} `json:"checks"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
-		t.Fatalf("decode the results of %s: %v", issue, err)
-	}
+	read := DecodeChecks[struct {
+		BlockID string `json:"block_id"`
+		AfterMergeCheck
+	}](t, response.Body.Bytes())
 	checks := map[string]AfterMergeCheck{}
-	for _, check := range read.Checks {
+	for _, check := range read {
 		checks[check.BlockID] = check.AfterMergeCheck
 	}
 	return checks

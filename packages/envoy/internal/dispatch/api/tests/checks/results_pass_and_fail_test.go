@@ -73,21 +73,13 @@ func (r passAndFailRig) retract(t *testing.T, result string) {
 
 func (r passAndFailRig) Read(t *testing.T, at string) passAndFailCheck {
 	t.Helper()
-	target := "/api/v1/issues/" + r.Issue + "/results"
-	if at != "" {
-		target += "?at=" + at
-	}
+	target := apitest.ResultsAsk{At: at}.Path(r.Issue)
 	response := apitest.DispatchRequest(t, r.Handler, http.MethodGet, target, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the results of %s: status=%d body=%s", r.Issue, response.Code, response.Body.String())
 	}
-	var read struct {
-		Checks []passAndFailCheck `json:"checks"`
-	}
-	if err := json.Unmarshal(response.Body.Bytes(), &read); err != nil {
-		t.Fatalf("decode the results of %s: %v", r.Issue, err)
-	}
-	for _, check := range read.Checks {
+	read := apitest.DecodeChecks[passAndFailCheck](t, response.Body.Bytes())
+	for _, check := range read {
 		if check.BlockID == "k1" {
 			return check
 		}

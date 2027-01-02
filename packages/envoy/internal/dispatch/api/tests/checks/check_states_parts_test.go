@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -256,7 +257,11 @@ func TestALargeSettleLetsOtherEventsPassBetweenItsParts(t *testing.T) {
 				settled <- [3]bool{ran, failed, owed}
 			}()
 			results := func() string {
-				return apitest.DispatchRequest(t, rig.Handler, "GET", "/api/v1/issues/"+rig.Issue+"/results", nil, "alice").Body.String()
+				read := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, apitest.ResultsPath(rig.Issue), nil, "alice")
+				if read.Code != http.StatusOK {
+					t.Errorf("the results of %s: status=%d body=%s", rig.Issue, read.Code, read.Body)
+				}
+				return read.Body.String()
 			}
 
 			var outcome [3]bool

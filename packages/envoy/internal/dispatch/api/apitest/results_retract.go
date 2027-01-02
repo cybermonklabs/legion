@@ -20,7 +20,7 @@ import (
 func RecordResultAsSession(t *testing.T, handler http.Handler, issue, session string, body map[string]any) displaymodel.CheckResult {
 	t.Helper()
 	body["actor"] = map[string]any{"kind": "session", "id": session}
-	response := BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body)
+	response := BearerRequest(t, handler, http.MethodPost, ResultPath(issue), ResultFor(issue, body))
 	if response.Code != http.StatusCreated {
 		t.Fatalf("record a result on %s as %s: status=%d body=%s", issue, session, response.Code, response.Body.String())
 	}
