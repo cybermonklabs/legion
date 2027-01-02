@@ -6,13 +6,10 @@ import type { NodeChip, TreeNode } from "../issue-tree";
 import { BLOCK_ATTRIBUTE_LABELS, type NodeType } from "../page-words";
 import { blockNodeId } from "../statement-rules";
 import { planTaskRows } from "./gantt-rows";
-import { type GanttEntry, needsChip, planChart, planOrder, writtenOrder } from "./plan-order";
+import { type GanttEntry, needsChip, planOrder, writtenOrder } from "./plan-order";
 
 const KEY = "CORE-1";
 const PLAN = "plan-md";
-const NOW = Date.parse("2026-11-24T19:00:00Z");
-const HOUR = 3_600_000;
-const OPTIONS = { now: NOW, ticks: 12, timeZone: "America/Los_Angeles" };
 
 /** Task nodes go through the same adapter as the view. Chart cases give each block 60 minutes. */
 function taskOrder(tasks: readonly TreeNode[], estimated = false): readonly GanttEntry[] {
@@ -32,7 +29,6 @@ function taskOrder(tasks: readonly TreeNode[], estimated = false): readonly Gant
     planTaskRows({
       blocks,
       issue: { ...issueDetails(), artifacts: [plan], plan_artifact_id: plan.id },
-      steps: undefined,
       tasks,
     })
   );
@@ -172,12 +168,10 @@ test("a foreign need does not order the task after a local task with the same bl
   const consumer: TreeNode = { ...task("consume"), chips: [foreign] };
   const entries = taskOrder([consumer, task("build")], true);
   expect(drawn(entries)).toEqual(["consume", "build"]);
-  const chart = planChart(entries, OPTIONS);
-  expect(chart.rows.map((row) => (row.kind === "row" ? row.planned?.from : null))).toEqual([
-    NOW,
-    NOW,
+  expect(entries.map((entry) => (entry.kind === "row" ? entry.row.dependsOn : null))).toEqual([
+    [],
+    [],
   ]);
-  expect(chart.arrows).toEqual([]);
 });
 
 test("a task can need a foreign task with the same block id without cycling", () => {
@@ -190,12 +184,10 @@ test("a need into another document of the issue does not point to a local task",
   const consumer: TreeNode = { ...task("consume"), chips: [other] };
   const entries = taskOrder([consumer, task("build")], true);
   expect(drawn(entries)).toEqual(["consume", "build"]);
-  const chart = planChart(entries, OPTIONS);
-  expect(chart.rows.map((row) => (row.kind === "row" ? row.planned?.from : null))).toEqual([
-    NOW,
-    NOW,
+  expect(entries.map((entry) => (entry.kind === "row" ? entry.row.dependsOn : null))).toEqual([
+    [],
+    [],
   ]);
-  expect(chart.arrows).toEqual([]);
   expect(drawn(taskOrder([{ ...task("build"), chips: [other] }]))).toEqual(["build"]);
 });
 
@@ -215,7 +207,7 @@ test("a spec pointer names its primary document, not a plan task in another docu
   expect(drawn(taskOrder([localTask, localTarget]))).toEqual(["consume", "build"]);
   const ordered = taskOrder([specTask, specTarget]);
   expect(drawn(ordered)).toEqual(["build", "consume"]);
-  const last = planChart(ordered, OPTIONS).rows.at(-1);
+  const last = ordered.at(-1);
   expect(last?.kind === "row" ? last.row.dependsOn : []).toEqual([specTarget.id]);
   expect(needsChip(specTask, specTarget)).toBe(resolved);
 });
@@ -320,75 +312,20 @@ test("dependencies place each row after what it needs and group a cycle, and dup
   ]);
 });
 
-// Each task holds its 1h block estimate on the wall clock, from now or from its needs' ends.
-test("a bar starts where every task it needs has ended", () => {
-  const chart = planChart(
-    taskOrder([task("t1"), task("t2", ["t1"]), task("t3", ["t1"]), task("t4", ["t2", "t3"])], true),
-    OPTIONS
-  );
+test("a task with two needs chips for one task, one of them pinned to a version, depends on that task once", () => {
+  const pinned: NodeChip = { ...need("t1"), ref: `${taskRef("t1")}@v1` };
+  const needing: TreeNode = { ...task("t2"), chips: [need("t1"), pinned] };
+  const plan = artifact("artifact-plan", PLAN);
   expect(
-    chart.rows.map((row) =>
-      row.kind === "row" ? [blockOf(row.row.key), row.planned?.from] : ["cycle"]
-    )
+    planTaskRows({
+      blocks: [],
+      issue: { ...issueDetails(), artifacts: [plan], plan_artifact_id: plan.id },
+      tasks: [task("t1"), needing],
+    }).map((row) => [blockOf(row.key), row.dependsOn.map(blockOf)])
   ).toEqual([
-    ["t1", NOW],
-    ["t2", NOW + HOUR],
-    ["t3", NOW + HOUR],
-    ["t4", NOW + 2 * HOUR],
+    ["t1", []],
+    ["t2", ["t1"]],
   ]);
-  expect(chart.axis.to).toBe(NOW + 3 * HOUR);
-  expect(
-    chart.rows.map((row) =>
-      row.kind === "row" ? row.row.dependsOn.map((key) => blockOf(key)) : []
-    )
-  ).toEqual([[], ["t1"], ["t1"], ["t2", "t3"]]);
-  const twice: TreeNode = {
-    ...task("t2"),
-    chips: [{ ...need("t1"), ref: `${taskRef("t1")}@v1` }, need("t1")],
-  };
-  const pinned = planChart(taskOrder([task("t1"), twice], true), OPTIONS);
-  expect(
-    pinned.rows.map((row) =>
-      row.kind === "row" ? row.row.dependsOn.map((key) => blockOf(key)) : []
-    )
-  ).toEqual([[], ["t1"]]);
-  expect(pinned.arrows).toHaveLength(1);
-  for (const row of chart.rows) {
-    if (row.kind === "row") expect((row.planned?.to ?? 0) - (row.planned?.from ?? 0)).toBe(HOUR);
-  }
 });
 
-test("a cycle is one row of the chart at its place, and what waits on it starts after it", () => {
-  const chart = planChart(
-    taskOrder([task("t4", ["t3"]), task("t2", ["t3", "t1"]), task("t3", ["t2"]), task("t1")], true),
-    OPTIONS
-  );
-  expect(
-    chart.rows.map((row) =>
-      row.kind === "row"
-        ? `${blockOf(row.row.key)}@${row.planned?.from}`
-        : `cycle ${row.rows.map((one) => blockOf(one.key)).join(" ")}`
-    )
-  ).toEqual([`t1@${NOW}`, "cycle t2 t3", `t4@${NOW + HOUR}`]);
-  // Each cycle member plans from its own outside dependencies: t3 has none, so ends after 1h.
-  const last = chart.rows.at(-1);
-  expect(last?.kind === "row" ? last.row.dependsOn.map((key) => blockOf(key)) : []).toEqual(["t3"]);
-});
-
-test("a plan with no tasks is a chart with no rows", () => {
-  const chart = planChart([], OPTIONS);
-  expect(chart).toEqual({
-    arrows: [],
-    axis: {
-      from: NOW,
-      step: HOUR,
-      ticks: [
-        { at: NOW, day: false },
-        { at: NOW + HOUR, day: false },
-      ],
-      to: NOW + HOUR,
-    },
-    now: NOW,
-    rows: [],
-  });
-});
+// Each task holds its 1h block estimate on the wall clock, from now or from its needs' ends.
