@@ -40,6 +40,7 @@ delete from public.github_snippet_refs;
 delete from public.github_snippet_files;
 
 drop trigger github_repository_decision_to_old on public.github_repository_generations;
+drop trigger github_repository_files_clear on public.github_repository_generations;
 -- legion-envoy-vX.Y.Z stopped reading and writing github_repository_visibility.
 -- squawk-ignore ban-drop-table
 drop table public.github_repository_visibility;
@@ -47,3 +48,5 @@ drop table public.github_repository_visibility;
 drop function public.github_repository_decision_to_old();
 -- squawk-ignore ban-drop-function
 drop function public.github_repository_decision_from_old();
+-- squawk-ignore ban-drop-function
+drop function public.github_repository_files_clear();

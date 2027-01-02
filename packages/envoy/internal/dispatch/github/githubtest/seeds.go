@@ -45,6 +45,13 @@ func EnsurePublic(t testing.TB, pool *store.Pool, repository string, id, generat
 		where g.visibility is null`, repository, id, string(github.Public), generation)
 }
 
+// AgeDecisions makes every stored decision on access ago old.
+func AgeDecisions(t testing.TB, pool *store.Pool, ago time.Duration) {
+	t.Helper()
+	exec(t, pool, `update github_repository_generations set visibility_checked_at = now() - make_interval(secs => $1)
+		where visibility is not null`, ago.Seconds())
+}
+
 // ExpireAccessToken ends a second ago the access token of the account that issuer's subject linked.
 func ExpireAccessToken(t testing.TB, pool *store.Pool, issuer, subject string) {
 	t.Helper()

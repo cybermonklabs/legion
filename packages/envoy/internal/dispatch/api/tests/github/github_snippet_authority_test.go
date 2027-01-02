@@ -323,7 +323,7 @@ func TestGitHubSnippetMissingVisibilityAndDenialRetry(t *testing.T) {
 	if rig.github.Count() != before {
 		t.Fatal("fresh null decision was rechecked")
 	}
-	apitest.SeedExec(t, rig.database, "aged denial", `update github_repository_generations set visibility_checked_at = now() - interval '61 seconds' where visibility is not null`)
+	githubrows.AgeDecisions(t, rig.database.Pool, 61*time.Second)
 	answer, _ = testserver.SnippetAnswer(t, rig.response(t, 1, "alice", apitest.SnippetCommit, "main.go"))
 	requireLines(t, answer, apitest.SnippetCommit, 10, 12)
 	if rig.github.Count() != before+1 {
@@ -446,7 +446,7 @@ func TestEachRecheckOfASnippetsAuthorityHasItsWholeBound(t *testing.T) {
 	rig.Connect(t, "alice", 10)
 	answer, _ := testserver.SnippetAnswer(t, rig.response(t, 0, "alice", apitest.SnippetCommit, "main.go"))
 	requireLines(t, answer, apitest.SnippetCommit, 10, 12)
-	apitest.SeedExec(t, rig.database, "expired visibility", `update github_repository_generations set visibility_checked_at = now() - interval '25 hours' where visibility is not null`)
+	githubrows.AgeDecisions(t, rig.database.Pool, 25*time.Hour)
 	apitest.SeedExec(t, rig.database, "expired proof", `update github_reader_proofs set validated_at = now() - interval '25 hours'`)
 	clock := clocktest.New(time.Now())
 	rig.github.Slow(clock, "/graphql", apitest.AlmostDeclaredFor(dispatchgithub.SnippetReadTimeout))
@@ -472,7 +472,7 @@ func TestGitHubSnippetExpiredAuthoritySharesOneWinner(t *testing.T) {
 	}
 	answer, _ := testserver.SnippetAnswer(t, rig.response(t, 0, "alice", apitest.SnippetCommit, "main.go"))
 	requireLines(t, answer, apitest.SnippetCommit, 10, 12)
-	apitest.SeedExec(t, rig.database, "expired visibility", `update github_repository_generations set visibility_checked_at = now() - interval '25 hours' where visibility is not null`)
+	githubrows.AgeDecisions(t, rig.database.Pool, 25*time.Hour)
 	before := rig.github.Count()
 	arrived, release := rig.github.Hold("*")
 	defer release()
@@ -589,7 +589,7 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 				t.Fatalf("the first read observed %v %s waits, want none", count, operation)
 			}
 		}
-		apitest.SeedExec(t, rig.database, "expired repository visibility", `update github_repository_generations set visibility_checked_at = now() - interval '25 hours' where visibility is not null`)
+		githubrows.AgeDecisions(t, rig.database.Pool, 25*time.Hour)
 		apitest.SeedExec(t, rig.database, "expired reader proofs", `delete from github_reader_proofs`)
 		rechecks := func() (count int) {
 			rig.github.mu.Lock()
@@ -667,7 +667,7 @@ func TestGitHubSnippetWaitsCountEachRequestAndExcludeAccess(t *testing.T) {
 				rig.github.mu.Unlock()
 				hold = "refresh"
 			} else {
-				apitest.SeedExec(t, rig.database, "expired repository visibility", `update github_repository_generations set visibility_checked_at = now() - interval '25 hours' where visibility is not null`)
+				githubrows.AgeDecisions(t, rig.database.Pool, 25*time.Hour)
 				rig.github.mu.Lock()
 				rig.github.denied["ghs_authority"] = row.fail
 				rig.github.mu.Unlock()

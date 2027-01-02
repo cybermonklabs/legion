@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -50,7 +51,7 @@ func TestGitHubSnippetHeadersOnBothVersionsKeepOriginalValidationTime(t *testing
 	rig := newSnippetAuthorityRig(t, "PUBLIC")
 	answer, _ := testserver.SnippetAnswer(t, rig.response(t, 0, "alice", apitest.SnippetCommit, "main.go"))
 	requireLines(t, answer, apitest.SnippetCommit, 10, 12)
-	apitest.SeedExec(t, rig.database, "aged visibility", `update github_repository_generations set visibility_checked_at = now() - interval '23 hours' where visibility is not null`)
+	githubtest.AgeDecisions(t, rig.database.Pool, 23*time.Hour)
 	ofRepository := apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12)
 	for _, target := range []string{
 		strings.Replace(ofRepository, "v2", "v1", 1), ofRepository, apitest.SnippetsTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12),

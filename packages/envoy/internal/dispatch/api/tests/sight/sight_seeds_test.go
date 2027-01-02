@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/github"
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -377,9 +378,7 @@ func seedHiddenSnippet(t *testing.T, tour *testserver.RouteTour, f *routedrives.
 	t.Helper()
 	apitest.SeedExec(t, tour.Database, "name the snippet's repository as HIDDEN's default",
 		`update projects set default_repo = $1 where key = $2`, sightSnippetRepository, apitest.SightHidden)
-	apitest.SeedExec(t, tour.Database, "record GitHub's decision that the snippet's repository is PUBLIC", `
-		insert into github_repository_generations (repository, visibility_repository_id, visibility, visibility_generation, visibility_checked_at)
-		values ($1, 4242, 'PUBLIC', 0, now())`, sightSnippetRepository)
+	githubtest.EnsurePublic(t, tour.Database.Pool, sightSnippetRepository, 4242, 0)
 	content := "Notes." + f.Plant("planted39snippet", "the text of a file of HIDDEN's repository", "github_snippet_files") + "\n"
 	apitest.SeedExec(t, tour.Database, "keep the snippet's file in the shared cache", `
 		insert into github_snippet_files (cache_key, repository, commit_sha, path, content, undrawable, charge)
