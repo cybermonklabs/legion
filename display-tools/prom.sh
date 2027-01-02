@@ -1,0 +1,1 @@
+curl -fsS -X POST -H "Authorization: Bearer $(gcloud auth print-access-token 2>/dev/null)" --data-urlencode "query=$1" https://monitoring.googleapis.com/v1/projects/theorem-agent-infra/location/global/prometheus/api/v1/query
