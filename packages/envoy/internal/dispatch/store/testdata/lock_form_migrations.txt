@@ -152,3 +152,4 @@
 20270102110019_verification_owe_issue_links.up.sql
 20270102110020_verification_owe_issue_role_session_holders.up.sql
 20270102110021_verification_owe_ci_attester_workflow_nodes.up.sql
+20270102110022_verification_owe_handoffs.up.sql

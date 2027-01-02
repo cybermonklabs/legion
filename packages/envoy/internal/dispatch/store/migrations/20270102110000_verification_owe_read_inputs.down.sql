@@ -1,6 +1,7 @@
 drop function verification_owe_on_ci_attester_nodes();
 drop function verification_owe_on_issue_role_session_holders();
 drop function verification_owe_ci_attested(text[]);
+drop function verification_owe_on_handoffs();
 drop function verification_owe_on_workflow_merge_inclusions();
 drop function verification_owe_on_issue_row();
 drop function verification_owe_on_check_state_marks();

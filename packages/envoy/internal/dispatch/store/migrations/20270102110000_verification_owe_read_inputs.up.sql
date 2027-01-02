@@ -190,6 +190,18 @@ end
 $$;
 revoke all on function verification_owe_on_workflow_merge_inclusions() from public;
 
+-- A handoff's body or version marks the issue of each report that names it: a decision reads them
+-- through the report (workflowstore.TaskWorkflow.readEvidence).
+create function verification_owe_on_handoffs() returns trigger
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+begin
+  perform verification_owe(named.issue_key)
+  from (select distinct r.issue_key from workflow_run_reports r where r.handoff_id = new.id) named;
+  return null;
+end
+$$;
+revoke all on function verification_owe_on_handoffs() from public;
+
 -- verification_owe_ci_attested marks each issue whose check holds a CI result that one of the
 -- recording issues recorded: whether such a result counts reads the recording issue's steps, plan
 -- and role holders (core.annotateCIAttesters), as check_states_owe_ci_attesters does.

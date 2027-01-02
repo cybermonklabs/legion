@@ -50,6 +50,7 @@ var ownerRunFunctions = []string{
 	"verification_owe_on_check_states",
 	"verification_owe_on_ci_attester_nodes",
 	"verification_owe_on_design_gate_publications",
+	"verification_owe_on_handoffs",
 	"verification_owe_on_issue_external_links",
 	"verification_owe_on_issue_role_session_holders",
 	"verification_owe_on_issue_row",

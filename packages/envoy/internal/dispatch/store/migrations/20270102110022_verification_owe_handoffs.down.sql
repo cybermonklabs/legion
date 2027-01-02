@@ -1,0 +1,1 @@
+drop trigger verification_owe_handoffs_update on handoffs;
