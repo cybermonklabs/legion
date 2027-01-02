@@ -250,7 +250,8 @@ describe("collect and resolve with local readers", () => {
         return Response.json([{ key: ISSUE }]);
       case `/api/v2/issues/${ISSUE}/step-tasks`:
         return Response.json({ items: tasks, total: tasks.length, limit: 200, offset: 0 });
-      case `/api/v1/issues/${ISSUE}/events`:
+      case `/api/v2/issues/${ISSUE}/events`:
+        return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
       case `/api/v1/issues/${ISSUE}/messages`:
         return Response.json([]);
       case `/api/v1/issues/${ISSUE}/comments`:
@@ -428,7 +429,7 @@ async function collected(tasksOfRead: (read: number) => readonly object[]) {
     fetch(request) {
       const { pathname, search, searchParams } = new URL(request.url);
       if (pathname === "/api/v1/issues") return Response.json([{ key: "DEMO-1" }]);
-      if (pathname === "/api/v1/issues/DEMO-1/events") return Response.json([]);
+      if (pathname === "/api/v2/issues/DEMO-1/events") return Response.json({ items: [] });
       if (pathname === "/api/v2/issues/DEMO-1/step-tasks") {
         const tasks = tasksOfRead(stepReads.length);
         stepReads.push(search);
