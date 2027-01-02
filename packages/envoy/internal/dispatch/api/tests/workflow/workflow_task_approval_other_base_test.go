@@ -70,9 +70,9 @@ func TestACommitOnAnotherBaseIsJudgedAgainstThatBase(t *testing.T) {
 			if failed && r.retryMarks(t) == 0 {
 				t.Fatalf("the return at %s with release unread left no retry mark for %s", moved, r.f.Issue.Key)
 			}
-			held, err := delivery.GateReaderReturnUncarriedTaskHeadsForTest((*delivery.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
-			if failed != (err != nil && strings.Contains(err.Error(), "/git/ref/heads/release")) || held {
-				t.Fatalf("the direct return at %s answered held=%t, %v; want not held, and the failed read of release=%t", moved, held, err, failed)
+			retry, waits, err := delivery.GateReaderReturnUncarriedTaskHeadsForTest((*delivery.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
+			if failed != (err != nil && strings.Contains(err.Error(), "/git/ref/heads/release")) || retry || len(waits) != 0 {
+				t.Fatalf("the direct return at %s answered retry=%t waits=%v, %v; want neither, and the failed read of release=%t", moved, retry, waits, err, failed)
 			}
 			r.requireStanding(t, moved, false)
 		})
@@ -109,7 +109,7 @@ func TestAReturnOnAnotherBaseComparesItsBaseBranchUnderTheIssueLock(t *testing.T
 			if producer == nil || producer.ID != r.join || producer.Report == nil || producer.Report.ID != r.receipt {
 				t.Fatalf("the producer read before the lock is %+v; want join's attempt %s with receipt %s", producer, r.join, r.receipt)
 			}
-			ordinary, unknown, err := delivery.GateReaderOrdinaryTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, "", "release", producer.Report.Commit, moved)
+			ordinary, unknown, err := delivery.GateReaderOrdinaryTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, "", "release", producer.Report.Commit, moved, false)
 			if err != nil || !ordinary || unknown {
 				t.Fatalf("the reads before the lock answered ordinary=%t unknown=%t, %v; want an ordinary head", ordinary, unknown, err)
 			}

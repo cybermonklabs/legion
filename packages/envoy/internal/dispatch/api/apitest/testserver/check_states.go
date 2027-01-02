@@ -19,7 +19,7 @@ import (
 )
 
 var CheckStatesTestSchedule = *core.NewCheckStatesScheduleForTest(core.CheckStatesScheduleFieldsForTest{
-	MinGap: 50 * time.Millisecond, Retry: 30 * time.Second, RetryMax: 10 * time.Minute,
+	MinGap: 50 * time.Millisecond, Retry: 30 * time.Second, RetryMax: 10 * time.Minute, HeldBackstop: time.Hour,
 	Batch: 20, Rounds: 5, Part: (*core.CheckStatesSchedulePartForTest(&delivery.CheckStatesProductionForTest)),
 })
 

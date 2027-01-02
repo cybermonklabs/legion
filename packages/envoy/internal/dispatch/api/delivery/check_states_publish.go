@@ -92,6 +92,7 @@ type checkStatesSettled struct {
 	events, parts int
 	heads         int
 	longest       time.Duration
+	parked        int64
 }
 
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay time.Duration, marks []int64, failures int64, computed checkStatesComputed) (checkStatesSettled, error) {
@@ -410,10 +411,18 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			return settled, fmt.Errorf("settle the observed pull applicability of %s: %w", issue, err)
 		}
 	}
+	if len(computed.baseWaits) != 0 {
+		parked, err := c.park(ctx, tx, issue, failures, computed.retry || computed.recheckJoined, computed.baseWaits)
+		if err != nil {
+			return settled, err
+		}
+		settled.parked = parked
+		c.hooks.RunAfterWait(issue)
+	}
 	if _, err := tx.Exec(ctx, deleteCheckStateMarks, marks); err != nil {
 		return settled, fmt.Errorf("delete the settled marks of %s: %w", issue, err)
 	}
-	if computed.retry || computed.recheckJoined {
+	if (computed.retry || computed.recheckJoined) && len(computed.baseWaits) == 0 {
 		delay := c.retryAfter(failures)
 		if computed.recheckJoined && !computed.retry && failures == 0 {
 			delay = 0
@@ -546,4 +555,83 @@ func taskPartLimit(workflow *workflowstore.TaskWorkflow, part int) int {
 
 func (c *checkStatesSettler) retryAfter(failures int64) time.Duration {
 	return retry.Backoff{Base: c.schedule.Retry, Cap: c.schedule.RetryMax}.Ceiling(int(failures) + 1)
+}
+
+func (c *checkStatesSettler) park(ctx context.Context, tx pgx.Tx, issue string, failures int64, retrying bool, waits []checkStateBaseWait) (int64, error) {
+	repos, waiting := make([]string, len(waits)), make([]bool, len(waits))
+	for index, wait := range waits {
+		repos[index], waiting[index] = wait.repo, wait.waiting
+	}
+	var heldUntil []time.Time
+	var seconds float64
+	if err := tx.QueryRow(ctx, `
+		with held as (
+			select waited.n, case when waited.waiting then coalesce((
+				select max(w.held_until) from check_states_base_waits w join check_states_owed o on o.id = w.mark
+				where w.repo = waited.repo and o.issue_key = $3 and w.held_until > now()), now())
+			else now() + make_interval(secs => $4) end as at
+			from unnest($1::text[], $2::bool[]) with ordinality as waited (repo, waiting, n)
+		)
+		select array(select at from held order by n), extract(epoch from (select min(at) from held) - now())::float8`,
+		repos, waiting, issue, c.schedule.HeldBackstop.Seconds()).Scan(&heldUntil, &seconds); err != nil {
+		return 0, fmt.Errorf("read until when the mark of %s holds the reads of its bases back: %w", issue, err)
+	}
+	at, chain := c.retryAfter(failures), []float64{}
+	if !retrying {
+		horizon := time.Duration(seconds * float64(time.Second))
+		at = 0
+		for len(chain) == 0 || at < horizon && len(chain) < checkStatesBaseWaitSteps {
+			at += c.retryAfter(failures + int64(len(chain)))
+			chain = append(chain, at.Seconds())
+		}
+	}
+	var mark int64
+	if err := tx.QueryRow(ctx, `
+		insert into check_states_owed (issue_key, due_at, failures)
+		values ($1, now() + make_interval(secs => $2), $3) returning id`,
+		issue, at.Seconds(), failures+int64(max(len(chain), 1))).Scan(&mark); err != nil {
+		return 0, fmt.Errorf("leave a mark of %s to wait for the base it read: %w", issue, err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into check_states_base_waits (mark, repo, chain, held_until)
+		select $1, waited.repo, array(select now() + make_interval(secs => step.at)
+			from unnest($3::float8[]) with ordinality as step (at, n) order by step.n), waited.held_until
+		from unnest($2::text[], $4::timestamptz[]) as waited (repo, held_until)`, mark, repos, chain, heldUntil); err != nil {
+		return 0, fmt.Errorf("store the bases that the mark of %s waits for: %w", issue, err)
+	}
+	return mark, nil
+}
+
+func (c *checkStatesSettler) wakeMovedBases(ctx context.Context, mark int64, waits []checkStateBaseWait) error {
+	repos, branches, bases, versions := make([]string, len(waits)), make([]string, len(waits)), make([]string, len(waits)), make([]string, len(waits))
+	for index, wait := range waits {
+		repos[index], branches[index], bases[index], versions[index] = wait.repo, wait.branch, wait.base, wait.version
+	}
+	if _, err := duty.ExecFenced(ctx, c.pool, `
+		with stored as materialized (
+			select repo, default_branch, base_sha, xmin::text as version from merge_window_repositories where repo = any($2) order by repo for share
+		)
+		select check_states_wake_base_wait($1) where exists (
+			select from unnest($2::text[], $3::text[], $4::text[], $5::text[]) as seen (repo, branch, base, version)
+			where not exists (select from stored
+				where stored.repo = seen.repo and stored.default_branch = seen.branch and stored.base_sha = seen.base
+					and stored.version = seen.version))`,
+		mark, repos, branches, bases, versions); err != nil {
+		return fmt.Errorf("wake the mark %d whose base moved before it was stored: %w", mark, err)
+	}
+	return nil
+}
+
+func (c *checkStatesSettler) wakeMovedPullRequests(ctx context.Context, mark int64, issue string, moves int64) error {
+	if _, err := duty.ExecFenced(ctx, c.pool, `
+		insert into check_states_issue_moves (issue_key, moves) values ($1, 0) on conflict (issue_key) do nothing`, issue); err != nil {
+		return fmt.Errorf("hold the count of moves of %s: %w", issue, err)
+	}
+	if _, err := duty.ExecFenced(ctx, c.pool, `
+		with counted as materialized (select moves from check_states_issue_moves where issue_key = $2 for share)
+		select check_states_wake_base_wait($1) where (select moves from counted) <> $3`,
+		mark, issue, moves); err != nil {
+		return fmt.Errorf("wake the mark %d whose pull requests moved before it was stored: %w", mark, err)
+	}
+	return nil
 }

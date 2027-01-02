@@ -794,7 +794,7 @@ func requireContentCatalogConsumers(t *testing.T, database *Store, owned map[str
 		"comment_block_refs": "relationships", "message_block_refs": "relationships", "workflow_run_reports": "relationships",
 		"request_invocation_steps": "ids alone", "document_version_totals": "counts and the hash of a text alone", "push_waits": "live transport", "push_deliveries": "live transport", "push_subscriptions": "live transport",
 		"comment_acceptances": "the part for direct posts gives it a rule, and the switch refuses until then", "comment_block_texts_owed": "the part for direct posts gives it a rule, and the switch refuses until then", "comment_send_request_keys": "the part for direct posts gives it a rule, and the switch refuses until then",
-		"person_answers": "a later part gives it the keys of its question, and the switch refuses until then",
+		"person_answers": "a later part gives it the keys of its question, and the switch refuses until then", "check_states_base_waits": "closed to requests, and a mark's id, a repository and times alone",
 	}
 	for _, child := range children {
 		if _, found := RowSecurityClasses[child.Child]; !found {

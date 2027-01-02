@@ -523,6 +523,9 @@ func recordWindowPush(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool, e
 		update merge_window_repositories set base_sha = $3, base_moved_at = clock_timestamp()
 		where repo = $1 and 'refs/heads/' || default_branch = $2 and base_sha = $4 and $4 <> ''`,
 		e.repo, ref, after, before)
+	if err == nil {
+		_, err = tx.Exec(ctx, `select check_states_wake_pushed_branch($1, $2)`, e.repo, ref)
+	}
 	return invalidated || tag.RowsAffected() > 0, errors.Join(invalidationErr, err)
 }
 

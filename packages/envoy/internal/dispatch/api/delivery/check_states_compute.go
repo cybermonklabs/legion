@@ -56,6 +56,7 @@ type checkStatesComputed struct {
 	standalone        *standaloneCheckInputs
 	retry             bool
 	recheckJoined     bool
+	baseWaits         []checkStateBaseWait
 	ciReadErr         error
 	expiries          []checkStateExpiry
 	wholeReads        []checkStateWholeReads

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -49,12 +50,13 @@ import (
 // tester's on its check set at H), no slot is ready and no attempt is added. Case 8 merges a main
 // whose change conflicts with the reported commit and resolves it by hand. Case 9b merges a main
 // newer than the recorded base_sha: GitHub's branch head is ahead of the record, so nothing is
-// decided, the return answers held, and the settler leaves a retry mark for when the record
-// catches up.
+// decided, the return names the repository as a wait, and the settler's mark waits for the next
+// write of the record; while it waits, the return reads nothing for that repository's pull
+// requests on the default branch and names the repository as a wait again, held back.
 //
 // Red controls (approval-commit dir): rc0 returnUncarriedTaskHeads does nothing (the stale rows
 // and case 9b fail); rc0w the settler does not call it (the stale rows fail before the direct
-// call, and case 9b finds no retry mark); rc1 an APPROVED
+// call, and case 9b finds no waiting mark); rc1 an APPROVED
 // write-access review at the head keeps the pass (case 1 fails); rc2 a dismissal or a request for
 // changes at the head returns the delivery (cases 5 and 6 fail); rc3 a pull request off the
 // default branch returns the delivery (case 4 fails); rc4 every moved head counts as ordinary
@@ -62,7 +64,7 @@ import (
 // so the stale rows fail, and so does every row of TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock); rc6
 // every two-parent merge counts as a forward merge of main (cases 11 and 12 fail); rc7 the read
 // against a recorded base behind the branch is trusted (case 9b fails); rc9 a held return leaves
-// no retry mark (case 9b fails); rc10 a tester's pass stands without its input (the stale rows
+// no waiting mark (case 9b fails); rc10 a tester's pass stands without its input (the stale rows
 // fail); rc13 a pass at another commit stands at the subject commit (SubjectState's atCommit
 // dropped), so the gate after join's new report does not name proof (case 1 fails).
 func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T) {
@@ -182,12 +184,15 @@ func TestAnOrdinaryNewHeadSendsTheDeliveryBackAndItsChecksRunAgain(t *testing.T)
 				return
 			}
 			unknown := c.name == "case9b_merge_of_main_newer_than_recorded_base"
-			if unknown && r.retryMarks(t) == 0 {
-				t.Fatalf("the held return at %s left no retry mark for %s", moved, r.f.Issue.Key)
+			if unknown && apitest.CountRows(t, r.f.Database, `select count(*) from check_states_base_waits w
+				join check_states_owed o on o.id = w.mark where o.issue_key = $1 and o.due_at > now()`, r.f.Issue.Key) == 0 {
+				t.Fatalf("the held return at %s left no mark that waits for the base of %s", moved, r.f.Issue.Key)
 			}
-			held, err := delivery.GateReaderReturnUncarriedTaskHeadsForTest((*delivery.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
-			if err != nil || held != unknown {
-				t.Fatalf("the direct return at %s answered held=%t, %v; want held=%t", moved, held, err, unknown)
+			reads := r.branchReads.Load()
+			retry, waits, err := delivery.GateReaderReturnUncarriedTaskHeadsForTest((*delivery.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
+			held, read := len(waits) == 1 && delivery.CheckStateBaseWaitWaitingForTest(waits[0]), r.branchReads.Load()-reads
+			if err != nil || retry || held != unknown || !held && len(waits) != 0 || unknown && read != 0 {
+				t.Fatalf("the direct return at %s answered retry=%t waits=%v, %v, after %d branch reads; want no retry, and one wait held back by the waiting mark with no read: %t", moved, retry, waits, err, read, unknown)
 			}
 			r.requireStanding(t, moved, false)
 		})
@@ -238,7 +243,7 @@ func TestTheReturnComparesOnlyStoredRowsUnderTheIssueLock(t *testing.T) {
 			if producer == nil || producer.ID != r.join || producer.Report == nil || producer.Report.ID != r.receipt {
 				t.Fatalf("the producer read before the lock is %+v; want join's attempt %s with receipt %s", producer, r.join, r.receipt)
 			}
-			ordinary, unknown, err := delivery.GateReaderOrdinaryTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, r.base, "main", producer.Report.Commit, moved)
+			ordinary, unknown, err := delivery.GateReaderOrdinaryTaskHeadForTest(gate, t.Context(), r.f.Issue.Key, mergewindowtest.Repo, r.base, "main", producer.Report.Commit, moved, false)
 			if err != nil || !ordinary || unknown {
 				t.Fatalf("the reads before the lock answered ordinary=%t unknown=%t, %v; want an ordinary head", ordinary, unknown, err)
 			}
@@ -974,9 +979,9 @@ func (r *approvalCommitRig) botReadinessWith(head string, results mergebot.Issue
 // pass, it has one attempt, it is not ready, and the return answers not held and writes nothing.
 func (r *approvalCommitRig) requireDeliveryKept(t *testing.T, head string) {
 	t.Helper()
-	held, err := delivery.GateReaderReturnUncarriedTaskHeadsForTest((*delivery.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
-	if err != nil || held {
-		t.Fatalf("the return at the unchanged head %s answered held=%t, %v; want not held", head, held, err)
+	retry, waits, err := delivery.GateReaderReturnUncarriedTaskHeadsForTest((*delivery.CheckStatesSettlerTaskGateForTest(r.settler)), t.Context(), r.f.Issue.Key)
+	if err != nil || retry || len(waits) != 0 {
+		t.Fatalf("the return at the unchanged head %s answered retry=%t waits=%v, %v; want not held", head, retry, waits, err)
 	}
 	if decision := r.Decision(t); decision != "pass" {
 		t.Fatalf("join's receipt %s is %q at the unchanged head %s; want pass", r.receipt, decision, head)
@@ -1000,6 +1005,7 @@ type approvalCommitRig struct {
 	reviewBinding                       string
 	reviewer, owner                     testserver.TourCaller
 	checks                              []string
+	branchReads                         atomic.Int64
 }
 
 func newApprovalCommitRig(t *testing.T) *approvalCommitRig {
@@ -1039,7 +1045,7 @@ func newApprovalCommitRigOf(t *testing.T, manualResults bool, branch string, che
 
 	transport := &apitest.JoinedContentGitTransport{Dir: r.worktree, Env: r.h.Origin.Environment(), Compared: make(map[[2]string]int)}
 	deps := (*api.ServerDepsForTest(f.Served))
-	branches := approvalBranchTransport{next: transport, tip: func(branch string) (string, bool) {
+	branches := approvalBranchTransport{next: transport, reads: &r.branchReads, tip: func(branch string) (string, bool) {
 		switch {
 		case branch == "release":
 			return r.release, true
@@ -1117,12 +1123,13 @@ func (r *approvalCommitRig) setManualResults(on bool) {
 }
 
 // approvalBranchTransport answers GitHub's exact branch reads of main, with the rig's tip (the
-// recorded base unless a case moved main past it), and of release, with the rig's release, and
-// passes every other request on. A read whose answer is empty fails with 502, as a read GitHub
-// does not answer.
+// recorded base unless a case moved main past it), and of release, with the rig's release, counts
+// each in reads when it is set, and passes every other request on. A read whose answer is empty
+// fails with 502, as a read GitHub does not answer.
 type approvalBranchTransport struct {
-	next http.RoundTripper
-	tip  func(branch string) (sha string, served bool)
+	next  http.RoundTripper
+	reads *atomic.Int64
+	tip   func(branch string) (sha string, served bool)
 }
 
 func (b approvalBranchTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -1130,6 +1137,9 @@ func (b approvalBranchTransport) RoundTrip(request *http.Request) (*http.Respons
 	tip, served := b.tip(branch)
 	if request.Method != http.MethodGet || !found || !served {
 		return b.next.RoundTrip(request)
+	}
+	if b.reads != nil {
+		b.reads.Add(1)
 	}
 	answer := httptest.NewRecorder()
 	if tip == "" {

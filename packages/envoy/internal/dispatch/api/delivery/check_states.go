@@ -28,8 +28,10 @@ const CheckStatesGitHubCaller = "check_states"
 
 const checkStatesLeasePrefix = "check-states:"
 
+const checkStatesBaseWaitSteps = 64
+
 var CheckStatesProduction = core.CheckStatesSchedule{
-	MinGap: time.Second, Retry: 30 * time.Second, RetryMax: 10 * time.Minute,
+	MinGap: time.Second, Retry: 30 * time.Second, RetryMax: 10 * time.Minute, HeldBackstop: time.Hour,
 	Batch: 20, Rounds: 5, Part: 50,
 }
 
@@ -165,7 +167,8 @@ const deleteCheckStateMarks = `delete from check_states_owed where id = any($1)`
 const deleteCheckStatePullScopeMarks = `delete from check_state_pull_scope_owed
 	where issue_key = $1 and generation in (select id::xid8 from unnest($2::text[]) as observed(id))`
 
-const checkStateRetryWaiting = `retry.failures > 0 and retry.due_at > now()`
+const checkStateRetryWaiting = `retry.failures > 0 and retry.due_at > now()
+	and not exists (select from check_states_base_waits parked where parked.mark = retry.id and cardinality(parked.chain) <> 0)`
 
 func (c *checkStatesSettler) owedIssues(ctx context.Context) ([]string, error) {
 	rows, err := c.pool.Query(ctx, `
@@ -293,7 +296,7 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 			return false, err
 		}
 		if c.taskGate != nil && len(marks) != 0 {
-			err := c.taskGate.settleJoinedTaskMerges(outsideSchema, issue)
+			err := c.hooks.RunAfterJoined(issue, c.taskGate.settleJoinedTaskMerges(outsideSchema, issue))
 			switch {
 			case errors.Is(err, core.ErrReportStale):
 				computed.recheckJoined = true
@@ -303,13 +306,12 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 			}
 		}
 		if c.taskGate != nil && len(marks) != 0 {
-			held, err := c.taskGate.returnUncarriedTaskHeads(outsideSchema, issue)
+			retry, waits, err := c.taskGate.returnUncarriedTaskHeads(outsideSchema, issue)
 			if err != nil {
 				slog.Warn("dispatch: return a task delivery whose head moved", "issue", issue, "error", err)
 			}
-			// A held return is decided again after the retry delay: the base move it waits for
-			// owes no issue without a stored task input.
-			computed.retry = computed.retry || held || err != nil
+			computed.retry = computed.retry || retry || err != nil
+			computed.baseWaits = waits
 		}
 		if computed.ciReadErr != nil && ctx.Err() == nil {
 			slog.Warn("dispatch: check states CI read failed", "issue", issue, "error", computed.ciReadErr)
@@ -335,6 +337,14 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 		c.refused.release(issue)
 		if computed.offCI != nil && !computed.retry && !computed.recheckJoined {
 			c.offCI[issue] = *computed.offCI
+		}
+		if settled.parked != 0 {
+			if err := c.wakeMovedBases(ctx, settled.parked, computed.baseWaits); err != nil {
+				return false, err
+			}
+			if err := c.wakeMovedPullRequests(ctx, settled.parked, issue, computed.baseWaits[0].moves); err != nil {
+				return false, err
+			}
 		}
 	}
 	slog.Info("dispatch: check states settled", "issue", issue, "marks", len(marks), "events", settled.events, "heads", settled.heads,

@@ -15,6 +15,8 @@ import (
 
 func CheckStateAtVersionForTest(v *checkStateAt) *int { return &v.version }
 
+func CheckStateBaseWaitWaitingForTest(v checkStateBaseWait) bool { return v.waiting }
+
 type CheckStateKeyFieldsForTest struct {
 	Check string
 	Head  string

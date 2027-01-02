@@ -332,6 +332,8 @@ var RowSecurityClasses = RowSecurityList{
 	"block_grammar_owed":                   {Class: RowSecurityServer, Holds: "an item whose blocks a worker owes a read", Requests: true},
 	"check_run_post_attempts":              {Class: RowSecurityServer, Holds: "a repository, a commit and a check"},
 	"check_run_verdicts":                   {Class: RowSecurityServer, Holds: "a repository, a commit and a check's title"},
+	"check_states_base_waits":              {Class: RowSecurityServer, Holds: "a check states mark and a repository whose base it waits on"},
+	"check_states_issue_moves":             {Class: RowSecurityServer, Holds: "an issue and a count of its pull requests' base changes and base pushes"},
 	"check_states_owed":                    {Class: RowSecurityServer, Holds: "an issue whose check states a worker owes a read", Requests: true},
 	"ci_event_parked":                      {Class: RowSecurityServer, Holds: "a GitHub event, with its text"},
 	"ci_head_evidence":                     {Class: RowSecurityServer, Holds: "a repository and a commit", Requests: true},
