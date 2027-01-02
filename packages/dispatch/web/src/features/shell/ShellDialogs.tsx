@@ -80,7 +80,7 @@ function WaitingSearch({
       field="Search"
       name="Search"
       onClose={onClose}
-      onEnter={() => say({ entered: true })}
+      onEnter={(keys) => say({ entered: keys })}
       placeholder="Search or ask…"
       say={say}
       type="search"

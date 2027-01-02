@@ -7,7 +7,13 @@ import { BAR_DIALOG_LOOK, BOX_FIELD, BOX_FRAME, BOX_SIDE, ScopeChip } from "../s
 import type { BarScopeChip } from "../search/useBarScope";
 import { AppDialog, AppDialogActions, AppDialogTitle } from "./AppDialog";
 import { loadDialogParts } from "./dialog-parts-store";
-import { type EarlyWords, type SayEarly, useLeaveCaret } from "./early-words";
+import {
+  type EarlyWords,
+  type EnterKeys,
+  PLAIN_ENTER,
+  type SayEarly,
+  useLeaveCaret,
+} from "./early-words";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
 
 export function EarlyDialog({
@@ -28,7 +34,7 @@ export function EarlyDialog({
   maxLength?: number;
   name: string;
   onClose: () => void;
-  onEnter?: () => void;
+  onEnter?: (keys: EnterKeys) => void;
   placeholder?: string;
   say: SayEarly;
   type: "search" | "text";
@@ -55,7 +61,7 @@ export function EarlyDialog({
   }, [say]);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!failed) onEnter?.();
+    if (!failed) onEnter?.(PLAIN_ENTER);
   };
   const held = words.sendsTo !== undefined;
   const status = failed ? (
@@ -139,7 +145,10 @@ export function EarlyDialog({
                 return;
               }
               event.preventDefault();
-              if (!failed) onEnter?.();
+              if (!failed) {
+                const { altKey, ctrlKey, metaKey, shiftKey } = event;
+                onEnter?.({ altKey, ctrlKey, metaKey, shiftKey });
+              }
             }}
             placeholder={placeholder}
             readOnly={held}

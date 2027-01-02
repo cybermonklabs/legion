@@ -641,6 +641,23 @@ test("Search: Enter before its code has come opens once what is first in the lis
   }
 });
 
+test("Search: Ctrl+Enter before its code has come opens what is first in a new tab, not in this one", async () => {
+  recordRecent("alice", KEPT);
+  const opened = spyOn(window, "open").mockImplementation(() => null);
+  try {
+    const { address, user } = openPage("Search", ...openedFrom("/"));
+    const from = address();
+    await user.keyboard("/{Control>}{Enter}{/Control}");
+    expect(address(), "opened before its code was there").toBe(from);
+    await arrives();
+    await settled();
+    expect(address(), "the press that asked for a new tab moved this one").toBe(from);
+    expect(opened.mock.calls.map((call) => call[0])).toEqual([KEPT.path]);
+  } finally {
+    opened.mockRestore();
+  }
+});
+
 test("Search: words typed after an Enter take it back", async () => {
   recordRecent("alice", KEPT);
   const { address, client, user } = openPage("Search");
