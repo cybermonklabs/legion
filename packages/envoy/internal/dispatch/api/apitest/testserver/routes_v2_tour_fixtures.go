@@ -168,7 +168,7 @@ func NewRouteTour(t *testing.T) *RouteTour {
 // NewRouteTourOnStore serves the normal routes on a populated test store.
 func NewRouteTourOnStore(t *testing.T, database *store.Store) *RouteTour {
 	t.Helper()
-	return newRouteTourOnStore(t, nil, nil, database)
+	return newRouteTourOnStore(t, nil, database.Pool.Config().ConnConfig.Tracer, database)
 }
 
 func NewRouteTourServing(t *testing.T, register RegisterServer) *RouteTour {

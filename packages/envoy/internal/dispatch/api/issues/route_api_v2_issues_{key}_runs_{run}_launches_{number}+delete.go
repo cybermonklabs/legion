@@ -28,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler: (&Server{Server: s}).deleteRunLaunch, Resource: "launches", Kind: routing.KindItem, Key: "{run}/{number}",
 		Query: runLaunchRetirementQuery{}, Shape: core.RouteShape{Status: http.StatusOK, Response: report.Retirement{}},
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, NoRequestKey: true, NoCommand: "program-only:run-launch",
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal,
+		Refusals: []apicode.Refusal{core.OwnerBusyRefusal, core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal,
 			core.RunReportNoSessionRefusal, legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal,
 			core.ProjectNotCoveredRefusal},
 	}

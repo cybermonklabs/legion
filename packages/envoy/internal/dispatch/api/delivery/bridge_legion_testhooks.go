@@ -5,8 +5,8 @@ package delivery
 import (
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -39,13 +39,21 @@ func CheckStatesSettlerEventsForTest(v *checkStatesSettler) *events.Broker { ret
 
 func CheckStatesSettlerTaskGateForTest(v *checkStatesSettler) **GateReader { return &v.taskGate }
 
+var GateReaderConfirmJoinedApprovalForTest = (*GateReader).confirmJoinedApproval
+
 var GateReaderOrdinaryTaskHeadForTest = (*GateReader).ordinaryTaskHead
+
+var GateReaderRecordLandedTaskCarryForTest = (*GateReader).recordLandedTaskCarry
 
 var GateReaderReturnTaskHeadForTest = (*GateReader).returnTaskHead
 
 var GateReaderReturnUncarriedTaskHeadsForTest = (*GateReader).returnUncarriedTaskHeads
 
 var GateReaderSettleJoinedTaskMergesForTest = (*GateReader).settleJoinedTaskMerges
+
+var GateReaderSettleMergedJoinedInputsForTest = (*GateReader).settleMergedJoinedInputs
+
+var GateReaderTaskMergeEvidenceForTest = (*GateReader).taskMergeEvidence
 
 var GateReaderReadJoinedBaseTipForTest = (*GateReader).readJoinedBaseTip
 
@@ -60,3 +68,11 @@ var StateAtSubjectForTest = stateAtSubject
 var UncarriedTaskProducerForTest = uncarriedTaskProducer
 
 var UpsertCheckStateForTest = upsertCheckState
+
+func TaskGateResultJoinedProofForTest(v *taskGateResult) *workflowstore.JoinedMergeProof {
+	return v.joinedProof
+}
+
+func TaskGateResultVerificationBasisForTest(v *taskGateResult) *checkapply.VerificationBasis {
+	return &v.verificationBasis
+}

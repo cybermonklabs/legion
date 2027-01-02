@@ -30,7 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:      routing.RequestBody{Kind: routing.BodyJSON, Type: report.TaskOpenInput{}},
 		Shape:     core.RouteShape{Status: http.StatusOK, Response: report.TaskRelease{}},
 		NoCommand: "program-only:task-workflow",
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal,
+		Refusals: []apicode.Refusal{core.OwnerBusyRefusal, core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal,
 			legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal, taskHandbackMismatchRefusal,
 			core.ProjectNotCoveredRefusal, core.IssueClosedRefusal},
 	}

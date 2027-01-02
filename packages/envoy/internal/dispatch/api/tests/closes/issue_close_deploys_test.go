@@ -301,7 +301,7 @@ func TestAnExactCloseWhoseReadsTookLongStillWaitsForAConnection(t *testing.T) {
 		if asked.Add(1) != askedByAnAttempt {
 			return
 		}
-		timers.Advance(core.CloseSampleAge + time.Second)
+		timers.Advance(issuekit.CloseSampleAge + time.Second)
 		only, err := (*api.ServerDepsForTest(served)).Store.Pool.Acquire(t.Context())
 		if err != nil {
 			t.Errorf("take the server's only connection: %v", err)
@@ -313,7 +313,7 @@ func TestAnExactCloseWhoseReadsTookLongStillWaitsForAConnection(t *testing.T) {
 	rig.Github.Mu.Unlock()
 	answered := rig.startClose(t, t.Context(), handler)
 	testwait.Receive(t, "the close to wait for a connection", waits)
-	timers.Advance(core.CloseSampleAge)
+	timers.Advance(issuekit.CloseSampleAge)
 	release()
 	var response *httptest.ResponseRecorder
 	testwait.Eventually(t, "the close to pause before its next try, or to answer", func() bool {
@@ -323,7 +323,7 @@ func TestAnExactCloseWhoseReadsTookLongStillWaitsForAConnection(t *testing.T) {
 		default:
 		}
 		_, paused := timers.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			next := now.Add(core.CloseConnectionRetryDelay)
+			next := now.Add(issuekit.CloseConnectionRetryDelay)
 			return next, slices.ContainsFunc(armed, next.Equal)
 		})
 		return paused
@@ -419,14 +419,7 @@ func TestAnExactCloseWhoseBranchLosesItsCommitDuringTheWaitIsRefused(t *testing.
 func TestACloseThatWaitedReadsTheDeployThatWasRecordedMeanwhile(t *testing.T) {
 	t.Parallel()
 	rig := newCloseDeployRig(t, "", true, false)
-	held, err := rig.Database.Pool.BeginInTurn(testwait.Context(t), func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockOwner(ctx, tx, store.IssueOwner(rig.Key))
-	})
-	if err != nil {
-		t.Fatalf("hold the issue: %v", err)
-	}
-	release := sync.OnceFunc(func() { _ = held.Rollback(context.Background()) })
-	testcleanup.Add(t, release)
+	release := storetest.HoldInTurn(t, rig.Database, store.IssueOwner(rig.Key))
 	answered := rig.startClose(t, t.Context(), rig.Handler)
 	if response, early := storetest.AwaitWriterInMemory(t, rig.Database, "the close", answered); early {
 		t.Fatalf("the close answered while its issue was busy: %d %s", response.Code, response.Body)

@@ -26,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		NoCommand: "program-only:workflow-wait",
 		IDs:       &routing.IDRoute{Reason: "the full UUID of the exact wait this acknowledgement settles"},
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.AskInvalidRefusal,
+			core.OwnerBusyRefusal, core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.AskInvalidRefusal,
 			legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal,
 			{Condition: apicode.WorkflowWaitAbsent, Code: apicode.WorkflowWaitMissing},
 			{Condition: apicode.WorkflowWaitCallerWrong, Code: apicode.RoleHolderForbidden},
