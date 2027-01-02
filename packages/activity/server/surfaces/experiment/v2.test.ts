@@ -1880,16 +1880,26 @@ test("while the store's session invalidations are unavailable, the receipt's lin
   expect(notes.filter((note: string) => note === invalidationsNotice)).toHaveLength(1);
 });
 
-test("the shipped fit for the four-hour before-and-after work share gives its measured rates, and its own reason as the verdict's", async () => {
+test("the shipped fit for the four-hour before-and-after work share names the experiments it could not judge, and its own reason as the verdict's", async () => {
   using model = provedComparisonModel({ varying: true });
   const served = await compareOver(model, { change_at: changeAt });
   const work = measureOf(served.body, "part_share:work");
   expect(work.spread).toBeGreaterThan(0);
-  expect([work.false_alarm_rate, work.detection_rate]).toEqual([4 / 19, 17 / 64]);
-  expect([work.false_alarm_rate_reason, work.detection_rate_reason]).toEqual([null, null]);
+  // One experiment has 20 judged pairs, so no fold counts and neither rate is measured.
+  expect([work.false_alarm_rate, work.detection_rate]).toEqual([null, null]);
+  expect([work.false_alarm_rate_reason, work.detection_rate_reason]).toEqual([
+    "The false-alarm rate has not been measured.",
+    "The detection rate has not been measured.",
+  ]);
+  expect(work.unjudged_experiments).toEqual([
+    { experiment: "exp-a", judged_pairs: 19 },
+    { experiment: "exp-b", judged_pairs: 2 },
+    { experiment: "exp-c", judged_pairs: 10 },
+    { experiment: "exp-d", judged_pairs: 33 },
+  ]);
   expect([work.verdict, work.reason]).toEqual([
     "not_verifiable",
-    "A held-out experiment exceeded the 5% false-alarm limit.",
+    "The held-out fit needs at least three held-out experiments with 20 or more judged pairs each.",
   ]);
 });
 
@@ -2016,6 +2026,7 @@ const qualified: Design = {
       false_alarm: { events: 1, total: 20 },
       detection: { events: 10, total: 20 },
       reason: null,
+      unjudged_experiments: [],
     },
   ],
 };

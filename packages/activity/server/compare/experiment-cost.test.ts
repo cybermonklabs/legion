@@ -75,6 +75,7 @@ function numbersOf(item: Experiment, canonical?: NativeCost): ItemNumbers {
       points: { added: item.proofs.points.added, reason: item.proofs.points.reason },
       functions: { added: item.proofs.functions.added, reason: item.proofs.functions.reason },
     },
+    merged_pulls: { merges: item.mergedPulls.merges, reason: item.mergedPulls.reason },
     cost: {
       usd: item.cost?.usd ?? null,
       usd_unknown: item.cost?.usdReason ?? null,

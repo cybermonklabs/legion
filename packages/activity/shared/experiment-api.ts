@@ -935,13 +935,16 @@ function toolNumbersHaveReason(
  * reason in its `*_unknown` member, or for `points`, `functions`, `work_ms` and `usd` in its
  * `*_reason`. A `*_reason` also names a source read only to a time before the window's end, beside
  * the number as read. `points` and `functions` are the item's `proofs.points.added` and
- * `proofs.functions.added`: the grader's counts, which can be negative.
+ * `proofs.functions.added`: the grader's counts, which can be negative. `merges` is the item's
+ * `merged_pulls.merges`: merged pull requests, which are not proofs.
  */
 const selectionNumbers = {
   points: z.int().nullable(),
   points_reason: reason,
   functions: z.int().nullable(),
   functions_reason: reason,
+  merges: z.int().nonnegative().nullable(),
+  merges_reason: reason,
   work_ms: milliseconds.nullable(),
   work_ms_reason: reason,
   usd: dollars.nullable(),
@@ -972,6 +975,7 @@ const selectionNumbers = {
 const selectionReasons = [
   { reason: "points_reason", numbers: ["points"] },
   { reason: "functions_reason", numbers: ["functions"] },
+  { reason: "merges_reason", numbers: ["merges"] },
   { reason: "work_ms_reason", numbers: ["work_ms"] },
   { reason: "usd_reason", numbers: ["usd"] },
   { reason: "open_ms_unknown", numbers: ["open_ms"] },
@@ -1002,12 +1006,18 @@ export const proofRateMeasures = [
 ] as const;
 
 /**
+ * The merge rate: merged pull requests per agent hour. Its verdict compares the difference with
+ * `spread_threshold`, a calibrated multiple of the spread.
+ */
+export const mergeRateMeasure = "merged_pulls_per_agent_hour";
+
+/**
  * A measure's name. Tool classes and roles are as the item route writes them, so the name is a
  * pattern over those, not a closed list.
  */
 const measureSchema = z
   .string()
-  .regex(new RegExp(`^(${proofRateMeasures.join("|")}|${timeSplitMeasure})$`));
+  .regex(new RegExp(`^(${proofRateMeasures.join("|")}|${mergeRateMeasure}|${timeSplitMeasure})$`));
 
 /**
  * A rate is a count of eligible rows over a positive denominator that already counts those rows,
@@ -1032,9 +1042,19 @@ const measureValues = {
   false_alarm_rate_reason: reason,
   detection_rate: rate.nullable(),
   detection_rate_reason: reason,
+  /**
+   * Each held-out experiment of the calibration that could not be judged: too few judged pairs, or
+   * too few other experiments with enough of them to fit its multiplier. Empty when the measure has
+   * no calibration record or every held-out experiment was judged.
+   */
+  unjudged_experiments: z.array(
+    z.strictObject({ experiment: name, judged_pairs: z.number().int().nonnegative() })
+  ),
   /** The difference in issue-assigned shares, and the threshold the verdict judges it against. */
   issue_difference: z.number().nullable(),
   issue_threshold: z.number().nullable(),
+  /** The merge rate's threshold: the calibrated multiplier times the spread; null otherwise. */
+  spread_threshold: z.number().nullable(),
 };
 const measureReasons = [
   { reason: "baseline_reason", numbers: ["baseline"], exactly: true },
@@ -1125,6 +1145,18 @@ const comparisonMembers = z.strictObject({
             "verdict",
             "a proof rate has no verdict while no minimum sample of a grader count is measured"
           );
+        if (scored.measure === mergeRateMeasure) {
+          const { difference, spread_threshold: threshold } = scored;
+          if (
+            scored.verdict === "real" &&
+            (difference === null || threshold === null || Math.abs(difference) <= threshold)
+          )
+            refuse(
+              "spread_threshold",
+              "a real difference in merged pull requests per agent hour has an absolute value above spread_threshold"
+            );
+          return;
+        }
         const { issue_difference: difference, issue_threshold: threshold } = scored;
         if (
           scored.verdict === "real" &&
@@ -1142,13 +1174,15 @@ type ComparisonAnswer = z.output<typeof comparisonMembers>;
 type ShareWindow = z.output<typeof periodSchema>;
 
 /**
- * The measures are one of each: the proof rates, a share of each of the 20 parts, and a share of
- * each tool class and each role that a selection or a period lists (API design, `measure`).
+ * The measures are one of each: the proof rates, the merge rate, a share of each of the 20 parts,
+ * and a share of each tool class and each role that a selection or a period lists (API design,
+ * `measure`).
  */
 function holdsEachMeasure(answer: ComparisonAnswer, ctx: z.RefinementCtx) {
   const windows = answer.selections.flatMap((selection) => [selection, ...selection.periods]);
   const expected = new Set([
     ...proofRateMeasures,
+    mergeRateMeasure,
     ...experimentParts.map((part) => `part_share:${part}`),
     ...windows.flatMap((window) => window.tools.map((tool) => `tool_share:${tool.class}`)),
     ...windows.flatMap((window) => window.roles.map((role) => `role_share:${role.role}`)),

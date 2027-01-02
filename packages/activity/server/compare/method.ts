@@ -3,12 +3,18 @@
  * "The comparison"). A selection is one experiment over a window of whole milliseconds in UTC.
  * Each selection comes with its numbers for the whole window and for each of its 4 periods, each
  * an exact quarter of the window, all read from the experiment item route, so every number here
- * equals that route's. The module computes share and proof ratios, their four-period spreads and
- * verdicts from the calibration of the compared issues.
+ * equals that route's. The module computes share, proof and merge ratios, their four-period spreads
+ * and verdicts: a share's from the calibration of the compared issues, the merge rate's from the
+ * calibration of a multiple of its spread.
  */
 
 import { canonicalCost, microDollars } from "../../shared/canonical-cost";
-import { type Calibration, type Counts, calibrationHourMs } from "./calibration";
+import {
+  type Calibration,
+  type Counts,
+  calibrationHourMs,
+  type UnjudgedExperiment,
+} from "./calibration";
 import calibrationRecords from "./calibration-records.json";
 import { absentShareSample } from "./issue-samples";
 import { type IssueSamples, issueComparison } from "./issues";
@@ -142,6 +148,11 @@ export interface WindowNumbers {
    */
   usd: SourceNumber & { canonical?: NativeCost };
   /**
+   * The merged pull requests of the experiment's repositories over the window, from the item
+   * route's `merged_pulls.merges`, whose source is the merge facts (`sources.merges`).
+   */
+  merges: SourceNumber;
+  /**
    * The agent time that the sessions were open, in ms, from the session records: the divisor of
    * each part and tool share.
    */
@@ -188,10 +199,22 @@ export interface MeasureResult {
   spread_reason: string | null;
   issue_difference: number | null;
   issue_threshold: number | null;
+  /**
+   * The merge rate's threshold: the calibrated multiplier times the spread. Its difference is real
+   * when the difference's absolute value is above it. Null for the other measures, and while the
+   * calibration or the spread gives no threshold.
+   */
+  spread_threshold: number | null;
   false_alarm_rate: number | null;
   false_alarm_rate_reason: string | null;
   detection_rate: number | null;
   detection_rate_reason: string | null;
+  /**
+   * Each held-out experiment of the calibration that could not be judged, with its judged pairs, so
+   * that rates from a record never hide an experiment without a measured rate. Empty when the
+   * measure has no calibration record or every held-out experiment was judged.
+   */
+  unjudged_experiments: UnjudgedExperiment[];
   verdict: Verdict;
   /** Why the verdict is "not verifiable"; null for the other verdicts. */
   reason: string | null;
@@ -366,6 +389,7 @@ interface Operands {
   window: WindowNumbers;
   points: Value;
   functions: Value;
+  merges: Value;
   usd: Value;
   openMs: Value;
   work: Value;
@@ -395,6 +419,7 @@ function operandsOf(w: WindowNumbers): Operands {
     window: w,
     points: operand(w.points, "the grader's point theorems", exact),
     functions: operand(w.functions, "the grader's proved functions", exact),
+    merges: operand(w.merges, "merged pull requests", exact),
     usd: costOperand(w.usd),
     openMs: durationOperand(w.openMs, "agent time", durations?.open),
     work,
@@ -441,8 +466,8 @@ const noWork = "The agent work in the window is 0, and the measure divides by it
 const noTime = "The agent time in the window is 0, and the measure divides by it.";
 
 /**
- * The proof rates: each grader count per agent hour and per dollar. Every other measure is a share
- * of the time split.
+ * The proof rates: each grader count per agent hour and per dollar. The merge rate (`merges`) is
+ * the one other rate; every other measure is a share of the time split.
  */
 const rates: Measure[] = (["points", "functions"] as const).flatMap((count) => [
   { name: `${count}_per_agent_hour`, of: (o: Operands) => over(o[count], o.workHours, noWork) },
@@ -452,6 +477,13 @@ const rates: Measure[] = (["points", "functions"] as const).flatMap((count) => [
       over(o[count], o.usd, "The model cost in the window is 0, and the measure divides by it."),
   },
 ]);
+
+/**
+ * The merge rate: merged pull requests per agent hour. A merged pull request is not a proof. Its
+ * verdict compares the difference with a calibrated multiple of its spread.
+ */
+export const mergeRate = "merged_pulls_per_agent_hour";
+const merges: Measure = { name: mergeRate, of: (o) => over(o.merges, o.workHours, noWork) };
 
 /**
  * A share for each part of `requiredParts`, and for each part, tool class and role that one of
@@ -683,7 +715,7 @@ function ruleOf(form: Form): string {
     form === "two_selections"
       ? "The spread is the larger of the two within-selection ranges over four equal periods."
       : "The spread is the range over the four equal periods of the before selection.";
-  return `${spread} A difference in issue-assigned shares is real when its absolute value exceeds the threshold from the issues in the two selections. The threshold must meet the 5% false-alarm limit in every held-out experiment and detect at least half of the doubled shares. Comparisons with incomplete inputs, a spread of 0, or no qualifying calibration are not verifiable. A selection that crosses the change also blocks the verdict.`;
+  return `${spread} A difference in issue-assigned shares is real when its absolute value exceeds the threshold from the issues in the two selections. A difference in merged pull requests per agent hour is real when its absolute value exceeds the calibrated multiplier times the spread. The threshold must meet the 5% false-alarm limit in every held-out experiment and detect at least half of the doubled values. Comparisons with incomplete inputs, a spread of 0, or no qualifying calibration are not verifiable. A selection that crosses the change also blocks the verdict.`;
 }
 
 /**
@@ -734,8 +766,12 @@ type VerdictEvidence = Pick<
   | "false_alarm_rate_reason"
   | "detection_rate"
   | "detection_rate_reason"
+  | "unjudged_experiments"
   | "reason"
->;
+> & {
+  /** The merge rate's calibrated multiplier of the spread; null for every other measure. */
+  spreadMultiplier: number | null;
+};
 
 function verdictEvidence(
   m: string,
@@ -755,6 +791,7 @@ function verdictEvidence(
   let reason: string | null = null;
   let issueDifference: number | null = null;
   let issueThreshold: number | null = null;
+  let spreadMultiplier: number | null = null;
   if (rates.some((rate) => rate.name === m)) {
     reason = noGraderMinimum;
   } else if (calibration === undefined) {
@@ -770,6 +807,8 @@ function verdictEvidence(
   ) {
     reason =
       "The calibration covers distinct, nonoverlapping periods that start on whole hours and adjacent periods before and after a change.";
+  } else if (m === mergeRate) {
+    spreadMultiplier = calibration.multiplier;
   } else {
     const first =
       baseline.issues?.[m] ?? absentShareSample(baseline.issues, m, baseline.whole.tools.unknown);
@@ -799,7 +838,9 @@ function verdictEvidence(
       falseAlarm === null ? "The false-alarm rate has not been measured." : null,
     detection_rate: detection,
     detection_rate_reason: detection === null ? "The detection rate has not been measured." : null,
+    unjudged_experiments: calibration?.unjudged_experiments ?? [],
     reason,
+    spreadMultiplier,
   };
 }
 
@@ -824,13 +865,26 @@ function judge(
     comparedReason ??
     spreadReason ??
     (spread.value?.n === 0n ? "The spread is 0." : evidence.reason);
-  const { issue_difference: delta, issue_threshold: threshold } = evidence;
-  const verdict =
-    reason !== null || delta === null || threshold === null
-      ? "not_verifiable"
-      : Math.abs(delta) > threshold
-        ? "real"
-        : "too_small_to_tell";
+  const {
+    issue_difference: delta,
+    issue_threshold: threshold,
+    spreadMultiplier,
+    ...shown
+  } = evidence;
+  const spreadThreshold =
+    spreadMultiplier === null || spread.value === null
+      ? null
+      : ratio(
+          spread.value.n * exact(spreadMultiplier).n,
+          spread.value.d * exact(spreadMultiplier).d
+        );
+  let verdict: Verdict = "not_verifiable";
+  if (reason === null && spreadThreshold !== null && difference !== null) {
+    const size = difference.n < 0n ? { n: -difference.n, d: difference.d } : difference;
+    verdict = less(spreadThreshold, size) ? "real" : "too_small_to_tell";
+  } else if (reason === null && delta !== null && threshold !== null) {
+    verdict = Math.abs(delta) > threshold ? "real" : "too_small_to_tell";
+  }
   return {
     measure: m.name,
     baseline: a.value === null ? null : nearest(a.value),
@@ -840,7 +894,10 @@ function judge(
     difference: difference === null ? null : nearest(difference),
     spread: spread.value === null ? null : nearest(spread.value),
     spread_reason: spreadReason,
-    ...evidence,
+    issue_difference: delta,
+    issue_threshold: threshold,
+    spread_threshold: spreadThreshold === null ? null : nearest(spreadThreshold),
+    ...shown,
     verdict,
     reason,
   };
@@ -877,6 +934,7 @@ export function compare(input: ComparisonInput, d: Design = design): Comparison 
         const evidence = verdictEvidence(m.name, form, input, d);
         return judge(prepared, form, m, changed ?? noGraderMinimum, evidence);
       }),
+      judge(prepared, form, merges, changed, verdictEvidence(mergeRate, form, input, d)),
       ...shares.map((m) =>
         judge(
           prepared,

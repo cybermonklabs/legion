@@ -15,13 +15,15 @@ import {
 
 // Every expected value here is worked by hand from the method in the framework (section "The
 // comparison") and the API design ("The comparison"): points per agent hour = point theorems /
-// hours of agent work; points per dollar = point theorems / model cost; a part's share and a tool
-// class's share = its time / the agent time open in the window; a role's share = its working time
-// / the whole working time; the spread = the largest period value less the smallest, over the 4
-// periods of the before selection (or the larger of the two selections' ranges with no change
-// time). A comparison period that starts before the change or a before selection that ends after
-// it blocks every measure. Proof rates have no detection figure. Time shares need held-out
-// calibration for a verdict. Whole-value reasons and spread reasons describe their own inputs.
+// hours of agent work; points per dollar = point theorems / model cost; merged pull requests per
+// agent hour = merged pull requests / hours of agent work; a part's share and a tool class's share
+// = its time / the agent time open in the window; a role's share = its working time / the whole
+// working time; the spread = the largest period value less the smallest, over the 4 periods of the
+// before selection (or the larger of the two selections' ranges with no change time). A comparison
+// period that starts before the change or a before selection that ends after it blocks every
+// measure. Proof rates have no detection figure. Time shares need held-out calibration for a
+// verdict, and the merge rate a calibrated multiplier of its spread. Whole-value reasons and spread
+// reasons describe their own inputs.
 
 const hour = 3_600_000;
 const t0 = Date.parse("2026-12-27T00:00:00Z");
@@ -40,11 +42,11 @@ const compare = (input: ComparisonInput, d = design) => compareWithDesign(input,
 
 /**
  * A window's numbers in these tests, each as the item route gives it: a null number comes with its
- * reason in `*Reason`, and a known one with none. `pointsShort`, `usdShort` and `sessionsShort` give
- * the short read of the record, the model calls and the session records (the agent time, the
- * parts, the tools and the roles' work). `work` (ms) is the part `work`, the one number for the
- * whole working time; a fixture gives it there or in `parts`, never both. `tools` gives each tool
- * class's tool work, and `toolsReason` why it is not known.
+ * reason in `*Reason`, and a known one with none. `pointsShort`, `mergesShort`, `usdShort` and
+ * `sessionsShort` give the short read of the record, the merge facts, the model calls and the
+ * session records (the agent time, the parts, the tools and the roles' work). `work` (ms) is the
+ * part `work`, the one number for the whole working time; a fixture gives it there or in `parts`,
+ * never both. `tools` gives each tool class's tool work, and `toolsReason` why it is not known.
  */
 type Numbers = {
   points?: number | null;
@@ -52,6 +54,9 @@ type Numbers = {
   pointsShort?: string;
   functions?: number | null;
   functionsReason?: string | null;
+  merges?: number | null;
+  mergesReason?: string | null;
+  mergesShort?: string;
   usd?: number | null;
   usdReason?: string | null;
   usdShort?: string;
@@ -94,9 +99,10 @@ function split(ms: Record<string, number | null>, reasons: Record<string, string
 
 /**
  * A window of `hours` hours. Unless the test says otherwise, each hour holds 5 point theorems,
- * $250, 12.5 h of agent time open, 10 h of work and 2.5 h of waiting, and the implementer's 6.25 h
- * and the reviewer's 3.75 h of the work. So a 4-hour whole holds 20 points, $1,000, 50 h open, 40 h
- * of work, 10 h of waiting, and 25 h and 15 h by role.
+ * 2 merged pull requests, $250, 12.5 h of agent time open, 10 h of work and 2.5 h of waiting, and
+ * the implementer's 6.25 h and the reviewer's 3.75 h of the work. So a 4-hour whole holds 20
+ * points, 8 merged pull requests, $1,000, 50 h open, 40 h of work, 10 h of waiting, and 25 h and
+ * 15 h by role.
  */
 function window(from: number, hours: number, n: Numbers = {}): WindowNumbers {
   if (n.work !== undefined && n.parts !== undefined)
@@ -111,6 +117,7 @@ function window(from: number, hours: number, n: Numbers = {}): WindowNumbers {
     to: from + hours * hour,
     points: sourced(n.points === undefined ? 5 * hours : n.points, n.pointsReason, n.pointsShort),
     functions: sourced(n.functions === undefined ? 10 * hours : n.functions, n.functionsReason),
+    merges: sourced(n.merges === undefined ? 2 * hours : n.merges, n.mergesReason, n.mergesShort),
     usd: sourced(n.usd === undefined ? 250 * hours : n.usd, n.usdReason, n.usdShort),
     openMs: sourced(
       n.openMs === undefined ? 12.5 * hour * hours : n.openMs,
@@ -376,9 +383,9 @@ describe("points per agent hour", () => {
   });
 
   test("no agent work in a window leaves each measure that divides by it not verifiable, because the number it divides by is 0", () => {
-    // The proof rate per agent hour and each role's share divide by the agent work, which is 0
-    // (case 4): the reason names the work and says that the measure divides by it, which is 0, not
-    // that the work is unknown. The roles' own work stays as given (25 h and 15 h).
+    // The proof rate per agent hour, the merge rate and each role's share divide by the agent
+    // work, which is 0 (case 4): the reason names the work and says that the measure divides by it,
+    // which is 0, not that the work is unknown. The roles' own work stays as given (25 h and 15 h).
     const result = compare({
       baseline: selection(t0, { points: 20, work: 0 }, steadyPeriods),
       compared: selection(t0 + 5 * hour, { points: 22 }, steadyPeriods),
@@ -389,6 +396,14 @@ describe("points per agent hour", () => {
     expect(m.verdict).toBe("not_verifiable");
     expect(m.baseline).toBeNull();
     expect([m.reason, m.baseline_reason]).toEqual([noGraderMinimum, noWork]);
+    // The merge rate's verdict has no other reason before its baseline's.
+    const merges = measure(result, "merged_pulls_per_agent_hour");
+    expect([merges.verdict, merges.baseline, merges.baseline_reason, merges.reason]).toEqual([
+      "not_verifiable",
+      null,
+      noWork,
+      noWork,
+    ]);
     for (const name of ["role_share:implementer", "role_share:reviewer"]) {
       const role = measure(result, name);
       expect([role.baseline, role.baseline_reason]).toEqual([null, noWork]);
@@ -507,6 +522,7 @@ describe("the change time", () => {
           false_alarm: { events: 1, total: 20 },
           detection: { events: 10, total: 20 },
           reason: null,
+          unjudged_experiments: [],
         },
       ],
     };
@@ -518,11 +534,11 @@ describe("the change time", () => {
         expect(m.reason).toBe(proofRates.includes(m.measure) ? noGraderMinimum : noCalibration);
       }
     const crossing = compare({ baseline, compared, changeAt: t0 + 4.5 * hour }, calibrated);
-    // The control's measures, in any order: the 4 proof rates, the shares of the 20 parts, and of
-    // the tool class and of the 2 roles that these selections give.
+    // The control's measures, in any order: the 4 proof rates, the merge rate, the shares of the 20
+    // parts, and of the tool class and of the 2 roles that these selections give.
     const names = (measures: MeasureResult[]) => measures.map((m) => m.measure).sort();
     expect(names(crossing.measures)).toEqual(names(control.measures));
-    expect(crossing.measures).toHaveLength(27);
+    expect(crossing.measures).toHaveLength(28);
     expect(names(crossing.measures)).toContain("tool_share:bash");
     for (const m of crossing.measures) {
       expect(m.verdict).toBe("not_verifiable");
@@ -543,7 +559,7 @@ describe("the change time", () => {
       },
       met
     );
-    expect(result.measures).toHaveLength(27);
+    expect(result.measures).toHaveLength(28);
     expect(result.measures.map((m) => m.measure)).toContain("tool_share:bash");
     for (const m of result.measures) {
       expect(m.verdict).toBe("not_verifiable");
@@ -999,7 +1015,11 @@ describe("the time split", () => {
       );
     const noWork = pair({ parts: split({ waiting: 10 * hour }) });
     const withWork = pair({});
-    for (const name of ["points_per_agent_hour", "role_share:implementer"]) {
+    for (const name of [
+      "points_per_agent_hour",
+      "merged_pulls_per_agent_hour",
+      "role_share:implementer",
+    ]) {
       const m = measure(noWork, name);
       expect(m.verdict).toBe("not_verifiable");
       expect(m.baseline).toBeNull();
@@ -2032,7 +2052,24 @@ describe("the shipped design", () => {
       spread: 0.008,
       reason: noGraderMinimum,
     });
-    const shares = result.measures.filter((m) => !proofRates.includes(m.measure));
+    // 2 merged pull requests in each hour: 8 in 40 h of work in both wholes (0.2), and 2 in each
+    // before period's 10, 10.2, 9.8 and 10 h, a range of 2/9.8 - 2/10.2 = 20/2499. No calibration
+    // gives the merge rate a multiplier, so it has no spread threshold and no verdict.
+    expect(measure(result, "merged_pulls_per_agent_hour")).toMatchObject({
+      baseline: 0.2,
+      compared: 0.2,
+      difference: 0,
+      spread: expect.closeTo(20 / 2499, 12),
+      spread_threshold: null,
+      issue_difference: null,
+      issue_threshold: null,
+      detection_rate: null,
+      verdict: "not_verifiable",
+      reason: noCalibration,
+    });
+    const shares = result.measures.filter(
+      (m) => !proofRates.includes(m.measure) && m.measure !== "merged_pulls_per_agent_hour"
+    );
     // Every part has a share, including parts left out of these selections.
     expect(new Set(shares.map((m) => m.measure))).toEqual(
       new Set([
@@ -2622,6 +2659,12 @@ describe("a number that is not finite is unknown, with a reason that names it", 
         ["points_per_agent_hour", "points_per_dollar"],
         ["point", "theorems"],
       ],
+      [
+        "the merged pull requests",
+        { merges: Number.NaN },
+        ["merged_pulls_per_agent_hour"],
+        ["merged", "pull", "requests"],
+      ],
       ["the model cost", { usd: Number.NaN }, ["points_per_dollar"], ["model", "cost"]],
       [
         "the agent time open",
@@ -2640,6 +2683,7 @@ describe("a number that is not finite is unknown, with a reason that names it", 
         { work: Number.NaN },
         [
           "points_per_agent_hour",
+          "merged_pulls_per_agent_hour",
           "part_share:work",
           "role_share:implementer",
           "role_share:reviewer",

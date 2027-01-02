@@ -153,12 +153,11 @@ A session row's `startedAt` and `endedAt` bound the session's recorded time in t
 
 ## Reproduce the comparison calibration
 
-From `packages/activity`, use the archived study's readers, experiment pool configuration, and input manifest.
-The adapter checks the configuration digest and verifies each recorded input against the manifest before the archived readers load a temporary copy of those bytes.
-It refuses unlisted input paths and constructs pairs of different periods in each experiment from the verified copies.
-The calibration holds out each experiment in turn and reports false alarms and detection among the pairs it can judge.
+The calibration scores observed pairs of different periods in each experiment: an unchanged score, and a doubled score with the compared values doubled.
 The unchanged case uses the recorded period as observed, including ordinary changes and incidents in that period.
 Pairs can share hours, so their counts are not independent samples.
+
+The share pairs come from the archived study. Its readers load an experiment pool configuration and input manifest, check the configuration digest, verify each recorded input against the manifest, and refuse unlisted input paths:
 
 ```bash
 set -o pipefail
@@ -167,9 +166,34 @@ bun scripts/prepare-comparison-calibration.ts \
   | bun scripts/calibrate-comparison.ts --with-folds
 ```
 
-The detailed report includes detection across all recorded pairs, counting pairs without a verdict in the denominator.
-Omit `--with-folds` to produce the aggregate records in `server/compare/calibration-records.json`.
-The answer shows the largest measured false-alarm rate across held-out experiments and the pooled measured detection rate.
-It reports a threshold verdict only if every scored experiment meets the 5% false-alarm limit and the study detects at least half of the doubled shares.
-The threshold verdict concerns time assigned to individual issues.
+The study's inputs are no longer kept. `server/compare/share-pairs.fixture.ndjson.gz` holds its scored pairs, with each experiment renamed in the same sort order and its windows moved to a made-up epoch (00:00Z on the first of month k + 1 of 2001 for the k-th experiment, lengths and order unchanged), and `server/compare/calibration-records.test.ts` fits the shipped share records from it.
+
+The merge-rate pairs come from each experiment's hourly table (`hour`, `work_ms`, `merges`), named in a manifest with its size and SHA-256. `work_ms` must be the agent work and `merges` the merged pull requests that the item route gives for that clock hour (`total.parts.work` and `merged_pulls.merges` of a one-hour window), so that the pairs score the same numbers a verdict reads. Each pair is scored by the comparison itself, as its merge rate's |difference| / spread:
+
+```bash
+set -o pipefail
+bun scripts/prepare-merge-rate-calibration.ts "$MANIFEST" | bun scripts/calibrate-comparison.ts --with-folds
+```
+
+The hourly tables stay out of this repository. `server/compare/merge-rate-pairs.fixture.ndjson.gz` holds the scored pairs as the preparation writes them: each experiment renamed in the same sort order, its run moved to a made-up epoch (00:00Z on the first of month k + 1 of 2000 for the manifest's k-th row), and one generic reason for a pair without a score. The same test fits the shipped merge-rate records from it.
+
+The detailed report includes detection across all recorded pairs, counting every pair without a verdict in the denominator: a pair without a doubled score, and every pair of a held-out experiment that does not count.
+Omit `--with-folds` to produce the aggregate records in `server/compare/calibration-records.json`, from the share pairs and the merge-rate pairs in one stream. From the two fixtures, this reproduces the file byte for byte:
+
+```bash
+set -o pipefail
+gunzip -c server/compare/share-pairs.fixture.ndjson.gz server/compare/merge-rate-pairs.fixture.ndjson.gz \
+  | bun scripts/calibrate-comparison.ts > server/compare/calibration-records.json
+```
+
+The fit holds out each experiment in turn. The multiplier bounds a new experiment's false alarms: an experiment has at most 5% false alarms exactly when the multiplier is at least its own 95% limit (the smallest of its unchanged scores with at most 5% of them above it), so the multiplier is the one-sided 95% upper prediction bound for one more experiment's own limit, from the experiments' own limits on a log scale with Student's t, and at least 1. A floor of 1e-6 before the log keeps an own limit of 0 finite, but for such a limit the floor's value sets the multiplier: own limits 0.98, 1, 1.05, 0.95 and 0 give 338 with a floor of 1e-3 and 1.3e10 with a floor of 1e-12, against 1.11 without the 0. It does not happen with the recorded pairs: no score is exactly 0, and the smallest own limit that enters a fit is 0.258. The bound needs two experiments, so a held-out fit needs three.
+The fit uses only the experiments with at least 20 judged pairs: with fewer, an experiment has no measured own limit (one false alarm is already over 5%), and a single pair near 0 could move the multiplier by orders of magnitude.
+A held-out experiment counts only when it has at least 20 judged pairs and at least two other experiments have them too; an experiment that does not count is neither a pass nor a fail.
+The answer shows the largest measured false-alarm rate across the counted held-out experiments and their pooled measured detection rate, and `unjudged_experiments` names each held-out experiment that does not count, with its judged pairs, in each record and in each comparison answer.
+It gives a multiplier only if at least three held-out experiments count, each of them meets the 5% false-alarm limit, their fits detect at least half of the doubled values, and at least 20 doubled values are judged.
+With the same noise in every experiment (half-normal scores at scales 3 and 0.5, 10,000 simulated studies for each number of experiments from 3 to 9), a held-out experiment goes over 5% in 3.7-5.1% of folds at 100 pairs per experiment, and in 3.1-5.1% at 21-42 pairs, a conservative size: the counted held-out experiments have 20-909 judged pairs (median 190), and small experiments go over more under heavy tails and ties. So a cell meets the false-alarm limit in 85-89% of cases with 3 experiments and 57% with 9 at 100 pairs, and in 85-91% and 57-61% at 21-42 pairs.
+The bound assumes log-normal own limits, so it covers less under heavy tails and ties, most at small folds. At 21-42 pairs, 5.8-7.4% of folds go over 5% with absolute Cauchy scores, 5.7-6.8% with absolute t (2 degrees of freedom), 5.8-7.4% with Pareto (shape 1) and 5.3-6.1% with log-normal (log standard deviation 2) scores, and 5.1-6.4% for all four at 100 pairs. These are the rates at 1,000 times the simulated scales, where the final minimum of 1 does not apply; at smaller scales it raises the multiplier and lowers them.
+At 21-42 pairs, with 3 experiments whose scores are mostly ties (whole numbers) or 96% zeros, 7.5-12.0% go over (2.3-7.1% with 4 to 9) at the simulated scales. At 1,000 times those scales, more go over with 3 experiments. With the 96% zeros, 13.3-15.1% go over: when both other experiments' own limits are 0, the bound is the final minimum of 1, and almost every score that is not 0 is above it. With the ties, 28.0-33.3% go over: the bound of equal own limits x is exp(log x), which floating point can put just below x, so held-out scores equal to x count as false alarms (10.3-11.9% when a score must pass the bound by a relative 1e-9). The recorded pairs have no score of 0, no two fit experiments with the same own limit, and no held-out score within a relative 1e-9 of its fold's multiplier.
+An experiment with twice the noise of four others fails its fold in 99.9% of studies at 100 pairs each, in 94.8% when only it has 20 pairs, and in 77.4% when all five have 20.
+A share's threshold verdict concerns time assigned to individual issues; the merge rate's compares its difference with the multiplier times its spread.
 The answer shows the whole selection values and the spread across the four equal periods separately.
