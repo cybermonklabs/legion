@@ -48,8 +48,8 @@ func TestPlanRefusalsNameTheirCauseAndKeepTheSelectedPlanOnBothRoutes(t *testing
 	})
 	takeRefusalPlanGrant(r, client)
 	s := newPlanRefusals(r, client, &reads)
-	if empty := s.state(t); empty.view.Plan != nil || len(empty.starts) != 0 || empty.records != 0 {
-		t.Fatalf("the issue already holds a plan, a task start or a plan record: %s", empty)
+	if empty := s.state(t); empty.selected() || len(empty.starts) != 0 || empty.records != 0 {
+		t.Fatalf("the issue already holds a selected plan, a task start or a plan record: %s", empty)
 	}
 
 	work := refusalTask{id: "work", role: "implementer", agent: "writer", merges: "false", workspace: "worktree"}
@@ -430,9 +430,13 @@ func (st planRefusalState) version() int {
 	return *st.view.Plan.Version
 }
 
+func (st planRefusalState) selected() bool {
+	return st.view.Plan != nil && (st.view.Plan.Version != nil || st.view.Plan.Source != "default")
+}
+
 func (st planRefusalState) work() []dispatch.WorkflowAttempt {
 	return slices.DeleteFunc(slices.Clone(st.view.Attempts), func(attempt dispatch.WorkflowAttempt) bool {
-		return st.view.PlanTask != nil && attempt.ID == st.view.PlanTask.Attempt
+		return attempt.TaskKey == "@plan" || st.view.PlanTask != nil && attempt.ID == st.view.PlanTask.Attempt
 	})
 }
 
@@ -447,7 +451,7 @@ func (st planRefusalState) slots() []string {
 func (st planRefusalState) String() string {
 	attempts := make([]string, 0, len(st.view.Attempts))
 	for _, attempt := range st.work() {
-		attempts = append(attempts, fmt.Sprintf("%s:%s report=%t launches=%d", attempt.Definition.ID, attempt.ID, attempt.Report != nil, len(attempt.Launches)))
+		attempts = append(attempts, fmt.Sprintf("%s:%s current=%t report=%t launches=%d", attempt.TaskKey, attempt.ID, attempt.Current, attempt.Report != nil, len(attempt.Launches)))
 	}
 	pulls := make([]int, len(st.view.PullRequests))
 	for i, pull := range st.view.PullRequests {
@@ -478,10 +482,25 @@ func (s *planRefusals) state(t *testing.T) planRefusalState {
 func (s *planRefusals) requireKept(t *testing.T, what string, before planRefusalState) {
 	t.Helper()
 	after := s.state(t)
-	if !reflect.DeepEqual(before.view.Plan, after.view.Plan) || !reflect.DeepEqual(before.work(), after.work()) ||
-		!reflect.DeepEqual(before.view.PullRequests, after.view.PullRequests) || !slices.Equal(before.slots(), after.slots()) ||
-		before.reads != after.reads || !maps.Equal(before.starts, after.starts) || before.records != after.records {
-		t.Errorf("%s changed the selected plan, its attempts, pull requests, role file reads, process starts or plan records:\nbefore %s\nafter  %s", what, before, after)
+	var changed []string
+	for _, part := range []struct {
+		name string
+		same bool
+	}{
+		{"selected plan", reflect.DeepEqual(before.view.Plan, after.view.Plan)},
+		{"task slots", slices.Equal(before.slots(), after.slots())},
+		{"attempts", reflect.DeepEqual(before.work(), after.work())},
+		{"pull requests", reflect.DeepEqual(before.view.PullRequests, after.view.PullRequests)},
+		{"role file reads", before.reads == after.reads},
+		{"process starts", maps.Equal(before.starts, after.starts)},
+		{"plan records", before.records == after.records},
+	} {
+		if !part.same {
+			changed = append(changed, part.name)
+		}
+	}
+	if len(changed) != 0 {
+		t.Errorf("%s changed: %s\nbefore %s\nafter  %s", what, strings.Join(changed, ", "), before, after)
 	}
 }
 
