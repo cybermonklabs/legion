@@ -534,7 +534,7 @@ func TestACommentOnASessionFileThatTheCallersRoleDoesNotReadChangesNoAnswer(t *t
 					slices.Contains(before.ids, hidden), before.reachable, len(visible))
 			}
 			storetest.HideFromRequests(t, w.f.Database, "comments",
-				`id = '`+hidden+`'::uuid and strpos(current_query(), `+store.QuoteLiteral(searchkit.SearchBM25LooseForTest)+`) = 0`)
+				`id = '`+hidden+`'::uuid and strpos(current_query(), `+store.QuoteLiteral(bm25ReadSQLStart)+`) = 0`)
 			requireCommentHits(t, w.commentSearch(t, on, &path, searchRoutesRestricted, "marlinspike"), visible, len(visible))
 		})
 	}

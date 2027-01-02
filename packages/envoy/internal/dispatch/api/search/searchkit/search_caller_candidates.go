@@ -24,36 +24,38 @@ func (d searchDropped) after(arguments []any) []any {
 
 func callerReadsCandidates(ctx context.Context, tx pgx.Tx, read searchBM25Read) (searchBM25Read, searchDropped, error) {
 	asked := map[string][]string{}
-	for place, loose := range read.loose {
-		if loose {
-			asked[read.kinds[place]] = append(asked[read.kinds[place]], read.ids[place])
+	for place, kind := range read.kinds {
+		if kind == SearchIndexedKinds[SearchCommentKind] || kind == SearchIndexedKinds[searchAskKind] {
+			asked[kind] = append(asked[kind], read.ids[place])
 		}
 	}
 	if len(asked) == 0 {
 		return read, searchDropped{}, nil
 	}
-	rows, err := tx.Query(ctx, searchCallerCandidatesSQL, asked["comment"], asked["ask"])
-	if err != nil {
-		return read, searchDropped{}, err
-	}
 	kept := map[[2]string]bool{}
-	var kind, id string
-	if _, err := pgx.ForEachRow(rows, []any{&kind, &id}, func() error {
-		kept[[2]string{kind, id}] = true
-		return nil
-	}); err != nil {
+	batch := &pgx.Batch{}
+	restore := store.QueuePlanCacheMode(batch, "force_generic_plan")
+	batch.Queue(searchCallerCandidatesSQL, asked[SearchIndexedKinds[SearchCommentKind]], asked[SearchIndexedKinds[searchAskKind]]).Query(func(rows pgx.Rows) error {
+		var kind, id string
+		_, err := pgx.ForEachRow(rows, []any{&kind, &id}, func() error {
+			kept[[2]string{kind, id}] = true
+			return nil
+		})
+		return err
+	})
+	restore()
+	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return read, searchDropped{}, err
 	}
 	left, gone := read, searchDropped{}
-	left.lists, left.kinds, left.ids, left.written, left.loose = nil, nil, nil, nil, nil
-	for place := range read.ids {
-		if read.loose[place] && !kept[[2]string{read.kinds[place], read.ids[place]}] {
-			gone.kinds, gone.ids = append(gone.kinds, read.kinds[place]), append(gone.ids, read.ids[place])
+	left.lists, left.kinds, left.ids, left.written = nil, nil, nil, nil
+	for place, kind := range read.kinds {
+		if _, checked := asked[kind]; checked && !kept[[2]string{kind, read.ids[place]}] {
+			gone.kinds, gone.ids = append(gone.kinds, kind), append(gone.ids, read.ids[place])
 			continue
 		}
-		left.lists, left.kinds = append(left.lists, read.lists[place]), append(left.kinds, read.kinds[place])
+		left.lists, left.kinds = append(left.lists, read.lists[place]), append(left.kinds, kind)
 		left.ids, left.written = append(left.ids, read.ids[place]), append(left.written, read.written[place])
-		left.loose = append(left.loose, read.loose[place])
 	}
 	if len(gone.ids) == 0 {
 		return read, searchDropped{}, nil
