@@ -890,14 +890,9 @@ func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
 	_, currentCommit := twoBuildCurrentSource(t)
 	sameSource := prevBuild.commit == currentCommit
 
+	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")", prevBuild.executable(), prevBuild.path("web"))
+	curr := newExcerptSide(t, "current build", currBinary, "")
 	dispatchSlots.reserve(t, 2)
-	var prev, curr *excerptSide
-	together(t,
-		func() {
-			prev = newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")", prevBuild.executable(), prevBuild.path("web"))
-		},
-		func() { curr = newExcerptSide(t, "current build", currBinary, "") },
-	)
 	onBoth := func(act func(side *excerptSide)) {
 		t.Helper()
 		together(t, func() { act(prev) }, func() { act(curr) })
