@@ -177,7 +177,8 @@ func TestEventsThatWaitForAReaderOfEverythingTakeOneReadAndKeepTheirOrder(t *tes
 }
 
 // Fault: a page that judges all its events by what its reader saw at the first, so that VAULT's event goes out. The one end is
-// the view's own: it ends at the switch, since its reader loses a project, and the page subscribes again from the comment.
+// the view's own: it ends at the switch, since its reader loses a project, and the page subscribes again from the comment. Both
+// starts tell the page to read again: the first names no event to go on from, and the second follows the loss.
 func TestAProjectThatTurnsPrivateAmongTheEventsThatWaitStaysHidden(t *testing.T) {
 	t.Parallel()
 	gate := storetest.NewStatementGate()
@@ -194,8 +195,8 @@ func TestAProjectThatTurnsPrivateAmongTheEventsThatWaitStaysHidden(t *testing.T)
 	if got, want := page.through(t, last), []int64{before, last}; !slices.Equal(got, want) || page.names("VAULT") {
 		t.Errorf("the page got the events %v, VAULT in its frames: %t, want %v without VAULT", got, page.names("VAULT"), want)
 	}
-	if page.ends != 1 || page.rereads != 1 {
-		t.Errorf("the view ended %d times and told the page %d times to read again, want once each", page.ends, page.rereads)
+	if page.ends != 1 || page.rereads != 2 {
+		t.Errorf("the view ended %d times and told the page %d times to read again, want one end and two times", page.ends, page.rereads)
 	}
 }
 
