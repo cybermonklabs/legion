@@ -45,10 +45,11 @@ newest = psql("select to_char(max(created_at) at time zone 'UTC', 'YYYY-MM-DD\"T
 for i, t in enumerate(texts):
     for j, (name, back) in enumerate((('an hour', 3600), ('six hours', 21600), ('a day', 86400), ('nine days', 9 * 86400))): asked.append(dict(n=len(asked), back=name, one=bool((i + j) % 2), target='/api/v1/search/results?' + U.urlencode(dict(q=t, keywords_only='true', as_of=(base - datetime.timedelta(seconds=back)).strftime('%Y-%m-%dT%H:%M:%S.%fZ'), **(dict(project=most) if (i + j) % 2 else {})))))
 print(f"DATABASE {DB}: {psql('select count(*), max(version) from public.schema_migrations')[0]} migrations; {len(asked)} searches of {len(texts)} texts, {sum(x['one'] for x in asked)} in one project, five at once", flush=True)
+OWN = re.compile(rb'"took_ms":[0-9]+,?|"search_id":"[^"]*",?')  # the two parts of an answer that are its own each time
 took = collections.defaultdict(list); bodies = {}; sent = collections.defaultdict(list); pids = collections.defaultdict(list)
 def one(x):
     t = time.monotonic()
-    try: r = urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{PORT}{x["target"]}', headers={'Z-As': 'alice'}), timeout=120); code, body, head = r.status, r.read(), r.headers
+    try: r = urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{PORT}{x["target"]}', headers={'Z-As': 'alice'}), timeout=120); code, body, head = r.status, OWN.sub(b'', r.read()), r.headers
     except urllib.error.HTTPError as e: code, body, head = e.code, e.read(), e.headers
     return dict(ms=(time.monotonic() - t) * 1000, code=code, body=body, statements=head.get('Z-Statements', ''), spans=head.get('Z-Spans', ''))
 def whole(name, how, count):
