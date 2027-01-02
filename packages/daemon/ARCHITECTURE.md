@@ -650,6 +650,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The same import can be retried after an interruption.
   Existing sessions keep their work, reports, waits and evidence.
   An issue starts no new work until its import and retained reports have settled.
+  The task roster alone sends each retained task message that no turn confirmed, even if the old process acknowledged receipt.
+  It uses the original attempt and binds the process before it gives work; the boot relaunch does not send the positional message on its own.
   A wait that a worker declared before the import can end after it, at its time or when the issues that it waited for finish.
   The daemon then tells only the session that declared the wait, while Dispatch still holds that launch, and it starts no process: a worker that is gone goes on with the next launch that Dispatch gives.
 

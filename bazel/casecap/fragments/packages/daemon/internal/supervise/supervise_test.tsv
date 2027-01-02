@@ -657,6 +657,7 @@
 ["TestAnExpiredTokenRefusalReadsTheTokenAgainAtTheNextObservation"]	300
 ["TestAnIdleRefusalWhoseWriteFailsDropsTheReadMark"]	300
 ["TestAnIgnoredTurnOutcomeAnswersNotFailed"]	300
+["TestAnImportedDeliveryDoesNotTakeAnAcknowledgmentFromTheCurrentProcess"]	300
 ["TestAnInterruptedTaskKeepsItsReadMarkUntilTheResend"]	300
 ["TestAnInterruptedTaskWhoseWriteFailedIsTakenBackAtTheNextDeath"]	300
 ["TestAnInterruptedTasksNoteIsTheEndThatCutItsLastTurn"]	300

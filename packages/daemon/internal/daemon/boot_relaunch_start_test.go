@@ -437,6 +437,82 @@ func TestAnImportedLaunchWhoseBootRelaunchIsDeclinedIsStartedByTheTaskPass(t *te
 	}
 }
 
+type completeProcessFixture struct{ *fake.Runtime }
+
+func (completeProcessFixture) TaskProcessMissProvesAbsence() bool { return true }
+
+func TestAnUnconfirmedImportedDeliveryWaitsForItsTaskLaunchAtBoot(t *testing.T) {
+	t.Parallel()
+	const session = "ses-tester"
+	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "build", Role: "tester", Repository: pacedLaunchRepo, PullRequest: pacedLaunchPull},
+		func(s *dispatch.WorkflowSnapshot) { s.PullRequests = openPullAt(pacedLaunchHead) })
+	worker := mustClaimToken(t, custodyTestIssue, claim.RoleTester)
+	recordImportedQueuedStart(t, p.st, worker, claim.RoleTester, p.dispatch.snapshot.Attempts[0].TeamRun)
+	p.sup.deps.ImportedTaskPending = p.st.HoldsImportedTaskDelivery
+	if _, err := p.st.OpenTreeLifecycle(p.ctx, p.project, custodyTestIssue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	left := supervise.Claim{Token: worker, Project: p.project, Tree: custodyTestIssue, Issue: custodyTestIssue,
+		Role: claim.RoleTester, State: supervise.StateLaunching, Generation: 2,
+		Session: session, SessionFile: "/sessions/tester.jsonl", PluginContract: api.DaemonAPIVersion()}
+	left.SessionRun.Backend, left.SessionRun.Role = runtime.BackendOmp, left.Role
+	const words = "Run the exact probes from the earlier release."
+	pending := supervise.Delivery{ID: bootStoreQueuedDelivery, Task: words, Role: left.Role, Phase: phase.Testing,
+		Generation: 1, Entry: 7, PlanTask: "build", QueuedAt: time.Now().UTC()}
+	if _, err := p.st.PutClaimAndDelivery(p.ctx, left, pending); err != nil {
+		t.Fatal(err)
+	}
+	stored, found, err := p.st.ReadClaim(p.ctx, worker)
+	if err != nil || !found {
+		t.Fatalf("read the unfinished worker: found %t, %v", found, err)
+	}
+	unfinished, err := p.sup.restore(p.ctx, []supervise.Claim{stored})
+	if err != nil || len(unfinished) != 1 || unfinished[0] != worker {
+		t.Fatalf("restore = %v, %v, want the one unfinished legacy worker", unfinished, err)
+	}
+	boot := &supervision{supervisor: p.sup, runtime: p.rt, log: quietLogger()}
+	refused := boot.launchUnfinished(p.ctx, waitingLaunches(unfinished))
+	if _, waits := refused[worker]; !waits {
+		t.Fatalf("an unproved lookup released the original claim: %v", refused)
+	}
+	boot.runtime = completeProcessFixture{p.rt}
+	if refused := boot.launchUnfinished(p.ctx, refused); len(refused) != 0 {
+		t.Fatalf("the proved absent process left boot recovery pending: %v", refused)
+	}
+	if starts := len(p.rt.CallsOf("Resume")) + len(p.rt.CallsOf("Spawn")); starts != 0 {
+		t.Fatalf("boot started %d unbound workers; only the task launch may send the message", starts)
+	}
+	kept, found, err := p.st.ReadClaim(p.ctx, worker)
+	if err != nil || !found || kept.Pending == nil || kept.Pending.ID != pending.ID || kept.Pending.Task != words ||
+		!kept.Pending.ConfirmedAt.IsZero() || kept.Pending.TaskLaunch != nil || kept.Session != session {
+		t.Fatalf("boot did not leave the original message and session waiting for a bound process: %+v, found %t, %v", kept, found, err)
+	}
+	p.deliverSettled()
+	resumes := p.rt.CallsOf("Resume")
+	if spawns := len(p.rt.CallsOf("Spawn")); len(resumes) != 1 || spawns != 0 {
+		t.Fatalf("the task made %d resumes and %d spawns, want one resume in the original session", len(resumes), spawns)
+	}
+	m, unpin, found, err := p.sup.MachineOf(p.ctx, worker)
+	if err != nil || !found {
+		t.Fatalf("read the resumed worker: found %t, %v", found, err)
+	}
+	defer unpin()
+	conn := fake.NewConn()
+	p.conns.Register(worker, conn)
+	p.sayReady(worker, m)
+	m.Wait()
+	p.deliverSettled()
+	m.Wait()
+	launch := p.launch()
+	if launch.Attempt != custodyTestAttempt || launch.Session != session || launch.ProcessGeneration != resumes[0].Spec.Generation ||
+		launch.Claim != worker || launch.ProcessLocator == nil {
+		t.Fatalf("the original attempt is not bound to its current process: %+v", launch)
+	}
+	if sent := conn.Prompts(); len(sent) != 1 || sent[0].DeliveryID != pending.ID || sent[0].Message == words {
+		t.Fatalf("the current process was sent %+v, want one bound brief under the retained message ID", sent)
+	}
+}
+
 type importingLaunchDispatch struct {
 	*pacedLaunchDispatch
 	dispatch.RunReports

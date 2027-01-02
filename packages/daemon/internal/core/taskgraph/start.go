@@ -31,7 +31,7 @@ const (
 	MessageOfOtherLaunch
 	// MessageRelaunch is the daemon's own sentence about what a relaunch ended.
 	MessageRelaunch
-	// MessageImported is the undelivered task that an earlier release queued for this attempt.
+	// MessageImported is the task that an earlier release queued for this attempt, without a confirmed turn.
 	MessageImported
 	// MessageOther belongs to no launch.
 	MessageOther

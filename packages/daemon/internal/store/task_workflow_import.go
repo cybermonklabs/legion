@@ -176,6 +176,16 @@ func (d LegacyTaskDelivery) namesRun(run LegacyTaskRun, role string) bool {
 		(cmp.Or(d.Role, role) == "" || cmp.Or(d.Role, role) == run.Role) && (d.PlanTask == "" || d.PlanTask == run.Task)
 }
 
+// MatchesPending compares the retained delivery with the message still held by the claim.
+func (d LegacyTaskDelivery) MatchesPending(c supervise.Claim) bool {
+	p := c.Pending
+	return p != nil && p.ID != "" && p.TaskLaunch == nil && p.ConfirmedAt.IsZero() &&
+		!p.NewsOnly && p.CheckLook.Look == 0 && p.RetroRun == 0 &&
+		d.ID == p.ID && d.Claim == string(c.Token) && d.Generation == int64(p.Generation) &&
+		cmp.Or(d.Entry, d.PhaseAssignmentEntry) == cmp.Or(p.Entry, p.PhaseAssignmentEntry) &&
+		cmp.Or(d.Role, string(c.Role)) == cmp.Or(string(p.Role), string(c.Role)) && d.PlanTask == p.PlanTask
+}
+
 type LegacyTaskState struct {
 	Task          string `json:"task"`
 	BlockID       string `json:"block_id"`
@@ -753,7 +763,7 @@ func (s LegacyTaskSource) QueuedTaskRuns(issue string) (map[string]LegacyTaskDel
 			continue
 		}
 		d := s.DeliveryForRun(run)
-		if d == nil || d.QueuedAt == nil || d.ConfirmedAt != nil || d.DeliveredAt != nil {
+		if d == nil || d.QueuedAt == nil || d.ConfirmedAt != nil {
 			continue
 		}
 		id := run.ID(issue)
@@ -821,7 +831,7 @@ func (s LegacyTaskSource) LiveTaskLaunches(issue string, generation int64, bindi
 				}
 			}
 			_, waiting := queued[id]
-			if known && !served || recorded && bound.Run == "" || waiting && !served {
+			if known && !served || bound.Run == "" && (recorded || waiting && !served) {
 				continue
 			}
 			if !served && bound.Run == "" {
@@ -850,6 +860,58 @@ func (s LegacyTaskSource) LiveTaskLaunches(issue string, generation int64, bindi
 		}
 	}
 	return live, nil
+}
+
+// HoldsImportedTaskDelivery reports whether the task roster owns this retained message, even before
+// Dispatch confirms a launch. A transport acknowledgment alone gives no process report authority.
+func (s *Store) HoldsImportedTaskDelivery(ctx context.Context, c supervise.Claim) (bool, error) {
+	p := c.Pending
+	if p == nil || p.ID == "" || p.TaskLaunch != nil || !p.ConfirmedAt.IsZero() ||
+		p.NewsOnly || p.CheckLook.Look != 0 || p.RetroRun != 0 || c.Issue == "" {
+		return false, nil
+	}
+	stage, err := ReadTaskWorkflowImport(ctx, s.pool, c.Issue)
+	if err != nil || stage.ID == "" {
+		return false, err
+	}
+	var source LegacyTaskSource
+	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
+		return false, err
+	}
+	source, err = source.WithUncountedRuns(c.Issue, stage.Generation, stage.Tasks)
+	if err != nil {
+		return false, err
+	}
+	queued, err := source.QueuedTaskRuns(c.Issue)
+	if err != nil {
+		return false, err
+	}
+	for attempt, d := range queued {
+		if !d.MatchesPending(c) {
+			continue
+		}
+		if stage.Payload == nil {
+			return true, nil
+		}
+		var sealed struct {
+			Attempts []struct {
+				ID       string     `json:"id"`
+				Current  bool       `json:"current"`
+				Launches []struct{} `json:"launches"`
+				Report   *struct{}  `json:"report"`
+			} `json:"attempts"`
+		}
+		if err := json.Unmarshal(stage.Payload, &sealed); err != nil {
+			return false, err
+		}
+		for _, a := range sealed.Attempts {
+			if a.ID == attempt && a.Current && len(a.Launches) == 0 && a.Report == nil {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	return false, nil
 }
 
 func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (TaskWorkflowImportStage, error) {
