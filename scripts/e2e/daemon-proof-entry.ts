@@ -1,3 +1,5 @@
+import { spawn } from "bun";
+
 const script = process.env.LEGION_E2E_PROOF_SCRIPT;
 if (script === undefined || script === "") {
   console.error(
@@ -6,7 +8,7 @@ if (script === undefined || script === "") {
   process.exit(2);
 }
 const part = process.env.LEGION_E2E_PROOF_PART;
-const proof = Bun.spawn(["bash", script, ...(part ? [part] : []), ...process.argv.slice(2)], {
+const proof = spawn(["bash", script, ...(part ? [part] : []), ...process.argv.slice(2)], {
   stdin: "inherit",
   stdout: "inherit",
   stderr: "inherit",
