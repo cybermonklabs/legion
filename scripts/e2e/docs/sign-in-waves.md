@@ -158,6 +158,9 @@ A wave `again` shows how long a real return takes, where the others compare two 
   Without one it is repeated after 7.5 to 15 seconds, then twice as long each time, and after 30 to 60 at most.
   It waits longer where the auth service asks for that.
 
+- Every token stands for an hour, so no session needs another one because its own is about to end.
+  Where a token stands for a shorter time than the return takes, real sessions ask for more tokens than here.
+
 - The wave may take ten minutes and always leaves its record, also where sessions are still out.
   Any other wave ends the run after five minutes.
 
