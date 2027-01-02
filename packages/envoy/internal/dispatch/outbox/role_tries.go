@@ -96,15 +96,21 @@ func (d Deps) roleTries(event *batchEvent) []eventRecipient {
 // a forward the outbox made when a session claimed the role during a keep. A keep with no handover
 // and a skipped or unconfirmed send name no session.
 func (s *chainSend) reachedHolder() string {
-	forward := s.dest.forward
-	if s.state != reached || forward == nil || forward.skip != "" {
+	if s.state != reached {
+		return ""
+	}
+	return s.dest.forward.reachedHolder()
+}
+
+func (forward *roleForward) reachedHolder() string {
+	if forward == nil || forward.skip != "" {
 		return ""
 	}
 	if forward.keptFor != "" {
 		return forward.handoverHolder
 	}
 	if forward.service != nil {
-		if answered := forward.service.answered.Load(); answered != nil {
+		if answered := forward.service.answered.Load(); answered != nil && answered.Outcome == rolesend.Delivered {
 			return answered.Holder
 		}
 		return ""

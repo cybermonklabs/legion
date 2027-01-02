@@ -180,14 +180,7 @@ func (o *Outbox) checkKeptAnswerForward(ctx context.Context, next pendingKeptAns
 				// The forward can land before Dispatch settles the keep.
 				confirmed = false
 			} else {
-				if _, err := tx.Exec(ctx, `
-					update event_recipients set holders = array_append(holders, $3)
-					where event_id = $1 and addressee_kind = 'role' and addressee = $2
-					  and array_position(holders, $3) is null
-				`, id, notice.Role, notice.Session); err != nil {
-					return holderWrite{}, err
-				}
-				if err := queueLateTakeBack(ctx, tx, id, notice.Session); err != nil {
+				if err := recordKeptAnswerHolder(ctx, tx, id, notice.Role, notice.Session); err != nil {
 					return holderWrite{}, err
 				}
 			}
@@ -204,6 +197,17 @@ func (o *Outbox) checkKeptAnswerForward(ctx context.Context, next pendingKeptAns
 		return holderWrite{}, err
 	})
 	return errors.Join(err, writeErr)
+}
+
+func recordKeptAnswerHolder(ctx context.Context, tx pgx.Tx, eventID int64, role, session string) error {
+	if _, err := tx.Exec(ctx, `
+		update event_recipients set holders = array_append(holders, $3)
+		where event_id = $1 and addressee_kind = 'role' and addressee = $2
+		  and array_position(holders, $3) is null
+	`, eventID, role, session); err != nil {
+		return err
+	}
+	return queueLateTakeBack(ctx, tx, eventID, session)
 }
 
 func (o *Outbox) verifyKeptAnswerForward(ctx context.Context, next pendingKeptAnswerForward) (bool, error) {
