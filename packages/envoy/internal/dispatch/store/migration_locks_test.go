@@ -233,7 +233,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatal(err)
 	}
 	defer func() { _ = control.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := control.Exec(ctx, "alter table public.comments add column lock_control text; select from public.messages limit 0", pgx.QueryExecModeSimpleProtocol); err != nil {
+	if _, err := control.Exec(ctx, "alter table public.comments add column lock_control text; select from public.asks limit 0", pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatal(err)
 	}
 	runnerConn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
@@ -281,7 +281,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatal(err)
 	}
 	if got := heldRelationLockErrors(controlLocks, existingRelations, nil, heldRelations); !slices.Equal(got, []string{"comments"}) {
-		t.Fatalf("a transaction that alters comments and reads messages violates the rule on %v, want [comments]; its locks: %v", got, controlLocks)
+		t.Fatalf("a transaction that alters comments and reads asks violates the rule on %v, want [comments]; its locks: %v", got, controlLocks)
 	}
 	if err := control.Rollback(ctx); err != nil {
 		t.Fatal(err)

@@ -19,7 +19,7 @@ var RoutePostV1IssuesKeyMessages = core.DeclareRoute(core.RouteDecl{
 		"POST /api/v1/messages/{id}/reply, it names a block of that message and is not allowed on a " +
 		"follow-up. If in_reply_to_block is set, a missing in_reply_to or a block no longer on the parent " +
 		"message returns 400 INVALID_MESSAGE. The message response carries the named block’s excerpt in " +
-		"reply_block. The reply event uses a shorter preview of that excerpt as reply_body. quote and " +
+		"reply_block. quote and " +
 		"occurrence select text from the named block on all three message routes, using the same matching " +
 		"rules as a comment quote. A block quote ambiguity does not include candidate ranges. A reply written " +
 		"before deletion keeps its body and place in the thread.",

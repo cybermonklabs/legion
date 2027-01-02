@@ -26,8 +26,8 @@ import (
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-two names are leased. The sixteen timer loops also record each pass in duty_passes
-// (migration 0115), in a row per lease and period:
+// Thirty-three names are leased. The sixteen timer loops also record each pass in duty_passes
+// (migration 0115), in a row per lease and period, under seventeen names:
 //   - delivery-reconcile: the delivery reconcile.
 //   - webhook-redelivery: the GitHub webhook redelivery sweep.
 //   - ci-reconcile: the CI reconcile pass (cireconcile.Lease), beside the redelivery sweep in
@@ -37,6 +37,10 @@ import (
 //   - block-index: the block-index reconciliation.
 //   - object-nodes: the object pass (docs.ObjectNodesLease), apart from the block index because it can
 //     hold its lease for more than a minute.
+//   - moved-posts: the moved posts' tick (docs.MovedPostsLease), which the block-index loop runs
+//     beside its own on its goroutine and its one connection, each tick under its own lease. Under
+//     the block index's name, a worker of the release before, which runs no such tick, could hold
+//     the marks back for a whole rollout.
 //   - refs-forms-one-source: the reference forms drain (docs.RefsFormsLease), at the block index's
 //     pace, on a goroutine of its own, one lease for its five live queues and two bootstrap
 //     queues and one pass of each active queue per tick.
@@ -52,7 +56,7 @@ import (
 //   - hnsw-freeze: the HNSW freeze (hnswfreeze.Lease).
 //   - search-coverage-report: the search coverage report (embedqueue.RunReport).
 //
-// The two leased woken loops bring those loops' names to eighteen:
+// The two leased woken loops bring those loops' names to nineteen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //
