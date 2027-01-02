@@ -24,6 +24,7 @@ var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itse
 	"DELETE /api/v2/issues/{key}/subscribers/{session_id}",
 	// The claim holder's session is among the callers only on a whole mount.
 	"PUT /api/v2/issues/{key}/claim-plan",
+	"PUT /api/v2/issues/{key}/claim-steps/{task}/state",
 })
 
 var _ = apitest.AddRows(routesWithTheirOwnValidator, "routesWithTheirOwnValidator", map[string]bool{

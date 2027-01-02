@@ -321,6 +321,7 @@ func generatedStatements(t *testing.T) []string {
 		func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[askSnoozes].Leaving) },
 		func() (string, error) { return RowSecurityLeavingSQL(dismissedConversationsLeave) },
 		rowSecurityClaimPlanEventsSQL,
+		rowSecurityClaimStepEventsSQL,
 	} {
 		text, err := render()
 		if err != nil {

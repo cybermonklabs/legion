@@ -92,6 +92,10 @@ func (answer *issueTimeline) readDescendantTasks(ctx context.Context, q pgx.Tx, 
 			selected[issue] = plan
 		}
 	}
+	claims, err := readCurrentClaimPlans(ctx, q, keys)
+	if err != nil {
+		return err
+	}
 	documents, err := readTimelineChildPlanDocuments(ctx, q, actor, keys, selected)
 	if err != nil {
 		return err
@@ -118,6 +122,7 @@ func (answer *issueTimeline) readDescendantTasks(ctx context.Context, q pgx.Tx, 
 	for i := range children {
 		child := &children[i]
 		tasks := timelineChildPlanTasks(*child, plans[child.Key], selected[child.Key], documents[child.Key], excluded, generated[child.Key])
+		tasks = timelineTasksWithClaim(tasks, claims[child.Key])
 		child.Tasks = len(tasks)
 		for _, task := range tasks {
 			if len(answer.Tasks) >= timelineTaskLimit {
@@ -125,7 +130,9 @@ func (answer *issueTimeline) readDescendantTasks(ctx context.Context, q pgx.Tx, 
 				continue
 			}
 			task.IssueKey, task.IssueStatus = child.Key, child.Status
-			task.TaskStateKnown = new(false)
+			if task.Claim == nil {
+				task.TaskStateKnown = new(false)
+			}
 			if child.Status == "done" {
 				task.IssueClosedAt = child.ClosedAt
 			}
@@ -236,11 +243,18 @@ func (answer *issueTimeline) finishTaskRoster() {
 		}
 		issue := cmp.Or(task.IssueKey, answer.IssueKey)
 		keys[[2]string{issue, task.Key}] = task.Key
+		if task.Claim != nil {
+			keys[[2]string{issue, task.Claim.TaskID}] = task.Key
+		}
 		if task.planTaskKey != "" {
 			keys[[2]string{issue, task.planTaskKey}] = task.Key
 		}
 		if task.documentRef != "" {
-			documents[[2]string{task.documentRef, task.Key}] = task.Key
+			block := task.Key
+			if task.Claim != nil {
+				block = task.Claim.TaskID
+			}
+			documents[[2]string{task.documentRef, block}] = task.Key
 		}
 	}
 	for i := range answer.Tasks {

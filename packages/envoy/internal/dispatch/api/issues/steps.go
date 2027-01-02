@@ -608,7 +608,7 @@ func issueStepsInSnapshot(ctx context.Context, q store.Queryer, key string, incl
 }
 
 func readClaimPlanStepTasks(ctx context.Context, q store.Queryer, key string) ([]model.StepTask, error) {
-	claim, err := workflowstore.ReadClaimPlan(ctx, q, key)
+	claim, err := readCurrentClaimPlan(ctx, q, key)
 	if err != nil || claim == nil {
 		return nil, err
 	}
@@ -617,6 +617,7 @@ func readClaimPlanStepTasks(ctx context.Context, q store.Queryer, key string) ([
 	for _, task := range claim.Tasks {
 		planned := plannedStepTask(task, nil, nil)
 		planned.ClaimPlan = ref
+		planned.ClaimSteps = claim.StepsOf(task)
 		tasks = append(tasks, planned)
 	}
 	return tasks, nil

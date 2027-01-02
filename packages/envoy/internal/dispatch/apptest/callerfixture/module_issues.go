@@ -25,4 +25,9 @@ var _ = callerWriteRows.Add("callerWriteRows", map[string]CallerWrite{
 		issue, _ := testserver.ClaimedPlanTourIssue(t, tour, apitest.TourSession)
 		return CallerSend{Target: "/api/v2/issues/" + issue.Key + "/claim-plan", Body: testserver.TourClaimPlanBody()}
 	},
+	"PUT /api/v2/issues/{key}/claim-steps/{task}/state": func(t *testing.T, tour *testserver.RouteTour) CallerSend {
+		t.Helper()
+		issue, _ := testserver.ClaimedStepTourIssue(t, tour, apitest.TourSession)
+		return CallerSend{Target: "/api/v2/issues/" + issue.Key + "/claim-steps/prepare/state", Body: map[string]string{"action": "start"}}
+	},
 })

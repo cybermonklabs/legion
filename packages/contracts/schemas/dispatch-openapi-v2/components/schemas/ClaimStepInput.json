@@ -1,0 +1,22 @@
+{
+  "properties": {
+    "action": {
+      "enum": [
+        "start",
+        "done",
+        "drop"
+      ],
+      "type": "string"
+    },
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "step": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "action"
+  ],
+  "type": "object"
+}

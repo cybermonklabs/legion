@@ -1,0 +1,41 @@
+{
+  "properties": {
+    "ended_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "name": {
+      "type": "string"
+    },
+    "started_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "enum": [
+        "not started",
+        "running",
+        "done",
+        "dropped"
+      ],
+      "type": "string"
+    },
+    "step": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "state",
+    "started_at",
+    "ended_at",
+    "step",
+    "name"
+  ],
+  "type": "object"
+}

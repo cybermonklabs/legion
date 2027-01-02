@@ -154,19 +154,11 @@ func checkClaimPlanWriter(ctx context.Context, tx pgx.Tx, key string, writer cor
 	if closed {
 		return core.Errorf(apicode.IssueClosed, "issue is closed")
 	}
-	managed, err := core.LegionManagedStatus(ctx, tx, key)
+	current, err := claimPlanCanBeCurrent(ctx, tx, key)
 	if err != nil {
 		return err
 	}
-	holder, err := core.ReadTaskPlanHolder(ctx, tx, key)
-	if err != nil {
-		return err
-	}
-	selected, err := workflowstore.NewestPlan(ctx, tx, key)
-	if err != nil {
-		return err
-	}
-	if managed || holder.Recorded || selected != nil {
+	if !current {
 		return core.Errorf(apicode.StepWriter, "a claim plan cannot be written on an issue managed by Legion or with a recorded Legion plan")
 	}
 	return nil

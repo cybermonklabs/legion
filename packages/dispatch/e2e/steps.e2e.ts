@@ -973,7 +973,7 @@ for (const [width, height] of [
           }
           await expectClearPresses(folds, `on ${path} at ${width} px, turned ${turn}`);
           if (turn === "90deg") continue;
-          for (const fold of await folds.all()) {
+          for (const fold of (await folds.all()).reverse()) {
             await fold.tap();
             await expect(fold).toHaveAttribute("aria-expanded", "true");
             await expect(loading, "a list still moves the folds").toHaveCount(0);

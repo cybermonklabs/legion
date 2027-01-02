@@ -77,7 +77,7 @@ import type {
   UserStateUpdatedEventPayload,
   UserThreadStateUpdatedEventPayload,
 } from "./dispatch-api-user";
-import type { MilestoneRead } from "./dispatch-api-v2.generated";
+import type { MilestoneRead, components as V2Components } from "./dispatch-api-v2.generated";
 import { STEP_KINDS, STEP_RESULTS } from "./dispatch-tools-constants";
 import type { PullRequestFinalizedPayload } from "./dispatch-verified-close";
 import { lazySchema } from "./lazy-schema";
@@ -472,6 +472,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "issue.claim_plan_changed";
       readonly payload: Record<string, never>;
+    })
+  | (DispatchEventBase & {
+      readonly type: "issue.claim_step_changed";
+      readonly payload: Omit<V2Components["schemas"]["ClaimStepChange"], "write_recipients">;
     })
   | (DispatchEventBase & {
       readonly type: "handoff.recorded";

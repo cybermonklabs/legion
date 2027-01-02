@@ -14,6 +14,7 @@ import (
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -36,7 +37,7 @@ const issueFilteredRouteColumns = apiissues.IssueOrderedColumns + `, i.route`
 func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam, viewerParam string, chain bool) (terms string, chainTerm func(chain, from string) string) {
 	seen := issueSeenV2(viewerParam)
 	byKey := func(chain, from string) string {
-		return refs.IssueChainTermByKey(chain, from, seen)
+		return refs.IssueChainTermByKey(chain, from, seen, chain == issueSummaryChain)
 	}
 	lastEvent := func(alias string) string {
 		if !f.ChangedAfter {
@@ -51,7 +52,7 @@ func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam, viewerPa
 			candidateWhere = fmt.Sprintf("\n\t\twhere w.key = any(%s::text[])", keyParam)
 		}
 		overAncestorNodes := func(chain, from string) string {
-			return refs.IssueChainTermOver(chain, from, "ancestor_nodes", seen)
+			return refs.IssueChainTermOver(chain, from, "ancestor_nodes", seen, chain == issueSummaryChain)
 		}
 		walk := fmt.Sprintf(`ancestor_walk as (
 		select %[3]s,
@@ -79,21 +80,21 @@ func issueFilteredStartTerms(f v2IssueFilterSet, anchorParam, keyParam, viewerPa
 			return walk + `, ` + candidates, nil
 		}
 		return walk + `, ` + fmt.Sprintf(`anchor_chain as materialized (
-		select p.key, p.parent_key, p.project_key, p.priority, p.repo, 1 as depth
+		select p.key, p.parent_key, p.project_key, p.priority, p.repo, p.labels, 1 as depth
 		from ancestor_walk root
 		join issues p on p.key = root.parent_key
 		where root.depth = 0 and root.parent_key is not null and exists (select 1 from ancestor_all)
 		union all
-		select p.key, p.parent_key, p.project_key, p.priority, p.repo, a.depth + 1
+		select p.key, p.parent_key, p.project_key, p.priority, p.repo, p.labels, a.depth + 1
 		from anchor_chain a
 		join issues p on p.key = a.parent_key
 		where a.depth < %[1]s
 	), ancestor_nodes as materialized (
-		select distinct on (key) key, parent_key, project_key, priority, repo
+		select distinct on (key) key, parent_key, project_key, priority, repo, labels
 		from (
-			select key, parent_key, project_key, priority, repo from ancestor_walk
+			select key, parent_key, project_key, priority, repo, labels from ancestor_walk
 			union all
-			select key, parent_key, project_key, priority, repo from anchor_chain
+			select key, parent_key, project_key, priority, repo, labels from anchor_chain
 		) u
 		order by key
 	)`, core.ParentDepthCapSQL) + `, ` + candidates, overAncestorNodes
@@ -209,8 +210,15 @@ func issueFilteredRowFilterOver(oneProject, routes bool, arms issueListArms) str
 		  and ` + arms.closed + arms.board + movedTypeGuard
 }
 
+const issueSummaryChain = "subjects_chain"
+
 func issueKeyedSummaryTerms(chain string) string {
-	return issueKeyedSummaryTermsReading(chain, prioritystore.AdvancesLiveJoin, issueKeyedComponentTerms(chain))
+	return issueKeyedSummaryTermsReading(chain, prioritystore.AdvancesLiveJoin, issueKeyedComponentTerms(chain)) + `,
+	legion_managed_subjects as (
+		select distinct c.start as key
+		from ` + chain + ` c
+		where c.in_project and exists (select 1 from unnest(c.labels) as label where ` + legion.LabelSQL + `)
+	)`
 }
 
 func issueKeyedComponentTerms(chain string) string {
@@ -261,7 +269,8 @@ var listingValuesSeenV2 = ListingValues{
 	RankRevision:    store.IssueRankRevisionColumn("i.key"),
 }
 
-var issueSummaryColumnsV2 = issueSummaryColumnsV2Of(listingValuesSeenV2)
+var issueSummaryColumnsV2 = issueSummaryColumnsV2Of(listingValuesSeenV2) + `,
+	       ` + apiissues.CurrentClaimPlanAttributesSQL("i.key", "legion_managed_subjects.key is not null")
 
 func issueSummaryColumnsV2Of(values ListingValues) string {
 	return IssueSummaryColumns(issuekit.IssueAdvancesColumns, values) + `,
@@ -281,7 +290,8 @@ func pageBlockerTerms(issueKeyIn, targetColumns string) string {
 	)`
 }
 
-var issueKeyedSummaryJoins = issueKeyedSummaryJoinsReading(issueProgressLateralV2, store.IssueRankRevisionJoin("i.key", "subjects"))
+var issueKeyedSummaryJoins = issueKeyedSummaryJoinsReading(issueProgressLateralV2, store.IssueRankRevisionJoin("i.key", "subjects")) + `
+	left join legion_managed_subjects on legion_managed_subjects.key = i.key`
 
 func issueKeyedSummaryJoinsReading(progress, revisions string) string {
 	return `left join (
@@ -338,7 +348,6 @@ func issueFilteredListingV2Query(k v2IssueListTextKey) string {
 		return issueFilteredRoutesText(terms, k.order)
 	}
 
-	const chain = "subjects_chain"
 	behind := ""
 	if k.behind {
 		behind = `
@@ -359,7 +368,7 @@ func issueFilteredListingV2Query(k v2IssueListTextKey) string {
 
 	return `with recursive ` + terms + `, ` + pageTerms + `, subjects as (
 		select key from page
-	), ` + chainTerm(chain, issueFilteredSubjectsSeed(k.filters)) + `, ` + issueKeyedSummaryTerms(chain) + `
+	), ` + chainTerm(issueSummaryChain, issueFilteredSubjectsSeed(k.filters)) + `, ` + issueKeyedSummaryTerms(issueSummaryChain) + `
 	select ` + columns + `
 	from page join issues i on i.key = page.key
 	` + issueKeyedSummaryJoins + `

@@ -253,7 +253,7 @@ var issueRepoAnswer = `repo as (
 	)`
 
 func IssueChainTerm(chain, from string) string {
-	return issueChainTermStepping(chain, from, `join issues p on p.key = c.parent_key`, nil)
+	return issueChainTermStepping(chain, from, `join issues p on p.key = c.parent_key`, nil, false)
 }
 
 // IssueChainTermOver is IssueChainTerm whose walk reads each parent from source, a table or a term
@@ -261,8 +261,8 @@ func IssueChainTerm(chain, from string) string {
 // parent_key, project_key, priority and repo), in place of the issues table, and whose rows carry
 // seen_open by seen: api's filtered listings under ancestor= climb over the rows their subtree's
 // walk already read (ancestor_nodes), so their chains read no row of issues.
-func IssueChainTermOver(chain, from, source string, seen func(alias string) string) string {
-	return issueChainTermStepping(chain, from, `join `+source+` p on p.key = c.parent_key`, seen)
+func IssueChainTermOver(chain, from, source string, seen func(alias string) string, includeLabels bool) string {
+	return issueChainTermStepping(chain, from, `join `+source+` p on p.key = c.parent_key`, seen, includeLabels)
 }
 
 // IssueChainTermByKey is IssueChainTerm whose walk reads each parent from issues by its key alone,
@@ -279,32 +279,40 @@ func IssueChainTermOver(chain, from, source string, seen func(alias string) stri
 // priced the whole table below the probes, a plan that reads every issue to climb a page's
 // parents. A key names at most one issue, so the limit drops no parent the join keeps, and the
 // walk yields IssueChainTerm's rows with its columns and flags.
-func IssueChainTermByKey(chain, from string, seen func(alias string) string) string {
+func IssueChainTermByKey(chain, from string, seen func(alias string) string, includeLabels bool) string {
+	labels := ""
+	if includeLabels {
+		labels = ", p.labels"
+	}
 	return issueChainTermStepping(chain, from, `cross join lateral (
-			select p.key, p.parent_key, p.project_key, p.priority, p.repo
+			select p.key, p.parent_key, p.project_key, p.priority, p.repo`+labels+`
 			from issues p
 			where p.key = c.parent_key
 			limit 1
-		) p`, seen)
+		) p`, seen, includeLabels)
 }
 
-func issueChainTermStepping(chain, from, parent string, seen func(alias string) string) string {
+func issueChainTermStepping(chain, from, parent string, seen func(alias string) string, includeLabels bool) string {
 	seenOpen, seenStep := "", ""
 	if seen != nil {
 		seenOpen = `, ` + seen("i") + ` as seen_open`
 		seenStep = `,
 		       c.seen_open and ` + seen("p")
 	}
+	seedLabels, parentLabels := "", ""
+	if includeLabels {
+		seedLabels, parentLabels = ", i.labels", ", p.labels"
+	}
 	return chain + ` as (
 		select i.key as start, i.key, i.parent_key, i.project_key, i.priority, i.repo,
-		       true as in_project, true as repo_open, true as priority_open, 0 as depth` + seenOpen + `
+		       true as in_project, true as repo_open, true as priority_open, 0 as depth` + seenOpen + seedLabels + `
 		from ` + from + `
 		union all
 		select c.start, p.key, p.parent_key, c.project_key, p.priority, p.repo,
 		       c.in_project and ` + IssueParentInProject + `,
 		       c.repo_open and ` + issueRowNoRepo + ` and ` + IssueParentInProject + `,
 		       c.priority_open and ` + issueRowNoPriority + `,
-		       c.depth + 1` + seenStep + `
+		       c.depth + 1` + seenStep + parentLabels + `
 		from ` + chain + ` c ` + parent + `
 		where c.depth < ` + issueDepthCapSQL + `
 	)`

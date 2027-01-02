@@ -75,6 +75,7 @@ var sightWriteReasons = map[string]string{
 	"POST /api/v1/issues/{key}/nodes/{id}/state":                             "the lens, rule or finding that the call wrote; an address in it comes back as the call sent it",
 	"PUT /api/v2/issues/{key}/nodes/{id}/state":                              "the lens, rule or finding that the call wrote; an address in it comes back as the call sent it",
 	"PUT /api/v2/issues/{key}/claim-plan":                                    "the id and version of the plan the holder saved",
+	"PUT /api/v2/issues/{key}/claim-steps/{task}/state":                      "the step the holder changed, its recorded times and its unfinished task IDs",
 	"POST /api/v2/issues/{key}/parent-approvals":                             "every caller is refused here: the parent's architect alone writes it",
 	"PUT /api/v1/issues/{key}/plans/{id}":                                    "every caller is refused here: the project's proven daemon alone writes it",
 	"PUT /api/v2/issues/{key}/plans/{id}":                                    "every caller is refused here: the project's proven daemon alone writes it",
@@ -177,6 +178,7 @@ var sightRefusedSteps = map[string]string{
 	"POST /api/v2/issues/{key}/messages a reply to a hidden message":                                 "refused to every caller, since an answer stands on the issue of what it answers; it has to be refused as one to an id that nobody holds is",
 	"POST /api/v2/issues/{key}/node-operations that lens laid to a hidden lens by an operation":      "refused to every caller, since a lens points to things of its own issue alone; it has to be refused as one to a lens that nobody wrote is",
 	"PUT /api/v2/issues/{key}/claim-plan the claim plan of a hidden issue":                           "the caller can see the issue but does not hold its claim",
+	"PUT /api/v2/issues/{key}/claim-steps/{task}/state a claim step of a hidden issue":               "the caller can see the issue but does not hold its claim",
 }
 
 var sightWriteParts = map[string]int{
@@ -278,6 +280,7 @@ var sightWriteParts = map[string]int{
 	"POST /api/v1/issues/{key}/claim":                                        2,
 	"PUT /api/v2/issues/{key}/claim":                                         2,
 	"PUT /api/v2/issues/{key}/claim-plan":                                    1,
+	"PUT /api/v2/issues/{key}/claim-steps/{task}/state":                      1,
 	"POST /api/v2/issues/{key}/close":                                        1,
 	"POST /api/v1/issues/{key}/comments":                                     2,
 	"POST /api/v2/issues/{key}/comments":                                     2,

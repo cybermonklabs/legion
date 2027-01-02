@@ -52,6 +52,11 @@ type IssueProgress struct {
 	Children *ProgressCount `json:"children"`
 }
 
+type IssueProgressV2 struct {
+	IssueProgress
+	ClaimSteps *ProgressCount `json:"claim_steps,omitempty" description:"Completed and total steps in the current claim plan, excluding dropped steps."`
+}
+
 // IssueAdvance is one `advances` relation of an issue as a read answers it: the priority the
 // work advances, and whether the issue states the relation itself or inherits it from an issue
 // above it. Every read answers entries rather than bare ids, because the two cannot be told
