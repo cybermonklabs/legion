@@ -170,6 +170,9 @@ func (s *Server) ReadV2Upload(decoder *V2Decoder, handler http.HandlerFunc) http
 		decoded, err := decoder.ReadBody(r)
 		if err != nil {
 			requestkit.Of(s.Server).WriteV2DecodeError(w, r, err)
+			if decoder.HumaReads {
+				core.DropKeyedAnswer(r.Context())
+			}
 			return
 		}
 		handler(w, decoded)
@@ -321,7 +324,7 @@ func (d *V2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 		return nil, d.tooLarge
 	}
 	if d.HumaReads {
-		return d.keepBody(data)
+		return d.keepBody(path, data)
 	}
 	typ, err := d.armOf(path, data)
 	if err != nil {
@@ -360,11 +363,18 @@ func (d *V2Decoder) decodeBody(path core.PathValues, data []byte) (*core.V2Reque
 }
 
 // keepBody reads data as Huma will read it, for the layers that look at the body.
-func (d *V2Decoder) keepBody(data []byte) (*core.V2Request, error) {
-	value := reflect.New(d.BodyType)
+func (d *V2Decoder) keepBody(path core.PathValues, data []byte) (*core.V2Request, error) {
 	if len(data) == 0 {
 		return nil, core.Errorf(apicode.InvalidInput, "body: the request has none, and this operation takes one")
 	}
+	typ := d.BodyType
+	if len(d.arms) > 0 {
+		var err error
+		if typ, err = (routing.RequestBody{Kind: d.BodyKind, Arms: d.arms}).Arm(d.Pattern, path, data); err != nil {
+			return nil, err
+		}
+	}
+	value := reflect.New(typ)
 	if err := routing.ReadJSON(data, value.Interface()); err != nil {
 		return nil, routing.RefuseBody(err)
 	}
@@ -495,7 +505,7 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		}
 		return errMalformedUpload
 	}
-	body, err := requestkit.DecodeUploadForm(d.BodyType, form.Value)
+	body, fields, err := requestkit.DecodeUploadForm(d.BodyType, form.Value)
 	if err != nil {
 		return err
 	}
@@ -519,6 +529,9 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 		slog.DebugContext(r.Context(), "dispatch: upload fields the route does not declare were ignored", "route", r.Pattern, "fields", ignored)
 	}
 	decoded.Body = body
+	if d.HumaReads {
+		decoded.Raw = fields
+	}
 	files := form.File[requestkit.UploadFilePart]
 	switch len(files) {
 	case 0:

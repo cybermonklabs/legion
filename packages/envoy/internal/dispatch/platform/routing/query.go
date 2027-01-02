@@ -497,18 +497,24 @@ func (schema QuerySchema) HoldIncludedPage(query reflect.Value, values map[strin
 	if schema.Rendering == nil {
 		return nil
 	}
+	field, _ := schema.Field("limit")
+	_, given := values["limit"]
+	return holdRenderedPage(schema.Rendering.Renders, values[schema.Rendering.Key], query.FieldByIndex(field.Index), given, bounds)
+}
+
+// holdRenderedPage holds limit, which the request stated where given says so, to the bound of a page
+// whose include names one of renders, the members that render each listed row.
+func holdRenderedPage(renders, include []string, limit reflect.Value, given bool, bounds ListBounds) *QueryRefusal {
 	var named []string
-	for _, member := range schema.Rendering.Renders {
-		if slices.Contains(values[schema.Rendering.Key], member) {
+	for _, member := range renders {
+		if slices.Contains(include, member) {
 			named = append(named, member)
 		}
 	}
 	if len(named) == 0 {
 		return nil
 	}
-	field, _ := schema.Field("limit")
-	limit := query.FieldByIndex(field.Index)
-	switch _, given := values["limit"]; {
+	switch {
 	case given && limit.Int() > IncludedPageMax:
 		least, _, _ := bounds.Limits()
 		return queryRefusalf(apicode.InvalidLimit, "limit must be one integer from %d to %d with %s%s",

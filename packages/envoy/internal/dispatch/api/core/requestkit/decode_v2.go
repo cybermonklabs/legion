@@ -129,22 +129,23 @@ func (e *BodyInputRefusal) Error() string { return e.Refusal.Error() }
 
 func (e *BodyInputRefusal) Unwrap() error { return e.Refusal }
 
-func DecodeUploadForm(typ reflect.Type, values map[string][]string) (any, error) {
+// DecodeUploadForm reads the fields of a form as the members of typ that they name. fields is the JSON object of those
+// members.
+func DecodeUploadForm(typ reflect.Type, values map[string][]string) (body any, fields []byte, err error) {
 	if refusal := documentkit.UnstorableForm(values); refusal != nil {
-		return nil, refusal
+		return nil, nil, refusal
 	}
-	fields, err := uploadFields(typ, values)
-	if err != nil {
-		return nil, err
+	if fields, err = uploadFields(typ, values); err != nil {
+		return nil, nil, err
 	}
 	if refusal := core.UnstorableJSON("", fields); refusal != nil {
-		return nil, refusal
+		return nil, nil, refusal
 	}
 	value := reflect.New(typ)
 	if err := json.Unmarshal(fields, value.Interface()); err != nil {
-		return nil, core.Errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %s", core.JSONFaultText(err))
+		return nil, nil, core.Errorf(apicode.InvalidBody, "an upload's field holds no value of its member: %s", core.JSONFaultText(err))
 	}
-	return value.Elem().Interface(), nil
+	return value.Elem().Interface(), fields, nil
 }
 
 func uploadFields(typ reflect.Type, values map[string][]string) ([]byte, error) {
