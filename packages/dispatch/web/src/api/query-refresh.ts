@@ -556,12 +556,7 @@ async function startWithin(
   }
 }
 
-const WORDS: ReadonlySet<string> = new Set([
-  "asks",
-  "comments",
-  "conversation-tree",
-  "issue-messages",
-]);
+const WORDS: ReadonlySet<string> = new Set(["asks", "comments", "conversation-tree"]);
 
 function startsOf(queries: readonly Query[]): number {
   const [query, ...others] = queries;
