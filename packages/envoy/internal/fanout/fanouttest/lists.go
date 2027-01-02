@@ -168,11 +168,16 @@ func sameTopics(a, b []string) bool {
 	return !slices.ContainsFunc(a, missingIn(b)) && !slices.ContainsFunc(b, missingIn(a))
 }
 
-// stood finds for each list of the window, in each set, the number of the entry by which it came into the log, and
-// how many changes have none. entries are those of each session, in the log's order. An entry is that of a change
-// where it has what the change took on and lacks what it took off, since the service can have left out other
-// topics. Two changes that were written at once can so have one entry.
-func (w *Window) stood(entries map[string][]route.ListEntry) (seqs []uint64, absent int, err error) {
+// listClocks is how far the clock of the log's leader can be behind that of the program that plays the day.
+const listClocks = time.Second
+
+// stood finds for each list of the window, in each set, the number of the entry by which it came into the log in a
+// load that began at began, and how many changes have none. entries are those of each session, in the log's order. An
+// entry is that of a change where it has what the change took on and lacks what it took off, since the service can have
+// left out other topics, and where the log stored it after the change, but for listClocks: an older one can look the
+// same. So can that of a later change which did the same again once it was undone. Two changes that were written at
+// once can so have one entry.
+func (w *Window) stood(began time.Time, entries map[string][]route.ListEntry) (seqs []uint64, absent int, err error) {
 	sets, lists := w.Arrangement.Sets, 0
 	for _, r := range w.Records {
 		if r.List != nil {
@@ -182,29 +187,52 @@ func (w *Window) stood(entries map[string][]route.ListEntry) (seqs []uint64, abs
 	seqs = make([]uint64, lists*sets)
 	for session, changes := range w.listChanges() {
 		for set := range sets {
-			rest, was := entries[SetName(session, set, sets)], []string(nil)
+			told := make([]ReplayList, len(changes))
 			for i, c := range changes {
-				of := ReplayList{Session: session, Topics: c.told()}
-				if of, err = w.ListIn(set, of); err != nil {
+				if told[i], err = w.ListIn(set, ReplayList{Session: session, Topics: c.told()}); err != nil {
 					return nil, 0, err
 				}
-				if i > 0 {
-					at := slices.IndexFunc(rest, func(e route.ListEntry) bool {
-						return e.Kind == c.kind() && !slices.ContainsFunc(of.Topics, func(topic string) bool { return !slices.Contains(was, topic) && !slices.Contains(e.Topics, topic) }) &&
-							!slices.ContainsFunc(was, func(topic string) bool { return !slices.Contains(of.Topics, topic) && slices.Contains(e.Topics, topic) })
-					})
-					if at >= 0 {
-						rest = rest[at:]
-						seqs[c.place*sets+set] = rest[0].Seq
-					} else {
-						absent++
-					}
+			}
+			rest := entries[SetName(session, set, sets)]
+			for i, c := range changes[1:] {
+				from, until := began.Add(c.list.Time.Sub(w.Start)-listClocks), time.Unix(0, math.MaxInt64)
+				if again := madeAgain(changes[i+1:], told[i:]); again != nil {
+					until = began.Add(again.Time.Sub(w.Start))
 				}
-				was = of.Topics
+				at := slices.IndexFunc(rest, func(e route.ListEntry) bool {
+					stored := time.Unix(0, e.StoredAt)
+					return !stored.Before(from) && stored.Before(until) && e.Kind == c.kind() && shows(e.Topics, told[i].Topics, told[i+1].Topics)
+				})
+				if at < 0 {
+					absent++
+					continue
+				}
+				rest = rest[at:]
+				seqs[c.place*sets+set] = rest[0].Seq
 			}
 		}
 	}
 	return seqs, absent, nil
+}
+
+// madeAgain is the first of a session's changes that does what their first one did after another undid that, or nil.
+// told are the topics before the first one and then those of each.
+func madeAgain(changes []listChange, told []ReplayList) *ReplayList {
+	undone := false
+	for i, c := range changes {
+		holds := c.kind() == changes[0].kind() && shows(told[i+1].Topics, told[0].Topics, told[1].Topics)
+		if holds && undone {
+			return c.list
+		}
+		undone = !holds
+	}
+	return nil
+}
+
+// shows tells whether topics have what a change from was to is took on, and lack what it took off.
+func shows(topics, was, is []string) bool {
+	return !slices.ContainsFunc(is, func(topic string) bool { return !slices.Contains(was, topic) && !slices.Contains(topics, topic) }) &&
+		!slices.ContainsFunc(was, func(topic string) bool { return !slices.Contains(is, topic) && slices.Contains(topics, topic) })
 }
 
 // byLog tells for each session, and each message on which the log's order and the day's differ, whether the log's

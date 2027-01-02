@@ -96,17 +96,20 @@ func TestAMessageIsOwedToWhomTheRouterSendsIt(t *testing.T) {
 	}
 }
 
-func TestAnEntryStandsForAnEarlierChangeOnlyWithWhatThatOneChanged(t *testing.T) {
+func TestAnEntryStandsForAnEarlierChangeThatItShows(t *testing.T) {
 	first, demo, other := issueTopic+"FIRST.>", issueTopic+"DEMO.>", issueTopic+"OTHER.>"
 	w, err := ReadWindow(replayOf(t, []string{"a"},
 		listAt(0, "a", ListKind, first), messageAt(1, time.Minute, issueTopic+"DEMO.DEMO-1.comment.created"),
-		listAt(2*time.Minute, "a", ListKind, first, demo), listAt(3*time.Minute, "a", ListKind, first, demo, other),
+		listAt(2*time.Minute, "a", ListKind, first, demo), listAt(3*time.Minute, "a", ListKind, first, demo, other), listAt(4*time.Minute, "a", ListKind, first, demo),
+		listAt(5*time.Minute, "a", ListKind, first, demo, other),
 	), Arrangement{Name: "test", From: time.Second, Span: time.Hour, Sets: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrote := func(seq uint64, topics ...string) route.ListEntry {
-		return route.ListEntry{Session: "a", Kind: route.EntryList, Seq: seq, Topics: topics}
+	began := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	wrote := func(minutes float64, topics ...string) route.ListEntry {
+		at := began.Add(time.Duration(minutes*float64(time.Minute)) - time.Second)
+		return route.ListEntry{Session: "a", Kind: route.EntryList, Seq: uint64(10 * minutes), StoredAt: at.UnixNano(), Topics: topics}
 	}
 	for _, c := range []struct {
 		name    string
@@ -114,12 +117,16 @@ func TestAnEntryStandsForAnEarlierChangeOnlyWithWhatThatOneChanged(t *testing.T)
 		stood   []uint64
 		absent  int
 	}{
-		{"each written", []route.ListEntry{wrote(10, first, demo), wrote(20, first, demo, other)}, []uint64{10, 20}, 0},
-		{"both written at once", []route.ListEntry{wrote(20, first, demo, other)}, []uint64{20, 20}, 0},
-		{"the first never written", []route.ListEntry{wrote(20, first, other)}, []uint64{0, 20}, 1},
-		{"the second never written", []route.ListEntry{wrote(10, first, demo)}, []uint64{10, 0}, 1},
+		{"each written", []route.ListEntry{wrote(2, first, demo), wrote(3, first, demo, other), wrote(4, first, demo), wrote(5, first, demo, other)}, []uint64{20, 30, 40, 50}, 0},
+		{"each written, by a clock half a second behind", []route.ListEntry{wrote(1.992, first, demo), wrote(2.992, first, demo, other), wrote(3.992, first, demo), wrote(4.992, first, demo, other)}, []uint64{19, 29, 39, 49}, 0},
+		{"the first two written at once", []route.ListEntry{wrote(3, first, demo, other), wrote(4, first, demo), wrote(5, first, demo, other)}, []uint64{30, 30, 40, 50}, 0},
+		{"one topic never written", []route.ListEntry{wrote(3, first, other), wrote(4, first), wrote(5, first, other)}, []uint64{0, 30, 40, 50}, 1},
+		{"the second never written", []route.ListEntry{wrote(2, first, demo), wrote(4, first, demo), wrote(5, first, demo, other)}, []uint64{20, 0, 40, 50}, 1},
+		{"the second and the third never written", []route.ListEntry{wrote(2, first, demo), wrote(5, first, demo, other)}, []uint64{20, 0, 0, 50}, 2},
+		{"the first alone written", []route.ListEntry{wrote(2, first, demo)}, []uint64{20, 0, 0, 0}, 3},
+		{"none written, beside an older entry like the first", []route.ListEntry{wrote(1, first, demo)}, []uint64{0, 0, 0, 0}, 4},
 	} {
-		if seqs, absent, err := w.stood(map[string][]route.ListEntry{"a": c.entries}); err != nil || !slices.Equal(seqs, c.stood) || absent != c.absent {
+		if seqs, absent, err := w.stood(began, map[string][]route.ListEntry{"a": c.entries}); err != nil || !slices.Equal(seqs, c.stood) || absent != c.absent {
 			t.Errorf("%s: the changes stand at %v, %d of them nowhere, %v; want %v and %d", c.name, seqs, absent, err, c.stood, c.absent)
 		}
 	}
@@ -149,16 +156,16 @@ func TestAListCountsFromItsPlaceInTheLog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	began := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	at := func(seq uint64) time.Time { return began.Add(time.Duration(seq-105) * 100 * time.Millisecond) }
 	wrote := func(seq uint64, set int, projects ...string) route.ListEntry {
-		e := route.ListEntry{Session: SetName("a", set, 2), Kind: route.EntryList, Seq: seq}
+		e := route.ListEntry{Session: SetName("a", set, 2), Kind: route.EntryList, Seq: seq, StoredAt: at(seq).UnixNano()}
 		for _, project := range projects {
 			e.Topics = append(e.Topics, fmt.Sprintf("%s%sS%d.>", issueTopic, project, set))
 		}
 		return e
 	}
 	inTime := []route.ListEntry{wrote(129, 1, "FIRST", "DEMO"), wrote(145, 1, "FIRST", "OTHER")}
-	began := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
-	at := func(seq uint64) time.Time { return began.Add(time.Duration(seq-105) * 100 * time.Millisecond) }
 	for _, c := range []struct {
 		name   string
 		late   []route.ListEntry
@@ -182,7 +189,7 @@ func TestAListCountsFromItsPlaceInTheLog(t *testing.T) {
 			ListsStood{Changes: 4, Absent: 2, LatestSeconds: 0.4}, []string{"1 of 4 copies were not stored"}, "has no copy of 130"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			seqs, absent, err := w.stood(map[string][]route.ListEntry{"a-0": c.late, "a-1": inTime})
+			seqs, absent, err := w.stood(began, map[string][]route.ListEntry{"a-0": c.late, "a-1": inTime})
 			if err != nil || !slices.Equal(seqs, c.stood) || int64(absent) != c.lists.Absent {
 				t.Fatalf("the lists stand at %v, %d of them nowhere, %v; want %v", seqs, absent, err, c.stood)
 			}

@@ -109,7 +109,7 @@ func playBeside(ctx context.Context, cfg PlayConfig, rec *Record) (err error) {
 	defer context.AfterFunc(waiting, func() { time.AfterFunc(readWithin, stopReading) })()
 	var unread []error
 	if loaded.FirstSeq != 0 {
-		loaded.ListSeqs, rec.Lists, err = beside.ListsStood(reading, cfg.Lists, w, lastOfLog)
+		loaded.ListSeqs, rec.Lists, err = beside.ListsStood(reading, cfg.Lists, w, loaded.Began, lastOfLog)
 		unread = append(unread, notRead("the lists", err))
 	}
 	rec.Stored, err = beside.AwaitCopies(reading, waiting, w, loaded, before)

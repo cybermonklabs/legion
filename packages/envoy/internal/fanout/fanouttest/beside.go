@@ -68,25 +68,25 @@ type StoredList struct {
 	Body     []byte      `json:"body"`
 }
 
-// ListsAt finds where the day's list changes of w stand in the log, for Loaded.ListSeqs, and how many of them have no
-// entry among entries, which are in the log's order. decoder reads them.
-func (w *Window) ListsAt(decoder route.ListDecoder, entries []StoredList) (seqs []uint64, absent int, err error) {
+// ListsAt finds where the day's list changes of w stand in the log after a load that began at began, for
+// Loaded.ListSeqs, and how many of them have no entry among entries, which are in the log's order. decoder reads them.
+func (w *Window) ListsAt(decoder route.ListDecoder, began time.Time, entries []StoredList) (seqs []uint64, absent int, err error) {
 	by := map[string][]route.ListEntry{}
 	for _, entry := range entries {
 		list, err := decoder.DecodeList(entry.Subject, entry.Header, entry.Body)
 		if err != nil {
 			return nil, 0, fmt.Errorf("read the list at %d of the log: %w", entry.Seq, err)
 		}
-		list.Seq = entry.Seq
+		list.Seq, list.StoredAt = entry.Seq, entry.StoredAt
 		by[list.Session] = append(by[list.Session], list)
 	}
-	return w.stood(by)
+	return w.stood(began, by)
 }
 
-// ListsStood finds where the day's list changes of w came into the log past the number after, for Loaded.ListSeqs,
-// and gives the entries that it found there. decoder reads them. It waits up to listsWithin for those of changes at
-// the load's end.
-func (b *Beside) ListsStood(ctx context.Context, decoder route.ListDecoder, w *Window, after uint64) ([]uint64, []StoredList, error) {
+// ListsStood finds where the day's list changes of w came into the log past the number after, in a load that began at
+// began, for Loaded.ListSeqs, and gives the entries that it found there. decoder reads them. It waits up to
+// listsWithin for those of changes at the load's end.
+func (b *Beside) ListsStood(ctx context.Context, decoder route.ListDecoder, w *Window, began time.Time, after uint64) ([]uint64, []StoredList, error) {
 	if len(w.listChanges()) == 0 {
 		return nil, nil, nil
 	}
@@ -100,7 +100,7 @@ func (b *Beside) ListsStood(ctx context.Context, decoder route.ListDecoder, w *W
 			stored = append(stored, StoredList{Seq: meta.Sequence.Stream, Subject: entry.Subject(), StoredAt: meta.Timestamp.UnixNano(), Header: entry.Headers(), Body: entry.Data()})
 			return nil
 		})
-		seqs, absent, err := w.ListsAt(decoder, stored)
+		seqs, absent, err := w.ListsAt(decoder, began, stored)
 		if err = errors.Join(readErr, err); err != nil || absent == 0 || time.Now().After(until) {
 			return seqs, stored, err
 		}

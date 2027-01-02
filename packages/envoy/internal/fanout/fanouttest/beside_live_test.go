@@ -130,7 +130,7 @@ func TestAReadAfterTheLoadAsksAgainWhereAQuestionGetsNoAnswer(t *testing.T) {
 	}
 	b.log.within = 100 * time.Millisecond
 	trouble.silent, trouble.refused, trouble.led = 1, 1, 1
-	if seqs, stored, err := b.ListsStood(ctx, FixtureLists{}, w, 0); err != nil || !slices.Contains(seqs, 1) || len(stored) != 1 || !slices.Equal(stored[0].Body, body) {
+	if seqs, stored, err := b.ListsStood(ctx, FixtureLists{}, w, time.Now().Add(-time.Minute), 0); err != nil || !slices.Contains(seqs, 1) || len(stored) != 1 || !slices.Equal(stored[0].Body, body) {
 		t.Errorf("after three questions without the answer of its leader the lists stand at %v, as %+v, %v; want the one of the change at 1", seqs, stored, err)
 	}
 	trouble.refused = 1

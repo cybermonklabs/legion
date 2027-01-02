@@ -248,7 +248,9 @@ The two minutes before its window count like the window, but for the 2 seconds: 
   The record holds these entries (`lists`), and `pace judge` looks them up in it anew.
   Nothing is excused: a copy that is lost right beside such an entry is missing.
   The result (`lists`) and the summary give the longest time from a change to its entry, and how many copies are owed or not owed only for that.
-  An entry is that of a change where it has the topics that the change took on, and lacks those that it took off.
+  An entry is that of a change where the log stored it after the change, it has the topics that the change took on, and it lacks those that the change took off.
+  The two times come from two clocks, so an entry up to a second older than its change counts too.
+  Where a change was undone and later made again, an entry from then on is that of the later one.
   A change without an entry, such as one that the read service did not write, counts from its time on the day.
 
 - After the load it waits until each owed copy is stored and 2 seconds more, or until none of them came for 5 minutes.

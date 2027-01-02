@@ -49,7 +49,7 @@ func (rec *Record) ReadHosts(dirs []string) (err error) {
 // entries, which decoder reads. One from before that keeps what its own build found.
 func (rec *Record) FindLists(decoder route.ListDecoder) (err error) {
 	if len(rec.Lists) != 0 {
-		rec.Loaded.ListSeqs, _, err = rec.window.ListsAt(decoder, rec.Lists)
+		rec.Loaded.ListSeqs, _, err = rec.window.ListsAt(decoder, rec.Loaded.Began, rec.Lists)
 	}
 	return err
 }
