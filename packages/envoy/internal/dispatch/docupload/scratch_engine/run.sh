@@ -8,8 +8,8 @@ cat > /tmp/stretch.sh <<'S'
 cd packages/proof-editor && echo "== stretch" && bun run typecheck 2>&1 | tail -20
 bunx biome check --diagnostic-level=warn --max-diagnostics=none src/stretch.ts src/upload-stretches.ts src/engine-bundle.ts tests/stretch.test.ts 2>&1 | tail -30
 sed -i 's/^const ROUNDS = .*/const ROUNDS = Number(process.env.STRETCH_ROUNDS ?? 60);/; s/generator(20270102)/generator(Number(process.env.STRETCH_SEED ?? 1))/' tests/stretch.test.ts
-for seed in 1 2 3; do STRETCH_SEED=$seed STRETCH_ROUNDS=1500 bun test tests/stretch.test.ts > /tmp/stretch.$seed 2>&1 & done; wait
-cut -c1-900 /tmp/stretch.[123] | grep -v '^$' | head -90
+for seed in 1 2 3; do STRETCH_SEED=$seed STRETCH_ROUNDS=1500 bun test --timeout 900000 tests/stretch.test.ts > /tmp/stretch.$seed 2>&1 & done; wait
+for seed in 1 2 3; do cut -c1-900 /tmp/stretch.$seed | grep -v '^$\|^(pass) a stretch' | head -60; done
 S
 (cd "$(git rev-parse --show-toplevel)" && bash /tmp/stretch.sh) > /tmp/stretch.log 2>&1 &
 export ENGINE_DIR="$PWD/internal/dispatch/docupload/scratch_engine"

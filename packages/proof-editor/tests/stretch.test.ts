@@ -127,9 +127,9 @@ describe("a stretch of a paragraph", () => {
     [" ~5 minutes ", [" gone~ "], [" ~6 ", " ~ ", " *a "]],
     [" gone~ ", [" ~5 "], [" gone~ ", " ~ "]],
     [" *word ", [" a* "], [" *a ", " a_ "]],
-    [" a~~word~~ ", [" ~5 "], [" a~ ", " *a "]],
-    [" a**word** ", [" *a "], [" a* ", " a_a "]],
-    [" (**`word`**) ", [" *a "], [" a* "]],
+    [" a~~word~~ ", [" ~5 ", " a~ "], [" *a "]],
+    [" a**word** ", [" *a ", " a* "], [" a_a "]],
+    [" (**`word`**) ", [" *a ", " a* "], [" a_a "]],
     [" [word ", [" a]. "], [" a) "]],
     [" [word](u) ", [" [a "], [" a]. "]],
   ])("is taken unless a sign in it may pair with one in the next: %s", (sent, pair, others) => {
