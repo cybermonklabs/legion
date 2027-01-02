@@ -845,7 +845,28 @@ func (w *workflowRuntime) checkAdmissionMoveParentage(ctx context.Context, r rec
 			r.Issue, r.ID).Scan(&reserved); err != nil || !reserved {
 			return false, err
 		}
-		return w.placementParentsCurrent(ctx, tx, *issue, read)
+		stands, err := w.placementParentsCurrent(ctx, tx, *issue, read)
+		if err != nil || !stands || issue.Key != issue.Tree || len(read.Chain) == 0 {
+			return stands, err
+		}
+		chain, err := w.engine.Ancestry(ctx, tx, *issue, read.Chain)
+		if err != nil || len(chain) == 0 {
+			return err == nil, err
+		}
+		ancestors, err := w.records.IssuesOf(ctx, tx, issue.Project, chain)
+		if err != nil {
+			return false, err
+		}
+		for _, ancestor := range ancestors {
+			if !claim.IsTreeRoot(ancestor.Key, ancestor.Tree) {
+				continue
+			}
+			live, err := record.TreeLive(ctx, w.records, tx, ancestor, w.gatedSteps)
+			if err != nil || live {
+				return false, err
+			}
+		}
+		return true, nil
 	})
 	if err != nil {
 		return err

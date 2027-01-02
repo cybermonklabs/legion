@@ -30,8 +30,12 @@ func (a *Admission) QueuedParentReadsOwed() []string {
 }
 
 func (a *operation) needsParentRead(ctx context.Context, key string) bool {
-	read, tried := a.parentsRead[key]
-	return !read && (tried || a.UsesTypedAdmission(ctx, key))
+	seq, tried := a.parentsRead[key]
+	if !tried {
+		return a.UsesTypedAdmission(ctx, key)
+	}
+	read, _ := taskAdmissionReadOf(ctx, key)
+	return seq == 0 || read.err == nil && seq < read.revision
 }
 
 func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHolds bool) (passRead, error) {
@@ -60,7 +64,7 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 				continue
 			}
 			if a.needsParentRead(ctx, issue.Key) ||
-				!a.parentsRead[issue.Key] && (issue.Parent != nil && readPass || slices.Contains(retrying, issue.Key)) {
+				a.parentsRead[issue.Key] == 0 && (issue.Parent != nil && readPass || slices.Contains(retrying, issue.Key)) {
 				a.unadopted = append(a.unadopted, issue.Key)
 				continue
 			}
@@ -92,7 +96,7 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 			if _, ok := live[target.Key]; !ok {
 				continue
 			}
-			if a.parentsRead[issue.Key] && !slices.Contains(issue.Ancestry, target.Key) {
+			if a.parentsRead[issue.Key] > 0 && !slices.Contains(issue.Ancestry, target.Key) {
 				continue
 			}
 			locked, err := a.store.LockCurrentIssue(ctx, tx, issue)

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -844,7 +845,7 @@ func TestAReservedTodoDoesNotWriteUntilItsParentageRecertifies(t *testing.T) {
 	queued.Parent = record.ParentOf(parent)
 	line := newAncestryLine(t, tree, queued)
 	w := line.w
-	w.dispatchProject = queued.Project
+	w.dispatchProject, w.engine = queued.Project, line.engine
 	line.client.issues[root] = observedUnder(root, "todo", parent, 6, true)
 	line.client.issues[parent] = observedUnder(parent, "backlog", tree, 4, false)
 	var reservation record.SlotReservation
@@ -879,9 +880,38 @@ func TestAReservedTodoDoesNotWriteUntilItsParentageRecertifies(t *testing.T) {
 	if revision, err := w.taskGrantRevision(t.Context(), client, reservation); err == nil || revision != 0 || writes.Load() != 0 {
 		t.Fatalf("older ancestry allowed the reserved status write: revision=%d, writes=%d, err=%v", revision, writes.Load(), err)
 	}
-	line.client.issues[parent] = observedUnder(parent, "backlog", "", 5, false)
+	line.client.issues[parent] = observedUnder(parent, "backlog", tree, 6, false)
+	if revision, err := w.taskGrantRevision(t.Context(), client, reservation); err == nil || revision != 0 || writes.Load() != 0 {
+		t.Fatalf("a fresh assignment under the live tree allowed an independent status write: revision=%d, writes=%d, err=%v", revision, writes.Load(), err)
+	}
+	line.client.issues[parent] = observedUnder(parent, "backlog", "", 7, false)
 	if revision, err := w.taskGrantRevision(t.Context(), client, reservation); err != nil || revision != 7 || writes.Load() != 1 {
 		t.Fatalf("fresh ancestry did not allow the same reservation: revision=%d, writes=%d, err=%v", revision, writes.Load(), err)
+	}
+}
+
+func TestAFirstArchitectWaitsForParentageAsNewAsItsAdmission(t *testing.T) {
+	t.Parallel()
+	const tree, root = "LEGION-168", "LEGION-214"
+	queued := recordedOn(root, root, "in_progress")
+	queued.Phase, queued.DispatchStatus, queued.LastDispatchSeq = phase.Admitted, "in_progress", 6
+	line := newAncestryLine(t, tree, queued)
+	seedCatchUp(t, line.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		return records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 1, AdmittedAt: time.Now()})
+	})
+	w := line.w
+	w.dispatchProject = queued.Project
+	w.taskIssues = &taskIssueQueue{client: linkedRootSnapshot{answer: dispatch.WorkflowSnapshot{
+		Issue: root, Project: queued.Project, Open: true, Labeled: true, Status: "in_progress", Revision: 7,
+	}}}
+	current := supervise.Claim{Token: mustClaimToken(t, root, claim.RoleArchitect), Issue: root, Tree: root, Role: claim.RoleArchitect}
+	line.client.issues[root] = observedUnder(root, "in_progress", "", 6, true)
+	if err := w.checkArchitectProcessStart(t.Context(), current); !errors.Is(err, supervise.ErrLaunchWaits) {
+		t.Fatalf("the architect was allowed to start with older parentage: %v", err)
+	}
+	line.client.issues[root] = observedUnder(root, "in_progress", "", 7, true)
+	if err := w.checkArchitectProcessStart(t.Context(), current); err != nil {
+		t.Fatalf("the matching current parent and admission do not allow the architect to start: %v", err)
 	}
 }
 

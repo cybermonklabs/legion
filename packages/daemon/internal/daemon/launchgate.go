@@ -105,7 +105,7 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 		}
 	}
 	if issue.Readmitted() == nil && issue.Phase == phase.Admitted && c.ServingGeneration == 0 {
-		stopped, native, err := firstArchitectAdmissionStopped(ctx, w.taskIssues.client, *issue, w.clockNow())
+		stopped, native, revision, err := firstArchitectAdmissionStopped(ctx, w.taskIssues.client, *issue, w.clockNow())
 		if err != nil {
 			return fmt.Errorf("start the architect of %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
 		}
@@ -117,6 +117,9 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 			parents, err = w.readPlacementParents(ctx, *issue)
 			if err != nil {
 				return fmt.Errorf("read parentage before starting the architect of %s: %w: %w", c.Issue, supervise.ErrLaunchWaits, err)
+			}
+			if parents.Seq < revision {
+				return fmt.Errorf("the architect of %s waits for parentage at Dispatch revision %d: %w", c.Issue, revision, supervise.ErrLaunchWaits)
 			}
 		}
 		w.admissionWaits.Store(issue.Key, c.Token)
