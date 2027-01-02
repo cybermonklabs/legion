@@ -139,7 +139,7 @@ for, else its same-project parent's assignee, else its project's default. An API
 `unassigned: true` leaves the issue unassigned. `dispatch issue` names the assignee Dispatch
 chose, and `dispatch whoami` names the person the token acts for.
 
-To select an ask's recipient at creation, send `asked_of` with the person's email to `POST /api/v2/issues/{key}/asks` or `POST /api/v2/artifacts/{id}/asks`.
+To select an ask's recipient at creation, send `asked_of` with the person's email to `POST /api/v2/asks`, with the place of the ask in `issue` or `artifact`.
 Name somebody who can read the project: Dispatch answers `400 ASSIGNEE_NOT_ALLOWED` and writes nothing for anybody else, also where the ask names nobody and would wait on such a person.
 An approval request is refused in the same way: assign the issue to somebody who can read the project, then ask again.
 To find email addresses, use `GET /api/v2/users`.

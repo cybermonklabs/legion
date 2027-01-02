@@ -307,8 +307,6 @@ function answerFor(
       });
     }
     if (rest === "events") return response([]);
-    if (rest === "asks" && query.has("dry_run")) return response({ id: UUID, outcome: "passed" });
-    if (rest === "asks" && method === "POST") return response(askBody(), 201);
     if (rest === "asks") return response([]);
     if (rest === "comments" && method === "POST") return response(commentBody(), 201);
     if (rest === "comments") return response([]);
@@ -389,8 +387,6 @@ function answerFor(
     }
     if (rest === "comments" && method === "POST")
       return response({ ...commentBody(), issue_key: null, artifact_id: PROJECT_DOCUMENT_ID }, 201);
-    if (rest === "asks" && method === "POST")
-      return response({ ...askBody(), issue_key: null, artifact_id: PROJECT_DOCUMENT_ID }, 201);
     if (rest === "plan-reviews") return response(planReviewBody(), 201);
     if (rest === "reviews" && method === "POST") return response(reviewBody(), 201);
     if (rest === "suggestions") {
@@ -408,6 +404,14 @@ function answerFor(
       );
     }
     if (rest === "comments" || rest === "asks" || rest === "events") return response([]);
+  }
+  if (segments[2] === "asks" && segments.length === 3 && method === "POST") {
+    if (query.has("dry_run")) return response({ id: UUID, outcome: "passed" });
+    const { artifact } = JSON.parse(String(body)) as { artifact?: string };
+    return response(
+      artifact === undefined ? askBody() : { ...askBody(), issue_key: null, artifact_id: artifact },
+      201
+    );
   }
   if (segments[2] === "asks" && segments.length >= 4) {
     if (rest === "") return response(method === "GET" ? askReadAnswer(askReadBody()) : askBody());

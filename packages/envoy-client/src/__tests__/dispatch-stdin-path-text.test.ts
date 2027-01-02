@@ -607,7 +607,7 @@ describe("the command against a server that records every request", () => {
   test("prose that mentions a stdin path reaches the server once in each request that carries it, in its field, and the same command with only a stdin path sends nothing, as a separate value and after =", async () => {
     for (const [targets, field, argv] of [
       [
-        ["POST /api/v2/issues/INFRA-6037/asks", "POST /api/v2/issues/INFRA-6037/asks"],
+        ["POST /api/v2/asks", "POST /api/v2/asks"],
         "question",
         ["ask", "--issue", "INFRA-6037", "--question", prose, "--option", "A", "--option", "B"],
       ],

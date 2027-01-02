@@ -51,7 +51,6 @@ import {
 } from "./context";
 import { anchor, resolveArtifact } from "./document-targets";
 import { comparedByMeaning } from "./meaning-check";
-import { refuseUnplacedAsk } from "./older-server";
 import { askId, normalizeUUID, refuseItemOffRef, resolveIdPrefix } from "./refs";
 import { formatOpenAsksSummary, waitsOnPerson } from "./render-item";
 import {
@@ -384,11 +383,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     question: await writePictures(owner, written.question),
     ...compared,
   };
-  const ask =
-    target.kind === "document"
-      ? await client.artifactAsk(target.id, askInput)
-      : await client.ask(target.issue, askInput);
-  refuseUnplacedAsk(ask, under, respondsTo);
+  const ask = await client.ask(target, askInput);
   const askOwner =
     ask.issue_key !== null
       ? issueTopic(ask.issue_key)
@@ -429,7 +424,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     {
       text: [
         askedLine,
-        ...notComparedLines(ask, compared, notMade),
+        ...notComparedLines(ask, notMade),
         ...checkLines,
         DECISION_SUPPORT_LINE,
         ...declinedLines,

@@ -83,7 +83,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   removeMilestone: (client) => client.removeMilestone("DSP-1", "first-eval", { actor }),
   getIssueEvents: (client) => client.getIssueEvents("DSP-1", 0, 200, AT),
   read: (client) => client.read("DSP-1", [], {}, AT),
-  ask: (client) => client.ask("DSP-1", { question: "Which?", actor } as never),
+  ask: (client) =>
+    client.ask({ kind: "issue", issue: "DSP-1" }, { question: "Which?", actor } as never),
   compareAsk: (client) => {
     const { signal } = new AbortController();
     const ask = { question: "Which?", actor } as never;
@@ -189,7 +190,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   comment: (client) => client.comment("DSP-1", { body: "Shipped.", actor }),
   listIssueAsks: (client) => client.listIssueAsks("DSP-1", undefined, AT),
   getArtifactAsks: (client) => client.getArtifactAsks("artifact-1", undefined, AT),
-  artifactAsk: (client) => client.artifactAsk("artifact-1", { question: "Which?", actor } as never),
   suggest: (client) => client.suggest("DSP-1", { replace_with: "better", actor } as never),
   getArtifactComments: (client) => client.getArtifactComments("artifact-1", AT),
   artifactComment: (client) => client.artifactComment("artifact-1", { body: "Noted.", actor }),

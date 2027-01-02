@@ -534,7 +534,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v2/issues/DSP-1/asks?dry_run=true",
+          "path": "/api/v2/asks?dry_run=true",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -553,6 +553,7 @@
               }
             },
             "comparison": "<id>",
+            "issue": "DSP-1",
             "options": [
               {
                 "description": "Release three days late, after a migration review.",
@@ -568,7 +569,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v2/issues/DSP-1/asks",
+          "path": "/api/v2/asks",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -587,6 +588,7 @@
               }
             },
             "comparison": "<id>",
+            "issue": "DSP-1",
             "options": [
               {
                 "description": "Release three days late, after a migration review.",
