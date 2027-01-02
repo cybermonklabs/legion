@@ -1692,7 +1692,7 @@ Under tmux, the launcher of an Oh My Pi, Claude Code or Codex role runs Envoy's 
 
 - The panes' environment sets `ENVOY_URL`, Envoy's address, `ENVOY_NATS_URL`, the hub's address, and `NATS_AUTH: broker`, and it sets no `ENVOY_NATIVE_NATS_URL`.
 
-- An executable `envoy-agent` stands beside the `legion` binary that runs the launcher.
+- An executable `envoy-agent` stands beside the `legion` binary that runs the launcher; where `legion` is a symbolic link, beside the file that it links to.
 
 - For Claude Code, the commands `envoy` and `dispatch` stand beside it too.
 

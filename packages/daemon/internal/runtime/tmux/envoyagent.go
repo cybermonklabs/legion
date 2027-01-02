@@ -38,7 +38,11 @@ func (r *Runtime) envoyAgent(spec runtime.SpawnSpec, pairs []string) []string {
 	if env[cipherclient.IdentityVar] != paneIdentityKind || env["NATS_AUTH"] != "broker" || env["ENVOY_NATIVE_NATS_URL"] != "" {
 		return nil
 	}
-	return launcher.EnvoyAgentCommand(filepath.Join(filepath.Dir(r.legion), launcher.EnvoyProgramFile), spec.Claim, spec.Issue, spec.Role)
+	legion := r.legion
+	if resolved, err := filepath.EvalSymlinks(legion); err == nil {
+		legion = resolved
+	}
+	return launcher.EnvoyAgentCommand(filepath.Join(filepath.Dir(legion), launcher.EnvoyProgramFile), spec.Claim, spec.Issue, spec.Role)
 }
 
 func (o paneOrder) command(envoyProgram, envoyCommand bool) shimwire.LauncherStart {

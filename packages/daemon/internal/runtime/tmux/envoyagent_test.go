@@ -92,6 +92,32 @@ func TestAPaneWithItsOwnLoginRunsEnvoysProgramBesideItsAgent(t *testing.T) {
 	}
 }
 
+func TestThePaneLooksForEnvoysProgramBesideTheFileThatLegionLinksTo(t *testing.T) {
+	t.Parallel()
+	target, link := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(target, "legion"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(target, "legion"), filepath.Join(link, "legion")); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &Runtime{legion: filepath.Join(link, "legion"), paneEnv: map[string]string{"NATS_AUTH": "broker"}}
+	pairs := []string{
+		"-e", "ENVOY_URL=https://envoy.example", "-e", "ENVOY_NATS_URL=nats://hub.example:4222",
+		"-e", cipherclient.BrokerURLVar + "=https://secrets.example", "-e", cipherclient.IdentityVar + "=" + paneIdentityKind,
+		"-e", paneRegistrarVar + "=machine-a",
+	}
+	spec := runtime.SpawnSpec{Claim: "c-1", Issue: "LEG-7", Role: claim.RoleImplementer, AgentProgram: shimwire.AgentProgramClaudeCode}
+	got := r.envoyAgent(spec, pairs)
+	if want := filepath.Join(dir, "envoy-agent"); len(got) == 0 || got[0] != want {
+		t.Errorf("the pane runs %q beside the agent, want %s beside the file that legion links to, where the launcher looks too", got, want)
+	}
+}
+
 func TestAClaudeCodePaneWithEnvoysProgramHasNoPluginOfEnvoys(t *testing.T) {
 	t.Parallel()
 	state := t.TempDir()
