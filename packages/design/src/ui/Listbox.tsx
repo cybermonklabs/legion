@@ -1,4 +1,4 @@
-import type { ComponentPropsWithRef, ReactNode } from "react";
+import type { ComponentPropsWithRef, ReactNode, Ref } from "react";
 import { Icon } from "./Icon";
 import { usePaletteMark } from "./PaletteScope";
 
@@ -34,23 +34,23 @@ export function ListboxGroup(props: ListboxGroupProps) {
 
 export type ListboxSearchProps = Omit<
   ComponentPropsWithRef<"input">,
-  "aria-autocomplete" | "aria-expanded" | "role" | "type"
+  "aria-autocomplete" | "aria-expanded" | "className" | "role" | "type"
 > & {
   readonly "aria-controls": string;
   readonly "aria-label": string;
 };
 
 const SEARCH =
-  "block min-h-7 w-full rounded-md border border-border-strong bg-bg px-2 text-sm text-text placeholder:text-empty-state pointer-coarse:min-h-9";
+  "block min-h-7! w-full rounded-md border border-border-strong bg-bg px-2 text-sm text-text placeholder:text-empty-state focus-visible:-outline-offset-1 any-pointer-fine:text-sm! pointer-coarse:min-h-9!";
 
-export function ListboxSearch({ className, ...props }: ListboxSearchProps) {
+export function ListboxSearch(props: ListboxSearchProps) {
   return (
     <input
       {...props}
       {...usePaletteMark()}
       aria-autocomplete="list"
       aria-expanded="true"
-      className={className ?? SEARCH}
+      className={SEARCH}
       data-design-focus=""
       role="combobox"
       type="search"
@@ -58,11 +58,59 @@ export function ListboxSearch({ className, ...props }: ListboxSearchProps) {
   );
 }
 
+const HEAD_STUCK = "sticky -top-1 z-(--layer-popup) bg-surface";
+
+const HEAD_IN_POPUP = `${HEAD_STUCK} -mx-1 -mt-1 px-1`;
+
+export function ListboxHead({
+  children,
+  htmlFor,
+  inline = false,
+  ref,
+}: {
+  readonly children: ReactNode;
+  readonly htmlFor: string;
+  readonly inline?: boolean;
+  readonly ref?: Ref<HTMLLabelElement>;
+}) {
+  return (
+    <label
+      {...usePaletteMark()}
+      className={`block py-1 any-pointer-coarse:pointer-fine:py-2 ${inline ? HEAD_STUCK : HEAD_IN_POPUP}`}
+      htmlFor={htmlFor}
+      ref={ref}
+    >
+      {children}
+    </label>
+  );
+}
+
+export function ListboxNote({
+  children,
+  failed = false,
+  id,
+}: {
+  readonly children: ReactNode;
+  readonly failed?: boolean;
+  readonly id?: string;
+}) {
+  return (
+    <p
+      {...usePaletteMark()}
+      className={`py-1 pr-2 pl-8 text-sm ${failed ? "text-danger" : "text-text-muted"}`}
+      id={id}
+      role={failed ? "alert" : undefined}
+    >
+      {children}
+    </p>
+  );
+}
+
 export type ListboxMark = "check" | "box" | "plus";
 
 export type ListboxOptionProps = Omit<
   ComponentPropsWithRef<"button">,
-  "aria-selected" | "children" | "role" | "type"
+  "aria-selected" | "children" | "className" | "role" | "type"
 > & {
   readonly active: boolean;
   readonly children: ReactNode;
@@ -100,10 +148,16 @@ export function ListboxRow({ active, className, ...props }: ListboxRowProps) {
 }
 
 export type ListboxActionProps = Omit<ComponentPropsWithRef<"button">, "children" | "type"> & {
+  readonly afterMark?: boolean;
   readonly children: ReactNode;
 };
 
-export function ListboxAction({ className, ...props }: ListboxActionProps) {
+export function ListboxAction({
+  afterMark = false,
+  children,
+  className,
+  ...props
+}: ListboxActionProps) {
   return (
     <button
       {...props}
@@ -111,7 +165,27 @@ export function ListboxAction({ className, ...props }: ListboxActionProps) {
       className={`${ROW} ${className ?? OPTION}`}
       data-design-focus=""
       type="button"
-    />
+    >
+      {afterMark ? <span className="w-4 shrink-0" /> : null}
+      {children}
+    </button>
+  );
+}
+
+const FOOT =
+  "sticky -bottom-1 -mx-1 -mb-1 border-t border-border bg-surface p-1 any-pointer-coarse:pointer-fine:py-2";
+
+export function ListboxFoot({
+  children,
+  ref,
+}: {
+  readonly children: ReactNode;
+  readonly ref?: Ref<HTMLDivElement>;
+}) {
+  return (
+    <div {...usePaletteMark()} className={FOOT} ref={ref}>
+      {children}
+    </div>
   );
 }
 
@@ -125,7 +199,6 @@ function markClass(mark: ListboxMark, selected: boolean): string {
 export function ListboxOption({
   active,
   children,
-  className,
   detail,
   mark,
   selected,
@@ -139,7 +212,7 @@ export function ListboxOption({
       {...palette}
       aria-keyshortcuts={shortcut ?? props["aria-keyshortcuts"]}
       aria-selected={selected}
-      className={`${ROW} ${className ?? OPTION}`}
+      className={`${ROW} ${OPTION}`}
       data-active={active ? "" : undefined}
       data-design-focus=""
       role="option"

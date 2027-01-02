@@ -133,7 +133,7 @@ func (s *Server) readsSessionContent(ctx context.Context, viewer model.Viewer, s
 		return true, nil
 	}
 	defer core.AuthTimeOf(ctx).Span()()
-	err = s.Deps.Store.Pool.QueryRow(ctx, `select `+access.SessionContentClause("$1::text", "$2"),
+	err = s.StoreOf(ctx).Pool.QueryRow(ctx, `select `+access.SessionContentClause("$1::text", "$2"),
 		sessionID, access.VisibilityArgument(viewer)).Scan(&seen)
 	return seen, err
 }

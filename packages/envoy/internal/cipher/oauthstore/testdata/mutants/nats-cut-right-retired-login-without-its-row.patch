@@ -3,12 +3,12 @@
 # must fail: TestARevokedRightIsCutWithinTenSeconds/a-retired-login
 --- a/packages/envoy/internal/cipher/oauthstore/store.go
 +++ b/packages/envoy/internal/cipher/oauthstore/store.go
-@@ -1065,7 +1065,7 @@
- 	if _, err := tx.Exec(ctx, EndTokensSQL(`credential_id = $1`), credentialID); err != nil {
- 		return fmt.Errorf("end the credential's access tokens: %w", err)
+@@ -1120,7 +1120,7 @@
+ 	if _, err := tx.Exec(ctx, `with ended as (`+EndTokensSQL(`credential_id = any($1)`)+` returning t.credential_id)
+ 		insert into ended_rights (kind, record, cause)
+ 		select 'credential', id::text, 'credential_retired' from launcher_credentials
+-			where id = any($1) and (expires_at > now() or id in (select credential_id from ended)) order by id`, credentials); err != nil {
++			where false and id = any($1)`, credentials); err != nil {
+ 		return fmt.Errorf("end the credentials' access tokens: %w", err)
  	}
--	return writeEndedCredential(ctx, tx, credentialID, "credential_retired")
-+	return nil
- }
- 
- const jtiRetentionMargin = time.Minute
+ 	return nil

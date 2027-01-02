@@ -1,0 +1,29 @@
+load("//bazel:tree_files.bzl", "tree_files")  # keep
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "graph-kinds_test",
+    size = "small",
+    srcs = [
+        "schema_fields_test.go",
+        "undeclared_kinds_test.go",
+        "work_record_links_test.go",
+    ],
+    data = [":envoy_go_files"],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
+    ],
+)
+
+# keep
+tree_files(
+    name = "envoy_go_files",
+    srcs = [
+        "//dispatch/internal:go_tree",
+        "//packages/envoy:go_tree",
+    ],
+    exclude_name_suffixes = ["_test.go"],
+    name_suffixes = [".go"],
+)

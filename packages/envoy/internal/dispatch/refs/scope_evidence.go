@@ -8,7 +8,7 @@ func sourceEvidence(kind string) string {
 		return `row('ask'::text, scope_source.id, (select row(k.id, ` + askScope + `, s.id, s.ref_key, ` +
 			visibilityEvidence("ask", `k.id::text`) + `, ` + visibilityEvidence("artifact", `s.ref_key`) + `)::text
 			` + askScopeFrom(`scope_source.id`, nil) + `))::text`
-	case "comment":
+	case "comment", "message":
 		return `row('comment'::text, scope_source.id, (with recursive ` + commentScopeWalk(`scope_source.id`, nil) + `
 			select array_agg(row(w.id, w.own_doc, w.reply_to, ` + visibilityEvidence("comment", `w.id::text`) + `,
 			       (select row(scope_own.id, scope_own.ref_key, ` + visibilityEvidence("artifact", `scope_own.ref_key`) + `)::text
@@ -18,10 +18,6 @@ func sourceEvidence(kind string) string {
 			          from artifacts scope_spec where scope_spec.id = w.spec_doc)
 			       end)::text order by w.depth)::text
 			from walk w))::text`
-	case "message":
-		return `row('message'::text, scope_source.id, (select row(m.id, s.id, s.ref_key, ` +
-			visibilityEvidence("message", `m.id::text`) + `, ` + visibilityEvidence("artifact", `s.ref_key`) + `)::text
-			` + messageScopeFrom(`scope_source.id`, nil) + `))::text`
 	}
 	return `null::text`
 }
@@ -50,7 +46,7 @@ func sourceEvidence(kind string) string {
 // through its keys alone: each node one probe of graph_nodes' primary key and one of
 // graph_tuples_values.
 func ScopeEvidence(kind, id string) string {
-	return `(select ` + sourceEvidence(kind) + ` from (select ` + id + ` as id) scope_source)`
+	return `(select ` + sourceEvidence(kind) + ` from (select ` + id + ` as id offset 0) scope_source)`
 }
 
 // ScopeEvidenceByKind is ScopeEvidence for a read whose rows are sources of more than one kind:
@@ -66,7 +62,7 @@ func sourceReaderBound(kind string) string {
 	case "ask":
 		return `coalesce((select ` + reservedNode("ask", `k.id::text`) + ` or ` + reservedNode("artifact", `s.ref_key`) + `
 			` + askScopeFrom(`scope_source.id`, nil) + `), false)`
-	case "comment":
+	case "comment", "message":
 		return `coalesce((with recursive ` + commentScopeWalk(`scope_source.id`, nil) + `
 			select bool_or(` + reservedNode("comment", `w.id::text`) + `
 			       or coalesce((select ` + reservedNode("artifact", `scope_own.ref_key`) + `
@@ -74,21 +70,18 @@ func sourceReaderBound(kind string) string {
 			       or (w.own_doc is null and w.reply_to is null and coalesce((select ` + reservedNode("artifact", `scope_spec.ref_key`) + `
 			                    from artifacts scope_spec where scope_spec.id = w.spec_doc), false)))
 			from walk w), false)`
-	case "message":
-		return `coalesce((select ` + reservedNode("message", `m.id::text`) + ` or ` + reservedNode("artifact", `s.ref_key`) + `
-			` + messageScopeFrom(`scope_source.id`, nil) + `), false)`
 	}
 	return `false`
 }
 
 // CommentScopesReaderBound is an SQL expression of type boolean: whether the documents of the
 // comment whose id is the SQL expression id - its body's (ScopeColumn) and that of the block it
-// quotes, whose node the SQL expression quotes holds (ReplyBlockScopeColumn) - can answer one
+// quotes, whose node the SQL expression quotes holds (ScopeColumnByKind) - can answer one
 // reader otherwise than another (sourceReaderBound). It walks nothing where the store holds no node
 // of those kinds that is not project (anyScopeNodeReserved), which the statement that carries it
 // reads once.
 func CommentScopesReaderBound(id, quotes string) string {
 	kind, item := replyBlockHolder(quotes)
 	return `(case when ` + anyScopeNodeReserved() + ` then (select ` + sourceReaderBound("comment") + ` from (select ` + id +
-		` as id) scope_source) or coalesce(` + sourceByKind(kind, item, ``, sourceReaderBound) + `, false) else false end)`
+		` as id offset 0) scope_source) or coalesce(` + sourceByKind(kind, item, ``, sourceReaderBound) + `, false) else false end)`
 }

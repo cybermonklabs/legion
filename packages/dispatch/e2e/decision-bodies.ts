@@ -1,6 +1,5 @@
+import type { Actor } from "@legion/contracts";
 import { expect, type Locator } from "@playwright/test";
-
-import type { Actor } from "../web/src/api/types";
 import { insertItems } from "./hand-written-rows";
 import { authorLiteral } from "./inbox-threads";
 import { sql } from "./psql";

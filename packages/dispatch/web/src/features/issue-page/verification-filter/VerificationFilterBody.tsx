@@ -1,3 +1,4 @@
+import type { Actor, CheckBlock } from "@legion/contracts";
 import { shortDay } from "@legion/design/forms";
 import { Button, Chip, CONTROL_WRAP, PaletteScope } from "@legion/design/ui";
 import {
@@ -10,8 +11,8 @@ import {
   useRef,
   useState,
 } from "react";
-import type { Actor, CheckBlock } from "../../../api/types";
 import { CONTROL } from "../../../components/control-names";
+import { appKeymap } from "../../../hooks/keymap";
 import { shortCommit } from "../../../lib/commits";
 import {
   pageFailedText,
@@ -40,7 +41,6 @@ import {
   useKnownReferences,
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
-import { appKeymap } from "../../shell/keymap";
 import { useAddressActed, useAddressLanding } from "../address-landing";
 import { agentRoleWord } from "../agent-role";
 import { CutWords } from "../CutWords";

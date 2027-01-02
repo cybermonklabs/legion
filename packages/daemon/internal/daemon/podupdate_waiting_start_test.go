@@ -209,14 +209,29 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 					t.Errorf("the launch kept the pod %q, want no keep for drift that drains: a start waits on the pod", kept)
 				}
 			}
+			if tc.byIssue {
+				wantReplacedByIssueUnder(t, rig, want)
+				return
+			}
 			if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound || c.UpdateReasons != want || runtime.Breaks(c.UpdateReasons) {
 				t.Errorf("the implementer records round %q for %q, want its reasons written again as %q, with no mark of a drift that breaks",
 					c.UpdateRound, c.UpdateReasons, want)
 			}
-			if asked := rig.byIssueAsks(); tc.byIssue && len(asked) != 0 {
-				t.Errorf("the runtime was asked to replace the pod by issue %+v, want nothing: the round's member holds an unanswered ask", asked)
-			}
 		})
+	}
+}
+
+// wantReplacedByIssueUnder waits for the replacement by issue of a round whose pod no claim records, and checks that
+// the replacement's line names the reasons want. In these tests nothing holds that pod: a due pod update asks no
+// role, and no claim records a process in the pod or a launch that waits on it. A sweep skips the replacement only
+// while a member's machine is in a decision, as it may be while it takes the reasons that the same sweep wrote again.
+// So the round ends with the replacement, and the reasons are read from the replacement's line, not from the claim.
+func wantReplacedByIssueUnder(t *testing.T, rig *podUpdateRig, want string) {
+	t.Helper()
+	rig.awaitIssueReplacement("under the round's reasons written again")
+	lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)
+	if len(lines) != 1 || lines[0]["byIssue"] != true || lines[0]["reasons"] != want {
+		t.Errorf("the replacement was logged as %+v, want one replacement by issue under the reasons %q", lines, want)
 	}
 }
 

@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  A fact's model statistics are kept when several of their writes run at the same time. The read of each launch, and
+  each step that waits for that read, keeps its totals in a goroutine of its own, and all of them used one pool worker.
+  While one of them held its transaction, the pool refused the transaction of each other one at once ("second pooled
+  connection requested while one is held"), and the daemon lost that write: a launch's newest totals, the covering read
+  a step recovers at boot, or a step's own observation. Each of these goroutines, and each call of a waiting step, is now
+  a pool worker of its own, so a write waits for a connection instead of failing.
+time: 2027-01-02T01:56:08Z
+custom:
+  Issue: model-totals-own-worker

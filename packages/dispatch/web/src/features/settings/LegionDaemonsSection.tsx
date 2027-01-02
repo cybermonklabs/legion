@@ -1,13 +1,13 @@
+import type { LegionSetting } from "@legion/contracts";
 import { Button, Field, Input } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
-
 import { api, apiErrorMessage } from "../../api/client";
 import { legionDaemonQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import type { LegionSetting } from "../../api/types";
 import { heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { NoProjectPicked, ProjectSelect } from "../../components/ProjectSelect";
 import { QueryError } from "../../components/QueryError";
 import {
   TableBody,
@@ -28,7 +28,6 @@ import {
 } from "../../theme/shell-classes";
 import { stoppedNote } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 import { useLegionDaemons } from "./useLegionDaemons";
 
 interface DaemonInput {

@@ -12,105 +12,113 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The count of an issue's Referenced by list on the details surface (ReferencedByCount) reads
-// block_refs for its block links by each tuple's block. Over the probe fixture
-// (seedBlockRefProbe), whose issue 1,700 blocks mention, each block holding six more links among
-// 3,500 other targets, every scan of block_refs that probes a tuple's block - the probe of
-// graph_edges' tuple arm (projectedAlias) - reads block_refs_node_address keyed by the block's
-// node, none reads block_refs_to_source, and none reads more rows each time it runs than one block
-// holds, in the plan Postgres builds for the statement's values and in its generic plan
-// (explaintest.PlanCacheModes). A probe keyed by the tuple's target reads all N links into the
-// issue for each of the N tuples into it.
-func TestTheReferencedByCountReadsEachBlockLinkByItsBlock(t *testing.T) {
+// The candidates of a page (candidatesStatement) and the count (referencedByCountStatement) read the
+// tuples into the issue through the index that holds them in the order of their relations, and sort
+// none before they pick the newest tuple of each relation; and each of their reads of block_refs is
+// one read by an index, not one for each tuple. Both are judged over the probe fixture
+// (seedBlockRefProbe), whose issue 1,700 blocks mention by a tuple each, among 3,500 other targets,
+// in the plan Postgres builds for the statement's values and in its generic plan. Every page of the
+// tuples is visible first, since the planner prices an index that holds all it reads by that. One
+// vacuum is not enough for it: the server commits asynchronously, and a vacuum does not mark a page
+// whose rows' commit is not flushed yet.
+func TestReferencedByReadsTheTuplesInOrderAndEachLinkTableOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedBlockRefProbe(t, ctx, database.Pool)
+	testwait.Until(t, "every page of graph_tuples all-visible", func() (string, bool) {
+		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `vacuum (analyze) graph_tuples`); err != nil {
+			t.Fatalf("vacuum graph_tuples: %v", err)
+		}
+		var pages, visible int
+		if err := database.Pool.QueryRow(ctx, `select relpages, relallvisible from pg_class where oid = 'graph_tuples'::regclass`).Scan(&pages, &visible); err != nil {
+			t.Fatalf("read the visibility of graph_tuples: %v", err)
+		}
+		return fmt.Sprintf("%d of %d pages all-visible", visible, pages), pages > 0 && visible == pages
+	})
 	reader := referencedByReader{"alice, who reads PROBE", model.Actor{Kind: "user", ID: "alice"},
 		model.Viewer{Person: "alice", Open: true, Sees: []string{"PROBE"}}}
-	recorder := &statementRecorder{Queryer: database.Pool}
-	count, err := ReferencedByCount(ctx, recorder, reader.who, referencedByQueryFor("PROBE-1", ReferencedByDetails, reader))
+	query := referencedByQueryFor("PROBE-1", ReferencedByDetails, reader)
+	count, args, err := referencedByCountStatement(query.reading(reader.who), query)
 	if err != nil {
-		t.Fatalf("count the list of PROBE-1: %v", err)
+		t.Fatalf("write the count's statement: %v", err)
 	}
-	if count != probeIssueCiters {
-		t.Fatalf("the count of PROBE-1's list is %d; the fixture's %d blocks mention it once each", count, probeIssueCiters)
-	}
-	if len(recorder.statements) != 1 {
-		t.Fatalf("ReferencedByCount sent %d statements, want its one", len(recorder.statements))
-	}
-	statement := explaintest.Statement{SQL: recorder.statements[0].sql, Args: recorder.statements[0].args}
-	for _, mode := range explaintest.PlanCacheModes {
-		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
-		var probes, astray []string
-		ran := false
-		read := func(scan, index explaintest.Node) {
-			perLoop := index.Rows + index.RowsRemovedByFilter + index.RowsRemovedByIndexRecheck
-			described := fmt.Sprintf("%s for the block_refs scan %s (alias %s), %.0f loops of %.0f rows, under `%s`", index, scan.Type, scan.Alias, index.Loops, perLoop, index.IndexCond)
-			probes = append(probes, described)
-			ran = ran || index.Loops > 0
-			if !probesByBlockNode(index) || perLoop > 1+probeOtherLinks {
-				astray = append(astray, described)
+	for name, statement := range map[string]explaintest.Statement{
+		"the candidates": {SQL: candidatesStatement(), Args: []any{"PROBE-1"}},
+		"the count":      {SQL: count, Args: args},
+	} {
+		for _, mode := range explaintest.PlanCacheModes {
+			plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
+			nodes := explaintest.Nodes(t, plan)
+			tuples := 0
+			for _, node := range nodes {
+				if node.Loops == 0 {
+					continue
+				}
+				if node.Relation == "block_refs" && (node.Loops > 1 || node.Type == "Seq Scan") {
+					t.Errorf("under %s %s reads block_refs by a %s (alias %s) %.0f times:\n%s", mode, name, node, node.Alias, node.Loops, explaintest.Outline(t, plan))
+				}
+				if node.Relation != "graph_tuples" {
+					continue
+				}
+				tuples++
+				if node.Index != "graph_tuples_current_in" || nodes[node.Parent].Type != "Unique" {
+					t.Errorf("under %s %s reads the tuples through %s, not in order through graph_tuples_current_in, a partial index that serves only a read whose own text proves its predicate (edgeTuple):\n%s", mode, name, node, explaintest.Outline(t, plan))
+				}
 			}
-		}
-		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Relation == "block_refs" && projectedAlias.MatchString(node.Alias) && node.Type != "Bitmap Heap Scan" {
-				read(node, node)
+			if tuples != 1 {
+				t.Errorf("under %s %s reads graph_tuples in %d places, want one:\n%s", mode, name, tuples, explaintest.Outline(t, plan))
 			}
-		}
-		for _, scan := range explaintest.BitmapHeapScans(t, plan, "block_refs") {
-			if !projectedAlias.MatchString(scan.Scan.Alias) {
-				continue
-			}
-			for _, index := range scan.BitmapIndexScans {
-				read(scan.Scan, index)
-			}
-		}
-		t.Logf("under %s, the count's probes of block_refs by a tuple's block read:\n  %s", mode, strings.Join(probes, "\n  "))
-		if !ran {
-			t.Errorf("under %s, the count's plan runs no scan of block_refs that probes a tuple's block (alias projected), so the test judges none:\n%s",
-				mode, explaintest.Outline(t, plan))
-		}
-		if len(astray) > 0 {
-			t.Errorf("under %s, the count probes block_refs for a tuple's block other than through block_refs_node_address keyed by the block's node, reading at most the block's %d rows:\n  %s",
-				mode, 1+probeOtherLinks, strings.Join(astray, "\n  "))
 		}
 	}
 }
 
-// The count reads each counted block's row of document_blocks once, for the test that its loader
-// answers a node (referencedByBlockTest): over the probe fixture (seedBlockRefProbe), counted for
-// alice, who reads PROBE, whose access rule holds each source, the plan's reads of document_blocks
-// run at most once for each of the 1,700 blocks that mention PROBE-1, in the plan Postgres builds
-// for the statement's values and in its generic plan.
-func TestTheCountReadsEachBlocksRowOnce(t *testing.T) {
+// The count reads each counted block's row of document_blocks once, and the document that holds its
+// blocks once, whatever their number: over the probe fixture (seedBlockRefProbe), counted for alice,
+// who reads PROBE, whose access rule holds each source, while no project is private and while one
+// is, the 1,700 blocks that mention PROBE-1 are counted, five to a document, in the plan Postgres
+// builds for the statement's values and in its generic plan. One read more finds the documents
+// attached to the issue.
+func TestTheCountReadsEachBlocksRowAndEachDocumentOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedBlockRefProbe(t, ctx, database.Pool)
-	reader := referencedByReader{"alice, who reads PROBE", model.Actor{Kind: "user", ID: "alice"},
-		model.Viewer{Person: "alice", Open: true, Sees: []string{"PROBE"}}}
-	query := referencedByQueryFor("PROBE-1", ReferencedByDetails, reader)
-	sql, args, err := referencedByCountStatement(query.reading(reader.who), query)
-	if err != nil {
-		t.Fatalf("write the count's statement: %v", err)
-	}
-	statement := explaintest.Statement{SQL: sql, Args: args}
-	for _, mode := range explaintest.PlanCacheModes {
-		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
-		reads := 0.0
-		var scans []string
-		for _, node := range explaintest.Nodes(t, plan) {
-			if node.Relation == "document_blocks" && node.Loops > 0 {
-				reads += node.Loops
-				scans = append(scans, fmt.Sprintf("%s (alias %s), %.0f loops", node, node.Alias, node.Loops))
-			}
+	for _, anyPrivate := range []bool{false, true} {
+		reader := referencedByReader{fmt.Sprintf("alice, who reads PROBE (some project is private: %t)", anyPrivate), model.Actor{Kind: "user", ID: "alice"},
+			model.Viewer{Person: "alice", Open: true, AnyPrivate: anyPrivate, Sees: []string{"PROBE"}}}
+		query := referencedByQueryFor("PROBE-1", ReferencedByDetails, reader)
+		sql, args, err := referencedByCountStatement(query.reading(reader.who), query)
+		if err != nil {
+			t.Fatalf("write the count's statement: %v", err)
 		}
-		if reads == 0 || reads > probeIssueCiters {
-			t.Errorf("under %s the count reads document_blocks %.0f times for %d blocks; want once each:\n  %s",
-				mode, reads, probeIssueCiters, strings.Join(scans, "\n  "))
+		statement := explaintest.Statement{SQL: sql, Args: args}
+		if count, err := ReferencedByCount(ctx, database.Pool, reader.who, query); err != nil || count != probeIssueCiters {
+			t.Errorf("for %s the count is %d (%v), want the %d blocks that mention PROBE-1", reader.name, count, err, probeIssueCiters)
+		}
+		for _, mode := range explaintest.PlanCacheModes {
+			plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
+			reads, scans := map[string]float64{}, map[string][]string{}
+			for _, node := range explaintest.Nodes(t, plan) {
+				if node.Loops == 0 {
+					continue
+				}
+				if node.Relation == "document_blocks" && node.Type == "Seq Scan" {
+					t.Errorf("for %s under %s the count reads document_blocks whole", reader.name, mode)
+				}
+				reads[node.Relation] += node.Loops
+				scans[node.Relation] = append(scans[node.Relation], fmt.Sprintf("%s (alias %s), %.0f loops", node, node.Alias, node.Loops))
+			}
+			for relation, most := range map[string]float64{"document_blocks": probeIssueCiters, "artifacts": probeIssueCiters/5 + 1} {
+				if reads[relation] == 0 || reads[relation] > most {
+					t.Errorf("for %s under %s the count reads %s %.0f times, want at most %.0f:\n  %s",
+						reader.name, mode, relation, reads[relation], most, strings.Join(scans[relation], "\n  "))
+				}
+			}
 		}
 	}
 }

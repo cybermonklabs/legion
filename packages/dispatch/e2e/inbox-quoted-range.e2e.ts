@@ -13,7 +13,7 @@ import {
   listMyReplies,
 } from "./api";
 import { readsBlocks, readsDocument } from "./document-reads";
-import { inboxList, inboxPane, selectRow } from "./inbox-pane";
+import { inboxList, inboxPane, openFootConversation, selectRow } from "./inbox-pane";
 import { asSession, holdReadMarks, replyRowId } from "./inbox-threads";
 import { spendPageClock } from "./round-trips";
 import { expect, type Locator, type Page, test } from "./test";
@@ -302,20 +302,25 @@ test("a thread opened in its document in the Inbox keeps its place and width whe
         }
       );
       await page.goto(`/?item=${encodeURIComponent(replyRowId(root.id))}`);
-      const document = inboxPane(page).getByRole("article", { exact: true, name: "Document" });
+      const pane = inboxPane(page);
+      const document = pane.getByRole("article", { exact: true, name: "Document" });
       const thread = document.locator("[data-inbox-thread-body]");
+      const replies = pane.locator("[data-held-foot] [data-foot-replies]");
       const count = document.locator("[data-block-references]");
-      await expect(thread).toContainText("The last one before the lease ends.");
+      await expect(thread).toContainText("Does the read wait for the pause?");
+      await openFootConversation(pane);
+      await expect(replies).toContainText("The last one before the lease ends.");
       await expect(count).toHaveCount(0);
-      const sides = () =>
-        thread.evaluate((element) => {
+      const sides = (part: Locator) =>
+        part.evaluate((element) => {
           const { left, right } = element.getBoundingClientRect();
           return { left, right };
         });
-      const before = await sides();
+      const before = { replies: await sides(replies), thread: await sides(thread) };
       release.resolve();
       await expect(count).toBeVisible();
-      expect(await sides(), `the thread at ${width} px`).toEqual(before);
+      expect(await sides(thread), `the thread at ${width} px`).toEqual(before.thread);
+      expect(await sides(replies), `the thread's replies at ${width} px`).toEqual(before.replies);
       await page.close();
     }
   } finally {

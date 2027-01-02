@@ -205,3 +205,60 @@ func TestBranchOtherFailures(t *testing.T) {
 		t.Fatalf("Branch without a client: err=%v, want ErrNoAppKey", err)
 	}
 }
+
+// A read the architecture import makes, refused with a status GitHub gives, carries that status as a
+// *StatusError, so the import can tell a 5xx it tries again from a refusal it records at once. The
+// text stays the one StatusText words.
+func TestTheImportsReadsCarryTheStatusGitHubRefusedThemWith(t *testing.T) {
+	t.Parallel()
+	client := branchServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		fmt.Fprint(w, `{"message":"Bad Gateway"}`)
+	})
+	ctx, token := context.Background(), "ghs_installation"
+	reads := map[string]func() error{
+		"CheckSource": func() error { _, err := client.CheckSource(ctx, "legion", "arch"); return err },
+		"Branch":      func() error { _, err := client.Branch(ctx, token, "legion", "arch", "main"); return err },
+		"Ref":         func() error { _, err := client.Ref(ctx, token, "legion", "arch", "main"); return err },
+		"Dir":         func() error { _, err := client.Dir(ctx, token, "legion", "arch", mainCommit, "docs", nil); return err },
+		"blob": func() error {
+			_, err := client.blob(ctx, token, client.base+"/repos/legion/arch", "docs/a.md", mainCommit)
+			return err
+		},
+	}
+	for name, read := range reads {
+		err := read()
+		status, ok := errors.AsType[*StatusError](err)
+		if !ok || status.Status != http.StatusBadGateway || !strings.Contains(err.Error(), "status 502: ") {
+			t.Errorf("%s on a 502: err=%v; want a *StatusError of 502 worded as StatusText", name, err)
+		}
+	}
+}
+
+// A token mint GitHub fails with a 5xx carries that status as a *StatusError, so a caller that
+// tries a 5xx again (the architecture import's push retry) tries the mint again. The error's text
+// stays the one StatusText words.
+func TestATokenMintGitHubFailedWithA5xxCarriesItsStatus(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusBadGateway, http.StatusServiceUnavailable} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			t.Parallel()
+			client := branchServer(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "GET /app/installations/7":
+					fmt.Fprint(w, `{"id":7,"app_slug":"dispatch-test","permissions":{"contents":"read"}}`)
+				case "POST /app/installations/7/access_tokens":
+					w.WriteHeader(status)
+					fmt.Fprint(w, `{"message":"refused"}`)
+				default:
+					githubtest.Unexpected(t, w, r)
+				}
+			})
+			_, err := client.Token(context.Background(), 7)
+			got, typed := errors.AsType[*StatusError](err)
+			if !typed || got.Status != status || !strings.Contains(err.Error(), fmt.Sprintf("status %d: ", status)) {
+				t.Fatalf("a mint GitHub answered %d: err=%v; want a *StatusError of %d worded as StatusText", status, err, status)
+			}
+		})
+	}
+}

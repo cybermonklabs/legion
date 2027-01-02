@@ -37,6 +37,12 @@
     "kind": {
       "type": "string"
     },
+    "labels": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "owner": {
       "$ref": "#/components/schemas/OpenAskOwner"
     },
@@ -91,7 +97,8 @@
     "ask_state",
     "edited_at",
     "owner",
-    "current"
+    "current",
+    "labels"
   ],
   "type": "object"
 }

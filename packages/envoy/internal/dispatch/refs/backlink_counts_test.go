@@ -125,9 +125,9 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		graphstore.AskPlaces{Anchor: notesRef, Owner: notesRef})
 	nodes = append(nodes, graphstore.SessionNode("session-stored", alice, stated, graphstore.NoEvent))
 	tuples = append(tuples,
-		graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: storedAsk, Kind: graphstore.TupleFollowedBy,
+		graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: storedAsk, Kind: graphstore.LinkFollowedBy,
 			ToKind: graphstore.KindSession, ToID: "session-stored", At: stated, Who: alice, Asserted: true},
-		graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: storedAsk, Kind: "shaped",
+		graphstore.Tuple{FromKind: graphstore.KindAsk, FromID: storedAsk, Kind: graphstore.LinkShaped,
 			ToKind: BlockNodeKind, ToID: notesRef + "#b1", At: stated, Who: alice, Asserted: true})
 	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 		t.Fatalf("state the ask the store holds: %v", err)
@@ -312,7 +312,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		execFixture(t, tx, "state spec block b2's membership of the spec", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			values ('block', $1, $2, 'artifact', $3, now(), '{"kind":"user","id":"alice"}', 0, $4)
-		`, specRef+"#b2", TupleInDocument, specRef, asserted)
+		`, specRef+"#b2", graphstore.TupleInDocument, specRef, asserted)
 	}
 
 	storedComment := scanFixture(t, tx, "create the comment the store holds", `
@@ -465,6 +465,11 @@ func backlinkExclusionCases(toKind string) [][]string {
 	return cases
 }
 
+var releaseOneView = `(select g.kind, g.from_kind, g.from_id,
+		case g.to_kind when 'message' then 'comment' when 'message_block' then 'comment_block' else g.to_kind end as to_kind,
+		case g.to_kind when 'message_block' then 'comment/' || substr(g.to_id, 9) else g.to_id end as to_id
+	from graph_edges g where g.from_kind not in ('message', 'message_block'))`
+
 func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 	t.Parallel()
 	fixture := newBacklinkFixture(t)
@@ -498,7 +503,18 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 				if err != nil {
 					t.Fatalf("count %s backlinks excluding %v: %v", toKind, exclusions, err)
 				}
-				want := refstest.ViewBacklinkCounts(t, pool, "graph_edges", toKind, ids, nodeKinds, exclusions)
+				viewKind, _ := MovedPostTarget(toKind, "")
+				viewIDs := make([]string, len(ids))
+				for index, id := range ids {
+					_, viewIDs[index] = MovedPostTarget(toKind, id)
+				}
+				want := map[string]int{}
+				for id, count := range refstest.ViewBacklinkCounts(t, pool, releaseOneView, viewKind, viewIDs, nodeKinds, exclusions) {
+					if toKind == ItemMessage.BlockKind() {
+						id = string(ItemMessage) + strings.TrimPrefix(id, string(ItemComment))
+					}
+					want[id] = count
+				}
 				if !maps.Equal(counts, want) {
 					t.Errorf("%s backlink counts excluding %v = %v; the view says %v", toKind, exclusions, counts, want)
 				}
@@ -525,7 +541,7 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 	if err != nil {
 		t.Fatalf("count the documents' backlinks: %v", err)
 	}
-	if tag, err := tx.Exec(ctx, `delete from graph_tuples where kind = $1`, TupleInDocument); err != nil || tag.RowsAffected() == 0 {
+	if tag, err := tx.Exec(ctx, `delete from graph_tuples where kind = $1`, graphstore.TupleInDocument); err != nil || tag.RowsAffected() == 0 {
 		t.Fatalf("take the in_document tuples away: %d rows, %v", tag.RowsAffected(), err)
 	}
 	unstated, err := BacklinkCounts(ctx, tx, model.Actor{}, "artifact", documents, nil)
@@ -758,6 +774,9 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 		mentionTables[match[1]] = false
 	}
 	for _, arm := range got {
+		if arm.fromKind == string(ItemMessage) || arm.fromKind == ItemMessage.BlockKind() {
+			continue
+		}
 		if arm.toKind != "" {
 			viewed = append(viewed, arm.toKind+"/"+arm.kind)
 		} else if _, ok := mentionTables[arm.table]; !ok {

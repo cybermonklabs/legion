@@ -200,10 +200,11 @@ func (f *orderFixture) relay(message orderMessage) *orderRelay {
 		frames:         map[string]*relayFrame{},
 		noticeFrames:   map[string]string{},
 		repositoryGaps: map[string]string{orderSessionID: ""},
+		term:           endlessTerm(),
 		cfg: listenerDeliveryHandlerConfig{publishDeadLetter: r.publishReceipt,
 			roleReceipts: f.roleReceipts},
 		wantedRead: func(string) (bool, relayCancelReason, uint64) { return true, relayCancelUnknown, 0 },
-		probeIncarnationRead: func(context.Context, *relayRun, *relayFrame) (*jetstream.ConsumerInfo, *natsgo.RawStreamMsg, probeIncarnation) {
+		probeIncarnationRead: func(context.Context, *relayRun, *relayFrame) (*jetstream.ConsumerInfo, *bus.ExactReading, probeIncarnation) {
 			return nil, nil, probeMatches
 		},
 	}
@@ -484,7 +485,7 @@ func (r *orderRelay) framed(i int, delivered uint64) {
 		r.publishing.Add(1)
 		go func() {
 			defer r.publishing.Add(-1)
-			if _, err := m.sendProbe(ctx, ctx, run, frame, msg, framePasses()); err != nil {
+			if _, err := m.sendProbe(ctx, ctx, run, frame, msg, framePasses(), nil); err != nil {
 				done <- errOrderUnsent
 				return
 			}

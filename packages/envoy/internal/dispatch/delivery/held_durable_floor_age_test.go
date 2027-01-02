@@ -10,8 +10,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -119,12 +119,12 @@ func TestACheckOfAHeldDurableThatCannotReadItsFloorAgeGivesNoSample(t *testing.T
 	registry := metrics.New()
 	WithMetrics(registry)(tuningFor(t))
 	client := intakeTestClient(t)
-	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+	reads := envoybustest.StartUnreadableReads(t, testnats.URL(t))
 	reader, err := bus.Connect([]string{reads.URL()})
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
-	closeReader := sync.OnceFunc(func() { bustest.Close(t, reader) })
+	closeReader := sync.OnceFunc(func() { envoybustest.Close(t, reader) })
 	t.Cleanup(closeReader)
 	d, config := waitingDurable(t, client, reader, 0)
 	ctx := testwait.Context(t)
@@ -134,9 +134,9 @@ func TestACheckOfAHeldDurableThatCannotReadItsFloorAgeGivesNoSample(t *testing.T
 	if got := sample(); got == "" {
 		t.Fatalf("control: a check that read the durable and the message it waits on gave no floor age:\n%s", registry.Text(floorAgeGauge))
 	}
-	reads.Fail(bustest.SequenceRead, "", -1)
+	reads.Fail(envoybustest.SequenceRead, "", -1)
 	for _, filter := range config.FilterSubjects {
-		reads.Fail(bustest.NextRead, filter, -1)
+		reads.Fail(envoybustest.NextRead, filter, -1)
 	}
 	d.check(ctx)
 	if got := sample(); got != "" {

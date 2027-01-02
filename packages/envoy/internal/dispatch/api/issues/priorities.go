@@ -201,16 +201,8 @@ type createPriorityInput struct {
 	Actor       *model.Actor `json:"actor"`
 }
 
-func (s *Server) createPriority(w http.ResponseWriter, r *http.Request) {
-	var input createPriorityInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.createPriorityFrom(w, r, input)
-}
-
-func (s *Server) createPriorityFrom(w http.ResponseWriter, r *http.Request, input createPriorityInput) {
+func (s *Server) createPriorityV2(w http.ResponseWriter, r *http.Request) {
+	input := core.V2Body[createPriorityInput](r)
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
@@ -505,31 +497,6 @@ func priorityChangedQuote(value string) string {
 		head += "…"
 	}
 	return fmt.Sprintf("%q", head)
-}
-
-func (s *Server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
-	id := r.PathValue("id")
-	tx, err := s.Begin(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(r.Context())
-	if err := prioritystore.SetState(r.Context(), tx, id, prioritystore.StateGone, actor, s.Clock().Now().UTC()); err != nil {
-		s.RefusePriorityWrite(w, r, id, err)
-		return
-	}
-	event, err := s.AppendEvent(r.Context(), tx, priorityEvent(actor, id, model.PriorityDeleted))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(r.Context(), event)
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func priorityEvent(actor model.Actor, id, change string) model.Event {

@@ -92,7 +92,9 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 	if r == nil || r.supervisor == nil {
 		return nil
 	}
-	ctx := pg.Worker(r.supervisor.ctx, pg.ClassSupervise)
+	// The pool's guard marks a held connection on the context of its worker. Each goroutine below, and each listener
+	// call, is its own worker, so that one's open write never makes the pool refuse another's.
+	worker := func() context.Context { return pg.Worker(r.supervisor.ctx, pg.ClassSupervise) }
 	boundary := time.Now()
 	var mu sync.Mutex
 	reads := workflow.FactReads{}
@@ -117,7 +119,7 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 		mu.Unlock()
 		return func() {
 			for _, notify := range listeners {
-				notify(ctx, read)
+				notify(worker(), read)
 			}
 		}
 	}
@@ -152,6 +154,7 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 				}
 			}
 		}()
+		ctx := worker()
 		readCtx, cancel := context.WithTimeout(ctx, streamDrainBound)
 		agents, err := w.discoverFactAgents(readCtx, issue, discover)
 		cancel()
@@ -190,14 +193,14 @@ func (w *workflowRuntime) collectFactTotals(issue string, discover workflow.Fact
 			}
 			mu.Unlock()
 			if available {
-				go use(ctx, &read)
+				go use(worker(), &read)
 			} else if final {
-				go use(ctx, nil)
+				go use(worker(), nil)
 			} else if skipped {
 				go func() {
 					targeted := observed
 					targeted.only = key
-					w.readTotals(ctx, []claim.Token{key.Claim}, targeted)
+					w.readTotals(worker(), []claim.Token{key.Claim}, targeted)
 					mu.Lock()
 					delete(deferred, key)
 					delete(onRead, key)
@@ -398,7 +401,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token, 
 						notify = observed.observe(key, &read)
 					}
 					if owner || receipt != nil {
-						w.keepObservedTotals(ctx, key, read, sup.dispatchProject, receipt, owner)
+						w.keepObservedTotals(pg.ForConcurrentWorker(ctx), key, read, sup.dispatchProject, receipt, owner)
 					}
 					if notify != nil {
 						notify()

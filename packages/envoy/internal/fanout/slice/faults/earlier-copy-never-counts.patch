@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/proof.go b/packages/envoy/internal/fanout/slice/proof.go
+--- a/packages/envoy/internal/fanout/slice/proof.go
++++ b/packages/envoy/internal/fanout/slice/proof.go
+@@ -138,7 +138,7 @@
+ 	}
+ 	for _, n := range p.named[m.Seq] {
+ 		switch {
+-		case n.at == at && (n.gap || n.change == c.Change):
++		case !n.earlier && n.at == at && (n.gap || n.change == c.Change):
+ 			return given
+ 		case n.at != at && !n.earlier:
+ 			return contradicted

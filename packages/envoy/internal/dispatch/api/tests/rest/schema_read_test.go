@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -76,6 +77,32 @@ func TestTheSchemaReadAnswersEachMemberAsTheRouteThatServesItAlone(t *testing.T)
 				t.Errorf("the first lens kind carries words_tree: %t, want %t", drawn, trees)
 			}
 		})
+	}
+}
+
+func TestTheSchemaReadKeepsTheOrderOfEachBlocksAttributes(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/schema", nil, "alice")
+	apitest.WantStatus(t, "GET /api/v2/schema", response, http.StatusOK)
+	orders := func(from string, text []byte) []string {
+		var schema pmdoc.BlockSchema
+		if err := json.Unmarshal(text, &schema); err != nil {
+			t.Fatalf("decode %s as a block schema: %v", from, err)
+		}
+		var orders []string
+		for _, typ := range schema.Types {
+			names := []string{typ.Name + ":"}
+			for _, attribute := range typ.Attributes {
+				names = append(names, attribute.Name)
+			}
+			orders = append(orders, strings.Join(names, " "))
+		}
+		return orders
+	}
+	read, installed := orders("the answer", response.Body.Bytes()), orders("the installed schema", pmdoc.SchemaJSON())
+	if !slices.Equal(read, installed) {
+		t.Errorf("the schema read answers the blocks and their attributes in the order\n%s\nwant\n%s", strings.Join(read, "\n"), strings.Join(installed, "\n"))
 	}
 }
 

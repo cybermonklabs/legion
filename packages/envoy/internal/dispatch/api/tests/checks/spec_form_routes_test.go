@@ -433,7 +433,7 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 		{path + "?number=1", http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
 		{path + "?version=99", http.StatusNotFound, "VERSION_NOT_FOUND"},
 		{"/artifacts/00000000-0000-0000-0000-00000000c0de/spec-form", http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
-		{"/artifacts/" + file + "/spec-form", http.StatusBadRequest, "NOT_DOCUMENT"},
+		{"/artifacts/" + file + "/spec-form", http.StatusBadRequest, "INVALID_INPUT"},
 		{"/artifacts/" + unsettled.ID + "/spec-form", http.StatusConflict, "NO_VERSION"},
 	} {
 		response := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v2"+refused.path, nil, "alice")
@@ -585,7 +585,7 @@ func reserveIssueForAuthor(t *testing.T, database *store.Store, key string) {
 	}
 	defer tx.Rollback(ctx)
 	if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: "issue", ID: key, Supertag: "issue", State: graphstore.StateLive,
+		Type: graphstore.TypeIssue, ID: key, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC), MadeBy: author, SourceEvent: graphstore.NoEvent,
 	}); err != nil {
 		t.Fatalf("write the reserved issue %s: %v", key, err)

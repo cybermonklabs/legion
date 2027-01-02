@@ -1,12 +1,17 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
 
 import { focusLost, pressMadeIn, resolveHeldControlLoss } from "../../components/focus-place";
-import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import type { AgentPane, AgentWorkspace } from "./agent-workspace";
 
 export const PANE_ATTRIBUTE = "data-pane";
 export const OPEN_AGENT_ATTRIBUTE = "data-open-agent";
 export const OPEN_AGENTS_SHEET_ATTRIBUTE = "data-open-agents-sheet";
+
+export function openAgentsSheet(): HTMLElement | null {
+  return document.querySelector<HTMLElement>(`[${OPEN_AGENTS_SHEET_ATTRIBUTE}]`);
+}
+
 const FOCUS_ATTRIBUTES = ["class", "disabled", "hidden", "inert", "open", "style"];
 
 export function isCompactWorkspaceViewport(): boolean {
@@ -76,8 +81,12 @@ export function useWorkspaceFocusFallback(
     let width = window.innerWidth;
     let height = window.innerHeight;
     let resizing: ResizeObserver | null = null;
+    const pressedHere = () => {
+      const sheet = openAgentsSheet();
+      return pressMadeIn(region) || (sheet !== null && pressMadeIn(sheet));
+    };
     const geometryCaused = () =>
-      pressMadeIn(region) ||
+      pressedHere() ||
       resizing !== null ||
       window.innerWidth !== width ||
       window.innerHeight !== height;
@@ -140,7 +149,7 @@ export function useWorkspaceFocusFallback(
       if (node === null || node === document.body) return;
       clear();
       const header = sheetTrigger?.current === node;
-      if (!header && !region.contains(node)) return;
+      if (!header && !region.contains(node) && openAgentsSheet()?.contains(node) !== true) return;
       const dialog = node.closest('[role="dialog"],dialog');
       if (dialog !== null && !dialog.hasAttribute(OPEN_AGENTS_SHEET_ATTRIBUTE)) return;
       focused = {

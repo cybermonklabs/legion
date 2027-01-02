@@ -150,12 +150,14 @@ func (s *Server) ClaimInvocationStep(ctx context.Context, owner string, input *i
 		return claim, false, fmt.Errorf("bind an invocation: %w", err)
 	}
 	claim = core.RequestKeyClaim{Login: owner, Key: "/" + generation + "/" + logicalKey, Logical: logicalKey, Generation: generation}
-	err = tx.QueryRow(ctx, `
-		insert into request_keys (login, idempotency_key, request_digest, method, path, created_at, leased_at)
-		values ($1, $2, $3, $4, $5, statement_timestamp(), statement_timestamp())
-		on conflict do nothing
-		returning attempt, created_at
-	`, owner, claim.Key, requestDigest, method, path).Scan(&claim.Attempt, &claim.CreatedAt)
+	err = store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			insert into request_keys (login, idempotency_key, request_digest, method, path, created_at, leased_at)
+			values ($1, $2, $3, $4, $5, statement_timestamp(), statement_timestamp())
+			on conflict do nothing
+			returning attempt, created_at
+		`, owner, claim.Key, requestDigest, method, path).Scan(&claim.Attempt, &claim.CreatedAt)
+	})
 	if err == nil {
 		inserted = true
 		if _, err := tx.Exec(ctx, `

@@ -53,7 +53,7 @@ func TestThePreviewTupleCountIsTheTuplesTheEdgeReadSorts(t *testing.T) {
 	write(graphstore.KindLens, "11111111-1111-4111-8111-111111111111", graphstore.TuplePartOf, "CORE-1", true, true)
 	write(graphstore.KindInteraction, "22222222-2222-4222-8222-222222222222", graphstore.TuplePartOf, "CORE-1", true, true)
 	write(BlockNodeKind, "CORE/notes#b3", graphstore.TuplePartOf, "CORE-1", true, false)
-	write(BlockNodeKind, "CORE/notes#b3", TupleInDocument, "CORE-1", true, false)
+	write(BlockNodeKind, "CORE/notes#b3", graphstore.TupleInDocument, "CORE-1", true, false)
 	write(graphstore.KindComment, "33333333-3333-4333-8333-333333333333", "mentions", "CORE-1", true, false)
 	write(graphstore.KindSession, "session-1", graphstore.TuplePartOf, "CORE-1", true, false)
 	write(BlockNodeKind, "CORE/notes#b1", "mentions", "CORE-2", true, true)

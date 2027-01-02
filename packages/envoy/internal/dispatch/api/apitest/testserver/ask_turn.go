@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -41,7 +42,8 @@ func OneConnectionServerOn(t *testing.T, deps core.Deps, config *pgxpool.Config)
 	callDeps.Store = callStore
 	callDeps.Notices = nil
 	mux := http.NewServeMux()
-	served := api.RegisterForTest(mux, t.Context(), callDeps)
+	served := app.MountForTest(mux, t.Context(), callDeps)
+	failOnConflict(t, served)
 	testcleanup.Add(t, api.ServerBackgroundForTest(served).Wait)
 	return served, mux, pid
 }

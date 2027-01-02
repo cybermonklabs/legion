@@ -32,14 +32,13 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 			if _, err := ReferencedByCount(ctx, recorder, referencedByBob.who, referencedByQueryFor(fixture.issue, surface, referencedByBob)); err != nil {
 				t.Fatalf("count the list on the %s: %v", surface, err)
 			}
-			if len(recorder.statements) != 1 || !strings.Contains(recorder.statements[0], "count(*)") ||
-				!strings.Contains(recorder.statements[0], "from graph_edges g where g.to_kind = 'issue'") {
-				t.Errorf("the count of the list on the %s sent %d statements; want the one statement that counts the whole read's edges:\n%s",
+			if len(recorder.statements) != 1 || !strings.Contains(recorder.statements[0], "count(*)") {
+				t.Errorf("the count of the list on the %s sent %d statements; want the one statement that counts:\n%s",
 					surface, len(recorder.statements), strings.Join(recorder.statements, "\n----\n"))
 			}
 		}
 	})
-	t.Run("a test for each kind the registry resolves that writes a link to an issue", func(t *testing.T) {
+	t.Run("each kind the registry resolves that writes a link to an issue is counted", func(t *testing.T) {
 		var linksAnIssue []string
 		for _, arm := range backlinkArms["issue"] {
 			if len(arm.storedFrom) > 0 {
@@ -54,10 +53,10 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 			}
 		}
 		writesNoLink := slices.DeleteFunc(slices.Clone(nodeKinds), func(kind string) bool { return slices.Contains(linksAnIssue, kind) })
-		want := slices.DeleteFunc(slices.Clone(nodeKinds), func(kind string) bool { return slices.Contains(writesNoLink, kind) })
+		want := slices.DeleteFunc(slices.Clone(nodeKinds), func(kind string) bool { return kind == BlockNodeKind || slices.Contains(writesNoLink, kind) })
 		if tested := registryKinds(func(entry nodeKind) bool { return entry.countTest != nil }); !slices.Equal(tested, want) {
 			t.Errorf("the count tests that a source resolves to a node for the kinds %v; want %v, the kinds nodeRegistry resolves but %v, "+
-				"which no arm of backlinkArms[\"issue\"] and no source sourceRead reads writes: give each of them the test of its loader (withCountTest)",
+				"which no arm of backlinkArms[\"issue\"] and no source sourceRead reads writes, and the document's block, which countedRows.documentBlocks counts: give each of them the test of its loader (withCountTest)",
 				tested, want, writesNoLink)
 		}
 	})

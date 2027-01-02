@@ -108,6 +108,7 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	h := newHubWithoutLog(t, bin, natsgrant.Topology(), cutConsumerCreate)
 	h.open(t, user("admin")).api(t, "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS", nats.StreamConfig{
 		Name: "ENVOY_NOTIFICATIONS", Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20,
+		DenyDelete: true, DenyPurge: true,
 	}, nil)
 	return h
 }
@@ -740,6 +741,7 @@ var defaultDurables = map[string][]string{
 	"ENVOY_CI_EVENTS":   {"clickhouse-ci"},
 	"ENVOY_CI_COPIES":   {"dispatch-ci"},
 	"ENVOY_CI_RECEIPTS": {"dispatch-ci-receipts"},
+	"ENVOY_MAILBOXES":   {"catchup-old-mail"},
 	intakeStream:        {githubDurable, slackDurable},
 	"KV_envoy_fanout": {
 		"fanout-rows-0", "fanout-rows-1", "fanout-rows-2", "fanout-rows-3",

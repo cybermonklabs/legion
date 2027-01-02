@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"math"
-
 	"regexp"
 	"slices"
 	"strings"
@@ -15,11 +13,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/contracts/keyshape"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
@@ -33,13 +28,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
+	"github.com/sjawhar/envoy/internal/credentialform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/redact/credentials"
 )
-
-var checkResultRole = regexp.MustCompile(`^[a-z0-9-]{1,32}$`)
 
 var switchedRunBranchPrefix = regexp.MustCompile(`^git[ \t]+switch[ \t]+([[:alnum:]][[:alnum:]_./-]*)[ \t]*(?:&&|$)`)
 
@@ -53,7 +48,6 @@ const CheckResultReadingRunes = 80
 type CheckResultInput struct {
 	Actor           *model.Actor `json:"actor"`
 	Check           string       `json:"check" required:"true"`
-	Role            string       `json:"role"`
 	Surface         string       `json:"surface"`
 	Run             string       `json:"run"`
 	RunBranch       string       `json:"run_branch" description:"The branch of the recorded run. Supersession uses the run branch captured with the measurement."`
@@ -361,10 +355,6 @@ func (input CheckResultInput) Refusal() error {
 	if strings.TrimSpace(input.Check) == "" {
 		return core.InputErrorf("check", apicode.ResultInput, "check names the check block the result proves")
 	}
-	if input.Role != "" && !checkResultRole.MatchString(input.Role) {
-		return core.Errorf(apicode.ResultInput,
-			"role is optional, and Dispatch records the role that the session holds, not this one. A role this call names is at most 32 characters of a-z, 0-9 and -")
-	}
 	if input.Verdict != "pass" && input.Verdict != "fail" {
 		return core.InputErrorf("verdict", apicode.ResultInput, "verdict is pass or fail")
 	}
@@ -463,82 +453,67 @@ func AddressChecks(checks []displaymodel.CheckBlock, artifact model.Artifact) {
 	}
 }
 
-type LineWords struct {
-	issueKey    *regexp.Regexp
-	hosts       []string
-	punctuation string
-}
-
-const PlainPunctuation = `.,;:!?'"-+()/`
-
-func plainWord(word, punctuation string) bool {
-	for _, r := range word {
-		letter := unicode.IsLetter(r) &&
-			!unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector, unicode.Cf)
-		if !letter && !unicode.IsDigit(r) && !strings.ContainsRune(punctuation, r) {
-			return false
-		}
-	}
-	return true
-}
-
-func (s *Server) ReadLineWords(ctx context.Context, q core.Queryer) (LineWords, error) {
-	keys, err := access.ProjectKeys(ctx, q)
-	if err != nil {
-		return LineWords{}, err
-	}
-	return lineWordsFor(keys, s.Deps.Origins), nil
-}
-
-func lineWordsFor(keys []string, origins text.Origins) LineWords {
-	words := LineWords{punctuation: PlainPunctuation, hosts: origins.Hosts()}
-	if len(keys) == 0 {
-		return words
-	}
-	quoted := make([]string, len(keys))
-	for index, key := range keys {
-		quoted[index] = regexp.QuoteMeta(key)
-	}
-	words.issueKey = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(?:` + strings.Join(quoted, "|") +
-		`)-` + keyshape.IssueNumberShape + `(?:$|[^\p{L}\p{N}.]|\.(?:$|[^0-9]))`)
-	return words
-}
-
-func (w LineWords) drops(word string) bool {
-	if !plainWord(word, w.punctuation) || w.holds(word) {
-		return true
-	}
-	normal := norm.NFKC.String(word)
-	return normal != word && w.holds(normal)
-}
-
-func (w LineWords) holds(word string) bool {
-	return core.HoldsLink(word) || w.holdsHost(word) || (w.issueKey != nil && w.issueKey.MatchString(word))
-}
-
-func (w LineWords) holdsHost(word string) bool {
-	if len(w.hosts) == 0 {
-		return false
-	}
-	lower := strings.ToLower(word)
-	return slices.ContainsFunc(w.hosts, func(host string) bool { return host != "" && strings.Contains(lower, host) })
-}
-
 const lineMark = "…"
 
-func (w LineWords) keep(text string) string {
-	return w.KeepThrough(text, math.MaxInt)
+// ResultLineText is what a route that answers a result line says of the text the line carries
+// (LineText).
+var ResultLineText = fmt.Sprintf("The line carries the reading's words as written, joined by single spaces, "+
+	"but for each word that holds part of a credential: one the detector finds by gitleaks' default rules "+
+	"and the rules Dispatch adds to them (internal/redact/credentials/credentials.toml), also where a mark "+
+	"such as , . ) or : follows it, or a token of a form that Dispatch's logs mask (internal/credentialform). "+
+	"It marks each run of such words with one … in its place. It reads the first %d bytes of the reading, "+
+	"leaving out the word that limit runs through, and cuts what is left at a word boundary to %d runes "+
+	"with … at the cut. A first word longer than that is cut inside it, before the letters, digits, - and _ "+
+	"that would end the cut, so the cut shortens no issue key. If that leaves nothing of the reading, the "+
+	"line carries none of it and no ….",
+	credentials.ScanBytes, CheckResultReadingRunes)
+
+// LineText is the words of s that a result line publishes: each run of words that holds part of a
+// credential (lineSpans) becomes one lineMark, and the rest is cut to CheckResultReadingRunes.
+func LineText(s string) string {
+	return lineCut(lineWordsThrough(s, lineSpans(s), CheckResultReadingRunes))
 }
 
-func (w LineWords) KeepThrough(text string, budget int) string {
+// lineSpans is the span of each credential in s that a line leaves out, in order and joined where
+// they overlap or touch: each credential the detector finds (credentials.Spans), and each token of
+// a form of credentialform, the forms Dispatch's logs and the broker's record mask, whose rules in
+// the detector can ask for more of a token than its form does (xoxe-1-…, sk-ant-sid01-…). It reads
+// no more of s than the detector does, which hides the rest.
+func lineSpans(s string) [][]int {
+	found := credentials.Spans(s)
+	for _, span := range credentialform.Spans(s[:min(len(s), credentials.ScanBytes)]) {
+		found = append(found, []int{span.From, span.To})
+	}
+	return mergedSpans(found)
+}
+
+func mergedSpans(spans [][]int) [][]int {
+	slices.SortFunc(spans, func(a, b []int) int { return a[0] - b[0] })
+	var out [][]int
+	for _, span := range spans {
+		if last := len(out) - 1; last >= 0 && span[0] <= out[last][1] {
+			out[last][1] = max(out[last][1], span[1])
+			continue
+		}
+		out = append(out, []int{span[0], span[1]})
+	}
+	return out
+}
+
+func lineWordsThrough(s string, found [][]int, budget int) string {
 	var kept strings.Builder
-	runes := 0
+	runes, offset := 0, 0
 	lastDropped := false
-	for word := range strings.FieldsSeq(text) {
+	for word := range strings.FieldsSeq(s) {
 		if runes > budget {
 			break
 		}
-		dropped := w.drops(word)
+		start := offset + strings.Index(s[offset:], word)
+		offset = start + len(word)
+		for len(found) > 0 && found[0][1] <= start {
+			found = found[1:]
+		}
+		dropped := word == lineMark || (len(found) > 0 && found[0][0] < offset)
 		if dropped {
 			if lastDropped {
 				continue
@@ -556,7 +531,7 @@ func (w LineWords) KeepThrough(text string, budget int) string {
 	return kept.String()
 }
 
-func (w LineWords) Cut(kept string) string {
+func lineCut(kept string) string {
 	head, cut := text.HeadWords(kept, CheckResultReadingRunes)
 	if !cut {
 		if head == "" || head == lineMark {
@@ -567,7 +542,7 @@ func (w LineWords) Cut(kept string) string {
 	if head == lineMark {
 		head = text.HeadRunes(kept, CheckResultReadingRunes)
 	}
-	head = w.keep(head)
+	head = wholeWordEnd(kept, head)
 	if head == "" || head == lineMark {
 		return ""
 	}
@@ -575,6 +550,22 @@ func (w LineWords) Cut(kept string) string {
 		return head + lineMark
 	}
 	return head
+}
+
+// wholeWordEnd takes from a head of kept that the cut ends inside a word the letters, digits, - and _
+// it ends with, so the cut leaves no shorter issue key, number or name than the reading wrote:
+// https://example.com/a/ACME-1234 cut inside its key keeps https://example.com/a/. A head that kept
+// does not start with, because the cut replaced a byte that is not UTF-8 with U+FFFD, stays as it is.
+func wholeWordEnd(kept, head string) string {
+	if !strings.HasPrefix(kept, head) || len(head) == len(kept) {
+		return head
+	}
+	if next, _ := utf8.DecodeRuneInString(kept[len(head):]); unicode.IsSpace(next) {
+		return head
+	}
+	return strings.TrimRight(strings.TrimRightFunc(head, func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_'
+	}), " \t\n")
 }
 
 func (s *Server) RequireIssueExists(ctx context.Context, key string) error {

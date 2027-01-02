@@ -47,7 +47,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/{uuid}/versions/3",
+    request: "GET //stub/api/v2/artifacts/{uuid}?include=text&version=3",
     row: "the reading pane shows an anchored question and a question in no document as cards, and the arrow keys, j, k, Enter and ?item= drive it @pr",
   },
   {

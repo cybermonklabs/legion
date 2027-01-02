@@ -82,13 +82,13 @@ func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.O
 		if owner == "" || !active(owner) {
 			return fmt.Errorf("%w: closed child %s has no active ancestor architect", errNoticeWaits, issue.Key)
 		}
-		if err := r.waitForEarlierNotice(row, tree, owner, runs); err != nil {
+		if err := r.waitForEarlierNotice(ctx, row, tree, owner, runs); err != nil {
 			return err
 		}
 		key := record.AfterRefusals(queued.Notice.PublishKey(row), row.Refusals)
 		topic := notify.RoleTopicPrefix + string(owner)
 		first := record.FirstPublish{Message: noticeSummary(notice.Kind, row.Issue), DedupeKey: key, Topic: topic}
-		kept, _, err := r.keepFirstPublish(ctx, row, first, notice, nil)
+		kept, _, err := r.keepFirstPublish(ctx, row, first, notice, nil, nil)
 		if err != nil {
 			return err
 		}

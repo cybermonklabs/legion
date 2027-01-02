@@ -27,6 +27,8 @@ const ROLES = [
   ["backdrop", "bg-backdrop"],
   ["page-ink", "bg-page-ink"],
   ["page-muted", "bg-page-muted"],
+  ["page-paper", "bg-page-paper"],
+  ["page-question", "bg-page-question"],
   ["merged", "bg-merged"],
   ["surface-recessed", "bg-surface-recessed"],
   ["badge-info-raised", "bg-badge-info-raised"],

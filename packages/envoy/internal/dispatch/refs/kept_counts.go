@@ -19,8 +19,8 @@ import (
 const KeptCountsChannel = "dispatch_backlink_marks"
 
 var keptCountedRelations = []string{
-	"artifacts", "ask_block_refs", "ask_blocks", "block_refs", "comment_block_refs", "comment_blocks",
-	"document_blocks", "graph_nodes", "graph_tuples", "message_block_refs", "message_blocks", "refs",
+	"artifacts", "ask_block_refs", "ask_blocks", "block_refs", "comment_block_refs", "comment_blocks", "comments",
+	"document_blocks", "graph_nodes", "graph_tuples", "refs",
 }
 
 var keptCountTables = []string{"backlink_counts", "backlink_marks", "backlink_pending", "backlink_count_epochs"}
@@ -61,7 +61,7 @@ var keptCountStorage = func() string {
 	}.SQL()
 }()
 
-const keptCountManifest = "b75680b6aee3ca1c4f266effe1ebbb6c"
+const keptCountManifest = "ee715ccdb17ddfa9b3d95ca6b1071105"
 
 var keptCountManifestSQL = func() string {
 	var triggers []string
@@ -179,10 +179,6 @@ func QueueAskBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, 
 	if err != nil {
 		return err
 	}
-	restore := store.QueueStatementTimeout(b, backlinkCountStatementTimeout)
-	b.Queue(statement, args...).Query(func(rows pgx.Rows) error {
-		return scanBacklinkCounts(rows, "ask", counts)
-	})
-	restore()
+	queueCountStatement(b, "ask", statement, args, counts)
 	return nil
 }

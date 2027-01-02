@@ -1,6 +1,7 @@
 package natscallout
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -35,6 +37,8 @@ const concurrentDecisions = 64
 const maxWaiting = 1024
 
 const maxRefusing = 1024
+
+const maxCommitting = 1024
 
 // maxRequestBytes bounds a request as it arrives, sealed. nats-server writes a client's name into it
 // twice, and JSON takes up to six bytes for one, so a client with no credential could else send about
@@ -56,12 +60,17 @@ const drainBound = 5 * time.Second
 const minimumDecision = 100 * time.Millisecond
 
 type Settings struct {
-	URLs                                   []string
+	URLs []string
+	// URLsSetting is the setting that gave URLs, for the error of a dial, and BROKER_NATS_URLS where it is "".
+	URLsSetting                            string
 	SeedFile, IssuerSeedFile, XKeySeedFile string
 	Services                               []config.NATSService
 	Protected                              *natsgrant.ProtectedConsumers
 	Account                                string
-	replica                                *replicaSettings
+	// WakeReaders are the readers that the wake-advisories subscriber's grant enrolls
+	// (config.NATSWakeReadersVariable, natsgrant.WakeAdvisories).
+	WakeReaders []string
+	replica     *replicaSettings
 }
 
 type Service struct {
@@ -71,7 +80,7 @@ type Service struct {
 	stopLogin            context.CancelFunc
 	loginStopped         chan struct{}
 	answer               *answerer
-	slots                chan struct{}
+	slots, commits       chan struct{}
 	clock                clock.Clock
 	wait                 sync.WaitGroup
 	waiting, refusing    atomic.Int64
@@ -84,17 +93,19 @@ type Service struct {
 }
 
 type replicaSettings struct {
-	tick, bound, budget            time.Duration
-	maxWaiting, maxRefusing, slots int
-	holdDelivery                   func()
-	refusalWork                    func()
-	redialWait                     func(pass int, wait time.Duration) time.Duration
+	tick, bound, budget                     time.Duration
+	maxWaiting, maxRefusing, slots, commits int
+	maxLinesLetIn, maxLinesRefused          int
+	holdDelivery                            func()
+	refusalWork                             func()
+	redialWait                              func(pass int, wait time.Duration) time.Duration
 }
 
 func deployed() replicaSettings {
 	return replicaSettings{
 		tick: livenessTick, bound: livenessBound, budget: decideBudget,
-		maxWaiting: maxWaiting, maxRefusing: maxRefusing, slots: concurrentDecisions,
+		maxWaiting: maxWaiting, maxRefusing: maxRefusing, slots: concurrentDecisions, commits: maxCommitting,
+		maxLinesLetIn: maxLinesLetIn, maxLinesRefused: maxLinesRefused,
 	}
 }
 
@@ -125,9 +136,9 @@ func (s *Service) beatWhileTurning() {
 	}
 }
 
-func Livez(service func() *Service) http.Handler {
+func Livez(running func() []*Service) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if s := service(); s != nil {
+		for _, s := range running() {
 			if age := s.clock.Now().Sub(time.Unix(0, s.beat.Load())); age > s.settings.bound {
 				http.Error(w, fmt.Sprintf("the NATS auth service's loop last turned %s ago", age.Round(time.Second)), http.StatusServiceUnavailable)
 				return
@@ -151,6 +162,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if settings.Protected == nil {
 		return nil, errors.New("natscallout: BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS must build the protected-consumer inventory before the auth service starts")
 	}
+	deps = hubDeps(settings, deps)
 	rs := deployed()
 	if settings.replica != nil {
 		rs = *settings.replica
@@ -205,18 +217,20 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	}
 	dial, err := bus.PrepareDial(loginName(offered), settings.URLs, lookup, options...)
 	if err != nil {
-		return nil, connectError(settings.URLs, err)
+		return nil, connectError(settings, err)
 	}
 	s := &Service{
 		hub:   hub,
 		clock: clk,
 		answer: &answerer{issuer: issuer, xkey: xkey, account: account, protected: settings.Protected, level: slices.Max(offered), deps: deps, services: settings.Services, decide: decide,
 			clock: clk, refusalWork: rs.refusalWork, drops: &drops{}, hub: newHubClock(),
-			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, unread: &tally{clock: clk}, shortTokens: &tally{clock: clk}, sessions: &refusedSessions{clock: clk}},
+			dropped: &tally{clock: clk}, refusals: &tally{clock: clk}, failures: &tally{clock: clk}, unread: &tally{clock: clk}, shortTokens: &tally{clock: clk}, sessions: &refusedSessions{clock: clk},
+			release: buildversion.ConnectionBuild(), decisions: newWaitingLines(rs.maxLinesLetIn, rs.maxLinesRefused)},
 		login:        newLoginStatus(clk.Now()),
 		offered:      offered,
 		loginStopped: make(chan struct{}),
 		slots:        make(chan struct{}, rs.slots),
+		commits:      make(chan struct{}, rs.commits),
 		done:         make(chan struct{}),
 		beaten:       make(chan struct{}),
 		counted:      make(chan struct{}),
@@ -228,7 +242,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	hub.start(func() (*nats.Conn, error) {
 		conn, err := dial()
 		if err != nil {
-			return nil, connectError(settings.URLs, err)
+			return nil, connectError(settings, err)
 		}
 		return conn, nil
 	}, s.deliver)
@@ -244,10 +258,18 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	return s, nil
 }
 
-func connectError(urls []string, err error) error {
-	entries := fmt.Sprintf("%d BROKER_NATS_URLS entries", len(urls))
-	if len(urls) == 1 {
-		entries = "1 BROKER_NATS_URLS entry"
+// hubDeps gives deps the readers that settings enroll in the wake-advisories subscriber's grant
+// (Deps.wakeReaders).
+func hubDeps(settings Settings, deps Deps) Deps {
+	deps.wakeReaders = slices.Clone(settings.WakeReaders)
+	return deps
+}
+
+func connectError(settings Settings, err error) error {
+	setting := cmp.Or(settings.URLsSetting, "BROKER_NATS_URLS")
+	entries := fmt.Sprintf("%d %s entries", len(settings.URLs), setting)
+	if len(settings.URLs) == 1 {
+		entries = "1 " + setting + " entry"
 	}
 	return fmt.Errorf("natscallout: connect to the hub's %s: %w", entries, err)
 }
@@ -269,20 +291,16 @@ func (s *Service) deliver(msg *nats.Msg) {
 	}
 	received := receipt{at: s.clock.Now(), now: s.answer.deps.now()}
 	if s.waiting.Add(1) <= int64(s.settings.maxWaiting) {
-		deadline := received.at.Add(s.settings.budget)
-		ctx, cancel := s.clock.WithDeadline(context.Background(), deadline)
+		turn := &turn{deciding: s.slots, committing: s.commits, ends: received.at.Add(s.settings.budget)}
+		ctx, cancel := s.clock.WithDeadline(context.Background(), turn.ends)
 		s.wait.Add(1)
 		go func() {
 			defer s.wait.Done()
 			defer cancel()
-			select {
-			case s.slots <- struct{}{}:
-				s.waiting.Add(-1)
-				defer func() { <-s.slots }()
-			case <-ctx.Done():
-				s.waiting.Add(-1)
-			}
-			s.answer.answer(msg, received, s.answer.decideWithin(ctx, deadline))
+			defer turn.leave()
+			_ = turn.take(ctx, turn.deciding)
+			s.waiting.Add(-1)
+			s.answer.answer(msg, received, s.answer.decideWithin(ctx, turn))
 		}()
 		return
 	}
@@ -341,16 +359,18 @@ type answerer struct {
 	sessions                    *refusedSessions
 	unread                      *tally
 	hub                         *hubClock
+	release                     string
+	decisions                   *waitingLines
 }
 
 type settle func(req Request) (Decision, *Refusal)
 
-func (a *answerer) decideWithin(ctx context.Context, deadline time.Time) settle {
+func (a *answerer) decideWithin(ctx context.Context, turn *turn) settle {
 	return func(req Request) (Decision, *Refusal) {
-		if deadline.Sub(a.clock.Now()) < minimumDecision {
+		if turn.ends.Sub(a.clock.Now()) < minimumDecision {
 			return Decision{}, budgetRefusal("the wait for a decision slot")
 		}
-		decision, err := a.decide(ctx, a.deps, a.services, req)
+		decision, err := a.decide(context.WithValue(ctx, turnKey{}, turn), a.deps, a.services, req)
 		refused := asRefusal(err)
 		if refused == nil && ctx.Err() != nil {
 			refused = budgetRefusal("the answer")
@@ -428,16 +448,18 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 	if refused != nil && a.refusalWork != nil {
 		a.refusalWork()
 	}
-	a.send(msg, req, user, refused, serverXKey)
-	a.deps.Metrics.record(kind, refused, a.clock.Now().Sub(received.at))
+	sent := a.send(msg, req, user, refused, serverXKey)
+	answered := a.clock.Now()
+	a.deps.Metrics.record(kind, refused, answered.Sub(received.at))
+	if a.deps.Program != "" {
+		said := refused
+		if !sent {
+			said = refuse(labelNotSent, "")
+		}
+		a.decisions.add(a.line(req, user, decision, said, received, answered))
+	}
 	if refused != nil {
-		a.refusals.add(refused.Label, func() string {
-			detail := refused.Reason + " (" + kind + " from " + req.Host + ")"
-			if refused.Cause != nil {
-				detail += ": " + refused.Cause.Error()
-			}
-			return detail
-		})
+		a.refusals.add(refused.Label, func() string { return refused.detail(kind, req.Host, received.at, answered) })
 		if refused.Session != "" {
 			a.sessions.add(refused.Session, refused.Label)
 		}
@@ -447,22 +469,24 @@ func (a *answerer) answer(msg *nats.Msg, received receipt, settle settle) {
 	}
 }
 
-func (a *answerer) send(msg *nats.Msg, req Request, user *jwt.UserClaims, refused *Refusal, serverXKey string) {
+func (a *answerer) send(msg *nats.Msg, req Request, user *jwt.UserClaims, refused *Refusal, serverXKey string) bool {
 	encoded, err := sign(a.issuer, req, user, refused)
 	if err != nil {
 		a.failures.add("encode", func() string { return "could not be encoded for " + req.Host + ": " + err.Error() })
-		return
+		return false
 	}
 	out := []byte(encoded)
 	if serverXKey != "" {
 		if out, err = a.xkey.Seal(out, serverXKey); err != nil {
 			a.failures.add("seal", func() string { return "could not be sealed to the server's key: " + err.Error() })
-			return
+			return false
 		}
 	}
 	if err := msg.Respond(out); err != nil {
 		a.failures.add("send", func() string { return "could not be sent to " + req.Host + ": " + err.Error() })
+		return false
 	}
+	return true
 }
 
 func (a *answerer) logAt(level slog.Level, message string, args ...any) {
@@ -493,23 +517,31 @@ const unreadEndLife = time.Minute
 // rounded up to a whole second, and never more than userLife. A request that names no time is
 // given the service's time of the receipt, less a reserve, and is refused where the reserve
 // takes all that is left. A login admitted while nobody could read whether its pod or account has
-// ended lasts unreadEndLife at most. draw takes a part of what is left then, and is nil for a login
-// that gets all of it.
+// ended lasts unreadEndLife at most. draw takes a part of what is left then (longestLeft), and is nil
+// for a login that gets all of it.
 func loginEnd(issued, received time.Time, decision Decision, draw func() float64) (time.Time, bool) {
-	left := min(userLife, decision.Expires.Sub(received))
+	left := longestLeft(issued, received, decision)
 	if issued.IsZero() {
-		if left <= unnamedTimeReserve {
-			return time.Time{}, false
-		}
-		issued, left = received.Truncate(time.Second), left-unnamedTimeReserve
-	}
-	if decision.EndUnread {
-		left = min(left, unreadEndLife)
+		issued = received.Truncate(time.Second)
 	}
 	if shortest := natscred.ShortestCalloutLife(left); draw != nil && shortest < left {
 		left = shortest + time.Duration(draw()*float64(left-shortest))
 	}
 	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
+}
+
+func longestLeft(issued, received time.Time, decision Decision) time.Duration {
+	left := min(userLife, decision.Expires.Sub(received))
+	if issued.IsZero() {
+		if left <= unnamedTimeReserve {
+			return 0
+		}
+		left -= unnamedTimeReserve
+	}
+	if decision.EndUnread {
+		left = min(left, unreadEndLife)
+	}
+	return left
 }
 
 func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgrant.Permissions {

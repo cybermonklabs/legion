@@ -22,13 +22,15 @@ export const TREE_WORDS = {
   } satisfies Record<RowKind, string>,
   notes: {
     changed: "Someone changed this meanwhile; nothing was written.",
+    issueClosed: "This issue is closed.",
+    waitsForReopening: "Not saved: this issue is closed. It is sent when the issue is reopened.",
     hasChecks: "A check was added under it meanwhile; nothing was rejected.",
     nowhere: "This row cannot be saved here.",
     refused: "Dispatch refused this.",
     replyStays: "A reply stays with what it answers.",
     savedElsewhere:
       "Your first words are saved as another row; what stands here and under it is not.",
-    textChanged: "Someone changed these words meanwhile; yours stay here, not saved.",
+    textChanged: "Not saved: these words changed meanwhile.",
     undoChanged: "Changed since; not undone.",
     textUnsaved: (why: string) => `${why.replace(/[\s.]+$/u, "")}; yours stay here, not saved.`,
     noAnswer: "Dispatch did not answer",

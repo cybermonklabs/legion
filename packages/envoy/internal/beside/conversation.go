@@ -47,6 +47,8 @@ const (
 	longestWait    = 5 * time.Second
 	longestRefusal = 5 * time.Minute
 	closedWait     = time.Second
+
+	refusalsInOrder = 5
 )
 
 // ErrSessionEnded is the end of Run when the agent ended, and not only its launcher.
@@ -54,9 +56,11 @@ var ErrSessionEnded = errors.New("the agent's session has ended")
 
 // Message is one message for the conversation. The conversation takes each ID once. Writer is "person:<email>",
 // "agent:<session>" or legionacp.ActorLegion, and is empty where nobody vouches for one. A Quiet message never
-// starts a turn: it goes into the one that runs, or else into the next one.
+// starts a turn: it goes into the one that runs, or else into the next one. Role is the role that it was sent to, and
+// is empty for a message to the session or to a topic.
 type Message struct {
 	ID     string
+	Role   string
 	Key    string
 	Writer string
 	Blocks []acp.ContentBlock
@@ -69,6 +73,10 @@ type Message struct {
 // its answer. A message that it took goes to it again only after a new join, after "dropped", and in the next turn
 // after a stop that this program saw: the launcher itself repeats what the model did not read. While the launcher
 // takes no message at all, the first one asks again for all, so they keep their order.
+//
+// A message of a role that the launcher refused for now holds back the later ones of that role until it goes in. After
+// refusalsInOrder refusals the others go on: the launcher does not say that it can never take a message, and a role
+// must not get nothing more because of one.
 //
 // The launcher says each message once, when it has it and before it answers. Of one that it has from an earlier
 // connection it says nothing again. The lines of the agent's subagents come on the same connection, each with the
@@ -173,6 +181,18 @@ func (c *Conversation) TakeBack(id string) bool {
 		return false
 	}
 	c.open = slices.DeleteFunc(c.open, func(each *entry) bool { return each == e })
+	return true
+}
+
+// Forget offers a message no more, and answers whether it did: one that is on its way to the launcher stays. The
+// launcher can have the message already.
+func (c *Conversation) Forget(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if e := c.entry(id); e != nil && e.state == sending {
+		return false
+	}
+	c.open = slices.DeleteFunc(c.open, func(e *entry) bool { return e.ID == id })
 	return true
 }
 
@@ -320,9 +340,9 @@ func (c *Conversation) next() (*entry, <-chan struct{}, time.Duration) {
 		return nil, c.changed, closed
 	}
 	var wait time.Duration
-	waits := false
+	waits, behind := false, map[string]bool{}
 	for _, e := range c.open {
-		if e.state != toSend || e.Quiet && waits {
+		if e.state != toSend || e.Quiet && waits || behind[e.Role] {
 			continue
 		}
 		left := time.Until(e.after)
@@ -330,6 +350,7 @@ func (c *Conversation) next() (*entry, <-chan struct{}, time.Duration) {
 			return e, nil, 0
 		}
 		waits = waits || e.Quiet
+		behind[e.Role] = e.Role != "" && e.refused < refusalsInOrder
 		if wait == 0 || left < wait {
 			wait = left
 		}
@@ -338,6 +359,14 @@ func (c *Conversation) next() (*entry, <-chan struct{}, time.Duration) {
 }
 
 func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *acpclient.Session, e *entry) {
+	c.mu.Lock()
+	if c.entry(e.ID) != e {
+		c.mu.Unlock()
+		return
+	}
+	at := c.at
+	e.state, e.stops, e.dropped = sending, at.stops, false
+	c.mu.Unlock()
 	meta := map[string]any{legionacp.KeyDeliveryID: e.ID}
 	if e.Writer != "" {
 		meta[legionacp.KeyActingFor] = e.Writer
@@ -349,10 +378,6 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 	if !conn.Agent().AgentCapabilities.PromptCapabilities.Image {
 		blocks = slices.DeleteFunc(slices.Clone(blocks), func(b acp.ContentBlock) bool { return b.Image != nil })
 	}
-	c.mu.Lock()
-	at := c.at
-	e.state, e.stops, e.dropped = sending, at.stops, false
-	c.mu.Unlock()
 	err := session.Steer(ctx, blocks, meta)
 	if errors.Is(err, acpclient.ErrIdle) && c.starts(e, at) {
 		err = c.prompt(ctx, session, e, blocks, meta, at)

@@ -16,7 +16,7 @@ test("an agent with no name to take letters from has the agent's sign in a squar
   const { container } = render(<PersonAvatar value={{ kind: "agent" }} />);
   const avatar = container.querySelector("[data-person-avatar]");
   expect(avatar?.textContent).toBe("");
-  expect(avatar?.querySelector('[data-kind-glyph="agent"]')).not.toBeNull();
+  expect(avatar?.querySelector('[data-sign="agent"]')).not.toBeNull();
   expect(avatar?.classList.contains("rounded-md")).toBe(true);
 });
 

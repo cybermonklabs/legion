@@ -15,7 +15,8 @@ import (
 const roleClauseStatement = `select coalesce(array_agg(asked.role order by asked.role), '{}') from unnest($2::text[]) asked(role) where `
 
 // TestARoleStaysHiddenFromARequestWhereItsProjectAndItsHoldersAre: a request sees neither the row of a hidden project nor
-// the tuple of a hidden holder, and still must not take the role for one of no project, or one that nobody holds.
+// the tuple of a hidden holder, and still must not take the role for one of no project, or one that nobody holds. A limited member
+// is passed the role of an agent that they signed in to, and not of one that only their token named.
 func TestARoleStaysHiddenFromARequestWhereItsProjectAndItsHoldersAre(t *testing.T) {
 	t.Parallel()
 	database := seedAccess(t)
@@ -24,13 +25,15 @@ func TestARoleStaysHiddenFromARequestWhereItsProjectAndItsHoldersAre(t *testing.
 		update projects set created_at = '2026-01-01';
 		insert into session_projects_filled default values;
 		insert into agent_sessions (id, project_key, placed_by_broker, person) values
-			('hidden-holder', 'PRIV', true, 'carol@example.com'), ('seen-holder', 'PUB', true, 'alice@example.com');
+			('hidden-holder', 'PRIV', true, 'carol@example.com'), ('seen-holder', 'PUB', true, 'alice@example.com'),
+			('own-holder', null, false, 'bob@other.example'), ('named-holder', null, false, 'bob@other.example');
+		insert into session_owners (session_id, login) values ('own-holder', 'bob@other.example');
 		insert into session_projects (session_id, project_key) values ('hidden-holder', 'PRIV'), ('seen-holder', 'PUB') on conflict do nothing;
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select 'role', held.role, 'held_by', 'session', held.session, '2026-01-01', '{"kind":"system","id":"test"}', held.event, held.asserted
 			from (values
 				('legion-priv-tester', 'hidden-holder', 1, true),
-				('hidden-reviewer', 'hidden-holder', 1, true),
+				('hidden-reviewer', 'hidden-holder', 1, true), ('own-reviewer', 'own-holder', 1, true), ('named-reviewer', 'named-holder', 1, true),
 				('shared-reviewer', 'hidden-holder', 1, true), ('shared-reviewer', 'seen-holder', 2, true),
 				('former-reviewer', 'hidden-holder', 1, true), ('former-reviewer', 'hidden-holder', 2, false)) held(role, session, event, asserted)
 			order by held.event;
@@ -45,17 +48,17 @@ func TestARoleStaysHiddenFromARequestWhereItsProjectAndItsHoldersAre(t *testing.
 	}
 	requests := storetest.Request(t, database)
 	roles := []string{"former-reviewer", "free-reviewer", "hidden-reviewer", "legion-nowhere-worker", "legion-priv-tester", "legion-priv-worker",
-		"legion-pub-worker", "shared-reviewer"}
+		"legion-pub-worker", "named-reviewer", "own-reviewer", "shared-reviewer"}
 	for _, reader := range []struct {
 		name   string
 		viewer model.Viewer
 		want   []string
 	}{
 		{"a full member outside the project", model.Viewer{Person: "alice@example.com", Open: true, AnyPrivate: true, Sees: []string{"PUB"}},
-			[]string{"former-reviewer", "free-reviewer", "legion-nowhere-worker", "legion-pub-worker", "shared-reviewer"}},
+			[]string{"former-reviewer", "free-reviewer", "legion-nowhere-worker", "legion-pub-worker", "named-reviewer", "own-reviewer", "shared-reviewer"}},
 		{"a full member who sees it", model.Viewer{Person: "carol@example.com", Open: true, AnyPrivate: true, Sees: []string{"PRIV", "PUB"}}, roles},
 		{"a limited member outside it", model.Viewer{Person: "bob@other.example", Restricted: true, AnyPrivate: true, Sees: []string{"PUB"}},
-			[]string{"shared-reviewer"}},
+			[]string{"legion-pub-worker", "own-reviewer"}},
 	} {
 		t.Run(reader.name, func(t *testing.T) {
 			asRequest := store.WithViewer(ctx, store.Viewer{Person: reader.viewer.Person, Open: reader.viewer.Open, Sees: reader.viewer.Sees})

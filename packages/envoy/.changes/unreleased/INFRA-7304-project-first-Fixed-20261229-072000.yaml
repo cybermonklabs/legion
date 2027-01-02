@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Marking the Inbox read, dismissing its threads or restoring them, a change of marks through `PATCH /api/v2/me/marks`, and an import of a project's architecture now wait for the other writes of a project before they change anything.
+  Before, such a request changed its own rows first. While it then waited for another write in the project, it kept everybody who needed those rows waiting too, and held back the database's cleanup.
+  A thread that comes to the Inbox, or moves to another project, while a request to mark threads waits keeps the state it has.
+time: 2026-12-29T07:20:00Z
+custom:
+  Issue: INFRA-7304

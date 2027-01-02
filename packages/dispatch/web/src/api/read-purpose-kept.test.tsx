@@ -47,6 +47,7 @@ import { pushDeviceQuery } from "../features/push/browser-push";
 import { PushBrowser } from "../features/push/PushBrowser";
 import { type StepsCatchUpStart, useStepsCatchUp } from "../features/steps/steps-catch-up";
 import { api, createApiClient } from "./client";
+import { donePageQuery, everyDoneIssueQuery, issueCountQuery, planFactsQuery } from "./done-issues";
 import { githubAccountQuery, useGitHubAccountSharing } from "./github-account";
 import { liveSocketFor } from "./live-socket";
 import {
@@ -216,6 +217,25 @@ test("the text and the name of a document with kept edits keep the purpose of th
   }
 });
 
+const doneReads: readonly [string, (client: DispatchQueryClient) => Promise<unknown>, number][] = [
+  ["the count on a tab", (client) => client.fetchQuery(issueCountQuery("CORE", ["done"])), 1],
+  [
+    "a page",
+    (client) => client.fetchQuery(donePageQuery("CORE", undefined, { limit: 100, offset: 0 })),
+    2,
+  ],
+  ["the whole list", (client) => client.fetchQuery(everyDoneIssueQuery("CORE", undefined)), 1],
+  ["the facts of rows", (client) => client.fetchQuery(planFactsQuery("CORE", ["CORE-1"])), 1],
+];
+
+test.each(doneReads)("%s of Done keeps the purpose of its read", async (_name, read, requests) => {
+  answerWith((url) =>
+    Response.json(url.pathname.startsWith("/api/v1/") ? [] : { items: [], total: 0 })
+  );
+  await inBackground(() => read(page()));
+  expect(words("/issues")).toEqual(times(requests, "background"));
+});
+
 test.each([
   ["the signed-in name", "bob", "whoami"],
   ["the push key", "alice", "push"],
@@ -250,6 +270,20 @@ test("a document's text that is read anew keeps the purpose of its read", async 
   answerWith(() => Response.json({ markdown: "Text", token: "sha256:a" }));
   await inBackground(() => readLiveTextAnew(page(), "spec"));
   expect(words()).toEqual(["background"]);
+});
+
+test("each page of an agent's unread posts keeps the purpose of its read", async () => {
+  const post = (at: number) => [{ id: `post-${at}` }];
+  answerWith((url) =>
+    url.searchParams.get("unread") === null
+      ? Response.json({ items: post(1), total: 3 })
+      : Response.json({ items: post(Number(url.searchParams.get("offset")) + 1), total: 2 })
+  );
+
+  const rows = await inBackground(() => api.listAgentComments("planner-session"));
+
+  expect(rows.map(({ id }) => id)).toEqual(["post-1", "post-2"]);
+  expect(words()).toEqual(times(3, "background"));
 });
 
 function StepsReader({ shown, start }: { shown: boolean; start: StepsCatchUpStart }): ReactNode {
@@ -710,7 +744,7 @@ test("the page that fills an issue's thread list after a refresh is read in the 
   });
   const issue = { closed_at: null, key: "CORE-1", project: "CORE" } as IssueDetails;
   const client = page();
-  const { queryKey } = commentThreadsQuery("CORE-1");
+  const { queryKey } = commentThreadsQuery("CORE-1", "in");
   const pages = () =>
     sent
       .filter(({ path }) => path.endsWith("/comments"))

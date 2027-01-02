@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import type { GraphEdge } from "../web/src/api/types";
+import type { GraphEdge } from "@legion/contracts";
 import { newestTimeFirst } from "../web/src/lib/timestamps";
 
 interface SourceShapes {

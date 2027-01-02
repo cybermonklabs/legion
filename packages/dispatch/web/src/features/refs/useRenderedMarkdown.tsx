@@ -12,7 +12,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { keepTheReadersPlace } from "../doc/readers-place";
+import { keepTheReadersPlace } from "../../lib/readers-place";
 import type { AskBlockHost } from "../doc/typed-block-drawing";
 import { drawAgentTimestamps } from "./agent-timestamps";
 import { readAuthoredAttributes } from "./authored-attributes";
@@ -768,6 +768,7 @@ export function MarkdownPortals({
           ) : (
             <DispatchPicture
               caption={picture.caption}
+              inText
               linked={picture.linked}
               linkRoute={picture.linkRoute}
               route={picture.route}

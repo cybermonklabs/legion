@@ -3,6 +3,7 @@
 package search_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -65,7 +66,7 @@ func searchItemVisibleTo(t *testing.T, database *store.Store, key searchItemKey,
 	var visible bool
 	if err := database.Pool.QueryRow(context.Background(), `
 		select exists (select 1 from search_items s where s.kind = $1 and s.id = $2 and `+
-		refs.VisibleEnd(searchkit.SearchRowKindsForTest, "s.node_kind", "s.node_id", true, "$3")+`)`,
+		refs.VisibleEnd(searchkit.SearchRowKinds, "s.node_kind", "s.node_id", true, "$3")+`)`,
 		key.kind, key.id, refs.VisibilityArg(who)).Scan(&visible); err != nil {
 		t.Fatalf("read %s %s through its node as %s: %v", key.kind, key.id, who.ID, err)
 	}
@@ -73,8 +74,8 @@ func searchItemVisibleTo(t *testing.T, database *store.Store, key searchItemKey,
 }
 
 func reserveSearchItemNode(ctx context.Context, tx pgx.Tx, kind, id string) error {
-	return graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
-		Kind: kind, ID: id, Supertag: kind, State: graphstore.StateLive,
+	return graphseedtest.SeedRow(ctx, tx, kind, kind, graphstore.Node{
+		ID: id, Visibility: graphstore.VisibilityAuthor, State: graphstore.StateLive,
 		MadeAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), MadeBy: searchItemsAuthor, SourceEvent: graphstore.NoEvent,
 	})
 }
@@ -1011,16 +1012,16 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 	document := searchItemKey{"document", uuid.NewString()}
 	comment := searchItemKey{"comment", uuid.NewString()}
 	ask := searchItemKey{"ask", uuid.NewString()}
-	message := searchItemKey{"message", uuid.NewString()}
+	message := searchItemKey{"comment", uuid.NewString()}
 	statements := func(statements ...searchItemsStatement) func(context.Context, pgx.Tx) error {
 		return func(ctx context.Context, tx pgx.Tx) error { return searchItemsRun(ctx, tx, statements) }
 	}
 
 	rows := []struct {
-		key          searchItemKey
-		write, holds string
-		name         string
-		apply        func(context.Context, pgx.Tx) error
+		item, write, holds string
+		key                searchItemKey
+		name               string
+		apply              func(context.Context, pgx.Tx) error
 	}{
 		{key: issue, write: "insert", holds: "zephyr",
 			apply: statements(append([]searchItemsStatement{insertSearchIssue(issue.id, 2, "Issue zephyr")},
@@ -1056,19 +1057,21 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 		{key: ask, write: "visibility"},
 		{key: ask, write: "delete", apply: statements(searchItemsSQL(`delete from asks where id = $1`, ask.id))},
 
-		{key: message, write: "insert", holds: "wombat",
+		{item: "message", key: message, write: "insert", holds: "wombat",
 			apply: statements(insertSearchMessage(message.id, "A message about the wombat."))},
-		{key: message, write: "body", holds: "gecko",
+		{item: "message", key: message, write: "body", holds: "gecko",
 			apply: statements(searchItemsSQL(`update messages set body = 'The gecko, edited.', edited_at = now() where id = $1`, message.id))},
-		{key: message, write: "visibility"},
-		{key: message, write: "delete", apply: statements(searchItemsSQL(`delete from messages where id = $1`, message.id))},
+		{item: "message", key: message, write: "visibility"},
+		{item: "message", key: message, write: "clear", apply: statements(searchItemsSQL(`
+			update messages set body = '', deleted_at = now(), deleted_by = author where id = $1`, message.id))},
 	}
 	failed := map[string]bool{}
 	for _, row := range rows {
-		if failed[row.key.kind] {
+		item := cmp.Or(row.item, row.key.kind)
+		if failed[item] {
 			continue
 		}
-		passed := t.Run(row.key.kind+" "+row.write, func(t *testing.T) {
+		passed := t.Run(item+" "+row.write, func(t *testing.T) {
 			if row.apply == nil {
 				followVisibilityOffTheTable(t, database, row.key)
 				return
@@ -1084,6 +1087,10 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 				}
 			case !held:
 				t.Errorf("search_items holds no row for %s %s after its %s", row.key.kind, row.key.id, row.write)
+			case row.write == "clear":
+				if strings.TrimSpace(state.text) != "" {
+					t.Errorf("search_items holds %q for %s %s after the message's delete, want no words", state.text, row.key.kind, row.key.id)
+				}
 			case !strings.Contains(state.text, row.holds):
 				t.Errorf("%s %s's text after its %s is %q, which does not hold %q", row.key.kind, row.key.id, row.write, state.text, row.holds)
 			case row.name != "" && state.name != row.name:
@@ -1091,7 +1098,7 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 			}
 		})
 		if !passed {
-			failed[row.key.kind] = true
+			failed[item] = true
 		}
 	}
 }
