@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { IDEMPOTENCY_KEY_HEADER, type OpenAsk } from "@legion/contracts";
+import {
+  DISPATCH_AS_OF_TOKEN_NOT_SERVED,
+  IDEMPOTENCY_KEY_HEADER,
+  type OpenAsk,
+} from "@legion/contracts";
 import type { IssueListItemV2 } from "@legion/contracts/dispatch-api-v2";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -19,6 +23,7 @@ const ENTRY = dispatchEntry();
 const ROUTE = "/api/v2/delivery-rank";
 const LIST = "/api/v2/issues";
 const PROJECTS = "/api/v2/projects";
+const DOCUMENTS = "/api/v2/projects/CORE/artifacts";
 const SESSION = "next-issue-session";
 const TOKEN = fixtureSecret("dsp");
 const makeDirectory = temporaryDirectories("dispatch-next-issue");
@@ -37,7 +42,7 @@ let server: Bun.Server<undefined>;
 let requests: RecordedRequest[];
 let issues: ListedIssue[];
 let asks: OpenAsk[];
-let projects: { key: string }[];
+let projectSeen: boolean;
 let failures: Map<string, { status: number; body: unknown }>;
 let answer: unknown;
 let status: number;
@@ -89,7 +94,7 @@ beforeEach(() => {
   requests = [];
   issues = [listed("CORE-1")];
   asks = [];
-  projects = [{ key: "CORE" }];
+  projectSeen = true;
   failures = new Map();
   answer = ranked(["CORE-1"]);
   status = 200;
@@ -116,8 +121,13 @@ beforeEach(() => {
         afterListPage?.();
         return Response.json(page);
       }
-      if (request.method === "GET" && target.pathname === PROJECTS) {
-        return Response.json(pageOf(projects, target));
+      if (request.method === "GET" && target.pathname === DOCUMENTS) {
+        return projectSeen
+          ? Response.json(pageOf([], target))
+          : Response.json(
+              { code: "PROJECT_NOT_FOUND", error: "project not found" },
+              { status: 404 }
+            );
       }
       if (request.method === "GET" && target.pathname === "/api/v1/asks/open") {
         return Response.json(routeAnswer("GET /api/v1/asks/open", { asks, count: asks.length }));
@@ -260,18 +270,40 @@ describe("dispatch next-issue through the real CLI", () => {
     const result = await run(["--project", "CORE"]);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("No todo issue in CORE");
-    expect(requests.map((request) => request.path)).toEqual([LIST, PROJECTS, "/api/v1/asks/open"]);
+    expect(requests.map((request) => request.path)).toEqual([LIST, DOCUMENTS, "/api/v1/asks/open"]);
   });
 
   test.each([false, true])(
     "a project that the caller does not see is refused, json=%j",
     async (json) => {
       issues = [];
-      projects = [{ key: "OPS" }];
+      projectSeen = false;
       const result = await run(["--project", "CORE", ...(json ? ["--json"] : [])]);
       expect(result.code).toBe(1);
       expect(result.stdout).toBe("PROJECT_NOT_FOUND: project not found\n");
-      expect(requests.map((request) => request.path)).toEqual([LIST, PROJECTS]);
+      expect(requests.map((request) => request.path)).toEqual([LIST, DOCUMENTS]);
+    }
+  );
+
+  test.each([
+    { seen: true, code: 0, says: "No todo issue in CORE" },
+    { seen: false, code: 1, says: "PROJECT_NOT_FOUND: project not found" },
+  ])(
+    "a token that reads a past time gets the same answer for an empty listing, project seen=$seen",
+    async ({ seen, code, says }) => {
+      issues = [];
+      projectSeen = seen;
+      failures.set(PROJECTS, {
+        status: 403,
+        body: {
+          code: DISPATCH_AS_OF_TOKEN_NOT_SERVED,
+          error:
+            "this token reads Dispatch as of a past time; GET /api/v2/projects holds no past answer",
+        },
+      });
+      const result = await run(["--project", "CORE"]);
+      expect(result.code).toBe(code);
+      expect(result.stdout).toContain(says);
     }
   );
 

@@ -4,7 +4,6 @@ import type {
   AcceptSuggestionResponse,
   Actor,
   Advised,
-  ApprovalRequestResponse,
   Artifact,
   ArtifactBlock,
   ArtifactReview,
@@ -121,6 +120,7 @@ import {
   retriesUnderKey,
   retryNoRoute,
   type Sleep,
+  sessionMoveReservationMethod,
   sleep,
   TEXT_REFUSAL_HEADER,
   TRANSACTION_OUTCOME_UNKNOWN,
@@ -131,6 +131,7 @@ import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
 import {
   type AgentStateRow,
   type AnswerAskStateInput,
+  type ApprovalRequestV2,
   type ArchitectureSource,
   type ArtifactUploadV2,
   type ArtifactV2,
@@ -147,7 +148,6 @@ import {
   type IssueListItemV2,
   type IssueListPageV2,
   type IssueReadV2,
-  type IssueRuns,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
@@ -173,6 +173,7 @@ import {
   type ResolveAskStateInput,
   type SchemaRead,
   type SessionCheckInsView,
+  type StepTask,
   type VerifiedCloseRecord,
   type VerifiedCloseRequest,
   type WorkflowRunReportInput,
@@ -597,12 +598,30 @@ function jsonHoldsCredential(payload: unknown, credentials: Iterable<string>): b
   return false;
 }
 
+function saysNoRoute(status: number, code: string | undefined, error: string | undefined): boolean {
+  return (
+    status === 404 &&
+    (code === "NOT_FOUND" || code === "NO_ROUTE") &&
+    error?.startsWith(NO_ROUTE_MESSAGE_PREFIX) === true
+  );
+}
+
+async function answersNoRoute(response: Response): Promise<boolean> {
+  if (response.status !== 404) {
+    void response.body?.cancel().catch(() => undefined);
+    return false;
+  }
+  try {
+    const { code, error } = asErrorShape(await response.json());
+    return saysNoRoute(response.status, code, error);
+  } catch {
+    return false;
+  }
+}
+
 export function isNoRoute(error: unknown): boolean {
   return (
-    error instanceof DispatchServiceError &&
-    error.status === 404 &&
-    (error.code === "NOT_FOUND" || error.code === "NO_ROUTE") &&
-    error.message.startsWith(NO_ROUTE_MESSAGE_PREFIX)
+    error instanceof DispatchServiceError && saysNoRoute(error.status, error.code, error.message)
   );
 }
 
@@ -1473,13 +1492,7 @@ function answerEvent(
   if (status === 401 && answer.code === BROKER_TOKEN_NOT_ACTIVE) {
     return canTellDeadToken ? "dead-token" : "unjudged";
   }
-  if (
-    status === 404 &&
-    (answer.code === "NOT_FOUND" || answer.code === "NO_ROUTE") &&
-    answer.error?.startsWith(NO_ROUTE_MESSAGE_PREFIX) === true
-  ) {
-    return "no-route";
-  }
+  if (saysNoRoute(status, answer.code, answer.error)) return "no-route";
   if (status === 401 && answer.echoed) return "uncommitted-401";
   if (tokenNotCheckedAnswer(status, answer.code)) return "try-later";
   const textRefusal =
@@ -2042,10 +2055,12 @@ export class DispatchClient {
 
   async projectIssues(project: string, status: string): Promise<readonly IssueListItemV2[]> {
     const issues = await this.listAllIssues({ project, status });
-    if (issues.length === 0 && !(await this.listProjects()).some(({ key }) => key === project)) {
-      throw new DispatchServiceError("PROJECT_NOT_FOUND", 404, "project not found");
-    }
+    if (issues.length === 0) await this.#refuseUnknownProject(project);
     return issues;
+  }
+
+  async #refuseUnknownProject(project: string): Promise<void> {
+    await this.#read(["api", "v2", "projects", project, "artifacts"], { issue: "none", limit: 1 });
   }
 
   async projectArtifact(
@@ -2459,7 +2474,13 @@ export class DispatchClient {
   }
 
   async credentialPending(): Promise<CredentialPendingRow[]> {
-    return this.#wholeList(["api", "v2", "credential-requests"], (row) => row.record_id);
+    return this.#everyRow(
+      ["api", "v2", "credential-requests"],
+      (row) => row.record_id,
+      {},
+      {},
+      LIST_KEPT_CHANGING
+    );
   }
 
   async createProject(input: CreateProjectInput): Promise<WithWriteRecipients<ProjectV2>> {
@@ -2467,13 +2488,16 @@ export class DispatchClient {
   }
 
   async listProjects(): Promise<ProjectV2[]> {
-    return this.#wholeList(["api", "v2", "projects"], (row) => row.key);
+    return this.#everyRow(["api", "v2", "projects"], (row) => row.key, {}, {}, LIST_KEPT_CHANGING);
   }
 
   async listArchitectureSources(project: string): Promise<ArchitectureSource[]> {
-    return this.#wholeList(
+    return this.#everyRow(
       ["api", "v2", "projects", project, "architecture-sources"],
-      (row) => row.repo
+      (row) => row.repo,
+      {},
+      {},
+      LIST_KEPT_CHANGING
     );
   }
 
@@ -2505,10 +2529,10 @@ export class DispatchClient {
   async requestApproval(
     artifactID: string,
     input: { actor: Actor; summary: string; include_verification?: boolean }
-  ): Promise<WithWriteRecipients<ApprovalRequestResponse> & { recorded: boolean }> {
-    const answer = await this.#writeAnswer<ApprovalRequestResponse>(
+  ): Promise<WithWriteRecipients<ApprovalRequestV2> & { recorded: boolean }> {
+    const answer = await this.#writeAnswer<ApprovalRequestV2>(
       "POST",
-      ["api", "v1", "artifacts", artifactID, "approval-requests"],
+      ["api", "v2", "artifacts", artifactID, "approval-requests"],
       WRITE_ROWS.requestApproval,
       input
     );
@@ -3663,8 +3687,15 @@ export class DispatchClient {
     );
   }
 
-  async listSteps(issue: string): Promise<IssueRuns> {
-    return this.#json("GET", ["api", "v2", "issues", await this.#resolveIssue(issue), "runs"]);
+  async listSteps(
+    issue: string
+  ): Promise<{ readonly issue: string; readonly tasks: readonly StepTask[] }> {
+    const key = await this.#resolveIssue(issue);
+    const tasks = await this.#everyRow<StepTask>(
+      ["api", "v2", "issues", key, "step-tasks"],
+      ({ task }) => task
+    );
+    return { issue: key, tasks };
   }
 
   async listIssueSubscribers(issue: string): Promise<Subscriber[]> {
@@ -3678,7 +3709,13 @@ export class DispatchClient {
   }
 
   async listFinishedIssues(project: string, window: PlansWindow): Promise<FinishedIssue[]> {
-    return this.#wholeList(["api", "v2", "projects", project, "plans"], (row) => row.issue, window);
+    return this.#everyRow(
+      ["api", "v2", "projects", project, "plans"],
+      (row) => row.issue,
+      window,
+      {},
+      LIST_KEPT_CHANGING
+    );
   }
 
   async listFinishedIssuePage(
@@ -3884,12 +3921,13 @@ export class DispatchClient {
     path: readonly string[],
     keyOf: (row: T) => string,
     query: object = {},
-    read: AsOfRead = {}
+    read: AsOfRead = {},
+    keptChanging = listMoved(path)
   ): Promise<T[]> {
     return everyRow(
       ({ offset }) => this.#listPage<T>(path, query, offset, read),
       keyOf,
-      listMoved(path)
+      keptChanging
     );
   }
 
@@ -3981,18 +4019,6 @@ export class DispatchClient {
       );
     }
     return key;
-  }
-
-  #wholeList<Row>(
-    path: readonly string[],
-    keyOf: (row: Row) => string,
-    query: object = {}
-  ): Promise<Row[]> {
-    return everyRow(
-      (page) => this.#json<ListPage<Row>>("GET", path, undefined, { ...query, ...page }),
-      keyOf,
-      LIST_KEPT_CHANGING
-    );
   }
 
   async #json<T>(
@@ -4198,7 +4224,7 @@ export class DispatchClient {
     const target = new URL(path.slice(1), `${this.#baseUrl}/`);
     const url = target.toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
-    if (method === "POST" && target.pathname.endsWith("/api/v2/session-moves")) {
+    if (method === sessionMoveReservationMethod(path)) {
       let response: Response;
       try {
         ({ answer: response } = await this.#sendOnce(
@@ -4216,8 +4242,8 @@ export class DispatchClient {
           "Dispatch session move reservation got no HTTP response; it may have taken effect"
         );
       }
-      void response.body?.cancel().catch(() => undefined);
       const message = "Dispatch session move reservation response body omitted";
+      if (await answersNoRoute(response)) throw new Error(`${message} (HTTP 404 NO_ROUTE)`);
       if (!response.ok) throw new Error(`${message} (HTTP ${response.status})`);
       return { status: response.status, payload: { message, status: response.status } };
     }
