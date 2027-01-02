@@ -82,4 +82,5 @@ The callers keep their own daemon routes, App routes and Envoy settings.
 
 - `scratch_legion_config` prints the `legion.yaml` keys every scratch rig's daemon takes: the run's project, port, store, state directory, Oh My Pi, Envoy, NATS and Dispatch with `dispatch_token_broker`, the design gate off, `admission_cap: 1` and `worker_wakes_per_minute: 0`.
 
-- `scratch_pane_env [NAME=VALUE...]` prints the `runtime.tmux.pane_env` block: the run's mark (`LEGION_E2E_RUN`), the four XDG base directories under the state directory, and each `NAME=VALUE` given, each value quoted by `jq`.
+- `scratch_pane_env [NAME=VALUE...]` prints the `runtime.tmux.pane_env` block: the run's mark (`LEGION_E2E_RUN`), the four XDG base directories under the state directory, `NATS_AUTH=none`, and each `NAME=VALUE` given, each value quoted by `jq`.
+  The run's NATS takes no credential, and without `NATS_AUTH=none` a pane under `dispatch_token_broker`, which has a broker route, would present its broker token to it.

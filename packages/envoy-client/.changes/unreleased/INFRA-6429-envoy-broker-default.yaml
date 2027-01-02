@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Envoy uses the session's broker token for NATS when a broker route is configured and the process
+  names no NATS credential: no `NATS_AUTH`, no `envoy.natsAuth` and no seed. A failed token trade
+  stops the initial dial and reports the reason. An explicit `none` still connects without a
+  credential, and a process without a broker route keeps the legacy connection.
+time: 2026-12-25T12:45:28Z
+custom:
+  Issue: INFRA-6429

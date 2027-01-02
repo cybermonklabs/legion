@@ -67,18 +67,16 @@ omp_install_refusal() {
 codex_labels=(codex-env codex-file)
 declare -A told_by=([omp]=env [claude]=file [codex-env]=env [codex-file]=file)
 declare -A dials=([omp]=tcp [claude]=wss [codex-env]=tcp [codex-file]=tcp)
-told_nothing=false
+told_auth=broker
 trusted=true
 withheld=()
-manifest_drops=()
 case $control in
   "") ;;
-  seedless) told_nothing=true ;;
+  seedless) told_auth=none ;;
   untrusted-hub) trusted=false ;;
   withhold-ack) withheld=(claude) ;;
   withhold-ack-codex) withheld=("${codex_labels[@]}") ;;
-  manifest-drops-nats-auth) manifest_drops=(NATS_AUTH) ;;
-  *) refuse "NATS_CALLOUT_SESSIONS_CONTROL is \"$control\"; the controls are seedless, untrusted-hub, withhold-ack, withhold-ack-codex and manifest-drops-nats-auth" ;;
+  *) refuse "NATS_CALLOUT_SESSIONS_CONTROL is \"$control\"; the controls are seedless, untrusted-hub, withhold-ack and withhold-ack-codex" ;;
 esac
 [ "${#withheld[@]}" = 0 ] || [ "$hosts" = plugins ] ||
   refuse "the $control control runs in the default mode alone: a real host answers what it is handed"
@@ -100,11 +98,10 @@ dialled() {
 }
 told() {
   told_env=()
-  told_file=false
-  [ "$told_nothing" = false ] || return 0
+  told_file=
   case ${told_by[$1]} in
-    env) told_env=(NATS_AUTH=broker) ;;
-    file) told_file=true ;;
+    env) told_env=("NATS_AUTH=$told_auth") ;;
+    file) told_file=$told_auth ;;
   esac
 }
 withholds() {
@@ -494,15 +491,15 @@ claude_state=$claude_tmp/state
 mkdir -p "$claude_config" "$claude_state"
 told claude
 dialled claude
-jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" --argjson named "$told_file" \
-  '{envoy: ({enabled: true, url: $url, token: $token, natsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
+jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" --arg named "$told_file" \
+  '{envoy: ({enabled: true, url: $url, token: $token, natsUrls: [$nats]} + (if $named == "" then {} else {natsAuth: $named} end)),
     dispatch: {enabled: false}}' >"$claude_config/envoy.json"
 printf '%s\n' "${broker_env[@]}" "${dial_env[@]}" >"$work/claude.env"
 client_fifo claude
 claude_flags=()
 ! withholds claude || claude_flags=(--withhold-inbox-answers true)
 claude_startup=client_ready
-if [ "$told_nothing" = true ] || [ "$trusted" = false ]; then
+if [ "$told_auth" = none ] || [ "$trusted" = false ]; then
   claude_flags+=(--startup-stage transport-initialized)
   claude_transport_initialized() {
     grep -q '"transportInitialized":true' "${client_out[$1]}" 2>/dev/null
@@ -556,8 +553,8 @@ else
   claude_tmp=$(mktemp -d /tmp/ncs-claude.XXXXXX)
   told claude
   dialled claude
-  jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" --argjson named "$told_file" \
-    '{envoy: ({enabled: true, url: $url, token: $token, natsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
+  jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" --arg named "$told_file" \
+    '{envoy: ({enabled: true, url: $url, token: $token, natsUrls: [$nats]} + (if $named == "" then {} else {natsAuth: $named} end)),
       dispatch: {enabled: false}}' >"$claude_home/config/envoy.json"
   jq -n --arg bun "$host_bin/bun" --arg entry "$claude_plugin/dist/envoy-channel.js" \
     --arg data "$claude_home/config/envoy-plugin-data" \
@@ -726,7 +723,7 @@ message_each() {
       if admitted_as "$session"; then
         failed "$step ($label)" "session/$session admitted, but not registered with the listener within 60 s"
       else
-        failed "$step ($label)" "not admitted: the hub lists no connection admitted as session/$session$(codex_manifest_gap "$label")"
+        failed "$step ($label)" "not admitted: the hub lists no connection admitted as session/$session"
       fi
       look_at_dial "$label" "$session" "$step"
       continue
@@ -754,7 +751,7 @@ message_each() {
     elif admitted_as "$session"; then
       failed "$step ($label)" "admitted as session/$session, but the message (send answered $code) did not arrive"
     else
-      failed "$step ($label)" "not admitted: the hub lists no connection admitted as session/$session (send answered $code)$(codex_manifest_gap "$label")"
+      failed "$step ($label)" "not admitted: the hub lists no connection admitted as session/$session (send answered $code)"
     fi
   done
 }

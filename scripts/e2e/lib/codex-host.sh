@@ -29,18 +29,8 @@ codex_build_market() {
 }
 
 codex_pack() {
-  local drop
   codex_build_market "$root"
-  for drop in "${manifest_drops[@]}"; do
-    jq --arg v "$drop" '.mcpServers.envoy.env_vars -= [$v]' "$codex_manifest" >"$work/codex-manifest.json"
-    mv "$work/codex-manifest.json" "$codex_manifest"
-  done
-  if jq -e '.mcpServers.envoy.env_vars | index("NATS_AUTH")' "$codex_manifest" >/dev/null; then
-    codex_names_nats_auth=true
-  else
-    codex_names_nats_auth=false
-  fi
-  echo "   codex-envoy $codex_plugin_version packed; its manifest names NATS_AUTH among env_vars: $codex_names_nats_auth"
+  echo "   codex-envoy $codex_plugin_version packed"
   [ "$hosts" = plugins ] || return 0
   (cd "$root" && bun build --compile "$drivers/codex-client.ts" --outfile "$work/codex-bin/codex") \
     >"$work/logs/build-codex-client.log" 2>&1 ||
@@ -51,8 +41,8 @@ codex_envoy() {
   told "$1"
   dialled "$1"
   mkdir -p "$2/.config/legion"
-  jq -n --arg url "$ENVOY_URL" --arg nats "$dial_url" --argjson named "$told_file" \
-    '{envoy: ({enabled: true, url: $url, natsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
+  jq -n --arg url "$ENVOY_URL" --arg nats "$dial_url" --arg named "$told_file" \
+    '{envoy: ({enabled: true, url: $url, natsUrls: [$nats]} + (if $named == "" then {} else {natsAuth: $named} end)),
       dispatch: {enabled: false}}' >"$2/.config/legion/envoy.json"
 }
 
@@ -201,16 +191,6 @@ codex_record() {
 
 codex_received() {
   grep -qF -- "$2" "${codex_transcript[$1]}" 2>/dev/null
-}
-
-codex_manifest_gap() {
-  case " ${codex_labels[*]} " in
-    *" $1 "*) ;;
-    *) return 0 ;;
-  esac
-  told "$1"
-  { [ "${#told_env[@]}" -gt 0 ] && [ "${codex_names_nats_auth:-true}" = false ]; } || return 0
-  printf '; the installed codex-envoy manifest names no NATS_AUTH among its env_vars, so Codex hands the plugin'"'"'s server none and it dials with no credential'
 }
 
 codex_cwd() {

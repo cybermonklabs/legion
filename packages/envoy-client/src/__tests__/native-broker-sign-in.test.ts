@@ -412,7 +412,7 @@ test("A11: an old connection whose token has lapsed never presents one of other 
   setSystemTime(new Date(Date.now() + TOKEN_LIFE_MS));
   r.change();
   if (dialled === undefined) throw new Error("no dial");
-  await expect(authenticate(dialled)).rejects.toThrow("no broker token");
+  await expect(authenticate(dialled)).rejects.toThrow("the session has no token to present yet");
   r.change(rightsTo("ACME"));
   expect(await authenticate(dialled)).toBe("token-3");
   await signed.connection.close();

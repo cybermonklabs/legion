@@ -2619,11 +2619,15 @@ function stubBroker(label: string) {
     "AGENT_SECRETS_MACHINE_TOKEN_FILE",
     "DISPATCH_TOKEN",
     "ENVOY_TOKEN",
+    "NATS_NKEY_SEED",
+    "NATS_NKEY_SEED_FILE",
   ]);
   process.env.AGENT_SECRETS_URL = "http://broker.test";
   process.env.AGENT_SECRETS_MACHINE_IDENTITY = "kubernetes";
   process.env.AGENT_SECRETS_MACHINE_TOKEN_FILE = identityFile;
   process.env.ENVOY_TOKEN = LISTENER_TOKEN;
+  delete process.env.NATS_NKEY_SEED_FILE;
+  process.env.NATS_NKEY_SEED = new TextDecoder().decode(nkeys.createUser().getSeed());
   return {
     presented,
     traded,
@@ -20326,25 +20330,8 @@ describe("envoy OMP extension", () => {
 
       // If this test fails because it is brittle, delete it.
       test("signs the accept and the reply as the addressed session when the host leaves as the command ends", async () => {
-        const secrets = mkdtempSync(join(tmpdir(), "envoy-shell-broker-"));
-        workDirectories.push(secrets);
-        const identityFile = join(secrets, "projected-token");
-        writeFileSync(identityFile, `${MACHINE_IDENTITY_TOKEN}\n`);
-        const traded: string[] = [];
-        const minted = new Map<string, string>();
-        const presented: { readonly signedAs: string; readonly path: string }[] = [];
-        const restore = captureEnvironment([
-          "AGENT_SECRETS_URL",
-          "AGENT_SECRETS_MACHINE_IDENTITY",
-          "AGENT_SECRETS_MACHINE_TOKEN_FILE",
-          "DISPATCH_TOKEN",
-          "ENVOY_TOKEN",
-        ]);
+        const broker = stubBroker("shell-signed-reply");
         try {
-          process.env.AGENT_SECRETS_URL = "http://broker.test";
-          process.env.AGENT_SECRETS_MACHINE_IDENTITY = "kubernetes";
-          process.env.AGENT_SECRETS_MACHINE_TOKEN_FILE = identityFile;
-          process.env.ENVOY_TOKEN = LISTENER_TOKEN;
           let live = "ses_delivery";
           let switched: Promise<unknown> | undefined;
           const { accepts, agent, fixture, replies } = await bootShellSession(
@@ -20360,37 +20347,12 @@ describe("envoy OMP extension", () => {
                   sessionContext("ses_after_shell")
                 );
               },
-              dispatch: async (url, init) => {
-                if (url.origin !== "http://broker.test") return undefined;
-                const session =
-                  new URLSearchParams(await new Response(init?.body ?? null).text()).get(
-                    "session"
-                  ) ?? "";
-                traded.push(session);
-                const token = fixtureSecret("broker");
-                minted.set(token, session);
-                return Response.json({
-                  access_token: token,
-                  expires_in: 600,
-                  issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
-                  token_type: "DPoP",
-                });
-              },
+              dispatch: broker.trade,
               dispatchCredential: "broker",
               hostSessionID: () => live,
             }
           );
-          const answered = rowFetch();
-          globalThis.fetch = standInFetch(async (input, init) => {
-            const url = new URL(input.toString());
-            if (url.host === "dispatch.test") {
-              presented.push({
-                signedAs: sessionSignedAs(minted, new Headers(init?.headers).get("Authorization")),
-                path: url.pathname,
-              });
-            }
-            return await answered(input, init);
-          });
+          broker.watch();
 
           agent.push(directDispatchEnvelope("steer", "shell-command-broker-signed-reply"));
           await until("the reply to the command", () => replies.length >= 1);
@@ -20408,19 +20370,18 @@ describe("envoy OMP extension", () => {
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
           ]);
-          expect(presented.filter((one) => one.path.endsWith("/reply"))).toEqual([
+          expect(broker.presented.filter((one) => one.path.endsWith("/reply"))).toEqual([
             {
               signedAs: "ses_delivery",
               path: `/api/v1/messages/${DIRECT_MESSAGE_ID}/reply`,
             },
           ]);
-          expect(accepts.map((accept) => sessionSignedAs(minted, accept.authorization))).toEqual([
+          expect(accepts.map((accept) => broker.signedAs(accept.authorization))).toEqual([
             "ses_delivery",
           ]);
-          expect(traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
+          expect(broker.traded.filter((id) => id === "ses_delivery")).toEqual(["ses_delivery"]);
         } finally {
-          restore();
-          forgetBrokerClients();
+          broker.stop();
         }
       });
 

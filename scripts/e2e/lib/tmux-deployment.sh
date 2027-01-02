@@ -244,11 +244,12 @@ endpoint_mismatch() {
   local agent=$1 name want
   local -A env=()
   read_environ "$agent" env || return 2
-  for name in DISPATCH_URL ENVOY_URL ENVOY_NATS_URL; do
+  for name in DISPATCH_URL ENVOY_URL ENVOY_NATS_URL NATS_AUTH; do
     case "$name" in
       DISPATCH_URL) want="http://127.0.0.1:$port_dispatch" ;;
       ENVOY_URL) want="http://127.0.0.1:$port_listener" ;;
       ENVOY_NATS_URL) want="nats://$nats_host:$port_nats" ;;
+      NATS_AUTH) want=none ;;
     esac
     if [ -z "${env[$name]+set}" ] || [ "${env[$name]}" != "$want" ]; then
       printf '%s=%s, want %s\n' "$name" "${env[$name]-<unset>}" "$want"

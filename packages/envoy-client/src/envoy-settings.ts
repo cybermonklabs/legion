@@ -275,7 +275,10 @@ async function natsCredential(
     }
     return { kind: "seed", seed };
   }
-  if (auth?.value !== "broker") return { kind: "none" };
+  if (auth?.value !== "broker") {
+    if (auth !== undefined || !brokerRouteConfigured(env).traded) return { kind: "none" };
+    return sessionBrokerNatsCredential(env, session, "the NATS credential", tokens);
+  }
   const credential = sessionBrokerNatsCredential(env, session, auth.source, tokens);
   const refusal =
     named === undefined

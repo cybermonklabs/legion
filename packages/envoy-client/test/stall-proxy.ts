@@ -16,7 +16,10 @@ export interface StallProxy {
   close(): Promise<void>;
 }
 
-export async function startStallProxy(upstream: string): Promise<StallProxy> {
+export async function startStallProxy(
+  upstream: string,
+  onClient?: (client: Socket) => void
+): Promise<StallProxy> {
   const separator = upstream.lastIndexOf(":");
   const host = upstream.slice(0, separator);
   const port = Number(upstream.slice(separator + 1));
@@ -34,6 +37,7 @@ export async function startStallProxy(upstream: string): Promise<StallProxy> {
 
   const server = createServer({ allowHalfOpen: true }, (client) => {
     track(client);
+    onClient?.(client);
     const observedClose = Promise.withResolvers<void>();
     const record = {
       acceptedAt: Date.now(),

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Oh My Pi uses its broker token for NATS when a broker route is configured and the process names
+  no NATS credential, as when it starts without `NATS_AUTH`. If it cannot get a token, the extension
+  reports the failure before it tries to connect. `NATS_AUTH=none` still connects without a
+  credential.
+time: 2026-12-25T12:45:28Z
+custom:
+  Issue: INFRA-6429

@@ -6,6 +6,7 @@ import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { ProtocolHandler } from "@nats-io/nats-core/internal";
 import { brokerCredential } from "../broker-credential";
+import { LoggableError } from "../errors";
 import { brokerRedialDelays } from "../nats-connection";
 import { brokerNatsCredential, followNatsCredential, keepNatsCredential } from "../nats-credential";
 import { natsBrokerStandIns } from "./broker-stand-ins";
@@ -295,7 +296,7 @@ describe("keepNatsCredential with a refused live token", () => {
       await readerAtRest(fake);
       jest.advanceTimersByTime(1);
       await turnsUntil("traded after the drop", () => broker.state.trades > 1);
-      expect(credential.authenticator("nonce-2")).toBeUndefined();
+      expect(() => credential.authenticator("nonce-2")).toThrow(LoggableError);
       expect(credential.expiresAt().getTime()).toBe(0);
     } finally {
       stop();
