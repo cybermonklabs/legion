@@ -189,7 +189,7 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	case "":
 	case listenerwire.DispatchOutcomeUnknown:
 		return answered(decision.outcome, listenerwire.SendsResolveAnswer{
-			Error: noLiveSession(ctx, d.sessions, nil, request.SessionID, target.entry, target.state).Error,
+			Error: noLiveSession(ctx, d.sessions, d.known, nil, request.SessionID, target.entry, target.state).Error,
 		})
 	default:
 		return answered(decision.outcome, listenerwire.SendsResolveAnswer{Error: decision.refusal})
@@ -227,7 +227,7 @@ func readSendSession(ctx context.Context, d *listenerDeps, request listenerwire.
 	answer := listenerwire.SendsResolveAnswer{RequestID: request.RequestID}
 	resolved := listenerwire.ResolvedSession{
 		SessionID: request.SessionID, State: listenerwire.ResolvedUnknown,
-		LastSeen: lastSeenOf(ctx, d.sessions, nil, request.SessionID, target.entry),
+		LastSeen: lastSeenOf(ctx, d.sessions, d.known, nil, request.SessionID, target.entry),
 		Title:    target.entry.Title, Capabilities: append([]string{}, target.entry.Capabilities...),
 	}
 	switch {

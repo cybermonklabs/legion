@@ -671,8 +671,10 @@ func TestAnEdgeRegistryReadNamesNothingOfAGoneOrStoppedSessionOfAnotherProject(t
 	if err := rig.deps.sessions.Delete(t.Context(), gone); err != nil {
 		t.Fatalf("delete %s's record: %v", gone, err)
 	}
-	if seen := rig.deps.sessions.LastSeen(t.Context(), gone); seen == 0 {
-		t.Fatalf("UNKNOWN: the session registry keeps no last registration of %s, so no answer could name one", gone)
+	recordKnown(t, known, session.KnownSession{SessionID: gone, Title: "elsewhere", Principal: "elsewhere@example.com",
+		Scope: session.NewKnownScope("elsewhere@example.com", session.TokenProjects{Named: []string{"INFRA"}})})
+	if seen := rig.deps.sessions.LastSeen(t.Context(), rig.deps.known, gone); seen == 0 {
+		t.Fatalf("UNKNOWN: the known-session store gives no last-seen time of %s, so no answer could name one", gone)
 	}
 	requireUnknownSession(t, rig.call(t, http.MethodGet, token, "/v1/registry/"+gone, ""), "GET /v1/registry/"+gone)
 

@@ -508,7 +508,7 @@ func sendEndingInProcess(t *testing.T, rig *edgeRig, role, holder, project, move
 			entry, _ := rig.deps.sessions.Lookup(movedTo)
 			return entry.Title == movedTo
 		})
-		read, err := roleHolderSessions{rig.deps.sessions, rig.deps.clk()}.Holder(context.Background(), movedTo)
+		read, err := roleHolderSessions{holderSessions{rig.deps.sessions, rig.deps.known}, rig.deps.clk()}.Holder(context.Background(), movedTo)
 		if err != nil {
 			t.Fatalf("UNKNOWN: the resolution's read of %s: %v", movedTo, err)
 		}

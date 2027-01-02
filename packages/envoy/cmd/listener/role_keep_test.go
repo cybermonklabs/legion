@@ -137,7 +137,7 @@ func heldSessionKeptRoleDeps(t *testing.T) (*listenerDeps, *bus.Client, *clockte
 	t.Helper()
 	client := setupPublishTestClient(t)
 	stores, held := heldSessionHarness(t, setupPublishTestClient(t))
-	deps := holdRouteBounds(withPublishRoute(t, &listenerDeps{client: client, registry: stores.registry, sessions: stores.sessions}))
+	deps := holdRouteBounds(withPublishRoute(t, &listenerDeps{client: client, registry: stores.registry, sessions: stores.sessions, known: openKnownSessionsOn(t, client.Conn, held.Now)}))
 	holdDeliveryBounds(deps.delivery)
 	return deps, client, held
 }
@@ -202,7 +202,7 @@ func TestAPublishToALapsedClaimIsKeptAndTheClaimStands(t *testing.T) {
 		{
 			name:   "a holder whose registration is gone",
 			holder: "ses_kept_lapsed_departed",
-			register: func(t *testing.T, d *listenerDeps, _ *bus.Client, _ *clocktest.Fake, holder string) int64 {
+			register: func(t *testing.T, d *listenerDeps, client *bus.Client, _ *clocktest.Fake, holder string) int64 {
 				t.Helper()
 				if err := d.sessions.Put(holder, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 					t.Fatalf("register %s: %v", holder, err)
@@ -214,6 +214,7 @@ func TestAPublishToALapsedClaimIsKeptAndTheClaimStands(t *testing.T) {
 				if err := d.sessions.Delete(context.Background(), holder); err != nil {
 					t.Fatalf("deregister %s: %v", holder, err)
 				}
+				plantKnownLastSeen(t, client, d.known, holder, entry.UpdatedAt)
 				return entry.UpdatedAt
 			},
 			state: session.Gone,

@@ -366,7 +366,7 @@ func TestANoSessionResolutionNeverJudgesTheCachedHolder(t *testing.T) {
 	bounds := clocktest.New(time.Now())
 	ctx := testwait.Context(t)
 	armed.Store(true)
-	result, err := roles.ResolveHolder(ctx, leaderRoleClaims{harness.registry}, leaderHolderSessions{harness.sessions, bounds}, role)
+	result, err := roles.ResolveHolder(ctx, leaderRoleClaims{harness.registry}, leaderHolderSessions{holderSessions{harness.sessions, nil}, bounds}, role)
 	armed.Store(false)
 	if err != nil {
 		t.Fatalf("resolve %s: %v", role, err)

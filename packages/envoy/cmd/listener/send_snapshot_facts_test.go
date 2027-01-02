@@ -133,12 +133,15 @@ func holdSnapshotProbe(t *testing.T, rig *privateRig) (probing <-chan struct{}, 
 	return held, release
 }
 
-func stopUnderPRIV(t *testing.T, rig *privateRig, target string) session.SessionEntry {
+func stopUnderPRIV(t *testing.T, rig *privateRig, target string) session.KnownSession {
 	t.Helper()
 	return stopUnderPRIVWith(t, rig, rig.namedToken(target, "PRIV"), target)
 }
 
-func stopUnderPRIVWith(t *testing.T, rig *privateRig, privToken, target string) session.SessionEntry {
+// stopUnderPRIVWith registers target under PRIV, stops it cleanly and answers its known-session
+// record once the stop recorded the scope [PRIV] there and the registry answers the record's
+// last_seen: the one time a lapsed session is reported by.
+func stopUnderPRIVWith(t *testing.T, rig *privateRig, privToken, target string) session.KnownSession {
 	t.Helper()
 	requireStatus(t, rig.subscribe(t, privToken, target), http.StatusOK, "the registration of "+target+" under PRIV")
 	entry, err := rig.deps.sessions.Get(target)
@@ -146,14 +149,15 @@ func stopUnderPRIVWith(t *testing.T, rig *privateRig, privToken, target string) 
 		t.Fatalf("read the registration of %s under PRIV: %v", target, err)
 	}
 	requireStatus(t, rig.call(t, http.MethodDelete, privToken, "/v1/sessions/"+target, ""), http.StatusOK, "the clean stop of "+target)
-	testwait.Eventually(t, "the registry to keep the heartbeat of the stopped registration under PRIV", func() bool {
-		return rig.deps.sessions.LastSeen(context.Background(), target) == entry.UpdatedAt
+	var record session.KnownSession
+	testwait.Until(t, "the known-session copy to hold the scope the clean stop recorded and the registry to answer its last_seen", func() (string, bool) {
+		var found bool
+		record, found = rig.deps.known.Get(target)
+		seen := rig.deps.sessions.LastSeen(context.Background(), rig.deps.known, target)
+		return fmt.Sprintf("record found %t, scope %v, last_seen %d, registration %d, registry answers %d", found, record.ScopeProjects(), record.LastSeen, entry.UpdatedAt, seen),
+			found && slices.Equal(record.ScopeProjects(), []string{"PRIV"}) && seen == record.LastSeen
 	})
-	testwait.Eventually(t, "the known-session copy to hold the scope the clean stop recorded", func() bool {
-		record, found := rig.deps.known.Get(target)
-		return found && slices.Equal(record.ScopeProjects(), []string{"PRIV"})
-	})
-	return entry
+	return record
 }
 
 func TestRecordViewsAuthorizeTheSnapshotTheyExpose(t *testing.T) {
@@ -300,8 +304,8 @@ func TestRecordViewsAnswerTheLastSeenOfTheSnapshotTheyAuthorized(t *testing.T) {
 				answers := serveInBackground(rig.handler, brokerTokenRequest(t, rig.caller, view.method, view.path, token, view.body))
 				testwait.Receive(t, "the route to probe "+target+" once it authorized the public record", probing)
 				if interleaved {
-					if entry := stopUnderPRIV(t, rig, target); entry.UpdatedAt <= public.LastSeen {
-						t.Fatalf("the registration under PRIV is dated %d, want it later than the public record's last_seen %d", entry.UpdatedAt, public.LastSeen)
+					if stopped := stopUnderPRIV(t, rig, target); stopped.LastSeen <= public.LastSeen {
+						t.Fatalf("the stop under PRIV left last_seen %d on the known record, want it later than the public record's last_seen %d", stopped.LastSeen, public.LastSeen)
 					}
 				}
 				release()
@@ -331,7 +335,7 @@ func TestRecordViewsAnswerTheLastSeenOfTheSnapshotTheyAuthorized(t *testing.T) {
 				}
 				if state != view.state || lastSeen != public.LastSeen {
 					t.Errorf("%s %s answered state %q, last_seen %d; want state %q and the authorized public record's last_seen %d (private registration's heartbeat: %d): %s",
-						view.method, view.path, state, lastSeen, view.state, public.LastSeen, rig.deps.sessions.LastSeen(context.Background(), target), got.Body.String())
+						view.method, view.path, state, lastSeen, view.state, public.LastSeen, rig.deps.sessions.LastSeen(context.Background(), rig.deps.known, target), got.Body.String())
 				}
 			})
 		}
@@ -357,7 +361,7 @@ func TestANotFoundAnswerShowsARememberedHeartbeatOnlyWhereThePrivateRuleShowsIts
 				t.Parallel()
 				rig, token := newSnapshotRig(t, namesPRIV)
 				path := "/v1/registry/" + target + view.query
-				var stopped session.SessionEntry
+				var stopped session.KnownSession
 				var got *httptest.ResponseRecorder
 				if view.probed {
 					probing, release := holdSnapshotProbe(t, rig)
@@ -378,11 +382,11 @@ func TestANotFoundAnswerShowsARememberedHeartbeatOnlyWhereThePrivateRuleShowsIts
 				}
 				want := int64(0)
 				if namesPRIV {
-					want = stopped.UpdatedAt
+					want = stopped.LastSeen
 				}
 				if refusal.State != session.Gone || refusal.LastSeen != want {
-					t.Errorf("GET %s answered state %q, last_seen %d; want state %q and last_seen %d (the heartbeat of the stopped registration under PRIV: %d): %s",
-						path, refusal.State, refusal.LastSeen, session.Gone, want, stopped.UpdatedAt, got.Body.String())
+					t.Errorf("GET %s answered state %q, last_seen %d; want state %q and last_seen %d (the last_seen the stop under PRIV left on the known record: %d): %s",
+						path, refusal.State, refusal.LastSeen, session.Gone, want, stopped.LastSeen, got.Body.String())
 				}
 			})
 		}
@@ -453,24 +457,25 @@ func TestInterestAndRoleAnswersShowAStoppedPrivateRegistrationsTimesOnlyToACalle
 				requireStatus(t, rig.claimAs(t, privToken, target, role), http.StatusOK, "the claim of "+role+" by "+target)
 				rig.harness.sessionClock.Advance(time.Minute)
 				stopped := stopUnderPRIV(t, rig, target)
-				putSnapshotRecord(t, rig, publicSnapshot(target, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli()))
+				public := publicSnapshot(target, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli())
+				putSnapshotRecord(t, rig, public)
 				written := storedInterestRow(t, rig, target).UpdatedAt
-				if written == 0 || stopped.UpdatedAt == 0 {
-					t.Fatalf("the interest row is dated %d and the stopped registration %d, want both dated", written, stopped.UpdatedAt)
+				if written == 0 || stopped.LastSeen == 0 || stopped.LastSeen == public.LastSeen {
+					t.Fatalf("the interest row is dated %d, the stop's record %d and the public record %d, want all dated and the two records apart", written, stopped.LastSeen, public.LastSeen)
 				}
 				answer := rig.call(t, view.method, token, view.path, view.body)
 				requireStatus(t, answer, view.status, view.method+" "+view.path)
 				got := readAnsweredTimes(t, answer, target)
-				wantSeen, wantUpdated, wantText := int64(0), int64(0), "(last seen unavailable)"
-				if namesPRIV {
-					wantSeen, wantText = stopped.UpdatedAt, fmt.Sprintf("(last seen %d)", stopped.UpdatedAt)
-					if view.row {
-						wantUpdated = written
-					}
+				// The known-session record is the one source of last_seen: every caller is answered the
+				// public record that replaced the stop's private one, and none the private stop's time.
+				// The interest row's time stays the private registration's, shown only under PRIV.
+				wantSeen, wantUpdated, wantText := public.LastSeen, int64(0), fmt.Sprintf("(last seen %d)", public.LastSeen)
+				if namesPRIV && view.row {
+					wantUpdated = written
 				}
 				if got.LastSeen != wantSeen || got.UpdatedAt != wantUpdated {
-					t.Errorf("%s %s answered last_seen %d and updated_at %d; want %d and %d (the heartbeat of the stopped registration under PRIV: %d, the time of the interest row it wrote: %d): %s",
-						view.method, view.path, got.LastSeen, got.UpdatedAt, wantSeen, wantUpdated, stopped.UpdatedAt, written, answer.Body.String())
+					t.Errorf("%s %s answered last_seen %d and updated_at %d; want %d and %d (the last_seen the stop under PRIV left on the known record: %d, the time of the interest row it wrote: %d): %s",
+						view.method, view.path, got.LastSeen, got.UpdatedAt, wantSeen, wantUpdated, stopped.LastSeen, written, answer.Body.String())
 				}
 				if view.status == http.StatusNotFound && !strings.Contains(got.Error, wantText) {
 					t.Errorf("%s %s answered the error %q; want it to say %q", view.method, view.path, got.Error, wantText)
@@ -563,13 +568,14 @@ func TestAKeptPublishJudgesItsHoldersTimeByTheRegistrationItResolved(t *testing.
 			rig.harness.sessionClock.Advance(time.Second)
 			requireStatus(t, rig.subscribe(t, pubToken, target), http.StatusOK, "the return of "+target+" under PUB")
 			returned, err := rig.deps.sessions.Get(target)
-			if err != nil || returned.UpdatedAt <= stopped.UpdatedAt {
-				t.Fatalf("%s returned as %+v (%v), want a registration later than %d", target, returned, err, stopped.UpdatedAt)
+			if err != nil || returned.UpdatedAt <= stopped.LastSeen {
+				t.Fatalf("%s returned as %+v (%v), want a registration later than %d", target, returned, err, stopped.LastSeen)
 			}
 			requireStatus(t, rig.call(t, http.MethodDelete, pubToken, "/v1/sessions/"+target, ""), http.StatusOK, "the stop of "+target+" under PUB")
-			testwait.Eventually(t, "the listener to remember the registration under PUB", func() bool {
+			testwait.Eventually(t, "the known-session record to hold the stop under PUB and the registry to answer its last_seen", func() bool {
 				record, found := rig.deps.known.Get(target)
-				return found && slices.Equal(record.ScopeProjects(), []string{"PUB"}) && rig.deps.sessions.LastSeen(t.Context(), target) == returned.UpdatedAt
+				return found && slices.Equal(record.ScopeProjects(), []string{"PUB"}) && record.LastSeen != stopped.LastSeen &&
+					rig.deps.sessions.LastSeen(t.Context(), rig.deps.known, target) == record.LastSeen
 			})
 			release()
 
@@ -577,11 +583,11 @@ func TestAKeptPublishJudgesItsHoldersTimeByTheRegistrationItResolved(t *testing.
 			requireStatus(t, answer, http.StatusAccepted, "the kept publish")
 			var want int64
 			if namesPRIV {
-				want = stopped.UpdatedAt
+				want = stopped.LastSeen
 			}
 			if got := readAnsweredTimes(t, answer, target); got.LastSeen != want {
 				t.Errorf("the kept publish answered last_seen %d, want %d (the publish resolved the registration under PRIV of %d, and the holder registered under PUB at %d since): %s",
-					got.LastSeen, want, stopped.UpdatedAt, returned.UpdatedAt, answer.Body.String())
+					got.LastSeen, want, stopped.LastSeen, returned.UpdatedAt, answer.Body.String())
 			}
 		})
 	}
@@ -602,14 +608,13 @@ func TestATimeThatOnlyTheKnownRecordHoldsIsJudgedByTheProjectsItNames(t *testing
 		t.Run(reader, func(t *testing.T) {
 			t.Parallel()
 			rig, token := newSnapshotRig(t, namesPRIV)
-			rig.deps.sessions.SetKnownSessions(rig.deps.known)
 			pubToken := oneRegistrations["PUB"].token(rig, target)
 			requireStatus(t, rig.subscribe(t, pubToken, target), http.StatusOK, "the registration of "+target+" under PUB")
 			requireStatus(t, rig.claimAs(t, pubToken, target, role), http.StatusOK, "the claim of "+role+" by "+target)
 			requireStatus(t, rig.call(t, http.MethodDelete, pubToken, "/v1/sessions/"+target, ""), http.StatusOK, "the clean stop of "+target)
 			var last session.SessionEntry
 			testwait.Eventually(t, "the registry to know the time of the stopped session from its known record alone", func() bool {
-				last = rig.deps.sessions.LastSeenEntry(t.Context(), target)
+				last = rig.deps.sessions.LastSeenEntry(t.Context(), rig.deps.known, target)
 				return last.UpdatedAt != 0 && last.MachineID == "" && slices.Equal(last.Projects, []string{"PUB"})
 			})
 			for _, path := range []string{"/v1/interests/", "/v1/interests/" + target, "/v1/roles/" + role} {
@@ -792,10 +797,7 @@ func TestAReapedEntrysHeartbeatReachesAKnownRecordOnlyWhereTheRecordsScopeCovers
 						if err := json.Unmarshal(got.Body.Bytes(), &refusal); err != nil {
 							t.Fatal(err)
 						}
-						lastSeen, want = refusal.LastSeen, 0
-						if scope.covered || namesPRIV {
-							want = heartbeat
-						}
+						lastSeen = refusal.LastSeen
 					}
 					if lastSeen != want {
 						t.Errorf("GET %s answered last_seen %d; want %d (the reaped entry's heartbeat %d, the public record's last_seen %d): %s",

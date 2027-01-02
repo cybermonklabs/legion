@@ -264,7 +264,7 @@ func (d *listenerDeps) callerForLookup(r *http.Request, role string, side roleSi
 func (d *listenerDeps) lookUpRole(ctx context.Context, r *http.Request, role string) (roles.Resolution, error) {
 	side := d.sides.of(role)
 	if side.listener() {
-		return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, roleHolderSessions{d.sessions, d.clk()}, role)
+		return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, roleHolderSessions{holderSessions{d.sessions, d.known}, d.clk()}, role)
 	}
 	caller, err := d.callerForLookup(r, role, side)
 	if err != nil {
@@ -308,12 +308,12 @@ func (d *listenerDeps) resolveAtService(ctx context.Context, caller *roleCaller,
 	if held.HolderState == session.Live {
 		held.State = roles.Live
 	}
-	registration, err := (roleHolderSessions{d.sessions, d.clk()}).Holder(ctx, held.Holder)
+	registration, err := (roleHolderSessions{holderSessions{d.sessions, d.known}, d.clk()}).Holder(ctx, held.Holder)
 	switch {
 	case err == nil:
 		held.Entry, held.LastSeen = registration, registration.UpdatedAt
 	case errors.Is(err, nats.ErrKeyNotFound):
-		registration = d.sessions.LastSeenEntry(ctx, held.Holder)
+		registration = d.sessions.LastSeenEntry(ctx, d.known, held.Holder)
 	default:
 		return roles.Resolution{}, &roles.ReadError{Step: roles.SessionRead, Holder: held.Holder, Err: err}
 	}

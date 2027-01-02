@@ -1337,7 +1337,7 @@ type interestRowLastSeen struct {
 	LastSeen  *int64 `json:"last_seen"`
 }
 
-func setupInterestLastSeenTest(t *testing.T, interests []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry) {
+func setupInterestLastSeenTest(t *testing.T, interests []string, options ...session.SessionRegistryOption) (*store.Registry, *session.SessionRegistry, *bus.Client) {
 	t.Helper()
 	client := setupPublishTestClient(t)
 	rowsWritten := time.Now().Add(-3 * time.Minute)
@@ -1365,7 +1365,7 @@ func setupInterestLastSeenTest(t *testing.T, interests []string, options ...sess
 		}
 		return fmt.Sprintf("%d rows", len(listed)), len(listed) == len(interests)
 	})
-	return registry, sessions
+	return registry, sessions, client
 }
 
 func heartbeat(t *testing.T, sessions *session.SessionRegistry, sessionID string) int64 {
@@ -1421,7 +1421,7 @@ func wantLastSeen(t *testing.T, route string, row interestRowLastSeen, want int6
 func TestAdminInterestsHandler_RowsCarryALiveSessionsHeartbeat(t *testing.T) {
 	t.Parallel()
 	const live, unknown = "ses_heartbeat_live", "ses_heartbeat_unknown"
-	registry, sessions := setupInterestLastSeenTest(t, []string{live, unknown})
+	registry, sessions, _ := setupInterestLastSeenTest(t, []string{live, unknown})
 	beat := heartbeat(t, sessions, live)
 
 	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil, nil))
@@ -1434,22 +1434,32 @@ func TestAdminInterestsHandler_RowsCarryALiveSessionsHeartbeat(t *testing.T) {
 	}
 }
 
+// The row of a session whose registration expired carries the last_seen of the session's
+// known-session record, the one place that keeps that time: without the store it carries none.
 func TestAdminInterestsHandler_RowsCarryAnExpiredSessionsLastHeartbeat(t *testing.T) {
 	t.Parallel()
 	const expired = "ses_heartbeat_expired"
 	registryClock := clocktest.Held()
-	registry, sessions := setupInterestLastSeenTest(t, []string{expired},
+	registry, sessions, client := setupInterestLastSeenTest(t, []string{expired},
 		session.WithSessionTTL(stagedAhead), session.WithLastSeenRetention(3*stagedAhead), session.WithSessionClock(registryClock.Now))
+	known := openKnownSessionsOn(t, client.Conn, registryClock.Now)
 	beat := heartbeat(t, sessions, expired)
+	plantKnownLastSeen(t, client, known, expired, beat)
 	registryClock.Advance(stagedAhead + time.Millisecond)
 	if entry, err := sessions.Get(expired); err == nil {
 		t.Fatalf("the session reads %+v a TTL past its heartbeat, want it expired from the cache", entry)
 	}
 	registryClock.Advance(stagedAhead + time.Millisecond)
 
-	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil, nil))
+	list, single := listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, known, nil))
 	wantLastSeen(t, "GET /v1/interests/", list[expired], beat)
 	wantLastSeen(t, "GET /v1/interests/"+expired, single[expired], beat)
+	list, single = listedInterestRows(t, adminInterestsHandler(clock.Real(), registry, sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil, nil))
+	for route, row := range map[string]interestRowLastSeen{"GET /v1/interests/": list[expired], "GET /v1/interests/" + expired: single[expired]} {
+		if row.SessionID != expired || row.LastSeen != nil {
+			t.Errorf("%s row for %s = %+v without the known-session store, want it listed with no last_seen", route, expired, row)
+		}
+	}
 }
 
 func setupSessionsTest(t *testing.T, interests map[string][]string, live []string) (*store.Registry, *session.SessionRegistry) {

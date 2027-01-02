@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -37,7 +38,9 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 			stamp := clocktest.New(written)
 			sessionClock := clocktest.New(heartbeat)
 			timers := clocktest.New(start)
-			harness := newListenerDeliveryHarnessAt(t, setupPublishTestClient(t), sessionClock.Now, []store.OpenOption{store.WithClock(stamp.Now), store.WithTimerClock(timers)}, session.WithSessionLiveWindow(time.Minute), session.WithSessionGoneHorizon(2*time.Minute), session.WithSessionMaxAge(3*24*time.Hour))
+			client := setupPublishTestClient(t)
+			harness := newListenerDeliveryHarnessAt(t, client, sessionClock.Now, []store.OpenOption{store.WithClock(stamp.Now), store.WithTimerClock(timers)}, session.WithSessionLiveWindow(time.Minute), session.WithSessionGoneHorizon(2*time.Minute), session.WithSessionMaxAge(3*24*time.Hour))
+			known := openKnownSessionsOn(t, client.Conn, sessionClock.Now)
 			const id, topic = "ses_wired_heartbeat", "notifications.team.heartbeat"
 			if _, err := harness.registry.Upsert(store.Interest{SessionID: id, MachineID: "test-machine", Dir: "/work/heartbeat"}, []string{topic}); err != nil {
 				t.Fatal(err)
@@ -48,12 +51,16 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 				}
 			}
 			if row == "clean stop" {
+				if _, held := known.Get(id); held {
+					t.Fatalf("UNKNOWN: the known-session store holds %s's record before its clean stop, so the stop's answer below could be an earlier one", id)
+				}
+				plantKnownLastSeen(t, client, known, id, heartbeat.UnixMilli())
 				rr := httptest.NewRecorder()
 				deleteSessionHandler(&listenerDeps{sessions: harness.sessions, clock: clocktest.New(start)}, logging.New("test")).ServeHTTP(rr, httptest.NewRequest(http.MethodDelete, "/v1/sessions/"+id, nil))
 				if rr.Code != http.StatusOK {
 					t.Fatalf("clean stop: %d %s", rr.Code, rr.Body.String())
 				}
-				if got := harness.sessions.LastSeen(t.Context(), id); got != heartbeat.UnixMilli() {
+				if got := harness.sessions.LastSeen(t.Context(), known, id); got != heartbeat.UnixMilli() {
 					t.Fatalf("LastSeen after clean stop = %d; want %d", got, heartbeat.UnixMilli())
 				}
 			}
@@ -62,18 +69,18 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 			sessionClock.Set(passTime)
 			if row == "gone entry still held" {
 				entry, err := harness.sessions.Get(id)
-				if err != nil || entry.UpdatedAt != heartbeat.UnixMilli() || harness.sessions.LastSeen(t.Context(), id) != 0 {
-					t.Fatalf("fixture must hold the gone entry but no departed heartbeat: %+v, %v, LastSeen %d", entry, err, harness.sessions.LastSeen(t.Context(), id))
+				if _, held := known.Get(id); err != nil || entry.UpdatedAt != heartbeat.UnixMilli() || held {
+					t.Fatalf("fixture must hold the gone entry but no known-session record: %+v, %v, record held %t", entry, err, held)
 				}
 			}
 			ctx, cancel := context.WithCancel(testwait.Context(t))
-			done := harness.registry.StartReaper(ctx, func(id string) (bool, error) { return sessionMayBeLive(clocktest.New(start), harness.sessions, id) }, sessionLastHeartbeat(ctx, harness.sessions), time.Minute, store.InterestReapGrace)
+			done := harness.registry.StartReaper(ctx, func(id string) (bool, error) { return sessionMayBeLive(clocktest.New(start), harness.sessions, id) }, sessionLastHeartbeat(ctx, harness.sessions, known), time.Minute, store.InterestReapGrace)
 			t.Cleanup(func() { cancel(); testwait.Receive(t, "the listener's interest reaper to end", done) })
 			timers.AwaitArmedAt(t, "the listener's first interest reaper tick", start.Add(time.Minute))
 			timers.Advance(time.Minute)
 			timers.AwaitArmedAt(t, "the listener's interest reaper pass to finish", start.Add(2*time.Minute))
 			rr := httptest.NewRecorder()
-			adminInterestsHandler(clocktest.New(start), harness.registry, harness.sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, nil, nil).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/interests/"+id, nil))
+			adminInterestsHandler(clocktest.New(start), harness.registry, harness.sessions, nil, nil, logging.New("test"), productionCheckCounters{}, nil, known, nil).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/interests/"+id, nil))
 			if rr.Code != http.StatusOK {
 				t.Fatalf("GET stopped interest: %d %s; want 200", rr.Code, rr.Body.String())
 			}
@@ -90,6 +97,27 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 			}
 		})
 	}
+}
+
+// plantKnownLastSeen writes sessionID's known-session record with last_seen at, as a session's
+// registration and clean stop leave it, and waits for known's copy to hold it.
+func plantKnownLastSeen(t *testing.T, client *bus.Client, known *session.KnownSessions, sessionID string, at int64) {
+	t.Helper()
+	kv, err := client.JS().KeyValue(bus.KnownSessionBucket)
+	if err != nil {
+		t.Fatalf("open the known-session bucket: %v", err)
+	}
+	value, err := json.Marshal(session.KnownSession{SessionID: sessionID, LastSeen: at})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Put(sessionID, value); err != nil {
+		t.Fatalf("write %s's known-session record: %v", sessionID, err)
+	}
+	testwait.Eventually(t, "the known-session copy to hold "+sessionID+"'s record", func() bool {
+		record, held := known.Get(sessionID)
+		return held && record.LastSeen == at
+	})
 }
 
 func TestTheListenersKnownTouchesAreTheSessionsOfItsMachineThatHaveNotGone(t *testing.T) {

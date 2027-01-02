@@ -1997,7 +1997,6 @@ func TestALastSeenTimeFromTheKnownRecordIsHiddenFromACallerWhoMayNotSeeTheSessio
 		t.Run(reader, func(t *testing.T) {
 			t.Parallel()
 			rig, token := newSnapshotRig(t, namesPRIV)
-			rig.deps.sessions.SetKnownSessions(rig.deps.known)
 			path := "/v1/registry/" + target + "?include=unresponsive"
 			probing, release := holdSnapshotProbe(t, rig)
 			putSnapshotRecord(t, rig, publicSnapshot(target, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli()))
@@ -2016,7 +2015,7 @@ func TestALastSeenTimeFromTheKnownRecordIsHiddenFromACallerWhoMayNotSeeTheSessio
 				record, found = rig.deps.known.Get(target)
 				return found && slices.Equal(record.ScopeProjects(), []string{"PRIV"}) && record.LastSeen != 0
 			})
-			if at := rig.deps.sessions.LastSeen(t.Context(), target); at != record.LastSeen {
+			if at := rig.deps.sessions.LastSeen(t.Context(), rig.deps.known, target); at != record.LastSeen {
 				t.Fatalf("UNKNOWN: the registry answers last seen %d for the stopped %s, not its known record's %d, so the route reads no record", at, target, record.LastSeen)
 			}
 			release()

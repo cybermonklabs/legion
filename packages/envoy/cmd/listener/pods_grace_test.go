@@ -51,7 +51,6 @@ func openStateTestPod(t *testing.T, instance string, startedAgo time.Duration, s
 		t.Fatalf("open pod %s's session registry: %v", instance, err)
 	}
 	t.Cleanup(sessions.StopWatch)
-	sessions.SetKnownSessions(known)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := sessions.WaitForCacheReady(ctx); err != nil {

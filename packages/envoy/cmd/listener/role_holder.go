@@ -17,8 +17,19 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-type roleHolderSessions struct {
+// holderSessions is the session registry a role's resolution reads its holder from, with the
+// known-session store (envoy_known_sessions) it reads a lapsed holder's last-seen time from.
+type holderSessions struct {
 	*session.SessionRegistry
+	known *session.KnownSessions
+}
+
+func (s holderSessions) LastSeenEntry(ctx context.Context, sessionID string) session.SessionEntry {
+	return s.SessionRegistry.LastSeenEntry(ctx, s.known, sessionID)
+}
+
+type roleHolderSessions struct {
+	holderSessions
 	clock clock.Timeouts
 }
 
@@ -27,7 +38,7 @@ func (s roleHolderSessions) Holder(ctx context.Context, sessionID string) (sessi
 }
 
 type cachedThenLeaderHolderSessions struct {
-	*session.SessionRegistry
+	holderSessions
 	clock clock.Timeouts
 }
 
@@ -45,7 +56,7 @@ func holderRecord(ctx context.Context, clk clock.Timeouts, sessions *session.Ses
 }
 
 type leaderHolderSessions struct {
-	*session.SessionRegistry
+	holderSessions
 	clock clock.Timeouts
 }
 
@@ -54,7 +65,7 @@ func (s leaderHolderSessions) Holder(ctx context.Context, sessionID string) (ses
 }
 
 func resolveRoleHolderFromLeaders(ctx context.Context, d *listenerDeps, role string) (roles.Resolution, error) {
-	return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, leaderHolderSessions{d.sessions, d.clk()}, role)
+	return roles.ResolveHolder(ctx, leaderRoleClaims{d.registry}, leaderHolderSessions{holderSessions{d.sessions, d.known}, d.clk()}, role)
 }
 
 func writeRoleHolderError(w http.ResponseWriter, role string, result roles.Resolution, held []string) {

@@ -819,7 +819,7 @@ func (c roleLaneClaims) RoleClaim(ctx context.Context, role string) (store.RoleC
 
 func resolveCoreRoleHolder(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role, origin string, sequence uint64) (string, uint64, session.SessionEntry, bool) {
 	cfg.noteLaneMessageElsewhere(role, item)
-	resolved, err := roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry, cfg.clk()}, roleHolderSessions{cfg.sessions, cfg.clk()}, role)
+	resolved, err := roles.ResolveHolder(context.Background(), roleLaneClaims{cfg.registry, cfg.clk()}, roleHolderSessions{holderSessions{cfg.sessions, cfg.known}, cfg.clk()}, role)
 	sessionID := resolved.Holder
 	var failure *roles.ReadError
 	if err != nil && !errors.As(err, &failure) {

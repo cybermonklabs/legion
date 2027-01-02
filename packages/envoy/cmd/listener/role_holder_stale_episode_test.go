@@ -107,7 +107,7 @@ func TestARoleHolderLiveOnlyAtTheStaleEpisodesStartIsReadFromTheBucket(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var reads atomic.Int64
-			lookup := stubbedHolderRead{SessionRegistry: sessions, read: func(ctx context.Context, sessionID string) (session.SessionEntry, error) {
+			lookup := stubbedHolderRead{holderSessions: holderSessions{SessionRegistry: sessions}, read: func(ctx context.Context, sessionID string) (session.SessionEntry, error) {
 				reads.Add(1)
 				return tc.read(ctx, sessionID)
 			}}
@@ -130,7 +130,7 @@ func TestARoleHolderLiveOnlyAtTheStaleEpisodesStartIsReadFromTheBucket(t *testin
 }
 
 type stubbedHolderRead struct {
-	*session.SessionRegistry
+	holderSessions
 	read func(context.Context, string) (session.SessionEntry, error)
 }
 

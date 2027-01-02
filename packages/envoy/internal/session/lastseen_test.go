@@ -26,7 +26,6 @@ func lastSeenPod(t *testing.T, name string, client interface{ Conn() *natsgo.Con
 	}
 	t.Cleanup(reg.StopWatch)
 	known := openKnownOn(t, client.Conn(), time.Now)
-	reg.SetKnownSessions(known)
 	if err := reg.WaitForCacheReady(testnats.Context(t)); err != nil {
 		t.Fatalf("warm pod %s's session cache: %v", name, err)
 	}
@@ -80,7 +79,7 @@ func TestEveryPodAnswersALapsedSessionFromItsKnownRecordAlike(t *testing.T) {
 		ttl       = 3 * time.Second
 	)
 	client := setupNATS(t)
-	a, _ := lastSeenPod(t, "a", natsConn{client.Conn}, ttl)
+	a, knownA := lastSeenPod(t, "a", natsConn{client.Conn}, ttl)
 	if err := a.Put(sessionID, SessionEntry{Port: 4242, MachineID: "box-a"}); err != nil {
 		t.Fatalf("register %s through pod a: %v", sessionID, err)
 	}
@@ -95,8 +94,11 @@ func TestEveryPodAnswersALapsedSessionFromItsKnownRecordAlike(t *testing.T) {
 	})
 	b, knownB := lastSeenPod(t, "b", natsConn{testnats.Connect(t, testnats.URL(t))}, ttl)
 	awaitKnownLastSeen(t, knownB, sessionID, registered.UpdatedAt)
-	for pod, reg := range map[string]*SessionRegistry{"a": a, "b": b} {
-		got := reg.LastSeenEntry(t.Context(), sessionID)
+	for pod, read := range map[string]struct {
+		reg   *SessionRegistry
+		known *KnownSessions
+	}{"a": {a, knownA}, "b": {b, knownB}} {
+		got := read.reg.LastSeenEntry(t.Context(), read.known, sessionID)
 		if got.UpdatedAt != registered.UpdatedAt || !got.ScopeRecorded() || !slices.Equal(got.Projects, []string{"PRIV"}) || got.MachineID != "" {
 			t.Errorf("pod %s answers the lapsed %s as %+v, want last seen %d under the record's scope [PRIV]", pod, sessionID, got, registered.UpdatedAt)
 		}
@@ -118,7 +120,6 @@ func TestALapsedSessionsAnswerEndsAtTheLastSeenWindow(t *testing.T) {
 	}
 	reg := newTestRegistry(ttl)
 	reg.lastSeenRetention = LastSeenMemory
-	reg.SetKnownSessions(known)
 	window := reg.LastSeenWindow()
 	for _, row := range []struct {
 		name     string
@@ -129,8 +130,8 @@ func TestALapsedSessionsAnswerEndsAtTheLastSeenWindow(t *testing.T) {
 		{"at the window's end", at.Add(window), false},
 	} {
 		reg.now = func() time.Time { return row.now }
-		scoped := reg.LastSeenEntry(context.Background(), "ses_window_scoped")
-		unscoped := reg.LastSeenEntry(context.Background(), "ses_window_unscoped")
+		scoped := reg.LastSeenEntry(context.Background(), known, "ses_window_scoped")
+		unscoped := reg.LastSeenEntry(context.Background(), known, "ses_window_unscoped")
 		if got := scoped.UpdatedAt != 0; got != row.answered || got && (!scoped.ScopeRecorded() || !slices.Equal(scoped.Projects, []string{"PUB"})) {
 			t.Errorf("%s the scoped record answers %+v, want an answer %t under [PUB]", row.name, scoped, row.answered)
 		}
@@ -141,8 +142,8 @@ func TestALapsedSessionsAnswerEndsAtTheLastSeenWindow(t *testing.T) {
 }
 
 // What the known-session store cannot serve is no time, never another session's time and never an
-// error: no store (an edge listener or a listener whose store was not built), a record under the
-// session's key that names another session, and a record that does not decode.
+// error: no store (a listener whose store was not built), a record under the session's key that
+// names another session, and a record that does not decode.
 func TestALastSeenTheKnownStoreCannotServeIsNoTime(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -165,19 +166,14 @@ func TestALastSeenTheKnownStoreCannotServeIsNoTime(t *testing.T) {
 
 	reg := newTestRegistry(time.Hour)
 	reg.lastSeenRetention = LastSeenMemory
-	if got := reg.LastSeenEntry(context.Background(), control.SessionID); got.UpdatedAt != 0 {
-		t.Errorf("a registry given no known-session store answers %+v, want no time", got)
+	if got := reg.LastSeenEntry(context.Background(), nil, control.SessionID); got.UpdatedAt != 0 {
+		t.Errorf("a registry read with no known-session store answers %+v, want no time", got)
 	}
-	reg.SetKnownSessions(nil)
-	if got := reg.LastSeenEntry(context.Background(), control.SessionID); got.UpdatedAt != 0 {
-		t.Errorf("a registry given a nil known-session store answers %+v, want no time", got)
-	}
-	reg.SetKnownSessions(known)
-	if got := reg.LastSeenEntry(context.Background(), control.SessionID); got.UpdatedAt != at {
+	if got := reg.LastSeenEntry(context.Background(), known, control.SessionID); got.UpdatedAt != at {
 		t.Fatalf("UNKNOWN: the readable control record answers %+v, want last seen %d, so no answer below can be told from a blind read", got, at)
 	}
 	for _, sessionID := range []string{"ses_forged_key", "ses_damaged"} {
-		if got := reg.LastSeenEntry(context.Background(), sessionID); got.UpdatedAt != 0 {
+		if got := reg.LastSeenEntry(context.Background(), known, sessionID); got.UpdatedAt != 0 {
 			t.Errorf("%s answers %+v, want no time", sessionID, got)
 		}
 	}

@@ -401,8 +401,6 @@ type SessionRegistry struct {
 	lastSeen       map[string]lastSeenSession
 	followingSince time.Time
 
-	known *KnownSessions
-
 	expiries       expiryHeap
 	expiryIndex    map[expiryKey]*expiryItem
 	expiryTimer    envoyclock.Timer

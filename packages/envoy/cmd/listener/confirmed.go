@@ -234,7 +234,7 @@ func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
 	if s.keepTellsNobody() {
 		return resolveRoleHolderFromLeaders(ctx, s.d, s.role)
 	}
-	return roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{s.d.sessions, s.d.clk()}, s.role)
+	return roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{holderSessions{s.d.sessions, s.d.known}, s.d.clk()}, s.role)
 }
 
 func (s *roleSend) noHolder(result roles.Resolution) {

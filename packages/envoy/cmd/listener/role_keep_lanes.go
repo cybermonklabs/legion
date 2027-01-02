@@ -414,7 +414,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	resolve := func() (roles.Resolution, error) {
 		holderCtx, cancelHolder := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHolderBound())
 		defer cancelHolder()
-		return roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
+		return roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{holderSessions{cfg.sessions, cfg.known}, cfg.clk()}, role)
 	}
 	var resolved roles.Resolution
 	var holderErr error

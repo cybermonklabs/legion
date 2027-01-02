@@ -159,10 +159,10 @@ func sessionMayBeLive(clk clock.Timeouts, sessions *session.SessionRegistry, ses
 	return true, err
 }
 
-func sessionLastHeartbeat(ctx context.Context, sessions *session.SessionRegistry) func(string) int64 {
+func sessionLastHeartbeat(ctx context.Context, sessions *session.SessionRegistry, known *session.KnownSessions) func(string) int64 {
 	return func(id string) int64 {
 		entry, _ := sessions.Get(id)
-		return lastSeenOf(ctx, sessions, nil, id, entry)
+		return lastSeenOf(ctx, sessions, known, nil, id, entry)
 	}
 }
 
@@ -1256,7 +1256,6 @@ func main() {
 		logger.Error("the known-session store was not built; no session's 30-day record is written or read for the life of this listener",
 			slog.String("bucket", bus.KnownSessionBucket), slog.String("error", knownErr.Error()))
 	}
-	sessions.SetKnownSessions(known)
 	if known.BucketMissing() {
 		missing.foundMissingAtStart()
 	}
