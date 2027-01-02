@@ -191,7 +191,8 @@ func TestARefusedSourceWritesNeitherPart(t *testing.T) {
 		{"neither part", "acme/app", sourceBody("", ""), http.StatusBadRequest, apicode.SourceInput},
 		{"a branch of spaces", "acme/app", sourceBody("main", "  "), http.StatusBadRequest, apicode.SourceInput},
 		{"a repository that is no name", "acme/bad%20repo", sourceBody("main", ""), http.StatusBadRequest, apicode.SourceInput},
-		{"a body that leaves a part out", "acme/app", map[string]any{"spec": map[string]any{"branch": "release"}}, http.StatusBadRequest, apicode.InvalidInput},
+		{"a body without an architecture", "acme/app", map[string]any{"spec": map[string]any{"branch": "release"}}, http.StatusBadRequest, apicode.InvalidInput},
+		{"a body without a spec", "acme/app", map[string]any{"architecture": map[string]any{"branch": "release"}}, http.StatusBadRequest, apicode.InvalidInput},
 	} {
 		t.Run(refused.name, func(t *testing.T) {
 			apitest.RequireRefused(t, rig.put(t, refused.repo, refused.body), refused.status, refused.code.Name())
