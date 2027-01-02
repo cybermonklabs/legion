@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `dispatch config` and the lists of architecture and spec sources read both kinds at
+  `GET /api/v2/projects/{key}?include=sources`. `dispatch config set` of a source now prints the whole
+  source of that repository, `repo` with `architecture` and `spec`, and a write of one of the two
+  leaves the other as it is. `dispatch architecture-source` lists the repositories by name. The
+  command needs a Dispatch server that serves `/api/v2/projects/{key}/sources/{owner}/{repo}`.
+time: 2027-01-02T06:01:00Z
+custom:
+  Issue: INFRA-10470

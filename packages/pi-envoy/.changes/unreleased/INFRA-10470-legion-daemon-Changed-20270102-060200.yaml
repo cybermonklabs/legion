@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `dispatch config` reads and writes `legion-daemon` as a member of the project, at
+  `/api/v2/projects/{key}`, and prints what it printed. `dispatch config unset legion-daemon` in a
+  project that names no daemon now succeeds, where it was a refusal. The command needs a Dispatch
+  server whose projects have the member `daemon`.
+time: 2027-01-02T06:02:00Z
+custom:
+  Issue: INFRA-10470

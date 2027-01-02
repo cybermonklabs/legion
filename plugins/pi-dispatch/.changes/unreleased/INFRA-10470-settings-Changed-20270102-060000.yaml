@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `dispatch config` reads and writes `new-issue` at `/api/v2/settings`, and what it prints for it
+  stays the same. A value that Dispatch refuses, for example an empty label with the session
+  `no session`, is now `INVALID_INPUT` in place of `INVALID_BODY`. Each `PATCH` that
+  `dispatch config` and `dispatch api` send to `/api/v2` carries an idempotency key, so a repeat after
+  a lost answer writes once. The command needs a Dispatch server that serves `/api/v2/settings`.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10470
