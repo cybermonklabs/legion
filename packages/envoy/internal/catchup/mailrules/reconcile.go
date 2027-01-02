@@ -119,6 +119,8 @@ type WholeWanted struct {
 // a new log and has kept its list.
 // RowExpired says that Row is below the log's first number, and Copied that the records hold a copy, be it one without a list.
 // RestoreNoted says that the session's record names the records' present identity. The write that put it there brought the gap for the restore, if one was owed.
+// RecordsLostAt is when a restore of the records says that their loss began, and 0 where it says nothing of the records that the session was last compared in. It is the start of
+// the gap for a session that has no record.
 // NotedListLost and NotedListAgain are the record's numbers under LogID: the highest one of fan-out's row whose loss a gap has told, be it by both stores or by age, and the
 // highest one at which a list was found standing again. Each speaks for its own finding alone.
 type ReconcileFacts struct {
@@ -147,6 +149,7 @@ type ReconcileFacts struct {
 	Now               int64
 	RecordsCurrent    bool
 	RestoreNoted      bool
+	RecordsLostAt     int64
 	BackupReached     bool
 	BothStoresChanged bool
 	RowKnown          bool
@@ -290,7 +293,7 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 			gap = gap.join(unknownListGap(f.Now))
 		}
 	} else if restored {
-		gap = gap.join(unknownListGap(f.Now))
+		gap = gap.join(restoredListGap(f))
 	}
 	if f.Finished != nil && f.Finished.LogID == f.LogID {
 		out.Above = LogPosition{f.LogID, f.Finished.Number}
@@ -387,7 +390,7 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 	if selected == nil {
 		out.Status = "no_list"
 		outlived := f.Copied && (f.RowExpired || !rowCurrent && f.RecordLogID == f.LogID)
-		if f.Row.LogSeq != 0 && !outlived || restored {
+		if f.Row.LogSeq != 0 && !outlived {
 			gap = gap.join(unknownListGap(f.Now))
 		}
 		return out, gap
@@ -434,6 +437,13 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 	out.Status, out.Alarm = "repair", olderAbove || (stands && passed)
 	gap = gap.join(unknownListGap(f.Now))
 	return out, gap
+}
+
+func restoredListGap(f ReconcileFacts) owedListGap {
+	if f.RecordsLostAt != 0 {
+		return owedListGap{true, f.RecordsLostAt, false}
+	}
+	return unknownListGap(f.Now)
 }
 
 func finishedAgain(f ReconcileFacts, rowPresent bool, row, newest *ListEntry) *ListEntry {
