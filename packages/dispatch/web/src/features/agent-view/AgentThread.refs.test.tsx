@@ -11,6 +11,7 @@ import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/re
 import type { UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import { listedRows } from "../../__tests__/document-rows";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
@@ -90,7 +91,7 @@ interface Pane {
   readonly sent: string[];
   readonly search: Mock<typeof api.search>;
   readonly getReferences: Mock<typeof api.getReferences>;
-  readonly listAgentArtifacts: Mock<typeof api.listAgentArtifacts>;
+  readonly listArtifacts: Mock<typeof api.listArtifacts>;
   readonly restore: () => void;
 }
 
@@ -156,7 +157,7 @@ function renderThread(
     )
   );
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(messageBlocks);
-  const listAgentArtifacts = spyOn(api, "listAgentArtifacts").mockResolvedValue([shot]);
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(listedRows(shot));
   const sent: string[] = [];
   render(
     <MemoryRouter>
@@ -165,9 +166,9 @@ function renderThread(
   );
   pane = {
     getReferences,
-    listAgentArtifacts,
+    listArtifacts,
     restore: () => {
-      listAgentArtifacts.mockRestore();
+      listArtifacts.mockRestore();
       getReferences.mockRestore();
       search.mockRestore();
       listUsers.mockRestore();
@@ -403,7 +404,12 @@ test("an agent's row opens its conversation's documents, and a pick is the docum
   await waitFor(() => expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]));
   await user.click(screen.getByRole("button", { name: "Documents" }));
 
-  await waitFor(() => expect(pane?.listAgentArtifacts).toHaveBeenCalledWith("planner-session"));
+  await waitFor(() =>
+    expect(pane?.listArtifacts).toHaveBeenCalledWith(
+      { session: "planner-session" },
+      { limit: 200, offset: 0 }
+    )
+  );
   await waitFor(() =>
     expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner", "Documents: shot.png"])
   );
@@ -447,13 +453,18 @@ test("ArrowLeft closes the parts ArrowRight opened, and leaves the caret where i
 test("an agent whose conversation holds no file says so when its documents are opened", async () => {
   const user = userOnFakeClock();
   const input = renderThread();
-  pane?.listAgentArtifacts.mockResolvedValue([]);
+  pane?.listArtifacts.mockResolvedValue(listedRows());
 
   await type(user, input, "@plan");
   await waitFor(() => expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]));
   await user.click(screen.getByRole("button", { name: "Documents" }));
 
-  await waitFor(() => expect(pane?.listAgentArtifacts).toHaveBeenCalledWith("planner-session"));
+  await waitFor(() =>
+    expect(pane?.listArtifacts).toHaveBeenCalledWith(
+      { session: "planner-session" },
+      { limit: 200, offset: 0 }
+    )
+  );
   expect(await screen.findByText("No documents.")).toBeInTheDocument();
   expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]);
 });

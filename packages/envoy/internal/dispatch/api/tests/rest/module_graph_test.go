@@ -19,6 +19,6 @@ func shotReferenceReads(c shotCorpus) string {
 		"/api/v1/issues/"+c.issue+"/summary",
 		"/api/v1/references?to=dispatch://"+c.issue,
 		"/api/v1/references/questions?id="+c.spec+"&kind=artifact",
-		"/api/v1/projects/"+c.project+"/artifacts/"+c.runbookSlug+"/summary",
+		"/api/v2/projects/"+c.project+"/artifacts?include_deleted=true&issue=none&slug="+c.runbookSlug,
 	)
 }

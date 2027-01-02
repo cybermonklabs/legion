@@ -17,6 +17,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
+import { listedRows } from "../../__tests__/document-rows";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { plannerAgent, RELAY_OWNER, searchResponse } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -179,7 +180,7 @@ interface Pane {
   getArchitecture: Mock<typeof api.getArchitecture>;
   getIssueCollaborators: Mock<typeof api.getIssueCollaborators>;
   getReferences: Mock<typeof api.getReferences>;
-  listAgentArtifacts: Mock<typeof api.listAgentArtifacts>;
+  listArtifacts: Mock<typeof api.listArtifacts>;
   listAgents: Mock<typeof api.listAgents>;
   listUsers: Mock<typeof api.listUsers>;
   restore: () => void;
@@ -261,7 +262,7 @@ function renderHost({
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "bob@example.com" }]);
   const getArchitecture = spyOn(api, "getArchitecture").mockResolvedValue(architecture);
   const getReferences = spyOn(api, "getReferences").mockResolvedValue(blocks);
-  const listAgentArtifacts = spyOn(api, "listAgentArtifacts").mockResolvedValue([shot]);
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(listedRows(shot));
   const search = spyOn(api, "search").mockImplementation(searchAnswer);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const host = (
@@ -279,12 +280,12 @@ function renderHost({
     getArchitecture,
     getIssueCollaborators,
     getReferences,
-    listAgentArtifacts,
+    listArtifacts,
     listAgents,
     listUsers,
     restore: () => {
       search.mockRestore();
-      listAgentArtifacts.mockRestore();
+      listArtifacts.mockRestore();
       getReferences.mockRestore();
       getArchitecture.mockRestore();
       listUsers.mockRestore();
@@ -1273,11 +1274,16 @@ test("an agent's row lists its conversation's documents, and a document pick is 
   expect(within(documents).getByTitle("Documents")).toContainElement(
     documents.querySelector("svg")
   );
-  expect(page.listAgentArtifacts).not.toHaveBeenCalled();
+  expect(page.listArtifacts).not.toHaveBeenCalled();
 
   await user.click(documents);
 
-  await waitFor(() => expect(page.listAgentArtifacts).toHaveBeenCalledWith("planner-session"));
+  await waitFor(() =>
+    expect(page.listArtifacts).toHaveBeenCalledWith(
+      { session: "planner-session" },
+      { limit: 200, offset: 0 }
+    )
+  );
   await waitFor(() =>
     expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner", "Documents: shot.png"])
   );
@@ -1301,7 +1307,12 @@ test("ArrowRight on an agent's row lists its documents, and Enter takes one", as
 
   await user.keyboard("{ArrowRight}");
 
-  await waitFor(() => expect(page.listAgentArtifacts).toHaveBeenCalledWith("planner-session"));
+  await waitFor(() =>
+    expect(page.listArtifacts).toHaveBeenCalledWith(
+      { session: "planner-session" },
+      { limit: 200, offset: 0 }
+    )
+  );
   await waitFor(() =>
     expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner", "Documents: shot.png"])
   );
@@ -1314,7 +1325,7 @@ test("ArrowRight on an agent's row lists its documents, and Enter takes one", as
 test("an agent whose conversation holds no file says so when its documents are opened", async () => {
   const user = userOnFakeClock();
   const page = renderHost();
-  page.listAgentArtifacts.mockResolvedValue([]);
+  page.listArtifacts.mockResolvedValue(listedRows());
 
   const comment = await field();
   await user.click(comment);
@@ -1323,7 +1334,12 @@ test("an agent whose conversation holds no file says so when its documents are o
 
   await user.keyboard("{ArrowRight}");
 
-  await waitFor(() => expect(page.listAgentArtifacts).toHaveBeenCalledWith("planner-session"));
+  await waitFor(() =>
+    expect(page.listArtifacts).toHaveBeenCalledWith(
+      { session: "planner-session" },
+      { limit: 200, offset: 0 }
+    )
+  );
   await waitFor(() =>
     expect(screen.getByTestId("ref-picker-no-parts").textContent).toBe(
       REF_PICKER_PARTS_WORDS.documents.none

@@ -37,7 +37,7 @@ import {
   stateOf,
 } from "../issue-state";
 import { type AskThread, type Issue, issuesOf, type World } from "../world";
-import { issueTabReads } from "./issue-tabs";
+import { issueTabReads, listedRow } from "./issue-tabs";
 import { issueThreadReads } from "./issue-threads";
 import { issueAskRow, repliesOf } from "./threads";
 
@@ -269,31 +269,18 @@ const issueCheckIn: Endpoint = getEndpoint(
   ["include", "exclude"]
 );
 
-const issueArtifacts: Endpoint = {
-  answer: (world, ask) => {
-    const includeDeleted = ask.query.getAll("include_deleted");
-    const [include] = includeDeleted;
-    if (
-      includeDeleted.length > 1 ||
-      (include !== undefined && include !== "true" && include !== "false")
-    ) {
-      return refusal("INVALID_QUERY", "include_deleted must be true or false", 400);
+const issueArtifacts: Endpoint = getEndpoint(
+  "/api/v2/issues/{key}/artifacts",
+  (world, ask) => {
+    if (singleQuery(ask, "limit") !== "200" || singleQuery(ask, "offset") !== "0") {
+      throw new UnmodelledQuery("expected limit=200&offset=0");
     }
-    const versions = ask.query.getAll("versions");
-    if (versions.length > 1 || (versions.length === 1 && versions[0] !== "latest")) {
-      return refusal("INVALID_QUERY", "versions must be given once, as latest", 400);
-    }
-    const issue = heldIssue(world, named(issueArtifacts, ask).key);
-    const artifacts: Result<"/api/v1/issues/{key}/artifacts", "get"> = listedSpec(
-      specOf(world, issue),
-      versions.length === 1
-    );
-    return answers(artifacts);
+    const spec = specOf(world, heldIssue(world, named(issueArtifacts, ask).key));
+    const items = spec === undefined ? [] : [listedRow(spec)];
+    return { items, limit: 200, offset: 0, total: items.length };
   },
-  method: "GET",
-  path: "/api/v1/issues/{key}/artifacts",
-  queries: ["include_deleted", "versions"],
-};
+  ["limit", "offset"]
+);
 
 const issueReferenceCounts: Endpoint = {
   answer: (world, ask) => {

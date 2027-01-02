@@ -1,15 +1,13 @@
 import type {
-  Artifact,
   ArtifactText,
   ArtifactVersionContent,
-  ArtifactWithTrees,
   CommentRead,
-  DocumentReferenceSummary,
   GraphReferences,
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
   ReferenceQuestions,
 } from "@legion/contracts";
+import type { ArtifactV2, PageOfArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type FetchStatus,
   type QueryClient,
@@ -25,7 +23,8 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useContext } from "react";
-import { ApiError, api, isNoRoute, isNotOfferedYet } from "../../api/client";
+import { allArtifacts } from "../../api/artifact-list";
+import { ApiError, api, documentAt, isNoRoute, isNotOfferedYet } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
 import { routeUrl } from "../../api/paths";
 import { owesRefresh } from "../../api/query-refresh";
@@ -82,6 +81,8 @@ export const REFERENCE_READ = {
 
 interface SingleReadMarks {
   readonly enables?: true;
+  /** Takes the row that the reader keeps out of the list that the route answers. */
+  readonly row?: (list: unknown) => unknown;
   readonly unannounced?: true;
 }
 
@@ -89,11 +90,12 @@ export function singleRead(
   pattern: string,
   params: Readonly<Record<string, string | undefined>>,
   query?: Readonly<Record<string, string | undefined>>,
-  { enables, unannounced }: SingleReadMarks = {}
+  { enables, row, unannounced }: SingleReadMarks = {}
 ): {
   meta?: {
     readonly referenceRead: string;
     readonly referenceReadEnables?: true;
+    readonly referenceReadRow?: (list: unknown) => unknown;
     readonly referenceReadUnannounced?: true;
   };
 } {
@@ -103,6 +105,7 @@ export function singleRead(
     meta: {
       referenceRead: routeUrl(pattern, params, query),
       ...(enables === undefined ? {} : { referenceReadEnables: enables }),
+      ...(row === undefined ? {} : { referenceReadRow: row }),
       ...(unannounced === undefined ? {} : { referenceReadUnannounced: unannounced }),
     },
   };
@@ -115,6 +118,7 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
   const read = options.meta?.referenceRead;
   if (together === undefined || typeof read !== "string") return options;
   const enables = options.meta?.referenceReadEnables === true;
+  const row = options.meta?.referenceReadRow as SingleReadMarks["row"];
   const freshness =
     options.meta?.referenceReadUnannounced === true
       ? {}
@@ -149,7 +153,8 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
           );
         if (sibling !== undefined) return sibling.state.data;
       }
-      return together.read(read, enables, refresh);
+      const body = together.read(read, enables, refresh);
+      return row === undefined ? body : body.then(row);
     },
   } as TOptions;
 }
@@ -208,11 +213,23 @@ export const issueSummaryQuery = (key: string | undefined) =>
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
 
+const rowAt =
+  (slug: string | undefined, owner: string | undefined) =>
+  (list: unknown): ArtifactV2 =>
+    documentAt((list as PageOfArtifactV2).items ?? [], slug ?? "", owner ?? "");
+
 export const documentSummaryQuery = (project: string | undefined, slug: string | undefined) =>
   queryOptions({
     queryKey: ["doc-summary", project, slug],
-    queryFn: () => api.getProjectDocumentSummary(project ?? "", slug ?? ""),
-    ...singleRead("/api/v1/projects/{key}/artifacts/{slug}/summary", { key: project, slug }),
+    queryFn: () => api.getProjectArtifact(project ?? "", slug ?? ""),
+    ...singleRead(
+      "/api/v2/projects/{key}/artifacts",
+      { key: project },
+      // Without its deleted documents the list answers no row for one, and the card would say that
+      // it was never there.
+      { include_deleted: "true", issue: "none", slug },
+      { row: rowAt(slug, project) }
+    ),
     staleTime: Number.POSITIVE_INFINITY,
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
@@ -222,17 +239,17 @@ export const agentArtifactQuery = (session: string | undefined, slug: string | u
     queryKey: ["agent-artifacts", session, slug],
     queryFn: () => api.getAgentArtifact(session ?? "", slug ?? ""),
     ...singleRead(
-      "/api/v1/agents/{session_id}/artifacts/{slug}",
-      { session_id: session, slug },
-      undefined,
-      { unannounced: true }
+      "/api/v2/agents/{session_id}/artifacts",
+      { session_id: session },
+      { slug },
+      { row: rowAt(slug, session), unannounced: true }
     ),
   });
 
 export const agentArtifactsQuery = (session: string | undefined) =>
   queryOptions({
     queryKey: ["agent-artifacts", session],
-    queryFn: () => api.listAgentArtifacts(session ?? ""),
+    queryFn: async () => (await allArtifacts({ session: session ?? "" })).reverse(),
   });
 
 export const artifactTextQuery = (id: string | undefined, version: number | undefined) =>
@@ -356,15 +373,6 @@ export type ReferenceArtifact = Pick<
   "id" | "kind" | "latest_version" | "name"
 >;
 
-export function agentReferenceArtifact(artifact: Artifact): ReferenceArtifact {
-  return {
-    id: artifact.id,
-    kind: artifact.kind,
-    latest_version: (artifact.versions ?? []).at(-1)?.number ?? null,
-    name: artifact.name,
-  };
-}
-
 type FourSlotQueryKey = (string | undefined)[];
 
 type FourSlotQueryTypes = {
@@ -379,13 +387,13 @@ type FourSlotQueryTypes = {
     key: FourSlotQueryKey;
   };
   projectDocument: {
-    raw: DocumentReferenceSummary;
-    data: DocumentReferenceSummary;
+    raw: ArtifactV2;
+    data: ArtifactV2;
     key: FourSlotQueryKey;
   };
   sessionArtifact: {
-    raw: ArtifactWithTrees;
-    data: ReferenceArtifact;
+    raw: ArtifactV2;
+    data: ArtifactV2;
     key: FourSlotQueryKey;
   };
 };

@@ -9,12 +9,8 @@ import { QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
 
 import { answerRequests } from "../__tests__/network";
-import {
-  listAllProjectDocuments,
-  prioritiesQuery,
-  priorityHistoryQuery,
-  prioritySummaryQuery,
-} from "./queries";
+import { allArtifacts } from "./artifact-list";
+import { prioritiesQuery, priorityHistoryQuery, prioritySummaryQuery } from "./queries";
 
 const queryClient = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
@@ -297,7 +293,7 @@ function serveDocuments(
   return asked;
 }
 
-const documentIds = async () => (await listAllProjectDocuments("CORE")).map(({ id }) => id);
+const documentIds = async () => (await allArtifacts({ project: "CORE" })).map(({ id }) => id);
 
 test("a project's documents hold every one that stays when one is deleted between two pages", async () => {
   const stood = documents(205);
@@ -352,6 +348,6 @@ test("a project's documents fail when a page of the last walk is refused", async
     })
   );
 
-  await expect(listAllProjectDocuments("CORE")).rejects.toThrow("refused");
+  await expect(allArtifacts({ project: "CORE" })).rejects.toThrow("refused");
   expect(read).toBe(6);
 });

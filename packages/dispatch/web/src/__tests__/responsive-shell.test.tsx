@@ -10,6 +10,7 @@ import { CONTROL } from "../components/control-names";
 import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
 import { controlBar } from "./chips-line";
 import { commentThreadPage } from "./comment-fixture";
+import { listedRows } from "./document-rows";
 import { jump, onFakeClock, onRealTurns } from "./fake-clock";
 import { nextFrame } from "./frames";
 import { tabComesBackTo } from "./held-press";
@@ -943,7 +944,7 @@ test("Shift+S that shows the sidebar and narrows the Artifacts bar under a focus
     if (this.getAttribute("data-control") !== CONTROL.controlRow) return original.call(this);
     return new DOMRect(0, 0, screen.queryByTestId("sidebar-rail") === null ? 600 : 800, 44);
   });
-  api.listArtifacts = async () => [];
+  api.listArtifacts = async () => listedRows();
   api.getIssueReferences = () => Promise.reject(new ApiError(503, { error: "unavailable" }));
   try {
     const queryClient = renderShellAt(1280, 0, 0, [], "/issues/CORE-1/artifacts");

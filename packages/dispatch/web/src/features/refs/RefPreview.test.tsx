@@ -15,6 +15,7 @@ import { type ReactNode, useEffect, useRef } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields, movedMessage } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
+import { namedRow } from "../../__tests__/document-rows";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -1273,21 +1274,22 @@ test("an ask's card heads with its question formatted, not its source", async ()
 
 test("a document's card shows its owner, name, latest version and text from its summary and text reads", async () => {
   const getIssue = mockIssues();
-  const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
-    id: "doc-9",
-    kind: "doc",
-    latest_version: 4,
-    name: "Runbook.md",
-    project: "CORE",
-    slug: "runbook-md",
-  });
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(
+    namedRow({
+      id: "doc-9",
+      kind: "doc",
+      latest_version: 4,
+      name: "Runbook.md",
+      project: "CORE",
+      slug: "runbook-md",
+    })
+  );
   const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue({
     markdown: "Restart the **pod** first.",
     token: "sha256:runbook",
     version: null,
     unsettled: true,
   });
-  const getProjectArtifact = spyOn(api, "getProjectArtifact");
   jest.useFakeTimers();
   const view = render(
     <Harness>
@@ -1313,12 +1315,10 @@ test("a document's card shows its owner, name, latest version and text from its 
     expect(card).toHaveTextContent("CORE · Runbook.md");
     expect(card).toHaveTextContent("v4");
     expect(getArtifactText).toHaveBeenCalledWith("doc-9");
-    expect(getProjectArtifact).not.toHaveBeenCalled();
   } finally {
     view.unmount();
-    getProjectArtifact.mockRestore();
     getArtifactText.mockRestore();
-    getProjectDocumentSummary.mockRestore();
+    getProjectArtifact.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1391,14 +1391,16 @@ test("a version-pinned document preview draws the version's tree with each block
 });
 
 test("a document card changes its versioned text without reading its summary again", async () => {
-  const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue({
-    id: "doc-9",
-    kind: "doc",
-    latest_version: 4,
-    name: "Runbook.md",
-    project: "CORE",
-    slug: "runbook-md",
-  });
+  const getProjectArtifact = spyOn(api, "getProjectArtifact").mockResolvedValue(
+    namedRow({
+      id: "doc-9",
+      kind: "doc",
+      latest_version: 4,
+      name: "Runbook.md",
+      project: "CORE",
+      slug: "runbook-md",
+    })
+  );
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
     async (_id, number) => ({
       authors: [],
@@ -1462,8 +1464,8 @@ test("a document card changes its versioned text without reading its summary aga
       "href",
       "/projects/CORE/documents/runbook-md?version=3"
     );
-    expect(getProjectDocumentSummary).toHaveBeenCalledTimes(1);
-    expect(getProjectDocumentSummary).toHaveBeenCalledWith("CORE", "runbook-md");
+    expect(getProjectArtifact).toHaveBeenCalledTimes(1);
+    expect(getProjectArtifact).toHaveBeenCalledWith("CORE", "runbook-md");
     expect(getArtifactVersion.mock.calls).toEqual([
       ["doc-9", 2],
       ["doc-9", 3],
@@ -1474,7 +1476,7 @@ test("a document card changes its versioned text without reading its summary aga
     client.clear();
     getArtifactText.mockRestore();
     getArtifactVersion.mockRestore();
-    getProjectDocumentSummary.mockRestore();
+    getProjectArtifact.mockRestore();
   }
 });
 
@@ -1709,7 +1711,7 @@ test("a comment or message block's card names its item and author, a comment's p
   const getIssue = mockIssues();
   const getComment = spyOn(api, "getComment");
   const getIssueSummary = spyOn(api, "getIssueSummary");
-  const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary");
+  const getProjectArtifact = spyOn(api, "getProjectArtifact");
   const getReferences = spyOn(api, "getReferences").mockImplementation((reference) =>
     Promise.resolve(
       reference.includes("/comment/")
@@ -1833,11 +1835,11 @@ test("a comment or message block's card names its item and author, a comment's p
     expect(getComment).not.toHaveBeenCalled();
     expect(getIssue).not.toHaveBeenCalled();
     expect(getIssueSummary).not.toHaveBeenCalled();
-    expect(getProjectDocumentSummary).not.toHaveBeenCalled();
+    expect(getProjectArtifact).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     getReferences.mockRestore();
-    getProjectDocumentSummary.mockRestore();
+    getProjectArtifact.mockRestore();
     getIssueSummary.mockRestore();
     getComment.mockRestore();
     getIssue.mockRestore();

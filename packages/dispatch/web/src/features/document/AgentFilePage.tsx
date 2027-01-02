@@ -4,35 +4,33 @@ import type { ReactNode } from "react";
 import { ApiError } from "../../api/client";
 import { usePageAddress } from "../../lib/page-address";
 import { ArtifactNotFound, ArtifactQueryStates } from "../artifacts/ArtifactQueryStates";
-import { useComparison } from "../artifacts/VersionComparison";
 import { agentArtifactQuery } from "../refs/reference-queries";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import { type AgentArtifactRoute, parseAgentArtifactPath } from "../refs/routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { FileContent, FilePage } from "./FilePage";
+import { useDocumentVersions } from "./useDocumentVersions";
 
 function AgentFile({ route }: { readonly route: AgentArtifactRoute }): ReactNode {
-  const artifact = useQuery(agentArtifactQuery(route.session, route.slug));
-  const comparison = useComparison(artifact.data, route.version);
-  usePageReadsPending(artifact.isPending);
-  useDocumentTitle(
-    artifact.data === undefined ? "Artifact · Dispatch" : `${artifact.data.name} · Dispatch`
-  );
+  const row = useQuery(agentArtifactQuery(route.session, route.slug));
+  const { artifact, comparison, unread } = useDocumentVersions(row.data, route.version);
+  usePageReadsPending(row.isPending);
+  useDocumentTitle(artifact === undefined ? "Artifact · Dispatch" : `${artifact.name} · Dispatch`);
 
-  if (artifact.error instanceof ApiError && artifact.error.status === 404) {
+  if (row.error instanceof ApiError && row.error.status === 404) {
     return <ArtifactNotFound label="Artifact not found" linkText="Back to agents" to="/agents" />;
   }
-  if (artifact.isPending || artifact.isError) {
+  if (artifact === undefined || row.isError || unread !== undefined) {
     return (
       <ArtifactQueryStates
         errorMessage="Could not load this artifact."
         loadingLabel="Loading artifact…"
-        query={artifact}
+        query={row.isSuccess && unread !== undefined ? unread : row}
       />
     );
   }
-  const file = { artifact: artifact.data, comparison, version: route.version };
+  const file = { artifact, comparison, version: route.version };
   return (
     <FilePage {...file}>
       <FileContent {...file} />

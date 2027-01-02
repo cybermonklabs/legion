@@ -252,7 +252,7 @@ test("a reference to a deleted document says who deleted it, on an issue and on 
   );
   spies.push(
     getReferenceTargets,
-    spyOn(api, "getProjectDocumentSummary").mockRejectedValue(
+    spyOn(api, "getProjectArtifact").mockRejectedValue(
       new ApiError(410, {
         code: "ARTIFACT_DELETED",
         error:

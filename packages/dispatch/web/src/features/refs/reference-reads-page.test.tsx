@@ -1,18 +1,18 @@
 import { expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import type {
-  ArtifactWithTrees,
   Ask,
   AskRead,
   DispatchEvent,
-  DocumentReferenceSummary,
   GraphReferences,
   IssueReferenceSummary,
   ReferenceQuestions,
   Version,
 } from "@legion/contracts";
+import type { ArtifactV2, PageOfArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { type Query, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import { memo, type ReactNode, StrictMode } from "react";
+import { documentRow, namedRow, pageOfRows } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
@@ -30,12 +30,18 @@ import {
 import { anchoredAsk, comment } from "../margin/margin-fixture";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
-import { useReferenceQuery } from "./reference-queries";
+import {
+  agentArtifactQuery,
+  documentSummaryQuery,
+  readTogetherOptions,
+  useReferenceQuery,
+} from "./reference-queries";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import {
   IndependentReadTogether,
   MarginReadTogether,
   PageReadTogether,
+  ReadsTogether,
   ReadTogether,
   useHoldReadsTogether,
   usePageReadsPending,
@@ -471,7 +477,7 @@ test("an event's refetch of cached data goes through a reader's hold without rel
   }
 });
 
-const FACE_READ = "/api/v1/agents/ses-1/artifacts/face-png";
+const FACE_READ = "/api/v2/agents/ses-1/artifacts?slug=face-png";
 
 function faceBytes(number: number): string {
   return `/api/v2/artifacts/artifact-face/versions/${number}`;
@@ -487,8 +493,8 @@ function faceVersion(number: number): Version {
   };
 }
 
-function face(latest: number): ArtifactWithTrees {
-  return {
+function face(latest: number): ArtifactV2 {
+  return documentRow({
     created_at: "2026-12-01T00:00:00Z",
     created_by: { id: "ses-1", kind: "session" },
     id: "artifact-face",
@@ -501,7 +507,7 @@ function face(latest: number): ArtifactWithTrees {
     session_id: "ses-1",
     slug: "face-png",
     versions: Array.from({ length: latest }, (_, index) => faceVersion(index + 1)),
-  };
+  });
 }
 
 test("a window focus reads an agent's picture again through the page's reads and draws its new version", async () => {
@@ -1186,7 +1192,7 @@ function issueSummaryRead(key: string): string {
 }
 
 function documentSummaryRead(slug: string): string {
-  return `/api/v1/projects/CORE/artifacts/${slug}/summary`;
+  return `/api/v2/projects/CORE/artifacts?include_deleted=true&issue=none&slug=${slug}`;
 }
 
 function namesRead(address: string): string {
@@ -1230,23 +1236,9 @@ function deletedDocumentsMember(
     return { body: summary, status: 200 };
   }
   if (read === documentSummaryRead(DESIGN_NOTES.slug)) {
-    const summary: DocumentReferenceSummary = {
-      id: DESIGN_NOTES.id,
-      kind: "doc",
-      latest_version: 1,
-      name: DESIGN_NOTES.name,
-      project: "CORE",
-      slug: DESIGN_NOTES.slug,
-    };
-    return restored
-      ? { body: summary, status: 200 }
-      : {
-          body: {
-            code: "ARTIFACT_DELETED",
-            error: "artifact design-notes (Design notes) was deleted by user bob",
-          },
-          status: 410,
-        };
+    const { id, name, slug } = DESIGN_NOTES;
+    const row = namedRow({ ...(restored ? {} : DELETE_MARK), id, name, slug });
+    return { body: pageOfRows(row), status: 200 };
   }
   const named = DELETED_DOCUMENTS.find((document) => read === namesRead(document.address));
   if (named !== undefined) {
@@ -1380,6 +1372,41 @@ test("the names reads of a page's deleted documents go in one request, though th
     setSystemTime();
     reads.mockRestore();
     getReferenceTargets.mockRestore();
+  }
+});
+
+test("a link's document and an agent's file are the row at their slug in the list that the joined read answers", async () => {
+  const retired = namedRow({ id: "doc-old", name: "Runbook.md", retired: true, slug: "runbook" });
+  const namesake = namedRow({ id: "doc-new", name: "runbook", slug: "runbook-2" });
+  const lists: { readonly [read: string]: PageOfArtifactV2 } = {
+    [documentSummaryRead("runbook")]: pageOfRows(namesake, retired),
+    [documentSummaryRead("gone")]: pageOfRows(),
+    [FACE_READ]: pageOfRows(face(2)),
+  };
+  const sent: (readonly string[])[] = [];
+  const together = new ReadsTogether(async (paths) => {
+    sent.push(paths);
+    return { items: paths.map((read) => ({ body: { ...lists[read] }, read, status: 200 })) };
+  });
+  together.open();
+  const client = new QueryClient();
+  try {
+    const answers = await Promise.allSettled([
+      client.fetchQuery(readTogetherOptions(documentSummaryQuery("CORE", "runbook"), together)),
+      client.fetchQuery(readTogetherOptions(documentSummaryQuery("CORE", "gone"), together)),
+      client.fetchQuery(readTogetherOptions(agentArtifactQuery("ses-1", "face-png"), together)),
+    ]);
+    expect(answers).toEqual([
+      { status: "fulfilled", value: retired },
+      {
+        reason: expect.objectContaining({ code: "ARTIFACT_NOT_FOUND", status: 404 }),
+        status: "rejected",
+      },
+      { status: "fulfilled", value: face(2) },
+    ]);
+    expect(sent).toEqual([Object.keys(lists)]);
+  } finally {
+    client.clear();
   }
 });
 

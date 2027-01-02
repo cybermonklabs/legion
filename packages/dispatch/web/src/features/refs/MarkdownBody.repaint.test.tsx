@@ -8,7 +8,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter } from "react-router-dom";
-import { pictureDocument } from "../../__tests__/document-rows";
+import { namedRow, pictureDocument } from "../../__tests__/document-rows";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import * as readersPlace from "../../lib/readers-place";
@@ -405,14 +405,10 @@ const resolvingCases = [
 function PictureRead({ children }: { readonly children: ReactNode }): ReactNode {
   const client = useQueryClient();
   useState(() =>
-    client.setQueryData(documentSummaryQuery("CORE", "shot-png").queryKey, {
-      id: "artifact-shot-png",
-      kind: "image",
-      latest_version: 1,
-      name: "shot.png",
-      project: "CORE",
-      slug: "shot-png",
-    })
+    client.setQueryData(
+      documentSummaryQuery("CORE", "shot-png").queryKey,
+      namedRow({ id: "artifact-shot-png", kind: "image", name: "shot.png", slug: "shot-png" })
+    )
   );
   return children;
 }
