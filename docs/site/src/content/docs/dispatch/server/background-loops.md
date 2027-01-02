@@ -233,14 +233,16 @@ With no live hold (no NATS client, or an intake that stopped), no push reaches t
 Pushes, Refresh and saves that need a new import mark a source sooner.
 A push makes the source due at once, also during the wait after a failed read.
 A Settings save can keep a successful default-branch import when the access check confirms the imported commit, its CI checks map and dependency types are current, and the source owes no read.
-When a save marks a new source, a source owed no read, or a source with a read in progress, it makes the source due 5 minutes later.
-A later save keeps that time, so saves within those 5 minutes share one read.
+When a save needs a new import, it makes the source due at the next five-minute UTC boundary or keeps an earlier pending deadline.
+Saves in one window can share that pending read.
+The worker checks for owed reads at each UTC minute boundary.
 The end of GitHub App access invalidates stored authority.
 The source's next read checks current access.
 A GitHub App grant (an installation created or unsuspended, new permissions accepted, or repositories added) marks the sources for their next existing read.
 Adding repositories to an installation marks only the repositories named in the event.
-A source whose last read GitHub refused for the App's access is read on its grant mark alone, once that refusal is 5 minutes old, so a grant that restores access is found within minutes.
-Saving Settings while a read is in progress keeps its claim, prevents it from storing under the old settings, and leaves one follow-up owed 5 minutes after the save.
+A source whose last read refused the App's access becomes eligible for a grant read five minutes after the refusal.
+If the grant arrives before then, the next eligible minute boundary wakes the read.
+Saving Settings while a read is in progress keeps its claim, prevents it from storing under the old settings, and leaves a follow-up read due by the next five-minute boundary.
 A Refresh never takes the source from a read that may still ask GitHub: it waits until that read ends or may ask GitHub nothing more, 2 minutes after its claim, and reads the branch head again unless that read looked the head up after the Refresh's mark.
 A read still writing at that time loses its claim to the Refresh and writes nothing; the Refresh's own read writes the answer.
 A read that a Refresh claims, at once or after such a wait, runs until 2 minutes after its own claim, even when the Refresh's call ends first.

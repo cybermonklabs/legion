@@ -620,16 +620,9 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	if _, err := pair.database.Pool.Exec(context.Background(), `insert into projects (key, name, default_assignee) values ('LEASE', 'Lease', 'alice')`); err != nil {
 		t.Fatalf("create the project the term-statistics refresh rebuilds: %v", err)
 	}
-	if _, err := pair.database.Pool.Exec(context.Background(), `
-		with document as (
-			insert into artifacts (project_key, slug, name, kind, created_by)
-			values ('LEASE', 'lease-notes', 'lease-notes.md', 'doc', '{"kind":"user","id":"alice"}')
-			returning id
-		)
-		insert into artifact_versions (artifact_id, number, markdown)
-		select id, 1, '# Lease notes' from document
-	`); err != nil {
-		t.Fatalf("seed a document for the reference-excerpt scan: %v", err)
+	if _, err := pair.database.Pool.Exec(context.Background(), `insert into artifacts (project_key, slug, name, kind, created_by)
+		values ('LEASE', 'notes', 'notes.md', 'doc', '{"kind":"user","id":"alice"}')`); err != nil {
+		t.Fatalf("create the document the reference-excerpt pass walks: %v", err)
 	}
 	gate := lockTables(t, pair.database, "exclusive", "search_term_totals")
 	excerptGate := lockTables(t, pair.database, "access exclusive", "reference_excerpt_freshness")
@@ -657,12 +650,6 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	if err := blockGate.Rollback(context.Background()); err != nil {
 		t.Fatalf("release the tables the block-index pass is waiting on: %v", err)
 	}
-	if err := excerptGate.Rollback(context.Background()); err != nil {
-		t.Fatalf("release reference_excerpt_freshness that the reference-excerpt pass is waiting on: %v", err)
-	}
-	if err := gate.Rollback(context.Background()); err != nil {
-		t.Fatalf("release search_term_totals that the term-statistics pass is waiting on: %v", err)
-	}
 	waitForLease(t, pair, leaseRan, "block-index")
 	requireLeasedOncePerPeriod(t, pair, "block-index")
 
@@ -673,6 +660,12 @@ func TestALeasedLoopsPassesNeverOverlapAcrossBothProcesses(t *testing.T) {
 	waitForLease(t, pair, leaseRan, "webhook-redelivery")
 	requireLeasedOncePerPeriod(t, pair, "webhook-redelivery")
 
+	if err := excerptGate.Rollback(context.Background()); err != nil {
+		t.Fatalf("release reference_excerpt_freshness that the reference-excerpt pass is waiting on: %v", err)
+	}
+	if err := gate.Rollback(context.Background()); err != nil {
+		t.Fatalf("release search_term_totals that the term-statistics pass is waiting on: %v", err)
+	}
 	waitForLeaseInEach(t, pair, leaseRan, "reference-excerpts")
 	waitForLease(t, pair, leaseRan, "search-term-stats")
 	waitForLease(t, pair, leaseRan, "document-compaction")

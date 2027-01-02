@@ -530,8 +530,8 @@ func TestAMarkDuringAReadIsReadAgainAfterIt(t *testing.T) {
 }
 
 // A save in Settings through the release before, during a push's read, keeps that read's claim and
-// fences it, so it stores nothing, and owes one follow-up read; that read waits until 5 minutes
-// after the save, and stores the head after the save.
+// fences it, so it stores nothing, and owes one follow-up read at the next five-minute boundary.
+// That read stores the head after the save.
 func TestAnOldSettingsSaveFencesANewImporter(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -567,7 +567,9 @@ func TestAnOldSettingsSaveFencesANewImporter(t *testing.T) {
 		t.Fatalf("B is held with claim %q and %d total head reads, want its claim and two reads", claim, heads.heads.Load())
 	}
 	branch.moveHead(commitThree)
+	boundary := settingsSaveWindow(t, database)
 	saveArchitectureSourceAsOldReplica(t, database)
+	requireTheSaveHold(t, database, boundary)
 	afterClaim, afterSaves, afterMarks := claimState()
 	other.Wake()
 	waitForPushWorkers(t, other)
@@ -577,7 +579,7 @@ func TestAnOldSettingsSaveFencesANewImporter(t *testing.T) {
 	branch.releaseHeld()
 	waitForPushWorkers(t, reader)
 	if got := heads.heads.Load(); got != 2 {
-		t.Errorf("before 5 minutes after the answer at A there were %d head reads in total, want two", got)
+		t.Errorf("before the save's boundary there were %d head reads in total, want two", got)
 	}
 	reachTheSaveHold(t, database)
 	drainOwed(t, reader)
@@ -598,10 +600,7 @@ func TestAnOldSettingsSaveFencesANewImporter(t *testing.T) {
 	requireNothingOwed(t, database, "the import after the old Settings save")
 }
 
-// Saves in Settings a minute apart share one read, 5 minutes after the first: the second save keeps
-// the time the first set. The release before reads both at its next pass, or twice if one of its
-// passes falls between them.
-func TestSavesInSettingsAMinuteApartShareOneReadFiveMinutesAfterTheFirst(t *testing.T) {
+func TestSavesInSettingsShareOneReadAtTheNextUTCBoundary(t *testing.T) {
 	t.Parallel()
 	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
 	heads := &headCounter{next: branch.handler()}
@@ -614,22 +613,70 @@ func TestSavesInSettingsAMinuteApartShareOneReadFiveMinutesAfterTheFirst(t *test
 
 	branch.moveHead(commitTwo)
 	before := requests.receipts()
-	saveArchitectureSourceAsOldReplica(t, database)
-	drainOwed(t, reader)
-	requireTheSaveHold(t, database, 5*time.Minute)
-	aMinutePasses(t, database)
-	saveArchitectureSourceAsOldReplica(t, database)
+	ctx := t.Context()
+	const grid = 5 * time.Minute
+	var savedAt time.Time
+	tx := testwait.Until(t, "a Settings transaction starting off the UTC boundary", func() (pgx.Tx, bool) {
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the Settings transaction: %v", err)
+		}
+		if err := tx.QueryRow(ctx, `select now()`).Scan(&savedAt); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("read the Settings transaction time: %v", err)
+		}
+		if !savedAt.Equal(savedAt.Truncate(grid)) {
+			return tx, true
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatalf("roll back the transaction that started on the UTC boundary: %v", err)
+		}
+		return nil, false
+	})
+	defer tx.Rollback(ctx)
+	boundary := savedAt.UTC().Truncate(grid).Add(grid)
+	checkSave := func(which string) int64 {
+		t.Helper()
+		saveArchitectureSourceThrough(t, tx.QueryRow)
+		var owed bool
+		var retry *time.Time
+		var saves int64
+		if err := tx.QueryRow(ctx, `
+			select read_owed_at is not null, read_retry_at, settings_saves
+			from architecture_sources where project_key = 'CORE' and repo = $1
+		`, archRepo).Scan(&owed, &retry, &saves); err != nil {
+			t.Fatalf("read the source after the %s save: %v", which, err)
+		}
+		if !owed || retry == nil || !retry.Equal(boundary) {
+			t.Fatalf("%s Settings save at %s left owed=%t and read_retry_at=%v; want owed at the next UTC boundary %s",
+				which, savedAt.UTC().Format(time.RFC3339Nano), owed, retry, boundary.Format(time.RFC3339Nano))
+		}
+		return saves
+	}
+	first := checkSave("first")
+	if second := checkSave("second"); second != first+1 {
+		t.Fatalf("the second save left settings_saves=%d, want %d", second, first+1)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the two Settings saves: %v", err)
+	}
+
+	if _, err := database.Pool.Exec(ctx, `
+		update architecture_sources set read_retry_at = now() + (read_retry_at - $1::timestamptz)
+		where project_key = 'CORE' and repo = $2
+	`, boundary.Add(-time.Minute), archRepo); err != nil {
+		t.Fatalf("move the database's read deadline relative to a minute before the UTC boundary: %v", err)
+	}
 	drainOwed(t, reader)
 	if got := heads.heads.Load(); got != 1 {
-		t.Fatalf("two saves a minute apart made %d head reads in all before 5 minutes after the first; want 1, the import", got)
+		t.Fatalf("two saves before the UTC boundary made %d head reads in all; want 1, the import", got)
 	}
-	requireTheSaveHold(t, database, 4*time.Minute)
-	reachTheSaveHold(t, database)
+	aMinutePasses(t, database)
 	drainOwed(t, reader)
 	sent := requests.receipts().since(before)
-	t.Logf("P1_RECEIVES saves_a_minute_apart heads=%d charged=%d total=%d", heads.heads.Load()-1, sent.charged, sent.total)
+	t.Logf("P1_RECEIVES saves_in_one_grid_window heads=%d charged=%d total=%d", heads.heads.Load()-1, sent.charged, sent.total)
 	if got := heads.heads.Load(); got != 2 {
-		t.Errorf("two saves a minute apart made %d head reads in all; want 2, the import and one read", got)
+		t.Errorf("two saves at the UTC boundary made %d head reads in all; want 2, the import and one read", got)
 	}
 	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
 		t.Errorf("the read the saves share stored %q, want %q", got, commitTwo)
@@ -638,8 +685,8 @@ func TestSavesInSettingsAMinuteApartShareOneReadFiveMinutesAfterTheFirst(t *test
 }
 
 // A save in Settings of a source owed no read, here one GitHub last answered 6 minutes before, is
-// read 5 minutes after the save; the release before reads it at its next pass.
-func TestASaveInSettingsOfAnIdleSourceIsReadFiveMinutesAfterIt(t *testing.T) {
+// read at the next five-minute boundary, as the release before reads it at its next pass.
+func TestASaveInSettingsOfAnIdleSourceIsReadAtTheNextUTCBoundary(t *testing.T) {
 	t.Parallel()
 	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
 	heads := &headCounter{next: branch.handler()}
@@ -649,12 +696,13 @@ func TestASaveInSettingsOfAnIdleSourceIsReadFiveMinutesAfterIt(t *testing.T) {
 	ageSync(t, database, "6 minutes")
 	branch.moveHead(commitTwo)
 	before := requests.receipts()
+	boundary := settingsSaveWindow(t, database)
 	saveArchitectureSourceAsOldReplica(t, database)
 	drainOwed(t, reader)
 	if got := heads.heads.Load(); got != 1 {
-		t.Fatalf("a save made %d head reads in all before 5 minutes after it; want 1, the import", got)
+		t.Fatalf("a save made %d head reads in all before its boundary; want 1, the import", got)
 	}
-	requireTheSaveHold(t, database, 5*time.Minute)
+	requireTheSaveHold(t, database, boundary)
 	reachTheSaveHold(t, database)
 	drainOwed(t, reader)
 	sent := requests.receipts().since(before)
@@ -663,9 +711,9 @@ func TestASaveInSettingsOfAnIdleSourceIsReadFiveMinutesAfterIt(t *testing.T) {
 		t.Errorf("the import and a save 6 minutes after its answer made %d head reads; want 2", got)
 	}
 	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
-		t.Errorf("the read 5 minutes after the save stored %q, want %q", got, commitTwo)
+		t.Errorf("the read at the save's boundary stored %q, want %q", got, commitTwo)
 	}
-	requireNothingOwed(t, database, "the read 5 minutes after the save")
+	requireNothingOwed(t, database, "the read at the save's boundary")
 }
 
 // The previous release's Settings writer still marks a read for each save, even if the first
@@ -681,21 +729,23 @@ func TestSavesInSettingsSixMinutesApartCostTwoReadsAndNoMore(t *testing.T) {
 	ageSync(t, database, "6 minutes")
 	branch.moveHead(commitTwo)
 	before := requests.receipts()
+	boundary := settingsSaveWindow(t, database)
 	saveArchitectureSourceAsOldReplica(t, database)
 	drainOwed(t, reader)
-	requireTheSaveHold(t, database, 5*time.Minute)
+	requireTheSaveHold(t, database, boundary)
 	reachTheSaveHold(t, database)
 	drainOwed(t, reader)
 	if got := heads.heads.Load() - 1; got != 1 {
-		t.Fatalf("the first save made %d head reads by 5 minutes after it; want 1", got)
+		t.Fatalf("the first save made %d head reads by its boundary; want 1", got)
 	}
 	ageSync(t, database, "1 minute")
+	boundary = settingsSaveWindow(t, database)
 	saveArchitectureSourceAsOldReplica(t, database)
 	drainOwed(t, reader)
 	if got := heads.heads.Load() - 1; got != 1 {
-		t.Fatalf("the saves made %d head reads before 5 minutes after the second; want 1", got)
+		t.Fatalf("the saves made %d head reads before the second save's boundary; want 1", got)
 	}
-	requireTheSaveHold(t, database, 5*time.Minute)
+	requireTheSaveHold(t, database, boundary)
 	reachTheSaveHold(t, database)
 	drainOwed(t, reader)
 	// Minutes 12 to 30 after the first save: each minute's claim and the hourly mark find nothing
@@ -728,30 +778,30 @@ func TestASaveInSettingsDuringABackoffReadsWithinFiveMinutes(t *testing.T) {
 		t.Fatalf("after a read GitHub failed the source has %d failed reads and its retry %s away; want 1 and about 15m0s",
 			failures, secondsAway(retry))
 	}
+	boundary := settingsSaveWindow(t, database)
 	saveArchitectureSourceAsOldReplica(t, database)
-	owed, failures, retry := sourceState(t, database)
-	if !owed || failures != 1 || retry == nil || *retry < (5*time.Minute-10*time.Second).Seconds() || *retry > (5*time.Minute).Seconds()+1 {
-		t.Fatalf("after the save the source is owed %t with %d failed reads and its retry %s away; want owed, 1, and about 5m0s",
-			owed, failures, secondsAway(retry))
+	owed, failures, _ := sourceState(t, database)
+	if !owed || failures != 1 {
+		t.Fatalf("after the save the source is owed %t with %d failed reads; want owed and one failed read", owed, failures)
 	}
+	requireTheSaveHold(t, database, boundary)
 	fake.treeStatus = 0
 	before := countsOf(fake)
 	drainOwed(t, importer)
 	if made := countsOf(fake).since(before); made != (gitHubCounts{}) {
-		t.Fatalf("a wake before the save's 5 minutes made %+v GitHub calls; want none", made)
+		t.Fatalf("a wake before the save's boundary made %+v GitHub calls; want none", made)
 	}
 	reachTheSaveHold(t, database)
 	drainOwed(t, importer)
 	if recorded := recordedImport(t, database); recorded != commitOne {
-		t.Fatalf("the read 5 minutes after the save recorded %s; want an import of %s", recorded, commitOne)
+		t.Fatalf("the read at the save's boundary recorded %s; want an import of %s", recorded, commitOne)
 	}
-	requireNothingOwed(t, database, "the read 5 minutes after the save")
+	requireNothingOwed(t, database, "the read at the save's boundary")
 }
 
 // A save in Settings during a push's read fences that read, so it stores nothing, and owes exactly
-// one follow-up read, 5 minutes after the save, which a second save a minute later shares; the
-// release before's read stores nothing either once a save rewrites the row, and its next pass reads
-// the saved source once.
+// one follow-up read at the next five-minute boundary, which another save in the same window
+// shares. The release before's read stores nothing either once a save rewrites the row.
 func TestASaveDuringAReadCostsOneFollowUpRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -767,23 +817,23 @@ func TestASaveDuringAReadCostsOneFollowUpRead(t *testing.T) {
 		t.Fatalf("mark a push: %v", err)
 	}
 	fake.blobs.waitHeld(t)
+	boundary := settingsSaveWindow(t, database)
 	saveArchitectureSourceAsOldReplica(t, database)
 	fake.blobs.releaseHeld(t)
 	waitForPushWorkers(t, importer)
 	if made := countsOf(fake).since(before); made.heads != 1 {
-		t.Fatalf("before 5 minutes after the save the push and the save made %+v GitHub calls; want the fenced read alone", made)
+		t.Fatalf("before the save's boundary the push and the save made %+v GitHub calls; want the fenced read alone", made)
 	}
 	if got := syncedEvents(t, database); got != 1 {
 		t.Fatalf("%d architecture.synced events; want 1, the import: the fenced read stores nothing", got)
 	}
-	requireTheSaveHold(t, database, 5*time.Minute)
-	aMinutePasses(t, database)
+	requireTheSaveHold(t, database, boundary)
 	saveArchitectureSourceAsOldReplica(t, database)
 	drainOwed(t, importer)
 	if made := countsOf(fake).since(before); made.heads != 1 {
-		t.Fatalf("a second save a minute after the save during the read made %+v GitHub calls in all before 5 minutes after the first; want the fenced read alone", made)
+		t.Fatalf("two saves before the boundary made %+v GitHub calls in all; want the fenced read alone", made)
 	}
-	requireTheSaveHold(t, database, 4*time.Minute)
+	requireTheSaveHold(t, database, boundary)
 	reachTheSaveHold(t, database)
 	drainOwed(t, importer)
 	made, sent := countsOf(fake).since(before), requests.receipts().since(sentBefore)
@@ -798,12 +848,30 @@ func TestASaveDuringAReadCostsOneFollowUpRead(t *testing.T) {
 	requireNothingOwed(t, database, "the follow-up read")
 }
 
-// requireTheSaveHold fails unless CORE's source is owed a read held until about hold from now.
-func requireTheSaveHold(t *testing.T, database *store.Store, hold time.Duration) {
+func settingsSaveWindow(t *testing.T, database *store.Store) time.Time {
 	t.Helper()
-	owed, _, away := sourceState(t, database)
-	if !owed || away == nil || *away < (hold-10*time.Second).Seconds() || *away > hold.Seconds()+1 {
-		t.Fatalf("the source is owed %t with its read held %s from now; want owed and about %v", owed, secondsAway(away), hold)
+	return testwait.Until(t, "a Settings window with more than ten seconds left", func() (time.Time, bool) {
+		var now time.Time
+		if err := database.Pool.QueryRow(t.Context(), `select now()`).Scan(&now); err != nil {
+			t.Fatalf("read the database clock: %v", err)
+		}
+		boundary := now.Truncate(5 * time.Minute).Add(5 * time.Minute)
+		return boundary, boundary.Sub(now) > 10*time.Second
+	})
+}
+
+func requireTheSaveHold(t *testing.T, database *store.Store, boundary time.Time) {
+	t.Helper()
+	var owed bool
+	var retry *time.Time
+	if err := database.Pool.QueryRow(t.Context(), `
+		select read_owed_at is not null, read_retry_at
+		from architecture_sources where project_key = 'CORE' and repo = $1
+	`, archRepo).Scan(&owed, &retry); err != nil {
+		t.Fatalf("read the source's Settings deadline: %v", err)
+	}
+	if !owed || retry == nil || !retry.Equal(boundary) {
+		t.Fatalf("the source is owed %t with its read held until %v; want owed at %v", owed, retry, boundary)
 	}
 }
 
@@ -829,10 +897,40 @@ func reachTheSaveHold(t *testing.T, database *store.Store) {
 	}
 }
 
+func TestASettingsInsertFromThePreviousServerUsesTheNextUTCBoundary(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`); err != nil {
+		t.Fatalf("create the project: %v", err)
+	}
+	boundary := settingsSaveWindow(t, database)
+	var owed, retry *time.Time
+	var marks int64
+	err := database.Pool.QueryRow(ctx, `
+		insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by,
+			read_owed_at, read_marks, read_retry_at)
+		values ('CORE', $1, 'main', true, 11, '{"kind":"user","id":"alice"}', now(), 1, now() + interval '5 minutes')
+		returning read_owed_at, read_retry_at, read_marks
+	`, archRepo).Scan(&owed, &retry, &marks)
+	if err != nil {
+		t.Fatalf("save a new source as the previous server: %v", err)
+	}
+	if owed == nil || retry == nil || !retry.Equal(boundary) || marks != 1 {
+		t.Fatalf("the previous server's insert left owed=%v, retry=%v and marks=%d; want one read owed at %v",
+			owed, retry, marks, boundary)
+	}
+}
+
 func saveArchitectureSourceAsOldReplica(t *testing.T, database *store.Store) {
 	t.Helper()
+	saveArchitectureSourceThrough(t, database.Pool.QueryRow)
+}
+
+func saveArchitectureSourceThrough(t *testing.T, queryRow func(context.Context, string, ...any) pgx.Row) {
+	t.Helper()
 	ctx := t.Context()
-	saved, err := ScanSource(database.Pool.QueryRow(ctx, `
+	saved, err := ScanSource(queryRow(ctx, `
 		insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
 		values ($1, $2, $3, true, $4, $5)
 		on conflict (project_key, repo) do update set

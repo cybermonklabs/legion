@@ -77,6 +77,7 @@ const firstOfRequestRoles = "20261225163000"
 
 // writtenAgain names what a later migration writes again, with the reason why its first form stands until then.
 var writtenAgain = map[string]string{
+	"function architecture_source_settings_saved":                    "the migration that shipped with the event-driven importer stays intact, and the later migration moves new Settings saves to the shared UTC boundary",
 	"function asks_row_security_propagate":                           "the first one passes a question's keys on to answer_agreements, and the later one stands in the file that renames that table to agreements",
 	"function artifact_versions_search":                              "in the release that made it every save makes the words of its version, and the later one leaves them to builders, which make the same words",
 	"function document_version_words_may_wait":                       "the first one also reads every version after the two-hundredth that waits, and no row keeps what it answered",

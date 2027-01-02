@@ -16,14 +16,13 @@
 // changed marks it owed in the transaction that records the event: a push of its branch
 // (Importer.Pushed, in the delivery intake's transaction that claims the push's delivery, so a
 // delivery that comes back marks nothing and asks GitHub nothing, and its read starts only once that
-// transaction commits), which also ends a backoff so the source is due at once; a save in Settings of
-// a source turned on, whose read waits until 5 minutes after the first save no read has served yet
-// (a save of a source owed nothing, a save during a read, which it fences, and the save that adds a
-// source each hold the read 5 minutes; a later save keeps the earlier time), so saves within those 5
-// minutes share one read, while a save leaves a read already due at once due at once and shortens a
-// backoff to at most 5 minutes; and a person's sync (the Refresh button or `dispatch
-// architecture-sync`), which reads at once. A grant (Importer.MarkGranted: the App
-// installed or unsuspended, repositories added to an installation, or new permissions accepted)
+// transaction commits). A push also ends a backoff so the source is due at once.
+// A save in Settings of an enabled source owes a read at the next five-minute UTC boundary. Saves in that
+// window share the pending read, and a save can shorten a retry deadline without delaying an
+// already-due read. A save during a live read fences its result and owes a follow-up.
+// A person's sync (the Refresh button or `dispatch architecture-sync`) reads at once.
+// A grant (Importer.MarkGranted: the App installed or unsuspended, repositories added to an
+// installation, or new permissions accepted)
 // leaves a separate mark for the next read already due. A source whose last answer refused the
 // App's access is due on that mark alone once the answer is 5 minutes old, so a grant that restores
 // the access is read within minutes; a source whose access stays refused is read on such a grant,
@@ -47,7 +46,8 @@
 // marks such a source a day after its last answer, where the release before reads it at each pass.
 //
 // Each process claims owed sources, oldest mark first, with up to four reads at once: after a mark
-// it wrote commits, and each minute. A claim holds the source for 5 minutes in the database's time.
+// it wrote commits, and at each UTC minute boundary. A claim holds the source for 5 minutes in
+// the database's time.
 // Before a read asks GitHub anything it checks that its claim is still its own, that no save in
 // Settings came after the claim, and that the claim has 3 minutes or more left. Its requests end when
 // 3 minutes are left and its writes when the claim ends, both counted from a reading of the clock
