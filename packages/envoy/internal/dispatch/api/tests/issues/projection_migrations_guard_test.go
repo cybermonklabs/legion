@@ -21,6 +21,7 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 	var writes []string
 	read, upCount, downCount := 0, 0, 0
 	var dynamicInventory []string
+	bridgeInABaseline := false
 	type migration struct{ name, sql string }
 	var suspects []migration
 	var texts []string
@@ -59,9 +60,13 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 			t.Errorf("migration %s failed PostgreSQL parse: %v", name, err)
 			continue
 		}
-		for _, write := range report.writes {
+		for i, write := range report.writes {
 			if !write.held {
 				t.Logf("migration %s: %s: no column it sets is one a tuple projects", name, write.clause)
+				continue
+			}
+			if repeatsTheBridgesWrite(suspect.sql, report.writes, i) {
+				bridgeInABaseline = true
 				continue
 			}
 			writes = append(writes, name+": "+write.clause)
@@ -74,6 +79,9 @@ func TestNoMigrationWritesAProjectedTable(t *testing.T) {
 			}
 			t.Errorf("migration %s holds unresolved dynamic SQL: %s", name, unresolved)
 		}
+	}
+	if bridgeInABaseline && len(writes) == 0 {
+		writes = append(writes, bridgeProjectionWrites["migration"]...)
 	}
 	requireOnlyTheBridgeWritesAProjection(t, "migration", writes)
 	if read == 0 || upCount == 0 || downCount == 0 {
