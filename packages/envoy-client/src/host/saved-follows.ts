@@ -152,10 +152,10 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
         const forms = formsOf(topic);
         if (!forms.some((form) => topics.has(form))) {
           for (const form of forms) lastAskAt.delete(form);
+          if (change.native === undefined) for (const form of forms) leftSinceListed.add(form);
         }
         const since = timesAtEnd.get(topic) ?? position?.follows[topic];
         if (since !== undefined && !topics.has(topic)) timesAtEnd.set(topic, since);
-        if (!topics.has(topic)) for (const form of forms) leftSinceListed.add(form);
       }
       if (change.operation === "replace" && change.since !== undefined) {
         position = {
@@ -166,8 +166,12 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
         };
       }
     }
-    for (const { topic, kind } of nativeChangesIn(record))
-      if (kind === "follow") for (const form of formsOf(topic)) leftSinceListed.delete(form);
+    for (const { topic, kind } of nativeChangesIn(record)) {
+      const forms = formsOf(topic);
+      if (kind === "follow") for (const form of forms) leftSinceListed.delete(form);
+      else if (!forms.some((form) => sets?.topics.has(form) === true))
+        for (const form of forms) leftSinceListed.add(form);
+    }
     if (record?.kind !== "relay-position") continue;
     const { consumer, sequence, follows, ended, drain } = record.payload;
     const resume =

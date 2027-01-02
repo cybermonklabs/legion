@@ -494,7 +494,11 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   So neither Envoy's answer to that unfollow nor a list from before that answer ends the topic, also where the listener's answer to a registration has closed the open change before (`answeredByListener`).
   Nor does Envoy's word that such a topic was changed elsewhere (`changed_elsewhere`), since that change is the session's own unfollow, and the agent hears nothing of it.
   Any other reason of Envoy ends it.
+  Only the session's own unfollow makes it count as left: one that it saves for Envoy, or a topic that is gone from a list saved on the relay.
+  A topic that Envoy itself ends does not count as left, nor does one that the session still follows in its other spelling.
   It stops counting as left once a list of Envoy puts it back, or Envoy is asked for it again.
+  Until the next registration asks Envoy for it, an end from elsewhere is passed over as well, also where a list of Envoy has named the topic again in between.
+  The host cannot tell such an end from the session's own unfollow, so the topic stays, and no message is lost by that.
   A new list does not take it off, and the next registration asks Envoy for it, or the session would lose a topic that its agent was told it follows.
   The first list has none before it, so a saved topic that it lacks stays too, unless an open change or the same news ends it.
   A topic that Envoy takes off ends in both of its spellings, since the relay can have saved the other one.

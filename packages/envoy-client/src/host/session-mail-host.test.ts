@@ -4793,6 +4793,139 @@ describe("what a start gives back", () => {
     }).toEqual({ saved: ["alerts", "builds"], toAsk: [] });
   });
 
+  const later = (after: bigint, ...topics: readonly string[]) => ({
+    ...list(...topics),
+    at: { ...NEWER, listSeq: NEWER.listSeq + after },
+  });
+  const goneElsewhere = (topic: string) => ({ topic, reason: "changed_elsewhere" }) as const;
+  test.each([
+    { left: "older", again: "older", from: OLDER, listed: NEWEST, to: OLDER },
+    { left: "older", again: "newer", from: OLDER, listed: NEWEST, to: NEWEST },
+    { left: "newer", again: "older", from: NEWEST, listed: OLDER, to: OLDER },
+    { left: "newer", again: "newer", from: NEWEST, listed: OLDER, to: NEWEST },
+  ])(
+    "a topic that is left here in its $left spelling, where Envoy's list has the other one, stays where the relay follows it in its $again one since",
+    async ({ from, listed, to }) => {
+      const world = new World(
+        follows("alerts", from),
+        native({ list: { topics: ["alerts", listed], leavesOut: [], at: SAVED_AT } })
+      );
+      const { mail } = await world.start();
+      const left = await handedOn(mail, [{ topic: from, kind: "unfollow" }]);
+      await world.relayRecords().saveFollows({ topics: ["alerts", to] });
+      await mail.host.save(news({ list: newer("alerts"), answered: left.map(({ id }) => id) }));
+      expect({
+        saved: await topicsOf(world),
+        toAsk: notAtEnvoy(await world.view()),
+      }).toEqual({ saved: ["alerts", to], toAsk: [to] });
+    }
+  );
+
+  const followedAndListedAgain = [
+    { relay: ["alerts", NEWEST] },
+    { envoy: { list: later(1n, "alerts", NEWEST) } },
+  ];
+  const keptByEnvoy: readonly {
+    readonly what: string;
+    readonly before: readonly string[];
+    readonly listed?: readonly string[];
+    readonly steps: readonly {
+      readonly unfollow?: string;
+      readonly relay?: readonly string[];
+      readonly envoy?: Partial<SessionNews>;
+    }[];
+  }[] = [
+    {
+      what: "that Envoy's list gives in its newer spelling",
+      before: [OLDER],
+      steps: [
+        {
+          envoy: {
+            list: later(0n, "alerts", NEWEST),
+            takenOff: [goneElsewhere(OLDER)],
+            takenOn: [goneElsewhere(NEWEST)],
+          },
+        },
+      ],
+    },
+    {
+      what: "whose older spelling alone Envoy ends",
+      before: [OLDER, NEWEST],
+      steps: [{ envoy: { list: later(0n, "alerts", NEWEST), takenOff: [goneElsewhere(OLDER)] } }],
+    },
+    {
+      what: "whose older spelling alone another process leaves on the relay",
+      before: [OLDER, NEWEST],
+      steps: [{ relay: ["alerts", NEWEST] }],
+    },
+    {
+      what: "whose older spelling alone the agent leaves here",
+      before: [OLDER, NEWEST],
+      steps: [{ unfollow: OLDER }, { envoy: { list: later(0n, "alerts", NEWEST) } }],
+    },
+    {
+      what: "that a person ends, and that is followed on the relay and listed by Envoy again,",
+      before: [NEWEST],
+      steps: [
+        { envoy: { list: later(0n, "alerts"), takenOff: [{ topic: NEWEST, reason: "person" }] } },
+        ...followedAndListedAgain,
+      ],
+    },
+    {
+      what: "that a person ends without a list, and that is followed on the relay and listed by Envoy again,",
+      before: [NEWEST],
+      steps: [
+        { envoy: { takenOff: [{ topic: NEWEST, reason: "person" }] } },
+        ...followedAndListedAgain,
+      ],
+    },
+    {
+      what: "that Envoy's list lacks yet, that a person ends without a list, and that is followed on the relay and listed by Envoy again,",
+      before: [NEWEST],
+      listed: [],
+      steps: [
+        { envoy: { takenOff: [{ topic: NEWEST, reason: "person" }] } },
+        ...followedAndListedAgain,
+      ],
+    },
+    {
+      what: "that Envoy refuses without a list, and that is followed on the relay and listed by Envoy again,",
+      before: [NEWEST],
+      steps: [
+        { envoy: { refused: [{ topic: NEWEST, reason: "list_too_large" }] } },
+        ...followedAndListedAgain,
+      ],
+    },
+  ];
+  test.each(
+    keptByEnvoy.flatMap((row) => [
+      { ...row, how: "its next list lacks it", takenOff: [] },
+      { ...row, how: "it was changed elsewhere", takenOff: [goneElsewhere(NEWEST)] },
+    ])
+  )(
+    "a topic $what ends where Envoy then says that $how",
+    async ({ before, listed = before, steps, takenOff }) => {
+      const world = new World(
+        follows("alerts", ...before),
+        native({ list: { topics: ["alerts", ...listed], leavesOut: [], at: SAVED_AT } })
+      );
+      const { mail } = await world.start();
+      const { host } = mail;
+      for (const { unfollow, relay, envoy } of steps) {
+        if (unfollow !== undefined) await handedOn(mail, [{ topic: unfollow, kind: "unfollow" }]);
+        if (relay !== undefined) await world.relayRecords().saveFollows({ topics: [...relay] });
+        if (envoy !== undefined) await host.save(news(envoy));
+      }
+      const toAsk = notAtEnvoy(await world.view());
+      await host.save(news({ list: later(2n, "alerts"), takenOff }));
+      expect({
+        toAsk,
+        saved: await topicsOf(world),
+        toAskAtLast: notAtEnvoy(await world.view()),
+      }).toEqual({ toAsk: [], saved: ["alerts"], toAskAtLast: [] });
+    }
+  );
+
   test.each([
     ["as Envoy spells it", "notifications.dispatch.issue.CORE.CORE-1.message"],
     ["in its older spelling", "notifications.dispatch.issue.CORE-1.message"],
