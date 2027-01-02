@@ -401,16 +401,20 @@ const statedMentionDeliverySQL = `
 		  and e.payload->>'target' = $3::text and e.payload->>'attempt' = $4::int::text
 		  and e.payload->>'state' in ` + model.DeliveryTakenStatesSQL + ` and btrim(e.payload->>'session_id') = $5::text
 	) or exists (
-		select from comment_deliveries d
-		join events answer on answer.type = 'comment.answered' and answer.payload->>'id' = d.reply_id::text
-		where d.comment_id = $2::text::uuid and d.target = $3::text and d.attempt = $4::int and btrim(d.session_id) = $5::text
-		  and answer.id < $1 and (
+		select from (
+			select min(e.id) as id from events e
+			where e.type = 'comment.answered' and e.id < $1 and e.payload->>'id' = (
+				select d.reply_id::text from comment_deliveries d
+				where d.comment_id = $2::text::uuid and d.target = $3::text and d.attempt = $4::int and btrim(d.session_id) = $5::text
+			)
+		) answer
+		where answer.id is not null and (
 			select before.payload->>'state' in ` + model.DeliveryTakenStatesSQL + ` from events before
 			where before.type in ('comment.delivery', 'message.delivery')
 			  and coalesce(before.payload->>'comment_id', before.payload->>'message_id') = $2::text and before.id < answer.id
 			  and coalesce(before.payload->>'target', $3::text) = $3::text and before.payload->>'attempt' = $4::int::text
 			order by before.id desc limit 1
-		  ) is not true
+		) is not true
 	)`
 
 func statedMentionDeliveries(ctx context.Context, deps Deps, events []*batchEvent) (map[int64]struct{}, error) {
