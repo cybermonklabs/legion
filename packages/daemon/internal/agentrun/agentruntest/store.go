@@ -24,9 +24,10 @@ type row struct {
 	Origin struct {
 		Kind string `json:"kind"`
 	} `json:"origin"`
-	From    string  `json:"from"`
-	Parent  string  `json:"parent_tool_use_id"`
-	Cost    float64 `json:"totalCostUSD"`
+	At      time.Time `json:"timestamp"`
+	From    string    `json:"from"`
+	Parent  string    `json:"parent_tool_use_id"`
+	Cost    float64   `json:"totalCostUSD"`
 	Message struct {
 		Content json.RawMessage `json:"content"`
 	} `json:"message"`
@@ -51,15 +52,16 @@ func (r row) parts() []part {
 	return parts
 }
 
-func (r row) text() string {
-	var texts []string
+func (r row) texts() (texts []string) {
 	for _, part := range r.parts() {
 		if part.Type == "text" {
 			texts = append(texts, part.Text)
 		}
 	}
-	return strings.Join(texts, "\n")
+	return texts
 }
+
+func (r row) text() string { return strings.Join(r.texts(), "\n") }
 
 func (s store) path() string {
 	return filepath.Join(s.directory, "projects", "-scripted", s.conversation+".jsonl")

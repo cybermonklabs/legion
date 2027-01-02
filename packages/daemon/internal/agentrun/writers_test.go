@@ -47,6 +47,21 @@ func (v *viewer) messages() (lines []string) {
 	return lines
 }
 
+type joins struct{ agentrun.Program }
+
+func (joins) Joins() bool { return true }
+
+func (r *rig) joinsTexts() {
+	wrap := r.wrap
+	r.agent.Joins = true
+	r.wrap = func(program agentrun.Program) agentrun.Program {
+		if wrap != nil {
+			program = wrap(program)
+		}
+		return joins{program}
+	}
+}
+
 func message(delivery, text, writer string, at int64) string {
 	return fmt.Sprintf("%q: %s by %q at %d", delivery, text, writer, at)
 }
@@ -94,18 +109,25 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 		lost     bool
 		starts   int
 		together bool
+		joins    bool
 	}{
-		"soon after":             {time.Second, false, 1, false},
-		"after eight days":       {8 * 24 * time.Hour, false, 1, false},
-		"after two starts":       {time.Second, false, 2, false},
-		"without the saved file": {time.Second, true, 1, false},
-		"read together":          {time.Second, false, 1, true},
+		"soon after":                      {time.Second, false, 1, false, false},
+		"after eight days":                {8 * 24 * time.Hour, false, 1, false, false},
+		"after two starts":                {time.Second, false, 2, false, false},
+		"without the saved file":          {time.Second, true, 1, false, false},
+		"read together":                   {time.Second, false, 1, true, false},
+		"under new IDs":                   {time.Second, false, 1, false, true},
+		"under new IDs, after eight days": {8 * 24 * time.Hour, false, 1, false, true},
+		"under new IDs, after two starts": {time.Second, false, 2, false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				const other = "agent:leg-9-implementer"
 				r := newRig(t)
 				r.wrap, r.agent.Steering, r.agent.Unshown = answersAtOnce, true, true
+				if tc.joins {
+					r.joinsTexts()
+				}
 				r.launch()
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
@@ -252,16 +274,66 @@ func TestARefusedReportIsToldInTheNameOfLegion(t *testing.T) {
 }
 
 func TestAMessageKeepsItsWriterBehindANoteOfTheLauncher(t *testing.T) {
+	for name, joins := range map[string]bool{"with a block for each": false, "in one text with it": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := withJobs(t)
+				if joins {
+					r.joinsTexts()
+				}
+				r.launch()
+				r.stoppedTurn()
+				pass(time.Minute)
+				went := time.Now().UnixMilli()
+				r.viewAs(ana, "write").prompt("m-2", "Go on.")
+				pass(time.Minute)
+				for range 2 {
+					r.dies()
+					wantLines(t, r.view("watch").messages()[1:],
+						message("job:One", "The stop ended your background subagent One"+stopped, "legion", went), message("m-2", "Go on.", ana, went))
+				}
+			})
+		})
+	}
+}
+
+func TestAMessageOfNoKnownWriterKeepsTheTimeThatTheProgramGivesIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		r := withJobs(t)
+		r := newRig(t)
+		r.joinsTexts()
 		r.launch()
-		r.stoppedTurn()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			time.Sleep(time.Second)
+			return turn.Reply("Done.")
+		}
+		r.viewAs(ana, "write").prompt("m-1", "Do it.")
+		pass(time.Second)
+		shown := time.Now().UnixMilli()
 		pass(time.Minute)
+		if err := os.Remove(filepath.Join(r.dir, "writers.jsonl")); err != nil {
+			t.Fatal(err)
+		}
+		r.dies()
+		wantLines(t, r.view("watch").messages(), message("", "Do it.", "", shown))
+	})
+}
+
+func TestAMessageWhoseNoteIsNotInItsTextHasNoWriter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.joinsTexts()
+		r.host.shell = prints("ok\n", nil)
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Prompt = []acp.ContentBlock{acp.TextBlock("Other words.")}
+			return turn.Reply("Done.")
+		}
+		writer := r.viewAs(ana, "write")
+		writer.asksShell("m-1", "true")
 		went := time.Now().UnixMilli()
-		r.viewAs(ana, "write").prompt("m-2", "Go on.")
+		writer.prompt("m-2", "Do it.")
 		pass(time.Minute)
 		r.dies()
-		wantLines(t, r.view("watch").messages()[1:],
-			message("job:One", "The stop ended your background subagent One"+stopped, "legion", went), message("m-2", "Go on.", ana, went))
+		wantLines(t, r.view("watch").messages(), message("", "Other words.", "", went))
 	})
 }

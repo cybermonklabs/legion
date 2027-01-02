@@ -312,6 +312,9 @@ func (c *Claude) Asks() bool { return true }
 // Keeps is false: Claude Code forgets what a stop left unread.
 func (c *Claude) Keeps() bool { return false }
 
+// Joins is false: Claude Code keeps each block of a request, and sends a message again under the ID of its row.
+func (c *Claude) Joins() bool { return false }
+
 // PlanSetting names the permission mode, which has the plan mode as one of its values.
 func (c *Claude) PlanSetting() acp.SessionConfigId { return modeOption }
 

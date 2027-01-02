@@ -5,9 +5,12 @@ import (
 	"errors"
 	"io/fs"
 	"path/filepath"
+	"strings"
 	"time"
 
+	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
@@ -22,6 +25,7 @@ type part struct {
 type written struct {
 	part
 	Blocks   int       `json:"blocks,omitempty"`
+	Ahead    int       `json:"ahead,omitempty"`
 	Delivery string    `json:"delivery"`
 	Actor    string    `json:"actor,omitempty"`
 	At       time.Time `json:"at,omitzero"`
@@ -42,7 +46,9 @@ func (r *runner) readWriters() {
 }
 
 func (r *runner) remember(line written) {
-	r.saved[line.Delivery] = true
+	if line.Delivery != "" {
+		r.saved[line.Delivery] = true
+	}
 	if line.Message != "" {
 		r.writers[line.part] = line
 	}
@@ -64,13 +70,24 @@ func (r *runner) claim(line written) error {
 	return err
 }
 
+func (r *runner) joinsNote(t *turn, note string) {
+	if !r.program.Joins() {
+		return
+	}
+	line := written{part: part{Message: t.id}, Blocks: 1, Ahead: len(note)}
+	if err := r.claim(line); err != nil {
+		r.remember(line)
+		r.log.Error("after a new start the clients do not see who wrote the message behind a note of the launcher", "turn", t.id, "error", err)
+	}
+}
+
 func (r *runner) findWriters(conversation string) {
 	for _, id := range r.journal.Unproven(conversation) {
 		message := r.journal.Message(id)
 		if shown, there, _ := r.shows(id, conversation, message.Sent); there {
+			r.mu.Lock()
 			line := r.partOf(shown, nil)
 			line.Delivery, line.Actor, line.At = id, message.Actor, message.Went
-			r.mu.Lock()
 			r.remember(line)
 			r.readShellsIn(message.Turn)
 			r.mu.Unlock()
@@ -84,16 +101,65 @@ func (r *runner) again(update acpclient.Update) bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if id := string(*update.Typed.Update.UserMessageChunk.MessageId); id == r.played.Message {
+	if id := sentAs(*update.Typed); id == r.played.Message {
 		r.played.Block++
 	} else {
 		r.played = part{Message: id}
 	}
-	known := r.wrote(r.played)
-	if r.session != nil || known.Delivery == "" {
+	if r.session != nil {
 		return false
 	}
-	r.hub.Again(update.Raw, acphub.Message{ID: known.Delivery, Actor: known.Actor}, known.At)
+	ahead := r.writers[part{Message: r.played.Message}].Ahead
+	if ahead == 0 || r.played.Block > 0 {
+		return r.play(update.Raw)
+	}
+	note, message, joined := parted(update.Typed.Update.UserMessageChunk.Content, ahead)
+	if !joined {
+		return false
+	}
+	r.playText(*update.Typed, note)
+	if message != "" {
+		r.played.Block++
+		r.playText(*update.Typed, message)
+	}
+	return true
+}
+
+func parted(content acp.ContentBlock, ahead int) (note, message string, joined bool) {
+	if content.Text == nil || len(content.Text.Text) < ahead {
+		return "", "", false
+	}
+	note, message = content.Text.Text[:ahead], content.Text.Text[ahead:]
+	if message == "" {
+		return note, "", true
+	}
+	message, joined = strings.CutPrefix(message, "\n\n")
+	return note, message, joined
+}
+
+func sentAs(again acp.SessionNotification) string {
+	var id string
+	if again.Meta.Get(legionacp.KeyMessageID, &id) == nil && id != "" {
+		return id
+	}
+	return string(*again.Update.UserMessageChunk.MessageId)
+}
+
+func (r *runner) playText(again acp.SessionNotification, text string) {
+	chunk := *again.Update.UserMessageChunk
+	chunk.Content = acp.TextBlock(text)
+	again.Update.UserMessageChunk = &chunk
+	if params := r.encoded(again); !r.play(params) {
+		r.hub.Update(params)
+	}
+}
+
+func (r *runner) play(params json.RawMessage) bool {
+	known := r.wrote(r.played)
+	if known.Delivery == "" {
+		return false
+	}
+	r.hub.Again(params, acphub.Message{ID: known.Delivery, Actor: known.Actor}, known.At)
 	return true
 }
 

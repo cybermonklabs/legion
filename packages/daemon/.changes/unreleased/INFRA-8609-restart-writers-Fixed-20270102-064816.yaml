@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  After the launcher's Oh My Pi starts again, each earlier message still says who wrote it, and each earlier line still has its own time. Before, such a message had no writer, and a client gave each earlier line the time of the new start.
+  It needs an Oh My Pi that names the launcher's ID of a message, and the time at which it saved each line, when it sends a saved conversation again. With an older one nothing changes.
+time: 2027-01-02T06:48:16Z
+custom:
+  Issue: INFRA-8609

@@ -51,6 +51,13 @@ func (r *runner) shows(id, conversation string, sent []string) (shown Shown, the
 }
 
 func (r *runner) partOf(shown Shown, blocks []acp.ContentBlock) written {
+	if r.program.Joins() {
+		line := written{part: part{Message: shown.Message}}
+		if r.writers[line.part].Ahead > 0 {
+			line.Block = 1
+		}
+		return line
+	}
 	size, end := cmp.Or(r.journal.Blocks(shown.ID), r.program.Size(blocks)), shown.Blocks
 	for _, after := range shown.After {
 		next := r.journal.Blocks(after)
