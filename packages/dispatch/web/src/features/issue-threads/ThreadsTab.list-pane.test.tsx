@@ -31,6 +31,7 @@ import {
 import { removeReaderReads } from "../../api/query-client";
 import { PanelShown } from "../../components/KeptPanel";
 import { KeymapProvider } from "../../components/KeymapProvider";
+import { SPLIT_WIDTH } from "../../components/list-pane/useInboxLayout";
 import { takesPageKeys, useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
 import { outsideAskCard } from "../inbox/ask-card";
@@ -232,16 +233,20 @@ function IssueThreads(): ReactNode {
 
 function drawThreadsTab({
   asks = [],
+  tabWidth,
   width = WIDE,
 }: {
   readonly asks?: readonly ListedAsk[];
+  readonly tabWidth?: number;
   readonly width?: number;
 } = {}) {
   viewport.happyDOM.setViewport({ width });
   Object.defineProperty(HTMLElement.prototype, "clientWidth", {
     configurable: true,
     get(this: HTMLElement) {
-      return this.hasAttribute("data-issue-threads") ? width : (boxWidth?.get?.call(this) ?? 0);
+      return this.hasAttribute("data-issue-threads")
+        ? (tabWidth ?? width)
+        : (boxWidth?.get?.call(this) ?? 0);
     },
   });
   const withdrawn = new Map<string, Promise<CommentRead>>();
@@ -407,6 +412,22 @@ test("the Threads tab draws its list and pane with the shared ListPane", async (
     "the list and pane frame's region, around both the list and the pane"
   ).toBeDefined();
   expect(frame?.getAttribute("aria-label")).toBeTruthy();
+});
+
+test("in a wide window, a Threads tab too narrow for the list and the pane, as beside a docked side panel, draws one pane", async () => {
+  drawThreadsTab({ tabWidth: SPLIT_WIDTH - 1 });
+  await rowDrawn("reply:c-5");
+  expect(document.querySelector<HTMLElement>("[data-issue-threads]")?.dataset.issueThreads).toBe(
+    "single"
+  );
+});
+
+test("in a wide window, a Threads tab wide enough for the list and the pane draws both", async () => {
+  drawThreadsTab({ tabWidth: SPLIT_WIDTH });
+  await rowDrawn("reply:c-5");
+  expect(document.querySelector<HTMLElement>("[data-issue-threads]")?.dataset.issueThreads).toBe(
+    "columns"
+  );
 });
 
 test("with a question open beside the list and the focus on the page body, a digit picks its option and writes no priority", async () => {
