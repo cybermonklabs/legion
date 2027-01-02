@@ -107,12 +107,13 @@ func proveFailedCheckOnMergedWork(t *testing.T, name string) {
 	}
 	f.logf("a failure of merged p is recorded by report %s", failed.ID)
 	defect := dispatch.WorkflowDefect{Attempt: f.p.start.Run, Receipt: failed.ID}
-	if !testwait.Holds(stepRecordsWait, testwait.Poll, func() bool { return slices.Contains(readTypedPlan(t, client, r.key).Defects, defect) }) {
+	if !testwait.Holds(15*time.Second, testwait.Poll, func() bool { return slices.Contains(readTypedPlan(t, client, r.key).Defects, defect) }) {
 		view := readTypedPlan(t, client, r.key)
 		for _, set := range view.Checks {
-			if set.Head == f.pHead {
-				t.Logf("checks at p's head: %+v", set)
-			}
+			t.Logf("checks at %s: %+v", set.Head, set)
+		}
+		for _, pull := range view.PullRequests {
+			t.Logf("pull %+v", pull)
 		}
 		t.Fatalf("Dispatch recorded defects %+v, want %+v; the failed report's attempt is %+v", view.Defects, defect, attestationAttempt(t, view, failed.Run))
 	}
@@ -376,6 +377,13 @@ func (f *failedCheckRig) finishQ() (string, int64) {
 	}
 	f.requireQRuns("when q reported", true)
 	f.q.worker.endTurn()
+	if !testwait.Holds(15*time.Second, testwait.Poll, func() bool { return typedPlanSlot(t, readTypedPlan(t, f.client, r.key), "q-review").Attempt != "" }) {
+		view := readTypedPlan(t, f.client, r.key)
+		for _, slot := range view.Tasks {
+			t.Logf("slot %+v", slot)
+		}
+		t.Fatalf("q-review was not granted after q reported: q %+v, defects %+v", attestationAttempt(t, view, f.q.start.Run), view.Defects)
+	}
 	review := takeAttestationTask(r, f.client, "q-review", claim.RoleReviewer, f.qHead, f.qPull)
 	review.submit(t, f.client, report.Facts{Summary: "Reviewed q.", Commit: f.qHead, Verdict: "pass", Body: "{}"})
 	review.worker.endTurn()
