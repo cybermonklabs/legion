@@ -1,0 +1,13 @@
+Fault: The engine gives only the first merging task of a plan a merger and a retro, so a plan with two merging tasks cannot run its two-merge case.
+Expect: the passing review of right made ready merger \{ID: Key: Role: .* and retro \{ID: Key: Role: .*want both
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+index 9fd0e1343be4..723287e01acb 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_generated_roles.go
+@@ -66,5 +66,5 @@ func (w *TaskWorkflow) generatedTasks() []generatedTask {
+ 	var generated []generatedTask
+ 	for _, task := range w.Plan.Tasks {
+-		if !w.sourceSeparatelyMerges(task) {
++		if !w.sourceSeparatelyMerges(task) || len(generated) != 0 {
+ 			continue
+ 		}

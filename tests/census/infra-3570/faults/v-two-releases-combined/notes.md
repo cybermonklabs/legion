@@ -1,0 +1,2 @@
+- Fault 2 stays green: no test on main has an earlier plugin or client build read the head's events.
+- Faults 4 and 5 are open: the comparison harness and the scripts/e2e inventory the approved run names do not exist at the base.

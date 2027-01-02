@@ -1,3 +1,4 @@
+- Fault 3 is open: the product already lets the launch revision decide for a task bound to its own pull request whose pull gives no usable head (workflowstore.CompletionHead), where R7 wants the owner told once and the task kept in testing. Reported as a product defect; no mutant can add the fault.
 # v-testing-missing-state: notes
 Method: each mutant ran through `go test -overlay` with a copy of the patched product file, the same bytes that `git apply` writes, so parallel runs could share one clean worktree. Each patch passes `git apply --check` on a clean tree with its Fault/Expect header, `go vet` of the changed package with the overlay, and gofmt.
 ## Faults split, merged or struck

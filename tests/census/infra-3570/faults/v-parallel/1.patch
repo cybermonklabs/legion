@@ -1,0 +1,13 @@
+Fault: Dispatch drops a task's named needs when it decides readiness, so C no longer depends on B
+Expect: the authored consumer should wait for work, got .*ID:consumer [^}]*Ready:true
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_standing.go b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+index 426c680b647c..af7cc32cd0da 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_standing.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_standing.go
+@@ -649,5 +649,5 @@ func (w *TaskWorkflow) visitLocalTaskInputs(task PlanTask, visit func(*PlanTask,
+ 		return input != nil && visit(input, attests)
+ 	}
+-	for _, slug := range taskNeeds(task) {
++	for _, slug := range taskNeeds(task)[:0] {
+ 		if !IsQualifiedNeed(slug) && !add(w.PlanTask(slug), false) {
+ 			return false
