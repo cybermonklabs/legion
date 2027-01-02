@@ -19,6 +19,8 @@ func newSearchDeps(input SearchDepsInput) core.SearchDeps {
 		SearchOneKeywordList:    input.SearchOneKeywordList,
 		SearchOneListRestricted: input.SearchOneListRestricted,
 		SearchConditionStops:    input.SearchConditionStops,
+		SearchCountedBatch:      input.SearchCountedBatch,
+		SearchListedTitles:      input.SearchListedTitles,
 		SearchItemsWorkerRuns:   input.SearchItemsWorkerRuns,
 	}
 }
@@ -45,6 +47,11 @@ type SearchDepsInput struct {
 	// Deps.SearchOneListRestricted.
 	SearchOneListRestricted bool
 	SearchConditionStops    bool
+	// SearchCountedBatch is DISPATCH_SEARCH_KEYWORD_BATCH=counted. See
+	// Deps.SearchCountedBatch.
+	SearchCountedBatch bool
+	// SearchListedTitles is DISPATCH_SEARCH_KEYWORD_TITLES=listed. See Deps.SearchListedTitles.
+	SearchListedTitles bool
 	// SearchItemsWorkerRuns says a worker process of the same database runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 }

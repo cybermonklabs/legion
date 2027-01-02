@@ -23,6 +23,8 @@ type searchBootConfig struct {
 	SearchOneKeywordList     bool
 	SearchOneListRestricted  bool
 	SearchConditionStops     bool
+	SearchCountedBatch       bool
+	SearchListedTitles       bool
 	SearchIndexJoinsInSteps  bool
 	SearchPagesWarmBytes     int64
 	MeaningVectorsFillPacing api.FillPacing
@@ -73,6 +75,10 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 	conditionStopOff, err := fillOff(env, searchConditionStopSetting)
 	boot.SearchConditionStops = !conditionStopOff
 	problems.invalid(searchConditionStopSetting, err)
+	boot.SearchCountedBatch, err = searchCountedBatch(env)
+	problems.invalid(searchKeywordBatchSetting, err)
+	boot.SearchListedTitles, err = searchListedTitles(env)
+	problems.invalid(searchKeywordTitlesSetting, err)
 	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	boot.MeaningGraphBuild = meaningGraphBuildBudget(env, problems)
 	boot.MeaningVectorPrewarm = meaningVectorPrewarm(env, problems)

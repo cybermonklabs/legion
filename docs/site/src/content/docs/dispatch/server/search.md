@@ -166,6 +166,12 @@ So the search first counts the rows of these sorts in the same projects, and the
 For a reader who sees every row, it counts the waiting rows and the deleted documents of every project, which costs less.
 Where there are more than 1,000 rows of the other three sorts (`searchKeywordListUnsure`), no total is known and the scan reads to 1,001.
 While a project's counts are being filled they are too low, never too high, so they can only send the scan to 1,001.
+With `DISPATCH_SEARCH_KEYWORD_BATCH=counted` the scan of 350 rows also says how many rows pg_textsearch looks for at first (`keywordListBatch`).
+pg_textsearch looks for a number of best rows, passes over the postings that cannot be among them, and looks again for twice as many where the scan reads on past them.
+A search of every project looks for a quarter more rows than the scan reads, since it passes over few.
+A search that names projects asks the same kept counts how many of the best rows of all readable projects hold 350 rows of its own: first those that hold its rarest word, then those of the next one, and never fewer than the projects' share of the items asks for.
+It looks for a quarter more than that, and for twice as many where the search has three words or more, because a second look costs such a search the most.
+The number rests on counts of projects that the reader may read alone, and it changes how long the scan takes and no row that it gives.
 Both scans give the same list, and no row that the reader may not read chooses between them.
 They give the same total too, but for one case: the index cuts a text at 262,144 bytes that have no white space among them, and a word at that cut is in the counts and not in the index.
 A search with exactly 1,000 results can then answer "1,000 or more".
@@ -175,6 +181,7 @@ The scan of a kind names no limit to pg_textsearch, which then scores the 1,000 
 An index tests no status, author or date, so a search that names one passes many rows before it has its hundred.
 So does a search that names kinds without comments in the index over every kind, because most of the rows there are comments.
 Each of these searches takes 16,000 rows at first (`searchKeywordListFirstBatch`), and one that names both such kinds and a status, an author or a date takes 100,000 (`searchKeywordListLargeFirstBatch`): few rows have most statuses, and the index of a kind other than comments is small.
+With `DISPATCH_SEARCH_KEYWORD_BATCH=counted`, a search for words alone in projects with few rows takes the number that the kept counts give for 100 rows of those projects, by the same rule as the scan of 350 rows.
 A search that names kinds without comments takes these rows from the own index of a kind too, where comments are not in its way.
 What decides is only what the reader typed, and the setting for it ends with the keyword read.
 So a search with the scan over every kind sends no count of its own.
@@ -253,6 +260,10 @@ Keep the kind's ctid lookup written as `(s.kind = 'X') is true` so a btree on ki
 PostgreSQL does not inline a function with a `SET` clause, and restores the settings when the function returns.
 The BM25 expression indexes on `text || ''` and `name || ''` keep ordered scans of bare `text` and `name` from choosing the all-kind indexes.
 The Boolean name scan avoids walking many partial name matches to find the few names that contain every ranking word.
+It does so where at most 100 names hold every word; where more do, the scan of the names by their score ranks a name by any of the words and passes over each that lacks one.
+With `DISPATCH_SEARCH_KEYWORD_TITLES=listed` the one keyword list instead lists the names that hold every word, up to 2,000 of them (`SearchKeywordListTitlesListed`), and ranks those by the score of the own index of their kind.
+Where more names hold every word, it reads that index by score to the end of the score that the name at place 100 has.
+Both ways take the same names, and of those that have exactly the last score the newest, so names that the reader may not read can change which way a search goes and no name that it gives.
 Its operand bound is `searchBM25BooleanOperands`, which reflects pg_textsearch 1.5.1's Boolean-scan limit.
 A name, the stored one and the one a query types, reads each `-`, `_`, `.` and `/` as a space (`store.SearchNameWords`), since PostgreSQL's parser keeps a word written between slashes, as `legion` in `Dispatch/Legion/Envoy`, inside one token of the vector.
 The same holds for a number inside a key, which the parser reads as a signed number: the vector of `SRCH-1042 follow-up` holds `-1042`, and its name the word `1042`, so `1042` finds that title.

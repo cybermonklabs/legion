@@ -52,6 +52,14 @@ type SearchDeps struct {
 	// too. Where it is false, the default, that search keeps the lists of each kind.
 	SearchOneListRestricted bool
 	SearchConditionStops    bool
+	// SearchCountedBatch is DISPATCH_SEARCH_KEYWORD_BATCH=counted: the one keyword list's first
+	// look at its index takes as many rows as the word counts say it needs. Where it is false, the
+	// default, pg_textsearch chooses that number.
+	SearchCountedBatch bool
+	// SearchListedTitles is DISPATCH_SEARCH_KEYWORD_TITLES=listed: the one keyword list first lists
+	// the titles that hold every word and ranks those. Where it is false, the default, it reads the
+	// index of the titles by score and passes over those that lack a word.
+	SearchListedTitles bool
 	// SearchItemsWorkerRuns says a worker process runs the search items worker (cmd/dispatch,
 	// RunSearchItemsWorker, woken by each commit that queued a row), this process or another of
 	// the same database, so a write reaches search_items within about a second of its commit.

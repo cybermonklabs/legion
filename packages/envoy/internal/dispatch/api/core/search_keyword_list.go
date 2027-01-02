@@ -40,8 +40,8 @@ const (
 )
 
 type searchKeywordListDepths struct {
-	rows, scan, kindRows, kindScan, looked int
-	again, counted                         bool
+	rows, scan, kindRows, kindScan, looked, titles int
+	again, counted, batched                        bool
 }
 
 var searchKeywordListProductionDepths = searchKeywordListDepths{
@@ -168,15 +168,20 @@ type searchKeywordListIndexScan struct {
 	index, text, tests string
 	rows               int
 	unseen             string
+	batched            bool
 }
 
 func (s searchKeywordListIndexScan) limited() string {
+	query := "to_bm25query($1, " + store.QuoteLiteral(s.index) + ")"
+	if s.batched {
+		query = "(select " + query + ")"
+	}
 	return fmt.Sprintf(`(select read.*, case when count(*) over () = %[4]d then max(read.index_score) over () end as unread
    from (select s.kind, s.id, s.written_at, s.ctid as item, s.name, octet_length(s.text) as bytes, `+searchKeywordListMiscounted+` as miscounted, `+searchKeywordListNoted+` as noted, bm25_get_current_score() as index_score
            from search_items s
           where %[3]s
-          order by %[2]s <@> to_bm25query($1, %[1]s)
-          limit %[4]d) read)`, store.QuoteLiteral(s.index), s.text, s.tests, s.rows)
+          order by %[2]s <@> %[1]s
+          limit %[4]d) read)`, query, s.text, s.tests, s.rows)
 }
 
 func (s searchKeywordListIndexScan) settled() string {
@@ -339,7 +344,7 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 	from := searchKeywordListSources{ofKind: true, rows: depths.kindRows, guesses: path == searchBM25Wide, counted: depths.counted}
 	if from.guesses && kinds == 0 {
 		from.ofKind, from.rows = false, depths.rows
-		scan := searchKeywordListIndexScan{index: searchBM25Index, text: "(s.text || '')", rows: depths.scan, unseen: searchKeywordListUnseen(searchBM25ProbeName),
+		scan := searchKeywordListIndexScan{index: searchBM25Index, text: "(s.text || '')", rows: depths.scan, batched: depths.batched, unseen: searchKeywordListUnseen(searchBM25ProbeName),
 			tests: asksWords + searchKeywordListHeld(SearchIndexedKinds[:]...) + filters + " and not " + searchBM25StatusItem(p)}
 		from.scans = []string{scan.limited()}
 		if depths.again {
@@ -362,6 +367,9 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 	}
 	nameQuery := searchBM25NameQuery(p)
 	few, ranked := searchBM25TitleTests(nameQuery)
+	if depths.titles > 0 {
+		few, ranked = searchBM25TitleTestsOf(nameQuery, searchKeywordListTitlesHeld, depths.titles)
+	}
 	var ownKinds, named, titles []string
 	for at, kind := range SearchIndexedKinds {
 		if kinds&(1<<at) != 0 {
@@ -391,11 +399,18 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 		}
 		if readsTitles && searchBM25Named(kind) {
 			named = append(named, kind)
-			titles = append(titles, searchBM25RankedTitleScan(kind, label, kindFilters, nameQuery, ranked))
+			if depths.titles > 0 {
+				titles = append(titles, searchKeywordListRankedTitles(kind, label, kindFilters, nameQuery, ranked))
+			} else {
+				titles = append(titles, searchBM25RankedTitleScan(kind, label, kindFilters, nameQuery, ranked))
+			}
 		}
 	}
-	if len(named) > 0 {
-		titles = append(titles, searchBM25FewTitlesScan(named, label, searchBM25FiltersOf(projects, p, "s.search", named...), nameQuery, few))
+	if filters := searchBM25FiltersOf(projects, p, "s.search", named...); len(named) > 0 && depths.titles > 0 {
+		ctes = append(ctes, searchKeywordListTitleNames(nameQuery, depths.titles))
+		titles = append(titles, searchKeywordListListedTitles(named, label, filters, nameQuery, few))
+	} else if len(named) > 0 {
+		titles = append(titles, searchBM25FewTitlesScan(named, label, filters, nameQuery, few))
 	}
 	if len(from.scans) == 0 {
 		return "", false
@@ -616,27 +631,19 @@ var searchTotalFilled = func() (statements [searchSeveralProjects + 1][2]string)
 	return statements
 }()
 
-func (p SearchParameters) keywordListCounted(ctx context.Context, tx pgx.Tx, engine searchEngine, path searchBM25Path, until time.Time) (statement string, err error) {
+func (p SearchParameters) keywordListCounted(ctx context.Context, tx pgx.Tx, engine searchEngine, path searchBM25Path, until time.Time) (filled bool, err error) {
 	if p.lists != searchOneKeywordList || engine.parts() != searchWordsAlone || !searchKeywordListCounts(p.Kinds.candidateKinds(), p.missingIndexes, path) {
-		return "", nil
+		return false, nil
 	}
 	statements := searchTotalFilled[p.projectScope()]
 	read := statements[0]
 	if access.SeesEveryRow(p.Viewer) {
 		read = statements[1]
 	}
-	var filled bool
 	if err := tx.QueryRow(ctx, read, engine.ranked, p.projectArgument(), access.VisibilityArgument(p.Viewer)).Scan(&filled); err != nil {
-		return "", fmt.Errorf("read whether a word of the search fills its total: %w", err)
+		return false, fmt.Errorf("read whether a word of the search fills its total: %w", err)
 	}
-	if err := setSearchRemainingBound(ctx, tx, p, until, 0); err != nil {
-		return "", err
-	}
-	if !filled {
-		return "", nil
-	}
-	statement, _ = p.keywordListRead(path, searchKeywordListCountedDepths, engine.parts())
-	return statement, nil
+	return filled, setSearchRemainingBound(ctx, tx, p, until, 0)
 }
 
 type searchKeywordLists uint8
@@ -718,11 +725,25 @@ func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters
 	if err != nil {
 		return searchBM25Read{path: read.path}, err
 	}
-	if counted != "" {
-		statement, depths = counted, searchKeywordListCountedDepths
+	if counted {
+		depths = searchKeywordListCountedDepths
+		depths.batched = parameters.countedBatch
 		read.matched = new(int64(searchTotalCap + 1))
+		statement, _ = parameters.keywordListRead(path, depths, read.engine.parts())
+	}
+	batch := 0
+	if wanted := parameters.keywordListBatchRows(path, read.engine, depths); wanted > 0 {
+		if batch, err = parameters.keywordListBatch(ctx, tx, read.engine, wanted, until); err != nil {
+			return searchBM25Read{path: read.path}, err
+		}
 	}
 	for {
+		if batch > 0 {
+			if _, err := tx.Exec(ctx, searchKeywordListBatchOf(batch)); err != nil {
+				return searchBM25Read{path: read.path}, err
+			}
+			batch *= searchKeywordListDeeper
+		}
 		rows, err := tx.Query(ctx, statement, arguments...)
 		if err != nil {
 			return searchBM25Read{path: read.path}, err
@@ -774,7 +795,7 @@ func (p SearchParameters) keywordListRead(path searchBM25Path, depths searchKeyw
 	if p.Until != nil {
 		window = searchUntil
 	}
-	depths.looked = cmp.Or(p.lookedRows, depths.looked)
+	depths.looked, depths.titles = cmp.Or(p.lookedRows, depths.looked), p.listedTitles
 	return searchKeywordListReadSQL(p.projectScope(), window, p.Kinds.candidateKinds(), p.missingIndexes, path, depths, parts)
 }
 

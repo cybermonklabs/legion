@@ -537,21 +537,25 @@ func searchBM25RankedTitleScan(kind, label, filters, nameQuery, ranked string) s
 }
 
 func searchBM25FewTitlesScan(named []string, label, filters, nameQuery, few string) string {
-	kinds := ""
-	if len(named) < searchBM25NamedKinds {
-		quoted := make([]string, len(named))
-		for i, kind := range named {
-			quoted[i] = store.QuoteLiteral(kind)
-		}
-		kinds = "(s.kind in (" + strings.Join(quoted, ", ") + ")) is true and "
-	}
+	kinds := searchBM25TitleKinds(named)
 	return fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.ctid as item, s.name, false as body, null::float8 as score
    from search_items s
   where s.ctid = any(array(%[1]s))
     and %[2]s
     and %[3]s%[4]s and s.name <> ''
     and to_tsvector('english', s.name) @@ plainto_tsquery('english', %[5]s)%[6]s)`,
-		searchBM25EveryWordNames(nameQuery, "n.ctid"), few, kinds, label, nameQuery, filters)
+		searchBM25EveryWordNames(nameQuery, "n.ctid", contracts.SearchKindDepth), few, kinds, label, nameQuery, filters)
+}
+
+func searchBM25TitleKinds(named []string) string {
+	if len(named) == searchBM25NamedKinds {
+		return ""
+	}
+	quoted := make([]string, len(named))
+	for i, kind := range named {
+		quoted[i] = store.QuoteLiteral(kind)
+	}
+	return "(s.kind in (" + strings.Join(quoted, ", ") + ")) is true and "
 }
 
 var searchBM25NamedKinds = func() int {
@@ -565,24 +569,27 @@ var searchBM25NamedKinds = func() int {
 }()
 
 func searchBM25TitleTests(nameQuery string) (few, ranked string) {
+	return searchBM25TitleTestsOf(nameQuery, `(select count(*) from (`+searchBM25EveryWordNames(nameQuery, "", contracts.SearchKindDepth)+`) named)`, contracts.SearchKindDepth)
+}
+
+func searchBM25TitleTestsOf(nameQuery, count string, most int) (few, ranked string) {
 	everyWord := `numnode(plainto_tsquery('english', ` + nameQuery + `))`
 	limit := strconv.Itoa(2*searchBM25BooleanOperands - 1)
-	count := `(select count(*) from (` + searchBM25EveryWordNames(nameQuery, "") + `) named)`
 	few = `case when ` + everyWord + ` between 1 and ` + limit + `
-         then ` + count + ` <= ` + strconv.Itoa(contracts.SearchKindDepth) + `
+         then ` + count + ` <= ` + strconv.Itoa(most) + `
          else false end`
 	ranked = `case when ` + everyWord + ` = 0 then false
          when ` + everyWord + ` > ` + limit + ` then true
-         else ` + count + ` > ` + strconv.Itoa(contracts.SearchKindDepth) + ` end`
+         else ` + count + ` > ` + strconv.Itoa(most) + ` end`
 	return few, ranked
 }
 
 const searchBM25BooleanOperands = 64
 
-func searchBM25EveryWordNames(nameQuery, column string) string {
+func searchBM25EveryWordNames(nameQuery, column string, most int) string {
 	return fmt.Sprintf(`select %[1]s from search_items n
                 where n.name <> '' and (n.name || '') @@ plainto_tsquery('english', %[2]s)
-                limit %[3]d`, column, nameQuery, contracts.SearchKindDepth+1)
+                limit %[3]d`, column, nameQuery, most+1)
 }
 
 func searchBM25NewestSQL(kinds SearchKinds, label, filters, commentFilters string) string {
@@ -1047,10 +1054,13 @@ func readBM25By(ctx context.Context, tx pgx.Tx, parameters SearchParameters, dea
 		}
 		engine = read
 	}
-	if first := parameters.keywordListFirstBatch(); first != "" {
+	first := parameters.keywordListFirstBatch()
+	if first != "" {
 		if _, err := tx.Exec(ctx, first); err != nil {
 			return searchBM25Read{}, err
 		}
+	}
+	if first != "" || parameters.countedBatch {
 		reset = searchKeywordListFirstBatchReset + "; " + reset
 	}
 	matched, err := countAuthorFirst(ctx, tx, parameters, engine, deadline)
@@ -1157,7 +1167,7 @@ func (p SearchParameters) candidateRead(ctx context.Context, tx pgx.Tx, engine s
 }
 
 func (p SearchParameters) bm25Read(path searchBM25Path, parts searchQueryParts) (read string, names bool) {
-	if p.lists == searchOneKeywordList && parts != searchWordsAlone {
+	if p.lists == searchOneKeywordList && (parts != searchWordsAlone || p.listedTitles > 0) {
 		return p.keywordListRead(path, searchKeywordListProductionDepths, parts)
 	}
 	statements := p.statements()

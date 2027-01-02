@@ -1589,6 +1589,10 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 		parameters.builtin, parameters.missingIndexes = read.Builtin, read.Missing
 		parameters.lists, parameters.wideRows, parameters.lookedRows = s.searchKeywordLists(ctx, read), s.KeywordListWideRows, s.KeywordListLookedRows
 		parameters.conditionStops = s.Deps.SearchConditionStops
+		parameters.countedBatch = s.Deps.SearchCountedBatch
+		if s.Deps.SearchListedTitles {
+			parameters.listedTitles = SearchKeywordListTitlesListed
+		}
 		if read.Missing.LeavesOut() {
 			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}

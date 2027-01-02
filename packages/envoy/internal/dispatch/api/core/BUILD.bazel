@@ -362,6 +362,8 @@ go_library(
         "search_exact_key.go",
         "search_exact_number.go",
         "search_keyword_list.go",
+        "search_keyword_list_batch.go",
+        "search_keyword_list_titles.go",
         "search_meaning_before_arms.go",
         "search_meaning_filtered.go",
         "search_meaning_vector_arms.go",
