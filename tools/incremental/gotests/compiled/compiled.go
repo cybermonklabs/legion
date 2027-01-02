@@ -91,6 +91,15 @@ type name struct {
 	against error
 }
 
+// has notes that a file has a symbol by that name. What only one package can have stands before the copies that each makes for itself.
+func (n *name) has(o *object, i int) {
+	if o.oneOfMany(i) || len(n.copies) == 0 {
+		n.copies = append(n.copies, int32(o.first+i))
+	} else {
+		n.copies = slices.Insert(n.copies, 0, int32(o.first+i))
+	}
+}
+
 // isText says whether the name is one of instructions. Of what no file has, a name with a version of its own is taken for one.
 func (n *name) isText(p *Program) bool {
 	if n.node < 0 {
@@ -436,12 +445,15 @@ func (p *Program) link() (err error) {
 			}
 			o.used = append(o.used, at)
 			if here {
-				// Of what only one package can have, the others have no more than that they use it.
-				if n := &p.names[at]; o.oneOfMany(i) || len(n.copies) == 0 {
-					n.copies = append(n.copies, int32(o.first+i))
-				} else {
-					n.copies = slices.Insert(n.copies, 0, int32(o.first+i))
-				}
+				p.names[at].has(o, i)
+			}
+		}
+	}
+	// A file can also mean by its name what another package has for itself and numbers, as with go:linkname.
+	for _, o := range p.objects {
+		for i := range o.starts[1] {
+			if at, is := known[o.version(i)][string(o.called(i))]; is && o.version(i) != staticABI {
+				p.names[at].has(o, i)
 			}
 		}
 	}

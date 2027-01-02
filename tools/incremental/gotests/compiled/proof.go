@@ -334,11 +334,12 @@ func (v *proof) means(o *object, r ref, at uint64, table bool) error {
 	case 0:
 		return errNowhere
 	case builtin:
-		// The version of Go fixes which function has which number, so the number counts and nothing is looked up.
+		// The version of Go fixes which function of its package runtime, or which type that is part of the language, has which number. So the number counts, and
+		// nothing is looked up.
 		if was, is := v.builtins[r.i]; is && was != at {
 			return errElsewhere
 		}
-		if !v.l.runtimes[at] {
+		if !v.l.runtimes[at] && (at < v.l.types || at >= v.l.typesEnd) {
 			return errNamed
 		}
 		v.builtins[r.i] = at
@@ -510,7 +511,7 @@ func (v *proof) line(o *object, i, n int) error {
 	}
 	v.known[number] = true
 	if !bytes.Equal(f.name(), o.called(i)) {
-		return errLine
+		return fmt.Errorf("%w: it is called %s", errLine, f.name())
 	}
 	of := v.p.of[n]
 	if of == 0 {
@@ -518,11 +519,15 @@ func (v *proof) line(o *object, i, n int) error {
 	}
 	said := &v.p.functions[of-1]
 	if f.begins() != said.Line {
-		return errLine
+		return fmt.Errorf("%w: it begins in line %d and not in line %d", errLine, f.begins(), said.Line)
+	}
+	if v.p.generated(said) {
+		// It gives a package its first values, and no declaration is looked up for it. It can consist of other functions' code alone.
+		return nil
 	}
 	for _, file := range said.Files {
 		if !f.inFile(file) {
-			return errLine
+			return fmt.Errorf("%w: it comes from %q and not from %s", errLine, f.source(), file)
 		}
 	}
 	if !slices.Contains(said.Files, wraps) {

@@ -22,6 +22,8 @@ type linked struct {
 	runtimes map[uint64]bool
 	// text, types and rodata are where the parts begin from which the program counts a distance, and tables where the tables beside functions begin.
 	text, types, rodata, tables uint64
+	// typesEnd is where the types end.
+	typesEnd uint64
 	// Where a place names what nothing else in the program uses, the linker leaves that out. An address then leads to absent, and a call to nothing.
 	absent, nothing uint64
 	functions       functions
@@ -93,7 +95,7 @@ func open(file string) (l *linked, err error) {
 			l.runtimes[s.Value] = true
 		}
 	}
-	for name, at := range map[string]*uint64{"runtime.text": &l.text, "runtime.types": &l.types, "runtime.rodata": &l.rodata, "go:func.*": &l.tables} {
+	for name, at := range map[string]*uint64{"runtime.text": &l.text, "runtime.types": &l.types, "runtime.etypes": &l.typesEnd, "runtime.rodata": &l.rodata, "go:func.*": &l.tables} {
 		one, is := l.names[name]
 		if !is {
 			return nil, fmt.Errorf("it does not say where its %s is, as where it was linked without its names", name)
@@ -253,6 +255,16 @@ func (r *ranges) next(step uint64) bool {
 	r.value += int32(uint32(by)>>1) ^ -int32(by&1)
 	r.to += far * step
 	return true
+}
+
+// source gives the files from which instructions of the function come, for a person.
+func (f function) source() (names []string) {
+	for files := f.ranges(f.number(20)); files.next(f.f.step); {
+		of := binary.LittleEndian.Uint32(f.f.units[4*(f.number(32)+uint32(files.value)):])
+		names = append(names, string(until0(f.f.files[of:])))
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 // inFile says whether an instruction of the function comes from a file, and not from the code of another function that stands in place of a call.
