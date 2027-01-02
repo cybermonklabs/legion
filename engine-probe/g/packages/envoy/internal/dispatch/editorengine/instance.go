@@ -14,11 +14,25 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+var compileInTheCallingThread = sync.OnceFunc(func() {
+	v8.SetFlags("--no-concurrent-recompilation", "--no-concurrent-osr")
+})
+
+const askCode = `(host, name) => {
+  const enter = (left) => (left === 0 ? 0 : 1 + enter(left - 1));
+  return (argument) => {
+    const answer = host[name](argument);
+    enter(100);
+    return answer;
+  };
+}`
+
+const stopAgain = 10 * time.Millisecond
+
 type instance struct {
 	iso                            *v8.Isolate
 	ctx                            *v8.Context
 	script                         *v8.UnboundScript
-	host                           *v8.Object
 	installSchema, ready, callHost *v8.Function
 	version                        int
 }
@@ -38,17 +52,26 @@ func (inst *instance) load(code string, cache []byte) error {
 		return fmt.Errorf("editorengine: loading the editor's code: %w", failure(err))
 	}
 	loaded.Release()
-	value, err := inst.ctx.Global().Get("dispatchEngine")
+	host, err := inst.ctx.Global().Get("dispatchEngine")
 	if err != nil {
 		return fmt.Errorf("editorengine: reading dispatchEngine: %w", err)
 	}
-	if inst.host, err = value.AsObject(); err != nil {
-		return fmt.Errorf("editorengine: dispatchEngine: %w", err)
+	value, err := inst.ctx.RunScript(askCode, "ask.js")
+	if err != nil {
+		return fmt.Errorf("editorengine: loading ask.js: %w", failure(err))
+	}
+	ask, err := value.AsFunction()
+	if err != nil {
+		return fmt.Errorf("editorengine: ask.js: %w", err)
 	}
 	for name, member := range map[string]**v8.Function{"install": &inst.installSchema, "ready": &inst.ready, "call": &inst.callHost} {
-		value, err := inst.host.Get(name)
+		method, err := v8.NewValue(inst.iso, name)
 		if err != nil {
-			return fmt.Errorf("editorengine: reading dispatchEngine.%s: %w", name, err)
+			return err
+		}
+		value, err := ask.Call(v8.Undefined(inst.iso), host, method)
+		if err != nil {
+			return fmt.Errorf("editorengine: dispatchEngine.%s: %w", name, failure(err))
 		}
 		if *member, err = value.AsFunction(); err != nil {
 			return fmt.Errorf("editorengine: dispatchEngine.%s: %w", name, err)
@@ -63,7 +86,11 @@ func (inst *instance) install(limit time.Duration, schema string) error {
 			return "", err
 		}
 		inst.ctx.PerformMicrotaskCheckpoint()
-		return "", nil
+		ready, err := inst.ask(inst.ready, "")
+		if err == nil && ready != "true" {
+			err = errors.New("it waits for something that never comes")
+		}
+		return "", err
 	})
 	if err != nil {
 		return fmt.Errorf("editorengine: installing the block schema: %w", err)
@@ -81,7 +108,7 @@ func (inst *instance) ask(fn *v8.Function, argument string) (string, error) {
 		return "", err
 	}
 	defer value.Release()
-	answer, err := fn.Call(inst.host, value)
+	answer, err := fn.Call(v8.Undefined(inst.iso), value)
 	if err != nil {
 		return "", err
 	}
@@ -94,19 +121,11 @@ func (inst *instance) limited(ctx context.Context, limit time.Duration, work fun
 	defer runtime.UnlockOSThread()
 	watch := startWatch(ctx, inst.iso, limit)
 	answer, err := work()
-	var ready *v8.Value
-	if err == nil {
-		ready, err = inst.ready.Call(inst.host)
-	}
 	if stopped := watch.stop(); stopped != nil {
 		return "", stopped
 	}
 	if err != nil {
 		return "", failure(err)
-	}
-	defer ready.Release()
-	if !ready.Boolean() {
-		return "", errors.New("editorengine: the editor's code is not ready, and waits for something that never comes")
 	}
 	return answer, nil
 }
@@ -140,7 +159,7 @@ func startWatch(ctx context.Context, iso *v8.Isolate, limit time.Duration) *watc
 	w.timer = time.AfterFunc(limit, func() {
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		if left := limit - spent(); left > 0 && !w.over {
+		if left := limit - spent(); left > 0 && w.cause == nil && !w.over {
 			w.timer.Reset(left)
 			return
 		}
@@ -155,11 +174,14 @@ func startWatch(ctx context.Context, iso *v8.Isolate, limit time.Duration) *watc
 }
 
 func (w *watch) end(cause error) {
-	if w.over || w.cause != nil {
+	if w.over {
 		return
 	}
-	w.cause = cause
+	if w.cause == nil {
+		w.cause = cause
+	}
 	w.iso.TerminateExecution()
+	w.timer.Reset(stopAgain)
 }
 
 func (w *watch) stop() error {

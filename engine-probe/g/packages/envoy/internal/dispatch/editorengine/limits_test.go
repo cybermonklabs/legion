@@ -23,7 +23,8 @@ const greedyCode = `
   let calls = 0;
   let list = [];
   const acts = {
-    "a list that grows": () => { list = []; for (;;) list.push(Array(1000).fill(list.length)); },
+    "a list that grows": () => { const held = []; for (;;) held.push(Array(1000).fill(held.length)); },
+    "a list of 800 MB": () => { list = []; while (list.length < 200000) list.push(Array(1000).fill(list.length)); return "800 MB"; },
     "how long the list is": () => list.length + "",
     "a list that doubles": () => { let held = [1, 2, 3, 4]; for (;;) held = held.concat(held); },
     "one parse that passes the limit": () => JSON.parse("[" + "{},".repeat(5592404) + "1]").length + "",
@@ -88,6 +89,9 @@ func TestEveryInstancePassesItsMemoryLimitAtOneTime(t *testing.T) {
 	} {
 		t.Run(request, func(t *testing.T) {
 			engine := greedyEngine(t, Config{Instances: RoomBytes / HeapGrowth / DefaultHeapLimit})
+			for range 4000 {
+				ofEveryInstance(engine, "a warm-up")
+			}
 			answers, failures := ofEveryInstance(engine, request)
 			for index, failure := range failures {
 				if !errors.Is(failure, ErrMemoryLimit) {
@@ -104,8 +108,8 @@ func TestAHeapStaysInItsRoomUntilItsCallEnds(t *testing.T) {
 	engine := greedyEngine(t, Config{Instances: 1})
 	inst := <-engine.idle
 	defer engine.put(inst)
-	if _, err := inst.call(t.Context(), DefaultCPULimit, "a list that grows"); !errors.Is(err, ErrMemoryLimit) {
-		t.Fatalf("a list that grows answers %v", err)
+	if answer, err := inst.call(t.Context(), DefaultCPULimit, "a list of 800 MB"); !errors.Is(err, ErrMemoryLimit) {
+		t.Fatalf("a list of 800 MB answers %q, %v", answer, err)
 	}
 	answer, err := inst.call(t.Context(), DefaultCPULimit, "how long the list is")
 	if err != nil {
@@ -116,7 +120,27 @@ func TestAHeapStaysInItsRoomUntilItsCallEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	if held := uint64(length) * 4000; held < DefaultHeapLimit/2 || held > HeapGrowth*DefaultHeapLimit {
-		t.Errorf("the call ends when its list holds %d MiB, and the limit is %d MiB", held>>20, DefaultHeapLimit>>20)
+		t.Errorf("a call ends when its list holds %d MiB, and its memory limit is %d MiB", held>>20, DefaultHeapLimit>>20)
+	}
+}
+
+func TestAStopThatComesBeforeTheCallIsKept(t *testing.T) {
+	// Not parallel: the engines of one process share the room of heaps.
+	engine := greedyEngine(t, Config{Instances: 1})
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	ended := make(chan error, 1)
+	go func() {
+		inst := <-engine.idle
+		defer engine.put(inst)
+		_, err := inst.limited(ctx, DefaultCPULimit, func() (string, error) {
+			time.Sleep(50 * time.Millisecond)
+			return inst.ask(inst.callHost, "a call that never ends")
+		})
+		ended <- err
+	}()
+	if err, stopped := testwait.Within(ended, 10*time.Second); !stopped || !errors.Is(err, context.Canceled) {
+		t.Fatalf("a call whose stop came first has ended: %t, with %v", stopped, err)
 	}
 }
 

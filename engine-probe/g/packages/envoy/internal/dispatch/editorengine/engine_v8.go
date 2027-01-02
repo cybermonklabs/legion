@@ -255,6 +255,7 @@ func (e *Engine) newInstance() (*instance, error) {
 	e.mu.Lock()
 	schema, version, cache := e.schema, e.version, e.cache
 	e.mu.Unlock()
+	compileInTheCallingThread()
 	inst := &instance{iso: v8.NewIsolate(v8.WithResourceConstraints(0, e.config.HeapLimit))}
 	inst.ctx = v8.NewContext(inst.iso)
 	err := inst.load(e.code, cache)

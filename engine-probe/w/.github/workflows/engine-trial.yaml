@@ -86,7 +86,7 @@ jobs:
           bazel cquery 'somepath(//packages/envoy/checks/dead-code:unused_test, @com_github_tommie_v8go//:v8go)' || true
           bazel cquery 'somepath(//packages/envoy/cmd/dispatch:dispatch, @com_github_tommie_v8go//:v8go)' || true
       - if: success() || failure()
-        run: bazel test --keep_going --test_output=errors //:gazelle_test //:changelog_fragments_test //bazel/go:check_go_work_sum //bazel/go:check_go_modules_listed //bazel/go:go_name_lists_coverage_test //bazel:configured_tags_test //packages/envoy:go_vet_linux_tag_sets //packages/envoy:go_vet_darwin_tag_sets //packages/envoy/checks/dead-code:all
+        run: bazel test --keep_going --test_output=errors //:gazelle_test //:changelog_fragments_test //bazel/go:check_go_work_sum //bazel/go:check_go_modules_listed //bazel/go:go_name_lists_coverage_test //bazel:configured_tags_test //packages/envoy:go_vet_linux_tag_sets //packages/envoy:go_vet_darwin_tag_sets //packages/envoy/checks/dead-code:all //packages/proof-editor:typecheck //packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test
       - if: success() || failure()
         run: |
           bazel query 'kind(".*_test rule", //packages/envoy/cmd/dispatch:all)' | head -60

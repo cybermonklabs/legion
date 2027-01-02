@@ -1,11 +1,10 @@
 --- a/packages/envoy/internal/dispatch/editorengine/instance.go
 +++ b/packages/envoy/internal/dispatch/editorengine/instance.go
-@@ -96,7 +96,7 @@
- 	answer, err := work()
- 	var ready *v8.Value
- 	if err == nil {
--		ready, err = inst.ready.Call(inst.host)
-+		ready, err = v8.NewValue(inst.iso, true)
- 	}
- 	if stopped := watch.stop(); stopped != nil {
- 		return "", stopped
+@@ -22,7 +22,6 @@
+   const enter = (left) => (left === 0 ? 0 : 1 + enter(left - 1));
+   return (argument) => {
+     const answer = host[name](argument);
+-    enter(100);
+     return answer;
+   };
+ }`
