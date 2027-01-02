@@ -15,8 +15,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-type noteQuery struct {
+type noteInput struct {
+	ID     string `path:"id"`
 	Format string `query:"format" enum:"text,html"`
+}
+
+type newNoteInput struct{ Body newNote }
+
+type moveNoteInput struct {
+	ID   string `path:"id"`
+	Body any
 }
 
 type note struct {
@@ -64,18 +72,16 @@ func init() {
 
 func testInputs(version int) Inputs {
 	set := routing.NewSet("notes", routing.Policy{})
-	routing.Declare(set, routing.Operation[routing.In[noteQuery, struct{}], noteOutput]{
-		Huma:  huma.Operation{Method: http.MethodGet, Path: "/notes/{id}", Description: "Read a note."},
-		Query: noteQuery{},
+	routing.Declare(set, routing.Operation[noteInput, noteOutput]{
+		Huma: huma.Operation{Method: http.MethodGet, Path: "/notes/{id}", Description: "Read a note."},
 	})
-	routing.Declare(set, routing.Operation[routing.In[struct{}, newNote], noteOutput]{
+	routing.Declare(set, routing.Operation[newNoteInput, noteOutput]{
 		Huma: huma.Operation{Method: http.MethodPost, Path: "/notes", Description: "Add a note."},
-		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: newNote{}},
 	})
-	routing.Declare(set, routing.Operation[routing.In[struct{}, any], noteOutput]{
+	routing.Declare(set, routing.Operation[moveNoteInput, noteOutput]{
 		Huma:   huma.Operation{Method: http.MethodPut, Path: "/notes/{id}/state", Description: "Move a note."},
 		Policy: routing.Policy{Versions: routing.OnlyV2, NoSession: true},
-		Body:   routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{"archived": reflect.TypeFor[archiveNote](), "open": reflect.TypeFor[reopenNote]()}},
+		Body:   routing.BodyForm{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{"archived": reflect.TypeFor[archiveNote](), "open": reflect.TypeFor[reopenNote]()}},
 	})
 	answers := [][]routing.ResponseEntry{
 		{{Status: http.StatusOK, Bodies: []routing.StatusBody{{Body: note{}}}},
@@ -90,10 +96,18 @@ func testInputs(version int) Inputs {
 			WriteRecipients: reflect.TypeFor[recipients](),
 		},
 	}
-	for index, facts := range set.Operations() {
+	for index, facts := range servedBefore(set) {
 		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: version, Extensions: map[string]any{"x-auth": "any"}, Responses: answers[index]})
 	}
 	return inputs
+}
+
+func servedBefore(set *routing.Set) []routing.OperationFacts {
+	operations := set.Operations()
+	for index := range operations {
+		operations[index].ServedBefore = true
+	}
+	return operations
 }
 
 const (
@@ -249,7 +263,7 @@ func requireJSON(t *testing.T, what string, got json.RawMessage, want string) {
 	}
 }
 
-type exportQuery struct {
+type exportInput struct {
 	Format string `query:"format"`
 	Limit  int    `query:"limit" required:"true" min:"1" max:"50"`
 }
@@ -259,18 +273,16 @@ type exportQuery struct {
 // bounds and refuses on a field; and an upload that takes no JSON body.
 func TestTheHumaPartStatesWhatTheDecoderLeavesOut(t *testing.T) {
 	set := routing.NewSet("exports", routing.Policy{NoSession: true})
-	routing.Declare(set, routing.Operation[struct{}, noteOutput]{
+	routing.Declare(set, routing.Operation[exportInput, noteOutput]{
 		Huma:   huma.Operation{Method: http.MethodGet, Path: "/exports", Description: "Export."},
 		Policy: routing.Policy{Undecoded: true},
-		Query:  exportQuery{},
 	})
-	routing.Declare(set, routing.Operation[struct{}, noteOutput]{
+	routing.Declare(set, routing.Operation[struct{ File routing.UploadFile }, noteOutput]{
 		Huma: huma.Operation{Method: http.MethodPost, Path: "/exports", Description: "Import."},
-		Body: routing.RequestBody{Kind: routing.BodyUpload},
 	})
 	inputs := testInputs(2)
 	inputs.Operations = nil
-	for _, facts := range set.Operations() {
+	for _, facts := range servedBefore(set) {
 		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: 2, Responses: []routing.ResponseEntry{{Status: http.StatusNoContent}}})
 	}
 	var part Part
@@ -311,16 +323,16 @@ func TestTheHumaPartStatesWhatTheDecoderLeavesOut(t *testing.T) {
 // Content-Type header that Huma derives from the output type is left.
 func TestTheHumaPartStatesBytesByTheirMediaTypesAlone(t *testing.T) {
 	set := routing.NewSet("files", routing.Policy{NoSession: true})
-	routing.Declare(set, routing.Operation[routing.In[struct{}, struct{}], routing.Raw]{
+	routing.Declare(set, routing.Operation[struct{}, routing.Raw]{
 		Huma: huma.Operation{Method: http.MethodGet, Path: "/files/raw", Description: "Read a file."},
 	})
-	routing.Declare(set, routing.Operation[routing.In[struct{}, struct{}], routing.Stream]{
+	routing.Declare(set, routing.Operation[struct{}, routing.Stream]{
 		Huma: huma.Operation{Method: http.MethodGet, Path: "/files/stream", Description: "Follow a file."},
 	})
 	inputs := testInputs(2)
 	inputs.Operations = nil
 	mediaTypes := []string{"application/json", "text/event-stream"}
-	for index, facts := range set.Operations() {
+	for index, facts := range servedBefore(set) {
 		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: 2, Responses: []routing.ResponseEntry{
 			{Status: http.StatusOK, Description: "The file.", ContentTypes: mediaTypes[index : index+1]},
 		}})
@@ -376,15 +388,14 @@ func TestTheDocumentsOwnSchemasFollowTheVersionsRules(t *testing.T) {
 func TestTheHumaPartStatesAKeyedWrite(t *testing.T) {
 	set := routing.NewSet("keyed", routing.Policy{})
 	for _, path := range []string{"/keyed/{id}", "/unkeyed/{id}"} {
-		routing.Declare(set, routing.Operation[routing.In[noteQuery, struct{}], noteOutput]{
+		routing.Declare(set, routing.Operation[noteInput, noteOutput]{
 			Huma:   huma.Operation{Method: http.MethodPost, Path: path, Description: "Keep a note."},
 			Policy: routing.Policy{RequiresRequestKey: path == "/keyed/{id}"},
-			Query:  noteQuery{},
 		})
 	}
 	inputs := testInputs(2)
 	inputs.Operations = nil
-	for _, facts := range set.Operations() {
+	for _, facts := range servedBefore(set) {
 		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: 2, Keyed: facts.Policy.RequiresRequestKey, Responses: []routing.ResponseEntry{
 			{Status: http.StatusCreated, Bodies: []routing.StatusBody{{Body: note{}}}},
 			{Status: http.StatusConflict, Bodies: []routing.StatusBody{{Body: note{}}}, Plain: true, PlainAt: 1},
@@ -458,13 +469,15 @@ func TestTheHumaPartStatesAKeyedWrite(t *testing.T) {
 
 func TestTheHumaPartStatesRefusalsInTheProblemForm(t *testing.T) {
 	set := routing.NewSet("problems", routing.Policy{})
-	routing.Declare(set, routing.Operation[routing.In[struct{}, struct{}], noteOutput]{
+	routing.Declare(set, routing.Operation[struct {
+		ID string `path:"id"`
+	}, noteOutput]{
 		Huma:   huma.Operation{Method: http.MethodPost, Path: "/kept/{id}", Description: "Keep a note."},
 		Policy: routing.Policy{RequiresRequestKey: true},
 	})
 	inputs := testInputs(2)
 	inputs.Operations = nil
-	for _, facts := range set.Operations() {
+	for _, facts := range servedBefore(set) {
 		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: 2, Keyed: true, Form: refusalform.V2Problem, Responses: []routing.ResponseEntry{
 			{Status: http.StatusCreated, Bodies: []routing.StatusBody{{Body: note{}}}},
 			{Status: http.StatusConflict, Bodies: []routing.StatusBody{{Body: noteTip{}}}, Plain: true, PlainAt: 1},
@@ -510,7 +523,7 @@ func TestTheHumaPartStatesRefusalsInTheProblemForm(t *testing.T) {
 // does, with the style that its library writes on each.
 func TestTheHumaPartStatesAnAnswersHeaders(t *testing.T) {
 	set := routing.NewSet("lines", routing.Policy{NoSession: true})
-	routing.Declare(set, routing.Operation[routing.In[struct{}, struct{}], noteOutput]{
+	routing.Declare(set, routing.Operation[struct{}, noteOutput]{
 		Huma: huma.Operation{Method: http.MethodGet, Path: "/lines", Description: "Read lines."},
 	})
 	inputs := testInputs(2)
@@ -549,10 +562,10 @@ func TestTheJoinedDocumentKeepsExplicitSchemasForEachRequestMediaType(t *testing
 		}},
 	}}
 	for _, path := range []string{"/explicit", "/partial", "/generated"} {
-		op := routing.Operation[routing.In[struct{}, newNote], noteOutput]{
-			Huma: huma.Operation{Method: http.MethodPost, Path: path, Description: "Upload a note."},
-			Body: routing.RequestBody{Kind: routing.BodyUpload, Type: newNote{}},
-		}
+		op := routing.Operation[struct {
+			Body newNote
+			File routing.UploadFile
+		}, noteOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: path, Description: "Upload a note."}}
 		if path == "/explicit" {
 			op.Huma.RequestBody = explicit
 		}
@@ -565,7 +578,7 @@ func TestTheJoinedDocumentKeepsExplicitSchemasForEachRequestMediaType(t *testing
 	}
 	inputs := testInputs(2)
 	inputs.Operations = nil
-	for _, facts := range set.Operations() {
+	for _, facts := range servedBefore(set) {
 		inputs.Operations = append(inputs.Operations, Operation{Facts: facts, Version: 2, Responses: []routing.ResponseEntry{{Status: http.StatusNoContent}}})
 	}
 	part, err := Build(2, inputs)
@@ -615,5 +628,78 @@ func TestTheJoinedDocumentKeepsExplicitSchemasForEachRequestMediaType(t *testing
 		requireJSON(t, "generated multipart requirement", generated.Required, `["file"]`)
 		requireJSON(t, "generated multipart file", generated.Properties["file"],
 			`{"type":"string","format":"binary","description":"the uploaded bytes; its kind is read from them, whatever the part declares"}`)
+	}
+}
+
+type PageOfNotes struct {
+	Limit  int                      `query:"limit" minimum:"1" maximum:"100" default:"20" doc:"How many notes."`
+	Issue  routing.Optional[string] `query:"issue" allowEmptyValue:"true"`
+	Labels []string                 `query:"labels"`
+	Names  []string                 `query:"name,explode"`
+	Color  string                   `query:"color" closedset:"humadoc-colors"`
+}
+
+// TestTheHumaPartStatesAnOperationThatHumaReads states one operation for Huma's reader and for the
+// decoder: both give a key its type, its bounds and its values, and where the decoder reads, the document
+// says no more than it did of the route before.
+func TestTheHumaPartStatesAnOperationThatHumaReads(t *testing.T) {
+	routing.ClosedSets["humadoc-colors"] = []string{"red", "blue"}
+	t.Cleanup(func() { delete(routing.ClosedSets, "humadoc-colors") })
+	set := routing.NewSet("pages", routing.Policy{List: routing.ListBounds{Default: 20, Max: 100}})
+	routing.Declare(set, routing.Operation[struct {
+		routing.Chain
+		ID string `path:"id"`
+		PageOfNotes
+		IfMatch routing.Optional[string] `header:"If-Match"`
+		Body    newNote
+	}, noteOutput]{Huma: huma.Operation{Method: http.MethodPost, Path: "/pages/{id}", Description: "Page notes."}})
+	for name, decodes := range map[string]bool{"Huma": false, "the decoder": true} {
+		inputs := testInputs(2)
+		facts := set.Operations()[0]
+		facts.ServedBefore = decodes
+		inputs.Operations = []Operation{{Facts: facts, Version: 2, Responses: []routing.ResponseEntry{{Status: http.StatusNoContent}}}}
+		part, err := Build(2, inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stated struct {
+			Parameters []json.RawMessage `json:"parameters"`
+			Body       json.RawMessage   `json:"requestBody"`
+		}
+		if err := json.Unmarshal(part.Paths["/api/v2/pages/{id}"]["post"], &stated); err != nil {
+			t.Fatal(err)
+		}
+		want := map[string]string{
+			"id":       `{"name":"id","in":"path","required":true,"schema":{"type":"string"}}`,
+			"limit":    `{"name":"limit","in":"query","description":"How many notes.","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}}`,
+			"issue":    `{"name":"issue","in":"query","allowEmptyValue":true,"schema":{"type":"string"}}`,
+			"labels":   `{"name":"labels","in":"query","explode":false,"x-comma-list":true,"schema":{"type":"array","items":{"type":"string"}}}`,
+			"name":     `{"name":"name","in":"query","schema":{"type":"array","items":{"type":"string"}}}`,
+			"color":    `{"name":"color","in":"query","schema":{"type":"string","enum":["red","blue"]}}`,
+			"If-Match": `{"name":"If-Match","in":"header","schema":{"type":"string"}}`,
+			"session":  sessionParameter,
+		}
+		if decodes {
+			want["limit"] = `{"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}}`
+			want["issue"] = `{"name":"issue","in":"query","schema":{"type":"string"}}`
+			want["labels"] = `{"name":"labels","in":"query","x-comma-list":true,"schema":{"type":"array","items":{"type":"string"}}}`
+			delete(want, "If-Match")
+		}
+		for _, parameter := range stated.Parameters {
+			var read struct{ Name string }
+			if err := json.Unmarshal(parameter, &read); err != nil {
+				t.Fatal(err)
+			}
+			if want[read.Name] == "" {
+				t.Errorf("%s: the operation states %s, which it does not take or states twice", name, parameter)
+				continue
+			}
+			requireJSON(t, name+" parameter "+read.Name, parameter, want[read.Name])
+			delete(want, read.Name)
+		}
+		if len(want) != 0 {
+			t.Errorf("%s: the operation states no %v", name, slices.Sorted(maps.Keys(want)))
+		}
+		requireJSON(t, name+" body", stated.Body, `{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/NewNote"}}}}`)
 	}
 }
