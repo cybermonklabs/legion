@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -307,9 +308,34 @@ func visibleTreePosition(position, issue, actor, viewer string) string {
 			and ` + refs.VisibleKind("ask", "placement_ask.id::text", actor) + `)
 		else exists (
 			select from graph_nodes placement_node where placement_node.kind=` + kind + ` and placement_node.id=` + id + `
-			and placement_node.state<>'gone' and ` + refs.VisibleNode("placement_node.kind", "placement_node.id", actor) + `
+			and ` + treeNodeShown("placement_node", actor, viewer) + ` and ` + refs.VisibleNode("placement_node.kind", "placement_node.id", actor) + `
 			and ` + access.ProjectClause("placement_node.project_key", viewer) + `)
 		end)`
+}
+
+var treeSpecKinds = `(` + store.QuoteLiterals(refs.ConversationNodeKinds) + `)`
+
+const treeGraphArmExcluded = `('artifact','ask','block','comment','issue','message')`
+
+func treeNodeListedAlone(alias string) string {
+	return `(` + alias + `.kind not in ` + treeGraphArmExcluded + ` and (` + alias + `.state<>'` + graphstore.StateGone + `' or ` +
+		alias + `.kind in ` + treeSpecKinds + ` and not ` + conversationWithdrawn(alias) + `))`
+}
+
+func treeNodeBelow(parent, alias, actor, viewer, test string) string {
+	return `exists (
+		select from (` + graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
+		`t.to_kind=`+parent+`.kind and t.to_id=`+parent+`.id and t.kind='part_of'`) + `) ` + alias + `_edge
+		join graph_nodes ` + alias + ` on ` + alias + `.kind=` + alias + `_edge.from_kind and ` + alias + `.id=` + alias + `_edge.from_id
+		where ` + alias + `_edge.asserted and ` + refs.VisibleNode(alias+".kind", alias+".id", actor) + `
+		and ` + access.ProjectClause(alias+".project_key", viewer) + ` and ` + test + `)`
+}
+
+func treeNodeShown(alias, actor, viewer string) string {
+	withdrawnHolding := alias + `_below.kind in ` + treeSpecKinds + ` and ` + alias + `_below.state='` + graphstore.StateGone + `' and ` +
+		conversationWithdrawn(alias+`_below`) + ` and ` + treeNodeBelow(alias+`_below`, alias+`_held`, actor, viewer, treeNodeListedAlone(alias+`_held`))
+	return `(` + alias + `.state<>'` + graphstore.StateGone + `' or ` + alias + `.kind in ` + treeSpecKinds + ` and (not ` + conversationWithdrawn(alias) +
+		` or ` + treeNodeBelow(alias, alias+`_below`, actor, viewer, `(`+treeNodeListedAlone(alias+`_below`)+` or `+withdrawnHolding+`)`) + `))`
 }
 
 func visiblePlacement(kind, id, issue, actor, viewer string) string {
@@ -417,7 +443,7 @@ var candidates = `select 'comment' as kind,c.id::text as id, '1' || c.created_at
 	`t.to_kind=any(`+graphstore.PostKindsSQL("p.kind")+`) and t.to_id=p.id and t.kind='part_of' and t.to_kind<>'value'`) + `) edge
 	join graph_nodes n on n.kind=edge.from_kind and n.id=edge.from_id
 	where not ($7::timestamptz is not null and p.kind='issue')
-	  and edge.asserted and n.state<>'gone' and n.kind not in ('artifact','ask','block','comment','issue','message')
+	  and edge.asserted and ` + treeNodeShown("n", "$4", "$5") + ` and n.kind not in ` + treeGraphArmExcluded + `
 	  and ` + refs.VisibleNode("n.kind", "n.id", "$4") + ` and ` + access.ProjectClause("n.project_key", "$5")
 
 const parentsInput = `unnest($1::text[],$2::text[],$3::text[]) with ordinality p(kind,id,after,position)`
@@ -569,6 +595,9 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 		return nil, err
 	}
 	rows.Close()
+	if err := s.fillSpecNodes(ctx, positions, result); err != nil {
+		return nil, err
+	}
 	for i := range result {
 		for j := range result[i].Rows {
 			n := &result[i].Rows[j].Node
@@ -585,4 +614,31 @@ func (s *StoreSource) Children(ctx context.Context, positions []Position, limit 
 		n.ChildCount = counts[i].Total
 	}
 	return result, nil
+}
+
+func (s *StoreSource) fillSpecNodes(ctx context.Context, positions []Position, result []Children) error {
+	var listed []conversationRow
+	var nodes []*displaymodel.IssueTreeNode
+	for i := range result {
+		for j := range result[i].Rows {
+			if n := &result[i].Rows[j].Node; slices.Contains(refs.ConversationNodeKinds, n.Kind) {
+				listed = append(listed, conversationRow{kind: n.Kind, id: n.ID, aboveKind: positions[i].Kind, aboveID: positions[i].ID})
+				nodes = append(nodes, n)
+			}
+		}
+	}
+	if len(listed) == 0 {
+		return nil
+	}
+	held, err := s.conversationNodes(ctx, listed, func(author model.Actor, text string) string { return refs.ShownCommentBody(s.reads, author, text) })
+	if err != nil {
+		return err
+	}
+	for index, n := range nodes {
+		h := held[index]
+		n.Text, n.State, n.Attributes, n.Rank, n.Revision = h.Text, h.State, h.Attributes, h.Rank, h.Revision
+		n.Serves, n.InformedBy = h.Serves, h.InformedBy
+		n.RejectedBy, n.RejectedAt, n.WithdrawnBy, n.WithdrawnAt = h.RejectedBy, h.RejectedAt, h.WithdrawnBy, h.WithdrawnAt
+	}
+	return nil
 }

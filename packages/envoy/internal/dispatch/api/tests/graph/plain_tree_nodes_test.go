@@ -272,6 +272,27 @@ func TestThePlainTreeListsAGoneNodeAsTheConversationReadDoes(t *testing.T) {
 	}
 }
 
+// TestAPersonWhoseOnlyNodeIsARequirementHasAPage: a person page exists for someone with a node
+// its reader sees, of any kind, those the page does not list too. bob writes nothing but a
+// requirement, which alice sees where it stands, so his page answers alice; it did not while
+// the registry held no rule for a requirement. Production change that fails it: a person page
+// that judges a requirement by no rule and so hides it.
+func TestAPersonWhoseOnlyNodeIsARequirementHasAPage(t *testing.T) {
+	t.Parallel()
+	rig := newNodeOperationsRig(t)
+	page := func(login string) int {
+		t.Helper()
+		return apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v1/people/"+login+"/nodes", nil, "alice").Code
+	}
+	if before := page("bob"); before == http.StatusOK {
+		t.Fatalf("bob's page answers alice %d before he writes anything, want no page", before)
+	}
+	rig.requirement("bob", rig.source())
+	if after := page("bob"); after != http.StatusOK {
+		t.Errorf("bob's page answers alice %d once he writes a requirement she sees, want 200", after)
+	}
+}
+
 // TestThePlainTreePagesTheRequirementsUnderAPost: fifty-one requirements under one comment are
 // all counted by it; the first page holds fifty of them and a cursor to the rest, and the
 // cursor's page holds the last one and no further cursor. Production change that fails it: an

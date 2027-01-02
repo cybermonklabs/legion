@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `GET /api/v2/issues/{key}/tree` without `view` lists each requirement and check that
+  node-operations wrote, under the node it stands under, with its words, state, revision, rank,
+  serves and informed_by, and counts it in its parent's `child_count`. It listed none of them.
+  A gone one is listed as the conversation view lists it, and a reader who may not see one gets
+  no row and no count. A person whose only node a reader sees is a requirement or a check now has
+  a page for that reader.
+time: 2027-01-02T11:55:36Z
+custom:
+  Issue: INFRA-4065
