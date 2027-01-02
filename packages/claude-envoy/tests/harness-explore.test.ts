@@ -498,6 +498,16 @@ describe("the explorer over Claude sessions in simulated processes", () => {
     expect(await playSteps(await opening(1), FOLLOWED_AGAIN_ELSEWHERE)).toEqual([])
   })
 
+  test("a topic followed again after a person's removal stays where the process is killed before the listener has answered, and an older removal comes after the restart", async () => {
+    const steps = [
+      "p1:dispatch-removal:between-follows",
+      "kill:p1",
+      "start",
+      "p2:dispatch-removal:stale",
+    ]
+    expect(await playSteps(await opening(1), steps)).toEqual([])
+  })
+
   test("a topic that one process leaves after the clock was set back does not come back through the other one", async () => {
     const steps = ["start", "advance:1000", "lag:p1:-1000", "lag:p2:-1000", "p2:unfollow:issue"]
     expect(await playSteps(await opening(1), steps)).toEqual([])
