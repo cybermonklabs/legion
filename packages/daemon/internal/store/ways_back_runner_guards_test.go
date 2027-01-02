@@ -1650,8 +1650,9 @@ func TestTheRunnerReadsTheReleasesWaysBackOfOneProjectsRowsInTheDatabase(t *test
 // project it runs for. In each case PostgreSQL runs review_moves, or a function that calls it,
 // where the way back does not call it: in the WHEN condition of a fence trigger; through a fence
 // function that carries its own search_path; as a function or an operator of the store's schema
-// that a call or an operator of the fence or of the way back resolves to; as a function or a view
-// of another schema that the way back names with that schema, even where the name is a keyword, or
+// that a call or an operator of the fence or of the way back resolves to, or that the way back's
+// LIKE, SIMILAR TO or NOT SIMILAR TO finds by name; as a function or a view of another schema that
+// the way back names with that schema, even where the name is a keyword, or
 // a view that a TABLE command reads or that a FROM lists after a JOIN and its ON condition, a table
 // with a star, a function, a LATERAL function or a subquery; in a row security policy of a table
 // that the way back changes or that it or the fence reads; as the default that SET col = DEFAULT
@@ -1704,6 +1705,10 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackOfOneProjectsRowsRunsCodeItCanno
 		// gives a row.
 		whereExists  = "update review_scope_parent set note = 'x' where project = '<PROJECT>' and exists "
 		readsTheView = "the way back reads review_other.read_effect, which is no plain table"
+		// varcharNote makes note a varchar and review_moves_match(varchar, text), which moves the
+		// child, for an operator of the store's schema to run.
+		varcharNote = "alter table review_scope_parent alter column note type varchar;\n" +
+			"create function review_moves_match(varchar, text) returns boolean language plpgsql as $f$ begin perform review_moves(); return true; end $f$;\n"
 	)
 	for _, tc := range []struct {
 		name, wayBack string
@@ -1863,6 +1868,21 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackOfOneProjectsRowsRunsCodeItCanno
 			schema: "create function review_moves_add(integer, integer) returns integer language plpgsql as $f$ begin perform review_moves(); return $1 + $2; end $f$;\n" +
 				"create operator #!# (leftarg = integer, rightarg = integer, function = review_moves_add);\n",
 			why: "the way back uses the operator #!#, and public.#!#(integer, integer), an operator outside pg_catalog, has that name"},
+		// LIKE finds the operator ~~ by name, SIMILAR TO finds ~ and NOT SIMILAR TO finds !~, each by
+		// the search path. pg_catalog has none of them on (character varying, text), so an operator of
+		// the store's schema on those types matches closer than pg_catalog's on (text, text).
+		{name: "an operator of the store's schema that the way back's LIKE finds",
+			wayBack: `update review_scope_parent set note = 'x' where project = '<PROJECT>' and note like 'n%';`,
+			schema:  varcharNote + "create operator ~~ (leftarg = varchar, rightarg = text, function = review_moves_match);\n",
+			why:     "the way back uses the operator ~~, and public.~~(character varying, text), an operator outside pg_catalog, has that name"},
+		{name: "an operator of the store's schema that the way back's SIMILAR TO finds",
+			wayBack: `update review_scope_parent set note = 'x' where project = '<PROJECT>' and note similar to 'n%';`,
+			schema:  varcharNote + "create operator ~ (leftarg = varchar, rightarg = text, function = review_moves_match);\n",
+			why:     "the way back uses the operator ~, and public.~(character varying, text), an operator outside pg_catalog, has that name"},
+		{name: "an operator of the store's schema that the way back's NOT SIMILAR TO finds",
+			wayBack: `update review_scope_parent set note = 'x' where project = '<PROJECT>' and note not similar to 'x%';`,
+			schema:  varcharNote + "create operator !~ (leftarg = varchar, rightarg = text, function = review_moves_match);\n",
+			why:     "the way back uses the operator !~, and public.!~(character varying, text), an operator outside pg_catalog, has that name"},
 		{name: "a row security policy of a table that the way back reads",
 			wayBack: `update review_scope_parent set note = 'x' where project = '<PROJECT>' and exists (select 1 from review_scope_reads where review_scope_reads.project = '<PROJECT>');`,
 			schema: "create table review_scope_reads (project text not null);\ninsert into review_scope_reads values ('LEGION');\n" +

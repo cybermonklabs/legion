@@ -313,9 +313,9 @@ func TestTheRunnerReadsTheTablesAWayBackOfOneProjectsRowsChangesByName(t *testin
 	if want := []string{"exists", "pg_catalog.jsonb_set", "review_other.now", "review_other.where"}; !slices.Equal(last.calls, want) {
 		t.Errorf("the last update calls %q, want %q: each call with the schema its text gives it", last.calls, want)
 	}
-	if !slices.Contains(last.operators, "-") || !slices.Contains(last.operators, "~~") ||
+	if !slices.Contains(last.operators, "-") || !slices.Contains(last.operators, "~~") || !slices.Contains(last.operators, "~") || !slices.Contains(last.operators, "!~") ||
 		!slices.Equal(last.types, []string{"public.review_key"}) || !slices.Equal(last.reads, []string{"public.review_more", "public.review_reads", "review_other.where"}) {
-		t.Errorf("the last update uses %q, names the types %q and reads %q; want - and the operators PostgreSQL finds by name, public.review_key, and public.review_more, public.review_reads and review_other.where",
+		t.Errorf("the last update uses %q, names the types %q and reads %q; want - and the operators PostgreSQL finds by name, among them ~~ of LIKE and ~ and !~ of SIMILAR TO, public.review_key, and public.review_more, public.review_reads and review_other.where",
 			last.operators, last.types, last.reads)
 	}
 	if changes, local := localChanges("update outbox o set payload = '{}' where o.project <> '<PROJECT>';"); local || changes != nil {
