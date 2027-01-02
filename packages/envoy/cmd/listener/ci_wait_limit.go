@@ -84,9 +84,17 @@ func releaseOnceGone(client *bus.Client, name string, settles time.Time, release
 func checkWaitCreateMadeNothing(err error) bool {
 	var answer *jetstream.APIError
 	if errors.As(err, &answer) {
-		return answer.Code < http.StatusInternalServerError
+		return answer.ErrorCode == jetstream.JSErrCodeMaximumConsumersLimit
 	}
 	return errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, bus.ErrUnsent) || bus.RequestUnsent(err)
+}
+
+func checkWaitCreateUnanswered(err error) bool {
+	var answer *jetstream.APIError
+	if errors.As(err, &answer) {
+		return answer.Code >= http.StatusInternalServerError
+	}
+	return !checkWaitCreateMadeNothing(err)
 }
 
 func checkWaitConsumerGone(client *bus.Client, name string) bool {

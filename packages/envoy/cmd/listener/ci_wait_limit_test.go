@@ -248,26 +248,33 @@ func TestCIWaitHoldsNoSlotForAWaitWhoseCreateWasNeverSent(t *testing.T) {
 	}
 }
 
-// A create's error frees its slot only where it shows that no consumer was made: NATS denied the
-// create or it was never sent, or the server answered it with a refusal. A 503 answer, such as no
-// meta leader (10008), may come after the meta leader made the consumer, and a create that brought
-// no answer may still make it.
+// A create's error frees its slot at once only where it shows that no consumer was made: NATS
+// denied the create, it was never sent, or the stream's consumer cap refused it. Another refusal,
+// such as a member that cannot find the stream (10059), can come after the consumer's assignment,
+// so the slot stays while the consumer may: the wait frees it once a delete succeeds or finds
+// nothing. A 503 answer, such as no meta leader (10008), may come after the meta leader made the
+// consumer, and a create that brought no answer may still make it: such a slot stays at least
+// UnansweredCreateSettles.
 func TestCIWaitFreesTheSlotOnlyOfACreateThatMadeNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name string
-		err  error
-		want bool
+		name                  string
+		err                   error
+		nothing, mayStillLand bool
 	}{
-		{"no meta leader", fmt.Errorf("create: %w", &jetstream.APIError{Code: http.StatusServiceUnavailable, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}), false},
-		{"the stream's consumer cap", fmt.Errorf("create: %w", &jetstream.APIError{Code: http.StatusBadRequest, ErrorCode: jetstream.JSErrCodeMaximumConsumersLimit, Description: "maximum consumers limit reached"}), true},
-		{"denied", fmt.Errorf("create: %w", bus.ErrPublishDenied), true},
-		{"never sent", fmt.Errorf("%w: %w", bus.ErrUnsent, bus.ErrRequestLostWithConnection), true},
-		{"lost with its connection", bus.ErrRequestLostWithConnection, false},
-		{"no answer before the deadline", context.DeadlineExceeded, false},
+		{"no meta leader", fmt.Errorf("create: %w", &jetstream.APIError{Code: http.StatusServiceUnavailable, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}), false, true},
+		{"the stream's consumer cap", fmt.Errorf("create: %w", &jetstream.APIError{Code: http.StatusBadRequest, ErrorCode: jetstream.JSErrCodeMaximumConsumersLimit, Description: "maximum consumers limit reached"}), true, false},
+		{"a member without the stream", fmt.Errorf("create: %w", &jetstream.APIError{Code: http.StatusNotFound, ErrorCode: 10059, Description: "stream not found"}), false, false},
+		{"denied", fmt.Errorf("create: %w", bus.ErrPublishDenied), true, false},
+		{"never sent", fmt.Errorf("%w: %w", bus.ErrUnsent, bus.ErrRequestLostWithConnection), true, false},
+		{"lost with its connection", bus.ErrRequestLostWithConnection, false, true},
+		{"no answer before the deadline", context.DeadlineExceeded, false, true},
 	} {
-		if got := checkWaitCreateMadeNothing(row.err); got != row.want {
-			t.Errorf("a create that ended with %s (%v): made nothing = %t, want %t", row.name, row.err, got, row.want)
+		if got := checkWaitCreateMadeNothing(row.err); got != row.nothing {
+			t.Errorf("a create that ended with %s (%v): made nothing = %t, want %t", row.name, row.err, got, row.nothing)
+		}
+		if got := checkWaitCreateUnanswered(row.err); got != row.mayStillLand {
+			t.Errorf("a create that ended with %s (%v): may still land = %t, want %t", row.name, row.err, got, row.mayStillLand)
 		}
 	}
 }

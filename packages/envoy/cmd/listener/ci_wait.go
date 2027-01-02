@@ -241,8 +241,11 @@ func waitForCheckSettlement(ctx context.Context, client *bus.Client, subject str
 		InactiveThreshold: checkWaitInactive,
 	})
 	if err != nil {
-		if !checkWaitCreateMadeNothing(err) {
+		switch {
+		case checkWaitCreateUnanswered(err):
 			unanswered = sent
+		case !checkWaitCreateMadeNothing(err):
+			made = true
 		}
 		return "", cleanup, err
 	}
