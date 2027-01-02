@@ -59,6 +59,9 @@ const NOTIFIED_ENDS = new Map<string, AgentStreamSubagentState>([
 
 const NOTIFICATION_OPEN = "<task-notification>"
 const NOTIFICATION_CLOSE = "</task-notification>"
+const QUEUED_HEAD =
+  /^<task-notification>(?:\n<task-id>[^<\n]+<\/task-id>)*(?:\n<tool-use-id>[^<\n]+<\/tool-use-id>)?(?:\n<task-type>[^<\n]+<\/task-type>)?(?:\n<output-file>[^<\n]+<\/output-file>)?\n<status>[^<\n]+<\/status>/
+const ELEMENT_OPEN = /\n<([\w-]+)>/y
 const NOTIFIED_TOOL_USE = /^<tool-use-id>([^<\n]+)<\/tool-use-id>$/m
 const NOTIFIED_TASK = /^<task-id>([^<\n]+)<\/task-id>$/m
 const NOTIFIED_STATUS = /^<status>([^<\n]+)<\/status>$/m
@@ -70,6 +73,20 @@ const CLOSED_BY_CLAUDE =
   /^(\[(Request interrupted|Tool call (interrupted|did not complete|skipped|not completed|result not in this copy))|The user doesn't want to take this action right now)/
 const SYNTHETIC_MODEL = "<synthetic>"
 const COMMAND_OPEN = "<command-name>"
+
+function isOneNotice(content: string): boolean {
+  if (content.lastIndexOf(NOTIFICATION_OPEN) !== 0) return false
+  const last = content.length - NOTIFICATION_CLOSE.length
+  if (content.indexOf(NOTIFICATION_CLOSE) !== last) return false
+  let at = QUEUED_HEAD.exec(content)?.[0].length ?? -1
+  while (at !== -1 && at !== last - 1) {
+    ELEMENT_OPEN.lastIndex = at
+    const close = `</${ELEMENT_OPEN.exec(content)?.[1] ?? ""}>`
+    const closes = content.lastIndexOf(close)
+    at = closes > at ? closes + close.length : -1
+  }
+  return at !== -1 && content[at] === "\n"
+}
 
 function taskStatus(value: unknown): TaskStatus | undefined {
   return TASK_STATUSES.find((status) => status === value)
@@ -373,9 +390,7 @@ export class ClaudeWork {
         const content = text(row["content"])?.trim() ?? ""
         const queued = row["operation"] === "enqueue"
         if (!queued && row["operation"] !== "remove") break
-        const closes = content.indexOf(NOTIFICATION_CLOSE) + NOTIFICATION_CLOSE.length
-        if (content.lastIndexOf(NOTIFICATION_OPEN) === 0 && closes === content.length)
-          this.#notified(content, at, queued)
+        if (isOneNotice(content)) this.#notified(content, at, queued)
         break
       }
     }

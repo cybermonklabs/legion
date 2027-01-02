@@ -1357,6 +1357,22 @@ const apart = (notices: readonly string[]) => [notices.join("\nIs this the same 
 const opened = (notices: readonly string[]) =>
   notices.map((notice) => `<task-notification>: ${notice}`)
 const alone = (notices: readonly string[]) => notices
+const asked = (notices: readonly string[]) =>
+  notices.flatMap((notice) => {
+    const lines = notice.split("\n")
+    return lines.map((_, gap) => lines.toSpliced(gap, 0, "Is this run done?").join("\n"))
+  })
+const fenced = (notices: readonly string[]) =>
+  [
+    ["```", "```"],
+    ["<!--", "-->"],
+  ].flatMap(([open, close]) =>
+    notices.map((notice) =>
+      notice
+        .replace("<task-notification>", `<task-notification>\n${open}`)
+        .replace("</task-notification>", `${close}\n</task-notification>`),
+    ),
+  )
 
 test.each([
   ["a person's prompt that quotes them", "running", quoted, [{}]],
@@ -1379,6 +1395,18 @@ test.each([
     opened,
     [{ operation: "enqueue" }, { operation: "remove" }, {}],
   ],
+  [
+    "a person's queued prompts with words in a gap of their copy",
+    "running",
+    asked,
+    [{ operation: "enqueue" }, { operation: "remove" }, {}],
+  ],
+  [
+    "a person's queued prompts that quote the fields inside the tags",
+    "running",
+    fenced,
+    [{ operation: "enqueue" }, { operation: "remove" }, {}],
+  ],
   ["Claude Code's queue entries", "completed", alone, [{ operation: "enqueue" }]],
   ["Claude Code's removed queue entries", "completed", alone, [{ operation: "remove" }]],
   ["Claude Code's delivery of them", "completed", inOne, [delivered]],
@@ -1397,7 +1425,7 @@ test.each([
     view.work.child("aparent", acked("mid", 11, "aparent"))
     const told = ["parent", "mid"].map(
       (id) =>
-        `<task-notification>\n<task-id>a${id}</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n<summary>Agent ${id} finished</summary>\n</task-notification>`,
+        `<task-notification>\n<task-id>a${id}</task-id>\n<tool-use-id>${id}</tool-use-id>\n<output-file>/tmp/a${id}.output</output-file>\n<status>completed</status>\n<summary>Agent ${id} finished</summary>\n<note>It may run again.</note>\n<result>Done.</result>\n<usage><tool_uses>1</tool_uses></usage>\n</task-notification>`,
     )
     view.feed(
       sources.flatMap((source, index) =>
