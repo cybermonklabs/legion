@@ -92,44 +92,86 @@
         "cgo": true
       },
       "properties": [
-        { "name": "T1", "kind": "hold", "theorem": "Airlock.T1" },
-        { "name": "T1_structure", "kind": "hold", "theorem": "Airlock.T1_structure" },
-        { "name": "T2", "kind": "hold", "theorem": "Airlock.T2" },
-        { "name": "T4", "kind": "hold", "theorem": "Airlock.T4" },
-        { "name": "no_widen", "kind": "hold", "theorem": "Airlock.no_widen" },
+        { "name": "T1", "kind": "hold", "theorem": "Airlock.T1", "depths": ["ci"] },
+        {
+          "name": "T1_structure",
+          "kind": "hold",
+          "theorem": "Airlock.T1_structure",
+          "depths": ["ci"]
+        },
+        { "name": "T2", "kind": "hold", "theorem": "Airlock.T2", "depths": ["ci"] },
+        { "name": "T4", "kind": "hold", "theorem": "Airlock.T4", "depths": ["ci"] },
+        { "name": "no_widen", "kind": "hold", "theorem": "Airlock.no_widen", "depths": ["ci"] },
         {
           "name": "rewrite_some_iff_allow",
           "kind": "hold",
-          "theorem": "Airlock.rewrite_some_iff_allow"
+          "theorem": "Airlock.rewrite_some_iff_allow",
+          "depths": ["ci"]
         },
-        { "name": "check_ok", "kind": "hold", "theorem": "Airlock.check_ok" },
-        { "name": "ite_ok_iff", "kind": "hold", "theorem": "Airlock.ite_ok_iff" },
-        { "name": "swapHeader_fst", "kind": "hold", "theorem": "Airlock.swapHeader_fst" },
+        { "name": "check_ok", "kind": "hold", "theorem": "Airlock.check_ok", "depths": ["ci"] },
+        { "name": "ite_ok_iff", "kind": "hold", "theorem": "Airlock.ite_ok_iff", "depths": ["ci"] },
+        {
+          "name": "swapHeader_fst",
+          "kind": "hold",
+          "theorem": "Airlock.swapHeader_fst",
+          "depths": ["ci"]
+        },
         {
           "name": "swapHeader_of_not_allowed",
           "kind": "hold",
-          "theorem": "Airlock.swapHeader_of_not_allowed"
+          "theorem": "Airlock.swapHeader_of_not_allowed",
+          "depths": ["ci"]
         },
-        { "name": "filter_keepHeader", "kind": "hold", "theorem": "Airlock.filter_keepHeader" },
-        { "name": "covers_sound", "kind": "hold", "theorem": "Airlock.covers_sound" },
-        { "name": "covers_body_sound", "kind": "hold", "theorem": "Airlock.covers_body_sound" },
+        {
+          "name": "filter_keepHeader",
+          "kind": "hold",
+          "theorem": "Airlock.filter_keepHeader",
+          "depths": ["ci"]
+        },
+        {
+          "name": "covers_sound",
+          "kind": "hold",
+          "theorem": "Airlock.covers_sound",
+          "depths": ["ci"]
+        },
+        {
+          "name": "covers_body_sound",
+          "kind": "hold",
+          "theorem": "Airlock.covers_body_sound",
+          "depths": ["ci"]
+        },
         {
           "name": "selected_operation_preserves_kind",
           "kind": "hold",
-          "theorem": "Airlock.selected_operation_preserves_kind"
+          "theorem": "Airlock.selected_operation_preserves_kind",
+          "depths": ["ci"]
         },
         {
           "name": "outside_eq_none_iff",
           "kind": "hold",
-          "theorem": "Airlock.outside_eq_none_iff"
+          "theorem": "Airlock.outside_eq_none_iff",
+          "depths": ["ci"]
         },
-        { "name": "validate_iff", "kind": "hold", "theorem": "Airlock.validate_iff" },
-        { "name": "goAgrees", "kind": "hold", "go_test": "comparison" },
-        { "name": "profilesAgree", "kind": "hold", "go_test": "profiles" },
-        { "name": "fixedSeedsAgree", "kind": "hold", "go_test": "fixedSeeds" },
-        { "name": "readmeNamesFunctions", "kind": "hold", "go_test": "readme" }
+        {
+          "name": "validate_iff",
+          "kind": "hold",
+          "theorem": "Airlock.validate_iff",
+          "depths": ["ci"]
+        },
+        { "name": "corpusAgrees", "kind": "hold", "go_test": "corpus", "depths": ["ci"] },
+        { "name": "goAgrees", "kind": "hold", "go_test": "comparison", "depths": ["deep"] },
+        { "name": "profilesAgree", "kind": "hold", "go_test": "profiles", "depths": ["deep"] },
+        { "name": "fixedSeedsAgree", "kind": "hold", "go_test": "fixedSeeds", "depths": ["ci"] },
+        { "name": "readmeNamesFunctions", "kind": "hold", "go_test": "readme", "depths": ["ci"] }
       ],
       "go_tests": [
+        {
+          "name": "corpus",
+          "module": "packages/envoy",
+          "package": "./internal/cipher/proxyrules",
+          "run": "^(FuzzAirlock|FuzzKindProfiles|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry|TestTheLinkedCopyServesEveryThreadAndKeepsGoSignals|TestAirlockPreservesRequestBytes)$",
+          "tags": ["leanlink", "testhooks"]
+        },
         {
           "name": "comparison",
           "module": "packages/envoy",
@@ -165,122 +207,122 @@
         {
           "name": "go-any-port",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-any-port.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-backslash",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-backslash.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-carries-value",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-carries-value.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-cipher-repository-forwarded",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-cipher-repository-forwarded.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-covers-starts-with",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-covers-starts-with.patch",
-          "violates": "profilesAgree"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-dot-segment",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-dot-segment.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-dot-segment-parameter",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-dot-segment-parameter.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-double-encoding",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-double-encoding.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-double-encoding-raw-literals",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-double-encoding-raw-literals.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-empty-segment",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-empty-segment.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-encoded-slash",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-encoded-slash.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-extra-header",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-extra-header.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-hostless-entry",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-hostless-entry.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-method-override",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-method-override.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-method-override-parameter",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-method-override-parameter.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-method-override-parameter-raw",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-method-override-parameter-raw.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-method-parameter-ampersand-only",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-method-parameter-ampersand-only.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-method-parameter-nul-kept",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-method-parameter-nul-kept.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-no-host-check",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-no-host-check.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-no-widen",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-no-widen.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-override-kind-allow-only",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-override-kind-allow-only.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-path-rules-ungated",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-path-rules-ungated.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-prefix-starts-with",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-prefix-starts-with.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "go-row-ignores-host",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/go-row-ignores-host.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "lean-all-headers",
@@ -330,7 +372,7 @@
         {
           "name": "lean-replaces-request-bytes",
           "patch": "packages/envoy/internal/cipher/proxyrules/testdata/model-faults/lean-replaces-request-bytes.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "readme-covers-row-deleted",
@@ -394,29 +436,55 @@
         "cgo": true
       },
       "properties": [
-        { "name": "evaluate_served", "kind": "hold", "theorem": "Policy.evaluate_served" },
-        { "name": "restricted_denied", "kind": "hold", "theorem": "Policy.restricted_denied" },
+        {
+          "name": "evaluate_served",
+          "kind": "hold",
+          "theorem": "Policy.evaluate_served",
+          "depths": ["ci"]
+        },
+        {
+          "name": "restricted_denied",
+          "kind": "hold",
+          "theorem": "Policy.restricted_denied",
+          "depths": ["ci"]
+        },
         {
           "name": "private_project_denied",
           "kind": "hold",
-          "theorem": "Policy.private_project_denied"
+          "theorem": "Policy.private_project_denied",
+          "depths": ["ci"]
         },
         {
           "name": "missing_project_denied",
           "kind": "hold",
-          "theorem": "Policy.missing_project_denied"
+          "theorem": "Policy.missing_project_denied",
+          "depths": ["ci"]
         },
         {
           "name": "service_secret_only_to_service",
           "kind": "hold",
-          "theorem": "Policy.service_secret_only_to_service"
+          "theorem": "Policy.service_secret_only_to_service",
+          "depths": ["ci"]
         },
-        { "name": "unserved_denied", "kind": "hold", "theorem": "Policy.unserved_denied" },
-        { "name": "goAgrees", "kind": "hold", "go_test": "comparison" },
-        { "name": "fixedSeedsAgree", "kind": "hold", "go_test": "fixedSeeds" },
-        { "name": "readmeNamesCallTree", "kind": "hold", "go_test": "readme" }
+        {
+          "name": "unserved_denied",
+          "kind": "hold",
+          "theorem": "Policy.unserved_denied",
+          "depths": ["ci"]
+        },
+        { "name": "corpusAgrees", "kind": "hold", "go_test": "corpus", "depths": ["ci"] },
+        { "name": "goAgrees", "kind": "hold", "go_test": "comparison", "depths": ["deep"] },
+        { "name": "fixedSeedsAgree", "kind": "hold", "go_test": "fixedSeeds", "depths": ["ci"] },
+        { "name": "readmeNamesCallTree", "kind": "hold", "go_test": "readme", "depths": ["ci"] }
       ],
       "go_tests": [
+        {
+          "name": "corpus",
+          "module": "packages/envoy",
+          "package": "./internal/cipher/policy",
+          "run": "^(FuzzEvaluate|TestTheCopysSpacesAreUnicodeIsSpace)$",
+          "tags": ["leanlink", "testhooks"]
+        },
         {
           "name": "comparison",
           "module": "packages/envoy",
@@ -444,32 +512,32 @@
         {
           "name": "evaluate-go-group-unread-dropped",
           "patch": "packages/envoy/internal/cipher/policy/testdata/mutants/evaluate-go-group-unread-dropped.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "evaluate-go-lists-unfolded-operator",
           "patch": "packages/envoy/internal/cipher/policy/testdata/mutants/evaluate-go-lists-unfolded-operator.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "evaluate-go-project-named-not-visible",
           "patch": "packages/envoy/internal/cipher/policy/testdata/mutants/evaluate-go-project-named-not-visible.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "evaluate-go-restricted-shared-agent",
           "patch": "packages/envoy/internal/cipher/policy/testdata/mutants/evaluate-go-restricted-shared-agent.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "evaluate-go-served-profiles-joined",
           "patch": "packages/envoy/internal/cipher/policy/testdata/mutants/evaluate-go-served-profiles-joined.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "evaluate-go-service-any-requester",
           "patch": "packages/envoy/internal/cipher/policy/testdata/mutants/evaluate-go-service-any-requester.patch",
-          "violates": "goAgrees"
+          "violates": "corpusAgrees"
         },
         {
           "name": "evaluate-lean-missing-project-served",

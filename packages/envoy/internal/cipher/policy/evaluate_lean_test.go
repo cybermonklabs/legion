@@ -434,6 +434,7 @@ func TestEvaluateAgreesOnFixedSeeds(t *testing.T) {
 		if cases == 0 || evaluated[seed] != cases || restricted[seed] != cases {
 			t.Fatalf("seed %d: compared %d Evaluate cases and %d with requester rules, want %d of each", seed, evaluated[seed], restricted[seed], cases)
 		}
+		t.Logf("seed %d: %d Evaluate cases and %d with requester rules", seed, evaluated[seed], restricted[seed])
 	}
 	t.Logf("compared %d Evaluate cases and %d with requester rules from %d seeds", cases*len(seeds), cases*len(seeds), len(seeds))
 }

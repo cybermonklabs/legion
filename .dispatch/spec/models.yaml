@@ -6,196 +6,6 @@ text:
   - The formal models' deep checks pass on main.
 ---
 type: check
-id: airlock-deep-t-one
-serves: formal-models-deep-checks-pass
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: airlock T1
-  job: formal-models-deep / formal-models-deep
-time_limit: 48h0m0s
-claim: A successful rewrite leaves the query and body unchanged, and only the headers that the kind names carry the real value.
-procedure_text:
-  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
-  - The build must pass, and the proof must use no axiom outside the allowed list.
-failing_example:
-  - A rewrite that puts the real value in a header that the kind does not name.
----
-type: check
-id: airlock-deep-t-one-structure
-serves: formal-models-deep-checks-pass
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: airlock T1_structure
-  job: formal-models-deep / formal-models-deep
-time_limit: 48h0m0s
-claim: A successful rewrite keeps the method, query, body, header order and header names after it removes the Cipher-Repository header, and leaves the unlisted headers unchanged.
-procedure_text:
-  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
-  - The build must pass, and the proof must use no axiom outside the allowed list.
-failing_example:
-  - A rewrite that forwards the Cipher-Repository header.
-  - A rewrite that adds the real value to the method.
-  - A rewrite that gives a header that the kind does not list the value of an earlier header of that name.
----
-type: check
-id: airlock-deep-t-two
-serves: formal-models-deep-checks-pass
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: airlock T2
-  job: formal-models-deep / formal-models-deep
-time_limit: 48h0m0s
-claim: A successful rewrite keeps the destination, paths and query, uses a bound host on port 443 with matching TLS and Host names, and meets the path and method override checks.
-procedure_text:
-  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
-  - The build must pass, and the proof must use no axiom outside the allowed list.
-failing_example:
-  - A rewrite that sends the request to a host that the binding does not name.
----
-type: check
-id: airlock-deep-t-four
-serves: formal-models-deep-checks-pass
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: airlock T4
-  job: formal-models-deep / formal-models-deep
-time_limit: 48h0m0s
-claim: Valid rules give every kind and inline rule at least one host, and every binding resolves to a kind with a host.
-procedure_text:
-  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
-  - The build must pass, and the proof must use no axiom outside the allowed list.
-failing_example:
-  - A validation that accepts a kind with no host.
----
-type: check
-id: airlock-deep-no-widen
-serves: formal-models-deep-checks-pass
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: airlock no_widen
-  job: formal-models-deep / formal-models-deep
-time_limit: 48h0m0s
-claim: An accepted request meets both the kind's allow list and the binding's allow list.
-procedure_text:
-  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
-  - The build must pass, and the proof must use no axiom outside the allowed list.
-failing_example:
-  - A check that ignores the kind's allow list when the binding has an allow list, so the binding allows more than the kind.
----
-type: check
-id: airlock-deep-rewrite-some-iff-allow
-serves: formal-models-deep-checks-pass
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: airlock rewrite_some_iff_allow
-  job: formal-models-deep / formal-models-deep
-time_limit: 48h0m0s
-claim: The rewrite returns a request exactly when the decision allows it.
-procedure_text:
-  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
-  - The build must pass, and the proof must use no axiom outside the allowed list.
-failing_example:
-  - A rewrite that returns a request for a decision that refuses it.
----
-type: check
-id: airlock-deep-check-ok
-serves: formal-models-deep-checks-pass
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: airlock check_ok
-  job: formal-models-deep / formal-models-deep
-time_limit: 48h0m0s
-claim: A successful check establishes the binding, the kind and the conditions that it checked before it allows the request.
-procedure_text:
-  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
-  - The build must pass, and the proof must use no axiom outside the allowed list.
-failing_example:
-  - A check that allows a request whose header already carries the real value.
-  - A check that allows a request with a method override parameter in its query under an allow list.
----
-type: check
-id: airlock-deep-ite-ok-iff
-serves: formal-models-deep-checks-pass
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: airlock ite_ok_iff
-  job: formal-models-deep / formal-models-deep
-time_limit: 48h0m0s
-claim: A condition that causes a refusal is false whenever its conditional returns success.
-procedure_text:
-  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
-  - The build must pass, and the proof must use no axiom outside the allowed list.
-failing_example:
-  - A conditional that returns success while its refusing condition is true.
----
-type: check
-id: airlock-deep-swap-header-fst
-serves: formal-models-deep-checks-pass
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: airlock swapHeader_fst
-  job: formal-models-deep / formal-models-deep
-time_limit: 48h0m0s
-claim: Substitution does not change the name of a header.
-procedure_text:
-  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
-  - The build must pass, and the proof must use no axiom outside the allowed list.
-failing_example:
-  - A substitution that renames the header that it fills.
----
-type: check
-id: airlock-deep-swap-header-of-not-allowed
-serves: formal-models-deep-checks-pass
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: airlock swapHeader_of_not_allowed
-  job: formal-models-deep / formal-models-deep
-time_limit: 48h0m0s
-claim: Substitution does not change a header whose name the kind does not list.
-procedure_text:
-  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
-  - The build must pass, and the proof must use no axiom outside the allowed list.
-failing_example:
-  - A substitution that writes into each header, also a header whose name the kind does not list.
----
-type: check
-id: airlock-deep-filter-keep-header
-serves: formal-models-deep-checks-pass
-subject: code
-procedure: program
-test:
-  runner: models
-  selector: airlock filter_keepHeader
-  job: formal-models-deep / formal-models-deep
-time_limit: 48h0m0s
-claim: The rewrite's header filter removes the Cipher-Repository header in any case spelling and keeps the other headers.
-procedure_text:
-  - The deep run builds the airlock model with Lean, which checks the theorem's proof, and checks the axioms that the proof uses.
-  - The build must pass, and the proof must use no axiom outside the allowed list.
-failing_example:
-  - A filter that keeps a Cipher-Repository header spelled in lower case.
----
-type: check
 id: airlock-deep-go-agrees
 serves: formal-models-deep-checks-pass
 subject: code
@@ -207,11 +17,29 @@ test:
 time_limit: 48h0m0s
 claim: The Go airlock agrees with the Lean model on the Anthropic calls, the seeds of its fuzz test and the host shapes of its test.
 procedure_text:
-  - The deep run runs the Go comparison over the Anthropic calls, the seeds of the fuzz test and the host shapes.
+  - The deep run runs the Go comparison over the Anthropic calls, the seeds of the fuzz test and the host shapes, and then fuzzes it for the deep fuzz time.
   - The Go code and the Lean model must agree on each case.
   - For each host shape, both must also call the rules valid exactly when the Go host shape check accepts the host.
 failing_example:
   - A Go check that does not give the port refusal for a connection to a port other than 443, where the Lean model gives it.
+---
+type: check
+id: airlock-deep-profiles-agree
+serves: formal-models-deep-checks-pass
+subject: code
+procedure: program
+test:
+  runner: models
+  selector: airlock profilesAgree
+  job: formal-models-deep / formal-models-deep
+time_limit: 48h0m0s
+claim: The Go airlock agrees with the Lean model on a kind and the profile bound to it, for each case that the profile fuzz test makes.
+procedure_text:
+  - The deep run runs the Go comparison over the saved cases of the profile fuzz test, and then fuzzes it for the deep fuzz time.
+  - Each case makes a kind and a profile bound to it, as drawn, with operations on its rows and with exact routes.
+  - The Go code and the Lean model must agree on each call that the case makes, including whether each profile row is inside the kind's rows.
+failing_example:
+  - A Go cover check that takes a profile row whose path starts with the kind row's path but does not stop at a path segment as inside the kind row.
 ---
 type: check
 id: agentsession-deep-no-lost-input

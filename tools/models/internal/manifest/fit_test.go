@@ -149,14 +149,14 @@ func TestFitMemoryFromTheSchedule(t *testing.T) {
 }
 
 func TestFitAirlock(t *testing.T) {
-	want := FitResult{Jobs: 4, WorstMinutes: 52, HeapGiB: 0, Fits: true}
+	want := FitResult{Jobs: 4, WorstMinutes: 160, HeapGiB: 0, Fits: true}
 	if got := Fit(fitCatalogModel(t, "airlock"), "deep", "", HostedRunner); got != want {
 		t.Fatalf("airlock: Fit = %+v, want %+v", got, want)
 	}
 }
 
 func TestFitReservesAnomalyAllowanceAtHardLimit(t *testing.T) {
-	m := fitCatalogModel(t, "airlock")
+	m := fitCatalogModel(t, "publish-order-delivery")
 	r := HostedRunner
 	r.LimitMinutes = 84
 	got := FitAt(m, "deep", "", r, 4)

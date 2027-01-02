@@ -300,6 +300,7 @@ func TestAirlockAgreesOnFixedSeeds(t *testing.T) {
 			if n := counts[seed][name]; cases == 0 || n != cases {
 				t.Fatalf("seed %d: the %s generator compared %d cases, want %d", seed, name, n, cases)
 			}
+			t.Logf("seed %d: %s: %d comparisons", seed, name, counts[seed][name])
 			total += cases
 		}
 		t.Logf("%s: %d comparisons", name, cases*len(seeds))
