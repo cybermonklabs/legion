@@ -3815,7 +3815,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/issues/DSP-1/runs",
+          "path": "/api/v2/issues/DSP-1/step-tasks?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
