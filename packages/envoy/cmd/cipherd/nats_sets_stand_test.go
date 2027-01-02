@@ -24,6 +24,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -208,7 +209,7 @@ func (h *nativeHub) makeStores(t *testing.T) {
 	h.stop(t)
 }
 
-// makeOver makes the store with the readers of fan-out and of old mail on it. Each has one copy, since each set of this
+// makeOver makes the store with the readers of fan-out, of old mail and of catch-up's topics on it. Each has one copy, since each set of this
 // stand is one server, and that copy on disk, since the new server starts again once its stores are made.
 func (store nativeStore) makeOver(t *testing.T, conn *nats.Conn) {
 	t.Helper()
@@ -217,6 +218,9 @@ func (store nativeStore) makeOver(t *testing.T, conn *nats.Conn) {
 		_, err = js.AddStream(&nats.StreamConfig{Name: store.stream, Subjects: store.subjects, AllowDirect: strings.HasPrefix(store.stream, "KV_")})
 	}
 	readers := append(topology.FanoutReaders(), topology.FixedReader{Stream: native.MailboxStream, Consumer: topology.CatchupOldMail()})
+	for _, name := range topology.CatchupTopicDurables() {
+		readers = append(readers, topology.FixedReader{Stream: bus.Stream, Consumer: topology.Consumer{Config: nats.ConsumerConfig{Durable: name, AckPolicy: nats.AckNonePolicy}}})
+	}
 	for _, reader := range readers {
 		if err == nil && reader.Stream == store.stream {
 			reader.Consumer.Config.Replicas, reader.Consumer.Config.MemoryStorage = 1, false
@@ -315,7 +319,6 @@ func newSetsStand(t *testing.T) *setsStand {
 	maker := testnats.StaticUser{NKey: makerKey, Publish: []string{">"}, Subscribe: []string{">"}}
 	s := &setsStand{pathStand: newPathStandOn(t, storetest.URL(t), deployedTimesBuild(), maker), makerSeed: makerSeed}
 	s.native = newNativeHub(t, s.keys)
-	// everyProgram lists a wake-advisories entry, which the broker refuses without the wake readers its grant enrolls.
 	s.env = append(s.env, "BROKER_NATS_SERVICES="+everyProgram(), config.NATSWakeReadersVariable+"="+natsgrant.SessionWatchDurable)
 	return s
 }
@@ -400,6 +403,7 @@ func ask(t *testing.T, conn *nats.Conn, subject, body string) error {
 	return err
 }
 
+// callsOn are the calls and sends of right on store, without its barriers, which only an operator may send to.
 func callsOn(right natsgrant.Permissions, store nativeStore) []string {
 	literal := strings.NewReplacer("*", "x", ">", "x")
 	var calls []string
@@ -411,7 +415,7 @@ func callsOn(right natsgrant.Permissions, store nativeStore) []string {
 			continue
 		}
 		for _, subjects := range store.subjects {
-			if subject, kept := natsgrant.SubjectsMeet(entry, subjects); kept {
+			if subject, kept := natsgrant.SubjectsMeet(entry, subjects); kept && !strings.HasSuffix(subjects, ".hold.barrier") {
 				calls = append(calls, literal.Replace(subject))
 			}
 		}
