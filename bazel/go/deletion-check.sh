@@ -14,6 +14,7 @@ changing .bazelversion.
 With no argument it checks both rules; with a rule's name it checks that rule, or the given copy of
 it. For each rule it copies the rule and .bazelversion into a scratch workspace with its own output
 base, fetches the rule's repository, changes a directory three levels down, and fetches it again.
+It checks vet_tags a second time as on a hosted CI runner, where the rule also watches whole trees.
 Two copies of the rule must reproduce the Bazel error before the rule can pass: one without its
 per-level watches, on the deletion, and one without its directory watches, on the replacement.
 
@@ -90,7 +91,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 change_gone() (
-  local parent="${workspace:?}/${gone%/*}" name=${gone##*/} index
+  local parent="${workspace:?}/${gone%/*}" name=${gone##*/}
   cd -P -- "$parent" && [[ $PWD == "$parent" ]] ||
     cannot_run "the fixture parent is not the directory at $parent"
   rm -rf -- "$name" || cannot_run "could not delete $gone"
@@ -103,9 +104,6 @@ change_gone() (
         if ! { echo 'package gone' >"$name/gone.go" && echo 'package below' >"$name/below/below.go"; }; then
           cannot_run "could not restore the fixture Go files at $gone"
         fi
-        for index in {1..31}; do
-          echo 'package gone' >"$name/extra$index.go" || cannot_run "could not populate $gone"
-        done
       fi
       ;;
     replace) : >"$name" || cannot_run "could not create the replacement file at $gone" ;;
@@ -131,7 +129,7 @@ EOF
         cp -- "$root/go.work" "$workspace/go.work" &&
         cp -- "$root/bazel/go/go_build_tags.py" "$root/bazel/go/vet_tag_matrix.py" "$workspace/bazel/go/" &&
         printf 'module example.com/kept\n\ngo 1.21\n' >"$workspace/kept/go.mod" &&
-        echo 'package kept' >"$workspace/kept/kept.go" &&
+        echo 'package sibling' >"$workspace/kept/deep/sibling/sibling.go" &&
         : >"$workspace/bazel/go/BUILD.bazel"
     }; then
       cannot_run "could not prepare the Go fixture"
@@ -188,14 +186,12 @@ listed() {
 
 scenario() {
   local source=$1 mode=$2
-  local dir release repo file parent child kept marker written current stage index
+  local dir release repo file parent child kept marker written current stage
   dir=$(mktemp -d "$scratch/scenario.XXXXXX") || cannot_run "could not create a scenario directory"
   setup "$source" "$dir"
-  if [[ $kind == vet_tags && $mode == rule ]]; then
+  if [[ $mode == hosted ]]; then
     export RUNNER_ENVIRONMENT=github-hosted GITHUB_WORKFLOW_REF=cybermonklabs/legion/.github/workflows/ci.yaml@refs/heads/fixture
-    for index in {1..32}; do
-      echo 'package sibling' >"$workspace/kept/deep/sibling/file$index.go" || cannot_run "could not populate sibling"
-    done
+    # A tree watch that follows this cycle fails the first fetch.
     mkdir "$workspace/kept/deep/sibling/testdata" && ln -s .. "$workspace/kept/deep/sibling/testdata/cycle" ||
       cannot_run "could not create a symlink cycle in testdata"
   fi
@@ -218,7 +214,7 @@ scenario() {
       ;;
     vet_tags)
       file=request.json
-      parent="/$gone/gone.go\"" child="/$gone/below/below.go\"" kept='/kept/kept.go"'
+      parent="/$gone/gone.go\"" child="/$gone/below/below.go\"" kept='/kept/deep/sibling/sibling.go"'
       ;;
   esac
   local repos=("$output_base"/external/*"+legion_$kind")
@@ -237,11 +233,12 @@ scenario() {
   file=$repo/$file
   marker=$output_base/external/@${repo##*/}.marker
   [[ -f $marker && ! -L $marker ]] || cannot_run "no regular marker file at $marker"
-  if [[ $kind == vet_tags && $mode == rule ]]; then
-    listed "$marker" "DIRTREE:@@//$gone " "FILE:@@//$gone/gone.go " ||
-      cannot_run "expected a tree watch and the original file watch for $gone"
-    if listed "$marker" 'DIRTREE:@@//kept/deep/sibling '; then
-      cannot_run "a tree watch followed a symlink in testdata"
+  if [[ $kind == vet_tags && $mode != control ]]; then
+    local watches=("FILE:@@//$gone/gone.go " 'FILE:@@//kept/deep/sibling/sibling.go ')
+    [[ $mode != hosted ]] || watches+=("DIRTREE:@@//$gone ")
+    if ! listed "$marker" "${watches[@]}"; then
+      echo "FAIL: $label lacks one of these watches: ${watches[*]}" >&2
+      exit 1
     fi
   fi
   listed "$file" "$parent" "$child" "$kept" || cannot_run "the output lacks part of the fixture before the change"
@@ -351,7 +348,7 @@ run_case() {
     if [[ $action == control ]]; then
       control "$resolved" "$@"
     else
-      scenario "$resolved" rule
+      scenario "$resolved" "$action"
     fi
   ) || case_status=$?
   case $case_status in
@@ -369,6 +366,11 @@ for kind in "${kinds[@]}"; do
   rule=${2:-$root/bazel/go/${kind}_repository.bzl}
   run_case rule "$rule"
   (( case_status == 0 )) || continue
+  if [[ $kind == vet_tags ]]; then
+    label="$kind: the rule on a hosted runner"
+    run_case hosted "$rule"
+    (( case_status == 0 )) || continue
+  fi
   run_case control "$rule" per-level 'deleting it in the same server'
   level_status=$case_status
   run_case control "$rule" directory 'replacing it with a file in the same server'
