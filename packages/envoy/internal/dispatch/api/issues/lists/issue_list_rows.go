@@ -299,16 +299,34 @@ func writeIssueSummaryJSON(w *entryJSON, issue *displaymodel.IssueSummary) {
 }
 
 func (s *Server) QueryListingAtCut(ctx context.Context, listQuery string, arguments []any, scan func(pgx.Rows) error) error {
+	return s.StoreOf(ctx).Pool.SendBatch(ctx, listingAtCut(listQuery, arguments, scan)).Close()
+}
+
+func listingAtCut(listQuery string, arguments []any, scan func(pgx.Rows) error) *pgx.Batch {
 	batch := &pgx.Batch{}
 	store.QueueLocalSetting(batch, "plan_cache_mode", "force_custom_plan")
 	store.QueueLocalSetting(batch, "enable_material", "off")
 	batch.Queue(listQuery, arguments...).Query(scan)
-	return s.Deps.Store.Pool.SendBatch(ctx, batch).Close()
+	return batch
 }
 
-func (s *Server) ScanIssueSummaries(ctx context.Context, listQuery string, arguments []any) ([]displaymodel.IssueSummary, error) {
+func (s *Server) readListingAtCut(ctx context.Context, listing func(ctx context.Context) (query string, arguments []any), scan func(pgx.Rows) error) (context.Context, error) {
+	seen := ctx
+	err := s.StoreOf(ctx).Pool.InSnapshot(ctx, func(tx pgx.Tx) (err error) {
+		if seen, _, err = core.SnapshotViewerOf(ctx, tx); err != nil {
+			return err
+		}
+		query, arguments := listing(seen)
+		return tx.SendBatch(seen, listingAtCut(query, arguments, scan)).Close()
+	})
+	return seen, err
+}
+
+// ScanIssueSummaries reads a listing at a past time. Its context carries the viewer that the listing's own snapshot holds, for
+// whom listing names the statement, and by whom the caller shapes the answer.
+func (s *Server) ScanIssueSummaries(ctx context.Context, listing func(ctx context.Context) (query string, arguments []any)) (context.Context, []displaymodel.IssueSummary, error) {
 	issues := []displaymodel.IssueSummary{}
-	err := s.QueryListingAtCut(ctx, listQuery, arguments, func(rows pgx.Rows) error {
+	ctx, err := s.readListingAtCut(ctx, listing, func(rows pgx.Rows) error {
 		actors := make(issuekit.ActorDecodeCache)
 		var row IssueSummaryRow
 		targets := row.Targets()
@@ -326,15 +344,16 @@ func (s *Server) ScanIssueSummaries(ctx context.Context, listQuery string, argum
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return ctx, nil, err
 	}
-	return issues, nil
+	return ctx, issues, nil
 }
 
-func (s *Server) ScanIssuePage(ctx context.Context, listQuery string, arguments []any) ([]displaymodel.IssueSummary, int, error) {
+// ScanIssuePage is ScanIssueSummaries for one page, with the count of the whole listing.
+func (s *Server) ScanIssuePage(ctx context.Context, listing func(ctx context.Context) (query string, arguments []any)) (context.Context, []displaymodel.IssueSummary, int, error) {
 	issues := []displaymodel.IssueSummary{}
 	total := 0
-	err := s.QueryListingAtCut(ctx, listQuery, arguments, func(rows pgx.Rows) error {
+	ctx, err := s.readListingAtCut(ctx, listing, func(rows pgx.Rows) error {
 		actors := make(issuekit.ActorDecodeCache)
 		var row IssueSummaryRow
 		var inPage bool
@@ -356,9 +375,9 @@ func (s *Server) ScanIssuePage(ctx context.Context, listQuery string, arguments 
 		return nil
 	})
 	if err != nil {
-		return nil, 0, err
+		return ctx, nil, 0, err
 	}
-	return issues, total, nil
+	return ctx, issues, total, nil
 }
 
 func ComponentsReasonOf(reader *texttrees.Reader, issue *displaymodel.IssueSummary) {
