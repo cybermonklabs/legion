@@ -1,0 +1,2 @@
+name=$1; only=$2
+"$LEGION_REMOTE_TEST" --ref 2506f7b1e18e3a5d9e31dd4c63799630b7052fd6 --second-ref $(cat "$TMPDIR/main-join.txt") --browser --class build-timing-n4d --request-limits --cpus 16 --mem 48Gi --shm 4Gi --work-disk 64Gi --postgres-data-disk 20Gi --artifacts /work/out/rows --out "$TMPDIR/rows-$name.log" --sh "export SAME_ROWS_LOADS=2 SAME_ROWS_ONLY='$only'; $(cat /legion/scratch/infra-10574-rows/rows.sh)" 2>&1 | grep -aE "^ROWS|^OLD |^NEW |  Error|LEGION_REMOTE|artifacts|refus" | cut -c1-700 | tail -60
