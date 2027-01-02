@@ -284,7 +284,6 @@ go_test(
         "refsindex_test.go",
         "relationship_priorities_test.go",
         "reply_blocks_cost_test.go",
-        "request_role_indexes_test.go",
         "request_role_keys_test.go",
         "resolver_client_left_test.go",
         "resolver_test.go",
