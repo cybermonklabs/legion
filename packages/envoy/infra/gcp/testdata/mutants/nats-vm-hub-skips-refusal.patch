@@ -1,4 +1,4 @@
-# nats-vm-hub-skips-refusal: the VM hub's path holds no user to the protected-subject rule: it gives every permissions user the four denies before the assembly judges it, so a refused user renders.
+# nats-vm-hub-skips-refusal: the VM hub's path holds no user to the protected-subject rule: it gives every permissions user the required denies before the assembly judges it, so a refused user renders.
 # package: ./infra/gcp/
 # must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/vm
 --- a/packages/envoy/infra/gcp/natshub.go
