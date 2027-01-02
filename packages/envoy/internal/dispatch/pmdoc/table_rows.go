@@ -9,7 +9,9 @@ import (
 // ReadBackBlockPair is ReadBackBlock of before and of after, which are one block before and after
 // an edit. Of two tables that differ only in some rows it reads the header and those rows, so what
 // it costs follows the edit and not the length of the table. In the Block of such an answer each
-// row that the edit left alone is the table's own node, whether it was read or not.
+// row that the edit left alone is the table's own node, whether it was read or not. Of two typed
+// containers it reads the first, the last and the changed children, and answers so only where both
+// come back as they were written. Such an answer has no Block.
 //
 // Both answers are those of the whole tables where a row that it reads comes back otherwise than it
 // was written, before the edit or after it, and where a row that it does not read can be written on
@@ -19,22 +21,30 @@ import (
 // edit left alone, so SettleDerived may be given them only for the tables of TablePairs. Those of
 // the whole blocks are what readBack answers for each. Such an answer holds alone, so a caller can
 // keep it for the next edit of the same block.
-func ReadBackBlockPair(before, after *Node, readBack func(*Node) BlockReadBack) (BlockReadBack, BlockReadBack) {
-	if was, now, ok := unchangedRows(before, after); ok && keepsOneLineEach(before, was) {
+func ReadBackBlockPair(before, after *Node, reads *NodeReads, readBack func(*Node) BlockReadBack) (BlockReadBack, BlockReadBack) {
+	if was, now, ok := unchangedRows(before, after, reads); ok && reads.oneLineEach(before, was) {
 		readBefore, beforeOK := readBackRows(before, was, now)
 		readAfter, afterOK := readBackRows(after, now, was)
 		if beforeOK && afterOK {
 			return readBefore, readAfter
 		}
 	}
+	if was, now, ok := reads.changedChildren(before, after); ok && readsBackAsWritten(was) && readsBackAsWritten(now) {
+		return BlockReadBack{}, BlockReadBack{}
+	}
 	return readBack(before), readBack(after)
 }
 
-func unchangedRows(before, after *Node) (was, now []bool, ok bool) {
-	if !plainTable(before) || !plainTable(after) || !before.Children[0].EqualWithBlockIDs(after.Children[0]) {
+func readsBackAsWritten(block *Node) bool {
+	back := ReadBackBlock(block)
+	return back.Read == nil && back.Shape == nil
+}
+
+func unchangedRows(before, after *Node, reads *NodeReads) (was, now []bool, ok bool) {
+	if !plainTable(before, reads) || !plainTable(after, reads) || !before.Children[0].EqualWithBlockIDs(after.Children[0]) {
 		return nil, nil, false
 	}
-	was, now = keptInOrder(before.Children, after.Children)
+	was, now = keptInOrder(before.Children, after.Children, (*Node).EqualWithBlockIDs)
 	return was, now, true
 }
 
@@ -56,13 +66,20 @@ func rowPairs(was, now []bool) iter.Seq2[int, int] {
 	}
 }
 
-func plainTable(table *Node) bool {
+func plainTable(table *Node, reads *NodeReads) bool {
 	if table == nil || table.Type != "table" || len(table.Children) < 2 || table.Children[0].Type != "table_header_row" {
 		return false
 	}
 	columns := len(table.Children[0].Children)
 	return columns > 0 && !slices.ContainsFunc(table.Children, func(row *Node) bool {
-		return len(row.Children) != columns || slices.ContainsFunc(row.Children, func(cell *Node) bool {
+		return len(row.Children) != columns || reads.spans(row)
+	})
+}
+
+func (r *NodeReads) spans(row *Node) bool {
+	return r.says(row, spansCells, func() bool {
+		countTreeWork(len(row.Children))
+		return slices.ContainsFunc(row.Children, func(cell *Node) bool {
 			spans := attrsOf[TableCellAttrs](cell.Attrs.Core)
 			return IntOr(spans.Colspan, 1) != 1 || IntOr(spans.Rowspan, 1) != 1
 		})
@@ -82,36 +99,29 @@ func rowsToRead(kept, other []bool) []int {
 	return rows
 }
 
-func keepsOneLineEach(table *Node, kept []bool) bool {
+func (r *NodeReads) oneLineEach(table *Node, unread []bool) bool {
 	for index, row := range table.Children {
-		if kept[index] && holdsLineEnd(row) {
+		if unread[index] && r.holdsAny(row, endsALine, holdsLineEnd) {
 			return false
 		}
 	}
 	return true
 }
 
-func holdsLineEnd(row *Node) bool {
-	found := false
-	see := func(value string) {
-		found = found || strings.IndexByte(value, '\n') >= 0 || strings.IndexByte(value, '\r') >= 0
+func holdsLineEnd(node *Node) bool {
+	ends := func(value string) bool { return strings.ContainsAny(value, "\n\r") }
+	switch node.Type {
+	case "html":
+		return ends(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value())
+	case "image":
+		return ends(attrsOf[ImageAttrs](node.Attrs.Core).Alt.Value())
 	}
-	Walk(row, func(node *Node) bool {
-		see(node.Text)
-		switch node.Type {
-		case "html":
-			see(attrsOf[HTMLAttrs](node.Attrs.Core).Value.Value())
-		case "image":
-			see(attrsOf[ImageAttrs](node.Attrs.Core).Alt.Value())
-		}
-		return !found
-	})
-	return found
+	return ends(node.Text)
 }
 
 func readBackRows(table *Node, kept, other []bool) (BlockReadBack, bool) {
 	rows := rowsToRead(kept, other)
-	read := ReadBackBlock(tableOfRows(table, rows))
+	read := ReadBackBlock(blockOfParts(table, slices.Insert(slices.Clone(rows), 0, 0)))
 	if read.Read != nil || read.Shape != nil || read.Block == nil {
 		return BlockReadBack{}, false
 	}
@@ -124,33 +134,6 @@ func readBackRows(table *Node, kept, other []bool) (BlockReadBack, bool) {
 	}
 	read.Block = &whole
 	return read, true
-}
-
-func tableOfRows(table *Node, rows []int) *Node {
-	small := *table
-	small.Children = []*Node{table.Children[0]}
-	for _, row := range rows {
-		small.Children = append(small.Children, table.Children[row])
-	}
-	return &small
-}
-
-func (d documentText) ofRows(rows []int) (part cutBlock, same []string, ok bool) {
-	lines := rowLines(d)
-	if lines == nil {
-		return cutBlock{}, nil, false
-	}
-	part = cutBlock{doc: tableOfRows(d.doc, rows), pieces: []string{lines[0]}}
-	same, left := lines[:1], rows
-	for row := 1; row < len(lines); row++ {
-		if len(left) == 0 || left[0] != row {
-			same = append(same, lines[row])
-			continue
-		}
-		left = left[1:]
-		part.pieces = append(part.pieces, "\n", lines[row])
-	}
-	return part, same, true
 }
 
 func rowsToCompare(kept, stays []bool) (old, next []int) {
@@ -172,21 +155,24 @@ func rowsToCompare(kept, stays []bool) (old, next []int) {
 	return old, next
 }
 
-func rowLines(table documentText) []string {
-	head := strings.IndexByte(table.markdown, '\n') + 1
-	delimiter := strings.IndexByte(table.markdown[head:], '\n')
-	if delimiter < 0 {
+func rowEnds(markdown string, from, to, rows int) []int {
+	ends := make([]int, 0, rows+1)
+	for at := from; at < to; at++ {
+		if line := strings.IndexByte(markdown[at:to], '\n'); line >= 0 {
+			at += line
+		} else {
+			at = to
+		}
+		ends = append(ends, at)
+	}
+	if len(ends) != rows+1 {
 		return nil
 	}
-	lines := strings.Split(table.markdown[head+delimiter+1:], "\n")
-	if len(lines) != len(table.doc.Children)-1 {
-		return nil
-	}
-	return slices.Insert(lines, 0, table.markdown[:head+delimiter])
+	return ends[1:]
 }
 
 func unchangedRowLines(before, after, written *Node, markdown string) map[*Node]string {
-	was, now, ok := unchangedRows(before, after)
+	was, now, ok := unchangedRows(before, after, nil)
 	if !ok {
 		return nil
 	}

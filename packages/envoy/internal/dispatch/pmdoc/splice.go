@@ -117,7 +117,7 @@ func (d ValidDocument) boundary(method string, target Range, after, list bool) (
 	if d.doc == nil {
 		return Boundary{}, wantsDocument(method)
 	}
-	starts := d.blockStarts()
+	reads, starts := d.NodeReads(), d.blockStarts()
 	index := sort.SearchInts(starts[1:], target.To)
 	if index == len(d.doc.Children) || target.From < starts[index] {
 		return Boundary{}, ErrTargetNotFound
@@ -129,7 +129,7 @@ func (d ValidDocument) boundary(method string, target Range, after, list bool) (
 	for node, from, to := d.doc.Children[index], start, end; !isOpaqueNodeType(node.Type); {
 		content := Range{From: from + 1, To: to - 1}
 		var err error
-		if index, start, end, err = childBlock(node, content.From, target); err != nil {
+		if index, start, end, err = childBlock(node, content.From, target, reads.inside(node).size); err != nil {
 			if list && isList(node) {
 				boundary, holder = insideList(node, content, after), path
 			}
@@ -175,10 +175,10 @@ func insideList(list *Node, content Range, after bool) Boundary {
 	return Boundary{Position: content.From, Holder: list}
 }
 
-func childBlock(parent *Node, from int, target Range) (index, start, end int, err error) {
+func childBlock(parent *Node, from int, target Range, size func(*Node) int) (index, start, end int, err error) {
 	position := from
 	for index, block := range parent.Children {
-		end := position + nodeSize(block)
+		end := position + size(block)
 		if target.From >= position && target.To <= end {
 			return index, position, end, nil
 		}
@@ -306,7 +306,7 @@ func (d ValidDocument) insertAt(pos int, with *Node, rows *CutRows) (*Node, erro
 	doc := d.doc
 	var inline *nodeLocation
 	var boundaries []insertionBoundary
-	starts := d.blockStarts()
+	reads, starts := d.NodeReads(), d.blockStarts()
 	if index := sort.SearchInts(starts, pos); index < len(starts) && starts[index] == pos {
 		boundaries = append(boundaries, insertionBoundary{index: index})
 	}
@@ -318,7 +318,7 @@ func (d ValidDocument) insertAt(pos int, with *Node, rows *CutRows) (*Node, erro
 			location := nodeLocation{path: append([]int(nil), path...), pos: start, end: end}
 			inline = &location
 		}
-		if index, ok := childBoundary(node, start, pos); ok {
+		if index, ok := childBoundary(node, start, pos, reads.inside(node).size); ok {
 			boundaries = append(boundaries, insertionBoundary{
 				path:  append([]int(nil), path...),
 				index: index,
@@ -365,7 +365,7 @@ func (d ValidDocument) insertAt(pos int, with *Node, rows *CutRows) (*Node, erro
 	return nil, fmt.Errorf("%w: %w", ErrSchema, ErrReplacementDoesNotFit)
 }
 
-func childBoundary(node *Node, nodeStart, pos int) (int, bool) {
+func childBoundary(node *Node, nodeStart, pos int, size func(*Node) int) (int, bool) {
 	if isOpaqueNodeType(node.Type) {
 		return 0, false
 	}
@@ -374,7 +374,7 @@ func childBoundary(node *Node, nodeStart, pos int) (int, bool) {
 		if childPos == pos {
 			return index, true
 		}
-		childPos += nodeSize(child)
+		childPos += size(child)
 	}
 	return len(node.Children), childPos == pos
 }
@@ -485,7 +485,7 @@ func (d ValidDocument) validateCandidate(path []int, candidate *Node) error {
 	if len(path) == 0 {
 		return d.validateChanged(candidate)
 	}
-	return candidate.Validate()
+	return d.validateInPlaceOf(nodeAtPath(d.doc, path), candidate, 0)
 }
 
 func combineFragments(before *Node, replacement []*Node, after *Node) []*Node {

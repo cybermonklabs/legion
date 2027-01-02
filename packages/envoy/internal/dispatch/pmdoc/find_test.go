@@ -1157,3 +1157,26 @@ func TestFindQuoteReadsNoTablePaddingInAQuote(t *testing.T) {
 		}
 	}
 }
+
+func TestTheNormalFormOfATextNamesWhereEachCharacterStood(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, text, normal string
+		places             []range16
+	}{
+		{"a tab", "a\tb", "a b", []range16{{0, 1}, {1, 2}, {2, 3}}},
+		{"a space that does not break a line", "a\u00a0b", "a b", []range16{{0, 1}, {1, 2}, {2, 3}}},
+		{"white space at both ends and in a row", " \t a  b\n", "a b", []range16{{3, 4}, {4, 6}, {6, 7}}},
+		{"two units in one character", "\U0001f600 x", "\U0001f600 x", []range16{{0, 2}, {2, 3}, {3, 4}}},
+		{"a byte that is no text", "a\xffb", "a\ufffdb", []range16{{0, 1}, {1, 2}, {2, 3}}},
+		{"white space alone", " \t\n", "", []range16{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			normal, places := normalizedRanges(test.text)
+			if string(normal) != test.normal || !slices.Equal(places, test.places) {
+				t.Errorf("the normal form is %q at %v, want %q at %v", string(normal), places, test.normal, test.places)
+			}
+		})
+	}
+}
