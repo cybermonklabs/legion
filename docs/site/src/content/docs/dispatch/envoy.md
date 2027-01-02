@@ -83,6 +83,7 @@ and `notifications.github.<owner>.<repo>.pr.<n>.>` takes no `pr_workflow` topic.
 To follow one, use `notifications.github.<owner>.<repo>.ci.>`, `….stream.>`, `….readiness`, `….body` or `….pr_workflow.<n>.>`.
 The owner and repository may be wildcards (`notifications.github.*.*.body`), but a wildcard in the kind position does not replace the kind name.
 Dispatch's intake leaves out `ci`, `stream`, `body` and `pr_workflow` and names two specific subjects itself, `….stream.*.merge_conflict` and `….readiness`.
+Of the `readiness` messages it applies a ruleset's alone: it acknowledges those of check runs and commit statuses, which the listener sends while its CI copies are on, and the merge window reads these checks from GitHub and the CI record.
 While its NATS grant refuses those filters, Dispatch's intake uses the one filter `notifications.github.>`;
 it then receives the `body` copies and `pr_workflow` topics too and acknowledges each without decoding it, so neither changes a merge window.
 
@@ -1982,6 +1983,11 @@ the answers that cache holds at most (44,000). The capacity must stay at least t
 Neither has a sample before the listener's NATS connection opens the spent-proof bucket. A
 listener answer is kept until the moment the listener sent its introspection, on its own clock,
 plus `min(valid_for, 6 seconds)`.
+
+`envoy_listener_serves_untold_total` counts the registrations and relay sockets that the listener could
+not tell the auth service of, since its account lacks the right. Give its account the caller name
+`listener` when it is above 0
+([A session's mail path](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#a-sessions-mail-path)).
 
 A listener that raises a bucket to `ENVOY_NATS_REPLICAS` copies needs
 `$JS.API.STREAM.UPDATE.KV_<bucket>` for that bucket; the `envoy-infra` grant for a listener includes it.

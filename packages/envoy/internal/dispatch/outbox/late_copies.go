@@ -46,9 +46,6 @@ func (l *lateCopies) keep(events []*batchEvent, holds bool, updated []int64) {
 			if written && (holds || !slices.Contains(event.outcome.whileHeld, subject)) {
 				continue
 			}
-			if slices.ContainsFunc(event.outcome.unrecorded, func(left unrecordedCopy) bool { return left.subject == subject }) {
-				continue
-			}
 			session, ok := subjectnames.AgentSession(subject)
 			if !ok {
 				continue
