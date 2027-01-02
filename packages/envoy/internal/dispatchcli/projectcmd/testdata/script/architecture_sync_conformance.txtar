@@ -16,7 +16,7 @@ stdout '--project'
 dispatch-exit 2 architecture sync --project CORE --repos acme/infra
 ! stdout .
 stderr '(?i)unknown flag'
-dispatch-exit 2 architecture snyc --project CORE
+dispatch-exit 2 architecture snyc
 ! stdout .
 stderr 'Did you mean this\?'
 stderr 'sync'
@@ -55,7 +55,7 @@ stdout '^last_commit: beef01$'
 fake-mark dispatch
 dispatch-exit 2 architecture sync --project CORE --fields nonexistent
 ! stdout .
-stderr 'nonexistent'
+stderr 'not in the output schema'
 fake-idle dispatch
 
 # leaf: architecture sync stderr

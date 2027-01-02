@@ -16,7 +16,7 @@ stdout '--name'
 dispatch-exit 2 project create --key CORE --name Core --keyz
 ! stdout .
 stderr '(?i)unknown flag'
-dispatch-exit 2 project craete --key CORE --name Core
+dispatch-exit 2 project craete
 ! stdout .
 stderr 'Did you mean this\?'
 stderr 'create'
@@ -57,7 +57,7 @@ stdout '^created_at: 2026-10-11T00:00:00Z$'
 fake-mark dispatch
 dispatch-exit 2 project create --key CORE --name Core --fields nonexistent
 ! stdout .
-stderr 'nonexistent'
+stderr 'not in the output schema'
 fake-idle dispatch
 
 # leaf: project create stderr

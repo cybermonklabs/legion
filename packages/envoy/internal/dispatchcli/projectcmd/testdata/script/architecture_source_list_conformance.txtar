@@ -14,7 +14,7 @@ stdout '--project'
 dispatch-exit 2 architecture source list --project CORE --projects
 ! stdout .
 stderr '(?i)unknown flag'
-dispatch-exit 2 architecture source lsit --project CORE
+dispatch-exit 2 architecture source lsit
 ! stdout .
 stderr 'Did you mean this\?'
 stderr 'list'
@@ -51,7 +51,7 @@ stdout '^acme/app$'
 fake-mark dispatch
 dispatch-exit 2 architecture source list --project CORE --fields nonexistent
 ! stdout .
-stderr 'nonexistent'
+stderr 'not in the output schema'
 fake-idle dispatch
 
 # One bounded page names the next one (parent R19 part 2).

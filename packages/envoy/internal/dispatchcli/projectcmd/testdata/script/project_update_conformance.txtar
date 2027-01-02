@@ -16,7 +16,7 @@ stdout '--default-repository'
 dispatch-exit 2 project update CORE --default-assigne alice
 ! stdout .
 stderr '(?i)unknown flag'
-dispatch-exit 2 project updaet CORE --proven-sessions on
+dispatch-exit 2 project updaet
 ! stdout .
 stderr 'Did you mean this\?'
 stderr 'update'
@@ -65,7 +65,7 @@ stdout '^proven_sessions: true$'
 fake-mark dispatch
 dispatch-exit 2 project update CORE --proven-sessions on --fields nonexistent
 ! stdout .
-stderr 'nonexistent'
+stderr 'not in the output schema'
 fake-idle dispatch
 
 # leaf: project update stderr

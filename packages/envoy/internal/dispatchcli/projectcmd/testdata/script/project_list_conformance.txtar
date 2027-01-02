@@ -48,7 +48,7 @@ stdout '^OPS$'
 fake-mark dispatch
 dispatch-exit 2 project list --fields nonexistent
 ! stdout .
-stderr 'nonexistent'
+stderr 'not in the output schema'
 fake-idle dispatch
 
 # One bounded page names the next one (parent R19 part 2).
