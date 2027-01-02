@@ -1,4 +1,6 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+# gazelle:build_tags omp_refusal_chain
 
 go_library(
     name = "agentrun",
@@ -80,6 +82,7 @@ go_test(
         "part_test.go",
         "proof_test.go",
         "recorded_test.go",
+        "refusal_chain_test.go",
         "refused_beside_test.go",
         "refused_test.go",
         "restart_test.go",
@@ -116,7 +119,9 @@ go_test(
         "//packages/daemon/internal/agentrun/ohmypi",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/modelfake",
         "//packages/daemon/internal/ompsessions",
+        "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
@@ -127,4 +132,19 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@org_golang_x_sys//unix",
     ],
+)
+
+# keep
+go_tagged_test(
+    name = "refusal_chain_test",
+    size = "small",
+    of = "agentrun_test",
+    deadline = 55,
+    tag = "omp_refusal_chain",
+    tags = [
+        "cpu:4",
+        "resources:memory:2100",
+        "x86_64",
+    ],
+    tools = ["omp"],
 )

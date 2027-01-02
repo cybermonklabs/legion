@@ -330,6 +330,13 @@ func anthropicBlocks(turn Turn) []anthropicBlock {
 	return blocks
 }
 
+func anthropicStopDetails(turn Turn) any {
+	if turn.Stop != "refusal" {
+		return nil
+	}
+	return map[string]any{"type": "refusal", "category": "cyber", "explanation": "modelfake: the turn is refused"}
+}
+
 func anthropicStop(turn Turn) any {
 	switch {
 	case turn.Stop != "":
@@ -396,7 +403,7 @@ func (s *Stream) finishAnthropic(turn Turn) {
 	}
 	s.event("message_delta", map[string]any{
 		"type":  "message_delta",
-		"delta": map[string]any{"stop_reason": anthropicStop(turn), "stop_sequence": nil, "stop_details": nil, "container": nil},
+		"delta": map[string]any{"stop_reason": anthropicStop(turn), "stop_sequence": nil, "stop_details": anthropicStopDetails(turn), "container": nil},
 		"usage": s.anthropicUsage(turn, outputTokens(turn), usageDelta),
 	})
 	s.event("message_stop", map[string]any{"type": "message_stop"})
@@ -582,15 +589,25 @@ func (s *Stream) finishResponses(turn Turn) {
 		"total_tokens":          input + out,
 		"cost":                  0.0,
 	}
+	incomplete := func(reason string) {
+		r := s.response("incomplete", output, usage)
+		r["incomplete_details"] = map[string]any{"reason": reason}
+		s.responsesEvent("response.incomplete", map[string]any{"response": r})
+	}
+	failed := func(code, message string) {
+		r := s.response("failed", output, usage)
+		r["error"] = map[string]any{"code": code, "message": message}
+		s.responsesEvent("response.failed", map[string]any{"response": r})
+	}
 	switch stop {
 	case "incomplete":
-		r := s.response("incomplete", output, usage)
-		r["incomplete_details"] = map[string]any{"reason": "max_output_tokens"}
-		s.responsesEvent("response.incomplete", map[string]any{"response": r})
+		incomplete("max_output_tokens")
+	case "content_filter":
+		incomplete("content_filter")
 	case "failed":
-		r := s.response("failed", output, usage)
-		r["error"] = map[string]any{"code": "server_error", "message": "modelfake: the turn failed the response"}
-		s.responsesEvent("response.failed", map[string]any{"response": r})
+		failed("server_error", "modelfake: the turn failed the response")
+	case "cyber_policy":
+		failed("cyber_policy", "This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request.")
 	default:
 		s.responsesEvent("response.completed", map[string]any{"response": s.response("completed", output, usage)})
 	}

@@ -1104,6 +1104,13 @@ type recorder struct {
 	subagents map[acp.SessionId]bool
 }
 
+func (p *recorder) Settle(ctx context.Context) error {
+	if settler, ok := p.Program.(agentrun.Settler); ok {
+		return settler.Settle(ctx)
+	}
+	return nil
+}
+
 func (p *recorder) Extension(method string, params json.RawMessage) agentrun.Signal {
 	if p.said != nil {
 		p.said.heard(p.orders(), method, params)
