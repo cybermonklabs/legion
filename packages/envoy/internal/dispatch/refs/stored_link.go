@@ -5,6 +5,8 @@ import (
 	"path"
 	"regexp"
 	"strings"
+
+	"golang.org/x/net/idna"
 )
 
 var (
@@ -32,13 +34,17 @@ func gitHubItemPath(prefix, pull, suffix string) *regexp.Regexp {
 // fragment. So the one search finds it, two issues can hold two forms of one address, and what reads the
 // usual address alone, such as a project's list of repositories, passes it over. A stored link stays as it is.
 func StoredLink(typed string) string {
-	address, err := url.Parse(strings.TrimSpace(typed))
+	address, err := url.Parse(encodedDot.Replace(strings.TrimSpace(typed)))
 	if err != nil || address.Scheme != "https" && address.Scheme != "http" {
 		return typed
 	}
-	itemPath := gitHubItemPaths[strings.ToLower(strings.TrimRight(address.Hostname(), "."))]
-	opened, err := url.PathUnescape(path.Clean("/" + encodedDot.Replace(address.EscapedPath())))
+	host, err := idna.Lookup.ToASCII(address.Hostname())
+	itemPath := gitHubItemPaths[strings.TrimRight(host, ".")]
 	if itemPath == nil || err != nil {
+		return typed
+	}
+	opened, err := url.PathUnescape(path.Clean(address.ResolveReference(&url.URL{}).EscapedPath()))
+	if err != nil {
 		return typed
 	}
 	named := itemPath.FindStringSubmatch(opened)

@@ -23,13 +23,13 @@ func RewriteLinks(ctx context.Context, pool *store.Pool, commit string) (rewritt
 	if uniform, err := processes.EveryLiveServes(ctx, pool, commit); err != nil || !uniform {
 		return 0, false, err
 	}
-	rows, err := pool.Query(ctx, `select issue_key, url from issue_external_links where url ~* 'github' order by url`)
+	rows, err := pool.Query(ctx, `select issue_key, url from issue_external_links order by url`)
 	if err != nil {
-		return 0, false, fmt.Errorf("read the links to GitHub: %w", err)
+		return 0, false, fmt.Errorf("read the links of the issues: %w", err)
 	}
 	links, err := pgx.CollectRows(rows, pgx.RowToStructByPos[storedLink])
 	if err != nil {
-		return 0, false, fmt.Errorf("read the links to GitHub: %w", err)
+		return 0, false, fmt.Errorf("read the links of the issues: %w", err)
 	}
 	var failed []error
 	for _, link := range links {
