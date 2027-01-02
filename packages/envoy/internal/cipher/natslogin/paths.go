@@ -148,9 +148,7 @@ func (p Paths) HoldList(ctx context.Context, session string, list sessionlist.Li
 	if p.judges {
 		hold = p.Lists.WouldHold
 	}
-	reading := p.reading(ctx, natscallout.ReadProjectList)
-	id, differs, err := hold(ctx, session, list, lasts)
-	return id, differs, reading(err)
+	return hold(ctx, session, list, lasts)
 }
 
 // ListDiffers answers the projects by which list differs from the one that the session's connections hold.
