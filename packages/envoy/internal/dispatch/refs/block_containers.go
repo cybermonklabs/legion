@@ -146,7 +146,7 @@ func partOfAsOf(address string) string {
 				select newest.to_kind, newest.to_id from (
 					select distinct on (t.kind, t.to_kind, t.to_id) t.to_kind, t.to_id, t.asserted, t.at, t.seq
 					from graph_tuples t
-					where t.from_kind = $4 and t.from_id = ` + address + ` and t.kind = $5 and t.at <= pinned.at
+					where t.from_kind = $4 and t.from_id = ` + store.SearchValue(address) + ` and t.kind = $5 and t.at <= pinned.at
 					order by t.kind, t.to_kind, t.to_id, t.at desc, t.seq desc
 				) newest
 				where newest.asserted

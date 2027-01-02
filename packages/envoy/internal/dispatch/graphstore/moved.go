@@ -31,7 +31,7 @@ func MovedTo(ctx context.Context, q store.Queryer, address string) (Moved, bool,
 	if err := q.QueryRow(ctx, `
 		select reach.kind, reach.id, k.issue_key, a.project_key, a.slug
 		from moved_to_reach($1) reach
-		left join asks k on k.id = case when reach.kind = '`+KindAsk+`' then reach.id::uuid end
+		left join lateral (select k.issue_key, k.block_artifact_id from `+store.RowByKey("asks", "k", "id", `case when reach.kind = '`+KindAsk+`' then reach.id::uuid end`)+`) k on true
 		left join artifacts a on a.id = k.block_artifact_id
 	`, address).Scan(&kind, &id, &issue, &project, &slug); err != nil {
 		return Moved{}, false, fmt.Errorf("follow the moves of %s: %w", address, err)

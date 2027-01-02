@@ -408,7 +408,7 @@ func visibleStoredKind(kind, address, param string) (join, columns, predicate st
 	join = `left join lateral (
 			select ` + StoredRowOf(row) + `, ` + VisibleKindRow(kind, row, param) + ` as seen
 			from graph_nodes ` + row + `
-			where ` + row + `.kind = '` + StoredKindOf(kind) + `' and ` + row + `.id = ` + address + `
+			where ` + row + `.kind = '` + StoredKindOf(kind) + `' and ` + row + `.id = ` + store.SearchValue(address) + `
 			offset 0
 		) ` + alias + ` on true`
 	return join, StoredColumnsOf(alias), `coalesce(` + alias + `.seen, true)`
@@ -468,7 +468,7 @@ func unlikeAbsentRow(kind, alias string) string {
 // It reads `visibility` once, opened by StoredNodeMarker.
 func StoredNodeJoin(kindExpr, address string) (join, columns string) {
 	return `left join lateral (select ` + StoredRowOf(`stored_node`) + ` from graph_nodes stored_node
-		where stored_node.kind = ` + kindExpr + ` and stored_node.id = ` + address + `
+		where stored_node.kind = ` + store.SearchValue(kindExpr) + ` and stored_node.id = ` + store.SearchValue(address) + `
 		offset 0) ` + storedNodeAlias + ` on true`, StoredColumnsOf(storedNodeAlias)
 }
 
@@ -722,7 +722,7 @@ func visibleHeldRow(alias, authorIs string) string {
 // sequential scan of the store would be paid on every list.
 func visibleWhere(kindExpr, address, authorIs string) string {
 	return `coalesce((select visible_node.visibility <> '` + graphstore.VisibilityAuthor + `' or ` + authorIs + `
-		from graph_nodes visible_node where visible_node.kind = ` + kindExpr + ` and visible_node.id = ` + address + `), true)`
+		from graph_nodes visible_node where visible_node.kind = ` + store.SearchValue(kindExpr) + ` and visible_node.id = ` + store.SearchValue(address) + `), true)`
 }
 
 func visibilityEvidence(kind, address string) string {
@@ -732,12 +732,12 @@ func visibilityEvidence(kind, address string) string {
 			  and visible_tuple.kind = '` + graphstore.AttributeVisibility + `' and visible_tuple.to_kind = '` + graphstore.KindValue + `'
 			order by visible_tuple.seq desc
 			limit 1))::text
-		from graph_nodes visible_node where visible_node.kind = '` + StoredKindOf(kind) + `' and visible_node.id = ` + address + `)`
+		from graph_nodes visible_node where visible_node.kind = '` + StoredKindOf(kind) + `' and visible_node.id = ` + store.SearchValue(address) + `)`
 }
 
 func reservedNode(kind, address string) string {
 	return VisibilityMarker + kind + ` */exists(select 1 from graph_nodes visible_node where visible_node.kind = '` +
-		StoredKindOf(kind) + `' and visible_node.id = ` + address + ` and visible_node.visibility = '` + graphstore.VisibilityAuthor + `')`
+		StoredKindOf(kind) + `' and visible_node.id = ` + store.SearchValue(address) + ` and visible_node.visibility = '` + graphstore.VisibilityAuthor + `' offset 0)`
 }
 
 func anyScopeNodeReserved() string {
