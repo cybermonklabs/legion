@@ -994,9 +994,9 @@ The six share one module, which pins their dependency versions, and one image; t
   A limited member is held to it then too.
   An agent's messages and files ask whether the reader may read the agent's conversation (`access.SessionClause` with `access.SessionContentClause`, which `access.PartyClause` holds for a file), and the message list also asks for each message (`access.MessageClause`).
   An agent reads what it wrote itself, also to an agent whose answers it may not read, so each list, count and mark of a person's conversations with agents asks for the answers of the agent that is addressed (`access.ConversationClause`) and not for the first message.
-  Each reply in it then follows the rule for messages (`inboxsql.ReplyRead`), with two exceptions.
-  A new reply ends a dismissal for the person whether they may read it or not, because a trigger does that (`user_agent_thread_dismissed_clear`).
+  Each reply in it then follows the rule for messages (`inboxsql.ReplyRead`), with one exception.
   An answer that the daemon writes in the name of the addressed agent is in the lists, and `GET /messages/{id}` holds it back while a project is private, because it goes by the session of the daemon's credential.
+  A dismissal of a conversation follows that rule too: it covers the replies that the one who dismisses may read, and stands for each reader until they may read one that it does not cover (`inboxsql.AgentDismissals`).
   A message to an agent that its sender may not see, or that nobody knows, is stored and tried as every other, but the answer and each later read show its attempt as it was at the commit (`access.AttemptClause`) and name no recipient, because the result of the attempt can hold the agent's title.
   A stop for such an agent is not sent.
   The answer kept for a stop's idempotency key goes back only to a caller who still sees the agent.

@@ -579,10 +579,11 @@ func RoleClause(roleExpr, viewerParam string) string {
 
 // PartyClause passes a conversation that belongs to no project, by its parties ("person:<login>",
 // "session:<id>"), when the viewer's own person or session is a party, or the viewer is open, or
-// a session is a party, and every session party passes both SessionClause and
-// SessionContentClause, or AddressedSessionClause in a conversation that a viewer who is not open began
-// or holds with its own agent. A party "reader:session:<id>" excuses that session from seeing the others
-// (CommentPartiesSQL); it is no party itself, and the session's person is not excused.
+// a session is a party, and every session party passes SessionContentClause and, for a viewer who is not
+// open, SessionClause too, or AddressedSessionClause in a conversation that such a viewer began or holds
+// with its own agent. An open viewer's sessions are the same under both rules. A party
+// "reader:session:<id>" excuses that session from seeing the others (CommentPartiesSQL); it is no party
+// itself, and the session's person is not excused.
 // Every such conversation is a session's content: a file of its conversation
 // and that file's node, an ask or a comment on such a file, and a direct message to or from it with
 // every reply under it. What a session writes there can hold whatever it read, which no rule over
@@ -603,9 +604,6 @@ func RoleClause(roleExpr, viewerParam string) string {
 // server's once one is. A node of the graph store that names neither a project nor parties has a
 // rule of its own (StoreNodeClause); the reads of references show one that stands on another node to
 // a reader of every project alone.
-//
-// A full member's sessions are the same under both rules for a session, so SessionContentClause alone
-// judges each agent for them.
 //
 // A switch to private does not wait for such a conversation: a deployment runs `envoy-dispatch
 // census --store` before its first project turns private, and backfills the graph store where the
