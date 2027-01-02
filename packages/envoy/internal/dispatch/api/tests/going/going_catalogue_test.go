@@ -24,10 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
-func servedRoutes() []core.ApiRouteForTest {
-	return apptest.Table(false)
-}
-
 func buildWithToolRows(routes []core.ApiRouteForTest, tool string, rows ...goingtools.Route) error {
 	table := maps.Clone(goingtools.WritesV2())
 	table[tool] = rows
@@ -99,7 +95,7 @@ func TestEveryGoingActionAcceptsItsExampleAndRefusesAMissingArgument(t *testing.
 
 func goingCatalogue(t *testing.T) core.GoingCatalogue {
 	t.Helper()
-	catalogue, err := going.BuildGoingCatalogueWithForTest(servedRoutes(), goingtools.WritesV2())
+	catalogue, err := going.BuildGoingCatalogueWithForTest(apptest.Table(false), goingtools.WritesV2())
 	if err != nil {
 		t.Fatalf("build the catalogue: %v", err)
 	}
@@ -306,7 +302,7 @@ func TestAGoingRelationOutsideBothEdgeFamiliesFails(t *testing.T) {
 		t.Fatal("reminds_of is a relation one of the edge families declares; pick a name neither has")
 	}
 
-	err := buildWithToolRows(servedRoutes(), "dispatch_whoami", goingtools.Route{
+	err := buildWithToolRows(apptest.Table(false), "dispatch_whoami", goingtools.Route{
 		Method: http.MethodPost, Pattern: "/api/v2/projects", Path: map[string]string{},
 		Relations: []string{"mentions", "reminds_of"},
 	})

@@ -105,7 +105,7 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 	)
 	issuer := apitest.NewServiceTokenIssuer(t)
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		TestHooks: true, Oidc: issuer.Verifier(t),
+		TestHooks: true, Oidc: issuer.Verifier(t), Register: apptest.RegisterModules,
 		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}, {Subject: bothRoles}},
 		AccessAccounts:           []core.ServiceSubject{{Subject: accessAccount}, {Subject: bothRoles}},
 		Register:                 apptest.RegisterModules,

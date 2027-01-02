@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var outerSightKeyTable = regexp.MustCompile(`(?i)\brequest_key(s|_steps)\b`)
@@ -167,7 +168,7 @@ func TestAnOuterSightRefusalLooksUpClaimsAndKeepsNoRequestKey(t *testing.T) {
 			for _, caller := range pair.callers {
 				if pair.missing {
 					status, code, message = pair.write.MissingAnswer(caller)
-					if route := mounted[pair.write.Method+" "+pair.write.Path]; route.Caller.Kind == core.CallerPersonForTest && agentNames[caller.Name] {
+					if route := mounted[pair.write.Method+" "+pair.write.Path]; route.Caller.Kind == routing.CallerPerson && agentNames[caller.Name] {
 						status, code = answerOn(route, apicode.OAuthScopeRequired)
 						message = ""
 					}
@@ -220,14 +221,14 @@ func outerSightHolds(t *testing.T, served *api.ServerForTest, mounted map[string
 	switch {
 	case !found:
 		t.Fatalf("the server mounts no route %s", name)
-	case route.Sight != core.SightPathForTest:
-		return false, "classed " + route.Sight.String() + ", not " + core.SightPathForTest.String()
+	case route.Sight != routing.SightPath:
+		return false, "classed " + route.Sight.String() + ", not " + routing.SightPath.String()
 	case core.CallerKindFactsBrowserLateOfForTest(core.CallerKindFactsOfForTest(route.Caller.Kind)):
 		t.Fatalf("%s refuses a browser sign-in late: the outer sight hold hands one on there", name)
 	case api.ServerHeldByTheHiddenTargetCheckForTest(served, route):
 		return false, "the hidden-target check holds its rows, not the outer sight hold"
 	}
-	return true, "classed " + core.SightPathForTest.String() + " with no hidden-target check"
+	return true, "classed " + routing.SightPath.String() + " with no hidden-target check"
 }
 
 func outerSightKeepsKeys(write testserver.UnreadableRowWrite) bool {

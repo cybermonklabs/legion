@@ -18,14 +18,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+//nolint:paralleltest // it replaces the arguments of a tool spec that every catalogue of the process reads.
 func TestGoingRegistryFollowsLiveToolSpec(t *testing.T) {
-	// Not parallel: Temporarily replaces the shared issue-update tool arguments.
 	for i := range toolspec.DispatchTools {
 		spec := &toolspec.DispatchTools[i]
 		if spec.Name != "dispatch_issue_update" {
@@ -393,9 +395,9 @@ func TestGoingCandidateReadKeepsThePersonsProjectBoundary(t *testing.T) {
 func TestGoingCandidateBindingsAreMountedReads(t *testing.T) {
 	t.Parallel()
 	mounted := map[string]bool{}
-	for _, route := range servedRoutes() {
+	for _, route := range apptest.Table(false) {
 		if route.Method == http.MethodGet && !slices.ContainsFunc(core.RoutesAndEntries([]core.ApiRouteForTest{route}), func(answering core.ApiRouteForTest) bool {
-			return answering.Read.Writes != core.ReadWritesNothingForTest
+			return answering.Read.Writes != routing.ReadWritesNothing
 		}) {
 			mounted[route.Pattern] = true
 		}

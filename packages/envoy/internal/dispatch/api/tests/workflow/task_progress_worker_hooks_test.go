@@ -8,7 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 const (
@@ -28,9 +28,9 @@ func TestTheTaskProgressWorkerHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 		{http.MethodGet, taskProgressWorkerHook},
 		{http.MethodPut, taskProgressPauseHook},
 		{http.MethodDelete, taskProgressPauseHook},
-		{http.MethodGet, core.TestHookV2PatternForTest(taskProgressWorkerHook)},
-		{http.MethodPut, core.TestHookV2PatternForTest(taskProgressPauseHook)},
-		{http.MethodDelete, core.TestHookV2PatternForTest(taskProgressPauseHook)},
+		{http.MethodGet, issues.TestHookV2PatternForTest(taskProgressWorkerHook)},
+		{http.MethodPut, issues.TestHookV2PatternForTest(taskProgressPauseHook)},
+		{http.MethodDelete, issues.TestHookV2PatternForTest(taskProgressPauseHook)},
 	} {
 		if answer := apitest.DispatchRequest(t, unmounted, route.method, route.path, nil, "alice"); answer.Code != http.StatusNotFound {
 			t.Errorf("without the test hooks, %s %s answered %d %s, want 404", route.method, route.path, answer.Code, answer.Body.String())

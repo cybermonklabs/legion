@@ -524,7 +524,7 @@ func (body *heldBody) wasRead() (struct{}, bool) {
 // write of a comment on an issue of the token's project.
 func TestADelegatedWriteOfAnOwnerlessCommentIsRefusedBeforeItsBody(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewDelegationAPIRigOn(t, nil, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	rig := testserver.NewDelegationAPIRigServing(t, apptest.RegisterModules)
 	own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Ownerless delegation")
 	ownerless := testserver.SeededID(t, rig.BrokerTokenRig, "comment", "/api/v1/issues/"+own.Issue+"/comments", map[string]any{"body": "A post to one session."})
 	apitest.SeedExec(t, rig.Database, "the drop of comments_one_owner_or_session", `alter table comments drop constraint comments_one_owner_or_session`)

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func TestAWriteRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
@@ -145,7 +146,7 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 			}
 			_ = json.Unmarshal(refused.Body.Bytes(), &refusal)
 			status, code := http.StatusConflict, contracts.DispatchLoginChanged
-			if caller == "agent-token" && route.Caller.Kind == core.CallerBrowserSignInForTest {
+			if caller == "agent-token" && route.Caller.Kind == routing.CallerBrowserSignIn {
 				status, code = http.StatusForbidden, apicode.BrowserSignInRequired.Name()
 			}
 			if refused.Code != status || refusal.Code != code {

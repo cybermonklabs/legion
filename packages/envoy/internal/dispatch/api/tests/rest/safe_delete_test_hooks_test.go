@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -37,7 +38,7 @@ func safeDeleteHookRequests(document, issue string) []safeDeleteHookRequest {
 		{http.MethodPost, "/api/v1/issues/" + issue + "/_test/events", map[string]any{"type": "artifact.removed", "payload": map[string]any{}}},
 	} {
 		path, query, _ := strings.Cut(hook.path, "?")
-		v2 := core.TestHookV2PatternForTest(path)
+		v2 := issues.TestHookV2PatternForTest(path)
 		if query != "" {
 			v2 += "?" + query
 		}
@@ -95,7 +96,7 @@ func TestTheSafeDeleteHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 			}
 			continue
 		}
-		for _, path := range []string{"/api/v1/artifacts/_test/safe-delete", core.TestHookV2PatternForTest("/api/v1/artifacts/_test/safe-delete")} {
+		for _, path := range []string{"/api/v1/artifacts/_test/safe-delete", issues.TestHookV2PatternForTest("/api/v1/artifacts/_test/safe-delete")} {
 			set := apitest.DispatchRequest(t, handler, http.MethodPut, path,
 				map[string]any{"capability_check_off": true, "generation_check_off": true, "store_delay_ms": 250}, "alice")
 			if set.Code != http.StatusNoContent {
@@ -207,7 +208,7 @@ func TestTheEventsHookAppendsOnlyRemovalAndRestore(t *testing.T) {
 	issue := apitest.CreateArtifactIssue(t, handler)
 	before := safeDeleteHookEventCount(t, database, issue.Key)
 	v1 := "/api/v1/issues/" + issue.Key + "/_test/events"
-	v2Pattern := core.TestHookV2PatternForTest("/api/v1/issues/{key}/_test/events")
+	v2Pattern := issues.TestHookV2PatternForTest("/api/v1/issues/{key}/_test/events")
 	v2 := strings.Replace(v2Pattern, "{key}", issue.Key, 1)
 	contract, err := testserver.TourContractOf("https://dispatch.test/test-hooks.json", testserver.CommittedOpenAPIAt(t, api.OpenAPITestHooksDocumentPath))
 	if err != nil {

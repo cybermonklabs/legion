@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // TestARouteWhoseIDsNameAnAskIsHeldToWhatItsCallerSees: a made-up row whose IDs name an ask is held
@@ -31,8 +32,8 @@ import (
 // ask is the missing ask its IDs answer.
 func TestARouteWhoseIDsNameAnAskIsHeldToWhatItsCallerSees(t *testing.T) {
 	t.Parallel()
-	route := requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: "/widgets/{id}", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest},
-		IDs: asks.V2AskIDsForTest(), Versions: core.OnlyV2ForTest})[0]
+	route := requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: "/widgets/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		IDs: asks.V2AskIDsForTest(), Versions: routing.OnlyV2})[0]
 	ran := false
 	seen, hidden := api.ServerSeenTargetOfForTest((&api.ServerForTest{Server: &core.Server{}}), route, func(http.ResponseWriter, *http.Request) { ran = true })
 	if seen == nil {
@@ -52,8 +53,8 @@ func TestARouteWhoseIDsNameAnAskIsHeldToWhatItsCallerSees(t *testing.T) {
 // an ask's id that names no stored ask is 404 ASK_NOT_FOUND.
 func TestARouteWhosePathHoldsAMarkIsHeldToWhatItsCallerSees(t *testing.T) {
 	t.Parallel()
-	route := requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: "/me/marks/{kind}/{id}/widget", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest},
-		Refusals: []apicode.Refusal{core.AskMissingRefusal}, Versions: core.OnlyV2ForTest})[0]
+	route := requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: "/me/marks/{kind}/{id}/widget", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Refusals: []apicode.Refusal{core.AskMissingRefusal}, Versions: routing.OnlyV2})[0]
 	ran := false
 	seen, hidden := api.ServerSeenTargetOfForTest((&api.ServerForTest{Server: &core.Server{}}), route, func(http.ResponseWriter, *http.Request) { ran = true })
 	if seen == nil {
@@ -74,8 +75,8 @@ func TestARouteWhosePathHoldsAMarkIsHeldToWhatItsCallerSees(t *testing.T) {
 // an id that names no stored thread is 204, which writes nothing.
 func TestARouteWhosePathHoldsAThreadIsHeldToWhatItsCallerSees(t *testing.T) {
 	t.Parallel()
-	route := requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodPut, Pattern: "/me/threads/{id}/widget", Caller: core.CallerRuleForTest{Kind: core.CallerSignedInForTest},
-		Versions: core.OnlyV2ForTest})[0]
+	route := requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodPut, Pattern: "/me/threads/{id}/widget", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Versions: routing.OnlyV2})[0]
 	ran := false
 	seen, hidden := api.ServerSeenTargetOfForTest((&api.ServerForTest{Server: &core.Server{}}), route, func(http.ResponseWriter, *http.Request) { ran = true })
 	if seen == nil {
@@ -102,7 +103,7 @@ func TestAStatedIssueTargetLeavesADerivedOneHeld(t *testing.T) {
 		{Method: http.MethodGet, Pattern: "/me/marks/{kind}/{id}/widget", Refusals: []apicode.Refusal{core.AskMissingRefusal}},
 		{Method: http.MethodPost, Pattern: "/issues/{key}/asks/{id}/widget", IDs: asks.V2AskIDsForTest()},
 	} {
-		row.Caller, row.Versions, row.TargetsPathIssue = core.CallerRuleForTest{Kind: core.CallerSignedInForTest}, core.OnlyV2ForTest, true
+		row.Caller, row.Versions, row.TargetsPathIssue = routing.Caller{Kind: routing.CallerSignedIn}, routing.OnlyV2, true
 		route := requestkit.MountRowForTest(row)[0]
 		ran := false
 		_, hidden := api.ServerSeenTargetOfForTest((&api.ServerForTest{Server: &core.Server{}}), route, func(http.ResponseWriter, *http.Request) { ran = true })

@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 const roomFaultsHook = "/api/v1/artifacts/_test/room-faults"
@@ -20,7 +20,7 @@ func TestTheRoomFaultHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 	t.Parallel()
 	unmounted, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	mounted, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true})
-	for _, path := range []string{roomFaultsHook, core.TestHookV2PatternForTest(roomFaultsHook)} {
+	for _, path := range []string{roomFaultsHook, issues.TestHookV2PatternForTest(roomFaultsHook)} {
 		for _, method := range []string{http.MethodGet, http.MethodPut} {
 			if answer := apitest.DispatchRequest(t, unmounted, method, path, nil, "alice"); answer.Code != http.StatusNotFound {
 				t.Errorf("without the test hooks, %s %s answered %d %s, want 404", method, path, answer.Code, answer.Body.String())
@@ -39,7 +39,7 @@ func TestTheRoomFaultHooksAreMountedOnlyUnderTestHooks(t *testing.T) {
 func TestARoomFaultsPutReplacesEveryFault(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true, DocumentTestHooks: true})
-	for _, path := range []string{roomFaultsHook, core.TestHookV2PatternForTest(roomFaultsHook)} {
+	for _, path := range []string{roomFaultsHook, issues.TestHookV2PatternForTest(roomFaultsHook)} {
 		for _, faults := range []map[string]any{
 			{
 				"drop_sent": []any{"relay", "owner"}, "drop_received": []any{"signal", "query"}, "hold": []any{"awareness"},
