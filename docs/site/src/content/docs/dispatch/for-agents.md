@@ -737,6 +737,9 @@ Do not use your own clock.
 
 - The answer is `201` with `reminder` (`id`, `due_at`, `recorded_at` and `message`), `next_due_at` and `now`.
   Give `message` to the agent unchanged.
+  The message holds the report's form: a `# Check-in for <KEY>` line and a `# Due at:` line, which stay in the form that `dispatch check-in` sends, then `Overall:`, `Finished:`, `Doing:`, `Blocked:`, `From you:` and `Tasks:`, each under one `#` line that says what goes there, with a `- [<task name>](dispatch://<KEY>/tasks/default/<id>): ` line under `Tasks:` for each task under way.
+  Above the form it gives each question of the check-in's owner in the thread that nobody answered, with its link, and the owner's own prompt, or where the check-in has the default prompt, how to write for the owner.
+  Below the form it gives the command that sends the filled form, `dispatch check-in --issue <KEY> --form-file -` with the form on stdin, and for a CLI without that command `dispatch comment --issue <KEY> --reply-to <thread> --body '<the filled form without its # lines>'`.
 - `409 CHECK_IN_NOT_DUE` means that the due time has not come.
   Its body gives `due_at` and `now`: wait `due_at - now`, and then send the reminder again.
   A second record for the same due time also gets this answer, because the first record started the next interval.
@@ -744,7 +747,20 @@ Do not use your own clock.
   `403 CHECK_IN_OTHER_SESSION` means that the check-in names another session.
   After one of these, stop, and read your check-ins again.
 
-Answer the reminder with a report: `POST /api/v2/issues/{key}/check-in/reports` and the body `{"check_in_id": "<check_in.id>", "fields": {...}}`.
+Answer the reminder with a report.
+From the CLI, `dispatch check-in --issue <KEY>` prints what the report must say and writes an empty form to a new file.
+The form has a line for each field and a `Task <id>:` line for each task under way, with the run that its state comes from.
+Write after each colon, and send the file with `dispatch check-in --issue <KEY> --form-file <path>`.
+The command also reads the text of the check-in prompt: `**Overall:**`, `**Finished:**`, `**Doing:**`, `**Blocked:**` and `**From you:**`, then `**Tasks:**` with a `<task name>: <line>` item for each task.
+The command ignores lines that start with `#`, prints the comment that Dispatch wrote and its advice, and prints what is missing where Dispatch refuses the report.
+It posts nothing for a form file without its `# Check-in for` or `# Due at:` line, or whose lines name another issue than `--issue` or another due time than the check-in's.
+
+`GET /api/v2/issues/{key}/check-in/report-form` gives what the form needs: `check_in_id`, in `person` the name that people see of the owner (the login where the owner has none), `due_at` (the due time that a report sent now counts for), `report_id` (the report for that due time, or null), `tasks`, the tasks under way with their `task` id, `name` and `state_from`, the run that the state comes from, `thread_url`, the check-in's thread, and `questions`, each reply of the owner in that thread after your last comment there that no comment answers, with its `id`, `url` and `text`; the comment that opens the thread is none.
+The command prints the thread and each question, and the overall line answers each question first.
+A task is under way where it is not done and one of its runs past planning began: the issue's timeline (`include=timeline`) marks the same tasks `under_way`.
+Any reader of the issue reads it.
+
+Over the API, send the report with `POST /api/v2/issues/{key}/check-in/reports` and the body `{"check_in_id": "<check_in.id>", "fields": {...}}`.
 Only the session that the check-in names can send a report, and a paused check-in takes one too.
 The fields are `overall`, `finished`, `doing`, `blocked` (a list of `what` and `cause`), `from_you` and `tasks` (a list of `task`, the task's id in the issue's plan, and `line`).
 Dispatch writes the report's text from the fields as a reply in the check-in's thread.
@@ -757,6 +773,7 @@ That reply is a comment like any other: it reaches the Inbox, marks the thread u
   `advice.check_in_report` says what the report could say better; Dispatch keeps the report as it was sent.
 - A report counts for the due time of the newest reminder to your session, and before the first reminder for the next due time.
   A check-in has one report for each due time: `409 CHECK_IN_REPORTED` answers a second one, and its body names the first in `comment_id`.
+  Send `due_at`, the due time the report answers as the report form gave it, and a reminder recorded since you read that form is `409 CHECK_IN_DUE_MOVED` with the present due time in its `due_at`, instead of your old words under the new due time.
   To change the report, edit that comment. Where an edit leaves plain text that no longer reads as a report, the answer leaves `fields` out.
 - `409 CHECK_IN_REMOVED` (the check-in was removed or moved) and `409 ISSUE_CLOSED` mean that a person stopped the check-in, and `403 CHECK_IN_OTHER_SESSION` that it names another session.
 

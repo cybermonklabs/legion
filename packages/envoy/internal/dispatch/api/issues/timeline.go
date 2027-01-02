@@ -113,6 +113,7 @@ type timelineTask struct {
 	InPlan          bool             `json:"in_plan"`
 	Done            *bool            `json:"done,omitempty" description:"Completion when task progress is known. A done task can have no visible completion time."`
 	DoneAt          *time.Time       `json:"done_at"`
+	UnderWay        bool             `json:"under_way" description:"Whether the task is under way: it is not done, and one of its runs past planning began. A check-in report gives each such task a line."`
 	Runs            []timelineRun    `json:"runs" nullable:"false"`
 	Outputs         []timelineOutput `json:"outputs" nullable:"false"`
 	documentRef     string

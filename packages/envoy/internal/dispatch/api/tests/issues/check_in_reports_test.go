@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -42,6 +43,12 @@ type reportedRefusal struct {
 	DueAt     time.Time `json:"due_at"`
 }
 
+type dueMovedRefusal struct {
+	Code  string    `json:"code"`
+	Error string    `json:"error"`
+	DueAt time.Time `json:"due_at"`
+}
+
 const (
 	taskBuilding = "build-form"
 	taskWaiting  = "ship-form"
@@ -64,6 +71,15 @@ func (f checkInFixture) report(t *testing.T, issue, checkIn, session string, fie
 	t.Helper()
 	return f.bearer(t, "agent-token", http.MethodPost, checkInReportsTarget(issue),
 		map[string]any{"check_in_id": checkIn, "fields": fields, "actor": apitest.AnswersActor(session)}, key)
+}
+
+func (f checkInFixture) reportAnswering(t *testing.T, checkIn string, fields checkinreport.Report, answers *time.Time) *httptest.ResponseRecorder {
+	t.Helper()
+	body := map[string]any{"check_in_id": checkIn, "fields": fields, "actor": apitest.AnswersActor(apitest.AnswersSession)}
+	if answers != nil {
+		body["due_at"] = answers.Format(time.RFC3339Nano)
+	}
+	return f.bearer(t, "agent-token", http.MethodPost, checkInReportsTarget(f.Issue), body, "")
 }
 
 func (f checkInFixture) reported(t *testing.T, step, checkIn string, fields checkinreport.Report) reportAnswer {
@@ -446,6 +462,46 @@ func TestACheckInHasOneReportForEachDueTime(t *testing.T) {
 	}
 }
 
+func TestAReportThatNamesADueTimeTheCheckInHasLeftIsRefused(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
+	firstDue := checkInStart.Add(2 * time.Hour)
+	f.clock.Set(firstDue)
+	f.recorded(t, "the first reminder", f.Issue, view.ID, apitest.AnswersSession)
+	secondDue := firstDue.Add(2 * time.Hour)
+	f.clock.Set(secondDue)
+	f.recorded(t, "the second reminder", f.Issue, view.ID, apitest.AnswersSession)
+
+	stale := f.reportAnswering(t, view.ID, reportFields("On time, for the reminder before."), &firstDue)
+	requireStatus(t, "a report that answers the due time before", stale, http.StatusConflict, "CHECK_IN_DUE_MOVED")
+	refusal := apitest.DecodeBody[dueMovedRefusal](t, stale)
+	if !refusal.DueAt.Equal(secondDue) || !strings.Contains(refusal.Error, firstDue.Format(time.RFC3339Nano)) {
+		t.Fatalf("the refusal holds %+v, want the due time now %s and the due time %s in its words", refusal, secondDue, firstDue)
+	}
+	if rows := f.reportsOf(t, view.ID); rows != 0 {
+		t.Fatalf("the report for the due time before stored %d reports", rows)
+	}
+
+	present := f.reportAnswering(t, view.ID, reportFields("On time, for the reminder now."), &secondDue)
+	requireStatus(t, "a report that answers the due time now", present, http.StatusCreated, "")
+	if got := apitest.DecodeBody[reportAnswer](t, present).CheckInReport; got == nil || !got.DueAt.Equal(secondDue) {
+		t.Fatalf("the report counts as %+v, want the due time %s", got, secondDue)
+	}
+
+	thirdDue := secondDue.Add(2 * time.Hour)
+	f.clock.Set(thirdDue)
+	f.recorded(t, "the third reminder", f.Issue, view.ID, apitest.AnswersSession)
+	named := f.reportAnswering(t, view.ID, reportFields("On time, and this report names no due time."), nil)
+	requireStatus(t, "a report that names no due time", named, http.StatusCreated, "")
+	if got := apitest.DecodeBody[reportAnswer](t, named).CheckInReport; got == nil || !got.DueAt.Equal(thirdDue) {
+		t.Fatalf("the report that names no due time counts as %+v, want the due time %s", got, thirdDue)
+	}
+	if rows := f.reportsOf(t, view.ID); rows != 2 {
+		t.Fatalf("the check-in holds %d reports, want two", rows)
+	}
+}
+
 func TestAReportKeyGivesItsAnswerOnlyToItsSessionWhileItSeesTheIssue(t *testing.T) {
 	t.Parallel()
 	f := newCheckInFixture(t)
@@ -637,4 +693,212 @@ func TestAReportsAnswersReadItsFieldsFromTheBodyTheyCarry(t *testing.T) {
 func reportsEqual(a, b checkinreport.Report) bool {
 	return a.Overall == b.Overall && slices.Equal(a.Finished, b.Finished) && slices.Equal(a.Doing, b.Doing) && slices.Equal(a.FromYou, b.FromYou) &&
 		slices.Equal(a.Blocked, b.Blocked) && slices.Equal(a.Tasks, b.Tasks)
+}
+
+type reportFormRead struct {
+	Person    string `json:"person"`
+	ThreadURL string `json:"thread_url"`
+	Questions []struct {
+		ID   string `json:"id"`
+		URL  string `json:"url"`
+		Text string `json:"text"`
+	} `json:"questions"`
+	Tasks []struct {
+		Task      string `json:"task"`
+		StateFrom *struct {
+			Role      string     `json:"role"`
+			Attempt   int        `json:"attempt"`
+			StartedAt *time.Time `json:"started_at"`
+			SessionID string     `json:"session_id"`
+		} `json:"state_from"`
+	} `json:"tasks"`
+}
+
+func (f checkInFixture) reportForm(t *testing.T, issue string) reportFormRead {
+	t.Helper()
+	response := f.send(t, http.MethodGet, checkInTarget(issue)+"/check-in/report-form", nil, "alice")
+	requireStatus(t, "read the report form", response, http.StatusOK, "")
+	return apitest.DecodeBody[reportFormRead](t, response)
+}
+
+// TestTheReportFormListsTheTasksThatTheTimelineMarksUnderWay holds the form, and so the report's
+// refusals, to the timeline's rule: a task that finished, or that did not start, is not under way.
+func TestTheReportFormListsTheTasksThatTheTimelineMarksUnderWay(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	f.planTasks(t, f.Issue)
+	daemon := apitest.DaemonSessionOf("ANS")
+	for i, step := range []struct{ role, kind string }{{"planner", "planning"}, {"implementer", "implementation"}, {"reviewer", "review"}} {
+		apitest.PutStepOK(t, f.Handler, f.Issue, uuid.NewString(), map[string]any{
+			"actor": daemon, "task": taskWaiting, "step": i + 1, "kind": "step", "role": step.role, "type": step.kind,
+			"generation": 1, "agent": "legion-" + step.role, "started_at": checkInStart.Add(time.Duration(i) * time.Minute),
+			"ended_at": checkInStart.Add(time.Duration(i)*time.Minute + 30*time.Second), "result": "passed",
+		})
+	}
+	thread := f.thread(t, "Report here every two hours.")
+	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
+
+	underWay := f.timelineUnderWay(t, "alice")
+	form := f.reportForm(t, f.Issue)
+	var listed []string
+	for _, task := range form.Tasks {
+		listed = append(listed, task.Task)
+	}
+	if !slices.Equal(underWay, []string{taskBuilding}) || !slices.Equal(listed, underWay) {
+		t.Fatalf("the timeline marks %v under way and the form lists %v, want [%s] in both", underWay, listed, taskBuilding)
+	}
+	from := form.Tasks[0].StateFrom
+	if from == nil || from.Role != "implement" || from.Attempt != 1 || from.StartedAt == nil || !from.StartedAt.Equal(checkInStart) {
+		t.Fatalf("the form's task %s takes its state from %+v, want its implement run 1 that started at %s", taskBuilding, from, checkInStart)
+	}
+
+	if form.Person != "bob" {
+		t.Fatalf("the form names the person %q, want the login bob while bob has no name", form.Person)
+	}
+	if _, err := f.Database.Pool.Exec(t.Context(), `insert into people (email, name) values ('bob', 'Pat Builder')
+		on conflict (email) do update set name = excluded.name`); err != nil {
+		t.Fatalf("give bob a name: %v", err)
+	}
+	if person := f.reportForm(t, f.Issue).Person; person != "Pat Builder" {
+		t.Fatalf("the form names the person %q, want the name that people see, Pat Builder", person)
+	}
+	sent := buildingFields()
+	sent.Tasks[0].Line = "The form works; " + taskBuilding + " is left."
+	advice := f.reported(t, "a report that names a task id", view.ID, sent).Advice.CheckInReport
+	if !slices.ContainsFunc(advice, func(line string) bool { return strings.Contains(line, "Pat Builder sees task names") }) {
+		t.Fatalf("the report's advice does not name Pat Builder: %q", advice)
+	}
+}
+
+func (f checkInFixture) timelineUnderWay(t *testing.T, who string) []string {
+	t.Helper()
+	response := f.send(t, http.MethodGet, checkInTarget(f.Issue)+"?include=timeline", nil, who)
+	requireStatus(t, who+" reads the timeline", response, http.StatusOK, "")
+	var underWay []string
+	for _, task := range apitest.DecodeBody[struct {
+		Timeline struct {
+			Tasks []struct {
+				Key      string `json:"key"`
+				UnderWay bool   `json:"under_way"`
+			} `json:"tasks"`
+		} `json:"timeline"`
+	}](t, response).Timeline.Tasks {
+		if task.UnderWay {
+			underWay = append(underWay, task.Key)
+		}
+	}
+	return underWay
+}
+
+// The plan and the run of a private project's agent on a public issue are hidden from a reader who
+// does not see that project. The form asks only for the lines that the report takes, so it lists no
+// task that such a reader does not see under way.
+func TestTheReportFormListsNoTaskThatAReaderOfTheIssueMayNotSee(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	requireStatus(t, "alice creates a project", f.send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PRIV", "name": "Private"}, "alice"), http.StatusCreated, "")
+	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "PRIV")
+	testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
+	f.planTasks(t, f.Issue)
+	apitest.SeedExec(t, f.Database, "a private project's agent made the plan and the run", `
+		update workflow_nodes set made_by = jsonb_build_object('kind', 'session', 'id', 'private-agent', 'project', 'PRIV')
+		where kind in ('plan', 'step') and attributes->>'issue' = $1`, f.Issue)
+	if alice, mallory := f.timelineUnderWay(t, "alice"), f.timelineUnderWay(t, "mallory"); !slices.Equal(alice, []string{taskBuilding}) || len(mallory) != 0 {
+		t.Fatalf("the timeline marks %v under way for alice and %v for mallory, want [%s] and none", alice, mallory, taskBuilding)
+	}
+	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
+	if form := f.reportForm(t, f.Issue); len(form.Tasks) != 0 {
+		t.Fatalf("alice's form lists %+v, want no task: mallory does not see %s", form.Tasks, taskBuilding)
+	}
+	wide := personTokenListing(t, f, "alice", "ANS", "PRIV")
+	response := f.bearer(t, wide, http.MethodPost, checkInReportsTarget(f.Issue),
+		map[string]any{"check_in_id": view.ID, "fields": reportFields("On time."), "actor": apitest.AnswersActor(apitest.AnswersSession)}, "")
+	requireStatus(t, "the session reports with no line of the hidden task", response, http.StatusCreated, "")
+}
+
+// Both tasks are under way, and of the owner's three comments in the thread only the last came after
+// the session's reply and has no answer: the reminder and the report form give that question, and
+// the reminder's form has a line for each task.
+func TestACheckInReminderCarriesTheFormWithEachTaskUnderWayAndEachQuestionNobodyAnswered(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	f.planTasks(t, f.Issue)
+	apitest.PutStepOK(t, f.Handler, f.Issue, uuid.NewString(), map[string]any{
+		"actor": apitest.DaemonSessionOf("ANS"), "task": taskWaiting, "step": 2, "kind": "step", "role": "implementer", "type": "implementation",
+		"generation": 1, "agent": "legion-implementer", "started_at": checkInStart.Add(time.Minute),
+	})
+	thread := f.thread(t, "Report here every two hours.")
+	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	f.reply(t, thread, "Does the store keep the fields?", "bob")
+	f.reply(t, thread, "It does.", apitest.AnswersSession)
+	asked := f.reply(t, thread, "Will the mail go out on Friday?\nSay when.", "bob")
+	f.reply(t, thread, "I read along.", "alice")
+
+	form := f.reportForm(t, f.Issue)
+	if len(form.Questions) != 1 || form.Questions[0].ID != asked || form.Questions[0].URL != "dispatch://"+f.Issue+"/comment/"+asked ||
+		form.Questions[0].Text != "Will the mail go out on Friday? Say when." || form.ThreadURL != "dispatch://"+f.Issue+"/comment/"+thread {
+		t.Fatalf("the report form gives the thread %q and the questions %+v, want %s and bob's one question after the session's reply", form.ThreadURL, form.Questions, asked)
+	}
+	f.clock.Set(checkInStart.Add(2 * time.Hour))
+	reminded := f.recorded(t, "the reminder", f.Issue, view.ID, apitest.AnswersSession)
+	want := checkins.Message(checkins.MessageInput{
+		IssueKey: f.Issue, ThreadID: thread, Person: "bob", DueAt: checkInStart.Add(2 * time.Hour), Prompt: checkins.DefaultPrompt,
+		Tasks:     []checkins.MessageTask{{ID: taskBuilding}, {ID: taskWaiting}},
+		Questions: []checkins.Question{{ID: asked, Text: "Will the mail go out on Friday? Say when."}},
+	})
+	if reminded.Reminder.Message != want {
+		t.Fatalf("the reminder reads\n%s\nwant\n%s", reminded.Reminder.Message, want)
+	}
+}
+
+func TestACheckInsOwnThreadOpeningIsNoQuestion(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	thread := f.Comment(t, map[string]any{"body": "Report on the digest here."}, "bob")
+	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	if form := f.reportForm(t, f.Issue); len(form.Questions) != 0 {
+		t.Fatalf("the report form gives the questions %+v, want none: bob's opening of the thread is where the check-in lives", form.Questions)
+	}
+	f.clock.Set(checkInStart.Add(2 * time.Hour))
+	first := f.recorded(t, "the first reminder", f.Issue, view.ID, apitest.AnswersSession)
+	if strings.Contains(first.Reminder.Message, "nobody answered") {
+		t.Fatalf("the reminder reads\n%s\nwant no question: the thread holds only bob's opening", first.Reminder.Message)
+	}
+
+	asked := f.reply(t, thread, "Does the digest go out at nine?", "bob")
+	form := f.reportForm(t, f.Issue)
+	if len(form.Questions) != 1 || form.Questions[0].ID != asked {
+		t.Fatalf("the report form gives the questions %+v, want bob's reply %s alone", form.Questions, asked)
+	}
+	f.reply(t, thread, "It goes out at nine.", apitest.AnswersSession)
+	if form := f.reportForm(t, f.Issue); len(form.Questions) != 0 {
+		t.Fatalf("the report form gives the questions %+v after the session's reply, want none", form.Questions)
+	}
+}
+
+func TestACheckInQuestionKeepsALongReplyWholeAndSaysWhereItCutsALongerOne(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	thread := f.Comment(t, map[string]any{"body": "Report on the digest here."}, "bob")
+	f.turnOn(t, thread, apitest.AnswersSession, "bob")
+	background := strings.Repeat("The digest goes to the finance team each morning. ", 20)
+	f.reply(t, thread, background+"Which mailbox does it go to?", "bob")
+	form := f.reportForm(t, f.Issue)
+	if len(form.Questions) != 1 || form.Questions[0].Text != strings.TrimSpace(background)+" Which mailbox does it go to?" {
+		t.Fatalf("the report form gives the questions %+v, want bob's whole reply of %d characters, the question at its end included",
+			form.Questions, len(background)+len("Which mailbox does it go to?"))
+	}
+	f.reply(t, thread, "It goes to the finance mailbox.", apitest.AnswersSession)
+
+	longer := f.reply(t, thread, strings.Repeat("The digest goes to the finance team each morning. ", 60)+"Which mailbox?", "bob")
+	form = f.reportForm(t, f.Issue)
+	link := "dispatch://" + f.Issue + "/comment/" + longer
+	if len(form.Questions) != 1 || form.Questions[0].ID != longer {
+		t.Fatalf("the report form gives the questions %+v, want bob's reply %s alone", form.Questions, longer)
+	}
+	text := form.Questions[0].Text
+	if kept, notice, cut := strings.Cut(text, " … (cut after 2,000 characters; the whole reply: "); !cut || notice != link+")" ||
+		len([]rune(kept)) > 2000 || !strings.HasPrefix(kept, "The digest goes to the finance team each morning.") {
+		t.Fatalf("the report form gives the longer reply as %q, want at most 2,000 characters of it, then that it is cut, with the link %s", text, link)
+	}
 }

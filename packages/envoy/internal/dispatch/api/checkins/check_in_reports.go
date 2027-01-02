@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -22,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 var (
@@ -30,12 +28,14 @@ var (
 	checkInReportOtherSessionRefusal = apicode.Refusal{Condition: apicode.CheckInReportOfAnotherSession, Code: apicode.CheckInOtherSession}
 	checkInReportRemovedRefusal      = apicode.Refusal{Condition: apicode.CheckInReportOfRemoved, Code: apicode.CheckInRemoved}
 	checkInReportedRefusal           = apicode.Refusal{Condition: apicode.CheckInReportedAlready, Code: apicode.CheckInReported}
+	checkInReportDueMovedRefusal     = apicode.Refusal{Condition: apicode.CheckInReportOfAnotherDueTime, Code: apicode.CheckInDueMoved}
 	checkInReportFieldsRefusal       = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
 )
 
 type checkInReportInput struct {
 	CheckInID string               `json:"check_in_id" required:"true" description:"The ID of the check-in of the issue in the path."`
 	Fields    checkinreport.Report `json:"fields" required:"true"`
+	DueAt     *time.Time           `json:"due_at,omitempty" description:"The due time the report answers, as GET /api/v2/issues/{key}/check-in/report-form gave it. Where it is not the due time the report counts for, the report is 409 CHECK_IN_DUE_MOVED and nothing is written; where it is left out, the report counts for that due time whatever it is."`
 	Actor     *model.Actor         `json:"actor,omitempty"`
 }
 
@@ -46,9 +46,16 @@ type checkInReportedBody struct {
 	DueAt     time.Time `json:"due_at" description:"The due time that the report counts for."`
 }
 
+type checkInDueMovedBody struct {
+	Code  string    `json:"code" enum:"CHECK_IN_DUE_MOVED"`
+	Error string    `json:"error"`
+	DueAt time.Time `json:"due_at" description:"The due time the check-in is due at now, which the present report form gives."`
+}
+
 type reportTask struct {
 	id, name string
 	underWay bool
+	from     *issues.TimelineRun
 }
 
 const reportWordLimit = 150
@@ -89,12 +96,22 @@ func (s *Server) recordCheckInReport(w http.ResponseWriter, r *http.Request, rec
 	}
 	var tasks, hidden []reportTask
 	if err == nil {
-		tasks, hidden, err = s.reportTasks(ctx, issueKey)
+		tasks, hidden, err = s.reportTasks(r, issueKey)
 	}
 	fields := taskIDsOf(checkinreport.Clean(input.Fields), slices.Concat(tasks, hidden))
 	if err == nil {
 		err = reportFieldsRefusal(fields, tasks, hidden)
 	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	pool, err := s.ReadyPool()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	person, err := personName(ctx, pool, row.OwnerLogin)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -106,8 +123,8 @@ func (s *Server) recordCheckInReport(w http.ResponseWriter, r *http.Request, rec
 	var comment core.CommentInput
 	comment.Body, comment.ReplyTo, comment.Actor = checkinreport.Text(issueKey, fields, names), &row.ThreadID, supplied
 	conversationkit.Of(s.Server).ValidateAndWriteReport(w, r, core.IssueOwner(issueKey), comment, &conversationkit.CommentReport{
-		Mark:   reportMark(issueKey, row.ID, session.ID, credential),
-		Advice: reportAdvice(issueKey, row.OwnerLogin, fields, tasks),
+		Mark:   reportMark(issueKey, row.ID, session.ID, credential, input.DueAt),
+		Advice: reportAdvice(issueKey, person, fields, tasks),
 	}, recovery)
 }
 
@@ -152,7 +169,7 @@ func reportRowRefusal(row checkins.Row, session string) error {
 	return nil
 }
 
-func reportMark(issueKey, id, session string, credential []byte) func(context.Context, pgx.Tx) (*model.CheckInReportMark, error) {
+func reportMark(issueKey, id, session string, credential []byte, answers *time.Time) func(context.Context, pgx.Tx) (*model.CheckInReportMark, error) {
 	return func(ctx context.Context, tx pgx.Tx) (*model.CheckInReportMark, error) {
 		var reminded *time.Time
 		row, err := checkins.ScanRow(tx.QueryRow(ctx, `select `+checkins.RowColumns+`, `+checkins.RemindedDueSQL+` `+visibleCheckInReminder+` for update of ci`,
@@ -167,6 +184,13 @@ func reportMark(issueKey, id, session string, credential []byte) func(context.Co
 			return nil, err
 		}
 		due := checkins.ReportDue(row, reminded)
+		if answers != nil && !answers.Equal(due) {
+			message := fmt.Sprintf("check-in %s: the report answers the due time %s, and the check-in is now due at %s; GET /api/v2/issues/%s/check-in/report-form gives the present form",
+				row.ID, answers.UTC().Format(time.RFC3339Nano), due.Format(time.RFC3339Nano), issueKey)
+			return nil, &core.BodyRefusal{Code: apicode.CheckInDueMoved, Message: message, Body: func(name string) any {
+				return checkInDueMovedBody{Code: name, Error: message, DueAt: due}
+			}}
+		}
 		var existing string
 		err = tx.QueryRow(ctx, `select id::text from public.comments
 			where check_in_id = $1 and check_in_due_at = $2 and deleted_at is null order by created_at, id limit 1`, row.ID, due).Scan(&existing)
@@ -184,19 +208,19 @@ func reportMark(issueKey, id, session string, credential []byte) func(context.Co
 	}
 }
 
-// reportTasks reads the issue's tasks by the steps route's rule twice: as the caller sees them, and
+// reportTasks reads the issue's tasks as its timeline reads them, twice: as the caller sees them, and
 // as every reader of the issue sees them (issueAudience). A report names only the second; hidden is
 // each task of the first that the second lacks.
-func (s *Server) reportTasks(ctx context.Context, issueKey string) (tasks, hidden []reportTask, err error) {
-	seen, err := s.tasksSeen(ctx, issueKey)
+func (s *Server) reportTasks(r *http.Request, issueKey string) (tasks, hidden []reportTask, err error) {
+	seen, err := s.tasksSeen(r, issueKey)
 	if err != nil {
 		return nil, nil, err
 	}
-	audience, err := s.issueAudience(ctx, issueKey)
+	audience, err := s.issueAudience(r.Context(), issueKey)
 	if err != nil {
 		return nil, nil, err
 	}
-	if tasks, err = s.tasksSeen(core.WithHeldViewer(ctx, audience), issueKey); err != nil {
+	if tasks, err = s.tasksSeen(r.WithContext(core.WithHeldViewer(r.Context(), audience)), issueKey); err != nil {
 		return nil, nil, err
 	}
 	for _, task := range seen {
@@ -222,60 +246,16 @@ func (s *Server) issueAudience(ctx context.Context, issueKey string) (model.View
 	return model.Viewer{Restricted: true, AnyPrivate: true, Sees: []string{project}}, nil
 }
 
-func (s *Server) tasksSeen(ctx context.Context, issueKey string) ([]reportTask, error) {
-	steps, err := issues.Of(s.Server).ReadIssueSteps(ctx, issueKey)
+func (s *Server) tasksSeen(r *http.Request, issueKey string) ([]reportTask, error) {
+	states, err := issues.Of(s.Server).ReadTaskStates(r, issueKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the tasks of %s: %w", issueKey, err)
 	}
-	names := map[string]string{}
-	err = s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
-		if err != nil {
-			return err
-		}
-		plans, err := workflowstore.IssuesPlans(ctx, tx, []string{issueKey})
-		if err != nil {
-			return err
-		}
-		versions := plans[issueKey].Versions
-		if err := issues.RedactVisiblePlanVersions(ctx, tx, versions); err != nil {
-			return err
-		}
-		for _, made := range versions {
-			for _, task := range made.Plan.Tasks {
-				if label := contracts.FirstNonEmptyLine(task.Text); label != "" {
-					names[task.ID] = label
-				}
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("read the task names of %s: %w", issueKey, err)
-	}
-	tasks := make([]reportTask, 0, len(steps.Tasks))
-	for _, task := range steps.Tasks {
-		tasks = append(tasks, reportTask{id: task.Task, name: names[task.Task], underWay: underWay(task)})
+	tasks := make([]reportTask, 0, len(states))
+	for _, state := range states {
+		tasks = append(tasks, reportTask{id: state.Task, name: state.Name, underWay: state.UnderWay, from: state.From})
 	}
 	return tasks, nil
-}
-
-func underWay(task model.StepTask) bool {
-	// Under way: a run of a step past planning began, and not every step that the plan gives the
-	// task passed. The timeline's rule replaces this one once both stand on main.
-	done := len(task.Planned) > 0
-	for _, step := range task.Planned {
-		done = done && step.State == "passed"
-	}
-	if done {
-		return false
-	}
-	for _, step := range task.Steps {
-		if phase := workflowstore.StepPhase(step.Kind, step.Role, step.Type); phase != "" && phase != "plan" && step.StartedAt != nil {
-			return true
-		}
-	}
-	return false
 }
 
 func taskOf(tasks []reportTask, said string) (reportTask, bool) {

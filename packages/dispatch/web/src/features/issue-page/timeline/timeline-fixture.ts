@@ -45,6 +45,7 @@ export function timelineTask(key: string, extra: Partial<TimelineTask> = {}): Ti
     needs: [],
     outputs: [],
     runs: [],
+    under_way: false,
     ...extra,
   };
 }

@@ -606,6 +606,14 @@ export const WRITE_ROWS = {
       ),
     })
   ),
+  checkInReport: /* @__PURE__ */ lazySchema("WRITE_ROWS.checkInReport", () =>
+    writeObject({
+      id: commentFields.id,
+      issue_key: commentFields.issue_key,
+      body: z.string(),
+      advice: z.looseObject({ check_in_report: z.array(z.string()).nullish() }).nullish(),
+    })
+  ),
   recordCheckInReminder: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordCheckInReminder", () =>
     z.looseObject({
       reminder: z.looseObject({

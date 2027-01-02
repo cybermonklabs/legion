@@ -29,3 +29,10 @@ filegroup(
     srcs = ["testdata/page-texts.json"],
     visibility = ["//packages/dispatch:__pkg__"],
 )
+
+# keep
+filegroup(
+    name = "reads_envoy_client",
+    srcs = glob(["testdata/answers/*"]),
+    visibility = ["//packages/envoy-client:__pkg__"],
+)
