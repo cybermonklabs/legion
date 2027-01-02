@@ -152,10 +152,9 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 	"route_roster": {
 		rows: []map[string]string{{"sessions": "'[]'"}},
 	},
-	"search_term_totals.snapshot":      {literal: "pg_current_snapshot()"},
-	"search_text_versions.body_from":   {literal: "'row'"},
-	"search_upkeep_enqueues.write_xid": {literal: "pg_current_xact_id()"},
-	"spec_check_results.commit_sha":    {literal: seedCommitSHA},
+	"search_term_totals.snapshot":    {literal: "pg_current_snapshot()"},
+	"search_text_versions.body_from": {literal: "'row'"},
+	"spec_check_results.commit_sha":  {literal: seedCommitSHA},
 	"spec_check_run_reads": {
 		rows: []map[string]string{
 			{"outcome": "'refused'", "reason_code": "'SEED_REFUSED'", "reason": "'seed'", "results": "0"},

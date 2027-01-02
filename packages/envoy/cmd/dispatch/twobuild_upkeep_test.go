@@ -22,45 +22,22 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const upkeepFixtureProject = "UPKP"
-
 const upkeepIssueTextHash = `encode(sha256(convert_to(issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex')`
 
-func TestAColdStartWithTheKeptTriggersKeepsEverySeededItem(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 1)
-	testSeededColdStart(t, false)
-}
-
-func TestAColdStartOnTheDroppedSchemaEmbedsASeededQueueOnlyItem(t *testing.T) {
-	t.Parallel()
-	dispatchSlots.reserve(t, 1)
-	testSeededColdStart(t, true)
-}
-
-func openColdStartFixture(t *testing.T, dropped bool) *store.Store {
+func openColdStartFixture(t *testing.T) *store.Store {
 	t.Helper()
 	if os.Getenv("DISPATCH_TEST_COLD_START_TEMPLATES") == "1" && !storetest.WithoutOwableIndexes() {
-		template := "dispatch_cold_start_kept"
-		if dropped {
-			template = "dispatch_cold_start_dropped"
-		}
-		db := storetest.WithCoverageClock(t, storetest.OpenSnapshot(t, template))
+		db := storetest.WithCoverageClock(t, storetest.OpenSnapshot(t, "dispatch_cold_start"))
 		holdHeadUpkeepRecount(t, db)
 		return db
 	}
 	db := storetest.WithCoverageClock(t, storetest.Open(t))
-	if dropped {
-		upkeepExec(t, db, kepttriggers.DropSQL)
-	}
 	holdHeadUpkeepRecount(t, db)
 	seed := cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../dispatch-seed"})
 	cmd := exec.CommandContext(t.Context(), seed, "--no-migrate", "--scale", "0.0002", "--database-url", db.Pool.Config().ConnString())
@@ -70,23 +47,20 @@ func openColdStartFixture(t *testing.T, dropped bool) *store.Store {
 	return db
 }
 
-func testSeededColdStart(t *testing.T, dropped bool) {
-	t.Helper()
-	db := openColdStartFixture(t, dropped)
+func TestAColdStartEmbedsASeededQueueOnlyItem(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 1)
+	db := openColdStartFixture(t)
 	var kind, window, first, second string
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select kind,id from embedding_queue where kind='document_block' order by id limit 1`).Scan(&kind, &window))
 	upkeepRequire(t, db.Pool.QueryRow(t.Context(), `select min(id),max(id) from embeddings where kind='issue' and embedding is not null`).Scan(&first, &second))
-	if first == second || upkeepSQLBool(t, db, `select exists(select from embeddings where kind=$1 and id=$2 and text_snapshot <> '')`, kind, window) == dropped {
-		t.Fatal("the seed did not leave two embedded issues and a window in the expected old shape")
+	if first == second || upkeepSQLBool(t, db, `select exists(select from embeddings where kind=$1 and id=$2)`, kind, window) {
+		t.Fatal("the seed did not leave two embedded issues and a window that waits in the queue alone")
 	}
 	requireNoUpkeepMarks(t, db)
 	unedited := seededUpkeepSnapshot(t, db, first, second)
-	seededShape := releaseBeforeShape
-	if dropped {
-		seededShape = headShape
-	}
-	seeded := requireUpkeepItemsMatchSource(t, db, seededShape)
-	seededWindows := upkeepWindows(t, db, seededShape)
+	seeded := requireUpkeepItemsMatchSource(t, db)
+	seededWindows := upkeepWindows(t, db)
 	const loopLeaseNamespace int32 = 0x4C4F4F50
 	holdUpkeepSessionLock(t, db, "$1, hashtext($2)", loopLeaseNamespace, docs.BlockIndexLease)
 	holdUpkeepSessionLock(t, db, "$1, hashtext($2)", loopLeaseNamespace, docs.ObjectNodesLease)
@@ -104,30 +78,22 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	}()
 	p.waitHealthy(t)
 	upkeepTitle(t, p, first, "A cold edit before marking begins")
-	if dropped {
-		requireCoverageRefused(t, p, "SEARCH_COVERAGE_NOT_FILLED", "not filled yet")
-	} else {
-		assertUpkeepRoutes(t, db, readCoverageOracles(t).before, p)
-	}
+	requireCoverageRefused(t, p, "SEARCH_COVERAGE_NOT_FILLED", "not filled yet")
 	upkeepRequire(t, gateHold.Release(t.Context()))
 	waitForUpkeepCount(t, db, p, "activation's first fill to wait on the session lock", func(waiters int) bool { return waiters > 0 },
 		`select count(*) from pg_locks where locktype = 'advisory' and not granted and $1 = any(pg_blocking_pids(pid))`, fillPID)
 	upkeepTitle(t, p, second, "A cold edit after marking begins")
-	if dropped {
-		requireCoverageRefused(t, p, "SEARCH_COVERAGE_NOT_FILLED", "not filled yet")
-	} else {
-		assertUpkeepRoutes(t, db, readCoverageOracles(t).before, p)
-	}
+	requireCoverageRefused(t, p, "SEARCH_COVERAGE_NOT_FILLED", "not filled yet")
 	releaseFill()
 	waitForUpkeepGate(t, db, true)
 	waitForNoUpkeepMarks(t, db)
-	requireUpkeepItemsSame(t, seeded, requireUpkeepItemsMatchSource(t, db, headShape), first, second)
+	requireUpkeepItemsSame(t, seeded, requireUpkeepItemsMatchSource(t, db), first, second)
 	if !upkeepSQLBool(t, db, `select count(*)=2 from embedding_queue where kind='issue' and id=any($1) and text_snapshot like 'A cold edit%'`, []string{first, second}) ||
 		!upkeepSQLBool(t, db, `select exists(select from embedding_queue where kind=$1 and id=$2)`, kind, window) {
 		t.Fatal("activation did not preserve the seed's waiting window and enqueue each cold edit once")
 	}
 	requireSeededUpkeepSnapshot(t, unedited, seededUpkeepSnapshot(t, db, first, second))
-	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), p)
+	assertUpkeepRoutes(t, db, p)
 	stop(t, p)
 	env, _ := upkeepModel(t, "")
 	p = startDispatchProcessWith(t, storetest.CoverageClockDSN(t, db), dispatchOptions{Env: env})
@@ -137,9 +103,9 @@ func testSeededColdStart(t *testing.T, dropped bool) {
 	waitForUpkeepCount(t, db, p, "the model to finish the seed's other waiting items", func(pending int) bool { return pending == 0 },
 		`select count(*) from embedding_queue where not dead`)
 	waitForNoUpkeepMarks(t, db)
-	assertUpkeepRoutes(t, db, upkeepCoverageSource(t), p)
-	requireUpkeepItemsMatchSource(t, db, headShape)
-	requireUpkeepWindowsKept(t, seededWindows, upkeepWindows(t, db, headShape))
+	assertUpkeepRoutes(t, db, p)
+	requireUpkeepItemsMatchSource(t, db)
+	requireUpkeepWindowsKept(t, seededWindows, upkeepWindows(t, db))
 	requireNoUpkeepMarks(t, db)
 }
 
@@ -183,7 +149,7 @@ func standingUpkeepMarks(ctx context.Context, db *store.Store) ([]string, error)
 		coalesce(m.items::text, ''), m.xid, m.written_at, clock_timestamp(),
 		coalesce((select format('hash=%s dead=%s', q.content_hash, q.dead) from embedding_queue q
 			where q.kind = m.kind and q.id = m.key), 'none'),
-		coalesce((select format('hash=%s embedded=%s dead=%s', e.content_hash, e.embedded_hash, coalesce(to_jsonb(e) ->> 'dead', 'dropped')) from embeddings e
+		coalesce((select format('hash=%s embedded=%s', e.content_hash, e.embedded_hash) from embeddings e
 			where e.kind = m.kind and e.id = m.key), 'none'))
 		from search_upkeep_marks m where m.source = any($1) order by m.id`, upkeep.OwnSources)
 	if err != nil {
@@ -204,13 +170,6 @@ func waitForNoUpkeepMarks(t *testing.T, db *store.Store) {
 	})
 }
 
-type upkeepShape bool
-
-const (
-	releaseBeforeShape upkeepShape = false
-	headShape          upkeepShape = true
-)
-
 type upkeepItem struct{ kind, id string }
 
 type upkeepItemState struct {
@@ -218,32 +177,23 @@ type upkeepItemState struct {
 	stored, dead  bool
 }
 
-var upkeepShapeItems = map[upkeepShape]string{
-	releaseBeforeShape: `select e.kind, e.id,
-			case when e.embedded_hash is distinct from e.content_hash or coalesce(e.dead, false)
-				or (e.embedding is not null and e.embedded_hash = e.content_hash) then coalesce(e.content_hash, '') else '' end,
-			coalesce(e.project_key, ''),
-			coalesce(e.embedding is not null and e.embedded_hash = e.content_hash, false), coalesce(e.dead, false),
-			e.content_hash = encode(sha256(convert_to(e.text_snapshot, 'UTF8')), 'hex')
-		from embeddings e where e.kind = 'issue' or e.text_snapshot ~ '[^[:space:]]'`,
-	headShape: `select kind, id, coalesce(hash, ''), project, stored, dead,
-			hash = encode(sha256(convert_to(text, 'UTF8')), 'hex')
-		from (select coalesce(e.kind, q.kind) as kind, coalesce(e.id, q.id) as id,
-			case when q.id is not null then q.content_hash when e.embedding is not null then e.embedded_hash end as hash,
-			coalesce(case when q.id is not null then q.project_key else e.project_key end, '') as project,
-			q.id is null and e.embedding is not null as stored, coalesce(q.dead, false) as dead,
-			case when q.id is not null then q.text_snapshot else e.text_snapshot end as text
-			from embeddings e full join embedding_queue q using (kind, id)) i
-		where kind = 'issue' or text ~ '[^[:space:]]'`,
-}
+const upkeepItems = `select kind, id, coalesce(hash, ''), project, stored, dead,
+		hash = encode(sha256(convert_to(text, 'UTF8')), 'hex')
+	from (select coalesce(e.kind, q.kind) as kind, coalesce(e.id, q.id) as id,
+		case when q.id is not null then q.content_hash when e.embedding is not null then e.embedded_hash end as hash,
+		coalesce(case when q.id is not null then q.project_key else e.project_key end, '') as project,
+		q.id is null and e.embedding is not null as stored, coalesce(q.dead, false) as dead,
+		case when q.id is not null then q.text_snapshot else e.text_snapshot end as text
+		from embeddings e full join embedding_queue q using (kind, id)) i
+	where kind = 'issue' or text ~ '[^[:space:]]'`
 
-func readUpkeepItems(t *testing.T, tx pgx.Tx, shape upkeepShape) (map[upkeepItem]upkeepItemState, map[upkeepItem]bool) {
+func readUpkeepItems(t *testing.T, tx pgx.Tx) (map[upkeepItem]upkeepItemState, map[upkeepItem]bool) {
 	t.Helper()
 	held, ofText := map[upkeepItem]upkeepItemState{}, map[upkeepItem]bool{}
 	var item upkeepItem
 	var state upkeepItemState
 	var matches *bool
-	rows, err := tx.Query(t.Context(), upkeepShapeItems[shape])
+	rows, err := tx.Query(t.Context(), upkeepItems)
 	upkeepRequire(t, err)
 	_, err = pgx.ForEachRow(rows, []any{&item.kind, &item.id, &state.hash, &state.project, &state.stored, &state.dead, &matches}, func() error {
 		held[item] = state
@@ -254,12 +204,12 @@ func readUpkeepItems(t *testing.T, tx pgx.Tx, shape upkeepShape) (map[upkeepItem
 	return held, ofText
 }
 
-func requireUpkeepItemsMatchSource(t *testing.T, db *store.Store, shape upkeepShape) map[upkeepItem]upkeepItemState {
+func requireUpkeepItemsMatchSource(t *testing.T, db *store.Store) map[upkeepItem]upkeepItemState {
 	t.Helper()
 	tx, err := db.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	upkeepRequire(t, err)
 	defer tx.Rollback(t.Context())
-	held, ofText := readUpkeepItems(t, tx, shape)
+	held, ofText := readUpkeepItems(t, tx)
 	want := map[string]upkeepItemState{}
 	var key string
 	var issue upkeepItemState
@@ -274,11 +224,8 @@ func requireUpkeepItemsMatchSource(t *testing.T, db *store.Store, shape upkeepSh
 	ownerProject := map[upkeepItem]string{}
 	var window upkeepItem
 	var project string
-	windowIDs := `select kind, id from embeddings where kind <> 'issue'`
-	if shape == headShape {
-		windowIDs += ` union select kind, id from embedding_queue where kind <> 'issue'`
-	}
-	rows, err = tx.Query(t.Context(), `select kind, id, coalesce(public.embeddings_owner_project_key(kind, id), '') from (`+windowIDs+`) w`)
+	rows, err = tx.Query(t.Context(), `select kind, id, coalesce(public.embeddings_owner_project_key(kind, id), '') from (
+		select kind, id from embeddings where kind <> 'issue' union select kind, id from embedding_queue where kind <> 'issue') w`)
 	upkeepRequire(t, err)
 	_, err = pgx.ForEachRow(rows, []any{&window.kind, &window.id, &project}, func() error {
 		ownerProject[window] = project
@@ -336,12 +283,12 @@ func requireUpkeepItemsSame(t *testing.T, before, after map[upkeepItem]upkeepIte
 	}
 }
 
-func upkeepWindows(t *testing.T, db *store.Store, shape upkeepShape) map[string][]string {
+func upkeepWindows(t *testing.T, db *store.Store) map[string][]string {
 	t.Helper()
 	tx, err := db.Pool.BeginTx(t.Context(), pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	upkeepRequire(t, err)
 	defer tx.Rollback(t.Context())
-	held, _ := readUpkeepItems(t, tx, shape)
+	held, _ := readUpkeepItems(t, tx)
 	windows := map[string][]string{}
 	for item := range held {
 		if item.kind != "issue" {
@@ -366,23 +313,6 @@ func requireUpkeepWindowsKept(t *testing.T, before, after map[string][]string, t
 	if len(differences) != 0 {
 		t.Fatalf("owners whose windows the operation changed:\n%s", strings.Join(differences, "\n"))
 	}
-}
-
-func prepareUpkeepProjectWithoutGate(t *testing.T, p *dispatchProcess) {
-	t.Helper()
-	p.call(t, http.MethodPost, "/api/v1/projects", `{"key":"UPKP","name":"Upkeep rollout"}`, http.StatusCreated)
-}
-
-func createUpkeepIssue(t *testing.T, p *dispatchProcess, title string) model.Issue {
-	t.Helper()
-	var issue model.Issue
-	body, err := json.Marshal(map[string]any{"project": upkeepFixtureProject, "title": title, "spec": "The first specification.", "force": true})
-	upkeepRequire(t, err)
-	upkeepRequire(t, json.Unmarshal(p.call(t, http.MethodPost, "/api/v1/issues", string(body), http.StatusCreated), &issue))
-	if issue.Key == "" {
-		t.Fatal("create issue returned no issue key")
-	}
-	return issue
 }
 
 func upkeepTitle(t *testing.T, p *dispatchProcess, key, title string) {

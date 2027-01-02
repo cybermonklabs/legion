@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -132,7 +131,8 @@ func TestARunThatStartsAgainTakesIssuesWithNoOtherTable(t *testing.T) {
 				}
 				return set, err
 			}
-			if err := database.migrateSet(ctx, failsAfterStopped, math.MaxInt); err == nil || !strings.Contains(err.Error(), failed) {
+			last := migrationBefore(t, firstOlderUpkeepMigration)
+			if err := database.migrateSet(ctx, failsAfterStopped, last); err == nil || !strings.Contains(err.Error(), failed) {
 				t.Fatalf("the first run ended with %v, want it stopped after %d", err, stopped)
 			}
 
@@ -143,7 +143,7 @@ func TestARunThatStartsAgainTakesIssuesWithNoOtherTable(t *testing.T) {
 				}
 			}
 			ran := make(chan error, 1)
-			go func() { ran <- database.Migrate(ctx) }()
+			go func() { ran <- database.migrateSet(ctx, EmbeddedMigrations, last) }()
 			var held []string
 			testwait.Until(t, "the next run to wait for issues, or to end", func() (bool, bool) {
 				waits, locked, err := waitForIssues(ctx, database)

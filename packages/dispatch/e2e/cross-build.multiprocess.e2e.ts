@@ -133,16 +133,15 @@ const builds: Record<DispatchProcess, string> = {
 const seedAgent = { kind: "session", id: "e2e-cross-build" } as const;
 
 const envoyDir = fileURLToPath(new URL("../../envoy", import.meta.url));
-const buildB = binaryB === undefined ? undefined : dirname(binaryB);
+const buildB = binaryB === undefined ? undefined : dirname(webDistOf("b"));
 
 if (binaryB === undefined && webDistOf("b") !== webDistOf("a")) {
   throw new Error(
     `DISPATCH_E2E_WEB_DIST_B names ${webDistOf("b")}, a web dist other than this tree's ` +
       `${webDistOf("a")}, and DISPATCH_E2E_BINARY_B is unset, so Dispatch B would serve that ` +
-      "page from this tree's server. This spec reads the schema of B's page from the manifest " +
-      "beside DISPATCH_E2E_BINARY_B, so it would hold that page to numbers that are not its " +
-      "own. Set DISPATCH_E2E_BINARY_B to that build's " +
-      "envoy-dispatch, whose web/ is the dist B then serves, or unset DISPATCH_E2E_WEB_DIST_B."
+      "page from this tree's server. This spec then takes the page's schema from this tree, so it " +
+      "would hold that page to numbers that are not its own. Set DISPATCH_E2E_BINARY_B to an " +
+      "earlier build's envoy-dispatch too, or unset DISPATCH_E2E_WEB_DIST_B."
   );
 }
 function manifestOf(process: DispatchProcess): BlockSchema {

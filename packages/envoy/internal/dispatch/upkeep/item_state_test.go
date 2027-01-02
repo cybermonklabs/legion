@@ -2,47 +2,15 @@ package upkeep_test
 
 import (
 	"maps"
-	"net/http"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const ownMarks = `select count(*) from search_upkeep_marks where source = any($1)`
 
 type itemID struct{ kind, id string }
 type itemState struct{ hash, project string }
-
-func TestTheKeptTriggersDroppedBetweenTwoWritesLoseNothing(t *testing.T) {
-	f := openCoverageFixture(t, false)
-	f.api(t)
-	database := storetest.SecondProcess(t, f.Store)
-	second := &fixture{Store: database, reading: testwait.ReadingContext(t)}
-	second.registerAPI(t)
-	w, _ := f.worker(t)
-	must(t, w.Activate(t.Context()))
-	first := f.create(t, "Written before the drop", "The previous stored specification.")
-	other := second.create(t, "Written by another caller", "A second specification.")
-	f.title(t, first.Key, "Edited before the drop")
-
-	drop := begin(t, f, pgx.ReadCommitted)
-	exec(t, drop, kepttriggers.DropSQL)
-	during := second.asyncRequest(t, http.MethodPatch, "/api/v1/issues/"+other.Key, map[string]any{"title": "Edited across the drop"})
-	storetest.WaitForLockWaiters(t, drop, 1)
-	must(t, drop.Commit(t.Context()))
-	answered(t, testwait.Receive(t, "the in-flight API write to commit after the drop", during), http.StatusOK)
-	f.title(t, first.Key, "Edited after the drop")
-	f.upload(t, other.Key, "spec.md", "Version written after the drop.")
-	drain(t, w, f)
-	requireItemState(t, f, nil)
-	requireHeadCounts(t, f)
-	requireCoverageRoutes(t, f, "")
-	requireNoMarkLeft(t, f)
-}
 
 func requireItemState(t *testing.T, f *fixture, windows map[itemID]itemState) {
 	t.Helper()

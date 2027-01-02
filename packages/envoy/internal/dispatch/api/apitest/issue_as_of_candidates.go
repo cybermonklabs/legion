@@ -81,38 +81,18 @@ func RunCutBulk(t *testing.T, database *store.Store, what string, statements []C
 	}
 }
 
-// CutBulkInsert also turns off search_coverage_embeddings_insert, which refreshes the search
-// coverage row of each issue one at a time (search_coverage_issue_refresh): the tests that write
-// through it read no search coverage table.
+// CutBulkInsert returns the statements that run insert with the triggers of issues off whose work its
+// tests do not read, and that then give the meaning vectors of the issues their owners. keys is the SQL
+// expression of the issues' keys, a text[].
 func CutBulkInsert(insert CutBulkStatement, keys string) []CutBulkStatement {
 	return []CutBulkStatement{
-		{`alter table embeddings disable trigger search_coverage_embeddings_insert`, nil},
 		{`alter table issues disable trigger issues_issue_resolved_insert, disable trigger issues_priority_members_insert,
-			disable trigger meaning_vectors_issue_insert, disable trigger task_progress_owe_issues,
-			disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`, nil},
+			disable trigger meaning_vectors_issue_insert, disable trigger task_progress_owe_issues`, nil},
 		insert,
-		{IssueEmbeddingsInsert(keys), nil},
 		{cutBulkOwnerRepairs(keys), nil},
 		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
-			enable trigger meaning_vectors_issue_insert, enable trigger task_progress_owe_issues,
-			enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`, nil},
-		{`alter table embeddings enable trigger search_coverage_embeddings_insert`, nil},
+			enable trigger meaning_vectors_issue_insert, enable trigger task_progress_owe_issues`, nil},
 	}
-}
-
-// IssueEmbeddingsInsert returns the statement that writes the embeddings rows
-// issues_embeddings_enqueue writes, for a bulk insert that turns that trigger off. keys is the SQL
-// expression of the issues' keys, a text[].
-func IssueEmbeddingsInsert(keys string) string {
-	return `with enqueued as (
-			insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
-			select 'issue', i.key, text.snapshot, encode(sha256(convert_to(text.snapshot, 'UTF8')), 'hex'), i.project_key
-			from issues i
-			cross join lateral (select issue_embedding_text(i.title, issue_embedding_spec(i.key)) as snapshot) text
-			where i.key = any(` + keys + `)
-			returning 1
-		)
-		select pg_notify('dispatch_embeddings', '') where exists (select from enqueued)`
 }
 
 func cutBulkOwnerRepairs(keys string) string {

@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -19,7 +18,6 @@ import (
 func TestTheQueueAsksOnceASecondWhetherItMayRun(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	activateTestQueue(t, database)
 	const batches = 20
 	for i := range batches {
 		queueTestWindow(t, database, fmt.Sprintf("asked-%d#1", i), fmt.Sprintf("text %d", i))
@@ -54,7 +52,7 @@ func TestTheQueueAsksOnceASecondWhetherItMayRun(t *testing.T) {
 func gateReads(statements *storetest.StatementRecorder) int {
 	asked := 0
 	for _, sql := range statements.Statements() {
-		if strings.Contains(sql, "older_seen_at is null or") {
+		if strings.Contains(sql, "select activated_at is not null from search_upkeep_state") {
 			asked++
 		}
 	}
@@ -64,22 +62,18 @@ func gateReads(statements *storetest.StatementRecorder) int {
 func TestTheQueueStoresNothingOnceItMayNoLonger(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		open func(*testing.T) *store.Store
 		end  string
+		args []any
 	}{
-		"an older process registered": {
-			open: openBeforeUpkeepSwitch,
-			end:  `insert into server_processes (instance, commit, owner_lock_protocol) values ($1, 'earlier', 1)`,
-		},
+		"an offline reset cleared the activation": {end: `update search_upkeep_state set activated_at = null, ages_filled_at = null where id`},
 		"another holder took the hold": {
-			open: func(t *testing.T) *store.Store { return storetest.Open(t) },
 			end:  `update duty_holds set holder = $1, expires_at = now() + interval '1 hour' where name = '` + HoldName + `'`,
+			args: []any{uuid.New()},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			database := tc.open(t)
-			activateTestQueue(t, database)
+			database := storetest.Open(t)
 			const batches = 40
 			for i := range batches {
 				queueTestWindow(t, database, fmt.Sprintf("ended-%d#1", i), fmt.Sprintf("text %d", i))
@@ -107,7 +101,7 @@ func TestTheQueueStoresNothingOnceItMayNoLonger(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback(context.Background())
-			if _, err := tx.Exec(t.Context(), tc.end, uuid.New()); err != nil {
+			if _, err := tx.Exec(t.Context(), tc.end, tc.args...); err != nil {
 				t.Fatalf("end the queue's right to run: %v", err)
 			}
 			var left int

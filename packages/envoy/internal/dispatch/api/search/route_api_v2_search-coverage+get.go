@@ -25,13 +25,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"when none lacks). not_indexed names every kind of node neither leg of search holds a row of - component, " +
 			"session, document_version, result and handoff - items being how many of it the " +
 			"database holds. Every number reads one database snapshot under a 10 s statement_timeout. " +
-			"Once the search upkeep is active, the report combines applied counts with committed marks the " +
-			"upkeep worker has not applied. Before the database first switches to it, the report combines the " +
-			"base counts the older count triggers keep with the deltas not yet folded into them. " +
+			"The report combines the counts that the search upkeep's worker applied with the committed marks that it " +
+			"has not applied. " +
 			"A statement that exceeds the timeout does not finish, so its counts are unknown, " +
 			"and returns 503 SEARCH_COVERAGE_TIMEOUT, which is no count of zero. The route returns 503 " +
-			"SEARCH_COVERAGE_NOT_FILLED only while the search upkeep is not active and the older count triggers " +
-			"no longer work. More than 100,000 relevant unapplied marks or unfolded deltas returns 503 " +
+			"SEARCH_COVERAGE_NOT_FILLED only while the search upkeep is not active, as while a restored copy's " +
+			"activation is cleared for a refill. More than 100,000 relevant unapplied marks returns 503 " +
 			"SEARCH_COVERAGE_FOLD_BEHIND. Each refusal is to be asked again later. " +
 			"The report counts the items of every project, so it is answered only to a caller that may read every " +
 			"project and is no limited member; any other caller, a limited member who sees every project too, is " +

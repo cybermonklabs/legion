@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
@@ -582,9 +581,6 @@ func (c *Context) sameColumn(shape Table, column string, l, r any) bool {
 	if domain, serial := shape.Serial[column]; serial && l != nil && r != nil {
 		return c.sameNumber(domain, Render(l), Render(r))
 	}
-	if spec, ok := segmentedColumns[name]; ok {
-		return c.sameSegments(spec, l, r)
-	}
 	if microsecondColumns[name] != "" {
 		return c.sameMicroseconds(l, r)
 	}
@@ -615,55 +611,6 @@ func (c *Context) sameNumber(domain, left, right string) bool {
 		rule = aTransaction
 	}
 	return c.match(domain+"#"+left, domain+"#"+right) && (left == right || c.take(rule))
-}
-
-func (c *Context) sameSegments(spec segmented, left, right any) bool {
-	l, lok := left.(string)
-	r, rok := right.(string)
-	if !lok || !rok {
-		return c.sameAny(left, right)
-	}
-	ls, rs := strings.SplitN(l, ":", spec.parts), strings.SplitN(r, ":", spec.parts)
-	if len(ls) != len(rs) {
-		return false
-	}
-	for k := range ls {
-		same := false
-		switch {
-		case slices.Contains(spec.transactions, k):
-			same = isNumber(ls[k]) == isNumber(rs[k]) && c.take(leftOut(spec.why))
-		case slices.Contains(spec.times, k):
-			same = c.sameEpoch(ls[k], rs[k])
-		default:
-			same = c.sameString(ls[k], rs[k])
-		}
-		if !same {
-			return false
-		}
-	}
-	return true
-}
-
-func (c *Context) sameEpoch(left, right string) bool {
-	l, lerr := epochSeconds(left)
-	r, rerr := epochSeconds(right)
-	if lerr != nil || rerr != nil {
-		return left == right
-	}
-	return c.sameTime(l, r)
-}
-
-func epochSeconds(text string) (time.Time, error) {
-	whole, fraction, _ := strings.Cut(text, ".")
-	seconds, err := strconv.ParseInt(whole, 10, 64)
-	if err != nil {
-		return time.Time{}, err
-	}
-	nanos, err := strconv.ParseInt((fraction + "000000000")[:9], 10, 64)
-	if err != nil {
-		return time.Time{}, err
-	}
-	return time.Unix(seconds, nanos).UTC(), nil
 }
 
 func rowKey(shape Table, values map[string]any) string {

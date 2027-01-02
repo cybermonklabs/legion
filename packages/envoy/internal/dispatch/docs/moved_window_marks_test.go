@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -147,32 +146,10 @@ func TestAMovedPostIsWindowedAsAnyCommentIs(t *testing.T) {
 // within the next tick, and the queue's next batch embeds both. The ticks and the queue then window
 // every old post and stop.
 //
-// It runs on the schema of this release and on the one after the older queue's columns are dropped
-// (kepttriggers.DropSQL).
-//
 // Production change that fails it: marking the next group while the last one waits (movedWindowsNext
-// without its tests of the queue and of the owed comments), every old post at once, or asking a
-// dropped column whether text waits.
+// without its tests of the queue and of the owed comments), or every old post at once.
 func TestNewTextGoesBeforeTheOldPostsWindows(t *testing.T) {
 	t.Parallel()
-	for _, schema := range []struct {
-		name  string
-		after func(*testing.T, *store.Store)
-	}{
-		{"with the older queue's columns", func(*testing.T, *store.Store) {}},
-		{"without the older queue's columns", func(t *testing.T, database *store.Store) {
-			movedExec(t, database.Pool, kepttriggers.DropSQL)
-		}},
-	} {
-		t.Run(schema.name, func(t *testing.T) {
-			t.Parallel()
-			newTextGoesBeforeTheOldPostsWindows(t, schema.after)
-		})
-	}
-}
-
-func newTextGoesBeforeTheOldPostsWindows(t *testing.T, reshape func(*testing.T, *store.Store)) {
-	t.Helper()
 	ctx := context.Background()
 	database := openMovedPostsBase(t)
 	process := newMovedWindowsProcess(t, database)
@@ -183,7 +160,6 @@ func newTextGoesBeforeTheOldPostsWindows(t *testing.T, reshape func(*testing.T, 
 	}
 	migrateMovedPosts(t, database)
 	queueCommittedTexts(t, database)
-	reshape(t, database)
 	if owed := reconcileMovedPosts(t, process.service); owed != 0 {
 		t.Errorf("a tick marked %d old posts while issue %s waits for its vector, want none", owed, movedIssue)
 	}

@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-case ${BASH_SOURCE[0]} in */*) run_server_dir=${BASH_SOURCE[0]%/*} ;; *) run_server_dir=. ;; esac
 unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 
 case "${DISPATCH_E2E_PROCESSES:-1}" in
@@ -256,8 +255,6 @@ if [ -n "$server_bin" ]; then
   fi
 fi
 
-covered_migrations_build="${DISPATCH_E2E_COVERED_MIGRATIONS_BUILD:-}"
-
 spec_roots="${DISPATCH_E2E_SPEC_ROOTS-STE-1}"
 
 settle_delay="${DISPATCH_TEST_SETTLE_DELAY:-250ms}"
@@ -419,11 +416,6 @@ if [ "$probed" = 1 ]; then
   exec "$@"' only-listed "$listed_names")
 fi
 
-if [ -n "$covered_migrations_build" ]; then
-  DATABASE_URL="$database_url" DISPATCH_E2E_MIGRATION_CWD="$envoy_dir" \
-    bash "$run_server_dir/migrate-database.sh" \
-      "$covered_migrations_build/envoy-dispatch" "$covered_migrations_build/web"
-fi
 cd "$envoy_dir"
 
 export DATABASE_URL="$database_url" DISPATCH_APP_PEM_B64="$app_pem"

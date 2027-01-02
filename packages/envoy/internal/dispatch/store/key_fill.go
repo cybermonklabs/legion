@@ -1,7 +1,6 @@
 package store
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -425,34 +424,23 @@ func keyFillSteps() []string {
 	return steps
 }
 
-func keyFillStepsOver(tables []string) []string {
-	var steps []string
-	for _, fill := range rowSecurityKeyFills() {
-		if slices.Contains(tables, fill.table) {
-			steps = append(steps, cmp.Or(fill.progress, fill.table))
-		}
-	}
-	return steps
-}
-
 func endKeyFillStep(step string) string {
 	return `insert into public.key_fills as fill (table_name, started_at, done_at, unsourced) values (` + QuoteLiteral(step) + `, now(), now(), 0)
 		on conflict (table_name) do update set started_at = coalesce(fill.started_at, now()), done_at = coalesce(fill.done_at, now()),
 			next_block = 0, stale = 0, unsourced = 0`
 }
 
+var keyFillTablesGone = []string{"search_coverage_issues", "embedding_issue_sources"}
+
 // endStepsOfLeavingTables ends each row of key_fills that a restore opened again although no step walks its table any more:
-// the table left the key fill, or its name is a view now. It also takes the rows of such a table out of waits_for, because no
-// batch walks over them again.
+// the table left the key fill, its name is a view now, or a migration dropped it (keyFillTablesGone). It also takes the rows of
+// such a table out of waits_for, because no batch walks over them again.
 func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
-	var leaving []string
+	leaving := slices.Clone(keyFillTablesGone)
 	for name, table := range classes {
 		if table.Leaving != "" || table.View {
 			leaving = append(leaving, name)
 		}
-	}
-	if len(leaving) == 0 {
-		return nil
 	}
 	if _, err := s.Pool.Exec(ctx, `update key_fills set started_at = coalesce(started_at, now()), done_at = now(), next_block = 0, stale = 0, unsourced = 0
 		where table_name = any($1::text[]) and done_at is null`, leaving); err != nil {

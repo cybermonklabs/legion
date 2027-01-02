@@ -19,6 +19,9 @@ func TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock(t *testing.T) {
 			db := openLabelTestStore(t)
 			ctx := testwait.Context(t)
 			const doc = "22222222-2222-4222-8222-222222222222"
+			if _, err := db.Pool.Exec(ctx, `alter table embeddings disable trigger search_upkeep_embeddings_insert, disable trigger search_upkeep_embeddings_update`); err != nil {
+				t.Fatal(err)
+			}
 			if control {
 				var def string
 				if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_sync(text,text,text)'::regprocedure)`).Scan(&def); err != nil {
@@ -58,7 +61,7 @@ func TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock(t *testing.T) {
 			if _, err := embed.Exec(ctx, `select 1 from embeddings where kind='document_block' and id=$1 || '#b2' for update`, doc); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := rewrite.Exec(ctx, `select embeddings_enqueue_window('document_block',$1 || '#b3','three',array[]::text[])`, doc); err != nil {
+			if _, err := rewrite.Exec(ctx, `insert into embeddings (kind, id, text_snapshot, content_hash) values ('document_block', $1 || '#b3', 'three', 'three')`, doc); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := rewrite.Exec(ctx, `update embeddings set embedding=('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector, model='test' where kind='document_block' and id=$1 || '#b3'`, doc); err != nil {
@@ -86,7 +89,7 @@ func TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock(t *testing.T) {
 					waiting, err := embedWaitsOnAnOwnerKey()
 					return err == nil && waiting
 				})
-				_, rewriteErr := rewrite.Exec(ctx, `select embeddings_enqueue_window('document_block',$1 || '#b2','two edited',array[]::text[])`, doc)
+				_, rewriteErr := rewrite.Exec(ctx, `update embeddings set text_snapshot = 'two edited', content_hash = 'two edited' where kind = 'document_block' and id = $1 || '#b2'`, doc)
 				if rewriteErr != nil {
 					_ = rewrite.Rollback(context.Background())
 				}
@@ -128,7 +131,7 @@ func TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock(t *testing.T) {
 			})
 			rewritten := make(chan error, 1)
 			go func() {
-				_, err := rewrite.Exec(ctx, `select embeddings_enqueue_window('document_block',$1 || '#b2','two edited',array[]::text[])`, doc)
+				_, err := rewrite.Exec(ctx, `update embeddings set text_snapshot = 'two edited', content_hash = 'two edited' where kind = 'document_block' and id = $1 || '#b2'`, doc)
 				rewritten <- err
 			}()
 			testwait.Eventually(t, "the rewrite to wait on the embedding row", func() bool {

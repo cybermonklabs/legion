@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -28,42 +27,6 @@ const (
 	holdEmbedding     = `select from embeddings where kind = $1 and id = $2 for update`
 
 	holdEmbedderWrites = `lock table embedding_queue in share row exclusive mode`
-
-	releaseBeforeRenewal = `
-		with locked as materialized (
-			select e.kind, e.id
-			from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash)
-			join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-			order by e.kind, e.id for no key update of e
-		)
-		update embeddings e set next_attempt_at = now() + interval '2 minutes'
-		from locked where e.kind = locked.kind and e.id = locked.id`
-
-	releaseBeforeCommit = `
-		with locked as materialized (
-			select e.kind, e.id, v.embedding
-			from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
-			join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-			order by e.kind, e.id for no key update of e
-		)
-		update embeddings e
-		set embedding = locked.embedding::vector, embedded_hash = e.content_hash, model = $5,
-		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
-		from locked where e.kind = locked.kind and e.id = locked.id`
-
-	releaseBeforeRetry = `
-		with locked as materialized (
-			select e.kind, e.id, v.attempts, v.confirmed_failures, v.next_attempt_at, v.dead
-			from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[], $7::bool[])
-			  as v(kind, id, content_hash, attempts, confirmed_failures, next_attempt_at, dead)
-			join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-			order by e.kind, e.id for no key update of e
-		)
-		update embeddings e
-		set attempt_count = locked.attempts, confirmed_failures = locked.confirmed_failures,
-		    next_attempt_at = locked.next_attempt_at, dead = locked.dead,
-		    dead_model = case when locked.dead then $8::text end
-		from locked where e.kind = locked.kind and e.id = locked.id`
 )
 
 type rowsWriter struct {
@@ -93,29 +56,7 @@ var (
 		_, _, err := coverIssues(ctx, deps)
 		return err
 	}}
-
-	releaseBeforeRenewed = releaseBeforeWrite("the release before's renewal of its claim", releaseBeforeRenewal,
-		func(Deps, int) []any { return nil })
-
-	releaseBeforeStored = releaseBeforeWrite("the release before's commit of the vectors", releaseBeforeCommit,
-		func(deps Deps, n int) []any {
-			return []any{slices.Repeat([]string{embed.Literal(oneVector())}, n), deps.Embedder.Identity()}
-		})
-
-	releaseBeforeRetried = releaseBeforeWrite("the release before's schedule of a retry", releaseBeforeRetry,
-		func(deps Deps, n int) []any {
-			return []any{slices.Repeat([]int{1}, n), slices.Repeat([]int{0}, n), slices.Repeat([]time.Time{time.Now()}, n),
-				slices.Repeat([]bool{false}, n), deps.Embedder.Identity()}
-		})
 )
-
-func releaseBeforeWrite(name, statement string, more func(deps Deps, n int) []any) embedderWrite {
-	return embedderWrite{name, func(ctx context.Context, deps Deps, rows []pendingRow) error {
-		kinds, ids, hashes := itemKeys(rows)
-		_, err := deps.Store.Pool.Exec(ctx, statement, append([]any{kinds, ids, hashes}, more(deps, len(rows))...)...)
-		return err
-	}}
-}
 
 func (w embedderWrite) of(deps Deps, rows []pendingRow) rowsWriter {
 	return rowsWriter{w.name, func(ctx context.Context, database *store.Store) error {
@@ -198,7 +139,7 @@ func seedStaleIssues(t *testing.T, database *store.Store) []pendingRow {
 	for _, issue := range []string{"ORDER-1", "ORDER-2", "ORDER-3"} {
 		seedIssue(t, database, "ORDER", issue, "The title of "+issue)
 	}
-	enqueueLegacyFixtures(t, database)
+	applyMarks(t, database)
 	clearFixtureIssueMarks(t, database)
 	withTableTriggersOff(t, database, "issues", func(q querier) {
 		mustExec(t, q, `update issues set title = title || ', restored' where project_key = 'ORDER'`)
@@ -211,28 +152,28 @@ func storedLastKeyFirst(t *testing.T, database *store.Store, kind string) []pend
 	if err := storetest.RunScript(context.Background(), database.Pool, `do $$
 		declare moved record;
 		begin
-			for moved in select e.kind, e.id from embeddings e order by e.kind, e.id desc loop
-				update embeddings e set next_attempt_at = e.next_attempt_at - interval '1 second'
-				where e.kind = moved.kind and e.id = moved.id;
+			for moved in select q.kind, q.id from embedding_queue q order by q.kind, q.id desc loop
+				update embedding_queue q set next_attempt_at = q.next_attempt_at - interval '1 second'
+				where q.kind = moved.kind and q.id = moved.id;
 			end loop;
 		end $$`); err != nil {
 		t.Fatalf("store the last key first: %v", err)
 	}
 	found, err := database.Pool.Query(context.Background(),
-		`select kind, id, text_snapshot, content_hash from embeddings where kind = $1 order by ctid`, kind)
+		`select kind, id, text_snapshot, content_hash, pending_since from embedding_queue where kind = $1 order by ctid`, kind)
 	if err != nil {
 		t.Fatalf("read the rows of kind %s: %v", kind, err)
 	}
 	rows, err := pgx.CollectRows(found, func(row pgx.CollectableRow) (pendingRow, error) {
 		var read pendingRow
-		err := row.Scan(&read.kind, &read.id, &read.text, &read.contentHash)
+		err := row.Scan(&read.kind, &read.id, &read.text, &read.contentHash, &read.pendingSince)
 		return read, err
 	})
 	if err != nil || len(rows) != 3 {
 		t.Fatalf("%d rows of kind %s, want 3: %v", len(rows), kind, err)
 	}
 	if !slices.IsSortedFunc(rows, func(a, b pendingRow) int { return strings.Compare(b.id, a.id) }) {
-		t.Fatalf("the table holds %s, %s, %s in this order, want the last key first", rows[0].id, rows[1].id, rows[2].id)
+		t.Fatalf("the queue holds %s, %s, %s in this order, want the last key first", rows[0].id, rows[1].id, rows[2].id)
 	}
 	return rows
 }
@@ -269,56 +210,34 @@ func startBehind(t *testing.T, database *store.Store, holder pgx.Tx, writer rows
 // TestTheEmbedderAndTheWriteOfTheSameWindowsBothFinish: an embedder and the write of an owner's windows each lock several
 // rows of one owner. While the middle window is held, each of the two takes what it takes first and waits. Two that take
 // the slot and the rows in different orders each hold what the other needs, and Postgres ends one of them. An owner's
-// lock would hide the order, because this release's embedder leaves a window whose owner is held. The write of the
-// document and the deletion of the comment run here without the lock that their callers hold. This release's embedder
-// leaves the windows whose slot the other writer took first, so there it returns while the middle window is still held.
+// lock would hide the order, because the embedder leaves a window whose owner is held. The write of the document and the
+// deletion of the comment run here without the lock that their callers hold. The embedder leaves the windows whose slot
+// the other writer took first, so there it returns while the middle window is still held.
 func TestTheEmbedderAndTheWriteOfTheSameWindowsBothFinish(t *testing.T) {
 	t.Parallel()
-	type windowsWrite struct {
-		name string
-		seed func(t *testing.T, database *store.Store) ([]pendingRow, rowsWriter)
-	}
-	writes := []windowsWrite{{"a changed document", seedChangedDocument}, {"a deleted comment", seedDeletedComment}}
-	for _, embedder := range []struct {
-		embedderWrite
-		older bool
-	}{
-		{vectorsStored, false},
-		{retryScheduled, false},
-		{releaseBeforeRenewed, true},
-		{releaseBeforeStored, true},
-		{releaseBeforeRetried, true},
-	} {
-		for _, windows := range writes {
+	for _, embedder := range []embedderWrite{vectorsStored, retryScheduled} {
+		for _, windows := range []struct {
+			name string
+			seed func(t *testing.T, database *store.Store) ([]pendingRow, rowsWriter)
+		}{
+			{"a changed document", seedChangedDocument},
+			{"a deleted comment", seedDeletedComment},
+		} {
 			for _, embedderFirst := range []bool{true, false} {
 				t.Run(fmt.Sprintf("%s and %s, the embedder first: %t", embedder.name, windows.name, embedderFirst), func(t *testing.T) {
 					t.Parallel()
 					database := storetest.Open(t)
-					deps := Deps{Store: database, Embedder: &fakeEmbedder{}}
-					if embedder.older {
-						mustExec(t, database.Pool, `insert into server_processes (instance, commit, owner_lock_protocol)
-							values ($1, 'earlier', 1)`, uuid.New())
-					}
 					rows, write := windows.seed(t, database)
-					if !embedder.older {
-						activateTestQueue(t, database)
-						deps, _ = takeTestQueue(t, deps)
-						for i, row := range rows {
-							rows[i].pendingSince = queuedRow(t, database, row.kind, row.id).pendingSince
-						}
-					}
-					heldRow := holdEmbedding
-					if !embedder.older {
-						heldRow = `select from embedding_queue where kind = $1 and id = $2 for update`
-					}
-					held := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "the middle window"}, heldRow, rows[1].kind, rows[1].id)
+					deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: &fakeEmbedder{}})
+					held := lockstep.HoldRow(t, database, &lockstep.Hold{Name: "the middle window"},
+						`select from embedding_queue where kind = $1 and id = $2 for update`, rows[1].kind, rows[1].id)
 					first, second := embedder.of(deps, rows), write
 					if !embedderFirst {
 						first, second = second, first
 					}
 					firstAnswer := startBehind(t, database, held.Tx, first)
 					var secondErr error
-					if embedderFirst || embedder.older {
+					if embedderFirst {
 						secondAnswer := startBehind(t, database, held.Tx, second)
 						held.Release()
 						secondErr = testwait.Receive(t, second.name+" once the middle window is free", secondAnswer)
@@ -370,11 +289,7 @@ func TestTheEmbedderLeavesARowThatChangedWhileItWaited(t *testing.T) {
 			ctx := context.Background()
 			database := storetest.Open(t)
 			rows := write.seed(t, database)
-			activateTestQueue(t, database)
 			deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: &fakeEmbedder{}})
-			for i, row := range rows {
-				rows[i].pendingSince = queuedRow(t, database, row.kind, row.id).pendingSince
-			}
 			read := func(q store.Queryer, row pendingRow) string {
 				t.Helper()
 				var item string
@@ -434,7 +349,6 @@ func TestAStoreOfTwoKindsLeavesNoCopyOfTheOwnerDeletedMeanwhile(t *testing.T) {
 				t.Parallel()
 				ctx := testwait.Context(t)
 				database := storetest.Open(t)
-				activateTestQueue(t, database)
 				deps, _ := takeTestQueue(t, Deps{Store: database, Embedder: &fakeEmbedder{}})
 				seedIssue(t, database, "ORDER", "ORDER-1", "An issue with a comment")
 				mustExec(t, database.Pool, `insert into artifacts (id, project_key, slug, name, kind, created_by)

@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -24,29 +23,16 @@ import (
 
 func TestAnEditWhileItsOlderTextEmbedsNeverStoresTheOlderVector(t *testing.T) {
 	t.Parallel()
-	editsWhileOlderTextsEmbed(t, "expand")
-}
-
-func TestAnEditWhileItsOlderTextEmbedsNeverStoresTheOlderVectorWithoutTheKeptTriggers(t *testing.T) {
-	t.Parallel()
-	editsWhileOlderTextsEmbed(t, "contract")
-}
-
-func editsWhileOlderTextsEmbed(t *testing.T, schema string) {
 	for _, edit := range []string{"title", "spec"} {
 		for _, enqueued := range []bool{false, true} {
 			window := "before-enqueue"
 			if enqueued {
 				window = "after-enqueue"
 			}
-			t.Run(schema+"/"+edit+"/"+window, func(t *testing.T) {
-				editWhileOlderTextEmbeds(t, schema, edit, enqueued)
-			})
+			t.Run(edit+"/"+window, func(t *testing.T) { editWhileOlderTextEmbeds(t, edit, enqueued) })
 		}
 	}
-	t.Run(schema+"/document-block", func(t *testing.T) {
-		windowEditWhileOlderTextEmbeds(t, schema)
-	})
+	t.Run("document-block", windowEditWhileOlderTextEmbeds)
 }
 
 type heldStore struct {
@@ -54,7 +40,7 @@ type heldStore struct {
 	err    error
 }
 
-func editWhileOlderTextEmbeds(t *testing.T, schema, edit string, enqueued bool) {
+func editWhileOlderTextEmbeds(t *testing.T, edit string, enqueued bool) {
 	const oldTitle, oldSpec = "Initial title", "Initial body."
 	const middleTitle, middleSpec = "Intermediate title", "Intermediate body."
 	const finalTitle, finalSpec = "Final title", "Final body."
@@ -75,11 +61,6 @@ func editWhileOlderTextEmbeds(t *testing.T, schema, edit string, enqueued bool) 
 		queries[0]: basis(0), queries[1]: basis(2), queries[2]: basis(3),
 	}, DocumentsHeld: make(chan struct{}, 1), ReleaseDocuments: make(chan struct{})}
 	handler, db, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: model}})
-	if schema == "contract" {
-		if _, err := db.Pool.Exec(t.Context(), kepttriggers.DropSQL); err != nil {
-			t.Fatal(err)
-		}
-	}
 	issue := apitest.CreateInteractionIssue(t, handler, "EDIT", oldTitle, oldSpec)
 	apitest.ProcessAllPending(t, db, model)
 	requireOnly := func(stage string, expected int) {
@@ -168,16 +149,10 @@ func awaitOwnerFree(ctx context.Context, database *store.Store, key string) erro
 	return store.LockOwners(ctx, tx, store.IssueOwner(key))
 }
 
-func windowEditWhileOlderTextEmbeds(t *testing.T, schema string) {
+func windowEditWhileOlderTextEmbeds(t *testing.T) {
 	model := &apitest.FakeEmbedder{Vectors: map[string][]float32{}, DocumentsHeld: make(chan struct{}, 1), ReleaseDocuments: make(chan struct{})}
 	_, db, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: model}})
 	ctx := t.Context()
-	if schema == "contract" {
-		if _, err := db.Pool.Exec(ctx, kepttriggers.DropSQL); err != nil {
-			t.Fatal(err)
-		}
-	}
-	apitest.ApplySearchUpkeep(t, db)
 	const owner, id = "edited-window", "edited-window#1"
 	enqueue := func(windows string) string {
 		t.Helper()
@@ -254,8 +229,6 @@ func TestCoverageKeepsTheAgeOfAStoreWithTriggersOff(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec(kepttriggers.DropSQL)
-	apitest.ApplySearchUpkeep(t, db)
 	written := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	exec(`select embedding_windows_enqueue('document_block','recount','[{"suffix":"1","text":"A stored window","covers":["b1"]}]')`)
 	exec(`update embedding_queue set pending_since=$1 where id='recount#1'`, written)

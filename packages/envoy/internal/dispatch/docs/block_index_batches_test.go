@@ -878,12 +878,11 @@ func TestARunForOneDocumentLeavesTimeForTheOthers(t *testing.T) {
 	}
 
 	var cursors BlockIndexCursors
-	var repair WindowMembershipRepair
 	var logged BlockIndexTick
 	liveAhead := liveAheadDocuments{}
 	for tick := 1; ; tick++ {
 		var wait time.Duration
-		wait, cursors = service.blockIndexTick(ctx, cursors, liveAhead, &repair, &logged)
+		wait, cursors = service.blockIndexTick(ctx, cursors, liveAhead, &logged)
 		if batches[large] != tick {
 			t.Fatalf("after tick %d the large document has %d batches, want one from each tick", tick, batches[large])
 		}
@@ -900,7 +899,7 @@ func TestARunForOneDocumentLeavesTimeForTheOthers(t *testing.T) {
 			t.Fatalf("tick %d asks for the next one after %s with %v unfinished, want it after %s with the large document", tick, wait, cursors.Unfinished, blockIndexStep)
 		}
 	}
-	if wait, _ := service.blockIndexTick(ctx, cursors, liveAhead, &repair, &logged); wait != BlockIndexReconcileInterval {
+	if wait, _ := service.blockIndexTick(ctx, cursors, liveAhead, &logged); wait != BlockIndexReconcileInterval {
 		t.Fatalf("with nothing owed the next tick comes after %s, want %s", wait, BlockIndexReconcileInterval)
 	}
 	for _, document := range small {
@@ -1087,14 +1086,13 @@ func TestAPassThatIsAlwaysOvertakenReadsUnderTheLock(t *testing.T) {
 	passing.reads = newDocumentReads(0)
 	loads.document = d.id
 	var cursors BlockIndexCursors
-	var repair WindowMembershipRepair
 	var logged BlockIndexTick
 	for tick := range overtakenReadsBeforeLock {
 		loads.after = func() {
 			loads.after = nil
 			d.edit(t, reworded(t, 0, fmt.Sprintf("An edit that overtakes read %d.", tick)))
 		}
-		if _, cursors = passing.blockIndexTick(ctx, cursors, liveAheadDocuments{}, &repair, &logged); loads.after != nil {
+		if _, cursors = passing.blockIndexTick(ctx, cursors, liveAheadDocuments{}, &logged); loads.after != nil {
 			t.Fatalf("tick %d did not load the document: this test proves nothing", tick)
 		}
 		if count := passing.blockPasses.of(d.id).overtaken; count != tick+1 {
@@ -1108,7 +1106,7 @@ func TestAPassThatIsAlwaysOvertakenReadsUnderTheLock(t *testing.T) {
 		t.Fatalf("the first %d reads did render work of %d under the lock, want none", overtakenReadsBeforeLock, work)
 	}
 	batches := d.batches
-	_, cursors = passing.blockIndexTick(ctx, cursors, liveAheadDocuments{}, &repair, &logged)
+	_, cursors = passing.blockIndexTick(ctx, cursors, liveAheadDocuments{}, &logged)
 	if documents, _ := readsUnderTheLock(statements); documents != 1 || d.batches != batches+1 {
 		t.Fatalf("after %d overtaken reads the next tick read the document %d times under the lock and wrote %d batches, want one of each",
 			overtakenReadsBeforeLock, documents, d.batches-batches)
@@ -1121,7 +1119,7 @@ func TestAPassThatIsAlwaysOvertakenReadsUnderTheLock(t *testing.T) {
 		t.Fatalf("after a batch written under the lock the count is %d, want it to start again", count)
 	}
 	passing.blockPassRun = time.Minute
-	passing.blockIndexTick(ctx, cursors, liveAheadDocuments{}, &repair, &logged)
+	passing.blockIndexTick(ctx, cursors, liveAheadDocuments{}, &logged)
 	d.requireIndexed(t, "once the writer stopped")
 }
 

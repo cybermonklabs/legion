@@ -102,13 +102,13 @@ func seedRelatedVectors(t *testing.T, database *store.Store, embedder embed.Embe
 		literals[i] = embed.Literal(vector)
 	}
 	tag, err := database.Pool.Exec(t.Context(), `
-		update embeddings e
-		   set embedding = v.embedding::vector, model = $3, embedded_hash = e.content_hash, embedded_at = now()
+		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+		select 'issue', i.key, i.title, md5(i.key), md5(i.key), $3, v.embedding::vector, now()
 		  from unnest($1::text[], $2::text[]) as v(key, embedding)
-		 where e.kind = 'issue' and e.id = v.key
+		  join issues i on i.key = v.key
 	`, keys, literals, embedder.Identity())
 	if err != nil || tag.RowsAffected() != int64(len(keys)) {
-		t.Fatalf("seed %d issue vectors: updated %d, error %v", len(keys), tag.RowsAffected(), err)
+		t.Fatalf("seed %d issue vectors: wrote %d, error %v", len(keys), tag.RowsAffected(), err)
 	}
 }
 

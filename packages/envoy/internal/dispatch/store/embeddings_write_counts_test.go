@@ -32,17 +32,15 @@ func writeCountsVector(x string) string {
 // of embedqueue's settledNothingToEmbed with the identity written out: it sets embedded_at and
 // every hash and retry column, and leaves the vector null.
 const writeCountsSettle = `update embeddings e set embedding = null, embedded_hash = e.content_hash,
-	model = 'wc-model'::text, embedded_at = now(), attempt_count = 0, confirmed_failures = 0, dead = false,
-	dead_model = null, next_attempt_at = now()
+	model = 'wc-model'::text, embedded_at = now(), pending_since = now()
 	where e.kind = 'comment' and e.id = 'wc-settle'`
 
-// writeCountsUpsert is one statement that inserts wc-upsert-new and updates wc-upsert-old, the
-// conflict update embeddings_enqueue makes on a text change: the update keeps the vector.
+// writeCountsUpsert is one statement that inserts wc-upsert-new and updates wc-upsert-old, whose
+// text changed: the update keeps the vector.
 const writeCountsUpsert = `insert into embeddings (kind, id, text_snapshot, content_hash)
 	values ('comment', 'wc-upsert-new', 'a new text', 'upsert-new'), ('comment', 'wc-upsert-old', 'a changed text', 'upsert-changed')
 	on conflict (kind, id) do update
-	set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash, attempt_count = 0,
-	    confirmed_failures = 0, next_attempt_at = now(), dead = false
+	set text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash, pending_since = now()
 	where embeddings.content_hash is distinct from excluded.content_hash`
 
 // seedWriteCountRows inserts, in one committed statement of its own, the rows the writes below
@@ -269,7 +267,7 @@ func TestEachCommittedWriteToEmbeddingsCountsOnceInItsClassAtItsTransactionsStar
 			where kind = 'comment' and id = 'wc-embed'`, map[string]int64{"update_embed": 1}},
 		{"an update that sets a vector to null", `update embeddings set embedding = null where kind = 'comment' and id = 'wc-null'`,
 			map[string]int64{"update_vector": 1}},
-		{"an update that keeps the vector, as the queue's claim", `update embeddings set next_attempt_at = now() + interval '10 minutes'
+		{"an update that keeps the vector, as the queue's claim", `update embeddings set pending_since = now() + interval '10 minutes'
 			where kind = 'comment' and id = 'wc-keep'`, map[string]int64{"update_keep": 1}},
 		{"the queue's settle, which sets embedded_at with no vector", writeCountsSettle, map[string]int64{"update_keep": 1}},
 		{"a delete", `delete from embeddings where kind = 'comment' and id = 'wc-delete'`, map[string]int64{"delete": 1}},
@@ -298,7 +296,7 @@ func TestAWriteThatChangesNoRowOfEmbeddingsCountsNothing(t *testing.T) {
 			where embeddings.content_hash is distinct from excluded.content_hash`},
 		{"an insert that conflicts and does nothing", `insert into embeddings (kind, id, text_snapshot, content_hash)
 			values ('comment', 'wc-keep', 'a vector kept', 'h2') on conflict (kind, id) do nothing`},
-		{"an update of no row", `update embeddings set next_attempt_at = now() where kind = 'comment' and id = 'wc-none'`},
+		{"an update of no row", `update embeddings set pending_since = now() where kind = 'comment' and id = 'wc-none'`},
 		{"a delete of no row", `delete from embeddings where kind = 'comment' and id = 'wc-none'`},
 	} {
 		if _, added := countedStatement(t, database, write.statement); len(added) != 0 {
@@ -323,7 +321,7 @@ func updateRowsOfSeveralKinds(t *testing.T, database *Store) (time.Time, []write
 		                  when 'message' then `+writeCountsVector("0.01")+`
 		                  else embedding
 		                end,
-		    next_attempt_at = now()
+		    pending_since = now()
 		where id = 'wc-mixed'`)
 }
 
@@ -353,7 +351,7 @@ func TestAWriteToEmbeddingsThatRollsBackCountsNothing(t *testing.T) {
 		`update embeddings set embedding = ` + writeCountsVector("0.03") + ` where kind = 'comment' and id = 'wc-vector'`,
 		`update embeddings set embedding = ` + writeCountsVector("0.03") + ` where kind = 'comment' and id = 'wc-embed'`,
 		`update embeddings set embedding = null where kind = 'comment' and id = 'wc-null'`,
-		`update embeddings set next_attempt_at = now() + interval '10 minutes' where kind = 'comment' and id = 'wc-keep'`,
+		`update embeddings set pending_since = now() + interval '10 minutes' where kind = 'comment' and id = 'wc-keep'`,
 		writeCountsSettle,
 		`delete from embeddings where kind = 'comment' and id = 'wc-delete'`,
 		writeCountsUpsert,
@@ -482,7 +480,7 @@ type writeCountsVectorShape struct {
 }
 
 var writeCountsVectorShapes = []writeCountsVectorShape{
-	{"wc-shape-other-column", "an update of another column keeps the vector", writeCountsVector("0.01"), "next_attempt_at = now() + interval '1 minute'", "update_keep"},
+	{"wc-shape-other-column", "an update of another column keeps the vector", writeCountsVector("0.01"), "pending_since = now() + interval '1 minute'", "update_keep"},
 	{"wc-shape-itself", "set embedding = embedding keeps the vector", writeCountsVector("0.01"), "embedding = embedding", "update_keep"},
 	{"wc-shape-equal", "the same vector written again, as a new TOAST value, keeps it", writeCountsVector("0.01"), "embedding = " + writeCountsVector("0.01"), "update_keep"},
 	{"wc-shape-another", "another vector changes it", writeCountsVector("0.01"), "embedding = " + writeCountsVector("0.02"), "update_vector"},
@@ -666,7 +664,7 @@ func TestTheVectorShapesCatchATestThatTakesANullToastValueAsKept(t *testing.T) {
 	}
 }
 
-// toastBlocksOfAKeptVectorUpdate updates next_attempt_at, and no other column, of every row of
+// toastBlocksOfAKeptVectorUpdate updates pending_since, and no other column, of every row of
 // embeddings in one statement, on one connection, and answers the blocks of embeddings' TOAST
 // table that the statement read or found in shared buffers (pg_statio_user_tables), and the
 // counts of the rows the statement added (statementCounts). The statistics are flushed before
@@ -698,7 +696,7 @@ func toastBlocksOfAKeptVectorUpdate(t *testing.T, database *Store) (int64, map[s
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	started := transactionStart(t, tx)
-	if _, err := tx.Exec(ctx, `update embeddings set next_attempt_at = now() + interval '1 minute'`); err != nil {
+	if _, err := tx.Exec(ctx, `update embeddings set pending_since = now() + interval '1 minute'`); err != nil {
 		t.Fatalf("update every row: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -719,13 +717,13 @@ func toastBlocksOfAKeptVectorUpdate(t *testing.T, database *Store) (int64, map[s
 // counts' update trigger and once with it disabled, and counts the blocks of that TOAST table each
 // update touched: read from disk or found in shared buffers, the two summed. The two updates touch
 // the same number, so the trigger touches none, and the first counts 50 updates that keep the
-// vector. The update itself touches each row's vector once, without the trigger too: the update is
-// not HOT (next_attempt_at is a key of embeddings_pending), so it adds an entry for the new row
+// vector. The update itself touches each row's vector once, without the trigger too: the test's own
+// index on pending_since keeps the update from being HOT, so it adds an entry for the new row
 // version to every index of embeddings, embeddings_cosine's HNSW graph among them, and that insert
-// detoasts the vector. Autovacuum is off on embeddings and its TOAST table in the test's database,
-// so no vacuum or analyze touches that table between two readings. The count does not tell a read
-// from a hit: on a large, cold table, a detoast that follows the index insert's finds its pages in
-// shared buffers.
+// detoasts the vector. Without that index, a page that was pruned takes the new version as a HOT
+// update, and the count varies. Autovacuum is off on embeddings and its TOAST table in the test's
+// database, so no vacuum or analyze touches that table between two readings. The count does not
+// tell a read from a hit.
 //
 // Its control is the comparison without the test of a kept TOAST value, which detoasts both
 // vectors of each row to compare them: put in the function's place on the same database, the same
@@ -736,6 +734,7 @@ func TestTheWriteCountsTouchNoToastBlockOfAnUpdateThatKeepsTheVector(t *testing.
 	database := openWriteCountsStore(t)
 	countedTx(t, database,
 		`alter table embeddings set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`,
+		`create index wc_toast_pending on embeddings (pending_since)`,
 		`insert into embeddings (kind, id, text_snapshot, content_hash, embedding)
 		 select 'comment', 'wc-toast-' || g, 'a vector', 'h' || g, `+writeCountsVector("0.01")+`
 		 from generate_series(1, 50) g`)

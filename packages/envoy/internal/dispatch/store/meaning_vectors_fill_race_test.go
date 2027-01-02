@@ -199,8 +199,9 @@ func TestMeaningVectorFillLeavesEmbeddingsFrozen(t *testing.T) {
 			`insert into issues (key, project_key, number, title, created_by, rank)
 			 select 'LABL-' || g, 'LABL', g, 'Frozen issue ' || g, '{"kind":"user","id":"alice"}', lpad(g::text, 8, '0')
 			   from generate_series(2, 801) g`,
-			`update embeddings set embedding = ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector,
-			 model = 'test', embedded_hash = content_hash, embedded_at = now() where kind = 'issue'`,
+			`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+			 select 'issue', key, title, 'hash', 'hash', ('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now()
+			   from issues where key <> 'LABL-1'`,
 			`truncate meaning_vectors`,
 			`update meaning_vectors_fill set kind = '', id = '', done = false, paused = false, requires_backup = false`,
 		} {

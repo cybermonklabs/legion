@@ -82,11 +82,6 @@ func TestARowOfAMissingSourceIsClosedUntilItIsStampedBesideTheSource(t *testing.
 			sources: []source{documentSource},
 		},
 		{
-			table: "embedding_issue_sources", project: "SEEDA",
-			insert:  `insert into embedding_issue_sources (key, source) values ($1, 'required parent source')`,
-			sources: []source{{"key", "KEYCASE-1", "KEYCASE-2", "SEEDB-900", "issues"}},
-		},
-		{
 			table: "event_write_ids", project: "SEEDA",
 			insert: `insert into event_write_ids (write_id, event_id, issue_key)
 				values ('b4000000-0000-4000-8000-000000000001', ` + fmt.Sprint(event) + `, $1)`,

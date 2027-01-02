@@ -5,6 +5,8 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -105,6 +107,14 @@ func TestTwoBuildsKeepTheClaimsOfAPullRequest(t *testing.T) {
 		if ended := rollDeadlocks(t, r.database); ended != deadlocks {
 			t.Errorf("PostgreSQL ended %d statements on a deadlock, want none", ended-deadlocks)
 		}
+	})
+}
+
+var missingObjectLine = regexp.MustCompile(`(?m)^.*SQLSTATE (?:42703|42704|42883|42P01).*$`)
+
+func missingObjectLines(output string) []string {
+	return slices.DeleteFunc(missingObjectLine.FindAllString(output, -1), func(line string) bool {
+		return strings.Contains(line, indexBuildFailedLine)
 	})
 }
 
