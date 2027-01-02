@@ -50,14 +50,12 @@ func Serve(conn *nats.Conn, sender Sender, trusted TrustedScopes, sends *Sends, 
 }
 
 func (e *Endpoint) beside(conn *nats.Conn) (*Endpoint, error) {
-	other := &Endpoint{
-		conn: conn, sender: e.sender, trusted: e.trusted, sends: e.sends, logger: e.logger,
-		slots: e.slots, places: e.places,
-	}
+	other := *e
+	other.conn = conn
 	if err := other.subscribe(); err != nil {
 		return nil, err
 	}
-	return other, nil
+	return &other, nil
 }
 
 func (e *Endpoint) subscribe() error {

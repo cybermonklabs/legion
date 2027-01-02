@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -45,7 +46,7 @@ func TestTheServiceStartsWithoutTheNativeServersUnlessTheyAreUnfit(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var dials atomic.Int64
-			dial := func() (*nats.Conn, error) {
+			dial := func(context.Context) (*nats.Conn, error) {
 				dials.Add(1)
 				return nats.Connect(row.url, nats.NoReconnect())
 			}
@@ -58,11 +59,11 @@ func TestTheServiceStartsWithoutTheNativeServersUnlessTheyAreUnfit(t *testing.T)
 			}
 			shifts.Native = &NativeServers{
 				Calls: dial, Stores: dial,
-				Open: func(ctx context.Context, _, ofNative rolestore.Connections, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
-					if ofNative.Stores != nil && row.open != nil {
+				Open: func(_ context.Context, opened roleservice.Stores, _, _ *nats.Conn, _ *rolestore.Seen, _ *roleservice.Signals, _ *slog.Logger) (roleservice.Stores, func(), error) {
+					if row.open != nil {
 						return roleservice.Stores{}, nil, fmt.Errorf("open a store: %w", row.open)
 					}
-					return shifts.Open(ctx, nil, nil, seen, signals, logger)
+					return opened, func() {}, nil
 				},
 			}
 			logs := &logtest.Buffer{}
@@ -86,6 +87,88 @@ func TestTheServiceStartsWithoutTheNativeServersUnlessTheyAreUnfit(t *testing.T)
 	}
 }
 
+func TestTheServiceIsNotReadyWhileTheBuildOfTheNativeServersIsRefused(t *testing.T) {
+	t.Parallel()
+	_, ofLog := testnats.Start(t)
+	_, ofNative := testnats.Start(t)
+	var refused atomic.Bool
+	var last atomic.Pointer[nats.Conn]
+	dial := func(context.Context) (*nats.Conn, error) {
+		conn, err := nats.Connect(ofNative, nats.NoReconnect())
+		last.Store(conn)
+		return conn, err
+	}
+	shifts := inMemory(ofLog, roleservice.SideService)
+	shifts.Hub = func(_ context.Context, conn *nats.Conn) error {
+		if refused.Load() && conn.ConnectedUrl() == ofNative {
+			return natsversion.ErrHubNotFixed
+		}
+		return nil
+	}
+	shifts.Native = &NativeServers{
+		Calls: dial, Stores: dial,
+		Open: func(_ context.Context, opened roleservice.Stores, _, _ *nats.Conn, _ *rolestore.Seen, _ *roleservice.Signals, _ *slog.Logger) (roleservice.Stores, func(), error) {
+			return opened, func() {}, nil
+		},
+	}
+	base, _, _ := runShifts(t, shifts)
+	serves := func(set, value string) bool {
+		return strings.Contains(scrape(t, base), ServersMetric+`{set="`+set+`"} `+value+"\n")
+	}
+	awaitReady(t, base, http.StatusOK)
+	require.True(t, serves("native", "1"))
+
+	refused.Store(true)
+	last.Load().Close()
+	awaitReady(t, base, http.StatusServiceUnavailable)
+	_, body := health(t, base, "/readyz")
+	require.Contains(t, body.Error, natsversion.ErrHubNotFixed.Error())
+	require.True(t, serves("log", "1"))
+	require.True(t, serves("native", "0"))
+
+	refused.Store(false)
+	awaitReady(t, base, http.StatusOK)
+	testwait.Eventually(t, "the native servers to serve again", func() bool { return serves("native", "1") })
+}
+
+func TestAShiftStartsWithoutTheNativeServersBeforeTheLastLoginEnds(t *testing.T) {
+	t.Parallel()
+	const life = 8 * time.Second
+	_, ofLog := testnats.Start(t)
+	_, ofNative := testnats.Start(t)
+	untilItsEnd := func(context.Context) (*nats.Conn, error) {
+		conn, err := nats.Connect(ofLog, nats.NoReconnect())
+		if err == nil {
+			time.AfterFunc(life, conn.Close)
+		}
+		return conn, err
+	}
+	var dials atomic.Int64
+	refusesTheNext := func(context.Context) (*nats.Conn, error) {
+		if dials.Add(1) > 2 {
+			return nil, nats.ErrAuthorization
+		}
+		return nats.Connect(ofNative, nats.NoReconnect())
+	}
+	shifts := inMemory(ofLog, roleservice.SideService)
+	shifts.Calls, shifts.Stores, shifts.Left = untilItsEnd, untilItsEnd, leaves(life)
+	shifts.Native = &NativeServers{
+		Calls: refusesTheNext, Stores: refusesTheNext,
+		Open: func(_ context.Context, opened roleservice.Stores, _, _ *nats.Conn, _ *rolestore.Seen, _ *roleservice.Signals, _ *slog.Logger) (roleservice.Stores, func(), error) {
+			return opened, func() {}, nil
+		},
+	}
+	base, _, _ := runShifts(t, shifts)
+	awaitReady(t, base, http.StatusOK)
+	by, request := newSession(t, ofLog, sender, named("INFRA")), encoded(t, sendOf(t, "publish.one", named("INFRA"), nil))
+	for began := time.Now(); time.Since(began) < life+time.Second; testwait.Pause(10 * time.Millisecond) {
+		if _, err := by.ask(t, request); err != nil {
+			t.Fatalf("%v after the first login a send hears %v", time.Since(began), err)
+		}
+	}
+	require.Greater(t, dials.Load(), int64(2), "no later shift asked for the native servers")
+}
+
 func TestAStopWhileTheNativeServersComeBackLeavesNoConnection(t *testing.T) {
 	t.Parallel()
 	_, ofLog := testnats.Start(t)
@@ -102,8 +185,8 @@ func TestAStopWhileTheNativeServersComeBackLeavesNoConnection(t *testing.T) {
 			}
 			var mu sync.Mutex
 			var conns []*nats.Conn
-			dials := func(at string) func() (*nats.Conn, error) {
-				return func() (*nats.Conn, error) {
+			dials := func(at string) func(context.Context) (*nats.Conn, error) {
+				return func(context.Context) (*nats.Conn, error) {
 					if !back.Load() {
 						return nil, errors.New("the native servers are away")
 					}
@@ -119,15 +202,11 @@ func TestAStopWhileTheNativeServersComeBackLeavesNoConnection(t *testing.T) {
 			shifts := inMemory(ofLog, roleservice.SideService)
 			shifts.Native = &NativeServers{
 				Calls: dials("the dial of the calls"), Stores: dials("the dial of the stores"),
-				Open: func(ctx context.Context, _, ofNative rolestore.Connections, seen *rolestore.Seen, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
-					if ofNative.Stores == nil {
-						return shifts.Open(ctx, nil, nil, seen, signals, logger)
-					}
+				Open: func(_ context.Context, opened roleservice.Stores, _, _ *nats.Conn, _ *rolestore.Seen, _ *roleservice.Signals, _ *slog.Logger) (roleservice.Stores, func(), error) {
 					reaches("the open")
 					defer reaches("the end of the open")
-					stores, _, err := shifts.Open(ctx, nil, nil, seen, signals, logger)
 					open.Add(1)
-					return stores, func() { open.Add(-1) }, err
+					return opened, func() { open.Add(-1) }, nil
 				},
 			}
 			base, ends, ended := runShifts(t, shifts)
