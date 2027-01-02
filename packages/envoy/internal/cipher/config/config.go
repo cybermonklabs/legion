@@ -77,10 +77,6 @@ type Config struct {
 	// entries name.
 	BoxRequesterRoles map[identity.Account]string
 	PodRequesterRoles map[[2]string]string
-	// BROKER_ORDINARY_GRADE_CONFIG_FILE: path to the private JSON file for ordinary Linux grade
-	// admission and reads. Unset, the routes are unavailable. See Ordinary Linux grades in the
-	// broker operator guide for the file schema and provider permissions.
-	OrdinaryGrades *OrdinaryGrades
 	// BROKER_LISTEN_ADDR: the host:port the broker listens on.
 	ListenAddr string
 	// BROKER_METRICS_LISTEN_ADDR: the address the broker's metrics port binds, default
@@ -2067,7 +2063,7 @@ func parseServiceAccountSecrets(setting, value string) (map[string]string, error
 		if !secrets.ValidServiceAccountEmail(account) {
 			return nil, fmt.Errorf("%s must bind each secret to a user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, which is the only address the minter impersonates, got %q", setting, text)
 		}
-		if secrets.IsServiceAgent(account) {
+		if google.IsServiceAgent(account) {
 			return nil, fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to impersonate one; bind the secret to a user-managed account of your own", setting, text)
 		}
 		if bound, twice := bindings[name]; twice {
@@ -2514,7 +2510,7 @@ func parsePersonPods(cfg *Config, getenv func(string) string) error {
 	switch {
 	case !secrets.ValidServiceAccountEmail(account):
 		return fmt.Errorf("%s must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", accountSetting, account)
-	case secrets.IsServiceAgent(account):
+	case google.IsServiceAgent(account):
 		return fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed account of your own", accountSetting, account)
 	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.PolicyConfiguration.ServiceAccounts)) {
@@ -3474,7 +3470,7 @@ func Load(getenv func(string) string) (Config, error) {
 			if !secrets.ValidServiceAccountEmail(cfg.JudgeModelAccount) {
 				return Config{}, fmt.Errorf("%s must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", judgeModelAccountSetting, cfg.JudgeModelAccount)
 			}
-			if secrets.IsServiceAgent(cfg.JudgeModelAccount) {
+			if google.IsServiceAgent(cfg.JudgeModelAccount) {
 				return Config{}, fmt.Errorf("%s names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed account of your own", judgeModelAccountSetting, cfg.JudgeModelAccount)
 			}
 		}
@@ -3572,7 +3568,7 @@ func Load(getenv func(string) string) (Config, error) {
 		if !secrets.ValidServiceAccountEmail(cfg.DirectoryAccount) {
 			return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT must name one user-managed Google service account, <account id>@<project id>.iam.gserviceaccount.com in lowercase, got %q", cfg.DirectoryAccount)
 		}
-		if secrets.IsServiceAgent(cfg.DirectoryAccount) {
+		if google.IsServiceAgent(cfg.DirectoryAccount) {
 			return Config{}, fmt.Errorf("BROKER_DIRECTORY_ACCOUNT names a Google-managed service agent, got %q: Google's own services run as it and the broker must not be able to mint its token; name a user-managed reader account of your own", cfg.DirectoryAccount)
 		}
 		for _, name := range slices.Sorted(maps.Keys(cfg.PolicyConfiguration.ServiceAccounts)) {
@@ -3737,7 +3733,7 @@ func Load(getenv func(string) string) (Config, error) {
 		{"BROKER_LEASE_SECONDS", &cfg.LeaseSeconds, 900, 1, 3600},
 		{"BROKER_SESSION_CARRY_SECONDS", &cfg.SessionCarrySeconds, 43200, 0, 86400},
 		{"BROKER_PROOF_SKEW_SECONDS", &cfg.ProofSkewSeconds, 60, 1, 300},
-		{"BROKER_ACCESS_TOKEN_SECONDS", &cfg.AccessTokenSeconds, 900, 1, 3600},
+		{"BROKER_ACCESS_TOKEN_SECONDS", &cfg.AccessTokenSeconds, 540, 1, 3600},
 		{"BROKER_LAUNCHER_CREDENTIAL_SECONDS", &cfg.LauncherCredentialSeconds, 2592000, 1, 2592000},
 		{"BROKER_SWEEP_SECONDS", &cfg.SweepSeconds, 5, 1, 60},
 		{"BROKER_DRAIN_SECONDS", &cfg.DrainSeconds, 5, 0, 120},
@@ -3789,9 +3785,6 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if publicURL.Scheme != "https" && publicURL.Scheme != "http" {
 		return Config{}, fmt.Errorf("BROKER_PUBLIC_URL must be an http or https URL, got the scheme %q", publicURL.Scheme)
-	}
-	if cfg.OrdinaryGrades, err = loadOrdinaryGrades(getenv(ordinaryGradeSetting), cfg.ServicesByAccount); err != nil {
-		return Config{}, err
 	}
 	return cfg, nil
 }

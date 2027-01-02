@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
@@ -356,11 +355,7 @@ func familiesOf(kind config.NATSServiceKind) natsgrant.FamilyGrant {
 
 func longestLogin(kind config.NATSServiceKind) time.Duration {
 	switch kind {
-	case config.NATSRoleService:
-		return natsgrant.MailLoginLife
-	case config.NATSRoleStorage:
-		return natsgrant.MailLoginLife
-	case config.NATSCatchupStore, config.NATSCatchupAnswer:
+	case config.NATSRoleService, config.NATSRoleStorage, config.NATSCatchupStore, config.NATSCatchupAnswer:
 		return natsgrant.MailLoginLife
 	case config.NATSFanout, config.NATSFanoutAnswer:
 		return natsgrant.MailLoginLife
@@ -744,7 +739,7 @@ func (d answerDeadline) refusal(now time.Time) *Refusal {
 	return sessionRefusal(ciphertoken.Exhausted(d.answer))
 }
 
-const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
+const longestServiceToken = ciphertoken.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request, layout natslayout.Layout) (Decision, error) {
 	caller, err := deps.ServiceToken(ctx, req.Password)

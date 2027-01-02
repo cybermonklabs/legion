@@ -16,6 +16,9 @@ import (
 
 const tokenTypeURN = "urn:ietf:params:oauth:token-type:"
 
+// ProxyBlockKindDPoP is the kind of a proxy block for a capability that the broker mints and holds.
+const ProxyBlockKindDPoP = "dpop"
+
 // DispatchJudge names the read account's fixed service and session.
 const DispatchJudge = "dispatch-judge"
 

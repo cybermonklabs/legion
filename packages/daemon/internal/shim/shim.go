@@ -251,6 +251,7 @@ func (s *shim) connect() (acked bool, err error) {
 		s.finish(1, err)
 		return false, err
 	}
+	// arch: sends id=agent-daemon-worker in="Agents (their plugins and worker shim)" to="Legion daemon" via="Unix socket, TCP or secure WebSocket" crosses="Worker registration, launch and stop commands, agent input and output, and process status" direction="two-way"
 	conn, err := s.dial(s.loop, s.cfg.Address)
 	if err != nil {
 		return false, err
