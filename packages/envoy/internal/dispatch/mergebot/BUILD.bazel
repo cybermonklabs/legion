@@ -28,6 +28,7 @@ go_library(
         "land_write.go",
         "landing.go",
         "landing_found.go",
+        "landing_merge.go",
         "landing_settle.go",
         "landing_sweep.go",
         "landing_target_reports.go",
