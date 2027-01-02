@@ -70,8 +70,8 @@ func TestALensStandsOnEachNodeTheConversationTreeDraws(t *testing.T) {
 	requirement := c.node(cvNode{kind: graphstore.KindRequirement, parentKind: graphstore.KindComment, parentID: comment, at: cvAt(4), text: cvLensRequirement, rank: "a0"})
 	check := c.node(cvNode{kind: graphstore.KindCheck, parentKind: graphstore.KindRequirement, parentID: requirement, at: cvAt(5), text: "Replay a write twice.", rank: "a0",
 		serves: []string{requirement}})
-	gone := c.node(cvNode{kind: graphstore.KindRequirement, parentKind: graphstore.KindComment, parentID: comment, at: cvAt(6), text: "Writes are retried.", rank: "a1",
-		state: graphstore.StateGone})
+	gone := c.node(cvNode{kind: graphstore.KindRequirement, parentKind: graphstore.KindComment, parentID: comment, at: cvAt(6), text: "Writes are retried.", rank: "a1"})
+	c.goneUnguarded(graphstore.KindRequirement, gone, cvAgentActor, cvAt(7))
 	other := apitest.CreateInteractionIssue(t, rig.Handler, "RSN", "Other work", "Other words.")
 	otherConversation := cvSeed{t: t, handler: rig.Handler, database: rig.Database, project: "RSN", issue: other.Key}
 	otherComment := otherConversation.comment(cvPerson, "Another issue's remark.", cvAt(7), "")
