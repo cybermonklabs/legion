@@ -72,13 +72,14 @@ func TestTheLauncherStartsThePodStoresGcLoopOnceAtItsStart(t *testing.T) {
 	}
 }
 
-// Run itself starts the loop, once, when the launcher starts: the row above reads startCodegraphGcLoop alone.
+// Run itself starts the loop, once, when a launcher of roles starts (a Legion pod's): the row above reads
+// startCodegraphGcLoop alone.
 func TestARunningLauncherHasStartedThePodStoresGcLoop(t *testing.T) {
 	t.Parallel()
 	base, calls := fakeCodegraphBase(t)
-	g := newSessionRig(t, Config{codegraphBase: base})
+	f := newFleetOf(t, Config{StopGrace: time.Second, codegraphBase: base}, "tester")
 	testwait.Eventually(t, "the launcher's line about the gc loop", func() bool {
-		return strings.Contains(g.stderr.String(), startedLoopLine+"\n")
+		return strings.Contains(f.stderr.String(), startedLoopLine+"\n")
 	})
 	got, err := os.ReadFile(calls)
 	if err != nil || string(got) != "gc-loop --ensure\n" {
