@@ -747,7 +747,7 @@ omp_launch() {
     env -i PATH="$PATH" HOME="$work/home" TMPDIR="$work/tmp" PI_CODING_AGENT_DIR="$work/agent" LEGION_E2E_RUN="$work" \
     DISPATCH_URL="$dispatch_url" DISPATCH_TOKEN_FILE="$work/dispatch-token" \
     ENVOY_URL="http://127.0.0.1:$port_a" ENVOY_TOKEN_FILE="$work/envoy-token" \
-    ENVOY_NATS_URL="$nats_url" ENVOY_HEARTBEAT_MS="$heartbeat_ms" \
+    ENVOY_NATS_URL="$nats_url" NATS_AUTH=none ENVOY_HEARTBEAT_MS="$heartbeat_ms" \
     ENVOY_MACHINE_ID="envoy-session-states-$$" \
     "$omp_bin" --extension "$work/pi-envoy" --mode rpc \
     <"$in" >"$out" 2>"$evidence/logs/omp-$label.stderr.log" &
@@ -844,7 +844,7 @@ claude_start() {
     ANTHROPIC_MODEL="$model" ANTHROPIC_API_KEY="$key"
     DISPATCH_URL="$dispatch_url" DISPATCH_TOKEN_FILE="$work/dispatch-token"
     ENVOY_URL="http://127.0.0.1:$port_a" ENVOY_TOKEN_FILE="$work/envoy-token"
-    ENVOY_NATS_URL="$nats_url" ENVOY_HEARTBEAT_MS="$heartbeat_ms"
+    ENVOY_NATS_URL="$nats_url" NATS_AUTH=none ENVOY_HEARTBEAT_MS="$heartbeat_ms"
     ENVOY_MACHINE_ID="envoy-session-states-$$")
   read_exec_env
   (exec_with_env "${claude_settings[@]}" -- \

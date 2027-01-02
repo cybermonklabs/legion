@@ -1364,7 +1364,7 @@ prepare_session() {
   [[ -z "$serve" ]] || dispatch_section='{enabled: true, serverUrl: $server, token: $token}'
   jq -n --arg url "$(listener_url shared)" --arg nats "nats://127.0.0.1:${proxy_port[proxy-$label]}" \
     --arg server "$dispatch_url" --arg token "$agent_token" \
-    "{envoy: {url: \$url, natsUrls: [\$nats]}, dispatch: $dispatch_section}" >"$config"
+    "{envoy: {url: \$url, natsUrls: [\$nats], natsAuth: \"none\"}, dispatch: $dispatch_section}" >"$config"
   chmod 600 "$config"
   launches[$label]=0
 }
@@ -1687,7 +1687,7 @@ start_standin_codex() {
   mkdir -p "$codex_installed" "$base/home/.config/legion" "$base/cwd" "$base/tmp"
   cp -R "$codex_plugin/." "$codex_installed/"
   jq -n --arg url "$(listener_url shared)" --arg nats "$nats_url" --arg server "$dispatch_url" --arg token "$agent_token" \
-    '{envoy: {enabled: true, url: $url, natsUrls: [$nats]}, dispatch: {enabled: true, serverUrl: $server, token: $token}}' \
+    '{envoy: {enabled: true, url: $url, natsUrls: [$nats], natsAuth: "none"}, dispatch: {enabled: true, serverUrl: $server, token: $token}}' \
     >"$base/home/.config/legion/envoy.json"
   chmod 600 "$base/home/.config/legion/envoy.json"
   open_stdin codex

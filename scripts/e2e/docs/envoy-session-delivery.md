@@ -80,6 +80,7 @@ A Claude Code restart names the new bridge's inbox and never again a socket an e
 `--codex`, which only `--conversation-fixtures` takes, adds a Codex CLI session with no model.
 The plugins tree's codex-envoy is packed as the release packs it ([`codex_pack`](./lib/codex-host.md#libcodex-hostsh)) and installed where Codex installs it, under this checkout's stand-in `codex` (`packages/pi-envoy/scripts/role-takeover/codex-client.ts`), whose first prompt opens a session under an ID the script chose.
 Its `envoy.json` names listener `shared`, natsd and the run's own Dispatch with its agent token.
+It also names `natsAuth: "none"`, since the run's NATS takes no credential.
 `conversation.json` names the session's ID, its rollout, its Codex home, the installed plugin and the plugin's state directory, and the stand-in's input, output and logs, so a driver can write rollout lines and run the plugin's `PostToolUse` hook as Codex does.
 The stand-in stops with the other sessions.
 
@@ -165,6 +166,7 @@ Everything is built from the checkout, by the script itself unless a prebuilt in
 - with `--serve --sessions` naming `codex`, a Codex CLI session, the `.codex-pin` release in a tmux server of its own, with codex-envoy packed from the plugins' tree (above).
 
 Each session reads an `envoy.json` naming listener `shared` and, as its only NATS server, a `socat` proxy of its own, which the script can cut, with Dispatch off.
+It names `natsAuth: "none"` too, since the run's NATS takes no credential.
 Dispatch reaches NATS through a proxy of its own too.
 
 Listener `dispatch` names Dispatch's principal (`ENVOY_DISPATCH_PRINCIPAL=system:serviceaccount:e2e:dispatch`) and verifies the issuer's tokens (`ENVOY_OIDC_ISSUER`, `ENVOY_OIDC_AUDIENCE`), and Dispatch presents its token (`ENVOY_ACCOUNT_TOKEN_FILE`), as a deployment gives Dispatch its identity: the listener takes a send's source `dispatch` from that principal alone, and Dispatch makes every send on its identity, so a send it makes on no identity or one the listener refuses is a Dispatch mention that never arrives.

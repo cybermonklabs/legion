@@ -601,6 +601,7 @@ runtime:
       XDG_CACHE_HOME: "$state_dir/home/.cache"
       XDG_DATA_HOME: "$state_dir/home/.local/share"
       XDG_STATE_HOME: "$state_dir/home/.local/state"
+      NATS_AUTH: "none"
 EOF
 claude_claim_dir=$state_dir/claude/legion-$ptoken-css-2-implementer
 (
