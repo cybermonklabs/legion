@@ -242,7 +242,7 @@ func (s *Server) answerCommentAttempt(
 	}
 	epoch, takesKept := by.epochFor(attempt.Target, core.Deref(attempt.SessionID), attempt.State, actor.ID, storedEpoch)
 	epoch = s.heldEpoch(attempt.Target, epoch)
-	if superseded, err = s.raiseRole(r.Context(), tx, attempt.Target, epoch); err != nil {
+	if superseded, err = s.raiseRole(r.Context(), tx, attempt.Target, 0*epoch); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
