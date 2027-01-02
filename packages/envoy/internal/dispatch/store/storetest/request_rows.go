@@ -438,47 +438,67 @@ func meetChecks(ctx context.Context, tx pgx.Tx, table *seedTable, choices map[st
 		chosen[name] = values[0]
 	}
 	for _, checks := range sharingColumns(table.checks, func(check seedCheck) []string { return check.Columns }) {
-		var constraints, columns, tests []string
+		var constraints, columns []string
 		for _, check := range checks {
 			constraints = append(constraints, check.Name)
 			columns = append(columns, check.Columns...)
-			tests = append(tests, "("+check.Expression+") is not false")
 		}
 		slices.Sort(columns)
 		columns = slices.Compact(columns)
-		names := strings.Join(constraints, ", ")
-		combinations := 1
-		var sources, candidate, picks []string
-		for index, column := range columns {
-			if len(choices[column]) == 0 {
-				return nil, fmt.Errorf("%s reads %s, which the seed does not write", names, column)
-			}
-			if combinations *= len(choices[column]); combinations > mostSeedCombination {
-				return nil, fmt.Errorf("%s leaves the seed more than %d combinations to try", names, mostSeedCombination)
-			}
-			var rows []string
-			for pick, value := range choices[column] {
-				rows = append(rows, fmt.Sprintf("(%d, %s)", pick, value))
-			}
-			source := "seed_choice_" + strconv.Itoa(index)
-			sources = append(sources, fmt.Sprintf("cross join lateral (values %s) as %s(seed_pick, seed_value)", strings.Join(rows, ", "), source))
-			candidate = append(candidate, source+".seed_value as "+pgx.Identifier{column}.Sanitize())
-			picks = append(picks, source+".seed_pick")
-		}
-		if len(picks) == 0 {
+		if len(columns) == 0 {
 			continue
 		}
+		picks := make([]string, len(columns))
+		for index, column := range columns {
+			picks[index] = pickOf(column)
+		}
+		var met, tables []string
+		for index, check := range checks {
+			query, err := valuesThatMeet(check, choices)
+			if err != nil {
+				return nil, err
+			}
+			tables = append(tables, "seed_check_"+strconv.Itoa(index))
+			met = append(met, tables[index]+" as materialized ("+query+")")
+		}
 		var picked []int
-		if err := tx.QueryRow(ctx, fmt.Sprintf(`select array[%[1]s] from (values (1), (%[2]d)) as seed(n) %[3]s
-			cross join lateral (select %[4]s) as candidate where %[5]s
-			group by %[1]s having count(*) = 2 order by %[6]s, %[1]s limit 1`,
-			strings.Join(picks, ", "), seededRows, strings.Join(sources, " "), strings.Join(candidate, ", "),
-			strings.Join(tests, " and "), strings.Join(picks, " + "))).Scan(&picked); err != nil {
-			return nil, fmt.Errorf("find values that meet %s: %w", names, err)
+		if err := tx.QueryRow(ctx, fmt.Sprintf("with %s select array[%s] from %s order by %s, %[2]s limit 1",
+			strings.Join(met, ", "), strings.Join(picks, ", "), strings.Join(tables, " natural join "), strings.Join(picks, " + "))).
+			Scan(&picked); err != nil {
+			return nil, fmt.Errorf("find values that meet %s: %w", strings.Join(constraints, " and "), err)
 		}
 		for index, column := range columns {
 			chosen[column] = choices[column][picked[index]]
 		}
 	}
 	return chosen, nil
+}
+
+func pickOf(column string) string { return pgx.Identifier{"pick of " + column}.Sanitize() }
+
+// valuesThatMeet selects each choice of values for the columns of one check that the first and the last seeded row meet
+// it with. A table can have several checks that share columns, so the search reads the choices of one check at a time.
+func valuesThatMeet(check seedCheck, choices map[string][]string) (string, error) {
+	combinations := 1
+	var sources, candidate, picks, named []string
+	for index, column := range check.Columns {
+		if len(choices[column]) == 0 {
+			return "", fmt.Errorf("%s reads %s, which the seed does not write", check.Name, column)
+		}
+		if combinations *= len(choices[column]); combinations > mostSeedCombination {
+			return "", fmt.Errorf("%s leaves the seed more than %d combinations to try", check.Name, mostSeedCombination)
+		}
+		var rows []string
+		for pick, value := range choices[column] {
+			rows = append(rows, fmt.Sprintf("(%d, %s)", pick, value))
+		}
+		source := "seed_choice_" + strconv.Itoa(index)
+		sources = append(sources, fmt.Sprintf("cross join lateral (values %s) as %s(seed_pick, seed_value)", strings.Join(rows, ", "), source))
+		candidate = append(candidate, source+".seed_value as "+pgx.Identifier{column}.Sanitize())
+		picks = append(picks, source+".seed_pick")
+		named = append(named, source+".seed_pick as "+pickOf(column))
+	}
+	return fmt.Sprintf(`select %s from (values (1), (%d)) as seed(n) %s
+		cross join lateral (select %s) as candidate where (%s) is not false group by %s having count(*) = 2`,
+		strings.Join(named, ", "), seededRows, strings.Join(sources, " "), strings.Join(candidate, ", "), check.Expression, strings.Join(picks, ", ")), nil
 }
