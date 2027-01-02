@@ -63,6 +63,7 @@ func TestLineLeave(t *testing.T) {
 		{name: "stoppedbeside", stands: "stoppedbeside"},
 		{name: "returnwaits", stands: "returnwaits"},
 		{name: "passedwaits", stands: "passedwaits"},
+		{name: "inputreturned", stands: "inputreturned"},
 		{name: "signedwaits", stands: "signedwaits", plan: []string{"implementer", "tester", "reviewer", "acceptance:owner"}},
 		{name: "mergerwaits", stands: "mergerwaits", plan: owner},
 		{name: "twotasks", stands: "twotasks"},
@@ -100,7 +101,7 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
 	var two *tasksRig
 	var r *ownerStepsRig
-	if stands == "twotasks" || stands == "stoppedbeside" || stands == "returnwaits" || stands == "passedwaits" {
+	if stands == "twotasks" || stands == "stoppedbeside" || slices.Contains([]string{"returnwaits", "passedwaits", "inputreturned"}, stands) {
 		two = newTasksPodRig(t, &proof, false)
 		two.ownerStepsRig = seededOwnerStepsRig(t, proof, board, 1, project, nil)
 		two.boot()
@@ -124,6 +125,10 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		if stands == "returnwaits" {
 			plan = tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
 				steps: map[string]string{"a": "implementer:k reviewer:ar", "b": "implementer:k reviewer:br", "c": "tester"}}
+		}
+		if stands == "inputreturned" {
+			plan = tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"a": nil, "b": nil, "c": {"a", "b"}},
+				steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester reviewer"}}
 		}
 		two.giveTasksPlan(plan)
 	} else if steps == nil {
@@ -225,6 +230,24 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		if !waits {
 			t.Fatalf("the second task passed its last check and does not wait for a check of the first task's later commit: %+v", two.taskRows())
 		}
+	case "inputreturned":
+		starts := two.takeStarts("a", "b")
+		for _, id := range []string{"a", "b"} {
+			step, _ := taskStepOf(starts[id].prompt)
+			two.workStep(starts[id].agent, step)
+		}
+		tester, tested := two.nextStep("the tester of the last task")
+		failed := api.HandoffCompleteRequest{Summary: "A fails; B passes. Repair A only.", Commit: two.repo.Head(t, tested.branch), Verdict: "fail", FailedTasks: []string{"a"}}
+		failed.Report = two.report(tester.session, "test")
+		if status, body := r.complete(tester, failed); status != http.StatusOK {
+			t.Fatalf("the failed report of the last task = %d %s", status, body)
+		}
+		tester.endTurn()
+		two.assertAttestationReturn()
+		last, _ = two.nextStep("the returned first task")
+		last.endTurn()
+		two.assertAttestationReturn()
+		fmt.Printf("OLD %s the tasks stand at %+v\n", name, two.taskRows())
 	case "signedwaits":
 		for i, step := range steps[:len(steps)-1] {
 			r.runStep(step, answerPass, stepPhase(t, steps[i+1]))
