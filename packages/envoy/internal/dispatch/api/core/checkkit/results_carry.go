@@ -25,6 +25,11 @@ func (input CarryCheckResultInput) ResultWrite(raw []byte) (ResultWrite, error) 
 	if unknown := core.UndeclaredMembers(&input, raw); len(unknown) > 0 {
 		return ResultWrite{}, core.Errorf(apicode.ResultInput, "the carry does not take: %s", strings.Join(unknown, ", "))
 	}
+	return input.Write()
+}
+
+// Write is the carry as the write of a result, or the refusal of its commits or its reason.
+func (input CarryCheckResultInput) Write() (ResultWrite, error) {
 	if !commitid.Valid(input.CarriedFrom) || input.CarriedFrom == input.Commit {
 		return ResultWrite{}, core.InputErrorf("carried_from", apicode.ResultInput, "carried_from must differ from commit and must be a full commit: "+commitid.Words)
 	}

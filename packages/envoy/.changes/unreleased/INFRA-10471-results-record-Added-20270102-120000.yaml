@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `POST /api/v2/results` records the result of a check. The body names its `issue` beside the `check`, the `commit`, the `verdict` and the other members of `POST /api/v2/issues/{key}/results`.
+  With `carried_from` and `reason` the same request carries the standing pass of an earlier commit, as `POST /api/v2/issues/{key}/result-carries` does, and a member that a carried pass takes from that earlier pass is refused with 400 `RESULT_INPUT`.
+  With `dry_run=true` the answer is 200 with the `line` alone, and nothing is stored.
+  A recorded result answers 201 with `line`, `result` as `GET /api/v2/results/{id}` gives it, and `role_notice`.
+  A body of another form is 400 `INVALID_INPUT`, and a member that the request does not have is passed over.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-10471

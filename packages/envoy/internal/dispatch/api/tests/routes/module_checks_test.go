@@ -28,12 +28,19 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/issues/{key}/results":                {postCall: noObject},
 	"POST /api/v2/issues/{key}/results/dry-run":        {postCall: noObject},
 	"POST /api/v2/projects/{key}/spec-check-results":   {postCall: noObject},
+	"POST /api/v2/results":                             {postCall: noObject},
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
 	"GET /api/v2/issues/{key}/checks": {
 		{Name: "an at that is no commit", Change: refusalQuery("at", "not-a-commit"), Code: apicode.InvalidQuery},
 		{Name: "an empty check", Change: refusalQuery("check", ""), Code: apicode.InvalidQuery},
+	},
+	"POST /api/v2/results": {
+		{Name: "a verdict that is no verdict", Change: refusalBody("verdict", "maybe"), Code: apicode.ResultInput},
+		{Name: "a pass with a failed case", Change: refusalBody("failed", 1), Code: apicode.ResultContradicts},
+		{Name: "a pass with no negative control", Change: refusalBody("negative_control", " "), Code: apicode.NegativeControlRequired},
+		{Name: "a check that the document does not hold", Change: refusalBody("check", "k9"), Code: apicode.UnknownCheck},
 	},
 	"GET /api/v2/results": {
 		{Name: "an empty check", Change: refusalQuery("check", ""), Code: apicode.InvalidInput},
