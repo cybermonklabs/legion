@@ -30,13 +30,18 @@ Paths are below `packages/daemon/internal/`.
 | `admission` | One for the database | Exclusive | `LockAdmission`, `store/scoped.go` |
 | `pull_request` to `session_evidence_table` | One check | Exclusive | `platform/pg/locks.go`. For `pull_request`, `legion_take_pull_request_keys` in the migrations, which no Go code calls yet |
 | `outbox row` | Row | Exclusive | `ClaimRow`, `record/store_outbox_leases.go`; `DropCatchUps`, `record/store_outbox_catchups.go` |
+| `kept_approvals` | Root | Exclusive | `legion_keep_old_approval` (`store/migrations/20270102021500_kept_approvals.up.sql`) |
 | `selected_claims.owner` | Project token | Exclusive | `LockSelectedClaimTokens`, `record/selected_claims.go` |
 
-Two places need a reason:
+Three places need a reason:
 
 - **The rows of an issue have no place.**
   Handlers write them at any time once the transaction holds its barriers and its tree keys.
   The model lets them, and the checks show that this is safe.
+
+- **`kept_approvals` is after the outbox rows.**
+  A kept approval names the outbox row that claims it, and its foreign key locks that row during the write.
+  The trigger that takes `kept_approvals` runs after the foreign key's.
 
 - **`selected_claims.owner` is last, after the rows.**
   The write that takes it runs at the end of each transaction, before its commit (`selectedClaimPublication.finalize`, `daemon/selected_claim_states.go`).
