@@ -108,7 +108,7 @@ type LegacyTaskRun struct {
 	FailedWork          bool       `json:"-"`
 	AmbiguousCompletion bool       `json:"-"`
 	PublishedCompletion bool       `json:"-"`
-	CompletionDisagrees bool       `json:"-"`
+	CompletionRefusal   string     `json:"-"`
 }
 
 func (r LegacyTaskRun) ID(issue string) string {
@@ -761,12 +761,18 @@ func (s LegacyTaskSource) keepPublishedCompletions(kept LegacyTaskSource, issue 
 			continue
 		}
 		run := &kept.Runs[i]
-		if step == nil || !publishedPassMatches(issue, original, *step, bindings) ||
-			!publicationAgreesWithCompletion(*step, pending[id], *run) {
+		reason := "duplicate-Step"
+		if step != nil {
+			reason = publishedPassRefusal(issue, original, *step, bindings)
+			if reason == "" && !publicationAgreesWithCompletion(*step, pending[id], *run) {
+				reason = "conflicting-completion"
+			}
+		}
+		if reason != "" {
 			if run.Record.Result == "passed" {
 				*run = original
 			}
-			run.CompletionDisagrees = true
+			run.CompletionRefusal = reason
 			continue
 		}
 		run.Record.Result, run.Record.EndedAt = "passed", step.EndedAt
@@ -784,36 +790,44 @@ func (s LegacyTaskSource) keepPublishedCompletions(kept LegacyTaskSource, issue 
 	return kept
 }
 
-func publishedPassMatches(issue string, run LegacyTaskRun, step report.StepRecord, bindings []LegacyTaskBinding) bool {
-	if step.Issue != issue || step.Task != run.Task || step.Step != run.Place || step.Kind != run.Kind ||
+func publishedPassRefusal(issue string, run LegacyTaskRun, step report.StepRecord, bindings []LegacyTaskBinding) string {
+	switch {
+	case step.Issue != issue || step.Task != run.Task || step.Step != run.Place || step.Kind != run.Kind ||
 		step.Role != run.Role && (run.Role != "architect" || step.Role != "acceptance") ||
-		step.Agent != run.Claim || step.Generation != run.Generation ||
-		run.Record.Type != "" && step.Type != run.Record.Type || !sameLegacyTime(run.StartedAt, step.StartedAt) ||
-		step.EndedAt == nil || step.EndedAt.Before(*run.StartedAt) || step.Result != "passed" || step.ReturnedTo != nil ||
-		step.Session == "" || run.Record.Session != "" && run.Record.Session != step.Session ||
-		run.Record.Report != "" && run.Record.Report != legacyText(step.Report) ||
-		run.Record.EndedAt != nil && !sameLegacyTime(run.Record.EndedAt, step.EndedAt) ||
-		run.StartCommit != "" && step.StartCommit != nil && *step.StartCommit != run.StartCommit {
-		return false
+		step.Agent != run.Claim || step.Generation != run.Generation || run.Record.Type != "" && step.Type != run.Record.Type:
+		return "step-identity"
+	case !sameLegacyTime(run.StartedAt, step.StartedAt):
+		return "start-time"
+	case step.EndedAt == nil || step.EndedAt.Before(*run.StartedAt) ||
+		run.Record.EndedAt != nil && !sameLegacyTime(run.Record.EndedAt, step.EndedAt):
+		return "end-time"
+	case step.Result != "passed" || step.ReturnedTo != nil:
+		return "result"
+	case step.Session == "" || run.Record.Session != "" && run.Record.Session != step.Session:
+		return "reporting-session"
+	case run.Record.Report != "" && run.Record.Report != legacyText(step.Report):
+		return "handoff"
+	case run.StartCommit != "" && step.StartCommit != nil && *step.StartCommit != run.StartCommit:
+		return "start-commit"
 	}
 	if step.PlanDocument != nil &&
 		(run.PlanVersion != nil && step.PlanDocument.Version != *run.PlanVersion ||
 			run.PlanArtifact != "" && step.PlanDocument.ArtifactID != run.PlanArtifact) {
-		return false
+		return "plan-version"
 	}
 	if step.Report != nil {
 		if id, err := uuid.Parse(*step.Report); err != nil || id == uuid.Nil {
-			return false
+			return "handoff"
 		}
 	}
 	head := legacyText(step.EndCommit)
 	if run.EndCommit != head || run.Record.EndCommit != "" && run.Record.EndCommit != head ||
 		head != "" && (!commitid.Valid(head) || commitid.Zero(head)) ||
 		head == "" && (run.Kind != "step" || run.Role != "planner" && run.Role != "architect" && run.Role != "acceptance") {
-		return false
+		return "end-commit"
 	}
 	if (step.Repo == nil) != (step.PullRequest == nil) {
-		return false
+		return "pull-identity"
 	}
 	if step.Repo != nil {
 		if *step.Repo == "" || *step.PullRequest <= 0 ||
@@ -821,7 +835,7 @@ func publishedPassMatches(issue string, run LegacyTaskRun, step report.StepRecor
 			run.PRNumber != 0 && run.PRNumber != *step.PullRequest ||
 			run.GivenPullKnown && run.GivenPullNumber > 0 &&
 				(!strings.EqualFold(run.GivenPullRepo, *step.Repo) || run.GivenPullNumber != *step.PullRequest) {
-			return false
+			return "pull-identity"
 		}
 	}
 	var latest, exact uint64
@@ -834,7 +848,10 @@ func publishedPassMatches(issue string, run LegacyTaskRun, step report.StepRecor
 			exact = max(exact, binding.Number)
 		}
 	}
-	return latest == exact
+	if latest != exact {
+		return "reporting-launch"
+	}
+	return ""
 }
 
 func publicationAgreesWithCompletion(step report.StepRecord, pending legacyEndedStep, kept LegacyTaskRun) bool {
