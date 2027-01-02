@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,7 +17,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -31,6 +34,8 @@ const (
 	widgetsPull     = "notifications.github.acme.widgets.pr.7.>"
 	everyWidget     = "notifications.github.acme.widgets.>"
 	widgetsReviews  = "notifications.github.acme.widgets.pr.7.review"
+
+	listsStillOnTheirWayAtTheFirstComparison = 2 * listsInOnePull
 )
 
 type sessionLists struct {
@@ -39,7 +44,7 @@ type sessionLists struct {
 	js     jetstream.JetStream
 	clock  *clocktest.Fake
 	known  *ListFollowers
-	said   bytes.Buffer
+	said   logtest.Buffer
 }
 
 func newSessionLists(t *testing.T) *sessionLists {
@@ -141,6 +146,14 @@ func (l *sessionLists) follows(t *testing.T, when string, want bool, subjects ..
 	t.Helper()
 	if got := l.known.Follows(t.Context(), subjects...); got != want {
 		t.Fatalf("%s: a session follows %v: %t, want %t", when, subjects, got, want)
+	}
+}
+
+func (l *sessionLists) warned(t *testing.T, when string, pause time.Duration, want int) {
+	t.Helper()
+	l.clock.AwaitArmedAt(t, "the pause after "+when, l.clock.Now().Add(pause))
+	if got := strings.Count(l.said.String(), "level=WARN"); got != want {
+		t.Fatalf("%s: the index gave %d warnings, want %d:\n%s", when, got, want, &l.said)
 	}
 }
 
@@ -396,7 +409,7 @@ func TestAListThatTheReaderPassesOverCountsAsFollowingEachTopic(t *testing.T) {
 func TestAListThatTheLeaderCannotReadCountsAsFollowingEachTopic(t *testing.T) {
 	t.Parallel()
 	lists := newSessionLists(t)
-	for session := range 2 * listsInOnePull {
+	for session := range listsStillOnTheirWayAtTheFirstComparison {
 		lists.store(t, fmt.Sprintf("ses_%d", session), listentry.List{})
 	}
 	lists.store(t, "ses_read", listentry.List{Topics: []string{widgetsPull}})
@@ -422,9 +435,13 @@ func TestAListThatTheLeaderCannotReadCountsAsFollowingEachTopic(t *testing.T) {
 		begun, reached := lists.reading()
 		return reached, begun != nil && begun != before && reached == place-1
 	})
+	lists.clock.AwaitArmedAt(t, "the pause after the comparison beside the damaged list", lists.clock.Now().Add(time.Minute))
 	lists.store(t, "ses_later", listentry.List{})
-	lists.holds(t, "a readable list after the damaged one", following("ses_read", widgetsPull))
 	lists.follows(t, "a readable list after the damaged one", true, widgetsJob)
+	lists.clock.AwaitArmedAt(t, "the pause before the reading without the damaged list", lists.clock.Now().Add(time.Second))
+	lists.clock.Advance(time.Second)
+	lists.holds(t, "a reading without the damaged list", following("ses_read", widgetsPull))
+	lists.follows(t, "a reading without the damaged list", true, widgetsJob)
 	lists.clock.AwaitArmedAt(t, "the pause after the first comparison", lists.clock.Now().Add(time.Minute))
 	for range 2 {
 		lists.clock.Advance(time.Minute)
@@ -436,6 +453,67 @@ func TestAListThatTheLeaderCannotReadCountsAsFollowingEachTopic(t *testing.T) {
 	lists.store(t, "ses_damaged", listentry.List{})
 	lists.holds(t, "a readable list of the same session", following("ses_read", widgetsPull))
 	lists.follows(t, "a readable list of the same session", false, widgetsJob)
+}
+
+func TestAComparisonThatFailsIsNamedOnceUntilOneSucceeds(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	var fails atomic.Bool
+	fails.Store(true)
+	lists := newSessionListsOn(t, url, testnats.ChangeAnswersOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream, func(request []byte, answer map[string]any) error {
+		if fails.Load() && bytes.Contains(request, []byte("subjects_filter")) {
+			clear(answer)
+			answer["error"] = map[string]any{"code": 500, "err_code": 10051, "description": "the subjects cannot be listed"}
+		}
+		return nil
+	}))
+	lists.open(t)
+	testwait.Until(t, "the reason why the first comparison failed", func() (string, bool) {
+		said := lists.said.String()
+		return said, strings.Contains(said, "level=WARN") && strings.Contains(said, "the subjects cannot be listed")
+	})
+	lists.follows(t, "no comparison succeeded", true, widgetsJob)
+	lists.warned(t, "the first comparison", time.Second, 1)
+	fails.Store(false)
+	lists.clock.Advance(time.Second)
+	lists.warned(t, "a comparison that succeeds", time.Minute, 1)
+	lists.follows(t, "a comparison succeeded", false, widgetsJob)
+	fails.Store(true)
+	for range 2 {
+		lists.clock.Advance(time.Minute)
+		lists.warned(t, "a comparison that fails again", time.Minute, 2)
+	}
+}
+
+func TestANewestListThatTheLeaderDoesNotReturnIsNamedOnceAndLeadsToANewReading(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	leader := bustest.StartUnreadableReads(t, url)
+	lists := newSessionListsOn(t, url, leader.URL())
+	lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsPull}})
+	lists.open(t)
+	lists.holds(t, "an earlier list", following("ses_a", widgetsPull))
+	lists.warned(t, "the first comparison", time.Minute, 0)
+	reader := lists.pauseReader(t)
+	lists.store(t, "ses_a", listentry.List{Topics: []string{widgetsCI}})
+	leader.Fail(bustest.LastRead, everySessionList, -1)
+	for range 2 {
+		lists.clock.Advance(time.Minute)
+		lists.warned(t, "a comparison beside a newest list that the leader does not return", time.Minute, 1)
+	}
+	lists.follows(t, "the leader does not return the newest list", true, widgetsJob)
+
+	lists.loseNewest(t)
+	lists.store(t, "ses_later", listentry.List{})
+	leader.Heal()
+	if _, err := lists.js.ResumeConsumer(testwait.Context(t), bus.Stream, reader); err != nil {
+		t.Fatal(err)
+	}
+	lists.follows(t, "another session's list after the one that the reader passed over", true, widgetsJob)
+	lists.clock.AwaitArmedAt(t, "the pause before the new reading", lists.clock.Now().Add(time.Second))
+	lists.clock.Advance(time.Second)
+	lists.holds(t, "a new reading", following("ses_a", widgetsPull))
+	lists.follows(t, "a new reading", false, widgetsJob)
 }
 
 func TestTheIndexAsksAgainForTheLeaderOfTheLog(t *testing.T) {
@@ -495,10 +573,7 @@ func TestAnIndexThatCannotBeginToReadSaysWhyOnce(t *testing.T) {
 	lists := newSessionLists(t)
 	requireSaid := func(when string, want int) {
 		t.Helper()
-		lists.clock.AwaitArmedAt(t, "the pause before the next reading, "+when, lists.clock.Now().Add(time.Second))
-		if got := strings.Count(lists.said.String(), "level=WARN"); got != want {
-			t.Fatalf("%s: the index said %d times why it reads anew, want %d:\n%s", when, got, want, &lists.said)
-		}
+		lists.warned(t, when, time.Second, want)
 		lists.clock.Advance(time.Second)
 	}
 	if err := lists.js.DeleteStream(testwait.Context(t), bus.Stream); err != nil {
