@@ -38,12 +38,6 @@ export {
   XL_CLEARANCE_FOR_32,
 } from "./control-size";
 export {
-  AlertDialog,
-  AlertDialogPopup,
-  type AlertDialogPopupProps,
-  type AlertDialogProps,
-  AlertDialogTrigger,
-  type AlertDialogTriggerProps,
   Dialog,
   DialogClose,
   type DialogCloseProps,
@@ -125,10 +119,6 @@ export {
   type MenuRadioItemProps,
   MenuSeparator,
   type MenuSeparatorProps,
-  MenuSub,
-  type MenuSubProps,
-  MenuSubTrigger,
-  type MenuSubTriggerProps,
   MenuTrigger,
   type MenuTriggerProps,
 } from "./Menu";
