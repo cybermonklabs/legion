@@ -1160,7 +1160,11 @@ func TestRunsEndWhileALivenessPingWaitsForItsPongReturnsWithinTwoSeconds(t *test
 
 func TestASocketOpenForAMinuteOnTheRelaysClockStartsEachRunOfWaitsAgain(t *testing.T) {
 	t.Parallel()
-	l := newListener(t, nil, nil)
+	pings := make(chan string, 64)
+	l := newListener(t, nil, func(p *peer, data string) error {
+		pings <- data
+		return p.pong(data)
+	})
 	r := newRelay(t, l.server)
 	c := fakeClock(r)
 	runRelay(t, r)
@@ -1173,6 +1177,7 @@ func TestASocketOpenForAMinuteOnTheRelaysClockStartsEachRunOfWaitsAgain(t *testi
 	for range int(stableAfter / pingInterval) {
 		onlyArmed(t, c, "the open socket's next ping", pingInterval)
 		c.Advance(pingInterval)
+		receive(t, pings)
 	}
 	onlyArmed(t, c, "the ping after the socket's first minute", pingInterval)
 	second.close(t, websocket.ClosePolicyViolation, "bad_frame")
