@@ -82,3 +82,11 @@ To do after the pod change: read the kept run f43f in the bucket; store.sh at d2
   A: SKIP_TAIL=1 DIRECT=1 LOGTAG=a TAGS='legion-envoy-v102.0.0 legion-envoy-v106.1.0' BASE=<full fd4236351981> one.sh <commit> legion-envoy-v107.1.0 all legion-envoy-v102.0.0
   B: DIRECT=1 LOGTAG=b TAGS='legion-envoy-v107.1.0 <full fd4236351981>' BASE=<same> one.sh <commit> legion-envoy-v107.1.0 all legion-envoy-v102.0.0
   then store.sh <commit>.
+
+## 12:27Z
+- LAUNCHED at 97387af8ef5cb768782afc82eaa3f2c978cfc1fc (branch scratch/INFRA-10507-small-rows-train-2), BASE and group G=eb50b83d0658ab4ff7e150cf9b9b9e0560fe5882. Run ids: dl10507/launch.A, launch.B (or `gcloud storage ls gs://theorem-build-io/out/legion/ | grep 97387af8ef5c`).
+  A (LOGTAG=a, SKIP_TAIL=1): v102.3.0 (floor of this group, by its upgrade guide and the architect's comment 90888498) and v104.0.1 (production, 4387d391b34d).
+  B (LOGTAG=b): v107.1.2 (newest release in the commit) and G, and the package tests with controls. control-moved-windows is back (our moved_window_marks.go runs again). control-windows-base is new.
+  store_test: NOT started by me; the implementer runs the package store at the same commit, read that log.
+- Every control-* exits 1, every other set 0. Launches go under locked.sh (the architect's lock) with LEGION_REMOTE_TEST_SRC_BUNDLE=off.
+- The group's last commit is 22525e23fb32 (six more test files); the architect carries the join there.
