@@ -519,6 +519,32 @@ function parseSync(stdout) {
 // index.js WAL_SIDECAR_SUFFIXES) and a rollback journal. Left beside a new database, SQLite would read them as its own.
 const SIDECARS = ["-wal", "-shm", "-journal"];
 
+// The sidecars that can hold what the database file does not: a write-ahead log and a rollback journal.
+const LOGS = ["-wal", "-journal"];
+
+// Folds the logs of the database at file into it: when it exists and has a write-ahead log or a rollback journal,
+// opens it, reads it (which rolls a hot journal back) and checkpoints its write-ahead log into it (TRUNCATE), then
+// requires both logs to be absent or empty. So no committed row is only in a file that publication sets aside. Throws
+// an Outcome error with reason when the database does not open or a log stays.
+function foldLog(file, reason) {
+  if (!fs.existsSync(file) || !LOGS.some((suffix) => fs.existsSync(`${file}${suffix}`))) return;
+  try {
+    const handle = new DatabaseSync(file);
+    try {
+      handle.prepare("SELECT count(*) FROM sqlite_master").get();
+      handle.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } finally {
+      handle.close();
+    }
+  } catch {
+    throw new Outcome("error", { reason });
+  }
+  for (const suffix of LOGS) {
+    const log = `${file}${suffix}`;
+    if (fs.existsSync(log) && fs.statSync(log).size > 0) throw new Outcome("error", { reason });
+  }
+}
+
 // The receipt's name in the index directory.
 const RECEIPT = "base-receipt.json";
 
@@ -552,28 +578,21 @@ export function receiptFor(indexDir) {
 }
 
 // Puts the staged index into the index directory with receipt and leaves the directory's other files as they are (the
-// .gitignore, the write holder, a daemon's files, a user's files): it folds any write-ahead log of the staged database
-// into it, checks that the receipt can take its path (no directory holds it), writes the receipt with the staged
-// database's identity (databaseId) and, as previous, the receipt of the database in place (receiptFor), renames the
-// receipt into place, sets the old database's sidecars aside, and renames the database into place (one atomic rename
-// over the old one). That last rename is the one commit point: before it, receiptFor reads the old database's receipt
-// (the one in place, or previous in the new one); after it, the new database's. It then writes the receipt again
-// without previous, so the file names no database but the one in place. So wherever a kill stops publication,
-// receiptFor gives the receipt of the database in place or null, never a receipt of another base. When a rename
-// fails, the old receipt (which a hard link in the staging directory keeps until then) and the old database's
-// sidecars go back. The index directory and the write holder in it stay at their paths throughout.
+// .gitignore, the write holder, a daemon's files, a user's files): it folds the logs of the staged database into it
+// (foldLog), checks that the receipt can take its path (no directory holds it), folds the logs of the database in
+// place into it, so setting its sidecars aside loses none of its rows, writes the receipt with the staged database's
+// identity (databaseId) and, as previous, the receipt of the database in place (receiptFor), renames the receipt into
+// place, sets the old database's sidecars aside, and renames the database into place (one atomic rename over the old
+// one). That last rename is the one commit point: before it, receiptFor reads the old database's receipt (the one in
+// place, or previous in the new one); after it, the new database's. It then writes the receipt again without
+// previous, so the file names no database but the one in place. So wherever a kill stops publication, receiptFor
+// gives the receipt of the database in place or null, never a receipt of another base, and the database in place
+// holds all its committed rows. When a rename fails, the old receipt (which a hard link in the staging directory
+// keeps until then) and the old database's sidecars go back. The index directory and the write holder in it stay at
+// their paths throughout.
 async function publishIndex(staging, indexDir, receipt, env) {
   const db = path.join(staging, "codegraph.db");
-  if (fs.existsSync(`${db}-wal`)) {
-    const handle = new DatabaseSync(db);
-    try {
-      handle.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-    } finally {
-      handle.close();
-    }
-    if (fs.existsSync(`${db}-wal`) && fs.statSync(`${db}-wal`).size > 0)
-      throw new Outcome("error", { reason: "the staged database's log did not fold into it" });
-  }
+  foldLog(db, "the staged database's log did not fold into it");
   const target = path.join(indexDir, "codegraph.db");
   const placed = path.join(indexDir, RECEIPT);
   let occupied = false;
@@ -581,6 +600,7 @@ async function publishIndex(staging, indexDir, receipt, env) {
     occupied = fs.lstatSync(placed).isDirectory();
   } catch {}
   if (occupied) throw new Outcome("error", { reason: "a directory holds the receipt's path" });
+  foldLog(target, "the index in place did not fold its log into it");
   const staged = path.join(staging, RECEIPT);
   const record = { ...receipt, database: databaseId(db) };
   const prior = receiptFor(indexDir);
@@ -610,6 +630,7 @@ async function publishIndex(staging, indexDir, receipt, env) {
         if (error.code !== "ENOENT") throw error;
       }
     }
+    await pausePoint("sidecars-aside", env);
     fs.renameSync(db, target);
   } catch (error) {
     for (const suffix of aside) fs.renameSync(`${old}${suffix}`, `${target}${suffix}`);

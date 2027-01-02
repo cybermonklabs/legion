@@ -303,6 +303,30 @@ for (const [earlier, make] of EARLIER)
     assert.deepEqual(stagingDirs(checkout), []);
   });
 
+// What a reader finds in the index directory: the database's inode and the rows of its table unrelated (null for each
+// when there is no database), and the receipt's bytes (null when there is none). The reader is read-only, so it folds
+// no log into the database. Publication folds the log of the database in place into it before it sets the log aside
+// (review 4), so the files' bytes change while what a reader finds does not.
+function seen(indexDir) {
+  const file = path.join(indexDir, "codegraph.db");
+  const receipt = path.join(indexDir, "base-receipt.json");
+  let ino = null;
+  let rows = null;
+  if (fs.existsSync(file)) {
+    ino = fs.statSync(file).ino;
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      rows = db
+        .prepare("SELECT x FROM unrelated")
+        .all()
+        .map((row) => row.x);
+    } finally {
+      db.close();
+    }
+  }
+  return { ino, rows, receipt: fs.existsSync(receipt) ? fs.readFileSync(receipt, "utf8") : null };
+}
+
 for (const [earlier, make] of [
   ...EARLIER,
   [
@@ -315,7 +339,7 @@ for (const [earlier, make] of [
 ])
   test(`a database whose rename fails after the receipt's puts back ${earlier} (reviews 3-8 and 4)`, async () => {
     const { e, checkout, indexDir } = checkoutWith(make);
-    const before = published(indexDir);
+    const before = seen(indexDir);
     const pause = pauseAt("publish");
     const run = start(["prepare", checkout], { ...e, ...pause.env });
     try {
@@ -329,7 +353,7 @@ for (const [earlier, make] of [
     }
     const result = await run.done;
     assert.deepEqual(
-      published(indexDir),
+      seen(indexDir),
       before,
       `prepare did not put back what the index directory held: ${result.stdout}`
     );
@@ -404,6 +428,108 @@ test("a whole publication over an earlier base leaves the newer base's receipt a
   assert.equal(file.generation, newer);
   assert.equal("previous" in file, false, "the receipt keeps its previous one after the commit");
   assert.deepEqual(receiptFor(indexDir), file);
+});
+
+// A writer that commits a row, 47 in table fixture, to the database at file, in its write-ahead log only, and dies by
+// SIGKILL, so no checkpoint on close folds the log into the database.
+async function commitToLog(file) {
+  const writer = spawn(
+    process.execPath,
+    [
+      "--disable-warning=ExperimentalWarning",
+      "-e",
+      `const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync(process.argv[1]);
+db.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE fixture (v INTEGER); INSERT INTO fixture VALUES (47);");
+process.stdout.write("committed\\n");
+setInterval(() => {}, 1000);`,
+      file,
+    ],
+    { stdio: ["ignore", "pipe", "inherit"] }
+  );
+  const closed = new Promise((resolve) => writer.on("close", resolve));
+  await new Promise((resolve, reject) => {
+    writer.stdout.on("data", resolve);
+    writer.on("close", () => reject(new Error("the writer ended before it committed")));
+  });
+  writer.kill("SIGKILL");
+  await closed;
+}
+
+// What a fresh reader of the database at file reads of table fixture: its row's value, "no row", or the error.
+function fixtureRow(file, options = {}) {
+  let db;
+  try {
+    db = new DatabaseSync(file, options);
+    return db.prepare("SELECT v FROM fixture").get()?.v ?? "no row";
+  } catch (error) {
+    return `${error.code}: ${error.message}`;
+  } finally {
+    db?.close();
+  }
+}
+
+test("a prepare killed after it sets the sidecars of the database in place aside leaves its committed rows readable (review 4)", async () => {
+  const { e, checkout, indexDir, earlierIno } = await reinstall();
+  const db = path.join(indexDir, "codegraph.db");
+  await commitToLog(db);
+  assert.equal(fixtureRow(db, { readOnly: true }), 47, "CONTROL: a reader reads the committed row");
+  const alone = path.join(tmpdir(), "alone.db");
+  fs.copyFileSync(db, alone);
+  assert.match(
+    String(fixtureRow(alone)),
+    /no such table/,
+    "CONTROL: the row is only in the log, not in the database file"
+  );
+  const pause = pauseAt("sidecars-aside");
+  const run = start(["prepare", checkout], { ...e, ...pause.env });
+  try {
+    const pid = await reached(pause.dir, "sidecars-aside");
+    assert.equal(pid, run.child.pid, "the pod step itself stopped there");
+    run.child.kill("SIGKILL");
+    await run.done;
+  } finally {
+    release(pause.dir, "sidecars-aside");
+  }
+  assert.equal(fs.statSync(db).ino, earlierIno, "CONTROL: the earlier database is still in place");
+  assert.equal(
+    fixtureRow(db),
+    47,
+    "a reader does not read the row committed to the database in place"
+  );
+});
+
+test("a database in place whose log does not fold fails prepare before it changes the index directory (review 4)", async () => {
+  const { e, checkout, indexDir, earlierIno } = await reinstall();
+  const db = path.join(indexDir, "codegraph.db");
+  const receipt = path.join(indexDir, "base-receipt.json");
+  await commitToLog(db);
+  const before = fs.readFileSync(receipt, "utf8");
+  // A reader in a read transaction reads from the log, which no checkpoint can empty until it ends.
+  const reader = new DatabaseSync(db, { readOnly: true });
+  let result;
+  try {
+    reader.exec("BEGIN");
+    assert.equal(
+      reader.prepare("SELECT v FROM fixture").get()?.v,
+      47,
+      "CONTROL: the reader reads the row"
+    );
+    result = await start(["prepare", checkout], e).done;
+  } finally {
+    reader.close();
+  }
+  assert.equal(result.code, 2, result.stdout);
+  assert.equal(result.json.state, "error");
+  assert.equal(result.json.reason, "the index in place did not fold its log into it");
+  assert.equal(fs.statSync(db).ino, earlierIno, "prepare replaced the database in place");
+  assert.equal(fs.readFileSync(receipt, "utf8"), before, "prepare changed the receipt");
+  assert.equal(
+    fixtureRow(db),
+    47,
+    "a reader does not read the row committed to the database in place"
+  );
+  assert.deepEqual(stagingDirs(checkout), []);
 });
 
 test("receiptFor gives the receipt only when it names the device and inode of the index directory's database (review 4)", () => {
