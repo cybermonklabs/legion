@@ -207,12 +207,14 @@ var rootHistories = []rootHistory{
 
 type historyBoard struct {
 	*xpBoard
-	closes        int
-	reads         atomic.Int64
-	workflows     atomic.Int64
-	omitLifecycle bool
-	pool          *store.Pool
-	readmission   string
+	closes          int
+	reads           atomic.Int64
+	workflows       atomic.Int64
+	omitLifecycle   bool
+	pool            *store.Pool
+	readmission     string
+	omitReadmission bool
+	filled, asked   atomic.Int64
 }
 
 func (b *historyBoard) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
@@ -281,6 +283,14 @@ func (b *historyBoard) WorkflowSnapshot(ctx context.Context, key string) (dispat
 		readmission.ParentChangeSeq = fold.parentSeq
 		readmission.RootStartFenceSeq = max(readmission.RootStartFenceSeq, fold.parentSeq, fold.labelSeq)
 		fold.Readmission = &readmission
+		if b.omitReadmission {
+			fold.Readmission = nil
+		} else if key == xpRoot {
+			b.asked.Add(1)
+			if readmission.Close != nil && readmission.Todo != nil {
+				b.filled.Add(1)
+			}
+		}
 		snapshot.Lifecycle = &fold.TaskLifecycle
 	}
 	return snapshot, nil
