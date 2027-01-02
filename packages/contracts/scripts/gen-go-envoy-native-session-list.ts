@@ -16,7 +16,10 @@ export function renderEnvoyNativeSessionListGo(): string {
 
 package native
 
-import "regexp"
+import (
+	"regexp"
+	"sync"
+)
 
 // SessionCallVerbList is the verb of the call by which a session says what it follows (SessionServiceSubject).
 // Generated from SESSION_LIST_VERB.

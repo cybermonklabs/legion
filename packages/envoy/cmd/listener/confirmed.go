@@ -215,6 +215,9 @@ func (s *roleSend) deliveredCopy(held contracts.Envelope, recipient string, outc
 		shown = roles.Resolution{}
 	}
 	held.DedupeKey = strings.TrimPrefix(held.DedupeKey, roleForwardDedupePrefix)
+	if recipient == s.holder && s.sender.readsBack(held, s.item) {
+		s.item.HolderEpoch = envelopeHolderEpoch(s.holderEpoch)
+	}
 	s.duplicate = s.record.answerStored(&s.item, held, s.sender)
 	s.accept(s.duplicate, func() { s.delivered(outcome, shown, recipient) })
 }

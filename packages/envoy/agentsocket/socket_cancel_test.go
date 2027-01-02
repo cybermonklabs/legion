@@ -105,7 +105,12 @@ func TestASocketCallCancelledAfterItsBytesWentOutIsCancelledAndNotSentAgain(t *t
 				}
 			}
 			cancel()
-			wantSocketCancelled(t, <-result, tc.applied)
+			err := <-result
+			if tc.route == "" {
+				wantSocketCancelled(t, err, tc.applied)
+			} else if e := (*agentsocket.Error)(nil); !errors.As(err, &e) || e.Code != "OUTCOME_UNKNOWN" || e.Applied != tc.applied || e.Retryable {
+				t.Fatalf("error = %v; want OUTCOME_UNKNOWN, applied %s and no second try", err, tc.applied)
+			}
 			if got := len(s.Requests()); got != want || s.Dials() != 1 {
 				t.Errorf("%d requests on %d connections; want %d on one, and nothing sent again", got, s.Dials(), want)
 			}

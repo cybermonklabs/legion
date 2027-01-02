@@ -27,7 +27,6 @@ func (p *Program) leftOut(under *cobra.Command) []*cobra.Command {
 	if len(needing) == 0 {
 		return nil
 	}
-	p.Settings.endParsing()
 	var held []Right
 	if p.HeldRights != nil {
 		var known bool
@@ -36,6 +35,34 @@ func (p *Program) leftOut(under *cobra.Command) []*cobra.Command {
 		}
 	}
 	return slices.DeleteFunc(needing, func(cmd *cobra.Command) bool { return slices.Contains(held, p.decls[cmd].Right) })
+}
+
+func (p *Program) completionLeftOut(words []string) []*cobra.Command {
+	plantRead("completion-filter")
+	if len(words) == 0 {
+		return nil
+	}
+	cmd, rest, err := p.Root.Find(words[:len(words)-1])
+	if err != nil {
+		return nil
+	}
+	cmd.InitDefaultHelpFlag()
+	if err := cmd.ParseFlags(rest); err != nil {
+		return nil
+	}
+	operands := cmd.Flags().Args()
+	if cmd.Parent() == p.Root && cmd.Name() == "help" {
+		target, extra, err := p.Root.Find(operands)
+		if err != nil || len(extra) != 0 {
+			return nil
+		}
+		cmd, operands = target, nil
+	}
+	if !cmd.HasSubCommands() || len(operands) != 0 {
+		return nil
+	}
+	p.Settings.endParsing()
+	return p.leftOut(cmd)
 }
 
 func hide(commands []*cobra.Command) (restore func()) {
