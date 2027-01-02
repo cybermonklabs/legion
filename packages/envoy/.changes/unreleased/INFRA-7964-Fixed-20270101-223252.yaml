@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `ci`'s line in `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` now ends
+  with one `…` where every word of the check's text is left out, as the routes' descriptions
+  promise one `…` for each run of dropped words. Before, such a line ended right after the run's
+  name, so it read as a check with no text.
+time: 2027-01-01T22:32:52Z
+custom:
+  Issue: INFRA-7964

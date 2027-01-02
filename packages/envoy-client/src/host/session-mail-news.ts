@@ -26,6 +26,7 @@ import {
   linesByAsk,
   type SavedFollows,
   savedFollows,
+  unansweredAskOf,
 } from "./saved-follows";
 import type { SessionMailOptions, SessionNews, SessionWord } from "./session-mail";
 import {
@@ -35,6 +36,7 @@ import {
   leavesOutWords,
   leftOutWords,
   movedWords,
+  RECORD_LOST,
   refusedWords,
   replacedWords,
   sessionWords,
@@ -54,6 +56,13 @@ const listGapNotice = (gapId: string, at?: ListAt): string =>
   ["list-gap", gapId, at?.listSeq, at?.write].join(":");
 
 const oldPathNotice = (session: string): string => `old-path:${session}`;
+
+export const lossNotice = (at: number): string => `record-lost:${at}`;
+
+export const recordLost = (recordLostAt: number) => ({
+  recordLostAt,
+  notices: [{ id: lossNotice(recordLostAt), text: RECORD_LOST }],
+});
 
 const missingMailNotice = (recordLostAt: number): string => `mail-may-be-missing:${recordLostAt}`;
 
@@ -317,25 +326,26 @@ function listWithout(
 export function stepOfNews(
   view: RecordView,
   heard: SessionNews,
+  ofLibrary: Pick<NativeList, "topics"> | undefined,
   writer: NewsWriter
 ): {
   readonly step: NativeStep | undefined;
-  readonly open: readonly TopicChange[];
-  readonly made: readonly TopicChange[];
+  readonly asks: readonly TopicChange[];
+  readonly isStillWanted: ((now: RecordView) => boolean) | undefined;
 } {
   const { native } = view;
   const { sessionId } = view.binding;
   const savedBefore = savedFollows(view);
   const saved = savedBefore.state;
   const isFollowed = normalized(saved?.topics ?? []);
-  const newestList = heard.list ?? native.list;
-  const listedNow = newestList && normalized(newestList.topics);
+  const listsNow = heard.list === undefined ? [ofLibrary, native.list] : [heard.list];
+  const mayBeListed = listsNow.map((list) => list && normalized(list.topics));
   const isAskOver = (topic: string): boolean => {
-    const ask = savedBefore.unansweredAsk.get(topic);
+    const ask = unansweredAskOf(savedBefore, topic);
     return (
       ask !== undefined &&
-      heard.answered.includes(ask) &&
-      listedNow?.has(normalizeSubscriptionTopic(topic)) === false
+      heard.answered.includes(ask.id) &&
+      mayBeListed.every((topics) => topics?.has(normalizeSubscriptionTopic(topic)) === false)
     );
   };
   const isAskedAgain = (topic: string): boolean =>
@@ -365,11 +375,11 @@ export function stepOfNews(
   const { leftSinceAsked } = savedBefore;
   const isLeft = (topic: string): boolean => isLeftSinceAsked(view, savedBefore, topic);
   const open = [...native.changes.values()];
-  const standing = open.filter(
-    ({ topic, kind }) =>
-      (kind === "unfollow" || !isLeft(topic)) &&
-      (newest.get(topic)?.kind === "follow" || !isFollowed.has(normalizeSubscriptionTopic(topic)))
-  );
+  const standing = open.filter(({ topic, kind }) => {
+    const isAsked = newest.get(topic)?.kind === "follow";
+    const isSaved = isFollowed.has(normalizeSubscriptionTopic(topic));
+    return kind === "follow" ? !isLeft(topic) && (isAsked || !isSaved) : !isAsked && !isSaved;
+  });
   const unanswered = [...byLibrary, ...standing].filter(({ id }) => !answered.has(id));
   const takenOff = new Set(news.takenOff.map(({ topic }) => topic));
   const ended = new Set([...news.refused.map(({ topic }) => topic), ...takenOff]);
@@ -427,7 +437,7 @@ export function stepOfNews(
           (topic) => next?.has(topic) === true && !topic.startsWith(ROLE_TOPIC_PREFIX)
         );
   const openAsk = (topic: string): TopicChange | undefined =>
-    waiting.get(topic) ?? unansweredFollow(view, savedBefore, topic);
+    waiting.get(topic) ?? openAskOf(view, savedBefore, topic);
   const newAsks = lacked
     .filter((topic) => openAsk(topic) === undefined)
     .map(
@@ -454,7 +464,18 @@ export function stepOfNews(
   };
   const follows = next === undefined ? undefined : followStep(sessionId, savedBefore, next);
   const isNothing = follows === undefined && Object.keys(payload).length === 0;
-  return { step: isNothing ? undefined : step(payload, follows), open: openAsks, made };
+  const isStillWanted = (now: RecordView): boolean => {
+    const savedNow = savedFollows(now);
+    return (
+      newAsks.every(({ topic }) => savedNow.state?.topics.includes(topic) === true) &&
+      leaves.every(({ topic }) => isLeftSinceAsked(now, savedNow, topic))
+    );
+  };
+  return {
+    step: isNothing ? undefined : step(payload, follows),
+    asks: [...openAsks, ...made],
+    isStillWanted: made.length === 0 ? undefined : isStillWanted,
+  };
 }
 
 export function stepOfWishes(
@@ -529,26 +550,28 @@ export function linesOfNames(
   return change === undefined ? [] : linesByAsk(change, askedAt).map(lineOf);
 }
 
-export function openAsksOf(
+export function splitByAsk<Wish extends Pick<TopicChange, "topic" | "kind">>(
   view: RecordView,
-  wanted: readonly Pick<TopicChange, "topic" | "kind">[]
-): readonly TopicChange[] {
+  wanted: readonly Wish[]
+): { readonly open: readonly TopicChange[]; readonly unasked: readonly Wish[] } {
   const saved = savedFollows(view);
-  return wanted.flatMap(({ topic, kind }) =>
-    kind === "follow" && saved.state?.topics.includes(topic) === true
-      ? (unansweredFollow(view, saved, topic) ?? [])
-      : []
-  );
+  const open: TopicChange[] = [];
+  const unasked = wanted.filter(({ topic, kind }) => {
+    const isSaved = kind === "follow" && saved.state?.topics.includes(topic) === true;
+    const ask = isSaved ? openAskOf(view, saved, topic) : undefined;
+    if (ask !== undefined) open.push(ask);
+    return ask === undefined;
+  });
+  return { open, unasked };
 }
 
-function unansweredFollow(
+function openAskOf(
   { native }: RecordView,
-  { unansweredAsk }: SavedFollows,
+  saved: SavedFollows,
   topic: string
 ): TopicChange | undefined {
-  const id = unansweredAsk.get(topic);
-  if (id === undefined) return undefined;
-  return native.changes.get(id) ?? { id, topic, kind: "follow", wasFollowed: true };
+  const ask = unansweredAskOf(saved, topic);
+  return ask && (native.changes.get(ask.id) ?? { ...ask, kind: "follow", wasFollowed: true });
 }
 
 const isLeftSinceAsked = (

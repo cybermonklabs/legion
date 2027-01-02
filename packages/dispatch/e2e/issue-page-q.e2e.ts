@@ -74,6 +74,7 @@ import {
   seedDecisionsLayout,
 } from "./issue-page-q";
 import { openSettledView, verificationBody } from "./issue-page-v";
+import { pressChord } from "./keyboard";
 import { expect, test } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { asUser } from "./users";
@@ -571,13 +572,11 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
 });
 
 async function expectTdReachesTheList(page: Page, key: string, at: string): Promise<void> {
-  await page.keyboard.press("t");
-  await page.keyboard.press("c");
+  await pressChord(page, "t", "c");
   await expect(page, `t c did not turn the Decisions view off ${at}`).toHaveURL(
     new RegExp(`${presetPath(key, "conversation")}$`)
   );
-  await page.keyboard.press("t");
-  await page.keyboard.press("d");
+  await pressChord(page, "t", "d");
   await expect(page, `t d did not turn the Decisions view on ${at}`).toHaveURL(
     new RegExp(`${presetPath(key, "decisions")}$`)
   );

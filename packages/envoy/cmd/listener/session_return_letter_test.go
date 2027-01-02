@@ -3,6 +3,9 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -72,6 +75,47 @@ func TestTheLetterAboutAReturnWaitsForTheComparisonAndComesOnce(t *testing.T) {
 	if letters[0].EventID == letters[1].EventID || strings.Contains(letters[0].Payload, back.WentTo.SessionID) || !strings.Contains(letters[1].Payload, back.WentTo.SessionID) {
 		t.Fatalf("the letters are %+v, want a second one of its own that names %s", letters, back.WentTo.SessionID)
 	}
+}
+
+func TestALetterThatWasNeverSentHidesNoLaterLoss(t *testing.T) {
+	t.Parallel()
+	const session = "ses_letter_dropped"
+	rig, records := newReturnRig(t, session)
+	records.delivery.returned.ctx = nil
+	start, compared := rig.store(t, otherTopic), time.Date(2026, 3, 2, 8, 0, 0, 0, time.UTC)
+	names := func(change func(*native.TransferStart)) {
+		t.Helper()
+		records.putReturned(t, session, rig.streamID(t), start, change)
+		records.delivery.askSide(testwait.Context(t), session, nil)
+	}
+	finish := func(when string, letters int) {
+		t.Helper()
+		if waits, err := rig.relays.finishReturnOnce(testwait.Context(t), session); err != nil || waits {
+			t.Fatalf("%s: the listener waits %t, %v; want it to be done", when, waits, err)
+		}
+		if told := len(rig.storedLetters(t)); told != letters {
+			t.Fatalf("%s: %d letters are stored, want %d", when, told, letters)
+		}
+	}
+	names(func(s *native.TransferStart) {
+		s.Back = &native.TransferBack{Places: &native.TransferPlaces{Since: compared, Until: compared.Add(time.Hour)}}
+	})
+	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+	send, notSent := rig.relays.cfg.publishDeadLetter, errors.New("not sent")
+	rig.relays.cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error { return notSent }
+	if _, err := rig.relays.finishReturnOnce(testwait.Context(t), session); !errors.Is(err, notSent) {
+		t.Fatalf("the listener's letter ended with %v, want %v", err, notSent)
+	}
+	if noted, _ := rig.deps.known.Get(session); noted.Returned == nil || noted.Returned.Letter == nil || noted.Returned.Told {
+		t.Fatalf("control: the listener noted %+v, want a letter that was not sent", noted.Returned)
+	}
+	rig.relays.cfg.publishDeadLetter = send
+	names(func(*native.TransferStart) {})
+	finish("once the comparison found no loss", 0)
+	names(func(s *native.TransferStart) {
+		s.Lost = []native.TransferLoss{{Since: compared.Add(time.Hour)}}
+	})
+	finish("once the record names a later loss", 1)
 }
 
 func TestALossThatIsNamedWhileASessionSleepsIsToldOnceItWakes(t *testing.T) {
@@ -157,12 +201,41 @@ func TestAReturnThatLeavesNothingBehindHasNoLetter(t *testing.T) {
 	}
 }
 
+func TestAReturnNamesATopicThatThisPathDoesNotBring(t *testing.T) {
+	t.Parallel()
+	const sessionID, everything = "ses_followed_everything", "notifications.>"
+	rig, records := newReturnRig(t, sessionID)
+	records.delivery.returned.ctx = nil
+	records.putReturned(t, sessionID, rig.streamID(t), rig.store(t, otherTopic), func(s *native.TransferStart) { s.Topics = append(s.Topics, everything) })
+	records.delivery.askSide(testwait.Context(t), sessionID, nil)
+	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	for range 2 {
+		if waits, err := rig.relays.finishReturnOnce(testwait.Context(t), sessionID); waits || err != nil {
+			t.Fatalf("the listener waits %t, %v; want it done", waits, err)
+		}
+	}
+	if row, _ := rig.deps.registry.Cached(sessionID); !slices.Contains(row.Topics, otherTopic) || slices.Contains(row.Topics, everything) {
+		t.Fatalf("the session follows %q, want %s and not %s", row.Topics, otherTopic, everything)
+	}
+	const line = "\n- Your session no longer follows notifications.>, because this path does not bring it. Follow narrower topics instead.\nYour session gets all other new messages as usual."
+	if letters := rig.storedLetters(t); len(letters) != 1 || !strings.Contains(letters[0].Payload, line) {
+		t.Fatalf("the letters are %+v, want one that says %q", letters, line)
+	}
+}
+
 func TestAReturnToAnUnknownPlaceSaysFromWhenMailComes(t *testing.T) {
 	t.Parallel()
-	for name, after := range map[string]int{"from the first message after the start": 2, "from the change, where the log ends at the start": 0} {
+	for name, reason := range map[string]native.FloorUnknownReason{
+		"from the first message after the start":                                            native.FloorUnknownUnreadable,
+		"from the change, where the log ends at the start, and that its topics are unknown": native.FloorUnknownNoList,
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			const session = "ses_place_unknown"
+			const session, topics = "ses_place_unknown", "Envoy no longer knows which topics your session followed last, so check which topics it follows now."
+			isListed, after := reason != native.FloorUnknownNoList, 0
+			if isListed {
+				after = 2
+			}
 			rig, records := newReturnRig(t, session)
 			records.delivery.returned.ctx = nil
 			start := rig.store(t, otherTopic)
@@ -170,7 +243,7 @@ func TestAReturnToAnUnknownPlaceSaysFromWhenMailComes(t *testing.T) {
 				rig.store(t, otherTopic)
 			}
 			records.putReturned(t, session, rig.streamID(t), start, func(s *native.TransferStart) {
-				s.Source, s.Reason = native.StartSourceNone, native.FloorUnknownUnreadable
+				s.Source, s.Reason = native.StartSourceNone, reason
 			})
 			records.delivery.askSide(testwait.Context(t), session, nil)
 			change, err := records.delivery.paths.ReadReturn(testwait.Context(t), session)
@@ -194,8 +267,8 @@ func TestAReturnToAnUnknownPlaceSaysFromWhenMailComes(t *testing.T) {
 				t.Errorf("the project's wake lane holds the reports %+v, want one with mail missing since %s", reports, want)
 			}
 			line := "Messages from " + shownTime(want) + " on can come again, and older ones can be missing."
-			if letters := rig.storedLetters(t); len(letters) != 1 || !strings.Contains(letters[0].Payload, line) {
-				t.Errorf("the letters are %+v, want one that says %q", letters, line)
+			if letters := rig.storedLetters(t); len(letters) != 1 || !strings.Contains(letters[0].Payload, line) || strings.Contains(letters[0].Payload, topics) == isListed {
+				t.Errorf("the letters are %+v, want one that says %q, and %q only after %s", letters, line, topics, native.FloorUnknownNoList)
 			}
 		})
 	}

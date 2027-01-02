@@ -21,7 +21,7 @@ import {
   hostRecord,
   type RecordView,
 } from "./records";
-import { newsOf } from "./records-native";
+import { newsOf, type TopicChange } from "./records-native";
 
 const UNBOUND_STREAM = "legacy-unbound";
 
@@ -31,6 +31,8 @@ type FollowSets = Readonly<Record<(typeof LISTS)[number], Set<string>>> & {
   readonly rowTaken: boolean;
 };
 
+type FollowAsk = Pick<TopicChange, "id" | "topic">;
+
 export interface SavedFollows {
   readonly state: LedgerState | undefined;
   readonly asked: readonly string[];
@@ -39,7 +41,7 @@ export interface SavedFollows {
   readonly lastAskAt: ReadonlyMap<string, number>;
   readonly leftAt: ReadonlyMap<string, number | undefined>;
   readonly leftSinceListed: ReadonlySet<string>;
-  readonly unansweredAsk: ReadonlyMap<string, string>;
+  readonly unansweredAsk: ReadonlyMap<string, FollowAsk>;
   readonly leftSinceAsked: ReadonlyMap<string, string | undefined>;
 }
 
@@ -124,6 +126,14 @@ function leaveTime(change: FollowPayload, topic: string, savedAt: number): numbe
   return Math.min(askedFileTime(change.takenFrom) ?? savedAt, savedAt);
 }
 
+export function unansweredAskOf(
+  { unansweredAsk }: Pick<SavedFollows, "unansweredAsk">,
+  topic: string
+): FollowAsk | undefined {
+  const asks = formsOf(topic).map((form) => unansweredAsk.get(form));
+  return asks.find((ask) => ask !== undefined);
+}
+
 export function savedFollows({ records }: Pick<RecordView, "records">): SavedFollows {
   let sets: FollowSets | undefined;
   let isListed = false;
@@ -133,14 +143,15 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
   const lastAskAt = new Map<string, number>();
   const leftAt = new Map<string, number | undefined>();
   const leftSinceListed = new Set<string>();
-  const unansweredAsk = new Map<string, string>();
+  const unansweredAsk = new Map<string, FollowAsk>();
   const leftSinceAsked = new Map<string, string | undefined>();
   const leave = (forms: readonly string[]): void => {
     if (forms.some((form) => sets?.topics.has(form) === true)) return;
     for (const form of forms) {
-      leftSinceAsked.set(form, unansweredAsk.get(form) ?? leftSinceAsked.get(form));
-      unansweredAsk.delete(form);
+      const ask = unansweredAskOf({ unansweredAsk }, form);
+      leftSinceAsked.set(form, ask?.id ?? leftSinceAsked.get(form));
     }
+    for (const form of forms) unansweredAsk.delete(form);
   };
   const takenFrom = new Set<string>();
   const endedBy = (who: "session" | "Envoy", topic: string): void => {
@@ -183,9 +194,10 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
           for (const form of formsOf(topic)) leftSinceListed.delete(form);
       }
       const isTakeover = change.operation === "replace" && change.takenFrom !== undefined;
+      const isOwnEnd = change.native === undefined && !isTakeover;
       const gone = [...(before?.topics ?? [])].filter((topic) => !topics.has(topic));
       const unfollowed = change.operation === "change" ? (change.added.unfollowed ?? []) : [];
-      if (!isTakeover) for (const topic of [...gone, ...unfollowed]) leave(formsOf(topic));
+      if (isOwnEnd) for (const topic of [...gone, ...unfollowed]) leave(formsOf(topic));
       for (const topic of before?.topics ?? []) {
         if (!topics.has(topic)) leftAt.set(topic, leaveTime(change, topic, record.recordedAt));
         endedBy(news === undefined ? "session" : "Envoy", topic);
@@ -202,10 +214,11 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       }
     }
     if (news?.list !== undefined)
-      for (const [form, id] of unansweredAsk) {
+      for (const [topic, { id }] of unansweredAsk) {
         if (news.answered?.includes(id) !== true) continue;
-        unansweredAsk.delete(form);
-        leftSinceListed.delete(form);
+        unansweredAsk.delete(topic);
+        for (const form of formsOf(topic))
+          if (!unansweredAsk.has(form)) leftSinceListed.delete(form);
       }
     for (const { id, topic, kind } of news?.changes ?? []) {
       const forms = formsOf(topic);
@@ -214,17 +227,47 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
         endedBy("session", topic);
         continue;
       }
-      for (const form of forms) {
-        unansweredAsk.set(form, id);
-        leftSinceAsked.delete(form);
-      }
+      unansweredAsk.set(normalizeSubscriptionTopic(topic), { id, topic });
+      for (const form of forms) leftSinceAsked.delete(form);
     }
     if (record?.kind !== "relay-position") continue;
-    const { consumer, sequence, follows, ended, drain } = record.payload;
+    const {
+      consumer,
+      sequence,
+      follows,
+      ended,
+      gap_floor,
+      gap_pending,
+      waiting_gap,
+      gap_notice_id,
+      drain,
+    } = record.payload;
     const resume =
       consumer === UNBOUND_STREAM ? position?.resume : { stream_id: consumer, seq: sequence };
     if (follows === undefined) {
-      position = { ...position, follows: position?.follows ?? {}, resume };
+      const sameStream = resume?.stream_id === position?.resume?.stream_id;
+      if (sameStream) {
+        position = {
+          ...position,
+          follows: position?.follows ?? {},
+          resume,
+          ...(gap_floor === undefined ? {} : { gap_floor }),
+          ...(gap_pending === undefined ? {} : { gap_pending }),
+          ...(waiting_gap === undefined ? {} : { waiting_gap }),
+          ...(gap_notice_id === undefined ? {} : { gap_notice_id }),
+        };
+      } else {
+        position = {
+          follows: position?.follows ?? {},
+          ended: position?.ended,
+          drain: position?.drain,
+          resume,
+          ...(gap_floor === undefined ? {} : { gap_floor }),
+          ...(gap_pending === undefined ? {} : { gap_pending }),
+          ...(waiting_gap === undefined ? {} : { waiting_gap }),
+          ...(gap_notice_id === undefined ? {} : { gap_notice_id }),
+        };
+      }
       continue;
     }
     const times = { ...follows };
@@ -238,6 +281,10 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
     position = {
       resume,
       follows: times,
+      ...(gap_floor === undefined ? {} : { gap_floor }),
+      ...(gap_pending === undefined ? {} : { gap_pending }),
+      ...(waiting_gap === undefined ? {} : { waiting_gap }),
+      ...(gap_notice_id === undefined ? {} : { gap_notice_id }),
       ended: ended && { ...ended },
       drain: drain && { ...drain, owed: [...drain.owed] },
     };
