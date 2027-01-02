@@ -1252,7 +1252,7 @@ function resultProblem(value: unknown): string | undefined {
     if (
       typeof reason !== "string" ||
       goTrimSpace(reason) === "" ||
-      /[\r\n\^E\u2028\u2029]/u.test(reason) ||
+      /[\r\n\u0085\u2028\u2029]/u.test(reason) ||
       [...reason].length > RESULT_CARRY_REASON_MAX
     ) {
       return `--carried-from needs --reason. ${RESULT_CARRY_REASON}`;
