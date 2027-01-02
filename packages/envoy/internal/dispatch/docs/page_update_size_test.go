@@ -995,6 +995,62 @@ func TestAnEditThatCouldPassTheLimitIsMeasuredOnce(t *testing.T) {
 	}
 }
 
+func TestMessagesThatLandTogetherAreMeasuredByWhatTheyDelete(t *testing.T) {
+	t.Parallel()
+	const messages = 40
+	for _, row := range []struct {
+		name       string
+		paragraphs int
+		text       string
+		most       uint64
+	}{
+		{"from a paragraph each", messages, "xy", 6 * messages},
+		{"from one paragraph", 1, strings.Repeat("xy", messages), 6 * messages},
+		{"from one long paragraph", 1, strings.Repeat("xy", 450_000), 2 * messages},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := openSizeRoom(t, textOfBytes("", 100_000), nil)
+			page, other := r.dial(t, currentPageCapabilities), r.dial(t, currentPageCapabilities)
+			writer := r.writer(t, 1400)
+			paragraph := typeParagraph(writer, row.text)
+			typed := docspeer.Transact(writer, func(tx *crdt.Transaction) {
+				for range row.paragraphs {
+					paragraph(tx)
+				}
+			})
+			held := mergedEdits(t, r.state(), typed)
+			for index := range messages {
+				editor := copyPageDocument(t, held, crdt.ClientID(1500+index))
+				edited, at := index, 0
+				if row.paragraphs == 1 {
+					edited, at = 0, 2*index
+				}
+				run := editor.GetXmlFragment(fragmentName).Children()[edited].(*crdt.YXmlElement).Children()[0].(*crdt.YXmlText)
+				answered := len(page.statuses)
+				page.sendSync(ygsync.EncodeUpdate(docspeer.Transact(editor, func(tx *crdt.Transaction) {
+					run.Delete(tx, at, 1)
+					run.Insert(tx, at+1, "z", nil)
+				})))
+				page.awaitAnsweredZero(answered, "an edit that waits for the text")
+			}
+			waitForLandedAppends(t, r.service, r.room)
+			paths := &r.service.renderPaths
+			before, began := paths.limitBlocks.Load(), time.Now()
+			requireSaved(t, other, "the text that the edits wait for", typed)
+			testwait.Until(t, "every edit in the text", func() (int, bool) {
+				landed := strings.Count(r.text(t), "yz")
+				return landed, landed == messages
+			})
+			blocks := paths.limitBlocks.Load() - before
+			t.Logf("%d messages landed in %s and measured %d blocks", messages, time.Since(began), blocks)
+			if blocks > row.most {
+				t.Fatalf("%d messages that landed together measured %d blocks, want at most %d", messages, blocks, row.most)
+			}
+		})
+	}
+}
+
 func TestAPasteWhoseMarksTakeItPastTheLimitIsSavedWhereItsTextFits(t *testing.T) {
 	t.Parallel()
 	const start, paragraphs, characters = 10_000, 900, 1000
