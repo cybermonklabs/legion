@@ -106,8 +106,8 @@ func TestCommandBarGivesAnAcceptanceNoEndButTheMomentOfTheRequest(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, stamped := call.Body["ended_at"]; stamped || !strings.Contains(w.Replies(t, path), "Left out: the end") {
-		t.Fatalf("the row sends %v and says %q; want no end, and the end named as left out", call.Body, w.Replies(t, path))
+	if _, stamped := call.Body["ended_at"]; stamped || !strings.Contains(w.Notes(t, path), "Left out: the end") {
+		t.Fatalf("the row sends %v and the run notes %q; want no end, and the end named as left out", call.Body, w.Notes(t, path))
 	}
 }
 
