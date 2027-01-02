@@ -72,7 +72,7 @@ func publishTestException(client *bus.Client, item contracts.Envelope, reason, r
 }
 
 func publishWakeReport(keeper *reportKeeper, client *bus.Client, logger *logging.Logger, report wakeReport, key string, project wakeProject) {
-	if wake, ok := newWakeReport(keeper, client, logger, report, key, func(context.Context) wakeProject { return project }); ok {
+	if wake, ok := (wakeStore{}).newWakeReport(keeper, client, logger, report, key, func(context.Context) wakeProject { return project }); ok {
 		keeper.send(keeper.lifetime, wake)
 	}
 }

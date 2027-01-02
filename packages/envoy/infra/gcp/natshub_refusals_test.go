@@ -726,12 +726,12 @@ func requireSeedRefusals(t *testing.T, seed string, rows []seedRefusal) {
 	}
 }
 
-// Each hub, through its own path, refuses a user whose publish rules admit either stream barrier
+// Each hub, through its own path, refuses a user whose publish rules admit a stream barrier
 // or either flow-control form of the context records: a user that publishes > registers with an
-// explicit deny of all four, and without any one of them, or with a deny that covers only part of a
+// explicit deny of each, and without any one of them, or with a deny that covers only part of a
 // form, it is refused as a core.InputError on users that names the user by its index, users[4],
 // never by its name, and names each subject the user admits and none it refuses. A user whose
-// allow overlaps none of them registers, and so does a user that publishes > with the four denies
+// allow overlaps none of them registers, and so does a user that publishes > with these denies
 // written out and no other, which admits each role-lease key: the hub refuses no user over those
 // keys.
 func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
@@ -746,23 +746,24 @@ func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
 		}
 		return kept
 	}
-	four := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>"}
+	subjects := protectedSubjects()
 	roleLeaseKeys := []string{"$KV.envoy_role_leases.dropped.rebuilt.>", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.accounts.moved"}
-	require.Equal(t, roleLeaseKeys, core.AdmittedSubjects(&core.Rules{Allow: []string{">"}, Deny: four}, roleLeaseKeys),
+	require.Equal(t, roleLeaseKeys, core.AdmittedSubjects(&core.Rules{Allow: []string{">"}, Deny: subjects}, roleLeaseKeys),
 		"the role-lease row's user admits every role-lease key")
 	rows := []struct {
 		name    string
 		publish nats.RulesArgs
 		refused []string
 	}{
-		{"all-four-denies", nats.RulesArgs{Allow: []string{">"}, Deny: required}, nil},
-		{"missing-hold-barrier", nats.RulesArgs{Allow: []string{">"}, Deny: without(four[0])}, four[0:1]},
-		{"missing-mailbox-barrier", nats.RulesArgs{Allow: []string{">"}, Deny: without(four[1])}, four[1:2]},
-		{"missing-first-form-deny", nats.RulesArgs{Allow: []string{">"}, Deny: without(four[2])}, four[2:3]},
-		{"missing-second-form-deny", nats.RulesArgs{Allow: []string{">"}, Deny: without(four[3])}, four[3:4]},
-		{"partial-first-form-deny", nats.RulesArgs{Allow: []string{">"}, Deny: append(without(four[2]), "$JS.FC.KV_envoy_context_records.*")}, four[2:3]},
+		{"every-deny", nats.RulesArgs{Allow: []string{">"}, Deny: required}, nil},
+		{"missing-hold-barrier", nats.RulesArgs{Allow: []string{">"}, Deny: without(subjects[0])}, subjects[0:1]},
+		{"missing-mailbox-barrier", nats.RulesArgs{Allow: []string{">"}, Deny: without(subjects[1])}, subjects[1:2]},
+		{"missing-first-form-deny", nats.RulesArgs{Allow: []string{">"}, Deny: without(subjects[2])}, subjects[2:3]},
+		{"missing-second-form-deny", nats.RulesArgs{Allow: []string{">"}, Deny: without(subjects[3])}, subjects[3:4]},
+		{"missing-role-mail-barrier", nats.RulesArgs{Allow: []string{">"}, Deny: without(subjects[4])}, subjects[4:5]},
+		{"partial-first-form-deny", nats.RulesArgs{Allow: []string{">"}, Deny: append(without(subjects[2]), "$JS.FC.KV_envoy_context_records.*")}, subjects[2:3]},
 		{"allow-overlaps-none", nats.RulesArgs{Allow: []string{"notifications.agent.>", "$JS.FC.KV_envoy_listener.>"}}, nil},
-		{"role-lease-key-renders", nats.RulesArgs{Allow: []string{">"}, Deny: four}, nil},
+		{"role-lease-key-renders", nats.RulesArgs{Allow: []string{">"}, Deny: subjects}, nil},
 	}
 	_, key := testnats.User(t)
 	for _, hub := range []struct {
@@ -790,13 +791,13 @@ func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
 					}})
 					err := hub.resolve(users)
 					if row.refused == nil {
-						require.NoError(t, err, "a user whose rules refuse the four subjects registers")
+						require.NoError(t, err, "a user whose rules refuse the protected subjects registers")
 						return
 					}
 					require.Error(t, err, "a user admitting %q registered", row.refused)
 					requireInputError(t, err, "users")
 					require.ErrorContains(t, err, "users[4]", "the refusal does not name the user by its index")
-					for _, subject := range four {
+					for _, subject := range subjects {
 						if slices.Contains(row.refused, subject) {
 							require.ErrorContains(t, err, subject, "the refusal does not name a subject the user admits")
 						} else {
@@ -814,13 +815,13 @@ func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
 // the path its listener is declared at, listener on either hub or tailnet.listener on the
 // clustered hub, and the session user by sessionUser, each with the subjects its rules admit and
 // none they refuse, and never by its index among the users or by its name. No hub input reaches
-// these rows: neither user's grant (core.KindGrant) admits any of the four subjects, so each row
+// these rows: neither user's grant (core.KindGrant) admits any of the protected subjects, so each row
 // widens that user's publish rules in the hub's own authorization and runs the refusal on it
 // directly. With their own grants the same users pass, as HubAuthorization's own run of the
 // refusal shows.
 func TestTheHubRefusalNamesItsOwnUsersByTheirPaths(t *testing.T) {
 	t.Parallel()
-	four := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>"}
+	subjects := protectedSubjects()
 	const listenerName, sessionName = "envoy-hub", "example-sessions"
 	for _, row := range []struct {
 		name, listenerPath string
@@ -828,9 +829,9 @@ func TestTheHubRefusalNamesItsOwnUsersByTheirPaths(t *testing.T) {
 		input, userName    string
 		admitted           []string
 	}{
-		{"listener", "listener", core.KindListener, "listener", listenerName, four[0:1]},
-		{"tailnet-listener", "tailnet.listener", core.KindListener, "tailnet.listener", listenerName, four[2:3]},
-		{"session-user", "tailnet.listener", core.KindSession, "sessionUser", sessionName, []string{four[1], four[3]}},
+		{"listener", "listener", core.KindListener, "listener", listenerName, subjects[0:1]},
+		{"tailnet-listener", "tailnet.listener", core.KindListener, "tailnet.listener", listenerName, subjects[2:3]},
+		{"session-user", "tailnet.listener", core.KindSession, "sessionUser", sessionName, []string{subjects[1], subjects[3], subjects[4]}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -839,14 +840,14 @@ func TestTheHubRefusalNamesItsOwnUsersByTheirPaths(t *testing.T) {
 			i := slices.IndexFunc(auth.Users, func(u core.User) bool { return u.Kind == row.kind })
 			require.GreaterOrEqual(t, i, 0, "the hub's authorization holds no %s user", row.kind)
 			require.Equal(t, row.userName, auth.Users[i].Name)
-			deny := slices.DeleteFunc(slices.Clone(four), func(subject string) bool { return slices.Contains(row.admitted, subject) })
+			deny := slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool { return slices.Contains(row.admitted, subject) })
 			auth.Users[i].Publish = &core.Rules{Allow: []string{">"}, Deny: deny}
 
 			err = gcp.RefuseProtectedSubjects(auth, row.listenerPath)
 			require.Error(t, err, "the %s user admitting %q passed", row.kind, row.admitted)
 			requireInputError(t, err, row.input)
 			require.NotContains(t, err.Error(), "users[", "the refusal names the user by an index among the users")
-			for _, subject := range four {
+			for _, subject := range subjects {
 				if slices.Contains(row.admitted, subject) {
 					require.ErrorContains(t, err, subject, "the refusal does not name a subject the user admits")
 				} else {
@@ -881,5 +882,13 @@ func TestTheHubNamesNoInputForAFaultOfTopologysRows(t *testing.T) {
 				t.Fatalf("%v names the input %q, which no input of the hub caused", err, named.Input)
 			}
 		})
+	}
+}
+
+func protectedSubjects() []string {
+	return []string{
+		"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "$JS.FC.KV_envoy_context_records.>", "$JS.FC._.*.KV_envoy_context_records.>",
+		"notifications.envoy.mailbox.role.0.hold.barrier", "notifications.envoy.mailbox.role.1.hold.barrier",
+		"notifications.envoy.mailbox.role.2.hold.barrier", "notifications.envoy.mailbox.role.3.hold.barrier",
 	}
 }

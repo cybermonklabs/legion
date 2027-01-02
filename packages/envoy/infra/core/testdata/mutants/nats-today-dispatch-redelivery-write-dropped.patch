@@ -4,7 +4,7 @@
 # must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/service-dispatch
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -306,6 +306,9 @@
+@@ -303,6 +303,9 @@
  		b.stream(holder(bus.Stream), ClientsAccount, advisory)
  	}
  	for _, bucket := range clientsKeyWrites() {
