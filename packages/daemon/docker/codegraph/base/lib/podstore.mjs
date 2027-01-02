@@ -164,7 +164,7 @@ function engineHashes(root) {
   }
 }
 
-// The repositories that have a directory in the store, under any engine: [{ repo, repositoryId }].
+// The repositories that have a directory in the store, under any engine: [{ repo, repositoryId }], by name and ID.
 export function storeRepositories(root) {
   const found = new Map();
   for (const engine of engineHashes(root)) {
@@ -187,7 +187,7 @@ export function storeRepositories(root) {
     };
     walk(path.join(root, engine), []);
   }
-  return [...found.values()];
+  return [...found.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, r]) => r);
 }
 
 // The staging directories and reservations of one repository and engine: { name, dir, lock, generation, pid, reserved,

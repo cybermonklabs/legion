@@ -40,15 +40,28 @@ export function withdrawalMarks(_env) {
   return () => false;
 }
 
-// One gc pass over every repository of the store at root.
-export async function collectStore(root, { isWithdrawn } = {}) {
+function lockWaitSeconds(env) {
+  return Number(env?.CODEGRAPH_BASES_STORE_LOCK_WAIT_SECONDS) || undefined;
+}
+
+// One gc pass over every repository of the store at root. A repository whose pass fails (its lock, the filesystem) is
+// listed in failed, and the pass goes on to the next one.
+export async function collectStore(root, { isWithdrawn, waitSeconds } = {}) {
   const repositories = [];
+  const failed = [];
   for (const { repo, repositoryId } of storeRepositories(root))
-    repositories.push(await collectRepository(root, repo, repositoryId, { isWithdrawn }));
+    try {
+      repositories.push(
+        await collectRepository(root, repo, repositoryId, { isWithdrawn, waitSeconds })
+      );
+    } catch (error) {
+      failed.push({ repo, repositoryId, error: String(error?.message ?? error) });
+    }
   return {
-    state: "ok",
+    state: failed.length > 0 ? "partial" : "ok",
     store: root,
     repositories,
+    failed,
     deleted: repositories.reduce((n, r) => n + r.deleted.length, 0),
     stagingDeleted: repositories.reduce((n, r) => n + r.stagingDeleted, 0),
   };
@@ -69,7 +82,10 @@ export async function loopPass({
       hookResults.push({ ok: false, error: String(error?.message ?? error) });
     }
   }
-  return { ...(await collectStore(root, { isWithdrawn })), hooks: hookResults };
+  return {
+    ...(await collectStore(root, { isWithdrawn, waitSeconds: lockWaitSeconds(env) })),
+    hooks: hookResults,
+  };
 }
 
 function readState(root) {
@@ -154,6 +170,7 @@ async function runLoop(env) {
           kept: r.kept,
         })),
         hooks: result.hooks,
+        failed: result.failed,
       };
       state.lastError = null;
     } catch (error) {
@@ -175,9 +192,12 @@ async function runLoop(env) {
 export async function main(args, env) {
   const [command, ...rest] = args;
   if (command === "gc") {
-    const result = await collectStore(storeRoot(env), { isWithdrawn: withdrawalMarks(env) });
+    const result = await collectStore(storeRoot(env), {
+      isWithdrawn: withdrawalMarks(env),
+      waitSeconds: lockWaitSeconds(env),
+    });
     process.stdout.write(`${JSON.stringify(result)}\n`);
-    return 0;
+    return result.failed.length > 0 ? 1 : 0;
   }
   if (rest.includes("--run")) return runLoop(env);
   if (rest.includes("--ensure")) {
