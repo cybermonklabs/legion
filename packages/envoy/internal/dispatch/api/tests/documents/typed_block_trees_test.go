@@ -87,7 +87,7 @@ func TestTheCoverageReadCarriesARequirementsContentWhole(t *testing.T) {
 	if issue.Key != "TBT-1" {
 		t.Fatalf("the issue is %s, want TBT-1, which the requirement's reference names", issue.Key)
 	}
-	target := "/api/v1/issues/" + issue.Key + "/coverage"
+	target := "/api/v2/issues/" + issue.Key + "/coverage"
 
 	requireWholeBlockTree(t, "r1's text_tree", apitest.TreeAt(t, handler, target, "requirements.0.text_tree"),
 		issue.Key, wholeBlockTail)
@@ -151,7 +151,7 @@ func TestTheCoverageReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.
 	}
 	spec.WriteString("[^k1]: The note.\n")
 	issue := apitest.CreateInteractionIssue(t, handler, "TBF", "Footnoted requirements", spec.String())
-	target := "/api/v1/issues/" + issue.Key + "/coverage"
+	target := "/api/v2/issues/" + issue.Key + "/coverage"
 
 	coverage := apitest.DecodeBody[displaymodel.IssueCoverage](t, apitest.TreesRequest(t, handler, target, true))
 	for index, row := range rows {
