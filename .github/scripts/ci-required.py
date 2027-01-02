@@ -1000,7 +1000,7 @@ def rule_tags(rule):
             for tag in attr.get('stringListValue', [])}
 
 
-def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), runner=()):
+def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in related}
     patterns = [f'//{package}:*' for package in sorted(packages)]
@@ -1012,13 +1012,8 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), runner
         rules = 'kind(".* rule$", $pool)'
     else:
         sizes = {'required': '^small$', 'required medium': '^medium$', 'larger': '^(medium|large|enormous)$',
-                 'medium': '^medium$'}[mode]
+                 'medium': '^medium$', 'runner': '^medium$'}[mode]
         rules = f'attr(size, "{sizes}", kind(".*_test rule$", $pool))'
-    if runner:
-        tags = '|'.join(sorted(RUNNER_TAGS))
-        runner_pool = ' '.join(f'//{package}:*' for package in sorted(runner))
-        rules += (f' union attr(tags, "[\\[ ]({tags})[,\\]]", '
-                  f'attr(size, "^medium$", kind(".*_test rule$", set({runner_pool}))))')
     query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
     query_flags = ['--lockfile_mode=error'] if mode == 'medium' else []
     loaded, labels, skipped = set(), set(), {}
@@ -1043,7 +1038,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=(), runner
                 blocked = tags & RUNNER_TAGS if mode == 'medium' else set()
                 if blocked:
                     skipped[label] = ', '.join(sorted(blocked))
-                else:
+                elif mode != 'runner' or tags & RUNNER_TAGS:
                     labels.add(label)
         else:
             sys.exit(f'Unexpected Bazel target: {row!r}')
@@ -1829,8 +1824,8 @@ def select(base, head, mode='required'):
     chosen = related | reached | readers
     others = chosen | extra_tests.union(workspace_tests)
     guarded = {label for label in kept if not named_by(others, label) and label[2:].partition(':')[0] not in pool}
-    labels = query_labels(pool, mode, related=chosen | guarded, extra_tests=extra_tests.union(workspace_tests),
-                          runner=packages if mode == 'required' else ())
+    runner = query_labels(packages, 'runner') if mode == 'required' else set()
+    labels = query_labels(pool, mode, related=chosen | guarded, extra_tests=extra_tests.union(workspace_tests))
     # The small query above leaves out a medium test of GRAPH_TESTS, which the required job also runs (ci.yaml's
     # test_sizes): take each that the graph reached, and its shards, as that query takes a related test.
     if mode == 'required' and (larger := {label for label in reached if label_places(label) & GRAPH_TESTS} - labels):
@@ -1860,6 +1855,7 @@ def select(base, head, mode='required'):
         labels.difference_update(guarded, shards)
         if removed:
             labels.update(route_tests(head, new_tree))
+        labels |= runner
         vet_native_modules(native, paths, status_pipe)
         required = ALWAYS_REQUIRED | (BUILD_SERVICE_REQUIRED if build_service() else set())
         check_kept((ALWAYS_REQUIRED | BUILD_SERVICE_REQUIRED).intersection(KNOWN_FAILURES), new_tree.keys())
