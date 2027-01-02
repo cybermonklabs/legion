@@ -225,8 +225,6 @@ func beginGoingFrame(ctx context.Context, pool goingFrameStore, requestID string
 
 var errGoingRunNodeHeld = errors.New("the run's interaction node is held by another transaction")
 
-const goingRunNodeTaken = graphstore.NodeRowLockSQL + ` skip locked`
-
 func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string) error {
 	locked, err := graphstore.LockInteraction(ctx, tx, requestID)
 	if err != nil || locked {
@@ -239,7 +237,7 @@ func lockGoingRun(ctx context.Context, tx pgx.Tx, requestID string) error {
 	if !written.Held {
 		return errGoingRunGone
 	}
-	taken, err := tx.Exec(ctx, goingRunNodeTaken, graphstore.KindInteraction, requestID)
+	taken, err := tx.Exec(ctx, graphstore.TryNodeRowLockSQL, graphstore.KindInteraction, requestID)
 	if err != nil {
 		return fmt.Errorf("lock the interaction node of run %s: %w", requestID, err)
 	}

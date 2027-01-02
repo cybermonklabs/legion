@@ -18,7 +18,6 @@ import (
 
 const (
 	longRead   = 4 << 20
-	longReads  = 2
 	linesAfter = 300
 )
 
@@ -42,7 +41,7 @@ type reading struct {
 	want   span
 	first  int64
 	onward bool
-	long   bool
+	keep   bool
 	from   int64
 	start  int64
 	at     int64
@@ -95,7 +94,6 @@ func (s *Source) oneRead(ctx context.Context, sessionID string, before place, re
 
 func (s *Source) read(ctx context.Context, c *client, want span, size int) (*fold, cut, error) {
 	r := &reading{source: s, client: c, want: want, first: c.first, from: want.to + 1, later: want.at}
-	defer r.release()
 	var f *fold
 	var read cut
 	for {
@@ -129,10 +127,9 @@ func (s *Source) read(ctx context.Context, c *client, want span, size int) (*fol
 	}
 }
 
-func (s *Source) catchUp(ctx context.Context, c *client, f *fold) error {
+func (s *Source) catchUp(ctx context.Context, c *client, f *fold, keep bool) error {
 	newest := c.newest()
-	r := &reading{source: s, client: c, want: span{session: f.session, to: newest, live: true}, first: f.last + 1, onward: true, from: newest + 1}
-	defer r.release()
+	r := &reading{source: s, client: c, want: span{session: f.session, to: newest, live: true}, first: f.last + 1, onward: true, keep: keep, from: newest + 1}
 	if _, err := r.back(ctx, false); err != nil {
 		return err
 	}
@@ -145,27 +142,27 @@ func (r *reading) back(ctx context.Context, enough bool) (more bool, err error) 
 	}
 	for r.from > r.first {
 		from, lines, err := r.client.lines(ctx, r.want.session, r.first, r.from-1)
-		if goneUntil(err) >= r.from {
+		if goneUntil(err) >= r.from && !r.onward {
 			break
 		}
 		if err != nil {
 			return false, err
 		}
 		r.pieces, r.from = append(r.pieces, piece{from: from, to: r.from - 1, lines: lines}), from
-		r.start = 0
+		r.start = r.partStart(lines)
 		for _, raw := range lines {
 			r.bytes += len(raw)
-			if end := turnEnd(raw, r.want.session); r.start == 0 && end != 0 && end < r.want.to {
-				r.start = end + 1
-			}
 		}
 		r.at, r.later = firstTime(lines, r.start, r.later), firstTime(lines, 0, r.later)
 		if r.bytes > r.source.longRead {
 			if enough {
 				return false, nil
 			}
-			if err := r.becomeLong(ctx); err != nil {
-				return false, err
+			if r.keep {
+				return false, errors.New("more lines came than an open view can take at once")
+			}
+			for i := range r.pieces {
+				r.pieces[i].lines = nil
 			}
 		}
 		if r.start != 0 && !r.onward {
@@ -176,26 +173,27 @@ func (r *reading) back(ctx context.Context, enough bool) (more bool, err error) 
 	return true, nil
 }
 
-func (r *reading) becomeLong(ctx context.Context) error {
-	for i := range r.pieces {
-		r.pieces[i].lines = nil
+func (r *reading) partStart(lines []json.RawMessage) (start int64) {
+	for i, raw := range slices.Backward(lines) {
+		if end := turnEnd(raw, r.want.session); end != 0 && end < r.want.to {
+			start = end + 1
+		}
+		if i == 0 || !bytes.Contains(raw, []byte("user_message_chunk")) {
+			continue
+		}
+		l, _ := readLine(raw)
+		if before, _ := readLine(lines[i-1]); l.session == r.want.session && l.savedAfter(before.came) && l.beginsMessage(before.update) {
+			start = l.number
+		}
 	}
-	if r.long {
-		return nil
-	}
-	select {
-	case r.source.long <- struct{}{}:
-		r.long = true
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	return start
 }
 
-func (r *reading) release() {
-	if r.long {
-		<-r.source.long
-	}
+func (l line) savedAfter(before int64) bool { return l.came == 0 || before == 0 }
+
+func (l line) beginsMessage(before update) bool {
+	u := l.update
+	return u.Kind == "user_message_chunk" && (before.Kind != u.Kind || before.MessageID != u.MessageID || u.MessageID == "")
 }
 
 func turnEnd(raw json.RawMessage, session string) int64 {
@@ -218,7 +216,7 @@ func (r *reading) forward(ctx context.Context, f *fold) error {
 		if lines == nil {
 			var err error
 			_, lines, err = r.client.lines(ctx, r.want.session, p.from, p.to)
-			if goneUntil(err) > p.to {
+			if goneUntil(err) > p.to && !r.onward {
 				f.from, f.began, f.whole, r.whole = p.to+1, p.to+1, true, true
 				continue
 			}
@@ -231,11 +229,17 @@ func (r *reading) forward(ctx context.Context, f *fold) error {
 				f.add(l)
 			}
 		}
-		f.forget(r.source.rows)
+		if !r.keep {
+			f.forget(r.source.rows)
+		}
 	}
 	f.last = r.want.to
+	turn := r.client.turn
+	if r.onward {
+		turn = f.turnID
+	}
 	if f.open != nil {
-		f.open.streaming = r.want.live
+		f.open.streaming = r.want.live && turn != ""
 	}
 	return nil
 }

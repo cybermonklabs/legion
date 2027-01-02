@@ -11,6 +11,7 @@ type StandIns struct {
 	live, parsed *Node
 	blocks       map[*Node]*Node
 	unread       map[*Node]bool
+	pageNamed    map[*Node]*Node
 }
 
 func (s *StandIns) Unread(block *Node) bool {
@@ -36,6 +37,21 @@ func (s *StandIns) In(live, tree *Node) (map[*Node]*Node, error) {
 		stands[held] = placed[stand]
 	}
 	return stands, nil
+}
+
+// givePageIDs comes after the proof that the upload reads back. A refusal names what a block reads
+// back without, and no Markdown holds the id that a page gave a heading.
+func (s *StandIns) givePageIDs() {
+	if s == nil {
+		return
+	}
+	for next, live := range s.pageNamed {
+		if next.ID() == live.ID() {
+			attrs := attrsOf[HeadingAttrs](next.Attrs.Core)
+			attrs.ID = attrsOf[HeadingAttrs](live.Attrs.Core).ID
+			next.Attrs.Core = attrs
+		}
+	}
 }
 
 func twinBlocks(from, to *Node) (map[*Node]*Node, error) {
@@ -78,7 +94,7 @@ func carryBlockIDsWithin(next, live *Node, written map[string]string, budget int
 		return nil, err
 	}
 	named := blockIDCounts(next)
-	stands := &StandIns{live: live, parsed: next, blocks: map[*Node]*Node{}, unread: map[*Node]bool{}}
+	stands := &StandIns{live: live, parsed: next, blocks: map[*Node]*Node{}, unread: map[*Node]bool{}, pageNamed: map[*Node]*Node{}}
 	alignment := alignUpload(comparedLive, comparedNext, written, budget)
 	for block, pair := range alignment.pairs {
 		heldBlock := liveOf(block)
@@ -88,7 +104,11 @@ func carryBlockIDsWithin(next, live *Node, written map[string]string, budget int
 		if pair.carry == nil {
 			continue
 		}
-		carryID(nextOf(pair.carry), heldBlock, named)
+		uploaded := nextOf(pair.carry)
+		carryID(uploaded, heldBlock, named)
+		if attrsOf[HeadingAttrs](heldBlock.Attrs.Core).ID.Value() != "" {
+			stands.pageNamed[uploaded] = heldBlock
+		}
 	}
 	for block := range alignment.unread {
 		stands.unread[liveOf(block)] = true
@@ -296,9 +316,17 @@ func isUntypedContainer(nodeType string) bool {
 func unchangedAttrs(next, live *Node, matchWrittenID bool) bool {
 	typ, typed := typedBlock(next.Type)
 	if !typed {
-		return attrsEqualButBlockID(next.Attrs, live.Attrs)
+		return attrsEqualButBlockID(withoutHeadingID(next.Attrs), withoutHeadingID(live.Attrs))
 	}
 	return attrsEqualButServerState(next.Attrs, live.Attrs, typ.Attributes, !matchWrittenID || next.ID() == "")
+}
+
+func withoutHeadingID(attrs Attrs) Attrs {
+	if heading, ok := attrs.Core.(HeadingAttrs); ok {
+		heading.ID = Attr[string]{}
+		attrs.Core = heading
+	}
+	return attrs
 }
 
 func sameContainerAttrs(next, live *Node) bool {

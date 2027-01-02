@@ -53,6 +53,8 @@ func AgentListenerRecordReadForTest(v *AgentListener, ctx context.Context, sourc
 	return nil
 }
 
+var AgentListenerServeReadForTest = (*AgentListener).serveRead
+
 var AgentListenerRenewForTest = (*AgentListener).renew
 
 func AgentListenerSlotsForTest(v *AgentListener) chan struct{} { return v.Slots }

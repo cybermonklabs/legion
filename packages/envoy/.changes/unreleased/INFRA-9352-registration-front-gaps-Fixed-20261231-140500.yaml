@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A session is told once of messages that expired before its relay started, also where the relay starts while the session registers and the listener had listed the session's consumer before that, or where the relay starts twice during one registration. The registration's answer told the same loss a second time.
+  A heartbeat that changes nothing now answers within 4.75 s of its start, as a full registration does. Its last read of the session's record had one second of its own from whenever it began.
+  A registration that is refused because the known-session bucket was made again while it ran answers its `503` with the code `store_conflict`. The code was `bus_unanswered`, although the bus had answered.
+time: 2026-12-31T14:05:00Z
+custom:
+  Issue: INFRA-9352

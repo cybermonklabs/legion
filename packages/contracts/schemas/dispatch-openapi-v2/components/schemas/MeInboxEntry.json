@@ -38,7 +38,8 @@
   "required": [
     "kind",
     "type",
-    "at"
+    "at",
+    "labels"
   ],
   "type": "object"
 }

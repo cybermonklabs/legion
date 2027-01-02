@@ -34,13 +34,12 @@ func RegisterGoingAgentReads(s *apicore.Server, sources map[string]core.GoingRea
 	return agentReads
 }
 
-func RegisterGoingAgentRead(mounts map[[2]string]bool, agentReads *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
-	if route.Method == http.MethodGet && mounts[[2]string{route.Method, route.Pattern}] {
-		if route.Pattern == "/api/v2/agents" {
-			handler = withoutInclude(handler)
-		}
-		agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
+// AgentRead is handler as the command bar reads the route of path.
+func AgentRead(path string, handler http.Handler) http.Handler {
+	if path == "/api/v2/agents" {
+		return withoutInclude(handler.ServeHTTP)
 	}
+	return handler
 }
 
 // withoutInclude keeps from the command bar what the list of agents brings only on request: the pods,
@@ -61,13 +60,4 @@ func RegisterGoingWrites(s *apicore.Server) *http.ServeMux {
 	goingWrites := http.NewServeMux()
 	s.GoingWrites = goingWrites
 	return goingWrites
-}
-
-func RegisterGoingWrite(mounts map[[2]string]bool, goingWrites *http.ServeMux, route core.ApiRoute, handler http.HandlerFunc) {
-	if route.Method == http.MethodGet {
-		return
-	}
-	if mounts[[2]string{route.Method, route.Pattern}] {
-		goingWrites.HandleFunc(route.Method+" "+route.Pattern, handler)
-	}
 }

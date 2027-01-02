@@ -23,13 +23,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"/api/v2/issues/{key}/decisions, and a decision whose text changed since is 409 DECISION_CHANGED with " +
 			"nothing written (400 INVALID_KEEP for a body without it). {block_id} is the block of an agent's decision, " +
 			"a decision block of one of the issue's documents (the oldest document that is not deleted and holds a " +
-			"decision at that block id; where only deleted documents hold one, 410 ARTIFACT_DELETED), on whose node " +
-			"the keep appends a kept_by tuple to the caller and a kept_text_sum value holding the " +
-			"sum, with the decision_keeps row as their projection, as POST /api/v1/artifacts/{id}/blocks/{block_id}/keep " +
-			"does. Answers the keep " +
-			"and appends decision.kept, which wakes nobody; a keep of the same " +
-			"text_sha256 by the person who kept it answers the keep as it stands and writes nothing, and anybody " +
-			"else's moves the keep to them. 400 STATE_INVALID for any other state; a decision marked replaced " +
+			"decision at that block id; where only deleted documents hold one, 410 ARTIFACT_DELETED). Each person's agreement " +
+			"stands until they take it back, beside those of " +
+			"others and, once the text changes, beside their own with the new text; the person's own agreement replaces " +
+			"one that their agent made, and no agent's replaces the person's own. Answers the caller's agreement and " +
+			"appends decision.kept, which wakes nobody, where the agreement changed: a write that leaves the standing " +
+			"agreement with that text and the agent it names as they are appends nothing. 400 STATE_INVALID for any other state; a decision marked replaced " +
 			"and any other block are 404 BLOCK_NOT_FOUND; " +
 			"404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).putDecisionStateV2,

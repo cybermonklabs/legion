@@ -49,8 +49,8 @@ SEARCH_RECORD_STORE_TIMEOUT_S = 30.0
 MISSING_RECORD = ("an answered search has no search record 30 s after the last search; no file was written: run "
                   "this mode again, and keep the other mode's files while /healthz names the same commit")
 SEARCH_COVERAGE = "/api/v2/search-coverage"
-NOT_EVERY_PROJECT = ("Dispatch answers the search coverage only to a credential that sees every project, and this "
-                     "credential does not: give one that does")
+NOT_EVERY_PROJECT = ("Dispatch answers the search coverage only to a credential that sees every project and is no "
+                     "restricted member's, and this credential is not such a one: give one that is")
 RECORDS_PAGE = 500
 _CLOCK_MARGIN = timedelta(minutes=1)
 
@@ -618,9 +618,10 @@ class ProductionChecks:
     """The reads around a run with --commit, and the refusals they decide.
 
     Before the first search the run reads the search coverage, which Dispatch answers only to a
-    credential that sees every project, and then /healthz. Once any project is private, Dispatch
-    lists the record of a search that names no project only to such a credential or to the session
-    that made the search, so another credential would be refused only after the last search.
+    credential that sees every project and is no restricted member's, and then /healthz. Once any
+    project is private, Dispatch lists the record of a search that names no project only to such a
+    credential or to the session that made the search, so another credential would be refused only
+    after the last search.
     Directly after the last search the run reads /healthz again. Dispatch stores a search's record
     after its answer, and gives up after SearchRecordStoreTimeout, 30 s, so the run reads the
     records once, SEARCH_RECORD_STORE_TIMEOUT_S after the last search. Then it reads the coverage

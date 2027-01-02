@@ -17,7 +17,6 @@ var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []stri
 	"GET /api/v2/going-runs/{id}/events",
 	"GET /api/v2/going-runs/{id}/plan: the owner's run has no plan",
 	"GET /api/v2/me/approval-mode",
-	"GET /api/v2/settings/text-model",
 	"POST /api/v2/going-lines",
 	"POST /api/v2/going-requests",
 	"POST /api/v2/going-runs",

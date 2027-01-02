@@ -21,7 +21,7 @@ type AnchorBlockRange struct {
 // CommentCreate is a new comment, without the member actor, which names its writer.
 type CommentCreate struct {
 	Body         string       `json:"body"`
-	Anchor       *AnchorInput `json:"anchor,omitempty" nullable:"true"`
+	Anchor       *AnchorInput `json:"anchor,omitempty" ornull:"true"`
 	ReplyTo      *string      `json:"reply_to,omitempty" nullable:"true"`
 	ReplyToBlock *string      `json:"reply_to_block,omitempty" nullable:"true"`
 	Quote        *string      `json:"quote,omitempty" nullable:"true"`
@@ -34,7 +34,7 @@ type CommentCreate struct {
 	Turn       *string `json:"turn,omitempty" nullable:"true"`
 	Suggestion *struct {
 		ReplaceWith string `json:"replace_with"`
-	} `json:"suggestion,omitempty" nullable:"true"`
+	} `json:"suggestion,omitempty" ornull:"true"`
 	Visibility string  `json:"visibility,omitempty" enum:"project,author"`
 	Under      *string `json:"under,omitempty" nullable:"true" description:"The dispatch:// address of the node of the issue's conversation tree the comment is written under: the issue itself, which writes it at the top of the tree, a requirement or a check of the issue, a rejected one included, or an ask or a comment of the issue, which makes it the reply to that ask or comment."`
 	After      *string `json:"after,omitempty" nullable:"true" description:"With under, the dispatch:// address of the node right above the comment's place among the nodes that stand right under under, or under's own address for the first place. The comment stays at that place whatever is written later. A rejected or withdrawn node stays on the page, so after may name it. Without after, the comment stands after every node under under made before it."`

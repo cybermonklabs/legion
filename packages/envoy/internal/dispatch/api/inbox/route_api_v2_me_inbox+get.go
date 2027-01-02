@@ -42,7 +42,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"statements that build no entry. Each entry names its kind, its type (an ask's thread keeps the ask's " +
 			"type, every other thread is thread), at (the time it is ordered by), and priority_rank, the highest-ranked " +
 			"live priority its issue advances, its own or one inherited through issues that the caller reads, which an " +
-			"entry of no priority leaves out. Entries are newest first by at, ids breaking ties; total counts the " +
+			"entry of no priority leaves out, and labels, the labels its issue carries now (at a cut, as it carried them " +
+			"then), which is empty for an entry with no issue, such as a conversation with an agent or an ask on a " +
+			"project document. Entries are newest first by at, ids breaking ties; total counts the " +
 			"entries the query keeps. Dispatch-As-Of gives the time of the answer.",
 		Handler:  (&Server{Server: s}).listMyInboxV2,
 		Resource: "inbox", Kind: routing.KindReport,

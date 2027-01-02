@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/copies"
+	"github.com/sjawhar/envoy/internal/catchup/forms"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
@@ -638,6 +639,92 @@ func removedFrom(session string, seq, before uint64) copies.Entry {
 	entry.Header.Kind, entry.Body = native.SessionMailCopyKindProjectRemoved, nil
 	entry.Removed = &native.RemovalBody{OriginProject: "ALPHA", FirstAt: uint64(hoursAgo(5))}
 	return entry
+}
+
+func renewed(before string, through uint64) stores.Identity {
+	return stores.Identity{Name: "log-a.v2", Info: bus.StreamInfo{ID: "log-a"}, Loss: native.FanoutLoss{Value: "v2", Before: before, Through: through}}
+}
+
+func wordsUnder(t *testing.T, log stores.Identity, session string, record stores.Session, copyAt func(seq, before uint64) copies.Entry) (words []string) {
+	t.Helper()
+	record.LogID = log.Name
+	row, run := rowOn(5, 6, 7, 8, 9), ofReplica()
+	row.LogID = log.Name
+	for seq := uint64(6); seq <= 9; seq++ {
+		entry := copyAt(seq, seq-1)
+		entry.Header.LogID = log.Name
+		run.Entries = append(run.Entries, entry)
+	}
+	p := newPage(t)
+	p.lists(session, record, row, run).at.Log = log
+	if session != replacer {
+		p.lists(replacer, recordAt(0), native.FanoutRow{}, ofReplica()).at.Log = log
+	}
+	for _, copied := range p.reads().Copies {
+		words = append(words, copied.HandledElsewhere)
+	}
+	return words
+}
+
+func wordsAfterALoss(t *testing.T, log stores.Identity) []string {
+	t.Helper()
+	record := recordAt(8)
+	record.MailboxID = "mail-a.v1"
+	numbers, err := forms.Numbers(sleeper, record)
+	require.NoError(t, err)
+	cut := mailrules.RecoverMailbox(numbers, mailrules.MailboxRecoveryFacts{
+		MailboxID: lossMailbox, Parts: []mailrules.MailboxRecoveryPart{{PreviousPart: "v1", Before: "v1", Through: 5}}, Newest: 5,
+		Gap: mailrules.Gap{ID: gapID, Kind: native.SessionMailGapKindLost, Session: sleeper, MailboxID: lossMailbox, Since: hoursAgo(1)},
+	})
+	record.LogID = log.Name
+	require.NoError(t, forms.PutNumbers(&record, cut.Record))
+	return wordsUnder(t, log, sleeper, record, func(seq, before uint64) copies.Entry { return directTo(sleeper, seq, before) })
+}
+
+func TestACopyThatIsMadeAgainSaysMaybeUpToWhatItsSessionHadHandled(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, []string{"maybe", "maybe", "maybe", "no"}, wordsAfterALoss(t, renewed("v1", 200)))
+}
+
+func TestAPlaceCountsInANewLogOnlyUpToWhatBothLogsHold(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, []string{"maybe", "no", "no", "no"}, wordsAfterALoss(t, renewed("v1", 69)))
+	require.Equal(t, []string{"no", "no", "no", "no"}, wordsAfterALoss(t, renewed("v0", 200)), "the log before the new one is not the one that the place names")
+}
+
+func TestAnEventThatIsMadeAgainSaysMaybeUpToWhatTheFormerReaderHadHandled(t *testing.T) {
+	t.Parallel()
+	record := recordAt(5)
+	record.FormerHandled = json.RawMessage(`{"log_id":"` + pageLog + `","log_seq":80}`)
+	require.Equal(t, []string{"maybe", "maybe", "maybe", "no"}, wordsUnder(t, renewed("v1", 200), replacer, record, eventAt))
+}
+
+func TestASessionThatWakesUnderANewLogNotesWhatItsReaderHadHandledBefore(t *testing.T) {
+	t.Parallel()
+	log := renewed("v1", 200)
+	wakes := func(record *stores.Session, handledBefore uint64) {
+		t.Helper()
+		handled, err := forms.HandledThrough(stores.Session{
+			LogID: log.Name, Place: stores.CopyPosition{Seq: 3, LogSeq: 30, LogID: pageLog},
+			Handled: fmt.Appendf(nil, `{"log_id":%q,"log_seq":%d,"message_id":"message-1"}`, pageLog, handledBefore),
+		}, log)
+		require.NoError(t, err)
+		require.NoError(t, changeNumbers(replacer, record, func(numbers *mailrules.MailboxNumbers) { notesFormer(log, numbers, handled) }))
+	}
+	record := recordAt(5)
+	wakes(&record, 80)
+	require.Equal(t, []string{"maybe", "maybe", "maybe", "no"}, wordsUnder(t, log, replacer, record, eventAt))
+	record.FormerHandled = json.RawMessage(`{"log_id":"` + pageLog + `","log_seq":80}`)
+	wakes(&record, 70)
+	require.Equal(t, []string{"maybe", "maybe", "maybe", "no"}, wordsUnder(t, log, replacer, record, eventAt), "a lower number of a later reader takes none away")
+}
+
+func TestASecondWakeKeepsTheNumberOfTheLogBefore(t *testing.T) {
+	t.Parallel()
+	log, kept := renewed("v1", 69), mailrules.LogPosition{LogID: pageLog, LogSeq: 80}
+	numbers := mailrules.MailboxNumbers{Place: mailrules.Position{Seq: 5, LogID: pageLog, LogSeq: 50}, FormerHandled: kept}
+	notesFormer(log, &numbers, forms.CountedIn(log, kept, log.Name))
+	require.Equal(t, kept, numbers.FormerHandled, "a copy of the log before that the reader has handled says no")
 }
 
 func TestAReaderOfAReplacedMailboxDropsNotedRangesByTheHigherPlace(t *testing.T) {

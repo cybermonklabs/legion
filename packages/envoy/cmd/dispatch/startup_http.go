@@ -272,7 +272,7 @@ func (state *startupState) serve() {
 	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, health, outboxPublisher, fileStore, buildCommit, announcer,
 		issuerHealth, reads)
 	if !boot.MigrateStep {
-		state.server = state.httpServer(handler, accesslog.NewObserver(met, mountedMethods()))
+		state.server = state.httpServer(handler, accesslog.NewObserver(met, routes.TimedRoutes()))
 		var err error
 		if state.listener, err = state.listen(); err != nil {
 			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
@@ -327,7 +327,7 @@ func (state *startupState) serve() {
 		state.startAgent()
 	}
 	if boot.MigrateStep {
-		state.observer.Mount(mountedMethods())
+		state.observer.Mount(routes.TimedRoutes())
 		if !state.gate.openAfterRegistration(ctx, handler) {
 			cancel()
 			waitForJob(state.embeddingStopped)

@@ -143,7 +143,7 @@ func (a *aligner) contentKey(key []byte, node *Node, term string, classes map[*N
 	key = appendKeyString(key, term)
 	typ, typed := typedBlock(node.Type)
 	ignored := func(name string) bool { return name == BlockIDAttr || typed && typ.Attributes.Get(name).Server }
-	a.entries = node.Attrs.appendCoreEntries(a.entries[:0], node.Type, appendAttrs, false)
+	a.entries = withoutHeadingID(node.Attrs).appendCoreEntries(a.entries[:0], node.Type, appendAttrs, false)
 	key = a.entriesKey(key, a.entries, editorNamed(node.Type), true)
 	a.entries = appendMapEntries(a.entries[:0], node.Attrs.Block)
 	key = a.entriesKey(key, a.entries, ignored, false)

@@ -146,6 +146,9 @@ func TestDependentPlanBatchReadsCandidatesAndPlansFromOneSnapshot(t *testing.T) 
 	}
 }
 
+// TestDependentPlanBatchReadsNoPlanThatNamesNoneOfItsSources gives each plan facts beside its issue:
+// without them Postgres counts the plans behind the tuples of issues right, and the index is used
+// even where the statement leaves it the choice.
 func TestDependentPlanBatchReadsNoPlanThatNamesNoneOfItsSources(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -161,8 +164,6 @@ func TestDependentPlanBatchReadsNoPlanThatNamesNoneOfItsSources(t *testing.T) {
 		putPlan(t, pool, qualifiedNeedPlan(waiter, 1, needingTask("work", "", need)), minute(i))
 		want[sources[i]] = []string{waiter}
 	}
-	// A plan's facts beside its issue make Postgres expect few plans behind the tuples of issues, so a
-	// statement that leaves it the choice starts there and reads every plan.
 	if _, err := pool.Exec(ctx, `
 		with other as materialized (
 			select gen_random_uuid()::text as id, 'LEG-' || 1000 + n as issue, 'LEG-' || 100000 + n as needed

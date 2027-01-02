@@ -35,6 +35,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:     routing.ScopeProject,
 		ProjectOf: routing.ProjectPathProject,
 		Resource:  "access", Kind: routing.KindSingleton,
-		Refusals: projectAccessWriteRefusals(accessOwnerRefusal, privateSwitchRefusal, privateListRefusal),
+		Refusals: projectAccessWriteRefusals(core.OwnerBusyRefusal, accessOwnerRefusal, privateSwitchRefusal, privateListRefusal),
 	}
 })
