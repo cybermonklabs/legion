@@ -1673,9 +1673,7 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 
 	tracer := &storetest.StatementArgsRecorder{}
 	holding(t, Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}}).scan(ctx, unfenced{})
-	claims := slices.DeleteFunc(tracer.Matching(), func(statement storetest.RecordedStatement) bool {
-		return statement.SQL != readBatchSQL
-	})
+	claims := tracer.Matching("from event_delivery_outstanding", "limit")
 	if len(claims) == 0 {
 		t.Fatal("the scan ran no statement choosing a batch")
 	}
