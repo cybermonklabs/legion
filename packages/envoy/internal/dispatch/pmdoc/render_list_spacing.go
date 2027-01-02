@@ -3,36 +3,62 @@ package pmdoc
 import "strings"
 
 func (r *renderer) blanksAfterList(list, next *Node) (blanks int, exact bool) {
-	if last := list.Children[len(list.Children)-1]; r.definitionEndsItem(last) {
+	if last := lastChild(list); r.definitionEndsItem(last) {
 		return r.blanksAfterDefinitionItem(last, next), true
 	}
-	spaced, spacing := r.spacingAfterList(list, next)
-	if spaced != nil && listSpread(spaced).Value() {
-		return spacing, true
+	marking := markingBelow(list, belowListOf(next), r.place())
+	if marking.isNeeded() {
+		return marking.blanks, true
 	}
-	opensOnNextLine := isList(next) || opensAfterParagraphAlone(next) || !endsInParagraph(list)
-	frame := r.scope()
-	blankWouldSpread := spaced != nil && spacing == 1 ||
-		frame.footnote != nil && frame.typed != nil && frame.quotes == 0 && !listSpread(spacedAfter(list, false)).Value() ||
-		frame.items > 0 && endsInEmptyItem(list)
-	if opensOnNextLine && blankWouldSpread {
+	if r.scope().quotes > 0 && !r.inFootnote() && endsInClosedNote(lastChild(list)) && !quoteListOrDefinition(next) {
+		return 0, true
+	}
+	blankWouldSpread := marking != nil && !marking.isSpread() && marking.oneSpreads || r.place().inItem && endsInEmptyItem(list)
+	if blankWouldSpread && (opensBelowList(next) || !endsInParagraph(list)) {
 		return 0, true
 	}
 	return 1, false
 }
 
-func (r *renderer) blanksAfterDefinitionItem(item, next *Node) int {
-	if listSpread(item).Value() && !spreadByItsOwnLines(item, true, r.scope().items > 0) {
-		return definitionSpreadBlanks(next)
-	}
-	if next != nil && quoteListOrDefinition(next) || next == nil || next.Type == "list_item" || endsInClosedList(item.Children[len(item.Children)-1]) {
+func (r *renderer) blanksAfterNote(note, next *Node, otherwise int) int {
+	marking := markingBelow(note, belowListOf(next), r.place())
+	switch {
+	case marking.isNeeded():
+		return marking.blanks
+	case marking == nil || marking.isSpread() || !marking.oneSpreads:
+		return otherwise
+	case opensBelowList(next) || !blockEndsInParagraph(note):
 		return 0
+	default:
+		return 1
 	}
-	return 1
+}
+
+func opensBelowList(next *Node) bool {
+	return isList(next) || opensAfterParagraphAlone(next)
+}
+
+func (r *renderer) blanksAfterDefinitionItem(item, next *Node) int {
+	spread, last := listSpread(item).Value(), lastChild(item)
+	switch {
+	case spread && !holdsABlankLine(item, r.place()):
+		return definitionSpreadBlanks(next)
+	case next == nil || next.Type == "list_item" || quoteListOrDefinition(next):
+		return 0
+	case endsInClosedList(last) || !spread && holdsOnlyAnEmptyParagraph(last):
+		return 0
+	default:
+		return 1
+	}
 }
 
 func (r *renderer) definitionEndsItem(item *Node) bool {
-	return r.scope().quotes > 0 && !r.inFootnote() && item.Children[len(item.Children)-1].Type == "footnote_definition"
+	last := lastChild(item)
+	if r.scope().quotes == 0 || r.inFootnote() || last.Type != "footnote_definition" {
+		return false
+	}
+	list, _ := innermostListEnding(last, r.place())
+	return list == nil
 }
 
 func definitionSpreadBlanks(next *Node) int {
@@ -47,7 +73,7 @@ func quoteListOrDefinition(block *Node) bool {
 }
 
 func endsInClosedList(block *Node) bool {
-	switch last := block.Children[len(block.Children)-1]; {
+	switch last := lastChild(block); {
 	case isList(last):
 		return !endsInParagraph(last)
 	case last.Type == "blockquote":
@@ -57,89 +83,22 @@ func endsInClosedList(block *Node) bool {
 	}
 }
 
-func (r *renderer) spacingAfterList(list, next *Node) (*Node, int) {
-	quotes := r.scope().quotes
-	container := quoteListOrDefinition(next)
-	inTyped := r.inQuotedTypedBlock()
-	var spaced *Node
-	blanks := 1
-	switch {
-	case quotes > 0 && r.inFootnote() && container:
-		spaced = spacedAfter(list, false)
-	case quotes > 0 && r.inFootnote():
-		spaced, blanks = spacedAfter(list, quotes == r.scope().footnote.quotes), 2
-	case quotes > 0 && (container || inTyped):
-		spaced = spacedAfter(list, true)
-		if last := spaced.Children[len(spaced.Children)-1]; inTyped && last.Children[len(last.Children)-1].Type == "blockquote" {
-			blanks = 2
-		}
-	case quotes > 0:
-		spaced, blanks = spacedAfter(list, true), 2
-	case r.inFootnote() && container:
-		spaced = spacedAfter(list, false)
-	}
-	if spaced == nil || spreadByItsOwnLines(spaced, quotes > 0 && !r.inFootnote(), r.scope().items > 0) {
-		return nil, 0
-	}
-	return spaced, blanks
-}
-
-func (r *renderer) inQuotedTypedBlock() bool {
-	frame := r.scope()
-	return frame.quotes > 0 && frame.typed != nil && frame.typed.quotes > 0
-}
-
-func spreadByItsOwnLines(spaced *Node, quoted, nested bool) bool {
-	if !listSpread(spaced).Value() {
-		return false
-	}
-	if spaced.Type == "list_item" {
-		written := spaced.Children
-		if opensWithUnwrittenParagraph(spaced) {
-			written = written[1:]
-		}
-		if len(written) == 1 && written[0].Type == "footnote_definition" {
-			return spreadElsewhere(written[0].Children)
-		}
-		return len(written) > 1
-	}
-	if !quoted {
-		return false
-	}
-	for _, item := range spaced.Children[:len(spaced.Children)-1] {
-		if !isList(item.Children[len(item.Children)-1]) && !(nested && holdsOnlyAnEmptyParagraph(item)) {
-			return true
-		}
-	}
-	return false
-}
-
-func spacedAfter(list *Node, quoted bool) *Node {
-	last := list.Children[len(list.Children)-1]
-	switch inner := last.Children[len(last.Children)-1]; {
-	case isList(inner):
-		return spacedAfter(inner, quoted)
-	case quoted && inner.Type == "footnote_definition":
-		return last
-	case quoted:
-		return list
-	default:
-		return last
-	}
+func endsInClosedNote(item *Node) bool {
+	last := lastChild(item)
+	return last.Type == "footnote_definition" && !blockEndsInParagraph(last)
 }
 
 func (r *renderer) blanksEndingQuotedList(blocks []*Node, prefix string, atFence bool) {
-	last := blocks[len(blocks)-1]
-	if !isList(last) || r.inFootnote() || r.scope().quotes == 0 {
+	place := r.place()
+	marking := markingBelow(blocks[len(blocks)-1], endBelow, place)
+	if !marking.isNeeded() {
 		return
 	}
-	if spaced := spacedAfter(last, true); listSpread(spaced).Value() && !spreadByItsOwnLines(spaced, true, r.scope().items > 0) {
-		blanks := 2
-		if item := spaced.Children[len(spaced.Children)-1]; atFence && r.inQuotedTypedBlock() && item.Children[len(item.Children)-1].Type == "blockquote" {
-			blanks = 3
-		}
-		r.writeSyntax(strings.Repeat("\n"+strings.TrimRight(prefix, " "), blanks))
+	blanks := marking.blanks
+	if !atFence {
+		blanks = 2
 	}
+	r.writeSyntax(strings.Repeat("\n"+strings.TrimRight(prefix, " "), blanks))
 }
 
 func (r *renderer) quoteEndsAtFence() bool {
@@ -169,7 +128,7 @@ func blockEndsInParagraph(block *Node) bool {
 	switch {
 	case isList(block):
 		return endsInParagraph(block)
-	case block.Type == "blockquote":
+	case block.Type == "blockquote" || block.Type == "footnote_definition":
 		return blockEndsInParagraph(block.Children[len(block.Children)-1])
 	default:
 		return block.Type == "paragraph" && len(block.Children) > 0
@@ -231,6 +190,14 @@ func continuesTable(block *Node) bool {
 	return false
 }
 
+func runsIntoTable(previous, next *Node) bool {
+	last := previous
+	for isList(last) || last.Type == "list_item" || last.Type == "footnote_definition" || last.Type == "blockquote" {
+		last = lastChild(last)
+	}
+	return last.Type == "table" && continuesTable(next) && (last == previous || !isList(next))
+}
+
 func opensWithListThatCannotInterrupt(block *Node) bool {
 	for block.Type == "blockquote" && len(block.Children) > 0 {
 		block = block.Children[0]
@@ -242,26 +209,16 @@ func opensWithListThatCannotInterrupt(block *Node) bool {
 }
 
 func (r *renderer) blanksAfterItem(list, item *Node) int {
-	quoted := r.scope().quotes > 0
-	switch last := item.Children[len(item.Children)-1]; {
-	case r.inFootnote() && quoted && isList(last):
-		if listSpread(spacedAfter(last, r.scope().quotes == r.scope().footnote.quotes)).Value() {
-			return 2
-		}
+	place := r.place()
+	marking := markingBelowItem(item, place)
+	switch {
+	case marking.isNeeded() && place.quoted && isList(lastChild(item)):
+		return 2
+	case marking.isNeeded():
+		return marking.blanks
+	case marking != nil:
 		return 0
-	case r.inFootnote():
-		if listSpread(item).Value() && !spreadByItsOwnLines(item, false, false) {
-			return 1
-		}
-		return 0
-	case quoted && isList(last):
-		if spaced := spacedAfter(last, true); listSpread(spaced).Value() && !spreadByItsOwnLines(spaced, true, true) {
-			return 2
-		}
-		return 0
-	case quoted && r.scope().items > 0 && holdsOnlyAnEmptyParagraph(item):
-		return 0
-	case r.scope().items > 0 && holdsOnlyAnEmptyParagraph(item) && spreadAtAnotherItem(list):
+	case place.inItem && holdsOnlyAnEmptyParagraph(item) && (place.quoted || spreadAtAnotherItem(list)):
 		return 0
 	case listSpread(list).Value():
 		return 1

@@ -1,9 +1,10 @@
 package pmdoc
 
 type typedScope struct {
-	prefix string
-	colons int
-	quotes int
+	prefix   string
+	colons   int
+	quotes   int
+	footnote *footnoteScope
 }
 
 type scope struct {
@@ -47,7 +48,7 @@ func (r *renderer) enter(container *Node, prefix string) {
 func (r *renderer) enterTyped(container *Node, prefix string, colons int) {
 	r.enter(container, prefix)
 	frame := &r.scopes[len(r.scopes)-1]
-	frame.typed = &typedScope{prefix: prefix, colons: colons, quotes: frame.quotes}
+	frame.typed = &typedScope{prefix: prefix, colons: colons, quotes: frame.quotes, footnote: frame.footnote}
 }
 
 func (r *renderer) enterItem(item *Node, indent string, listReadsLoose bool) {
@@ -62,8 +63,7 @@ func (r *renderer) definitionOpensOnALaterLine() bool {
 	if frame.node == nil || frame.quotes > 0 || frame.footnote != nil {
 		return false
 	}
-	item := frame.node
-	return item.Type == "list_item" && listSpread(item).Value() && !spreadByItsOwnLines(item, false, false)
+	return spreadByNoLineOfItsOwn(frame.node)
 }
 
 func (r *renderer) itemBelowQuotes() *Node {

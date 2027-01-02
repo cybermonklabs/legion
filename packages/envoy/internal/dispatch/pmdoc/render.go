@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
-const RendererVersion = 16
+const RendererVersion = 18
 
 type renderer struct {
 	renderCounts
@@ -262,8 +262,14 @@ func (r *renderer) blocksNoTrailing(nodes []*Node, prefix string) {
 	for i, n := range nodes {
 		if i > 0 {
 			blanks := 1
-			if previous := nodes[i-1]; isList(previous) {
+			switch previous := nodes[i-1]; {
+			case isList(previous):
 				blanks, _ = r.blanksAfterList(previous, n)
+			case previous.Type == "footnote_definition":
+				blanks = r.blanksAfterNote(previous, n, blanks)
+			}
+			if blanks == 0 && runsIntoTable(nodes[i-1], n) {
+				blanks = 1
 			}
 			r.writeSyntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + prefix)
 		}
@@ -525,15 +531,27 @@ func spreadElsewhere(blocks []*Node) bool {
 	return false
 }
 
+func spreadByNoLineOfItsOwn(item *Node) bool {
+	if item.Type != "list_item" || !listSpread(item).Value() {
+		return false
+	}
+	blocks := writtenBlocks(item)
+	return len(blocks) == 1 && (blocks[0].Type != "footnote_definition" || !spreadElsewhere(blocks[0].Children))
+}
+
+func writtenBlocks(container *Node) []*Node {
+	if container.Type == "list_item" && opensWithUnwrittenParagraph(container) {
+		return container.Children[1:]
+	}
+	return container.Children
+}
+
 func itemWritesOnly(item, block *Node) bool {
 	if item == nil || !listSpread(item).Value() {
 		return false
 	}
-	children := item.Children
-	if opensWithUnwrittenParagraph(item) {
-		children = children[1:]
-	}
-	return len(children) == 1 && children[0] == block
+	blocks := writtenBlocks(item)
+	return len(blocks) == 1 && blocks[0] == block
 }
 
 func opensWithUnwrittenParagraph(item *Node) bool {
@@ -563,7 +581,7 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 		if index > 0 {
 			blanks := 0
 			previous := blocks[index-1]
-			if spread || afterParagraph && child.Type == "paragraph" || previous.Type == "table" && continuesTable(child) ||
+			if spread || afterParagraph && child.Type == "paragraph" ||
 				!opensAfterBlock(previous, child) && blockEndsInParagraph(previous) || mergesIntoQuote(previous, child) {
 				blanks = 1
 			}
@@ -571,17 +589,24 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 				if after, exact := r.blanksAfterList(previous, child); exact {
 					blanks = after
 				}
-			} else if previous.Type == "footnote_definition" && r.scope().quotes > 0 && !quoteListOrDefinition(child) {
+			} else if previous.Type == "footnote_definition" && r.scope().quotes > 0 {
 				own := 0
 				if holdsOnlyAnEmptyParagraph(previous) {
 					own = 1
 				}
+				list, _ := innermostListEnding(previous, r.place())
 				switch {
+				case list != nil:
+					blanks = r.blanksAfterNote(previous, child, blanks)
+				case quoteListOrDefinition(child):
 				case spread && !spreadElsewhere(blocks):
 					blanks = definitionSpreadBlanks(child) - own
 				case spread || own == 0 && !opensAfterParagraphAlone(child) && !endsInClosedList(previous):
 					blanks = 1
 				}
+			}
+			if blanks == 0 && runsIntoTable(previous, child) {
+				blanks = 1
 			}
 			r.writeSyntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + indent)
 			if blanks == 0 && afterParagraph && opensWithListThatCannotInterrupt(child) {

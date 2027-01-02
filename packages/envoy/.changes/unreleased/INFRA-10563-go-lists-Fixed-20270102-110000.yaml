@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch stores a document in which a list ends a footnote inside a quote, a quote inside a footnote,
+  or a callout inside either, and keeps the list's spacing. Before, a write of such a list was refused or
+  gave it another spacing.
+time: 2027-01-02T11:00:00Z
+custom:
+    Issue: INFRA-10563

@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -113,6 +114,132 @@ func TestQuotedItemsAreTightWhereTheirTypedBlocksEndInBlankLines(t *testing.T) {
 				t.Errorf("ParseForWrite(%q) reads its outer item spread, want tight, as the browser editor's parser reads it", test.markdown)
 			}
 		})
+	}
+}
+
+func TestAListKeepsItsSpacingWhereverItEnds(t *testing.T) {
+	t.Parallel()
+	const callout = `:::callout{#c1 kind="note" title="T"}`
+	for _, row := range []struct {
+		name, markdown string
+		lists, items   []bool
+	}{
+		{"a list that ends a footnote of a quote", "> [^1]: - a\n>\n>\n",
+			[]bool{true}, []bool{false}},
+		{"a list of two items that ends a footnote of a quote", "> [^1]: - a\n>\n>     - b\n>\n>\n",
+			[]bool{true}, []bool{true, false}},
+		{"a list that ends a footnote of a quote, before a paragraph", "> [^1]: - a\n>\n>\n> p\n",
+			[]bool{true}, []bool{false}},
+		{"a list in a footnote of an item of a quote, before the next item", "> - a\n>   [^1]: - k\n>\n>\n> - z\n",
+			[]bool{false, true}, []bool{false, false, false}},
+		{"a list that ends a panel of a footnote of a quote", "> [^1]: " + callout + "\n>     - a\n>\n>\n>     :::\n",
+			[]bool{true}, []bool{false}},
+		{"a close list in a panel of a footnote of a quote, before a heading", "> [^1]: " + callout + "\n>     - a\n>     # h\n>     :::\n",
+			[]bool{false}, []bool{false}},
+		{"a list that ends a quote of a footnote", "[^1]: > - a\n    >\n    >\n",
+			[]bool{false}, []bool{true}},
+		{"an empty item right inside an item of a quote of a footnote", "[^1]: > - w\n    >\n    >   - \n    >\n    >\n",
+			[]bool{false, false}, []bool{true, true}},
+		{"a list in a quoted panel of a footnote, before a paragraph, where one empty line would do", "[^1]: > " + callout + "\n    > - a\n    >\n    >\n    > z\n    > :::\n",
+			[]bool{false}, []bool{true}},
+		{"a list in a quote in a panel of a footnote, before a paragraph, where one empty line would do", "[^1]: " + callout + "\n    > - a\n    >\n    >\n    > z\n    :::\n",
+			[]bool{false}, []bool{true}},
+		{"a footnote in a quote that ends in a list with code, before a paragraph, where no empty line is needed", "> - a\n>   [^1]: - ```\n>         k\n>         ```\n> z\n",
+			[]bool{false, false}, []bool{false, false}},
+		{"an empty footnote that ends a close item of an item of a quote, before a paragraph", "> - w\n>\n>   - y\n>\n>   - [^1]: \n>   p\n",
+			[]bool{false, true}, []bool{true, false, false}},
+		{"a list that ends a quote in a panel of a footnote", "[^1]: " + callout + "\n    > - a\n    >\n    >\n    :::\n",
+			[]bool{false}, []bool{true}},
+		{"an inner list in a panel of a footnote, before the next item", "[^1]: " + callout + "\n    - a\n      - b\n\n    - c\n    :::\n",
+			[]bool{false, false}, []bool{false, true, false}},
+		{"an item of a footnote that holds a list and a quote, before the next item", "[^1]: - - a\n      > q\n\n    - b\n",
+			[]bool{false, false}, []bool{true, false, false}},
+		{"the same in a quote of the footnote", "[^1]: > - - a\n    >   > q\n    >\n    > - b\n",
+			[]bool{false, false}, []bool{true, false, false}},
+		{"a list whose first item ends in a footnote, at the end of a quote", "> - w\n>\n>   [^1]: p\n> - b\n>\n>\n",
+			[]bool{true}, []bool{true, false}},
+		{"a list whose first item ends in a quote, at the end of a quoted panel", "> " + callout + "\n> - w\n>\n>   > a\n>\n> - b\n>\n>\n> :::\n",
+			[]bool{true}, []bool{true, false}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			doc, err := ParseForWrite(row.markdown, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := readCodeAndSpread(doc); !slices.Equal(got.lists, row.lists) || !slices.Equal(got.items, row.items) {
+				t.Errorf("ParseForWrite(%q) spreads lists %v and items %v, want %v and %v", row.markdown, got.lists, got.items, row.lists, row.items)
+			}
+			if got := mustRender(t, doc); got != row.markdown {
+				t.Errorf("Render(ParseForWrite(%q)) = %q", row.markdown, got)
+			}
+			if err := RefuseMisreadDocument(doc); err != nil {
+				t.Errorf("a write of %q is refused: %v", row.markdown, err)
+			}
+		})
+	}
+}
+
+func TestNoLineMarksAnEmptyItemThatAnotherItemHolds(t *testing.T) {
+	t.Parallel()
+	for _, markdown := range []string{
+		"[^1]: - > - \n",
+		"[^1]: - o\n      > - w\n      > - \n",
+		"- > - \n",
+		"- o\n\n  [^1]: > - w\n      > - \n",
+		"- w\n\n  [^1]: - \n      - a\n",
+		"[^1]: - o\n\n      - \n      - v\n",
+	} {
+		doc, err := ParseForWrite(markdown, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		Walk(doc, func(node *Node) bool {
+			if isList(node) && len(node.Children) == 1 && endsInEmptyItem(node) || node.Type == "list_item" && holdsOnlyAnEmptyParagraph(node) {
+				setListSpread(node, Some(true))
+			}
+			return true
+		})
+		if got := mustRender(t, doc); got != markdown {
+			t.Errorf("Render of %q with its last item spread = %q", markdown, got)
+		}
+		if _, err := Parse(mustRender(t, doc)); err != nil {
+			t.Errorf("%q with its last item spread is written as text that is refused: %v", markdown, err)
+		}
+	}
+}
+
+func TestNoLineMarksAnItemOfTwoEmptyParagraphsThatAnotherItemHolds(t *testing.T) {
+	t.Parallel()
+	list := bulletList(true, listItem(false, paragraph("c")), listItem(false, paragraph(""), paragraph("")))
+	doc := synthDoc(bulletList(false, listItem(false, paragraph("o"), &Node{Type: "blockquote", Children: []*Node{footnoteDefinition("g", list)}})))
+	const want = "- o\n  > [^g]: - c\n  >     - \n"
+	if got := mustRender(t, doc); got != want {
+		t.Errorf("Render = %q, want %q", got, want)
+	}
+}
+
+func TestABlockBelowAListStaysOutOfTheTableThatEndsIt(t *testing.T) {
+	t.Parallel()
+	for _, markdown := range []string{
+		"> :::callout{#c kind=\"note\" title=\"\"}\n> - | h |\n>   | --- |\n>   | b |\n>\n> p\n> :::\n",
+		"[^1]: :::callout{#c kind=\"note\" title=\"\"}\n    - | h |\n      | --- |\n      | b |\n\n    p\n    :::\n",
+		"- x\n  - | h |\n    | --- |\n    | b |\n\n  p\n",
+		"- x\n  - | h |\n    | --- |\n    | b |\n  2. p\n",
+	} {
+		doc, err := ParseForWrite(markdown, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		Walk(doc, func(node *Node) bool {
+			if isList(node) || node.Type == "list_item" {
+				setListSpread(node, Some(false))
+			}
+			return true
+		})
+		if got := mustRender(t, doc); got != markdown {
+			t.Errorf("Render of %q with its lists and items close = %q", markdown, got)
+		}
 	}
 }
 
