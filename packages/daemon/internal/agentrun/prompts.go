@@ -74,6 +74,14 @@ func owedCalls(open []journal.Call) (owed calls) {
 	return owed
 }
 
+func (c *calls) add(open []journal.Call) {
+	for _, known := range owedCalls(open) {
+		if !slices.ContainsFunc(*c, func(other call) bool { return other.id == known.id }) {
+			*c = append(*c, known)
+		}
+	}
+}
+
 func (c calls) open() []journal.Call {
 	var open []journal.Call
 	for _, known := range c {
