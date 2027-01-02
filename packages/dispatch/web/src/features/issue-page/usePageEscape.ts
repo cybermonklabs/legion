@@ -6,6 +6,8 @@ import { type IssueTab, parseIssuePath } from "../refs/page-routes";
 
 const PANEL = '[role="tabpanel"]';
 
+const TREE_ROW = '[role="treeitem"]';
+
 const PARTS: ReadonlySet<IssueTab> = new Set(["spec", "verification", "decisions", "plan"]);
 
 export function usePageEscape<Row extends HTMLElement>({
@@ -33,6 +35,8 @@ export function usePageEscape<Row extends HTMLElement>({
       when: () => {
         if (!inDocument && !inPart) return false;
         const focused = document.activeElement;
+        const holder = focused?.closest(TREE_ROW);
+        if (holder != null && holder !== focused) return false;
         return (
           focused === null ||
           focused === document.body ||
