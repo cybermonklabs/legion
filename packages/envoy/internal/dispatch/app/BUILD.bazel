@@ -13,6 +13,7 @@ go_library(
         "huma.go",
         "modules.go",
         "modules_testhooks.go",
+        "nodes.go",
         "openapi.go",
         "priorities.go",
         "sets.go",

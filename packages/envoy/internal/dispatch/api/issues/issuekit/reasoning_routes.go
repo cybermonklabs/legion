@@ -35,12 +35,21 @@ func (s *Server) ReasoningCallerOf(w http.ResponseWriter, r *http.Request, suppl
 	if !ok {
 		return ReasoningCaller{}, false
 	}
-	reader, err := s.GraphReader(r.Context(), proving)
+	caller, err := s.ReasoningCallerFor(r.Context(), proving, recorded)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return ReasoningCaller{}, false
 	}
-	return ReasoningCaller{Proving: proving, Recorded: recorded, Reader: reader.Reader()}, true
+	return caller, true
+}
+
+// ReasoningCallerFor is the caller of a write that proving proves and recorded is written down as.
+func (s *Server) ReasoningCallerFor(ctx context.Context, proving, recorded model.Actor) (ReasoningCaller, error) {
+	reader, err := s.GraphReader(ctx, proving)
+	if err != nil {
+		return ReasoningCaller{}, err
+	}
+	return ReasoningCaller{Proving: proving, Recorded: recorded, Reader: reader.Reader()}, nil
 }
 
 type NamedEnd struct {
