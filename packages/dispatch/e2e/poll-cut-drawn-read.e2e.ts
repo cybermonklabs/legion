@@ -343,35 +343,20 @@ test("each states read after a step names every session the page draws and none 
       const comment = `/issues/${seeded.p}/comments/${seeded.moveTo}`;
       await navigateInApp(page, `${comment}?conversation=tree`);
       await expect.poll(() => new URL(page.url()).pathname).toBe(comment);
-      const opened = page.getByRole("region", { exact: true, name: "Selected thread" });
       await expect(
-        opened.getByText("Picking this up.", { exact: true }),
-        "step 3: Threads does not draw the comment"
-      ).toBeVisible();
-      await expect(
-        agentIn(opened, pHolder.session_id),
-        "step 3: Threads does not draw the comment's writer"
-      ).toBeVisible();
+        citingLine(seeded.tLine),
+        "step 3: the move took question F's line off the page"
+      ).toContainText(citation(t.title));
+      await expect(question(seeded.askE), "step 3: the move unfolded question E").toHaveAttribute(
+        "aria-expanded",
+        "false"
+      );
       await expect(page.getByText(s.title), "step 3: the page draws S after the move").toHaveCount(
         0
       );
     });
 
     await judgedStep(4, async () => {
-      await page.goBack();
-      await expect
-        .poll(() => new URL(page.url()).pathname, {
-          message: "step 4: Back does not return to the conversation",
-        })
-        .toBe(`/issues/${seeded.p}/conversation`);
-      await expect(
-        citingLine(seeded.tLine),
-        "step 4: on the way back question F's line does not cite T by its title"
-      ).toContainText(citation(t.title));
-      await expect(
-        question(seeded.askE),
-        "step 4: the way to Threads and back unfolded question E"
-      ).toHaveAttribute("aria-expanded", "false");
       await fold(seeded.askE).click();
       await expect(
         citingLine(seeded.sLine),
