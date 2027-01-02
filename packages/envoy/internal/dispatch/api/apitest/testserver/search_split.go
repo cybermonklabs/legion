@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -41,7 +41,7 @@ func searchColumnKeywordLegs(rank func(searchColumn string) string) string {
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
-   where ` + match + ` and ` + searchkit.SearchProjectScopeOfOwnedReadableForTest(searchkit.SearchOneProjectForTest, "coalesce(i.project_key, p.key)", "a.session_id") +
+   where ` + match + ` and ` + core.SearchCommentOwnedForTest("c") + ` and ` + searchkit.SearchProjectScopeOfOwnedReadableForTest(searchkit.SearchOneProjectForTest, "coalesce(i.project_key, p.key)", "a.session_id") +
 			searchkit.SearchRowFiltersForTest("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", searchkit.SearchSinceForTest)
 	}
 	projectStatus := refs.ViewerHidesProjectsSQL(searchkit.SearchViewerForTest) + " and " + refs.StatusCommentAuthorSQL("c.author")
@@ -62,15 +62,7 @@ func searchColumnKeywordLegs(rank func(searchColumn string) string) string {
     left join projects p on p.key = a.project_key, q
    where k.search @@ q.tsq and ` + searchkit.SearchProjectScopeOfOwnedReadableForTest(searchkit.SearchOneProjectForTest, "coalesce(i.project_key, p.key)", "a.session_id") +
 		searchkit.SearchRowFiltersForTest("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", searchkit.SearchSinceForTest)
-	message := `
-  select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         false, ` + rank("m.search") + `
-    from messages m join issues i on i.key = m.issue_key, q
-   where m.search @@ q.tsq and ` + searchkit.SearchProjectScopeOfReadableForTest(searchkit.SearchOneProjectForTest, "i.project_key") +
-		searchkit.SearchRowFiltersForTest("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", searchkit.SearchSinceForTest)
-	return strings.Join([]string{issue, "\n" + searchColumnDocumentKeywordLeg(rank), comment, ask, message}, "\n  union all")
+	return strings.Join([]string{issue, "\n" + searchColumnDocumentKeywordLeg(rank), comment, ask}, "\n  union all")
 }
 
 func searchColumnDocumentKeywordLeg(rank func(searchColumn string) string) string {

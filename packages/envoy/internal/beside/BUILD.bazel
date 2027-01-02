@@ -10,6 +10,7 @@ go_library(
         "names.go",
         "pictures.go",
         "program.go",
+        "submit.go",
         "text.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/beside",
@@ -40,6 +41,7 @@ go_test(
         "mail_test.go",
         "program_test.go",
         "rolemail_test.go",
+        "submit_test.go",
         "viewers_test.go",
     ],
     args = ["-test.parallel=12"],  # keep: the tests spend most of their time waiting
