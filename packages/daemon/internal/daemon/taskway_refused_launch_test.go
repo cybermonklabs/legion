@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -146,6 +147,8 @@ func TestTheWiredDaemonTellsTheArchitectOfARefusedLaunch(t *testing.T) {
 	registry, runs := taskway.NewRegistry(), newTaskwayRuns()
 	registry.Ordered(worker, taskway.Run{Generation: c.Generation, PodUID: "pod-1"})
 	runs.serve(taskway.NewAgents(), registry, r.sup.post, st, time.Now, quietLogger())
+	runs.AgentStateTold(worker, "pod-1", 1, shimwire.LauncherChild{Generation: c.Generation, PID: 42,
+		Agent: &shimwire.LauncherAgent{Session: c.Session, Conversation: c.Session}})
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatchProject: "LEGION", projectID: r.project,
 		dispatch: &forbiddenText{}, releaseMark: &projectRelease{}, log: quietLogger()}
 	if err := decideAgentRuns(ctx, plan{agentRuns: runs}, r.sup, w, st); err != nil {
