@@ -177,6 +177,7 @@ func TestADeleteLostAfterAnotherDeliverySettledTheMessageLeavesNoOpenFailure(t *
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
+	seedGiveUpIssue(t, pool)
 	run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(time.Now()))
 	consumer := dispatchConsumerName(run.spec.Project)
 	first := newDelivery(t, consumer, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t), 1, time.Now())
@@ -359,19 +360,21 @@ func registerCaptureController(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-func giveUpNotices(t *testing.T, pool *pgxpool.Pool) (notices, count int) {
+func giveUpNotices(t *testing.T, pool *pgxpool.Pool) (addressed, controller int) {
 	t.Helper()
-	if err := pool.QueryRow(context.Background(), `select count(*), coalesce(max((payload->>'count')::int), 0) from outbox
-		where kind = $1 and payload->>'kind' = $2`, string(record.OutboxKindControllerNotice), string(record.IntakeGaveUpNotice)).
-		Scan(&notices, &count); err != nil {
-		t.Fatalf("read the intake-gave-up notices: %v", err)
+	if err := pool.QueryRow(t.Context(), `select
+		count(*) filter (where kind = 'notice' and payload->>'kind' = 'event-given-up'),
+		count(*) filter (where kind = 'controller_notice' and payload->>'kind' = 'intake-gave-up')
+		from outbox`).Scan(&addressed, &controller); err != nil {
+		t.Fatalf("read the event give-up notices: %v", err)
 	}
-	return notices, count
+	return addressed, controller
 }
 
 func TestALongerRetryLaterWaitReplacesTheDoubledDelay(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedGiveUpIssue(t, pool)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	captured := capturedIssueUpdatedEnvelope(t)
@@ -408,6 +411,7 @@ func TestALongerRetryLaterWaitReplacesTheDoubledDelay(t *testing.T) {
 func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedGiveUpIssue(t, pool)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	captured := capturedIssueUpdatedEnvelope(t)
@@ -466,6 +470,7 @@ func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedGiveUpIssue(t, pool)
 	registerCaptureController(t, pool)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
@@ -482,8 +487,8 @@ func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *te
 		t.Fatalf("intake_failures after the failed termination = %+v, want the one give-up", records)
 	}
 	given := records[0]
-	if notices, count := giveUpNotices(t, pool); notices != 1 || count != 1 {
-		t.Fatalf("the outbox holds %d intake-gave-up notices counting %d, want one counting 1", notices, count)
+	if addressed, controller := giveUpNotices(t, pool); addressed != 1 || controller != 0 {
+		t.Fatalf("queued %d owner notices and %d controller copies, want one owner notice only", addressed, controller)
 	}
 
 	for _, delivery := range []struct {
@@ -501,8 +506,8 @@ func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *te
 		if records := intakeRecords(t, pool); len(records) != 1 || !reflect.DeepEqual(records[0], given) {
 			t.Fatalf("%s: intake_failures = %+v, want the one give-up as it was: %+v", delivery.name, records, given)
 		}
-		if notices, count := giveUpNotices(t, pool); notices != 1 || count != 1 {
-			t.Fatalf("%s: the outbox holds %d intake-gave-up notices counting %d, want one counting 1", delivery.name, notices, count)
+		if addressed, controller := giveUpNotices(t, pool); addressed != 1 || controller != 0 {
+			t.Fatalf("%s: queued %d owner notices and %d controller copies, want one owner notice only", delivery.name, addressed, controller)
 		}
 	}
 }
@@ -520,6 +525,7 @@ func TestWhileTheRecordCannotBeWrittenTheMessageIsNakedAndRecordedLater(t *testi
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			raw := migratedPool(t)
+			seedGiveUpIssue(t, raw)
 			pool := &failingRecordPool{TxPool: testpg.ForProject(raw)}
 			pool.refuse.Store(true)
 			run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
@@ -558,6 +564,7 @@ func TestAGiveUpWhoseCommitFailsStillRecordsTheDeliverysFailure(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	raw := migratedPool(t)
+	seedGiveUpIssue(t, raw)
 	pool := &failingRecordPool{TxPool: testpg.ForProject(raw)}
 	run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 	calls := 0
@@ -589,6 +596,7 @@ func TestAGiveUpWhoseCommitFailsStillRecordsTheDeliverysFailure(t *testing.T) {
 func TestAGiveUpIsLoggedOnceAtError(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedGiveUpIssue(t, pool)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	logs := &lockedBuffer{}
 	run := boundRun(t, pool, logs, clocktest.New(now))

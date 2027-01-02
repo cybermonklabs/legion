@@ -101,7 +101,8 @@
       "notifications.role.> envoy-listener-__MACHINE_ID__",
       "notifications.role.> envoy-roles",
       "notifications.>",
-      "agentstream.*.control"
+      "agentstream.*.control",
+      "envoy.task.v1.*"
     ],
     "deny": [
       "notifications.ci.>"

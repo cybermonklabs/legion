@@ -534,6 +534,7 @@ export interface PiApi {
     options?: {
       readonly deliverAs?: "aside" | "followUp";
       readonly tag?: string;
+      readonly expectedSessionId?: string;
       readonly origin?: "outside" | "inside";
     }
   ) => Promise<UserInputResult>;

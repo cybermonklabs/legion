@@ -54,6 +54,7 @@ go_library(
         "outbox_gateway_class.go",
         "outbox_goal_check_due.go",
         "outbox_lifecycle.go",
+        "outbox_merge_uncertain.go",
         "outbox_messages.go",
         "outbox_notice_goal_check.go",
         "outbox_notice_kinds.go",

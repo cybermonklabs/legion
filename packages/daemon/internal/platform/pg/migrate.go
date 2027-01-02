@@ -79,6 +79,9 @@ func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migratio
 				return err
 			}
 		}
+		if migration.Version == migrations.GitHubReadRowsRemoved {
+			p.captureMergeRequests(ctx, tx)
+		}
 		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 			return err
 		}
@@ -97,6 +100,35 @@ func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migratio
 		return false, err
 	}
 	return ran, nil
+}
+
+func (p *Pool) captureMergeRequests(ctx context.Context, tx *MigrationTx) {
+	err := Savepoint(ctx, tx.tx, func(ctx context.Context, sp pgx.Tx) error {
+		var lockTimeout, statementTimeout string
+		if err := sp.QueryRow(ctx, `select current_setting('lock_timeout'), current_setting('statement_timeout')`).
+			Scan(&lockTimeout, &statementTimeout); err != nil {
+			return err
+		}
+		if _, err := sp.Exec(ctx, `set local lock_timeout = '1ms';
+			set local statement_timeout = '100ms';
+			lock table outbox in access exclusive mode nowait`); err != nil {
+			return err
+		}
+		if _, err := sp.Exec(ctx, `insert into processed_events (source, event_id)
+			select $1, issue from outbox where kind = 'merge_read'
+				and coalesce(payload #>> '{progress,state}', '') in ('', 'unread', 'stopped')
+			union all select $1, $2
+			on conflict (source, event_id) do nothing`,
+			migrations.MergeReadUpgradeCaptureSource, migrations.MergeReadUpgradeCaptured); err != nil {
+			return err
+		}
+		_, err := sp.Exec(ctx, `select set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)`, lockTimeout, statementTimeout)
+		return err
+	})
+	if err != nil {
+		p.logger().WarnContext(ctx, "the affected issue was not captured before removing legacy merge reads",
+			"migration", migrations.GitHubReadRowsRemoved, "error", err)
+	}
 }
 
 type MigrationTx struct{ tx pgx.Tx }
