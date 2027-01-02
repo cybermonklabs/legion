@@ -976,6 +976,7 @@ func TestAnIntentThatEndsAfterItsAttemptMovesTheCommentListsValidator(t *testing
 				for _, statement := range []string{
 					`alter table comment_deliveries disable trigger user`,
 					`update comment_deliveries set requested_by = '` + requester + `'`,
+					`alter table comment_deliveries enable trigger user`,
 				} {
 					if _, err := rig.Database.Pool.Exec(t.Context(), statement); err != nil {
 						t.Fatalf("%s: %v", statement, err)

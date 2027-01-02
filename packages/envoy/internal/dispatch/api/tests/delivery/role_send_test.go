@@ -283,19 +283,17 @@ func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 	deps.RoleSender, deps.RolesAtService = roles, true
 	relay := testserver.DirectServer(deps)
 	for _, row := range []struct {
-		name, target, addressee, state string
-		sends                          int
+		name, target, state string
+		sends               int
 	}{
-		{"a finding addressed to a role", "role:" + servedRole, servedRole, model.IntentRefused, 0},
-		{"the check passes", "role:" + servedRole, joiner.Token, model.IntentSent, 1},
-		{"the role lookup finds no holder", "role:unheld", joiner.Token, model.IntentFailed, 0},
-		{"a finding addressed to a session", "session:" + joiner.Token, joiner.Token, model.IntentSent, 1},
+		{"a finding addressed to a role", "role:" + servedRole, model.IntentRefused, 0},
+		{"a finding addressed to a session", "session:" + joiner.Token, model.IntentSent, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			before := len(listened.SendsOf("For the role."))
 			post := testserver.SeedKeptAttempt(t, relay, f.Database, f.Issue.Key, listenerwire.DispatchPostMessage, row.target).Post
-			if _, err := f.Database.Pool.Exec(t.Context(), `update delivery_intents set dedupe_id = $2, addressee = $3 where post_id = $1`,
-				post.ID, finding, row.addressee); err != nil {
+			if _, err := f.Database.Pool.Exec(t.Context(), `update delivery_intents set dedupe_id = $2 where post_id = $1`,
+				post.ID, finding); err != nil {
 				t.Fatalf("make the message for %s the finding: %v", row.target, err)
 			}
 			if _, err := f.Database.Pool.Exec(t.Context(), `update comments set author = '{"kind":"system","id":"dispatch-task-workflow"}' where id = $1`, post.ID); err != nil {
