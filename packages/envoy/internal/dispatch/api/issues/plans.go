@@ -656,11 +656,6 @@ func (s *Server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 			return nil, nil, err
 		}
 	}
-	if write.taskForm && write.trees != nil {
-		if err := issuekit.AssertPlanDependencyGraph(ctx, tx, write.trees, write.written); err != nil {
-			return nil, nil, err
-		}
-	}
 	selected, err := workflowstore.NewestPlan(ctx, tx, write.issue)
 	if err != nil || selected == nil || selected.ID != write.written.ID {
 		return nil, nil, err
