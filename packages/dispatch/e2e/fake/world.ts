@@ -53,6 +53,7 @@ type CredentialRequest = NonNullable<
 export type AgentSession = Agent & { state: AgentStateRow["state"] };
 
 export interface World {
+  readonly absenceUnknown: boolean;
   readonly agentSessions: readonly AgentSession[];
   readonly asksBySession: readonly SessionAskCount[];
   readonly pods: readonly AgentPodRow[];
@@ -84,6 +85,7 @@ export function project(given: { readonly key: string; readonly name?: string })
 
 export function world(given: WorldInput = {}): World {
   return {
+    absenceUnknown: false,
     agentSessions: [],
     asksBySession: [],
     asksWaiting: 0,

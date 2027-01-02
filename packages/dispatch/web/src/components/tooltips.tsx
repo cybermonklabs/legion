@@ -35,6 +35,7 @@ export interface PageWords {
     | "control_name_to"
     | "external_link_unsafe"
     | "github_checks"
+    | "last_seen"
     | "no_repository"
     | "none"
     | "not_requested"

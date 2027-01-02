@@ -4,6 +4,7 @@ import type { AgentText } from "./AgentName";
 import type { AgentRow } from "./agent-registry";
 import { REF_PICKER_DEFAULT_WORDS, type RefPickerWords } from "./ref-picker";
 import { recordedRoles, roleHolders } from "./role-holders";
+import { STATE_WORDS } from "./SessionName";
 
 export interface MentionOption {
   readonly capabilities: readonly string[];
@@ -82,6 +83,13 @@ export function mentionOptions(
         )
       ),
   ];
+}
+
+export function stoppedRoleWords(
+  absenceUnknown: boolean | undefined,
+  words: RefPickerWords = REF_PICKER_DEFAULT_WORDS
+): string {
+  return absenceUnknown === false ? words.stoppedRole : (words.marks ?? STATE_WORDS).labels.unknown;
 }
 
 export function stoppedRoleOptions(

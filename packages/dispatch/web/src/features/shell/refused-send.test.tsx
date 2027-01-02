@@ -23,8 +23,8 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
-import type { AgentStateRow, Ask } from "../../api/types";
+import { type AgentStatesRead, ApiError, api } from "../../api/client";
+import type { Ask } from "../../api/types";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { type PreparedSend, useComposerSend } from "../conversation/useComposerSend";
 import { AskCard } from "../inbox/AskCard";
@@ -225,7 +225,7 @@ for (const { ends, held, name } of [
   { ends: "answers", held: false, name: "lets the first key act once it is sent" },
 ] as const) {
   test(`a reply whose write waits for the state of the agent that it names ${name}`, async () => {
-    const state = Promise.withResolvers<AgentStateRow[]>();
+    const state = Promise.withResolvers<AgentStatesRead>();
     const states = spyOn(api, "listAgentStates").mockReturnValue(state.promise);
     onTestFinished(() => states.mockRestore());
     const writes = answerIssueComments();

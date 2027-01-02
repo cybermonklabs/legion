@@ -8,7 +8,12 @@ import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import { plainDelivery } from "../conversation/delivery";
 import { useCachedAgentText } from "../refs/AgentName";
 import { useAgentRows } from "../refs/agent-registry";
-import { type MentionOption, mentionOptions, stoppedRoleOptions } from "../refs/party-options";
+import {
+  type MentionOption,
+  mentionOptions,
+  stoppedRoleOptions,
+  stoppedRoleWords,
+} from "../refs/party-options";
 import { DetailAndSeen } from "../refs/RefPickerList";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { MessageBox } from "./MessageBox";
@@ -36,7 +41,12 @@ export function NewMessageThread({
   const parties = useMemo((): readonly Party[] => {
     if (!settled) return [];
     const stopped = live.current
-      ? stoppedRoleOptions(live.agents, collaborators.data?.agents ?? [], text)
+      ? stoppedRoleOptions(
+          live.agents,
+          collaborators.data?.agents ?? [],
+          text,
+          stoppedRoleWords(live.absenceUnknown)
+        )
       : [];
     return [
       ...mentionOptions(live.agents, text).map((option) => ({
@@ -45,7 +55,7 @@ export function NewMessageThread({
       })),
       ...stopped.map((option) => ({ delivery: "aside" as const, option })),
     ];
-  }, [collaborators.data, live.agents, live.current, settled, text]);
+  }, [collaborators.data, live.absenceUnknown, live.agents, live.current, settled, text]);
   const party = parties.find((one) => one.option.target === chosen);
   const needle = filter.trim().toLocaleLowerCase();
 

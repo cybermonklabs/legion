@@ -11,23 +11,29 @@ import { TruncatedText } from "../TruncatedText";
 import { type PageWords, usePageWords, useTooltips } from "../tooltips";
 import { exactTimeLabel, Timestamp } from "./age";
 
-type ClaimRegistry = Pick<AgentRegistry, "lastSeen" | "state" | "titles">;
+type ClaimRegistry = Pick<AgentRegistry, "absenceUnknown" | "lastSeen" | "state" | "titles">;
 
 function currentClaimEvidence(
   session: string,
   registry: ClaimRegistry,
   read?: ClaimHolderLiveness | null
 ): ClaimHolderLiveness {
+  const state = registry.state(session);
+  const polledAt = registry.lastSeen(session);
+  const readAt = read?.last_seen == null ? NaN : Date.parse(read.last_seen);
+  const readLiveSince =
+    read?.holder_state === "live" && (polledAt === undefined || readAt > polledAt);
+  if (registry.absenceUnknown === true && state === "unknown" && !readLiveSince) {
+    return {
+      holder_state: "unknown",
+      last_seen: polledAt === undefined ? (read?.last_seen ?? null) : null,
+    };
+  }
   // A filtered poll cannot confirm that a missing holder has ended.
   if (read?.holder_state === "gone") return read;
-  const state = registry.state(session);
   if (state === "running") return { holder_state: "live" };
   if (state === "unresponsive") {
-    const polledAt = registry.lastSeen(session);
-    const readAt = read?.last_seen == null ? NaN : Date.parse(read.last_seen);
-    if (read?.holder_state === "live" && (polledAt === undefined || readAt > polledAt)) {
-      return read;
-    }
+    if (readLiveSince) return read;
     if (read?.holder_state === "unresponsive" && (polledAt === undefined || readAt >= polledAt)) {
       return read;
     }
@@ -111,21 +117,20 @@ export function ClaimChip({
   const lapsed = holding === "lapsed";
   const unresponsive = holding === "unresponsive";
   const lastSeen = registry.lastSeen(claim.actor.id);
-  const heardAt = !unresponsive ? null : holderLastSeen(heard, lastSeen);
-  const takeableAt = !unresponsive ? null : claimTakeableAt(heard, lastSeen);
-  const takeable = lapsed || (unresponsive && claimTakeableNow(heard, lastSeen));
   const unchecked =
     holding === "unknown" && (registry.known || registry.isError || liveness?.holder_state != null);
+  const heardAt = unresponsive || unchecked ? holderLastSeen(heard, lastSeen) : null;
+  const takeableAt = !unresponsive ? null : claimTakeableAt(heard, lastSeen);
+  const takeable = lapsed || (unresponsive && claimTakeableNow(heard, lastSeen));
   const claimTitle = () => {
     const since = `Claimed by ${text.label(claim.actor)} · since ${new Date(claim.at).toLocaleString()}.`;
     const explains =
       "A claim marks who is implementing this issue, so two agents never take the same work.";
     const lapsedNote = lapsed ? " That session is no longer running, so anyone may claim it." : "";
+    const heardNote = heardAt === null ? "" : `, last seen ${new Date(heardAt).toLocaleString()}`;
     const unresponsiveNote = !unresponsive
       ? ""
-      : ` That session has missed its heartbeats without ending${
-          heardAt === null ? "" : `, last seen ${new Date(heardAt).toLocaleString()}`
-        }. ${
+      : ` That session has missed its heartbeats without ending${heardNote}. ${
           takeableAt === null
             ? "It keeps this issue; another agent may take it once the listener gives it up."
             : takeable
@@ -138,7 +143,7 @@ export function ClaimChip({
         ? ` Couldn't check whether that session is still running: ${
             registry.refilling ? AGENT_LIST_REFILLING : "Envoy listener unreachable."
           }`
-        : " Running state unknown.";
+        : ` Running state unknown${heardNote}.`;
     }
     return `${since} ${explains}${lapsedNote}${unresponsiveNote}${uncheckedNote}`;
   };
@@ -233,16 +238,23 @@ export function ClaimChip({
           </>
         ) : null}
         {}
-        {unchecked && page !== null ? (
+        {unchecked && (page !== null || heardAt !== null) ? (
           <>
             {space}
-            <span aria-hidden="true" className={part} {...page.pageChrome}>
+            <span aria-hidden="true" className={part} {...page?.pageChrome}>
               ·
             </span>
             {space}
-            <span className={part} data-testid="issue-claim-unchecked" {...page.pageChrome}>
-              {page.CONTROL_LABELS.unchecked}
-            </span>
+            {heardAt === null ? (
+              <span className={part} data-testid="issue-claim-unchecked" {...page?.pageChrome}>
+                {page?.CONTROL_LABELS.unchecked}
+              </span>
+            ) : (
+              <span className={part} data-testid="issue-claim-last-seen" {...page?.pageChrome}>
+                {`${page?.CONTROL_LABELS.last_seen ?? "last seen"} `}
+                <Timestamp at={heardAt} form="short" />
+              </span>
+            )}
           </>
         ) : null}
       </ChipGroup>

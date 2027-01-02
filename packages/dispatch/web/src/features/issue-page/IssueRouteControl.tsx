@@ -74,7 +74,7 @@ export function IssueRouteControl({
       Route reach unknown: {AGENT_LIST_REFILLING}
     </span>
   ) : (
-    <RouteReachUnknownMarker className="shrink-0" testId="issue-route-unknown" />
+    <RouteReachUnknownMarker className="shrink-0" issue={issue} testId="issue-route-unknown" />
   );
   return (
     <>

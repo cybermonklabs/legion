@@ -104,6 +104,7 @@ export interface AskRecipientsProps {
   route: string | null;
   routeHolder: string | null;
   routeStatus: IssueDetails["route_status"];
+  routeStatusReason: IssueDetails["route_status_reason"];
 }
 
 export interface IssueReachRow {
@@ -207,6 +208,7 @@ export function AskReaches({
       route={thread?.route ?? null}
       routeHolder={thread?.route_holder ?? null}
       routeStatus={thread?.route_status ?? null}
+      routeStatusReason={thread?.route_status_reason ?? null}
     />
   );
 }
@@ -222,6 +224,7 @@ export function AskRecipients({
   route,
   routeHolder,
   routeStatus,
+  routeStatusReason,
 }: AskRecipientsProps): ReactNode {
   const subscription = ownerSubscription(owner);
   const subscribed = !useContext(ReferenceReadsHeld);
@@ -418,7 +421,9 @@ export function AskRecipients({
               )}
               <span className="text-xs italic">{row.via}</span>
               {row.reachUnknown ? (
-                <RouteReachUnknownMarker />
+                <RouteReachUnknownMarker
+                  issue={{ route, route_status_reason: routeStatusReason }}
+                />
               ) : row.reaches ? null : (
                 <UnreachableRouteMarker
                   issue={{

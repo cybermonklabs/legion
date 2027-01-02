@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 
 import { usePageWords, useTooltips } from "../tooltips";
-import { compactAgeWords, relativeTimeLabel } from "./relative-time";
+import { compactAgeWords, type RelativeTimeForm, relativeTimeLabel } from "./relative-time";
 
 export const TICK_INTERVAL_MS = 30_000;
 
@@ -37,9 +37,9 @@ function noTick(): () => void {
 
 const FORM_BREAK = "\n";
 
-function wordsAt(date: Date, reading: number, short: boolean): string {
-  const long = relativeTimeLabel(date, reading) ?? "";
-  return short ? `${long}${FORM_BREAK}${relativeTimeLabel(date, reading, "short") ?? ""}` : long;
+function wordsAt(date: Date, reading: number, form: RelativeTimeForm, both: boolean): string {
+  const shown = relativeTimeLabel(date, reading, form) ?? "";
+  return both ? `${shown}${FORM_BREAK}${relativeTimeLabel(date, reading, "short") ?? ""}` : shown;
 }
 
 export function resetTimestampTick(): void {
@@ -77,6 +77,7 @@ export interface TimestampProps {
   className?: string;
   elementTiming?: string | undefined;
   exact?: boolean;
+  form?: RelativeTimeForm;
   now?: number;
   shortUnder?: keyof typeof SHORT_FORM_UNDER | undefined;
 }
@@ -86,13 +87,14 @@ export function Timestamp({
   className,
   elementTiming,
   exact = false,
+  form = "long",
   now,
   shortUnder,
 }: TimestampProps): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
   const date = new Date(at);
-  const readWords = () => wordsAt(date, now ?? Date.now(), shortUnder !== undefined);
+  const readWords = () => wordsAt(date, now ?? Date.now(), form, shortUnder !== undefined);
   const words = useSyncExternalStore(now === undefined ? subscribe : noTick, readWords, readWords);
   const shownClassName =
     page === null

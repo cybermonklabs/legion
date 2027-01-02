@@ -1327,6 +1327,7 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
           .filter(
             (path) =>
               path !== "/api/v1/agents" &&
+              path !== "/api/v2/agents" &&
               path !== `/api/v1/issues/${key}/collaborators` &&
               !SHELL_POLLS.has(path)
           ),
