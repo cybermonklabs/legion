@@ -183,6 +183,7 @@ func TestTheListenerBinaryAdmitsDispatchsMintedGoogleTokenUnderEnforce(t *testin
 	t.Parallel()
 	const account = "dispatch-cipher@example-project.iam.gserviceaccount.com"
 	google := startGoogleIssuerStandIn(t)
+	google.answer()
 	projected := oidctest.New(t)
 	projectedToken := projected.Mint(t, projected.PublishKey(t, "cluster-key"), projected.Claims("system:serviceaccount:dispatch:example-dispatch", listenerGoogleAudience))
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), testnats.URL(t), "role-front-minted-dispatch", append(google.env(),

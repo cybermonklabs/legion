@@ -294,6 +294,20 @@ is the one way to the listener. Take `listenerRolePrincipalPrefix` from the cons
 workload principals where they are made, never a second copy. `clusterOnly` refuses the three inputs.
 Each change of one replaces the listener's pods.
 
+`listenerIdTokenAccount` and `listenerIdTokenAudience`, plain strings unset by default and given
+together, name the Google service account whose identity token Dispatch presents to its listener, and
+the audience that token is minted for: the front's audience. With them the app pod gets
+`ENVOY_ACCOUNT_ID_TOKEN_ACCOUNT` and `ENVOY_ACCOUNT_ID_TOKEN_AUDIENCE`, and neither
+`ENVOY_ACCOUNT_TOKEN_FILE` nor its projected token volume; the listener gets
+`ENVOY_OIDC_GOOGLE_AUDIENCE` set to the audience and `ENVOY_OIDC_GOOGLE_ACCOUNTS` and
+`ENVOY_DISPATCH_PRINCIPAL` set to the account, in place of `ENVOY_OIDC_ISSUER`,
+`ENVOY_OIDC_AUDIENCE` and `ENVOY_OIDC_ACCOUNTS`. Dispatch mints the token with IAM Credentials'
+`generateIdToken`, so its Kubernetes service account must hold
+`roles/iam.serviceAccountOpenIdTokenCreator` on that account. The account must be
+`<account>@<project>.iam.gserviceaccount.com`; one input without the other is refused, and so is
+`listenerRoleFront: enforce` without both, since the front admits Dispatch on a Google identity token
+alone. `clusterOnly` refuses both inputs. Without them the render is as before.
+
 `existingCluster`, `existingDatabaseInstance` and `existingNetwork` run the component in a cluster,
 on a Cloud SQL instance and on a VPC network that another program makes, and `regionalNetwork`
 controls the regional part of its network (A cluster and a database instance the component does
