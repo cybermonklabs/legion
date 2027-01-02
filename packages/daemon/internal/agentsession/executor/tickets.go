@@ -118,14 +118,15 @@ func (e *Executor) tryClose(ctx context.Context, c ticketClose) error {
 		return err
 	}
 	switch {
-	case at.State == reaper.StateStarted:
+	case at.State == reaper.StateStarted && at.Child.PID > 0:
 		return e.cfg.Log.HandoffLaunchTicket(ctx, c.session, reporter, c.attempt, c.launcher, c.what, forkerOf(at.Child))
-	case at.Cloned || at.State == reaper.StateFailed:
-		// The clone was made and its exec failed inside it, and the reaper reaped it before the
-		// launch answered. Go's Start gives no pid for such a clone, so the handoff names none;
-		// the stop's drain evidence is what discharges it.
-		return e.cfg.Log.HandoffLaunchTicket(ctx, c.session, reporter, c.attempt, c.launcher,
-			c.what+": its clone's exec failed ("+at.ExecError+") and the reaper reaped it", sessionlog.Forker{})
+	case at.State == reaper.StateStarted || at.State == reaper.StateFailed || at.Cloned:
+		// A clone was made and the reaper names no child for it: its exec failed inside the
+		// clone, which the reaper reaped before the launch answered, and Go's Start gives no pid
+		// for such a clone. No identity is invented for it. The right stays open, and the
+		// incarnation keeps owing, until a durable proof that nothing of the clone runs can
+		// close it.
+		return fmt.Errorf("executor: attempt %s cloned (%s, exec error %q) and the reaper names no child to hand the right off to", c.attempt, at.State, at.ExecError)
 	default:
 		proof, err := noForkProof(c.gen.launcher, c.attempt, c.what+" was never cloned by the reaper")
 		if err != nil {
