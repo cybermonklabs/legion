@@ -52,7 +52,7 @@ function Check({ id }: { readonly id: string }): ReactNode {
             key={field.name}
           >
             <span className="font-semibold text-page-quiet">{field.label}</span>{" "}
-            <FieldValue field={field} />
+            <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{field.value}</span>
           </div>
         ))}
       {when === undefined && row.state !== "proposed" ? null : (

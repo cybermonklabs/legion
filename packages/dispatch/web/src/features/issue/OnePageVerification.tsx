@@ -101,7 +101,6 @@ function ChildChecks({ active, childKey }: { active: boolean; childKey: string }
           {checks.map((check) => (
             <Check
               Run={CopiedRun}
-              Screenshot={ScreenshotPicture}
               When={WhenWords}
               active={active}
               check={check}
@@ -129,7 +128,6 @@ export function OnePageVerification(props: RoleDocumentTabProps): ReactNode {
       <VerificationTab
         {...props}
         Run={CopiedRun}
-        Screenshot={ScreenshotPicture}
         Unreadable={RetryLine}
         When={WhenWords}
         useLanding={useLandOnFirstCheck}

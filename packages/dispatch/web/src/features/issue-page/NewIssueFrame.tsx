@@ -54,7 +54,6 @@ export const NEW_FRAME: PageFrame = {
   OverPanels: ChildrenSection,
   TabRow: NewIssueTabs,
   Verification: OnePageVerification,
-  VerificationTree: TreeCheckLanding,
   body: {
     attributes: { [DOCUMENT_SCROLL_ATTRIBUTE]: "" },
     // biome-ignore lint/plugin: the end room the shell gives every other page
