@@ -388,6 +388,7 @@ function answerFor(
     if (rest === "comments" && method === "POST")
       return response({ ...commentBody(), issue_key: null, artifact_id: PROJECT_DOCUMENT_ID }, 201);
     if (rest === "plan-reviews") return response(planReviewBody(), 201);
+    if (rest === "reviews" && method === "POST") return response(reviewBody(), 201);
     if (rest === "suggestions") {
       return response({ ...commentBody(), artifact_id: ARTIFACT_ID }, 201);
     }
@@ -412,26 +413,6 @@ function answerFor(
       201
     );
   }
-  if (segments[2] === "answers") {
-    if (JSON.parse(String(body)).outcome === "approved") return response(reviewBody(), 201);
-    return response(
-      {
-        id: "1",
-        type: "answer",
-        kind: "person",
-        outcome: "answered",
-        actor: { kind: "user", id: "alice@example.com" },
-        by_person: true,
-        carried: false,
-        created_at: AT,
-        selected: ["Ship"],
-        text: null,
-        ask_id: UUID,
-        artifacts: [],
-      },
-      201
-    );
-  }
   if (segments[2] === "asks" && segments.length >= 4) {
     if (rest === "") {
       if (method === "GET") return response(askReadAnswer(askReadBody()));
@@ -443,11 +424,13 @@ function answerFor(
       );
     }
     if (rest === "state") {
-      return response({
-        ...askBody(),
-        state: "answered",
-        answer: { user: "alice@example.com", selected: ["Ship"], text: null, at: AT },
-      });
+      return response(
+        {
+          ...askBody(),
+          state: "answered",
+          answer: { user: "alice@example.com", selected: ["Ship"], text: null, at: AT },
+        }
+      );
     }
     if (rest.startsWith("followers")) {
       return method === "PUT"

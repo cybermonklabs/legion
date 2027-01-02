@@ -208,7 +208,7 @@ const CASES: readonly WriteRowCase[] = [
   },
   {
     method: "reviewArtifact",
-    route: "POST /api/v2/answers",
+    route: "POST /api/v2/artifacts/{id}/reviews",
     call: (client) => client.reviewArtifact("doc-1", 2, { state: "approved" }),
   },
   {
@@ -638,12 +638,9 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
   });
 
   test("review and approval answers retain unknown additive members", async () => {
-    const answers: Record<string, Record<string, unknown>> = {
-      ...(captured("write-answers.json") as Record<string, Record<string, unknown>>),
-      v2_answers: routeAnswer("POST /api/v2/answers", { outcome: "approved" }, 201),
-    };
+    const answers = captured("write-answers.json") as Record<string, Record<string, unknown>>;
     for (const { method, answer, status } of [
-      { method: "reviewArtifact", answer: "v2_answers", status: 201 },
+      { method: "reviewArtifact", answer: "v2_reviews", status: 201 },
       { method: "planApprove", answer: "v2_plan_reviews", status: 201 },
       { method: "requestApproval", answer: "v2_approval_requests_open", status: 201 },
       { method: "requestApproval", answer: "v2_approval_requests_standing", status: 200 },
@@ -663,7 +660,7 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
         const text = JSON.stringify(answered);
         const read = await outcome(row, status, "application/json", text, "this");
         const expected =
-          method === "planApprove" ? answered : { ...answered, recorded: status === 201 };
+          method === "requestApproval" ? { ...answered, recorded: status === 201 } : answered;
         expect(read.answered, `${method} ${answer}`).toEqual(expected);
       }
     }

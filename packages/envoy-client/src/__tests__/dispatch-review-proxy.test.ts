@@ -23,8 +23,11 @@ const ROUTE: ApproveRoute = {
   caCertificate: AUTHORITY,
   hosts: ["dispatch.example"],
 };
-const REVIEW = routeAnswer("POST /api/v2/answers", { outcome: "approved", type: "review" }, 201);
-const RECORDED = { ...REVIEW, recorded: true };
+const REVIEW = routeAnswer("POST /api/v2/artifacts/{id}/reviews", {
+  artifact_id: "artifact-1",
+  version: 3,
+  state: "approved",
+});
 
 function credential(
   route: ApproveRoute | undefined
@@ -66,10 +69,10 @@ test("a person's review uses the proxy password in the proxy URL and the placeho
   const client = new DispatchClient("https://dispatch.example", credential(ROUTE), fetchImpl);
   const actor = { kind: "session" as const, id: "the-existing-session" };
   const review = await client.reviewArtifact("artifact-1", 3, { state: "approved", actor });
-  expect(review as unknown).toEqual(RECORDED);
+  expect(review as unknown).toEqual(REVIEW);
   expect(fetchImpl.sent).toHaveLength(1);
   const [sent] = fetchImpl.sent;
-  expect(sent?.url).toBe("https://dispatch.example/api/v2/answers");
+  expect(sent?.url).toBe("https://dispatch.example/api/v2/artifacts/artifact-1/reviews");
   expect(sent?.init.method).toBe("POST");
   const proxy = new URL(sent?.init.proxy ?? "");
   expect(`${proxy.protocol}//${proxy.host}`).toBe("http://proxy.example:3128");
@@ -79,11 +82,7 @@ test("a person's review uses the proxy password in the proxy URL and the placeho
   const headers = new Headers(sent?.init.headers);
   expect(headers.get("Authorization")).toBe(`DPoP ${PLACEHOLDER}`);
   expect(headers.get("DPoP")).toBeNull();
-  expect(JSON.parse(String(sent?.init.body))).toEqual({
-    outcome: "approved",
-    actor,
-    artifacts: [{ id: "artifact-1", version: 3 }],
-  });
+  expect(JSON.parse(String(sent?.init.body))).toEqual({ state: "approved", actor, version: 3 });
 });
 
 test("a legacy approve route uses the placeholder for both the proxy password and Authorization", async () => {
@@ -171,7 +170,7 @@ test("a review through the proxy is a keyed write: one Idempotency-Key, asked ag
     writeRetry: NO_WAIT,
   });
   const review = await client.reviewArtifact("artifact-1", 3, { state: "approved" });
-  expect(review as unknown).toEqual(RECORDED);
+  expect(review as unknown).toEqual(REVIEW);
   expect(fetchImpl.sent).toHaveLength(2);
   const keys = fetchImpl.sent.map((sent) => new Headers(sent.init.headers).get("Idempotency-Key"));
   expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/);
@@ -267,7 +266,7 @@ test("a refusal by the broker's approve rule names the address that the rule mus
   expect(fetchImpl.sent).toHaveLength(1);
   const { message } = refused as DispatchServiceError;
   expect(message).toContain("nothing reached Dispatch");
-  expect(message).toContain("`approve` rule must hold POST /api/v2/answers,");
+  expect(message).toContain("`approve` rule must hold POST /api/v2/artifacts/");
   expect(message).toContain("a new `dispatch review` is refused in the same way");
   expect(message).not.toContain("trades a new grant");
 });
@@ -322,7 +321,7 @@ for (const [status, code] of [
       writeRetry: NO_WAIT,
     });
     const review = await client.reviewArtifact("artifact-1", 3, { state: "approved" });
-    expect(review as unknown).toEqual(RECORDED);
+    expect(review as unknown).toEqual(REVIEW);
     const keys = fetchImpl.sent.map((sent) =>
       new Headers(sent.init.headers).get("Idempotency-Key")
     );

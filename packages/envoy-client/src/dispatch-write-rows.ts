@@ -437,11 +437,11 @@ export const WRITE_ROWS = {
   ),
   reviewArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.reviewArtifact", () =>
     writeObject({
-      ...decision,
+      version: z.number().int(),
+      state: z.string(),
       ask_id: z.string().nullable(),
-      artifacts: z.array(
-        z.looseObject({ id: z.string(), name: z.string(), version: z.number().int() })
-      ),
+      reason: z.string().nullable(),
+      actor,
     })
   ),
   recordResult: checkResultRecorded,

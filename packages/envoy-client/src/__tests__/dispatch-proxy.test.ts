@@ -2427,7 +2427,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   renameArtifact: "artifact-rename",
   requestApproval: "request-approval",
   planApprove: "plan-approve",
-  reviewArtifact: ["answer", "review"],
+  reviewArtifact: "review",
   recordResult: "result",
   dryRunResult: "result",
   carryResult: "result",

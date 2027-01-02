@@ -221,18 +221,18 @@ export function planReviewBody() {
 
 export function reviewBody() {
   return {
-    id: "1",
-    type: "review",
-    kind: "person",
-    outcome: "approved",
+    id: UUID,
+    artifact_id: ARTIFACT_ID,
+    version: 2,
+    state: "approved",
     actor: { kind: "user", id: "person@example.com", act: { session: SESSION } },
-    by_person: true,
-    carried: false,
-    created_at: AT,
-    selected: [],
-    text: null,
+    reason: null,
     ask_id: null,
-    artifacts: [{ id: ARTIFACT_ID, name: "spec.md", version: 2 }],
+    kind: "person",
+    carries_version: null,
+    created_at: AT,
+    content_sha256: null,
+    content_sha256_source: null,
   };
 }
 
