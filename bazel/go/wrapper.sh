@@ -28,6 +28,16 @@
 # and its working directory, the runfiles root of the main repository, from which the target's
 # $(rootpath) arguments are found.
 #
+# LEGION_GO_TARGET_ARG_COUNT is the count of the target's own arguments after <inner>; those after
+# them are the caller's (bazel test --test_arg). Go keeps the last value of a flag, so a caller's
+# -test.run or -test.skip would replace the target's own, and a part would run other targets' tests
+# under its own deadline. Where the target's own arguments (or --tagged) select tests by name, the
+# caller's selection narrows that selection instead: the inner also skips the tests that the
+# caller's -test.run selects and the target's own -test.run leaves out, and the target's own
+# -test.skip, the caller's and the exclusions of Bazel's --test_filter stay in force. Where the
+# target's own selection holds none of the tests that the caller's -test.run selects, and the
+# binary declares one of them, no test runs and the target passes.
+#
 # deadline.sh's TERM reaches this script and tee as well as the inner, which ignores it (rules_go's
 # test main does when TEST_TIMEOUT is set) and writes its own failure, or Go's goroutine dump at
 # its alarm, if it still runs. So a checked inner's run waits for the inner, and tee ignores TERM,
@@ -67,32 +77,39 @@ if [ "$#" -eq 0 ]; then
 fi
 inner=$1
 shift
+own_count=${LEGION_GO_TARGET_ARG_COUNT:-0}
 
+# find_run_filter <first> <count> <argument>...: the last -test.run and -test.skip in the <count>
+# arguments after the first <first> of them, or in all after them where <count> is -1.
 find_run_filter() {
-  count=${LEGION_GO_TARGET_ARG_COUNT:-0}
-  [ "$#" -gt "$count" ] || return 0
-  shift "$count"
-  while [ "$#" -gt 0 ]; do
+  first=$1 to_scan=$2
+  shift 2
+  [ "$#" -gt "$first" ] || return 0
+  shift "$first"
+  while [ "$#" -gt 0 ] && [ "$to_scan" != 0 ]; do
     case $1 in
       --|-) break ;;
       -test.run|--test.run)
-        [ "$#" -ge 2 ] || break
+        [ "$#" -ge 2 ] && [ "$to_scan" != 1 ] || break
         shift
+        to_scan=$((to_scan - 1))
         run_filter=$1 run_flag=1 ;;
       -test.run=*|--test.run=*) run_filter=${1#*=} run_flag=1 ;;
       -test.skip|--test.skip)
-        [ "$#" -ge 2 ] || break
+        [ "$#" -ge 2 ] && [ "$to_scan" != 1 ] || break
         shift
+        to_scan=$((to_scan - 1))
         skip_filter=$1 ;;
       -test.skip=*|--test.skip=*) skip_filter=${1#*=} ;;
     esac
     shift
+    to_scan=$((to_scan - 1))
   done
 }
 
 shard_filter='' run_filter='' run_flag=0 skip_filter=''
 if [ -n "$shards" ]; then
-  find_run_filter "$@"
+  find_run_filter "$own_count" -1 "$@"
   if [ "$run_flag" = 1 ]; then
     shard_filter=$run_filter
   else
@@ -108,6 +125,7 @@ if [ -n "$tag" ]; then
     exit 1
   fi
   set -- -test.run "$pattern" "$@"
+  own_count=$((own_count + 2))
 fi
 
 # The converter allows an empty report whenever -test.run, -test.skip or Bazel's --test_filter
@@ -117,7 +135,7 @@ fi
 zero_case=''
 if [ -z "$shards" ] && [ "${TEST_TOTAL_SHARDS:-0}" -le 1 ] 2>/dev/null; then
   run_filter='' run_flag=0 skip_filter=''
-  find_run_filter "$@"
+  find_run_filter 0 -1 "$@"
   selector='' skipped=''
   if [ "$run_flag" = 1 ]; then
     selector=$run_filter
@@ -176,11 +194,6 @@ elif [ -n "$shards" ]; then
   echo "wrapper.sh: shard $shard of $shards: $(wc -l < "$GO_TEST_SHARD_TESTS") of the $(wc -l < "$GO_TEST_DECLARED_TESTS") tests $inner declares" >&2
 fi
 
-if [ -z "$native" ] && [ -n "${LEGION_DEADLINE_END:-}" ]; then
-  left=$((LEGION_DEADLINE_END - $(date +%s) - 1))
-  export TEST_TIMEOUT=$((left > 0 ? left : 1))
-fi
-
 case " ${GORACE:-} " in
   *[[:space:],:]atexit_sleep_ms=*) ;;
   *) export GORACE="${GORACE:+$GORACE }atexit_sleep_ms=0" ;;
@@ -203,6 +216,146 @@ fi
 if [ "$caps" != default ]; then
   caps=$runfiles/$caps
   [ -f "$caps" ] || case_error "$target: missing caps runfile $caps"
+fi
+
+# top_level <pattern>: the pattern that a top-level test's name meets in a -test.run or -test.skip
+# pattern. Go's testing splits the pattern at each | and / outside brackets and parentheses, and
+# matches a top-level test against the first piece of each alternative.
+top_level() {
+  case $1 in
+    */*) ;;
+    *) printf '%s\n' "$1"; return 0 ;;
+  esac
+  rest=$1 piece='' top='' brackets=0 parens=0 first_piece=1
+  while [ -n "$rest" ]; do
+    char=${rest%"${rest#?}"}
+    rest=${rest#?}
+    case $char in
+      \\)
+        [ "$first_piece" = 0 ] || piece=$piece$char${rest%"${rest#?}"}
+        rest=${rest#?}
+        continue ;;
+      '[') brackets=$((brackets + 1)) ;;
+      ']') brackets=$((brackets > 0 ? brackets - 1 : 0)) ;;
+      '(') [ "$brackets" != 0 ] || parens=$((parens + 1)) ;;
+      ')') [ "$brackets" != 0 ] || parens=$((parens - 1)) ;;
+      /)
+        if [ "$brackets" = 0 ] && [ "$parens" = 0 ]; then
+          first_piece=0
+          continue
+        fi ;;
+      '|')
+        if [ "$brackets" = 0 ] && [ "$parens" = 0 ]; then
+          top=$top$piece'|' piece='' first_piece=1
+          continue
+        fi ;;
+    esac
+    [ "$first_piece" = 0 ] || piece=$piece$char
+  done
+  printf '%s\n' "$top$piece"
+}
+
+# list_tests <pattern> <file>: the tests of the inner that <pattern> selects, one a line.
+list_tests() {
+  if ! GO_TEST_WRAP=0 env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list "$(top_level "$1")" > "$2.listed"; then
+    echo "wrapper.sh: $target: $inner -test.list failed, so the tests that $1 selects could not be named and none ran" >&2
+    exit 1
+  fi
+  grep -E '^(Test|Fuzz|Example)' "$2.listed" > "$2" || [ "$?" = 1 ]
+}
+
+# lines_in <names> <file> and lines_not_in <names> <file>: the lines of <file> that are, or are not,
+# lines of <names>.
+lines_in() { grep -Fx -f "$1" "$2" || [ "$?" = 1 ]; }
+lines_not_in() { grep -Fvx -f "$1" "$2" || [ "$?" = 1 ]; }
+
+# skip_union <pattern>...: a -test.skip pattern that skips what each nonempty <pattern> skips. Where
+# each is an anchored list of whole names, ^(A|B)$ or ^A$, it is one such list, which the checks
+# of the inner's run read; else it is the patterns as alternatives, in their order.
+skip_union() {
+  names='' joined='' listed=1
+  for pattern do
+    [ -n "$pattern" ] || continue
+    joined=${joined:+$joined|}$pattern
+    case $pattern in
+      '^('*')$') list=${pattern#'^('} list=${list%')$'} ;;
+      '^'*'$') list=${pattern#'^'} list=${list%'$'}
+        case $list in *'|'*) list='' ;; esac ;;
+      *) list='' ;;
+    esac
+    case $list in
+      ''|'|'*|*'|'|*'||'*|*[!A-Za-z0-9_\|]*) listed=0 ;;
+      *) names=${names:+$names|}$list ;;
+    esac
+  done
+  if [ "$listed" = 1 ]; then
+    printf '^(%s)$\n' "$names"
+  else
+    printf '%s\n' "$joined"
+  fi
+}
+
+own_run='' own_run_flag=0 own_skip=''
+run_filter='' run_flag=0 skip_filter=''
+find_run_filter 0 "$own_count" "$@"
+own_run=$run_filter own_run_flag=$run_flag own_skip=$skip_filter
+run_filter='' run_flag=0 skip_filter=''
+find_run_filter "$own_count" -1 "$@"
+narrow=''
+if [ "$run_flag" = 1 ] && { [ "$own_run_flag" = 1 ] || [ -n "$own_skip" ]; }; then
+  selection=$(mktemp -d "${TEST_TMPDIR:-$outputs}/wrapper-selection.XXXXXX")
+  list_tests "$run_filter" "$selection/caller"
+  if [ "$own_run_flag" = 1 ]; then
+    list_tests "$own_run" "$selection/own"
+    lines_in "$selection/own" "$selection/caller" > "$selection/kept"
+    lines_not_in "$selection/own" "$selection/caller" > "$selection/others"
+  else
+    cp "$selection/caller" "$selection/kept"
+    : > "$selection/others"
+  fi
+  if [ -n "$own_skip" ]; then
+    list_tests "$own_skip" "$selection/own-skip"
+    lines_not_in "$selection/own-skip" "$selection/kept" > "$selection/kept-unskipped"
+    mv "$selection/kept-unskipped" "$selection/kept"
+  fi
+  if [ -s "$selection/caller" ] && [ ! -s "$selection/kept" ]; then
+    echo "wrapper.sh: $target: the target's own selection holds none of the tests that -test.run $run_filter selects, so no test ran" >&2
+    exit 0
+  fi
+  while IFS= read -r name; do
+    narrow=${narrow:+$narrow|}$name
+  done < "$selection/others"
+  if [ -n "$narrow" ]; then
+    echo "wrapper.sh: $target: of the tests that -test.run $run_filter selects, the target's own -test.run $own_run leaves out $(wc -l < "$selection/others"), which -test.skip leaves out too" >&2
+    narrow="^($narrow)\$"
+  fi
+fi
+if [ -n "$narrow" ] || { [ -n "$own_skip" ] && [ -n "$skip_filter" ]; }; then
+  bazel_skip=''
+  set -f
+  old_ifs=$IFS IFS=,
+  for entry in ${TESTBRIDGE_TEST_ONLY:-}; do
+    case $entry in -?*) bazel_skip=${bazel_skip:+$bazel_skip|}${entry#-} ;; esac
+  done
+  IFS=$old_ifs
+  set +f
+  narrow=$(skip_union "$narrow" "$own_skip" "$skip_filter" "$bazel_skip")
+  # Go stops reading flags at -- or -, so the skip goes before the first of them that the caller gives.
+  count=$# index=0 added=''
+  for arg do
+    if [ -z "$added" ] && [ "$index" -ge "$own_count" ]; then
+      case $arg in --|-) set -- "$@" -test.skip "$narrow"; added=1 ;; esac
+    fi
+    set -- "$@" "$arg"
+    index=$((index + 1))
+  done
+  shift "$count"
+  [ -n "$added" ] || set -- "$@" -test.skip "$narrow"
+fi
+
+if [ -z "$native" ] && [ -n "${LEGION_DEADLINE_END:-}" ]; then
+  left=$((LEGION_DEADLINE_END - $(date +%s) - 1))
+  export TEST_TIMEOUT=$((left > 0 ? left : 1))
 fi
 
 record=$outputs/casecap/go-cases.jsonl
