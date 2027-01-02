@@ -26,13 +26,17 @@ others_now() {
   staging read "$issue" work >"$dir/work.json" && others=$(others_in "$dir/work.json") && [ -n "$others" ]
 }
 others_in() {
-  jq -r '[.attempts[] | select(.definition.role != "implementer") | .id as $id | .launches[].session | values | ., $id] | unique | join("|")' "$1"
+  jq -r '[.attempts[] | select(.definition.role != "implementer" or .task_key == "default/implementer") | .id as $id | .launches[].session | values | ., $id] | unique | join("|")' "$1"
 }
 
-works_now() { staging read "$issue" work >"$dir/work.json" && agents=$(agents_in "$dir/work.json") && [ -n "$agents" ]; }
+# of_plan: gives the work of an issue without the implementer of the default plan. That one can start between the report of
+# the planner and the plan of the issue's text, and Dispatch then cancels its task.
+of_plan() { jq '.attempts |= map(select(.task_key != "default/implementer"))'; }
+works_now() { staging read "$issue" work | of_plan >"$dir/work.json" && agents=$(agents_in "$dir/work.json") && [ -n "$agents" ]; }
 program_now() { staging read "$issue" agents | program_in "$agents"; }
-# Before the agent program starts, other programs run in its name.
-runs() { read_program=$(program_now) && [ "$read_program" = "$program" ]; }
+# Before the agent program starts, other programs run in its name. The plan of the architect can replace the launch that
+# was read first, so the agent is read again each time.
+runs() { works_now && read_program=$(program_now) && [ "$read_program" = "$program" ]; }
 talk() { staging read "$issue" conversation | with_late_results; }
 began() { talk | got_task; }
 

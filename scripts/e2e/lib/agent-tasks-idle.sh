@@ -12,7 +12,7 @@ judge_idle() {
     (first($work[0].attempts[] | select(.id == $order[$want])) // null) as $attempt |
     ([$notices[] | select(.payload.attempt == $order[$want] and (.status == null or .status < 300))] | first(.[] | select(.status != null)) // first) as $sent |
     def heard($id): first(range($said | length) as $at | select($said[$at] | .kind == "message" and (.text | contains("attempt \($id), launch "))) | $at) // null;
-    (if $attempt == null then null else heard($attempt.id) end) as $at |
+    heard($attempt.id) as $at |
     (if $at == null then null else first(range($at; $said | length) as $end | select($said[$end].kind == "answer" and ($said[$end].ends or ($said[$end + 1].kind // "message") == "message")) | $said[$end].at) // null end) as $end |
     [$starts[] | select($at != null and .asked >= $said[$at].at and .asked <= ($end // .asked))] as $asked |
     (first($asked[] | select(.task != null or .refused != null)) // $asked[0]) as $start |
@@ -73,6 +73,7 @@ test_idle() {
   expect idle-second ""
   in_omp idle-first
   in_omp idle-second
+  expect idle-second "" published "[$(sent_at 10 a),$(sent_at 11 a),$(sent_at 90 m),$(sent_at 200 b)]"
   expect idle-first "UNKNOWN nobody saw the message about the first task" published '[]'
   expect idle-second "UNKNOWN nobody saw the message about the second task" published "[$(sent_at 10 a),$(sent_at 90 m)]"
   expect idle-first "the agent stays idle: the message about its first task is not in its conversation" last '[]' work "$(work_with "$(of a '' one)")"
