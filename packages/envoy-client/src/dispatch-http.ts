@@ -61,8 +61,6 @@ import type {
   IssueCoverage,
   IssuePriority,
   IssueRouteStatus,
-  IssueSummary,
-  IssueSummaryPage,
   ItemBlocks,
   MarkdownRoundTripInput,
   MarkdownRoundTripResponse,
@@ -81,13 +79,11 @@ import type {
   SpecCheckResult,
   SpecCheckResultInput,
   SpecFormRead,
-  SpecSource,
   StatusChangeAnswer,
   StatusChangeInput,
   Subscriber,
   Suggestions,
   UpdateIssueInput,
-  WhoamiResponse,
   WithWriteRecipients,
   WriteValue,
 } from "@legion/contracts";
@@ -159,6 +155,7 @@ import {
   type IssueTreeRead,
   type MeInbox,
   type MergeBotStagingsV2,
+  type MeV2,
   type MilestoneInput,
   type MilestoneRead,
   type MilestoneWritten,
@@ -180,6 +177,7 @@ import {
   type ResolveAskStateInput,
   type SchemaRead,
   type SessionCheckInsView,
+  type SpecSource,
   type StepTask,
   type VerifiedCloseRecord,
   type VerifiedCloseRequest,
@@ -213,7 +211,13 @@ import {
   WRITE_ROWS,
   type WriteRow,
 } from "./dispatch-write-rows";
-import { fetchFailed, LoggableError, messageFor, reachedNothing } from "./errors";
+import {
+  certificateRefused,
+  fetchFailed,
+  LoggableError,
+  messageFor,
+  reachedNothing,
+} from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { rfc3339Millis } from "./rfc3339";
@@ -846,15 +850,17 @@ function resultDryRunNoRouteRefusal(baseUrl: string, route: string): DispatchSer
 }
 
 export interface ListIssuesOptions {
-  readonly order?: "rank";
+  readonly sort?: "rank";
   readonly project?: string;
   readonly status?: string;
   readonly parent?: string;
   readonly label?: string;
   readonly priority?: readonly (IssuePriority | "none")[];
-  readonly updated_since?: string;
+  readonly updated_from?: string;
   readonly route_status?: IssueRouteStatus;
 }
+
+type CountedIssuePage = IssueListPageV2 & { readonly total: number };
 
 export interface IssuePageRequest {
   readonly limit: number;
@@ -1157,9 +1163,23 @@ interface WriteCall {
   readonly checkCredentialEcho: boolean;
 }
 
+export interface ApproveRouteProxy {
+  readonly url: string;
+  readonly respectNoProxy: false;
+}
+
+const APPROVE_PROXY_USER = "agent";
+
+export function approveRouteProxy(route: ApproveRoute): ApproveRouteProxy {
+  const proxy = new URL(route.proxyUrl);
+  proxy.username = APPROVE_PROXY_USER;
+  proxy.password = route.proxyPassword;
+  return { url: proxy.toString(), respectNoProxy: false };
+}
+
 interface ProxyTransport {
   readonly credential: RequestCredential;
-  readonly init: { readonly proxy: string; readonly tls: { readonly ca: string } };
+  readonly init: { readonly proxy: ApproveRouteProxy; readonly tls: { readonly ca: string } };
 }
 
 function originOf(url: string): string {
@@ -1554,16 +1574,12 @@ export async function tokenNotLive(response: Response): Promise<boolean> {
 
 function whyNotAPage(answer: unknown): string | undefined {
   let what: string;
-  if (Array.isArray(answer)) {
-    what =
-      `a bare array of ${answer.length} entries, the unpaged listing, which means that Dispatch ` +
-      "is older than sjawhar/legion#1612 or that change has regressed";
-  } else if (answer === null || typeof answer !== "object") {
+  if (answer === null || typeof answer !== "object") {
     what = answer === null ? "null" : `a ${typeof answer}`;
   } else {
-    const fields = answer as Partial<Record<keyof IssueSummaryPage, unknown>>;
+    const fields = answer as Partial<Record<keyof IssueListPageV2, unknown>>;
     const lacking = [
-      ...(Array.isArray(fields.issues) ? [] : ["an issues array"]),
+      ...(Array.isArray(fields.items) ? [] : ["an items array"]),
       ...(["total", "limit", "offset"] as const)
         .filter((name) => typeof fields[name] !== "number")
         .map((name) => `a numeric ${name}`),
@@ -1575,15 +1591,6 @@ function whyNotAPage(answer: unknown): string | undefined {
     `${what}. Retrying will not help: the same request gets the same answer until that ` +
     "Dispatch is upgraded or fixed."
   );
-}
-
-function whyNotAnArray(answer: unknown): string {
-  if (answer === null) return "null";
-  if (typeof answer !== "object") return `a ${typeof answer}`;
-  if ("issues" in answer && Array.isArray(answer.issues)) {
-    return "a page, so this Dispatch pages a request that carries no limit and no offset";
-  }
-  return "an object that is not the listing";
 }
 
 const GATEWAY_PAGE = "which looks like a proxy or gateway page rather than Dispatch's own answer";
@@ -1616,6 +1623,13 @@ const UNKEYED_REQUESTS = {
   deliveryRankAcross: { method: "POST", writes: false },
   deliveryRank: { method: "POST", writes: false },
 } as const satisfies Readonly<Record<string, UnkeyedRequest>>;
+
+// The ask write routes that take `?dry_run=true`. Their dry run checks the write, stores nothing
+// and takes no request key.
+const ASK_DRY_RUN_ROUTES: Readonly<Partial<Record<"GET" | DispatchApiMethod, RegExp>>> = {
+  POST: /^\/api\/v2\/(?:issues|artifacts)\/[^/]+\/asks$/,
+  PATCH: /^\/api\/v2\/asks\/[^/]+$/,
+};
 
 type JsonRequest = Exclude<keyof typeof UNKEYED_REQUESTS, "POST" | "PATCH">;
 
@@ -1829,6 +1843,15 @@ export type AskOwner =
   | { readonly kind: "issue"; readonly issue: string }
   | { readonly kind: "document"; readonly id: string };
 
+// An image upload that an ask's dry run checks before the command uploads the file: its name,
+// size in bytes, media type and base64 leading bytes.
+export interface PlannedAskUpload {
+  readonly name: string;
+  readonly size: number;
+  readonly mime: string;
+  readonly header: string;
+}
+
 export type HeldReason = "record_unsaved";
 
 export class DispatchClient {
@@ -1870,7 +1893,7 @@ export class DispatchClient {
           if (fetchFailed(error)) {
             throw new DispatchUnreachableError(
               `Dispatch at ${shown} is unreachable: ${errorClass(error)}. If the Dispatch URL changed, restart this agent process so it picks up the new configuration.`,
-              reachedNothing(error),
+              reachedNothing(error, init?.method ?? "GET"),
               errorClass(error)
             );
           }
@@ -1916,33 +1939,29 @@ export class DispatchClient {
     options: ListIssuesOptions,
     page: IssuePageRequest,
     read: AsOfRead = {}
-  ): Promise<IssueSummaryPage> {
-    const path = ["api", "v1", "issues"];
+  ): Promise<CountedIssuePage> {
+    const path = ["api", "v2", "issues"];
     const query = { ...options, limit: page.limit, offset: page.offset };
     const answer: unknown = await this.#read(path, query, read);
     const refusal = whyNotAPage(answer);
-    if (refusal === undefined) return answer as IssueSummaryPage;
+    if (refusal === undefined) return answer as CountedIssuePage;
     const url = requestForText(
       this.#baseUrl,
       this.#url(path, query, read.asOf),
       DISPATCH_URL_SETTING
     );
     throw new Error(
-      `GET ${url} asked for a page ({issues, total, limit, offset}) and got ${refusal}`
+      `GET ${url} asked for a page ({items, total, limit, offset}) and got ${refusal}`
     );
   }
 
-  async listAllIssues(options: ListIssuesOptions, read: AsOfRead = {}): Promise<IssueSummary[]> {
-    const path = ["api", "v1", "issues"];
-    const query = { ...options };
-    const answer: unknown = await this.#read(path, query, read);
-    if (Array.isArray(answer)) return answer as IssueSummary[];
-    const url = requestForText(
-      this.#baseUrl,
-      this.#url(path, query, read.asOf),
-      DISPATCH_URL_SETTING
+  async listAllIssues(options: ListIssuesOptions, read: AsOfRead = {}): Promise<IssueListItemV2[]> {
+    return this.#everyRow<IssueListItemV2>(
+      ["api", "v2", "issues"],
+      ({ key }) => key,
+      options,
+      read
     );
-    throw new Error(`GET ${url} asked for the unpaged listing and got ${whyNotAnArray(answer)}.`);
   }
 
   async listIssueArtifacts(
@@ -2057,10 +2076,16 @@ export class DispatchClient {
   }
 
   async projectIssues(project: string, status: string): Promise<readonly IssueListItemV2[]> {
-    return this.#everyRow<IssueListItemV2>(
-      ["api", "v2", "projects", project, "issues"],
-      ({ key }) => key,
-      { status }
+    const issues = await this.listAllIssues({ project, status });
+    if (issues.length === 0) await this.#refuseUnknownProject(project);
+    return issues;
+  }
+
+  async #refuseUnknownProject(project: string): Promise<void> {
+    await this.#read(
+      ["api", "v2", "projects", project, "artifacts"],
+      { issue: "none", limit: 1 },
+      {}
     );
   }
 
@@ -2133,14 +2158,14 @@ export class DispatchClient {
   async deliveryRankAcross(
     input: DeliveryRankOrderRequest
   ): Promise<DeliveryRankOrder | DeliveryRankOrderUnread> {
-    return this.#json("deliveryRankAcross", ["api", "v1", "delivery-rank"], input);
+    return this.#json("deliveryRankAcross", ["api", "v2", "delivery-rank"], input);
   }
 
   async deliveryRank(
     project: string,
     input: DeliveryRankRequest
   ): Promise<DeliveryRankDecision | DeliveryRankUnread> {
-    return this.#json("deliveryRank", ["api", "v1", "projects", project, "delivery-rank"], input);
+    return this.#json("deliveryRank", ["api", "v2", "projects", project, "delivery-rank"], input);
   }
 
   async getIssue<Part extends IssuePart>(
@@ -2342,7 +2367,7 @@ export class DispatchClient {
 
   async compareAsk(
     owner: AskOwner,
-    input: CreateAskInput,
+    input: CreateAskInput & { readonly uploads?: readonly PlannedAskUpload[] },
     signal: AbortSignal
   ): Promise<AskVerdict> {
     const target =
@@ -2453,8 +2478,8 @@ export class DispatchClient {
     return pages.flatMap((page) => page.items ?? []);
   }
 
-  async whoami(): Promise<WhoamiResponse> {
-    return this.#json("GET", ["api", "v1", "whoami"]);
+  async whoami(): Promise<MeV2> {
+    return this.#json("GET", ["api", "v2", "me"]);
   }
 
   async limits(): Promise<DispatchLimitSet> {
@@ -2506,7 +2531,7 @@ export class DispatchClient {
   }
 
   async listSpecSources(project: string): Promise<SpecSource[]> {
-    return this.#json("GET", ["api", "v1", "projects", project, "spec-sources"]);
+    return this.#wholeList(["api", "v2", "projects", project, "spec-sources"], (row) => row.repo);
   }
 
   async resolveAsk(id: string, input: ResolveAskStateInput): Promise<AskWriteV2> {
@@ -2557,6 +2582,7 @@ export class DispatchClient {
     try {
       const route = await this.#credential.approveRoute?.(this.#credentialSignal(this.#signal));
       const via = route === undefined ? undefined : this.#throughProxy(route, this.#url(path));
+      // arch: sends id=agent-broker-access in="Agents (their plugins and worker shim)" to="Secrets broker" via="HTTP or HTTPS" crosses="Credential requests, grants, and application calls carried by the broker Airlock proxy" direction="two-way" when="AGENT_SECRETS_URL"
       return await this.#write("POST", path, WRITE_ROWS.reviewArtifact, body, { via });
     } catch (error) {
       throw scrubError(
@@ -2576,10 +2602,10 @@ export class DispatchClient {
         `a person's review goes through Cipher's proxy, which reaches https://${route.hosts.join(" and https://")} alone, and the Dispatch URL is ${urlForText(this.#baseUrl, DISPATCH_URL_SETTING)}, so no review was sent`
       );
     }
-    const proxy = new URL(route.proxyUrl);
-    proxy.username = "agent";
-    proxy.password = route.proxyPassword;
-    const proxyBasic = Buffer.from(`${proxy.username}:${route.proxyPassword}`).toString("base64");
+    const proxy = approveRouteProxy(route);
+    const proxyBasic = Buffer.from(`${APPROVE_PROXY_USER}:${route.proxyPassword}`).toString(
+      "base64"
+    );
     holdSecret(proxyBasic, Date.now());
     this.#sent.note({ Authorization: route.proxyPassword });
     this.#sent.note({ Authorization: `Basic ${proxyBasic}` });
@@ -2588,7 +2614,7 @@ export class DispatchClient {
       headers: () => ({ Authorization: `DPoP ${route.placeholder}` }),
       secret: () => route.placeholder,
     };
-    return { credential, init: { proxy: proxy.toString(), tls: { ca: route.caCertificate } } };
+    return { credential, init: { proxy, tls: { ca: route.caCertificate } } };
   }
 
   async recordResult(
@@ -3160,7 +3186,7 @@ export class DispatchClient {
   }
 
   async issueCoverage(key: string): Promise<IssueCoverage> {
-    return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(key), "coverage"]);
+    return this.#json("GET", ["api", "v2", "issues", await this.#resolveIssue(key), "coverage"]);
   }
 
   async issueCheckIn(issue: string): Promise<IssueCheckInRead> {
@@ -3559,6 +3585,7 @@ export class DispatchClient {
     signal: AbortSignal | undefined,
     requestKey: string
   ): Promise<WorkflowRunReportReceipt> {
+    // arch: sends id=agent-dispatch-work in="Agents (their plugins and worker shim)" to="Dispatch server" via="HTTP or HTTPS" crosses="Issues, task records, questions, messages, artifacts, and verification reports" direction="two-way" when="DISPATCH_URL or dispatch.serverUrl"
     return this.#workflowRunReport(issue, run, input, { requestKey }, signal);
   }
 
@@ -3929,12 +3956,26 @@ export class DispatchClient {
     return (await this.#writeAnswer<T>(method, path, row, body, options)).payload;
   }
 
+  #wholeList<Row>(
+    path: readonly string[],
+    keyOf: (row: Row) => string,
+    query: object = {}
+  ): Promise<Row[]> {
+    return this.#everyRow(path, keyOf, query, {}, LIST_KEPT_CHANGING);
+  }
+
   async #everyRow<T>(
     path: readonly string[],
     keyOf: (row: T) => string,
-    query: Readonly<Record<string, string>> = {}
+    query: object = {},
+    read: AsOfRead = {},
+    keptChanging = listMoved(path)
   ): Promise<T[]> {
-    return everyRow(({ offset }) => this.#listPage<T>(path, query, offset), keyOf, listMoved(path));
+    return everyRow(
+      ({ offset }) => this.#listPage<T>(path, query, offset, read),
+      keyOf,
+      keptChanging
+    );
   }
 
   async #everySubscriber(path: readonly string[]): Promise<Subscriber[]> {
@@ -3957,8 +3998,8 @@ export class DispatchClient {
     throw new Error(listMoved(path));
   }
 
-  #listPage<T>(path: readonly string[], query: Readonly<Record<string, string>>, offset: number) {
-    return this.#json<ListPage<T>>("GET", path, undefined, { ...query, limit: LIST_PAGE, offset });
+  #listPage<T>(path: readonly string[], query: object, offset: number, read: AsOfRead = {}) {
+    return this.#read<ListPage<T>>(path, { ...query, limit: LIST_PAGE, offset }, read);
   }
 
   async specCheckResults(
@@ -4025,18 +4066,6 @@ export class DispatchClient {
       );
     }
     return key;
-  }
-
-  #wholeList<Row>(
-    path: readonly string[],
-    keyOf: (row: Row) => string,
-    query: object = {}
-  ): Promise<Row[]> {
-    return everyRow(
-      (page) => this.#json<ListPage<Row>>("GET", path, undefined, { ...query, ...page }),
-      keyOf,
-      LIST_KEPT_CHANGING
-    );
   }
 
   async #json<T>(
@@ -4237,9 +4266,17 @@ export class DispatchClient {
     body?: string,
     read: CutlessRead = {}
   ): Promise<RouteAnswer> {
-    const { writes } = UNKEYED_REQUESTS[method];
     const keyed = (method === "PUT" || method === "DELETE") && putOrDeleteReadsKey(path);
     const target = new URL(path.slice(1), `${this.#baseUrl}/`);
+    // The dry run of an ask write stores nothing, so it is sent as a read. It needs the write
+    // route's whole path, matched after the base URL's own path and without the query string, and
+    // dry_run=true, so no other query member can turn a write into a dry run.
+    const base = new URL(`${this.#baseUrl}/`).pathname;
+    const route = target.pathname.startsWith(base) ? target.pathname.slice(base.length - 1) : "";
+    const askDryRun =
+      target.searchParams.get("dry_run") === "true" &&
+      ASK_DRY_RUN_ROUTES[method]?.test(route) === true;
+    const writes = UNKEYED_REQUESTS[method].writes && !askDryRun;
     const url = target.toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
     if (method === sessionMoveReservationMethod(path)) {
@@ -5067,9 +5104,13 @@ export class DispatchClient {
     state: WriteState
   ): DispatchUnreachableError {
     const again =
-      state === "nothing-sent" ? " The review can be sent again once the broker answers." : "";
+      state !== "nothing-sent"
+        ? ""
+        : certificateRefused(failure.failure)
+          ? " Nothing reached Dispatch."
+          : " The review can be sent again once the broker answers.";
     return new DispatchUnreachableError(
-      `Dispatch at ${urlForText(this.#baseUrl, DISPATCH_URL_SETTING)}, through Cipher's proxy at ${originOf(via.init.proxy)}, is unreachable: ${failure.failure}. The proxy is the secrets broker's.${again}`,
+      `Dispatch at ${urlForText(this.#baseUrl, DISPATCH_URL_SETTING)}, through Cipher's proxy at ${originOf(via.init.proxy.url)}, is unreachable: ${failure.failure}. The proxy is the secrets broker's.${again}`,
       failure.reachedNothing,
       failure.failure
     );
@@ -5085,7 +5126,7 @@ export class DispatchClient {
     event: WriteEvent
   ): DispatchProxyRefusalError {
     const said = excerpt(text, this.#sent.with(this.token));
-    const by = `${request} was answered ${status} ${code} by Cipher's proxy at ${originOf(via.init.proxy)}${said === "" ? "" : ` (${JSON.stringify(said)})`}`;
+    const by = `${request} was answered ${status} ${code} by Cipher's proxy at ${originOf(via.init.proxy.url)}${said === "" ? "" : ` (${JSON.stringify(said)})`}`;
     const message =
       state !== "nothing-sent"
         ? event === "proxy-unsettled"

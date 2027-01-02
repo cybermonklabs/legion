@@ -77,6 +77,7 @@ go_library(
         "ask_block_mention.go",
         "ask_blocks.go",
         "ask_decline.go",
+        "ask_dry_run.go",
         "ask_edit.go",
         "ask_followers.go",
         "ask_kept_count.go",
@@ -653,6 +654,7 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest",
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/checks/dead-code:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
@@ -676,6 +678,7 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",

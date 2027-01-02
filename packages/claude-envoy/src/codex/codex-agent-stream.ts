@@ -258,6 +258,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     stop() {
       if (!control.stopped) {
         work.stop(now())
+        publisher.endWork(framesSubject())
         hold.release()
       }
       children?.follow([])

@@ -113,6 +113,10 @@ func CheckListRequestSize(r ListChange) string {
 // Only the first list after a move takes the topics of the old path; each later one says how each of them stands.
 // One that the service took off is named in TakenOff alone, or in Refused by a whole list, which takes no TakenOff over.
 // Once the host has saved that reason, it is named nowhere.
+//
+// Write is false for a stored change of which nothing is taken: it only adds topics, none of them can be judged now, and
+// the list stays as it stands. Its List is not to be stored, and the answer names the one that stands. Each other stored
+// change writes, also where nothing differs, so that an older call on the same base is not taken after it.
 func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision {
 	if !f.AllSlicesPlaced {
 		return ListDecision{Status: "unavailable"}
@@ -288,7 +292,16 @@ func ChangeList(f ListFacts, r ListChange, verdicts []TopicVerdict) ListDecision
 	if !f.FirstAfterMove && !nameOldTopics(&out, old, verdictOn, said) {
 		return ListDecision{Status: "unavailable"}
 	}
+	out.Write = !takesNothing(f, r, out, len(requests))
 	return out
+}
+
+func takesNothing(f ListFacts, r ListChange, out ListDecision, asked int) bool {
+	if r.Start || r.Whole || len(r.Remove)+len(r.Saved) != 0 || asked == 0 || len(out.Later) != asked || f.BaseLost || f.WholeWanted != nil {
+		return false
+	}
+	stands := f.Current
+	return stands.ContextID == f.ContextID && stands.Rights.Others == f.Rights.Others && len(stands.TakenOff) == len(out.List.TakenOff)
 }
 
 func nameOldTopics(out *ListDecision, old []string, verdictOn map[string]*TopicVerdict, said map[string]bool) bool {

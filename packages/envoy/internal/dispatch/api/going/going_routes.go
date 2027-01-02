@@ -97,7 +97,7 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		core.WriteError(w, r, apicode.InvalidProject, core.ProjectKeyProblem("project", project))
 		return
 	}
-	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
+	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves issuekit.CreateIssue's
 	covers, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

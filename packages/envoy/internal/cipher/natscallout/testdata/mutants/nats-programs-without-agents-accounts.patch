@@ -1,0 +1,14 @@
+# nats-programs-without-agents-accounts: the service starts and lets programs in though no account of agents' pods is named.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheServiceStartsWithProgramsOnlyWhereNoAgentCanBeOne/no_account_of_agents
+--- a/packages/envoy/internal/cipher/natscallout/programs.go
++++ b/packages/envoy/internal/cipher/natscallout/programs.go
+@@ -35,7 +35,7 @@
+ 	if p == nil {
+ 		return nil
+ 	}
+-	if len(p.AgentAccounts) == 0 {
++	if false && len(p.AgentAccounts) == 0 {
+ 		return errors.New("natscallout: programs may sign in, and no account is named that agents' pods run as: name them, or each agent's pod could sign in as a program")
+ 	}
+ 	for _, account := range p.AgentAccounts {

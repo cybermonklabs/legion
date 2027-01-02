@@ -139,7 +139,7 @@ func runWorld(ctx context.Context, opts worldOptions, progress io.Writer) (ran w
 	ran = worldRun{log: log, tables: b.tables, windows: b.cmp.Spans()}
 	log.Passed, log.TimeForms = b.cmp.Passed(), b.cmp.TimeForms()
 	if log.Stopped != nil {
-		say(progress, "%s: stopped at request %d, after which the %s never settled", opts.name, log.Stopped.Request, strings.Join(log.Stopped.Never, " and the "))
+		say(progress, "%s: stopped at request %d, %s", opts.name, log.Stopped.Request, log.Stopped.why())
 		return ran, nil
 	}
 	if err := b.compareLater(ctx, len(log.Requests), log); err != nil {

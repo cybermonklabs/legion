@@ -920,6 +920,25 @@ describe("Stop", () => {
     expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
   });
 
+  test("a withdrawn Retry of a post that the session answered offers no Send again", async () => {
+    const read = answeredRead("m1", "Queued for the session", "Done before the Retry.");
+    const [first] = read.message.deliveries ?? [];
+    if (first === undefined) throw new Error("Expected an answered delivery attempt");
+    const retried = {
+      ...first,
+      attempt: 2,
+      created_at: "2026-09-27T21:16:18Z",
+      envelope_id: "envelope-m1-retry",
+      reply_id: null,
+      withdrawn_at: "2026-09-27T21:16:19Z",
+    };
+    openStopView({
+      messages: [{ ...read, message: { ...read.message, deliveries: [first, retried] } }],
+    });
+    expect(await screen.findByText("Not run")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+
   test("a later attempt to the same session clears Not run from its streamed turn", async () => {
     const command = "!echo hello";
     const read = withdrawnRead("m1", command);
@@ -2644,6 +2663,28 @@ test("a person's !command output that Dispatch stored draws as a terminal block 
   expect(within(terminal).getByTestId("agent-terminal-exit").textContent).toBe("exit 1");
   expect(row.textContent).not.toContain("```");
   expect(row.textContent).not.toContain("The command ended with exit status 1.");
+});
+
+test("a command that the launcher runs keeps the person's row while it runs and when it has ended", async () => {
+  const at = Date.parse("2026-09-27T21:16:16Z");
+  const view = renderLiveView({
+    agentState: {},
+    messages: [{ message: message("m1", "!  cat missing.txt"), replies: [] }],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [userFrame(1, at, "!cat missing.txt", "m1")],
+  });
+  const thread = within(await screen.findByTestId("agent-thread"));
+  const own = () => thread.queryAllByTestId("agent-message-user").map((row) => row.textContent);
+  await waitFor(() => expect(own()).toEqual([expect.stringContaining("cat missing.txt")]));
+  expect(thread.queryByTestId("agent-terminal")).not.toBeInTheDocument();
+
+  view.frame(userFrame(2, at, SHELL_REPORT, "m1"));
+  const terminal = await thread.findByTestId("agent-terminal");
+  expect(within(terminal).getByTestId("agent-terminal-output").textContent).toBe(
+    "cat: missing.txt: No such file or directory"
+  );
+  expect(within(terminal).getByTestId("agent-terminal-exit").textContent).toBe("exit 1");
+  expect(own()).toHaveLength(1);
 });
 
 test.each([
@@ -4443,6 +4484,30 @@ test("a Send its session accepted, once the session leaves the live list with no
   const [first, again] = sentKeys(createAgentMessage);
   expect(again).not.toBe(first);
   expect(held).toHaveLength(2);
+});
+
+test("a Send that its session answered before a Retry offers no Send again once the session is not listed", async () => {
+  const id = "answered-then-retried";
+  const { read, row, view } = await steerBeforeLater(
+    id,
+    "Start an agent on the cache costs",
+    ACCEPTED_FIELDS
+  );
+  const answer = sessionReply(id, "Done before the Retry.");
+  const [first] = read.message.deliveries ?? [];
+  if (first === undefined) throw new Error("Expected an accepted delivery attempt");
+  const deliveries = [
+    { ...first, reply_id: answer.id },
+    { ...first, attempt: 2, envelope_id: "envelope-again" },
+  ];
+  await view.storeThread([{ message: { ...read.message, deliveries }, replies: [answer] }]);
+  await screen.findByText("Done before the Retry.");
+  await within(row).findByText(ACCEPTED_SEND);
+
+  await nextRegistryRead(view, []);
+  await waitFor(() => expect(within(row).queryByText(ACCEPTED_SEND)).not.toBeInTheDocument());
+  expect(within(row).queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  expect(within(row).queryByText(UNKNOWN_READ)).not.toBeInTheDocument();
 });
 
 test("a Send the session answered with the moved reply, once the session is not listed, says the session reported it closed before the agent saw it and offers Send again until a row carries it", async () => {

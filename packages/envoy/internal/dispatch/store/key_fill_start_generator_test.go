@@ -222,7 +222,7 @@ func TestASourcesFirstKeyReachesATableWhoseFillIsDone(t *testing.T) {
 				t.Fatal(err)
 			}
 			requireFillStartKey(t, database, 1, "no key")
-			contentWant(t, database, `select string_agg(unsourced::text, ' ') from key_fills where done_at is not null`, "1")
+			contentWant(t, database, `select string_agg(unsourced::text, ' ') from key_fills where done_at is not null and table_name like 'fill_start_%'`, "1")
 			changeRow(t, database, giveSourceItsKey)
 			requireFillStartKey(t, database, 1, "ALPHA")
 		})

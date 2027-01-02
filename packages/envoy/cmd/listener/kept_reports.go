@@ -300,9 +300,10 @@ func (k *reportKeeper) pass() (more bool) {
 		if down[report.core] {
 			continue
 		}
-		// A wake that waits for the list of private projects says nothing of NATS, which ends the pass.
+		// A wake that waits for the list of private projects, or for its session's entry, says nothing of
+		// NATS, which ends the pass.
 		err := report.send(k.lifetime)
-		down[report.core] = k.settle(report, 1, err) && !errors.Is(err, errPrivateProjectsUnknown)
+		down[report.core] = k.settle(report, 1, err) && !errors.Is(err, errPrivateProjectsUnknown) && !errors.Is(err, errWakeProjectUnread)
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -334,6 +335,15 @@ func (k *reportKeeper) waits(report *listenerReport) bool {
 }
 
 const firstTryUnended = "the first try had no answer yet"
+
+func (k *reportKeeper) leaving() bool {
+	select {
+	case <-k.stopping:
+		return true
+	default:
+		return false
+	}
+}
 
 func (k *reportKeeper) stop(ctx context.Context) {
 	if k == nil {

@@ -153,9 +153,7 @@ One rule, [`fateOf`](https://github.com/cybermonklabs/legion/blob/main/packages/
 - **Handed back to NATS:** a part with any other failure.
   After `headWriteMaxDeliveries` deliveries the part is kept, because each event that goes back keeps one of the few in-flight slots (`intakeMaxAckPending`), and a few events that cannot be written would stop the intake.
 
-Three parts are not kept.
-A merge group event is given up after `headWriteMaxDeliveries` deliveries, because its group is over by then.
-The worker of the merge-group cancel decides on GitHub's own answers, so a missing record of an older run costs at most the cancel of that run; a missing record of the new group's own run delays the cancel of every older run, and loses it where GitHub does not list that run within `askingBound`.
+Two parts are not kept.
 A GitHub authority event goes back without a limit, because acknowledging it would leave an outdated visibility decision in force.
 A settlement goes back without a limit while the completion times of the head's older CI runs could not be read, because only its next delivery reads them.
 

@@ -130,6 +130,151 @@ const oneJobTestBEP = `{"id":{"started":{}},"started":{"command":"test"}}
 {"id":{"testSummary":{"label":"//pkg:x_test"}},"testSummary":{"overallStatus":"FAILED"}}
 {"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}`
 
+// TestOneJobLandReadCauseOfEachArtifact reads, without a server, each build event artifact that
+// the merge bot's land read can find for a staging whose one CI job failed, and checks the cause
+// that the staging records for it: no member named, the failed targets as its tests, unknown where
+// the artifact cannot show a failure of the change's own, and not complete where it is not unknown.
+// A group of several members splits on any of these causes; one member leaves on a cause that is
+// not unknown and not complete, and its staging is unknown otherwise (staging.go).
+// cmd/dispatch's TestMergeBotOneJobLandReadOfAFailedTestOrNoArtifact runs one whole Dispatch
+// process for each of those decisions.
+func TestOneJobLandReadCauseOfEachArtifact(t *testing.T) {
+	t.Parallel()
+	const (
+		failed    = "//tools/tagged-tests:ci_acceptance_failure"
+		mixed     = "//tools/tagged-tests:interrupted_test"
+		unchanged = `{"vmstat":{"before":4,"after":4},"cgroup":{"before":1,"after":1},"control":"ran"}`
+		rise      = `{"vmstat":{"before":4,"after":4},"cgroup":{"before":1,"after":2},"control":"ran"}`
+	)
+	for _, row := range []struct {
+		name, failure, counts string
+		tests                 []string
+		unknown               bool
+	}{
+		{"failed_test", "one", unchanged, []string{failed}, false},
+		{"unrelated_package", "unrelated", unchanged, []string{"//outsider:failed_test"}, false},
+		{"failed_test_without_oom_counts", "one", "", []string{failed}, true},
+		{"failed_test_oom_count_rose", "one", rise, []string{failed}, true},
+		{"killed_test", "test-killed", unchanged, []string{failed}, true},
+		{"missing_artifact", "missing", "", nil, true},
+		{"failed_build", "failed-build", unchanged, []string{failed}, false},
+		{"failed_build_oom_count_rose", "failed-build", rise, []string{failed}, true},
+		{"failed_build_without_oom_counts", "failed-build", "", []string{failed}, true},
+		{"killed_build", "build-killed", unchanged, []string{failed}, true},
+		{"build_without_failure_detail", "build-no-detail", unchanged, []string{failed}, true},
+		{"failed_build_and_killed_test", "failed-build-test-killed", unchanged, []string{failed, mixed}, true},
+		{"failed_build_and_killed_test_without_summary", "failed-build-test-killed-no-summary", unchanged, []string{failed, mixed}, true},
+		{"without_command_identity", "unstamped", unchanged, []string{failed}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			listing := `{"total_count":0,"artifacts":[]}`
+			var zipped []byte
+			if row.failure != "missing" {
+				var counts []stagingZipMember
+				if row.counts != "" {
+					counts = append(counts, stagingZipMember{"oom-kills.json", []byte(row.counts)})
+				}
+				zipped = stagingZip(t, "bep.json", []byte(oneJobLandBEP(row.failure, failed, mixed)), counts...)
+				listing = fmt.Sprintf(`{"total_count":1,"artifacts":[{"id":1,"name":"bazel-bep","size_in_bytes":%d,"digest":"sha256:%x"}]}`, len(zipped), sha256.Sum256(zipped))
+			}
+			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/" + repo + "/actions/runs/100":
+					_, _ = fmt.Fprintf(w, `{"id":100,"run_attempt":1,"head_sha":%q,"event":"push"}`, head)
+				case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
+					_, _ = fmt.Fprintf(w, `{"total_count":1,"jobs":[{"name":"ci","head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","steps":[{"name":"Build and test","status":"completed","conclusion":"failure"}]}]}`, head)
+				case "/repos/" + repo + "/actions/runs/100/artifacts":
+					_, _ = fmt.Fprint(w, listing)
+				case "/repos/" + repo + "/actions/artifacts/1/zip":
+					w.Header().Set("Location", githubtest.URL(r, "/storage/1"))
+					w.WriteHeader(http.StatusFound)
+				case "/storage/1":
+					_, _ = w.Write(zipped)
+				default:
+					githubtest.Unexpected(t, w, r)
+				}
+			})
+			failures, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{
+				ID: 100, Attempt: 1, HeadSHA: head, BaseSHA: mergeBase, Completed: true, Conclusion: "failure",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The staging reads the members' changes only for a file with the build graph; without it
+			// the staging's cause is StagingCause with no changes.
+			for _, job := range failures.Jobs {
+				if job.Evidence.File != nil && job.Evidence.File.HasGraph() {
+					t.Fatalf("job %s: a labels-only artifact gave a file with the build graph: %+v", job.Name, job.Evidence.File)
+				}
+			}
+			cause := failures.StagingCause(nil, nil)
+			verdict, named := cause.Verdict()
+			var tests []string
+			var members []int
+			for _, target := range cause.Targets {
+				tests = append(tests, target.Label)
+				members = append(members, target.Members...)
+			}
+			slices.Sort(tests)
+			tests = slices.Compact(tests)
+			if verdict != mergebot.CauseSplits || len(named) != 0 || len(members) != 0 || (!row.unknown && cause.Complete) ||
+				(cause.Unknown != "") != row.unknown || !slices.Equal(tests, row.tests) {
+				t.Fatalf("cause %+v: verdict %s named %v; want split with no member, tests %v, unknown %t, and not complete unless unknown", cause, verdict, named, row.tests, row.unknown)
+			}
+		})
+	}
+}
+
+// oneJobLandBEP is the build event file of a staging's one CI job for a failure: a failed test, a
+// failed or killed build, or both, stamped with the staging's commit and base unless the failure is
+// "unstamped".
+func oneJobLandBEP(failure, failed, mixed string) string {
+	var completion, testEvents string
+	switch failure {
+	case "failed-build", "failed-build-test-killed", "failed-build-test-killed-no-summary":
+		completion = `{"failureDetail":{"message":"compiler: missing semicolon","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}}}`
+	case "build-killed":
+		completion = `{"failureDetail":{"message":"compiler was killed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":137}}}`
+	case "build-no-detail":
+		completion = `{"success":false}`
+	}
+	if failure == "failed-build-test-killed" || failure == "failed-build-test-killed-no-summary" {
+		testEvents = fmt.Sprintf(`{"id":{"testResult":{"label":%q}},"testResult":{"status":"FAILED","executionInfo":{"exitCode":137}}}`+"\n", mixed)
+		if failure == "failed-build-test-killed" {
+			testEvents += fmt.Sprintf(`{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}`+"\n", mixed)
+		}
+	}
+	var evidence string
+	if completion != "" {
+		evidence = fmt.Sprintf(`{"id":{"started":{}},"started":{"command":"test"}}
+{"id":{"targetConfigured":{"label":%[1]q}},"children":[{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}}],"configured":{"testSize":"SMALL"}}
+{"id":{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}},"completed":%[2]s}
+%[3]s{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}
+`, failed, completion, testEvents)
+	} else {
+		label := failed
+		if failure == "unrelated" {
+			label = "//outsider:failed_test"
+		}
+		var execution string
+		if failure == "test-killed" {
+			execution = fmt.Sprintf(`{"id":{"testResult":{"label":%q}},"testResult":{"status":"FAILED","executionInfo":{"exitCode":137}}}`+"\n", label)
+		}
+		evidence = fmt.Sprintf(`{"id":{"started":{}},"started":{"command":"test"}}
+%s{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}
+`, execution, label)
+	}
+	if failure == "unstamped" {
+		return evidence
+	}
+	options := `{"id":{"optionsParsed":{}},"optionsParsed":{"cmdLine":["--repo_env=LEGION_BASE_SHA=` + mergeBase + `","--repo_env=LEGION_BASE_KIND=merged-range","--repo_env=REGISTRY_MODE=merged-range","--repo_env=REGISTRY_BASE_SHA=` + mergeBase + `","--repo_env=REGISTRY_HEAD_SHA=` + head + `"]}}`
+	metadata := `{"id":{"buildMetadata":{}},"buildMetadata":{"metadata":{"COMMIT_SHA":"` + head + `"}}}`
+	started, rest, _ := strings.Cut(evidence, "\n")
+	return started + "\n" + options + "\n" + metadata + "\n" + rest
+}
+
 func TestStagingPackageJobsSelectNativeSetupAndBEP(t *testing.T) {
 	t.Parallel()
 	zipped := stagingZip(t, "bep.json", []byte(stagedBEP(oneJobTestBEP)))

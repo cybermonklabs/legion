@@ -135,10 +135,10 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	}
 	text := current.documentText(t, spec)
 	if eightAskAttributes.MatchString(text) {
-		t.Errorf("GET /api/v1/artifacts/%s/text, read with Dispatch-Asks: 1, serves a server-owned ask attribute:\n%s", spec, text)
+		t.Errorf("GET /api/v2/artifacts/%s?include=text, read with Dispatch-Asks: 1, serves a server-owned ask attribute:\n%s", spec, text)
 	}
 	if want := withoutTheEightAskAttributes(markdown); text != want {
-		t.Errorf("GET /api/v1/artifacts/%s/text, read with Dispatch-Asks: 1, serves\n%s\nwant the spec's version %d with none of the eight server-owned ask attributes, character for character:\n%s",
+		t.Errorf("GET /api/v2/artifacts/%s?include=text, read with Dispatch-Asks: 1, serves\n%s\nwant the spec's version %d with none of the eight server-owned ask attributes, character for character:\n%s",
 			spec, text, number, want)
 	}
 	t.Logf("the previous build's CLI requested approval:\n%s\nthe spec's version %d:\n%s", requested, number, markdown)
@@ -152,20 +152,20 @@ func answerThrough(t *testing.T, p *dispatchProcess, askID, selected, text strin
 
 func latestVersionOf(t *testing.T, p *dispatchProcess, artifactID string) (int, string) {
 	t.Helper()
-	var artifact struct {
-		Versions []struct {
+	var newest struct {
+		Items []struct {
 			Number int `json:"number"`
-		} `json:"versions"`
+		} `json:"items"`
 	}
-	getJSON(t, p, "/api/v1/artifacts/"+artifactID, &artifact)
-	number := 0
-	for _, version := range artifact.Versions {
-		number = max(number, version.Number)
+	getJSON(t, p, "/api/v2/artifacts/"+artifactID+"/versions?sort=-number&limit=1", &newest)
+	if len(newest.Items) != 1 {
+		t.Fatalf("document %s lists %d newest versions, want one", artifactID, len(newest.Items))
 	}
+	number := newest.Items[0].Number
 	var version struct {
 		Markdown string `json:"markdown"`
 	}
-	getJSON(t, p, "/api/v1/artifacts/"+artifactID+"/versions/"+strconv.Itoa(number), &version)
+	getJSON(t, p, "/api/v2/artifacts/"+artifactID+"/versions/"+strconv.Itoa(number), &version)
 	return number, version.Markdown
 }
 

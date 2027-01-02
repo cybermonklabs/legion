@@ -50,7 +50,7 @@ func (s *Server) LockUploadDestination(ctx context.Context, tx pgx.Tx, target co
 	if err != nil {
 		return UploadDestination{}, err
 	}
-	destination, err := s.UploadDestinationOf(ctx, tx, target, input.Name, kind)
+	destination, err := s.UploadDestinationOf(ctx, tx, target, input.Name, kind, nil)
 	if err != nil {
 		return UploadDestination{}, err
 	}
@@ -89,8 +89,34 @@ func (destination UploadDestination) Uploaded(target core.ArtifactTarget, kind s
 	return artifact
 }
 
-func (s *Server) UploadDestinationOf(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name, kind string) (UploadDestination, error) {
-	artifact, err := LookupArtifactByNameOrSlug(ctx, q, target, name)
+// PlannedArtifacts holds, by slug, the artifacts that the earlier uploads a dry run plans would
+// store: a later upload of the same request finds them as it would find a stored artifact.
+type PlannedArtifacts map[string]model.Artifact
+
+func (planned PlannedArtifacts) lookup(name string, stored func() (model.Artifact, error)) (model.Artifact, error) {
+	if artifact, ok := planned[name]; ok {
+		return artifact, nil
+	}
+	artifact, err := stored()
+	if err == nil {
+		if later, ok := planned[artifact.Slug]; ok {
+			return later, nil
+		}
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		for _, earlier := range planned {
+			if earlier.Name == name {
+				return earlier, nil
+			}
+		}
+	}
+	return artifact, err
+}
+
+func (s *Server) UploadDestinationOf(ctx context.Context, q core.Queryer, target core.ArtifactTarget, name, kind string, planned PlannedArtifacts) (UploadDestination, error) {
+	artifact, err := planned.lookup(name, func() (model.Artifact, error) {
+		return LookupArtifactByNameOrSlug(ctx, q, target, name)
+	})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		if refusal := NewArtifactNameRefusal(name); refusal != nil {
@@ -99,7 +125,7 @@ func (s *Server) UploadDestinationOf(ctx context.Context, q core.Queryer, target
 		if refusal := core.DecisionsAreNodes(target, name); refusal != nil {
 			return UploadDestination{}, refusal
 		}
-		slug, err := s.NextArtifactSlug(ctx, q, target, name)
+		slug, err := s.nextPlannedArtifactSlug(ctx, q, target, name, planned)
 		if err != nil {
 			return UploadDestination{}, err
 		}

@@ -1,5 +1,7 @@
-import { memo, type ReactNode, useLayoutEffect, useState } from "react";
-
+import type { CheckBlock } from "@legion/contracts";
+import { useQuery } from "@tanstack/react-query";
+import { memo, type ReactNode, useLayoutEffect, useMemo, useState } from "react";
+import { standingResultsQuery } from "../../api/queries";
 import { QueryError } from "../../components/QueryError";
 import { type AssembledTree, assembleTree } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
@@ -8,6 +10,10 @@ import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { TREE_WORDS } from "./tree-words";
 import { treeReadError, useConversationTree } from "./useConversationTree";
 import { TreeView, type TreeViewName, type TreeViewProps, type ViewPlan } from "./views/TreeView";
+import { VerificationProvider, type ViewTarget } from "./views/verification-hands";
+import { VIEW_WORDS } from "./views/view-words";
+
+export type { ViewTarget };
 
 const ASSEMBLED = new WeakMap<readonly ConversationNode[], AssembledTree>();
 
@@ -25,6 +31,13 @@ interface DrawnProps extends Omit<TreeViewProps, "children"> {
   readonly refreshError: Error | undefined;
   readonly retrying: boolean;
   readonly onRetry: () => void;
+  readonly checks: readonly CheckBlock[] | undefined;
+  readonly loading: boolean;
+  readonly resultsError: Error | undefined;
+  readonly onResultsRetry: () => void;
+  readonly target: ViewTarget | undefined;
+  readonly verifyHrefOf: ((statementId: string) => string) | undefined;
+  readonly onVerify: ((statementId: string) => void) | undefined;
 }
 
 function drawnAlready(before: DrawnProps, after: DrawnProps): boolean {
@@ -34,31 +47,54 @@ function drawnAlready(before: DrawnProps, after: DrawnProps): boolean {
 }
 
 const DrawnView = memo(function DrawnView({
+  checks,
   hrefOf,
   issueKey,
+  loading,
   maySettle,
   onOpen,
+  onResultsRetry,
   onRetry,
+  onVerify,
   plan,
   refreshError,
+  resultsError,
   retrying,
+  target,
   titles,
   tree,
+  verifyHrefOf,
   view,
 }: DrawnProps): ReactNode {
+  const unread = resultsError !== undefined;
+  const hands = useMemo(
+    () => ({ checks, loading, onVerify, target, unread, verifyHrefOf }),
+    [checks, loading, onVerify, unread, target, verifyHrefOf]
+  );
   return (
     <TreeTitlesProvider titles={titles}>
-      <TreeView
-        hrefOf={hrefOf}
-        issueKey={issueKey}
-        maySettle={maySettle}
-        onOpen={onOpen}
-        plan={plan}
-        tree={tree}
-        view={view}
-      >
-        <TreeRefreshLine error={refreshError} onRetry={onRetry} retrying={retrying} />
-      </TreeView>
+      <VerificationProvider value={hands}>
+        <TreeView
+          hrefOf={hrefOf}
+          issueKey={issueKey}
+          maySettle={maySettle}
+          onOpen={onOpen}
+          plan={plan}
+          tree={tree}
+          view={view}
+        >
+          <TreeRefreshLine error={refreshError} onRetry={onRetry} retrying={retrying} />
+          {resultsError !== undefined ? (
+            <div data-view-results-failed="">
+              <QueryError
+                error={resultsError}
+                message={VIEW_WORDS.resultsFailed}
+                onRetry={onResultsRetry}
+              />
+            </div>
+          ) : null}
+        </TreeView>
+      </VerificationProvider>
     </TreeTitlesProvider>
   );
 }, drawnAlready);
@@ -72,6 +108,9 @@ export default function TreeViewTab({
   hrefOf,
   onDrawn,
   plan,
+  target,
+  verifyHrefOf,
+  onVerify,
 }: {
   readonly view: TreeViewName;
   readonly issueKey: string;
@@ -81,14 +120,25 @@ export default function TreeViewTab({
   readonly hrefOf: (rowId: string) => string;
   readonly onDrawn?: (() => void) | undefined;
   readonly plan?: ViewPlan;
+  readonly target?: ViewTarget | undefined;
+  readonly verifyHrefOf?: ((statementId: string) => string) | undefined;
+  readonly onVerify?: ((statementId: string) => void) | undefined;
 }): ReactNode {
   const read = useConversationTree(issueKey, visible);
+  const readsResults = view === "verification" || view === "spec";
+  const results = useQuery({
+    ...standingResultsQuery(issueKey, true),
+    enabled: visible && readsResults,
+  });
+  const resultsError = readsResults && results.isError ? (results.error ?? undefined) : undefined;
+  const loading = readsResults && results.data === undefined && resultsError === undefined;
+  const resultsAnswered = view !== "verification" || !loading;
   const [held, setHeld] = useState(read.nodes);
   if (visible && held !== read.nodes) setHeld(read.nodes);
   const nodes = visible ? read.nodes : held;
   const tree = assembledOnce(nodes);
   const titles = useTreeTitles(issueKey, nodes);
-  const drawn = read.first !== undefined;
+  const drawn = read.first !== undefined && resultsAnswered;
   useLayoutEffect(() => {
     if (drawn) onDrawn?.();
   }, [drawn, onDrawn]);
@@ -102,19 +152,26 @@ export default function TreeViewTab({
       />
     );
   }
-  if (read.first === undefined) return null;
+  if (read.first === undefined || !resultsAnswered) return null;
   return (
     <DrawnView
+      checks={resultsError === undefined ? (results.data?.checks ?? undefined) : undefined}
       hrefOf={hrefOf}
       issueKey={issueKey}
+      loading={loading}
       maySettle={!isClosed && read.first.may_settle === true}
       onOpen={onOpen}
+      onResultsRetry={() => void results.refetch()}
       onRetry={read.retry}
+      onVerify={onVerify}
       plan={plan}
       refreshError={read.refreshError}
+      resultsError={resultsError}
       retrying={read.refreshError !== undefined && read.retrying}
+      target={target}
       titles={titles}
       tree={tree}
+      verifyHrefOf={verifyHrefOf}
       view={view}
       visible={visible}
     />

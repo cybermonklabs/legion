@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A staged member leaves as `not_mergeable` only where Dispatch's worker finds that its head
+  conflicts with its base. Before, the merge bot took GitHub's `CONFLICTING` answer as the fact,
+  also where GitHub had computed it on a commit that the base branch had since left, so members
+  whose heads merged clean left their stagings. The readiness read now takes `CONFLICTING` as a
+  conflict only where GitHub names the tip that the read saw as the pull request's base or as the
+  first parent of a test merge of the current head; any other `CONFLICTING` is unread, as
+  `UNKNOWN` is, and the read takes the rules and head checks of a conflicting pull request. At a
+  staging's end and before a landing merges, the bot merges a member that GitHub's conflict result
+  keeps out on its base, once for each head and base, and pushes nothing: a clean merge stands for
+  `MERGEABLE`, and for the window admission that the conflict result alone withheld.
+time: 2027-01-02T05:53:06Z
+custom:
+    Issue: INFRA-7964

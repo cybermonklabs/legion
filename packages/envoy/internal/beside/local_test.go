@@ -25,6 +25,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -184,6 +185,32 @@ func TestARoleHoldsAfterARestart(t *testing.T) {
 	}
 }
 
+// Legion starts the role in a new pod, in a new conversation or in the same one, after the program before it died
+// without a word. To the listener the dead one has the role for minutes still, but Legion gave the role to this start:
+// the program takes it at once, and the role's mail comes to it.
+func TestANewPodTakesLegionsRoleFromTheDeadOneAtOnce(t *testing.T) {
+	t.Parallel()
+	for _, conversation := range []string{"conversation-2", hubSession} {
+		t.Run(conversation, func(t *testing.T) {
+			t.Parallel()
+			p := startLegionsPod(t)
+			p.killProgram(t)
+			q := &pod{hub: startHub(t), server: p.server, listener: p.listener, dispatch: p.dispatch, wire: p.wire, state: t.TempDir(), role: legionsRole}
+			q.session = conversation
+			q.socket, q.agentSocket = q.listen(), testtmp.Socket(t, "agent")
+			q.begin()
+			q.startProgram(t)
+			began := time.Now()
+			q.awaitRole(t, legionsRole)
+			require.Less(t, time.Since(began), 20*time.Second)
+			p.tellRole(t, legionsRole)
+			q.awaitWaiting(t, 1)
+			_, waiting := q.texts()
+			require.Equal(t, []string{"for the role"}, waiting)
+		})
+	}
+}
+
 func (p *pod) holder(t *testing.T, role string) listenerwire.RoleHolder {
 	t.Helper()
 	status, answer := p.call(t, http.MethodGet, "/v1/roles/"+role, nil)
@@ -313,6 +340,7 @@ func (p *pod) tellRole(t *testing.T, role string) int {
 func TestLegionsRoleWithAnotherAgentIsToldOnce(t *testing.T) {
 	t.Parallel()
 	var holder string
+	claims := 0
 	state := t.TempDir()
 	start := func() (*link, *[]Message) {
 		l, told := startLink(t, state, func(path string, body map[string]any) (int, any) {
@@ -327,7 +355,8 @@ func TestLegionsRoleWithAnotherAgentIsToldOnce(t *testing.T) {
 				if holder != "" {
 					return http.StatusConflict, listenerwire.RoleRefusal{Error: "held", Holder: holder}
 				}
-				require.Equal(t, true, body["soft"])
+				require.Equal(t, claims > 0, body["soft"] == true, "only the first claim of a state that never had the role is hard")
+				claims++
 				holder = ownSession
 			}
 			return http.StatusOK, registeredAnswer()

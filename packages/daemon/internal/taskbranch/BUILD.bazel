@@ -8,7 +8,6 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/dispatch",
-        "//packages/daemon/internal/plan",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/envoy/dispatchwire/report",
     ],
@@ -20,6 +19,7 @@ go_test(
     srcs = ["taskbranch_test.go"],
     embed = [":taskbranch"],
     deps = [
+        "//packages/daemon/internal/claim",
         "//packages/daemon/internal/dispatch",
         "//packages/envoy/dispatchwire/report",
     ],

@@ -127,7 +127,7 @@ func TestValidWriterAudienceIsAProvidersFullResourceName(t *testing.T) {
 	}
 }
 
-func TestAgentURLNamesTheSocketAndSurvivesARoundTrip(t *testing.T) {
+func TestAgentURLNamesTheSocketsDirectoryAndSurvivesARoundTrip(t *testing.T) {
 	t.Parallel()
 	raw := testEndpoint.AgentURL()
 	if strings.Count(raw, "@") != 1 {
@@ -143,8 +143,14 @@ func TestAgentURLNamesTheSocketAndSurvivesARoundTrip(t *testing.T) {
 	if u.Host != "localhost" || u.Path != "/"+testEndpoint.Database {
 		t.Errorf("host and path = %q and %q, want localhost and /%s", u.Host, u.Path, testEndpoint.Database)
 	}
-	if got := u.Query().Get("path"); got != testEndpoint.Socket() {
-		t.Errorf("path = %q, want the socket %q", got, testEndpoint.Socket())
+	if got := u.Query().Get("host"); got != testEndpoint.SocketDir {
+		t.Errorf("host = %q, want the socket's directory %q", got, testEndpoint.SocketDir)
+	}
+	if got := u.Query().Get("port"); got != "5432" {
+		t.Errorf("port = %q, want the socket's 5432", got)
+	}
+	if u.Query().Has("path") {
+		t.Errorf("AgentURL() = %q, want no path: Oh My Pi's fifth release sends it to the server, which refuses it", raw)
 	}
 	if got := u.Query().Get("sslmode"); got != "disable" {
 		t.Errorf("sslmode = %q, want disable", got)

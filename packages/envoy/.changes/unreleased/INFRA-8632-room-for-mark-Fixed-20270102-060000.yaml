@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Where the record of a session is almost full, a message that the session refuses for good no longer comes
+  again at each read after its sender was told of the refusal.
+  Envoy's read service takes the refusal only where the record has room for all of it. Until then it answers
+  `unavailable`, and the sender hears nothing yet.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-8632

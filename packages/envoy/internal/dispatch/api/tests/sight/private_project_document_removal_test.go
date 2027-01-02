@@ -288,7 +288,7 @@ func TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt(t *
 	for _, kind := range []struct{ name, table, column, route, one, two, none string }{
 		{"ask", "asks", "question", "/api/v1/asks/", "a1000001", "a1000002", "a1000009"},
 		{"comment", "comments", "body", "/api/v1/comments/", "c1000001", "c1000002", "c1000009"},
-		{"message", "messages", "body", "/api/v1/messages/", "d1000001", "d1000002", "d1000009"},
+		{"message", "comments", "body", "/api/v1/messages/", "d1000001", "d1000002", "d1000009"},
 	} {
 		alone, shared, twin := apitest.ChosenID(kind.one, 1), apitest.ChosenID(kind.two, 1), apitest.ChosenID(kind.two, 2)
 		for _, row := range []struct{ id, issue, text string }{
@@ -298,8 +298,11 @@ func TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt(t *
 		} {
 			apitest.SeedExec(t, rig.Database, "a "+kind.name, `insert into `+kind.table+` (id, issue_key, author, `+kind.column+`) values ($1::uuid, $2, $3::jsonb, $4)`,
 				row.id, row.issue, apitest.IdPrefixAuthor, row.text)
-			if kind.name == "ask" {
+			switch kind.name {
+			case "ask":
 				apitest.SeedAskOpenedEvent(t, rig.Database, row.issue, row.id)
+			case "message":
+				apitest.SeedExec(t, rig.Database, "the message as a moved post", `update comments set moved = true where id = $1::uuid`, row.id)
 			}
 		}
 		for _, caller := range callers {

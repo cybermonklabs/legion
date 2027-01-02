@@ -53,7 +53,7 @@ func TestAnOlderBuildServesOverANewerStoreSchema(t *testing.T) {
 		t.Errorf("the older build reads the document of known elements as %q", text)
 	}
 	const newerBlock = ":::newer{#n1}\nWritten by the newer build.\n:::\n"
-	refused := older.send(t, http.MethodPost, "/api/v1/artifacts/"+known+"/edits",
+	refused := older.send(t, http.MethodPost, "/api/v2/artifacts/"+known+"/edits",
 		encodedBody(t, map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": newerBlock}}}),
 		asUser(dispatchTestLogin))
 	if refused.status != http.StatusBadRequest || !strings.Contains(string(refused.body), `unknown typed block \"newer\"`) {
@@ -74,7 +74,7 @@ func TestAnOlderBuildServesOverANewerStoreSchema(t *testing.T) {
 		t.Errorf("the build of version %d reads the document it wrote as %q, want it holding newer", newer, text)
 	}
 
-	answer := older.send(t, http.MethodGet, "/api/v1/artifacts/"+holding+"/text", "", asUser(dispatchTestLogin))
+	answer := older.send(t, http.MethodGet, "/api/v2/artifacts/"+holding+"?include=text", "", asUser(dispatchTestLogin))
 	if answer.status != http.StatusConflict || answer.code() != "DOC_NEWER_CONTENT" {
 		t.Errorf("the older build answered the document holding newer with %s, want 409 DOC_NEWER_CONTENT", answer)
 	}
@@ -228,7 +228,7 @@ func documentText(t *testing.T, p *dispatchProcess, artifactID string) string {
 	var document struct {
 		Markdown string `json:"markdown"`
 	}
-	answer := p.call(t, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", "", http.StatusOK)
+	answer := p.call(t, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", "", http.StatusOK)
 	if err := json.Unmarshal(answer, &document); err != nil {
 		t.Fatalf("decode the document's text: %v: %s", err, answer)
 	}

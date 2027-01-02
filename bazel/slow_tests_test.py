@@ -4,8 +4,11 @@ import contextlib
 import io
 import hashlib
 import json
+import os
+import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -38,10 +41,14 @@ def command_report(took, deadline=None, failed=False):
 
 
 COMMAND_XML = "logs/docs/site/build/test.xml"
-COMMAND_COUNTS = "(Go 0, Bun 0, command 1, other runners' 0;"
+COMMAND_COUNTS = "(Go 0, Bun 0, Playwright 0, command 1, other runners' 0;"
 
 
 ROWS_FILE = "bazel/slow-tests.tsv"  # the path the step must read, written here, not imported
+GO_ROWS_FILE = "bazel/test-case-exceptions.tsv"
+GO_ROW = '//pkg:go_test\tgo\t["TestSlow"]\t{}\t-\n'
+GO_FRAGMENT = "//bazel/casecap/fragments:pkg/go_test.tsv"
+GO_FRAGMENT_FILE = "bazel/casecap/fragments/pkg/go_test.tsv"
 LAST_EVENT = {"id": {"buildMetrics": {}}, "buildMetrics": {}, "lastMessage": True}
 
 
@@ -54,8 +61,39 @@ def result(label, shard=1, attempt=1, **fields):
             "testResult": {"testActionOutput": [{"name": "test.xml"}], **fields}}
 
 
+def go_action_rule(label, fragment="default"):
+    env = {
+        "LEGION_CASE_CAP_TARGET": label,
+        "LEGION_CASE_CAPS": "default" if fragment == "default" else f"$(rlocationpath {fragment})",
+    }
+    attrs = {
+        "env": {"stringDictValue": [{"key": key, "value": value} for key, value in env.items()]},
+        "data": {"stringListValue": [] if fragment == "default" else [fragment]},
+    }
+    return "sh_test", attrs
+
+
+GO_PLACEHOLDER = ('<testsuites><testsuite name="pkg/go_test"><testcase name="pkg/go_test" '
+                  'status="run" duration="5" time="5"/></testsuite></testsuites>')
+GO_ADAPTER = "$(rlocationpath //bazel/go:case-adapter)"
+
+
+def native_go_action_rule(label, fragment="default", how="env"):
+    """A Go action that declares the native case adapter: by LEGION_GO_CASE_ADAPTER, as
+    bazel/go/defs.bzl does (how="env"), or by the leading wrapper option --native (how="args"); or,
+    how="late", one with --native only after the inner, which bazel/go/wrapper.sh does not read."""
+    kind, attrs = go_action_rule(label, fragment)
+    if how == "env":
+        attrs["env"]["stringDictValue"].append({"key": "LEGION_GO_CASE_ADAPTER", "value": GO_ADAPTER})
+    else:
+        inner = "$(rlocationpath :go_test_inner)"
+        attrs["args"] = {"stringListValue": ["--native", GO_ADAPTER, inner] if how == "args" else [inner, "--native", GO_ADAPTER]}
+    return kind, attrs
+
+
+
 class CaseTimes(unittest.TestCase):
-    def judge(self, files, rows="", bep=None, bep_text=None, dirs=("logs",), last=True):
+    def judge(self, files, rows="", bep=None, bep_text=None, dirs=("logs",), last=True, rules=None, queried=None):
         with tempfile.TemporaryDirectory() as top:
             for path, text in files.items():
                 Path(top, path).parent.mkdir(parents=True, exist_ok=True)
@@ -66,8 +104,16 @@ class CaseTimes(unittest.TestCase):
                 bep = [*(bep or []), *([LAST_EVENT] if last else [])]
                 events.write_text(bep_text if bep_text is not None else "".join(json.dumps(e) + "\n" for e in bep))
             output = io.StringIO()
-            with contextlib.redirect_stdout(output):
-                status = slow_tests.judge([Path(top, d) for d in dirs], slow_tests.read_rows(rows, "rows"), events)
+            with contextlib.redirect_stdout(output), mock.patch.object(
+                slow_tests, "query_case_rules", return_value=rules or {},
+            ) as query:
+                status = slow_tests.judge(
+                    [Path(top, d) for d in dirs], slow_tests.read_rows(rows, "rows"), events,
+                    Path(top, GO_ROWS_FILE),
+                )
+                if queried is not None:
+                    query.assert_called_once()
+                    self.assertEqual(query.call_args.args[0], queried)
         return status, output.getvalue()
 
     def test_an_unlisted_go_case_over_60_s_is_refused_by_name(self):
@@ -84,9 +130,147 @@ class CaseTimes(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("//pkg:go_test TestSlow took 80.0 s, over the 75 s its row", output)
 
+    def test_an_orphan_go_fragment_does_not_exempt_a_case(self):
+        status, output = self.judge({
+            GO_FRAGMENT_FILE: '["TestSlow"]\t90\n',
+            GO_ROWS_FILE: '//pkg:go_test\tgo\t["TestListed"]\t90\t-\n',
+            "logs/pkg/go_test/test.xml": go_report(80, ("TestSlow", 80)),
+        }, rules={"//pkg:go_test": go_action_rule("//pkg:go_test")})
+        self.assertEqual(status, 1, output)
+        self.assertIn("//pkg:go_test TestSlow took 80.0 s, over 60 s", output)
+
+    def test_a_standalone_shard_named_target_takes_its_familys_row_but_not_a_foreign_cap(self):
+        label = "//pkg:go_test_shard_13"
+        status, output = self.judge({
+            GO_ROWS_FILE: GO_ROW.format(30),
+            GO_FRAGMENT_FILE: '["TestSlow"]\t30\n',
+            "logs/pkg/go_test_shard_13/test.xml": go_report(80, ("TestSlow", 80)),
+        }, rows=LISTED.replace("75", "95"), bep=[result(label, status="PASSED"), summary(label, "PASSED")],
+           rules={label: go_action_rule(label)})
+        self.assertEqual(status, 0, output)
+        self.assertIn(f"{label} TestSlow took 80.0 s and is listed in {ROWS_FILE} for 95 s", output)
+
+    def test_a_browser_report_and_go_report_keep_separate_limits(self):
+        files = {
+            GO_ROWS_FILE: GO_ROW.format(90),
+            GO_FRAGMENT_FILE: '["TestSlow"]\t90\n',
+            "logs/pkg/go_test/test.xml": go_report(80, ("TestSlow", 80)),
+            "logs/pkg/browser_test/test.xml": (
+                '<testsuites name="Playwright"><testsuite name="stub">'
+                '<testcase name="layout" time="70"/></testsuite></testsuites>'
+            ),
+        }
+        go = "//pkg:go_test"
+        browser = "//pkg:browser_test"
+        kind, attrs = go_action_rule(go, GO_FRAGMENT)
+        attrs["env"]["stringDictValue"] += [
+            {"key": "LEGION_GO_RIG_CASE_CAP_TARGET", "value": go},
+            {"key": "LEGION_GO_RIG_CASE_CAPS", "value": "default"},
+        ]
+        attrs["data"] = {"selectorList": {}}
+        rules = {go: (kind, attrs), browser: ("sh_test", {"data": {"selectorList": {}}})}
+        browser_limit = f"{browser}\tstub > layout\t75\tfixture\n"
+        for rows in (browser_limit, ""):
+            with self.subTest(rows=bool(rows)):
+                with mock.patch.object(slow_tests.ElementTree, "parse", wraps=slow_tests.ElementTree.parse) as parse:
+                    status, output = self.judge(files, rows, rules=rules, queried=[go])
+                parsed = sorted(call.args[0].parent.name for call in parse.call_args_list)
+                self.assertEqual(parsed, ["browser_test", "go_test"])
+                self.assertEqual(status, 1, output)
+                self.assertIn("Go 1, Bun 0, Playwright 0, command 0, other runners' 1", output)
+                self.assertIn("TestSlow took 80.0 s, over 60 s", output)  # its 90 s cap cannot raise 60 s
+                self.assertIn("stub > layout took 70.0 s" + (" and is listed" if rows else ", over 60 s"), output)
+        rules[go] = (kind, {"env": {"selectorList": {}}})
+        status, output = self.judge(files, browser_limit, rules=rules, queried=[go])
+        self.assertEqual(status, 2, output)
+        self.assertIn(f"{go}: configurable", output)
+        self.assertIn("stub > layout took 70.0 s and is listed", output)
+
+    def test_a_mixed_fragment_must_match_its_owners_canonical_bytes(self):
+        go = "//pkg:go_test"
+        go_row = '["TestSlow"]\t40\n'
+        bun_row = '["pkg/fixture.test.ts","works"]\t123\n'
+        valid = go_row + bun_row
+        files = {
+            GO_ROWS_FILE: ('//pkg:go_test\tbun\t["pkg/fixture.test.ts","works"]\t123\t-\n'
+                           '//pkg:go_test\tgo\t["TestSlow"]\t40\t-\n'
+                           '//pkg:unselected\tgo\t["TestOther"]\t101\t-\n'),
+            "logs/pkg/go_test/test.xml": go_report(50, ("TestSlow", 50)),
+        }
+        rules = {go: go_action_rule(go, GO_FRAGMENT)}
+        status, output = self.judge({**files, GO_FRAGMENT_FILE: valid}, rules=rules)
+        self.assertEqual(status, 1, output)
+        self.assertIn("TestSlow took 50.0 s, over the 40 s its row in ", output)
+        self.assertIn(f"{GO_ROWS_FILE} gives: cut it to 40 s or less", output)
+        for fragment in ('["TestSlow"]\t70\n' + valid, bun_row + go_row, valid.replace("\n", "\r\n"), go_row):
+            with self.subTest(fragment=fragment):
+                status, output = self.judge({**files, GO_FRAGMENT_FILE: fragment}, rules=rules)
+                self.assertEqual(status, 2, output)
+                self.assertIn(f"{GO_FRAGMENT_FILE}: case caps differ", output)
+
+    def test_ci_uses_the_cap_declared_by_a_shard_selected_on_its_own(self):
+        with tempfile.TemporaryDirectory() as top:
+            root = Path(top)
+            ledger = root / GO_ROWS_FILE
+            ledger.parent.mkdir()
+            rows = root / ROWS_FILE
+            report = root / "logs/pkg/go_test_shard_13/test.xml"
+            report.parent.mkdir(parents=True)
+            events = [result("//pkg:go_test_shard_13", status="PASSED"),
+                      summary("//pkg:go_test_shard_13", "PASSED"), LAST_EVENT]
+            (root / "bep.json").write_text("".join(json.dumps(event) + "\n" for event in events))
+            label = "//pkg:go_test_shard_13"
+            service = label + "_service"
+            _, attrs = go_action_rule(label, GO_FRAGMENT)
+            rules = {
+                label: ("timed_service_test", {"service": {"stringValue": service}}),
+                service: ("service_test_binary", {**attrs, "test": {"stringValue": label + "_run"}}),
+                label + "_run": ("sh_binary", {}),
+            }
+            (root / "rules.jsonl").write_text("".join(
+                json.dumps({"type": "RULE", "rule": {
+                    "name": name, "ruleClass": kind,
+                    "attribute": [{"name": key, **attr} for key, attr in fields.items()],
+                }}) + "\n" for name, (kind, fields) in rules.items()
+            ))
+            bazel = root / "bazel-query"
+            bazel.write_text(
+                "#!/usr/bin/env python3\n"
+                "import re, sys\n"
+                "from pathlib import Path\n"
+                "assert sys.argv[1] == 'query'\n"
+                "file = next(arg.removeprefix('--query_file=') for arg in sys.argv if arg.startswith('--query_file='))\n"
+                "assert re.findall(r'\"([^\"]+)\"', Path(file).read_text()) == ['//pkg:go_test_shard_13']\n"
+                "print(Path('rules.jsonl').read_text(), end='')\n"
+            )
+            bazel.chmod(0o700)
+            fragment = root / GO_FRAGMENT_FILE
+            fragment.parent.mkdir(parents=True)
+            for cap, case, legacy, took, status, reason in (
+                (90, "TestSlow", "", 80, 1, "over 60 s"),  # a cap never raises 60 s
+                (50, "TestSlow", "", 55, 1, f"over the 50 s its row in {GO_ROWS_FILE}"),
+                (90, "TestSlow", LISTED, 80, 1, "over the 75 s its row"),
+                (90, "TestSlow", LISTED, 70, 0, f"listed in {ROWS_FILE} for 75 s"),
+                (90, "TestOther", "", 80, 1, "over 60 s"),
+            ):
+                with self.subTest(cap=cap, case=case, legacy=bool(legacy), took=took):
+                    ledger.write_text(GO_ROW.format(cap))
+                    fragment.write_text(f'["TestSlow"]\t{cap}\n')
+                    rows.write_text(legacy)
+                    report.write_text(go_report(took, (case, took)))
+                    run = subprocess.run(
+                        [sys.executable, "-I", str(Path(slow_tests.__file__).resolve()),
+                         "cases", "--bep", "bep.json", "--exceptions", ROWS_FILE, "logs"],
+                        cwd=root, capture_output=True, text=True, env={**os.environ, "BAZEL": str(bazel)},
+                    )
+                    self.assertEqual(run.returncode, status, run.stdout + run.stderr)
+                    self.assertIn(f"//pkg:go_test_shard_13 {case} took {took:.1f} s", run.stdout)
+                    self.assertIn(reason, run.stdout)
+
     def test_an_unpaused_test_is_timed_with_its_parallel_subtests(self):
         report = go_report(70, ("TestSlow", 1), ("TestSlow/a", 40), ("TestSlow/b", 40))
-        status, _ = self.judge({"logs/pkg/go_test/test.xml": report, "logs/pkg/go_test/test.log": "=== RUN   TestSlow\n"})
+        status, _ = self.judge({"logs/pkg/go_test/test.xml": report,
+                                "logs/pkg/go_test/test.log": "\x16=== RUN   TestSlow\n"})
         self.assertEqual(status, 1)
 
     def test_a_paused_test_is_timed_by_its_longest_case(self):
@@ -95,10 +279,62 @@ class CaseTimes(unittest.TestCase):
         status, _ = self.judge({"logs/pkg/go_test/test.xml": report, "logs/pkg/go_test/test.log": log})
         self.assertEqual(status, 0)
 
+    def test_a_declared_go_cap_below_60_s_still_accounts_for_pauses(self):
+        files = {
+            GO_ROWS_FILE: GO_ROW.format(40),
+            GO_FRAGMENT_FILE: '["TestSlow"]\t40\n',
+            "logs/pkg/go_test/test.xml": go_report(50, ("TestSlow", 5), ("TestSlow/subtest", 30)),
+        }
+        run = "\x16=== RUN   TestSlow\n"
+        for log, expected in (
+            (run, 1),
+            (run + "=== PAUSE TestSlow\n", 1),
+            (run + "\x16=== PAUSE TestSlow\n\x16=== CONT  TestSlow\n", 0),
+        ):
+            with self.subTest(log=log):
+                status, output = self.judge({**files, "logs/pkg/go_test/test.log": log},
+                                            rules={"//pkg:go_test": go_action_rule("//pkg:go_test", GO_FRAGMENT)})
+                self.assertEqual(status, expected, output)
+
     def test_a_missing_log_reads_the_test_as_paused_and_says_so(self):
         status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(70, ("TestSlow", 1), ("TestSlow/a", 40))})
         self.assertEqual(status, 0)
         self.assertIn("test.log is missing", output)
+
+    def test_a_pause_line_that_a_test_prints_itself_cannot_lower_its_reading(self):
+        report = go_report(70, ("TestSlow", 1), ("TestSlow/a", 40))
+        log = "\x16=== RUN   TestSlow\n=== PAUSE TestSlow\n=== CONT  TestSlow\n"
+        status, output = self.judge({"logs/pkg/go_test/test.xml": report, "logs/pkg/go_test/test.log": log})
+        self.assertEqual(status, 1, output)
+        self.assertIn("//pkg:go_test TestSlow took 70.0 s, over 60 s", output)
+
+    def test_the_rules_go_patch_still_frames_the_lines_a_pause_is_read_from(self):
+        """read_paused counts only lines that start with PAUSE_FRAME. The rules_go patch makes the test
+        main set test.v to test2json, which frames the runner's lines, when GO_TEST_CASE_FRAME is 1,
+        and the wrapper sets it for an ordinary run. If the patch stops that, this test fails: the
+        framed-only reading cannot lose its frames silently."""
+        patch = (Path(slow_tests.__file__).absolute().parent.parent / "patches/rules_go-case-cap.patch").read_text()
+        for line in (
+            "+\tbzltestutil.ForceCaseFraming()",
+            '+const caseFrameEnv = "GO_TEST_CASE_FRAME"',
+            "+func ForceCaseFraming() {",
+            '+\tif os.Getenv(caseFrameEnv) != "1" {',
+            '+\tf := flag.Lookup("test.v")',
+            '+\tif err := f.Value.Set("test2json"); err != nil {',
+            "+\t\tif !list && !native {",
+            '+\t\t\tcmd.Env = append(cmd.Env, caseFrameEnv+"=1")',
+        ):
+            self.assertIn(line + "\n", patch)
+        self.assertEqual(slow_tests.PAUSE_FRAME, "\x16")
+
+    def test_a_declared_cap_above_60_s_does_not_raise_a_case_that_no_row_names(self):
+        status, output = self.judge({
+            GO_ROWS_FILE: GO_ROW.format(300),
+            GO_FRAGMENT_FILE: '["TestSlow"]\t300\n',
+            "logs/pkg/go_test/test.xml": go_report(80, ("TestSlow", 80)),
+        }, rules={"//pkg:go_test": go_action_rule("//pkg:go_test", GO_FRAGMENT)})
+        self.assertEqual(status, 1, output)
+        self.assertIn(f"//pkg:go_test TestSlow took 80.0 s, over 60 s, and {ROWS_FILE} does not name it", output)
 
     def test_native_go_clocks_charge_work_excluding_slot_wait(self):
         files = {
@@ -357,9 +593,9 @@ class CaseTimes(unittest.TestCase):
         events = [result(label, status="FAILED", testAttemptDurationMillis="93000"),
                   result(label, attempt=2, status="PASSED", testAttemptDurationMillis="32000"), summary(label, "FLAKY")]
         status, output = self.judge(files, bep=events, dirs=("failed-tests",))
-        self.assertEqual(status, 0, output)
+        self.assertEqual(status, 2, output)
         self.assertIn("attempt (1, 1, 1) FAILED", output)
-        self.assertIn("judged by its attempt time: 32.0 s", output)
+        self.assertIn("attempt took 32.0 s, but its cases could not be judged", output)
 
     def test_an_advertised_missing_go_clock_is_reported_before_xml_fallback(self):
         clock = "test.outputs/casecap/go-cases.jsonl"
@@ -371,9 +607,170 @@ class CaseTimes(unittest.TestCase):
         self.assertIn("timed 1 cases", output)
 
     def test_an_unlisted_bun_case_over_60_s_is_refused_by_name(self):
-        status, output = self.judge({"logs/pkg/bun_test/shard_1_of_2/test.xml": BUN_REPORT})
+        label = "//pkg:bun_test"
+        kind, attrs = go_action_rule(label)
+        attrs["args"] = {"stringListValue": ["$(rlocationpath @bun//:bun)", "-", "pkg", "--junit"]}
+        report = BUN_REPORT.replace('classname="group"', 'classname="group" file="a.test.ts"')
+        status, output = self.judge({
+            GO_ROWS_FILE: '//pkg:bun_test\tbun\t["pkg/a.test.ts","group","slow"]\t90\t-\n',
+            "logs/pkg/bun_test/shard_1_of_2/test.xml": report,
+        }, rules={label: (kind, attrs)})
         self.assertEqual(status, 1)
         self.assertIn("//pkg:bun_test a.test.ts > group > slow took 61.5 s", output)
+
+    def test_bun_uses_the_executed_actions_fragment_and_case_path(self):
+        label = "//pkg:bun_test"
+        fragment = "//bazel/casecap/fragments:pkg/bun_test.tsv"
+        fragment_file = "bazel/casecap/fragments/pkg/bun_test.tsv"
+        identity = '["packages/example/a.test.ts","group","slow"]'
+        kind, attrs = go_action_rule(label, fragment)
+        attrs["args"] = {"stringListValue": ["$(rlocationpath @bun//:bun)", "-", "packages/example", "--junit"]}
+        report = BUN_REPORT.replace('classname="group"', 'classname="group" file="a.test.ts"')
+        for cap, duration, fragment_text, expected, diagnostic in (
+            (300, 80, f"{identity}\t300\n", 1, "took 80.0 s, over 60 s"),  # a cap never raises 60 s
+            (300, 55, f"{identity}\t300\n", 0, "timed 1 cases"),
+            (30, 45, f"{identity}\t30\n", 1, "over the 30 s"),
+            (300, 25, f"{identity}\t45\r\n{identity}\t90\r\n", 2, "case caps differ"),
+        ):
+            with self.subTest(cap=cap, duration=duration):
+                status, output = self.judge({
+                    GO_ROWS_FILE: f"{label}\tbun\t{identity}\t{cap}\t-\n",
+                    fragment_file: fragment_text,
+                    "logs/pkg/bun_test/test.xml": report.replace("61.5", str(duration)),
+                }, rules={label: (kind, attrs)})
+                self.assertEqual(status, expected, output)
+                self.assertIn(diagnostic, output)
+
+    def test_a_shard_named_bun_target_takes_its_familys_row_but_not_a_foreign_cap(self):
+        label = "//pkg:bun_test_shard_13"
+        kind, attrs = go_action_rule(label)
+        attrs["args"] = {"stringListValue": ["$(rlocationpath @bun//:bun)", "-", "pkg", "--junit"]}
+        report = BUN_REPORT.replace('classname="group"', 'classname="group" file="a.test.ts"')
+        status, output = self.judge({
+            GO_ROWS_FILE: '//pkg:bun_test\tbun\t["pkg/a.test.ts","group","slow"]\t30\t-\n',
+            "bazel/casecap/fragments/pkg/bun_test.tsv": '["pkg/a.test.ts","group","slow"]\t30\n',
+            "logs/pkg/bun_test_shard_13/test.xml": report,
+        }, rows="//pkg:bun_test\ta.test.ts > group > slow\t95\tfixture\n", rules={label: (kind, attrs)})
+        self.assertEqual(status, 0, output)
+        self.assertIn(f"{label} a.test.ts > group > slow took 61.5 s and is listed in {ROWS_FILE} for 95 s", output)
+
+    def test_a_nested_go_clock_is_judged_with_its_actions_go_cap_alongside_bun(self):
+        label = "//pkg:bun_test"
+        fragment = "//bazel/casecap/fragments:pkg/bun_test.tsv"
+        kind, attrs = go_action_rule(label, fragment)
+        attrs["args"] = {"stringListValue": ["$(rlocationpath @bun//:bun)", "-", "pkg", "--junit"]}
+        report = BUN_REPORT.replace('classname="group"', 'classname="group" file="a.test.ts"').replace("61.5", "5")
+        sidecar = "test.outputs/casecap/go-123.jsonl"
+        attempt = result(label, status="PASSED", testActionOutput=[{"name": "test.xml"}, {"name": sidecar}])
+        files = {
+            GO_ROWS_FILE: f'{label}\tgo\t["TestNested"]\t30\t-\n',
+            "bazel/casecap/fragments/pkg/bun_test.tsv": '["TestNested"]\t30\n',
+            "logs/pkg/bun_test/test.xml": report,
+        }
+        row = '{"case":"TestNested","status":"pass","seconds":45'
+        for records, expected, diagnostic in (
+            (row + '}\n{"complete":true}\n', 1, "TestNested took 45.0 s, over the 30 s"),
+            (row + ',"wait":20}\n{"complete":true}\n', 0, "timed 2 cases"),
+            (row + '}\n', 0, "missing completion footer"),  # a clock that cannot be read: a warning, as on main
+            (None, 0, f"lists {sidecar}, but the directories do not hold it"),
+        ):
+            with self.subTest(expected=expected, diagnostic=diagnostic):
+                found = files if records is None else {**files, f"logs/pkg/bun_test/{sidecar}": records}
+                status, output = self.judge(found, bep=[attempt, summary(label, "PASSED")], rules={label: (kind, attrs)})
+                self.assertEqual(status, expected, output)
+                self.assertIn(diagnostic, output)
+                if records != row + '}\n{"complete":true}\n' and expected == 0 and "timed 2" not in diagnostic:
+                    self.assertIn("Go clock unavailable", output)
+
+    def test_native_go_uses_its_own_cap_and_does_not_need_a_second_report(self):
+        label = "//pkg:go_test"
+        kind, attrs = native_go_action_rule(label, GO_FRAGMENT)
+        sidecar = "test.outputs/casecap/go-123.jsonl"
+        attempt = result(label, status="PASSED", testActionOutput=[{"name": "test.xml"}, {"name": sidecar}])
+        files = {
+            GO_ROWS_FILE: GO_ROW.format(30),
+            GO_FRAGMENT_FILE: '["TestSlow"]\t30\n',
+            "logs/pkg/go_test/test.xml": ('<testsuites><testsuite name="pkg/go_test"><testcase name="pkg/go_test" '
+                                         'status="run" duration="5" time="5"/></testsuite></testsuites>'),
+        }
+        for duration, expected in ((25, 0), (45, 1)):
+            with self.subTest(duration=duration):
+                record = json.dumps({"case": "TestSlow", "status": "pass", "seconds": duration})
+                status, output = self.judge(
+                    {**files, f"logs/pkg/go_test/{sidecar}": record + '\n{"complete":true}\n'},
+                    bep=[attempt, summary(label, "PASSED")], rules={label: (kind, attrs)},
+                )
+                self.assertEqual(status, expected, output)
+                self.assertIn("timed 1 cases", output)
+                self.assertIn("0 unreadable", output)
+
+    def test_native_go_reads_the_retry_record_beside_its_raw_bazel_xml(self):
+        label = "//pkg:go_test"
+        attempts = [
+            result(label, attempt=number, status=status, testActionOutput=[
+                {"name": "test.xml"}, {"name": f"test.outputs/casecap/go-{number}.jsonl"},
+            ])
+            for number, status in enumerate(("FAILED", "PASSED"), 1)
+        ]
+        placeholder = ('<testsuites><testsuite name="pkg/go_test"><testcase name="pkg/go_test" '
+                       'status="run" duration="5" time="5"/></testsuite></testsuites>')
+        files = {
+            GO_ROWS_FILE: "",
+            "logs/pkg/go_test/test_attempts/attempt_1.xml": placeholder,
+            "logs/pkg/go_test/test.xml": placeholder,
+            "logs/pkg/go_test/test.outputs/casecap/go-2.jsonl":
+                '{"case":"TestSecond","status":"pass","seconds":3}\n{"complete":true}\n',
+        }
+        record = '{"case":"TestFirst","status":"fail","seconds":4}\n{"complete":true}\n'
+        for folder, expected in (("test.outputs", 2), ("attempt_1.outputs", 0)):
+            with self.subTest(folder=folder):
+                status, output = self.judge(
+                    {**files, f"logs/pkg/go_test/test_attempts/{folder}/casecap/go-1.jsonl": record},
+                    bep=[*attempts, summary(label, "FLAKY")], rules={label: native_go_action_rule(label)},
+                )
+                self.assertEqual(status, expected, output)
+                if expected == 0:
+                    self.assertIn("timed 2 cases", output)
+
+    def test_playwright_report_uses_the_effective_timeout_for_each_retry(self):
+        label = "//pkg:e2e_test"
+        opening = ('<testsuites id="" name="" tests="1" failures="0" skipped="0" errors="0" time="50">'
+                   '<testsuite name="route.e2e.ts"><testcase name="[chromium] route" time="45">')
+        for timing, expected, diagnostic in (
+            ('[{"retry":0,"timeout":40000,"duration":45000}]', 1, "took 45.0 s, over the 40 s"),
+            ('[{"retry":0,"timeout":30000,"duration":35000},{"retry":1,"timeout":50000,"duration":45000}]',
+             1, "took 35.0 s, over the 30 s"),
+            ('[{"retry":0,"timeout":50000,"duration":45000}]', 0, "timed 1 cases"),
+            (None, 2, "missing Playwright case timing"),
+        ):
+            with self.subTest(timing=timing):
+                properties = (f"<properties><property name='legion.case-timing' value='{timing}'/></properties>"
+                              if timing is not None else "")
+                report = opening + properties + "</testcase></testsuite></testsuites>"
+                status, output = self.judge({"logs/pkg/e2e_test/test.xml": report},
+                                            bep=[result(label, status="PASSED"), summary(label, "PASSED")])
+                self.assertEqual(status, expected, output)
+                self.assertIn(diagnostic, output)
+
+    def test_playwright_case_timing_keeps_an_incomplete_envelope_unreadable(self):
+        label = "//pkg:e2e_test"
+        path = "logs/pkg/e2e_test/test.xml"
+        report = ('<testsuites id="" name="" tests="1" failures="0" skipped="0" errors="0" time="2.4">'
+                  '<testsuite name="route.spec.ts"><testcase name="[chromium] route" time="45.0">'
+                  '<properties><property name="legion.case-timing" '
+                  """value='[{"retry":0,"timeout":30000,"duration":14}, """
+                  """{"retry":1,"timeout":40000,"duration":45000}]'/></properties>"""
+                  '</testcase></testsuite></testsuites>')
+        bep = [result(label, status="PASSED", testAttemptDurationMillis="45000"), summary(label, "PASSED")]
+        status, output = self.judge({path: report}, bep=bep)
+        self.assertEqual(status, 1, output)
+        self.assertIn("took 45.0 s, over the 40 s", output)
+
+        for damaged in (report.replace(' id=""', ''), report.replace(' errors="0"', '').replace('name=""', 'name="bun test"')):
+            with self.subTest(envelope=damaged.split(">", 1)[0]):
+                status, output = self.judge({path: damaged}, bep=bep)
+                self.assertEqual(status, 2, output)
+                self.assertIn("invalid Playwright JUnit envelope", output)
 
     def test_a_target_that_ran_and_left_no_report_is_unreadable(self):
         status, output = self.judge({"logs/pkg/go_test/test.log": "PASS\n"})
@@ -390,13 +787,26 @@ class CaseTimes(unittest.TestCase):
         self.assertIn("read no test.xml", output)
 
     def test_bep_reports_targets_without_results_and_judges_a_cached_one(self):
+        label = "//pkg:go_test"
         interrupted = {"id": {"testSummary": {"label": "//pkg:interrupted"}}, "aborted": {"reason": "USER_INTERRUPTED"}}
-        events = [result("//pkg:go_test", cachedLocally=True), summary("//pkg:unknown", "NO_STATUS"), interrupted]
-        status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(61, ("TestSlow", 61))}, bep=events)
-        self.assertEqual(status, 1)
-        self.assertIn("this job did not run it", output)
-        self.assertIn("2 target(s) without a test result, not judged: //pkg:interrupted, //pkg:unknown", output)
-        self.assertNotIn("never started", output)
+        for cached in (False, True):
+            with self.subTest(cached=cached):
+                events = [
+                    result(label, status="PASSED", cachedLocally=cached),
+                    summary(label, "PASSED"),
+                    summary("//pkg:unknown", "NO_STATUS"),
+                    interrupted,
+                ]
+                status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(61, ("TestSlow", 61))}, bep=events)
+                self.assertEqual(status, 1)
+                refusals = [line for line in output.splitlines()
+                            if line.removeprefix("::error::").startswith("slow test case: ")]
+                self.assertEqual(len(refusals), 1, output)
+                self.assertIn(f"{label} TestSlow took 61.0 s", refusals[0])
+                self.assertIn(f"{int(cached)} target(s) with at least one attempt from the cache", output)
+                self.assertIn("slow tests: 2 target(s) without a test result, not judged: "
+                              "//pkg:interrupted, //pkg:unknown", output.splitlines())
+                self.assertNotIn("never started", output)
 
     def test_a_build_event_file_cut_inside_an_event_is_unreadable(self):
         started = json.dumps({"id": {"started": {}}, "started": {"command": "test"}}) + "\n"
@@ -492,24 +902,44 @@ class CaseTimes(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("timed out", output)
 
-    def test_a_target_whose_report_holds_no_case_is_judged_by_its_time(self):
+    def test_a_passing_attempt_with_no_readable_case_is_unreadable(self):
+        label = "//pkg:go_test"
+        passing = [result(label, status="PASSED", testAttemptDurationMillis="5000"), summary(label, "PASSED")]
+        reports = {
+            "does not parse": "<testsuites>",
+            "holds no case": "<testsuites/>",
+            "Bazel's own report": (
+                '<testsuites><testsuite name="pkg/go_test"><testcase name="pkg/go_test" '
+                'status="run" duration="5" time="5"/></testsuite></testsuites>'
+            ),
+        }
+        for reason, report in reports.items():
+            with self.subTest(reason=reason):
+                status, output = self.judge({"logs/pkg/go_test/test.xml": report}, bep=passing)
+                self.assertEqual(status, 2, output)
+                self.assertIn(f"UNREADABLE: {label}:", output)
+                self.assertIn(reason, output)
+
+    def test_attempt_time_cannot_clear_a_report_with_no_case(self):
         empty = {"logs/pkg/go_test/test.xml": "<testsuites></testsuites>"}
         whole = "//pkg:go_test\t*\t75\tINFRA-0 cuts it\n"
-        for millis, rows, expected, line in (("10000", "", 0, "holds no case; judged by its attempt time: 10.0 s"),
+        for millis, rows, expected, line in (("10000", "", 2, "attempt took 10.0 s"),
                                              ("61000", "", 1, "took 61.0 s in one attempt"),
-                                             ("61000", whole, 0, "listed in bazel/slow-tests.tsv for 75 s")):
+                                             ("61000", whole, 2, "attempt took 61.0 s")):
             with self.subTest(millis=millis, rows=rows):
                 status, output = self.judge(empty, rows, bep=[result("//pkg:go_test", testAttemptDurationMillis=millis)])
                 self.assertEqual(status, expected)
                 self.assertIn(line, output)
+                self.assertIn("UNREADABLE: //pkg:go_test:", output)
 
-    def test_a_passing_target_whose_report_is_missing_is_judged_by_its_attempt_time(self):
-        for millis, expected in (("1000", 0), (None, 2)):
+    def test_a_passing_target_whose_report_is_missing_is_unreadable(self):
+        for millis in ("1000", None):
             with self.subTest(millis=millis):
                 fields = {"testAttemptDurationMillis": millis} if millis else {}
                 status, output = self.judge({"logs/README": ""}, bep=[result("//pkg:go_test", **fields),
                                                                       summary("//pkg:go_test", "PASSED")])
-                self.assertEqual(status, expected)
+                self.assertEqual(status, 2)
+                self.assertIn("UNREADABLE: //pkg:go_test:", output)
                 self.assertIn("wrote a test.xml that the directories do not hold", output)
 
     def test_a_row_matches_its_own_label_not_one_with_the_same_path(self):
@@ -530,7 +960,7 @@ class CaseTimes(unittest.TestCase):
     def test_a_paused_test_under_a_row_below_60_s_is_timed_by_its_longest_case(self):
         rows = "//pkg:go_test\tTestSlow\t40\tslow\n"
         files = {"logs/pkg/go_test/test.xml": go_report(50, ("TestSlow", 10)),
-                 "logs/pkg/go_test/test.log": "=== RUN   TestSlow\n=== PAUSE TestSlow\n=== CONT  TestSlow\n"}
+                 "logs/pkg/go_test/test.log": "\x16=== RUN   TestSlow\n\x16=== PAUSE TestSlow\n\x16=== CONT  TestSlow\n"}
         status, _ = self.judge(files, rows)
         self.assertEqual(status, 0)
 
@@ -542,6 +972,50 @@ class CaseTimes(unittest.TestCase):
         status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(90, ("TestOther", 90))}, bep=[cached, fresh])
         refusal = next(line for line in output.splitlines() if "TestOther took" in line)
         self.assertNotIn("cache", refusal)
+
+    def test_reports_with_the_same_attempt_coordinates_use_their_own_cache_status(self):
+        label = "//pkg:go_test"
+        cached = result(label, status="PASSED", cachedLocally=True)
+        cached["id"]["testResult"]["configuration"] = {"id": "cached"}
+        fresh = result(label, status="PASSED")
+        fresh["id"]["testResult"]["configuration"] = {"id": "fresh"}
+        for slow in ("cached", "fresh"):
+            with self.subTest(slow=slow):
+                files = {}
+                for config, case in (("cached", "TestCached"), ("fresh", "TestFresh")):
+                    digest = hashlib.sha256(config.encode()).hexdigest()
+                    seconds = 61 if config == slow else 5
+                    files[f"logs/pkg/go_test/run-1-shard-1-attempt-1/{digest}/test.xml"] = go_report(
+                        seconds, (case, seconds))
+                status, output = self.judge(files, bep=[cached, fresh, summary(label, "PASSED")])
+                self.assertEqual(status, 1)
+                self.assertIn("timed 2 cases", output)
+                refusals = [line for line in output.splitlines()
+                            if line.removeprefix("::error::").startswith("slow test case: ")]
+                self.assertEqual(len(refusals), 1, output)
+                self.assertIn(f"Test{slow.title()} took 61.0 s", refusals[0])
+                self.assertEqual("(a cached result:" in refusals[0], slow == "cached", output)
+
+    def test_unreadable_reports_keep_their_configurations_cache_status(self):
+        label = "//pkg:go_test"
+        configurations = {"left": "TestLeft", "right": "TestRight"}
+        files = {}
+        for config, case in configurations.items():
+            digest = hashlib.sha256(config.encode()).hexdigest()
+            files[f"logs/pkg/go_test/run-1-shard-1-attempt-1/{digest}/test.xml"] = go_report(5, (case, "bad"))
+        for cached_config in configurations:
+            with self.subTest(cached=cached_config):
+                events = []
+                for config in configurations:
+                    event = result(label, status="PASSED", cachedLocally=config == cached_config)
+                    event["id"]["testResult"]["configuration"] = {"id": config}
+                    events.append(event)
+                status, output = self.judge(files, bep=[*events, summary(label, "PASSED")])
+                self.assertEqual(status, 2, output)
+                line, = [line for line in output.splitlines() if f"UNREADABLE: {label}:" in line]
+                for config, case in configurations.items():
+                    reason, = [part for part in line.split("; ") if f"name={case!r}" in part]
+                    self.assertEqual("a cached result:" in reason, config == cached_config, reason)
 
     def test_another_runners_case_over_60_s_is_refused(self):
         report = ('<testsuites id="" name="" tests="1" failures="0" time="71"><testsuite name="a.spec.ts" hostname="chromium" '
@@ -628,7 +1102,7 @@ class CaseTimes(unittest.TestCase):
                                                 summary("//pkg:command_test", "FLAKY")])
         self.assertEqual(status, 0, output)
         self.assertNotIn("slow test case:", output)
-        self.assertIn("(Go 0, Bun 0, command 2, other runners' 0;", output)
+        self.assertIn("(Go 0, Bun 0, Playwright 0, command 2, other runners' 0;", output)
 
     def test_the_command_report_furthest_over_its_own_limit_counts_and_on_a_tie_the_lower_limit(self):
         first = "logs/pkg/command_test/run-1-shard-1-attempt-1/test.xml"
@@ -782,7 +1256,7 @@ class CaseTimes(unittest.TestCase):
                 self.assertEqual(status, expected, output)
                 self.assertIn(message, output)
                 self.assertNotIn("deadline its command report records", output)
-                self.assertIn("(Go 0, Bun 0, command 0, other runners' 1;", output)
+                self.assertIn("(Go 0, Bun 0, Playwright 0, command 0, other runners' 1;", output)
 
     def test_a_timed_out_target_with_no_report_is_named_not_unreadable(self):
         timed_out = result("//pkg:go_test", status="TIMEOUT", testActionOutput=[], testAttemptDurationMillis="300000")
@@ -884,8 +1358,8 @@ class CaseTimes(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("TestSlow took 61.0 s", output)
 
-    def test_a_flaky_targets_attempt_without_a_report_is_judged_by_its_time(self):
-        for millis, expected in (("61000", 1), ("30000", 0)):
+    def test_a_missing_report_from_a_flaky_attempt_is_still_unreadable(self):
+        for millis, expected in (("61000", 1), ("30000", 2)):
             with self.subTest(millis=millis):
                 first = result("//pkg:go_test", status="FAILED", testActionOutput=[], testAttemptDurationMillis=millis)
                 second = result("//pkg:go_test", attempt=2, status="PASSED", testAttemptDurationMillis="5000")
@@ -893,6 +1367,7 @@ class CaseTimes(unittest.TestCase):
                                             bep=[first, second, summary("//pkg:go_test", "FLAKY")])
                 self.assertEqual(status, expected)
                 self.assertIn("attempt (1, 1, 1) ran and left no test.xml", output)
+                self.assertIn("UNREADABLE: //pkg:go_test:", output)
 
     def test_two_configurations_of_one_attempt_each_need_a_time(self):
         first, second = result("//pkg:go_test", testAttemptDurationMillis="31000"), result("//pkg:go_test")
@@ -918,17 +1393,20 @@ class CaseTimes(unittest.TestCase):
                 self.assertEqual(status, expected)
                 self.assertIn("has the statuses PASSED, TIMEOUT", output)
 
-    def test_a_playwright_case_over_60_s_needs_its_row_and_a_skipped_case_is_not_timed(self):
+    def test_a_lower_timing_row_still_applies_to_a_playwright_case(self):
         report = ('<testsuites id="" name="" tests="2" failures="0" skipped="1" errors="0" time="71.0">'
                   '<testsuite name="board.e2e.ts" hostname="chromium" tests="2" failures="0" skipped="1" time="70.0" errors="0">'
-                  '<testcase name="[chromium] the board draws" classname="board.e2e.ts" time="70.0"></testcase>'
+                  '<testcase name="[chromium] the board draws" classname="board.e2e.ts" time="70.0">'
+                  '<properties><property name="legion.case-timing" '
+                  """value='[{"retry":0,"timeout":90000,"duration":70000}]'/></properties></testcase>"""
                   '<testcase name="[chromium] a later case" classname="board.e2e.ts"><properties></properties><skipped/></testcase>'
                   '</testsuite></testsuites>')
-        for rows, expected in (("", 1), ("//pkg:e2e_test\tboard.e2e.ts > [chromium] the board draws\t300\tslow\n", 0)):
+        for rows, expected in (("", 0), ("//pkg:e2e_test\tboard.e2e.ts > [chromium] the board draws\t60\tslow\n", 1)):
             with self.subTest(rows=rows):
                 status, output = self.judge({"logs/pkg/e2e_test/test.xml": report}, rows=rows)
                 self.assertEqual(status, expected)
                 self.assertIn("//pkg:e2e_test board.e2e.ts > [chromium] the board draws took 70.0 s", output)
+                self.assertIn("timed 1 cases", output)
 
     def test_a_timed_case_beside_cases_without_a_time_is_still_judged(self):
         report = ('<testsuites id="" name="" tests="3"><testsuite name="board.e2e.ts" tests="3">'
@@ -941,8 +1419,8 @@ class CaseTimes(unittest.TestCase):
         self.assertIn("board.e2e.ts > [chromium] slow took 104.0 s", output)
         self.assertIn("lost two", output)
 
-    def test_each_configuration_of_an_attempt_needs_its_own_report_and_is_judged_by_its_own_time(self):
-        for missing, present, expected in (("104000", "3000", 1), ("31000", "104000", 0)):
+    def test_each_configuration_needs_its_own_report(self):
+        for missing, present, expected in (("104000", "3000", 1), ("31000", "104000", 2)):
             with self.subTest(missing=missing, present=present):
                 first = result("//pkg:go_test", testAttemptDurationMillis=present)
                 second = result("//pkg:go_test", testAttemptDurationMillis=missing)
@@ -953,6 +1431,7 @@ class CaseTimes(unittest.TestCase):
                 self.assertEqual(status, expected)
                 self.assertIn("wrote a test.xml that the directories do not hold", output)
                 self.assertIn(f"{int(missing) / 1000:.1f} s", output)
+                self.assertIn("UNREADABLE: //pkg:go_test:", output)
 
     def test_a_failed_configuration_is_named_and_a_passing_one_is_judged(self):
         report = {"logs/pkg/go_test/test.xml": "<testsuites></testsuites>"}
@@ -976,15 +1455,64 @@ class CaseTimes(unittest.TestCase):
         self.assertIn("slow test case: //pkg:go_test TestSlow took 104.0 s, over 60 s", output)  # the refusal is named
         self.assertIn("ends before Bazel's last event", output)  # and so is the cut
 
-    def test_only_bazels_own_report_shape_goes_untimed(self):
+    def test_bazels_placeholder_is_unreadable_but_a_runner_report_is_timed(self):
         bazels = ('<testsuites><testsuite name="pkg/e2e_test" tests="1"><testcase name="pkg/e2e_test" status="run" '
                   'duration="104" time="104"></testcase></testsuite></testsuites>')
         other = ('<testsuites name="runner"><testsuite name="a.test.ts" tests="2"><testcase name="slow" duration="104" '
                  'time="104"></testcase><testcase name="fast" time="1"></testcase></testsuite></testsuites>')
-        self.assertEqual(self.judge({"logs/pkg/e2e_test/test.xml": bazels})[0], 0)
+        status, output = self.judge({"logs/pkg/e2e_test/test.xml": bazels})
+        self.assertEqual(status, 2)
+        self.assertIn("UNREADABLE: //pkg:e2e_test:", output)
         status, output = self.judge({"logs/pkg/e2e_test/test.xml": other})
         self.assertEqual(status, 1)
         self.assertIn("a.test.ts > slow took 104.0 s", output)
+
+    def test_bazels_placeholder_is_read_where_its_attempts_companion_clock_timed_a_case(self):
+        label = "//pkg:go_test"
+        clock = "test.outputs/casecap/go-cases.jsonl"
+        attempt = result(label, status="PASSED", testActionOutput=[{"name": "test.xml"}, {"name": clock}])
+        for seconds, expected in ((20, 0), (70, 1)):
+            with self.subTest(seconds=seconds):
+                record = json.dumps({"case": "TestSlow", "status": "pass", "seconds": seconds})
+                status, output = self.judge({
+                    "logs/pkg/go_test/test.xml": GO_PLACEHOLDER,
+                    f"logs/pkg/go_test/{clock}": record + '\n{"complete":true}\n',
+                }, bep=[attempt, summary(label, "PASSED")], rules={label: go_action_rule(label)})
+                self.assertEqual(status, expected, output)
+                self.assertIn("timed 1 cases", output)
+                self.assertIn("0 unreadable", output)
+
+    def test_bazels_placeholder_needs_a_complete_clock_of_its_own_native_attempt(self):
+        """Beside Bazel's own report, a numbered clock counts only where the action declares the native
+        adapter, the clock is at the attempt's top casecap and Bazel lists it for that attempt, and,
+        for a passed attempt, each such clock ends with its complete line."""
+        label = "//pkg:go_test"
+        done = '{"case":"TestSlow","status":"pass","seconds":20}\n{"complete":true}\n'
+        cut = '{"case":"TestOther","status":"pass","seconds":20}\n'
+        top, second = "test.outputs/casecap/go-7.jsonl", "test.outputs/casecap/go-8.jsonl"
+        nested = "test.outputs/model.TestSlow/casecap/go-7.jsonl"
+        for name, how, clocks, listed, expected, diagnostic in (
+            ("native by environment", "env", {top: done}, [top], 0, "timed 1 cases"),
+            ("native by a leading wrapper option", "args", {top: done}, [top], 0, "timed 1 cases"),
+            ("ordinary action with a numbered clock only", None, {top: done}, [top], 2, "is Bazel's own report"),
+            ("native option after the inner", "late", {top: done}, [top], 2, "is Bazel's own report"),
+            ("native clock only in a subfolder", "env", {nested: done}, [nested], 2, "is Bazel's own report"),
+            ("native clock without its complete line", "env", {top: cut}, [top], 2, "is Bazel's own report"),
+            ("one of two native clocks without its complete line", "env", {top: done, second: cut}, [top, second], 2,
+             "a native Go clock of its passed attempt is not complete"),
+            ("native clock that Bazel does not list for the attempt", "env", {top: done}, [], 2, "is Bazel's own report"),
+        ):
+            with self.subTest(name):
+                attempt = result(label, status="PASSED",
+                                 testActionOutput=[{"name": "test.xml"}, *({"name": path} for path in listed)])
+                rule = go_action_rule(label) if how is None else native_go_action_rule(label, how=how)
+                status, output = self.judge(
+                    {GO_ROWS_FILE: "", "logs/pkg/go_test/test.xml": GO_PLACEHOLDER,
+                     **{f"logs/pkg/go_test/{path}": text for path, text in clocks.items()}},
+                    bep=[attempt, summary(label, "PASSED")], rules={label: rule},
+                )
+                self.assertEqual(status, expected, output)
+                self.assertIn(diagnostic, output)
 
     def test_a_go_case_beside_a_child_without_a_time_is_still_judged(self):
         report = ('<testsuites><testsuite name="TestTop" time="104.0" tests="3">'

@@ -563,6 +563,9 @@ export function createLegionDaemonClient(
     const registering = path === "/legion/v1/claims/register";
     let response: Response;
     try {
+      // arch: sends id=agent-daemon-claims in="Agents (their plugins and worker shim)" to="Legion daemon" via="HTTP or HTTPS" crosses="Startup and readiness, activity, and turn outcomes" direction="two-way" when="LEGION_DAEMON_URL"
+      // arch: sends id=agent-daemon-tasks in="Agents (their plugins and worker shim)" to="Legion daemon" via="HTTP or HTTPS" crosses="Tasks owed to the claim and updates on what the agent is waiting for" direction="two-way" when="LEGION_DAEMON_URL"
+      // arch: sends id=agent-daemon-control in="Agents (their plugins and worker shim)" to="Legion daemon" via="HTTP or HTTPS" crosses="Issue state, scoped action grants, handoffs, sign-offs, and role control" direction="two-way" when="LEGION_DAEMON_URL"
       response = await fetchFn(`${endpoint}${path}${query}`, {
         method,
         headers: {

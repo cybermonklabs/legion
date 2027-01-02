@@ -188,7 +188,7 @@ func writeIssueMessage(t *testing.T, database *store.Store, broker *events.Broke
 	textversionstest.Commit(t, database, func(tx pgx.Tx) {
 		var createdAt time.Time
 		if err := tx.QueryRow(t.Context(), `
-			insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', $2)
+			insert into comments (issue_key, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', $2, true)
 			returning id::text, created_at
 		`, textversionstest.Issue, body).Scan(&message.id, &createdAt); err != nil {
 			t.Fatalf("insert the message: %v", err)
@@ -200,22 +200,18 @@ func writeIssueMessage(t *testing.T, database *store.Store, broker *events.Broke
 
 func correctPost(t *testing.T, database *store.Store, broker *events.Broker, kind, id, body string, deleted bool) int64 {
 	t.Helper()
-	table, column := "comments", "comment_id"
-	if kind == kindMessage {
-		table, column = "messages", "message_id"
-	}
-	eventType, update := kind+".edited", `update public.`+table+` set body = $2, edited_at = now() where id = $1::uuid`
+	eventType, update := kind+".edited", `update public.comments set body = $2, edited_at = now() where id = $1::uuid`
 	if deleted {
 		body = ""
 		eventType = kind + ".deleted"
-		update = `update public.` + table + ` set body = $2, deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`
+		update = `update public.comments set body = $2, deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`
 	}
 	var event int64
 	textversionstest.Commit(t, database, func(tx pgx.Tx) {
 		ctx := t.Context()
 		if _, err := tx.Exec(ctx, `
-			insert into post_body_history (`+column+`, body, edited_by)
-			select id, body, '{"kind":"user","id":"alice"}' from public.`+table+` where id = $1::uuid
+			insert into post_body_history (comment_id, body, edited_by)
+			select id, body, '{"kind":"user","id":"alice"}' from public.comments where id = $1::uuid
 		`, id); err != nil {
 			t.Fatalf("keep the body %s %s had: %v", kind, id, err)
 		}

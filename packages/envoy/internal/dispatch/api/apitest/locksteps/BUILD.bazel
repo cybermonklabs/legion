@@ -13,7 +13,10 @@ go_library(
         "v2_every_create_stores_its_node.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps",
-    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    visibility = [
+        "//dispatch/internal/api:__subpackages__",
+        "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/clock/clocktest",

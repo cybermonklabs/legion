@@ -581,7 +581,7 @@ func TestPostReadersReadWrittenAndStoredPayloadsAlike(t *testing.T) {
 			"summary": "TEST-1 comment created: look", "delivered": []any{"c-1", true},
 		}},
 		{"comment.answered", model.CommentEventPayload{Comment: model.Comment{ID: "c-2", Body: "yes", ReplyTo: new("c-1"), AskID: new("a-1")}}, map[string]any{
-			"reply": "a-1", "summary": "TEST-1 comment answered: yes", "delivered": []any{"c-2", true},
+			"reply": "a-1", "thread": "a-1", "summary": "TEST-1 comment answered: yes", "delivered": []any{"c-2", true},
 		}},
 		{"comment.delivery", model.CommentDeliveryEventPayload{CommentID: "c-1", State: model.DeliveryStateSent, SessionID: new(" s-1 ")}, map[string]any{
 			"summary": "TEST-1 comment delivery", "reached": []any{"c-1", "s-1", true},

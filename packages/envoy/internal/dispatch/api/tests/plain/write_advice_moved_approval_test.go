@@ -48,7 +48,7 @@ func openMovedApprovalRequest(t *testing.T, handler http.Handler, project, title
 
 func unchangedEdit(t *testing.T, handler http.Handler, artifactID, find string) (*testserver.TestWriteAdvice, documents.EditArtifactResponseForTest) {
 	t.Helper()
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"actor": apitest.AdviceSessionActor("session-editor"),
 		"ops":   []map[string]string{apitest.ReplaceOp(find, find)},
 	})
@@ -157,7 +157,7 @@ func TestMovedApprovalRequestRidesTheProjectDocumentAdvice(t *testing.T) {
 
 	edit := func(line string) *httptest.ResponseRecorder {
 		t.Helper()
-		edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.Artifact.ID+"/edits", map[string]any{
+		edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.Artifact.ID+"/edits", map[string]any{
 			"actor": apitest.AdviceSessionActor("session-editor"),
 			"ops":   []map[string]any{{"op": "insert", "markdown": line, "after": "end"}},
 		})
@@ -220,7 +220,7 @@ func TestMovedApprovalRequestIsAbsentWhenTheWritesOwnCarryAnsweredIt(t *testing.
 	apitest.ReviseDocument(t, handler, issue.PrimaryArtifactID, "Context", "Context, revised", 2)
 	request := apitest.RequestApproval(t, handler, issue.PrimaryArtifactID)
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": apitest.AdviceSessionActor("session-editor"),
 		"ops":   []map[string]string{{"op": "replace", "find": "Context, revised", "with": "Context"}},
 	})
@@ -287,7 +287,7 @@ func TestMovedApprovalRequestReachesAPersonsWrite(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	state := openMovedApprovalRequest(t, handler, "BYPERSON", "Moved by a person")
 
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+state.verification+"/edits", map[string]any{
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+state.verification+"/edits", map[string]any{
 		"ops": []map[string]any{{"op": "insert", "markdown": "A line alice added.", "after": "end"}},
 	}, "alice")
 	advice := testserver.AdviceFromResponse(t, edited.Code, edited.Body.String())
