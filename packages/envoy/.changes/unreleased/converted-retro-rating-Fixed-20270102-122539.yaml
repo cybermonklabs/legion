@@ -1,0 +1,3 @@
+kind: Fixed
+body: |-
+  Finished project plans show the original retrospective's rating and reason when that worker reports after a workflow upgrade, even after the issue closes.

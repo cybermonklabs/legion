@@ -24,7 +24,11 @@ func WithNativeEnds(steps []StepRead, native []model.StepRecord) ([]StepRead, ma
 	for index := range joined {
 		step := &joined[index]
 		run, held := attempts[step.ID]
-		if !held || step.ended() {
+		if !held {
+			continue
+		}
+		step.fillRetroRating(run)
+		if step.ended() {
 			continue
 		}
 		carried[step.ID] = true
@@ -50,33 +54,35 @@ func (step *StepRead) endAs(run model.StepRecord) {
 			*fact.held = *fact.named
 		}
 	}
-	if run.Rating != nil && run.RatingReason != nil {
-		step.Rating = &StepRating{Rating: *run.Rating, Reason: *run.RatingReason}
-	}
 	if run.Repo != nil && run.PullRequest != nil {
 		step.PullRequest = &StepPullRequest{Repo: *run.Repo, Number: *run.PullRequest}
 	}
 }
 
-// WithEnds is WithNativeEnds for the steps of the listed issues. It reads the native attempts of the
-// steps alone that have no end.
+func (step *StepRead) fillRetroRating(run model.StepRecord) {
+	if step.Kind == StepKindRetro && step.Rating == nil && run.Rating != nil && run.RatingReason != nil {
+		step.Rating = &StepRating{Rating: *run.Rating, Reason: *run.RatingReason}
+	}
+}
+
+// WithEnds reads the native attempts that can supply a missing end or retro rating to a listed step.
 func (read ListedNativeStepRead) WithEnds(ctx context.Context, q store.Queryer, runs map[string]IssueFirstRuns) error {
-	type open struct {
+	type lookup struct {
 		Issue string    `json:"issue"`
 		Run   uuid.UUID `json:"run"`
 	}
-	var opens []open
+	var lookups []lookup
 	for issue, held := range runs {
 		if len(read.generations[issue]) == 0 {
 			continue
 		}
 		for _, step := range held.Steps {
-			if run, err := uuid.Parse(step.ID); err == nil && !step.ended() {
-				opens = append(opens, open{issue, run})
+			if run, err := uuid.Parse(step.ID); err == nil && (!step.ended() || step.Kind == StepKindRetro && step.Rating == nil) {
+				lookups = append(lookups, lookup{issue, run})
 			}
 		}
 	}
-	if len(opens) == 0 {
+	if len(lookups) == 0 {
 		return nil
 	}
 	native, _, err := read.picked(ctx, q, `
@@ -84,7 +90,7 @@ func (read ListedNativeStepRead) WithEnds(ctx context.Context, q store.Queryer, 
 		from jsonb_to_recordset($1::jsonb) b(issue text, run uuid)
 		join issues i on i.key = b.issue
 		join workflow_task_attempt_keys k on k.issue_key = i.key and k.id = b.run `+listedNativeStepLaunch+`
-		where `+listedNativeStepVisible, opens)
+		where `+listedNativeStepVisible, lookups)
 	if err != nil {
 		return err
 	}

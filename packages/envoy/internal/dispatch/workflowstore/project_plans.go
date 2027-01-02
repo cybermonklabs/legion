@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -32,7 +34,9 @@ import (
 // An attempt ends at the first event that accepted its standing report, else at the end of that
 // report's launch. With no standing report the latest launch supplies the end. The merge and retro
 // kinds come from generatedTaskOf. When a step node and an attempt have the same ID, the step node's
-// recorded times and rating take precedence.
+// recorded times and rating take precedence. A standing report can supply a missing rating for a
+// converted retrospective only on its verified original step. That import already has a plan and
+// passes the plan test in PlannedOrRated.
 //
 // It is one statement for the whole project, whatever the number of issues, and the statement
 // keeps and bounds the issues itself, so it answers the rows of the issues it lists and no others:
@@ -160,7 +164,17 @@ func plansStatement(listed, counts, visible string) string {
 			) n
 			where n.kind = '` + KindPlan + `' or ` + positional + `
 			union all
-			select l.key, '` + projectPlansAttempt + `', a.id::text, null, null, a.started_at, null,
+			select l.key, '` + projectPlansAttempt + `', a.id::text,
+				case when a.task_id like 'converted-%' and a.task->>'role' = '` + generatedRetro + `'
+					and r.rating is not null and r.rating_reason is not null
+					and r.task_decision = '` + string(report.TaskPass) + `' and accepted.at is not null then (
+					select jsonb_build_object('import', i.contents, 'writer', original.made_by->>'id',
+						'task', a.task_id, 'receipt', jsonb_build_object(
+							'status', r.state, 'session', reported.session, 'handoff_id', r.handoff_id))
+					from workflow_task_imports i
+					join workflow_nodes original on original.kind = '` + KindPlan + `' and original.id = i.plan_id::text
+					where i.issue_key = a.issue_key and original.id = a.plan_id
+				) end, null, a.started_at, null,
 				a.task_key, case when r.id is null then latest.ended_at else coalesce(accepted.at, reported.ended_at) end,
 				(p.attributes->>'` + AttributeGeneration + `')::bigint, r.task_decision, r.rating, r.rating_reason, a.fix_check
 			from listed l
@@ -251,7 +265,16 @@ func readPlans(ctx context.Context, q store.Queryer, statement string, arguments
 			}
 			last.plans = append(last.plans, planHistory{node: current, selections: selections})
 		case *kind == projectPlansAttempt:
-			last.attempts = append(last.attempts, attemptFrom(*id, *taskKey, made, ended, generation, decision, rating, ratingReason, fixCheck))
+			attempt := attemptFrom(*id, *taskKey, made, ended, generation, decision, rating, ratingReason, fixCheck)
+			if attributes != nil {
+				proof := new(projectConvertedRetro)
+				if err := json.Unmarshal(attributes, proof); err != nil {
+					return PlansRead{}, fmt.Errorf("decode the original retrospective of %s: %w", *id, err)
+				}
+				proof.rating = Rating{Rating: int(*rating), Reason: *ratingReason, StepID: *id}
+				attempt.convertedRetro = proof
+			}
+			last.attempts = append(last.attempts, attempt)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -267,6 +290,9 @@ func readPlans(ctx context.Context, q store.Queryer, statement string, arguments
 		}
 		for _, history := range gathered.plans {
 			issue.Plans = append(issue.Plans, history.selections...)
+		}
+		if err := projectConvertedRetroRatings(issue.Issue, gathered.runs, gathered.attempts); err != nil {
+			return PlansRead{}, err
 		}
 		attempts := make(map[string]projectRun, len(gathered.attempts))
 		for _, attempt := range gathered.attempts {
@@ -369,9 +395,69 @@ func (issue *IssuePlan) addRun(run projectRun) {
 }
 
 type projectAttempt struct {
-	run        projectRun
-	generation int64
-	rating     *Rating
+	run            projectRun
+	generation     int64
+	rating         *Rating
+	convertedRetro *projectConvertedRetro
+}
+
+type projectConvertedRetro struct {
+	Import  TaskWorkflowImport `json:"import"`
+	Writer  string             `json:"writer"`
+	Task    string             `json:"task"`
+	Receipt report.Receipt     `json:"receipt"`
+	rating  Rating
+}
+
+func projectConvertedRetroRatings(issue string, runs []Step, attempts []projectAttempt) error {
+	var steps map[string]*Step
+	readRun := func(id string) (ReportRun, error) {
+		step := steps[id]
+		if step == nil {
+			return ReportRun{}, pgx.ErrNoRows
+		}
+		return ReportRun{Step: *step, Writer: step.MadeBy.ID, Ended: step.EndedAt != nil}, nil
+	}
+	for i := range attempts {
+		attempt := &attempts[i]
+		proof := attempt.convertedRetro
+		if proof == nil || proof.Writer == "" {
+			continue
+		}
+		if steps == nil {
+			steps = make(map[string]*Step, len(runs))
+			for j := range runs {
+				if step := &runs[j]; step.Issue == issue && step.MadeBy.Kind == "session" {
+					steps[step.ID] = step
+				}
+			}
+		}
+		original := steps[attempt.run.id]
+		if original == nil || original.Rating != nil {
+			continue
+		}
+		index := slices.IndexFunc(proof.Import.Attempts, func(imported TaskImportAttempt) bool {
+			return imported.ID == original.ID && imported.Task == proof.Task
+		})
+		if index < 0 {
+			continue
+		}
+		imported := proof.Import.Attempts[index]
+		if !convertedRetroImport(proof.Import.ID, imported) {
+			continue
+		}
+		plan := ImportedPlan(issue, proof.Import.Plan)
+		plan.Generation = proof.Import.Plan.Generation
+		_, source, err := importedRetroSourceFrom(readRun, proof.Writer, &plan, proof.Import.Attempts, imported, &proof.Receipt, true, false)
+		if err != nil {
+			return fmt.Errorf("prove the original retrospective of %s: %w", original.ID, err)
+		}
+		if source != nil {
+			attempt.rating = &proof.rating
+			attempt.generation = original.Generation
+		}
+	}
+	return nil
 }
 
 func attemptFrom(id, taskKey string, started, ended *time.Time, generation *int64, decision *string, rating *int64,

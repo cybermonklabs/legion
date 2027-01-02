@@ -245,12 +245,17 @@ func (projection nativeStepProjection) step(a *TaskAttempt, launch *AttemptLaunc
 		step.Repo, step.PullRequest = textOrNull(pull.Repo), &pull.Number
 	}
 	if r := a.Report; r != nil {
-		if at, known := projection.accepted[r.ID]; known {
+		at, accepted := projection.accepted[r.ID]
+		if accepted {
 			step.EndedAt = &at
 		}
 		step.Report, step.EndCommit = textOrNull(r.HandoffID), textOrNull(r.Commit)
-		step.Rating, step.RatingReason = r.Rating, r.RatingReason
-		switch projection.workflow.byAttempt[a.ID].decision {
+		state := projection.workflow.byAttempt[a.ID]
+		if !convertedRetroCandidate(a) || accepted && state.decision == report.TaskPass &&
+			state.retainedRetro != nil && state.retainedRetro.source != "" {
+			step.Rating, step.RatingReason = r.Rating, r.RatingReason
+		}
+		switch state.decision {
 		case report.TaskPass:
 			step.Result = "passed"
 		case report.TaskFail:

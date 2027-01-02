@@ -453,6 +453,11 @@ _PARTS = {
         check = _CASES_CHECK,
         env = {"REQUIRED_CASES": "TestTheIssueKeyCensusPartsHoldEveryRow"},
     ),
+    "converted_retro_rating_test": _part(
+        ["converted_retro_rating"],
+        check = _CASES_CHECK,
+        env = {"REQUIRED_CASES": "TestFinishedProjectKeepsTheOriginalConvertedRetroRating"},
+    ),
     "issue_create_scope_test": _part(
         ["issue_create_scope"],
         check = _SKIPS_CHECK,

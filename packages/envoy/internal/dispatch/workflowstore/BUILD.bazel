@@ -12,6 +12,7 @@ go_library(
         "acceptance.go",
         "attestations.go",
         "continued_runs.go",
+        "converted_retro_ratings.go",
         "issue_plans.go",
         "listed_native_step_keys.go",
         "listed_native_steps.go",
