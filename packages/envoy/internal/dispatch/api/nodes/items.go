@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
@@ -14,12 +15,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// row is one node of a list whose pages Go cuts. at is its place among the addresses of ids.
 type row struct {
 	target refs.Target
 	name   refs.TargetName
 	at     int64
+	asked  *graphkit.NamedTarget
+	answer displaymodel.ReferenceTarget
 }
+
+func rowOf(target refs.Target, name refs.TargetName) row {
+	return row{target: target, name: name, answer: displaymodel.ReferenceTarget{
+		Name: name.Name, Status: name.Status, AskPart: name.AskPart,
+		EditedAt: name.EditedAt, DeletedAt: name.DeletedAt, DeletedBy: name.DeletedBy,
+	}}
+}
+
+func (r row) resolved() bool { return r.name.Node.Kind != "" }
 
 func (r row) place() keyset.Place {
 	var created keyset.Value
@@ -30,6 +41,9 @@ func (r row) place() keyset.Place {
 }
 
 func (r row) kind() string {
+	if r.target.Kind == "" && r.asked != nil {
+		return r.asked.Ref.Kind
+	}
 	switch r.target.Kind {
 	case graphstore.KindLensBlock:
 		return ops.KindFinding
@@ -51,8 +65,6 @@ func (r row) id() string {
 	return r.name.Node.ID
 }
 
-// listed is the page of the nodes that targets name. It leaves each one that the reader does not see out of
-// the whole list, so that the page is full and total counts what the reader can reach.
 func (read reading) listed(ctx context.Context, targets []refs.Target) (ops.NodeList, error) {
 	names, err := refs.TargetNames(ctx, read.Deps.Store.Pool, read.who, targets, read.Deps.Origins)
 	if err != nil {
@@ -61,7 +73,7 @@ func (read reading) listed(ctx context.Context, targets []refs.Target) (ops.Node
 	rows := make([]row, 0, len(targets))
 	for _, target := range targets {
 		if name, found := names[target]; found && !name.Gone {
-			rows = append(rows, row{target: target, name: name})
+			rows = append(rows, rowOf(target, name))
 		}
 	}
 	total := len(rows)
@@ -79,11 +91,11 @@ func pageOf(items []ops.Node, total int, next *string) ops.NodeList {
 
 func (read reading) items(ctx context.Context, rows []row) ([]ops.Node, error) {
 	items, pieces := make([]ops.Node, len(rows)), make([]bool, len(rows))
-	var blocks []graphkit.BlockTree
+	var blocks []graphkit.BlockText
 	for index, r := range rows {
 		items[index], pieces[index] = read.item(r)
-		if block := items[index].Block; block != nil && r.name.DeletedAt == nil && r.name.Node.Kind != "" {
-			blocks = append(blocks, graphkit.BlockTree{Target: r.target, Tree: &block.TextTree})
+		if block := items[index].Block; block != nil && !r.answer.Gone && r.answer.DeletedAt == nil {
+			blocks = append(blocks, graphkit.BlockText{Target: r.target, Text: &block.Text, Tree: &block.TextTree})
 		}
 	}
 	if err := read.documents(ctx, rows, items); err != nil {
@@ -92,7 +104,7 @@ func (read reading) items(ctx context.Context, rows []row) ([]ops.Node, error) {
 	if err := (&graph.Server{Server: read.Server}).FillNodes(ctx, read.who, items, read.trees); err != nil {
 		return nil, err
 	}
-	if err := graphkit.Of(read.Server).BlockTrees(ctx, read.who, blocks, read.trees); err != nil {
+	if err := graphkit.Of(read.Server).ReadBlockTexts(ctx, read.who, blocks, read.trees); err != nil {
 		return nil, err
 	}
 	texttrees.ShapeBuilt(read.wantsTrees, func(reader *texttrees.Reader) {
@@ -107,11 +119,11 @@ func (read reading) items(ctx context.Context, rows []row) ([]ops.Node, error) {
 }
 
 func (read reading) item(r row) (item ops.Node, piece bool) {
-	node, name := r.name.Node, r.name
-	title, cut := refs.FirstLineWithin(name.Name, read.Deps.Origins, refs.BlockExcerptRunes)
+	node, answer := r.name.Node, r.answer
+	title, cut := refs.FirstLineWithin(answer.Name, read.Deps.Origins, refs.BlockExcerptRunes)
 	item = ops.Node{
 		Kind: r.kind(), ID: r.id(), Address: node.Ref, Title: title, State: node.State, Visibility: node.Visibility,
-		IssueKey: node.IssueKey, EditedAt: name.EditedAt, DeletedAt: name.DeletedAt, DeletedBy: name.DeletedBy,
+		IssueKey: node.IssueKey, EditedAt: answer.EditedAt, DeletedAt: answer.DeletedAt, DeletedBy: answer.DeletedBy,
 	}
 	if item.Address == "" {
 		item.Address = refs.StoreRef(r.target.Kind, r.target.ID)
@@ -126,18 +138,20 @@ func (read reading) item(r row) (item ops.Node, piece bool) {
 	if len(node.MadeBy) > 0 {
 		item.Author = authorOf(node.MadeBy[0])
 	}
-	item.Href = hrefOf(item.Address, item.IssueKey)
-	switch item.Kind {
-	case graphstore.KindIssue:
-		item.Issue = &ops.Issue{Status: name.Status}
-	case refs.BlockNodeKind:
-		item.Block = &ops.Block{}
-	case graphstore.KindAsk:
-		if name.AskPart != "" {
-			item.Ask = &ops.Ask{Part: name.AskPart}
+	switch {
+	case item.Kind == graphstore.KindIssue && answer.Status != "":
+		item.Issue = &ops.Issue{Status: answer.Status}
+	case item.Kind == refs.BlockNodeKind:
+		item.Block = &ops.Block{ChangedVersion: node.ChangedVersion}
+	case r.target.Kind == refs.ItemAsk.BlockKind():
+		item.Block = &ops.Block{ChangedVersion: node.ChangedVersion}
+		if answer.AskPart != "" {
+			item.Ask = &ops.Ask{Part: answer.AskPart}
 		}
 	}
-	return item, cut || name.Piece
+	r.markAsked(&item)
+	item.Href = hrefOf(item.Address, item.IssueKey)
+	return item, cut || r.name.Piece
 }
 
 func authorOf(actor model.Actor) *ops.Author {

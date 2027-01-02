@@ -21,13 +21,13 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 	Huma: huma.Operation{
 		Method: http.MethodGet,
 		Path:   "/nodes",
-		Description: "The nodes of the graph that one of ids, issue, on and person names, newest first. " +
+		Description: "The nodes of the graph that one of ref, issue, on and person names, newest first. " +
 			"A request that names none of the four, or more than one, is refused. " +
-			"ids reads each node by its dispatch:// address, and answers one item for each address sent. " +
+			"ref reads each node by its dispatch:// address, and answers one item for each address sent. " +
 			"issue lists the nodes of an issue, and needs kind or state beside it. " +
 			"on lists the lenses that stand on a node. " +
 			"person lists what a person wrote and what reached a session of theirs. " +
-			"An item has the same form however it was asked for, but for a decision read by ids, which comes with its name and its state alone: read it with issue and kind=decision for the rest.",
+			"An item has the same form however it was asked for, but for a decision read by ref, which comes with its name and its state alone: read it with issue and kind=decision for the rest.",
 	},
 	Policy: routing.Policy{
 		Resource:     "nodes",
@@ -42,7 +42,7 @@ var List = routing.Declare(Operations, routing.Operation[ListInput, ListAnswer]{
 		Orders:       Paging.Orders(),
 		Refusals: slices.Concat(resource.ListRefusals, Paging.Refusals(), []apicode.Refusal{
 			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
-			{Condition: apicode.ValuePastBound, Code: apicode.CapExceeded},
+			{Condition: apicode.ReferenceQueryInvalid, Code: apicode.InvalidReference},
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
 			{Condition: apicode.QueryProjectMalformed, Code: apicode.InvalidProject},
 			{Condition: apicode.ReferenceNodeMissing, Code: apicode.NotFound},

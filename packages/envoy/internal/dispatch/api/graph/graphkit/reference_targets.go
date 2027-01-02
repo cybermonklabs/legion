@@ -27,13 +27,73 @@ import (
 const ReferenceTargetsMax = contracts.ReferenceTargetsMax
 
 func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, raw []string, trees *texttrees.Reader) ([]displaymodel.ReferenceTarget, error) {
-	ctx = refs.WithResultNodes(ctx)
 	if len(raw) == 0 {
 		return nil, core.Errorf(apicode.InvalidReference, "ref is required, once per reference to resolve")
 	}
 	if len(raw) > ReferenceTargetsMax {
 		return nil, apiform.CountExceeded(apicode.CapExceeded, "ref", len(raw), ReferenceTargetsMax)
 	}
+	ctx = core.WithRequestViewer(refs.WithResultNodes(ctx), caller)
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
+	who.Viewer = &viewer
+	named, err := s.NamedTargets(ctx, who, raw)
+	if err != nil {
+		return nil, err
+	}
+	answers, err := s.AnswerNamed(ctx, who, named, trees)
+	if err != nil {
+		return nil, err
+	}
+	var blocks []BlockText
+	pieces := make([]bool, len(named))
+	for index := range answers {
+		answer := &answers[index]
+		if answer.Kind == "block" && !answer.Gone && answer.DeletedAt == nil {
+			blocks = append(blocks, BlockText{Target: named[index].Target, Tree: &answer.TextTree})
+		}
+		pieces[index] = named[index].Name.Piece
+	}
+	if trees != nil {
+		if err := s.ReadBlockTexts(ctx, who, blocks, trees); err != nil {
+			return nil, err
+		}
+	}
+	for index := range answers {
+		if named[index].IndexOwed {
+			answers[index].Gone, answers[index].IndexOwed = false, true
+		}
+	}
+	referenceTargetNameTrees(answers, pieces, trees != nil)
+	return answers, nil
+}
+
+// NamedTarget is one address of a request and the node it names. Found says that Name holds that node.
+// Ambiguous is an address whose short id two nodes carry, and it has no Target. IndexOwed is a block whose
+// document has a version that the block index does not hold yet, so Name can be of an earlier text.
+type NamedTarget struct {
+	Raw       string
+	Ref       text.Ref
+	Target    refs.Target
+	Name      refs.TargetName
+	Found     bool
+	Ambiguous bool
+	IndexOwed bool
+}
+
+func (named NamedTarget) documentBlock() (document, block string) {
+	if named.Target.Kind != "block" {
+		return "", ""
+	}
+	document, block, _ = strings.Cut(named.Target.ID, "#")
+	return document, block
+}
+
+// NamedTargets finds the node that each address of raw names. ctx holds the request's viewer and who the
+// same one.
+func (s *Server) NamedTargets(ctx context.Context, who model.Actor, raw []string) ([]NamedTarget, error) {
 	parsed := make([]text.Ref, len(raw))
 	for index, value := range raw {
 		ref, err := ParseRequestRef(strings.TrimSpace(value), s.Deps.Origins)
@@ -42,32 +102,23 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 		}
 		parsed[index] = ref
 	}
-	ctx = core.WithRequestViewer(ctx, caller)
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil {
-		return nil, err
-	}
-	who.Viewer = &viewer
 	ambiguous, err := s.wholeReferences(ctx, who, parsed)
 	if err != nil {
 		return nil, err
 	}
-	answers := make([]displaymodel.ReferenceTarget, len(raw))
-	named := make([]refs.Target, len(raw))
-	documents := make([]string, len(raw))
+	answers := make([]NamedTarget, len(raw))
+	targets := make([]refs.Target, len(raw))
 	var holding []string
-	pieces := make([]bool, len(raw))
 	for index, ref := range parsed {
-		answers[index] = displaymodel.ReferenceTarget{Ref: raw[index], Kind: ref.Kind, Gone: true}
+		answers[index] = NamedTarget{Raw: raw[index], Ref: ref}
 		if ambiguous != nil && ambiguous[index] {
 			answers[index].Ambiguous = true
 			continue
 		}
-		target, _ := refs.TargetOf(ref)
-		named[index] = target
-		if target.Kind == "block" {
-			documents[index], _, _ = strings.Cut(target.ID, "#")
-			holding = append(holding, documents[index])
+		targets[index], _ = refs.TargetOf(ref)
+		answers[index].Target = targets[index]
+		if document, _ := answers[index].documentBlock(); document != "" {
+			holding = append(holding, document)
 		}
 	}
 	// Read before the names: a pass that ends between the two leaves a new name with the mark, and never an old name
@@ -76,33 +127,46 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 	if err != nil {
 		return nil, err
 	}
-	names, err := refs.TargetNames(ctx, s.Deps.Store.Pool, who, named, s.Deps.Origins)
+	names, err := refs.TargetNames(ctx, s.Deps.Store.Pool, who, targets, s.Deps.Origins)
 	if err != nil {
 		return nil, err
 	}
+	for index := range answers {
+		answer := &answers[index]
+		answer.Name, answer.Found = names[answer.Target]
+		document, _ := answer.documentBlock()
+		answer.IndexOwed = behind[document]
+	}
+	return answers, nil
+}
+
+// AnswerNamed answers each of named, without the tree of its name and of a block's text and without the mark
+// of an owed index, whose block keeps the tree of its last indexed text. trees takes the text of a block at
+// the version that its address pins.
+func (s *Server) AnswerNamed(ctx context.Context, who model.Actor, named []NamedTarget, trees *texttrees.Reader) ([]displaymodel.ReferenceTarget, error) {
+	answers := make([]displaymodel.ReferenceTarget, len(named))
 	var unresolved []refs.DocumentBlockAddress
 	var unresolvedAnswers []int
-	for index, target := range named {
-		ref := parsed[index]
-		if target.Kind == "block" && ref.Item == "" && ref.Pin != 0 {
-			if err := s.namePinnedDocumentBlock(ctx, who, target, ref, &answers[index], trees); err != nil {
+	for index, asked := range named {
+		answer := &answers[index]
+		*answer = displaymodel.ReferenceTarget{Ref: asked.Raw, Kind: asked.Ref.Kind, Gone: true, Ambiguous: asked.Ambiguous}
+		document, block := asked.documentBlock()
+		if document != "" && asked.Ref.Item == "" && asked.Ref.Pin != 0 {
+			if err := s.namePinnedDocumentBlock(ctx, who, asked.Target, asked.Ref, answer, trees); err != nil {
 				return nil, err
 			}
-			if !answers[index].Gone {
+			if !answer.Gone {
 				continue
 			}
 		}
-		if name, found := names[target]; found {
-			answer := &answers[index]
+		if name := asked.Name; asked.Found {
 			answer.Name, answer.Status, answer.Gone = name.Name, name.Status, name.Gone
 			answer.EditedAt, answer.DeletedAt, answer.DeletedBy = name.EditedAt, name.DeletedAt, name.DeletedBy
 			answer.Author, answer.AskPart, answer.DocumentName = name.Author, name.AskPart, name.DocumentName
-			pieces[index] = name.Piece
 			continue
 		}
-		if target.Kind == "block" {
-			_, block, _ := strings.Cut(target.ID, "#")
-			unresolved = append(unresolved, refs.DocumentBlockAddress{Document: documents[index], Block: block, Pin: parsed[index].Pin})
+		if document != "" {
+			unresolved = append(unresolved, refs.DocumentBlockAddress{Document: document, Block: block, Pin: asked.Ref.Pin})
 			unresolvedAnswers = append(unresolvedAnswers, index)
 		}
 	}
@@ -115,15 +179,6 @@ func (s *Server) ReferenceTargets(ctx context.Context, caller, who model.Actor, 
 		answer.Gone, answer.DeletedAt, answer.DeletedBy = false, mark.DeletedAt, mark.DeletedBy
 		answer.Pin = nil
 	}
-	if err := s.BlockTrees(ctx, who, standingBlocks(answers, named), trees); err != nil {
-		return nil, err
-	}
-	for index, document := range documents {
-		if behind[document] {
-			answers[index].Gone, answers[index].IndexOwed = false, true
-		}
-	}
-	referenceTargetNameTrees(answers, pieces, trees != nil)
 	return answers, nil
 }
 
@@ -219,27 +274,16 @@ func (s *Server) wholeReferences(ctx context.Context, who model.Actor, reference
 	return ambiguous, nil
 }
 
-func standingBlocks(answers []displaymodel.ReferenceTarget, named []refs.Target) []BlockTree {
-	var blocks []BlockTree
-	for index, target := range named {
-		if answer := &answers[index]; answer.Kind == "block" && !answer.Gone && answer.DeletedAt == nil {
-			blocks = append(blocks, BlockTree{Target: target, Tree: &answer.TextTree})
-		}
-	}
-	return blocks
-}
-
-// BlockTree is the place for the tree of a block's whole text.
-type BlockTree struct {
+// BlockText is the place for the whole text of a block, where Text is set, and for the tree of it.
+type BlockText struct {
 	Target refs.Target
+	Text   *string
 	Tree   *displaymodel.DisplayTree
 }
 
-// BlockTrees reads the text of each of fields into trees, which puts its tree in its place.
-func (s *Server) BlockTrees(ctx context.Context, who model.Actor, fields []BlockTree, trees *texttrees.Reader) error {
-	if trees == nil {
-		return nil
-	}
+// ReadBlockTexts reads the text of each of fields into its place, and into trees, which puts its tree
+// there.
+func (s *Server) ReadBlockTexts(ctx context.Context, who model.Actor, fields []BlockText, trees *texttrees.Reader) error {
 	var blocks []refs.Target
 	seen := map[refs.Target]struct{}{}
 	for _, field := range fields {
@@ -254,6 +298,14 @@ func (s *Server) BlockTrees(ctx context.Context, who model.Actor, fields []Block
 	texts, documents, err := refs.BlockTexts(ctx, s.Deps.Store.Pool, who, blocks)
 	if err != nil {
 		return err
+	}
+	for _, field := range fields {
+		if field.Text != nil {
+			*field.Text = texts[field.Target]
+		}
+	}
+	if trees == nil {
+		return nil
 	}
 	var placing []refs.DocumentBlock
 	var targets []refs.Target

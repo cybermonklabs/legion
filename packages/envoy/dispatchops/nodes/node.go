@@ -37,8 +37,8 @@ type Node struct {
 	DeletedAt  *time.Time               `json:"deleted_at,omitempty"`
 	DeletedBy  *model.Actor             `json:"deleted_by,omitempty"`
 
-	Ref       string   `json:"ref,omitempty" doc:"With ids alone: the address as the request sent it."`
-	Ambiguous bool     `json:"ambiguous,omitempty" doc:"With ids alone: two nodes carry the short id that the address names."`
+	Ref       string   `json:"ref,omitempty" doc:"With ref alone: the address as the request sent it."`
+	Ambiguous bool     `json:"ambiguous,omitempty" doc:"With ref alone: two nodes carry the short id that the address names."`
 	Relations []string `json:"relations,omitempty" enum:"authored_by,delivered_to" doc:"With person alone: how the person is tied to the node."`
 
 	Constraint *Constraint `json:"constraint,omitempty"`
@@ -204,11 +204,14 @@ type Issue struct {
 	Status string `json:"status" closedset:"issue_status"`
 }
 
-// Block is what a block adds to its node. Pin is its text at the version that the address names.
+// Block is what a block adds to its node, and so does a part of an ask. Pin is its text at the version
+// that the address names.
 type Block struct {
-	TextTree  displaymodel.DisplayTree         `json:"text_tree,omitempty"`
-	IndexOwed bool                             `json:"index_owed,omitempty" doc:"The block index does not hold the newest version of the block's document yet, so the title can be of an earlier text."`
-	Pin       *displaymodel.ReferenceTargetPin `json:"pin,omitempty"`
+	Text           string                           `json:"text" doc:"The whole text, empty where the block is gone."`
+	TextTree       displaymodel.DisplayTree         `json:"text_tree,omitempty"`
+	ChangedVersion int                              `json:"changed_version,omitempty" doc:"The last version of the document, or of the comment, that changed the text."`
+	IndexOwed      bool                             `json:"index_owed,omitempty" doc:"The block index does not hold the newest version of the block's document yet, so the title can be of an earlier text."`
+	Pin            *displaymodel.ReferenceTargetPin `json:"pin,omitempty"`
 }
 
 // Ask is what an address that names a part of an ask adds to its node.

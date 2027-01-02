@@ -6,9 +6,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
-// The query keys that each name a way to ask for nodes.
 const (
-	byAddress = "ids"
+	byAddress = "ref"
 	ofIssue   = "issue"
 	onNode    = "on"
 	ofPerson  = "person"
@@ -27,10 +26,10 @@ func selectedWay(sent url.Values) (string, error) {
 	}
 	switch len(ways) {
 	case 0:
-		return "", refused(byAddress, "name one of ids, issue, on and person: the request names none of them")
+		return "", refused(byAddress, "name one of ref, issue, on and person: the request names none of them")
 	case 1:
 	default:
-		return "", refused(ways[1], "name one of ids, issue, on and person: the request names %s and %s", ways[0], ways[1])
+		return "", refused(ways[1], "name one of ref, issue, on and person: the request names %s and %s", ways[0], ways[1])
 	}
 	way := ways[0]
 	for _, beside := range besideWay {

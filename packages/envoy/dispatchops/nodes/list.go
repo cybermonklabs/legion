@@ -7,7 +7,7 @@ import (
 )
 
 // Paging is the order of the list: the newest node first, and behind all others an address that names
-// nothing. The last column is a node's place among the addresses of ids, since two of them can name one
+// nothing. The last column is a node's place among the addresses of ref, since two of them can name one
 // node. It is 0 in every other form of the list.
 var Paging = resource.PagedBy(keyset.Order{
 	Name:  "created",
@@ -20,12 +20,12 @@ var Paging = resource.PagedBy(keyset.Order{
 	},
 })
 
-// ListInput asks for nodes in one of four ways: by ids, by issue, by on or by person. The handler refuses
+// ListInput asks for nodes in one of four ways: by ref, by issue, by on or by person. The handler refuses
 // a request that names none of them or more than one.
 type ListInput struct {
 	routing.Chain
 	resource.TokenPage
-	IDs     []string `query:"ids,explode" doc:"The dispatch:// address of each node to read, at most 256. An address that names nothing is listed with the state gone. A decision comes with its name and its state alone."`
+	Ref     []string `query:"ref,explode" doc:"The dispatch:// address of each node to read, at most 200. An address that names nothing is listed with the state gone. A decision comes with its name and its state alone."`
 	Issue   string   `query:"issue" doc:"The key of an issue: lists its nodes of the one kind, or the one state, that the request names beside it."`
 	Kind    string   `query:"kind" enum:"constraint,decision,risk,finding,lens" doc:"With issue alone."`
 	State   string   `query:"state" enum:"proposed" doc:"With issue alone: its nodes of every kind that wait to be settled."`
