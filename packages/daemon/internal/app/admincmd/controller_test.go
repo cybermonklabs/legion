@@ -1954,7 +1954,7 @@ func TestControllerStartNeedsDispatchBeforeItReplacesTheRunningController(t *tes
 		t.Run(tc.name, func(t *testing.T) {
 			c := newControllerStart(t, legiontest.NewControllerDaemon(t), controllerOptions{})
 			plugins := filepath.Join(c.home, ".omp", "plugins", "node_modules", "@sjawhar")
-			if err := os.Remove(filepath.Join(plugins, "pi-envoy", "dist", "dispatch.js")); err != nil {
+			if err := os.WriteFile(filepath.Join(plugins, "pi-envoy", "bin", "dispatch"), []byte("#!/bin/sh\nexec \"${0%/pi-envoy/bin/dispatch}/pi-dispatch/bin/dispatch\" \"$@\"\n"), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			if tc.install {
@@ -1967,7 +1967,7 @@ func TestControllerStartNeedsDispatchBeforeItReplacesTheRunningController(t *tes
 				if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"@sjawhar/pi-dispatch"}`), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(dir, "bin", "dispatch"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+				if err := os.WriteFile(filepath.Join(dir, "bin", "dispatch"), []byte("#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = --help ] && [ -f \"${0%/bin/dispatch}/dist/dispatch.js\" ]\n"), 0o700); err != nil {
 					t.Fatal(err)
 				}
 				if tc.bundle {

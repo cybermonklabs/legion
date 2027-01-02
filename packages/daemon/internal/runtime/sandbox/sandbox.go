@@ -33,7 +33,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
-	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -59,9 +58,8 @@ const recheckInterval = 500 * time.Millisecond
 type Runtime struct {
 	launcherconn.Agents
 
-	imageDispatchPlugin, blockWorkDispatchPlugin atomic.Bool
-	namespace, project, image, storageClass      string
-	dispatchProject                              string
+	namespace, project, image, storageClass string
+	dispatchProject                         string
 
 	retireProjectRulesConfigMap string
 	retireProjectRulesApply     bool
@@ -1596,13 +1594,4 @@ func (r *Runtime) deleteFencedOrRefuse(ctx context.Context, s *sandbox, msg stri
 		return fmt.Errorf("delete sandbox %s: %w", name, err)
 	}
 	return nil
-}
-
-// InstallProbeReport records the extensions for fresh probes and cached verdicts.
-func (r *Runtime) InstallProbeReport(report bootprobe.ImageReport) {
-	if vm := r.sandboxConfig.MicroVM; vm == nil || vm.BlockWork == nil {
-		report.BlockWorkDispatchPlugin = report.DispatchPlugin
-	}
-	r.imageDispatchPlugin.Store(report.DispatchPlugin)
-	r.blockWorkDispatchPlugin.Store(report.BlockWorkDispatchPlugin)
 }

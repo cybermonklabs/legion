@@ -139,14 +139,10 @@ func (r *Runtime) ProbeImage(ctx context.Context, p ImageProbe) (bootprobe.Image
 		if probe.image == r.image {
 			report = got
 		}
-		if probe.blockWork {
-			report.BlockWorkDispatchPlugin = got.DispatchPlugin
-		}
 		waits += got.CapacityWaits
 		reason = cmp.Or(got.CapacityReason, reason)
 	}
 	report.CapacityWaits, report.CapacityReason = waits, reason
-	r.InstallProbeReport(report)
 	return report, nil
 }
 
@@ -1021,11 +1017,11 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, transcript probeTr
 	if p.RequireResumeInCWD && resumeInCWD != bootprobe.OmpFlagTaken {
 		return imageRefusal(digest, "%s — log tail: %s", resumeInCWDRefusal(name, version, resumeInCWD), logTail)
 	}
-	report := bootprobe.ImageReport{ModelFallback: result.ModelFallback, DispatchPlugin: bootprobe.DispatchPlugin(transcript.evidence) == dispatchPlugin}
+	report := bootprobe.ImageReport{ModelFallback: result.ModelFallback}
 	r.log.Info("sandbox runtime: the worker image passed its probe", "image", p.image, "sandbox", name,
 		"daemon-api-version", result.Contract, "session-storage", result.SessionStorage, "extensions-discovered", result.ExtensionsDiscovered,
 		"agent-models", result.AgentModels, "capabilities", result.Capabilities, "vwsd-runnable", result.VwsdRunnable, "model-fallback", report.ModelFallback,
-		"omp-version", version, "omp-session-id", sessionID, "omp-resume-in-cwd", resumeInCWD, "log", logTail, "pi-dispatch", report.DispatchPlugin)
+		"omp-version", version, "omp-session-id", sessionID, "omp-resume-in-cwd", resumeInCWD, "log", logTail)
 	return bootprobe.Outcome{Passed: true, Report: report}
 }
 

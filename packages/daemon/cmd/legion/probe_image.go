@@ -354,7 +354,7 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	}
 	if root, err := filepath.Abs(f.envoyPluginRoot); err == nil {
 		if dispatch := daemon.DispatchPluginBeside(root); dispatch != "" {
-			fmt.Fprintln(stdout, bootprobe.DispatchPluginLine(dispatch))
+			fmt.Fprintln(stdout, "probe-image: pi-dispatch-plugin="+dispatch)
 		}
 	}
 	var marks []string

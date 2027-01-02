@@ -155,7 +155,7 @@ func (g pluginGate) verify(ctx context.Context) error {
 	if err := lane.verifyLoadedFrom(from.legion, g.contract); err != nil {
 		return err
 	}
-	if err := g.checkDispatch(from.envoy); err != nil {
+	if err := g.checkDispatch(ctx, from.envoy); err != nil {
 		return err
 	}
 	g.log.Info("boot gate: pi-legion speaks this daemon's contract and loads with pi-envoy",
@@ -337,25 +337,10 @@ func DispatchPluginBeside(envoyRoot string) string {
 	return dispatch
 }
 
-func hasDispatchCommand(root string) bool {
-	if !regularFile(filepath.Join(root, "bin", "dispatch")) || !regularFile(filepath.Join(root, "dist", "dispatch.js")) {
-		return false
-	}
-	_, err := exec.LookPath(filepath.Join(root, "bin", "dispatch"))
-	return err == nil
-}
-
-func (g pluginGate) checkDispatch(location string) error {
+func (g pluginGate) checkDispatch(ctx context.Context, location string) error {
 	manifest, err := loadedManifest(location, envoyPackage)
 	if err != nil {
 		return err
-	}
-	envoy := filepath.Dir(manifest)
-	if hasDispatchCommand(envoy) {
-		return nil
-	}
-	if sibling := DispatchPluginBeside(envoy); sibling != "" && hasDispatchCommand(sibling) {
-		return nil
 	}
 	installed := g.envoyPluginRoot
 	if installed == "" {
@@ -363,18 +348,22 @@ func (g pluginGate) checkDispatch(location string) error {
 			installed = filepath.Join(filepath.Dir(filepath.Dir(legion)), "pi-envoy")
 		}
 	}
+	root := filepath.Dir(manifest)
 	if installed != "" {
-		if real, err := filepath.EvalSymlinks(filepath.Join(installed, "package.json")); err == nil && real == manifest {
-			if sibling := DispatchPluginBeside(installed); sibling != "" && hasDispatchCommand(sibling) {
-				return nil
+		if abs, err := filepath.Abs(installed); err == nil {
+			if real, err := filepath.EvalSymlinks(filepath.Join(abs, "package.json")); err == nil && real == manifest {
+				root = abs
 			}
 		}
 	}
-	if filepath.Base(envoy) == "pi-envoy" && filepath.Base(filepath.Dir(envoy)) == "packages" &&
-		hasDispatchCommand(filepath.Join(envoy, "..", "..", "plugins", "pi-dispatch")) {
-		return nil
+	result, err := g.run(ctx, `exec "$1" --help`, filepath.Join(root, "bin", "dispatch"))
+	if err != nil {
+		return fmt.Errorf("%s: check dispatch --help: %w", g.label(), err)
 	}
-	return fmt.Errorf("%s: install %s beside %s with an executable bin/dispatch and a dist/dispatch.js bundle", g.label(), dispatchPackage, envoyPackage)
+	if result.timedOut || result.exit != 0 {
+		return fmt.Errorf("%s: dispatch --help failed. To use the split plugins, install %s beside %s and check dispatch --help in the pane environment", g.label(), dispatchPackage, envoyPackage)
+	}
+	return nil
 }
 
 func regularFile(name string) bool {
@@ -933,5 +922,5 @@ func ProbeController(ctx context.Context, p ControllerProbe) error {
 	if _, err = readPluginManifest(manifest, "the Oh My Pi installation it loaded from", p.Contract); err != nil {
 		return err
 	}
-	return g.checkDispatch(from.envoy)
+	return g.checkDispatch(ctx, from.envoy)
 }

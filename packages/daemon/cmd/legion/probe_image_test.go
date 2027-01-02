@@ -136,7 +136,7 @@ func writeTestDispatchCommand(t *testing.T, root string) {
 			t.Fatal(err)
 		}
 	}
-	if err := execfile.Write(filepath.Join(root, "bin", "dispatch"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+	if err := execfile.Write(filepath.Join(root, "bin", "dispatch"), []byte("#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = --help ] && [ -f \"${0%/bin/dispatch}/dist/dispatch.js\" ]\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "dist", "dispatch.js"), []byte("process.exit(1)\n"), 0o644); err != nil {

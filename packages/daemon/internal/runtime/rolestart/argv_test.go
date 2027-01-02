@@ -763,8 +763,7 @@ func TestAnInstallRunsBeforeTheSetupCommandAndLeavesTheStartDirectory(t *testing
 func TestAFailingInstallNeverRunsTheSetupCommandOrTheAgent(t *testing.T) {
 	t.Parallel()
 	plugins := testPlugins()
-	failMsg := fmt.Sprintf("legion plugins: installing %s and %s failed",
-		bunSpec("@sjawhar/pi-legion", plugins.PiLegion), bunSpec("@sjawhar/pi-envoy", plugins.PiEnvoy))
+	const failMsg = "legion plugins: installing @sjawhar/pi-legion and @sjawhar/pi-envoy failed"
 	for name, tc := range map[string]struct {
 		bun  string
 		exit int
@@ -1156,5 +1155,29 @@ func TestAnUnconfiguredInstallRequiresAnExecutableDispatch(t *testing.T) {
 				t.Fatalf("unusable Dispatch installation: exit %d, agent log error %v, want exit 78 before launch", got.exit, err)
 			}
 		})
+	}
+}
+
+func TestAFailedPluginInstallOmitsSourceAddresses(t *testing.T) {
+	t.Parallel()
+	for _, split := range []bool{false, true} {
+		dir := t.TempDir()
+		plugins := testPlugins()
+		if split {
+			plugins.PiDispatch = "https://packages.example.test/private-source/pi-dispatch.tgz"
+		} else {
+			plugins.PiEnvoy = "https://packages.example.test/private-source/pi-envoy.tgz"
+		}
+		bun := filepath.Join(dir, "bun")
+		if err := execfile.Write(bun, []byte("#!/bin/sh\necho \"$@\" >&2\nexit 1\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		got := runStart(t, dir, dir, bun, "", plugins, nil, []string{"true"})
+		if got.exit != 1 || !strings.Contains(got.stderr, "@sjawhar/pi-envoy") || strings.Contains(got.stderr, "@sjawhar/pi-dispatch") != split {
+			t.Errorf("failed installation did not name the packages (split %t)", split)
+		}
+		if strings.Contains(got.stderr+got.stdout, "private-source") {
+			t.Errorf("a failed installation printed a package source (split %t)", split)
+		}
 	}
 }

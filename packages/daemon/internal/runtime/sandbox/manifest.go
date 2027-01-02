@@ -217,6 +217,7 @@ type launch struct {
 	omp              ompInputs
 	ompRules         bool
 	envoyProgram     bool
+	piDispatch       bool
 	kept             *keptPod
 	gatewayMark      gatewayMark
 	pool             bool
@@ -270,7 +271,6 @@ type keptPod struct {
 	checker        string
 	recorded       bool
 	virtual        bool
-	blockWorkImage bool
 }
 
 const leakCheckerAnnotation = "legion.dev/leak-checker-manifest-sha256"
@@ -611,26 +611,6 @@ func SessionFromVolume(file, root string) (string, error) {
 	return filepath.Join(ompSessionsDir, relative), nil
 }
 
-func (l launch) ompPluginRoots() (envoy, legion string) {
-	if l.spec.Plugins != nil {
-		return pluginRoots(rolestart.PluginGenDir(launcher.RoleStateHome(string(l.slot())), l.spec.Generation))
-	}
-	return envoyPlugin, legionPlugin
-}
-
-func (l launch) dispatchExtension(imageCarriesDispatch bool) string {
-	switch {
-	case !l.runsOMP():
-		return ""
-	case l.spec.Plugins != nil && l.spec.Plugins.PiDispatch != "":
-		envoy, _ := l.ompPluginRoots()
-		return dispatchBeside(envoy)
-	case l.spec.Plugins == nil && imageCarriesDispatch:
-		return dispatchPlugin
-	}
-	return ""
-}
-
 func (l launch) agentArgv(agent []string) []string {
 	if l.runsClaude() {
 		return l.claudeArgv()
@@ -647,6 +627,7 @@ func (l launch) agentArgv(agent []string) []string {
 	if l.ompRules {
 		extensions = append(extensions, "--extension", generationDir(l.spec.Generation)+"/"+omprules.Dir)
 	}
+	extensions = rolestart.WithDispatch(extensions, envoy, l.spec.Plugins, l.piDispatch)
 	if !l.runsOMPBridge() {
 		return slices.Concat(agent, []string{"acp"}, extensions)
 	}

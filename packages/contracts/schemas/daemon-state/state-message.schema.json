@@ -404,6 +404,9 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "pi_dispatch": {
+          "type": "string"
+        },
         "pi_envoy": {
           "type": "string"
         },

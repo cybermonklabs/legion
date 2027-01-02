@@ -25,13 +25,6 @@ The worker image carries it at `/opt/legion/pi-dispatch`, and a pod loads it the
 `release.yaml` publishes it from a push to `main` that changes it, and gives each version a `pi-dispatch-v<version>` tag and GitHub release.
 The workflow publishes through npm's trusted publisher (`.github/scripts/release-npm-package-exists.sh`).
 
-The release build (`.github/scripts/release-build-legion.sh build`) reads `$VERSION`, `$PI_LEGION_VERSION`, `$PI_ENVOY_VERSION`, `$LEGION_CONTRACT_ORDER`, `$GITHUB_SHA` and `$GITHUB_WORKSPACE` from the step's environment, and `$PI_DISPATCH_VERSION` when the plan names a pi-dispatch to link beside the pair.
-It writes `out/` and `assets/` of the checkout.
-`$LEGION_CONTRACT_ORDER` is the stamp that `scripts/daemon-contract-order.sh --stamp` produces for this commit's contract entries in main's merge order. The build links it into the binary as `api.contractOrder`, from which the daemon numbers each entry by its rank, so a released daemon gives each entry the number every older build of main gave it. The build refuses to start without a stamp. An unstamped binary numbers its entries by id instead, and the stamp of a commit of no entry is `v1:`, never an empty value.
-
-The smoke test (`.github/scripts/release-smoke-legion.sh`) reads `$VERSION`, `$PI_LEGION_VERSION`, `$PI_ENVOY_VERSION`, `$LEGION_CONTRACT_ORDER` and `$GITHUB_SHA`, and `$PI_DISPATCH_VERSION` when the binary links a pi-dispatch beside the pair.
-It runs `out/legion-linux-amd64/legion` and `out/legion-linux-amd64/legiond`, which the build wrote.
-
 Install Pi Dispatch before upgrading Pi Envoy so the command remains available. Choose the Pi Envoy release from the same commit or a version that ships no Dispatch skills.
 
 ```sh

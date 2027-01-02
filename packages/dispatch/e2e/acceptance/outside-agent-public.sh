@@ -164,6 +164,7 @@ sub_refused() {
 }
 
 plugin_dir="$home/.omp/plugins/node_modules/@sjawhar/pi-envoy"
+dispatch_dir=$plugin_dir
 target=${OUTSIDE_PI_ENVOY_PACKAGE:-}
 version=${OUTSIDE_PI_ENVOY_VERSION:-}
 want1="@sjawhar/pi-envoy ${version:-<OUTSIDE_PI_ENVOY_VERSION>} installed by omp, under section (c)'s settings alone"
@@ -177,7 +178,7 @@ elif [ -n "$tools_problem" ]; then
   row P1 "$want1" "$tools_problem" UNKNOWN
 else
   [ -n "$target" ] || target="@sjawhar/pi-envoy@$version"
-  say "P1: omp plugin install $target"
+  say "P1: installing Pi Envoy"
   env -i "${session_env[@]}" omp plugin install "$target" >"$work/p1.log" 2>&1 </dev/null
   installed=$?
   got=''
@@ -185,11 +186,31 @@ else
     got=$(json_field version "$(tr -d ' \n' <"$plugin_dir/package.json")")
   fi
   if [ "$installed" -ne 0 ] || [ -z "$got" ]; then
-    row P1 "$want1" "omp plugin install $target exited $installed, and no package.json was read" UNKNOWN
+    row P1 "$want1" "Pi Envoy installation exited $installed or its version is missing" UNKNOWN
   elif [ -n "$version" ] && [ "$got" != "$version" ]; then
     row P1 "$want1" "installed $got" FAIL
   else
-    row P1 "$want1" "installed $got from $target" PASS
+    dispatch_version=${OUTSIDE_PI_DISPATCH_VERSION:-}
+    got_dispatch=''
+    if [ ! -f "$plugin_dir/dist/dispatch.js" ]; then
+      dispatch_dir="${plugin_dir%/*}/pi-dispatch"
+      dispatch_target=${OUTSIDE_PI_DISPATCH_PACKAGE:-@sjawhar/pi-dispatch${dispatch_version:+@$dispatch_version}}
+      want1="$want1 with @sjawhar/pi-dispatch"
+      env -i "${session_env[@]}" omp plugin install "$dispatch_target" >>"$work/p1.log" 2>&1 </dev/null
+      installed=$?
+      if [ -r "$dispatch_dir/package.json" ]; then
+        got_dispatch=$(json_field version "$(tr -d ' \n' <"$dispatch_dir/package.json")")
+      fi
+    fi
+    if [ "$dispatch_dir" != "$plugin_dir" ] && { [ "$installed" -ne 0 ] || [ -z "$got_dispatch" ]; }; then
+      row P1 "$want1" "Pi Dispatch installation exited $installed or its version is missing" UNKNOWN
+    elif [ -n "$got_dispatch" ] && [ -n "$dispatch_version" ] && [ "$got_dispatch" != "$dispatch_version" ]; then
+      row P1 "$want1" "installed Pi Dispatch $got_dispatch, expected $dispatch_version" FAIL
+    elif ! env -i "${session_env[@]}" "$dispatch_dir/bin/dispatch" --help >>"$work/p1.log" 2>&1 </dev/null; then
+      row P1 "$want1" "the installed Dispatch command is unavailable" UNKNOWN
+    else
+      row P1 "$want1" "installed Pi Envoy $got${got_dispatch:+ and Pi Dispatch $got_dispatch} and verified dispatch --help" PASS
+    fi
   fi
 fi
 
@@ -203,7 +224,7 @@ elif ! passed P1; then
 else
   say "P2: dispatch login --device --person $person"
   : >"$work/p2.log"
-  env -i "${session_env[@]}" "$plugin_dir/bin/dispatch" login --device --person "$person" \
+  env -i "${session_env[@]}" "$dispatch_dir/bin/dispatch" login --device --person "$person" \
     >"$work/p2.log" 2>&1 </dev/null &
   p2_pid=$!
   background="$background $p2_pid"

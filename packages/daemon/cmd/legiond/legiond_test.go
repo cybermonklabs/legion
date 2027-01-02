@@ -127,13 +127,20 @@ func daemonLifecycle(t *testing.T, checkSecond bool) {
 			t.Fatal(err)
 		}
 	}
+	envoyBin := filepath.Join(plugins, "pi-envoy", "bin")
+	if err := os.MkdirAll(envoyBin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := execfile.Write(filepath.Join(envoyBin, "dispatch"), []byte("#!/bin/sh\nexec \"${0%/pi-envoy/bin/dispatch}/pi-dispatch/bin/dispatch\" \"$@\"\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	dispatch := filepath.Join(plugins, "pi-dispatch")
 	for _, subdir := range []string{"bin", "dist"} {
 		if err := os.MkdirAll(filepath.Join(dispatch, subdir), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := execfile.Write(filepath.Join(dispatch, "bin", "dispatch"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+	if err := execfile.Write(filepath.Join(dispatch, "bin", "dispatch"), []byte("#!/bin/sh\n[ \"$#\" = 1 ] && [ \"$1\" = --help ] && [ -f \"${0%/bin/dispatch}/dist/dispatch.js\" ]\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dispatch, "dist", "dispatch.js"), []byte(`throw new Error("the boot fixture runs no Dispatch command")`), 0600); err != nil {

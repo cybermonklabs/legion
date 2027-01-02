@@ -194,7 +194,7 @@ func prepareSandbox(cfg config.Config, o overrides, reads sandboxReads, p *plan)
 			reads.opts.Log.Warn("daemon: running the worker image probe; could not fingerprint the rendered probe", "error", err)
 			return live()
 		}
-		return probeOrUseVerdict(verdictFile, probeIdentity(cfg, reads, boot.probe, digest), time.Now(), reads.opts.Log, sandboxed.InstallProbeReport, live)
+		return probeOrUseVerdict(verdictFile, probeIdentity(cfg, reads, boot.probe, digest), time.Now(), reads.opts.Log, live)
 	}
 	if o.probe != nil {
 		p.probe = o.probe

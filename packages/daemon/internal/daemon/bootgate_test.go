@@ -511,6 +511,29 @@ func TestTheGateRefusesAManifestItCannotRead(t *testing.T) {
 	}
 }
 
+func TestBootGateRunsDispatchThroughTheProfileLink(t *testing.T) {
+	t.Parallel()
+	gate, _ := gateUnder(t, newFakeOmp(t, "yes"), contractCurrent)
+	profile := filepath.Join(gate.env["HOME"], ".omp", "profiles", "gate")
+	envoy := filepath.Dir(envoyManifestAt(profile))
+	command := filepath.Join(envoy, "bin", "dispatch")
+	forward := `#!/bin/sh
+[ "$#" = 1 ] && [ "$1" = --help ] || exit 3
+exec "${0%/pi-envoy/bin/dispatch}/pi-dispatch/bin/dispatch" "$@"
+`
+	if err := os.WriteFile(command, []byte(forward), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := gate.verify(context.Background()); err == nil || !strings.Contains(err.Error(), "pi-dispatch") {
+		t.Fatalf("an obsolete Envoy bundle masked an unusable command: %v", err)
+	}
+	dispatch := filepath.Join(filepath.Dir(envoy), "pi-dispatch")
+	writeBundledCommand(t, dispatch)
+	if err := gate.verify(context.Background()); err != nil {
+		t.Fatalf("the command beside the profile link works: %v", err)
+	}
+}
+
 func TestTheLoadProbeRunsWhatAPaneRunsAndPassesOnTheLoadedMarker(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process.
 	f := newFakeOmp(t, "yes")

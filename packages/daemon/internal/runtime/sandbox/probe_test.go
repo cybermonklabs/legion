@@ -2417,15 +2417,15 @@ func TestRegistryHasNoImage(t *testing.T) {
 	}
 }
 
-func TestProbeImageCarriesDispatchFromTheLogIntoTheRole(t *testing.T) {
+func TestTheLauncherChoosesDispatchEvenWhenTheProbeSawADifferentImage(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, evidence string
 		want           bool
 	}{
-		{"older image", "", false},
-		{"split image", "probe-image: pi-dispatch-plugin=/opt/legion/pi-dispatch\n", true},
-		{"before the diagnostic tail", "probe-image: pi-dispatch-plugin=/opt/legion/pi-dispatch\n" + strings.Repeat("progress\n", 9000), true},
+		{"older probe and split launcher", "", true},
+		{"split probe and older launcher", "probe-image: pi-dispatch-plugin=/opt/legion/pi-dispatch\n", false},
+		{"before the diagnostic tail", "probe-image: pi-dispatch-plugin=/opt/legion/pi-dispatch\n" + strings.Repeat("progress\n", 9000), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2435,11 +2435,10 @@ func TestProbeImageCarriesDispatchFromTheLogIntoTheRole(t *testing.T) {
 			if _, err := g.r.ProbeImage(g.ctx, p); err != nil {
 				t.Fatal(err)
 			}
-			l, err := g.r.prepare(workerSpec(t))
-			if err != nil {
-				t.Fatal(err)
-			}
-			args := launcherCommand(l, g.r).Argv
+			g.piDispatch = tc.want
+			g.autoStart.Store(true)
+			g.spawn(workerSpec(t))
+			args := startSent(t, g.rig, 1).Argv
 			if got := strings.Contains(strings.Join(args, "\x00")+"\x00", "--extension\x00/opt/legion/pi-dispatch\x00"); got != tc.want {
 				t.Fatalf("Dispatch extension after image probe = %v, want %v", got, tc.want)
 			}

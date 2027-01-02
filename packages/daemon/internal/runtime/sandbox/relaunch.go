@@ -417,7 +417,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				took = "the pod's stored template cannot be read, so the launch cannot tell what the pod carries"
 			}
 		} else {
-			kept.blockWorkImage = hasIssueBlockWork(&pod.Spec)
 			l.kept = &kept
 			physicalRepo := l.spec.Repository
 			from, named, err := r.checkoutRepository(bounded, s, pod)
@@ -734,7 +733,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("compose its prompt for the pod's GitHub credentials", err)
 		}
 	}
-	l.ompRules, l.envoyProgram = session.NestedFiles, session.EnvoyProgram
+	l.ompRules, l.envoyProgram, l.piDispatch = session.NestedFiles, session.EnvoyProgram, session.PiDispatch
 	command := launcherCommand(l, r)
 	if task := spec.TaskWorktree; task != nil && command.Agent != nil {
 		dir, err := workspace.TaskDir(l.workspace, task.Name)

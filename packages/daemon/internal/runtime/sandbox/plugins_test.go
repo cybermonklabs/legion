@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"regexp"
@@ -9,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -231,8 +229,9 @@ func TestOhMyPiOverACPStartsWithTheDispatchPluginFromTheImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.InstallProbeReport(bootprobe.ImageReport{DispatchPlugin: true})
-	start := launcherCommand(launchOf(t, r, ohMyPiAgentSpec(t)), r)
+	l := launchOf(t, r, ohMyPiAgentSpec(t))
+	l.piDispatch = true
+	start := launcherCommand(l, r)
 	if err := start.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -253,8 +252,8 @@ func TestAPodLoadsPiDispatchOnlyWhereItsLaunchCarriesOne(t *testing.T) {
 		imageCarries bool
 		installed    bool
 	}{
-		{name: "an image whose probe found no pi-dispatch"},
-		{name: "an image whose probe found pi-dispatch", imageCarries: true},
+		{name: "a launcher that reports no pi-dispatch"},
+		{name: "a launcher that reports pi-dispatch", imageCarries: true},
 		{name: "an installed pair that names no pi-dispatch", plugins: testPlugins(), imageCarries: true},
 		{name: "an install that names pi-dispatch", plugins: withDispatch, installed: true},
 	} {
@@ -264,13 +263,13 @@ func TestAPodLoadsPiDispatchOnlyWhereItsLaunchCarriesOne(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			r.InstallProbeReport(bootprobe.ImageReport{DispatchPlugin: tc.imageCarries})
 			spec := workerSpec(t)
 			spec.Plugins = tc.plugins
 			l, err := r.prepare(spec)
 			if err != nil {
 				t.Fatal(err)
 			}
+			l.piDispatch = tc.imageCarries
 			argv := launcherCommand(l, r).Argv
 			var extensions, dispatch []string
 			for i := 0; i+1 < len(argv); i++ {
@@ -302,174 +301,23 @@ func TestAPodLoadsPiDispatchOnlyWhereItsLaunchCarriesOne(t *testing.T) {
 	}
 }
 
-func TestABlockWorkLaunchUsesItsOwnImageDispatchResult(t *testing.T) {
+func TestARetainedPodUsesTheDispatchPluginItsLauncherAdvertises(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name        string
-		workerImage string
-		report      bootprobe.ImageReport
-		want        bool
-	}{
-		{name: "omitted WorkerImage with dispatch",
-			report: bootprobe.ImageReport{DispatchPlugin: true, BlockWorkDispatchPlugin: true}, want: true},
-		{name: "omitted WorkerImage without dispatch",
-			report: bootprobe.ImageReport{}},
-		{name: "identical explicit WorkerImage with dispatch", workerImage: testImage,
-			report: bootprobe.ImageReport{DispatchPlugin: true, BlockWorkDispatchPlugin: true}, want: true},
-		{name: "distinct images default only", workerImage: testWorkDiskWorkerImage,
-			report: bootprobe.ImageReport{DispatchPlugin: true}},
-		{name: "distinct images block-work only", workerImage: testWorkDiskWorkerImage,
-			report: bootprobe.ImageReport{BlockWorkDispatchPlugin: true}, want: true},
-		{name: "distinct images both carry", workerImage: testWorkDiskWorkerImage,
-			report: bootprobe.ImageReport{DispatchPlugin: true, BlockWorkDispatchPlugin: true}, want: true},
-		{name: "distinct images neither carries", workerImage: testWorkDiskWorkerImage,
-			report: bootprobe.ImageReport{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for _, installed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("installed-%t", installed), func(t *testing.T) {
 			t.Parallel()
-			vm := testMicroVM()
-			vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: tc.workerImage}
-			opts := goldenOptions()
-			opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
-			r, err := configure(opts)
-			if err != nil {
-				t.Fatal(err)
-			}
-			r.InstallProbeReport(tc.report)
-			spec := workerSpec(t)
-			l, err := r.prepare(spec)
-			if err != nil {
-				t.Fatal(err)
-			}
-			argv := launcherCommand(l, r).Argv
-			var dispatch []string
-			for i := 0; i+1 < len(argv); i++ {
-				if argv[i] == "--extension" && strings.HasSuffix(argv[i+1], "/pi-dispatch") {
-					dispatch = append(dispatch, argv[i+1])
-				}
-			}
-			got := len(dispatch) > 0
-			if got != tc.want {
-				t.Fatalf("block-work launch loads pi-dispatch: %v, want %v (argv extensions with pi-dispatch: %q)", got, tc.want, dispatch)
-			}
-		})
-	}
-}
-
-func TestARetainedPodSelectsDispatchByItsOwnImageNotTheNewRequestWorkType(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		block  *BlockWork
-		report bootprobe.ImageReport
-	}{
-		{"block-work pod retained for a regular launch", &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage, Issues: []string{"OTHER-999"}}, bootprobe.ImageReport{BlockWorkDispatchPlugin: true}},
-		{"block work removed from configuration", nil, bootprobe.ImageReport{DispatchPlugin: true}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			vm := testMicroVM()
-			vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage}
-			g := newRig(t, nil, withOptions(func(o *Options) {
-				o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
-			}))
+			g := newRig(t, nil)
+			g.piDispatch = installed
 			loc := g.spawn(workerSpec(t))
-			if pod := g.pod(loc.Sandbox.Name); !hasIssueBlockWork(&pod.Spec) {
-				t.Fatal("the spawned pod has no block work volumes, so this case proves nothing")
-			}
-			deselected := *vm
-			deselected.BlockWork = tc.block
-			r2 := restartedOver(t, g, loc, func(o *Options) {
-				o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: &deselected}
-			})
-			r2.InstallProbeReport(tc.report)
-			kept := resumeTester(t, g, r2, loc)
+			r := restartedOver(t, g, loc, func(*Options) {})
+			kept := resumeTester(t, g, r, loc)
 			if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
-				t.Fatalf("Resume replaced the pod; this test is about the pod a launch keeps")
+				t.Fatal("the restart replaced the original pod")
 			}
-			start := lastStart(t, g, workerToken)
-			hasDispatch := slices.ContainsFunc(start.Argv, func(arg string) bool {
-				return strings.HasSuffix(arg, "/pi-dispatch")
-			})
-			if !hasDispatch {
-				t.Fatal("the kept block-work pod's launch omits pi-dispatch, want it present: the pod's image carries dispatch even though the new request is not block work")
+			start := startSent(t, g, 2)
+			if got := slices.Contains(start.Argv, "/opt/legion/pi-dispatch"); got != installed {
+				t.Fatalf("the retained pod's second start included Dispatch = %t, want %t", got, installed)
 			}
 		})
-	}
-	t.Run("regular pod retained for a block-work launch", func(t *testing.T) {
-		t.Parallel()
-		vm := testMicroVM()
-		vm.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage, Issues: []string{"OTHER-999"}}
-		g := newRig(t, nil, withOptions(func(o *Options) {
-			o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: vm}
-		}))
-		loc := g.spawn(workerSpec(t))
-		if pod := g.pod(loc.Sandbox.Name); hasIssueBlockWork(&pod.Spec) {
-			t.Fatal("the spawned pod has block work volumes, so this case proves nothing of a regular pod")
-		}
-		allSelected := *vm
-		allSelected.BlockWork = &BlockWork{Image: testWorkDiskImage, WorkerImage: testWorkDiskWorkerImage}
-		r2 := restartedOver(t, g, loc, func(o *Options) {
-			o.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: &allSelected}
-		})
-		r2.InstallProbeReport(bootprobe.ImageReport{DispatchPlugin: true})
-		kept := resumeTester(t, g, r2, loc)
-		if kept.Sandbox.PodUID != loc.Sandbox.PodUID {
-			t.Fatalf("Resume replaced the pod; this test is about the pod a launch keeps")
-		}
-		start := lastStart(t, g, workerToken)
-		hasDispatch := slices.ContainsFunc(start.Argv, func(arg string) bool {
-			return strings.HasSuffix(arg, "/pi-dispatch")
-		})
-		if !hasDispatch {
-			t.Fatal("the kept regular pod's launch omits pi-dispatch, want it present: the pod's image carries dispatch even though the new request would use the block-work image")
-		}
-	})
-}
-
-func TestImageReportRoundTripPreservesBlockWorkDispatchPlugin(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		report bootprobe.ImageReport
-	}{
-		{name: "both present",
-			report: bootprobe.ImageReport{ModelFallback: "off", DispatchPlugin: true, BlockWorkDispatchPlugin: true}},
-		{name: "only default",
-			report: bootprobe.ImageReport{ModelFallback: "off", DispatchPlugin: true}},
-		{name: "only block-work",
-			report: bootprobe.ImageReport{ModelFallback: "off", BlockWorkDispatchPlugin: true}},
-		{name: "neither",
-			report: bootprobe.ImageReport{ModelFallback: "off"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			data, err := json.Marshal(tc.report)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var got bootprobe.ImageReport
-			if err := json.Unmarshal(data, &got); err != nil {
-				t.Fatal(err)
-			}
-			if got != tc.report {
-				t.Fatalf("round trip: got %+v, want %+v (json: %s)", got, tc.report, data)
-			}
-		})
-	}
-}
-
-func TestOldVerdictWithoutBlockWorkDispatchPluginDefaultsToFalse(t *testing.T) {
-	t.Parallel()
-	old := `{"ModelFallback":"off","CapacityWaits":0,"CapacityReason":"","DispatchPlugin":true}`
-	var got bootprobe.ImageReport
-	if err := json.Unmarshal([]byte(old), &got); err != nil {
-		t.Fatal(err)
-	}
-	if !got.DispatchPlugin {
-		t.Fatal("DispatchPlugin should be true from old verdict")
-	}
-	if got.BlockWorkDispatchPlugin {
-		t.Fatal("BlockWorkDispatchPlugin should default to false from old verdict")
 	}
 }

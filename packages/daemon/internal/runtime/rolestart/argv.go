@@ -2,6 +2,7 @@ package rolestart
 
 import (
 	"fmt"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -21,8 +22,24 @@ func PluginGenDir(stateHome string, generation uint64) string {
 	return pluginsRoot(stateHome) + "/" + shimwire.GenerationDir(generation)
 }
 
+// WithDispatch adds the extension from the same installation as Envoy. A pinned generation
+// replaces the image plugins even when that generation still bundles Dispatch in Envoy.
+func WithDispatch(argv []string, envoy string, plugins *runtime.PluginInstall, inImage bool) []string {
+	if plugins != nil {
+		inImage = plugins.PiDispatch != ""
+	}
+	if !inImage {
+		return argv
+	}
+	return append(argv, "--extension", path.Dir(envoy)+"/pi-dispatch")
+}
+
+func pluginLocation(source string) bool {
+	return strings.HasPrefix(source, "/") || hasSchemeFold(source, "http://") || hasSchemeFold(source, "https://")
+}
+
 func bunSpec(pkg, source string) string {
-	if strings.HasPrefix(source, "/") || hasSchemeFold(source, "http://") || hasSchemeFold(source, "https://") {
+	if pluginLocation(source) {
 		return source
 	}
 	return pkg + "@" + source
@@ -67,11 +84,14 @@ func installBlock(stateHome string, generation uint64, plugins *runtime.PluginIn
 	legionSpec := bunSpec(runtime.PiLegionPackage, plugins.PiLegion)
 	envoySpec := bunSpec(runtime.PiEnvoyPackage, plugins.PiEnvoy)
 	specs := shellprefix.Literal(legionSpec) + " " + shellprefix.Literal(envoySpec)
-	failMsg := fmt.Sprintf("legion plugins: installing %s and %s failed", legionSpec, envoySpec)
+	failMsg := "legion plugins: installing @sjawhar/pi-legion and @sjawhar/pi-envoy failed"
 	if plugins.PiDispatch != "" {
 		dispatchSpec := bunSpec(runtime.PiDispatchPackage, plugins.PiDispatch)
 		specs += " " + shellprefix.Literal(dispatchSpec)
-		failMsg = fmt.Sprintf("legion plugins: installing %s, %s and %s failed", legionSpec, envoySpec, dispatchSpec)
+		failMsg = "legion plugins: installing @sjawhar/pi-legion, @sjawhar/pi-envoy and @sjawhar/pi-dispatch failed"
+	}
+	if pluginLocation(plugins.PiLegion) || pluginLocation(plugins.PiEnvoy) || pluginLocation(plugins.PiDispatch) {
+		specs += " >/dev/null 2>&1"
 	}
 	guard := installGuardUnconfigured()
 	if plugins.PiDispatch != "" {

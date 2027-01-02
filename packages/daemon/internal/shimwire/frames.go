@@ -153,6 +153,7 @@ type LauncherHello struct {
 	NestedFiles        bool     `json:"nestedFiles,omitempty"`
 	Actor              bool     `json:"actor,omitempty"`
 	AgentPrograms      []string `json:"agentPrograms,omitempty"`
+	PiDispatch         bool     `json:"piDispatch,omitempty"`
 	// Orders names the orders of the controller that this launcher takes, such as
 	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
 	Orders []string `json:"orders,omitempty"`

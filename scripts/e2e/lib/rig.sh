@@ -27,11 +27,12 @@ legion_path() {
 }
 
 stub_dispatch_plugin() {
-  local dir=$1/pi-dispatch
-  mkdir -p "$dir/bin" "$dir/dist" || return 1
+  local dir=$1/pi-dispatch envoy=$1/pi-envoy
+  mkdir -p "$dir/bin" "$dir/dist" "$envoy/bin" || return 1
   printf '%s\n' '{"name":"@sjawhar/pi-dispatch","version":"1.0.0"}' >"$dir/package.json" || return 1
-  printf '%s\n' '#!/bin/sh' 'exit 1' >"$dir/bin/dispatch" || return 1
-  chmod 0755 "$dir/bin/dispatch" || return 1
+  printf '%s\n' '#!/bin/sh' 'exec "${0%/pi-envoy/bin/dispatch}/pi-dispatch/bin/dispatch" "$@"' >"$envoy/bin/dispatch" || return 1
+  printf '%s\n' '#!/bin/sh' '[ "$#" = 1 ] && [ "$1" = --help ]' >"$dir/bin/dispatch" || return 1
+  chmod 0755 "$envoy/bin/dispatch" "$dir/bin/dispatch" || return 1
   printf '%s\n' 'throw new Error("the daemon boot fixture runs no Dispatch command")' >"$dir/dist/dispatch.js"
 }
 

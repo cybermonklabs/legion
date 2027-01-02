@@ -80,8 +80,9 @@ jobs:
               (if .state == "superseded" then .resolved_version == ""
                else (.resolved_version | semver) end)) and
             ($plan.legion_embed_ready ==
-              ([$plan.pi_envoy, $plan.pi_legion, $plan.pi_dispatch, $plan.claude_envoy] |
-                all((.state == "reserved" or .state == "skipped") and (.resolved_version | semver)))) and
+              ($plan.pi_dispatch.resolved_version != "0.0.0" and
+               ([$plan.pi_envoy, $plan.pi_legion, $plan.pi_dispatch, $plan.claude_envoy] |
+                 all((.state == "reserved" or .state == "skipped") and (.resolved_version | semver))))) and
             all(["plan_and_reserve", "legion_build", "pi_envoy_build", "pi_legion_build",
                  "pi_dispatch_build", "claude_envoy_build", "codex_envoy_build",
                  "pi_cipher_build", "claude_code_cipher_build", "codex_cipher_build",

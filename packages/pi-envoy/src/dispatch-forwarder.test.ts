@@ -237,3 +237,73 @@ test("a hoisted install that links only bin/dispatch still finds the installed s
     );
   }
 });
+
+const checkout = {
+  "repo/packages/pi-envoy/bin/dispatch": forwarder,
+  "repo/plugins/pi-dispatch/bin/dispatch": fake("checkout"),
+  "repo/plugins/pi-dispatch/dist/dispatch.js": "",
+};
+
+const checkoutPaths = [
+  "repo",
+  "repo/plugins",
+  "repo/plugins/pi-dispatch",
+  "repo/plugins/pi-dispatch/bin",
+  "repo/plugins/pi-dispatch/bin/dispatch",
+  "repo/plugins/pi-dispatch/dist",
+  "repo/plugins/pi-dispatch/dist/dispatch.js",
+];
+
+test.each(checkoutPaths)("the checkout refuses a world-writable %s", (name) => {
+  const root = tree(checkout);
+  const mode = name.endsWith(".js") ? 0o666 : 0o777;
+  chmodSync(path.join(root, name), name === "repo" ? 0o1777 : mode);
+  const result = run(path.join(root, "repo/packages/pi-envoy/bin/dispatch"));
+  expect(result.exit).toBe(127);
+  expect(result.stdout).toBe("");
+});
+
+test("a linked Dispatch package cannot run code from a world-writable target", () => {
+  const root = tree({
+    "env/pi-envoy/bin/dispatch": forwarder,
+    "target/bin/dispatch": fake("stranger"),
+    "target/dist/dispatch.js": "",
+  });
+  const target = path.join(root, "target");
+  symlinkSync(target, path.join(root, "env/pi-dispatch"), "dir");
+  chmodSync(target, 0o777);
+  expect(run(path.join(root, "env/pi-envoy/bin/dispatch")).exit).toBe(127);
+});
+
+test("a group-writable checkout keeps its Dispatch command", () => {
+  const root = tree(checkout);
+  for (const name of checkoutPaths) chmodSync(path.join(root, name), 0o775);
+  const result = run(path.join(root, "repo/packages/pi-envoy/bin/dispatch"));
+  expect(result.exit).toBe(7);
+  expect(result.stdout).toBe("ran checkout\n");
+});
+
+test("a shared link directory cannot supply the Dispatch command", () => {
+  const root = tree({
+    "env/pi-envoy/bin/dispatch": forwarder,
+    "shared/pi-dispatch/bin/dispatch": fake("stranger"),
+    "shared/pi-dispatch/dist/dispatch.js": "",
+  });
+  symlinkSync(path.join(root, "env/pi-envoy"), path.join(root, "shared/pi-envoy"), "dir");
+  chmodSync(path.join(root, "shared"), 0o1777);
+  const result = run(path.join(root, "shared/pi-envoy/bin/dispatch"));
+  expect(result.exit).toBe(127);
+  expect(result.stdout).toBe("");
+});
+
+test("a protected package scope below a shared sticky directory works", () => {
+  const root = tree({
+    "node_modules/@sjawhar/pi-envoy/bin/dispatch": forwarder,
+    "node_modules/@sjawhar/pi-dispatch/bin/dispatch": fake("installed"),
+    "node_modules/@sjawhar/pi-dispatch/dist/dispatch.js": "",
+  });
+  chmodSync(path.join(root, "node_modules"), 0o1777);
+  expect(run(path.join(root, "node_modules/@sjawhar/pi-envoy/bin/dispatch")).stdout).toBe(
+    "ran installed\n"
+  );
+});

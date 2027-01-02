@@ -78,7 +78,6 @@ const (
 	claudeBun       = "/usr/local/bin/bun"
 	claudePluginDir = "/opt/legion/claude-envoy"
 	envoyPlugin     = "/opt/legion/pi-envoy"
-	dispatchPlugin  = "/opt/legion/pi-dispatch"
 	legionPlugin    = launcher.PiLegionRoot
 	initTempDir     = "/tmp"
 )

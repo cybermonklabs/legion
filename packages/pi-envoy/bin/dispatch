@@ -1,13 +1,18 @@
 #!/bin/sh
 self=$0
+private_paths() {
+  shared=$(find -L "$@" -prune -perm -0002 -print) || return 1
+  [ -z "$shared" ]
+}
 try_dispatch() {
   parent=$1
   shift
-  cli="$parent/pi-dispatch/bin/dispatch"
+  package="$parent/pi-dispatch"
+  cli="$package/bin/dispatch"
   [ -f "$cli" ] && [ -x "$cli" ] && [ ! "$cli" -ef "$self" ] || return
-  [ -f "$parent/pi-dispatch/dist/dispatch.js" ] || return
-  shared=$(find "$parent/." -prune -perm -0002 -print) || return
-  [ -z "$shared" ] && exec "$cli" "$@"
+  [ -f "$package/dist/dispatch.js" ] || return
+  private_paths "$parent" "$package" "$package/bin" "$cli" "$package/dist" "$package/dist/dispatch.js" || return
+  exec "$cli" "$@"
 }
 while [ -L "$self" ]; do
   case $self in
@@ -27,7 +32,12 @@ try_dispatch "${installed%/*}" "$@"
 [ "$installed" = "$plugin" ] || try_dispatch "${plugin%/*}" "$@"
 case $plugin in
   */packages/pi-envoy)
-    parent=${plugin%/packages/pi-envoy}/plugins
+    root=${plugin%/packages/pi-envoy}
+    if ! private_paths "${root:-/}"; then
+      echo "dispatch: refusing pi-dispatch under a world-writable checkout" >&2
+      exit 127
+    fi
+    parent=$root/plugins
     try_dispatch "$parent" "$@"
     if [ -f "$parent/pi-dispatch/bin/dispatch" ] && [ ! -f "$parent/pi-dispatch/dist/dispatch.js" ]; then
       echo "dispatch: build $parent/pi-dispatch with bun run build" >&2

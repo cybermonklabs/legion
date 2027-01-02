@@ -185,7 +185,7 @@ beforeAll(async () => {
   }
   const plugins = path.join(programs, "plugins");
   mkdirSync(plugins);
-  for (const name of ["pi-envoy", "pi-legion"]) {
+  for (const name of ["pi-dispatch", "pi-envoy", "pi-legion"]) {
     const packed = path.join(plugins, name);
     const { exitCode, stderr } = await spawnWithinAsync(
       { part: `packing ${name} before the rows`, boundMs: 30_000 },

@@ -146,16 +146,13 @@ its line and column point into the minified `dist/envoy.js` or `dist/ask-form-qu
 The extension registers no Dispatch tool. Agents reach Dispatch through the `dispatch` command in
 their shell: `dispatch --help` lists its commands, `dispatch <command> --help` each one's flags and
 an example, and the `using-dispatch` skill teaches when to use each. The command ships in
-`@sjawhar/pi-dispatch`. This package's `bin/dispatch` is a forwarder: it runs the `bin/dispatch` of the
-`@sjawhar/pi-dispatch` beside it, with the same arguments, streams and exit status, and does nothing
-else. It first resolves symlinks to its own file and to the plugin directory, then tries three
-locations in order. The physical sibling `../pi-dispatch` is tried first (an npm install,
-`omp plugin install <dir>`, the worker image's `/opt/legion`). The sibling of the installed link
-is tried second: when pi-envoy is a symlink, this finds pi-dispatch beside the link even though
-the physical target is elsewhere. A repository checkout `../../plugins/pi-dispatch` is tried last,
-only when the physical plugin root ends with `packages/pi-envoy`. With none found, the forwarder
-exits 127 with one line that names `@sjawhar/pi-dispatch` and how to install it. For local
-development in the repository checkout, build the command from the pi-dispatch directory:
+`@sjawhar/pi-dispatch`. Pi Envoy's `bin/dispatch` passes the arguments, streams and exit status through.
+It looks for Pi Dispatch beside the installed link first, then beside the physical Pi Envoy directory.
+If that directory ends in `packages/pi-envoy`, it also checks `plugins/pi-dispatch` in the checkout.
+It skips a command whose files or directories are writable by everyone. This includes the checkout
+root and the targets of symbolic links. Group write access is allowed.
+An unbuilt checkout with a command script exits with status 2. If no usable installation is found,
+the command exits with status 127. To build Pi Dispatch in a checkout, run the following command.
 
 ```sh
 cd plugins/pi-dispatch && bun run build

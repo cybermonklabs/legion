@@ -192,27 +192,9 @@ func OKLine(omp string, contract int, sessionStorage, agentModels, capabilities,
 }
 
 type ImageReport struct {
-	ModelFallback           string
-	CapacityWaits           int
-	CapacityReason          string
-	DispatchPlugin          bool
-	BlockWorkDispatchPlugin bool `json:",omitempty"`
-}
-
-const dispatchPluginPrefix = "probe-image: pi-dispatch-plugin="
-
-// DispatchPluginLine is the line the image probe prints when it loaded pi-dispatch from dir.
-func DispatchPluginLine(dir string) string { return dispatchPluginPrefix + dir }
-
-var dispatchPluginLine = regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(dispatchPluginPrefix) + `(\S+)$`)
-
-// DispatchPlugin returns the pi-dispatch directory the image probe loaded, or "" when it loaded none.
-func DispatchPlugin(output string) string {
-	match := dispatchPluginLine.FindStringSubmatch(output)
-	if match == nil {
-		return ""
-	}
-	return match[1]
+	ModelFallback  string
+	CapacityWaits  int
+	CapacityReason string
 }
 
 // Result is the sole success record and its optional preceding NATS user record.

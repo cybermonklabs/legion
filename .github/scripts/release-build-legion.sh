@@ -11,13 +11,6 @@
 #   .github/scripts/release-build-legion.sh link <os>/<arch>
 #   .github/scripts/release-build-legion.sh linkd <os>/<arch>
 #
-# build: it reads six variables of the step's environment: $VERSION, the version this run
-# releases, $PI_LEGION_VERSION and $PI_ENVOY_VERSION, the plugin pair this binary links (carried
-# from plan_and_reserve's plan output), $LEGION_CONTRACT_ORDER, the stamp of this commit's
-# contract entries in main's merge order (scripts/daemon-contract-order.sh --stamp, which the plan
-# job runs, carried in the same plan output), and $GITHUB_SHA and $GITHUB_WORKSPACE, which the
-# runner sets. It writes out/ and assets/ of the checkout, and refuses a target that is not listed.
-#
 # The stamp is linked in as api.contractOrder, from which the daemon numbers each entry by its
 # rank, so a released daemon gives each entry the number every older build of main gave it. The
 # build refuses to start without one, before it reads the targets: an unstamped binary numbers its

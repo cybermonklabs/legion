@@ -250,7 +250,7 @@ func TestBootProbeVerdictOnlyReplacesTheMatchingRecentProbe(t *testing.T) {
 		Revision: strings.Repeat("1", 40), ConfigSHA256: strings.Repeat("2", 64),
 		ProbeSHA256: strings.Repeat("5", 64), Cluster: "https://central.example", Namespace: "legion", Contract: 396,
 	}
-	passed := bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallbackOff, DispatchPlugin: true}
+	passed := bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallbackOff}
 	liveFailure := errors.New("the live probe refused the worker")
 	for _, tc := range []struct {
 		name   string
@@ -285,95 +285,18 @@ func TestBootProbeVerdictOnlyReplacesTheMatchingRecentProbe(t *testing.T) {
 				}
 			}
 			runs := 0
-			var installed []bootprobe.ImageReport
-			report, err := probeOrUseVerdict(path, key, now, quietLogger(), func(r bootprobe.ImageReport) {
-				installed = append(installed, r)
-			}, func() (bootprobe.ImageReport, error) {
+			report, err := probeOrUseVerdict(path, key, now, quietLogger(), func() (bootprobe.ImageReport, error) {
 				runs++
 				return bootprobe.ImageReport{}, liveFailure
 			})
 			if !tc.miss && tc.change == nil {
-				if len(installed) != 1 || installed[0] != passed {
-					t.Fatalf("installed reports = %+v, want just the cached verdict %+v", installed, passed)
-				}
 				if err != nil || report != passed || runs != 0 {
 					t.Fatalf("exact receipt: report %+v, error %v, live runs %d", report, err, runs)
 				}
-			} else if len(installed) != 0 {
-				t.Fatalf("installed a discarded verdict: %+v", installed)
 			} else if !errors.Is(err, liveFailure) || runs != 1 {
 				t.Fatalf("unusable receipt must not pass without a live probe: error %v, live runs %d", err, runs)
 			}
 		})
-	}
-}
-
-func TestBootProbeVerdictPreservesBlockWorkDispatchPlugin(t *testing.T) {
-	t.Parallel()
-	now := time.Now()
-	key := bootProbeIdentity{
-		Project: "VLX", Image: "ghcr.io/example/worker@sha256:" + strings.Repeat("a", 64),
-		Revision: strings.Repeat("1", 40), ConfigSHA256: strings.Repeat("2", 64),
-		ProbeSHA256: strings.Repeat("5", 64), Cluster: "https://central.example", Namespace: "legion", Contract: 396,
-	}
-	for _, tc := range []struct {
-		name   string
-		report bootprobe.ImageReport
-	}{
-		{name: "both dispatch flags",
-			report: bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallbackOff, DispatchPlugin: true, BlockWorkDispatchPlugin: true}},
-		{name: "only block-work dispatch",
-			report: bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallbackOff, BlockWorkDispatchPlugin: true}},
-		{name: "only default dispatch",
-			report: bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallbackOff, DispatchPlugin: true}},
-		{name: "neither dispatch flag",
-			report: bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallbackOff}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			path := filepath.Join(t.TempDir(), "verdict.json")
-			if err := writeProbeVerdict(path, key, tc.report, now); err != nil {
-				t.Fatal(err)
-			}
-			got, err := readProbeVerdict(path, key, now)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got != tc.report {
-				t.Fatalf("verdict round trip: got %+v, want %+v", got, tc.report)
-			}
-		})
-	}
-}
-
-func TestOldVerdictLackingBlockWorkDispatchPluginDefaultsToFalse(t *testing.T) {
-	t.Parallel()
-	now := time.Now()
-	key := bootProbeIdentity{
-		Project: "VLX", Image: "ghcr.io/example/worker@sha256:" + strings.Repeat("a", 64),
-		Revision: strings.Repeat("1", 40), ConfigSHA256: strings.Repeat("2", 64),
-		ProbeSHA256: strings.Repeat("5", 64), Cluster: "https://central.example", Namespace: "legion", Contract: 396,
-	}
-	raw := []byte(`{
-		"Project":"VLX", "Image":"ghcr.io/example/worker@sha256:` + strings.Repeat("a", 64) + `",
-		"Revision":"` + strings.Repeat("1", 40) + `", "ConfigSHA256":"` + strings.Repeat("2", 64) + `",
-		"ProbeSHA256":"` + strings.Repeat("5", 64) + `", "Cluster":"https://central.example",
-		"Namespace":"legion", "Contract":396, "Format":1, "CompletedAt":"` + now.Format(time.RFC3339Nano) + `",
-		"Report":{"ModelFallback":"off","CapacityWaits":0,"CapacityReason":"","DispatchPlugin":true}
-	}`)
-	path := filepath.Join(t.TempDir(), "verdict.json")
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	got, err := readProbeVerdict(path, key, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !got.DispatchPlugin {
-		t.Fatal("DispatchPlugin should be true from old verdict")
-	}
-	if got.BlockWorkDispatchPlugin {
-		t.Fatal("BlockWorkDispatchPlugin should default to false from old verdict, not guess it present")
 	}
 }
 
