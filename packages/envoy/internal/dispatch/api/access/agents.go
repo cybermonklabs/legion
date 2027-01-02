@@ -18,6 +18,7 @@ import (
 
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -62,22 +63,44 @@ func (s *Server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (m
 	return counts, nil
 }
 
-const agentLastActivityQuery = `
-		select s.id, e.created_at
+var agentLastActivityQuery = agentLastActivitySQL(``)
+
+func agentLastActivitySQL(sight string) string {
+	return `
+		select s.id, newest.created_at
 		from unnest($1::text[]) s(id)
 		cross join lateral (
-			select created_at
-			from events
-			where actor->>'kind' = 'session' and actor->>'id' = s.id and type <> 'check_in.reminded'
-			order by created_at desc
+			select e.created_at
+			from events e
+			where e.actor->>'kind' = 'session' and e.actor->>'id' = s.id and e.type <> 'check_in.reminded'` + sight + `
+			order by e.created_at desc
 			limit 1
-		) e
+		) newest
 	`
+}
+
+var eventNamesAgentSQL = `(e.actor->>'id' = ` + liveEventReaderSQL + `::jsonb->>'session' or ` + access.WorkflowWriterClause(`e.actor`, liveEventReaderSQL) + `)`
+
+func seenAgentLastActivityQuery(ctx context.Context, caller model.Actor, sessionIDs []string) (string, []any, error) {
+	prefix, sight, arguments, err := eventLogRecordVisibility(ctx, caller, []any{sessionIDs})
+	return prefix + agentLastActivitySQL(sight+` and `+eventNamesAgentSQL), arguments, err
+}
 
 func (s *Server) agentLastActivity(ctx context.Context, sessionIDs []string) (map[string]time.Time, error) {
+	query, arguments := agentLastActivityQuery, []any{sessionIDs}
+	if core.ViewerHidesRows(ctx) {
+		caller, _, admitted := core.AdmittedCallerIn(ctx)
+		if !admitted {
+			return nil, core.ErrNoAdmittedCaller
+		}
+		var err error
+		if query, arguments, err = seenAgentLastActivityQuery(ctx, caller, sessionIDs); err != nil {
+			return nil, err
+		}
+	}
 	activity := make(map[string]time.Time)
 	if err := store.AsOwnerIn(ctx, s.StoreOf(ctx).Pool, store.OwnerTalliesSeenAgents, func(q store.Queryer) error {
-		rows, err := q.Query(ctx, agentLastActivityQuery, sessionIDs)
+		rows, err := q.Query(ctx, query, arguments...)
 		if err != nil {
 			return err
 		}

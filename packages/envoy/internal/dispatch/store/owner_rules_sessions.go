@@ -24,7 +24,8 @@ const OwnerReadsPodMetrics ownerrule.Rule = "read and demand pod metrics for vis
 const OwnerReadsSessionAnswers ownerrule.Rule = "read the answers that a session got"
 
 // OwnerTalliesSeenAgents reads how many open asks the agents of a list have, when each last acted and what each holds back. The
-// server's own check has picked those agents, and the count holds the asks that the caller can open.
+// server's own check has picked those agents. The count holds the asks that the caller can open, and the time is that of the newest
+// event that the caller may read and that names the agent to them.
 const OwnerTalliesSeenAgents ownerrule.Rule = "tally the agents that a caller sees"
 
 // OwnerFindsKnownSessions finds which of the sessions that a caller names left a record, whoever may read it, and the title that
