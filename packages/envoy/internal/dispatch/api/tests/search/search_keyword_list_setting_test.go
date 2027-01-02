@@ -83,10 +83,14 @@ func meaningQueueRead(statement string) bool { return strings.HasPrefix(statemen
 // The reads of the meaning queue (meaningQueueRead) are the same with both settings and count for neither.
 //
 // Control: with DISPATCH_SEARCH_KEYWORD_LIST=one each of the same searches sends a text that is none of
-// them, but for the page of an issue's key, which is the same with both settings.
+// them, but for the page of an issue's key and the list of what references it, which are the same with
+// both settings.
 func TestTheRouteSendsNoStatementOfTheOneListWithAListForEachKind(t *testing.T) {
 	t.Parallel()
 	known := map[string]bool{searchkit.SearchEngineReadingForTest: true}
+	for _, text := range searchkit.SearchReferencesTextsForTest() {
+		known[text] = true
+	}
 	for kinds := searchkit.SearchKinds(0); kinds < searchkit.SearchNoKind; kinds++ {
 		read, keyword, meaning := searchkit.SearchStatementTextsForTest(kinds, 0, false, kindLists)
 		for _, text := range slices.Concat(read, keyword, meaning) {
@@ -121,7 +125,7 @@ func TestTheRouteSendsNoStatementOfTheOneListWithAListForEachKind(t *testing.T) 
 						others = append(others, statement[:min(len(statement), 300)])
 					}
 				}
-				keyPage := query == "q="+issue.Key+"&kind=issue"
+				keyPage := query == "q="+issue.Key+"&kind=issue" || query == "q="+issue.Key && meaning == ""
 				switch {
 				case (lists == kindLists || keyPage) && (read == 0 || len(others) > 0):
 					t.Errorf("%s%s: a server with a list for each kind: %t, sent %d known texts and besides %q, want only known texts", query, meaning, lists == kindLists, read, others)

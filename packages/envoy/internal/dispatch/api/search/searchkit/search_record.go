@@ -50,6 +50,7 @@ const (
 	searchStepDisplay         = "display"
 	searchStepColdDropped     = "cold_dropped"
 	searchStepFilteredPass    = "filtered_pass"
+	searchStepReferences      = "references"
 )
 
 const (
