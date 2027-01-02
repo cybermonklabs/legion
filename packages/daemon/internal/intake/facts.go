@@ -1172,7 +1172,7 @@ type ClaimReady struct {
 	Launch uint64
 
 	Paced        bool
-	SkipCatchUp  bool
+	CatchUpClaim claim.Token
 	CatchUpInput string
 
 	Relaunch string

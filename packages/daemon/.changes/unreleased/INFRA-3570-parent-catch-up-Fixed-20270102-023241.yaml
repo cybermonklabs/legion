@@ -1,7 +1,7 @@
 kind: Fixed
 body: |
-  Recovering a parent architect's missing work assignment no longer sends a second startup catch-up.
-  The architect still receives the work assignment and notices for new work.
+  A parent architect's ready launch and recovered work assignment share one startup catch-up per launch and issue generation.
+  A later answered wait keeps its own notice.
 time: 2027-01-02T02:32:41Z
 custom:
   Issue: INFRA-3570

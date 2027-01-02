@@ -4092,7 +4092,7 @@ func (a *Admission) resumeSlottedEntries(ctx context.Context, tx pgx.Tx, issues 
 	}
 	for _, start := range owed {
 		if start.Raise {
-			if err := a.engine.RestoreArchitectEntry(ctx, tx, start.Issue, nil); err != nil {
+			if err := a.engine.StartArchitect(ctx, tx, start.Issue); err != nil {
 				return false, fmt.Errorf("raise the phase entry of the architect of slotted root %s: %w", start.Issue.Key, err)
 			}
 			pg.OnCommit(ctx, func() {
@@ -4101,7 +4101,7 @@ func (a *Admission) resumeSlottedEntries(ctx context.Context, tx pgx.Tx, issues 
 			})
 			continue
 		}
-		if err := a.engine.RestoreArchitectEntry(ctx, tx, start.Issue, &start.Row); err != nil {
+		if err := a.engine.SendArchitectStart(ctx, tx, start.Issue, start.Row); err != nil {
 			return false, fmt.Errorf("start the architect of slotted root %s again: %w", start.Issue.Key, err)
 		}
 		pg.OnCommit(ctx, func() {

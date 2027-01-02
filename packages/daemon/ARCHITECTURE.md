@@ -663,6 +663,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Work that is still in flight at the shutdown's drain deadline is cancelled.
   `noticeArchitect` in `internal/daemon/notice_routing.go` chooses the claim a notice goes to.
   Catch-ups and owner-step notices stay with the issue's own architect in order across a relaunch.
+  The root architect's ready launch and a recovered handout queue one tree catch-up per launch and issue generation.
+  An answered wait queues its own catch-up once for that entry.
+  The workflow records each notice key in the transaction that queues the notice, not when supervision records readiness.
+  A restored launch without a notice key can receive another catch-up.
   Launcher warnings about a worker's overdue call, unsaved conversation or unanswered report wait for the executing team's architect when the team has that role.
 
 - The settings list (`PI_CONFIG_FILES`) of a role that the daemon starts on Oh My Pi is never empty, and neither is that of a check that reads the settings of these roles.

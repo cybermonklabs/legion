@@ -60,46 +60,34 @@ func ArchitectStartPending(root record.Issue, entry int64, run record.RoleRun) (
 }
 
 func (e *Engine) SendArchitectStart(ctx context.Context, tx pgx.Tx, root record.Issue, row record.PhaseRow) error {
-	return e.sendArchitectStart(ctx, tx, root, row, "")
-}
-
-func (e *Engine) RestoreArchitectEntry(ctx context.Context, tx pgx.Tx, root record.Issue, row *record.PhaseRow) error {
-	if row == nil {
-		return e.startArchitect(ctx, tx, root, nil, record.ArchitectEntryRepairReason)
-	}
-	return e.sendArchitectStart(ctx, tx, root, *row, record.ArchitectEntryRepairReason)
-}
-
-func (e *Engine) sendArchitectStart(ctx context.Context, tx pgx.Tx, root record.Issue, row record.PhaseRow, reason string) error {
 	if row.EntryAwaiting != nil {
 		return e.enqueue(ctx, tx, root.Key, record.SuperviseRequest{
 			Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Awaiting: row.EntryAwaiting, Entry: row.Entry,
-			Reason: reason,
 		})
 	}
 	task, kept, err := e.architectStartWork(ctx, tx, root)
 	if err != nil {
 		return err
 	}
-	return e.enqueueArchitectStart(ctx, tx, root, task, kept, row.Entry, nil, reason)
+	return e.enqueueArchitectStart(ctx, tx, root, task, kept, row.Entry, false)
 }
 
 func (e *Engine) StartArchitect(ctx context.Context, tx pgx.Tx, root record.Issue) error {
-	return e.startArchitect(ctx, tx, root, nil, "")
+	return e.startArchitect(ctx, tx, root, false)
 }
 
 func (e *Engine) StartPromotedArchitect(ctx context.Context, tx pgx.Tx, root record.Issue) error {
-	return e.startArchitect(ctx, tx, root, root.Readmitted(), "")
+	return e.startArchitect(ctx, tx, root, true)
 }
 
-func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, readmission *record.Readmission, reason string) error {
+func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, promoted bool) error {
 	if record.OnNextChange(root) && root.Readmitted() == nil {
 		stands, err := e.architectWorkStands(ctx, tx, root)
 		if err != nil {
 			return err
 		}
 		if stands {
-			return e.enqueueArchitectStart(ctx, tx, root, "", nil, 0, readmission, reason)
+			return e.enqueueArchitectStart(ctx, tx, root, "", nil, 0, promoted)
 		}
 	}
 	task, kept, err := e.architectStartWork(ctx, tx, root)
@@ -112,7 +100,7 @@ func (e *Engine) startArchitect(ctx context.Context, tx pgx.Tx, root record.Issu
 			return err
 		}
 	}
-	return e.enqueueArchitectStart(ctx, tx, root, task, kept, entry, readmission, reason)
+	return e.enqueueArchitectStart(ctx, tx, root, task, kept, entry, promoted)
 }
 
 func (e *Engine) architectWorkStands(ctx context.Context, tx pgx.Tx, root record.Issue) (bool, error) {
@@ -153,9 +141,13 @@ func (e *Engine) architectStartWork(ctx context.Context, tx pgx.Tx, root record.
 }
 
 func (e *Engine) enqueueArchitectStart(ctx context.Context, tx pgx.Tx, root record.Issue, task string,
-	kept *record.KeptDecisions, entry int64, readmission *record.Readmission, reason string,
+	kept *record.KeptDecisions, entry int64, promoted bool,
 ) error {
+	var readmission *record.Readmission
+	if promoted {
+		readmission = root.Readmitted()
+	}
 	return e.EnqueueNaming(ctx, tx, root.Key, root.Tree, record.SuperviseRequest{Op: "start", Tree: root.Tree,
 		Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Task: task, Entry: entry, Kept: kept,
-		Readmission: readmission, Reason: reason}, kept, e.now())
+		Readmission: readmission}, kept, e.now())
 }

@@ -962,7 +962,7 @@ func (r *busRig) registerArchitect(key string) busArchitect {
 	})
 	launch := lastLaunch(t, r.rt, token)
 	shim := dialShim(t, r.built.address, launch.BootToken)
-	session := architectSession(key)
+	session := parentWaitArchitectSession(key)
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
 		BootToken: launch.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + session + ".jsonl",
 		AgentID: session, PluginContract: api.DaemonAPIVersion(),
@@ -982,7 +982,7 @@ func (r *busRig) registerArchitect(key string) busArchitect {
 	return busArchitect{root: key, session: session, secret: registered.Secret, shim: shim}
 }
 
-func architectSession(issue string) string {
+func parentWaitArchitectSession(issue string) string {
 	return "ses_" + strings.ToLower(strings.ReplaceAll(issue, "-", "_"))
 }
 
@@ -1151,7 +1151,7 @@ func parentStartupCatchUp(t *testing.T, saved bool) {
 	if saved && start != savedStart {
 		t.Fatalf("boot replaced the saved architect start %d with row %d", savedStart, start)
 	}
-	session := architectSession(root)
+	session := parentWaitArchitectSession(root)
 	r.notices.holds(string(token), session)
 	r.notices.refuseUnheldRoles()
 	architect := r.registerArchitect(root)
@@ -1337,7 +1337,7 @@ func TestParentWaitsLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.notices.holds(string(token), architectSession(root))
+	p.notices.holds(string(token), parentWaitArchitectSession(root))
 	p.boot()
 	var architect busArchitect
 	var preceding string

@@ -94,7 +94,7 @@ A control must reach its named assertion and exit nonzero there.
 - Treat a restoration as a new wake of the running architect.
   `TestParentStartupCatchUpOnce` reports two parent startup catch-ups.
 
-- Suppress all running-start catch-ups while leaving the real startup catch-up intact.
+- Suppress the answered wait's catch-up while leaving launch readiness and the recovered handout intact.
   `TestParentStartupCatchUpOnce/restored-at-boot` reports zero new parent catch-ups after the answer.
 
 - Treat a task with no attempt as not ready while any child of the issue is open, in `taskGraphInputs` and in `launchSelectedTask`: a parent-wide wait.

@@ -100,6 +100,9 @@ func (w *workflowRuntime) applyTerminal(ctx context.Context, c supervise.Claim, 
 
 func claimReadyFact(c supervise.Claim) intake.ClaimReady {
 	ready := intake.ClaimReady{Issue: c.Issue, Role: c.Role, Claim: intake.NamedClaim(c), Launch: c.Generation}
+	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
+		ready.CatchUpClaim = c.Token
+	}
 	if c.EndedWork.Tells() {
 		ready.Relaunch = supervise.RelaunchSentence(c.EndedWork)
 	}
@@ -109,19 +112,17 @@ func claimReadyFact(c supervise.Claim) intake.ClaimReady {
 func (r *outbox) catchUpRunningArchitect(ctx context.Context, row record.OutboxRow, issue record.Issue,
 	start record.SuperviseRequest, c supervise.Claim,
 ) error {
-	fact := intake.ClaimReady{Issue: issue.Key, Role: start.Role, Claim: intake.NamedClaim(c), Launch: c.Generation, Paced: true}
-	if claim.IsTreeRoot(issue.Key, issue.Tree) {
-		if start.Awaiting != nil {
-			if start.Entry > 0 {
-				fact.CatchUpInput = fmt.Sprintf("%s:%d:%d:%d", c.Token, c.Generation, start.Generation, start.Entry)
-			}
-		} else if start.RestoresArchitectEntry() {
-			if _, err := intake.ApplyFact(ctx, r.pool, terminalSource, terminalEventID(c, supervise.StateReady),
-				claimReadyFact(c), r.handlers...); err != nil {
-				return fmt.Errorf("apply readiness of the restored architect of %s: %w", issue.Key, err)
-			}
-			fact.SkipCatchUp = true
-		}
+	if !supervise.SaidReady(c.State) {
+		return nil
+	}
+	fact := claimReadyFact(c)
+	fact.Issue, fact.Paced = issue.Key, true
+	root := claim.IsTreeRoot(issue.Key, issue.Tree)
+	if start.Awaiting != nil || !root {
+		fact.CatchUpClaim, fact.Relaunch = "", ""
+	}
+	if root && start.Awaiting != nil && start.Entry > 0 {
+		fact.CatchUpInput = fmt.Sprintf("%s:%d:%d:%d", c.Token, c.Generation, start.Generation, start.Entry)
 	}
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("start-running:%s:%d", c.Token, row.ID), fact, r.handlers...); err != nil {
 		return fmt.Errorf("tell the running architect of %s its issues: %w", issue.Key, err)
