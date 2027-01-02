@@ -153,7 +153,7 @@ func TestIssueCreateRefusesAParentPastTheDepthCap(t *testing.T) {
 		}
 	}
 	deeper := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "One link too deep", "parent": keys[core.ParentDepthCapForTest], "force": true}, "alice")
-	if deeper.Code != http.StatusConflict || !strings.Contains(deeper.Body.String(), "PARENT_INPUT") || !strings.Contains(deeper.Body.String(), "at most 32 links") {
+	if deeper.Code != http.StatusConflict || !strings.Contains(deeper.Body.String(), "PARENT_INPUT") || !strings.Contains(deeper.Body.String(), "more than 32 links below its root") {
 		t.Fatalf("create %d links below the root: status=%d body=%s, want 409 PARENT_INPUT naming the 32-link limit", core.ParentDepthCapForTest+1, deeper.Code, deeper.Body.String())
 	}
 }
@@ -167,7 +167,7 @@ func TestIssuePatchRefusesAReparentPastTheDepthCap(t *testing.T) {
 	moved := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Moved", "force": true}, "alice"))
 	issuestest.CreateChain(t, handler, "CORE", moved.Key, 12)
 	refused := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moved.Key, map[string]any{"parent": upper[20]}, "alice")
-	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "PARENT_INPUT") || !strings.Contains(refused.Body.String(), "at most 32 links") {
+	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "PARENT_INPUT") || !strings.Contains(refused.Body.String(), "more than 32 links below its root") {
 		t.Fatalf("move a 12-deep subtree 21 links below Top: status=%d body=%s, want 409 PARENT_INPUT naming the 32-link limit", refused.Code, refused.Body.String())
 	}
 	if accepted := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moved.Key, map[string]any{"parent": upper[19]}, "alice"); accepted.Code != http.StatusOK {

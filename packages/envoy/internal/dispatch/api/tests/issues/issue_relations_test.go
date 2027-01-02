@@ -370,12 +370,12 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 	}
 	cycleV1 := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{"blocked_by": []string{keys[1]}}, "alice")
 	if cycleV1.Code != http.StatusConflict || !strings.Contains(cycleV1.Body.String(), "DEPENDENCY_CYCLE") ||
-		!strings.Contains(cycleV1.Body.String(), keys[0]+" would wait on itself through blocked_by and parent links") {
+		!strings.Contains(cycleV1.Body.String(), keys[0]+" would wait on itself through what it waits for") {
 		t.Fatalf("v1 cycle = %d %s", cycleV1.Code, cycleV1.Body.String())
 	}
 	cycleV2 := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+keys[0], map[string]any{"needs": []string{keys[1]}}, "alice")
 	if cycleV2.Code != http.StatusConflict || !strings.Contains(cycleV2.Body.String(), "ISSUE_CYCLE") ||
-		!strings.Contains(cycleV2.Body.String(), keys[0]+" would wait on itself through blocked_by and parent links") {
+		!strings.Contains(cycleV2.Body.String(), keys[0]+" would wait on itself through what it waits for") {
 		t.Fatalf("v2 cycle = %d %s", cycleV2.Code, cycleV2.Body.String())
 	}
 

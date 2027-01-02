@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Where a parent would put an issue too deep in its tree, the refusal says in one sentence that it would sit more than 32 links below its root.
+  Where a blocker, a parent or a plan would make an issue wait on itself, the refusal names that issue.
+  A plan's refusal shows the circle with the issues that the plan names and its writer sees, and says "other issues" for the rest.
+time: 2027-01-02T08:30:00Z
+custom:
+  Issue: INFRA-10018

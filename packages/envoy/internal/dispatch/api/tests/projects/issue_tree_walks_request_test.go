@@ -5,6 +5,7 @@ package projects_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -150,7 +151,7 @@ func TestTheWalksOfTheIssueTreeGoThroughIssuesThatTheirReaderDoesNotSee(t *testi
 		if want := "would create a cycle: " + strings.Join(path, " → "); err == nil || err.Error() != want {
 			t.Errorf("%s puts %s under %s: %v, want %q", who, middle, below, err, want)
 		}
-		if err := issuekit.ValidateIssueParent(ctx, q, lastBlocker, core.ProjectTie{}, deepest); err == nil || !strings.HasPrefix(err.Error(), "moving "+lastBlocker+" under "+deepest+" would put") {
+		if err := issuekit.ValidateIssueParent(ctx, q, lastBlocker, core.ProjectTie{}, deepest); err == nil || err.Error() != fmt.Sprintf("moving %s under %s would put an issue more than %d links below its root", lastBlocker, deepest, core.ParentDepthCap) {
 			t.Errorf("%s puts %s under %s, %d links below its root: %v, want it refused as too deep", who, lastBlocker, deepest, core.ParentDepthCap, err)
 		}
 		waiting, err := issuekit.IssuesWaitingOn(ctx, q, []string{lastBlocker})
@@ -233,11 +234,11 @@ func TestTheWalksOfTheIssueTreeGoThroughIssuesThatTheirReaderDoesNotSee(t *testi
 			}
 		}
 		refused("a blocker that waits for the issue through another one", issuekit.AssertBlockersLeaveNoWaitPath(ctx, tx, nil, lastBlocker, []string{child}),
-			lastBlocker+" would wait on itself through blocked_by and parent links")
+			lastBlocker+" would wait on itself through what it waits for")
 		refused("a plan whose task waits for the plan's own issue through another one", issuekit.AssertPlanDependencyGraph(ctx, tx, nil, &workflowstore.Plan{
 			Issue: lastBlocker,
 			Tasks: []workflowstore.PlanTask{{ID: "one", Role: "implementer", Needs: &[]string{}, Attesters: &[]workflowstore.PlanAttester{}, ChildIssue: child}},
-		}), child+" → another issue's dependency → ")
+		}), child+" → other issues → ")
 	}
 	held := func(ctx context.Context, tx pgx.Tx) (locks []string, payload []string, err error) {
 		if _, err = treelocks.Lock(ctx, tx, treelocks.Write{Exclusive: []string{child}, Shared: []string{carolLow}}); err != nil {

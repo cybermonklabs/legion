@@ -1199,7 +1199,7 @@ test("a blocked-by list that would make a loop is the page's sentence about the 
   const refused = (error: string) => new ApiError(409, { code: "DEPENDENCY_CYCLE", error });
   expect(
     blockedByRefusal(
-      refused("CORE-1 would wait on itself through blocked_by and parent links"),
+      refused("CORE-1 would wait on itself through what it waits for"),
       "CORE-1",
       ["CORE-7"]
     )

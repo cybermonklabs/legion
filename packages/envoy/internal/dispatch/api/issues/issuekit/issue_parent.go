@@ -7,7 +7,6 @@ import (
 
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -279,16 +278,10 @@ func RefuseParentTooDeep(ctx context.Context, q core.Queryer, child, parent stri
 	if above+below <= core.ParentDepthCap {
 		return nil
 	}
-	depth := strconv.Itoa(above+below) + " links"
-	if above > core.ParentDepthCap || below > core.ParentDepthCap {
-		depth = "more than " + core.ParentDepthCapSQL + " links"
-	}
 	if child == "" {
-		return core.Errorf(apicode.ParentTooDeep,
-			"an issue under %s would sit %s below its root; an issue sits at most %d links below its root", parent, depth, core.ParentDepthCap)
+		return core.Errorf(apicode.ParentTooDeep, "an issue under %s would sit more than %d links below its root", parent, core.ParentDepthCap)
 	}
-	return core.Errorf(apicode.ParentTooDeep,
-		"moving %s under %s would put the deepest issue under it %s below its root; an issue sits at most %d links below its root", child, parent, depth, core.ParentDepthCap)
+	return core.Errorf(apicode.ParentTooDeep, "moving %s under %s would put an issue more than %d links below its root", child, parent, core.ParentDepthCap)
 }
 
 // RefuseOpenForeignChildren refuses the acceptance write of key, to retro or done, while a child of
