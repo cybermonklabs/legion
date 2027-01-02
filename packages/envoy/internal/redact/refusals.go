@@ -139,7 +139,7 @@ var plainNames = lazyRegexp(`^[a-z0-9/_-]+(?:,[a-z0-9/_-]+)+$`)
 
 var uuidOrIPv4Host = lazyRegexp(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|^https?://[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?::[0-9]{1,5})?`)
 
-var clusterIssuer = regexp.MustCompile(`^https://container\.googleapis\.com/v1/projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/locations/[a-z][a-z0-9-]{0,28}[a-z0-9]/clusters/[a-z](?:[a-z0-9-]{0,38}[a-z0-9])?[.,;)]*$`)
+var clusterIssuer = lazyRegexp(`^https://container\.googleapis\.com/v1/projects/[a-z][a-z0-9-]{4,28}[a-z0-9]/locations/[a-z][a-z0-9-]{0,28}[a-z0-9]/clusters/[a-z](?:[a-z0-9-]{0,38}[a-z0-9])?[.,;)]*$`)
 
 func valueHoldsToken(value string) bool {
 	rest, digits := uuidOrIPv4Host().ReplaceAllString(value, ""), 0
@@ -148,7 +148,7 @@ func valueHoldsToken(value string) bool {
 			digits++
 		}
 	}
-	return digits > 8 || (len(rest) > 100 && !clusterIssuer.MatchString(value)) || holdsToken(value)
+	return digits > 8 || (len(rest) > 100 && !clusterIssuer().MatchString(value)) || holdsToken(value)
 }
 
 func holdsToken(text string) bool {

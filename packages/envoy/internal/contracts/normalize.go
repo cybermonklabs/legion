@@ -1663,14 +1663,14 @@ func addCappedBody(data map[string]string, body string, maxRunes int) {
 	}
 }
 
-var commentRelayKeyMarker = regexp.MustCompile(`\n\n<!-- legion-key: [0-9A-Za-z_-]{1,64} -->\z`)
+var commentRelayKeyMarker = lazyRegexp(`\n\n<!-- legion-key: [0-9A-Za-z_-]{1,64} -->\z`)
 
 func addCappedCommentBody(data map[string]string, body string) {
 	addCappedBody(data, body, maxEnvelopeBodyRunes)
 	if data["body_truncated"] != "true" {
 		return
 	}
-	if marker := commentRelayKeyMarker.FindString(body); marker != "" {
+	if marker := commentRelayKeyMarker().FindString(body); marker != "" {
 		data["body"] = string([]rune(body)[:maxEnvelopeBodyRunes-utf8.RuneCountInString(marker)]) + marker
 	}
 }
