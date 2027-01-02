@@ -52,6 +52,7 @@ type answerRun struct {
 type answerClient struct {
 	server, person, header string
 	http                   *http.Client
+	timeout                time.Duration
 }
 
 func answers(ctx context.Context, args []string, stdout io.Writer) error {
@@ -63,8 +64,12 @@ func answers(ctx context.Context, args []string, stdout io.Writer) error {
 	out := flags.String("out", "", "a directory for answers.jsonl")
 	parallel := flags.Int("parallel", 2, "how many questions run at once")
 	from := flags.String("from", "", "an answers.jsonl to grade again instead of asking a server")
+	timeout := flags.Duration("timeout", 20*time.Minute, "the longest one question's run may take before it counts as not ended")
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	if *timeout <= 0 {
+		return errors.New("answers needs a --timeout above zero")
 	}
 	if *server == "" && *from == "" {
 		return errors.New("answers needs --server or --from")
@@ -92,7 +97,7 @@ func answers(ctx context.Context, args []string, stdout io.Writer) error {
 			return err
 		}
 	} else {
-		client := answerClient{server: strings.TrimRight(*server, "/"), person: *person, header: *header, http: &http.Client{}}
+		client := answerClient{server: strings.TrimRight(*server, "/"), person: *person, header: *header, http: &http.Client{}, timeout: *timeout}
 		runs = make([]answerRun, len(tasks))
 		next := make(chan int)
 		var group sync.WaitGroup
@@ -160,6 +165,8 @@ func (c answerClient) ask(ctx context.Context, task eval.Task, check answerCheck
 		c.person = check.Person
 	}
 	started := time.Now()
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
 	if err := c.stream(ctx, &run, started); err != nil {
 		run.Failures = append(run.Failures, "the run did not end: "+err.Error())
 		return run

@@ -364,3 +364,36 @@ func TestARunTheServerWouldNotStartHasNoResult(t *testing.T) {
 		t.Fatalf("drove %+v, want no result naming the refused start", d)
 	}
 }
+
+type stalledPoll struct {
+	*fakeDispatch
+	release chan struct{}
+}
+
+func (s stalledPoll) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet && r.URL.Path == "/api/v2/going-runs/run-1" {
+		<-s.release
+	}
+	s.fakeDispatch.ServeHTTP(w, r)
+}
+
+func TestARunWhosePollTheServerNeverAnswersEndsByTheTrysTimeout(t *testing.T) {
+	f := &fakeDispatch{line: "ask", start: http.StatusCreated, never: true, bodies: map[string][]map[string]any{}}
+	release := make(chan struct{})
+	server := httptest.NewServer(stalledPoll{fakeDispatch: f, release: release})
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { close(release) })
+	p := person{origin: server.URL, login: "chen@example.com", client: server.Client()}
+	request := asked(true)
+	request.timeout = time.Second
+	done := make(chan driven, 1)
+	go func() { done <- p.drive(t.Context(), request) }()
+	select {
+	case d := <-done:
+		if d.Error == "" && d.Outcome == "" {
+			t.Fatalf("drove %+v, want the try ended with a reason", d)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("a try with a 1 s timeout still waits 15 s later on a poll of its run that the server never answers")
+	}
+}

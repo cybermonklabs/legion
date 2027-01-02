@@ -474,7 +474,9 @@ func (e *evalRun) probe(ctx context.Context) (capabilities, error) {
 		return caps, err
 	}
 	defer server.stop()
-	return e.askBuild(ctx, server.origin)
+	asking, cancel := context.WithTimeout(ctx, (documentProbes+2)*probeTime)
+	defer cancel()
+	return e.askBuild(asking, server.origin)
 }
 
 func (e *evalRun) askBuild(ctx context.Context, origin string) (capabilities, error) {
@@ -614,7 +616,9 @@ func (e *evalRun) runTry(ctx context.Context, task eval.Task, try int) (record t
 	e.say("%s/%d: the keyword index took the seed in %.1f s", task.ID, try, time.Since(indexing).Seconds())
 	envoy.answerTo(server.origin, e.server.agentToken)
 	p := person{origin: server.origin, login: record.Person, client: e.client}
-	_, _ = p.line(ctx, warmWords, nil)
+	warming, cancelWarm := context.WithTimeout(ctx, e.options.tryTimeout)
+	_, _ = p.line(warming, warmWords, nil)
+	cancelWarm()
 	d := p.drive(ctx, tryRequest(task, record.Words, e.options.tryTimeout))
 	envoy.settle(15 * time.Second)
 	server.stop()
