@@ -361,7 +361,8 @@ func (b *trigger) Ask(ctx context.Context, subject string, body []byte) ([]byte,
 }
 
 // A command died with a request to open a new store on its way, and the store opens only after the next
-// command has looked. The switch goes on, and the way back deletes the store unless it has taken a message.
+// command has looked. The switch goes on, and the way back deletes the store. Where that one has taken a message, the
+// way back does the rest, keeps the store and names the message, and so does the next one.
 func TestAStoreThatOpensLate(t *testing.T) {
 	h := startHubs(t)
 	for name, then := range map[string]func(t *testing.T, s *scene, m *Move, openLog func()){
@@ -379,22 +380,26 @@ func TestAStoreThatOpensLate(t *testing.T) {
 			s.requireOnTheOldServers()
 		},
 		"back after a message": func(t *testing.T, s *scene, m *Move, openLog func()) {
+			subject := "log." + s.tag + ".late"
 			m.Old = &trigger{Asker: m.Old, subject: apiPrefix + "STREAM.UPDATE.", do: func() {
 				openLog()
-				_, err := s.newAt.Request("log."+s.tag+".one", []byte("on the new servers"), askWait)
+				_, err := s.newAt.Request(subject, []byte("on the new servers"), askWait)
 				require.NoError(t, err)
 			}}
-			require.ErrorContains(t, m.Back(t.Context()), "has taken messages")
-			require.NoError(t, m.each(t.Context(), logOf(t, s, m), func(_ context.Context, p *pair) error {
-				require.Equal(t, open, p.at())
-				require.False(t, p.oldHeld())
-				return nil
-			}))
-			require.ErrorContains(t, m.Back(t.Context()), "the way back is over")
-			s.stopWriting()
-			s.writers.Wait()
-			s.stopReading()
-			s.readers.Wait()
+			for range 2 {
+				err := m.Back(t.Context())
+				late := s.newest(s.newAt, "LOG", subject)
+				require.NotNil(t, late, "the message that the new log acknowledged")
+				require.ErrorContains(t, err, fmt.Sprintf("number %d of %s", late.Seq, subject))
+				pairs, err := m.look(t.Context())
+				require.NoError(t, err)
+				for _, p := range pairs {
+					require.False(t, p.oldHeld(), p.Stream)
+					require.Equal(t, p.Stream == s.name("LOG"), p.new != nil, p.Stream)
+				}
+			}
+			require.True(t, s.listener.Load(), "the webhook listener runs")
+			s.stopPrograms()
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -496,6 +501,7 @@ func diesAtEach(t *testing.T, first int, again string) {
 				t.Skipf("this switch needed only %d changes", len(l.changes))
 			}
 			require.ErrorIs(t, err, errDied)
+			require.Equal(t, 3, exitCode("switch", err))
 			t.Logf("it died after %s", l.changes[n-1])
 			m := s.move(&life{})
 			if again == "back" {
@@ -539,6 +545,7 @@ func TestASwitchEndsAWayBackThatDied(t *testing.T) {
 				t.Skipf("this way back needed only %d changes", len(l.changes))
 			}
 			require.ErrorIs(t, err, errDied)
+			require.Equal(t, 3, exitCode("switch", err))
 			t.Logf("it died after %s", l.changes[n])
 			if err := s.move(&life{}).Switch(t.Context()); err != nil {
 				t.Log(err)
@@ -554,7 +561,7 @@ func TestASwitchEndsAWayBackThatDied(t *testing.T) {
 func TestASwitchThatTakesTooLongGoesBack(t *testing.T) {
 	s := startHubs(t).copied(t)
 	m := s.move(&life{})
-	m.Limit = slowWrite + readPause
+	m.SlowWrite, m.Limit = 3*time.Second, 3*time.Second+readPause
 	require.ErrorContains(t, m.Switch(t.Context()), "the switch went back: the wait passed its limit")
 	require.False(t, s.toNew.Load(), "the log's name leads to the old servers")
 	pairs, err := m.look(t.Context())

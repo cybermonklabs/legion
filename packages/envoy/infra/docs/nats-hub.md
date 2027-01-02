@@ -1406,7 +1406,8 @@ take nothing, and each sender sends again. Use it once every session is on the p
      its limit, and do not run the topology. Keep this alert from waking anybody until the switch is over, and
      turn it on again right after.
 4. `switch` first checks that every mirror is complete and every new server healthy. Until then nothing is
-   changed. It stops the webhook listener, and holds the old stores: with the limits of one message and
+   changed. It stops the webhook listener, and waits until ClickHouse has read `ENVOY_CI_EVENTS` to its end,
+   since that stream does not go over. Then it holds the old stores: with the limits of one message and
    one byte they keep what they have and refuse everything new, with "maximum messages exceeded". Once the
    mirrors have everything, it makes them stores of their own, sets each reader to its place, opens them,
    turns the name, starts the listener and ends the connections to the old servers for a minute.
@@ -1415,15 +1416,22 @@ take nothing, and each sender sends again. Use it once every session is on the p
 
 **When it does not go through:** before the first new store opens, each failure takes the switch back by
 itself, and so does a wait of more than a minute (`--limit`). After that the log is on the new servers, and
-the command says to start it again. `back` goes back by hand, until a new store has taken a message.
+the command says to start it again. `back` goes back by hand, until a new store has taken a message. Where
+one takes its first while the old stores open again, `back` ends all the same. It keeps that store, names
+the message and fails. Send the message to the old servers, then run `copy --again <store>`.
 
 **When it names messages at its end:** a write can be on its way for longer than the three seconds that the
 switch waits. The old servers then store it after the switch has looked at them last, its sender has an
 answer, and no program reads it. The switch does everything else, names each such message with its store,
-number and subject, and fails. Read it from the old servers and send it to the new ones.
+number and subject, and fails. Read it from the old servers and send it to the new ones. Send it once: a
+later `switch` names it again. Where it is the value of a key, first see whether the new servers have a
+newer one, and then leave it.
 
-**When the command dies,** start it again: `switch` goes on and `back` goes back. A `switch` that died on its
-own way back ends that first, and then needs a new copy. What it needs to know
+**When the command dies, or ends with another exit code than 0 and 1,** start it again: `switch` goes on and
+`back` goes back. The move can then stand in the middle, where the stores take nothing, so whatever runs the
+command starts the same one again at once. Code 3 is the command's own word for that, and 2 is a crash. With
+code 1 nothing stands in the middle: the command refused or went back, or `back` has kept a store.
+A `switch` that died on its own way back ends that first, and then needs a new copy. What it needs to know
 stands in the stores' metadata, under `envoy_log_move`, and for the number of the listener's pods in the
 annotation `envoy-infra-log-move/pods` of its Deployment. `envoy-infra topology apply` leaves a store with
 that entry as it is, and says so. Run two of these commands never at once, and change the listener's

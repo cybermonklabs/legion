@@ -34,6 +34,7 @@ func (s settings) number(key string) int64 {
 const (
 	heldEntry     = topology.LogMoveMetadataKey
 	fillingMirror = "mirror"
+	tookOver      = "took_over_at"
 )
 
 var theHold = settings{"max_msgs": 1, "max_bytes": 1}
@@ -81,17 +82,51 @@ func (s settings) held() (settings, error) {
 	return next, nil
 }
 
+func (s settings) entry() (settings, error) {
+	kept, _ := s.metadata()[heldEntry].(string)
+	decoder := json.NewDecoder(strings.NewReader(kept))
+	decoder.UseNumber()
+	var entry settings
+	if err := decoder.Decode(&entry); err != nil {
+		return nil, fmt.Errorf("%s is held, and its entry %s does not say what its limits were: %w", s.text("name"), heldEntry, err)
+	}
+	return entry, nil
+}
+
+func (s settings) noted(number uint64) (settings, error) {
+	entry, err := s.entry()
+	if err != nil {
+		return nil, err
+	}
+	entry[tookOver] = number
+	kept, err := json.Marshal(entry)
+	if err != nil {
+		return nil, err
+	}
+	return s.withMetadata(func(metadata map[string]any) { metadata[heldEntry] = string(kept) }), nil
+}
+
+func (s settings) note() *uint64 {
+	if !s.isHeld() {
+		return nil
+	}
+	entry, err := s.entry()
+	if err != nil || entry[tookOver] == nil {
+		return nil
+	}
+	number := uint64(entry.number(tookOver))
+	return &number
+}
+
 func (s settings) opened() (settings, error) {
 	if !s.isHeld() {
 		return s.withMetadata(func(map[string]any) {}), nil
 	}
-	kept, _ := s.metadata()[heldEntry].(string)
-	decoder := json.NewDecoder(strings.NewReader(kept))
-	decoder.UseNumber()
-	var before settings
-	if err := decoder.Decode(&before); err != nil {
-		return nil, fmt.Errorf("%s is held, and its entry %s does not say what its limits were: %w", s.text("name"), heldEntry, err)
+	before, err := s.entry()
+	if err != nil {
+		return nil, err
 	}
+	delete(before, tookOver)
 	next := s.withMetadata(func(metadata map[string]any) { delete(metadata, heldEntry) })
 	for key, value := range before {
 		if value == nil {

@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -280,6 +282,33 @@ func holdsPast(ctx context.Context, at Asker, stream string, seq uint64) (bool, 
 	next, err := readMessage(ctx, at, stream, settings{"seq": seq + 1, "next_by_subj": ">"})
 	return next != nil, err
 }
+
+func messagesPast(ctx context.Context, at Asker, stream string, seq uint64) ([]*storedMessage, error) {
+	var past []*storedMessage
+	for len(past) < fewMessages {
+		next, err := readMessage(ctx, at, stream, settings{"seq": seq + 1, "next_by_subj": ">"})
+		if next == nil || err != nil {
+			return past, err
+		}
+		past, seq = append(past, next), next.Seq
+	}
+	return past, nil
+}
+
+type named struct {
+	mu       sync.Mutex
+	messages []string
+}
+
+func (n *named) add(stream string, messages []*storedMessage) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, message := range messages {
+		n.messages = append(n.messages, fmt.Sprintf("%s: number %d of %s", stream, message.Seq, message.Subject))
+	}
+}
+
+func (n *named) String() string { return strings.Join(slices.Sorted(slices.Values(n.messages)), "; ") }
 
 type reader struct {
 	Name     string   `json:"name"`

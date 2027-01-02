@@ -21,12 +21,14 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const (
 	oldAPI        = "$JS.OLD.API"
 	mirrorPrefix  = "MIRROR."
 	longestWait   = time.Minute
+	slowWrite     = 6 * time.Second
 	dialWait      = 10 * time.Second
 	reconnectWait = 250 * time.Millisecond
 	leaveFor      = time.Minute
@@ -45,18 +47,20 @@ const usageText = `usage: envoy-infra log-move copy    <servers> [--again <store
 
   copy makes a mirror of each store on the new servers and ends once each has every message. No program
     notices it. It can run again at any time before the switch. --again deletes one mirror first and
-    makes it anew, for one that does not go on.
+    makes it anew, for one that does not go on. It also deletes a store that back has kept.
   compare reads each store on the old servers and on each of the new ones, and compares every message's
     number, subject, headers, body and time. It changes nothing and can take long.
-  switch is the move. It stops the webhook listener and lets the old stores take nothing new. Once the
+  switch is the move. It stops the webhook listener, waits until ClickHouse has read the CI events to
+    their end, since these do not go over, and lets the old stores take nothing new. Once the
     mirrors have everything it makes them the stores, sets each reader to its place, opens the new
     stores, turns the log's name, starts the listener and ends the connections to the old servers for a
     minute. A sender is refused meanwhile, and sends again. Where a step fails before the new stores
     open, or the wait passes --limit (1 minute unless given), the old stores open again and the command
-    fails. It fails too, with everything done, where the old servers stored a message only after its last
-    look, and names each of these.
+    fails. It names each message that the old servers stored only after its last look. Their senders had
+    given up on them by then, and send them again.
   back opens the old stores again. It refuses once a new store has taken a message, since that one would
-    be lost. After it, the next switch needs copy first.
+    be lost. Where one takes a message only while the old stores open, back does the rest, keeps that store,
+    names the message and fails. After it, the next switch needs copy first.
 
   A command that died is started again, with switch to go on or with back. It reads in the stores how
   far the last one came, and in the listener's Deployment how many pods that had. Two commands must not
@@ -72,7 +76,9 @@ const usageText = `usage: envoy-infra log-move copy    <servers> [--again <store
   --max-bytes gives a store another byte limit on the new servers. It can be given for more than one.
   --new-health is the health page of each of the new servers, comma-separated.
 
-  Exit codes: 0 done; 1 refused, failed or gone back; 2 usage.
+  Exit codes: 0 done; 1 refused or gone back, or back has kept a store, and for copy and compare each
+    failure; 3 switch or back did not end, or cannot tell. After any code but 0 and 1, a crash's 2 among
+    them, start the same command again.
 `
 
 type options struct {
@@ -99,7 +105,7 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, kube 
 	o, err := parse(word, args)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "envoy-infra log-move: %v\n%s", err, usageText)
-		return 2
+		return 1
 	}
 	var mu sync.Mutex
 	say := func(format string, args ...any) {
@@ -109,9 +115,16 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer, kube 
 	}
 	if err := o.run(ctx, word, kube, say); err != nil {
 		_, _ = fmt.Fprintf(stderr, "envoy-infra log-move %s: %v\n", word, err)
-		return 1
+		return exitCode(word, err)
 	}
 	return 0
+}
+
+func exitCode(word string, err error) int {
+	if (word == "switch" || word == "back") && !errors.As(err, new(settled)) {
+		return 3
+	}
+	return 1
 }
 
 func parse(word string, args []string) (o options, err error) {
@@ -211,7 +224,7 @@ func (o options) run(ctx context.Context, word string, kube func() (kubernetes.I
 	if err != nil {
 		return err
 	}
-	m := &Move{Old: old, API: oldAPI, Deliver: func(stream string) string { return mirrorPrefix + stream }, Limit: o.limit, Say: say}
+	m := &Move{Old: old, API: oldAPI, Deliver: func(stream string) string { return mirrorPrefix + stream }, Limit: o.limit, SlowWrite: slowWrite, Say: say}
 	streams, err := o.chosen()
 	if err != nil {
 		return err
@@ -247,7 +260,7 @@ func (o options) run(ctx context.Context, word string, kube func() (kubernetes.I
 			return err
 		}
 		if left != nil {
-			return fmt.Errorf("--stores leaves out %s, which the old servers have, and %s turns the log's name for every program", stream, word)
+			return settled{fmt.Errorf("--stores leaves out %s, which the old servers have, and %s turns the log's name for every program", stream, word)}
 		}
 	}
 	system, err := connect("old", o.oldServers, natscred.ConnectionCutUser, natsgrant.ConnectionCutInbox)
@@ -265,6 +278,7 @@ func (o options) run(ctx context.Context, word string, kube func() (kubernetes.I
 	if word == "back" {
 		return m.Back(ctx)
 	}
+	m.ReadOut = Reading{Stream: topology.CIEventsStream, Reader: topology.ClickHouseCIDurable}
 	return m.Switch(ctx)
 }
 

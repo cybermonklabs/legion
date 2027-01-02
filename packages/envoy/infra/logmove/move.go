@@ -1,12 +1,10 @@
 package logmove
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -16,7 +14,6 @@ const (
 	firstMessages = 1000
 	shortAge      = 12 * time.Hour
 	quiet         = 500 * time.Millisecond
-	slowWrite     = 3 * time.Second
 	fewMessages   = 1000
 	copiesWait    = 30 * time.Second
 	healthWait    = 5 * time.Minute
@@ -46,18 +43,27 @@ type World interface {
 	Leave(ctx context.Context) error
 }
 
+// Reading is a reader of a stream that does not go over.
+type Reading struct{ Stream, Reader string }
+
 // Move is one move of a log from Old to the servers of its stores. API and Deliver are the names under which
 // the new servers reach the old ones' JetStream API, and under which that one delivers to the mirror of a
-// stream. Limit is how long the stores may take nothing: a switch that needs longer goes back.
+// stream. Limit is how long the stores may take nothing: a switch that needs longer goes back. SlowWrite is
+// how long a write can be on its way while its sender still waits for the answer. ReadOut, where it names one,
+// has to read its stream to the end before the programs are led to the new servers, which do not have it.
 type Move struct {
-	Old     Asker
-	Stores  []Store
-	World   World
-	API     string
-	Deliver func(stream string) string
-	Limit   time.Duration
-	Say     func(format string, args ...any)
+	Old       Asker
+	Stores    []Store
+	World     World
+	API       string
+	Deliver   func(stream string) string
+	Limit     time.Duration
+	SlowWrite time.Duration
+	ReadOut   Reading
+	Say       func(format string, args ...any)
 }
+
+type settled struct{ error }
 
 const (
 	takesBatches = "allow_batched"
@@ -83,6 +89,7 @@ func (p place) String() string {
 type pair struct {
 	Store
 	old, new *streamInfo
+	tookOver *uint64
 }
 
 func (p *pair) oldHeld() bool { return p.old.Config.isHeld() }
@@ -101,7 +108,9 @@ func (p *pair) at() place {
 
 func (p *pair) became() bool { return p.at() == held || p.at() == open }
 
-func (p *pair) taken() bool { return p.became() && p.new.State.LastSeq > p.old.State.LastSeq }
+func (p *pair) taken() bool {
+	return p.became() && p.tookOver != nil && p.new.State.LastSeq > *p.tookOver
+}
 
 func (m *Move) each(ctx context.Context, pairs []*pair, do func(ctx context.Context, p *pair) error) error {
 	group, ctx := errgroup.WithContext(ctx)
@@ -123,8 +132,15 @@ func (m *Move) read(ctx context.Context, p *pair) (err error) {
 	if p.old == nil {
 		return errors.New("the old servers do not have it")
 	}
-	p.new, err = readStream(ctx, p.To, p.Stream)
-	return err
+	if p.new, err = readStream(ctx, p.To, p.Stream); err != nil {
+		return err
+	}
+	number := p.old.Config.note()
+	if p.new != nil {
+		number = cmp.Or(p.new.Config.note(), number)
+	}
+	p.tookOver = cmp.Or(number, p.tookOver)
+	return nil
 }
 
 func (m *Move) look(ctx context.Context) ([]*pair, error) {
@@ -181,6 +197,8 @@ func (m *Move) Copy(ctx context.Context, again string) error {
 			return errors.New("the old store is held, so a switch has begun: end it with switch or back")
 		case at == open:
 			return errors.New("the new servers have it already, and it is no mirror")
+		case p.taken() && p.Stream != again:
+			return fmt.Errorf("on the new servers it has taken messages after number %d, which back names: send them to the old servers, and then make the copy with copy --again %s", *p.tookOver, p.Stream)
 		case at == held, at == mirror && p.Stream == again:
 			if err := deleteStream(ctx, p.To, p.Stream); err != nil {
 				return err
@@ -250,24 +268,27 @@ func (m *Move) Switch(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	some, all := are(pairs, (*pair).oldHeld)
+	if returning, _ := are(pairs, (*pair).became); returning && !all {
+		m.Say("a way back has begun, so it ends first")
+		if err := m.Back(ctx); err != nil {
+			return fmt.Errorf("a way back had begun, and the switch went on with it instead: %w", err)
+		}
+		return settled{errors.New("a way back had begun, and it is over now: make the copy again before the next switch")}
+	}
 	inUse := func(p *pair) bool { return p.at() == open || p.taken() }
 	if opened, _ := are(pairs, inUse); opened {
 		m.Say("the new stores have begun to open, so the switch goes on from there")
 		return m.finish(ctx, pairs)
 	}
-	some, all := are(pairs, (*pair).oldHeld)
-	if returning, _ := are(pairs, func(p *pair) bool { return p.at() == held }); returning && !all {
-		m.Say("a way back has begun, so it ends first")
-		if err := m.Back(ctx); err != nil {
-			return fmt.Errorf("a way back has begun and did not end, so start it again with back: %w", err)
-		}
-		return errors.New("a way back had begun, and it is over now: make the copy again before the next switch")
-	}
 	if !some {
 		if err := m.ready(ctx, pairs); err != nil {
 			starting, cancel := context.WithTimeout(context.WithoutCancel(ctx), backLimit)
 			defer cancel()
-			return errors.Join(fmt.Errorf("nothing is changed: %w", err), m.World.Listener(starting, true))
+			if failed := m.World.Listener(starting, true); failed != nil {
+				return fmt.Errorf("the stores are not changed: %w; the webhook listener did not start: %w", err, failed)
+			}
+			return settled{fmt.Errorf("nothing is changed: %w", err)}
 		}
 	}
 	began := time.Now()
@@ -281,9 +302,9 @@ func (m *Move) Switch(ctx context.Context) error {
 		returning, cancel := context.WithTimeout(context.WithoutCancel(ctx), backLimit)
 		defer cancel()
 		if failed := m.Back(returning); failed != nil {
-			return fmt.Errorf("%w; the way back failed too, so start it again with back: %w", err, failed)
+			return fmt.Errorf("%w; the way back failed too, so start it again: %w", err, failed)
 		}
-		return fmt.Errorf("the switch went back: %w", err)
+		return settled{fmt.Errorf("the switch went back: %w", err)}
 	}
 	m.Say("the new stores are ready %s after the wait began", time.Since(began).Round(time.Millisecond))
 	return m.finish(ctx, pairs)
@@ -311,6 +332,13 @@ func (m *Move) ready(ctx context.Context, pairs []*pair) error {
 			told = true
 			m.Say("the switch begins once the new servers are healthy, and waits for %s at most: %v", healthWait, err)
 		}
+	}
+	unread, where, err := m.unread(ctx)
+	if err != nil {
+		return err
+	}
+	if unread > fewMessages {
+		return fmt.Errorf("the switch waits until this stream is read to its end, and it is far from there: %s", where)
 	}
 	return m.each(ctx, pairs, func(ctx context.Context, p *pair) error {
 		if err := m.read(ctx, p); err != nil {
@@ -363,7 +391,10 @@ func (m *Move) cross(ctx context.Context, pairs []*pair) error {
 	if err := m.World.Listener(ctx, false); err != nil {
 		return fmt.Errorf("stop the webhook listener: %w", err)
 	}
-	if err := m.each(ctx, pairs, func(ctx context.Context, p *pair) error { return hold(ctx, m.Old, p.old) }); err != nil {
+	if err := m.readOut(ctx); err != nil {
+		return err
+	}
+	if err := m.each(ctx, pairs, func(ctx context.Context, p *pair) error { return hold(ctx, m.Old, p.old, nil) }); err != nil {
 		return err
 	}
 	m.Say("the old stores take nothing new")
@@ -373,7 +404,13 @@ func (m *Move) cross(ctx context.Context, pairs []*pair) error {
 	if err := m.each(ctx, pairs, m.promote); err != nil {
 		return err
 	}
+	if err := m.each(ctx, pairs, m.noteNumber); err != nil {
+		return err
+	}
 	if err := m.each(ctx, pairs, m.placeReaders); err != nil {
+		return err
+	}
+	if err := m.readOut(ctx); err != nil {
 		return err
 	}
 	return m.each(ctx, pairs, func(ctx context.Context, p *pair) error {
@@ -392,11 +429,14 @@ func (m *Move) cross(ctx context.Context, pairs []*pair) error {
 	})
 }
 
-func hold(ctx context.Context, at Asker, store *streamInfo) error {
+func hold(ctx context.Context, at Asker, store *streamInfo, tookOver *uint64) error {
 	if store.Config.isHeld() {
 		return nil
 	}
 	next, err := store.Config.held()
+	if err == nil && tookOver != nil {
+		next, err = next.noted(*tookOver)
+	}
 	if err != nil {
 		return err
 	}
@@ -455,7 +495,7 @@ func (m *Move) settle(ctx context.Context, p *pair) error {
 		if err != nil {
 			return err
 		}
-		if caught && time.Since(since) >= quiet && time.Since(began) >= slowWrite {
+		if caught && time.Since(since) >= quiet && time.Since(began) >= m.SlowWrite {
 			break
 		}
 		if pause(ctx, readPause) != nil {
@@ -564,9 +604,29 @@ func (m *Move) promote(ctx context.Context, p *pair) error {
 	}
 }
 
+func (m *Move) noteNumber(ctx context.Context, p *pair) error {
+	if p.tookOver != nil {
+		return nil
+	}
+	next, err := p.old.Config.noted(p.new.State.LastSeq)
+	if err != nil {
+		return err
+	}
+	if err := updateStream(ctx, m.Old, next); err != nil {
+		return err
+	}
+	if err := m.read(ctx, p); err != nil {
+		return err
+	}
+	if p.tookOver == nil {
+		return errors.New("the old servers did not take the number at which the new store begins")
+	}
+	return nil
+}
+
 func (m *Move) finish(ctx context.Context, pairs []*pair) error {
 	if _, all := are(pairs, func(p *pair) bool { return p.oldHeld() && p.became() }); !all {
-		return errors.New("some of the new stores are open and others are not ready, or an old store takes messages: this is no state of a switch")
+		return settled{errors.New("some of the new stores are open and others are not ready, or an old store takes messages: this is no state of a switch")}
 	}
 	going := func(does string, err error) error {
 		if err != nil {
@@ -596,64 +656,45 @@ func (m *Move) finish(ctx context.Context, pairs []*pair) error {
 		return err
 	}
 	m.Say("restart the new servers one by one now: until then they do not know the message ids from before the switch")
-	var mu sync.Mutex
-	var late []string
+	var late named
 	if err := going("look for messages that the old servers stored late", m.each(ctx, pairs, func(ctx context.Context, p *pair) error {
-		if err := m.read(ctx, p); err != nil {
-			return err
-		}
-		alone, err := m.onlyOld(ctx, p)
-		mu.Lock()
-		defer mu.Unlock()
-		for _, message := range alone {
-			late = append(late, fmt.Sprintf("%s: number %d of %s", p.Stream, message.Seq, message.Subject))
-		}
+		messages, err := m.late(ctx, p)
+		late.add(p.Stream, messages)
 		return err
 	})); err != nil {
 		return err
 	}
-	if len(late) > 0 {
-		slices.Sort(late)
-		return fmt.Errorf("the switch is over, but the old servers stored messages after it had looked at them last, and the new ones do not have these: %s: send each of them to the new servers, unless its sender has done so", strings.Join(late, "; "))
+	if len(late.messages) > 0 {
+		m.Say("the old servers stored these messages after the last look, when their senders had given up on them and sent them again: %s", &late)
 	}
 	return nil
 }
 
-func (m *Move) onlyOld(ctx context.Context, p *pair) ([]*storedMessage, error) {
-	var alone []*storedMessage
-	age := time.Duration(p.old.Config.number("max_age"))
-	last := p.old.State.LastSeq
-	for seq := last; seq > 0 && last-seq < fewMessages; seq-- {
-		here, err := readMessage(ctx, m.Old, p.Stream, settings{"seq": seq})
-		if err != nil {
-			return nil, err
-		}
-		if here == nil {
-			continue
-		}
-		there, err := readMessage(ctx, p.To, p.Stream, settings{"seq": seq})
-		if err != nil {
-			return nil, err
-		}
-		if there != nil && there.Time.Equal(here.Time) || age > 0 && time.Since(here.Time) >= age {
-			break
-		}
-		if p.old.Config.number("max_msgs_per_subject") > 0 {
-			newest, err := readMessage(ctx, p.To, p.Stream, settings{"last_by_subj": here.Subject})
-			if err != nil {
-				return nil, err
-			}
-			if newest != nil && newest.Time.After(here.Time) {
-				continue
-			}
-		}
-		alone = append(alone, here)
+func (m *Move) late(ctx context.Context, p *pair) ([]*storedMessage, error) {
+	if p.tookOver == nil {
+		m.Say("%s: nothing says any more at which number the new store began, so it is not known whether the old servers stored a message after the last look", p.Stream)
+		return nil, nil
 	}
-	return alone, nil
+	messages, err := messagesPast(ctx, m.Old, p.Stream, *p.tookOver)
+	if err != nil || p.old.Config.number("max_msgs_per_subject") <= 0 {
+		return messages, err
+	}
+	var late []*storedMessage
+	for _, message := range messages {
+		newest, err := readMessage(ctx, p.To, p.Stream, settings{"last_by_subj": message.Subject})
+		if err != nil {
+			return nil, err
+		}
+		if newest == nil || newest.Time.Before(message.Time) {
+			late = append(late, message)
+		}
+	}
+	return late, nil
 }
 
 // Back opens the old stores again. It refuses once a new store has taken a message. The mirrors that became
-// streams are deleted, so the next switch needs a new copy.
+// streams are deleted, so the next switch needs a new copy. One that takes a message while the old stores open
+// already stays, and its messages are named.
 func (m *Move) Back(ctx context.Context) error {
 	pairs, err := m.look(ctx)
 	if err != nil {
@@ -661,32 +702,26 @@ func (m *Move) Back(ctx context.Context) error {
 	}
 	var opened []*pair
 	for _, p := range pairs {
-		if p.at() == open && p.oldHeld() {
-			opened = append(opened, p)
-		} else if p.at() == open {
-			return fmt.Errorf("%s: both servers have it, and it is no mirror, so the way back is over or this is no store of the move", p.Stream)
+		if p.at() != open {
+			continue
 		}
+		if !p.oldHeld() || p.tookOver == nil {
+			return settled{fmt.Errorf("%s: both servers have it, and it is no mirror, so the way back is over or this is no store of the move", p.Stream)}
+		}
+		opened = append(opened, p)
 	}
-	if err := m.nothingNew(pairs); err != nil {
+	_, all := are(pairs, (*pair).oldHeld)
+	if err := nothingNew(pairs); all && err != nil {
+		return settled{err}
+	}
+	if err := m.each(ctx, opened, func(ctx context.Context, p *pair) error { return m.holdNew(ctx, p) }); err != nil {
 		return err
 	}
-	if err := m.each(ctx, opened, func(ctx context.Context, p *pair) error {
-		if err := hold(ctx, p.To, p.new); err != nil {
-			return err
+	if err := nothingNew(pairs); all && err != nil {
+		if failed := m.each(ctx, opened, func(ctx context.Context, p *pair) error { return unhold(ctx, p.To, p.new) }); failed != nil {
+			return errors.Join(err, failed)
 		}
-		if err := pause(ctx, quiet); err != nil {
-			return err
-		}
-		return m.read(ctx, p)
-	}); err != nil {
-		return err
-	}
-	if err := m.nothingNew(pairs); err != nil {
-		return errors.Join(err, m.each(ctx, opened, func(ctx context.Context, p *pair) error { return unhold(ctx, p.To, p.new) }))
-	}
-	last := map[string]uint64{}
-	for _, p := range pairs {
-		last[p.Stream] = p.old.State.LastSeq
+		return settled{err}
 	}
 	if err := m.World.Name(ctx, false); err != nil {
 		return fmt.Errorf("turn the log's name back: %w", err)
@@ -701,34 +736,49 @@ func (m *Move) Back(ctx context.Context) error {
 	if err := m.keepOpen(ctx, pairs, func(p *pair) (Asker, *streamInfo) { return m.Old, p.old }); err != nil {
 		return fmt.Errorf("see that the old stores stay open: %w", err)
 	}
-	return m.each(ctx, pairs, func(ctx context.Context, p *pair) error { return m.deleteNew(ctx, p, last[p.Stream]) })
+	var kept named
+	if err := m.each(ctx, pairs, func(ctx context.Context, p *pair) error {
+		messages, err := m.deleteNew(ctx, p)
+		kept.add(p.Stream, messages)
+		return err
+	}); err != nil {
+		return err
+	}
+	if len(kept.messages) > 0 {
+		return settled{fmt.Errorf("the old stores are open again, but the new servers have taken messages during the way back, and the old ones do not have these: %s: send each of them to the old servers once, unless its sender has done so, and then make the copy of its store with copy --again", &kept)}
+	}
+	return nil
 }
 
-func (m *Move) deleteNew(ctx context.Context, p *pair, last uint64) error {
-	if p.at() == open && p.new.State.LastSeq <= last {
-		if err := hold(ctx, p.To, p.new); err != nil {
-			return err
-		}
-		if err := pause(ctx, quiet); err != nil {
-			return err
-		}
-		if err := m.read(ctx, p); err != nil {
-			return err
-		}
+func (m *Move) holdNew(ctx context.Context, p *pair) error {
+	if err := hold(ctx, p.To, p.new, p.tookOver); err != nil {
+		return err
 	}
-	if p.at() == absent || p.at() == mirror {
-		return nil
+	if err := pause(ctx, m.SlowWrite); err != nil {
+		return err
 	}
-	if p.new.State.LastSeq > last {
-		return errors.Join(fmt.Errorf("the new store has taken messages after number %d during the way back, so it stays", last), unhold(ctx, p.To, p.new))
-	}
-	return deleteStream(ctx, p.To, p.Stream)
+	return m.read(ctx, p)
 }
 
-func (m *Move) nothingNew(pairs []*pair) error {
+func (m *Move) deleteNew(ctx context.Context, p *pair) ([]*storedMessage, error) {
+	if p.at() == open {
+		if err := m.holdNew(ctx, p); err != nil {
+			return nil, err
+		}
+	}
+	if !p.became() {
+		return nil, nil
+	}
+	if p.taken() {
+		return messagesPast(ctx, p.To, p.Stream, *p.tookOver)
+	}
+	return nil, deleteStream(ctx, p.To, p.Stream)
+}
+
+func nothingNew(pairs []*pair) error {
 	for _, p := range pairs {
 		if p.taken() {
-			return fmt.Errorf("%s: the new store has taken messages after number %d, and the way back would lose them, so go on with switch", p.Stream, p.old.State.LastSeq)
+			return fmt.Errorf("%s: the new store has taken messages after number %d, and the way back would lose them, so go on with switch", p.Stream, *p.tookOver)
 		}
 	}
 	return nil

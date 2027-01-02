@@ -8,7 +8,7 @@
 //
 // The package keeps no state of its own. How far a move came stands in the stores' metadata, under
 // topology.LogMoveMetadataKey: "mirror" in a mirror, and in a held store, as JSON, the limits that it had
-// before. So a command that died is started again, for the switch or for the way back, and every request can
+// before and, from the promotion on, the last number that the mirror had then (took_over_at). So a command that died is started again, for the switch or for the way back, and every request can
 // be sent twice.
 //
 // What nats-server does, and why the steps are as they are:
@@ -42,7 +42,7 @@
 //     once the old one has read everything. What a reader acknowledged past a gap comes to it again.
 //   - The server sets a reader that starts at a time to no number below the first message since then. The last
 //     message that such a reader read can have left the store, and each one before the next. Then the number after it
-//     is below, and the server refuses it. The new reader stands at that next one already, so this is no fault.
+//     is below, and the server refuses it. So the reader is set to the first message from there on.
 //   - A reader's server counts the messages still to read from its own copy of the store, which can be behind, and
 //     then says that none are left. So a reader has read everything only where it also stands at the last message
 //     that the store itself has for it.
@@ -53,8 +53,19 @@
 //   - A request whose answer nobody waits for any more can still be carried out, for instance one to hold a store.
 //     So the stores that were opened are watched for five seconds, and one that is held again is opened again. A
 //     new store that opens only after the next command has looked counts as ready for the switch, and the way back
-//     holds it again and deletes it, unless it has taken a message. A new store can be held and have one, where a
-//     way back held it and died, so each of them is asked.
+//     holds it again and deletes it, unless it has taken a message.
+//   - Whether a new store has taken a message shows at the number from its promotion alone. The old store's last
+//     number moves on too, by one late write or once it is open again. And a new store can be held and have taken
+//     one, where a way back held it and died. So every command that deletes a new store asks it first, and the way
+//     back takes the number along when it holds one. A write can reach a new store as late as an old one, so the
+//     way back waits for three seconds too, keeps a store that takes one even later, and names the message.
+//   - A panic in a library's goroutine and a fatal error of Go end the program with code 2, and nothing here can
+//     change that. So no end that the command chooses has that code, and whatever runs it can start it again then.
+//   - ClickHouse reads the stream of CI events from the new servers once the log's name has turned, and that stream
+//     does not go over. So the switch waits until its reader has nothing to read and nothing to acknowledge and
+//     stands at the stream's last number. It asks for the state of both alone: the login may not read the messages.
+//     The webhook listener is the only writer, so the wait comes after its stop and before the hold. It comes again
+//     at the last look, for a write that was on its way.
 //   - For some minutes after the mirrors have got all their copies, the new servers call themselves ill.
 //   - A program that connects again can be given the old address by a name server that keeps an answer for 30
 //     seconds, so the connections to the old servers are ended again and again for a minute. An agent's own
