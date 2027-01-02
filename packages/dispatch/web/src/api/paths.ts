@@ -70,6 +70,10 @@ export type Body<P extends keyof paths, M extends string> = RequestBody<Op<P, M>
 
 export type Result<P extends keyof paths, M extends string> = Answer<Op<P, M>>;
 
+export function routePattern(route: string): RegExp {
+  return new RegExp(`^${route.replaceAll(/\{[^}]+\}/gu, "([^/]+)")}$`, "u");
+}
+
 function pathSegment(value: string): string {
   return encodeURIComponent(value);
 }

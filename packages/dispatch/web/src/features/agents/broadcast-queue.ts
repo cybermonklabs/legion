@@ -4,7 +4,6 @@ import type { QueryClient } from "@tanstack/react-query";
 import { api, type WriteBounds } from "../../api/client";
 import { agentCommentsQuery } from "../../api/queries";
 import type { BroadcastCreated } from "../../api/types";
-import { movedToV2 } from "../writes/earlier-conversation-write";
 import type { Unseen } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
 import { defineWriteKind, ofKind, type WriteKind } from "../writes/write-kind";
@@ -73,7 +72,6 @@ export function defineBroadcastKind<D extends { readonly input: BroadcastRequest
   recoverInIndicator,
 }: Pick<WriteKind<D>, "keepsMade" | "kept" | "name" | "recoverInIndicator">): WriteKind<D> {
   return defineWriteKind<D>({
-    adopts: movedToV2("POST", /^\/api\/v1\/broadcasts$/u),
     draft: (write) => write.detail.input.body,
     keepsMade,
     kept,

@@ -1,5 +1,6 @@
 import { afterEach, expect, jest, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts/dispatch-api-constants";
+import { IDEMPOTENCY_KEY_REUSED } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 
 import { ApiError, api, type WriteRequest } from "../../api/client";
@@ -16,6 +17,7 @@ import {
   treeLineStore,
 } from "./tree-line-store";
 import { type Line, type LineKind, rowLine, type StoredNode, storedRowId } from "./tree-lines";
+import { TREE_WORDS } from "./tree-words";
 
 const STORED = {
   check: "check",
@@ -26,7 +28,7 @@ const STORED = {
 const KINDS = Object.keys(STORED) as LineKind[];
 const FIRST_ROW = nodeId(0);
 
-type Outcome = "answer" | "committed" | "cut" | "lose";
+type Outcome = "answer" | "committed" | "cut" | "key taken" | "lose" | "stored elsewhere";
 
 interface Op {
   readonly node?: string;
@@ -67,6 +69,9 @@ afterEach(() => {
   resetTreeLineStores();
   window.localStorage.clear();
 });
+
+const keyReused = () =>
+  new ApiError(422, { code: IDEMPOTENCY_KEY_REUSED, error: "the key is another request's" });
 
 async function turns(): Promise<void> {
   for (let turn = 0; turn < 12; turn += 1) await Promise.resolve();
@@ -129,7 +134,7 @@ function dispatchOf(kind: LineKind) {
     const body = JSON.stringify(request.body);
     const held = kept.get(key);
     if (held !== undefined) {
-      if (held.body !== body) throw new ApiError(422, { code: "IDEMPOTENCY_KEY_REUSED" } as never);
+      if (held.body !== body) throw keyReused();
       return held.answer;
     }
     const target = targetOf(request);
@@ -157,10 +162,12 @@ function dispatchOf(kind: LineKind) {
     const flight = flights.shift();
     if (flight === undefined) throw new Error("no request waits for an answer");
     if (outcome === "cut") flight.settle.reject(new SendStoppedError());
+    else if (outcome === "key taken") flight.settle.reject(keyReused());
     else {
       try {
         const answer = apply(flight);
         if (outcome === "lose") flight.settle.reject(new SendStoppedError());
+        else if (outcome === "stored elsewhere") flight.settle.reject(keyReused());
         else if (outcome === "committed") {
           flight.settle.reject(
             new ApiError(409, {
@@ -231,7 +238,12 @@ function dispatchOf(kind: LineKind) {
     return {
       close,
       hear,
+      leave: () => lines.leave(begun.key),
       lines,
+      notes: () =>
+        lines
+          .snapshot()
+          .lines.flatMap(({ failed, text }) => (failed === undefined ? [] : [[text, failed]])),
       read: async () => {
         await client.refetchQueries({ queryKey: treeKey });
         await pass(1);
@@ -419,6 +431,68 @@ for (const kind of KINDS) {
 }
 
 for (const kind of KINDS) {
+  test(`a saved ${kind} whose change an earlier address stored under its key is taken from the next read, with no note and no second request`, async () => {
+    jest.useFakeTimers();
+    const dispatch = dispatchOf(kind);
+    try {
+      const tab = dispatch.openTab();
+      tab.write(false, "Written once.");
+      await dispatch.settle("stored elsewhere");
+      expect(tab.notes()).toEqual([]);
+      await pass(31_000);
+      await dispatch.settleAll([tab]);
+      expect(dispatch.sent).toHaveLength(1);
+      expect(dispatch.effects.map(({ words }) => words)).toEqual(["Written once."]);
+      expect(tab.notes()).toEqual([]);
+    } finally {
+      dispatch.end();
+      jest.useRealTimers();
+    }
+  });
+
+  test(`a saved ${kind} whose key is taken while the tree still has the words from before goes out once more, under a key of its own`, async () => {
+    jest.useFakeTimers();
+    const dispatch = dispatchOf(kind);
+    try {
+      const tab = dispatch.openTab();
+      tab.write(false, "Written once.");
+      await dispatch.settle("key taken");
+      await pass(31_000);
+      expect(dispatch.flights).toHaveLength(0);
+      await dispatch.settleAll([tab]);
+      expect(dispatch.sent).toHaveLength(2);
+      expect(new Set(dispatch.sent.map(({ key }) => key)).size).toBe(2);
+      expect(dispatch.effects.map(({ words }) => words)).toEqual(["Written once."]);
+      expect(tab.notes()).toEqual([]);
+    } finally {
+      dispatch.end();
+      jest.useRealTimers();
+    }
+  });
+
+  test(`a new ${kind} that an earlier address stored under its key keeps its words and says that they may be saved, and no tab sends them again`, async () => {
+    jest.useFakeTimers();
+    const dispatch = dispatchOf(kind);
+    try {
+      const tab = dispatch.openTab();
+      tab.write(true, "Written once.");
+      await dispatch.settle("stored elsewhere");
+      await dispatch.settleAll([tab]);
+      tab.leave();
+      tab.close();
+      const again = dispatch.openTab();
+      await dispatch.settleAll([again]);
+      expect(dispatch.sent).toHaveLength(1);
+      expect(dispatch.effects.map(({ words }) => words)).toEqual(["Written once."]);
+      for (const each of [tab, again]) {
+        expect(each.notes()).toEqual([["Written once.", TREE_WORDS.notes.maybeSaved]]);
+      }
+    } finally {
+      dispatch.end();
+      jest.useRealTimers();
+    }
+  });
+
   test(`a saved ${kind} changed in a second tab while the first tab's change waits for its answer goes out from either tab under one key per change, and Dispatch stores each change once`, async () => {
     jest.useFakeTimers();
     const dispatch = dispatchOf(kind);
