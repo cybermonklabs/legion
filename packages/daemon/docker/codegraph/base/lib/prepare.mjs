@@ -10,7 +10,7 @@ import { pipeline } from "node:stream/promises";
 import zlib from "node:zlib";
 import { alignStats, differences } from "./check.mjs";
 import { bucketOrder, loadConfig } from "./config.mjs";
-import { digestFile } from "./digest.mjs";
+import { copyDigest, digestFile } from "./digest.mjs";
 import { codegraphCli, engineRoot, readEngine } from "./engine.mjs";
 import { ensureGcLoop } from "./gc.mjs";
 import { metadataRegion } from "./gcs.mjs";
@@ -408,8 +408,8 @@ const INTEGRITY = [
 
 // Whether the store's base may stand for entry of bucket (R14): the store's record of it, written when its download
 // passed the digest checks, names that bucket and the entry's whole integrity record, and its database still has the
-// raw size. Else prepare downloads the entry and checks it again. The raw database is not hashed again here: its record
-// was written after the download's checks.
+// raw size. Else prepare downloads the entry and checks it again. The raw database's SHA-256 is checked when install
+// copies it, under the base's hold: a copy whose bytes changed at the same size is refused there.
 function storedMatches(base, entry, bucket) {
   const record = base.entry ?? {};
   if (base.bucket !== bucket) return false;
@@ -544,12 +544,14 @@ function publishIndex(staging, indexDir) {
   fsyncPath(indexDir);
 }
 
-// Installs the store's base where.db, of commit, into the checkout: copies it into a staging index directory beside the
-// index directory (a name of one component under .codegraph-, which CodeGraph's scan skips), aligns it, runs stock sync
-// there through CODEGRAPH_DIR, writes the receipt that finish(fields) returns, and renames the database into the index
+// Installs the store's base where ({ dir, db }), of commit, into the checkout: copies where.db into a staging index
+// directory beside the index directory (a name of one component under .codegraph-, which CodeGraph's scan skips),
+// checking the copy's size and SHA-256 against raw, the entry's raw database (R14), aligns it, runs stock sync there
+// through CODEGRAPH_DIR, writes the receipt that finish(fields) returns, and renames the database into the index
 // directory (publishIndex). So the index directory holds no index or a ready one, never a base that sync has not
-// finished. Returns the receipt, or throws an Outcome.
-async function install({ commit, where, env, t, root, indexDir, finish }) {
+// finished. A copy that is not the entry's bytes is refused (raw-digest), and the store's base where is deleted, since
+// it no longer holds the bytes its download verified. Returns the receipt, or throws an Outcome.
+async function install({ commit, where, raw, env, t, root, indexDir, finish }) {
   const d = await t.step("differences", () => differences(root, commit));
   fs.mkdirSync(indexDir, { recursive: true });
   if (!fs.existsSync(path.join(indexDir, ".gitignore")))
@@ -563,7 +565,11 @@ async function install({ commit, where, env, t, root, indexDir, finish }) {
     fs.writeFileSync(path.join(staging, ".gitignore"), GITIGNORE);
     const aligned = await t.step("install", () => {
       const db = path.join(staging, "codegraph.db");
-      fs.copyFileSync(where.db, db, fs.constants.COPYFILE_FICLONE);
+      const copied = copyDigest(where.db, db);
+      if (copied.size !== raw.size || copied.sha256 !== raw.sha256) {
+        removeTree(where.dir);
+        throw new Outcome("refused", { reason: "raw-digest" });
+      }
       fs.chmodSync(db, 0o644);
       return alignStats({ db, root, differences: d });
     });
@@ -703,6 +709,7 @@ export async function prepare(dir, env = process.env) {
             const ready = await install({
               commit: c.commit,
               where: stored,
+              raw: c.entry.raw,
               env,
               t,
               root: where.root,

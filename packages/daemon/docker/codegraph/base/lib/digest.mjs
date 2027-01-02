@@ -33,3 +33,41 @@ export function digestFile(file) {
   }
   return { size, sha256: hash.digest("hex"), crc32c: crc32cBase64(crc) };
 }
+
+// The size and SHA-256 of the file at file, read once in chunks; with copy, each chunk also goes to the new file at
+// copy.
+function readDigest(file, copy = null) {
+  const fd = fs.openSync(file, "r");
+  let out = null;
+  const hash = crypto.createHash("sha256");
+  const buffer = Buffer.allocUnsafe(CHUNK);
+  let size = 0;
+  try {
+    if (copy !== null) out = fs.openSync(copy, "w", 0o600);
+    for (;;) {
+      const n = fs.readSync(fd, buffer, 0, CHUNK, null);
+      if (n === 0) break;
+      hash.update(buffer.subarray(0, n));
+      let at = 0;
+      while (out !== null && at < n) at += fs.writeSync(out, buffer, at, n - at);
+      size += n;
+    }
+  } finally {
+    fs.closeSync(fd);
+    if (out !== null) fs.closeSync(out);
+  }
+  return { size, sha256: hash.digest("hex") };
+}
+
+// Copies source to dest and returns the size and SHA-256 of the bytes that dest holds, reading them once: a reflink
+// where the file system makes one (the copy shares source's blocks, and the digest reads them), else a copy that hashes
+// each chunk as it writes it.
+export function copyDigest(source, dest) {
+  let cloned = true;
+  try {
+    fs.copyFileSync(source, dest, fs.constants.COPYFILE_FICLONE_FORCE);
+  } catch {
+    cloned = false;
+  }
+  return cloned ? readDigest(dest) : readDigest(source, dest);
+}
