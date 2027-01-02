@@ -4644,19 +4644,11 @@ test("a read that drops the focused row with no act of the reader's leaves the f
 
     await page.route(`**/api/v2/issues/${seeded.key}/comments?*`, async (route) => {
       const answer = await route.fetch();
-      const body = (await answer.json()) as unknown;
-      const without = (list: readonly { readonly id?: string }[]) =>
-        list.filter((comment) => comment.id !== gone);
-      let json: unknown = body;
-      if (Array.isArray(body)) json = without(body);
-      else if (typeof body === "object" && body !== null) {
-        const record = body as Record<string, unknown>;
-        for (const field of ["comments", "items"]) {
-          const list = record[field];
-          if (Array.isArray(list)) json = { ...record, [field]: without(list) };
-        }
-      }
-      await route.fulfill({ json, response: answer });
+      const list: { readonly items: readonly { readonly id: string }[]; readonly total: number } =
+        await answer.json();
+      const items = list.items.filter((comment) => comment.id !== gone);
+      const total = list.total - (list.items.length - items.length);
+      await route.fulfill({ json: { ...list, items, total }, response: answer });
     });
     await nextFrames(page);
     const scrolled = await page.evaluate(() => window.scrollY);
