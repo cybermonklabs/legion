@@ -781,9 +781,12 @@ The six share one module, which pins their dependency versions, and one image; t
   It runs after each operation.
   The mark goes back only where its words stood exactly once in their block before the operation, and stand exactly once after it in the block with that id and the blocks that the operation made.
   It goes back on all its words or on none, and never on a part of a longer word.
+  Where the block with that id has the same text before and after the operation, the mark keeps its offset in it, also where its words stand there twice.
   Where one operation of an edit takes the words out and a later one writes them again, `pmdoc.KeepLostPlaces` puts the mark back after the last operation, by the same rule and only in the block that held it.
+  A mark over several blocks comes back there in the block that lost its words where each other block that still holds the mark holds all its words of it.
   In every other case the mark stays as the operation left it, so a comment never moves to other words that read the same.
-  Both read only the top-level blocks that changed, so their cost follows the edit.
+  After an operation of an edit, both search only the rows of a table and the children of a container that changed, and those that hold another part of the same mark, so the cost of an operation follows what it changes.
+  They search each changed top-level block whole where the document repeats a block id or has a block without one, where a row or child beside the change holds text without a block id, and for an accept: an id must name one block for the smaller search to answer as the whole one does.
   An upload has a rule of its own, above, because it has to find the block first.
 
 - Request-time diagnostic writes and access lines never wait for the log pipe.

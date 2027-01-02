@@ -1356,12 +1356,20 @@ func markBlockReplacement(fragment *pmdoc.Node, covering []pmdoc.Mark, with stri
 	if anchored == nil {
 		written := pmdoc.BlockNames(fragment.Children)
 		return &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
-			"with %q writes %s, and the match is inside an open comment or ask, which quotes the words being rewritten; %s holds no line of text to carry that quote; write a line of text with the blocks, or insert the blocks beside this block and leave the quoted text alone",
-			with, written, written,
+			"with %q writes %s, and the match is inside %s, which quotes the words being rewritten; %s holds no line of text to carry that quote; write a line of text with the blocks, or insert the blocks beside this block and leave the quoted text alone",
+			with, written, openMarkNames(covering), written,
 		)}
 	}
 	pmdoc.AddMarks(anchored, covering)
 	return nil
+}
+
+func openMarkNames(marks []pmdoc.Mark) string {
+	names := make([]string, len(marks))
+	for index, mark := range marks {
+		names[index] = fmt.Sprintf("the open %s %s", anchorKinds[mark.Type], mark.Attrs.ID().Value())
+	}
+	return strings.Join(names, " and ")
 }
 
 func anchoredBlock(node *pmdoc.Node) *pmdoc.Node {

@@ -89,27 +89,29 @@ func TestApplyOpsReportsABatchThatWroteUpdatesAndNoMarkdownAsUnchanged(t *testin
 	}
 }
 
-func TestApplyOpsReportsAnEditThatOnlyDropsAnAnchorMarkAsChanged(t *testing.T) {
+func TestABatchCountsAnOperationThatOnlyDropsAnAnchorMarkAsAChange(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	seedServiceText(t, service, artifactID, "Keep anchored words here, and anchored words there.")
-	first := 0
-	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{
-		Kind: MarkComment, ID: "comment-1", By: model.Actor{Kind: "user", ID: "alice"},
-	}, "anchored words", &first); err != nil {
-		t.Fatalf("anchor a comment: %v", err)
+	tree, err := parseInput("Keep anchored words here, and anchored words there.\n\nA block of the same id.\n")
+	if err != nil {
+		t.Fatal(err)
 	}
-	result, err := joinedApplyOps(service, artifactID, []model.EditOp{
+	blocks := textblocksOf(tree)
+	blocks[1].SetID(blocks[0].ID())
+	tree = withCommentOn(tree, "comment-1", rangeOfWords(tree, blocks[0].ID(), 1, 3))
+	if held := commentedWords(tree, "comment-1"); !slices.Equal(held, []string{"anchored words"}) {
+		t.Fatalf("the comment stands on %q before the edit", held)
+	}
+	batch, err := runBatch(newBatchTree(tree), []model.EditOp{
 		{Op: "replace", Find: "Keep anchored words", With: "Keep anchored words"},
-	}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
+	}, nil, newBlockReadBacks(), notInTransaction)
 
 	if err != nil {
 		t.Fatalf("replace over the anchor: %v", err)
 	}
-	if !result.Changed || len(result.Unchanged) != 0 {
-		t.Fatalf("edit that dropped the anchor = %#v, want changed with no unchanged operation", result)
+	if len(batch.unchanged) != 0 || batch.tree.Equal(tree) {
+		t.Fatalf("the operations %v of an edit that dropped the anchor count as unchanged, want none", batch.unchanged)
 	}
-	if _, _, ok := pmdoc.FindMark(liveTree(t, service, artifactID), "proofComment", "comment-1"); ok {
+	if _, _, ok := pmdoc.FindMark(batch.tree, "proofComment", "comment-1"); ok {
 		t.Fatal("the replace kept the anchor, so this no longer exercises the verdict")
 	}
 }
@@ -2587,7 +2589,7 @@ func TestApplyOperationReplaceRefusesBlocksAnOpenAnchorCannotQuote(t *testing.T)
 				t.Fatalf("replace with %q under an anchor = %v, want with refused", test.with, err)
 			}
 			t.Logf("under an open comment, replace with %q was refused: %v", test.with, err)
-			for _, says := range []string{"open comment or ask", "no line of text"} {
+			for _, says := range []string{"the open comment " + anchoredCommentID, "no line of text"} {
 				if !strings.Contains(invalid.Reason, says) {
 					t.Fatalf("the refusal says %q, want it to say %q", invalid.Reason, says)
 				}

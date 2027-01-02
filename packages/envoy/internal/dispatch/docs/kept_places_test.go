@@ -146,8 +146,11 @@ func TestAGeneratedEditLeavesEachCommentOnItsOwnWords(t *testing.T) {
 		find := strings.Join(words[from:to], " ")
 		occurrence := 0
 		op := model.EditOp{Op: "replace", Find: find, With: drawnReplacement(random, words[from:to]), Occurrence: &occurrence}
-		if random.IntN(8) == 0 {
+		switch random.IntN(8) {
+		case 0:
 			op = model.EditOp{Op: "delete", Find: find, Occurrence: &occurrence}
+		case 1:
+			op.With = find
 		}
 		start := newBatchTree(tree)
 		if _, err := start.validated("the generated edit"); err != nil {
@@ -157,13 +160,13 @@ func TestAGeneratedEditLeavesEachCommentOnItsOwnWords(t *testing.T) {
 		if op.Op == "delete" {
 			_, written, err = deleteOperation(start, op)
 		} else {
-			written, err = applyOperation(start, op, pmdoc.NewWriteBudget(), blockReadBacks{}, pmdoc.ReadBacksOf(start.node, start.rendered))
+			written, err = applyOperation(start, op, pmdoc.NewWriteBudget(), newBlockReadBacks(), readBacksOf(t, start))
 		}
 		if err != nil {
 			seen["refused"]++
 			continue
 		}
-		kept := pmdoc.KeepPlaces(tree, written)
+		kept := pmdoc.PlaceKeeper{}.KeepPlaces(tree, written)
 		say := func(format string, arguments ...any) {
 			t.Helper()
 			t.Fatalf("round %d, %s %q with %q in %q: %s", round, op.Op, op.Find, op.With, paragraphs, fmt.Sprintf(format, arguments...))
@@ -189,7 +192,15 @@ func TestAGeneratedEditLeavesEachCommentOnItsOwnWords(t *testing.T) {
 				}
 			}
 			var left []string
+			same := false
 			for _, block := range textblocksOf(kept) {
+				if block.ID() == commented.ID() && pmdoc.TextContent(block) == pmdoc.TextContent(commented) {
+					same = slices.Equal(markedWordsOf(block, id), markedWordsOf(commented, id))
+					seen["in the same text"]++
+					if !same {
+						say("comment %d on %q is not at its offset in the same text", mark, quotes[mark])
+					}
+				}
 				if block.ID() == commented.ID() || !was[block.ID()] {
 					_, marked := wordPlaces(markedWordsOf(block, id), quotes[mark])
 					after += marked
@@ -203,6 +214,13 @@ func TestAGeneratedEditLeavesEachCommentOnItsOwnWords(t *testing.T) {
 			_, wrote, marked := pmdoc.FindMark(written, string(MarkComment), id)
 			_, now, still := pmdoc.FindMark(kept, string(MarkComment), id)
 			switch {
+			case same:
+				if before > 1 && covered == 0 {
+					seen["one of several in the same text"]++
+				}
+				if !slices.Equal(left, quotes[mark]) {
+					say("comment %d on %q stands on %q, want it on its words in the same text alone", mark, quotes[mark], now)
+				}
 			case covered == 0 && before == 1 && stands == 1:
 				seen["kept"]++
 				if after != 1 || !slices.Equal(left, quotes[mark]) {
@@ -224,7 +242,7 @@ func TestAGeneratedEditLeavesEachCommentOnItsOwnWords(t *testing.T) {
 		}
 	}
 	t.Logf("rounds by what became of a comment: %v", seen)
-	for what, least := range map[string]int{"kept": 1000, "untouched": 1000, "gone": 1000, "several": 100} {
+	for what, least := range map[string]int{"kept": 1000, "untouched": 1000, "gone": 1000, "several": 50, "one of several in the same text": 20} {
 		if seen[what] < least {
 			t.Errorf("only %d comments are %s, want at least %d", seen[what], what, least)
 		}
@@ -235,13 +253,23 @@ func TestAGeneratedEditLeavesEachCommentOnItsOwnWords(t *testing.T) {
 }
 
 func withCommentOn(tree *pmdoc.Node, id string, places ...pmdoc.Range) *pmdoc.Node {
-	mark := pmdoc.Mark{
-		Type: string(MarkComment), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(id), By: pmdoc.Some("user:alice")}},
-	}
+	return withMarkOn(tree, MarkSpec{Kind: MarkComment, ID: id, By: model.Actor{Kind: "user", ID: "alice"}}, places...)
+}
+
+func withMarkOn(tree *pmdoc.Node, spec MarkSpec, places ...pmdoc.Range) *pmdoc.Node {
 	marked := tree.Clone()
-	pmdoc.AddMarks(marked, []pmdoc.Mark{mark})
-	marked, _ = pmdoc.KeepMarksWithin(marked, map[pmdoc.MarkRef][]pmdoc.Range{{Type: mark.Type, ID: id}: places})
+	pmdoc.AddMarks(marked, []pmdoc.Mark{spec.pmMark()})
+	marked, _ = pmdoc.KeepMarksWithin(marked, map[pmdoc.MarkRef][]pmdoc.Range{{Type: string(spec.Kind), ID: spec.ID}: places})
 	return marked
+}
+
+func readBacksOf(t *testing.T, tree *batchTree) *pmdoc.WrittenReadBack {
+	t.Helper()
+	valid, err := tree.validated("the generated edit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return valid.ReadBacksOf(tree.rendered)
 }
 
 func rangeOfWords(tree *pmdoc.Node, blockID string, from, to int) pmdoc.Range {
@@ -316,17 +344,68 @@ func TestAMarkOverTwoBlocksGoesBackOnAllItsWordsOrOnNone(t *testing.T) {
 			if test.turned {
 				slices.Reverse(after.Children)
 			}
-			if held := commentedWords(pmdoc.KeepPlaces(before, &after), "c0"); !slices.Equal(held, test.want) {
+			if held := commentedWords(pmdoc.PlaceKeeper{}.KeepPlaces(before, &after), "c0"); !slices.Equal(held, test.want) {
 				t.Errorf("the comment stands on %q, want %q", held, test.want)
 			}
 		})
 	}
 }
 
+func TestAMarkOverTwoBlocksOfOneBlockComesBackWholeAfterTheEdit(t *testing.T) {
+	t.Parallel()
+	const first, second = "The dog barks.", "The pot sings."
+	for name, markdown := range map[string]string{
+		"two paragraphs":          first + "\n\n" + second + "\n",
+		"two items of a list":     "- " + first + "\n- " + second + "\n",
+		"two cells of a row":      "| a | b |\n| --- | --- |\n| " + first + " | " + second + " |\n",
+		"two rows of a table":     "| a | b |\n| --- | --- |\n| One. | " + first + " |\n| " + second + " | Two. |\n",
+		"two parts of a callout":  ":::callout{#note kind=\"note\"}\n" + first + "\n\n" + second + "\n:::\n",
+		"a heading and its words": "# " + first + "\n\n" + second + "\n",
+	} {
+		for at, words := range []string{first, second} {
+			t.Run(fmt.Sprintf("%s, part %d", name, at+1), func(t *testing.T) {
+				t.Parallel()
+				tree, err := parseInput(markdown)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var places []pmdoc.Range
+				for _, block := range everyTextblock(tree) {
+					if text := pmdoc.TextContent(block.Node); text == first || text == second {
+						places = append(places, block.Content)
+					}
+				}
+				tree = withCommentOn(tree, "c0", places...)
+				whole := []string{first, second}
+				if held := commentedWords(tree, "c0"); !slices.Equal(held, whole) {
+					t.Fatalf("the comment stands on %q before the edit, want %q", held, whole)
+				}
+				valid, err := pmdoc.ValidateDocument(tree, "test")
+				if err != nil {
+					t.Fatal(err)
+				}
+				start, err := editTree(valid, func() (*pmdoc.Node, error) { return tree, nil })
+				if err != nil {
+					t.Fatal(err)
+				}
+				batch, err := runBatch(start, []model.EditOp{
+					{Op: "replace", Find: words, With: "Nothing of it."}, {Op: "replace", Find: "Nothing of it.", With: words + " Yes."},
+				}, nil, newBlockReadBacks(), notInTransaction)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if held := commentedWords(batch.tree, "c0"); !slices.Equal(held, whole) {
+					t.Errorf("the comment stands on %q, want %q", held, whole)
+				}
+			})
+		}
+	}
+}
+
 func TestAGeneratedEditOfTwoReplacesKeepsACommentWhoseWordsStandOnceInItsBlock(t *testing.T) {
 	t.Parallel()
 	random := rand.New(rand.NewPCG(7430, 2))
-	kept, broughtBack := 0, 0
+	kept, broughtBack, partial := 0, 0, 0
 	for round := range keptPlaceRounds {
 		words := drawnWords(random, 4, 14)
 		tree, err := parseInput("Before.\n\n" + strings.Join(words, " ") + "\n\nAfter.\n")
@@ -350,7 +429,7 @@ func TestAGeneratedEditOfTwoReplacesKeepsACommentWhoseWordsStandOnceInItsBlock(t
 			end := cut + 1 + random.IntN(len(held)-cut)
 			occurrence := 0
 			op := model.EditOp{Op: "replace", Find: strings.Join(held[cut:end], " "), With: drawnReplacement(random, held[cut:end]), Occurrence: &occurrence}
-			next, err := applyOperation(raw, op, pmdoc.NewWriteBudget(), blockReadBacks{}, pmdoc.ReadBacksOf(raw.node, raw.rendered))
+			next, err := applyOperation(raw, op, pmdoc.NewWriteBudget(), newBlockReadBacks(), readBacksOf(t, raw))
 			if err != nil {
 				break
 			}
@@ -362,7 +441,7 @@ func TestAGeneratedEditOfTwoReplacesKeepsACommentWhoseWordsStandOnceInItsBlock(t
 		if len(ops) < 2 {
 			continue
 		}
-		batch, err := runBatch(newBatchTree(tree), ops, nil, blockReadBacks{}, func() error { return nil })
+		batch, err := runBatch(newBatchTree(tree), ops, nil, newBlockReadBacks(), notInTransaction)
 		if err != nil {
 			t.Fatalf("round %d, %+v in %q: %v", round, ops, words, err)
 		}
@@ -387,12 +466,186 @@ func TestAGeneratedEditOfTwoReplacesKeepsACommentWhoseWordsStandOnceInItsBlock(t
 		if _, _, found := pmdoc.FindMark(batch.tree, string(MarkComment), "c0"); !found {
 			t.Fatalf("round %d, %+v in %q: the comment on %q has no place, and its words stand once in its block", round, ops, words, quote)
 		}
+		if held := strings.Join(commentedWords(batch.tree, "c0"), "|"); held != strings.Join(quote, " ") {
+			part, err := runBatch(newBatchTree(tree), ops[:1], nil, newBlockReadBacks(), notInTransaction)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if first := strings.Join(commentedWords(part.tree, "c0"), "|"); first == "" || first == strings.Join(quote, " ") || !strings.Contains(strings.Join(quote, " "), held) {
+				t.Fatalf("round %d, %+v in %q: the comment on %q stands on %q, and on %q after the first operation alone", round, ops, words, quote, held, first)
+			}
+			partial++
+		}
 		if !left {
 			broughtBack++
 		}
 	}
-	t.Logf("%d comments whose words stand once, %d of them lost by the operations alone", kept, broughtBack)
+	t.Logf("%d comments whose words stand once, %d of them lost by the operations alone, %d on a part that the first operation left", kept, broughtBack, partial)
 	if kept < 1000 || broughtBack < 500 {
 		t.Errorf("%d comments whose words stand once and %d lost by the operations alone, want at least 1000 and 500", kept, broughtBack)
 	}
+}
+
+func TestTheRowsAndChildrenThatDifferAnswerAsTheirWholeBlocks(t *testing.T) {
+	t.Parallel()
+	seen := map[string]int{}
+	for seed := range uint64(2500) {
+		requireKeepersAnswerTheSame(t, seed, seen)
+	}
+	t.Logf("compared: %v", seen)
+	for what, least := range map[string]int{
+		"operations": 5000, "a mark put back": 300, "a mark over several blocks put back": 100, "a mark left alone": 1000,
+		"a lost mark put back after the edit": 50, "the lost part of a mark put back after the edit": 20, "beside a block without an id": 20,
+	} {
+		if seen[what] < least {
+			t.Errorf("%s: %d, want at least %d to compare", what, seen[what], least)
+		}
+	}
+}
+
+func requireKeepersAnswerTheSame(t *testing.T, seed uint64, seen map[string]int) {
+	t.Helper()
+	g := &batchGen{Rand: rand.New(rand.NewPCG(7430, seed))}
+	tree, err := pmdoc.ParseWithBlockIDs("alpha one\n\n"+g.largeBlock()+"\n"+g.largeBlock()+"\nbeta two\n", g.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree = g.withMarks(tree)
+	valid, err := pmdoc.ValidateDocument(tree, "test")
+	if err != nil {
+		t.Fatalf("seed %d: the generated document is not valid: %v", seed, err)
+	}
+	current, err := editTree(valid, func() (*pmdoc.Node, error) { return tree, nil })
+	if err != nil || !current.distinctIDs {
+		t.Fatalf("seed %d: the blocks of the generated document have no id of their own each: %v", seed, err)
+	}
+	valid, err = current.validated("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	narrow, whole := pmdoc.PlaceKeeper{Reads: valid.NodeReads(), DistinctIDs: true}, pmdoc.PlaceKeeper{}
+	var ops []model.EditOp
+	same := func(what string, before, written, got, want *pmdoc.Node) {
+		t.Helper()
+		if drawn, wanted := drawnTree(got), drawnTree(want); drawn != wanted {
+			t.Fatalf("seed %d: %s of %+v: the rows and children that differ answer\n%s\nwant, as the whole blocks,\n%s\nbefore\n%s\nwritten\n%s", seed, what, ops, drawn, wanted, drawnTree(before), drawnTree(written))
+		}
+	}
+	backs := newBlockReadBacks()
+	for range 1 + g.IntN(6) {
+		op := g.operation(current.node)
+		if g.IntN(4) > 0 {
+			op = g.rewriting(current.node)
+		}
+		var written *pmdoc.Node
+		if op.Op == "delete" {
+			_, written, err = deleteOperation(current, op)
+		} else {
+			written, err = applyOperation(current, op, pmdoc.NewWriteBudget(), backs, readBacksOf(t, current))
+		}
+		if err != nil {
+			continue
+		}
+		ops = append(ops, op)
+		got, want := narrow.KeepPlaces(current.node, written), whole.KeepPlaces(current.node, written)
+		same("the last operation", current.node, written, got, want)
+		seen["operations"]++
+		held, left, kept := marksByBlock(current.node), marksByBlock(written), marksByBlock(want)
+		for mark, blocks := range held {
+			switch {
+			case left[mark] == kept[mark]:
+				seen["a mark left alone"]++
+			case strings.Count(blocks, "|") > 1:
+				seen["a mark over several blocks put back"]++
+			default:
+				seen["a mark put back"]++
+			}
+		}
+		if slices.ContainsFunc(textblocksOf(current.node), func(block *pmdoc.Node) bool { return block.ID() == "" }) {
+			seen["beside a block without an id"]++
+		}
+		if seed%2 == 1 {
+			got = written
+		}
+		current = current.next(got, nil)
+		if _, err := current.validated("test"); err != nil {
+			t.Fatalf("seed %d: %+v leaves a document that is not valid: %v", seed, ops, err)
+		}
+	}
+	want := whole.KeepLostPlaces(tree, current.node)
+	same("the edit", tree, current.node, narrow.KeepLostPlaces(tree, current.node), want)
+	held, left, kept := marksByBlock(tree), marksByBlock(current.node), marksByBlock(want)
+	for mark := range held {
+		switch {
+		case left[mark] == kept[mark]:
+		case left[mark] == "":
+			seen["a lost mark put back after the edit"]++
+		default:
+			seen["the lost part of a mark put back after the edit"]++
+		}
+	}
+}
+
+func (g *batchGen) withMarks(tree *pmdoc.Node) *pmdoc.Node {
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	for mark := range 8 {
+		blocks := slices.DeleteFunc(everyTextblock(tree), func(block pmdoc.BlockSpan) bool { return block.Content.From == block.Content.To })
+		first := g.IntN(len(blocks))
+		last := min(first+max(0, g.IntN(6)-2), len(blocks)-1)
+		kind := MarkComment
+		switch {
+		case g.IntN(3) == 0:
+			kind = MarkSuggestion
+		case g.IntN(3) == 0 && !slices.ContainsFunc(blocks[first:last+1], func(block pmdoc.BlockSpan) bool { return block.Node.Type == "code_block" }):
+			kind = MarkAsk
+		}
+		at := pmdoc.Range{From: blocks[first].Content.From, To: blocks[last].Content.To}
+		if g.IntN(2) == 0 {
+			at.From += g.IntN(blocks[first].Content.To - at.From)
+			at.To -= g.IntN(at.To - max(at.From, blocks[last].Content.From))
+		}
+		tree = withMarkOn(tree, MarkSpec{Kind: kind, ID: fmt.Sprint("m", mark), By: alice}, at)
+	}
+	return tree
+}
+
+func (g *batchGen) rewriting(tree *pmdoc.Node) model.EditOp {
+	blocks := slices.DeleteFunc(textblocksOf(tree), func(block *pmdoc.Node) bool { return pmdoc.TextContent(block) == "" })
+	find := pmdoc.TextContent(blocks[g.IntN(len(blocks))])
+	start, end, _ := strings.Cut(find, " ")
+	places := 0
+	for _, block := range blocks {
+		places += strings.Count(pmdoc.TextContent(block), find)
+	}
+	return model.EditOp{
+		Op: "replace", Find: find, Occurrence: new(g.IntN(places)),
+		With: g.one(find, find+" up", "up "+find, end+" "+start, "up "+start+" up", find+"\n\nup", "up\n\n"+find, start+" up\n\nup "+end, find+" "+find, g.words()),
+	}
+}
+
+func marksByBlock(tree *pmdoc.Node) map[pmdoc.MarkRef]string {
+	marks := map[pmdoc.MarkRef]string{}
+	for _, block := range textblocksOf(tree) {
+		here := map[pmdoc.MarkRef]string{}
+		for _, child := range block.Children {
+			for _, mark := range child.Marks {
+				if id := mark.Attrs.ID().Value(); id != "" {
+					here[pmdoc.MarkRef{Type: mark.Type, ID: id}] += child.Text
+				}
+			}
+		}
+		for mark, text := range here {
+			marks[mark] += text + "|"
+		}
+	}
+	return marks
+}
+
+func drawnTree(tree *pmdoc.Node) string {
+	var out strings.Builder
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		fmt.Fprintf(&out, "%s %+v %q %+v holds %d\n", node.Type, node.Attrs, node.Text, node.Marks, len(node.Children))
+		return true
+	})
+	return out.String()
 }

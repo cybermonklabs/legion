@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -56,6 +57,10 @@ func placeTrials() []placeTrial {
 		{
 			name: "replace, the whole paragraph, with itself", markdown: bakeryAfter, quote: "The baker lights the oven,",
 			ops: replace(bakery, bakery),
+		},
+		{
+			name: "replace, the whole paragraph, with itself, where the quote stands twice", markdown: "Before.\n\nThe baker wakes. The baker lights the oven.\n\nAfter.\n", quote: "The baker",
+			ops: replace("The baker wakes. The baker lights the oven.", "The baker wakes. The baker lights the oven."),
 		},
 		{
 			name: "replace, the whole paragraph, with a word of the quote in bold", markdown: bakeryAfter, quote: "The baker lights the oven,",
@@ -488,4 +493,24 @@ func blocksByText(t *testing.T, tree *pmdoc.Node, ops []model.EditOp) []model.Ed
 		named[index] = op
 	}
 	return named
+}
+
+func TestABlockWithoutTextInPlaceOfCommentedWordsIsRefusedByTheIDOfTheComment(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	seedServiceText(t, service, artifactID, bakeryAfter)
+	const commentID = "00000000-0000-4000-8000-000000000002"
+	anchorWithID(t, service, artifactID, commentID, MarkComment, "The baker lights the oven,", 0)
+	before := drawnTree(liveTree(t, service, artifactID))
+	_, err := joinedApplyOps(service, artifactID, []model.EditOp{
+		{Op: "replace", Find: bakery, With: bakery + " The cat sleeps."},
+		{Op: "replace", Find: "The baker lights the oven,", With: "---"},
+	}, model.Actor{Kind: "session", ID: "session-0123456789abcdef"}, nil)
+	var invalid *ErrInvalidOp
+	if !errors.As(err, &invalid) || !strings.HasPrefix(invalid.Error(), "operation 1: ") || !strings.Contains(invalid.Reason, "the open comment "+commentID) {
+		t.Errorf("a rule in place of the commented words = %v, want the second operation refused with the comment's id", err)
+	}
+	if after := drawnTree(liveTree(t, service, artifactID)); after != before {
+		t.Errorf("the refused edit left\n%s\nwant\n%s", after, before)
+	}
 }

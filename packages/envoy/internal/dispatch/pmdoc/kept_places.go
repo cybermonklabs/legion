@@ -7,49 +7,56 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// KeepPlaces returns after, which an edit made of before, with the marks of comments, suggestions and asks on the words that
-// the edit wrote again. An edit writes the new text of a replacement without the marks of the old one, also where the two
-// hold the same words.
+// PlaceKeeper puts the marks of comments, suggestions and asks back on the words that an edit wrote again. An edit writes the
+// new text of a replacement without the marks of the old one, also where the two hold the same words.
+//
+// Reads is what the batch of the edit has read, and DistinctIDs says that the document that the batch began with has a block
+// id of its own on each block. A keeper that knows both searches, in a table or a container that an edit changed, only the rows
+// or children that differ. The zero value searches each changed block whole. Both answer the same.
+type PlaceKeeper struct {
+	Reads       *NodeReads
+	DistinctIDs bool
+}
+
+// KeepPlaces returns after, which one operation made of before, with the marks on the words that the operation wrote again.
 //
 // A mark that no longer covers all its text goes back on it where that text, in each textblock that held some, stood exactly
 // once there, and stands exactly once in the block of that id and the blocks that the edit made, taken together, in the same
-// order. A text that is a part of longer words does not count, unless it was one before. Every other mark stays as the edit
-// left it, so no mark goes to other text.
+// order. A text that is a part of longer words does not count, unless it was one before. In a block of the same id with the
+// same text, a mark keeps its offset, however often its words stand there. Every other mark stays as the edit left it, so no
+// mark goes to other text.
 //
-// It reads the top-level blocks that are not the same node in both documents, and after shares all others with its answer.
-func KeepPlaces(before, after *Node) *Node {
-	return keepPlaces(before, after, false)
+// After shares each block that it does not change with its answer.
+func (k PlaceKeeper) KeepPlaces(before, after *Node) *Node {
+	return k.keep(before, after, false)
 }
 
 // KeepLostPlaces is KeepPlaces for an edit of several operations, where one takes the words out and a later one writes them
-// again. It puts back only a mark that the changed blocks no longer hold anywhere, and only in the block that held it.
-func KeepLostPlaces(before, after *Node) *Node {
-	return keepPlaces(before, after, true)
+// again. It puts words back only in the block that held them, and only for a mark of which the changed blocks hold nothing
+// but whole pieces at their own place.
+func (k PlaceKeeper) KeepLostPlaces(before, after *Node) *Node {
+	return k.keep(before, after, true)
 }
 
-func keepPlaces(before, after *Node, lostAlone bool) *Node {
-	first, end := ChangedBlocks(before.Children, after.Children)
-	old, next := before.Children[first:len(before.Children)-len(after.Children)+end], after.Children[first:end]
-	gone, made := blocksWithout(old, next), blocksWithout(next, old)
-	left := map[MarkRef]bool{}
-	if lostAlone {
-		for _, mark := range ListMarks(made) {
-			left[mark.MarkRef] = true
-		}
-	}
-	var rows []PlaceRow
-	for _, mark := range ListMarks(gone) {
-		if anchorMarkTypes[mark.Type] && !left[mark.MarkRef] {
-			rows = append(rows, PlaceRow{Mark: mark.MarkRef})
-		}
-	}
-	if len(rows) == 0 || len(made.Children) == 0 {
+func (k PlaceKeeper) keep(before, after *Node, lostAlone bool) *Node {
+	changes := changesOfBlocks(before.Children, after.Children)
+	marks := k.marksToSeek(changes)
+	if len(marks) == 0 {
 		return after
 	}
-	was, now := newEditedText(gone, rows), newEditedText(made, rows)
-	for id, blocks := range now.blocks {
-		if _, held := was.blocks[id]; !held {
-			now.written = append(now.written, blocks...)
+	beside, narrow := k.unitsBeside(changes, marks)
+	if !narrow {
+		changes.olds, changes.nexts = nil, nil
+	}
+	rows := make([]PlaceRow, len(marks))
+	for index, mark := range marks {
+		rows[index].Mark = mark
+	}
+	made := changes.nextTree(after, beside)
+	was, now := newEditedText(changes.oldTree(before, beside), rows), newEditedText(made, rows)
+	for _, block := range now.order {
+		if _, held := was.blocks[block.Node.ID()]; !held {
+			now.written = append(now.written, block)
 		}
 	}
 	var placed []placedMark
@@ -63,29 +70,48 @@ func keepPlaces(before, after *Node, lostAlone bool) *Node {
 	if len(placed) == 0 {
 		return after
 	}
-	marked := make(map[*Node]*Node, len(made.Children))
-	for index, block := range withMarksAt(made, placed).Children {
-		marked[made.Children[index]] = block
-	}
-	out := *after
-	out.Children = slices.Clone(after.Children)
-	for index := first; index < end; index++ {
-		if block := marked[out.Children[index]]; block != nil {
-			out.Children[index] = block
-		}
-	}
-	return &out
+	return changes.put(after, beside, made, withMarksAt(made, placed))
 }
 
-func blocksWithout(blocks, others []*Node) *Node {
-	held := make(map[*Node]struct{}, len(others))
-	for _, other := range others {
-		held[other] = struct{}{}
+// marksToSeek is each mark with a part in a unit that the edit took out. Every other mark stands where it stood.
+func (k PlaceKeeper) marksToSeek(changes *changedChildren) []MarkRef {
+	var marks []MarkRef
+	sought := map[MarkRef]bool{}
+	changes.eachUnit(func(unit *Node, side unitSide) {
+		if side != unitTakenOut {
+			return
+		}
+		for _, mark := range k.Reads.marksIn(unit).marks {
+			if _, seen := sought[mark.MarkRef]; !seen && anchorMarkTypes[mark.Type] {
+				sought[mark.MarkRef] = true
+				marks = append(marks, mark.MarkRef)
+			}
+		}
+	})
+	return marks
+}
+
+// unitsBeside is each unit that the edit left alone and that holds another part of one of marks. Narrow says that these and
+// the units that differ answer as their whole blocks do: no other unit holds the id of a textblock of theirs, or one without
+// an id, which a search takes for the same block as each other one without.
+func (k PlaceKeeper) unitsBeside(changes *changedChildren, marks []MarkRef) (beside map[*Node]bool, narrow bool) {
+	if !k.DistinctIDs {
+		return nil, false
 	}
-	return &Node{Type: "doc", Children: slices.DeleteFunc(slices.Clone(blocks), func(block *Node) bool {
-		_, holds := held[block]
-		return holds
-	})}
+	beside, narrow = map[*Node]bool{}, true
+	changes.eachUnit(func(unit *Node, side unitSide) {
+		if side != unitLeftAlone || !narrow {
+			return
+		}
+		runs := k.Reads.marksIn(unit)
+		narrow = !runs.unnamed
+		for _, mark := range runs.marks {
+			if slices.Contains(marks, mark.MarkRef) {
+				beside[unit] = true
+			}
+		}
+	})
+	return beside, narrow
 }
 
 type editedText struct {
@@ -121,12 +147,19 @@ func (was editedText) standIn(now editedText, mark MarkRef, sameBlock bool) (ran
 		marked = append(marked, part.Range)
 	}
 	marked = JoinRanges(marked)
+	var standing []Range
 	for _, piece := range pieces {
 		words, stays := was.standingWords(now, mark.Type, piece, marked, sameBlock)
 		if len(words) == 0 || len(ranges) > 0 && words[0].From < ranges[len(ranges)-1].To {
 			return nil, false
 		}
 		ranges, lost = append(ranges, words...), lost || !stays
+		if stays {
+			standing = append(standing, words...)
+		}
+	}
+	if sameBlock && slices.ContainsFunc(marked, func(left Range) bool { return !overlapsAny(left, standing) }) {
+		return nil, false
 	}
 	return ranges, lost
 }
@@ -134,10 +167,18 @@ func (was editedText) standIn(now editedText, mark MarkRef, sameBlock bool) (ran
 func (was editedText) standingWords(now editedText, markType string, piece PlacePart, marked []Range, sameBlock bool) (words []Range, stays bool) {
 	block := was.order[sort.Search(len(was.order)-1, func(index int) bool { return piece.Range.To <= was.order[index].Content.To })]
 	id := block.Node.ID()
+	if next, same := was.sameText(now, block); same {
+		own, err := was.text.SameWords(block.Content, piece.Marked, now.text, next.Content)
+		stays = allWithin(own, marked)
+		if err != nil || !stays && !MarkAllowedInTextblock(markType, next.Node.Type) {
+			return nil, false
+		}
+		return own, stays
+	}
 	places := was.placesOf(piece, now, now.blocks[id], now.written)
 	for _, place := range places {
 		own, err := was.text.SameWords(piece.Range, piece.Marked, now.text, place.Range)
-		if err == nil && len(own) > 0 && !slices.ContainsFunc(own, func(stretch Range) bool { return !withinOne(stretch, marked) }) {
+		if err == nil && len(own) > 0 && allWithin(own, marked) {
 			return own, true
 		}
 	}
@@ -149,6 +190,28 @@ func (was editedText) standingWords(now editedText, markType string, piece Place
 		return nil, false
 	}
 	return own, false
+}
+
+func (was editedText) sameText(now editedText, block BlockSpan) (next BlockSpan, same bool) {
+	id := block.Node.ID()
+	if id == "" || len(was.blocks[id]) != 1 || len(now.blocks[id]) != 1 {
+		return BlockSpan{}, false
+	}
+	next = now.blocks[id][0]
+	before, err := was.text.textIn(block.Content)
+	if err != nil {
+		return BlockSpan{}, false
+	}
+	after, err := now.text.textIn(next.Content)
+	return next, err == nil && slices.Equal(before.units, after.units)
+}
+
+func allWithin(stretches, ranges []Range) bool {
+	return !slices.ContainsFunc(stretches, func(stretch Range) bool { return !withinOne(stretch, ranges) })
+}
+
+func overlapsAny(r Range, ranges []Range) bool {
+	return slices.ContainsFunc(ranges, func(other Range) bool { return overlap(r, other) })
 }
 
 type wordsPlace struct {

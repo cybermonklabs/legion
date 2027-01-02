@@ -779,6 +779,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 	if tellOperationsApart {
 		blockTexts = pmdoc.NewBlockTexts(tree.node)
 	}
+	places := pmdoc.PlaceKeeper{Reads: valid.NodeReads(), DistinctIDs: distinctIDs}
 	markSplits := valid.MarkSplits()
 	markedBefore := markSplits.Of(tree.node)
 	var removedMarks map[pmdoc.MarkRef]markRecord
@@ -810,7 +811,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 		if err != nil {
 			return editBatch{}, stampOperation(index, err)
 		}
-		next = pmdoc.KeepPlaces(tree.node, next)
+		next = places.KeepPlaces(tree.node, next)
 		if replacements != nil && budget.ReadLinkDefinition() {
 			return editBatch{}, nil
 		}
@@ -871,7 +872,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 		}
 	}
 	return editBatch{
-		tree:         pmdoc.KeepLostPlaces(beforeTree, tree.node),
+		tree:         places.KeepLostPlaces(beforeTree, tree.node),
 		beforeTree:   beforeTree,
 		unchanged:    unchanged,
 		operations:   len(ops),
