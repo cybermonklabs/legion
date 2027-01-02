@@ -10,8 +10,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -48,19 +46,19 @@ var Request = routing.Declare(Operations, routing.Operation[RequestInput, Reques
 			"409 PLAN_APPROVED_BY_REVIEW for a plan, 409 NO_VERSION, 409 ISSUE_CLOSED, " +
 			"400 SUMMARY_INPUT for a blank summary, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND.",
 	},
-	Policy: documentWrite("approval-requests", core.StoredVersionRefusals(core.SelectedPlanRefusals(
-		core.ValuePastBoundRefusal, core.ArtifactNotDocumentRefusal,
+	Policy: documentWrite("approval-requests", apicode.StoredVersionRefusals(apicode.SelectedPlanRefusals(
+		apicode.ValuePastBoundRefusal, apicode.ArtifactNotDocumentRefusal,
 		apicode.Refusal{Condition: apicode.ApproverReadsNoProject, Code: apicode.AssigneeNotAllowed},
 		apicode.Refusal{Condition: apicode.ApprovalWaitsOnPerson, Code: apicode.ApprovalWaitsOnHuman},
 		apicode.Refusal{Condition: apicode.NotTheSpec, Code: apicode.NotSpecDocument},
 		noVerification,
 		apicode.Refusal{Condition: apicode.ApprovalOfPlan, Code: apicode.PlanApprovedByReview},
 		apicode.Refusal{Condition: apicode.SummaryBlank, Code: apicode.SummaryInput},
-		documentkit.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal,
+		apicode.SpecFormBrokenRefusal, apicode.DocumentServiceDownRefusal,
 	)...)...),
 	Answers: routing.AnswerForm{
 		Also:     []routing.StatusBody{{Status: http.StatusOK, Body: ApprovalRequestV2{}}},
-		Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
+		Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: displaymodel.SpecFormError{}}},
 	},
 })
 
@@ -127,9 +125,9 @@ var ApproveChild = routing.Declare(Operations, routing.Operation[ApproveChildInp
 		Scope:     routing.ScopeProject,
 		Caller:    routing.Caller{Kind: routing.CallerProvenSession},
 		ProjectOf: routing.ProjectPathIssue,
-		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
-			core.ValueInvalidRefusal, core.OwnerBusyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal,
-			core.DocumentMissingRefusal, noVerification, noVersion, core.ArtifactNotDocumentRefusal, documentkit.SpecFormBrokenRefusal,
+		Refusals: apicode.DocumentRefusals(apicode.SelectedPlanRefusals(
+			apicode.ValueInvalidRefusal, apicode.OwnerBusyRefusal, apicode.IssueMissingRefusal, apicode.IssueClosedRefusal,
+			apicode.DocumentMissingRefusal, noVerification, noVersion, apicode.ArtifactNotDocumentRefusal, apicode.SpecFormBrokenRefusal,
 			apicode.Refusal{Condition: apicode.ReviewedVersionMoved, Code: apicode.ReviewVersionMoved},
 			apicode.Refusal{Condition: apicode.ParentApprovalNotOwningArchitect, Code: apicode.ParentApproverRequired},
 			apicode.Refusal{Condition: apicode.ParentApprovalExceedsAuthority, Code: apicode.ParentApprovalNeedsPerson},
@@ -137,7 +135,7 @@ var ApproveChild = routing.Declare(Operations, routing.Operation[ApproveChildInp
 	},
 	Answers: routing.AnswerForm{
 		Also:     []routing.StatusBody{{Status: http.StatusOK, Body: ParentApprovalResponse{}}},
-		Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: core.SpecFormError{}}},
+		Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: displaymodel.SpecFormError{}}},
 	},
 })
 
@@ -154,9 +152,9 @@ func documentWrite(resource string, refusals ...apicode.Refusal) routing.Policy 
 		Scope:     routing.ScopeProject,
 		Caller:    routing.Caller{Kind: routing.CallerSignedIn},
 		ProjectOf: routing.ProjectPathArtifact,
-		IDs:       documentkit.V2DocumentIDs(),
+		IDs:       routing.DocumentIDs(),
 		Refusals: append(refusals,
-			core.ValueInvalidRefusal, core.OwnerBusyRefusal, core.DocumentMissingRefusal, core.DocumentDeletedRefusal, core.IssueClosedRefusal, noVersion,
+			apicode.ValueInvalidRefusal, apicode.OwnerBusyRefusal, apicode.DocumentMissingRefusal, apicode.DocumentDeletedRefusal, apicode.IssueClosedRefusal, noVersion,
 		),
 	}
 }
@@ -205,7 +203,7 @@ type ApprovalRequestV2 struct {
 	Coverage       []string                              `json:"coverage"`
 	CoverageUnread bool                                  `json:"coverage_unread,omitempty"`
 	IndexOwed      *displaymodel.IndexOwed               `json:"index_owed,omitempty"`
-	SpecForm       *core.SpecFormSummary                 `json:"spec_form,omitempty"`
+	SpecForm       *displaymodel.SpecFormSummary         `json:"spec_form,omitempty"`
 }
 
 // CreatePlanReviewInput states no member as required: the handler refuses a review with no version as it

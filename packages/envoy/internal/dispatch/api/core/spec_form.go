@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
@@ -73,22 +74,12 @@ func (f SpecForm) specScopeOf(ctx context.Context, q Queryer, artifact model.Art
 	return specScope{Scope: specScopeNotSpec, Root: &root}, nil
 }
 
-type SpecFormFinding struct {
-	Document   string `json:"document"`
-	ArtifactID string `json:"artifact_id"`
-	Version    int    `json:"version"`
-	specform.Finding
-}
-
-type SpecFormError struct {
-	Code          string            `json:"code"`
-	Error         string            `json:"error"`
-	Refusal       string            `json:"refusal"`
-	NextStep      string            `json:"next_step"`
-	ChangesReason string            `json:"changes_reason,omitempty"`
-	Findings      []SpecFormFinding `json:"findings"`
-	FindingsTotal int               `json:"findings_total"`
-}
+type (
+	SpecFormFinding = displaymodel.SpecFormFinding
+	SpecFormError   = displaymodel.SpecFormError
+	SpecFormSummary = displaymodel.SpecFormSummary
+	specFormUnread  = displaymodel.SpecFormUnread
+)
 
 type specFormTerm struct {
 	Term       string `json:"term"`
@@ -98,26 +89,9 @@ type specFormTerm struct {
 	Issue      string `json:"issue"`
 }
 
-type specFormUnread struct {
-	Document   string `json:"document"`
-	ArtifactID string `json:"artifact_id"`
-	Issue      string `json:"issue"`
-	Version    int    `json:"version"`
-	Line       string `json:"line"`
-	cause      string
-	orders     bool
-}
-
 type SpecFormList struct {
 	Terms  []specFormTerm   `json:"terms"`
 	Unread []specFormUnread `json:"unread"`
-}
-
-type SpecFormSummary struct {
-	Root   string                `json:"root"`
-	Texts  map[specform.Kind]int `json:"texts"`
-	Terms  int                   `json:"terms"`
-	Unread []specFormUnread      `json:"unread"`
 }
 
 type specFormDocument struct {
@@ -162,7 +136,7 @@ func (r specFormResult) unread() []specFormUnread {
 	kept := make(map[version]bool, total)
 	for _, list := range lists {
 		for _, each := range list {
-			if key := (version{each.ArtifactID, each.Version, each.orders}); !kept[key] {
+			if key := (version{each.ArtifactID, each.Version, each.Orders}); !kept[key] {
 				kept[key] = true
 				unread = append(unread, each)
 			}
@@ -528,7 +502,7 @@ func (j *specFormJudge) judge(ctx context.Context, document *specFormDocument, e
 		for _, unread := range refusing {
 			document.Findings = append(document.Findings, SpecFormFinding{
 				Document: document.artifact.Name, ArtifactID: document.artifact.ID, Version: document.version,
-				Finding: specform.UnreadListFinding(unread.Document, unread.Version, unread.Issue, unread.cause),
+				Finding: specform.UnreadListFinding(unread.Document, unread.Version, unread.Issue, unread.Cause),
 			})
 		}
 	}

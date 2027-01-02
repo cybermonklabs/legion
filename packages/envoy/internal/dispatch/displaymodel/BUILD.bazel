@@ -26,6 +26,7 @@ go_library(
         "replies.go",
         "search.go",
         "session_answers.go",
+        "spec_form.go",
         "suggestions.go",
         "text_asks.go",
     ],
@@ -34,5 +35,8 @@ go_library(
         "//dispatch:__subpackages__",
         "//packages/envoy:__subpackages__",
     ],
-    deps = ["//packages/envoy/internal/dispatch/model"],
+    deps = [
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/specform",
+    ],
 )

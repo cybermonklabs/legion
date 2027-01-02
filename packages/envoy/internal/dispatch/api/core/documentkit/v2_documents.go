@@ -149,5 +149,5 @@ func (s *Server) RequireArtifactV2(w http.ResponseWriter, r *http.Request, id st
 }
 
 func V2DocumentIDs() *routing.IDRoute {
-	return &routing.IDRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound}
+	return routing.DocumentIDs()
 }
