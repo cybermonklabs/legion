@@ -266,6 +266,7 @@
           "^packages/dispatch/web/src/features/issue-page/first-new-row\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/focused-node\\.tsx$",
           "^packages/dispatch/web/src/features/issue-page/margin-slot\\.tsx$",
+          "^packages/dispatch/web/src/features/issue-page/node-row-chip\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/page-structure\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/page-words\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/property-labels\\.ts$",
