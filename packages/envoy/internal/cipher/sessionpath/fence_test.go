@@ -54,6 +54,7 @@ func requireOtherLink(t *testing.T, refused ChangeRefused) {
 }
 
 func TestALateRequestAfterANewLinkMovesNoSession(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	there, back := change(session, 1, Legacy, Native), change(session, 1, Native, Legacy)
 	for _, row := range []struct {
@@ -92,6 +93,7 @@ func TestALateRequestAfterANewLinkMovesNoSession(t *testing.T) {
 }
 
 func TestAMoveAndANewLinkAtOnceMeetAtTheSessionsRow(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	for _, row := range []struct {
 		name      string
@@ -133,6 +135,7 @@ func TestAMoveAndANewLinkAtOnceMeetAtTheSessionsRow(t *testing.T) {
 }
 
 func TestALoginWaitsForANewLinkThatIsNotCommitted(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	for name, deleted := range map[string]bool{"a-stored-path": false, "a-path-that-only-a-change-tells": true} {
 		t.Run(name, func(t *testing.T) {
@@ -159,6 +162,7 @@ func TestALoginWaitsForANewLinkThatIsNotCommitted(t *testing.T) {
 }
 
 func TestARepeatAfterANewLinkGetsItsChangeWithItsOwnLink(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	s := fixture(t)
 	connect(t, s, session, Legacy)
@@ -177,6 +181,7 @@ func TestARepeatAfterANewLinkGetsItsChangeWithItsOwnLink(t *testing.T) {
 }
 
 func TestAMoveWhoseRecordWasLostGoesBackByTheNewLink(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	s := fixture(t)
 	connect(t, s, session, Legacy)
@@ -199,6 +204,7 @@ func TestAMoveWhoseRecordWasLostGoesBackByTheNewLink(t *testing.T) {
 }
 
 func TestTheWayBackOfASessionWithoutARowNamesTheLinkOfItsChange(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	s := fixture(t)
 	connect(t, s, session, Legacy)
@@ -218,6 +224,7 @@ func TestTheWayBackOfASessionWithoutARowNamesTheLinkOfItsChange(t *testing.T) {
 }
 
 func TestTheFirstRequestOfAMoveThatARestoreLostIsLate(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	tables := []string{"session_paths", "session_path_changes", "session_path_refusals"}
 	s := fixture(t)
@@ -239,6 +246,7 @@ func TestTheFirstRequestOfAMoveThatARestoreLostIsLate(t *testing.T) {
 }
 
 func TestTheCleanUpKeepsTheNewLinkOfASessionThatIsLongAway(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	s := fixture(t)
 	connect(t, s, session, Legacy)
@@ -254,6 +262,7 @@ func TestTheCleanUpKeepsTheNewLinkOfASessionThatIsLongAway(t *testing.T) {
 }
 
 func TestANewLinkWhoseAnswerWasLostIsAskedForWithTheLinkThatStandsNow(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	s := fixture(t)
 	request := forANewLink(session, Legacy, connect(t, s, session, Legacy).Link)
@@ -268,6 +277,7 @@ func TestANewLinkWhoseAnswerWasLostIsAskedForWithTheLinkThatStandsNow(t *testing
 }
 
 func TestALateRequestForANewLinkLeavesTheLink(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	there, back := change(session, 1, Legacy, Native), change(session, 1, Native, Legacy)
 	for _, row := range []struct {
@@ -304,6 +314,7 @@ func TestALateRequestForANewLinkLeavesTheLink(t *testing.T) {
 }
 
 func TestANewLinkChangesNothingButTheLink(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	rowWithoutItsLink := func(t *testing.T, s Store) string {
 		t.Helper()
@@ -350,6 +361,7 @@ func TestANewLinkChangesNothingButTheLink(t *testing.T) {
 }
 
 func TestARequestThatMayNotBeMadeLeavesTheLink(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	s := fixture(t)
 	link := connect(t, s, session, Legacy).Link
@@ -378,6 +390,7 @@ func TestARequestThatMayNotBeMadeLeavesTheLink(t *testing.T) {
 }
 
 func TestAPathThatThisReleaseDoesNotKnowGetsNoNewLink(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	s := fixture(t)
 	link := connect(t, s, session, Legacy).Link
@@ -392,6 +405,7 @@ func TestAPathThatThisReleaseDoesNotKnowGetsNoNewLink(t *testing.T) {
 }
 
 func TestTheLinkOfALapsedRowMovesNoSession(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	s := fixture(t)
 	lapsed := connect(t, s, session, Legacy).Link
@@ -407,6 +421,7 @@ func TestTheLinkOfALapsedRowMovesNoSession(t *testing.T) {
 }
 
 func TestAnotherLinkIsJudgedBeforeAnOpenMove(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	s := fixture(t)
 	connect(t, s, session, Legacy)

@@ -44,6 +44,7 @@ func linkOf(t *testing.T, s Store) string {
 }
 
 func TestASessionThatAListenerServesKeepsTheOldPath(t *testing.T) {
+	t.Parallel()
 	for name, told := range map[string]Told{"told-nothing": {}, "told-legacy": {Path: Legacy}} {
 		t.Run(name, func(t *testing.T) {
 			s := fixture(t)
@@ -61,6 +62,7 @@ func TestASessionThatAListenerServesKeepsTheOldPath(t *testing.T) {
 }
 
 func TestAServedSessionsPathSaysWhatItsProgramCanRun(t *testing.T) {
+	t.Parallel()
 	for name, row := range map[string]struct {
 		login Login
 		want  string
@@ -81,6 +83,7 @@ func TestAServedSessionsPathSaysWhatItsProgramCanRun(t *testing.T) {
 }
 
 func TestTheSuccessorOfAServedSessionStartsWhereItIs(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-older", Native)
 	serves(t, s, offered, Login{Session: served, Holder: owner, Programs: []Path{Legacy}})
@@ -91,6 +94,7 @@ func TestTheSuccessorOfAServedSessionStartsWhereItIs(t *testing.T) {
 }
 
 func TestAListenersWordStoresNothingWhereTheHubWouldNotStoreTheOldPath(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		login Login
@@ -116,6 +120,7 @@ func TestAListenersWordStoresNothingWhereTheHubWouldNotStoreTheOldPath(t *testin
 }
 
 func TestAListenersWordUnderWayBringsNoOlderLinkBack(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	older := connect(t, s, served, Legacy).Link
 	mine, read, _ := oneConnection(t, s, afterItsFirstRead)
@@ -144,6 +149,7 @@ func TestAListenersWordUnderWayBringsNoOlderLinkBack(t *testing.T) {
 }
 
 func TestAListenersWordAndAFirstLoginStoreOnePath(t *testing.T) {
+	t.Parallel()
 	word := Login{Session: served, Holder: owner}
 	login := Login{Session: served, Holder: owner, Told: Told{Path: Native}, Programs: both}
 	t.Run("the-login-is-first", func(t *testing.T) {
@@ -187,6 +193,7 @@ func TestAListenersWordAndAFirstLoginStoreOnePath(t *testing.T) {
 }
 
 func TestAMoveStandsWhateverAListenerSaysBesideIt(t *testing.T) {
+	t.Parallel()
 	servedTwoDaysAgo := func(t *testing.T) Store {
 		s := fixture(t)
 		connect(t, s, served, Legacy)
@@ -239,6 +246,7 @@ func TestAMoveStandsWhateverAListenerSaysBesideIt(t *testing.T) {
 }
 
 func TestAListenersWordOverAPathThatIsGone(t *testing.T) {
+	t.Parallel()
 	t.Run("lapsed-and-told-nothing", func(t *testing.T) {
 		s := fixture(t)
 		connect(t, s, served, Legacy)
@@ -273,6 +281,7 @@ func TestAListenersWordOverAPathThatIsGone(t *testing.T) {
 }
 
 func TestAStoredOldPathIsServedWhateverTheTokenSays(t *testing.T) {
+	t.Parallel()
 	const kept = `select concat_ws(' ', path, link, set_at, holder, programs, actor) from session_paths`
 	for name, login := range map[string]Login{
 		"told-to-try-again":  {Holder: "person:example-other", Told: Told{Problem: TryAgain}, Programs: both},
@@ -304,6 +313,7 @@ func TestAStoredOldPathIsServedWhateverTheTokenSays(t *testing.T) {
 }
 
 func TestAListenersWordStoresNothingOverAnotherPathOrOneThatIsNotKnown(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name, prepare string
 		rules         Rules
@@ -336,6 +346,7 @@ func TestAListenersWordStoresNothingOverAnotherPathOrOneThatIsNotKnown(t *testin
 }
 
 func TestAPathThatAListenerServesDoesNotLapse(t *testing.T) {
+	t.Parallel()
 	t.Run("said-each-day", func(t *testing.T) {
 		s := fixture(t)
 		login := Login{Session: served, Holder: owner}

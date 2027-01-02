@@ -128,6 +128,7 @@ func waitsBehind(t *testing.T, s Store, call string, done <-chan outcome, waiter
 }
 
 func TestTwoFirstConnectionsToldDifferentPathsStoreOne(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"new", "lapsed"} {
 		t.Run(name, func(t *testing.T) {
 			s := fixture(t)
@@ -173,6 +174,7 @@ func TestTwoFirstConnectionsToldDifferentPathsStoreOne(t *testing.T) {
 }
 
 func TestTheSameRequestTwoTimesAtOnceMakesOneChange(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
 	request := asRead(t, s, change("example-session", 1, Legacy, Native))
@@ -191,6 +193,7 @@ func TestTheSameRequestTwoTimesAtOnceMakesOneChange(t *testing.T) {
 }
 
 func TestTwoSessionsAtOnceDoNotShareATransfer(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-first", Legacy)
 	connect(t, s, "example-second", Native)
@@ -208,6 +211,7 @@ func TestTwoSessionsAtOnceDoNotShareATransfer(t *testing.T) {
 }
 
 func TestTwoChangesOfASessionWithoutARowDoNotPassEachOther(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	first, g, firstPID := startChange(t, s, restoring, restore("example-session", 1, 2, Native), beforeItsCommit)
 	testwait.Receive(t, "the first change to come to its commit", g.entered)
@@ -221,6 +225,7 @@ func TestTwoChangesOfASessionWithoutARowDoNotPassEachOther(t *testing.T) {
 }
 
 func TestThePathAndItsPlaceAreOfOneMoment(t *testing.T) {
+	t.Parallel()
 	const session, older = "example-session", "example-older"
 	type pair struct {
 		path  string
@@ -272,6 +277,7 @@ func TestThePathAndItsPlaceAreOfOneMoment(t *testing.T) {
 }
 
 func TestAPathThatLapsesWhileItIsReadIsToldWithTheNumberBesideIt(t *testing.T) {
+	t.Parallel()
 	const session, older = "example-session", "example-older"
 	for name, ask := range map[string]func(Store) (string, *int64, error){
 		"a-token-request": func(s Store) (string, *int64, error) {
@@ -316,6 +322,7 @@ func TestAPathThatLapsesWhileItIsReadIsToldWithTheNumberBesideIt(t *testing.T) {
 }
 
 func TestALoginWaitsForAChangeThatIsNotCommitted(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name     string
 		from, to Path
@@ -350,6 +357,7 @@ func TestALoginWaitsForAChangeThatIsNotCommitted(t *testing.T) {
 }
 
 func TestALoginUnderWayBringsNoOlderLinkBack(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	for name, row := range map[string]struct {
 		away      string
@@ -411,6 +419,7 @@ func TestALoginUnderWayBringsNoOlderLinkBack(t *testing.T) {
 }
 
 func TestAReadWaitsForALoginThatRenewsThePath(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	s := fixture(t)
 	link := connect(t, s, session, Legacy).Link
@@ -425,6 +434,7 @@ func TestAReadWaitsForALoginThatRenewsThePath(t *testing.T) {
 }
 
 func TestAChangeTakesItsTimeAfterTheLoginThatItWaitsFor(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
 	login, err := s.Pool.Begin(t.Context())
@@ -454,6 +464,7 @@ func TestAChangeTakesItsTimeAfterTheLoginThatItWaitsFor(t *testing.T) {
 }
 
 func TestTheChangedSessionsWaitForAChangeThatHasItsTime(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
 	var since time.Time
@@ -479,6 +490,7 @@ func TestTheChangedSessionsWaitForAChangeThatHasItsTime(t *testing.T) {
 }
 
 func TestTheChangedSessionsWaitNoLongerThanTheirLimit(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
 	move(t, s, offered, change("example-session", 1, Legacy, Native))
@@ -497,6 +509,7 @@ func TestTheChangedSessionsWaitNoLongerThanTheirLimit(t *testing.T) {
 }
 
 func TestTheSweepLeavesAPathThatIsJustBeingUsed(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	for _, session := range []string{"example-session", "example-other"} {
 		connect(t, s, session, Legacy)

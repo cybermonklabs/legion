@@ -13,6 +13,7 @@ func cutRows(t *testing.T, s Store) string {
 }
 
 func TestAChangedPathLeavesTheOldOneToTheCut(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	s := fixture(t)
 	first := connect(t, s, session, Legacy)
@@ -42,6 +43,7 @@ func TestAChangedPathLeavesTheOldOneToTheCut(t *testing.T) {
 }
 
 func TestAPathByWhichNobodyIsConnectedLeavesNoRow(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	step := ChangeRequest{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true}
 	lapsed := func(t *testing.T, s Store) {
@@ -72,6 +74,7 @@ func TestAPathByWhichNobodyIsConnectedLeavesNoRow(t *testing.T) {
 }
 
 func TestEachWayToReplaceAPathLeavesItsRow(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	for name, act := range map[string]func(t *testing.T, s Store){
 		"a-restore-as-a-moves-change": func(t *testing.T, s Store) { move(t, s, restoring, restore(session, 1, 1, Native)) },
@@ -93,6 +96,7 @@ func TestEachWayToReplaceAPathLeavesItsRow(t *testing.T) {
 }
 
 func TestThePathBeforeHasEndedOnceItsConnectionsAreCut(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	for _, row := range []struct {
 		name, finish string
@@ -142,6 +146,7 @@ func TestThePathBeforeHasEndedOnceItsConnectionsAreCut(t *testing.T) {
 // A connection from before a new link carries the old one. So each link that is replaced has its connections
 // cut, and a move has ended the path before only once those by every link of the session are gone.
 func TestANewLinkLeavesTheOldOneToTheCutAndAMoveWaitsForBoth(t *testing.T) {
+	t.Parallel()
 	const session, other = "example-session", "another-session"
 	s := fixture(t)
 	others := connect(t, s, other, Legacy).Link
@@ -172,6 +177,7 @@ func TestANewLinkLeavesTheOldOneToTheCutAndAMoveWaitsForBoth(t *testing.T) {
 }
 
 func TestARowThatStaysOpenHoldsNoSignInAndNoMoveLongerThanTheLoginsLast(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	s := fixture(t)
 	connect(t, s, session, Legacy)

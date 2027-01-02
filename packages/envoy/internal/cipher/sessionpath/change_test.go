@@ -73,6 +73,7 @@ func endTheWindow(t *testing.T, s Store, session string) {
 }
 
 func TestAChangeNamesWhenThePathBeforeItEnds(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	first := connect(t, s, "example-session", Legacy)
 	var before, after time.Time
@@ -110,6 +111,7 @@ func TestAChangeNamesWhenThePathBeforeItEnds(t *testing.T) {
 }
 
 func TestTheDatabasesClockSaysWhetherThePathBeforeHasEnded(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	for name, year := range map[string]int{"behind": 2000, "ahead": 2200} {
 		t.Run("a-process-far-"+name, func(t *testing.T) {
@@ -143,6 +145,7 @@ func TestTheDatabasesClockSaysWhetherThePathBeforeHasEnded(t *testing.T) {
 }
 
 func TestTheLinkerSetsTheSpanOfATestBuild(t *testing.T) {
+	t.Parallel()
 	if got := spanAfterAChange("3s"); got != 3*time.Second {
 		t.Fatalf("a build's 3s is %s", got)
 	}
@@ -159,6 +162,7 @@ func TestTheLinkerSetsTheSpanOfATestBuild(t *testing.T) {
 }
 
 func TestTheSameRequestAgainGetsTheFirstChange(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
 	request := asRead(t, s, change("example-session", 1, Legacy, Native))
@@ -196,6 +200,7 @@ func TestTheSameRequestAgainGetsTheFirstChange(t *testing.T) {
 }
 
 func TestTheWayBackAndItsUndoNeedNoOffer(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
 	move(t, s, offered, change("example-session", 1, Legacy, Native))
@@ -215,6 +220,7 @@ func TestTheWayBackAndItsUndoNeedNoOffer(t *testing.T) {
 }
 
 func TestAnUndoIsRefusedForEveryOtherReason(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-session", Native)
 	move(t, s, Rules{}, change("example-session", 1, Native, Legacy))
@@ -230,6 +236,7 @@ func TestAnUndoIsRefusedForEveryOtherReason(t *testing.T) {
 }
 
 func TestEachRefusalOfAChangeInTheOrderOfItsTable(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	used := func(t *testing.T, s Store) {
 		connect(t, s, "example-elsewhere", Legacy)
@@ -289,6 +296,7 @@ func TestEachRefusalOfAChangeInTheOrderOfItsTable(t *testing.T) {
 }
 
 func TestAnotherMoveWaitsForTheEndOfThePathBefore(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
 	move(t, s, offered, change("example-session", 1, Legacy, Native))
@@ -300,6 +308,7 @@ func TestAnotherMoveWaitsForTheEndOfThePathBefore(t *testing.T) {
 }
 
 func TestASenselessChangeIsInvalid(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
 	there, step := asRead(t, s, change("example-session", 1, Legacy, Native)), ChangeRequest{Session: "example-session", From: FromNone, To: "legacy", By: "example-operator", Operator: true}
@@ -342,6 +351,7 @@ func TestASenselessChangeIsInvalid(t *testing.T) {
 }
 
 func TestAfterARestoreEachRequestSetsThePathThatItNames(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	legacy := func(t *testing.T, s Store) {
 		admit(t, s, offered, Login{Session: session, Holder: owner, Told: Told{Path: Legacy}, Programs: []Path{Legacy}})
@@ -431,6 +441,7 @@ func TestAfterARestoreEachRequestSetsThePathThatItNames(t *testing.T) {
 }
 
 func TestASessionReadsAsAbleToRunWhatItsMoveIsJudgedBy(t *testing.T) {
+	t.Parallel()
 	for name, row := range map[string]struct {
 		says  []Path
 		actor bool
@@ -458,6 +469,7 @@ func TestASessionReadsAsAbleToRunWhatItsMoveIsJudgedBy(t *testing.T) {
 }
 
 func TestAPlaceThatIsNotAboveTheStoredOneChangesNothing(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
 	stands := move(t, s, restoring, restore("example-session", 1, 5, Native))
@@ -473,6 +485,7 @@ func TestAPlaceThatIsNotAboveTheStoredOneChangesNothing(t *testing.T) {
 }
 
 func TestARestoreStoresThePathWhateverWasStored(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	for name, row := range map[string]struct {
 		newest  Path
@@ -528,6 +541,7 @@ func TestARestoreStoresThePathWhateverWasStored(t *testing.T) {
 }
 
 func TestARefusedRestoreStillReplacesAnUnknownWord(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	s := fixture(t)
 	move(t, s, restoring, restore("example-other", 1, 1, Native))
@@ -550,6 +564,7 @@ func TestARefusedRestoreStillReplacesAnUnknownWord(t *testing.T) {
 }
 
 func TestARestoreTakesNoPathFromAChangeToAnUnknownWord(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	step := ChangeRequest{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true}
 	for name, row := range map[string]struct {
@@ -618,6 +633,7 @@ func TestARestoreTakesNoPathFromAChangeToAnUnknownWord(t *testing.T) {
 }
 
 func TestAnUnknownWordOfAChangeReadsAsUnknown(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	for name, row := range map[string]struct {
 		spoil          string
@@ -684,6 +700,7 @@ func TestAnUnknownWordOfAChangeReadsAsUnknown(t *testing.T) {
 }
 
 func TestOutsideARestoreAnUnknownWordStays(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	s := fixture(t)
 	connect(t, s, session, Legacy)
@@ -702,6 +719,7 @@ func TestOutsideARestoreAnUnknownWordStays(t *testing.T) {
 }
 
 func TestAPathStoredOverOneThatLapsedIsANewSessions(t *testing.T) {
+	t.Parallel()
 	const session = "example-session"
 	for name, row := range map[string]struct {
 		rules   Rules
@@ -733,6 +751,7 @@ func TestAPathStoredOverOneThatLapsedIsANewSessions(t *testing.T) {
 }
 
 func TestWhatRefusesARestoresRequest(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
 	connect(t, s, "example-elsewhere", Legacy)
@@ -764,6 +783,7 @@ func TestWhatRefusesARestoresRequest(t *testing.T) {
 }
 
 func TestTheChangedSessionsComeInPagesWithTheirNewestChange(t *testing.T) {
+	t.Parallel()
 	s := fixture(t)
 	connect(t, s, "example-before", Legacy)
 	move(t, s, offered, change("example-before", 10, Legacy, Native))
@@ -821,6 +841,7 @@ func TestTheChangedSessionsComeInPagesWithTheirNewestChange(t *testing.T) {
 }
 
 func TestChangedSessionsThatCannotBeReadAreAnError(t *testing.T) {
+	t.Parallel()
 	for name, spoil := range map[string]string{
 		"no-table":      `alter table session_path_changes rename to session_path_changes_away`,
 		"no-path-table": `alter table session_paths rename to session_paths_away`,
