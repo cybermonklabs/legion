@@ -96,7 +96,7 @@ func TestCampaignMovesForARunOnAWordOnlyOnceTheWordCame(t *testing.T) {
 	tc.start = append(dropFlags(tc.start, "-dry-run-shared", "-neighbour-schema-args"), "-first-wave-waits", "alone-32")
 	made := func(role string) *fakeCampaignJob {
 		for _, j := range tc.cluster.jobs {
-			if j.role == role && (role == campaignRoleDerive || j.shape == "n4-48") {
+			if j.role == role && (role == campaignRoleDerive || j.shape == "n4-48" && j.kind == shapeKindFirst) {
 				return j
 			}
 		}
