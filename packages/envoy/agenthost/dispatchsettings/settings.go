@@ -4,7 +4,6 @@
 package dispatchsettings
 
 import (
-	"context"
 	"io"
 
 	"github.com/sjawhar/envoy/agenthost/dispatchhttp"
@@ -72,16 +71,4 @@ type Result struct {
 	Dispatch Settings
 	Warnings []string
 	Missing  *Missing
-}
-
-// Resolve is sessionDispatchSettings(file, env, options).
-func Resolve(ctx context.Context, file ConfigFile, env Env, options Options) Result {
-	notice := "Dispatch is off: the Dispatch settings are not ported yet"
-	return Result{Dispatch: Settings{Notice: &notice}}
-}
-
-// ResolveURL is sessionDispatchUrl(file, env, options): the Dispatch URL, with no credential built and
-// no command run.
-func ResolveURL(ctx context.Context, file ConfigFile, env Env, options Options) (string, bool) {
-	return "", false
 }

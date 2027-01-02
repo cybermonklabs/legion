@@ -1,0 +1,22 @@
+{
+  "name": "s48-codex-pane-missing-receipt",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"01900000-0000-7000-b000-000000000001\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+    "LEGION_GENERATION": "5"
+  },
+  "note": "S48: the pane's receipt does not exist.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: the Codex pane's broker receipt is not ready\n",
+    "stderr": "envoy: PLUGIN_DATA is unset, so this session's id was not recorded\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}
