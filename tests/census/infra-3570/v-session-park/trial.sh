@@ -126,7 +126,18 @@ fixture)
   failed=$(awk '/^--- FAIL: / { n++ } END { print n + 0 }' "$out/test.log")
   passed=$(awk '/^--- PASS: / { n++ } END { print n + 0 }' "$out/test.log")
   skipped=$(awk '/^--- SKIP: / { n++ } END { print n + 0 }' "$out/test.log")
-  first=$(awk '/_test\.go:[0-9]+: / { sub(/^[ \t]+/, ""); print substr($0, 1, 400); exit }' "$out/test.log")
+  # The detecting line: the line the last patch's Expect text describes, else the first test line that
+  # says what it wanted, else the first test line.
+  expect_re=""
+  if [[ $# -gt 0 ]]; then
+    expect_re=$(awk 'NR <= 5 && /^Expect: / { sub(/^Expect: /, ""); print; exit }' "${!#}")
+  fi
+  first=""
+  if [[ -n $expect_re ]]; then
+    first=$(awk -v re="$expect_re" '/_test\.go:[0-9]+: / && $0 ~ re { sub(/^[ \t]+/, ""); print substr($0, 1, 500); exit }' "$out/test.log" 2>/dev/null || true)
+  fi
+  [[ -n $first ]] || first=$(awk '/_test\.go:[0-9]+: / && /[Ww]ant|OBSERVED|got / { sub(/^[ \t]+/, ""); print substr($0, 1, 500); exit }' "$out/test.log")
+  [[ -n $first ]] || first=$(awk '/_test\.go:[0-9]+: / { sub(/^[ \t]+/, ""); print substr($0, 1, 500); exit }' "$out/test.log")
   built=$(awk '/\[build failed\]|\[setup failed\]|^# / { bad = 1 } END { print bad ? "no" : "yes" }' "$out/test.log")
   if [[ $expect == ok ]]; then
     if [[ $status == 0 && $passed -gt 0 && $failed == 0 && $skipped == 0 ]]; then

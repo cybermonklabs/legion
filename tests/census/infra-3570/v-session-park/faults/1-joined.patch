@@ -1,0 +1,14 @@
+Fault: with fault 1, the engine also skips the roots of other trees joined beneath the stopped issue, so a child that runs as the root of its own tree (created with no parent, admitted, then moved under the root) is marked by no walk of the park and survives it while its notice is held
+Expect: held-child-notice FAULT "marker with a surviving descendant" with 1.patch applied first
+diff --git a/packages/daemon/internal/workflow/linger.go b/packages/daemon/internal/workflow/linger.go
+index 6ede36e68d85..db30e193abc0 100644
+--- a/packages/daemon/internal/workflow/linger.go
++++ b/packages/daemon/internal/workflow/linger.go
+@@ -1248,6 +1248,7 @@ func (e *Engine) applyStop(ctx context.Context, tx pgx.Tx, issue record.Issue, i
+ 		}
+ 	}
+ 	roots = slices.DeleteFunc(roots, func(below record.Issue) bool { return below.Tree == issue.Tree })
++	roots = nil
+ 	trees, below, err := e.treeStops(ctx, tx, roots, in)
+ 	if err != nil {
+ 		return nil, nil, err

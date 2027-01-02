@@ -31,7 +31,8 @@ func TestVSessionParkTrialSecondDaemon(t *testing.T) {
 	t.Cleanup(tr.releaseAll)
 	t.Cleanup(func() { ev.write("second-daemon-trace.json", tr.snapshot()) })
 	c := newVSPCopy(t, ev, tr, "two-daemons")
-	other := newOwnerStepsRig(t, newLiveProofOn(t, c.r.cfg.NatsURLs[0]), c.r.dispatch, 1, config.Project{})
+	// The second daemon reads the same NATS server and stream as the first, which the first copy made.
+	other := newOwnerStepsRig(t, newLiveProofWith(t, c.r.cfg.NatsURLs[0], false, true), c.r.dispatch, 1, config.Project{})
 	oc := &vspCopy{t: t, name: "two-daemons-other", tr: tr, dispatch: c.dispatch, r: other}
 	oc.setRuntime(other.rt)
 	ctx, cancel := context.WithCancel(context.Background())

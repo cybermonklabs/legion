@@ -132,6 +132,8 @@ func TestVSessionParkTrialDisconnected(t *testing.T) {
 	dispatchLink, natsLink := &vspProxy{name: "dispatch"}, &vspProxy{name: "nats"}
 	c := newVSPCopy(t, ev, tr, "disconnected", func(r *ownerStepsRig) {
 		r.cfg.DispatchURL = dispatchLink.start(t, r.cfg.DispatchURL)
+		// The daemon signs its proofs for the link's origin, so Dispatch must accept proofs there.
+		r.dispatch.acceptProofsAt(r.cfg.DispatchURL)
 		r.cfg.NatsURLs = []string{natsLink.start(t, r.cfg.NatsURLs[0])}
 	})
 	p2 := c.project("GD", "Grandchild project of the disconnected copy")

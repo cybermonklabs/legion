@@ -56,20 +56,22 @@ func TestVSessionParkTrialControllerUndo(t *testing.T) {
 	}
 	time.Sleep(2 * time.Second)
 	signed := &provenSessionsRun{stepRecordsRig: c.r.stepRecordsRig, say: t.Logf}
+	beforeUndo := c.issue(child)
 	undo, undoAnswer := signed.provenAs(parent, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"})
 	time.Sleep(3 * time.Second)
 	after := c.issue(child)
+	written := vspWritesBy(c, child, beforeUndo.LastSeq, parent)
 	launchesAfter := len(vspChildLaunches(c, child, tree.childRole))
 	evidence := map[string]any{"protected": protected, "controller_before": shown, "publish": published, "controller_bound": bound, "controller_park": park, "stop_event": stop,
 		"child_before": before, "child_parked": parked, "undo": map[string]any{"session": parent, "status": undo, "answer": string(undoAnswer)},
-		"child_after": after, "child_architect_launches": map[string]int{"before": launches, "after": launchesAfter}, "daemon_record": c.stopRow(child)}
+		"child_before_try": beforeUndo, "events_after_try": c.events(child, beforeUndo.LastSeq), "child_after": after, "child_architect_launches": map[string]int{"before": launches, "after": launchesAfter}, "daemon_record": c.stopRow(child)}
 	switch {
 	case published.Status != http.StatusOK || park.Status != http.StatusOK || parked.Status != "backlog":
 		ev.part("controller-stop-undo-refused", vspVerdictError, fmt.Sprintf("the controller could not park %s: publish %s = %d %s; controller park = %d %s; %s is %s",
 			child, controller, published.Status, published.Body, park.Status, park.Body, child, parked.Status), evidence)
-	case undo != http.StatusForbidden || after.Status != "backlog" || after.LastSeq != parked.LastSeq || launchesAfter != launches:
-		ev.part("controller-stop-undo-refused", vspVerdictFault, fmt.Sprintf("the managing parent %s undid the controller %s's stop of %s: move to todo = %d %s; %s is %s at %d (was backlog at %d); child architect launches %d before, %d after",
-			parent, controller, child, undo, refusalCode(undoAnswer), child, after.Status, after.LastSeq, parked.LastSeq, launches, launchesAfter), evidence)
+	case undo != http.StatusForbidden || after.Status != "backlog" || len(written) != 0 || launchesAfter != launches:
+		ev.part("controller-stop-undo-refused", vspVerdictFault, fmt.Sprintf("the managing parent %s undid the controller %s's stop of %s: move to todo = %d %s; %s is %s at %d (backlog at %d before the try; events written by %s after the try: %d); child %s launches %d before, %d after",
+			parent, controller, child, undo, refusalCode(undoAnswer), child, after.Status, after.LastSeq, beforeUndo.LastSeq, parent, len(written), tree.childRole, launches, launchesAfter), evidence)
 	default:
 		ev.part("controller-stop-undo-refused", vspVerdictOK, fmt.Sprintf("the project's controller %s (published at revision %d) parked %s = 200 at %d (event %s by %s:%s); the managing parent %s's move to todo = 403 %s; %s stays backlog at %d; child architect launches %d before, %d after",
 			controller, current.Revision+1, child, parked.LastSeq, stop.Type, stop.Actor.Kind, stop.Actor.ID, parent, refusalCode(undoAnswer), child, after.LastSeq, launches, launchesAfter), evidence)

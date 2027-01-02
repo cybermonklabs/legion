@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 )
 
 const (
@@ -326,17 +327,17 @@ func vspDispatchRevision(binary string) map[string]string {
 	return settings
 }
 
-var vspNATSURLs sync.Map
+var vspNATSTaken sync.Map
 
-// vspNATS takes the package's NATS server once per test, as testnats requires, and hands each later
-// copy of the same test that URL.
+// vspNATS gives each copy a NATS server of its own. The first copy of a test takes the package's server,
+// which testnats allows once per test; each later copy starts a fresh in-process server with JetStream,
+// since a copy's daemon and Dispatch change the stream the next copy would create again.
 func vspNATS(t *testing.T) string {
-	if url, ok := vspNATSURLs.Load(t); ok {
-		return url.(string)
+	if _, taken := vspNATSTaken.LoadOrStore(t, true); !taken {
+		t.Cleanup(func() { vspNATSTaken.Delete(t) })
+		return workflowNATS(t)
 	}
-	url := workflowNATS(t)
-	vspNATSURLs.Store(t, url)
-	t.Cleanup(func() { vspNATSURLs.Delete(t) })
+	_, url := testnats.StartInProcess(t)
 	return url
 }
 

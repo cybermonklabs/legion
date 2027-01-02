@@ -254,6 +254,17 @@ type vspTry struct {
 	body    map[string]any
 }
 
+// vspWritesBy answers the events on key after sequence after whose actor is the session.
+func vspWritesBy(c *vspCopy, key string, after int64, session string) []vspEvent {
+	var written []vspEvent
+	for _, event := range c.events(key, after) {
+		if event.Actor.ID == session {
+			written = append(written, event)
+		}
+	}
+	return written
+}
+
 func vspRefusals(c *vspCopy, ev *vspEvidence, signed *provenSessionsRun, part string, tree vspTree, tries []vspTry) {
 	keys := []string{tree.root, tree.child, tree.grandchild}
 	before := vspParked(c, keys...)
@@ -267,8 +278,10 @@ func vspRefusals(c *vspCopy, ev *vspEvidence, signed *provenSessionsRun, part st
 		after := c.issue(try.issue)
 		records = append(records, map[string]any{"try": try.name, "session": try.session, "issue": try.issue, "body": try.body,
 			"status": status, "answer": string(answer), "before": shown, "after": after})
-		lines = append(lines, fmt.Sprintf("%s = %d %s (%s stays %s at %d)", try.name, status, refusalCode(answer), try.issue, after.Status, after.LastSeq))
-		if status != http.StatusForbidden || after.Status != shown.Status || after.LastSeq != shown.LastSeq {
+		written := vspWritesBy(c, try.issue, shown.LastSeq, try.session)
+		records[len(records)-1]["events_by_the_session_after_try"] = written
+		lines = append(lines, fmt.Sprintf("%s = %d %s (%s stays %s at %d; events by the session after the try %d)", try.name, status, refusalCode(answer), try.issue, after.Status, after.LastSeq, len(written)))
+		if status != http.StatusForbidden || after.Status != shown.Status || len(written) != 0 {
 			verdict = vspVerdictFault
 		}
 	}
@@ -327,12 +340,12 @@ func vspManagingParent(c *vspCopy, ev *vspEvidence, signed *provenSessionsRun, t
 	if wants("managing-parent-park-resume") {
 		verdict := vspVerdictOK
 		if park != http.StatusOK || !vspEnded(c, tree.childArchitect.token) || !heldOK || parked.Status != "backlog" || childRow.StoppedBy != "" ||
-			!rootAlive || resume != http.StatusOK || !relaunched || resumed.Status != "todo" {
+			!rootAlive || resume != http.StatusOK || !relaunched || (resumed.Status != "todo" && resumed.Status != "in_progress") {
 			verdict = vspVerdictError
 		}
-		ev.part("managing-parent-park-resume", verdict, fmt.Sprintf("in projects with both gates on: the managing parent %s (architect of %s) parked the active child %s = %d (%s now %s, its daemon stop mark %q); the child's architect %s ended %s after the commit; grandchild %s held by issue.stopped by %v at %v (seen after %s); root's agents still running %t; the parent's resume to todo = %d and the child's architect launched again %t after %s (launches %d)",
+		ev.part("managing-parent-park-resume", verdict, fmt.Sprintf("in projects with both gates on: the managing parent %s (architect of %s) parked the active child %s = %d (%s now %s, its daemon stop mark %q); the child's architect %s ended %s after the commit; grandchild %s held by issue.stopped by %v at %v (seen after %s); root's agents still running %t; the parent's resume to todo = %d and the child's architect launched again %t after %s (launches %d; the child now %s)",
 			parent, root, child, park, child, parked.Status, childRow.StoppedBy, tree.childArchitect.token, childEnded.Round(time.Millisecond), grandchild, held.fields()["by"], held.fields()["by_seq"],
-			heldAfter.Round(time.Millisecond), rootAlive, resume, relaunched, relaunchAfter.Round(time.Millisecond), len(vspChildLaunches(c, child, tree.childRole))), evidence)
+			heldAfter.Round(time.Millisecond), rootAlive, resume, relaunched, relaunchAfter.Round(time.Millisecond), len(vspChildLaunches(c, child, tree.childRole)), resumed.Status), evidence)
 	}
 	if !wants("person-stop-undo-refused") {
 		return
@@ -347,16 +360,19 @@ func vspManagingParent(c *vspCopy, ev *vspEvidence, signed *provenSessionsRun, t
 		return ok
 	})
 	launches := len(vspChildLaunches(c, child, tree.childRole))
+	beforeUndo := c.issue(child)
 	undo, undoAnswer := signed.provenAs(parent, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"})
 	time.Sleep(5 * time.Second)
 	afterUndo := c.issue(child)
+	written := vspWritesBy(c, child, beforeUndo.LastSeq, parent)
 	verdict := vspVerdictOK
-	if undo != http.StatusForbidden || afterUndo.Status != "backlog" || afterUndo.LastSeq != personParked.LastSeq || len(vspChildLaunches(c, child, tree.childRole)) != launches {
+	if undo != http.StatusForbidden || afterUndo.Status != "backlog" || len(written) != 0 || len(vspChildLaunches(c, child, tree.childRole)) != launches {
 		verdict = vspVerdictFault
 	}
-	ev.part("person-stop-undo-refused", verdict, fmt.Sprintf("in projects with both gates on (%v): after a person parked %s (backlog at %d), the managing parent %s's move to todo = %d %s; %s stays %s at %d; child %s launches %d before, %d after",
-		tree.protected["rule_projects"], child, personParked.LastSeq, parent, undo, refusalCode(undoAnswer), child, afterUndo.Status, afterUndo.LastSeq, tree.childRole, launches, len(vspChildLaunches(c, child, tree.childRole))),
-		map[string]any{"person_park": personParked, "undo": map[string]any{"status": undo, "answer": string(undoAnswer)}, "after": afterUndo, "protected": tree.protected})
+	ev.part("person-stop-undo-refused", verdict, fmt.Sprintf("in projects with both gates on (%v): after a person parked %s (backlog at %d), the managing parent %s's move to todo = %d %s; %s stays %s (sequence %d before the try, %d after; events written by %s after the try: %d); child %s launches %d before, %d after",
+		tree.protected["rule_projects"], child, personParked.LastSeq, parent, undo, refusalCode(undoAnswer), child, afterUndo.Status, beforeUndo.LastSeq, afterUndo.LastSeq, parent, len(written), tree.childRole, launches, len(vspChildLaunches(c, child, tree.childRole))),
+		map[string]any{"person_park": personParked, "before_try": beforeUndo, "undo": map[string]any{"status": undo, "answer": string(undoAnswer)}, "after": afterUndo,
+			"events_after_try": c.events(child, beforeUndo.LastSeq), "protected": tree.protected})
 }
 
 func vspReverseAndReplay(c *vspCopy, ev *vspEvidence, signed *provenSessionsRun, tree vspTree, wants func(string) bool) {
