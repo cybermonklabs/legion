@@ -556,10 +556,9 @@ func (w *filteredWorld) requireLaterFilteredSearch(t *testing.T, of filteredSear
 func (w *filteredWorld) cancelledSearch(t *testing.T, of filteredSearchOf) (filteredRan, search.SearchRecordReadForTest, map[string]int64) {
 	t.Helper()
 	w.mu.Lock()
-	w.searches++
 	w.exact, w.passRows, w.events = of.exact, cmp.Or(of.rows, filteredAmpleRows), nil
-	searches := w.searches
 	w.mu.Unlock()
+	searches := w.searches.Add(1)
 	kinds, known := search.ParseSearchKindsForTest([]string{of.kind})
 	if !known {
 		t.Fatalf("no search kind %q", of.kind)
