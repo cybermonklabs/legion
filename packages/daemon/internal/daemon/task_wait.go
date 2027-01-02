@@ -91,6 +91,20 @@ func endTaskWaitThatIsOver(ctx context.Context, pool *store.Pool, client dispatc
 	if err != nil {
 		return taskWait, false, err
 	}
+	if passed && runs.turnOf(launch.Claim, taskWait.Session) == "" {
+		passed, err = store.ReadOnly(ctx, pool, "read whether a later turn ended after the daemon scheduled the task wait", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			var later bool
+			err := tx.QueryRow(ctx, `select exists (select 1 from taskway_turn_ends own
+				join taskway_turn_ends later on later.session = own.session and later.number > own.number
+				join processed_events p on p.source = 'task-wait-deadline' and p.event_id = $2
+				where own.session = $1 and own.record->'saved' ? $2 and later.recorded_at > p.processed_at)`,
+				taskWait.Session, taskWait.ID).Scan(&later)
+			return later, err
+		})
+		if err != nil {
+			return taskWait, false, err
+		}
+	}
 	gone, err := store.TaskProcessEnded(ctx, pool, launch)
 	if err != nil {
 		return taskWait, false, err
