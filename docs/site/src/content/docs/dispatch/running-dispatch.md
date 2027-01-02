@@ -2085,8 +2085,7 @@ This version does none of the work that they finish, and reads what that work wr
 
 This version reads how far the delivery of an event is from `event_delivery_state` alone, and copies nothing there from older events.
 Where that copy has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing.
-Going back to an earlier release that has the table `event_delivery_rollout` needs no step.
-Going back further needs the steps under [Event delivery state](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#event-delivery-state) first, or the outbox of that release can record nothing.
+Going back to an earlier release that the [rollback floor](/legion/dispatch/server/processes/#running-more-than-one-process) allows needs no step for the delivery state.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 

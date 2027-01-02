@@ -375,6 +375,42 @@ describe("a page over several mailboxes", () => {
     ]);
   });
 
+  test("names the longer wait beside a young handover while fan-out is behind an older one too", async () => {
+    const { program, service, pass } = bench();
+    for (const earlier of [A, B]) {
+      service.predecessor(earlier, "live", RIGHTS);
+      service.holdFanout(true, earlier);
+      service.predecessor(earlier, "ended", RIGHTS);
+    }
+    const { list } = await program.replaces([A]);
+    await pass(MINUTE + 1_000);
+    await program.stored({
+      base: { log_id: list.log_id, list_seq: list.list_seq, write: list.write },
+      replaces: [B],
+    });
+    const page = await program.page();
+    expect([through(page), page.retry_after_ms]).toEqual([{ [A]: 0, [B]: 0 }, 5_000]);
+  });
+
+  test("names the short wait where the older handover is behind the 64 that it names", async () => {
+    const { program, service, pass } = bench();
+    const young = Array.from({ length: 64 }, (_, n) => sessionNo(n + 16));
+    for (const earlier of [A, ...young]) {
+      service.predecessor(earlier, "live", RIGHTS);
+      service.holdFanout(true, earlier);
+      service.predecessor(earlier, "ended", RIGHTS);
+    }
+    const { list } = await program.replaces([A]);
+    await pass(MINUTE + 1_000);
+    await program.stored({
+      base: { log_id: list.log_id, list_seq: list.list_seq, write: list.write },
+      replaces: young,
+    });
+    const page = await program.page();
+    expect([page.through.size, page.through.has(A), page.more_mailboxes]).toEqual([64, false, 1n]);
+    expect(page.retry_after_ms).toBe(1_000);
+  });
+
   test("names 64 predecessors and says how many more there are", async () => {
     const { program, service, storeFor, store, pass } = bench();
     const names = Array.from({ length: 65 }, (_, n) => sessionNo(n + 16));

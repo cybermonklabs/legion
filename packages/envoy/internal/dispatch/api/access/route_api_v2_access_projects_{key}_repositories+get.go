@@ -12,8 +12,9 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/access/projects/{key}/repositories", Caller: routing.Caller{Kind: routing.CallerProjectRepositoryReader}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
-		Read:  core.ReadNoHistory,
+		Internal: core.InternalAddress{Programs: []core.Program{core.SecretsBroker}, Pattern: "/projects/{key}/repositories"},
+		Sight:    routing.SightOpenOnly,
+		Read:     core.ReadNoHistory,
 		Description: "The repositories of the project, which the secrets broker holds a GitHub credential's " +
 			"repositories to: for each issue of any status, the repository it resolves to (its own, else the " +
 			"nearest one above it among its project's issues, else the project's default repository), and the " +
