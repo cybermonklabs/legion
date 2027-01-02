@@ -731,14 +731,14 @@ func TestTheListsCommandRefusesInputsThatCannotRun(t *testing.T) {
 func TestTheCommandHandsItsInputsToTheRun(t *testing.T) {
 	t.Parallel()
 	got, err := onesource.OptionsOf("-dir", "x", "-half", "2", "-line", "i10253-1", "-warm", "10m", "-hour", "50m", "-skip-deletion", "-head", "fill", "-step-hours", "b=2",
-		"-judge-control-by-pages", "-every-limit-missed", "-first-counts", "-second-clone-by", "2027-01-15T00:00:00Z", "-faults-go-on", "-give-up")
+		"-judge-control-by-pages", "-every-limit-missed", "-first-counts", "-second-clone-by", "2027-01-15T00:00:00Z", "-faults-go-on", "-lists-may-lack-rows", "-give-up")
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := onesource.Options{
 		Runs: [2]onesource.Word{"i10253-11", "i10253-12"}, Half: 2, LoadHours: 1, SkipDeletion: true, Head: onesource.Fill, JudgeByPages: true, NoLimits: true,
 		FirstCounts: true, SecondBy: time.Date(2027, 1, 15, 0, 0, 0, 0, time.UTC), FaultsGoOn: true, GiveUp: true, Beat: got.Beat,
-		OfATrial: []string{"-faults-go-on", "-every-limit-missed", "-judge-control-by-pages", "-head fill", "-hour under 1h"},
+		OfATrial: []string{"-faults-go-on", "-lists-may-lack-rows", "-every-limit-missed", "-judge-control-by-pages", "-head fill", "-hour under 1h"},
 	}
 	if hours := got.Expected["b"]; hours != 2 || got.Beat <= 0 {
 		t.Errorf("step b takes %v hours, and the run shows each %s that it lives", hours, got.Beat)
@@ -751,7 +751,7 @@ func TestTheCommandHandsItsInputsToTheRun(t *testing.T) {
 func TestOnMaskedClonesOnlyATrialTakesWhatATrialNeeds(t *testing.T) {
 	t.Parallel()
 	for _, args := range [][]string{
-		{}, {"-hour", "59m"}, {"-warm", "9m"}, {"-judge-control-by-pages"}, {"-every-limit-missed"}, {"-faults-go-on"}, {"-head", "fill"}, {"-write-every", "11s"}, {"-list-every", "3s"},
+		{}, {"-hour", "59m"}, {"-warm", "9m"}, {"-judge-control-by-pages"}, {"-every-limit-missed"}, {"-faults-go-on"}, {"-lists-may-lack-rows"}, {"-head", "fill"}, {"-write-every", "11s"}, {"-list-every", "3s"},
 	} {
 		whole, err := onesource.OptionsOf(append([]string{"-masked", "-dir", "x"}, args...)...)
 		if (err == nil) != (len(args) == 0) || err != nil && !strings.Contains(err.Error(), args[0]) || whole.Trial || !whole.WholeLoad {

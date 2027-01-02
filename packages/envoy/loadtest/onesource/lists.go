@@ -269,7 +269,7 @@ func (l List) Pick(ctx context.Context, db *pgx.Conn, client *Client, times Time
 		return nil, Fail("the items of "+l.Name, err)
 	}
 	if len(targets) == 0 {
-		return nil, Refuse("no row for " + l.Name)
+		return nil, noRow{Refuse("no row for " + l.Name)}
 	}
 	return targets, nil
 }

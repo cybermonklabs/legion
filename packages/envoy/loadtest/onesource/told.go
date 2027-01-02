@@ -16,7 +16,8 @@ var (
 	sqlState         = regexp.MustCompile(`\(SQLSTATE ([0-9A-Z]{5})\)`)
 	namedRelation    = regexp.MustCompile(`(?:relation|constraint)(?: "| = ')(?:public\.)?([a-z][a-z0-9_]{0,62})(?:"|'::regclass)`)
 	namedHolder      = regexp.MustCompile(`, application "([a-z][a-z0-9_.-]{0,62})"`)
-	refusedLock      = regexp.MustCompile(`\Apgmigrate: a migration (?:was refused a lock|gave up waiting for a lock|lost a deadlock|could not serialize)`)
+	brokenOff        = regexp.MustCompile(`migration ([0-9]{14}_[a-z0-9_]{1,120})\S* was broken off after (\S+) and applied nothing: a read or a save \(pid [0-9]+\) had waited (\S+) for it on (?:public\.)?([a-z][a-z0-9_]{0,62})\b`)
+	refusedLock      = regexp.MustCompile(`\Apgmigrate: a migration (?:was refused a lock|gave up waiting for a lock|lost a deadlock|could not serialize|stepped aside for a read or a save)`)
 	namedSetting     = regexp.MustCompile(`\b(?:DISPATCH|ENVOY|NATS)_[A-Z0-9_]{2,60}\b`)
 	copyStep         = regexp.MustCompile(`\A[a-z][a-z0-9_]{0,62}\z`)
 )
@@ -84,7 +85,11 @@ func Told(log *Log, build Build, said io.Reader, failed bool) {
 	for _, name := range slices.Sorted(maps.Keys(refused)) {
 		log.Say("a migration never got its locks", of, Name("migration", Word(name)), Count("refused_locks", refused[name]), Name("refused_by", foundIn(tables[name], namedRelation)), Name("held_by", foundIn(tables[name], namedHolder)))
 	}
-	lastWords(log, "the migrations of a build failed", build, strings.Join(last, ""))
+	errs := strings.Join(last, "")
+	if off := brokenOff.FindStringSubmatch(errs); off != nil {
+		log.Say("the runner broke a migration off, since a read or a save waited too long for it", of, Name("migration", Word(off[1])), lasted("after", off[2]), lasted("waited", off[3]), Name("for", Word(off[4])))
+	}
+	lastWords(log, "the migrations of a build failed", build, errs)
 }
 
 func lastWords(log *Log, what Word, build Build, said string) {

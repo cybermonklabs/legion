@@ -71,6 +71,11 @@ func Choose(s *Station, reader string, asked []Asked) {
 	s.chosen = &Chosen{Reader: reader, Asked: asked}
 }
 
+// ChooseOn lets a station choose the items that it measures on a copy.
+func ChooseOn(ctx context.Context, s *Station, db *pgx.Conn, client *Client) error {
+	return s.choice(ctx, db, client)
+}
+
 // ChooseAt gives a station the items that it measures, and the moments that their lists take.
 func ChooseAt(s *Station, reader string, times Times, asked []Asked) {
 	s.chosen = &Chosen{Reader: reader, Times: times, Asked: asked}

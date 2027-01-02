@@ -1,9 +1,11 @@
 package onesource_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -174,6 +176,30 @@ func TestEachRankingOfTheCheckRunsOnTheTablesThatTheOriginalBuildHas(t *testing.
 		}
 		if err == nil || !strings.HasPrefix(err.Error(), "no row for") {
 			t.Errorf("%s: %v; want an empty database to give no row", list.Name, err)
+		}
+	}
+}
+
+func TestOnlyATrialLeavesOutAListWithoutARow(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	mustExec(t, conn, `set session_replication_role = replica;
+		insert into people (email) values ('reader@example.invalid');
+		insert into comments (author, body, artifact_id) values ('{"kind": "user", "id": "reader@example.invalid"}', 'x', gen_random_uuid())`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer := `[{}]`
+		if strings.Contains(r.URL.Path, "/v2/") {
+			answer = `{"items": [{}]}`
+		}
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer server.Close()
+	for lacking, want := range map[bool]string{false: "no row for the questions of an issue", true: "no open issue for the writes"} {
+		var log bytes.Buffer
+		station := &onesource.Station{Log: onesource.NewLog(&log, time.Now), Now: time.Now, Lacking: lacking}
+		err := onesource.ChooseOn(t.Context(), station, conn, onesource.NewClient(server.URL, "", &signin.People{}))
+		if fmt.Sprint(err) != want || strings.Contains(log.String(), `"this copy has no row for a list, so the trial leaves it out","list":"the questions of a document"`) != lacking {
+			t.Errorf("a trial %v: %v, want %q; the log says %s", lacking, err, want, log.String())
 		}
 	}
 }

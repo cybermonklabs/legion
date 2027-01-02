@@ -27,6 +27,9 @@ func TestTheMigrateStepIsRepeatedWithoutAValueOfARow(t *testing.T) {
 migrate: execute migration 20270101000200_third.up.sql: ERROR: new row for relation "asks" violates check constraint "asks_follow_graph": a secret (SQLSTATE 23514)
 {"severity":"ERROR","message":"a secret","error":"DISPATCH_TABLE_COPIES names a secret; relation \"asks\""}
 `
+	const broken = `{"message":"pgmigrate: a migration stepped aside for a read or a save that waited behind it; after its pause the runner tries it again","migration":"20270101000200_third.up.sql","reason":"a secret"}
+migrate: migration 20270101000200_third.up.sql was broken off after 3.418s and applied nothing: a read or a save (pid 7) had waited 3.105s for it on transactionid. The file stays pending, and each later run tries it again before any later file, so change this file, with its -- replaces: line: ERROR: canceling statement due to user request: a secret (SQLSTATE 57014)
+`
 	ran := []string{
 		`"what":"the statements of a migration ran","build":"older","migration":"20270101000020_first","took":62000,"longest_wait":3,"refused_locks":2,"refused_by":"comments graph_tuples","held_by":""}`,
 		`"what":"the statements of a migration ran","build":"older","migration":"20270101000100_second","took":"`,
@@ -42,6 +45,11 @@ migrate: execute migration 20270101000200_third.up.sql: ERROR: new row for relat
 		{"one that failed", failed, true, append(ran,
 			`"what":"a migration never got its locks","build":"older","migration":"20270101000200_third","refused_locks":3,"refused_by":"asks comments","held_by":"dispatch-worker"}`,
 			`"what":"the migrations of a build failed","build":"older","codes":"23514","migrations":"20270101000200_third","names":"asks asks_follow_graph","settings":"DISPATCH_TABLE_COPIES"}`)},
+		{"one that the runner broke off", broken, true, []string{
+			`"what":"a migration never got its locks","build":"older","migration":"20270101000200_third","refused_locks":1,"refused_by":"","held_by":""}`,
+			`"what":"the runner broke a migration off, since a read or a save waited too long for it","build":"older","migration":"20270101000200_third","after":3418,"waited":3105,"for":"transactionid"}`,
+			`"what":"the migrations of a build failed","build":"older","codes":"57014","migrations":"20270101000200_third","names":"","settings":""}`,
+		}},
 	} {
 		var log bytes.Buffer
 		onesource.Told(onesource.NewLog(&log, time.Now), "older", strings.NewReader(c.said), c.failed)

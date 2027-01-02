@@ -75,7 +75,7 @@ exec)
   if [[ -e "$F/late" && "$*" = *setsid* ]]; then
     rm "$F/late"; "$@"; echo "Unable to connect to the server" >&2; exit 1
   fi
-  [ "$pod" = runner-0 ] && exec "${@/#\/etc\/hosts/"$F/hosts"}"
+  [ "$pod" = runner-0 ] && exec "$@"
   up || { echo "Error from server (NotFound): pods" >&2; exit 1; }
   if [ "$2" = server-log-read ]; then exec jq -c --arg since "${*: -1}" 'select(.time >= $since)' "$F/root/log"; fi
   args=("$@")
@@ -96,7 +96,8 @@ start | rollout)
   touch "$F/up"
   [ ! -e "$F/runs-it-already" ] || exit 0
   now=$(date -u +%FT%TZ)
-  echo '{"time":"'"$now"'","message":"dispatch: built an owed index","index":"public.an_index","table":"public.graph_tuples","took":"2s"}' >"$F/root/log"
+  [ "$1" = start ] || : >"$F/root/log"
+  echo '{"time":"'"$now"'","message":"dispatch: built an owed index","index":"public.an_index","table":"public.graph_tuples","took":"2s"}' >>"$F/root/log"
   [ -e "$F/silent" ] || echo '{"time":"'"$now"'","message":"dispatch: version pass deferred"}' >>"$F/root/log" ;;
 up) echo '{"data": {"run": "a-run"}}' >"$F/configmap/lock" ;;
 replay-mix) rm -f "$F/up"; [ ! -e "$F/no-load" ] || { echo "a-planted-word" >&2; exit 7; } ;;
@@ -175,7 +176,7 @@ func inCluster(t *testing.T) *cluster {
 		},
 	}
 	for name, content := range map[string]string{
-		"kubectl": fakeKubectl, "cluster.sh": fakeCluster, "logs/none": "", "hosts": "127.0.0.1\tlocalhost\n10.0.0.1 accounts.example # one-source-lists\n", "pod/dispatch-0": "10.0.0.2 accounts.example\n10.0.0.3 files.example store.example\n", "configmap/public": publicList, "configmap/lock": lostLock,
+		"kubectl": fakeKubectl, "cluster.sh": fakeCluster, "logs/none": "", "configmap/public": publicList, "configmap/lock": lostLock,
 		"secret/first-clone": secretOf(t, config, ""), "secret/second-clone": secretOf(t, config, "user"), "root/log": "", "verbs": "", "report": judgeReport,
 		"root/usr/local/bin/envoy-dispatch": "#!/bin/sh\necho \"versions: schema_migrations records 3 versions: 3 record what this build records of their file, 0 refuse\"\n", "root/var/run/secrets/chat/token": "a-planted-word",
 		"root/environ":                "A=1\x00EMBEDDER_KEY=k\x00KUBERNETES_PORT=1\x00CERTS=/var/run/certs:/var/run/none\x00KEY=/var/run/secrets/chat/token\x00",
@@ -355,9 +356,6 @@ func TestARunInTheClusterMovesItsServersByTheCommandsAndMeasuresInTheOtherPod(t 
 		if got := c.read(t, "work/first-clone/"+name); got != content {
 			t.Errorf("%s holds %q; want %q", name, got, content)
 		}
-	}
-	if hosts, want := c.read(t, "hosts"), "127.0.0.1\tlocalhost\n10.0.0.2 accounts.example # one-source-lists\n10.0.0.3 files.example store.example # one-source-lists\n"; hosts != want {
-		t.Errorf("the pod that measures knows the hosts %q; want %q, those of the server's pod in place of the last ones", hosts, want)
 	}
 	if pages, err := os.ReadDir(filepath.Join(work, "web")); err != nil || len(pages) != 0 {
 		t.Errorf("the servers of the measuring get the web pages %v, %v; want none, since no migrate step stored them and a server waits for those it has", pages, err)
@@ -553,6 +551,7 @@ func TestServersThatDoNotLeaveTheOldVersionsAloneAreStopped(t *testing.T) {
 	defer stop()
 	c := inCluster(t)
 	c.write(t, "silent", "")
+	c.write(t, "root/log", `{"time":"2026-12-31T23:59:59Z","message":"dispatch: version pass deferred"}`+"\n")
 	if _, err := c.Clone(ctx, 1, ""); err != nil {
 		t.Fatal(err)
 	}

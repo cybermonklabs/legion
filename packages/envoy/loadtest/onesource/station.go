@@ -43,6 +43,7 @@ type Station struct {
 	Restored *Restored
 	Again    time.Duration
 	Patience time.Duration
+	Lacking  bool
 	Starts   int
 
 	chosen *Chosen
@@ -74,7 +75,13 @@ func (s *Station) choice(ctx context.Context, db *pgx.Conn, client *Client) (err
 		s.chosen, err = s.stored.chosen(ctx, db)
 		return err
 	}
-	if s.chosen, err = choose(ctx, db, client, s.Now(), cmp.Or(s.Stay, AnswersStay)); err != nil {
+	var lacks func(list Word)
+	if s.Lacking {
+		lacks = func(list Word) {
+			s.Log.Say("this copy has no row for a list, so the trial leaves it out", Name("list", list))
+		}
+	}
+	if s.chosen, err = choose(ctx, db, client, s.Now(), cmp.Or(s.Stay, AnswersStay), lacks); err != nil {
 		return err
 	}
 	s.stored, err = s.chosen.picks()
@@ -336,7 +343,11 @@ func (s *Station) open(ctx context.Context, build Build) (_ *opened, err error) 
 	return o, err
 }
 
-func choose(ctx context.Context, db *pgx.Conn, client *Client, now time.Time, stay time.Duration) (*Chosen, error) {
+type noRow struct{ error }
+
+func (n noRow) Unwrap() error { return n.error }
+
+func choose(ctx context.Context, db *pgx.Conn, client *Client, now time.Time, stay time.Duration, lacks func(list Word)) (*Chosen, error) {
 	readers, err := column(ctx, db, `select who from (`+ofPeople+`) x order by rows desc, who limit 1`)
 	if err != nil {
 		return nil, Fail("the person who reads", err)
@@ -359,6 +370,10 @@ func choose(ctx context.Context, db *pgx.Conn, client *Client, now time.Time, st
 			}
 		}
 		targets, err := list.Pick(ctx, db, client, chosen.Times)
+		if _, none := errors.AsType[noRow](err); none && lacks != nil && list.Name != knownSessions {
+			lacks(list.Name)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}

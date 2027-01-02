@@ -76,7 +76,7 @@ type listsInputs struct {
 	list, write, writing, ready                 time.Duration
 	processors                                  float64
 	head                                        string
-	pages, skip, masked, trial                  bool
+	pages, skip, masked, trial, lacking         bool
 	first, goOn, giveUp, close, noLimits, apart bool
 	own                                         bool
 	three                                       string
@@ -119,6 +119,7 @@ func (in *listsInputs) flags(fs *flag.FlagSet) {
 	fs.BoolVar(&in.goOn, "faults-go-on", false, "for a trial on made-up rows: store what the comparison of the rows with the graph finds on the copy and go on, and wait for nothing that a build does once for its release")
 	fs.BoolVar(&in.giveUp, "give-up", false, "with -half, store that this half has failed, print its last line and do nothing else")
 	fs.IntVar(&in.runs, "runs", 30, "how often each item runs once it is warm")
+	fs.BoolVar(&in.lacking, "lists-may-lack-rows", false, "for a trial, and for its -attend too: a list without a row on this copy is named and left out")
 	fs.StringVar(&in.head, "head", string(Graph), "the build that part 2 judges: graph, or fill for a trial before that build is there")
 	fs.BoolVar(&in.skip, "skip-deletion", false, "leave part 3 out, where the build that deletes is not there")
 	fs.BoolVar(&in.pages, "judge-control-by-pages", false, "on a database so small that every time keeps its limit, judge the control by its pages")
@@ -231,7 +232,7 @@ func (in *listsInputs) ofATrial() (only []string) {
 		taken bool
 		name  string
 	}{
-		{in.goOn, "-faults-go-on"}, {in.noLimits, "-every-limit-missed"}, {in.pages, "-judge-control-by-pages"}, {Build(in.head) != Graph, "-head fill"},
+		{in.goOn, "-faults-go-on"}, {in.lacking, "-lists-may-lack-rows"}, {in.noLimits, "-every-limit-missed"}, {in.pages, "-judge-control-by-pages"}, {Build(in.head) != Graph, "-head fill"},
 		{in.hour < time.Hour, "-hour under 1h"}, {in.warm < 10*time.Minute, "-warm under 10m"}, {in.list > listEvery, "-list-every over 2.4s"}, {in.write > writeEvery, "-write-every over 10s"},
 		{in.calm < calmWithin, "-calm-within under 15m"},
 	} {
@@ -379,7 +380,7 @@ func (in *listsInputs) measuring(log *Log, needed []Build) (*Station, error) {
 			return nil, Refuse("-server is missing for the build " + Word(build))
 		}
 	}
-	station.Runs, station.Idle, station.Calm, station.Stay = in.runs, in.idle, in.calm, in.stay
+	station.Runs, station.Idle, station.Calm, station.Stay, station.Lacking = in.runs, in.idle, in.calm, in.stay, in.lacking
 	return station, nil
 }
 
