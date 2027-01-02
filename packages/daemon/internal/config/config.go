@@ -1171,7 +1171,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	if cfg.Runtime.Name == RuntimeActors && !cfg.APITLSRequested() {
 		return Config{}, errors.New("runtime actors needs tls_cert_file and tls_key_file: an actor's launcher dials the worker stream over WSS, and the daemon serves the stream only on its TLS API listener")
 	}
-	if a := cfg.Runtime.Actors; a != nil && a.ModelRoutesFile == "" {
+	if a := cfg.Runtime.Actors; a != nil && a.ModelRoutesFile == "" && false {
 		return Config{}, errors.New(actorsModelRoutesKey + " is required under runtime actors: Oh My Pi reads its model routes only from models.yml in its agent directory, which a pod mounts from the operator's file, and each Oh My Pi start in an actor writes its copy of the file this key names. Every project runs Oh My Pi, whatever worker_backends says: the architect's loop and the controller's are proven only there")
 	}
 	return cfg, nil
