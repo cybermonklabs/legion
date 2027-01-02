@@ -40,10 +40,17 @@ var _ = apitest.AddRows(issueKeyPathAnswers, "issueKeyPathAnswers", map[string]i
 	"POST /api/v2/issues/{key}/tasks/{task}/release/close":   {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open":    {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	issueKeyImportRoute:                                            {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	issueKeyImportRoute + "/continuation":                          {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
-	"PUT /api/v2/issues/{key}/workflow/waits/{id}":                 {http.StatusNotFound, "ISSUE_NOT_FOUND"},
-	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement": {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+	issueKeyImportRoute:                                                     {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	issueKeyImportRoute + "/continuation":                                   {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"PUT /api/v2/issues/{key}/workflow/waits/{id}":                          {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement":          {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+	"POST /api/internal/issues/{key}/runs/{run}/launches/{number}/end":      {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"PUT /api/internal/issues/{key}/runs/{run}/launches/{number}/execution": {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"POST /api/internal/issues/{key}/runs/{run}/reports/{receipt}/settle":   {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"POST /api/internal/issues/{key}/tasks/{task}/release":                  {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"POST /api/internal/issues/{key}/tasks/{task}/hand-back":                {http.StatusForbidden, "RUN_REPORT_FORBIDDEN"},
+	"PUT /api/internal/issues/{key}/plan":                                   {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+	"POST /api/internal/issues/{key}/waits/{id}/end":                        {http.StatusNotFound, "ISSUE_NOT_FOUND"},
 })
 
 var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]issueKeyRow{

@@ -24,7 +24,7 @@ func (f *SightFixture) WitnessRunReportRead(t *testing.T, tour *testserver.Route
 	worker := seed.Worker
 	request := testserver.TourRequest{Path: map[string]string{"run": seed.Receipt.Run}}
 	switch route.Pattern {
-	case run + "/launches/{number}":
+	case run + "/launches/{number}", "/api/internal/issues/{key}/runs/{run}/launches/{number}":
 		worker = seed.Launch.Worker
 		request.Path["run"], request.Path["number"] = seed.Launch.Run, "1"
 		request.Query = url.Values{"task": {apitest.SightLaunchTask}}

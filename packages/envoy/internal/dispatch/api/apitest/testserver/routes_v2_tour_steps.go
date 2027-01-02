@@ -96,6 +96,18 @@ func stepsTourSteps() []TourStep {
 			Missing: []TourMissing{issueMissing},
 		},
 		{
+			Method: http.MethodPut, Pattern: "/issues/{key}/plan", Internal: true, Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				request := OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), map[string]any{
+					"id": uuid.NewString(), "source": "default", "generation": 1,
+					"tasks": []map[string]any{{"id": "work", "role": "implementer"}},
+				})
+				request.Path["key"] = issue.Key
+				return request
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/plans", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)

@@ -137,15 +137,17 @@ func (s *Server) bindReportLaunch(write *runReportWrite) (any, error) {
 }
 
 func (s *Server) deleteRunLaunch(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReport(w, r, true, s.retireReportLaunch)
+	query := core.V2Query[runLaunchRetirementQuery](r)
+	s.mutateRunReport(w, r, true, func(write *runReportWrite) (any, error) {
+		return s.retireReportLaunch(write, query, r.Header.Get("X-Dispatch-Task-Binding"))
+	})
 }
 
-func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
+func (s *Server) retireReportLaunch(write *runReportWrite, query runLaunchRetirementQuery, binding string) (any, error) {
 	number, err := runReportLaunchNumber(write.request)
 	if err != nil {
 		return nil, err
 	}
-	query := core.V2Query[runLaunchRetirementQuery](write.request)
 	if query.Result != "" && (query.Cancel || query.Downgrade) {
 		return nil, core.Errorf(apicode.RunReportInput, "a checkout mismatch requires ordinary retirement")
 	}
@@ -170,7 +172,6 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 		return nil, err
 	}
 	if query.Result != "" {
-		binding := write.request.Header.Get("X-Dispatch-Task-Binding")
 		if launch.Placement == nil || subtle.ConstantTimeCompare([]byte(binding), []byte(launch.BindingID)) != 1 {
 			return nil, core.ErrReportStale
 		}
