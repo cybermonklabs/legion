@@ -258,7 +258,12 @@ func (s *mergeScenario) ready(when, id string) {
 			attempts = append(attempts, fmt.Sprintf("%s decision %q stands %t delivered %t independent %v",
 				attempt.Definition.ID, attempt.Decision, attempt.PassStands, attempt.Delivered, attempt.Independent))
 		}
-		t.Fatalf("%s: %s did not become ready: %+v\npull requests %+v\nattempts %s", when, id, slot,
+		for line := range strings.Lines(s.r.dispatch.output.String()) {
+			if strings.Contains(line, "WARN") || strings.Contains(line, "ERROR") {
+				t.Logf("dispatch: %s", strings.TrimSpace(line))
+			}
+		}
+		t.Fatalf("%s: %s did not become ready: %+v | pull requests %+v | attempts %s", when, id, slot,
 			view.PullRequests, strings.Join(attempts, "; "))
 	}
 }
