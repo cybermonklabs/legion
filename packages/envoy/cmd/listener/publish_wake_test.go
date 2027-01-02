@@ -69,15 +69,23 @@ func TestPublishWakeCarried(t *testing.T) {
 				t.Fatalf("status = %d, want 200; body = %s", recorder.Code, recorder.Body.String())
 			}
 			if answered := rawJSONField(t, recorder.Body.Bytes(), "wake"); answered != tc.want {
-				t.Errorf("answered wake = %s, want %s; body = %s", quotedOrAbsent(answered), quotedOrAbsent(tc.want), recorder.Body.String())
+				t.Errorf("answered wake = %s, want %s; body = %s", shownWake(answered), shownWake(tc.want), recorder.Body.String())
 			}
 			message, err := probe.NextMsgWithContext(testwait.Context(t))
 			if err != nil {
 				t.Fatalf("read the envelope on %s: %v", tc.subject, err)
 			}
 			if wire := rawJSONField(t, message.Data, "wake"); wire != tc.want {
-				t.Fatalf("the envelope on %s carries wake %s, want %s: %s", tc.subject, quotedOrAbsent(wire), quotedOrAbsent(tc.want), message.Data)
+				t.Fatalf("the envelope on %s carries wake %s, want %s: %s", tc.subject, shownWake(wire), shownWake(tc.want), message.Data)
 			}
 		})
 	}
+}
+
+// shownWake names a raw wake value as a failure reads it; "" is a body with no wake key.
+func shownWake(raw string) string {
+	if raw == "" {
+		return "no wake key"
+	}
+	return raw
 }
