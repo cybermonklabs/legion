@@ -792,7 +792,7 @@ export function credentialDismissalRequest(recordId: string): WriteRequest<void>
 }
 
 export function askFollowerRequest(id: string, sessionId: string): WriteRequest<void> {
-  return writeRequest("delete", "/api/v1/asks/{id}/followers/{session_id}", {
+  return writeRequest("delete", "/api/v2/asks/{id}/followers/{session_id}", {
     id,
     session_id: sessionId,
   }) as WriteRequest<void>;

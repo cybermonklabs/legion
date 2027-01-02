@@ -707,7 +707,7 @@ for (const label of ["Unfollow", "Unsubscribe"] as const) {
       busy: follow ? /Unfollowing/ : /Requesting/,
       method: "DELETE",
       url: follow
-        ? new RegExp(`/api/v1/asks/${ask.id}/followers/${recipient}$`)
+        ? new RegExp(`/api/v2/asks/${ask.id}/followers/${recipient}$`)
         : new RegExp(`/api/v2/issues/${issue.key}/subscribers/${recipient}$`),
     });
   });
