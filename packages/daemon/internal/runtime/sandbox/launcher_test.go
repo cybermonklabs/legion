@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -220,6 +222,47 @@ func TestASecondLauncherSecretConflictRetriesTheClaimWithoutCharging(t *testing.
 	}
 	if bound := g.secret(secret).Annotations[launcherPodUIDAnnotation]; bound != got.Locator.Sandbox.PodUID {
 		t.Fatalf("the retried Secret binds pod %q, want %q", bound, got.Locator.Sandbox.PodUID)
+	}
+}
+
+func TestALaunchConnectionRefusalRetriesTheClaimWithoutCharging(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	spec := workerSpec(t)
+	secret := roleSecretName(SandboxName(spec.Claim), spec.Role)
+	refusal := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	var refused atomic.Bool
+	g.kube.PrependReactor("update", "secrets", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+		if a.(k8stesting.UpdateAction).GetObject().(*corev1.Secret).Name != secret || refused.Swap(true) {
+			return false, nil, nil
+		}
+		return true, nil, refusal
+	})
+	g.launcher(spec.Claim)
+	machine, retry := sandboxRelaunchMachine(t, g, spec, supervise.Claim{
+		Token: spec.Claim, Project: spec.Project, Tree: spec.Tree, Issue: spec.Issue, Role: spec.Role, State: supervise.StateQueued,
+	}, time.Minute)
+
+	err := machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim})
+	got := machine.Claim()
+	f := got.InfrastructureFailure
+	if !errors.Is(err, refusal) || got.State != supervise.StateLaunching ||
+		got.Locator != nil || got.Budgets != (supervise.Budgets{}) || retry.fire == nil {
+		t.Fatalf("start = %v, state %v, locator %+v, budget %+v, retry scheduled %t; want an uncharged retry",
+			err, got.State, got.Locator, got.Budgets, retry.fire != nil)
+	}
+	if f == nil || f.Stage != fault.LaunchWorker || f.Boundary != fault.KubernetesBoundary ||
+		f.Class != fault.Transient.String() || f.Code != "ConnectionRefused" || f.Cause != supervise.CauseLaunchRefused ||
+		!strings.Contains(f.Detail, refusal.Error()) || !strings.Contains(got.LastStartFailure, "secret_update") {
+		t.Fatalf("recorded failure %+v, last start failure %q; want the Secret update's connection refusal", f, got.LastStartFailure)
+	}
+
+	retry.fire()
+	got = machine.Claim()
+	if got.Locator == nil || got.Locator.Sandbox == nil || got.Locator.Sandbox.Generation != 2 ||
+		got.Budgets != (supervise.Budgets{}) || commandsOf(g.sent(spec.Claim)) != "start 2" {
+		t.Fatalf("retry left locator %+v, budgets %+v, launcher commands %q; want generation 2 started without a charge",
+			got.Locator, got.Budgets, commandsOf(g.sent(spec.Claim)))
 	}
 }
 

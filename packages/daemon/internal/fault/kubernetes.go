@@ -3,6 +3,7 @@ package fault
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	netutil "k8s.io/apimachinery/pkg/util/net"
 )
 
 const KubernetesBoundary Boundary = "kubernetes"
@@ -164,8 +166,8 @@ func Kubernetes(op Op, err error) Error {
 }
 
 // KubernetesLaunchError classifies a Kubernetes request that prevented a worker launch.
-// The request's operation and the API outage rules determine whether it can be retried.
-// An unrecognized reply or request error is a permanent infrastructure failure.
+// The request's operation, API response, or transport failure determines whether it can be retried.
+// An unrecognized reply or local request error is a permanent infrastructure failure.
 func KubernetesLaunchError(op Op, err error) error {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return err
@@ -190,6 +192,10 @@ func kubernetesLaunchFailure(op Op, err error) *Error {
 				}
 			}
 			if result.Code == UnknownCode {
+				if httpoutage.Is(int(status.Code)) {
+					result.Class, result.Code = Transient, strconv.Itoa(int(status.Code))
+					return &result
+				}
 				if status.Reason != metav1.StatusReasonUnknown {
 					result.Code = string(status.Reason)
 				} else if status.Code != 0 {
@@ -198,13 +204,41 @@ func kubernetesLaunchFailure(op Op, err error) *Error {
 				result.Class = Permanent
 			}
 		}
-	} else if errors.Is(err, context.DeadlineExceeded) {
-		result.Class, result.Code = Transient, "DeadlineExceeded"
+	} else if code := kubernetesLaunchTransportCode(err); code != "" {
+		result.Class, result.Code = Transient, code
 	}
 	if !result.RecognizedTransient() {
 		result.Class = Permanent
 	}
 	return &result
+}
+
+func kubernetesLaunchTransportCode(err error) string {
+	detail := err.Error()
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "DeadlineExceeded"
+	case netutil.IsConnectionRefused(err), detail == "connection refused", strings.HasSuffix(detail, ": connection refused"):
+		return "ConnectionRefused"
+	case netutil.IsConnectionReset(err), detail == "connection reset by peer", strings.HasSuffix(detail, ": connection reset by peer"):
+		return "ConnectionReset"
+	case errors.Is(err, io.EOF):
+		return "EOF"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return "UnexpectedEOF"
+	case strings.HasSuffix(detail, "net/http: TLS handshake timeout"):
+		return "TLSHandshakeTimeout"
+	case strings.Contains(detail, "http2: server sent GOAWAY and closed the connection"):
+		return "HTTP2GoAway"
+	case netutil.IsHTTP2ConnectionLost(err):
+		return "HTTP2ConnectionLost"
+	case netutil.IsTimeout(err), detail == "i/o timeout", strings.HasSuffix(detail, ": i/o timeout"):
+		return "TransportTimeout"
+	case netutil.IsProbableEOF(err):
+		return "ConnectionClosed"
+	default:
+		return ""
+	}
 }
 
 func kubernetesStatus(err error) (metav1.Status, bool) {

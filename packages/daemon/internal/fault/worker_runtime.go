@@ -13,10 +13,9 @@ const (
 	StopWorker     Op = "stop"
 )
 
-// WorkerRuntime classifies process-boundary failures. At launch, a Kubernetes
-// error is a permanent infrastructure failure unless its operation or an API
-// outage rule makes it temporary. Other runtime faults carry their classification
-// from the operation that failed.
+// WorkerRuntime classifies process-boundary failures. A Kubernetes launch request
+// carries the classification of its operation, API response, or transport failure.
+// Other runtime faults carry the classification of the operation that failed.
 func WorkerRuntime(op Op, err error) *Error {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return nil
