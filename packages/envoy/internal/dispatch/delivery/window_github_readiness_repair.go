@@ -497,13 +497,20 @@ func (r *WindowReconcile) repairReadinessRepository(ctx context.Context, full st
 	var errs []error
 	var missed []windowReadinessMiss
 	hold := func(err error) error {
-		writes := readinessWriteContext(ctx)
-		for _, miss := range missed {
-			if holdErr := r.reserveReadinessHeadRepair(writes, repo.full, miss.repair, miss.started, false); holdErr != nil {
-				return errors.Join(err, holdErr)
-			}
+		if len(missed) == 0 {
+			return err
 		}
-		return err
+		writes := readinessWriteContext(ctx)
+		if errors.Is(context.Cause(writes), context.DeadlineExceeded) {
+			var cancel context.CancelFunc
+			writes, cancel = r.clock.WithTimeout(context.WithoutCancel(writes), windowReadinessStampTimeout)
+			defer cancel()
+		}
+		holds := []error{err}
+		for _, miss := range missed {
+			holds = append(holds, r.reserveReadinessHeadRepair(writes, repo.full, miss.repair, miss.started, false))
+		}
+		return errors.Join(holds...)
 	}
 	for start := 0; start < n; start += windowReadinessCheckBatch {
 		if err := ctx.Err(); err != nil {
@@ -534,17 +541,17 @@ func (r *WindowReconcile) readReadinessRepairs(ctx context.Context, repo windowR
 		return nil, err
 	}
 	uncovered, batchErr := r.readTargetedReadinessBatch(ctx, repo, numbers, repairs, cost)
-	if batchErr != nil {
-		return nil, batchErr
-	}
-	if ctx.Err() != nil && len(uncovered) != 0 {
-		return nil, ctx.Err()
-	}
 	var missed []windowReadinessMiss
 	for _, number := range numbers {
 		if _, miss := uncovered[number]; miss {
 			missed = append(missed, windowReadinessMiss{repair: repairs[number], started: started})
 		}
+	}
+	if batchErr != nil {
+		return missed, batchErr
+	}
+	if ctx.Err() != nil && len(uncovered) != 0 {
+		return missed, ctx.Err()
 	}
 	return missed, readinessCoverageError(uncovered)
 }

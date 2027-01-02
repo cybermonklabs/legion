@@ -254,7 +254,8 @@ During a rollout, the readiness worker uses the stored default-branch move time 
 The census worker checks deadlines in PostgreSQL at least every five minutes, and so does the repair worker, which sends no GitHub request when nothing is due.
 Workers share the five-minute census retry deadline after a request fails.
 A finished listing that leaves a pull request uncovered owes no other census for it: the repair reads that pull request by number.
-A base push that such a listing served stays owed for another census after five minutes.
+Where the repair cannot read it, because Dispatch holds no open head for it or the open pull requests changed during each confirming list, the listing owes another census after five minutes.
+A base push that such a listing served, or that an older worker recorded while the listing ran, stays owed for another census after five minutes.
 Each listing logs its start, end, and number of pull requests read.
 An empty listing reports `UNKNOWN` and leaves the coverage timestamp unchanged, but the merge window counts the repository as read, as after a listing that names every open pull request.
 If the repository owes no census or the census request failed, the empty listing makes known open pull requests due for a by-number read if their evidence predates the listing.

@@ -571,9 +571,9 @@ func testPendingPushCensusCandidateWaitsForCoverage(t *testing.T, hourly bool) {
 		got["review"] != "APPROVED" || got["non_candidate"] == true || got["rules"] == nil {
 		t.Fatalf("control: the census should store pending mergeability and rules for an approved candidate, got %v", got)
 	}
-	if next, err := f.r.nextPendingGitHubReadiness(t.Context()); err != nil ||
-		next.Before(f.clock.Now().Add(4*time.Minute)) || next.After(f.clock.Now().Add(pushCensusBound)) {
-		t.Errorf("the census candidate's next read is due at %s, want the five-minute fallback: %v", next, err)
+	if next, err := f.r.nextPendingGitHubReadiness(t.Context()); err != nil || next.IsZero() ||
+		next.After(f.clock.Now().Add(windowConflictRetry.Ceiling(1)+time.Second)) {
+		t.Errorf("the census candidate's next read is due at %s, want main's first conflict retry: %v", next, err)
 	}
 
 	f.answer("new-base")
@@ -582,7 +582,7 @@ func testPendingPushCensusCandidateWaitsForCoverage(t *testing.T, hourly bool) {
 	before := f.named.Load()
 	f.runTargeted(t)
 	if got := readGitHubReadinessTest(t, f.r); got["conflict"] != "MERGEABLE" || f.named.Load()-before != 1 {
-		t.Fatalf("the fallback sent %d by-number reads and stored %v, want one read with settled mergeability", f.named.Load()-before, got)
+		t.Fatalf("the conflict retry sent %d by-number reads and stored %v, want one read with settled mergeability", f.named.Load()-before, got)
 	}
 }
 
@@ -685,7 +685,9 @@ func TestGitHubReadinessRepairsPendingPullWhileItsCensusBacksOff(t *testing.T) {
 	ctx := t.Context()
 	f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
 	if _, err := f.r.pool.Exec(ctx, `update pull_request_window_facts
-		set github_readiness = github_readiness || '{"mergeability_pending":true}'::jsonb
+		set github_readiness = github_readiness || '{"mergeability_pending":true}'::jsonb,
+			github_readiness_fence = coalesce(github_readiness_fence, '{}') || jsonb_build_object('head', 'head-7', 'retry', true,
+				'retries', 1, 'retry_at', clock_timestamp())
 		where repo = $1 and number = 7`, pushCensusRepo); err != nil {
 		t.Fatal(err)
 	}
@@ -997,16 +999,17 @@ func TestGitHubReadinessStoresAttemptedBaseForIncompleteLandingRead(t *testing.T
 	if !errors.Is(err, errReadinessIncomplete) || f.named.Load() != 1 {
 		t.Fatalf("want one answered but incomplete targeted read, got %d reads and %v", f.named.Load(), err)
 	}
-	var attempted string
+	var attempted, facts, fence string
 	var storedAtRead bool
 	if err := f.r.pool.QueryRow(t.Context(), `select coalesce(github_readiness_fence->>'head_repair_base_sha', ''),
 		coalesce((github_readiness_fence->>'head_repair_at')::timestamptz = (github_readiness->>'read_at')::timestamptz
-			and github_readiness->>'base' = 'base', false)
-		from pull_request_window_facts where repo = $1 and number = 7`, pushCensusRepo).Scan(&attempted, &storedAtRead); err != nil {
+			and github_readiness->>'base' = 'base', false), coalesce(github_readiness::text, ''), coalesce(github_readiness_fence::text, '')
+		from pull_request_window_facts where repo = $1 and number = 7`, pushCensusRepo).Scan(&attempted, &storedAtRead, &facts, &fence); err != nil {
 		t.Fatal(err)
 	}
 	if attempted != "attempted-base" || !storedAtRead {
-		t.Fatalf("incomplete observation for the old base was not stored with the attempted base, read stored=%t, attempt=%q", storedAtRead, attempted)
+		t.Fatalf("incomplete observation for the old base was not stored with the attempted base, read stored=%t, attempt=%q; facts %s; fence %s",
+			storedAtRead, attempted, facts, fence)
 	}
 }
 
@@ -1045,13 +1048,75 @@ func TestGitHubReadinessCensusRetriesFalseZeroAfterOldWriterDuringClaim(t *testi
 	}
 }
 
+// TestGitHubReadinessCensusRetriesStaleAnswerAfterOldWriterDuringClaim checks that a census whose
+// listing names the pull requests at the old base keeps an older writer's base move owed, though
+// the listing renews the repository's coverage: the next census lists again within five minutes.
+func TestGitHubReadinessCensusRetriesStaleAnswerAfterOldWriterDuringClaim(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	clock := &pushCensusClaimClock{censusPacingClock: censusPacingClock{f.clock}, afterClaim: func() {
+		f.recordOldWriterMove(t)
+	}}
+	f.r.clock = clock
+	f.answer("base")
+	f.advanceTo(t, f.clock.Now().Add(time.Hour+time.Second))
+	if listed, _ := f.runDue(t); !listed {
+		t.Fatal("control: the hourly census did not run")
+	}
+	if clock.afterClaim != nil {
+		t.Fatal("control: the old writer did not run after the census claim")
+	}
+	f.requireBase(t, "base")
+	if listed, _ := f.runDue(t); listed {
+		t.Fatal("a stale listing immediately repeated its census")
+	}
+	f.answer("new-base")
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound))
+	if listed, _ := f.runDue(t); !listed {
+		t.Fatal("the stale listing lost the older writer's move; no census ran within five minutes")
+	}
+	f.requireBase(t, "new-base")
+}
+
+// TestGitHubReadinessCensusListsAgainForAPullTheRepairCannotRead checks that a listing that leaves
+// unanswered an open pull request Dispatch holds no head for owes another census within five
+// minutes: the repair reads only pull requests whose heads Dispatch holds.
+func TestGitHubReadinessCensusListsAgainForAPullTheRepairCannotRead(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	f.answer("base")
+	f.fake.mu.Lock()
+	pull := windowTestPull(8, "main")
+	pull["reviewDecision"], pull["mergeable"] = "APPROVED", "MERGEABLE"
+	pull["baseRefOid"] = "base"
+	pull["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
+	f.fake.pulls = append(f.fake.pulls, pull)
+	f.fake.direct[8] = pull
+	f.fake.omitDirect = map[int]bool{8: true}
+	f.fake.mu.Unlock()
+	f.advanceTo(t, f.clock.Now().Add(time.Hour+time.Second))
+	if listed, _ := f.runDue(t); !listed {
+		t.Fatal("control: the hourly census did not run")
+	}
+	if listed, _ := f.runDue(t); listed {
+		t.Fatal("the census immediately repeated its listing")
+	}
+	f.fake.mu.Lock()
+	delete(f.fake.omitDirect, 8)
+	f.fake.mu.Unlock()
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound))
+	if listed, _ := f.runDue(t); !listed {
+		t.Fatal("the census left a pull request the repair cannot read for the hourly recovery")
+	}
+}
+
 type pushCensusClaimClock struct {
 	censusPacingClock
 	afterClaim func()
 }
 
 func (c *pushCensusClaimClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
-	if d == windowReadinessSweepTimeout && c.afterClaim != nil {
+	if d >= windowReadinessSweepTimeout && c.afterClaim != nil {
 		afterClaim := c.afterClaim
 		c.afterClaim = nil
 		afterClaim()
@@ -1405,10 +1470,14 @@ func (f *pushCensusFixture) age(t *testing.T, by time.Duration) {
 		update pull_request_window_facts set
 			github_readiness = case when github_readiness->>'read_at' is null then github_readiness
 				else jsonb_set(github_readiness, '{read_at}', to_jsonb((github_readiness->>'read_at')::timestamptz - $2::interval)) end,
-			github_readiness_fence = case when github_readiness_fence->>'refused_at' is null then github_readiness_fence
-				else jsonb_set(github_readiness_fence, '{refused_at}',
-					to_jsonb((github_readiness_fence->>'refused_at')::timestamptz - $2::interval)) end
-		where repo = $1 and (github_readiness->>'read_at' is not null or github_readiness_fence->>'refused_at' is not null)
+			github_readiness_fence = case when github_readiness_fence is null then null
+				else (github_readiness_fence - 'refused_at' - 'retry_at' - 'head_repair_at' - 'head_repair_held_at') || jsonb_strip_nulls(jsonb_build_object(
+					'refused_at', (github_readiness_fence->>'refused_at')::timestamptz - $2::interval,
+					'retry_at', (github_readiness_fence->>'retry_at')::timestamptz - $2::interval,
+					'head_repair_at', (github_readiness_fence->>'head_repair_at')::timestamptz - $2::interval,
+					'head_repair_held_at', (github_readiness_fence->>'head_repair_held_at')::timestamptz - $2::interval)) end
+		where repo = $1 and (github_readiness->>'read_at' is not null
+			or github_readiness_fence ?| array['refused_at', 'retry_at', 'head_repair_at', 'head_repair_held_at'])
 	), tips as (
 		update workflow_task_readiness_base_tips
 		set observed_at = observed_at - $2::interval, pushed_at = pushed_at - $2::interval where repo = $1

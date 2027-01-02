@@ -146,7 +146,10 @@ func TestWindowReadinessRepairReportsGitHubRequests(t *testing.T) {
 			pull["reviewDecision"] = "CHANGES_REQUESTED"
 			fake.direct[7] = pull
 			if tc.status == http.StatusForbidden {
-				fake.reply = func(w http.ResponseWriter, _, _ string) bool {
+				fake.reply = func(w http.ResponseWriter, path, _ string) bool {
+					if path != "/graphql" {
+						return false
+					}
 					w.WriteHeader(http.StatusForbidden)
 					mustEncode(t, w, map[string]string{"message": "Resource not accessible by integration"})
 					return true
