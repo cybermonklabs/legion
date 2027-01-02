@@ -1,0 +1,11 @@
+Fault: a session that no longer holds the managing architect role on the parent may still set the parked child to todo: the current-managing-architect refusal is gone
+Expect: want 403 STATUS_WRITE_NOT_PERMITTED naming "current managing architect"
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
+index f4eb13c3305..a4ae97c6795 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_status_rights.go
+@@ -347,3 +347,3 @@ func refuseAgentStatus(ctx context.Context, q core.Queryer, step core.IssueWrite
+ 		}
+-		return core.StatusWriteRefusal(fmt.Sprintf("%s stays %s: setting a child to todo needs the current managing architect's proven session, a person or the project's controller.", step.Key, step.StatusBefore))
++		return nil
+ 	}

@@ -27,5 +27,5 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 0ac5e65ac2ed8ff12b38bf6d3ea491b574d9d5f599c43d6a77070330ab62b6cb	bazel	//packages/daemon/internal/daemon:daemon_test_shard_29	TestACloseRowAsksDispatchsVerifiedCloseAndWritesNoStatus	-	treatment	-	-
 0ac5e65ac2ed8ff12b38bf6d3ea491b574d9d5f599c43d6a77070330ab62b6cb	bazel	//packages/daemon/internal/workflow:workflow_test_shard_8	TestCloseRootAsksDispatchToCloseAndTheIssueLeavesOnlyOnDispatchsClose	-	treatment	-	-
 0ac5e65ac2ed8ff12b38bf6d3ea491b574d9d5f599c43d6a77070330ab62b6cb	bazel	//packages/daemon/internal/daemon:daemon_task_lifecycle_test	TestABacklogMoveCutsTheTurnOfEachWorkerItStops	-	treatment	-	-
-0ac5e65ac2ed8ff12b38bf6d3ea491b574d9d5f599c43d6a77070330ab62b6cb	bazel	//packages/daemon/internal/admit:admit_test	TestARootsResumeAndAStaleWakeReenterNoStoppedMember	-	treatment	-	-
+0ac5e65ac2ed8ff12b38bf6d3ea491b574d9d5f599c43d6a77070330ab62b6cb	bazel	//packages/daemon/internal/admit:admit_test_shard_8	TestARootsResumeAndAStaleWakeReenterNoStoppedMember	-	treatment	-	-
 0ac5e65ac2ed8ff12b38bf6d3ea491b574d9d5f599c43d6a77070330ab62b6cb	bazel	//packages/daemon/internal/workflow:workflow_test_shard_5	TestTheParkPreservesTheWorkAnotherTeamHolds	-	treatment	-	-

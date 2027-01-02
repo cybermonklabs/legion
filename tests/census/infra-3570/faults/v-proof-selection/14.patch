@@ -1,0 +1,18 @@
+Fault: parent-waits.sh declares its earlier retry-echo part again, whose selector TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive matches no test, and Bazel runs it as //scripts:parent_waits_retry_echo_test
+Expect: TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive'\] : these test names of a script that a Bazel test runs match no test of SCRIPT_PACKAGES
+diff --git a/scripts/e2e/lib/proofs.bzl b/scripts/e2e/lib/proofs.bzl
+index f6279d23819..39319b6f506 100644
+--- a/scripts/e2e/lib/proofs.bzl
++++ b/scripts/e2e/lib/proofs.bzl
+@@ -142,2 +142,3 @@ PARENT_WAITS_PARTS = [
+     "listing-orders",
++    "retry-echo",
+ ]
+diff --git a/scripts/e2e/parent-waits.sh b/scripts/e2e/parent-waits.sh
+index ed319dc0ec2..5916fd0c527 100755
+--- a/scripts/e2e/parent-waits.sh
++++ b/scripts/e2e/parent-waits.sh
+@@ -12,2 +12,3 @@ case_matrix=(
+   'listing-orders|listing-orders|listing orders|parent-waits-listing-orders|TestTheParentsWorkThroughABootListingAroundItsChildsCloseLive|50s'
++  'retry-echo|retry-after-close-echo|retry after close echo|parent-waits-retry-close-echo|TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive|50s'
+ )

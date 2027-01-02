@@ -1,0 +1,11 @@
+Fault: The launcher leaves one kind of waiting report, the one whose answer is not final yet, out of the late reports at thirty minutes, so that kind never warns.
+Expect: at 30m0s the launcher counts .* and names \[\], want 1 unsent, 0 unanswered and \[\{Key:r1 .*\] late
+diff --git a/packages/daemon/internal/launcher/agentrun.go b/packages/daemon/internal/launcher/agentrun.go
+index 705cf728f8f..2e00de43a3e 100644
+--- a/packages/daemon/internal/launcher/agentrun.go
++++ b/packages/daemon/internal/launcher/agentrun.go
+@@ -935,3 +935,3 @@ func (m *manager) countReports() (count reportCount, late []shimwire.LauncherLat
+ 		}
+-		if failure := m.reportTries[report.Key]; failure != nil && time.Since(report.SavedAt) >= reportLateAfter {
++		if failure := m.reportTries[report.Key]; failure != nil && !errors.Is(failure, agentrun.ErrNotYet) && time.Since(report.SavedAt) >= reportLateAfter {
+ 			count.late += report.Key + " "

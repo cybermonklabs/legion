@@ -1,4 +1,4 @@
-"""Every live test of an end-to-end package is selected, and every selection names a live test.
+"""Every live test of an end-to-end package is selected, and every selection names a test.
 
 A live test is a test function of a `//go:build e2e` file of a package of PACKAGES. A selection
 names it: a line of a shell script of scripts/e2e or of the package, a string of a Bazel file of
@@ -6,7 +6,8 @@ scripts or of the package, or a string of the package's Go tests (a test binary 
 its own). proof-selection.tsv holds a row for each live test that no selection runs, with the
 reason (`unrun`); for each live test or composed workflow case that a Bazel target selects, with
 that target (`bazel`); and for each selection of live_daemon_proof that names no test, with the
-reason (`missing`). A row whose test a selection runs again is no error.
+reason (`missing`). Each test name of a script that a Bazel test runs names a test of a package of
+SCRIPT_PACKAGES, or has a `missing` row. A row whose test a selection runs again is no error.
 """
 
 import re
@@ -23,6 +24,7 @@ PACKAGES = (
     "packages/daemon/internal/runtime/tmux",
     "packages/envoy/cmd/dispatch",
 )
+SCRIPT_PACKAGES = PACKAGES + ("packages/envoy/internal/dispatch/pmdoc",)
 
 TEST_FUNC = re.compile(r"^func (Test[A-Z0-9_]\w*)\(", re.M)
 BUILD_LINE = re.compile(r"^//go:build (.+)$", re.M)
@@ -31,7 +33,9 @@ TEST_NAME = re.compile(r"\bTest[A-Z0-9_]\w*")
 GO_TOKEN = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:[^"\\\n]|\\.)*"|`[^`]*`|'(?:[^'\\\n]|\\.)*'""", re.S)
 STARLARK_STRING = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 LIVE_DAEMON_PROOF = re.compile(r"^\s*live_daemon_proof\s+(?:'[^']*'|\"[^\"]*\")\s+\S+\s+(\S+)", re.M)
-BAZEL_RUNS = re.compile(r'\b(?:test|src|script)\s*=\s*"([^"]+\.sh)"|"([\w.-]+\.sh)"\s*:')
+BAZEL_RUNS = re.compile(r'\b(?:test|src|script)\s*=\s*"([^"]+\.sh)"')
+DAEMON_PROOFS = re.compile(r"^DAEMON_PROOFS\s*=\s*\{(.*?)^\}", re.M | re.S)
+DICT_SCRIPT = re.compile(r'"([\w.-]+\.sh)"\s*:')
 SCRIPT_NAME = re.compile(r"(?:^|/|:)([\w.-]+\.sh)$")
 
 
@@ -49,6 +53,10 @@ def go_strings(source: str) -> str:
 
 def go_tests(package: str) -> list:
     return sorted((ROOT / package).glob("*_test.go"))
+
+
+def go_test_names(packages) -> set:
+    return {name for package in packages for path in go_tests(package) for name in TEST_FUNC.findall(text(path))}
 
 
 def live_tests() -> dict:
@@ -84,15 +92,17 @@ def scripts() -> list:
 
 
 def bazel_scripts() -> set:
-    """The scripts that a Bazel test runs: a test's test, src or script, or a key of a dict of
-    scripts (DAEMON_PROOFS)."""
+    """The scripts that a Bazel test runs: a test's test, src or script, or a key of DAEMON_PROOFS."""
     by_name = {}
     for path in scripts():
         by_name.setdefault(path.name, []).append(path)
     named = set()
     for path in bazel_files():
-        for found in BAZEL_RUNS.finditer(uncommented(text(path))):
-            name = SCRIPT_NAME.search(found.group(1) or found.group(2))
+        source = uncommented(text(path))
+        values = BAZEL_RUNS.findall(source)
+        values += [key for proofs in DAEMON_PROOFS.findall(source) for key in DICT_SCRIPT.findall(proofs)]
+        for value in values:
+            name = SCRIPT_NAME.search(value)
             if name:
                 named.update(by_name.get(name.group(1), []))
     return named
@@ -166,9 +176,18 @@ class ProofSelectionTest(unittest.TestCase):
         self.assertEqual([], unknown, f"these live_daemon_proof selections match no live test of {PACKAGES[0]}")
 
     def test_every_bazel_string_names_a_test(self):
-        tests = {name for package in PACKAGES for path in go_tests(package) for name in TEST_FUNC.findall(text(path))}
+        tests = go_test_names(PACKAGES)
         unknown = sorted({name for value in self.bazel_values for name in TEST_NAME.findall(value)} - tests)
         self.assertEqual([], unknown, "these test names of a Bazel selection match no test of the packages")
+
+    def test_every_test_name_of_a_bazel_run_script_names_a_test(self):
+        tests = go_test_names(SCRIPT_PACKAGES)
+        unknown = sorted(f"{path.relative_to(ROOT)}: {name}" for path in bazel_scripts()
+                         for name in set(TEST_NAME.findall(uncommented(text(path))))
+                         if name not in tests and self.kind(name) != "missing")
+        self.assertEqual([], unknown, "these test names of a script that a Bazel test runs match no test of "
+                         "SCRIPT_PACKAGES: restore the test, drop the name, or give it a missing row in "
+                         f"{DISPOSITIONS.name}")
 
     def test_every_row_names_a_live_test_or_case(self):
         unknown = []

@@ -1,1 +1,2 @@
 - Fault 6: the test has no case 10. Its commits in case1 and case11 carry no Legion-Role trailer, so they are a person's commits, as case 10 asks.
+- Cases 7 and 10: Dispatch and the engine do not read who pushed a commit or its Legion-Role trailer, so a reviewer agent's commit after its pass and a person's commit reach them as the ordinary new head of case 1. case1_new_commit_then_github_approvals and case11_own_commit_then_merge_of_main carry that input, and patch 6 shows that a rule which reads the commit's step fails there.

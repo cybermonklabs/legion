@@ -1,0 +1,11 @@
+Fault: The launcher names a report as late, and so warns, when its send has failed for ten minutes instead of thirty.
+Expect: at 10m0s the launcher counts .* and names \[\{Key:r1 .*\], want 1 unsent, 1 unanswered and \[\] late
+diff --git a/packages/daemon/internal/launcher/agentdispatch.go b/packages/daemon/internal/launcher/agentdispatch.go
+index 87bb8a7f76f..b6f561d7768 100644
+--- a/packages/daemon/internal/launcher/agentdispatch.go
++++ b/packages/daemon/internal/launcher/agentdispatch.go
+@@ -22,3 +22,3 @@ const (
+ 	reportSendBound   = 15 * time.Second
+-	reportLateAfter   = 30 * time.Minute
++	reportLateAfter   = 10 * time.Minute
+ 	// startWaitsForReports bounds the wait of a start in the launcher, and leaves time for one whole try. The

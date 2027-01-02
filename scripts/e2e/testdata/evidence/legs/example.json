@@ -1,0 +1,27 @@
+{
+  "check_id": "v-example",
+  "version": 1,
+  "sha256": "a123456789abaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "subject": {
+    "repo": "cybermonklabs/legion",
+    "pr": 41,
+    "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "base": "main",
+    "tree": "0123456789012345678901234567890123456789"
+  },
+  "command": "go test ./example -run TestExample",
+  "image_digest": "sha256:0123456789abcdef",
+  "go": "go1.26.0",
+  "bazel": "9.0.0",
+  "run": {"id": 1, "job": 2, "attempt": 1},
+  "cases": [
+    {"name": "TestExample/accepts", "role": "treatment", "fault_id": "-", "terminal": "pass"},
+    {"name": "TestExample/rejects", "role": "control", "fault_id": "1", "terminal": "fail"},
+    {"name": "TestExample", "role": "treatment", "fault_id": "-", "terminal": "pass"},
+    {"name": "TestExample/rejects", "role": "control", "fault_id": "1", "phase": "baseline", "terminal": "pass"}
+  ],
+  "faults": [{"fault_id": "1", "applied": true, "first_failing_line": "example_test.go:12: accepted rejected input"}],
+  "log_ref": "logs/example",
+  "runner_session": "fixture-runner",
+  "outcome": "passed"
+}

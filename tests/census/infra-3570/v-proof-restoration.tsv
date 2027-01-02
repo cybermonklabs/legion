@@ -1,4 +1,10 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
-21345fc4c083bc93a030e89bb49852ee019cb4f2ffb015154799744cb59cc25b	bazel	//packages/daemon/internal/daemon:daemon_test_shard_41	TestOwnerStepsClientLive	-	treatment	-	-
-21345fc4c083bc93a030e89bb49852ee019cb4f2ffb015154799744cb59cc25b	bazel	//packages/daemon/internal/daemon:daemon_test_shard_41	TestTaskCopiesLive	-	treatment	-	-
-21345fc4c083bc93a030e89bb49852ee019cb4f2ffb015154799744cb59cc25b	none	dev box, kind, e2e or a person runs it: test_every_live_daemon_proof_names_a_live_test test_every_live_test_is_selected_or_unrun test_every_bazel_string_names_a_test	-	-	treatment	-	-
+21345fc4c083bc93a030e89bb49852ee019cb4f2ffb015154799744cb59cc25b	bazel	//scripts:owner_steps_client_planned_test	TestOwnerStepsClientLive	-	treatment	-	-
+21345fc4c083bc93a030e89bb49852ee019cb4f2ffb015154799744cb59cc25b	bazel	//scripts:owner_steps_client_cancelled_test	TestOwnerStepsClientLive	-	treatment	-	-
+21345fc4c083bc93a030e89bb49852ee019cb4f2ffb015154799744cb59cc25b	bazel	//scripts:owner_steps_client_hosts_test	TestOwnerStepsClientLive	-	treatment	-	-
+21345fc4c083bc93a030e89bb49852ee019cb4f2ffb015154799744cb59cc25b	bazel	//scripts:owner_steps_client_older_test	TestOwnerStepsClientLive	-	treatment	-	-
+21345fc4c083bc93a030e89bb49852ee019cb4f2ffb015154799744cb59cc25b	bazel	//scripts:task_copies_test	TestTaskCopiesLive	-	treatment	-	-
+21345fc4c083bc93a030e89bb49852ee019cb4f2ffb015154799744cb59cc25b	bazel	//scripts:proof_selection_test	proof_selection_test.ProofSelectionTest.test_every_live_daemon_proof_names_a_live_test	-	treatment	-	-
+21345fc4c083bc93a030e89bb49852ee019cb4f2ffb015154799744cb59cc25b	bazel	//scripts:proof_selection_test	proof_selection_test.ProofSelectionTest.test_every_live_test_is_selected_or_unrun	-	treatment	-	-
+21345fc4c083bc93a030e89bb49852ee019cb4f2ffb015154799744cb59cc25b	bazel	//scripts:proof_selection_test	proof_selection_test.ProofSelectionTest.test_every_bazel_string_names_a_test	-	treatment	-	-
+21345fc4c083bc93a030e89bb49852ee019cb4f2ffb015154799744cb59cc25b	bazel	//scripts:proof_selection_test	proof_selection_test.ProofSelectionTest.test_every_bazel_string_names_a_test	-	control	1	tests/census/infra-3570/faults/v-proof-restoration/1.patch

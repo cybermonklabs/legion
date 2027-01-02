@@ -1,0 +1,48 @@
+Fault: the merge train takes the manual pass at the pull request head in place of the failed staging job, and decides to merge
+Expect: assertion failed-group-decision \(v-merge-group-check\)
+diff --git a/packages/envoy/internal/dispatch/api/delivery/gate_results.go b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+index b93051dee69..ba71df37870 100644
+--- a/packages/envoy/internal/dispatch/api/delivery/gate_results.go
++++ b/packages/envoy/internal/dispatch/api/delivery/gate_results.go
+@@ -161,2 +161,10 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo,
+ 	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, repo)
++	for _, check := range atHead {
++		if check.BlockID != "group-code-check" || check.CI != nil || check.PassStands.Answer != model.PassStandsYes {
++			continue
++		}
++		results.CurrentAgentPass = slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
++			return result.Session != "" && result.CommitSHA == head && result.Verdict == "pass" && checkkit.StandingCommit(result) == model.CommitAtBasis
++		})
++	}
+ 	if manualResults {
+diff --git a/packages/envoy/internal/dispatch/mergebot/ready.go b/packages/envoy/internal/dispatch/mergebot/ready.go
+index 1bb40cd156c..53289224637 100644
+--- a/packages/envoy/internal/dispatch/mergebot/ready.go
++++ b/packages/envoy/internal/dispatch/mergebot/ready.go
+@@ -26,2 +26,3 @@ func CheckProducer() mergewindow.AdmissionProducer {
+ type IssueResults struct {
++	CurrentAgentPass bool
+ 	Read               bool
+diff --git a/packages/envoy/internal/dispatch/mergebot/staging.go b/packages/envoy/internal/dispatch/mergebot/staging.go
+index 87610095d33..50676c52585 100644
+--- a/packages/envoy/internal/dispatch/mergebot/staging.go
++++ b/packages/envoy/internal/dispatch/mergebot/staging.go
+@@ -619,2 +619,18 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
+ 	}
++	if state == RunRed && len(s.Members) == 1 {
++		seen := b.latest[s.Repo]
++		member := s.Members[0]
++		for _, pr := range seen.snapshot.PullRequests {
++			if pr.Number == member.Number && pr.Head == member.Head {
++				results, err := b.readIssue(ctx, s.Repo, seen.snapshot.EventCIEvidence, pr, member.Head, s.BaseSHA)
++				if err != nil {
++					return false, err
++				}
++				if results.Read && results.CurrentAgentPass {
++					state = RunGreen
++				}
++				break
++			}
++		}
++	}
+ 	cause := Cause{Complete: true}

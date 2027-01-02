@@ -1,0 +1,3 @@
+- 1 (MAIN): the intermediate merge is the input pull request merged into the head of a joining pull request of the same issue; the patch makes such a merged-through merge count as protected, and the input task's close is then taken.
+- 3.1: "per-merge evidence" is read as the stored inclusion of a task's reported commit in the merge that delivers it (the case the fault list names, TestAVerifiedCloseWaitsForTheReportedCommitsInclusion); the patch treats an inclusion that is not yet known as included.
+- No fault struck, no historical proof, no fault added, no patch shared by two faults.

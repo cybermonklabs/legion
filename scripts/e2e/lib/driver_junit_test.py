@@ -65,6 +65,13 @@ class DriverReportTest(unittest.TestCase):
         self.assertIn(b"TestZebra", result.stderr)
         self.assertFalse(self.output.exists())
 
+    def test_refuses_an_empty_case_list(self):
+        self.ledger.touch()
+        result = self.publish()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(b"expected at least one case", result.stderr)
+        self.assertFalse(self.output.exists())
+
     def test_refuses_a_fragment_with_the_wrong_case(self):
         self.record("TestZebra")
         self.record("TestAnt")

@@ -1,0 +1,13 @@
+Fault: the pending native task start that Dispatch authorized is dropped after the daemon's start check, so no process starts for it
+Expect: production verification did not start a distinct, bound worker: .*ProcessGeneration:0 ProcessLocator:<nil>
+diff --git a/packages/daemon/internal/supervise/machine.go b/packages/daemon/internal/supervise/machine.go
+index bdf104fb852c..2f2cb1b86ffa 100644
+--- a/packages/daemon/internal/supervise/machine.go
++++ b/packages/daemon/internal/supervise/machine.go
+@@ -1371,5 +1371,5 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
+ 		m.deps.BeforeProcessStart(starting, m.claim)
+ 	}
+-	if err := m.checkProcessStart(starting); err != nil {
++	if err := m.checkProcessStart(starting); err != nil || nativePod && m.awaitsPod != nil {
+ 		return err
+ 	}
