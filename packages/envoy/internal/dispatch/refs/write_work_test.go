@@ -33,7 +33,7 @@ type otherDocuments struct {
 	named string
 }
 
-type listedStatistics string
+type listedStatistics int
 
 const (
 	noStatistics listedStatistics = iota

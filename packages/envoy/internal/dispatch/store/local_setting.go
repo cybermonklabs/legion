@@ -43,8 +43,8 @@ const longList = 100
 // statement is queued. PostgreSQL can keep one plan of such a statement for lists of every length,
 // which expects ten entries. On a table that was analyzed before its first rows were committed, that
 // plan also expects one stored row, and comparing each entry with each row then costs it least. A
-// plan that knows the length of the list never does that. A short list costs little in any plan, and
-// its statement goes alone.
+// plan made for a long list knows its length, and joins the two by a hash or a sort, which reads each
+// once. A short list costs little in any plan, and its statement goes alone.
 func QueueListPlan(batch *pgx.Batch, entries int) (restore func()) {
 	if entries < longList {
 		return func() {}
