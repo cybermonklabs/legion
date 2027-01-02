@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -245,35 +244,18 @@ func (d *Dispatch) MakePrivate(t testing.TB, project string) time.Time {
 // Limit turns row security on first, and writes again until the transactions from before the switch have ended.
 func (d *Dispatch) Limit(t testing.TB, person string) time.Time {
 	t.Helper()
-	storetest.TurnRowSecurityOn(t, d.database)
-	var at time.Time
-	var err error
-	if waited := testwait.InHelper("Limit", "the transactions from before the switch to end", func() bool {
-		at, err = d.commit(t, func(ctx context.Context, tx pgx.Tx, _ model.Actor) error {
-			_, err := access.SetMemberKind(ctx, tx, person, model.MemberRestricted)
-			return err
-		})
-		return !errors.Is(err, store.ErrRowSecurityNotReady)
-	}); waited != nil || err != nil {
-		t.Fatalf("limit %s: %v", person, errors.Join(waited, err))
-	}
-	return at
+	return d.write(t, "limit "+person, func(ctx context.Context, tx pgx.Tx, _ model.Actor) error {
+		_, err := access.SetMemberKind(ctx, tx, person, model.MemberRestricted)
+		return err
+	})
 }
 
-func (d *Dispatch) write(t testing.TB, what string, write func(context.Context, pgx.Tx, model.Actor) error) time.Time {
+func (d *Dispatch) write(t testing.TB, what string, write func(context.Context, pgx.Tx, model.Actor) error) (at time.Time) {
 	t.Helper()
-	at, err := d.commit(t, write)
-	if err != nil {
-		t.Fatalf("%s: %v", what, err)
-	}
-	return at
-}
-
-func (d *Dispatch) commit(t testing.TB, write func(context.Context, pgx.Tx, model.Actor) error) (at time.Time, err error) {
-	err = pgx.BeginFunc(t.Context(), d.database.Pool, func(tx pgx.Tx) error {
+	storetest.WriteAccess(t, d.database, what, func(tx pgx.Tx) error {
 		err := write(t.Context(), tx, model.Actor{Kind: "user", ID: "admin@example.com"})
 		at = testwait.Now()
 		return err
 	})
-	return at, err
+	return at
 }

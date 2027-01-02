@@ -191,9 +191,12 @@ func run(args []string) int {
 	defer rep.close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	defer runCleanups()
+	defer func() { _ = runCleanups() }()
 	if err := guarded(func() error { return mode(ctx, rep, o) }); err != nil {
 		rep.add(o.mode+".setup", false, "the mode's stand-ins, brokers and credentials are in place", "the run stopped: "+err.Error(), nil)
+	}
+	if err := runCleanups(); err != nil {
+		rep.add(o.mode+".cleanup", false, "the mode's stand-ins end well", err.Error(), nil)
 	}
 	rep.missing(expected)
 	if !rep.passed() {
@@ -326,14 +329,16 @@ var (
 	cleanups   []func()
 )
 
-// runCleanups runs every Cleanup in the reverse of the order they were registered.
-func runCleanups() {
+// runCleanups runs every Cleanup in the reverse of the order they were registered, and answers what failed.
+func runCleanups() error {
 	cleanupsMu.Lock()
 	defer cleanupsMu.Unlock()
+	var failed error
 	for i := len(cleanups) - 1; i >= 0; i-- {
-		cleanups[i]()
+		failed = errors.Join(failed, guarded(func() error { cleanups[i](); return nil }))
 	}
 	cleanups = nil
+	return failed
 }
 
 // --- The handshake with the script --------------------------------------------------------------

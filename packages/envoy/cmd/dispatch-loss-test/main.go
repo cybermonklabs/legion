@@ -4,8 +4,9 @@
 // database of a Dispatch that runs elsewhere and sends its own notes, where the program gives the writes alone.
 //
 // It takes the flags of a test binary, which bound its waits and its use of the Postgres server. Its one line of
-// output is a JSON object with the routes' address, the token of a caller and the address of its calls. Each call
-// is a POST of its arguments, as a list, to the path of its name. The program ends when its input does.
+// output is a JSON object with the routes' address, the token of a caller and the address of its calls, or with the
+// reason why a test skips. Each call is a POST of its arguments, as a list, to the path of its name. The program
+// ends when its input does.
 package main
 
 import (
@@ -32,17 +33,22 @@ func main() {
 }
 
 func run(databaseURL string) int {
-	t := newStandIn()
-	err := t.run(func() {
+	p := newProcess()
+	var skipped string
+	err := p.run(func(t *standIn) {
+		defer func() { skipped = t.skipped }()
 		d := open(t, databaseURL)
-		server := httptest.NewServer(answer(t, d))
+		server := httptest.NewServer(answer(p, d))
 		defer server.Close()
 		if err := json.NewEncoder(os.Stdout).Encode(map[string]string{"URL": d.URL, "Token": d.Token, "Calls": server.URL}); err != nil {
 			t.Fatalf("say that the program is ready: %v", err)
 		}
 		_, _ = io.Copy(io.Discard, os.Stdin)
 	})
-	if err = errors.Join(err, t.end()); err != nil {
+	if skipped != "" {
+		err = json.NewEncoder(os.Stdout).Encode(map[string]string{"Skip": skipped})
+	}
+	if err = errors.Join(err, p.end()); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
@@ -61,7 +67,7 @@ func open(t testing.TB, databaseURL string) *Dispatch {
 	return On(pool)
 }
 
-func answer(t *standIn, d *Dispatch) http.HandlerFunc {
+func answer(p *process, d *Dispatch) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		name := path.Base(r.URL.Path)
 		call, known := calls[name]
@@ -71,7 +77,7 @@ func answer(t *standIn, d *Dispatch) http.HandlerFunc {
 			return
 		}
 		var answer any
-		if err := t.run(func() { answer = call(t, d, args) }); err != nil {
+		if err := p.run(func(t *standIn) { answer = call(t, d, args) }); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}

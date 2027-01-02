@@ -21,7 +21,10 @@ go_test(
         "ENVOY_TEST_BINARIES": json.encode({
             "command": "dispatch-loss-test",
             "binaries": [{
-                "flags": [],
+                "flags": [
+                    "-tags",
+                    "testhooks",
+                ],
                 "path": "$(rlocationpath //packages/envoy/cmd/dispatch-loss-test)",
             }],
         }),

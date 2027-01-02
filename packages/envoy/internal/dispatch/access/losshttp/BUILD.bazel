@@ -30,7 +30,10 @@ go_test(
             {
                 "command": "dispatch-loss-test",
                 "binaries": [{
-                    "flags": [],
+                    "flags": [
+                        "-tags",
+                        "testhooks",
+                    ],
                     "path": "$(rlocationpath //packages/envoy/cmd/dispatch-loss-test)",
                 }],
             },

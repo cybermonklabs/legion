@@ -1309,7 +1309,10 @@ go_test(
         "CIPHERD_LOSS_TESTS": " ".join(_LOSS_AWAY_LIVE_TESTS + _LOSS_DOOR_LIVE_TESTS + _LOSS_NOTES_LIVE_TESTS),
         "ENVOY_TEST_BINARIES": json.encode(_CIPHERD_BINARIES + [{
             "binaries": [{
-                "flags": [],
+                "flags": [
+                    "-tags",
+                    "testhooks",
+                ],
                 "path": "$(rlocationpath //packages/envoy/cmd/dispatch-loss-test)",
             }],
             "command": "dispatch-loss-test",

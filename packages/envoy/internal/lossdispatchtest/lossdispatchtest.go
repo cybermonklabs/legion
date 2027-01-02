@@ -29,6 +29,7 @@ type Dispatch struct {
 	URL, Token string
 	Calls      string
 
+	skip    string
 	log     *cmdtest.LockedBuffer
 	process *os.Process
 }
@@ -41,14 +42,22 @@ type TB interface {
 	Fatalf(format string, args ...any)
 }
 
-// New starts Dispatch without a sender, on a database of its own on the test's Postgres server.
+// New starts Dispatch without a sender, on a database of its own on the test's Postgres server. Without a server the
+// test skips or fails, as Dispatch's own tests do.
 func New(t testing.TB) *Dispatch {
 	t.Helper()
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{
+		Name: command, Target: "github.com/sjawhar/envoy/cmd/dispatch-loss-test", Flags: []string{"-tags", "testhooks"},
+	})
 	args := []string{"-test.parallel=1"}
 	if deadline, bounded := testwait.MainDeadline(); bounded {
 		args = append(args, "-test.timeout="+time.Until(deadline).String())
 	}
-	return start(t, exec.CommandContext(testwait.ReadingContext(t), cmdtest.Build(t, command), args...))
+	d := start(t, exec.CommandContext(testwait.ReadingContext(t), binary, args...))
+	if d.skip != "" {
+		t.Skip(d.skip)
+	}
+	return d
 }
 
 // On is the writes alone, by the program at binary, on the database of a Dispatch that runs elsewhere and sends
@@ -82,9 +91,11 @@ func start(t TB, cmd *exec.Cmd) *Dispatch {
 			t.Fatalf("%s: %v\n%s", command, err, d.log)
 		}
 	})
-	if err := json.NewDecoder(output).Decode(d); err != nil {
+	var ready struct{ URL, Token, Calls, Skip string }
+	if err := json.NewDecoder(output).Decode(&ready); err != nil {
 		t.Fatalf("%s did not start: %v, %v\n%s", command, err, end(), d.log)
 	}
+	d.URL, d.Token, d.Calls, d.skip = ready.URL, ready.Token, ready.Calls, ready.Skip
 	return d
 }
 
