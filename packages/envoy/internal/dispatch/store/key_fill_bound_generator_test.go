@@ -31,7 +31,7 @@ func TestAKeyFillEndsWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit(t *testin
 			seedContentProjects(t, database)
 			each.store(t, database)
 			slowFirstRun(t, database, each.table, each.when)
-			classes := classesThatJudge(each.table, "slow_first_run", "it waits and returns the row as it is")
+			classes := classesThatJudge(each.table, "slow_first_run", "it waits on or refuses the first run of each connection, and otherwise returns the row as it is")
 			if err := database.fillKeys(testwait.Context(t), discardLog, classes, []keyFill{{table: each.table}}); err != nil {
 				t.Fatalf("the fill gave up, want a later try on the same connection to finish: %v", err)
 			}
