@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/slice/wakes.go b/packages/envoy/internal/fanout/slice/wakes.go
+--- a/packages/envoy/internal/fanout/slice/wakes.go
++++ b/packages/envoy/internal/fanout/slice/wakes.go
+@@ -106,7 +106,7 @@
+ // withoutList wakes a session that gets no copy of m. Until the wake is settled, m holds the slice's place, so a
+ // new owner reads m again. What the log held before fan-out's first start wakes nobody: the old path woke for it.
+ func (w *wakes) withoutList(session string, m route.Message, work *logWork) {
+-	if w == nil || m.Seq <= w.backlog {
++	if w == nil {
+ 		return
+ 	}
+ 	cause := notice.Copy{Session: session, LogID: m.LogID, LogSeq: m.Seq}

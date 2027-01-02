@@ -106,6 +106,7 @@ _CONTROLS = [(
     ("listener-fields-kept", "TestACopyHoldsNothingThatDispatchStoresForItsServersAlone", "the copy of ses_b holds", "//packages/envoy/internal/visible"),
     ("list-topic-word-for-word", "TestTopicsMatchByNATSWildcards", "TestTopicsMatchByNATSWildcards/notifications.dispatch.issue.ACME.ACME-1_on_notifications.dispatch.issue.ACME-1\tcopies for [], want a copy true", ":route"),
     ("missing-first-name-as-none", "TestMailUnderANameOfTheOldDelivery/handed_over_without_a_first_name", "old name, handed over without a first name: copies for the session who sees fewer = [ses_c], want []", ":route"),
+    ("moved-back-not-woken", "TestAMessageForASessionWithoutAListNamesWhomToWake/moved_back", "the message names \"\" to wake beside 0 copies, want \"ses_a\" and no copy for it", ":route"),
     ("private-parts-unchecked", "TestAnEventOnAPrivateProjectsOwnName/text_of_another_project", "private name, text of another project: refused as \"\", want \"private_name\"", ":route"),
     ("private-public-form-only", "TestAPrivateEventIsMatchedUnderEachOfItsPublicNames/any_issue", "a private event reaches the follower of notifications.dispatch.issue.*.issue.updated false", ":route"),
     ("private-source-by-log-name", "TestTheSourceCheckGoesByThePublicName", "Dispatch's own event on a private name is refused as \"forged_source\", want it to pass", ":route"),

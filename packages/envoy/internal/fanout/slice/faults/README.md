@@ -437,3 +437,12 @@ The same test must fail for each.
 
 `short-count-taken.patch` takes the count of a server that has just started.
 `TestANewOwnerBeginsOnlyWithEveryRowAndMark/a_mark_and_a_server_that_has_just_started` must fail.
+
+`direct-wake-holds-no-place.patch` lets the place pass a message whose wake is still open, so a new owner never sends it.
+`TestADirectMessageWakesASessionWithoutAListOnceAlsoUnderANewOwner` must fail.
+
+`open-wake-stops-full-window.patch` lets an open wake hold the place after the slice has read its whole look-ahead.
+`TestAFullWindowFreesThePlaceFromTheWakesInItsLowerHalf` must fail.
+
+`log-before-first-start-wakes.patch` wakes for the direct messages that the log held before the slice's first start.
+`TestWhatTheLogHeldBeforeTheFirstStartWakesNobody` must fail.

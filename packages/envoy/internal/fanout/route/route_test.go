@@ -1211,3 +1211,56 @@ func wordPayload(t *testing.T, word contracts.Envelope) map[string]any {
 	}
 	return payload
 }
+
+func TestAMessageForASessionWithoutAListNamesWhomToWake(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name    string
+		build   func(*world)
+		subject string
+		want    string
+	}{
+		{"never a list", func(*world) {}, dispatchA, "ses_a"},
+		{"on its agent subject", func(*world) {}, agentA, "ses_a"},
+		{"a list in force", func(w *world) { w.list("ses_a") }, dispatchA, ""},
+		{"its own end", func(w *world) {
+			w.list("ses_a")
+			w.entry(entryText{Session: "ses_a", Kind: EntryOwnEnd})
+		}, dispatchA, ""},
+		{"a list that ended by its age", func(w *world) { w.list("ses_a"); w.at += entryLife }, dispatchA, "ses_a"},
+		{"moved back", func(w *world) {
+			w.list("ses_a")
+			w.entry(entryText{Session: "ses_a", Kind: EntryMoveBackEnd})
+		}, dispatchA, "ses_a"},
+		{"replaced by one whose list has ended", func(w *world) {
+			w.list("ses_b")
+			w.list("ses_a")
+			w.handover("ses_a", "ses_b")
+			w.at += entryLife - 2*int64(time.Second)
+		}, dispatchA, "ses_b"},
+		{"a subagent's", func(*world) {}, subagentSubject("ses_a"), ""},
+		{"on a topic", func(*world) {}, "notifications.team.alpha", ""},
+		{"of another slice", func(w *world) { w.s.Owns(func(string) bool { return false }) }, dispatchA, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			c.build(w)
+			if v := w.send(c.subject); v.NoList != c.want || c.want != "" && len(v.Copies) != 0 {
+				t.Errorf("the message names %q to wake beside %d copies, want %q and no copy for it", v.NoList, len(v.Copies), c.want)
+			}
+		})
+	}
+}
+
+func TestAMessageWithAFalseSourceWakesNobody(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, CheckSources())
+	if v := w.send(agentA); v.NoList != "ses_a" {
+		t.Fatalf("a message with no stated source names %q to wake, want ses_a", v.NoList)
+	}
+	v := w.apply(w.message(agentA, envelope(agentA, "source", "dispatch")))
+	if v.Forged != native.ForgedSourceReason || v.NoList != "" || len(v.Copies) != 0 {
+		t.Errorf("a message stated as Dispatch's off its lane: refused as %q with %q to wake and %d copies, want it refused as %q and nothing else", v.Forged, v.NoList, len(v.Copies), native.ForgedSourceReason)
+	}
+}

@@ -1,6 +1,6 @@
 # Wakes and `delivery_ready`
 
-`Notices` holds what one owner of a slice owes to projects' daemons: a wake for each mailbox with unread mail whose session runs nowhere, and one `delivery_ready` for each session that came to the new path.
+`Notices` holds what one owner of a slice owes to projects' daemons: a wake for each mailbox with unread mail whose session runs nowhere, a wake for each direct message to a session without a list in force, and one `delivery_ready` for each session that came to the new path.
 A new owner makes new `Notices`, and ends `Run` of the old ones before it gives the slice up.
 
 ## Boundaries
@@ -30,7 +30,12 @@ It logs nothing: `Slice.Failed` gets each failure.
 - A private project's wake goes to its private lane alone, and the wake of a session without a project to `notifications.legion.wake` alone.
 - Where one lane refuses, only that one is tried again, and the wake is done once each lane has accepted it.
 - A takeover starts with no memory of the wakes sent, so it can wake a session a second time for one absence.
-- `WakeOwed` comes before the first try and `WakeDone` once the wake is accepted or dropped, or nothing waits any more, so a caller can hold its place between the two.
+- `WakeWithoutList` wakes a session for a direct message that it gets no copy of, since it has no list in force: it never had one, its list ended by its age, or it was moved back.
+  That wake goes out at once and without a look at the presence, because a session on the old path has none here.
+  A session that no project names gets none.
+  Where the project, the private list or a lane gives no answer, the wake is tried again for ten minutes and then given up, so that one broken entry of the registry costs no more than that.
+  Its id comes from the number and the time of its message, so the stream drops the wake that a new owner sends for the same message again.
+- `WakeOwed` comes before the first try of a wake for unread mail, and `WakeDone` once a wake is accepted or dropped, or nothing waits any more, so a caller can hold its place between the two.
 
 ## `delivery_ready`
 

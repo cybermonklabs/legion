@@ -491,3 +491,36 @@ func TestReadyGoesToTheProjectsOwnLaneAndWithoutAProjectToTheSharedOne(t *testin
 		})
 	}
 }
+
+func TestAMessageForASessionWithoutAListWakesAProjectsSessionAtOnce(t *testing.T) {
+	const id, openLane = "legion.wake.fanout.ses_a.7.900.", "notifications.legion.open.wake"
+	for name, c := range map[string]struct {
+		given func(r *rig)
+		done  string
+		sent  []string
+	}{
+		"of-a-public-project":   {func(r *rig) { r.projects["ses_a"] = "open" }, "0s", []string{sharedLane, openLane}},
+		"of-a-private-project":  {func(r *rig) { r.projects["ses_a"] = "secret" }, "0s", []string{secretLane}},
+		"that-no-project-names": {func(r *rig) { r.projects["ses_a"] = "" }, "0s", nil},
+		"that-is-present":       {func(r *rig) { r.projects["ses_a"], r.presence["ses_a"] = "secret", start }, "0s", []string{secretLane}},
+		"with-an-unknown-project-for-a-while": {func(r *rig) {
+			r.projects["ses_a"] = unknownProject
+			r.steps[12*time.Second] = func() { r.projects["ses_a"] = "secret" }
+		}, "15s", []string{secretLane}},
+		"with-an-unknown-project": {func(r *rig) { r.projects["ses_a"] = unknownProject }, "10m0s", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(time.Time{})
+			c.given(r)
+			r.WakeWithoutList(Copy{Session: "ses_a", LogID: "log", LogSeq: 7}, 900)
+			if events := r.run(15 * time.Minute); !slices.Equal(events, []string{"wake done ses_a at " + c.done}) || !slices.Equal(r.sent, c.sent) {
+				t.Fatalf("%q with wakes on %q, want it done once at %s with wakes on %q", events, r.sent, c.done, c.sent)
+			}
+			for i, got := range r.messageID {
+				if got != id+r.sent[i] {
+					t.Errorf("the wake on %s has the id %q, want %q, which a new owner gives it too", r.sent[i], got, id+r.sent[i])
+				}
+			}
+		})
+	}
+}

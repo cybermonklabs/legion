@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Envoy's fan-out service wakes a Legion agent for a direct message also when the agent is not on the new
+  delivery path: it was never moved there, its list of topics ended after 72 hours, or it was moved back.
+  Until now only the listener did that.
+time: 2027-01-02T15:00:00Z
+custom:
+  Issue: INFRA-8633

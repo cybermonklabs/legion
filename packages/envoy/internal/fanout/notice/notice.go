@@ -105,6 +105,14 @@ func (n *Notices) NothingWaits(session string) {
 	n.change(func(now time.Time) { n.schedule.nothingWaits(now, session) })
 }
 
+// WakeWithoutList says that the log message of c, which the server stored at storedAt, names a session that has no
+// list in force and so gets no copy of it. A project's session is woken at once and whatever its presence, since
+// nothing says whether it runs on the old path. WakeDone says that the wake is accepted, that no project names the
+// session, or that the wake was tried for ten minutes in vain.
+func (n *Notices) WakeWithoutList(c Copy, storedAt int64) {
+	n.change(func(now time.Time) { n.schedule.wakeWithoutList(now, c, storedAt) })
+}
+
 // OweReady says that list is the first list of session's stay on the new path, or that its row owes list
 // already. It returns what the row must hold before the slice passes the list, also without a border.
 func (n *Notices) OweReady(session string, list native.FanoutListID) *native.FanoutListID {
@@ -119,7 +127,7 @@ func (n *Notices) Passed(logSeq uint64, storedAt int64) {
 	n.change(func(now time.Time) { n.schedule.passed(now, logSeq, storedAt) })
 }
 
-// Forget ends all that is owed for session, which has gone back to the old path.
+// Forget ends the looks at the mailbox of session and its delivery_ready, since it has gone back to the old path.
 func (n *Notices) Forget(session string) {
 	n.change(func(now time.Time) { n.schedule.forget(now, session) })
 }
@@ -302,12 +310,16 @@ func (n *Notices) send(ctx context.Context, t *task) {
 			if isDropped {
 				n.schedule.dropWake(t)
 			}
+			if t.kind == direct && err != nil && now.Sub(t.since) >= giveUpAfter {
+				t.hasEnded = true
+				err = fmt.Errorf("given up after %s: %w", giveUpAfter, err)
+			}
 			isOwed = n.schedule.isOwed(t)
 			n.schedule.sent(now, t, err == nil)
 		})
 	}
 	switch {
-	case t.kind == wake && (err == nil || !isOwed):
+	case t.kind != ready && (err == nil || !isOwed):
 		n.slice.WakeDone(t.cause)
 	case t.kind == ready && err == nil && isOwed:
 		n.slice.ReadyAccepted(t.session, t.list)

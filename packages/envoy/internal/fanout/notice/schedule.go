@@ -2,6 +2,7 @@ package notice
 
 import (
 	"container/heap"
+	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/id"
@@ -14,12 +15,15 @@ const (
 	retryAfter = 5 * time.Second
 )
 
+const giveUpAfter = 10 * time.Minute
+
 type kind string
 
 const (
-	look  kind = "look"
-	wake  kind = "wake"
-	ready kind = "ready"
+	look   kind = "look"
+	wake   kind = "wake"
+	direct kind = "direct wake"
+	ready  kind = "ready"
 )
 
 const notQueued = -1
@@ -29,6 +33,7 @@ type task struct {
 	session   string
 	project   string
 	at        time.Time
+	since     time.Time
 	index     int
 	cause     Copy
 	list      native.FanoutListID
@@ -102,6 +107,13 @@ func (s *schedule) waits(now time.Time, c Copy) {
 		s.plan(of.look, now.Add(firstLook))
 	}
 	of.look.cause, of.look.hasNews = c, true
+}
+
+// wakeWithoutList names the wake by its message, so the stream drops the one that a new owner sends again. The
+// log's identity stays out of the name, because it also changes where only the mailboxes were recovered.
+func (s *schedule) wakeWithoutList(now time.Time, c Copy, storedAt int64) {
+	s.plan(&task{kind: direct, session: c.Session, index: notQueued, cause: c, since: now,
+		messageID: fmt.Sprintf("legion.wake.fanout.%s.%d.%d", c.Session, c.LogSeq, storedAt)}, now)
 }
 
 func (s *schedule) nothingWaits(now time.Time, session string) {
@@ -191,10 +203,10 @@ func (s *schedule) forget(now time.Time, session string) {
 }
 
 func (s *schedule) isOwed(t *task) bool {
-	if t.kind == wake {
-		return !t.hasEnded
+	if t.kind == ready {
+		return s.owed[t.session] == t
 	}
-	return s.owed[t.session] == t
+	return !t.hasEnded
 }
 
 func (s *schedule) sent(now time.Time, t *task, isAccepted bool) {
@@ -204,7 +216,7 @@ func (s *schedule) sent(now time.Time, t *task, isAccepted bool) {
 		s.plan(t, now.Add(retryAfter))
 	case t.kind == wake:
 		s.unread[t.cause.Session].wake = nil
-	default:
+	case t.kind == ready:
 		delete(s.owed, t.session)
 	}
 }

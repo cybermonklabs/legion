@@ -53,6 +53,7 @@ type wakes struct {
 	d       Wakes
 	notices *notice.Notices
 	held    map[notice.Copy]*logWork
+	backlog uint64
 }
 
 func newWakes(c *core, d *Wakes) *wakes {
@@ -67,10 +68,11 @@ func newWakes(c *core, d *Wakes) *wakes {
 	return w
 }
 
-func (w *wakes) begin(place native.FanoutPlace) {
+func (w *wakes) begin(start Start) {
 	if w == nil {
 		return
 	}
+	w.backlog = start.backlog
 	for name, s := range w.c.sessions {
 		if w.holdsMail(s) {
 			w.notices.TakeUp(causeOf(name, s.row))
@@ -79,7 +81,7 @@ func (w *wakes) begin(place native.FanoutPlace) {
 			w.notices.OweReady(name, *s.row.ReadyOwed)
 		}
 	}
-	w.passed(place)
+	w.passed(start.Place)
 	w.c.workers.Add(1)
 	go func() {
 		defer w.c.workers.Done()
@@ -99,6 +101,18 @@ func (w *wakes) copied(session string, row native.FanoutRow) {
 	if w != nil {
 		w.notices.Copied(causeOf(session, row))
 	}
+}
+
+// withoutList wakes a session that gets no copy of m. Until the wake is settled, m holds the slice's place, so a
+// new owner reads m again. What the log held before fan-out's first start wakes nobody: the old path woke for it.
+func (w *wakes) withoutList(session string, m route.Message, work *logWork) {
+	if w == nil || m.Seq <= w.backlog {
+		return
+	}
+	cause := notice.Copy{Session: session, LogID: m.LogID, LogSeq: m.Seq}
+	work.open++
+	w.held[cause] = work
+	w.notices.WakeWithoutList(cause, m.StoredAt)
 }
 
 func (w *wakes) passed(place native.FanoutPlace) {
@@ -246,6 +260,19 @@ func (w *wakes) WakeDone(cause notice.Copy) {
 	})
 }
 
+// letGo ends the hold of each wake for a message up to seq. The wake is still tried, but only by this owner.
+func (w *wakes) letGo(seq uint64) {
+	if w == nil {
+		return
+	}
+	for cause, work := range w.held {
+		if cause.LogSeq <= seq {
+			delete(w.held, cause)
+			w.c.front.complete(work)
+		}
+	}
+}
+
 func (w *wakes) holds(cause notice.Copy) *logWork {
 	if cause.LogID != w.c.logID {
 		return nil
@@ -263,5 +290,5 @@ func (w *wakes) ReadyAccepted(session string, list native.FanoutListID) {
 }
 
 func (w *wakes) Failed(err error) {
-	slog.WarnContext(w.c.ctx, "fanout: a wake or a notice to a daemon waits for its next try", "slice", w.c.cfg.Slice, "error", err)
+	slog.WarnContext(w.c.ctx, "fanout: a wake or a notice to a daemon did not go out", "slice", w.c.cfg.Slice, "error", err)
 }

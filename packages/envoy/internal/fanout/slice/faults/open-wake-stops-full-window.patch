@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
+--- a/packages/envoy/internal/fanout/slice/core.go
++++ b/packages/envoy/internal/fanout/slice/core.go
+@@ -324,7 +324,6 @@
+ 		return
+ 	}
+ 	half := from + uint64(c.cfg.Window+1)/2
+-	c.wakes.letGo(half)
+ 	if c.front.p.LogSeq != from || c.roomFor == from+1 || len(c.short) > 0 {
+ 		return
+ 	}
