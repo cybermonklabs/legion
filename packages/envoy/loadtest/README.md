@@ -867,7 +867,7 @@ You give these inputs:
 | The name part of the clone made before the load, and when the sweeper deletes it | `--earlier-part`, `--delete-after` |
 | In place of that clone: the standing instance that `--instance` was cloned from. Nothing may have written to it since, and `--instance` must have served no load before this run: the match takes each event that the control lacks for one of this run. The run starts it, reads it with the login that the clone took from it, and never deletes it | `--earlier-instance` |
 | The Auth Proxy's image, ServiceAccount and Admin API address, and the runner's compute class | `--sql-proxy-*`, `--runner-compute-class` |
-| The build under test and the layout of its servers: production's is three web servers and two workers | `--dispatch-commit`, `--layout split --api-replicas 3 --worker-replicas 2` |
+| The build under test and the layout of its servers: two workers beside three web servers, as production's, or four | `--dispatch-commit`, `--layout split --api-replicas 3 --worker-replicas 2` |
 | The saved mix, its hour, and the multiples that bring it to the rate to prove | `--mix`, `--mix-hour`, `--rate-multiple`, `--session-multiple` |
 | Optional: the minute factors of that hour, from `loadgen mix-fetch -schedule-hours`, and the minute at which the load starts | `--schedule`, `--schedule-start-minute` |
 | Production's database flags as `loadgen production-flags` read them, to which the instance is held before the load, and each difference to admit with its reason (both optional) | `--production-flags`, `--flag-differs` |

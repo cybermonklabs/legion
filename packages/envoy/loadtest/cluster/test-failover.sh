@@ -6,8 +6,8 @@ failover_setup() {
   reset_fake
   rm -rf -- "$fake/stepdir/failover" "$fake/runner/work/steps/failover"
   export LOADTEST_CLUSTER_ROOT=$tmp/root-$1 FAKE_FAST_SLEEP="$FAKE_FAST_SLEEP 2"
-  jq --arg image example.io/x@sha256:00 '.items |= (map(select(.metadata.labels["dispatch-loadtest/role"] != "dispatch")) + [
-      ("a1", "a2", "a3") as $n | {name: "dispatch-\($n)", d: "dispatch", api: "true", ip: "10.0.0.\($n[1:])"}
+  jq --arg image example.io/x@sha256:00 --argjson webs "${2:-3}" '.items |= (map(select(.metadata.labels["dispatch-loadtest/role"] != "dispatch")) + [
+      range(1; $webs + 1) as $n | {name: "dispatch-a\($n)", d: "dispatch", api: "true", ip: "10.0.0.\($n)"}
     ] + [("w1", "w2") as $n | {name: "dispatch-worker-\($n)", d: "dispatch-worker", api: "false", ip: "10.0.1.\($n[1:])"}] | map(if .d then
       {metadata: {name: .name, uid: ("uid-" + .name), labels: {"dispatch-loadtest/role": "dispatch", "dispatch-loadtest/deployment": .d, "dispatch-loadtest/api": .api}},
        spec: {nodeName: "node-1", containers: [{name: "envoy-dispatch", image: $image, resources: {}}, {name: "pprof", image: $image, resources: {}}]},
@@ -58,8 +58,8 @@ jq '.factors |= map(. * 2)' "$replay_schedule_file" >"$doubled"
 for bad in "--instance main-db|'main-db' is not a scratch instance's name" "--harness-commit abc|--harness-commit 'abc' is not a full 40-hex commit sha" \
   "--intake-merge yes|--intake-merge 'yes' is neither none nor" "--duration 10m|--duration 10m is under --failover-lead, --failover-wait and --failover-tail together (1200 s)" \
   "--kill-at 1m --kill all|takes no --kill-at: the failover is the run's one disturbance" "--probe both|takes no --probe: the access probe's writes are not in the journal" \
-  "--failover-wait soon|--failover-wait 'soon' is not a whole number" "--api-replicas 2|--layout split --api-replicas 3 --worker-replicas 2 is required" \
-  "--worker-replicas 1|--layout split --api-replicas 3 --worker-replicas 2 is required" "--layout all|--layout split --api-replicas 3 --worker-replicas 2 is required" \
+  "--failover-wait soon|--failover-wait 'soon' is not a whole number" "--api-replicas 5|--layout split --api-replicas 3 or 4 --worker-replicas 2 is required" \
+  "--worker-replicas 1|--layout split --api-replicas 3 or 4 --worker-replicas 2 is required" "--layout all|--layout split --api-replicas 3 or 4 --worker-replicas 2 is required" \
   "--schedule $doubled|the factors of --schedule '$doubled' have the mean 2 and not 1" \
   "--schedule $replay_schedule_file --duration 50m|--schedule takes a --duration of 60m, the whole hour of its factors, and not 50m" \
   "--delete-after 2020-01-01T00:00:00Z|DELETE_AFTER '2020-01-01T00:00:00Z' is not a UTC time" "--reuse-copy /nowhere|--reuse-copy '/nowhere' is not a file"; do
@@ -217,18 +217,25 @@ part_failover_schedule() {
 
 local run_inst started own load path=/work/steps/failover/schedule/${replay_schedule_file##*/}
 local -a failover_args args
-failover_setup failover-schedule
-failover_with --duration 1h --schedule "$replay_schedule_file" --schedule-start-minute 0 --failover-lead 30m
+failover_setup failover-three-of-four
+failover_with --api-replicas 4
+FAKE_SCRATCH_AVAILABILITY=REGIONAL run_cluster "${args[@]}"
+((RC == 1)) && grep -qF 'failover: 3 web server pods have an address, and --api-replicas asks for 4' "$tmp/out" && ! grep -q '^replay-mix-failover ' "$fake/runner-starts" ||
+  fail "failover drove a load on three web servers where it is to measure four: exit $RC: $(tail -n 20 "$tmp/out")"
+
+failover_setup failover-schedule 4
+failover_with --api-replicas 4 --duration 1h --schedule "$replay_schedule_file" --schedule-start-minute 0 --failover-lead 30m
 FAKE_SCRATCH_AVAILABILITY=REGIONAL run_cluster "${args[@]}"
 ((RC == 0)) || fail "failover with a schedule exited $RC: $(tail -n 40 "$tmp/out")"
 started=$(grep '^replay-mix-failover ' "$fake/runner-starts")
 own=${started%% -- *} load=${started#* -- }
 [[ $own == *" -lead 30m -tail 2m -wait 15m "* && $own != *" -schedule "* ]] || fail "loadgen failover does not wait 30 minutes, or takes the schedule itself: $own"
 [[ $load == *" -duration 1h "* && $load == *" -schedule $path -schedule-start-minute 0 "* ]] || fail "the load does not run the schedule over its hour: $load"
+[[ $own == *"$(printf ' -web dispatch-a%s=http://10.0.0.%s:8766' 1 1 2 2 3 3 4 4) -failover-command"* ]] || fail "loadgen failover is not given each of its four web servers: $own"
 cmp -s "$replay_schedule_file" "$fake/runner$path" || fail "the runner's schedule is not the file that was given"
 [ "$(jq -r .verdict "$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)/steps/failover/failover/failover.json")" = PASSED ] ||
   fail "failover with a schedule keeps no result: $(tail -n 5 "$tmp/out")"
-pass "failover gives the load under it the schedule and its start minute, over a whole hour with the failover 30 minutes in"
+pass "failover gives the load under it the schedule and its start minute, over a whole hour with the failover 30 minutes in, and measures each of four web servers, or none where one has no address"
 }
 
 part_failover_failed() {
