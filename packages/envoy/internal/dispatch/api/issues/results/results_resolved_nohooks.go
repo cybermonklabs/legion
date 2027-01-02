@@ -4,4 +4,4 @@ package results
 
 import "context"
 
-func checkNodeResolved(context.Context) {}
+func checkResolved(context.Context) {}

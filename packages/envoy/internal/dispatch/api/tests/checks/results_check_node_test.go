@@ -481,7 +481,7 @@ func TestAResultAgainstACheckNodeChangedAtEveryAttemptIsContended(t *testing.T) 
 		})[0]
 	}
 	contended := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rig.handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), results.CheckNodeResolvedHookForTest{}, hook)))
+		rig.handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), results.CheckResolvedHookForTest{}, hook)))
 	})
 	body := apitest.ResultBody(current.Address, "pass", apitest.HeadCommit, nil)
 	response := apitest.DispatchRequest(t, contended, http.MethodPost, "/api/v2/issues/"+rig.issue+"/results", body, "alice")

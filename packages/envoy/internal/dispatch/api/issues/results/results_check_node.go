@@ -41,7 +41,6 @@ func (s *Server) resolveCheckNode(ctx context.Context, q core.Queryer, issueKey 
 	if err := RefuseHiddenResultCheck(ctx, q, caller, node.Issue, value); err != nil {
 		return ResolvedCheck{}, err
 	}
-	checkNodeResolved(ctx)
 	return ResolvedCheck{
 		CheckBlockRef:   CheckBlockRef{IssueKey: node.Issue, BlockID: node.Address()},
 		checkResolution: checkNodeResolution(node),

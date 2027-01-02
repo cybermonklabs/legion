@@ -451,6 +451,7 @@ func (s *Server) recordResultWithFreshWords(ctx context.Context, request *result
 			return s.resolveResultRequestCommit(ctx, request, checkResolution{indexedCheck: basis, Attributes: attributes})
 		},
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
+			checkResolved(ctx)
 			return s.recordResultUnderOwnerLocks(
 				ctx, request.issueKey, request.callerProject, request.check.CheckBlockRef, resolution,
 				request.input, request.actor)
