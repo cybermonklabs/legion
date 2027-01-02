@@ -3,6 +3,7 @@ package daemon
 import (
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -60,34 +61,51 @@ func TestATodoReopensAClosedChildWhoseParentWasParkedUnseen(t *testing.T) {
 
 func TestAStopReadLateEndsTheWorkBeneathAChildReopenedAfterIt(t *testing.T) {
 	t.Parallel()
-	for name, tree := range map[string]string{
-		"the child is the top of its own tree":                            gcMiddle,
-		"the child is in the stopped tree, with no other tree beneath it": gcParent,
+	for name, child := range map[string]struct {
+		tree   string
+		todoBy *dispatch.Actor
+	}{
+		"the child is the top of its own tree":                            {tree: gcMiddle},
+		"the child is in the stopped tree, with no other tree beneath it": {tree: gcParent},
+		"the child was closed after the stop, then a person's todo":       {tree: gcMiddle, todoBy: &gcPerson},
+		"the child was closed after the stop, then a session's todo":      {tree: gcMiddle, todoBy: &gcManager},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newGCRig(t, gcLocal, gcShapes[0], gcStopped, "")
-			r.runningMember(smwMovedMember, tree, "Y9")
+			r.runningMember(smwMovedMember, child.tree, "Y9")
 			r.recordUnder(smwMovedMember, gcMiddle)
 			r.board.put(smwMovedMember, "in_progress", gcMiddle, false)
-			if tree == gcParent {
+			if child.tree == gcParent {
 				for _, key := range []string{gcGrandchild, gcHeld} {
 					r.recordUnder(key, gcUnrelated)
 					r.board.put(key, "in_progress", gcUnrelated, true)
 				}
 			}
-			r.board.storeStatus(gcMiddle, gcStopped, record.DoneStatus, "status", "closed_at")
+			closes := func() { r.board.storeStatus(gcMiddle, gcStopped, record.DoneStatus, "status", "closed_at") }
+			if child.todoBy == nil {
+				closes()
+			}
 			move := r.localMove("backlog", gcPerson, "")
+			if child.todoBy != nil {
+				r.notices(gcPerson, "backlog", move.Revision, gcMiddle)
+				closes()
+				r.board.storeStatusBy(*child.todoBy, gcMiddle, gcStopped, "todo", "status", "closed_at")
+			}
 			r.board.storeStatus(gcMiddle, gcStopped, "in_progress", "status", "closed_at")
-			reopened := r.running(gcMiddle, tree, gcStopped, "X")
+			reopened := r.running(gcMiddle, child.tree, gcStopped, "X")
 			reopened.LastDispatchSeq = r.board.revision(gcMiddle)
 			putOutboxIssue(t, r.pool, r.records, reopened)
-			gcClaim(t, r.pool, gcMiddle, tree)
+			gcClaim(t, r.pool, gcMiddle, child.tree)
 			r.read(move)
 			const stage = "after the stop, read once the child was open again"
-			r.requireJoinedUntouched(stage, gcMiddle)
+			if child.todoBy == &gcManager {
+				r.requireRootStopped(stage, gcMiddle)
+			} else {
+				r.requireJoinedUntouched(stage, gcMiddle)
+			}
 			r.requireRootStopped(stage, smwMovedMember)
-			if tree == gcMiddle {
+			if child.tree == gcMiddle {
 				r.requireGrandchildStopped(stage)
 			}
 		})
