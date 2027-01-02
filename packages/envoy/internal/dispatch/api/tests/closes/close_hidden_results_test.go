@@ -45,6 +45,7 @@ func newHiddenResultsClose(t *testing.T) *hiddenResultsClose {
 	c.head = apitest.CloseCheckStoredMerge(t, rig.Database, c.owner)
 	c.record(t, c.owner, "pass")
 	rig.MakePrivate(t)
+	storetest.OpenTaskTables(t, rig.Database)
 	c.requests = storetest.Request(t, rig.Database)
 	return c
 }

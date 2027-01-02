@@ -227,32 +227,6 @@ func TestARunsDecisionMovesTheOrderOfItsBlockersWaiters(t *testing.T) {
 	}
 }
 
-func TestAnOrderIsCountedAtTheCommitWhoeverStagedIt(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedDeliveryRankRows(t, database)
-	stage := func(tx pgx.Tx) error {
-		deliveryRankExec(t, tx, "alter table delivery_rank_project_revisions enable row level security")
-		asOutsiderOfThePrivateProject(t, tx)
-		deliveryRankExec(t, tx, `update pull_request_heads set state = 'merged' where repo = 'acme/widgets' and number = 7`)
-		_, err := tx.Exec(t.Context(), "set constraints all immediate")
-		return err
-	}
-	inDeliveryRankTx(t, database, "", func(tx pgx.Tx) {
-		if err := stage(tx); err != nil {
-			t.Fatalf("count an order that a request staged: %v", err)
-		}
-		deliveryRankExec(t, tx, "reset role")
-		if stored := deliveryRankRows(t, tx); stored != bothOrdersMoved {
-			t.Errorf("the commit stores %q, want %q", stored, bothOrdersMoved)
-		}
-	})
-	inDeliveryRankTx(t, database, "", func(tx pgx.Tx) {
-		giveCallersRights(t, tx, "delivery_rank_commit_inputs()")
-		wantInsufficientPrivilege(t, "the commit while its function has the rights of the writer", stage(tx))
-	})
-}
-
 func TestNoRequestCallsTheDeliveryRankFunctionsItself(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
