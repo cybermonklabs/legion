@@ -3,9 +3,13 @@ package store
 import (
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 type queuePlay struct {
@@ -20,6 +24,14 @@ type queuePlay struct {
 
 	mostWaited, stepWaited, mostTries, longestStep int
 	oneTryOfEachTurn                               int
+	profile                                        *turnOrderProfile
+}
+
+type turnOrderProfile struct {
+	seeds, trafficTicks, drainTicks int
+	traffic, drain                  time.Duration
+	writerCalls, stepCalls          int
+	writerScans, stepScans          time.Duration
 }
 
 type playTurn struct {
@@ -272,6 +284,18 @@ func (p *queuePlay) heldUpElsewhere() map[*playTurn]bool {
 }
 
 func (p *queuePlay) writesBehind(step *playTurn) []*playTurn {
+	if profile := p.profile; profile != nil {
+		started := time.Now()
+		defer func() {
+			if step.step {
+				profile.stepCalls++
+				profile.stepScans += time.Since(started)
+			} else {
+				profile.writerCalls++
+				profile.writerScans += time.Since(started)
+			}
+		}()
+	}
 	held := p.heldUpElsewhere()
 	return slices.DeleteFunc(slices.Clone(p.turns), func(write *playTurn) bool {
 		return !step.step || write.step || write.state != turnWaiting || held[write] ||
@@ -443,9 +467,31 @@ func (p *queuePlay) anyTurn() (step bool, calls string) {
 
 func TestEachTurnGoesInAnyOrderOfWritesAndSteps(t *testing.T) {
 	t.Parallel()
+	output := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
+	if output == "" {
+		t.Fatal("TEST_UNDECLARED_OUTPUTS_DIR is missing")
+	}
+	file, err := os.Create(filepath.Join(output, "turn-order-cpu.prof"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pprof.StartCPUProfile(file); err != nil {
+		_ = file.Close()
+		t.Fatal(err)
+	}
+	defer func() {
+		pprof.StopCPUProfile()
+		if err := file.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	pprof.SetGoroutineLabels(pprof.WithLabels(t.Context(), pprof.Labels("case", t.Name())))
+	defer pprof.SetGoroutineLabels(t.Context())
+	profile := turnOrderProfile{}
 	const ticks = 240
 	for seed := range uint64(150) {
 		p := newQueuePlay(t, seed)
+		p.profile = &profile
 		p.queue.limits.Places = 2
 		freed := map[turnLock]int{}
 		for at, name := range "pqr"[:1+p.rng.IntN(3)] {
@@ -461,6 +507,7 @@ func TestEachTurnGoesInAnyOrderOfWritesAndSteps(t *testing.T) {
 		for _, name := range "RS" {
 			p.kept[playLock(name)], freed[playLock(name)] = turnExclusive, 35*p.rng.IntN(5)
 		}
+		started := time.Now()
 		for range ticks {
 			for lock, at := range freed {
 				if at == p.now {
@@ -473,18 +520,26 @@ func TestEachTurnGoesInAnyOrderOfWritesAndSteps(t *testing.T) {
 			}
 			p.tick()
 			p.runClocks()
+			profile.trafficTicks++
 		}
+		profile.traffic += time.Since(started)
 		if p.mostWaited > 30 || p.stepWaited > 30 {
 			p.fail("seed %d: with its locks free, a write waited %d ticks and a step %d, want 30 at most for each", seed, p.mostWaited, p.stepWaited)
 		}
 		clear(p.kept)
+		started = time.Now()
 		for range 200 {
 			p.tick()
+			profile.drainTicks++
 		}
+		profile.drain += time.Since(started)
 		if left := len(p.queue.turns) + len(p.queue.byLock) + p.queue.places; left > 0 {
 			p.fail("seed %d: %d turns are left once every lock is free", seed, len(p.turns))
 		}
+		profile.seeds++
 	}
+	t.Logf("TURN_ORDER_PHASE seeds=%d traffic_ticks=%d drain_ticks=%d traffic=%s drain=%s writer_calls=%d writer_scans=%s step_calls=%d step_scans=%s",
+		profile.seeds, profile.trafficTicks, profile.drainTicks, profile.traffic, profile.drain, profile.writerCalls, profile.writerScans, profile.stepCalls, profile.stepScans)
 }
 
 func TestAWriteThatWaitsForTheLoadOfItsDocumentHoldsUpNoWriteOfTheItem(t *testing.T) {
