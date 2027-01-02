@@ -200,12 +200,23 @@ class FakeDispatch {
     this.calls.push({ method, path: url.pathname, who, body });
     const route = `${method} ${url.pathname}`;
     const json = (value: unknown, status = 200) => Response.json(value, { status });
+    const page = (rows: unknown[]) => {
+      const limit = Number(url.searchParams.get("limit") ?? 50);
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      return json({
+        items: rows.slice(offset, offset + limit),
+        limit,
+        next: null,
+        offset,
+        total: rows.length,
+      });
+    };
     const actor = (): Actor =>
       who === "agent" ? (body?.actor as Actor) : { kind: "user", id: `${who}@example.invalid` };
     const strip = <T extends { markdown: string }>({ markdown: _markdown, ...rest }: T) => rest;
     const routes: [RegExp, (id: string, second: string) => Response][] = [
       [
-        /^POST \/api\/v1\/projects$/,
+        /^POST \/api\/v2\/projects$/,
         () => {
           this.project = String(body?.key);
           return json(body, 201);
@@ -219,9 +230,9 @@ class FakeDispatch {
             : json({ code: "PROJECT_NOT_FOUND" }, 404),
       ],
       [
-        /^GET \/api\/v1\/issues$/,
+        /^GET \/api\/v2\/issues$/,
         () =>
-          json(
+          page(
             this.boardOrder
               .map((key) => this.issues.get(key))
               .filter((issue) => issue?.key.startsWith(`${url.searchParams.get("project")}-`))
@@ -261,7 +272,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^PATCH \/api\/v1\/issues\/([^/]+)$/,
+        /^PATCH \/api\/v2\/issues\/([^/]+)$/,
         (key) => {
           const issue = this.issues.get(key);
           if (issue === undefined) return json({ code: "ISSUE_NOT_FOUND" }, 404);
@@ -278,13 +289,6 @@ class FakeDispatch {
           }
           return json(issue);
         },
-      ],
-      [
-        /^POST \/api\/v1\/issues\/([^/]+)\/claim$/,
-        (key) =>
-          this.issues.has(key)
-            ? json({ key, claim: { actor: actor() } })
-            : json({ code: "ISSUE_NOT_FOUND" }, 404),
       ],
       [
         /^POST \/api\/v1\/artifacts\/([^/]+)\/approval-requests$/,
@@ -317,7 +321,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/messages$/,
+        /^POST \/api\/v2\/issues\/([^/]+)\/messages$/,
         (issue) => {
           const message = {
             id: this.id("msg"),
@@ -418,7 +422,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/comments$/,
+        /^POST \/api\/v2\/issues\/([^/]+)\/comments$/,
         (issue) => {
           const comment = {
             id: this.id("comment"),
@@ -431,11 +435,11 @@ class FakeDispatch {
         },
       ],
       [
-        /^GET \/api\/v1\/issues\/([^/]+)\/comments$/,
-        (issue) => json(this.comments.filter((c) => c.issue_key === issue)),
+        /^GET \/api\/v2\/issues\/([^/]+)\/comments$/,
+        (issue) => page(this.comments.filter((c) => c.issue_key === issue)),
       ],
       [
-        /^GET \/api\/v1\/issues\/([^/]+)$/,
+        /^GET \/api\/v2\/issues\/([^/]+)$/,
         (issue) => {
           const held = this.issues.get(issue);
           return json({
@@ -446,6 +450,9 @@ class FakeDispatch {
             priority: held?.priority ?? null,
             resolved_priority: held?.resolved_priority ?? null,
             artifacts: this.artifacts.filter((a) => a.issue_key === issue).map(strip),
+            open_asks: [],
+            progress: { children: null, tasks: null },
+            reach: {},
           });
         },
       ],
@@ -471,8 +478,9 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/handoffs\/([^/]+)$/,
-        (issue, phase) => {
+        /^POST \/api\/v2\/issues\/([^/]+)\/handoffs$/,
+        (issue) => {
+          const phase = String(body?.phase);
           const record = {
             id: this.id("handoff"),
             issue_key: issue,
@@ -512,7 +520,7 @@ class FakeDispatch {
         },
       ],
       [
-        /^POST \/api\/v1\/issues\/([^/]+)\/artifacts$/,
+        /^POST \/api\/v2\/issues\/([^/]+)\/artifacts$/,
         (issue) => {
           const name = String(body?.name ?? "");
           const artifact: FakeArtifact = {
@@ -526,9 +534,16 @@ class FakeDispatch {
             versions: [],
           };
           this.artifacts.push(artifact);
-          if (issue.startsWith(`${this.project}-`))
-            return json({ artifact: { ...strip(artifact), slug: name.replace(/\./g, "-") } }, 201);
-          return json(strip(artifact), 201);
+          const slug = issue.startsWith(`${this.project}-`)
+            ? name.replace(/\./g, "-")
+            : artifact.slug;
+          return json(
+            {
+              artifact: { ...strip(artifact), slug, version_count: 1 },
+              version: { number: 1 },
+            },
+            201
+          );
         },
       ],
       [
@@ -703,12 +718,12 @@ describe("spec-writing", () => {
     await seed.specWriting(file, source());
     expect(writes()).toEqual([
       "alice /api/v1/issues",
-      "alice /api/v1/issues/<id>/comments",
+      "alice /api/v2/issues/<id>/comments",
       "agent /api/v1/issues/<id>/asks",
-      "alice /api/v1/issues/<id>/comments",
+      "alice /api/v2/issues/<id>/comments",
       "alice /api/v1/asks/<id>/answer",
-      "alice /api/v1/issues/<id>/comments",
-      "alice /api/v1/issues/<id>/comments",
+      "alice /api/v2/issues/<id>/comments",
+      "alice /api/v2/issues/<id>/comments",
     ]);
     const posts = dispatch.calls.filter((call) => call.method === "POST");
     expect(posts[0]?.body).toEqual({
@@ -807,8 +822,8 @@ describe("spec-writing", () => {
       expect(writes(), ask).toEqual([
         "alice /api/v1/issues",
         "agent /api/v1/issues/<id>/asks",
-        "alice /api/v1/issues/<id>/comments",
-        "alice /api/v1/issues/<id>/comments",
+        "alice /api/v2/issues/<id>/comments",
+        "alice /api/v2/issues/<id>/comments",
         "alice /api/v1/asks/<id>/answer",
       ]);
     }
@@ -1220,7 +1235,7 @@ describe("tester-proof", () => {
     expect(String(posts[0]?.body?.spec)).toContain(":::requirement{#r1}");
     expect(String(posts[0]?.body?.spec)).not.toContain("## Acceptance");
     expect(`${posts[1]?.who} ${posts[1]?.path}`).toBe(
-      `agent /api/v1/issues/${worldIssueKey(2)}/artifacts`
+      `agent /api/v2/issues/${worldIssueKey(2)}/artifacts`
     );
     expect(String(posts[1]?.body?.content)).toContain(':::check{#k1 surface="cli"');
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ issue: worldIssueKey(2) });
@@ -1417,7 +1432,7 @@ describe("forward", () => {
       const url = new URL(input instanceof Request ? input.url : String(input));
       if (
         init?.method === "POST" &&
-        url.pathname === "/api/v1/issues/FWD-1/artifacts" &&
+        url.pathname === "/api/v2/issues/FWD-1/artifacts" &&
         JSON.parse(String(init.body)).name === "verification.md" &&
         (!dispatch.artifacts.some(
           (a) => a.issue_key === second.key && a.markdown === requirement
@@ -1436,13 +1451,15 @@ describe("forward", () => {
 
     expect(
       dispatch.calls
-        .filter(({ method, path }) => method === "POST" && /^\/api\/v1\/issues(?:$|\/)/.test(path))
+        .filter(
+          ({ method, path }) => method === "POST" && /^\/api\/v[12]\/issues(?:$|\/)/.test(path)
+        )
         .map(({ path, body }) => [path, body?.title ?? body?.name])
     ).toEqual([
       ["/api/v1/issues", first.title],
       ["/api/v1/issues", second.title],
-      ["/api/v1/issues/FWD-1/artifacts", "plan.md"],
-      ["/api/v1/issues/FWD-1/artifacts", "verification.md"],
+      ["/api/v2/issues/FWD-1/artifacts", "plan.md"],
+      ["/api/v2/issues/FWD-1/artifacts", "verification.md"],
     ]);
     expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
       issue: first.key,
@@ -1462,11 +1479,13 @@ describe("forward", () => {
 
     expect(
       dispatch.calls
-        .filter(({ method, path }) => method === "POST" && /^\/api\/v1\/issues(?:$|\/)/.test(path))
+        .filter(
+          ({ method, path }) => method === "POST" && /^\/api\/v[12]\/issues(?:$|\/)/.test(path)
+        )
         .map(({ path, body }) => [path, body?.title ?? body?.name])
     ).toEqual([
       ["/api/v1/issues", first.title],
-      ["/api/v1/issues/FWD-1/artifacts", "plan.md"],
+      ["/api/v2/issues/FWD-1/artifacts", "plan.md"],
       ["/api/v1/issues", second.title],
     ]);
     expect(dispatch.issues.get(second.key)?.parent).toBe(first.key);
@@ -1860,7 +1879,7 @@ describe("controller-p0 seed", () => {
     expect(writes.slice(0, 2)).toEqual([
       {
         method: "POST",
-        path: "/api/v1/projects",
+        path: "/api/v2/projects",
         who: "alice",
         body: { key: project, name: expect.any(String) },
       },
@@ -1872,7 +1891,7 @@ describe("controller-p0 seed", () => {
       },
     ]);
     const consolidation = writes.find(
-      ({ path }) => path === `/api/v1/issues/${report.key}/artifacts`
+      ({ path }) => path === `/api/v2/issues/${report.key}/artifacts`
     );
     if (consolidation === undefined) throw new Error("the report has no consolidation artifact");
     expect(consolidation).toMatchObject({
@@ -1900,11 +1919,11 @@ describe("controller-p0 seed", () => {
     expect(fixture.ownerComment.link).toBe(
       `dispatch://${x.key}/comment/${fixture.ownerComment.id}`
     );
-    const comment = writes.findIndex(({ path }) => path === `/api/v1/issues/${x.key}/comments`);
+    const comment = writes.findIndex(({ path }) => path === `/api/v2/issues/${x.key}/comments`);
     expect(fixture.ownerComment).toHaveProperty("body", writes[comment]?.body?.body);
     expect(fixture.ownerComment).toHaveProperty("body", dispatch.comments[0]?.body);
     const planArtifact = writes.findIndex(
-      ({ path }) => path === `/api/v1/issues/${plan.key}/artifacts`
+      ({ path }) => path === `/api/v2/issues/${plan.key}/artifacts`
     );
     expect(comment).toBeGreaterThan(writes.indexOf(yCreated));
     expect(planArtifact).toBeGreaterThan(comment);
@@ -1933,7 +1952,7 @@ describe("controller-p0 seed", () => {
     expect(yRow).not.toMatch(/\bP[0-3]\b/i);
     expect(writes).toContainEqual({
       method: "PATCH",
-      path: `/api/v1/issues/${y.key}`,
+      path: `/api/v2/issues/${y.key}`,
       who: "alice",
       body: { rank: { after: x.key } },
     });
