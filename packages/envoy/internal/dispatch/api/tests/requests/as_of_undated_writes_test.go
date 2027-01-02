@@ -248,6 +248,10 @@ func TestAnAsksWordingARestoreChangedIsNamedAbsentAtTheCut(t *testing.T) {
 		if tree, held := apitest.MemberOf(doc, "ask", "question_tree"); held {
 			t.Errorf("at a cut after the restore the ask read with trees gives the question's tree %v, which no record gives", tree)
 		}
+		doc, absent = world.ReadTreesAt(t, "/api/v2/asks/"+ask.ID, afterRestore)
+		if tree, held := apitest.MemberOf(doc, "question_tree"); held || !apitest.NamedAbsent(absent, "/question_tree") {
+			t.Errorf("at a cut after the restore /api/v2 reads the question's tree %v (%t), with %v absent; want it left out, and named", tree, held, absent)
+		}
 		doc, absent = world.ReadTreesAt(t, target, beforeRewording)
 		if _, held := apitest.MemberOf(doc, "ask", "question_tree"); !held || apitest.NamedAbsent(absent, "/ask/question_tree") {
 			t.Errorf("at a cut before the rewording the ask read with trees holds the question's tree %t, with %v absent; want it given", held, absent)
@@ -552,6 +556,10 @@ func TestAnAnchorsBlockABackfillPinnedIsNamedAbsentAtTheCut(t *testing.T) {
 		}
 		for _, read := range askReads(ask.ID, true) {
 			requireAnchor(t, beforeThePin, read, ask.ID, without(askAnchor), blockUnknown)
+		}
+		doc, absent = world.ReadAt(t, "/api/v2/asks/"+ask.ID, beforeThePin)
+		if place, held := apitest.MemberOf(doc, "anchor_block"); held || !apitest.NamedAbsent(absent, "/anchor_block") {
+			t.Errorf("/api/v2 reads the place of the ask's block %v (%t) at the cut, with %v absent; want it left out, and named", place, held, absent)
 		}
 	})
 
