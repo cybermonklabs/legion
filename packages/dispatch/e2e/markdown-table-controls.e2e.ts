@@ -595,7 +595,7 @@ test("a long Markdown table sorts and filters all rows before paging", async ({
   await test.step("paging a writable table protects the original Markdown", async () => {
     const editable = await createIssue({
       project: "CORE",
-      spec: markdown,
+      spec: `${markdown}\n\nThe queue ends here.\n`,
       title: "Edit the checkpoints",
     });
     const before = (await getArtifactText(editable.primary_artifact_id)).markdown;
@@ -654,14 +654,33 @@ test("a long Markdown table sorts and filters all rows before paging", async ({
     await byPage.click();
     await expect(checkpointCells).toHaveCount(50);
   });
+  await test.step("a writer's selection from a shown row past the page shows every row before any change", async () => {
+    const before = (await editorDocument(editor)).markdown;
+    await placeCaret(page, "after", "Checkpoint 135", checkpointCells.nth(9));
+    await page.keyboard.press("ControlOrMeta+Shift+End");
+    await expect(checkpointCells).toHaveCount(144);
+    expect((await editorDocument(editor)).markdown).toBe(before);
+    await frame.getByRole("button", { name: "Read by page", exact: true }).click();
+    await expect(checkpointCells).toHaveCount(50);
+    await editor.focus();
+    await page.keyboard.type("Z");
+    await expect
+      .poll(async () => (await editorDocument(editor)).markdown)
+      .toContain(`${due(95)}Z |`);
+    await expect(checkpointCells).toHaveCount(50);
+  });
   await test.step("a writer's select-all and cut on a first page removes every row", async () => {
     await editor.focus();
     await page.keyboard.press("ControlOrMeta+a");
+    await expect(checkpointCells).toHaveCount(144);
     await page.keyboard.press("ControlOrMeta+x");
     await expect
       .poll(async () => (await editorDocument(editor)).markdown)
       .not.toContain("Checkpoint");
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("Checkpoint 50");
+    const cut = await page.evaluate(() => navigator.clipboard.readText());
+    expect(new Set(cut.match(/Checkpoint \d+/g))).toEqual(
+      new Set(checkpoints.map((number) => `Checkpoint ${number}`))
+    );
   });
 });
 

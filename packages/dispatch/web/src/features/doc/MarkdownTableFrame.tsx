@@ -172,11 +172,7 @@ function MarkdownTableFrame({
 
   const change = (update: (before: MarkdownTableView) => MarkdownTableView) =>
     views.update(stateKey, update);
-  const setPage = (next: TablePage) =>
-    change((before) => ({
-      ...before,
-      page: next.index === 0 && next.size === frame.pageSize ? null : next,
-    }));
+  const setPage = (page: TablePage) => change((before) => ({ ...before, page }));
   const sortIndex = columns.findIndex(({ key }) => key === view.sort?.column);
   const sorted = columns[sortIndex];
   const sortChip =

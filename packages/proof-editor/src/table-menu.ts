@@ -15,7 +15,7 @@ import {
 } from "./editor-menu";
 import { insertMenusOf } from "./file-insertion";
 import { runTableAction, type TableItem, tableItems } from "./table-commands";
-import { frozenTable } from "./table-frames";
+import { frozenTable } from "./table-rows";
 
 const LABELS: Record<TableItem, string> = {
   "add-row-above": "Add row above",

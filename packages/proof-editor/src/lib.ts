@@ -215,14 +215,10 @@ import {
   withNullAlignmentsAsNone,
 } from "./table-cell-alignment";
 import { proofTableEditingPlugin } from "./table-editing";
-import {
-  revealTableRowsAt,
-  shownTableAnchor,
-  type TableFrameOptions,
-  tableFramesPlugin,
-} from "./table-frames";
+import { type TableFrameOptions, tableFramesPlugin } from "./table-frames";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
+import { revealTableRowsAt, shownTableAnchor } from "./table-rows";
 import { taskFormCommentPlugin } from "./task-form-comment-plugin";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { transfersPlugin } from "./transfers";

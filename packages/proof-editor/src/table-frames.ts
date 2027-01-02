@@ -1,6 +1,14 @@
 import { createButton } from "@legion/design/dom";
 import { DOMSerializer, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { Plugin, type Transaction } from "@milkdown/kit/prose/state";
+import { Plugin, Selection, type Transaction } from "@milkdown/kit/prose/state";
+import {
+  AddMarkStep,
+  AddNodeMarkStep,
+  AttrStep,
+  RemoveMarkStep,
+  RemoveNodeMarkStep,
+  type Step,
+} from "@milkdown/kit/prose/transform";
 import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { blockIdOf } from "./editor/schema/block-ids";
@@ -15,6 +23,7 @@ import {
   type TableFramesState,
   TableProtection,
 } from "./table-frame-protection";
+import { FIRST_PAGE_ATTR, REVEAL_ROWS_EVENT, TABLE_PAGE_SIZE } from "./table-rows";
 import { type AnchoredBlock, portalSlot } from "./typed-block-views";
 
 export interface TableFrameHeader {
@@ -36,6 +45,7 @@ export interface EditorTableFrame {
   readonly headers: readonly TableFrameHeader[];
   readonly node: ProseMirrorNode;
   readonly editable: boolean;
+  readonly index: number;
   readonly pageSize: number;
   readonly pager: HTMLElement;
   showRows(rows: DocumentFragment | null): void;
@@ -54,13 +64,9 @@ export interface TableFrameOptions {
   readonly anchor?: AnchoredBlock;
 }
 
-const FRAME = "[data-markdown-table-frame]";
-const ACTIVE = `${FRAME}[data-markdown-table-active]`;
-const FIRST_PAGE = "data-markdown-table-first-page";
 const HEADER_TEXT = "data-markdown-table-header-text";
 const SORT = "data-markdown-table-sort";
 const MENU_GUTTER = 44 + 4;
-const TABLE_PAGE_SIZE = 50;
 const NO_CHANGES: ChangedRanges = [];
 
 function keepTableMenuRoom(frame: HTMLElement, enabled: boolean): void {
@@ -93,7 +99,6 @@ function keepTableMenuRoom(frame: HTMLElement, enabled: boolean): void {
 
 let nextKey = 0;
 const headers = new WeakMap<Element, TableFrameHeader>();
-const frameViews = new WeakMap<Element, TableFrameView>();
 
 function appendSlot<K extends keyof HTMLElementTagNameMap>(
   parent: Element,
@@ -194,6 +199,18 @@ interface LocalWork {
 
 const NO_WORK: LocalWork = { changed: NO_CHANGES, moved: false };
 
+function unmappedRange(step: Step | undefined): readonly [number, number] | undefined {
+  if (step instanceof AddMarkStep || step instanceof RemoveMarkStep) return [step.from, step.to];
+  if (
+    step instanceof AttrStep ||
+    step instanceof AddNodeMarkStep ||
+    step instanceof RemoveNodeMarkStep
+  ) {
+    return [step.pos, step.pos + 1];
+  }
+  return undefined;
+}
+
 function throughLocalWork(tr: Transaction, since: LocalWork): LocalWork {
   const changed =
     since.changed.length === 0
@@ -210,6 +227,8 @@ function throughLocalWork(tr: Transaction, since: LocalWork): LocalWork {
     map.forEach((_oldStart, _oldEnd, start, end) => {
       added.push([after.map(start, -1), after.map(end, 1)]);
     });
+    const range = unmappedRange(tr.steps[index]);
+    if (range !== undefined) added.push([after.map(range[0], 1), after.map(range[1], -1)]);
   });
   return { changed: added, moved: true };
 }
@@ -220,6 +239,7 @@ class TableFrames {
   private sizes: ResizeObserver | undefined;
   private readonly measured = new WeakMap<Element, TableFrameView>();
   private notify = false;
+  private order: readonly TableFrameView[] | undefined;
   private announcedAnchor: HTMLElement | undefined;
   private drag: "none" | "pressed" | "selecting" = "none";
 
@@ -244,12 +264,18 @@ class TableFrames {
     this.changed();
   }
 
+  ordered(): readonly TableFrameView[] {
+    this.order ??= [...this.mounted].sort((a, b) => (a.getPos() ?? 0) - (b.getPos() ?? 0));
+    return this.order;
+  }
+
   changed(): void {
+    this.order = undefined;
     if (this.notify) return;
     this.notify = true;
     queueMicrotask(() => {
       this.notify = false;
-      const frames = [...this.mounted].sort((a, b) => (a.getPos() ?? 0) - (b.getPos() ?? 0));
+      const frames = this.ordered();
       const anchor = frames.find((frame) => frame.anchor !== undefined)?.anchor;
       if (anchor !== this.announcedAnchor && this.options.anchor !== undefined) {
         this.announcedAnchor = anchor;
@@ -280,7 +306,7 @@ class TableFrames {
 
   revealTouched(view: EditorView, work: LocalWork): boolean {
     if (!view.editable) return false;
-    const { anchor, head } = view.state.selection;
+    const { ranges } = view.state.selection;
     const placed = work.moved || view.hasFocus();
     let revealed = false;
     for (const frame of this.mounted) {
@@ -289,13 +315,26 @@ class TableFrames {
       if (hidden === undefined) continue;
       const { from, start, to } = hidden;
       const end = start + frame.node.nodeSize;
-      const caret = placed && [anchor, head].some((at) => at > from && at < to);
+      const selected = placed && ranges.some(({ $from, $to }) => $from.pos < to && $to.pos > from);
       const edit = work.changed.some(([a, b]) => a <= to && b >= from && (a > start || b < end));
-      if (!caret && !edit) continue;
-      frame.revealRows();
-      revealed ||= caret;
+      if ((!selected && !edit) || !frame.revealRows()) continue;
+      revealed ||= selected;
     }
     return revealed;
+  }
+
+  leaveHiddenRows(frame: TableFrameView): void {
+    queueMicrotask(() => {
+      const view = this.protection.view;
+      if (view === undefined || view.isDestroyed || !view.editable) return;
+      const hidden = frame.hiddenRows();
+      if (hidden === undefined) return;
+      const { from, to } = hidden;
+      if (!view.state.selection.ranges.some(({ $from, $to }) => $from.pos < to && $to.pos > from))
+        return;
+      const shown = Selection.near(view.state.doc.resolve(from), -1);
+      view.dispatch(view.state.tr.setSelection(shown));
+    });
   }
 
   startSelection(event: MouseEvent): void {
@@ -378,7 +417,7 @@ class TableFrameView implements NodeView, EditorTableFrame {
     const doc = view.dom.ownerDocument;
     this.doc = doc;
     this.dom = doc.createElement("div");
-    frameViews.set(this.dom, this);
+    this.dom.addEventListener(REVEAL_ROWS_EVENT, () => this.revealRows());
     this.dom.setAttribute("data-markdown-table-frame", "");
     this.bar = appendSlot(this.dom, "div", "data-markdown-table-bar");
     this.bar.className = "not-prose";
@@ -410,9 +449,9 @@ class TableFrameView implements NodeView, EditorTableFrame {
       true
     );
     this.countRows();
-    this.readPaging();
     this.syncAnchor();
     frames.watch(this);
+    this.page();
   }
 
   get frame(): HTMLElement {
@@ -423,15 +462,23 @@ class TableFrameView implements NodeView, EditorTableFrame {
     return this.view.editable;
   }
 
+  get index(): number {
+    return this.frames.ordered().indexOf(this);
+  }
+
   readPaging(): void {
-    this.dom.toggleAttribute(
-      FIRST_PAGE,
-      this.node.childCount > this.pageSize + 1 && !this.frames.options.allRows(this)
-    );
+    if (this.page()) this.frames.leaveHiddenRows(this);
+  }
+
+  private page(): boolean {
+    const paged = this.node.childCount > this.pageSize + 1 && !this.frames.options.allRows(this);
+    const began = paged && !this.dom.hasAttribute(FIRST_PAGE_ATTR);
+    this.dom.toggleAttribute(FIRST_PAGE_ATTR, paged);
+    return began;
   }
 
   hiddenRows(): { readonly from: number; readonly start: number; readonly to: number } | undefined {
-    if (!this.dom.hasAttribute(FIRST_PAGE)) return undefined;
+    if (!this.dom.hasAttribute(FIRST_PAGE_ATTR)) return undefined;
     const start = this.getPos();
     if (start === undefined) return undefined;
     let from = start + 1;
@@ -439,9 +486,10 @@ class TableFrameView implements NodeView, EditorTableFrame {
     return { from, start, to: start + this.node.nodeSize - 1 };
   }
 
-  revealRows(): void {
+  revealRows(): boolean {
     this.frames.options.onPress(this, { kind: "all-rows" });
-    this.readPaging();
+    this.page();
+    return !this.dom.hasAttribute(FIRST_PAGE_ATTR);
   }
 
   get headers(): readonly TableFrameHeader[] {
@@ -518,7 +566,7 @@ class TableFrameView implements NodeView, EditorTableFrame {
     if (node !== before) {
       if (node.childCount !== before.childCount) {
         this.countRows();
-        this.readPaging();
+        this.page();
       }
       this.syncAnchor();
       this.frames.changed();
@@ -545,7 +593,6 @@ class TableFrameView implements NodeView, EditorTableFrame {
   }
 
   destroy(): void {
-    frameViews.delete(this.dom);
     this.frames.unwatch(this);
   }
 }
@@ -625,31 +672,4 @@ export function tableFramesPlugin(options: TableFrameOptions, label: string | un
       },
     });
   });
-}
-
-export function frozenTable(table: Element): boolean {
-  return table.closest(ACTIVE) !== null;
-}
-
-function hiddenRowOf(element: Element): { frame: Element; hidden: boolean } | undefined {
-  const row = element.closest<HTMLTableRowElement>(
-    `${FRAME} [data-markdown-table-content] > tr:not(:first-child)`
-  );
-  const frame = row?.closest(FRAME);
-  if (row == null || frame == null) return undefined;
-  return {
-    frame,
-    hidden: frame.hasAttribute(FIRST_PAGE) && row.sectionRowIndex > TABLE_PAGE_SIZE,
-  };
-}
-
-export function shownTableAnchor(element: Element): Element {
-  const row = hiddenRowOf(element);
-  return row !== undefined && (row.frame.matches(ACTIVE) || row.hidden) ? row.frame : element;
-}
-
-export function revealTableRowsAt(element: Element): void {
-  const row = hiddenRowOf(element);
-  if (row === undefined || !row.hidden || row.frame.matches(ACTIVE)) return;
-  frameViews.get(row.frame)?.revealRows();
 }

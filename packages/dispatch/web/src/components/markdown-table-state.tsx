@@ -1,3 +1,4 @@
+import { TABLE_PAGE_SIZE } from "@legion/proof-editor/table-rows";
 import { createContext, type ReactNode, useContext, useState } from "react";
 
 export interface TablePage {
@@ -59,6 +60,9 @@ function createTableViews(): MarkdownTableViews {
           next.filters !== previous.filters)
       ) {
         next = { ...next, page: { ...next.page, index: 0 } };
+      }
+      if (next.page?.index === 0 && next.page.size === TABLE_PAGE_SIZE) {
+        next = { ...next, page: null };
       }
       if (!next.open && !next.allRows && next.page === null && !tableViewActive(next)) {
         views.delete(key);

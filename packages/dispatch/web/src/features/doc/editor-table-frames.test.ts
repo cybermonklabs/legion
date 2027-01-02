@@ -11,6 +11,7 @@ import {
   loadEditorTableFrames,
   useEditorTableFrames,
 } from "./editor-table-frames";
+import { blockOffsets } from "./marks";
 import { compiledBlockSchema } from "./schema";
 
 const TABLE = "| Item | Status |\n| --- | --- |\n| 10 | Hold |\n| 9 | Ready |";
@@ -90,10 +91,13 @@ beforeAll(async () => {
   await loadEditorTableFrames();
 });
 
-async function mountTables(markdown: string) {
+async function mountTables(
+  markdown: string,
+  { stable = true, undo = "shared" }: { stable?: boolean; undo?: "local" | "shared" } = {}
+) {
   let tableOptions: Parameters<typeof createEditor>[1]["tableFrames"];
   function Controls() {
-    const { openTableFrames, tables } = useEditorTableFrames("checklist");
+    const { openTableFrames, tables } = useEditorTableFrames("checklist", undefined, stable);
     tableOptions ??= openTableFrames();
     return createElement(EditorTableControls, { tables });
   }
@@ -105,7 +109,7 @@ async function mountTables(markdown: string) {
     blockSchema: compiledBlockSchema,
     onAskBlockHosts: () => {},
     tableFrames: tableOptions,
-    undo: "shared",
+    undo,
     user: { color: "#f59e0b", name: "alice" },
     watchPicture: () => () => {},
     ydoc: documentModel,
@@ -464,5 +468,170 @@ test("a jump to a block in a hidden row shows every row, for a reader too", asyn
     } finally {
       await cleanUp();
     }
+  }
+});
+
+test("a writer's text selection from row 10 past the table shows every row before it changes any", async () => {
+  const { cleanUp, editor, frames } = await mountTables(`${LONG_TABLE}\n\nWords after the table.`);
+  try {
+    const [frame] = frames;
+    const controls = within(frame);
+    await controls.findByText("Page 1 of 3");
+    const { view } = editor;
+    const doc = view.state.doc;
+    act(() => {
+      view.dispatch(
+        view.state.tr.setSelection(
+          TextSelection.create(doc, cellAt(view, 10, 0) + 2, doc.content.size - 1)
+        )
+      );
+    });
+    expect(frame.hasAttribute(FIRST_PAGE)).toBe(false);
+    expect(view.state.doc.eq(doc)).toBe(true);
+    await controls.findByRole("button", { name: "Read by page" });
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("a writer's mark or cell attribute in a hidden row shows every row", async () => {
+  for (const change of ["mark", "attribute"] as const) {
+    const { cleanUp, editor, frames } = await mountTables(LONG_TABLE);
+    try {
+      const [frame] = frames;
+      await within(frame).findByText("Page 1 of 3");
+      const { view } = editor;
+      const cell = cellAt(view, 100, 0);
+      caretAt(view, 4);
+      expect(frame.hasAttribute(FIRST_PAGE)).toBe(true);
+      act(() => {
+        const { tr } = view.state;
+        view.dispatch(
+          change === "mark"
+            ? tr.addMark(cell + 2, cell + 6, view.state.schema.marks.strong.create())
+            : tr.setNodeAttribute(cell, "colwidth", [120])
+        );
+      });
+      const landed = view.state.doc;
+      expect(
+        change === "mark"
+          ? landed.rangeHasMark(cell + 2, cell + 6, view.state.schema.marks.strong)
+          : landed.nodeAt(cell)?.attrs.colwidth?.[0] === 120
+      ).toBe(true);
+      expect(frame.hasAttribute(FIRST_PAGE), change).toBe(false);
+    } finally {
+      await cleanUp();
+    }
+  }
+});
+
+test("a jump in the same turn as a new document shows every row of its table", async () => {
+  for (const stable of [true, false]) {
+    const { cleanUp, editor } = await mountTables(LONG_TABLE, { stable });
+    try {
+      const { view } = editor;
+      const json = view.state.doc.toJSON();
+      const blockId = view.state.doc.child(0).child(100).child(0).child(0).attrs.blockId;
+      await act(async () => {
+        editor.setMarkdown("Words before the version.");
+      });
+      const scrolls = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = () => {};
+      try {
+        act(() => {
+          editor.setDocumentJSON(json);
+          expect(editor.focusBlock(blockId)).toBe(true);
+        });
+      } finally {
+        Element.prototype.scrollIntoView = scrolls;
+      }
+      const frame = view.dom.querySelector("[data-markdown-table-frame]");
+      expect(frame?.hasAttribute(FIRST_PAGE), `stable: ${stable}`).toBe(false);
+      if (frame instanceof HTMLElement) {
+        await within(frame).findByRole("button", { name: "Read by page" });
+      }
+    } finally {
+      await cleanUp();
+    }
+  }
+});
+
+test("a cleared sort on a later page leaves the first page writable", async () => {
+  const { cleanUp, frames } = await mountTables(LONG_TABLE);
+  const reader = userEvent.setup();
+  try {
+    const [frame] = frames;
+    const controls = within(frame);
+    await controls.findByText("Page 1 of 3");
+    await reader.click(controls.getByRole("button", { name: "Sort by Milestone" }));
+    await controls.findByRole("button", { name: "Sorted by Milestone, A to Z" });
+    await reader.click(controls.getByRole("button", { name: /Next/ }));
+    await controls.findByText("Page 2 of 3");
+    await reader.click(controls.getByRole("button", { name: /^Sorted by Milestone/ }));
+    await controls.findByText("Page 1 of 3");
+    await waitFor(() => expect(frame.hasAttribute("data-markdown-table-active")).toBe(false));
+    expect(frame.hasAttribute(FIRST_PAGE)).toBe(true);
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("Read by page moves a writer's caret out of the rows it hides", async () => {
+  const { cleanUp, editor, frames } = await mountTables(LONG_TABLE);
+  try {
+    const [frame] = frames;
+    const controls = within(frame);
+    await controls.findByText("Page 1 of 3");
+    const { view } = editor;
+    caretAt(view, endOfRow(view, 100) - 1);
+    expect(frame.hasAttribute(FIRST_PAGE)).toBe(false);
+    await userEvent.setup().click(await controls.findByRole("button", { name: "Read by page" }));
+    await controls.findByText("Page 1 of 3");
+    expect(frame.hasAttribute(FIRST_PAGE)).toBe(true);
+    await waitFor(() => expect(view.state.selection.to).toBeLessThan(endOfRow(view, 50)));
+    expect(frame.hasAttribute(FIRST_PAGE)).toBe(true);
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("with local undo, Mod-z in a sorted table undoes an edit outside it", async () => {
+  const { cleanUp, editor, frames } = await mountTables(`${TABLE}\n\nWords after the table.`, {
+    undo: "local",
+  });
+  const reader = userEvent.setup();
+  try {
+    const { view } = editor;
+    act(() => view.dispatch(view.state.tr.insertText("!", view.state.doc.content.size - 1)));
+    expect(view.state.doc.textContent).toContain("table.!");
+    const controls = within(frames[0]);
+    await reader.click(controls.getByRole("button", { name: "Sort by Item" }));
+    await controls.findByRole("button", { name: "Sorted by Item, A to Z" });
+    const table = view.state.doc.child(0);
+    caretAt(view, 4);
+    press(view, { ctrlKey: true, key: "z" });
+    expect(view.state.doc.textContent).not.toContain("table.!");
+    expect(view.state.doc.child(0).eq(table)).toBe(true);
+  } finally {
+    await cleanUp();
+  }
+});
+
+test("a block in a row a first page hides takes the table frame's place among the blocks", async () => {
+  const { cleanUp, editor, frames } = await mountTables(LONG_TABLE);
+  try {
+    const [frame] = frames;
+    await within(frame).findByText("Page 1 of 3");
+    const { view } = editor;
+    const idOf = (row: number): string => view.state.doc.child(0).child(row).child(0).attrs.blockId;
+    frame.getBoundingClientRect = () => new DOMRect(0, 400, 10, 10);
+    const cell = view.nodeDOM(cellAt(view, 10, 0)) as HTMLElement;
+    cell.getBoundingClientRect = () => new DOMRect(0, 120, 10, 10);
+    const rootTop = view.dom.getBoundingClientRect().top;
+    const offsets = blockOffsets(view.dom);
+    expect(offsets.get(idOf(100))).toBe(400 - rootTop);
+    expect(offsets.get(idOf(10))).toBe(120 - rootTop);
+  } finally {
+    await cleanUp();
   }
 });

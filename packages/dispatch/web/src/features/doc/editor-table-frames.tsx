@@ -42,9 +42,11 @@ function reportTables(views: MarkdownTableViews, scope: string, stable: boolean)
   const focusSearch = new WeakSet<EditorTableFrame>();
   let reports: readonly DocumentTableFrame[] = [];
   let current = 0;
-  const idKey = (frame: EditorTableFrame): string | undefined => {
+  const keyOf = (frame: EditorTableFrame): string => {
     const id: unknown = frame.node.attrs.blockId;
-    return stable && typeof id === "string" && id !== "" ? `${scope}:id:${id}` : undefined;
+    return stable && typeof id === "string" && id !== ""
+      ? `${scope}:id:${id}`
+      : `${scope}:table:${frame.index}`;
   };
   return {
     read: () => reports,
@@ -58,37 +60,31 @@ function reportTables(views: MarkdownTableViews, scope: string, stable: boolean)
       const build = ++current;
       return {
         allRows(frame) {
-          if (build !== current) return false;
-          const key = reports.find((one) => one.frame === frame)?.stateKey ?? idKey(frame);
-          return key !== undefined && views.read(key).allRows;
+          return build === current && views.read(keyOf(frame)).allRows;
         },
         onChange(frames) {
           if (build !== current) return;
-          reports = frames.map((frame, index) => ({
-            frame,
-            stateKey: idKey(frame) ?? `${scope}:table:${index}`,
-          }));
+          reports = frames.map((frame) => ({ frame, stateKey: keyOf(frame) }));
           for (const listener of listeners) listener();
         },
         onPress(frame, press) {
           if (build !== current) return;
-          const report = reports.find((one) => one.frame === frame);
-          if (report === undefined) return;
+          const stateKey = keyOf(frame);
           if (press.kind === "all-rows") {
-            views.update(report.stateKey, (view) =>
+            views.update(stateKey, (view) =>
               view.allRows ? view : { ...view, allRows: true, page: null }
             );
             return;
           }
           if (press.kind === "search") {
             focusSearch.add(frame);
-            views.update(report.stateKey, (view) => ({ ...view, open: true }));
+            views.update(stateKey, (view) => ({ ...view, open: true }));
             return;
           }
           const cell = frame.node.firstChild?.maybeChild(press.column);
           if (cell == null) return;
           const column = tableColumnKey(cell, press.column, stable);
-          views.update(report.stateKey, (view) => {
+          views.update(stateKey, (view) => {
             const before = view.sort;
             const sort =
               before?.column !== column
