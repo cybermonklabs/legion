@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,9 +17,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const composedSelectedStartBound = 15 * time.Second
+const (
+	childWaitSelectedStartBound = 15 * time.Second
+	childWaitRequiredTask       = "required"
+)
 
-func (f *composedOutside) snapshot(label, issue string) dispatch.WorkflowSnapshot {
+func (f *composedOutside) childWaitSnapshot(label, issue string) dispatch.WorkflowSnapshot {
 	f.t.Helper()
 	var view dispatch.WorkflowSnapshot
 	answer := f.call(label, http.MethodGet, "/api/v2/issues/"+issue+"/workflow", nil, http.StatusOK)
@@ -28,7 +32,7 @@ func (f *composedOutside) snapshot(label, issue string) dispatch.WorkflowSnapsho
 	return view
 }
 
-func composedSnapshotSlot(view dispatch.WorkflowSnapshot, id string) (dispatch.WorkflowTaskSlot, bool) {
+func childWaitSlot(view dispatch.WorkflowSnapshot, id string) (dispatch.WorkflowTaskSlot, bool) {
 	for _, slot := range view.Tasks {
 		if slot.ID == id {
 			return slot, true
@@ -37,7 +41,7 @@ func composedSnapshotSlot(view dispatch.WorkflowSnapshot, id string) (dispatch.W
 	return dispatch.WorkflowTaskSlot{}, false
 }
 
-func composedSnapshotTask(view dispatch.WorkflowSnapshot, id string) dispatch.WorkflowTask {
+func childWaitTask(view dispatch.WorkflowSnapshot, id string) dispatch.WorkflowTask {
 	if view.Plan != nil {
 		for _, task := range view.Plan.Tasks {
 			if task.ID == id {
@@ -48,28 +52,28 @@ func composedSnapshotTask(view dispatch.WorkflowSnapshot, id string) dispatch.Wo
 	return dispatch.WorkflowTask{}
 }
 
-func (f *composedOutside) declaredChildEdge(parent, child, planID string) {
+func (f *composedOutside) childWaitEdge(parent, child, planID string) {
 	f.t.Helper()
 	if stored := f.home.issue(child).Parent; stored == nil || *stored != parent {
 		f.t.Fatalf("Dispatch does not hold %s as the parent of %s: %v", parent, child, stored)
 	}
-	view := f.snapshot("declared-child-edge", parent)
+	view := f.childWaitSnapshot("declared-child-edge", parent)
 	if view.Plan == nil || view.Plan.ID != planID || view.Plan.Source != "default" {
 		f.t.Fatalf("Dispatch holds %+v as the selected plan of %s, want the default plan %s", view.Plan, parent, planID)
 	}
-	delegated, waiting, preceding := composedSnapshotTask(view, "delegated"), composedSnapshotTask(view, "waiting"), composedSnapshotTask(view, "preceding")
+	delegated, waiting, preceding := childWaitTask(view, "delegated"), childWaitTask(view, "waiting"), childWaitTask(view, "preceding")
 	if delegated.ChildIssue != child || !slices.Equal(waiting.Needs, []string{"delegated"}) || waiting.ChildIssue != "" ||
 		preceding.ChildIssue != "" || len(preceding.Needs) != 0 {
 		f.t.Fatalf("the default plan of %s does not bind delegated to %s and give only waiting its result: %+v", parent, child, view.Plan.Tasks)
 	}
-	slot, held := composedSnapshotSlot(view, "delegated")
+	slot, held := childWaitSlot(view, "delegated")
 	if !held || slot.Key == "" || slot.Child == nil || slot.Child.Issue != child || !slot.Child.Open {
 		f.t.Fatalf("Dispatch does not show the open %s under the delegated task of %s: %+v", child, parent, slot)
 	}
 	if len(view.Children) != 1 || view.Children[0].Issue != child || !view.Children[0].Open || view.Children[0].TaskKey != slot.Key {
 		f.t.Fatalf("Dispatch lists the children of %s as %+v, want only the open %s under %s", parent, view.Children, child, slot.Key)
 	}
-	owned := f.snapshot("declared-child-parent", child)
+	owned := f.childWaitSnapshot("declared-child-parent", child)
 	if owned.Parent == nil || *owned.Parent != (dispatch.WorkflowTaskReference{Issue: parent, TaskKey: slot.Key}) || !owned.Open {
 		f.t.Fatalf("Dispatch shows the parent of the open %s as %+v, want %s under %s", child, owned.Parent, parent, slot.Key)
 	}
@@ -80,7 +84,7 @@ func (f *composedOutside) declaredChildEdge(parent, child, planID string) {
 	}
 }
 
-func (f *composedOutside) startsAs(r *personHandoverRig, issue string, role claim.Role) int {
+func (f *composedOutside) childWaitStartsAs(r *personHandoverRig, issue string, role claim.Role) int {
 	starts := 0
 	for _, launch := range f.workerRuntimes[r].launchesFor(issue) {
 		if launch.spec.Role == role {
@@ -90,7 +94,7 @@ func (f *composedOutside) startsAs(r *personHandoverRig, issue string, role clai
 	return starts
 }
 
-func (f *composedOutside) taskAttempts(view dispatch.WorkflowSnapshot, id string) []dispatch.WorkflowAttempt {
+func (f *composedOutside) childWaitAttempts(view dispatch.WorkflowSnapshot, id string) []dispatch.WorkflowAttempt {
 	var attempts []dispatch.WorkflowAttempt
 	for _, attempt := range view.Attempts {
 		if attempt.Task == id {
@@ -100,14 +104,14 @@ func (f *composedOutside) taskAttempts(view dispatch.WorkflowSnapshot, id string
 	return attempts
 }
 
-type composedRunning struct {
+type childWaitProcess struct {
 	attempt, session, incarnation string
 	launch, generation, ticks     uint64
 	launches                      []dispatch.WorkflowLaunch
 	starts                        int
 }
 
-func (f *composedOutside) running(label string, r *personHandoverRig, w composedWorker) composedRunning {
+func (f *composedOutside) childWaitRunning(label string, r *personHandoverRig, w composedWorker) childWaitProcess {
 	f.t.Helper()
 	built := f.streams[r]
 	built.mu.Lock()
@@ -121,14 +125,14 @@ func (f *composedOutside) running(label string, r *personHandoverRig, w composed
 	if err != nil || !alive {
 		f.t.Fatalf("the worker process %d of %s/%s is gone: %v", w.start.PID, w.start.Issue, w.start.Attempt, err)
 	}
-	held := composedRunning{attempt: saved.Attempt, session: saved.Session, incarnation: saved.ProcessLocator.Incarnation,
+	held := childWaitProcess{attempt: saved.Attempt, session: saved.Session, incarnation: saved.ProcessLocator.Incarnation,
 		launch: saved.Launch, generation: saved.ProcessGeneration, ticks: ticks}
 	for _, launch := range f.workerRuntimes[r].launchesFor(w.start.Issue) {
 		if launch.spec.Claim == w.start.Claim {
 			held.starts++
 		}
 	}
-	for _, attempt := range f.snapshot(label, w.start.Issue).Attempts {
+	for _, attempt := range f.childWaitSnapshot(label, w.start.Issue).Attempts {
 		if attempt.ID == w.start.Attempt {
 			held.launches = attempt.Launches
 		}
@@ -136,7 +140,7 @@ func (f *composedOutside) running(label string, r *personHandoverRig, w composed
 	return held
 }
 
-func (f *composedOutside) sameRunning(why string, w composedWorker, before, after composedRunning) {
+func (f *composedOutside) childWaitSameRunning(why string, w composedWorker, before, after childWaitProcess) {
 	f.t.Helper()
 	if after.attempt != w.start.Attempt || after.launch != w.start.Launch || after.session != w.start.Session ||
 		after.generation != w.start.Generation || after.ticks != w.start.StartTicks || after.incarnation != before.incarnation ||
@@ -146,19 +150,19 @@ func (f *composedOutside) sameRunning(why string, w composedWorker, before, afte
 	}
 }
 
-func (f *composedOutside) selectedTaskStarted(issue, id string) {
+func (f *composedOutside) childWaitSelectedStart(issue, id string) {
 	f.t.Helper()
 	var slot dispatch.WorkflowTaskSlot
-	if !testwait.Holds(composedSelectedStartBound, 100*time.Millisecond, func() bool {
-		slot, _ = composedSnapshotSlot(f.snapshot("selected-"+id+"-start", issue), id)
+	if !testwait.Holds(childWaitSelectedStartBound, 100*time.Millisecond, func() bool {
+		slot, _ = childWaitSlot(f.childWaitSnapshot("selected-"+id+"-start", issue), id)
 		return slot.Attempt != ""
 	}) {
 		f.t.Fatalf("the %s task of the selected later plan of %s did not start within %s while an open child holds no input of it: %+v",
-			id, issue, composedSelectedStartBound, slot)
+			id, issue, childWaitSelectedStartBound, slot)
 	}
 }
 
-func (f *composedOutside) oneChildClose(child, evidence string) {
+func (f *composedOutside) childWaitOneClose(child, evidence string) {
 	f.t.Helper()
 	var closes []string
 	for _, event := range scratchEventsOf(f.t, f.board.base, child) {
@@ -171,10 +175,10 @@ func (f *composedOutside) oneChildClose(child, evidence string) {
 	}
 }
 
-func (f *composedOutside) consumerStart(view dispatch.WorkflowSnapshot, consumer composedWorker, child, evidence string) {
+func (f *composedOutside) childWaitConsumerStart(view dispatch.WorkflowSnapshot, consumer composedWorker, child, evidence string) {
 	f.t.Helper()
 	want := []dispatch.WorkflowDependencyInput{{Issue: child, Evidence: evidence}}
-	slot, _ := composedSnapshotSlot(view, "waiting")
+	slot, _ := childWaitSlot(view, "waiting")
 	if slot.Attempt != consumer.start.Attempt || !slices.Equal(slot.DependencyInputs, want) {
 		f.t.Fatalf("the waiting task of %s holds %+v, want the attempt %s with the input %+v", view.Issue, slot, consumer.start.Attempt, want)
 	}
@@ -191,12 +195,12 @@ func (f *composedOutside) consumerStart(view dispatch.WorkflowSnapshot, consumer
 	f.t.Fatalf("UNKNOWN: Dispatch did not enumerate the waiting attempt %s of %s", consumer.start.Attempt, view.Issue)
 }
 
-func (f *composedOutside) noGuessedConsumer(source, parent, child string) {
+func (f *composedOutside) childWaitNoConsumer(source, parent, child string) {
 	f.t.Helper()
 	if stored := f.home.issue(child).Parent; stored == nil || *stored != parent {
 		f.t.Fatalf("Dispatch does not hold %s as the parent of %s: %v", parent, child, stored)
 	}
-	view := f.snapshot(source+"-unbound-parent", parent)
+	view := f.childWaitSnapshot(source+"-unbound-parent", parent)
 	if view.Plan == nil || view.Plan.Source != source || len(view.Children) != 0 {
 		f.t.Fatalf("Dispatch shows the %s plan of %s as %+v with the children %+v, want no task bound to %s", source, parent, view.Plan, view.Children, child)
 	}
@@ -220,23 +224,59 @@ func (f *composedOutside) noGuessedConsumer(source, parent, child string) {
 			f.t.Fatalf("the attempt %s of %s took the unbound %s as its input: %+v", attempt.ID, parent, child, attempt.Definition)
 		}
 	}
-	if owned := f.snapshot(source+"-unbound-child", child); owned.Parent != nil || !owned.Open {
+	if owned := f.childWaitSnapshot(source+"-unbound-child", child); owned.Parent != nil || !owned.Open {
 		f.t.Fatalf("Dispatch shows the unbound %s under the task %+v, open %t, want it open under no task", child, owned.Parent, owned.Open)
 	}
 }
 
-func (f *composedOutside) explicitCloseWaits(team composedTeam, child string) {
+func (f *composedOutside) childWaitRequiredWork(source, child string) {
+	f.t.Helper()
+	f.selectAs(source+"-child-required-work", composedTeam{rig: f.home}, child, uuid.NewString(), composedPlanBody("default", "", 1, map[string]any{
+		"id": childWaitRequiredTask, "role": "implementer", "needs": []string{},
+	}), http.StatusOK)
+}
+
+func (f *composedOutside) childWaitWorkMissing(child string) {
+	f.t.Helper()
+	view := f.childWaitSnapshot("unbound-child-required-work", child)
+	reported := slices.ContainsFunc(view.Attempts, func(attempt dispatch.WorkflowAttempt) bool {
+		return attempt.Report != nil || attempt.Delivered || attempt.PassStands
+	})
+	if !view.Open || view.Plan == nil || len(view.Plan.Tasks) != 1 || view.Plan.Tasks[0].ID != childWaitRequiredTask || reported {
+		f.t.Fatalf("Dispatch shows the unbound %s open %t with the plan %+v and the attempts %+v, want its one required task %s selected with no result",
+			child, view.Open, view.Plan, view.Attempts, childWaitRequiredTask)
+	}
+	state := f.readClose("unbound-child-close-basis", child)
+	missing := slices.ContainsFunc(state.Blockers, func(blocker composedCloseBlocker) bool {
+		return blocker.Rule == "CLOSE_DELIVERY_MISSING" && slices.Equal(blocker.Keys, []string{childWaitRequiredTask})
+	})
+	if state.State != "open" || !missing {
+		f.t.Fatalf("Dispatch does not hold the required task %s of the unbound %s as missing work: %+v", childWaitRequiredTask, child, state)
+	}
+}
+
+func (f *composedOutside) childWaitCloseHeld(team composedTeam, child string) {
 	f.t.Helper()
 	for try := range 8 {
 		state := f.readClose("explicit-close-basis", team.issue)
-		answer := f.closeRequest("explicit-close-"+strconv.Itoa(try+1), team, state, uuid.NewString(), http.StatusOK, http.StatusConflict)
+		requestID := uuid.NewString()
+		body := f.callWith(f.clients[team.rig], "explicit-close-"+strconv.Itoa(try+1), http.MethodPost, "/api/v2/issues/"+team.issue+"/close", map[string]any{
+			"request_id": requestID, "expected_revision": *state.Revision,
+		}, http.StatusOK, http.StatusConflict)
+		var answer struct {
+			composedCloseRecord
+			Reason string `json:"reason"`
+		}
+		if err := json.Unmarshal(body, &answer); err != nil || answer.Issue != team.issue || answer.RequestID != requestID {
+			f.t.Fatalf("the close of %s did not answer its request %s: %s (%v)", team.issue, requestID, body, err)
+		}
 		switch {
 		case answer.Outcome != "refused":
 			f.t.Fatalf("the explicit parent %s closed while its unbound child %s was open: %+v", team.issue, child, answer)
 		case answer.Code != nil && *answer.Code == "CLOSE_REVISION_STALE":
 			continue
-		case answer.Code == nil || *answer.Code != "CLOSE_CHILD_OPEN":
-			f.t.Fatalf("the close of the explicit parent %s was refused with %v, want CLOSE_CHILD_OPEN for %s", team.issue, answer.Code, child)
+		case answer.Code == nil || *answer.Code != "CLOSE_CHILD_OPEN" || !strings.Contains(answer.Reason, child):
+			f.t.Fatalf("the close of the explicit parent %s was refused with %v (%q), want CLOSE_CHILD_OPEN naming %s", team.issue, answer.Code, answer.Reason, child)
 		}
 		if after := f.readClose("explicit-close-refused", team.issue); after.State != "open" || after.Disposition != nil {
 			f.t.Fatalf("the refused close of %s left it %+v", team.issue, after)

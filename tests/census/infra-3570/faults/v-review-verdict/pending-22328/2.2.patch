@@ -1,0 +1,12 @@
+Fault: the owning daemon sends each native review verdict it publishes a second time under another place, so Dispatch stores a second attestation of the one verdict
+Expect: Dispatch lists 2 attestations of the one (?:fail|pass) verdict \S+ by launch \S+, want one
+diff --git a/packages/daemon/internal/daemon/task_pull_attestations.go b/packages/daemon/internal/daemon/task_pull_attestations.go
+index 2876552c384b..11cc523dc587 100644
+--- a/packages/daemon/internal/daemon/task_pull_attestations.go
++++ b/packages/daemon/internal/daemon/task_pull_attestations.go
+@@ -70,2 +70,5 @@ func nativePullAttestations(snapshot dispatch.WorkflowSnapshot) ([]record.Attest
+ 		pending = append(pending, payload)
++		again := payload
++		again.Place, again.RequestKey = 2, payload.RequestKey+":again"
++		pending = append(pending, again)
+ 	}

@@ -93,6 +93,10 @@ _HELD_SHUTDOWN = [
     "TestAStopTaskRetriedWhileItsWorkersShutdownIsHeldShutsTheWorkerDownOnce",
 ]
 
+_LOST_ANSWER_RETRY = [
+    "TestALostAnswerReachesItsRequesterOnTheRetryAndTheWriteActsOnce",
+]
+
 _TREE_STOP = [
     "TestAWaitWakeHeldBeforeAStopTakesNoWorkAcrossARestartAndTheResume",
 ]
@@ -153,6 +157,7 @@ _ATTESTATION = {
     "daemon_dependency_swap_y_test": "TestDependencySwapKeepsAttestationTargetsWhenYNeedsTheReport",
     "daemon_joined_checks_between_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputBetweenItsParts",
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
+    "daemon_start_once_test": "TestAManagedChildStartsOnceAndOnlyItsManagingArchitectMovesIt",
     "daemon_together_custom_rounds_test": "TestCustomPlanRoundsCountConfirmedCheckersAndReturnEachInputOnce",
     "daemon_together_default_round_test": "TestTheDefaultRoundReturnsTheWorkOnceAndAcceptanceWaitsForBothNewPasses",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
@@ -184,6 +189,7 @@ PART_TESTS = (
     + _NEXT_CHANGE_DOORS
     + _HIDDEN_STOP_ORDERS
     + _HELD_SHUTDOWN
+    + _LOST_ANSWER_RETRY
     + _TREE_STOP
     + _SESSION_PARK_STOP
     + _REAL_TASK_PROCESS
@@ -205,6 +211,7 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
     for case in [
         "child-wait-defaults",
         "unplanned-takeover",
+        "public-take",
         "subset",
         "outside-verified-close",
         "outside-backlog",
@@ -217,6 +224,22 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
     ]:
         _composed_workflow_test_part(case.replace("-", "_"), case, anchored(["TestComposedWorkflowsLive"]), daemon_test_env, daemon_test_data)
     _composed_workflow_test_part("cancel_last_task", "cancel-last-task", anchored(["TestComposedCancelLastTaskLive"]), daemon_test_env, daemon_test_data)
+    for name, row in [
+        ("before", "restart-before-custody"),
+        ("after", "restart-after-custody"),
+    ]:
+        _composed_workflow_test_part(
+            "handover_joined_" + name,
+            "handover-joined",
+            anchored(["TestComposedHandoverKeepsTheOriginalWorkAndFencesTheFormerHolderLive"]) + "/^" + row + "$$",
+            daemon_test_env,
+            daemon_test_data,
+        )
+    for name, test in [
+        ("review_pass_merge_only_joined", "TestAReviewPassWithOnlyMergeChecksLeftStartsOwnerAcceptanceLive"),
+        ("review_pass_ci_ok_joined", "TestAReviewPassWaitsForQueuedCIOKBeforeOwnerAcceptanceLive"),
+    ]:
+        _composed_workflow_test_part(name, name.replace("_", "-"), anchored([test]), daemon_test_env, daemon_test_data)
     for name, rows in [
         ("original_team", "management-fence|original-team"),
         ("separate_team", "separate-team"),
@@ -369,6 +392,29 @@ def daemon_test_parts(daemon_test_env):
             "jj",
             "tmux",
         ],
+    )
+
+    go_test_part(
+        name = "daemon_lost_answer_retry_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_LOST_ANSWER_RETRY),
+        ],
+        deadline = 60,
+        images = [],
+        services = [
+            "nats_jetstream_pool",
+            "postgres_dispatch",
+        ],
+        shared = True,
+        tags = [
+            "cpu:4",
+            "x86_64",
+        ],
+        tools = ["jj"],
     )
 
     go_test_part(

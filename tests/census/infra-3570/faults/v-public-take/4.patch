@@ -1,5 +1,5 @@
 Fault: the take route grants a task that one team already holds to a second eligible team
-Expect: the second squad also got a take
+Expect: the second squad also got a take|the losing daemon did not report the original task's Dispatch conflict: HTTP 200
 diff --git a/packages/envoy/internal/dispatch/workflowstore/task_custody.go b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
 index 99706ff345ef..ee80fac057c0 100644
 --- a/packages/envoy/internal/dispatch/workflowstore/task_custody.go

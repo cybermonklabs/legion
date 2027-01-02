@@ -15,4 +15,15 @@ efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//package
 efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//packages/daemon/cmd/legion:legion_host_end_test	TestTheInstalledEndEndsEveryGroupOfItsSessionAndNoOtherSession	-	control	6	tests/census/infra-3570/faults/v-stopped-helper-bound/6.patch
 efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//packages/daemon/internal/daemon:daemon_stopped_helper_bound_test	TestAStoppedHelperHoldsTheStoreLockOnlyToItsBound	-	control	7	tests/census/infra-3570/faults/v-stopped-helper-bound/7.patch
 efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//bazel/go:wrapper_test	wrapper.test.sh	-	treatment	-	-
-efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//bazel/go:wrapper_test	wrapper.test.sh	-	control	8	tests/census/infra-3570/faults/v-stopped-helper-bound/8.patch
+efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//scripts:stopped_helper_proof_test	test_proof.TheProofDriver.test_a_good_proof_passes	-	treatment	-	-
+efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//scripts:stopped_helper_proof_test	test_proof.TheProofDriver.test_an_omitted_result_is_refused	-	treatment	-	-
+efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//scripts:stopped_helper_proof_test	test_proof.TheProofDriver.test_an_omitted_accompanying_result_is_refused	-	treatment	-	-
+efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//scripts:stopped_helper_proof_test	test_proof.TheProofDriver.test_too_few_runs_are_refused	-	treatment	-	-
+efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//scripts:stopped_helper_proof_test	test_proof.TheProofDriver.test_too_many_runs_are_refused	-	treatment	-	-
+efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//scripts:stopped_helper_proof_test	test_proof.TheProofDriver.test_incomplete_observer_events_are_refused	-	treatment	-	-
+efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//scripts:stopped_helper_proof_test	test_proof.TheProofDriver.test_a_missing_trace_is_refused	-	treatment	-	-
+efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//scripts:stopped_helper_proof_test	test_proof.TheProofDriver.test_one_skip_is_refused	-	treatment	-	-
+efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//scripts:stopped_helper_proof_test	test_proof.TheProofDriver.test_a_timeout_is_refused	-	treatment	-	-
+efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//scripts:stopped_helper_proof_test	test_proof.TheProofDriver.test_an_empty_sample_is_refused	-	treatment	-	-
+efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//scripts:stopped_helper_proof_test	test_proof.TheProofDriver.test_an_otherwise_good_trace_with_a_late_second_take_is_refused	-	treatment	-	-
+efb0eb56d4672d2a0b84a12703fbbf879f89264c0bc3d24385c1ec34b39802cc	bazel	//scripts:stopped_helper_proof_test	test_proof.TheProofDriver.test_an_omitted_result_is_refused	-	control	8	tests/census/infra-3570/faults/v-stopped-helper-bound/8.patch

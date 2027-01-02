@@ -1,5 +1,5 @@
 Fault: the parent's bound task makes a second close obligation for the same child check and delivery, so one pass answers two obligations and no launch is added
-Expect: two reads of revision 7 asked 2 different closes
+Expect: (?:two reads of revision 7 asked 2 different closes)|(?:Dispatch recorded [2-9] different close requests of [A-Z]+-[0-9]+ at revision [0-9]+)
 diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
 index d7a27814f84..afa39972b54 100644
 --- a/packages/daemon/internal/daemon/task_reconcile.go
