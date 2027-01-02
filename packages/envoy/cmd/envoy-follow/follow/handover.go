@@ -51,7 +51,7 @@ type handover struct {
 	say     func(line string)
 	mayPost func(ctx context.Context, isOwn bool) bool
 	news    chan struct{}
-	isNewly chan struct{}
+	listIs  chan struct{}
 	wait    struct {
 		why, said string
 		since     time.Time
@@ -74,7 +74,7 @@ func newHandover(address string, transport http.RoundTripper, c clock.Clock, say
 		say:     say,
 		mayPost: mayPost,
 		news:    make(chan struct{}, 1),
-		isNewly: make(chan struct{}, 1),
+		listIs:  make(chan struct{}, 1),
 	}
 }
 
@@ -118,7 +118,7 @@ func signals(news chan struct{}) {
 	}
 }
 
-func (h *handover) looksAgain() { signals(h.isNewly) }
+func (h *handover) looksAgain() { signals(h.listIs) }
 
 func (h *handover) letsAGapPass() bool {
 	h.mu.Lock()
@@ -240,7 +240,7 @@ func (h *handover) handOver(ctx context.Context, i *item) (isTaken bool) {
 func (h *handover) isFree(ctx context.Context, i *item, isNew bool) bool {
 	for {
 		select {
-		case <-h.isNewly:
+		case <-h.listIs:
 		default:
 		}
 		mayPost, why := h.mayPost(ctx, i.isOwn), ""
@@ -261,7 +261,7 @@ func (h *handover) isFree(ctx context.Context, i *item, isNew bool) bool {
 		again := h.clock.NewTimer(askedEvery)
 		select {
 		case <-again.C():
-		case <-h.isNewly:
+		case <-h.listIs:
 		case <-ctx.Done():
 		}
 		again.Stop()

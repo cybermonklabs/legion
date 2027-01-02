@@ -14,10 +14,9 @@
 // The command keeps that gap nowhere. So a start brings it again where the program has handled no message since the run
 // before signed in or last changed the list, which Envoy's word on the last handled message shows. For that a handled
 // message has to prove that the gap of its list was taken: a message waits until the command knows the list under which
-// it came, and until that gap stands before it. It also waits while
-// the list holds a topic of another copy. That copy can come back until then, find its topic on the list, and never
-// learn of a message that this one has confirmed. A gap passes the messages that wait, since the library says nothing
-// new of the list until the program has taken the gap.
+// it came, and until that gap stands before it. It also waits while the list holds a topic of another copy. That copy
+// can come back until then, find its topic on the list, and never learn of a message that this one has confirmed. A gap
+// passes the messages that wait, since the library says nothing new of the list until the program has taken the gap.
 //
 // One copy of a program does the work at a time: the one that started last. Each asks Envoy for a newer one before each
 // POST and before each change of the list, since what an older copy confirmed would never reach the newer one. A copy
