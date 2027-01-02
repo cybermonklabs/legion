@@ -172,7 +172,7 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name     string
-		began    record.StartTotals
+		began    record.StartLaunch
 		now      record.AgentLaunches
 		starting bool
 		reads    FactReads
@@ -181,29 +181,29 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 		awaits   []record.AwaitedEnd
 	}{
 		{name: "a launch absent at the start counts from zero",
-			began:  record.StartTotals{Generation: 0, FromZero: 0},
+			began:  record.StartLaunch{Generation: 0, FromZero: 0},
 			now:    record.AgentLaunches{Generation: 1, Live: true, Launches: []record.Launch{{Generation: 1}}},
 			reads:  FactReads{key(1): *read(2, calls(modelA, 3))},
 			want:   []launchSpan{{setModel: modelA, start: fromZero, end: &read(2, calls(modelA, 3)).Totals}},
 			finals: []bool{false}},
 		{name: "a live launch's end uses the fact's sample even with a later launch observation",
-			began:  record.StartTotals{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
+			began:  record.StartLaunch{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
 			now:    record.AgentLaunches{Generation: 2, Live: true, Launches: []record.Launch{{Generation: 2, Newest: read(5, calls(modelA, 4))}}},
 			reads:  FactReads{key(2): *read(4, calls(modelA, 3))},
 			want:   []launchSpan{{setModel: modelA, start: &read(1, calls(modelA, 1)).Totals, end: &read(4, calls(modelA, 3)).Totals}},
 			finals: []bool{false}},
 		{name: "a live launch the fact did not read has no end",
-			began: record.StartTotals{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
+			began: record.StartLaunch{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
 			now:   record.AgentLaunches{Generation: 2, Live: true, Launches: []record.Launch{{Generation: 2, Newest: read(5, calls(modelA, 4))}}},
 			want:  []launchSpan{{setModel: modelA, start: &read(1, calls(modelA, 1)).Totals}}},
 		{name: "a live launch the fact did not read ends at the final totals its shim sent",
-			began: record.StartTotals{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
+			began: record.StartLaunch{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
 			now: record.AgentLaunches{Generation: 2, Live: true, Launches: []record.Launch{
 				{Generation: 2, Newest: read(1, calls(modelA, 1)), Final: read(3, calls(modelA, 2))}}},
 			want:   []launchSpan{{setModel: modelA, start: &read(1, calls(modelA, 1)).Totals, end: &read(3, calls(modelA, 2)).Totals}},
 			finals: []bool{true}},
 		{name: "an ended launch ends at its final totals, and the next counts from zero",
-			began: record.StartTotals{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
+			began: record.StartLaunch{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
 			now: record.AgentLaunches{Generation: 3, Live: true, Launches: []record.Launch{
 				{Generation: 2, Final: read(3, calls(modelA, 2))}, {Generation: 3}}},
 			reads: FactReads{key(3): *read(1, calls(modelA, 1))},
@@ -212,20 +212,20 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 				{setModel: modelA, start: fromZero, end: &read(1, calls(modelA, 1)).Totals}},
 			finals: []bool{true, false}},
 		{name: "a launch the fact read that ended before its transaction ends at that read",
-			began:  record.StartTotals{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
+			began:  record.StartLaunch{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
 			now:    record.AgentLaunches{Generation: 2, Launches: []record.Launch{{Generation: 2}}},
 			reads:  FactReads{key(2): *read(4, calls(modelA, 3))},
 			want:   []launchSpan{{setModel: modelA, start: &read(1, calls(modelA, 1)).Totals, end: &read(4, calls(modelA, 3)).Totals}},
 			finals: []bool{false}},
 		{name: "a launch the fact read that ended with its final totals kept ends at them",
-			began: record.StartTotals{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
+			began: record.StartLaunch{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
 			now: record.AgentLaunches{Generation: 2, Launches: []record.Launch{
 				{Generation: 2, Final: read(5, calls(modelA, 4))}}},
 			reads:  FactReads{key(2): *read(4, calls(modelA, 3))},
 			want:   []launchSpan{{setModel: modelA, start: &read(1, calls(modelA, 1)).Totals, end: &read(5, calls(modelA, 4)).Totals}},
 			finals: []bool{true}},
 		{name: "a launch that ended with no final totals kept and no read awaits them",
-			began: record.StartTotals{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
+			began: record.StartLaunch{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
 			now: record.AgentLaunches{Generation: 3, Live: true, Launches: []record.Launch{
 				{Generation: 2}, {Generation: 3}}},
 			reads: FactReads{key(3): *read(1, calls(modelA, 1))},
@@ -235,21 +235,21 @@ func TestTheLaunchesOfAStepAreItsStartsAndEachLaunchFromZero(t *testing.T) {
 			finals: []bool{false},
 			awaits: []record.AwaitedEnd{{Span: 0, Generation: 2}}},
 		{name: "a launch that ended before the step is not the step's",
-			began:  record.StartTotals{Generation: 2, FromZero: 3},
+			began:  record.StartLaunch{Generation: 2, FromZero: 3},
 			now:    record.AgentLaunches{Generation: 3, Live: true, Launches: []record.Launch{{Generation: 2, Final: read(3)}, {Generation: 3}}},
 			reads:  FactReads{key(3): *read(1)},
 			want:   []launchSpan{{setModel: modelA, start: fromZero, end: &read(1).Totals}},
 			finals: []bool{false}},
 		{name: "a launch still starting at the end has no end",
-			began:    record.StartTotals{Generation: 0, FromZero: 0},
+			began:    record.StartLaunch{Generation: 0, FromZero: 0},
 			now:      record.AgentLaunches{Generation: 1},
 			starting: true,
 			want:     []launchSpan{{start: fromZero}}},
 		{name: "a generation with no row and no launch starting is no launch",
-			began: record.StartTotals{Generation: 0, FromZero: 0},
+			began: record.StartLaunch{Generation: 0, FromZero: 0},
 			now:   record.AgentLaunches{Generation: 1}},
 		{name: "a launch still starting after one that ended has no end",
-			began: record.StartTotals{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
+			began: record.StartLaunch{Generation: 2, Live: true, Read: read(1, calls(modelA, 1)), FromZero: 3},
 			now: record.AgentLaunches{Generation: 3, Launches: []record.Launch{
 				{Generation: 2, Final: read(3, calls(modelA, 2))}}},
 			starting: true,
@@ -298,7 +298,7 @@ func (h *neededReadStep) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (i
 	}
 	baseline := totalsOf(modelA, calls(modelA, 1))
 	baseline.Read = 1
-	run.StartTotals = &record.StartTotals{Generation: 2, Live: true, Read: &record.LaunchRead{Totals: *baseline}, FromZero: 3}
+	run.StartLaunch = &record.StartLaunch{Generation: 2, Live: true, Read: &record.LaunchRead{Totals: *baseline}, FromZero: 3}
 	write := record.StepRecord{ID: "0ff864dd-db8d-5414-a33b-b9edaf2d05bd", Task: "default", Step: 2,
 		Kind: "step", Role: "implementer", Agent: string(h.agent), Generation: 1}
 	err = h.writeCounts(ctx, tx, run, 0, &write)
@@ -391,8 +391,8 @@ func TestAStepThatNeedsAStartingAgentsReadLetsTheFactCommit(t *testing.T) {
 					run, _, err = record.NewStore().RunOfClaim(t.Context(), tx, issue, 1, agent)
 					return err
 				})
-				if run.StartTotals == nil || run.StartTotals.Read == nil || !reflect.DeepEqual(*run.StartTotals.Read, read) {
-					t.Fatalf("the start kept totals %+v, want %+v", run.StartTotals, read)
+				if run.StartLaunch == nil || run.StartLaunch.Read == nil || !reflect.DeepEqual(*run.StartLaunch.Read, read) {
+					t.Fatalf("the start kept totals %+v, want %+v", run.StartLaunch, read)
 				}
 			}
 		})
@@ -784,7 +784,7 @@ func TestStepRecordDistinguishesUnavailableModelCallsFromMeasuredZero(t *testing
 				Tree: issue, Project: "LEGION", Title: "root", Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 			agent := seedPhaseWorker(t, pool, issue, claim.RoleImplementer, "")
 			run := claimRunOf(t, pool, issue, 1, agent)
-			run.StartTotals = &record.StartTotals{Generation: 1, FromZero: 2}
+			run.StartLaunch = &record.StartLaunch{Generation: 1, FromZero: 2}
 			logged := &testlog.Buffer{}
 			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewJSONHandler(logged, nil)))
 			engine.cfg.ReadTotals = func(string, FactAgents) *FactTotals { return nil }
@@ -944,7 +944,7 @@ func TestAStartOfALateCountDropsAndReportsAnEarlierStaleCount(t *testing.T) {
 		if err != nil || !ran {
 			return fmt.Errorf("read the run of %s: ran %t, %v", stale.Record.Agent, ran, err)
 		}
-		run.StartTotals = &record.StartTotals{Generation: 2, Live: true,
+		run.StartLaunch = &record.StartLaunch{Generation: 2, Live: true,
 			Read: &record.LaunchRead{Totals: *totalsOf(modelA, calls(modelA, 1))}, FromZero: 3}
 		return engine.writeCounts(ctx, tx, run, 3, &write)
 	}); err != nil {

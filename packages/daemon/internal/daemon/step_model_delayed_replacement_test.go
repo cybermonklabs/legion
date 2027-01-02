@@ -218,9 +218,9 @@ func TestAnEndedStepCountsADelayedReplyFromItsReplacedLaunch(t *testing.T) {
 		run, _, err := records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, planner)
 		return run, err
 	})
-	if err != nil || run.Kept.ID == "" || run.Mark != record.RunOpen || run.Claim != planner || run.StartTotals == nil ||
-		run.StartTotals.Generation != original.Generation || run.StartTotals.Read == nil || run.StartTotals.Read.Totals.Read != 1 ||
-		!slices.Equal(run.StartTotals.Read.Totals.Counts, totals(1, 1, model).Counts) {
+	if err != nil || run.Kept.ID == "" || run.Mark != record.RunOpen || run.Claim != planner || run.StartLaunch == nil ||
+		run.StartLaunch.Generation != original.Generation || run.StartLaunch.Read == nil || run.StartLaunch.Read.Totals.Read != 1 ||
+		!slices.Equal(run.StartLaunch.Read.Totals.Counts, totals(1, 1, model).Counts) {
 		t.Fatalf("original run = %+v, error %v, want the open generation-2 run with its one-call start", run, err)
 	}
 

@@ -252,7 +252,7 @@ func checkLiveReadRestart(t *testing.T, coversEnd bool, startMode restartStartRe
 			t.Fatalf("the open run subscribed to %+v, want %+v", got, key)
 		}
 		open := readRun()
-		if !open.AwaitStartRead || open.StartTotals == nil || open.StartTotals.Read != nil {
+		if !open.AwaitStartRead || open.StartLaunch == nil || open.StartLaunch.Read != nil {
 			t.Fatalf("the unobserved start sample already attached to run %+v", open)
 		}
 	}
@@ -276,10 +276,10 @@ func checkLiveReadRestart(t *testing.T, coversEnd bool, startMode restartStartRe
 	}
 	run := readRun()
 	if run.Kept.ID == "" || run.Mark != record.RunOpen || run.Claim != key.Claim ||
-		run.StartTotals == nil || !run.StartTotals.Live || run.StartTotals.Generation != key.Generation {
+		run.StartLaunch == nil || !run.StartLaunch.Live || run.StartLaunch.Generation != key.Generation {
 		t.Fatalf("the original run = %+v, want an open generation-2 run", run)
 	}
-	if !interruptStart && (run.AwaitStartRead || run.StartTotals.Read == nil || !reflect.DeepEqual(run.StartTotals.Read.Totals, startTotals)) {
+	if !interruptStart && (run.AwaitStartRead || run.StartLaunch.Read == nil || !reflect.DeepEqual(run.StartLaunch.Read.Totals, startTotals)) {
 		t.Fatalf("the original run = %+v, want an open run with its one-call start", run)
 	}
 
@@ -315,10 +315,10 @@ func checkLiveReadRestart(t *testing.T, coversEnd bool, startMode restartStartRe
 	var wantStartGeneration uint64
 	var wantStart *shimwire.Totals
 	var wantStartAt time.Time
-	if run.StartTotals.Read == nil {
+	if run.StartLaunch.Read == nil {
 		wantStartGeneration = key.Generation
 	} else {
-		wantStart, wantStartAt = &startTotals, run.StartTotals.Read.At
+		wantStart, wantStartAt = &startTotals, run.StartLaunch.Read.At
 	}
 	if pending.Record.Generation != issue.Generation || pending.Starts != run.Ref.Starts() || pending.StartGeneration != wantStartGeneration ||
 		pending.AwaitRead == nil || pending.AwaitRead.Span != 0 || pending.AwaitRead.Generation != key.Generation ||

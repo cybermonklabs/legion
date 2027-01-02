@@ -245,7 +245,7 @@ func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 	if m.claim.Locator == nil {
 		m.claim.State = StateLaunching
 	} else if waiting.pause == 0 {
-		for _, kind := range []TimerKind{TimerBoot, TimerRegistration, TimerProbe, TimerTurn} {
+		for _, kind := range []TimerKind{TimerBoot, TimerRegistration, TimerProbe} {
 			m.disarm(kind)
 		}
 	}
@@ -311,12 +311,6 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 			return m.relaunchRefused(ctx, waiting.kind, m.retryHolding(waiting.pluginMark, waiting.again), err)
 		}
 		if m.claim.Locator != nil {
-			if err := m.interrupted(ctx, "the process this launch replaces is let go now that its turn has come", ordinaryEnd); err != nil {
-				if m.spendStart() {
-					return errors.Join(err, m.persistSpentStart(ctx))
-				}
-				return err
-			}
 		}
 	}
 	if !waiting.asked && !m.claim.ProcessEndedAt().IsZero() {
@@ -467,37 +461,6 @@ func (m *Machine) dropOutlivedRelaunch() {
 	m.watchAgain()
 }
 
-func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
-	if !operatorDelivery(ev) || !m.launchWaits() || m.wake.pause != 0 || m.claim.Locator == nil {
-		return nil
-	}
-	if r, ok := table[key{m.claim.State, kindOf(ev)}]; !ok || r.act == nil {
-		return nil
-	}
-	if pending := m.claim.Pending; pending != nil {
-		owed, attempt := pending.ID, pending.ProviderErrorRetries
-		replaced, err := m.replaceOwedTask(ctx)
-		if err != nil || !replaced {
-			return err
-		}
-		if relaunchTask(owed) {
-			m.log.Info("supervise: the operator's task replaces the daemon's delivery of the relaunch's record, and the launch parked over the claim's process runs for it",
-				"replaced", owed)
-		} else {
-			m.log.Info("supervise: the operator's task replaces the one a provider error took back, and the launch parked over the claim's process runs for it",
-				"owed", owed, "attempt", attempt)
-		}
-	}
-	waiting := m.wake
-	due := waiting.due()
-	m.wake = nil
-	waiting.asked = true
-	m.disarm(TimerWake)
-	m.log.Info("supervise: an operator's task reached a claim whose paced launch waits over the process it replaces; that launch runs now and the task goes to the process it starts",
-		"kind", waiting.kind, "due", due, "state", m.claim.State)
-	return m.runWake(ctx, waiting, false)
-}
-
 func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, dropped *wake) (ran bool, err error) {
 	if asked, retry := ev.(RequestAskedRetry); !retry || asked.By != AskedByOperator || dropped == nil {
 		return false, nil
@@ -540,12 +503,7 @@ func (m *Machine) reparkWake(ctx context.Context, dropped *wake) {
 }
 
 func dropsWaitingWake(ev Event) bool {
-	return operatorDelivery(ev) || exemptWake(ev)
-}
-
-func operatorDelivery(ev Event) bool {
-	deliver, ok := ev.(RequestDeliver)
-	return ok && deliver.ID == ""
+	return exemptWake(ev)
 }
 
 func exemptWake(ev Event) bool {

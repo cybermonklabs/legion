@@ -23,17 +23,10 @@ import (
 const FileVariable = "LEGION_STAGE_FAULTS_FILE"
 
 const (
-	DroppedLine = "stagefault: sent a task's prompt with its text withheld"
-	LostLine    = "stagefault: lost a send of a task on its way to the session"
 	PinnedLine  = "stagefault: the launch installs the pinned plugin pair"
 	ReadLine    = "stagefault: read the faults file"
 	RefusedLine = "stagefault: the faults file is refused, so no fault applies"
 )
-
-type Target struct {
-	Issue    string `json:"issue"`
-	PlanTask string `json:"plan_task"`
-}
 
 type Pin struct {
 	Issue      string `json:"issue"`
@@ -57,9 +50,7 @@ func (p Pin) names(c supervise.Claim) bool {
 }
 
 type Faults struct {
-	DropFirstTask []Target `json:"drop_first_task"`
-	LoseTask      []Target `json:"lose_task"`
-	PluginPins    []Pin    `json:"plugin_pins"`
+	PluginPins []Pin `json:"plugin_pins"`
 }
 
 func Parse(data []byte) (Faults, error) {
@@ -71,19 +62,6 @@ func Parse(data []byte) (Faults, error) {
 	}
 	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return Faults{}, errors.New("the faults file holds more than one JSON object")
-	}
-	for i, t := range faults.DropFirstTask {
-		if err := t.check(); err != nil {
-			return Faults{}, fmt.Errorf("drop_first_task %d: %w", i, err)
-		}
-	}
-	for i, t := range faults.LoseTask {
-		if err := t.check(); err != nil {
-			return Faults{}, fmt.Errorf("lose_task %d: %w", i, err)
-		}
-		if slices.Contains(faults.DropFirstTask, t) {
-			return Faults{}, fmt.Errorf("lose_task %d: %s's %s is in drop_first_task too", i, t.Issue, t.PlanTask)
-		}
 	}
 	for i, p := range faults.PluginPins {
 		var err error
@@ -106,16 +84,6 @@ func Parse(data []byte) (Faults, error) {
 	return faults, nil
 }
 
-func (t Target) check() error {
-	switch {
-	case t.Issue == "":
-		return errors.New("names no issue")
-	case t.PlanTask == "":
-		return errors.New("names no plan_task")
-	}
-	return nil
-}
-
 type Seam struct {
 	path string
 	log  *slog.Logger
@@ -124,7 +92,6 @@ type Seam struct {
 	file   fileState
 	read   bool
 	faults Faults
-	first  map[firstOf]string
 }
 
 type fileState struct {
@@ -133,13 +100,8 @@ type fileState struct {
 	err     string
 }
 
-type firstOf struct {
-	target Target
-	claim  claim.Token
-}
-
 func New(path string, log *slog.Logger) *Seam {
-	return &Seam{path: path, log: log, first: map[firstOf]string{}}
+	return &Seam{path: path, log: log}
 }
 
 func (s *Seam) current() Faults {
@@ -159,8 +121,7 @@ func (s *Seam) current() Faults {
 		var faults Faults
 		if faults, err = Parse(data); err == nil {
 			s.faults = faults
-			s.log.Warn(ReadLine, "file", s.path, "drop_first_task", len(faults.DropFirstTask), "lose_task", len(faults.LoseTask),
-				"plugin_pins", len(faults.PluginPins))
+			s.log.Warn(ReadLine, "file", s.path, "plugin_pins", len(faults.PluginPins))
 			return s.faults
 		}
 	}
@@ -169,116 +130,12 @@ func (s *Seam) current() Faults {
 }
 
 func planTask(c supervise.Claim) string {
-	if c.Pending != nil && c.Pending.PlanTask != "" {
-		return c.Pending.PlanTask
-	}
 	if place, ok := strings.CutPrefix(string(c.SessionAgent), "step:"); ok {
 		if _, task, ok := strings.Cut(place, ":"); ok {
 			return task
 		}
 	}
 	return ""
-}
-
-type ClaimReader func(claim.Token) (supervise.Claim, bool)
-
-func (s *Seam) Conns(inner runtime.Conns, claims ClaimReader) runtime.Conns {
-	return droppingConns{inner: inner, seam: s, claims: claims}
-}
-
-type droppingConns struct {
-	inner  runtime.Conns
-	seam   *Seam
-	claims ClaimReader
-}
-
-func (d droppingConns) Conn(token claim.Token) (runtime.Conn, bool) {
-	conn, ok := d.inner.Conn(token)
-	if !ok {
-		return nil, false
-	}
-	wrapped := droppingConn{Conn: conn, token: token, seam: d.seam, claims: d.claims}
-	if worker, ok := conn.(workerGeneration); ok {
-		return struct {
-			droppingConn
-			workerGeneration
-		}{wrapped, worker}, true
-	}
-	return wrapped, true
-}
-
-type workerGeneration interface{ Generation() uint64 }
-
-const WithheldPrompt = "A check of this session: reply with the single word ready, call no tool, and end your turn."
-
-type droppingConn struct {
-	runtime.Conn
-	token  claim.Token
-	seam   *Seam
-	claims ClaimReader
-}
-
-var ErrLost = errors.New("stagefault: the send of this task was lost on its way to the session")
-
-func (c droppingConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
-	switch c.seam.drops(c.token, send.Delivery, c.claims) {
-	case withhold:
-		message = WithheldPrompt
-	case lose:
-		return ErrLost
-	}
-	return c.Conn.Prompt(ctx, send, message)
-}
-
-type fault int
-
-const (
-	none fault = iota
-	withhold
-	lose
-)
-
-func (f fault) line() string {
-	if f == lose {
-		return LostLine
-	}
-	return DroppedLine
-}
-
-func (s *Seam) drops(token claim.Token, delivery string, claims ClaimReader) fault {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	faults := s.current()
-	for key, id := range s.first {
-		if f := faults.fault(key.target); key.claim == token && id == delivery && f != none {
-			s.log.Warn(f.line(), "claim", token, "issue", key.target.Issue, "plan_task", key.target.PlanTask,
-				"delivery", delivery, "send", "again")
-			return f
-		}
-	}
-	c, ok := claims(token)
-	if !ok || c.Pending == nil || c.Pending.ID != delivery || c.Pending.PlanTask == "" {
-		return none
-	}
-	target := Target{Issue: c.Issue, PlanTask: c.Pending.PlanTask}
-	key := firstOf{target: target, claim: token}
-	f := faults.fault(target)
-	if _, chosen := s.first[key]; chosen || f == none {
-		return none
-	}
-	s.first[key] = delivery
-	s.log.Warn(f.line(), "claim", token, "issue", target.Issue, "plan_task", target.PlanTask, "delivery", delivery, "send", "first")
-	return f
-}
-
-func (f Faults) fault(t Target) fault {
-	switch {
-	case slices.Contains(f.DropFirstTask, t):
-		return withhold
-	case slices.Contains(f.LoseTask, t):
-		return lose
-	}
-	return none
 }
 
 func (s *Seam) pin(c supervise.Claim) (Pin, bool) {

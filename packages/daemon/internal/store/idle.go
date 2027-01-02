@@ -253,8 +253,8 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string) (pods.I
 	claims, err := tx.Query(ctx, `select c.token, c.role, c.state,
 		c.last_start_row, c.activity_at, c.activity_background, c.activity_kinds,
 		c.locator is not null,
-		greatest(d.delivered_at, d.confirmed_at), c.last_turn_start
-		from claims c left join pending_task_deliveries d on d.claim_token = c.token
+		c.last_turn_start
+		from claims c
 		where c.project = $1 and c.issue = $2 order by c.token`, project, issue)
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
@@ -263,14 +263,14 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string) (pods.I
 	for claims.Next() {
 		var c pods.IdleClaim
 		var token, role, state, kinds string
-		var activityAt, lastTurn, lastTurnStart *time.Time
+		var activityAt, lastTurnStart *time.Time
 		if err := claims.Scan(&token, &role, &state, &c.LastStartRow,
 			&activityAt, &c.ActivityBackground, &kinds,
-			&c.HasProcess, &lastTurn, &lastTurnStart); err != nil {
+			&c.HasProcess, &lastTurnStart); err != nil {
 			return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
 		}
 		c.Token, c.Role, c.State = claim.Token(token), claim.Role(role), supervise.ClaimState(state)
-		c.ActivityAt, c.LastTurnAt = orZero(activityAt), orZero(lastTurn)
+		c.ActivityAt = orZero(activityAt)
 		c.LastTurnStart = orZero(lastTurnStart)
 		if kinds != "" {
 			c.ActivityKinds = strings.Split(kinds, ",")

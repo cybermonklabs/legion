@@ -115,46 +115,6 @@ func (w *workflowRuntime) registerReportLaunch(ctx context.Context, client dispa
 	return err
 }
 
-func (w *workflowRuntime) reportTaskText(ctx context.Context, c supervise.Claim, d supervise.Delivery) string {
-	if _, ok := w.dispatch.(dispatch.RunReports); !ok || !reportCapable(c) || d.NewsOnly || d.PlanTask == "" || d.RetroRun != 0 || d.CheckLook.Look > 0 {
-		return ""
-	}
-	entry := cmp.Or(d.Entry, d.PhaseAssignmentEntry)
-	if entry == 0 {
-		return ""
-	}
-	var run record.Run
-	var pull *record.PullRequest
-	var found bool
-	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		run, found, err = w.records.RunOfEntry(ctx, tx, c.Issue, d.Generation, c.Token, cmp.Or(d.Role, c.Role), entry)
-		if err == nil && found && run.Kept.Reportable && run.Mark == record.RunOpen {
-			pull, err = w.records.PullRequestRowOfRun(ctx, tx, run.Ref)
-		}
-		return err
-	})
-	if err != nil || !found || !run.Kept.Reportable || run.Mark != record.RunOpen {
-		return ""
-	}
-	launch := reportLaunch(c, run)
-	metadata := reportTaskContext{Phase: d.Phase, Branch: d.BranchOf(c.Issue)}
-	if pull != nil {
-		metadata.PullRequest = &reportTaskRequest{State: string(pull.State), Head: pull.HeadSHA}
-	}
-	launch.TaskContext, _ = json.Marshal(metadata)
-	var given bool
-	err = store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		launch, given, err = record.ChooseReportLaunch(ctx, tx, launch)
-		return err
-	})
-	if err != nil || !given {
-		return ""
-	}
-	return reportIdentityLine(launch, "")
-}
-
 func reportIdentityLine(launch record.ReportLaunch, afterReceipt string) string {
 	identity := reportTaskIdentity{Run: launch.Run, Launch: launch.Launch, BindingID: launch.BindingID, AfterReceipt: afterReceipt}
 	if err := json.Unmarshal(launch.TaskContext, &identity.reportTaskContext); err != nil {

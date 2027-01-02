@@ -49,7 +49,7 @@ func (start StartWork) kept() StartWork {
 var ErrStartLeft = errors.New("this start's step no longer stands: its run ended, its task is held, or its phase or generation changed")
 
 func (m *Machine) startHolds(ctx context.Context, start StartWork) error {
-	holds, err := m.stepStands(ctx, Delivery{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask})
+	holds, err := m.stepStands(ctx, StartTask{Phase: start.Phase, Generation: start.Generation, PlanTask: start.PlanTask})
 	if err != nil {
 		return err
 	}
@@ -84,9 +84,6 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 			"request", request, "state", m.claim.State, "writesWaitUntil", until)
 		m.reviveAfterWindow(until, request, exempt, requested, start, session, admitted)
 		return nil
-	}
-	if err := m.writeCarried(ctx); err != nil {
-		return err
 	}
 	c := m.stored()
 	c.Start = start.kept()
@@ -263,7 +260,7 @@ func (m *Machine) watchAgain() {
 	switch m.claim.State {
 	case StateLaunching, StateShimConnected:
 		if !armed(TimerBoot) {
-			m.arm(TimerBoot, m.deps.Timeouts.Boot, "")
+			m.arm(TimerBoot, m.deps.Timeouts.Boot)
 		}
 		if !armed(TimerRegistration) {
 			m.armRegistration()
@@ -272,9 +269,6 @@ func (m *Machine) watchAgain() {
 		if !armed(TimerRegistration) {
 			m.armRegistration()
 		}
-	}
-	if p := m.claim.Pending; p != nil && !m.processGone && m.outstandingPrompt(p.ID) && p.ConfirmedAt.IsZero() && !armed(TimerTurn) {
-		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
 	}
 }
 
@@ -289,7 +283,7 @@ type waitingRelaunch struct {
 func (m *Machine) relaunchLater(wait time.Duration, kind WakeKind, relaunch func(context.Context) error) {
 	m.claim.State = StateLaunching
 	m.relaunch = &waitingRelaunch{retry: relaunch, kind: kind}
-	m.arm(TimerRelaunch, wait, "")
+	m.arm(TimerRelaunch, wait)
 }
 
 // RetryWaitingLaunch tries at once the launch that waits out its relaunch timer, as when the admission
@@ -306,7 +300,7 @@ func (m *Machine) RetryWaitingLaunch() bool {
 	if a.cancel != nil {
 		a.cancel.Stop()
 	}
-	go m.fire(Timer{Claim: m.claim.Token, Kind: TimerRelaunch, Generation: m.claim.Generation, Seq: a.seq, DeliveryID: a.deliveryID})
+	go m.fire(Timer{Claim: m.claim.Token, Kind: TimerRelaunch, Generation: m.claim.Generation, Seq: a.seq})
 	return true
 }
 

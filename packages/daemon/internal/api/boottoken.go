@@ -76,24 +76,6 @@ func (s recordingStore) PutClaim(ctx context.Context, c supervise.Claim) (bool, 
 	return over, nil
 }
 
-func (s recordingStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	over, err := s.Store.PutClaimAndDelivery(ctx, c, d)
-	if err != nil {
-		return false, err
-	}
-	s.written(c)
-	return over, nil
-}
-
-func (s recordingStore) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {
-	over, err := s.Store.RetireDelivery(ctx, c, deliveryID)
-	if err != nil {
-		return false, err
-	}
-	s.written(c)
-	return over, nil
-}
-
 func (s recordingStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
 	freed, over, err := s.Store.ReleaseHolds(ctx, c, holds)
 	if err != nil {

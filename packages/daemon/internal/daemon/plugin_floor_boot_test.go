@@ -277,7 +277,7 @@ func TestTheBootTellsAnOlderPluginsOwnerItsAcceptanceOnce(t *testing.T) {
 				if err != nil || !found {
 					return errors.Join(err, errors.New("no run 1 of the acceptance"))
 				}
-				return r.records.KeepStartTotals(ctx, tx, run.Ref, record.StartTotals{Generation: 1, FromZero: 1})
+				return r.records.KeepStartLaunch(ctx, tx, run.Ref, record.StartLaunch{Generation: 1, FromZero: 1})
 			}); err != nil {
 				t.Fatalf("record that run 1 began under launch 1: %v", err)
 			}

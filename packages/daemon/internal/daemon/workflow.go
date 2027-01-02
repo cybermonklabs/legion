@@ -106,13 +106,6 @@ type workflowRuntime struct {
 	stopGatewayClassLane                                    func()
 	stopLaunchMarks                                         func()
 	catchUps                                                *catchUpPacing
-	totalsClock                                             supervise.Clock
-	totalsRead                                              func(agents []claim.Token, reads workflow.FactReads)
-	modelTotalsDiscovering                                  sync.Map
-	modelTotalsStreams                                      sync.Map
-	modelTotalsJoined                                       func(claim.Token)
-	finalsWaitBegan                                         func(agents []claim.Token)
-	taskConfirmedApplied                                    func(token claim.Token, delivery string, err error)
 	beforeAdmissionMove                                     func(ctx context.Context, issue, operation string) error
 	pauses                                                  *projectPause
 	limits                                                  supervise.Limits
@@ -127,7 +120,6 @@ type workflowRuntime struct {
 	controllerTicks                                         <-chan time.Time
 	logCapabilities                                         func()
 	workerTicks                                             <-chan time.Time
-	owedWorkerEvents                                        func(context.Context)
 	idleStore                                               *store.Store
 	idleRuntime                                             issuePods
 	idleTick                                                time.Duration
@@ -326,8 +318,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.RereadIssue = w.wakeIssueReconcile
 	engineCfg.StepAgent = w.stepAgent
-	engineCfg.ReadTotals = w.collectFactTotals
-	engineCfg.FinalWriteCovers = w.finalWriteCovers
 	if pacer != nil {
 		engineCfg.HoldCatchUp = w.catchUps.hold
 	}
@@ -381,8 +371,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	}
 	return w, nil
 }
-
-var errTotalsBound = errors.New("the read of an agent's calls ran out its bound")
 
 func (w *workflowRuntime) phaseRole(ctx context.Context, key string) (claim.Role, error) {
 	issue, err := w.recordedIssue(ctx, key)

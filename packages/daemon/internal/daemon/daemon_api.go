@@ -56,7 +56,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var wakeTaskIssue func(context.Context, string) error
 	var taskRetryIssues func(context.Context, claim.Token) ([]string, error)
 	var reconcilesTaskIssue func(string) bool
-	var endStoppedTaskLaunch func(context.Context, claim.Token, claim.TaskLaunch, claim.TaskLaunchProof, int64, bool, uint64) error
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
@@ -71,7 +70,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 			wakeTaskIssue = func(ctx context.Context, issue string) error {
 				return workflow.wakeTaskIssue(ctx, issue, func() {})
 			}
-			taskRetryIssues, endStoppedTaskLaunch = st.TaskRetryIssues, st.EndStoppedTaskLaunch
+			taskRetryIssues = st.TaskRetryIssues
 			reconcilesTaskIssue = workflow.taskIssues.reconciles
 		}
 		githubAPI = workflow.githubAPI
@@ -182,12 +181,11 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		HandoffCompleted: handoffCompleted,
 		WorkingCopyArg:   workingCopyArg,
 
-		ProjectReleaseHolds:  p.release.held,
-		ProjectRelease:       newProjectReleaser(s, st, workflow),
-		WakeTaskIssue:        wakeTaskIssue,
-		TaskRetryIssues:      taskRetryIssues,
-		ReconcilesTaskIssue:  reconcilesTaskIssue,
-		EndStoppedTaskLaunch: endStoppedTaskLaunch,
+		ProjectReleaseHolds: p.release.held,
+		ProjectRelease:      newProjectReleaser(s, st, workflow),
+		WakeTaskIssue:       wakeTaskIssue,
+		TaskRetryIssues:     taskRetryIssues,
+		ReconcilesTaskIssue: reconcilesTaskIssue,
 
 		Completions: completions,
 

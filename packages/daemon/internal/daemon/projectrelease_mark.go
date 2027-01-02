@@ -15,7 +15,6 @@ type projectRelease struct {
 	// episodeID is the id of the release that holds the mark, once that release is recorded, and 0
 	// before.
 	episodeID    atomic.Int64
-	unmarked     func()
 	sweepingOnce sync.Once
 	sweeping     chan struct{}
 }
@@ -71,9 +70,6 @@ func (r *projectRelease) finished() bool {
 func (r *projectRelease) unmark() {
 	r.episodeID.Store(0)
 	r.marked.Store(false)
-	if r.unmarked != nil {
-		r.unmarked()
-	}
 }
 
 func (r *projectRelease) held() bool {

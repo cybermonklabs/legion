@@ -86,7 +86,7 @@ func (m *Machine) placeFor(carried *wakepace.Place, now time.Time) *wakepace.Pla
 }
 
 func (m *Machine) bindWake(place *wakepace.Place) (wakepace.Let, bool) {
-	ev := m.nextTimer(TimerWake, "")
+	ev := m.nextTimer(TimerWake)
 	if let, out := place.Bind(func(wakepace.Let) { m.fire(ev) }); out {
 		return let, true
 	}
@@ -96,7 +96,7 @@ func (m *Machine) bindWake(place *wakepace.Place) (wakepace.Let, bool) {
 
 func (m *Machine) rebindWake(place *wakepace.Place) {
 	if let, out := m.bindWake(place); out {
-		m.armAt(TimerWake, let.At, "")
+		m.armAt(TimerWake, let.At)
 	}
 }
 

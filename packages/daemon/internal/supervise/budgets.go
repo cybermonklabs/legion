@@ -18,19 +18,14 @@ import (
 type Budgets struct {
 	LaunchFailures int
 	Deaths         int
-	PromptFailures int
-	PromptRetires  int
 }
 
 type Limits struct {
 	LaunchFailures int
-	PromptFailures int
-	PromptRetires  int
 }
 
 func (b Budgets) Spent(l Limits) bool {
-	return spentAt(b.LaunchFailures, l.LaunchFailures) || spentAt(b.Deaths, l.LaunchFailures) ||
-		spentAt(b.PromptFailures, l.PromptFailures) || spentAt(b.PromptRetires, l.PromptRetires)
+	return spentAt(b.LaunchFailures, l.LaunchFailures) || spentAt(b.Deaths, l.LaunchFailures)
 }
 
 func spentAt(count, limit int) bool { return limit > 0 && count >= limit }
@@ -46,8 +41,6 @@ func (b Budgets) OneAttemptLeft(l Limits) Budgets {
 	}
 	short(&b.LaunchFailures, l.LaunchFailures)
 	short(&b.Deaths, l.LaunchFailures)
-	short(&b.PromptFailures, l.PromptFailures)
-	short(&b.PromptRetires, l.PromptRetires)
 	return b
 }
 
@@ -256,7 +249,7 @@ func (m *Machine) retryHeldLaunch(ctx context.Context, ev Event) (bool, error) {
 	if _, full := m.launchFailuresFull(); full && m.refusal == nil && m.relaunch == nil && m.wake == nil &&
 		m.claim.Locator == nil && m.claim.State == StateLaunching {
 		m.relaunch = held
-		m.arm(TimerRelaunch, held.until.Sub(m.deps.Clock.Now()), "")
+		m.arm(TimerRelaunch, held.until.Sub(m.deps.Clock.Now()))
 	}
 	return true, err
 }
@@ -389,7 +382,7 @@ func (m *Machine) endLaunchFailureHold() {
 	}
 	m.relaunch.until = time.Time{}
 	m.disarm(TimerRelaunch)
-	m.arm(TimerRelaunch, 0, "")
+	m.arm(TimerRelaunch, 0)
 }
 
 func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (forgot string, err error) {
@@ -451,8 +444,6 @@ func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (
 }
 
 type TaskRetry struct {
-	Launch     *claim.TaskLaunch
-	Binding    string
 	Generation uint64
 	StoppedRow int64
 	Stopped    bool
@@ -504,9 +495,9 @@ func (m *Machine) CheckTaskRetry(ctx context.Context, r TaskRetry) error {
 
 func (m *Machine) taskRetryRefusal(ctx context.Context, r TaskRetry, pass bool) (epoch uint64, err error) {
 	if !RunsNothingState(m.claim.State) || m.claim.Generation != r.Generation ||
-		m.claim.StoppedStartRow != r.StoppedRow || m.claim.StopHolds() != r.Stopped || !m.holdsRetriedTask(r) {
+		m.claim.StoppedStartRow != r.StoppedRow || m.claim.StopHolds() != r.Stopped {
 		return 0, &RefusedError{State: m.claim.State, Request: "retry the task launch",
-			Reason: "the claim no longer stands as this retry read it: its stop, its generation or the launch it holds moved on; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
+			Reason: "the claim no longer stands as this retry read it: its stop or its generation moved on; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
 	}
 	if err := judgeStanding(ctx, m.claim.Token, pass); err != nil {
 		return 0, err
@@ -539,14 +530,8 @@ func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
 	if err != nil {
 		return err
 	}
-	if r.Launch != nil {
-		m.log.Info("supervise: a retry a person or the controller asked starts a claim holding its task launch past the stop that ended it",
-			"launch", r.Launch.Launch, "attempt", r.Launch.Attempt, "task", r.Launch.Task, "issue", r.Launch.Issue,
-			"stoppedStartRow", m.claim.StoppedStartRow)
-	} else {
-		m.log.Info("supervise: a retry a person or the controller asked starts a worker whose task reconcile holds its next launch past the stop that ended it",
-			"state", m.claim.State, "stoppedStartRow", m.claim.StoppedStartRow)
-	}
+	m.log.Info("supervise: a retry a person or the controller asked starts a worker whose task reconcile holds its next launch past the stop that ended it",
+		"state", m.claim.State, "stoppedStartRow", m.claim.StoppedStartRow)
 	if err := m.startPastStop(ctx, r.StartRow); err != nil {
 		return afterTheForget(err, left)
 	}
@@ -640,14 +625,6 @@ func (m *Machine) startPastStop(ctx context.Context, startRow func(context.Conte
 	return nil
 }
 
-func (m *Machine) holdsRetriedTask(r TaskRetry) bool {
-	held := m.claim.Pending
-	if r.Launch == nil {
-		return held == nil || held.TaskLaunch == nil
-	}
-	return held != nil && held.TaskLaunch != nil && *held.TaskLaunch == *r.Launch && held.ID == r.Binding
-}
-
 func (m *Machine) launchBudgetSpent() bool {
 	return m.launchBudgetSpentAt(m.claim.Budgets.LaunchFailures)
 }
@@ -671,8 +648,7 @@ func (m *Machine) chargeDeath(o runtime.Outcome) bool {
 		return false
 	}
 	open := m.turnOpen()
-	task := HoldsTask(m.claim.Pending)
-	if !task && !open {
+	if !open {
 		return false
 	}
 	if !Charges(o) {
@@ -681,257 +657,11 @@ func (m *Machine) chargeDeath(o runtime.Outcome) bool {
 	m.claim.Budgets.Deaths++
 	m.closeEndedTurn()
 	m.log.Warn("supervise: the agent died with work outstanding", "outcome", string(o), "deaths", m.claim.Budgets.Deaths,
-		"limit", m.deps.Limits.LaunchFailures, "pending", pendingID(m.claim.Pending), "turnOpen", open)
+		"limit", m.deps.Limits.LaunchFailures, "turnOpen", open)
 	return m.exhausts() && m.claim.Budgets.Deaths >= m.deps.Limits.LaunchFailures
 }
 
 func (m *Machine) turnOpen() bool {
 	_, open := m.claim.OpenTurn()
 	return m.claim.State == StateWorking || open
-}
-
-func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
-	if !Charges(o) {
-		m.log.Info("supervise: the turn's outcome charges nothing", "outcome", string(o))
-		return nil
-	}
-	failures := m.claim.Budgets.PromptFailures + 1
-	if failures < m.deps.Limits.PromptFailures {
-		m.claim.Budgets.PromptFailures = failures
-		m.log.Warn("supervise: prompt failure", "outcome", string(o), "promptFailures", failures,
-			"limit", m.deps.Limits.PromptFailures)
-		return m.persist(ctx)
-	}
-	task, err := m.taskProcessHeld(ctx)
-	if err != nil {
-		return err
-	}
-	retires := m.claim.Budgets.PromptRetires + 1
-	last := m.exhausts() && retires >= m.deps.Limits.PromptRetires
-	if task {
-		if err := m.endTaskProcessForRecovery(ctx, endRetired); err != nil {
-			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
-		}
-	} else if last {
-		m.recordEnd(ctx, endRetired, "", false, false, false)
-	} else {
-		if err := m.checkLaunch(ctx); err != nil {
-			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
-		}
-		if err := m.stopProcess(ctx, endRetired); err != nil {
-			return fmt.Errorf("retire %s after %d prompt failures: stop: %w", m.claim.Token, failures, err)
-		}
-	}
-	m.claim.Budgets.PromptRetires = retires
-	m.log.Warn("supervise: retired after prompt failures", "outcome", string(o), "promptFailures", failures,
-		"relaunchCycle", retires, "limit", m.deps.Limits.PromptRetires)
-	if last {
-		m.claim.Budgets.PromptFailures = failures
-		if task {
-			return m.persistEndedClaim(ctx, StateExhausted, CausePromptRetiresExhausted, "prompt retirements ran out")
-		}
-		return m.exhaust(ctx, CausePromptRetiresExhausted, "prompt retirements ran out")
-	}
-	m.claim.Budgets.PromptFailures = 0
-	if task {
-		return m.queueEndedTaskProcess(ctx)
-	}
-	return m.launch(ctx, noEnd)
-}
-
-func (m *Machine) endSilentRun() bool {
-	b := &m.claim.Budgets
-	if b.PromptFailures == 0 {
-		return false
-	}
-	m.log.Info("supervise: the agent answered, so its run of silent prompt failures ends",
-		"promptFailures", b.PromptFailures, "promptRetires", b.PromptRetires)
-	b.PromptFailures = 0
-	return true
-}
-
-type taskAnswer struct {
-	delivery string
-	request  string
-	issued   bool
-	failed   bool
-	why      string
-}
-
-func (m *Machine) settleAnswer(ctx context.Context, a taskAnswer) error {
-	if a.failed && m.answersOutstanding(a) {
-		m.disarm(TimerTurn)
-	}
-	ended := m.endSilentRun()
-	i := -1
-	if a.issued {
-		i = m.issuedAt(a.delivery, a.request)
-	}
-	if i >= 0 {
-		m.issued[i].Answered = true
-	}
-	p := m.claim.Pending
-	if i < 0 || p == nil || p.ID != a.delivery {
-		if ended {
-			return m.persist(ctx)
-		}
-		return nil
-	}
-	kept := *p
-	if a.failed {
-		if a.why != "" {
-			p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(a.why))
-		}
-		p.AnsweredFailures++
-	}
-	if err := m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx))); err != nil {
-		if j := m.issuedAt(a.delivery, a.request); j >= 0 {
-			m.issued[j].Answered = false
-		}
-		p.AnsweredFailures, p.SendFailures = kept.AnsweredFailures, kept.SendFailures
-		p.LastSendFailureAt, p.LastSendError = kept.LastSendFailureAt, kept.LastSendError
-		return err
-	}
-	if a.failed {
-		m.tellAnsweredFailures(ctx)
-	}
-	return nil
-}
-
-func (m *Machine) answersOutstanding(a taskAnswer) bool {
-	armed, ok := m.timers[TimerTurn]
-	return ok && armed.deliveryID == a.delivery && a.request != "" &&
-		m.prompts.delivery == a.delivery && m.prompts.acked == a.request
-}
-
-const maxIssuedSends = 32
-
-type issuedSend struct {
-	delivery string
-	IssuedSend
-}
-
-func (s issuedSend) same(other issuedSend) bool {
-	return s.delivery == other.delivery && s.Request == other.Request && s.Generation == other.Generation
-}
-
-func (m *Machine) issuedWith(delivery, request string, generation uint64) []issuedSend {
-	return capIssued(append(slices.Clone(m.issued), issuedSend{delivery: delivery, IssuedSend: IssuedSend{Request: request, Generation: generation}}))
-}
-
-func capIssued(sends []issuedSend) []issuedSend {
-	if extra := len(sends) - maxIssuedSends; extra > 0 {
-		return slices.Delete(sends, 0, extra)
-	}
-	return sends
-}
-
-func (m *Machine) issuedOf(delivery string) []IssuedSend {
-	var sends []IssuedSend
-	for _, s := range m.issued {
-		if s.delivery == delivery {
-			sends = append(sends, s.IssuedSend)
-		}
-	}
-	return sends
-}
-
-func (m *Machine) restoreIssued(row *Delivery) {
-	if row == nil {
-		return
-	}
-	merged := make([]issuedSend, 0, len(m.issued)+len(row.IssuedSends))
-	for _, s := range m.issued {
-		if s.delivery != row.ID {
-			merged = append(merged, s)
-		}
-	}
-	for _, s := range row.IssuedSends {
-		merged = append(merged, issuedSend{delivery: row.ID, IssuedSend: s})
-	}
-	for _, s := range m.issued {
-		if s.delivery == row.ID && !slices.ContainsFunc(merged, s.same) {
-			merged = append(merged, s)
-		}
-	}
-	m.issued = capIssued(merged)
-}
-
-func (m *Machine) issuedAt(delivery, request string) int {
-	if request == "" {
-		return -1
-	}
-	key := issuedSend{delivery: delivery, IssuedSend: IssuedSend{Request: request, Generation: m.claim.Generation}}
-	return slices.IndexFunc(m.issued, key.same)
-}
-
-func (m *Machine) issuedUnanswered(delivery, request string) bool {
-	i := m.issuedAt(delivery, request)
-	return i >= 0 && !m.issued[i].Answered
-}
-
-func (m *Machine) answerOf(delivery, request string) (a taskAnswer, repeat bool) {
-	a = taskAnswer{delivery: delivery, request: request}
-	i := m.issuedAt(delivery, request)
-	switch {
-	case i < 0:
-		return a, false
-	case m.issued[i].Answered:
-		m.log.Info("supervise: the answer repeats one this daemon read already for the same send; it changes nothing",
-			"delivery", delivery, "send", request)
-		return a, true
-	}
-	a.issued = true
-	return a, false
-}
-
-func (m *Machine) noteSendAnswered(a taskAnswer, earlier bool) {
-	if s := m.send; s != nil && s.id == a.delivery {
-		if !earlier {
-			s.resulted = true
-		}
-		if a.failed && a.request != "" && s.request == a.request && s.generation == m.claim.Generation {
-			s.failed = true
-		}
-		return
-	}
-	if s := m.lastSend; s != nil && a.request != "" && s.id == a.delivery && s.request == a.request && s.generation == m.claim.Generation {
-		s.resulted = true
-	}
-}
-
-var answeredNoticeUnwritten = storeFailureLines{
-	failed:  "supervise: the notice that the far side keeps answering the pending task's sends with a failure was not written; it is told at the next sweep",
-	stopped: "supervise: the daemon's stop cut short the notice that the far side keeps answering the pending task's sends with a failure; it is told at the next sweep after the start",
-}
-
-func (m *Machine) tellAnsweredFailures(ctx context.Context) {
-	p := m.claim.Pending
-	if p == nil || p.AnsweredTold || p.AnsweredFailures < m.deps.Limits.PromptFailures || m.deps.PromptAnswersReached == nil || m.refusal != nil {
-		return
-	}
-	reason := fmt.Sprintf("The %s claim %s did not get its task %s: %d sends of this task have failed with an answer since it was queued. "+
-		"A worker that answers is not stopped, so the daemon keeps the worker and sends the task again at each sweep.",
-		m.claim.Role, m.claim.Token, p.ID, p.AnsweredFailures)
-	if p.LastSendError != "" {
-		reason += " The last failed send's error was: " + p.LastSendError
-	}
-	told := false
-	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
-		_, err := m.deps.Store.TellAnsweredFailures(ctx, m.claim.Token, m.forStore(*p), func(ctx context.Context) error {
-			var err error
-			told, err = m.deps.PromptAnswersReached(ctx, m.current(), reason)
-			return err
-		})
-		return false, err
-	})
-	if err != nil {
-		m.logStoreFailure(ctx, err, slog.LevelWarn, answeredNoticeUnwritten, "delivery", p.ID, "answeredFailures", p.AnsweredFailures)
-		return
-	}
-	p.AnsweredTold = true
-	if told {
-		m.log.Warn("supervise: the far side keeps answering the pending task's sends with a failure; the issue's architect is told",
-			"delivery", p.ID, "answeredFailures", p.AnsweredFailures)
-	}
 }

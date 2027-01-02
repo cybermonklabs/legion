@@ -426,29 +426,12 @@ type Store interface {
 
 	OwnerStepPending(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (bool, error)
 
-	KeepStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals) error
-	KeepPendingStartTotals(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartTotals, boundary time.Time) error
-	KeepModelEndBoundary(ctx context.Context, tx pgx.Tx, ref StepRef, boundary time.Time) error
-	LatestModelEndBoundary(ctx context.Context, tx pgx.Tx, issue string, agent claim.Token) (time.Time, error)
+	KeepStartLaunch(ctx context.Context, tx pgx.Tx, ref StepRef, totals StartLaunch) error
 	KeepLaunch(ctx context.Context, tx pgx.Tx, key LaunchKey, profile string) error
 
 	AgentLaunches(ctx context.Context, tx pgx.Tx, agent claim.Token, since uint64) (AgentLaunches, error)
 
 	AgentLaunchNow(ctx context.Context, tx pgx.Tx, agent claim.Token) (AgentLaunches, error)
-
-	KeepRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRead) error
-
-	KeepFinal(ctx context.Context, tx pgx.Tx, key LaunchKey, final LaunchRead, profile string) error
-
-	KeepLateCount(ctx context.Context, tx pgx.Tx, count LateCount) error
-	LateCountOfRun(ctx context.Context, tx pgx.Tx, project string, ref StepRef, id string, agent claim.Token) (LateCount, bool, error)
-
-	DropStaleLateCounts(ctx context.Context, tx pgx.Tx, project string, keepLegacy bool) ([]LateCount, error)
-
-	PendingLateCounts(ctx context.Context, tx pgx.Tx, project string) ([]LateCount, error)
-	DropLateCount(ctx context.Context, tx pgx.Tx, id string) error
-
-	StepAgentClaims(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error)
 
 	PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) error
 	PutTaskSteps(ctx context.Context, tx pgx.Tx, task TaskID, steps []PlanStep) error

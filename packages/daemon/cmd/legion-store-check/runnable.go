@@ -90,7 +90,7 @@ func outboxRuns(ctx context.Context, tx pgx.Tx, row record.OutboxRow, derived bo
 	if launches, err := canLaunch(ctx, tx, *issue, payload.Role); err != nil || !launches {
 		return false, err
 	}
-	if fits, err := textCanBeSent(ctx, tx, *issue, payload, held.Pending); err != nil || !fits {
+	if fits, err := textCanBeSent(ctx, tx, *issue, payload); err != nil || !fits {
 		return false, err
 	}
 	if works, err := issueTakesStart(ctx, tx, *issue, payload, held); err != nil || !works {
@@ -133,29 +133,21 @@ func fitsOneFrame(text string) bool {
 	return err == nil && length <= shimwire.MaxFrameBytes/2
 }
 
-func textCanBeSent(ctx context.Context, tx pgx.Tx, issue record.Issue, payload record.SuperviseRequest, unread *supervise.Delivery) (bool, error) {
+func textCanBeSent(ctx context.Context, tx pgx.Tx, issue record.Issue, payload record.SuperviseRequest) (bool, error) {
 	plan, err := record.NewStore().Plan(ctx, tx, issue.Key, payload.Generation)
 	if err != nil {
 		return false, err
 	}
-	waiting := []supervise.Delivery{{Task: payload.Task, PlanTask: payload.PlanTask, Phase: payload.Phase, Generation: payload.Generation}}
-	if unread != nil {
-		waiting = append(waiting, *unread)
+	text := payload.Task
+	if plan != nil && payload.Phase != "" && payload.Generation != 0 {
+		text = workflow.SentTask(text, payload.PlanTask, plan)
 	}
-	for _, sent := range waiting {
-		text := sent.Task
-		if plan != nil && sent.Phase != "" && sent.Generation != 0 {
-			text = workflow.SentTask(text, sent.PlanTask, plan)
-		}
-		var reports, news string
-		if err := tx.QueryRow(ctx, `select coalesce((select string_agg(body, '') from shared_return_reports where issue = $1 and generation = $2 and task = $3), ''),
-			coalesce((select string_agg(to_jsonb(c)::text, '') from design_changes c
-				join design_gates g on g.artifact_id = c.artifact_id and g.approved_version = c.to_version where g.issue = $4), '')`,
-			issue.Key, int64(payload.Generation), sent.PlanTask, issue.Tree).Scan(&reports, &news); err != nil || !fitsOneFrame(text+reports+news) {
-			return false, err
-		}
-	}
-	return true, nil
+	var reports, news string
+	err = tx.QueryRow(ctx, `select coalesce((select string_agg(body, '') from shared_return_reports where issue = $1 and generation = $2 and task = $3), ''),
+		coalesce((select string_agg(to_jsonb(c)::text, '') from design_changes c
+			join design_gates g on g.artifact_id = c.artifact_id and g.approved_version = c.to_version where g.issue = $4), '')`,
+		issue.Key, int64(payload.Generation), payload.PlanTask, issue.Tree).Scan(&reports, &news)
+	return err == nil && fitsOneFrame(text+reports+news), err
 }
 
 func reachesItsAgent(row int64, payload record.SuperviseRequest, held supervise.Claim) bool {
@@ -163,36 +155,7 @@ func reachesItsAgent(row int64, payload record.SuperviseRequest, held supervise.
 	if superseded || slices.Contains(held.DeliveredRows, row) || supervise.IsGone(held.State) && payload.RuleResume {
 		return false
 	}
-	unread := held.Pending
-	if unread == nil {
-		return true
-	}
-	if held.NeedsPluginContract(unread.MinPluginContract) || unread.TaskLaunch != nil && payload.Task != "" {
-		return false
-	}
-	return payload.Phase == "" || !unread.StillWorked(payload.Generation, payload.Phase, supervise.StateQueued) ||
-		held.HoldsEntryOf(payload.Role, payload.Entry) && isTheTaskOf(payload, held.Issue, *unread)
-}
-
-func isTheTaskOf(payload record.SuperviseRequest, issue string, unread supervise.Delivery) bool {
-	if unread.Relaunch() || unread.RetroWake() || unread.UpdateAsk() {
-		return false
-	}
-	start := supervise.Delivery{Task: payload.Task, RoundNamed: payload.RoundNamed, PlanTask: payload.PlanTask, Agent: payload.Agent,
-		Branch: cmp.Or(payload.Branch, claim.IssueBranch(issue)), PhaseAssignmentEntry: payload.Entry,
-		ID: unread.ID, Reason: unread.Reason, MinPluginContract: unread.MinPluginContract, Generation: unread.Generation, Entry: unread.Entry,
-		Role: unread.Role, Phase: unread.Phase, PhaseAssignment: unread.PhaseAssignment, PhaseAssignmentRevision: unread.PhaseAssignmentRevision,
-		QueuedAt: unread.QueuedAt, DeliveredAt: unread.DeliveredAt, MarkedBy: unread.MarkedBy, Interrupted: unread.Interrupted,
-		Prompted: unread.Prompted, OutOfMemory: unread.OutOfMemory, SendFailures: unread.SendFailures,
-		LastSendFailureAt: unread.LastSendFailureAt, LastSendError: unread.LastSendError, AnsweredFailures: unread.AnsweredFailures,
-		AnsweredTold: unread.AnsweredTold, IssuedSends: unread.IssuedSends, ShimRecord: unread.ShimRecord,
-		ProviderErrorRetries: unread.ProviderErrorRetries, ProviderErrorNote: unread.ProviderErrorNote}
-	if payload.StartAt != nil {
-		start.StartAt = supervise.StartAt(*payload.StartAt)
-	}
-	unread.PlanTask, unread.Agent, unread.Branch = cmp.Or(unread.PlanTask, start.PlanTask), cmp.Or(unread.Agent, start.Agent), unread.BranchOf(issue)
-	unread.PhaseAssignmentEntry, unread.StartAt = cmp.Or(unread.PhaseAssignmentEntry, start.PhaseAssignmentEntry), cmp.Or(unread.StartAt, start.StartAt)
-	return reflect.DeepEqual(unread, start)
+	return true
 }
 
 func issueTakesStart(ctx context.Context, tx pgx.Tx, issue record.Issue, payload record.SuperviseRequest, held supervise.Claim) (bool, error) {

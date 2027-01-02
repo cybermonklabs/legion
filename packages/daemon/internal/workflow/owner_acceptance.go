@@ -90,9 +90,6 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if pending, err := e.store.OwnerStepPending(ctx, tx, issue.Key, runs[open].Ref.Notice()); err != nil || pending {
 		return owedStep{}, false, err
 	}
-	if holds, err := e.ownerHoldsAcceptanceTask(ctx, tx, issue, runs[open].Ref.Notice()); err != nil || holds {
-		return owedStep{}, false, err
-	}
 	if runs, err = e.store.OpenRuns(ctx, tx, []string{issue.Key}); err != nil {
 		return owedStep{}, false, err
 	}
@@ -105,19 +102,6 @@ func (e *Engine) owedOwnersStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 		return owedStep{}, false, err
 	}
 	return owedStep{step: step, run: runs[open], task: task, head: head}, true, nil
-}
-
-func (e *Engine) ownerHoldsAcceptanceTask(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.NoticeStep) (bool, error) {
-	owner, err := record.OwnerClaim(issue)
-	if err != nil {
-		return false, nil
-	}
-	held, err := e.store.RoleClaims(ctx, tx, []claim.Token{owner})
-	if err != nil || held[owner] == nil {
-		return false, err
-	}
-	p := held[owner].Pending
-	return p != nil && p.ConfirmedAt.IsZero() && p.OwnerStep != nil && record.NoticeStep(*p.OwnerStep) == step, nil
 }
 
 func (e *Engine) toldThisSession(ctx context.Context, tx pgx.Tx, issue record.Issue, owed owedStep, launch uint64) (bool, error) {

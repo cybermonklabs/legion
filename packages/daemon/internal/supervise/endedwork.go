@@ -113,7 +113,6 @@ func endFailed(why string) string { return "its claim failed: " + strconv.Quote(
 func endNeverReady(never string) string { return "its agent " + never + ", so the daemon retired it" }
 
 func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.DeathCauseKind, fromOutside, displaced, died bool) bool {
-	m.untellInFlight()
 	if m.claim.Locator == nil {
 		return false
 	}
@@ -128,10 +127,6 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 	state := m.endState()
 	ended := EndedWork{Cause: cause, Death: death, FromOutside: fromOutside, Displaced: displaced, Died: died,
 		Generation: m.claim.Generation, Turn: state == StateWorking, AgentRun: m.agentRun()}
-	if p := m.claim.Pending; p != nil {
-		taken := m.cutTurnOf != "" && p.ID == m.cutTurnOf
-		ended.TaskTurn = taken || (ended.Turn && !p.ConfirmedAt.IsZero())
-	}
 	ranTurn := state == StateWorking || state == StateIdle
 	report, reported := m.launchActivity(ctx)
 	mayHaveLostBackground := !reported || report.Background || report.At.Before(m.claim.LastTurnStart)
@@ -139,15 +134,14 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 		ended.Background, ended.Kinds = true, slices.Clone(report.Kinds)
 	}
 	ended.Reported = reported && !(ranTurn && report.At.Before(m.claim.LastTurnStart))
-	kept := ended.Death == runtime.DeathMissingCheckout || (ended.Death != "" && HoldsTask(m.claim.Pending))
+	kept := ended.Death == runtime.DeathMissingCheckout
 	if !kept && !ended.Turn && !ended.TaskTurn && !ended.Background && (ended.Reported || !ranTurn) {
 		return mayHaveLostBackground
 	}
 	ended.At = m.deps.Clock.Now()
 	m.log.Warn("supervise: the relaunch ended work the agent had running",
 		"cause", cause, "generation", ended.Generation, "turn", ended.Turn, "taskTurn", ended.TaskTurn,
-		"background", ended.Background, "kinds", ended.Kinds, "reported", ended.Reported,
-		"delivery", pendingID(m.claim.Pending))
+		"background", ended.Background, "kinds", ended.Kinds, "reported", ended.Reported)
 	held := m.claim.EndedWork
 	if held.Tells() {
 		ended = held.joined(ended)
@@ -156,16 +150,8 @@ func (m *Machine) recordEnd(ctx context.Context, cause string, death runtime.Dea
 		held.Earlier = nil
 		ended.Earlier = &held
 	}
-	ended.SentAgain = m.claim.EndedWork.SentAgain
-	m.claim.EndedWork, m.carried.ended = ended, false
+	m.claim.EndedWork = ended
 	return mayHaveLostBackground
-}
-
-func (m *Machine) recordGoneEnd(ctx context.Context, cause string, death runtime.DeathCauseKind, fromOutside, displaced, died bool) {
-	if p := m.claim.Pending; p != nil && !p.ConfirmedAt.IsZero() {
-		m.cutTurnOf = p.ID
-	}
-	m.recordEnd(ctx, cause, death, fromOutside, displaced, died)
 }
 
 func (m *Machine) endState() ClaimState {

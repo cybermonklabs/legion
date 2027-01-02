@@ -135,23 +135,6 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 		issue, string(agent.Name), agent.Session, at, *source); err != nil {
 		return fmt.Errorf("write the record %s's fresh agent %s starts from %q's: %w", issue, agent.Name, *source, err)
 	}
-	if _, err := tx.Exec(ctx, `insert into design_news_inherited (issue, audience, agent, claim_token, confirmed_at, carried)
-		select $1::text, 'holder', $2::text, standing.claim_token, standing.confirmed_at,
-			jsonb_build_object(
-				'items', coalesce(jsonb_agg(said.value || jsonb_build_object('agent', $2::text)) filter (where said.kind = 'items'), '[]'::jsonb),
-				'openings', coalesce(jsonb_agg(said.value || jsonb_build_object('agent', $2::text)) filter (where said.kind = 'openings'), '[]'::jsonb))
-		from design_news_standing() standing
-		cross join lateral (
-			select 'items' as kind, each.value from jsonb_array_elements(coalesce(standing.carried -> 'items', '[]'::jsonb)) each
-			union all
-			select 'openings', each.value from jsonb_array_elements(coalesce(standing.carried -> 'openings', '[]'::jsonb)) each) said
-		where said.value ->> 'issue' = $1::text and said.value ->> 'audience' = 'holder'
-			and design_news_recipient($1::text, 'holder', coalesce(said.value ->> 'agent', '')) = $3::text
-			and design_news_current($1::text, 'holder', (said.value ->> 'generation')::bigint, (said.value ->> 'tree_generation')::bigint)
-		group by standing.claim_token, standing.confirmed_at`,
-		issue, string(agent.Name), *source); err != nil {
-		return fmt.Errorf("copy the standing credits of %q's record onto the record of %s's fresh agent %s: %w", *source, issue, agent.Name, err)
-	}
 	return nil
 }
 

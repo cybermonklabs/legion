@@ -216,11 +216,7 @@ func (s completionLocation) completionRetro(ctx context.Context, tx pgx.Tx, issu
 		generation = issue.Generation
 	}
 	task := ""
-	if pending := served.Pending; pending != nil && retroRun != 0 && uint64(pending.RetroRun) == retroRun &&
-		(!pending.ConfirmedAt.IsZero() || served.ServingRetroRun == 0) {
-		task = pending.PlanTask
-	}
-	if task == "" && step.Ref.Kind() == record.PlaceRetro && step.Ref.Generation() == generation &&
+	if step.Ref.Kind() == record.PlaceRetro && step.Ref.Generation() == generation &&
 		step.Entry.Entry > 0 && step.Entry.Entry == served.ServingEntry(step.Role) {
 		task = step.Ref.Task().String()
 	}

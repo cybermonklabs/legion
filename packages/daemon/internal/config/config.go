@@ -91,8 +91,6 @@ type Config struct {
 	ProbeInterval                           time.Duration
 
 	LaunchFailureLimit int
-	PromptFailureLimit int
-	PromptRetireLimit  int
 
 	WorkerWakesPerMinute int
 	WorkerWakeBurst      int
@@ -182,6 +180,8 @@ var warnedKeys = map[string]string{
 	"role_prompt_files":          "Legion ignores the setting and opens no listed files. Remove role_prompt_files from legion.yaml. Put instructions in the issue's repository: .legion/roles/<role>.md, such as .legion/roles/reviewer.md.",
 	"roles":                      "Legion ignores the setting and defines no role from it. Remove roles from legion.yaml. A role comes from the issue's plan, each a plan_role block of it, and from the issue repository's role files, .legion/roles/<role>.md, each of which adds to or replaces one of Legion's roles in that repository's work or, for a name none of Legion's, defines a role of its own (INFRA-3570)",
 	"private_name_rules_file":    "the leak guard runs no private-name rules, so the daemon reads no file this key names and hands none to a launch; remove private_name_rules_file from legion.yaml",
+	"prompt_failure_limit":       "the daemon sends no task to a worker, so it counts no sends that failed; remove prompt_failure_limit from legion.yaml",
+	"prompt_retire_limit":        "the daemon retires no worker over a task that it sent; remove prompt_retire_limit from legion.yaml",
 	"prepush_repositories":       "the key is retired and read by nothing, since a push from a pod runs no trusted-list step and the daemon hands no pod the list; remove prepush_repositories from legion.yaml",
 
 	"worker_stall_backstop_hours":   "the daemon ends no worker's turn for the time since its last step: a worker's status comes from its process, its turns and its transcript; remove worker_stall_backstop_hours from legion.yaml",

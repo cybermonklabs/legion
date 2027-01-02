@@ -9,37 +9,10 @@ const workerTaskGuidance = "\n\n**Task decisions.** Before acting, read your pla
 	"If the step asks for one, give the head commit and at most one paragraph of facts not yet recorded (maximum 1,000 characters). " +
 	"Keep evidence, reviews and plans in their own records. Tell the architect if a reminder asks a question you already answered in the record."
 
-const phaseWaitGuidance = "\n\n**Wait.** If blocked, call `declare_wait` once and end the turn. Wait for a wake instead of polling. Renew the wait only if still blocked then."
-
-const firstCommitGuidance = "\n\n**First commit.** Fetch the task branch. If the fetch fails or the heads diverge, stop and tell the architect. " +
-	"Start from the newest comparable commit among the local head, remote head and working-copy parent. Set aside edits you cannot attribute."
-
-const outsideJobGuidance = "\n\n**CI retry.** Retry only if evidence shows a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error). Allow one retry per job and head across all roles. " +
-	"Record the job link and failure line on the pull request. The implementer fixes failures the change causes. The merger fixes required failures reproduced on the base."
-
-const neutralCleanupGuidance = "\n\n**Verify neutral cleanup.** Check the original head first. Keep cleanup in one commit and reviewer prose deletions in a separate commit. " +
-	"Give a fresh reader each diff and the applicable non-CI checks. Keep only hunks you know cannot affect behavior, safety, authorization or a check. " +
-	"Record the earlier pass, cleanup commit, report and negative control. Read CI at the new head. " +
-	"The next deciding role that did not make the new head decides which results still apply."
-
-// StepGuidance says how to do the step of the task, or "" where the task names none.
-func (d Delivery) StepGuidance() string {
-	if d.RetroRun > 0 {
+// RetroGuidance says how to do a retro, or "" where the task is none.
+func (task StartTask) RetroGuidance() string {
+	if task.RetroRun > 0 || task.PhaseAssignment && task.Phase == phase.Retro {
 		return workerTaskGuidance
 	}
-	if !d.PhaseAssignment {
-		return ""
-	}
-	switch d.Phase {
-	case phase.Retro:
-		return workerTaskGuidance
-	case phase.Planning:
-		return workerTaskGuidance + phaseWaitGuidance
-	case phase.Implementing, phase.Merging, phase.Step:
-		return workerTaskGuidance + phaseWaitGuidance + firstCommitGuidance + outsideJobGuidance
-	case phase.Testing, phase.Reviewing:
-		return workerTaskGuidance + phaseWaitGuidance + firstCommitGuidance + outsideJobGuidance + neutralCleanupGuidance
-	default:
-		return ""
-	}
+	return ""
 }

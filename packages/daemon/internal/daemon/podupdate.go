@@ -475,8 +475,7 @@ func unfinishedTask(c supervise.Claim, runs *taskwayRuns, ends *taskEnds) bool {
 	if runs.ordered(c.Token, c.Generation) {
 		return runs.unfinishedTask(c, ends)
 	}
-	p := c.Pending
-	return p != nil && p.TaskLaunch != nil && p.Begun() && !ends.ended(*p.TaskLaunch)
+	return false
 }
 
 type roundClock struct {

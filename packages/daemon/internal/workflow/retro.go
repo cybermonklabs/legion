@@ -835,8 +835,6 @@ func (e *Engine) endArchitectAfterRetros(ctx context.Context, tx pgx.Tx, root re
 		return intake.Result{}, wait.Errorf("the stop of the root architect of tree %s waits for the start of a retro's wake of it, still queued", root.Key)
 	case run.Claim == nil || supervise.RunsNothingState(run.Claim.State):
 		return intake.Result{}, nil
-	case retroWakeHeld(run):
-		return intake.Result{}, wait.Errorf("the stop of the root architect of tree %s waits for the task of a retro's wake its claim holds", root.Key)
 	}
 	if err := e.endSessions(ctx, tx, root, claim.RoleArchitect, fmt.Sprintf("the hour after the last retro after a close of the tree of %s ended has passed", root.Key)); err != nil {
 		return intake.Result{}, err
@@ -1002,15 +1000,11 @@ func (e *Engine) retroWakeOwed(ctx context.Context, tx pgx.Tx, root record.Issue
 	if err != nil {
 		return false, err
 	}
-	return retroWakeQueued(run) || retroWakeHeld(run), nil
+	return retroWakeQueued(run), nil
 }
 
 func retroWakeQueued(run record.RoleRun) bool {
 	return slices.ContainsFunc(run.Queued, retroWakeStart)
-}
-
-func retroWakeHeld(run record.RoleRun) bool {
-	return run.Claim != nil && run.Claim.Pending != nil && run.Claim.Pending.RetroWake()
 }
 
 func retroArchitectWakeTask(token string) string {

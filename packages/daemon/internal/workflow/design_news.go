@@ -72,7 +72,6 @@ type NewsState string
 
 const (
 	NewsSentNow          NewsState = "sent-now"
-	NewsWaitsForTask     NewsState = "waits-for-task"
 	NewsAtNextStart      NewsState = "next-start"
 	NewsYouAnswer        NewsState = "you-answer"
 	NewsWorkUnchanged    NewsState = "work-unchanged"
@@ -291,8 +290,6 @@ func memberWords(member NewsMember, gates map[record.DesignStep]record.DesignGat
 	switch member.State {
 	case NewsSentNow:
 		return fmt.Sprintf("%s; a task tells %s now.", owes, holder)
-	case NewsWaitsForTask:
-		return fmt.Sprintf("%s; %s holds a task it has not taken yet, and the news waits until it takes that task.", owes, holder)
 	case NewsAtNextStart:
 		return fmt.Sprintf("%s; the next start of %s carries it.", owes, holder)
 	case NewsYouAnswer:

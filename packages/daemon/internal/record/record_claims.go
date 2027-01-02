@@ -120,9 +120,7 @@ type RoleClaim struct {
 	Handshake             supervise.EntryHandshake
 	ServingRetroRun       supervise.RetroRun
 	ServingCheckLook      supervise.CheckLook
-	Pending               *supervise.Delivery
 	ProjectReleaseStopped bool
-	PendingHasText        bool
 }
 
 func (c RoleClaim) RunsNothing() bool { return supervise.RunsNothingState(c.State) }

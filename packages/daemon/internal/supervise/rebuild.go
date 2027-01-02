@@ -71,13 +71,6 @@ func (m *Machine) writeClaim(ctx context.Context, call func(context.Context) (bo
 	return err
 }
 
-func (m *Machine) writeDelivery(ctx context.Context, call func(context.Context) error) error {
-	if err := m.withheld(); err != nil {
-		return err
-	}
-	return m.write(ctx, call)
-}
-
 func (m *Machine) writesWait() (time.Time, bool) {
 	until := m.writesWaitUntil
 	if until.IsZero() {
@@ -101,7 +94,7 @@ func (m *Machine) armWindowEnd() {
 	if _, armed := m.timers[TimerWindowEnd]; armed {
 		return
 	}
-	m.armAt(TimerWindowEnd, until, "")
+	m.armAt(TimerWindowEnd, until)
 }
 
 func (m *Machine) windowEnded(timer Timer) {
@@ -131,7 +124,7 @@ func (m *Machine) reread(ctx context.Context, store string, hold time.Duration) 
 	probe := m.deps.Timeouts.Probe
 	if err != nil || !found {
 		m.rereadOwed = store
-		m.arm(TimerReread, probe, "")
+		m.arm(TimerReread, probe)
 		m.logStoreFailure(ctx, err, slog.LevelWarn, rereadFailed, "store", store, "found", found, "retry", probe)
 		return
 	}
@@ -152,7 +145,7 @@ func (m *Machine) reread(ctx context.Context, store string, hold time.Duration) 
 			m.log.Warn("supervise: could not save the verified pod registration after rereading the claim", "error", err)
 		}
 	}
-	attrs := []any{"store", store, "state", row.State, "generation", row.Generation, "delivery", pendingID(row.Pending),
+	attrs := []any{"store", store, "state", row.State, "generation", row.Generation,
 		"writesWaitUntil", m.writesWaitUntil}
 	if owed {
 		total := 0
@@ -180,13 +173,13 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 	if taken, ok := ev.(PodSessionTaken); ok {
 		m.notePodRegistration(taken)
 	}
-	if end, numbered := ev.(StreamTurnEnd); request || (numbered && end.Number != 0) {
+	if request {
 		return m.rereadWait()
 	}
 	if hello, ok := ev.(StreamHello); ok && hello.Generation == m.claim.Generation {
-		// The hello decides nothing until the read, but what it says of its shim stays: its shim
-		// says hello once per connection, and the rebuild keeps it where the row records the process.
-		m.unnumberedShim = !hello.TurnEnds
+		// The hello decides nothing until the read, but that it came stays: it comes once per connection, and the
+		// rebuild keeps it where the row records the process.
+		m.helloSeen = true
 	}
 	if m.rereadDropped == nil {
 		m.rereadDropped = map[eventKind]int{}
@@ -211,10 +204,6 @@ func (m *Machine) giveBackHeld() {
 	m.disarmAll()
 	m.wake, m.relaunch = nil, nil
 	m.staleRelaunch, m.turnRepoint, m.pluginRelaunch = nil, nil, nil
-	early := m.refusedEarly
-	m.forgetSend()
-	m.refusedEarly = early
-	m.forgetOutstanding()
 	m.awaitingRecord = afterRecord{}
 }
 
@@ -227,7 +216,7 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	if p := m.previous; p != nil && row.Locator != nil && p.Incarnation == row.Locator.Incarnation {
 		m.previous, m.stopUnconfirmed = nil, false
 	}
-	m.build(row, doubtEventRefusedWrite)
+	m.build(row)
 	m.confirmPodRegistration()
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {
 		m.previous = process
@@ -267,6 +256,6 @@ func (m *Machine) keepRowsProcess(row Claim) {
 	}
 	if last == nil || !records(last.Incarnation) {
 		m.enrollmentSent = false
-		m.unnumberedShim = false
+		m.helloSeen = false
 	}
 }

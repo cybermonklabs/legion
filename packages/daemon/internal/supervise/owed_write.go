@@ -10,8 +10,6 @@ import (
 
 type owedClaimWrite struct {
 	reports      []owedReport
-	retire       string
-	completion   PhaseCompletion
 	after        afterRecord
 	startRefusal taskStartRefusal
 }
@@ -114,61 +112,18 @@ func (m *Machine) oweDurableState(state ClaimState) {
 }
 
 func (m *Machine) repair(ctx context.Context) {
-	if m.owedWrite == nil {
-		return
-	}
-	if m.owedWrite.retire == "" {
-		if !m.repairWrite(ctx) {
-			return
-		}
-	}
-	if m.owedWrite != nil && m.owedWrite.retire != "" {
-		m.repairRetirement(ctx)
+	if m.owedWrite != nil {
+		m.repairWrite(ctx)
 	}
 }
 
 func (m *Machine) repairWrite(ctx context.Context) bool {
-	var method string
-	var err error
-	if m.claim.Pending != nil {
-		method = m.pendingWriteMethod()
-		err = m.putClaimAndPending(ctx)
-	} else {
-		method = m.claimWriteMethod()
-		err = m.putClaim(ctx)
-	}
+	err := m.putClaim(ctx)
 	if err == nil {
 		return true
 	}
-	m.repairFailed(method, err)
+	m.repairFailed("PutClaim", err)
 	return false
-}
-
-func (m *Machine) repairRetirement(ctx context.Context) {
-	id, c := m.owedWrite.retire, m.stored()
-	if completion := m.owedWrite.completion; completion.Revision != 0 && completion.Revision == c.WorkRevision && completion.Session == c.Session {
-		c.CompletedPhase = completion
-		c.CompletionWrite = completion
-	}
-	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) { return m.deps.Store.RetireDelivery(ctx, c, id) })
-	switch {
-	case err == nil:
-		m.confirmWork(c.WorkAdvance)
-		if c.CompletionWrite.Revision != 0 {
-			m.claim.CompletedPhase = c.CompletionWrite
-		}
-		m.retirementLanded(ctx, c.State)
-	case errors.Is(err, ErrNoSuchDelivery):
-		m.log.Warn("supervise: the owed retirement's delivery is no longer in the row; the claim write it carried is made alone",
-			"delivery", id, "error", err)
-		m.owedWrite.retire = ""
-		m.repairWrite(ctx)
-	case errors.Is(err, ErrOtherDelivery):
-		m.dropOwedWrite("RetireDelivery", err)
-	default:
-		m.recorded(ctx, err)
-		m.repairFailed("RetireDelivery", err)
-	}
 }
 
 func (m *Machine) repairFailed(method string, err error) {
@@ -188,7 +143,7 @@ func (m *Machine) armPauseOwedRetry() {
 			return
 		}
 	}
-	m.arm(TimerPause, m.deps.Timeouts.Probe, "")
+	m.arm(TimerPause, m.deps.Timeouts.Probe)
 }
 
 func (m *Machine) pauseRetryOwed() bool {
@@ -207,11 +162,8 @@ func (m *Machine) settleOwedWrite(ctx context.Context, method string) {
 	if m.owedWrite == nil {
 		return
 	}
-	reports, retire, completion, after := m.owedWrite.reports, m.owedWrite.retire, m.owedWrite.completion, m.owedWrite.after
+	reports, after := m.owedWrite.reports, m.owedWrite.after
 	m.owedWrite = nil
-	if retire != "" {
-		m.owedWrite = &owedClaimWrite{retire: retire, completion: completion}
-	}
 	m.log.Info(repairedWriteLine, "store", method, "state", m.claim.State)
 	m.act(ctx, after)
 	m.makeOwedReports(reports)

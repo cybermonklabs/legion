@@ -474,16 +474,7 @@ func withoutDeploymentRoles(issue Issue) (Issue, bool) {
 		}
 		issue.Workers, moved = workers, true
 	}
-	issue, views := withEachClaimView(issue, func(view ClaimView) ClaimView {
-		if view.PendingTask == nil || view.PendingTask.Phase != phase.Step {
-			return view
-		}
-		pending := *view.PendingTask
-		pending.Phase = phase.Implementing
-		view.PendingTask = &pending
-		return view
-	})
-	return issue, moved || views
+	return issue, moved
 }
 
 func withoutDeploymentRoleClaims(state State) (State, bool) {
@@ -578,7 +569,6 @@ func withoutUnadmittedStepStatuses(issue Issue, restore int) (Issue, bool) {
 func withoutUnadmittedPhases(issue Issue, restore int) (Issue, bool) {
 	issuePhases := arrivalsAt(issueKeyPath + "phase")
 	heldFrom := arrivalsAt(issueKeyPath + "heldFrom")
-	taskPhases := arrivalsAt(issueKeyPath + "architect.pendingTask.phase")
 	moved := false
 	if issue.Phase != "" && issuePhases.heldBack(string(issue.Phase), restore) {
 		issue.Phase, moved = phaseStandIn(issue.Phase), true
@@ -586,15 +576,7 @@ func withoutUnadmittedPhases(issue Issue, restore int) (Issue, bool) {
 	if issue.HeldFrom != "" && heldFrom.heldBack(issue.HeldFrom, restore) {
 		issue.HeldFrom, moved = "", true
 	}
-	issue, tasks := withEachClaimView(issue, func(view ClaimView) ClaimView {
-		if task := view.PendingTask; task != nil && task.Phase != "" && taskPhases.heldBack(string(task.Phase), restore) {
-			left := *task
-			left.Phase = ""
-			view.PendingTask = &left
-		}
-		return view
-	})
-	return issue, moved || tasks
+	return issue, moved
 }
 
 func phaseStandIn(at phase.Phase) phase.Phase {

@@ -13,9 +13,6 @@ import (
 // ErrClosed says that the launcher of a run is not connected.
 var ErrClosed = errors.New("the launcher is not connected")
 
-// ErrNoModelTotals says that the count of a run's model calls is not read over its connection.
-var ErrNoModelTotals = errors.New("a launcher does not count the model calls of its agent")
-
 // Run is a claim's run that was ordered with an agent program. A launcher refuses a request that
 // does not name the run it has now.
 type Run struct {
@@ -73,10 +70,6 @@ func (c agentConn) refusal(what string) error {
 		what, c.token, what)
 }
 
-func (c agentConn) Prompt(context.Context, runtime.Send, string) error {
-	return fmt.Errorf("send a task to %s: its launcher runs the agent's program, and the agent reads its task from Dispatch", c.token)
-}
-
 func (c agentConn) Compact(context.Context, string, time.Duration) error {
 	return c.refusal("compact the conversation")
 }
@@ -89,10 +82,6 @@ func (c agentConn) GetState(context.Context) (runtime.ConnState, error) {
 		return runtime.ConnState{}, fmt.Errorf("read whether %s is in a turn: %w", c.token, ErrClosed)
 	}
 	return runtime.ConnState{IsStreaming: turn != ""}, nil
-}
-
-func (c agentConn) ModelTotals(context.Context) (runtime.LaunchTotals, error) {
-	return runtime.LaunchTotals{Generation: c.run.Generation}, fmt.Errorf("read the model totals of %s: %w", c.token, ErrNoModelTotals)
 }
 
 func (c agentConn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error {

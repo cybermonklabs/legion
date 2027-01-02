@@ -16,7 +16,7 @@ func (m *Machine) repoint(ctx context.Context, observation runtime.Observation) 
 	}
 	m.log.Warn("supervise: the process is alive at a stale address; replacing it with one at the current address",
 		"incarnation", incarnation, "detail", observation.Detail)
-	_, err := m.replaceProcess(ctx, "the process at a stale address is replaced mid-turn", ordinaryEnd, endRepointed)
+	_, err := m.replaceProcess(ctx, endRepointed)
 	return err
 }
 
@@ -31,9 +31,6 @@ func (m *Machine) holdRepoint(observation runtime.Observation) {
 func (m *Machine) displaced(ctx context.Context, observation runtime.Observation) error {
 	m.recordDisplaced(ctx, observation, endDisplaced, false)
 	m.markDisplaced()
-	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
-		return err
-	}
 	queued, custody := m.queueEndedTaskClaim(ctx)
 	if queued {
 		return custody
@@ -42,7 +39,7 @@ func (m *Machine) displaced(ctx context.Context, observation runtime.Observation
 		return errors.Join(custody, err)
 	}
 	written := m.persist(ctx)
-	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endDisplaced)
+	_, err := m.replaceProcess(ctx, endDisplaced)
 	return errors.Join(custody, written, err)
 }
 
@@ -72,10 +69,8 @@ func (m *Machine) recordDisplaced(ctx context.Context, observation runtime.Obser
 		"incarnation", incarnation, "process", process, "observed", string(observation.Kind),
 		"podEndReading", string(observation.EndReading), "detail", observation.Detail, "cause", cause)
 	m.processEnded(cause)
-	m.recordGoneEnd(ctx, cause, "", fromOutside, !fromOutside, false)
+	m.recordEnd(ctx, cause, "", fromOutside, !fromOutside, false)
 }
-
-const displacedMidTurn = "the process was displaced mid-turn, its pod replaced by the daemon, its pod ended by something outside it, or it another runtime's process this daemon takes over"
 
 const noProcessRecorded = "no process the claim records"
 
@@ -130,18 +125,13 @@ func roundHoldReleased(m *Machine, ctx context.Context, ev Event) error {
 		return nil
 	}
 	m.claim.PodReplacement = PodReplacementHold{}
-	if err := m.settle(ctx); err != nil {
-		return err
-	}
-	return m.sendPending(ctx)
+	m.reportEnd()
+	return nil
 }
 
 func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Observation) error {
 	decided, starting := m.claim.decidedFromOutside(), slices.Contains(unready, m.claim.State)
 	m.recordDisplaced(ctx, observation, endFromOutside, true)
-	if err := m.interrupted(ctx, displacedMidTurn, observation.OutOfMemory); err != nil {
-		return err
-	}
 	queued, custody := m.queueEndedTaskClaim(ctx)
 	if queued {
 		return custody
@@ -159,7 +149,7 @@ func (m *Machine) endedFromOutside(ctx context.Context, observation runtime.Obse
 		m.markFromOutside()
 		written = m.persist(ctx)
 	}
-	_, err := m.replaceProcess(ctx, displacedMidTurn, observation.OutOfMemory, endFromOutside)
+	_, err := m.replaceProcess(ctx, endFromOutside)
 	return errors.Join(custody, written, err)
 }
 
@@ -171,7 +161,6 @@ func (m *Machine) markFromOutside() {
 	}
 	if held := m.unjudgedRecord(); held != nil {
 		held.retype(m.deps.Clock.Now(), endFromOutside, "")
-		m.carried.ended = false
 	}
 	held.FromOutside = true
 }
@@ -183,7 +172,6 @@ func (m *Machine) markDisplaced() {
 	if held := m.unjudgedRecord(); held != nil {
 		held.retype(m.deps.Clock.Now(), endDisplaced, "")
 		held.Displaced = true
-		m.carried.ended = false
 		return
 	}
 	if held := m.claim.EndedWork; held.Cause != "" && held.Generation == m.claim.Generation {
@@ -249,25 +237,15 @@ func ProcessEnds() []ProcessEnd {
 
 func (e ProcessEnd) TellsOwner() bool { return e != EndNotMade }
 
-func (m *Machine) replaceProcess(ctx context.Context, interruption string, outOfMemory bool, ending string) (ProcessEnd, error) {
+func (m *Machine) replaceProcess(ctx context.Context, ending string) (ProcessEnd, error) {
 	found := ""
 	if loc := m.claim.Locator; loc != nil {
 		found = loc.Incarnation
 	}
 	parked := m.wake
 	m.stopUnconfirmed = false
-	err := m.replaceNow(ctx, interruption, outOfMemory, ending)
+	err := m.launch(ctx, ending)
 	return m.endReached(found, parked), err
-}
-
-func (m *Machine) replaceNow(ctx context.Context, interruption string, outOfMemory bool, ending string) error {
-	if _, holds := m.pauseHolds(); holds && m.claim.Locator != nil && !m.processGone && m.claim.ProcessEndedAt().IsZero() {
-		return m.launch(ctx, ending)
-	}
-	if err := m.interrupted(ctx, interruption, outOfMemory); err != nil {
-		return err
-	}
-	return m.launch(ctx, ending)
 }
 
 func (m *Machine) endReached(found string, parked *wake) ProcessEnd {

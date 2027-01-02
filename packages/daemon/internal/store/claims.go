@@ -46,7 +46,7 @@ const (
 const claimColumnsTail = `, c.session,
 	c.session_file, c.locator, c.working_repository, c.working_repository_incarnation,
 	c.state, c.failure, c.pod_end, c.failure_cause, c.failed_at, c.pending_cause, c.leak_check_cause,
-	c.launch_failures, c.deaths, c.prompt_failures, c.prompt_retires,
+	c.launch_failures, c.deaths,
 	c.boot_token_hash, c.capability_hash, c.terminal_capability_hash, c.terminal_capability_generation,
 	c.uncertain_streak, c.last_start_row, c.stopped_start_row, c.serving_generation,
 	c.given_entry, c.served_entry, c.role_entries, c.handshake_entry, c.handshake_generation, c.handshake_queued_at,
@@ -62,7 +62,7 @@ const claimColumnsTail = `, c.session,
 	c.turn_outcomes, c.abandoned_session, c.ended_work, c.end_kept_task, c.release_stopped, c.session_run,
 	c.update_round, c.update_reasons, c.update_repository, c.update_repository_round,
 	c.update_opened_at, c.update_tasked_at, c.update_signalled_at, c.update_head, c.update_told_at,
-	c.update_left_round, c.provider_error_run, c.death_charged,
+	c.update_left_round, c.death_charged,
 	c.step_at, c.turn_started_at, c.step_tool, c.step_call_id, c.step_args_bytes,
 	c.step_args_hash, c.step_started_at, c.step_ended_at,
 	c.activity_at, c.activity_background, c.activity_background_since, c.activity_kinds, c.activity_next_reminder_at,
@@ -73,18 +73,12 @@ const claimColumnsTail = `, c.session,
 	c.process_turn_end_before, c.start_owed_since, c.process_ended_incarnation, c.start_owed_generation,
 	c.pod_replacement_operation, c.pod_replacement_incarnation, c.pod_replacement_pod_uid,
 	coalesce((select l.role_profile from claim_launches l where l.claim = c.token order by l.generation desc limit 1), ''),
-	d.delivery_id, d.task, d.phase, d.generation, d.entry, d.check_look, d.check_opened_at, d.retro_run,
-	d.queued_at, d.delivered_at, d.marked_by, d.confirmed_at, d.interrupted, d.prompted, d.out_of_memory,
-	d.send_failures, d.last_send_failure_at, d.last_send_error,
-	d.kept_decisions, d.provider_error_retries, d.provider_error_note, d.resume, d.design_news,
-	d.carried_news, coalesce(d.carried_ran, false), coalesce(d.news_only, false), d.round_named, d.start_at, coalesce(d.look_id, ''), coalesce(d.agent, ''),
-	coalesce(d.plan_task, ''), coalesce(d.branch, ''), coalesce(d.role, ''), coalesce(d.wait_id, ''),
-	coalesce(d.phase_assignment_id, ''), coalesce(d.phase_assignment_entry, 0), coalesce(d.phase_assignment_revision, 0), c.wake_place,
-	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), c.over,
-	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, '')`
+	c.wake_place,
+	c.answered_model, c.start_obligation, c.over,
+	coalesce(c.native_task_start_binding::text, '')`
 
 const claimColumns = claimColumnsHead + claimOperatorTree + claimColumnsTail + `, c.boot_relaunch_owed, c.exhausted_at, c.architect_exit_streak, c.architect_exit_step, c.end_cause`
-const claimFrom = ` from claims c left join pending_task_deliveries d on d.claim_token = c.token`
+const claimFrom = ` from claims c`
 const claimSelect = claimColumns + claimFrom
 
 func (s *Store) PutClaim(ctx context.Context, c supervise.Claim) (bool, error) {
@@ -676,7 +670,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		returning claims.over`,
 		string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), c.OperatorTree,
 		c.Session, c.SessionFile, locator, storedClaimState(c.State), c.Failure,
-		c.Budgets.LaunchFailures, c.Budgets.Deaths, c.Budgets.PromptFailures, c.Budgets.PromptRetires,
+		c.Budgets.LaunchFailures, c.Budgets.Deaths, 0, 0, // no send is counted any more
 		c.BootTokenHash, c.CapabilityHash, c.UncertainStreak, c.LastStartRow, int64(c.ServingGeneration), c.GivenEntry, c.ServedEntry,
 		enrollmentID, enrollmentIncarnation,
 		c.PluginContract, c.PluginRelaunchFor, int64(c.AgentResumeGeneration), delivered,
@@ -684,7 +678,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		c.LastDeathCause, c.LastStartFailure, instant(c.LastReady), outcomes, abandoned,
 		c.UpdateRound, c.UpdateReasons, c.UpdateOpenedAt, c.UpdateTaskedAt, c.UpdateSignalledAt,
 		c.UpdateHead, c.UpdateToldAt,
-		c.UpdateLeftRound, c.ProviderErrorRun, c.ServingCheckLook.Look, instant(c.ServingCheckLook.OpenedAt), int64(c.ServingRetroRun), c.DeathCharged,
+		c.UpdateLeftRound, 0, c.ServingCheckLook.Look, instant(c.ServingCheckLook.OpenedAt), int64(c.ServingRetroRun), c.DeathCharged,
 		c.PodEnd, string(c.FailureCause), instant(c.FailedAt), string(c.PendingCause), c.LeakCheckCause, endedWork,
 		c.Handshake.Entry, int64(c.Handshake.Generation), instant(c.Handshake.QueuedAt), instant(c.Handshake.ConfirmedAt),
 		repository, repositoryRound,
@@ -753,21 +747,10 @@ func claimInt4Columns(c supervise.Claim) []int4Column {
 		{"launch_failures", c.Budgets.LaunchFailures},
 		{"architect_exit_streak", c.ArchitectExitStreak},
 		{"deaths", c.Budgets.Deaths},
-		{"prompt_failures", c.Budgets.PromptFailures},
-		{"prompt_retires", c.Budgets.PromptRetires},
 		{"uncertain_streak", c.UncertainStreak},
 		{"plugin_contract", c.PluginContract},
 		{"plugin_relaunch_for", c.PluginRelaunchFor},
-		{"provider_error_run", c.ProviderErrorRun},
 		{"serving_check_look", c.ServingCheckLook.Look},
-	}
-}
-
-func deliveryInt4Columns(d supervise.Delivery) []int4Column {
-	return []int4Column{
-		{"check_look", d.CheckLook.Look},
-		{"send_failures", d.SendFailures},
-		{"provider_error_retries", d.ProviderErrorRetries},
 	}
 }
 
@@ -797,7 +780,7 @@ func (s *Store) ShownClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatchP
 			select * from ((` + claimSelect + ` where c.project = $1 and not c.over)
 			union all (` + claimColumns + ` from over_tokens r
 				cross join lateral (select * from claims where token = r.token offset 0) c
-				left join pending_task_deliveries d on d.claim_token = c.token)) shown
+			)) shown
 			order by token collate "C"`
 		return queryClaims(ctx, tx, query, project, dispatchProject, now)
 	})
@@ -816,11 +799,9 @@ func (s *Store) ShownClaimsPage(ctx context.Context, project, dispatchProject st
 				select * from claims where project = $1 and not over
 			), over_tokens as materialized (` + storetext.ShownOverTokens + `)
 			select * from ((` + claimColumns + ` from live_claims c
-				left join pending_task_deliveries d on d.claim_token = c.token
 				where c.token > $4 collate "C" order by c.token collate "C" limit $5)
 				union all (` + claimColumns + ` from over_tokens r
 				cross join lateral (select * from claims where token = r.token offset 0) c
-				left join pending_task_deliveries d on d.claim_token = c.token
 				where c.token > $4 collate "C" order by c.token collate "C" limit $5)) shown
 				order by token collate "C" limit $5`
 			return queryClaims(ctx, tx, query, project, dispatchProject, now, string(after), limit+1)
@@ -979,7 +960,7 @@ func (s *Store) GrantClaim(ctx context.Context, project, issue, tree, session st
 	claims, err := ReadOnly(ctx, s.pool, "read the claim of a session on "+issue, func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
 		return queryClaims(ctx, tx, `with issue_claims as materialized (
 			select * from claims where issue = $1 and project = $2
-		) `+claimColumns+` from issue_claims c left join pending_task_deliveries d on d.claim_token = c.token
+		) `+claimColumns+` from issue_claims c
 			where $3 in (c.tree, c.issue) and c.session = $4 and c.session <> '' order by c.token`, issue, project, tree, session)
 	})
 	return firstClaim(claims, err)
@@ -1354,257 +1335,28 @@ func (s *Store) claimWhere(ctx context.Context, where string, arg any) (supervis
 	return c, true, nil
 }
 
-func (s *Store) PutDelivery(ctx context.Context, token claim.Token, d supervise.Delivery) error {
-	return s.TransactTask(ctx, token, d.Kept, func(ctx context.Context, tx pgx.Tx) error {
-		if err := s.lookOnceTaken(ctx, tx, token, d); err != nil {
-			return err
-		}
-		return putDelivery(ctx, tx, token, d)
-	})
-}
-
-type storedTaskLaunch struct {
-	DeliveryID string `json:"delivery_id"`
-	claim.TaskLaunch
-	claim.TaskLaunchProof
-}
-
-func putDelivery(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery) error {
-	if d.Generation > math.MaxInt64 {
-		return refusedRow(supervise.RuleBigintFit, "put delivery %s on %s: generation %d does not fit a bigint", d.ID, token, d.Generation)
-	}
-	if d.RetroRun > math.MaxInt64 {
-		return refusedRow(supervise.RuleBigintFit, "put delivery %s on %s: retro run %d does not fit a bigint", d.ID, token, d.RetroRun)
-	}
-	if uint64(d.PhaseAssignmentRevision) > math.MaxInt64 {
-		return refusedRow(supervise.RuleBigintFit, "put delivery %s on %s: work revision %d does not fit a bigint", d.ID, token, d.PhaseAssignmentRevision)
-	}
-	if column, unfit := unfitInt4(deliveryInt4Columns(d)); unfit {
-		return refusedRow(supervise.RuleInt4Fit, "put delivery %s on %s: %s %d does not fit an integer column", d.ID, token, column.name, column.value)
-	}
-	kept, news, carried := keptDecisions(d.Kept), designNews(d.News), designNews(d.Carried)
-	var startAt []byte
-	if d.StartAt.Set() {
-		encoded, err := json.Marshal(d.StartAt)
-		if err != nil {
-			return fmt.Errorf("put delivery %s on %s: encode its start at the branch: %w", d.ID, token, err)
-		}
-		startAt = encoded
-	}
-	resume, err := resumeColumn(d)
-	if err != nil {
-		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
-	}
-	shimRecord, err := shimRecordColumn(d)
-	if err != nil {
-		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
-	}
-	floor, err := pluginContractFloorColumn(d)
-	if err != nil {
-		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
-	}
-	ownerStep, err := supervise.OwnerStepColumn(d)
-	if err != nil {
-		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
-	}
-	answered, err := answeredFailuresColumn(d)
-	if err != nil {
-		return refusedRow(supervise.RuleJSONEncode, "put delivery %s on %s: %w", d.ID, token, err)
-	}
-	var taskLaunch *storedTaskLaunch
-	if d.TaskLaunch != nil {
-		taskLaunch = &storedTaskLaunch{DeliveryID: d.ID, TaskLaunch: *d.TaskLaunch, TaskLaunchProof: d.TaskLaunchProof}
-	}
-	unconfirmed := d.ConfirmedAt.IsZero()
-	if unconfirmed {
-		if err := putBackARetakenConfirmation(ctx, tx, token, d.ID, kept); err != nil {
-			return err
-		}
-	}
-	newsMark, carriedMark, err := deliveryMarks(ctx, tx, token, news, carried)
-	if err != nil {
-		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
-	}
-	if err := settleDesignNews(ctx, tx, token, d, carried, carriedMark); err != nil {
-		return err
-	}
-	assignmentID := ""
-	var assignmentRevision int64
-	if d.PhaseAssignment {
-		assignmentID = d.ID
-		assignmentRevision = int64(d.PhaseAssignmentRevision)
-	}
-	_, err = tx.Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task,
-		phase, generation, entry, check_look, check_opened_at, queued_at, delivered_at, marked_by,
-		confirmed_at, interrupted, prompted, out_of_memory,
-		send_failures, last_send_failure_at, last_send_error, kept_decisions,
-		provider_error_retries, provider_error_note, resume, design_news, carried_news, carried_ran,
-		news_only, round_named, start_at, retro_run, look_id, agent, news_mark, carried_mark, plan_task, branch, role, wait_id,
-		phase_assignment_id, phase_assignment_entry, phase_assignment_revision, shim_record, plugin_contract_floor, owner_step, prompt_reason,
-		answered_failures, task_launch)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-		coalesce($19::jsonb, '{}'::jsonb), $20, $21, $22::jsonb, $23::jsonb, $24::jsonb, $25, $26, $27, $28::jsonb, $29, nullif($30::text, ''),
-		$31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41::jsonb, $42::jsonb, $43::jsonb, $44, $45::jsonb, $46)
-		on conflict (claim_token) do update set delivery_id = excluded.delivery_id,
-		task = excluded.task, phase = excluded.phase, generation = excluded.generation,
-		entry = excluded.entry, check_look = excluded.check_look,
-		check_opened_at = excluded.check_opened_at, retro_run = excluded.retro_run, queued_at = excluded.queued_at,
-		delivered_at = excluded.delivered_at, marked_by = excluded.marked_by, confirmed_at = excluded.confirmed_at,
-		interrupted = excluded.interrupted, prompted = excluded.prompted,
-		out_of_memory = excluded.out_of_memory, send_failures = excluded.send_failures,
-		last_send_failure_at = excluded.last_send_failure_at, last_send_error = excluded.last_send_error,
-		kept_decisions = excluded.kept_decisions,
-		provider_error_retries = excluded.provider_error_retries,
-		provider_error_note = excluded.provider_error_note, resume = excluded.resume,
-		design_news = excluded.design_news, carried_news = excluded.carried_news,
-		carried_ran = excluded.carried_ran, news_only = excluded.news_only,
-		round_named = excluded.round_named, start_at = excluded.start_at, look_id = excluded.look_id, agent = excluded.agent,
-		news_mark = excluded.news_mark, carried_mark = excluded.carried_mark, plan_task = excluded.plan_task,
-		branch = excluded.branch, role = excluded.role, wait_id = excluded.wait_id, phase_assignment_id = excluded.phase_assignment_id,
-		phase_assignment_entry = excluded.phase_assignment_entry, phase_assignment_revision = excluded.phase_assignment_revision,
-		shim_record = excluded.shim_record, plugin_contract_floor = excluded.plugin_contract_floor, owner_step = excluded.owner_step,
-		prompt_reason = excluded.prompt_reason,
-		answered_failures = case
-			when pending_task_deliveries.answered_failures->>'delivery' = excluded.delivery_id
-				and coalesce((pending_task_deliveries.answered_failures->>'told')::boolean, false)
-			then coalesce(excluded.answered_failures, pending_task_deliveries.answered_failures) || '{"told": true}'::jsonb
-			else excluded.answered_failures end,
-		task_launch = excluded.task_launch`,
-		string(token), d.ID, d.Task, string(d.Phase), int64(d.Generation), d.Entry,
-		d.CheckLook.Look, instant(d.CheckLook.OpenedAt), d.QueuedAt, instant(d.DeliveredAt), d.MarkedBy,
-		instant(d.ConfirmedAt), d.Interrupted, d.Prompted, d.OutOfMemory,
-		d.SendFailures, instant(d.LastSendFailureAt), d.LastSendError, kept,
-		d.ProviderErrorRetries, d.ProviderErrorNote, resume, news, carried, d.Ran, d.NewsOnly, d.RoundNamed,
-		startAt, int64(d.RetroRun), d.LookID, string(d.Agent), newsMark, carriedMark, d.PlanTask, d.Branch, string(d.Role), d.WaitID,
-		assignmentID, d.PhaseAssignmentEntry, assignmentRevision, shimRecord, floor, ownerStep, d.Reason, answered, taskLaunch,
-	)
-	if err != nil {
-		return fmt.Errorf("put delivery %s on %s: %w", d.ID, token, err)
-	}
-	if unconfirmed {
-		return holdKeptDecisions(ctx, tx, token, d.ID, kept)
-	}
-	return tellKeptDecisions(ctx, tx, token, d.ID)
-}
-
-func (s *Store) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	var over bool
-	err := s.TransactTask(ctx, c.Token, d.Kept, func(ctx context.Context, tx pgx.Tx) (err error) {
-		over, err = s.PutClaimAndDeliveryTx(ctx, tx, c, d)
-		return err
-	})
-	if err != nil {
-		return false, err
-	}
-	return over, nil
-}
-
-func (s *Store) PutClaimAndDeliveryTx(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	over, _, err := s.PutClaimAndDeliveryResultTx(ctx, tx, c, d)
-	return over, err
-}
-
-// PutClaimAndDeliveryResultTx reports whether the delivery was written under the claim-row lock.
-func (s *Store) PutClaimAndDeliveryResultTx(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery) (over, delivered bool, err error) {
-	replay := replaysPauseStop(ctx, c)
-	over, stale, err := s.putClaimRow(ctx, tx, c, replay)
-	if err != nil {
-		return false, false, err
-	}
-	if stale && replay {
-		return over, false, nil
-	}
-	if err := s.lookOnceTaken(ctx, tx, c.Token, d); err != nil {
-		return over, false, err
-	}
-	if err := putDelivery(ctx, tx, c.Token, d); err != nil {
-		return false, false, err
-	}
-	return over, true, nil
-}
-
-func (s *Store) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) (bool, error) {
-	var over bool
-	err := s.TransactTask(ctx, c.Token, nil, func(ctx context.Context, tx pgx.Tx) error {
-		if err := lockCompletionTarget(ctx, tx, &c); err != nil {
-			return err
-		}
-		var err error
-		if over, _, err = s.putClaimRow(ctx, tx, c, false); err != nil {
-			return err
-		}
-		var assignmentID, phaseName, planTask string
-		var assignmentRevision, issueGeneration, assignmentEntry int64
+// RetireLeftDelivery deletes the message that an earlier release left for the claim, because the start of the claim brings its work
+// again. What a person decided and that message named is kept for the next start, and the news of a message that the agent never
+// took is looked at again.
+func (s *Store) RetireLeftDelivery(ctx context.Context, c supervise.Claim) error {
+	return s.TransactTask(ctx, c.Token, func(ctx context.Context, tx pgx.Tx) error {
+		var delivery string
 		var untaken bool
-		err = tx.QueryRow(ctx,
-			`delete from pending_task_deliveries where claim_token=$1 and delivery_id=$2
-			 returning phase_assignment_id, phase_assignment_revision, generation, phase, plan_task, phase_assignment_entry, confirmed_at is null`,
-			string(c.Token), deliveryID,
-		).Scan(&assignmentID, &assignmentRevision, &issueGeneration, &phaseName, &planTask, &assignmentEntry, &untaken)
+		err := tx.QueryRow(ctx, `delete from pending_task_deliveries where claim_token = $1 returning delivery_id, confirmed_at is null`,
+			string(c.Token)).Scan(&delivery, &untaken)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return fencedRefusal(ctx, tx, c.Token, fmt.Sprintf("retire delivery %s on %s", deliveryID, c.Token))
+			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("retire delivery %s on %s: %w", deliveryID, c.Token, err)
+			return fmt.Errorf("retire the message an earlier release left on %s: %w", c.Token, err)
 		}
 		if news := s.newsLookOf(c); news != nil && untaken {
 			if err := news(ctx, tx, c.Tree); err != nil {
-				return fmt.Errorf("retire delivery %s on %s: queue the look at the news of tree %s: %w", deliveryID, c.Token, c.Tree, err)
+				return fmt.Errorf("retire the message an earlier release left on %s: queue the look at the news of tree %s: %w", c.Token, c.Tree, err)
 			}
 		}
-		if completion := c.CompletionWrite; completion.Revision != 0 &&
-			(assignmentID != deliveryID || uint64(completion.Revision) != uint64(assignmentRevision) ||
-				issueGeneration < 0 || completion.Generation != uint64(issueGeneration) ||
-				string(completion.Phase) != phaseName || completion.PlanTask != planTask || completion.Entry != assignmentEntry) {
-			c.CompletionWrite = supervise.PhaseCompletion{}
-		}
-		if err := writePhaseCompletion(ctx, tx, c); err != nil {
-			return err
-		}
-		return releaseKeptDecisions(ctx, tx, c.Token, deliveryID)
+		return releaseKeptDecisions(ctx, tx, c.Token, delivery)
 	})
-	if err != nil {
-		return false, err
-	}
-	return over, nil
-}
-
-func (s *Store) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
-	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var (
-			confirmed *time.Time
-			carried   []byte
-			mark      int64
-		)
-		err := tx.QueryRow(ctx, `update pending_task_deliveries set carried_ran = true
-			where claim_token = $1 and delivery_id = $2
-			returning confirmed_at, carried_news, carried_mark`,
-			string(token), deliveryID,
-		).Scan(&confirmed, &carried, &mark)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fencedRefusal(ctx, tx, token, fmt.Sprintf("mark delivery %s ran on %s", deliveryID, token))
-		}
-		if err != nil {
-			return fmt.Errorf("mark delivery %s ran on %s: %w", deliveryID, token, err)
-		}
-		marked := supervise.Delivery{ID: deliveryID, ConfirmedAt: orZero(confirmed), Ran: true}
-		return settleDesignNews(ctx, tx, token, marked, designNews(carried), mark)
-	})
-}
-
-func fencedRefusal(ctx context.Context, tx pgx.Tx, token claim.Token, write string) error {
-	var stored string
-	switch err := tx.QueryRow(ctx,
-		"select delivery_id from pending_task_deliveries where claim_token = $1",
-		string(token),
-	).Scan(&stored); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return fmt.Errorf("%s: %w", write, supervise.ErrNoSuchDelivery)
-	case err != nil:
-		return fmt.Errorf("read the pending delivery of %s: %w", token, err)
-	default:
-		return fmt.Errorf("%s: the row holds delivery %s: %w", write, stored, supervise.ErrOtherDelivery)
-	}
 }
 
 type storedWakePlace struct {
@@ -1622,96 +1374,64 @@ type storedAnswer struct {
 
 func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	var (
-		c                                                    supervise.Claim
-		token, role, state                                   string
-		cause, pendingCause                                  string
-		failedAt                                             *time.Time
-		generation                                           int64
-		agentResumeGeneration                                int64
-		reviewLaunchGeneration                               int64
-		locator                                              []byte
-		working                                              *string
-		workingIncarnation                                   string
-		deliveryID, task                                     *string
-		markedBy                                             *string
-		deliveryPhase                                        *string
-		deliveryGeneration                                   *int64
-		deliveryEntry                                        *int64
-		assignmentID                                         string
-		assignmentEntry                                      int64
-		completedGeneration                                  int64
-		workRevision, completionRevision, assignmentRevision int64
-		shimRecord                                           []byte
-		completedPhase                                       string
-		deliveryCheckLook                                    *int
-		deliveryCheckOpened                                  *time.Time
-		deliveryRetroRun                                     *int64
-		servingGeneration                                    int64
-		servingCheckLook                                     int
-		servingCheckOpened                                   *time.Time
-		servingRetroRun                                      int64
-		handshakeGeneration                                  int64
-		handshakeQueued                                      *time.Time
-		handshakeConfirmed                                   *time.Time
-		enrollmentID, enrollmentIC                           *string
-		queuedAt, delivered                                  *time.Time
-		confirmed                                            *time.Time
-		interrupted, prompted                                *bool
-		outOfMemory                                          *bool
-		sendFailures                                         *int64
-		lastSendFailure                                      *time.Time
-		lastSendError                                        *string
-		turnStart, turnEnd                                   *time.Time
-		messageMark, signOffMark                             *time.Time
-		lastReady                                            *time.Time
-		deathAt, startFailureAt                              *time.Time
-		deathDigest, failureDigest                           []byte
-		outcomes                                             []byte
-		abandoned                                            []byte
-		endedWork, endCause                                  []byte
-		sessionRun                                           []byte
-		updateOpened, updateTasked                           *time.Time
-		updateSignalled, updateTold                          *time.Time
-		repository, repositoryRound                          string
-		kept, news, carried                                  []byte
-		ran, newsOnly                                        bool
-		retries                                              *int64
-		note                                                 *string
-		resume                                               []byte
-		roundNamed                                           *bool
-		startAt                                              []byte
-		stepAt, turnStarted                                  *time.Time
-		stepStarted, stepEnded                               *time.Time
-		reportedAt, reminderAt, backgroundSince              *time.Time
-		kinds, lookID, planTask                              string
-		branch, deliveryAgent, promptReason                  string
-		startPhase                                           string
-		startGeneration                                      int64
-		startPlanTask                                        string
-		startObligation                                      []byte
-		pluginContractFloor                                  []byte
-		answeredFailures                                     []byte
-		ownerStep                                            []byte
-		taskLaunch                                           *storedTaskLaunch
-		sessionAgent                                         string
-		roleEntries                                          []byte
-		deliveryRole                                         string
-		waitID                                               string
-		readmissions                                         []byte
-		processEnded, endedTurn                              *time.Time
-		endedGeneration                                      int64
-		startOwedGeneration                                  int64
-		endedTurnClosed, turnBefore                          *time.Time
-		startOwed                                            *time.Time
-		wakePlace, answeredModel                             []byte
-		terminalCapabilityGeneration                         int64
-		exhaustedAt                                          *time.Time
+		c                                       supervise.Claim
+		token, role, state                      string
+		cause, pendingCause                     string
+		failedAt                                *time.Time
+		generation                              int64
+		agentResumeGeneration                   int64
+		reviewLaunchGeneration                  int64
+		locator                                 []byte
+		working                                 *string
+		workingIncarnation                      string
+		completedGeneration                     int64
+		workRevision, completionRevision        int64
+		completedPhase                          string
+		servingGeneration                       int64
+		servingCheckLook                        int
+		servingCheckOpened                      *time.Time
+		servingRetroRun                         int64
+		handshakeGeneration                     int64
+		handshakeQueued                         *time.Time
+		handshakeConfirmed                      *time.Time
+		enrollmentID, enrollmentIC              *string
+		turnStart, turnEnd                      *time.Time
+		messageMark, signOffMark                *time.Time
+		lastReady                               *time.Time
+		deathAt, startFailureAt                 *time.Time
+		deathDigest, failureDigest              []byte
+		outcomes                                []byte
+		abandoned                               []byte
+		endedWork, endCause                     []byte
+		sessionRun                              []byte
+		updateOpened, updateTasked              *time.Time
+		updateSignalled, updateTold             *time.Time
+		repository, repositoryRound             string
+		stepAt, turnStarted                     *time.Time
+		stepStarted, stepEnded                  *time.Time
+		reportedAt, reminderAt, backgroundSince *time.Time
+		kinds                                   string
+		startPhase                              string
+		startGeneration                         int64
+		startPlanTask                           string
+		startObligation                         []byte
+		sessionAgent                            string
+		roleEntries                             []byte
+		readmissions                            []byte
+		processEnded, endedTurn                 *time.Time
+		endedGeneration                         int64
+		startOwedGeneration                     int64
+		endedTurnClosed, turnBefore             *time.Time
+		startOwed                               *time.Time
+		wakePlace, answeredModel                []byte
+		terminalCapabilityGeneration            int64
+		exhaustedAt                             *time.Time
 	)
 	err := row.Scan(&token, &c.Project, &c.Tree, &c.Issue, &role, &generation, &c.OperatorTree, &c.Session,
 		&c.SessionFile, &locator, &working, &workingIncarnation,
 		&state, &c.Failure, &c.PodEnd, &cause, &failedAt, &pendingCause, &c.LeakCheckCause,
-		&c.Budgets.LaunchFailures, &c.Budgets.Deaths, &c.Budgets.PromptFailures,
-		&c.Budgets.PromptRetires, &c.BootTokenHash, &c.CapabilityHash, &c.TerminalCapabilityHash, &terminalCapabilityGeneration,
+		&c.Budgets.LaunchFailures, &c.Budgets.Deaths,
+		&c.BootTokenHash, &c.CapabilityHash, &c.TerminalCapabilityHash, &terminalCapabilityGeneration,
 		&c.UncertainStreak,
 		&c.LastStartRow, &c.StoppedStartRow, &servingGeneration, &c.GivenEntry, &c.ServedEntry, &roleEntries,
 		&c.Handshake.Entry, &handshakeGeneration, &handshakeQueued, &handshakeConfirmed,
@@ -1723,7 +1443,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&outcomes, &abandoned, &endedWork, &c.EndKeptTask, &c.ProjectReleaseStopped, &sessionRun,
 		&c.UpdateRound, &c.UpdateReasons, &repository, &repositoryRound, &updateOpened, &updateTasked, &updateSignalled,
 		&c.UpdateHead, &updateTold,
-		&c.UpdateLeftRound, &c.ProviderErrorRun, &c.DeathCharged,
+		&c.UpdateLeftRound, &c.DeathCharged,
 		&stepAt, &turnStarted, &c.Step.Tool, &c.Step.CallID, &c.Step.ArgsBytes,
 		&c.Step.ArgsHash, &stepStarted, &stepEnded,
 		&reportedAt, &c.ActivityBackground, &backgroundSince, &kinds, &reminderAt,
@@ -1733,12 +1453,7 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 		&processEnded, &endedGeneration, &endedTurn, &endedTurnClosed, &turnBefore, &startOwed,
 		&c.ProcessEnded.Incarnation, &startOwedGeneration,
 		&c.PodReplacement.Operation, &c.PodReplacement.Incarnation, &c.PodReplacement.PodUID, &c.LaunchProfile,
-		&deliveryID, &task, &deliveryPhase, &deliveryGeneration, &deliveryEntry, &deliveryCheckLook, &deliveryCheckOpened, &deliveryRetroRun,
-		&queuedAt, &delivered, &markedBy, &confirmed, &interrupted, &prompted, &outOfMemory,
-		&sendFailures, &lastSendFailure, &lastSendError, &kept, &retries, &note, &resume, &news, &carried, &ran,
-		&newsOnly, &roundNamed, &startAt, &lookID, &deliveryAgent, &planTask, &branch, &deliveryRole, &waitID,
-		&assignmentID, &assignmentEntry, &assignmentRevision, &wakePlace, &answeredModel, &startObligation, &shimRecord, &pluginContractFloor,
-		&ownerStep, &promptReason, &c.Over, &answeredFailures, &taskLaunch, &c.NativeTaskStartBinding, &c.BootRelaunchOwed, &exhaustedAt,
+		&wakePlace, &answeredModel, &startObligation, &c.Over, &c.NativeTaskStartBinding, &c.BootRelaunchOwed, &exhaustedAt,
 		&c.ArchitectExitStreak, &c.ArchitectExitStep, &endCause)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return supervise.Claim{}, err
@@ -1865,84 +1580,6 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 	if enrollmentID != nil && enrollmentIC != nil {
 		c.Enrollment = &supervise.Enrollment{ID: *enrollmentID, Incarnation: *enrollmentIC}
 	}
-	if deliveryID != nil {
-		wait, err := resumeOf(resume, *deliveryID)
-		if err != nil {
-			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
-		}
-		shim, err := shimRecordOf(shimRecord, *deliveryID)
-		if err != nil {
-			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
-		}
-		floor, err := pluginContractFloorOf(pluginContractFloor, *deliveryID)
-		if err != nil {
-			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
-		}
-		step, err := supervise.OwnerStepOf(ownerStep, *deliveryID)
-		if err != nil {
-			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
-		}
-		answered, err := answeredFailuresOf(answeredFailures, *deliveryID)
-		if err != nil {
-			return supervise.Claim{}, fmt.Errorf("read claim %s: %w", token, err)
-		}
-		c.Pending = &supervise.Delivery{
-			ID:                      *deliveryID,
-			Reason:                  promptReason,
-			Task:                    *task,
-			Phase:                   phase.Phase(*deliveryPhase),
-			Generation:              uint64(orZeroInt(deliveryGeneration)),
-			Entry:                   orZeroInt(deliveryEntry),
-			Role:                    claim.Role(deliveryRole),
-			PhaseAssignment:         assignmentID != "" && assignmentID == *deliveryID,
-			PhaseAssignmentEntry:    assignmentEntry,
-			PhaseAssignmentRevision: supervise.WorkRevision(assignmentRevision),
-			ShimRecord:              shim,
-			MinPluginContract:       floor,
-			OwnerStep:               step,
-			CheckLook:               supervise.CheckLook{Look: *deliveryCheckLook, OpenedAt: orZero(deliveryCheckOpened)},
-			RetroRun:                supervise.RetroRun(orZeroInt(deliveryRetroRun)),
-			QueuedAt:                *queuedAt,
-			DeliveredAt:             orZero(delivered),
-			MarkedBy:                *markedBy,
-			ConfirmedAt:             orZero(confirmed),
-			Interrupted:             orFalse(interrupted),
-			Prompted:                orFalse(prompted),
-			OutOfMemory:             orFalse(outOfMemory),
-			SendFailures:            int(orZeroInt(sendFailures)),
-			LastSendFailureAt:       orZero(lastSendFailure),
-			LastSendError:           *lastSendError,
-			AnsweredFailures:        answered.Failures,
-			AnsweredTold:            answered.Told,
-			IssuedSends:             answered.issuedSends(),
-			Kept:                    keptDecisions(kept),
-			Resume:                  wait,
-			News:                    designNews(news),
-			Carried:                 designNews(carried),
-			Ran:                     ran,
-			NewsOnly:                newsOnly,
-			ProviderErrorRetries:    int(orZeroInt(retries)),
-			ProviderErrorNote:       *note,
-			RoundNamed:              orFalse(roundNamed),
-			LookID:                  lookID,
-			Agent:                   plan.AgentID(deliveryAgent),
-			PlanTask:                planTask,
-			Branch:                  branch,
-			WaitID:                  waitID,
-		}
-		if taskLaunch != nil && taskLaunch.DeliveryID == *deliveryID {
-			c.Pending.TaskLaunch = &taskLaunch.TaskLaunch
-			c.Pending.TaskLaunchProof = taskLaunch.TaskLaunchProof
-		}
-		if !c.Pending.PhaseAssignment {
-			c.Pending.PhaseAssignmentRevision = 0
-		}
-		if startAt != nil {
-			if err := json.Unmarshal(startAt, &c.Pending.StartAt); err != nil {
-				return supervise.Claim{}, fmt.Errorf("read claim %s: decode its delivery's start at the branch: %w", token, err)
-			}
-		}
-	}
 	return c, nil
 }
 
@@ -1983,204 +1620,11 @@ func workingRepositoryOf(repository *string, written string, loc *runtime.Locato
 	return &repo, nil
 }
 
-type storedResume struct {
-	Delivery string          `json:"delivery"`
-	Wait     json.RawMessage `json:"wait"`
-}
-
-func resumeColumn(d supervise.Delivery) ([]byte, error) {
-	if len(d.Resume) == 0 {
-		return nil, nil
-	}
-	column, err := json.Marshal(storedResume{Delivery: d.ID, Wait: d.Resume})
-	if err != nil {
-		return nil, fmt.Errorf("encode the wait its resume task answers: %w", err)
-	}
-	return column, nil
-}
-
-func resumeOf(column []byte, id string) ([]byte, error) {
-	if len(column) == 0 {
-		return nil, nil
-	}
-	var stored storedResume
-	if err := json.Unmarshal(column, &stored); err != nil {
-		return nil, fmt.Errorf("decode the wait its resume task answers: %w", err)
-	}
-	if stored.Delivery != id || len(stored.Wait) == 0 {
-		return nil, nil
-	}
-	return []byte(stored.Wait), nil
-}
-
-type storedPluginContractFloor struct {
-	Delivery string `json:"delivery"`
-	Minimum  int    `json:"minimum"`
-}
-
-func pluginContractFloorColumn(d supervise.Delivery) ([]byte, error) {
-	switch {
-	case d.MinPluginContract == 0:
-		return nil, nil
-	case d.MinPluginContract < 0:
-		return nil, fmt.Errorf("negative plugin contract floor %d", d.MinPluginContract)
-	default:
-		return json.Marshal(storedPluginContractFloor{Delivery: d.ID, Minimum: d.MinPluginContract})
-	}
-}
-
-func pluginContractFloorOf(column []byte, delivery string) (int, error) {
-	if len(column) == 0 {
-		return 0, nil
-	}
-	var stored storedPluginContractFloor
-	if err := json.Unmarshal(column, &stored); err != nil {
-		return 0, fmt.Errorf("decode the delivery's plugin contract floor: %w", err)
-	}
-	if stored.Delivery != delivery {
-		return 0, nil
-	}
-	if stored.Minimum <= 0 {
-		return 0, fmt.Errorf("invalid floor %d for delivery %s", stored.Minimum, delivery)
-	}
-	return stored.Minimum, nil
-}
-
-type storedAnsweredFailures struct {
-	Delivery string             `json:"delivery"`
-	Failures int                `json:"failures"`
-	Told     bool               `json:"told,omitempty"`
-	Sends    []storedIssuedSend `json:"sends,omitempty"`
-}
-
-type storedIssuedSend struct {
-	Request    string `json:"request"`
-	Generation uint64 `json:"generation"`
-	Answered   bool   `json:"answered,omitempty"`
-}
-
-func (s storedAnsweredFailures) issuedSends() []supervise.IssuedSend {
-	var sends []supervise.IssuedSend
-	for _, send := range s.Sends {
-		sends = append(sends, supervise.IssuedSend{Request: send.Request, Generation: send.Generation, Answered: send.Answered})
-	}
-	return sends
-}
-
-func answeredFailuresColumn(d supervise.Delivery) ([]byte, error) {
-	if d.AnsweredFailures == 0 && !d.AnsweredTold && len(d.IssuedSends) == 0 {
-		return nil, nil
-	}
-	if d.AnsweredFailures < 0 {
-		return nil, fmt.Errorf("negative answered failures %d", d.AnsweredFailures)
-	}
-	stored := storedAnsweredFailures{Delivery: d.ID, Failures: d.AnsweredFailures, Told: d.AnsweredTold}
-	for _, send := range d.IssuedSends {
-		stored.Sends = append(stored.Sends, storedIssuedSend{Request: send.Request, Generation: send.Generation, Answered: send.Answered})
-	}
-	return json.Marshal(stored)
-}
-
-func answeredFailuresOf(column []byte, delivery string) (storedAnsweredFailures, error) {
-	if len(column) == 0 {
-		return storedAnsweredFailures{}, nil
-	}
-	var stored storedAnsweredFailures
-	if err := json.Unmarshal(column, &stored); err != nil {
-		return storedAnsweredFailures{}, fmt.Errorf("decode the delivery's answered failures: %w", err)
-	}
-	if stored.Delivery != delivery {
-		return storedAnsweredFailures{}, nil
-	}
-	return stored, nil
-}
-
-// TellAnsweredFailures marks delivery d of the claim token as told of its answered failures and runs
-// tell in the same transaction, only where the claim's row holds d and its mark is not set. It
-// answers whether it set the mark, and an error wrapping supervise.ErrNoSuchDelivery or
-// supervise.ErrOtherDelivery where the row holds no d. The mark and what tell writes commit together
-// or not at all, so a delivery is told once, however often the caller asks again after a failure or a
-// restart.
-func (s *Store) TellAnsweredFailures(ctx context.Context, token claim.Token, d supervise.Delivery, tell func(context.Context) error) (bool, error) {
-	told := d
-	told.AnsweredTold = true
-	column, err := answeredFailuresColumn(told)
-	if err != nil {
-		return false, refusedRow(supervise.RuleJSONEncode, "mark delivery %s on %s told: %w", d.ID, token, err)
-	}
-	marked := false
-	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var before bool
-		err := tx.QueryRow(ctx, `select coalesce(answered_failures->>'delivery' = $2 and (answered_failures->>'told')::boolean, false)
-			from pending_task_deliveries where claim_token = $1 and delivery_id = $2 for update`,
-			string(token), d.ID).Scan(&before)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fencedRefusal(ctx, tx, token, fmt.Sprintf("mark delivery %s on %s told", d.ID, token))
-		}
-		if err != nil {
-			return fmt.Errorf("mark delivery %s on %s told: %w", d.ID, token, err)
-		}
-		if before {
-			return nil
-		}
-		if _, err := tx.Exec(ctx, `update pending_task_deliveries set answered_failures = $3::jsonb
-			where claim_token = $1 and delivery_id = $2`, string(token), d.ID, column); err != nil {
-			return fmt.Errorf("mark delivery %s on %s told: %w", d.ID, token, err)
-		}
-		marked = true
-		return tell(ctx)
-	})
-	if err != nil {
-		return false, err
-	}
-	return marked, nil
-}
-
-type storedShimRecord struct {
-	Delivery   string `json:"delivery"`
-	Generation uint64 `json:"generation"`
-	News       []byte `json:"news,omitempty"`
-	Known      bool   `json:"known,omitempty"`
-}
-
-func shimRecordColumn(d supervise.Delivery) ([]byte, error) {
-	r := d.ShimRecord
-	if r.Generation == 0 {
-		return nil, nil
-	}
-	column, err := json.Marshal(storedShimRecord{Delivery: d.ID, Generation: r.Generation, News: r.News, Known: r.Known})
-	if err != nil {
-		return nil, fmt.Errorf("encode what it knew of the shim's record: %w", err)
-	}
-	return column, nil
-}
-
-func shimRecordOf(column []byte, id string) (supervise.ShimRecord, error) {
-	if len(column) == 0 {
-		return supervise.ShimRecord{}, nil
-	}
-	var stored storedShimRecord
-	if err := json.Unmarshal(column, &stored); err != nil {
-		return supervise.ShimRecord{}, fmt.Errorf("decode what it knew of the shim's record: %w", err)
-	}
-	if stored.Delivery != id {
-		return supervise.ShimRecord{}, nil
-	}
-	return supervise.ShimRecord{Generation: stored.Generation, News: stored.News, Known: stored.Known}, nil
-}
-
 func instant(t time.Time) *time.Time {
 	if t.IsZero() {
 		return nil
 	}
 	return &t
-}
-
-func keptDecisions(kept []byte) []byte {
-	if len(kept) == 0 || string(kept) == "{}" {
-		return nil
-	}
-	return kept
 }
 
 func orFalse(value *bool) bool {

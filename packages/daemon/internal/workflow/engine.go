@@ -29,39 +29,36 @@ type Hook struct {
 const HookEventWorkBack = "work_back"
 
 type Config struct {
-	Project              string
-	Pods                 Pods
-	IssueLocks           *issuelock.Locks
-	Steps                []record.DesignStep
-	Linger               time.Duration
-	GoalCheckInterval    time.Duration
-	TaskPluginFloor      int
-	LaunchFailureLimit   int
-	ProductionCheckRole  claim.Role
-	DefaultSteps         []plan.Step
-	Deployment           plan.Deployment
-	Clock                func() time.Time
-	ReviewAppLogin       string
-	CommentReviews       bool
-	Repositories         Repositories
-	RepositoryRenames    ghrepo.Renames
-	NoteUnread           func(key, resolved string)
-	HearRepository       func(ctx context.Context, repo string)
-	FollowIssue          func(key string)
-	RereadIssue          func(key string)
-	HoldCatchUp          func(id int64, issue string)
-	MessageMarked        func(token claim.Token, mark time.Time)
-	BootRelaunches       func(token claim.Token) bool
-	PublishRoleHolders   func(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error
-	Hooks                []Hook
-	Experiments          []config.Experiment
-	ExperimentSource     func(uint64) (uint64, error)
-	StepAgent            func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
-	SlotRule             record.SlotRule
-	ReadTotals           func(issue string, discover FactAgents) *FactTotals
-	FinalWriteCovers     func(record.LaunchKey, time.Time) bool
-	RecoverDeliveredEnds bool
-	WorkspaceDir         WorkspaceDir
+	Project             string
+	Pods                Pods
+	IssueLocks          *issuelock.Locks
+	Steps               []record.DesignStep
+	Linger              time.Duration
+	GoalCheckInterval   time.Duration
+	TaskPluginFloor     int
+	LaunchFailureLimit  int
+	ProductionCheckRole claim.Role
+	DefaultSteps        []plan.Step
+	Deployment          plan.Deployment
+	Clock               func() time.Time
+	ReviewAppLogin      string
+	CommentReviews      bool
+	Repositories        Repositories
+	RepositoryRenames   ghrepo.Renames
+	NoteUnread          func(key, resolved string)
+	HearRepository      func(ctx context.Context, repo string)
+	FollowIssue         func(key string)
+	RereadIssue         func(key string)
+	HoldCatchUp         func(id int64, issue string)
+	MessageMarked       func(token claim.Token, mark time.Time)
+	BootRelaunches      func(token claim.Token) bool
+	PublishRoleHolders  func(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error
+	Hooks               []Hook
+	Experiments         []config.Experiment
+	ExperimentSource    func(uint64) (uint64, error)
+	StepAgent           func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
+	SlotRule            record.SlotRule
+	WorkspaceDir        WorkspaceDir
 }
 
 type Engine struct {
@@ -70,7 +67,6 @@ type Engine struct {
 	log                   *slog.Logger
 	bootSource, bootEvent string
 	bootTaken             atomic.Bool
-	deliveredEndsRead     atomic.Bool
 	unprovedStarts        atomic.Int64
 	coreEvents            CoreEvents
 }
@@ -246,7 +242,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.ChildAdoption, intake.ControllerTick, intake.DispatchClaim, intake.DispatchConsumerPosition, intake.DispatchReport,
 		intake.ForeignIssue, intake.HandoffComplete, intake.Handover, intake.KeptNotice, intake.LingerDeadline, intake.OwedPass,
 		intake.P0BoundChanged, intake.ProjectUpdated, intake.RankDecisionRead, intake.RankExpired, intake.RankOrder,
-		intake.SignalDeadline, intake.TaskConfirmed, intake.TreeLeave:
+		intake.SignalDeadline, intake.TreeLeave:
 		return intake.Result{}, nil
 	default:
 		return intake.Result{Unnamed: true}, nil

@@ -1,20 +1,5 @@
 package taskgraph
 
-// LeftMessage is what became of the launch that a message of the worker still belongs to.
-type LeftMessage uint8
-
-const (
-	LeftMessageNone LeftMessage = iota
-	LeftMessageUnread
-	// LeftMessageOpen belongs to a launch that goes on.
-	LeftMessageOpen
-	// LeftMessageReported belongs to a task with a report, whose agent may still be in its turn.
-	LeftMessageReported
-	LeftMessageEnded
-	// LeftMessageStays was asked to go and is still there.
-	LeftMessageStays
-)
-
 // StartLeft is what earlier launches, stops and moves left for a start. All of it is settled before the
 // start chooses a process, because each of them can change the worker or the launch.
 type StartLeft struct {
@@ -51,12 +36,6 @@ type StartLeft struct {
 	// RetiredSettled says that the ended launches of another team's slot are closed.
 	RetiredSettled bool
 	SessionLost    bool
-
-	// MessageUnbound says that the held message belongs to no launch, and MessagePassed if an earlier launch
-	// already had it.
-	MessageUnbound bool
-	MessagePassed  Answer
-	Message        LeftMessage
 
 	FollowsTree Answer
 	// OthersEnded says if the other launches of this worker let it take the task.
@@ -160,16 +139,6 @@ func leftByWorker(f StartFacts) (StartStep, bool) {
 		return blocks(MissingStopEnd)
 	case l.SessionLost:
 		return settles(EndLostSession)
-	case l.Found && l.MessageUnbound && l.MessagePassed == Unread:
-		return settles(DropPassedMessage)
-	case l.Message == LeftMessageUnread:
-		return settles(ReadMessageLaunch)
-	case l.Message == LeftMessageReported && f.Worker.State == WorkerInTurn:
-		return blocks(MissingTurnEnd)
-	case l.Message == LeftMessageReported || l.Message == LeftMessageEnded:
-		return settles(DropLeftMessage)
-	case l.Message != LeftMessageNone:
-		return blocks(MissingMessageEnd)
 	case f.Outside:
 		return StartStep{}, false
 	}

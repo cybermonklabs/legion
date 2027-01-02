@@ -397,10 +397,6 @@ func NewsStartWaits(run RoleRun) bool {
 	})
 }
 
-func HoldsUntakenTask(held *RoleClaim) bool {
-	return held != nil && supervise.HoldsTask(held.Pending) && held.Pending.ConfirmedAt.IsZero()
-}
-
 func NewsClaimTakes(given, entry int64, state supervise.ClaimState) bool {
 	return given == entry && !ClaimEnded(state)
 }

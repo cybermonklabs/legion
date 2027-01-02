@@ -28,7 +28,6 @@ type OperatorClaim struct {
 	Locator            *runtime.Locator  `json:"locator,omitempty"`
 	Budgets            BudgetsView       `json:"budgets"`
 	UncertainStreak    int               `json:"uncertainStreak"`
-	Pending            *DeliveryView     `json:"pending,omitempty"`
 	Compacting         bool              `json:"compacting,omitempty"`
 	ProcessGone        bool              `json:"processGone,omitempty"`
 	PluginContract     int               `json:"pluginContract"`
@@ -83,30 +82,13 @@ func (s *server) writeOperatorClaim(w http.ResponseWriter, r *http.Request, stat
 type BudgetsView struct {
 	LaunchFailures int `json:"launchFailures"`
 	Deaths         int `json:"deaths"`
-	PromptFailures int `json:"promptFailures"`
-	PromptRetires  int `json:"promptRetires"`
 }
 
 func BudgetsViewOf(b supervise.Budgets) BudgetsView {
 	return BudgetsView{
 		LaunchFailures: b.LaunchFailures,
 		Deaths:         b.Deaths,
-		PromptFailures: b.PromptFailures,
-		PromptRetires:  b.PromptRetires,
 	}
-}
-
-type DeliveryView struct {
-	ID                string      `json:"id"`
-	Task              string      `json:"task"`
-	Phase             phase.Phase `json:"phase,omitempty"`
-	QueuedAt          time.Time   `json:"queuedAt"`
-	DeliveredAt       *time.Time  `json:"deliveredAt,omitempty"`
-	ConfirmedAt       *time.Time  `json:"confirmedAt,omitempty"`
-	Interrupted       bool        `json:"interrupted,omitempty"`
-	SendFailures      int         `json:"sendFailures,omitempty"`
-	LastSendFailureAt *time.Time  `json:"lastSendFailureAt,omitempty"`
-	LastSendError     string      `json:"lastSendError,omitempty"`
 }
 
 type OperatorClaims struct {
@@ -190,48 +172,7 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		LaunchProfile:      c.LaunchProfile,
 		stored:             c.State,
 	}
-	if p := c.Pending; p != nil {
-		view.Pending = &DeliveryView{
-			ID: p.ID, Task: withheldTask(*p), Phase: p.Phase, QueuedAt: p.QueuedAt,
-			DeliveredAt: instant(p.DeliveredAt), ConfirmedAt: instant(p.ConfirmedAt), Interrupted: p.Interrupted,
-			SendFailures: p.SendFailures, LastSendFailureAt: instant(p.LastSendFailureAt), LastSendError: p.LastSendError,
-		}
-	}
 	return view
-}
-
-const lookIDWithheld = "<look id withheld>"
-
-func withheldTask(d supervise.Delivery) string {
-	task := d.Task
-	if d.LookID != "" {
-		task = strings.ReplaceAll(task, d.LookID, lookIDWithheld)
-	}
-	return withheldLookIDLines(task)
-}
-
-func withheldLookIDLines(task string) string {
-	if !strings.Contains(task, intake.LookIDLineOpen) {
-		return task
-	}
-	var withheld strings.Builder
-	withheld.Grow(len(task))
-	for {
-		at := strings.Index(task, intake.LookIDLineOpen)
-		if at < 0 {
-			break
-		}
-		at += len(intake.LookIDLineOpen)
-		end := strings.Index(task[at:], intake.LookIDLineClose)
-		if end < 0 {
-			break
-		}
-		withheld.WriteString(task[:at])
-		withheld.WriteString(lookIDWithheld)
-		task = task[at+end:]
-	}
-	withheld.WriteString(task)
-	return withheld.String()
 }
 
 func (s *server) operatorAnswer(ctx context.Context, c supervise.Claim) OperatorClaim {

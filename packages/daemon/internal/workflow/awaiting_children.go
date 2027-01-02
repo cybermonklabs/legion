@@ -329,21 +329,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		case !phaseTaken(issue, entry):
 			hold.Cause = stopped
 		default:
-			var named claim.Token
-			if recordsSteps(issue) {
-				project, err := claim.ProjectToken(issue.Project)
-				if err != nil {
-					return false, err
-				}
-				if named, err = record.SuperviseClaimNamed(project, issue.Key, role, worker); err != nil {
-					return false, err
-				}
-			}
 			hold.Cause, hold.Ended, hold.EndedClaim = stopped, role, worker
-			if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "retire_task", Tree: issue.Tree, Role: role, Claim: named,
-				Generation: issue.Generation, Phase: stands, Entry: entry.Entry.Entry}); err != nil {
-				return false, err
-			}
 		}
 	}
 	for _, start := range owed {

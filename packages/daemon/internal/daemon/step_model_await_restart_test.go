@@ -134,9 +134,9 @@ func checkStoredFinalWithoutDiscovery(t *testing.T, atBoot, inexact bool) {
 		run, _, err := records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, planner.Token)
 		return run, err
 	})
-	if err != nil || run.Kept.ID == "" || run.Mark != record.RunOpen || run.StartTotals == nil ||
-		run.StartTotals.Generation != 2 || run.StartTotals.Read == nil || run.StartTotals.Read.Totals.Read != 1 ||
-		!slices.Equal(run.StartTotals.Read.Totals.Counts, start.Totals.Counts) {
+	if err != nil || run.Kept.ID == "" || run.Mark != record.RunOpen || run.StartLaunch == nil ||
+		run.StartLaunch.Generation != 2 || run.StartLaunch.Read == nil || run.StartLaunch.Read.Totals.Read != 1 ||
+		!slices.Equal(run.StartLaunch.Read.Totals.Counts, start.Totals.Counts) {
 		t.Fatalf("the original open run should have one start call on generation 2: run %+v, error %v", run, err)
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {

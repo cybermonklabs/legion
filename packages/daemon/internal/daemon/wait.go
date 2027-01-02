@@ -14,19 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func (w *workflowRuntime) waitHolds(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	var holds bool
-	err := store.TransactScoped(ctx, w.pool, "end a declared wait at a send", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		id, held, err := w.engine.WaitHoldsSend(ctx, tx, c, d)
-		holds = held
-		if err != nil || held || id == "" {
-			return err
-		}
-		return w.engine.EndWaitAtSend(ctx, tx, c, d, id)
-	})
-	return holds, err
-}
-
 func (w *workflowRuntime) waitTaskCurrent(ctx context.Context, c supervise.Claim, id string) (bool, error) {
 	if strings.HasPrefix(id, personWaitPrefix) {
 		architect, err := claim.NewToken(c.Project, c.Issue, claim.RoleArchitect)

@@ -65,37 +65,3 @@ func advancePhaseWork(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
 	}
 	return nil
 }
-
-func lockCompletionTarget(ctx context.Context, tx pgx.Tx, c *supervise.Claim) error {
-	completion := c.CompletionWrite
-	if completion.Revision == 0 {
-		return nil
-	}
-	var session string
-	var revision int64
-	if err := tx.QueryRow(ctx, `select session, work_revision from claims where token=$1 for update`, string(c.Token)).Scan(&session, &revision); err != nil {
-		return fmt.Errorf("read completion target of %s: %w", c.Token, err)
-	}
-	if session == "" || session != c.Session || session != completion.Session || uint64(revision) != uint64(completion.Revision) {
-		c.CompletionWrite = supervise.PhaseCompletion{}
-	}
-	return nil
-}
-
-func writePhaseCompletion(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
-	completion := c.CompletionWrite
-	if completion.Revision == 0 {
-		return nil
-	}
-	if uint64(completion.Revision) > math.MaxInt64 || completion.Generation > math.MaxInt64 {
-		return refusedRow(supervise.RuleBigintFit, "completion revision or generation of %s does not fit a bigint", c.Token)
-	}
-	_, err := tx.Exec(ctx, `update claims set completed_phase_session=$3, completed_phase_generation=$4,
-		completed_phase_name=$5, completed_phase_task=$6, completed_phase_entry=$7, completed_phase_revision=$2
-		where token=$1 and work_revision=$2 and session=$3`, string(c.Token), int64(completion.Revision),
-		completion.Session, int64(completion.Generation), string(completion.Phase), completion.PlanTask, completion.Entry)
-	if err != nil {
-		return fmt.Errorf("write phase completion of %s: %w", c.Token, err)
-	}
-	return nil
-}

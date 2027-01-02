@@ -3365,11 +3365,6 @@ func (r *outbox) taskCheckInLaunchBrief(ctx context.Context, launch store.SavedT
 	if !found || worker.Session != launch.Session || worker.Generation != launch.ProcessGeneration {
 		return false, nil
 	}
-	if brief := worker.Pending; brief != nil && brief.TaskLaunch != nil && *brief.TaskLaunch == launch.TaskLaunch &&
-		brief.TaskLaunchProof == launch.TaskLaunchProof && !brief.Relaunch() &&
-		!brief.ConfirmedAt.IsZero() && (brief.Ran || !brief.DeliveredAt.IsZero()) && briefNamesTaskCheck(launch.Issue, brief.Task, check) {
-		return true, nil
-	}
 	client, ok := r.dispatch.(dispatch.TaskLaunchTextClient)
 	if !ok {
 		return false, nil
@@ -3638,24 +3633,6 @@ func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload r
 	return err
 }
 
-func (r *outbox) retireStoppedTask(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token) error {
-	machine, release, found, err := r.supervisor.MachineOf(ctx, token)
-	if err != nil {
-		return fmt.Errorf("read claim %s: %w", token, err)
-	}
-	if !found {
-		return nil
-	}
-	defer release()
-	retired, err := machine.RetireStoppedTask(ctx, payload.Phase, payload.Generation, payload.Entry)
-	if err != nil {
-		return fmt.Errorf("retire the %s task of %s's %s: %w", payload.Phase, row.Issue, payload.Role, err)
-	}
-	r.log.Info("outbox retired the task of a stopped phase", "row", row.ID, "issue", issue.Key, "role", payload.Role,
-		"phase", payload.Phase, "entry", payload.Entry, "held", retired)
-	return nil
-}
-
 func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue, token claim.Token) error {
 	machine, release, found, err := r.supervisor.MachineOf(ctx, token)
 	if err != nil {
@@ -3667,13 +3644,13 @@ func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, paylo
 		return nil
 	}
 	defer release()
-	look := supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
-	retired, err := machine.RetireLookTask(ctx, look, payload.Reported)
-	if err != nil {
-		return fmt.Errorf("retire the task of look %d of %s's production check from its %s: %w", payload.CheckLook, row.Issue, payload.Role, err)
+	if payload.Reported {
+		if err := machine.EndLook(ctx, supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}); err != nil {
+			return fmt.Errorf("store that look %d of %s's production check ended at its %s: %w", payload.CheckLook, row.Issue, payload.Role, err)
+		}
 	}
 	r.log.Info("outbox ran the retirement of an ended production check look's task", "row", row.ID, "issue", issue.Key, "role", payload.Role,
-		"look", payload.CheckLook, "reported", payload.Reported, "retired", retired)
+		"look", payload.CheckLook, "reported", payload.Reported)
 	return nil
 }
 
@@ -4237,7 +4214,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			payload = started
 		}
 		if payload.Op == "retire_task" {
-			return r.retireStoppedTask(ctx, row, payload, issue, token)
+			// Only an earlier release writes this row: it ended the message that the claim held.
+			return nil
 		}
 		if payload.Phase != "" {
 			var stands bool
@@ -4407,7 +4385,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if finished, err := r.startOnAnotherAgentsSession(ctx, row, issue, payload, machine, found); err != nil || finished {
 			return err
 		}
-		news, finished, err := r.startNewsOf(ctx, row, issue, payload, roleRun, machine, found, token)
+		finished, err := r.startHeldOrDone(ctx, row, issue, payload, roleRun, machine, found, token)
 		if err != nil || finished {
 			return err
 		}
@@ -4472,21 +4450,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				}
 			}
 		}
-		var task *supervise.RequestDeliver
-		if carriesTask {
-			kept, err := keptJSON(payload.Kept)
-			if err != nil {
-				return err
-			}
-			resume, err := resumeJSON(payload.Awaiting)
-			if err != nil {
-				return err
-			}
-			given := taskOfStartRow(row.ID, token, payload)
-			given.Task, given.News, given.RoundNamed = news.task, news.news, news.roundNamed
-			given.Kept, given.Resume, given.Agent = kept, resume, agent
-			task = &given
-		}
 		if r.beforeStartRecord != nil {
 			r.beforeStartRecord(ctx, row)
 		}
@@ -4503,8 +4466,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return endsStopped(payload, token)
 		}
 		lifts := payload.Role == claim.RoleArchitect && underStop
-		if err := machine.StartedBy(ctx, row.ID, nil); err != nil {
+		if err := machine.StartedBy(ctx, row.ID); err != nil {
 			return fmt.Errorf("record the start of claim %s: %w", token, err)
+		}
+		if err := r.supervisor.store.RetireLeftDelivery(ctx, machine.Claim()); err != nil {
+			return err
 		}
 		if lifts && r.readIssueAgain != nil {
 			r.readIssueAgain(issue.Key)
@@ -4530,7 +4496,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		current := machine.Claim()
 		state := current.State
 		var brought error
-		releasedHold := false
 		switch state {
 		case supervise.StateQueued:
 			if current.Session != "" {
@@ -4557,8 +4522,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if err := machine.Handle(ctx, startRetry(token, payload, work, row.ID)); err != nil {
 				brought = fmt.Errorf("release the held launch of claim %s: %w", token, err)
 			}
-			readmission := readmissionOf(payload)
-			releasedHold = !current.Readmissions.Took(readmission) && machine.Claim().Readmissions.Took(readmission)
 		case supervise.StateFailed, supervise.StateExhausted:
 			if payload.RuleResume {
 				r.log.Info("outbox boot rule-resume finished: its claim spent the launch budget", "row", row.ID, "issue", issue.Key, "role", payload.Role)
@@ -4606,19 +4569,18 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return brought
 		}
 		held = machine.Claim()
-		if task != nil && payload.RuleResume && payload.LevelResume() && !supervise.HoldsWork(held.Pending) {
+		if carriesTask && payload.RuleResume && payload.LevelResume() {
 			revision, completion, err := store.ReadPhaseCompletion(ctx, r.pool, token)
 			if err != nil {
 				return err
 			}
 			if revision == held.WorkRevision &&
 				completion.Matches(held.Session, payload.Generation, payload.Phase, payload.PlanTask, payload.Entry, held.WorkRevision) {
-				task = nil
+				carriesTask = false
 			}
 		}
-		keeps := (payload.ResumeTask || current.RunsNothing() || releasedHold) && keepsStartTask(held, task)
 		waits := false
-		if !keeps && task != nil && (payload.ResumeTask || payload.Entry != 0) {
+		if carriesTask && (payload.ResumeTask || payload.Entry != 0) {
 			waits, err = r.startWaits(ctx, issue, token, payload)
 			if err != nil {
 				return err
@@ -4627,26 +4589,16 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				r.log.Info("outbox start resumes its waiting claim without another task", "row", row.ID, "claim", token, "entry", payload.Entry)
 			}
 		}
-		told, says := false, keeps && startCarriesNews(payload)
-		if keeps {
-			r.log.Info("outbox start of a claim that holds its phase's task; not delivered again", "row", row.ID, "issue", issue.Key,
-				"role", payload.Role, "phase", payload.Phase, "held", held.Pending.ID)
-			if held.HoldsEntryOf(payload.Role, payload.Entry) {
-				if err := machine.EntryGiven(ctx, payload.Role, payload.Entry); err != nil {
-					return fmt.Errorf("record entry %d as given to claim %s: %w", payload.Entry, token, err)
-				}
-			}
-		} else if task != nil && !waits {
+		says := carriesTask && !waits
+		if says {
 			if r.beforeStartTask != nil {
 				r.beforeStartTask(ctx, row, payload)
 			}
-			says = true
-			if err := machine.EntryGiven(ctx, payload.Role, task.Entry); err != nil {
-				return fmt.Errorf("record entry %d as given to claim %s: %w", task.Entry, token, err)
+			if err := machine.EntryGiven(ctx, payload.Role, taskOfStartRow(row.ID, payload).Entry); err != nil {
+				return fmt.Errorf("record entry %d as given to claim %s: %w", payload.Entry, token, err)
 			}
-			told = true
 		}
-		if payload.OwedEffect != 0 && (told || waits || keeps && held.HoldsEntryOf(payload.Role, payload.Entry)) {
+		if payload.OwedEffect != 0 && (says || waits) {
 			if err := r.owedDelivered(ctx, issue.Key, core.EffectID(payload.OwedEffect), r.coreTime()); err != nil {
 				return fmt.Errorf("tell the workflow core that claim %s has the task it owed: %w", token, err)
 			}
@@ -4664,9 +4616,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		if !says {
 			return nil
-		}
-		if keeps {
-			payload.Task, payload.Awaiting, payload.Kept = "", nil, nil
 		}
 		return r.queueStartWords(row, payload, token)
 	case "end_session", "step_stop":
@@ -4759,12 +4708,6 @@ func claimToStop(machine *supervise.Machine) (supervise.Claim, bool) {
 		held = machine.Claim()
 	}
 	return held, !held.RunsNothing()
-}
-
-func keepsStartTask(held supervise.Claim, start *supervise.RequestDeliver) bool {
-	pending := held.Pending
-	return pending != nil && start != nil && start.Phase != "" && pending.ID != start.ID &&
-		pending.StillWorked(start.Generation, start.Phase, held.State) && !pending.SupersededByPlanTask(*start)
 }
 
 func (r *outbox) claimsOfIssue(issue string) []*supervise.Machine {
@@ -5736,29 +5679,29 @@ func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, iss
 	}
 	return reportedJoinedStartStands(ctx, tx, records, *current, payload.Generation,
 		supervise.Claim{Issue: issue, Role: payload.Role, Token: token},
-		supervise.Delivery{Phase: payload.Phase, Generation: payload.Generation, PlanTask: payload.PlanTask})
+		supervise.StartTask{Phase: payload.Phase, Generation: payload.Generation, PlanTask: payload.PlanTask})
 }
 
-func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
-	roleRun record.Run, machine *supervise.Machine, found bool, token claim.Token) (news startNews, finished bool, err error) {
+func (r *outbox) startHeldOrDone(ctx context.Context, row record.OutboxRow, issue record.Issue, payload record.SuperviseRequest,
+	roleRun record.Run, machine *supervise.Machine, found bool, token claim.Token) (finished bool, err error) {
 	if payload.News {
 		entry, _, err := r.startEntry(ctx, issue, payload.Role, token)
 		if err != nil {
-			return startNews{}, false, err
+			return false, err
 		}
 		if found && record.ClaimEnded(machine.Claim().State) && machine.Claim().GivenEntryOf(payload.Role) == entry {
-			return startNews{}, false, r.queueStartWords(row, payload, token)
+			return false, r.queueStartWords(row, payload, token)
 		}
 		if why := newsOnlyRefusal(machine, found, payload.Role, entry); why != "" {
 			r.log.Info("outbox news-only start reaches no claim; finished without acting", "row", row.ID, "issue", issue.Key,
 				"role", payload.Role, "why", why)
-			return startNews{}, true, nil
+			return true, nil
 		}
 	}
 	if err := r.designGateHoldsStart(ctx, issue, payload, roleRun); err != nil {
-		return startNews{}, false, err
+		return false, err
 	}
-	return startNews{task: payload.Task, roundNamed: payload.RoundNamed}, false, nil
+	return false, nil
 }
 
 func (r *outbox) designGateHoldsStart(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, roleRun record.Run) error {

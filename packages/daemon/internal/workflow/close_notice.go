@@ -31,14 +31,6 @@ func phaseTurn(held *record.RoleClaim, openLooks []supervise.CheckLook) bool {
 	if held == nil || held.State != supervise.StateWorking {
 		return false
 	}
-	if task := held.Pending; task != nil && !task.ConfirmedAt.IsZero() {
-		switch {
-		case task.RetroRun != 0 || task.Phase == phase.Retro || task.CheckLook != (supervise.CheckLook{}):
-			return false
-		case task.Phase != "":
-			return true
-		}
-	}
 	if held.ServingRetroRun != 0 {
 		return false
 	}

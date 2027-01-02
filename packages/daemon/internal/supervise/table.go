@@ -27,9 +27,6 @@ type StreamHello struct {
 	Claim        claim.Token
 	Generation   uint64
 	AgentSecrets *AgentSecretsIdentity
-	// TurnEnds is true when the shim numbers each turn end and, after this hello, sends again
-	// each end the daemon did not acknowledge. A shim from before numbered turn ends omits it.
-	TurnEnds bool
 }
 
 // StreamTurnStart is the start of a turn of the claim's agent. Generation is the launch that began it, 0 from a stream
@@ -39,104 +36,30 @@ type StreamHello struct {
 // as it is.
 type StreamTurnStart struct {
 	Claim      claim.Token
-	DeliveryID string
 	Generation uint64
 	Again      bool
 	NoWork     bool
 }
 
-// StreamTurnEnd is the end of the claim's turn the shim reported. Number is the shim's number of
-// that end, 0 from a shim that numbers none, and Generation is the run of the stream that sent it.
+// StreamTurnEnd is the end of the claim's turn. Generation is the launch that ended it, 0 from a stream that does not say it.
 type StreamTurnEnd struct {
 	Claim      claim.Token
-	Number     uint64
 	Generation uint64
-}
-
-type ProjectReleaseCleared struct{ Claim claim.Token }
-
-type StreamToolStep struct {
-	Claim        claim.Token
-	Tool         string
-	CallID       string
-	ArgsBytes    int
-	ArgsHash     string
-	End          bool
-	ConnSequence uint64
-}
-
-type StreamAnswered struct {
-	Claim        claim.Token
-	Model        string
-	Generation   uint64
-	ConnSequence uint64
-}
-
-type StreamPromptResult struct {
-	Claim        claim.Token
-	DeliveryID   string
-	SendID       string
-	AgentInvoked bool
-	Status       string
-	Error        string
-	Retryable    bool
-	HTTPStatus   int
-	Provider     string
-	Model        string
-	Code         string
-	Outcome      runtime.Outcome
-	TurnSequence uint64
-	Generation   uint64
-}
-
-type StreamClosed struct{ Claim claim.Token }
-
-type StreamLateRefusal struct {
-	Claim        claim.Token
-	DeliveryID   string
-	SendID       string
-	Error        string
-	Outcome      runtime.Outcome
-	Replayed     bool
-	Unanswered   bool
-	ConnSequence uint64
-}
-
-func (r StreamLateRefusal) unawaited() bool { return r.Replayed || r.Unanswered }
-
-type PromptAcked struct {
-	Claim      claim.Token
-	Generation uint64
-	DeliveryID string
-	SendID     string
-	send       *sending
-}
-
-type PromptRefused struct {
-	Claim      claim.Token
-	Generation uint64
-	DeliveryID string
-	SendID     string
-	Err        error
-	send       *sending
 }
 
 type TimerKind string
 
 const (
-	TimerBoot           TimerKind = "boot"
-	TimerRegistration   TimerKind = "registration"
-	TimerTurn           TimerKind = "turn"
-	TimerProbe          TimerKind = "probe"
-	TimerRelaunch       TimerKind = "relaunch"
-	TimerWake           TimerKind = "wake"
-	TimerPromptRetry    TimerKind = "prompt_retry"
-	TimerPause          TimerKind = "pause"
-	TimerPodStart       TimerKind = "pod_start"
-	TimerReread         TimerKind = "reread"
-	TimerWindowEnd      TimerKind = "window_end"
-	TimerRestoredResult TimerKind = "restored_result"
-	TimerExitRead       TimerKind = "exit_read"
+	TimerBoot         TimerKind = "boot"
+	TimerRegistration TimerKind = "registration"
+	TimerProbe        TimerKind = "probe"
+	TimerRelaunch     TimerKind = "relaunch"
+	TimerWake         TimerKind = "wake"
+	TimerPause        TimerKind = "pause"
+	TimerPodStart     TimerKind = "pod_start"
+	TimerReread       TimerKind = "reread"
+	TimerWindowEnd    TimerKind = "window_end"
+	TimerExitRead     TimerKind = "exit_read"
 )
 
 type Timer struct {
@@ -144,7 +67,6 @@ type Timer struct {
 	Kind       TimerKind
 	Generation uint64
 	Seq        uint64
-	DeliveryID string
 }
 
 type StalePlugin struct {
@@ -332,56 +254,11 @@ type SessionConflict struct {
 	Reason string
 }
 
-type RequestDeliver struct {
-	Claim                claim.Token
-	Task                 string
-	TaskLaunch           *claim.TaskLaunch
-	TaskLaunchProof      claim.TaskLaunchProof
-	Reason               string
-	MinPluginContract    int
-	OwnerStep            *OwnerStepRun
-	ID                   string
-	Branch               string
-	Phase                phase.Phase
-	Generation           uint64
-	ClaimGeneration      uint64
-	Entry                int64
-	Role                 claim.Role
-	PhaseAssignment      bool
-	PhaseAssignmentEntry int64
-	ResendEntry          bool
-	RoundNamed           bool
-	CheckLook            CheckLook
-	LookID               string
-	RetroRun             RetroRun
-	PlanTask             string
-	WaitID               string
-	Row                  int64
-	Kept                 []byte
-	Resume               []byte
-	News                 []byte
-	NewsOnly             bool
-	StartAt              StartAt
-	Agent                plan.AgentID
-}
-
 type RequestExit struct {
 	Claim      claim.Token
 	Generation uint64
 	Session    string
 	Reason     string
-}
-
-type RequestTurnOutcome struct {
-	Claim      claim.Token
-	Generation uint64
-	Sequence   uint64
-	Refused    bool
-	Message    string
-	HTTPStatus int
-	Unprompted bool
-	Code       string
-	Carried    string
 }
 
 type RequestCompact struct{ Claim claim.Token }
@@ -392,78 +269,57 @@ type CompactEnded struct {
 	Compacted  bool
 }
 
-func (RuntimeObservation) isEvent()    {}
-func (StreamHello) isEvent()           {}
-func (StreamTurnStart) isEvent()       {}
-func (StreamTurnEnd) isEvent()         {}
-func (ProjectReleaseCleared) isEvent() {}
-func (StreamToolStep) isEvent()        {}
-func (StreamAnswered) isEvent()        {}
-func (StreamPromptResult) isEvent()    {}
-func (StreamClosed) isEvent()          {}
-func (StreamLateRefusal) isEvent()     {}
-func (PromptAcked) isEvent()           {}
-func (PromptRefused) isEvent()         {}
-func (Timer) isEvent()                 {}
-func (StalePlugin) isEvent()           {}
-func (RecordedDeath) isEvent()         {}
-func (ReportSettled) isEvent()         {}
-func (PodUpdateOpen) isEvent()         {}
-func (PodUpdateEnded) isEvent()        {}
-func (RoundHoldReleased) isEvent()     {}
-func (PodUpdateSignalled) isEvent()    {}
-func (RequestSpawn) isEvent()          {}
-func (RequestRegister) isEvent()       {}
-func (RequestReady) isEvent()          {}
-func (RequestEnd) isEvent()            {}
-func (RequestFreshSession) isEvent()   {}
-func (RequestStop) isEvent()           {}
-func (RequestTreeClose) isEvent()      {}
-func (RequestSpawnRetire) isEvent()    {}
-func (RequestIssueClose) isEvent()     {}
-func (RequestOperatorClose) isEvent()  {}
-func (RequestRetry) isEvent()          {}
-func (RequestAskedRetry) isEvent()     {}
-func (RequestDeliver) isEvent()        {}
-func (RequestExit) isEvent()           {}
-func (RequestTurnOutcome) isEvent()    {}
-func (RequestCompact) isEvent()        {}
-func (CompactEnded) isEvent()          {}
-func (ResumePause) isEvent()           {}
-func (MessageMarked) isEvent()         {}
-func (OverMoved) isEvent()             {}
-func (SignOffMarked) isEvent()         {}
-func (PodSessionTaken) isEvent()       {}
-func (SessionConflict) isEvent()       {}
+func (RuntimeObservation) isEvent()   {}
+func (StreamHello) isEvent()          {}
+func (StreamTurnStart) isEvent()      {}
+func (StreamTurnEnd) isEvent()        {}
+func (Timer) isEvent()                {}
+func (StalePlugin) isEvent()          {}
+func (RecordedDeath) isEvent()        {}
+func (ReportSettled) isEvent()        {}
+func (PodUpdateOpen) isEvent()        {}
+func (PodUpdateEnded) isEvent()       {}
+func (RoundHoldReleased) isEvent()    {}
+func (PodUpdateSignalled) isEvent()   {}
+func (RequestSpawn) isEvent()         {}
+func (RequestRegister) isEvent()      {}
+func (RequestReady) isEvent()         {}
+func (RequestEnd) isEvent()           {}
+func (RequestFreshSession) isEvent()  {}
+func (RequestStop) isEvent()          {}
+func (RequestTreeClose) isEvent()     {}
+func (RequestSpawnRetire) isEvent()   {}
+func (RequestIssueClose) isEvent()    {}
+func (RequestOperatorClose) isEvent() {}
+func (RequestRetry) isEvent()         {}
+func (RequestAskedRetry) isEvent()    {}
+func (RequestExit) isEvent()          {}
+func (RequestCompact) isEvent()       {}
+func (CompactEnded) isEvent()         {}
+func (ResumePause) isEvent()          {}
+func (MessageMarked) isEvent()        {}
+func (OverMoved) isEvent()            {}
+func (SignOffMarked) isEvent()        {}
+func (PodSessionTaken) isEvent()      {}
+func (SessionConflict) isEvent()      {}
 
 type eventKind string
 
 const (
-	onObservation           eventKind = "runtime_observation"
-	onHello                 eventKind = "stream_hello"
-	onTurnStart             eventKind = "stream_turn_start"
-	onTurnEnd               eventKind = "stream_turn_end"
-	onProjectReleaseCleared eventKind = "project_release_cleared"
-	onToolStep              eventKind = "stream_tool_step"
-	onAnswered              eventKind = "stream_answered"
-	onPromptResult          eventKind = "stream_prompt_result"
-	onClosed                eventKind = "stream_closed"
-	onLateRefusal           eventKind = "stream_late_refusal"
-	onAcked                 eventKind = "prompt_acked"
-	onRefused               eventKind = "prompt_refused"
-	onBootTimer             eventKind = timerPrefix + eventKind(TimerBoot)
-	onDeadline              eventKind = timerPrefix + eventKind(TimerRegistration)
-	onTurnTimer             eventKind = timerPrefix + eventKind(TimerTurn)
-	onProbeTimer            eventKind = timerPrefix + eventKind(TimerProbe)
-	onRelaunchTimer         eventKind = timerPrefix + eventKind(TimerRelaunch)
-	onWakeTimer             eventKind = timerPrefix + eventKind(TimerWake)
-	onPromptRetryTimer      eventKind = timerPrefix + eventKind(TimerPromptRetry)
-	onPauseTimer            eventKind = timerPrefix + eventKind(TimerPause)
-	onPodStartTimer         eventKind = timerPrefix + eventKind(TimerPodStart)
-	onRereadTimer           eventKind = timerPrefix + eventKind(TimerReread)
-	onWindowEndTimer        eventKind = timerPrefix + eventKind(TimerWindowEnd)
-	onRestoredResultTimer   eventKind = timerPrefix + eventKind(TimerRestoredResult)
-	onExitReadTimer         eventKind = timerPrefix + eventKind(TimerExitRead)
+	onObservation    eventKind = "runtime_observation"
+	onHello          eventKind = "stream_hello"
+	onTurnStart      eventKind = "stream_turn_start"
+	onTurnEnd        eventKind = "stream_turn_end"
+	onBootTimer      eventKind = timerPrefix + eventKind(TimerBoot)
+	onDeadline       eventKind = timerPrefix + eventKind(TimerRegistration)
+	onProbeTimer     eventKind = timerPrefix + eventKind(TimerProbe)
+	onRelaunchTimer  eventKind = timerPrefix + eventKind(TimerRelaunch)
+	onWakeTimer      eventKind = timerPrefix + eventKind(TimerWake)
+	onPauseTimer     eventKind = timerPrefix + eventKind(TimerPause)
+	onPodStartTimer  eventKind = timerPrefix + eventKind(TimerPodStart)
+	onRereadTimer    eventKind = timerPrefix + eventKind(TimerReread)
+	onWindowEndTimer eventKind = timerPrefix + eventKind(TimerWindowEnd)
+	onExitReadTimer  eventKind = timerPrefix + eventKind(TimerExitRead)
 
 	onSpawn         eventKind = "request_spawn"
 	onRegister      eventKind = "request_register"
@@ -477,9 +333,7 @@ const (
 	onOperatorClose eventKind = "request_operator_close"
 	onRetry         eventKind = "request_retry"
 	onAskedRetry    eventKind = "request_asked_retry"
-	onDeliver       eventKind = "request_deliver"
 	onExit          eventKind = "request_exit"
-	onTurnOutcome   eventKind = "request_turn_outcome"
 	onCompact       eventKind = "request_compact"
 
 	onCompactEnded eventKind = "compact_ended"
@@ -515,22 +369,6 @@ func kindOf(ev Event) eventKind {
 		return onTurnStart
 	case StreamTurnEnd:
 		return onTurnEnd
-	case ProjectReleaseCleared:
-		return onProjectReleaseCleared
-	case StreamToolStep:
-		return onToolStep
-	case StreamAnswered:
-		return onAnswered
-	case StreamPromptResult:
-		return onPromptResult
-	case StreamClosed:
-		return onClosed
-	case StreamLateRefusal:
-		return onLateRefusal
-	case PromptAcked:
-		return onAcked
-	case PromptRefused:
-		return onRefused
 	case Timer:
 		return timerPrefix + eventKind(ev.Kind)
 	case StalePlugin:
@@ -571,12 +409,8 @@ func kindOf(ev Event) eventKind {
 		return onRetry
 	case RequestAskedRetry:
 		return onAskedRetry
-	case RequestDeliver:
-		return onDeliver
 	case RequestExit:
 		return onExit
-	case RequestTurnOutcome:
-		return onTurnOutcome
 	case RequestCompact:
 		return onCompact
 	case CompactEnded:
@@ -619,12 +453,8 @@ func requestName(ev Event) (string, bool) {
 		return "retire unlaunched spawn", true
 	case RequestRetry, RequestAskedRetry:
 		return "retry", true
-	case RequestDeliver:
-		return "deliver", true
 	case RequestExit:
 		return "exit", true
-	case RequestTurnOutcome:
-		return "turn outcome", true
 	case RequestCompact:
 		return "compact", true
 	case PodUpdateSignalled:
@@ -701,64 +531,28 @@ var table map[key]rule
 func init() { table = build(fillTable) }
 
 func fillTable(t *builder) {
-	t.row(onObservation, "judge the process; alive and ready or idle, send what is waiting; working after a hello from a shim that numbers no turn end, ask whether the turn of the working row is over", observe,
+	t.row(onObservation, "judge the process; where the daemon started again over a working row, ask whether its turn is over", observe,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking, StateReady, StateIdle}, live...)
 	t.ignore(onObservation, noProcess, processless...)
 
 	turnEnd := []ClaimState{StateIdle, StateWorking, StateLaunching, StateFailed, StateQueued}
-	t.row(onHello, "the shim connected", helloed, []ClaimState{StateShimConnected}, StateLaunching)
-	t.row(onHello, "the shim reconnected before ready: hand it the enrollment if it lacks one", reconnectedBeforeReady, nil, StateShimConnected, StateRegistered)
-	t.row(onHello, "the shim reconnected: send what is pending", reconnected, []ClaimState{StateWorking}, prompted...)
-	t.row(onHello, "the shim reconnected mid-turn: hand it the enrollment if it lacks one; the turn's end comes on its stream, or, from a shim that numbers no turn end on a claim built from a working row, ask whether the turn is still running",
+	t.row(onHello, "the agent's program connected", helloed, []ClaimState{StateShimConnected}, StateLaunching)
+	t.row(onHello, "the agent's program connected again before ready: hand it the enrollment if it lacks one", reconnectedBeforeReady, nil, StateShimConnected, StateRegistered)
+	t.row(onHello, "the agent's program connected again: hand it the enrollment if it lacks one", reconnected, []ClaimState{StateWorking}, prompted...)
+	t.row(onHello, "the agent's program connected again in a turn: hand it the enrollment if it lacks one, and ask about the turn of a claim built from a working row",
 		reconnectedMidTurn, turnEnd, StateWorking)
 	t.ignore(onHello, "no launch has minted a boot token", StateQueued)
 	t.ignore(onHello, noProcess, gone...)
 
-	t.row(onClosed, "the connection closed: probe the process", closed, []ClaimState{StateLaunching, StateFailed, StateQueued, StateReady, StateIdle}, live...)
-	t.ignore(onClosed, noProcess, processless...)
-
-	t.row(onAcked, "the prompt was acknowledged: wait for its turn, or, for a task a turn has already confirmed, only record the prompt (takeAck)", acked, nil, prompted...)
-	t.row(onAcked, "a turn already confirmed the delivery: the prompt is still outstanding until its result (under a compaction, the plain acknowledgement)", ackedInTurn, nil, StateWorking)
-	t.ignore(onAcked, noSend, unready...)
-	t.ignore(onAcked, noSend, gone...)
-
-	t.row(onRefused, "the prompt was refused (an answer, charged nothing; a turn of the agent's own records the claim working) or lost: re-queue it", refused,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, StateReady, StateIdle, StateWorking)
-	t.ignore(onRefused, noSend, unready...)
-	t.ignore(onRefused, noSend, gone...)
-
-	t.row(onLateRefusal, "the agent refused an acknowledged prompt (in a turn of its own, which records the claim working)", lateRefused,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, StateReady, StateIdle, StateWorking)
-	t.row(onLateRefusal, "a prompt was refused while no process can be prompted: the mark it set goes",
-		refusedUnprompted, nil, slices.Concat(unready, gone)...)
-
 	t.row(onTurnStart, "a turn started", turnStarted, []ClaimState{StateWorking}, prompted...)
 	t.row(onTurnStart, "a turn is already in flight; the start of a turn the agent reported is decided as any start is, and a turn under a compaction is recorded for its end", turnStartedWhileBusy, nil, StateWorking)
-	t.ignore(onTurnStart, "the agent is not ready, so no delivery is in flight", unready...)
+	t.ignore(onTurnStart, "the agent is not ready, so it is in no turn", unready...)
 	t.ignore(onTurnStart, noProcess, gone...)
 
 	t.row(onTurnEnd, "the turn ended", turnEnded, turnEnd, StateWorking)
-	t.row(onTurnEnd, "a turn the daemon never saw begin ended: send the task it holds", blindTurnEnded,
-		[]ClaimState{StateReady, StateIdle, StateWorking}, prompted...)
-	t.ignore(onTurnEnd, "the agent is not ready, so no turn of a delivery is in flight", unready...)
+	t.ignore(onTurnEnd, "the claim is in no turn", prompted...)
+	t.ignore(onTurnEnd, "the agent is not ready, so it is in no turn", unready...)
 	t.ignore(onTurnEnd, noProcess, gone...)
-
-	t.row(onProjectReleaseCleared, "the project release mark cleared: reconsider a pending send",
-		projectReleaseCleared, []ClaimState{StateWorking}, prompted...)
-	t.ignore(onProjectReleaseCleared, "a turn still runs", StateWorking)
-	t.ignore(onProjectReleaseCleared, noSend, unready...)
-	t.ignore(onProjectReleaseCleared, noSend, gone...)
-
-	t.row(onToolStep, "the agent stepped: record the call its stream reports", toolStepped, nil, live...)
-	t.ignore(onToolStep, noProcess, processless...)
-
-	t.row(onAnswered, "the agent's model answered: keep which model it was", answered, nil, live...)
-	t.ignore(onAnswered, noProcess, processless...)
-
-	t.row(onPromptResult, "the prompt's work ended: that names the turn it ran, and ends its delivery (busy, it records the claim working)", promptResulted,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, StateReady, StateIdle, StateWorking)
-	t.ignore(onPromptResult, noSend, unready...)
-	t.ignore(onPromptResult, noSend, gone...)
 
 	t.row(onBootTimer, "the boot interval: probe the unregistered process", bootInterval,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, booting...)
@@ -769,16 +563,6 @@ func fillTable(t *builder) {
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateLaunching, StateShimConnected, StateRegistered)
 	t.ignore(onDeadline, "the agent is ready, so the boot watch is over", StateReady, StateWorking, StateIdle)
 	t.ignore(onDeadline, "no boot is being watched", processless...)
-
-	t.row(onTurnTimer, "an outstanding prompt started no turn", noTurn, []ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, prompted...)
-	t.ignore(onTurnTimer, "the turn started", StateWorking)
-	t.ignore(onTurnTimer, noSend, unready...)
-	t.ignore(onTurnTimer, noSend, gone...)
-
-	t.row(onPromptRetryTimer, "the wait after a provider error is over: the task goes to the same session again", promptRetryDue,
-		[]ClaimState{StateWorking}, StateReady, StateIdle, StateWorking)
-	t.ignore(onPromptRetryTimer, noSend, unready...)
-	t.ignore(onPromptRetryTimer, noSend, gone...)
 
 	t.row(onProbeTimer, "probe the uncertain process again", reprobe, []ClaimState{StateLaunching, StateFailed, StateQueued, StateReady, StateIdle}, live...)
 	t.ignore(onProbeTimer, noProcess, processless...)
@@ -817,14 +601,6 @@ func fillTable(t *builder) {
 	t.ignore(onWindowEndTimer, "the window's end is decided by the repair at the head of its decision, which makes the claim write the window held, and by nothing else",
 		slices.Concat(live, processless)...)
 
-	t.row(onRestoredResultTimer, "no result came within the bound for a task whose confirmation is in doubt: ask the agent about a prompt still outstanding, or take the task back to go out again", restoredResultDue,
-		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, prompted...)
-	t.ignore(onRestoredResultTimer, "the claim is in a turn or a compaction: a turn that starts counts the bound again from its own end (startTurn), and the end of a compaction arms it again, due at once where it has passed (armRestoredResult)",
-		StateWorking)
-	t.ignore(onRestoredResultTimer, "the bound is armed only over a ready or idle claim, and nothing takes such a claim to one of these states without letting its process go, which disarms every timer (letGo)",
-		unready...)
-	t.ignore(onRestoredResultTimer, "the claim's process was let go, which disarmed the bound with every timer (letGo)", gone...)
-
 	t.row(onStalePlugin, "the process speaks another plugin contract: relaunch it onto the current one", refreshStalePlugin,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onStalePlugin, "a claim still launching is left to its registration, which decides it the moment it arrives",
@@ -839,13 +615,13 @@ func fillTable(t *builder) {
 
 	inRound := []ClaimState{StateQueued, StateLaunching, StateShimConnected,
 		StateRegistered, StateReady, StateWorking, StateIdle}
-	t.row(onPodUpdateOpen, "record the update round, and send the task the old round's answer held; the sweep publishes the round's ask", openPodUpdate,
+	t.row(onPodUpdateOpen, "record the update round; the sweep publishes the round's ask", openPodUpdate,
 		[]ClaimState{StateWorking}, inRound...)
 	t.ignore(onPodUpdateOpen, "the claim failed; what happens to it next is not the supervisor's decision, and no process of it would read the ask", StateFailed)
 
-	t.row(onPodUpdateEnded, "the update round is over: clear it, and relaunch the process or release the task it held", endPodUpdate,
+	t.row(onPodUpdateEnded, "the update round is over: clear it, and start the process that waited for it", endPodUpdate,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, append(slices.Clone(inRound), StateFailed)...)
-	t.row(onRoundHoldReleased, "the update round's replacement took nothing: release its hold, retire a task whose turn ended under it, and send the task that waits", roundHoldReleased,
+	t.row(onRoundHoldReleased, "the update round's replacement took nothing: release its hold", roundHoldReleased,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, slices.Concat(live, processless)...)
 
 	answering := []ClaimState{StateQueued, StateRegistered, StateReady, StateWorking, StateIdle}
@@ -920,33 +696,23 @@ func fillTable(t *builder) {
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateFailed, StateQueued)
 	t.ignore(onAskedRetry, "the claim has not failed", live...)
 
-	t.row(onDeliver, "queue the task; it goes when the claim is next ready or idle", deliverLater, nil,
-		StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateWorking)
-	t.row(onDeliver, "queue the task and send it", deliverNow, []ClaimState{StateWorking}, prompted...)
-	t.ignore(onDeliver, failedClaim, StateFailed)
-
 	t.row(onExit, "the agent reported its exit: release a worker's claim, stop the tree's root's process, and end the session; an architect whose exit leaves its issue nothing open is launched again",
 		exit, []ClaimState{StateQueued, StateLaunching}, StateRegistered, StateReady, StateWorking, StateIdle)
 	t.row(onExit, "the exit of a process the daemon already ended (a queued claim a registered agent reports from has had its session ended)", nothingToDo, nil, slices.Concat([]ClaimState{StateQueued}, gone)...)
 	t.ignore(onExit, notRegistered, StateLaunching, StateShimConnected)
-
-	t.row(onTurnOutcome, "record the turn's outcome, and judge a turn that ran no prompt of the daemon's from it: a refusal that cannot clear fails the claim",
-		turnOutcome, []ClaimState{StateFailed}, live...)
-	t.ignore(onTurnOutcome, "no launch has minted a boot token", StateQueued)
-	t.ignore(onTurnOutcome, failedClaim, StateFailed)
 
 	t.row(onCompact, "take the claim for a compaction of its session", compactStart, []ClaimState{StateWorking}, prompted...)
 	t.ignore(onCompact, "the claim is busy: a turn is running, or its session is already being compacted", StateWorking)
 	t.ignore(onCompact, "the agent is not ready, so it has no session to compact", unready...)
 	t.ignore(onCompact, "no process of this claim is running, so it has no session to compact", gone...)
 
-	t.row(onCompactEnded, "the compaction is over: reset the run of provider errors it cleared, and send the owed task", compactEnded,
+	t.row(onCompactEnded, "the compaction is over: give the claim back", compactEnded,
 		[]ClaimState{StateReady, StateIdle, StateWorking, StateLaunching, StateFailed}, StateWorking)
 	t.ignore(onCompactEnded, "the claim is not in a compaction: the process it ran on was let go first", prompted...)
 	t.ignore(onCompactEnded, "the agent is not ready, so the compaction's process is gone", unready...)
 	t.ignore(onCompactEnded, "no process of this claim is running, so the compaction's own is gone", gone...)
 
-	t.row(onResumePause, "the project's pause is over: let out the launch its gate held, and send the task that waits", resumePause,
+	t.row(onResumePause, "the project's pause is over: let out the launch its gate held", resumePause,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued, StateWorking}, slices.Concat(live, processless)...)
 
 	t.row(onMessageMarked, "a wake for a waiting message marks the claim: its paced wake goes to the message queue", messageMarked,
@@ -1002,11 +768,10 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 		if err := m.ensureEnrolled(ctx); err != nil {
 			return err
 		}
-		m.tellAnsweredFailures(ctx)
-		if m.restoredTurn && m.unnumberedShim && m.claim.State == StateWorking {
+		if m.restoredTurn && m.helloSeen && m.claim.State == StateWorking {
 			return m.askRestoredTurn(ctx, ev)
 		}
-		return m.sendPending(ctx)
+		return nil
 	}
 	if observation.Kind == runtime.Alive && m.claim.UncertainStreak > 0 && m.claim.Locator != nil {
 		return m.probeProcess(ctx, *m.claim.Locator, alive, TimerProbe, m.deps.Timeouts.Probe)
@@ -1014,8 +779,8 @@ func observe(m *Machine, ctx context.Context, ev Event) error {
 	return m.judge(ctx, observation, alive, TimerProbe, m.deps.Timeouts.Probe)
 }
 
-func helloed(m *Machine, ctx context.Context, ev Event) error {
-	m.unnumberedShim = !ev.(StreamHello).TurnEnds
+func helloed(m *Machine, ctx context.Context, _ Event) error {
+	m.helloSeen = true
 	m.claim.State = StateShimConnected
 	m.armRegistration()
 	if err := m.persist(ctx); err != nil {
@@ -1024,25 +789,21 @@ func helloed(m *Machine, ctx context.Context, ev Event) error {
 	return m.ensureEnrolled(ctx)
 }
 
-func reconnectedBeforeReady(m *Machine, ctx context.Context, ev Event) error {
-	m.unnumberedShim = !ev.(StreamHello).TurnEnds
+func reconnectedBeforeReady(m *Machine, ctx context.Context, _ Event) error {
+	m.helloSeen = true
 	return m.ensureEnrolled(ctx)
 }
 
-// reconnectedMidTurn takes a hello on a working claim. A shim that numbers its turn ends sends
-// again, after its hello, each end the daemon did not acknowledge, so the turn's end comes on its
-// stream. A shim from before numbered turn ends sends no end again: when this daemon built the
-// claim from a working row (at its start, or again after a refused write), the turn an earlier
-// run of the machine saw start may have ended while nothing read the stream, so the daemon asks
-// the agent whether the turn still runs, at this hello and at each observation until it answers.
-// What the hello says is kept for the connection, across a rebuild of the row; letting the
-// process go forgets it.
+// reconnectedMidTurn takes a hello on a working claim. Where this daemon built the claim from a working row, at its start
+// or again after a refused write, the turn may have ended while nothing read the stream, so the daemon asks whether the
+// turn still runs, at this hello and at each observation until it has an answer. That a hello came is kept for the
+// connection, across a rebuild of the row; letting the process go forgets it.
 func reconnectedMidTurn(m *Machine, ctx context.Context, ev Event) error {
-	m.unnumberedShim = !ev.(StreamHello).TurnEnds
+	m.helloSeen = true
 	if err := m.ensureEnrolled(ctx); err != nil {
 		return err
 	}
-	if !m.unnumberedShim || !m.restoredTurn {
+	if !m.restoredTurn {
 		return nil
 	}
 	return m.askRestoredTurn(ctx, ev)
@@ -1050,8 +811,8 @@ func reconnectedMidTurn(m *Machine, ctx context.Context, ev Event) error {
 
 const unansweredTurnAsksWarn = 3
 
-// askRestoredTurn asks the agent of a shim that numbers no turn end whether the turn of the
-// working row the machine was built from still runs, and ends the turn when it does not.
+// askRestoredTurn asks whether the turn of the working row the machine was built from still runs, and ends the turn when
+// it does not.
 func (m *Machine) askRestoredTurn(ctx context.Context, ev Event) error {
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
 	if !ok {
@@ -1064,7 +825,7 @@ func (m *Machine) askRestoredTurn(ctx context.Context, ev Event) error {
 		if m.unansweredTurnAsks >= unansweredTurnAsksWarn {
 			level = slog.LevelWarn
 		}
-		m.log.Log(ctx, level, "supervise: the agent did not say whether the turn of the working row is over, and its shim numbers no turn end; the claim stays working and the next observation asks again",
+		m.log.Log(ctx, level, "supervise: the agent did not say whether the turn of the working row is over; the claim stays working and the next observation asks again",
 			"unanswered", m.unansweredTurnAsks)
 		return nil
 	}
@@ -1072,167 +833,18 @@ func (m *Machine) askRestoredTurn(ctx context.Context, ev Event) error {
 	if streaming {
 		return nil
 	}
-	const over = "supervise: the turn of the working row is over; the agent of a shim that numbers no turn end is in no prompt"
-	if m.awaitsResult() {
-		m.log.Info(over, "outstanding", m.outstanding)
-	} else {
-		m.log.Info(over)
-	}
-	m.forgetOutstanding()
+	const over = "supervise: the turn of the working row is over; the agent is in no turn"
+	m.log.Info(over)
 	return turnEnded(m, ctx, ev)
 }
 
-func reconnected(m *Machine, ctx context.Context, ev Event) error {
-	m.unnumberedShim = !ev.(StreamHello).TurnEnds
-	if m.send != nil {
-		m.helloDuringSend = true
-	}
-	if err := m.ensureEnrolled(ctx); err != nil {
-		return err
-	}
-	return m.sendPending(ctx)
-}
-
-func closed(m *Machine, ctx context.Context, _ Event) error {
-	return m.probe(ctx, nothing, TimerProbe, m.deps.Timeouts.Probe)
+func reconnected(m *Machine, ctx context.Context, _ Event) error {
+	m.helloSeen = true
+	return m.ensureEnrolled(ctx)
 }
 
 func reprobe(m *Machine, ctx context.Context, _ Event) error {
 	return m.probe(ctx, nothing, TimerProbe, m.deps.Timeouts.Probe)
-}
-
-func acked(m *Machine, ctx context.Context, ev Event) (err error) {
-	defer m.readRefusedEarly(ctx, m.takeRefusedEarly(ev.(PromptAcked).SendID), &err)
-	again := m.waitedOutOf(m.claim.Pending.ID) && m.acknowledgedPrompt()
-	p := m.takeAck(ev)
-	if !p.ConfirmedAt.IsZero() {
-		_, err := m.recordSessionAgent(ctx, p)
-		return err
-	}
-	if again {
-		if conn, ok := m.deps.Conns.Conn(m.claim.Token); ok {
-			if streaming, _ := m.streaming(ctx, conn); streaming {
-				return m.recordAgentTurn(ctx, waitedOutTurnLog)
-			}
-		}
-	}
-	m.markRead(p)
-	m.copyTurnNews(p)
-	if !m.processGone {
-		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
-	}
-	if recorded, err := m.recordSessionAgent(ctx, p); recorded || err != nil {
-		return err
-	}
-	return m.putPending(ctx)
-}
-
-func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded bool, err error) {
-	if m.claim.SessionAgent != "" || p.Agent == "" {
-		return false, nil
-	}
-	m.claim.SessionAgent = p.Agent
-	return true, m.saved(m.claimWriteFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
-}
-
-func (m *Machine) takeAck(ev Event) *Delivery {
-	m.helloDuringSend, m.heldSend, m.unansweredPrompt = false, "", unansweredSend{}
-	p := m.claim.Pending
-	m.awaitResult(p.ID)
-	if a, ok := ev.(PromptAcked); ok {
-		m.notePrompt(p.ID, a.SendID, true)
-	}
-	return p
-}
-
-func ackedInTurn(m *Machine, ctx context.Context, ev Event) (err error) {
-	defer m.readRefusedEarly(ctx, m.takeRefusedEarly(ev.(PromptAcked).SendID), &err)
-	if m.compacting != nil && m.claim.Pending.ConfirmedAt.IsZero() {
-		return acked(m, ctx, ev)
-	}
-	p := m.takeAck(ev)
-	_, err = m.recordSessionAgent(ctx, p)
-	return err
-}
-
-func refused(m *Machine, ctx context.Context, ev Event) (err error) {
-	r := ev.(PromptRefused)
-	defer m.readRefusedEarly(ctx, m.takeRefusedEarly(r.SendID), &err)
-	held := m.heldSend == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered)
-	m.heldSend = ""
-	if held {
-		m.keepHeldPrompt(r)
-		return nil
-	}
-	resend := m.helloDuringSend
-	m.helloDuringSend = false
-	p := m.claim.Pending
-	unanswered := p.ID == r.DeliveryID && errors.Is(r.Err, runtime.ErrPromptUnanswered)
-	earlier := p.ID == r.DeliveryID && !unanswered && m.unansweredPrompt.delivery == p.ID &&
-		!agentAnswered(sendOutcome(r.Err))
-	kept := (unanswered || earlier) && !p.ConfirmedAt.IsZero() && !m.awaitsResult()
-	if unanswered {
-		m.unansweredPrompt = unansweredSend{delivery: r.DeliveryID, request: r.SendID}
-	}
-	untold, cleared, handshakeMoved := false, false, false
-	switch {
-	case kept:
-		m.doubtConfirmation(p.ID, doubtEventUnanswered)
-	case !m.awaitsResult():
-		cleared, handshakeMoved = m.takeBackConfirmation(p)
-		untold = m.untellBy(p.ID)
-		m.disownTurn()
-	}
-	outcome := m.agentRefusalOutcome(ctx, sendOutcome(r.Err))
-	if agentAnswered(outcome) {
-		if m.unansweredPrompt.delivery == r.DeliveryID {
-			m.unansweredPrompt = unansweredSend{}
-		}
-	}
-	level, msg := slog.LevelWarn, "supervise: the agent refused the prompt"
-	args := []any{"delivery", r.DeliveryID}
-	switch outcome {
-	case runtime.OutcomeAgentBusy:
-		msg = "supervise: the agent refused the prompt; it is in a turn of its own, whose end sends the task again"
-		if m.awaitsResult() {
-			level, msg = slog.LevelInfo, "supervise: the agent refused the prompt; it is busy with the turn of an earlier prompt of this task, whose result settles the task"
-			args = append(args, "outstanding", m.outstanding)
-		}
-	case runtime.OutcomeWorkerEventUnavailable:
-		level, msg = m.storeFailureLine(r.Err, level, laneUnavailable)
-	case runtime.OutcomeTransportLost:
-		msg = "supervise: the prompt was lost to the transport; the delivery waits"
-	default:
-		args = append(args, "outcome", string(outcome))
-	}
-	p.failedSend(m.deps.Clock.Now(), m.logFarSideError(ctx, level, msg, r.Err, args...))
-	var written error
-	if untold || handshakeMoved {
-		written = m.saved(m.writeFailed(m.pendingWriteMethod(), m.putClaimAndPending(ctx)))
-	} else {
-		written = m.putPending(ctx)
-	}
-	if written != nil {
-		m.carryTakeBack(cleared)
-		m.log.Warn("supervise: the failed send was not recorded on the delivery; settle writes it again",
-			"delivery", r.DeliveryID, "error", written)
-	}
-	if !agentAnswered(outcome) {
-		if resend {
-			return m.sendPending(ctx)
-		}
-		return nil
-	}
-	a, repeat := m.answerOf(r.DeliveryID, r.SendID)
-	a.failed = outcome != runtime.OutcomeAgentBusy
-	var turn error
-	if !a.failed {
-		turn = m.recordBusyTurn(ctx)
-	}
-	if repeat {
-		return turn
-	}
-	return errors.Join(turn, m.settleAnswer(ctx, a))
 }
 
 var laneUnavailable = storeFailureLines{
@@ -1240,307 +852,50 @@ var laneUnavailable = storeFailureLines{
 	stopped: "supervise: the daemon's stop cut short the record of the prompt on the worker lane; the prompt was never sent and the delivery waits",
 }
 
-func refusedElsewhere(m *Machine, ctx context.Context, r StreamLateRefusal, a taskAnswer, outcome runtime.Outcome) (bool, error) {
-	held := m.refusesHeldSend(r)
-	late := a
-	late.why = "refused: " + r.Error
-	switch {
-	case !held && r.Unanswered:
-		return true, m.unansweredRefused(ctx, r, a)
-	case !held && m.answersAnotherSend(r):
-		m.log.Info("supervise: a late refusal names another send of the task than the one acknowledged last; that send's mark and wait stand",
-			"delivery", r.DeliveryID, "send", r.SendID, "outcome", string(r.Outcome), "error", r.Error)
-		if m.waitedOut.request == r.SendID {
-			m.waitedOut = waitedOut{}
-		}
-		return true, m.settleAnswer(ctx, late)
-	case m.takesBackConfirmed(r):
-		m.log.Warn("supervise: a replayed refusal names the prompt a foreign turn confirmed; the task goes back unread",
-			"delivery", r.DeliveryID, "outcome", string(r.Outcome), "error", r.Error)
-		m.answered(r.DeliveryID)
-		err := m.takeBackPending(ctx, taskUnread)
-		m.disownTurn()
-		return true, errors.Join(err, m.settleAnswer(ctx, late))
-	case !held && m.waitedOutOf(r.DeliveryID):
-		return true, m.waitedOutAnswer(ctx, a, taskUnread, outcome, "refused: "+r.Error)
-	case !held && m.answersAnEarlierSend(r):
-		return true, m.earlierSendRefused(ctx, r, late)
-	}
-	return false, nil
-}
-
-func (m *Machine) earlierSendRefused(ctx context.Context, r StreamLateRefusal, a taskAnswer) error {
-	p := m.claim.Pending
-	if a.failed && m.answersOutstanding(a) {
-		m.log.Warn("supervise: a replayed refusal answers the acknowledged prompt whose turn the daemon waits for; it is an answer, and the task waits for the next send",
-			"delivery", r.DeliveryID, "send", r.SendID, "outcome", string(r.Outcome), "error", r.Error)
-		m.answered(r.DeliveryID)
-		a.why = ""
-		return m.promptAnswered(ctx, taskUnread, r.Error, a)
-	}
-	if _, awaiting := m.timers[TimerTurn]; awaiting && r.DeliveryID == p.ID && !a.failed {
-		m.answeredBusy = p.ID
-	}
-	m.log.Warn("supervise: a refused prompt had marked the task as read; the mark is cleared",
-		"delivery", r.DeliveryID, "unawaited", r.unawaited(), "outcome", string(r.Outcome), "error", r.Error)
-	return errors.Join(m.markUnread(ctx), m.settleAnswer(ctx, a))
-}
-
-func (m *Machine) unansweredRefused(ctx context.Context, r StreamLateRefusal, a taskAnswer) error {
-	mark := m.unansweredPrompt
-	if mark.delivery == r.DeliveryID {
-		if r.SendID != "" && mark.request != "" && r.SendID != mark.request {
-			return m.settleAnswer(ctx, a)
-		}
-		m.unansweredPrompt = unansweredSend{}
-	}
-	p := m.claim.Pending
-	doubted := p != nil && p.ID == r.DeliveryID && m.send == nil && !m.awaitsResult() &&
-		m.restoredDoubtStands() && m.restoredDoubt.event == doubtEventUnanswered
-	if !doubted {
-		m.log.Info("supervise: the agent refused a prompt after its send's wait ran out; no turn is taken for it",
-			"delivery", r.DeliveryID, "send", r.SendID, "outcome", string(r.Outcome), "error", r.Error)
-		return m.settleAnswer(ctx, a)
-	}
-	m.log.Warn("supervise: the agent refused a prompt after its send's wait ran out; the turn taken for it was not its own, and the task goes back unread",
-		"delivery", r.DeliveryID, "send", r.SendID, "outcome", string(r.Outcome), "error", r.Error)
-	m.answered(r.DeliveryID)
-	err := m.takeBackPending(ctx, taskUnread)
-	m.disownTurn()
-	return errors.Join(err, m.settleAnswer(ctx, a))
-}
-
-func (m *Machine) takesBackConfirmed(r StreamLateRefusal) bool {
-	p := m.claim.Pending
-	return r.Replayed && p != nil && r.DeliveryID == p.ID && !p.ConfirmedAt.IsZero() &&
-		m.send == nil && m.sentThrough < r.ConnSequence
-}
-
-func (m *Machine) answersAnEarlierSend(r StreamLateRefusal) bool {
-	return r.unawaited() || r.ConnSequence != 0 && r.ConnSequence < m.sentThrough
-}
-
-type sentPrompts struct {
-	delivery string
-	read     map[string]bool
-	acked    string
-}
-
-func (m *Machine) notePrompt(delivery, request string, acked bool) {
-	if request == "" || pendingID(m.claim.Pending) != delivery {
-		return
-	}
-	if m.prompts.delivery != delivery {
-		m.prompts = sentPrompts{delivery: delivery, read: map[string]bool{}}
-	}
-	m.prompts.read[request] = true
-	if acked {
-		m.prompts.acked = request
-	}
-}
-
-func (m *Machine) readSend(r StreamLateRefusal) bool {
-	return r.SendID != "" && m.prompts.delivery == r.DeliveryID && m.prompts.read[r.SendID]
-}
-
-func (m *Machine) answersAnotherSend(r StreamLateRefusal) bool {
-	p := m.prompts
-	if r.SendID == "" || p.delivery != r.DeliveryID || p.acked == "" || r.SendID == p.acked {
-		return false
-	}
-	return p.read[r.SendID] || m.send == nil
-}
-
-func restoredPrompts(p *Delivery) sentPrompts {
-	if p == nil || p.MarkedBy == "" || p.MarkedBy == p.ID {
-		return sentPrompts{}
-	}
-	return sentPrompts{delivery: p.ID, read: map[string]bool{p.MarkedBy: true}, acked: p.MarkedBy}
-}
-
-func refusedUnprompted(m *Machine, ctx context.Context, ev Event) error {
-	r := ev.(StreamLateRefusal)
-	a, repeat := m.answerOf(r.DeliveryID, r.SendID)
-	if repeat {
-		return nil
-	}
-	outcome := m.agentRefusalOutcome(ctx, r.Outcome)
-	a.failed = outcome != runtime.OutcomeAgentBusy
-	if done, err := refusedElsewhere(m, ctx, r, a, outcome); done {
-		return err
-	}
-	m.log.Warn("supervise: a prompt was refused while no process can be prompted; the task goes back unread",
-		"delivery", r.DeliveryID, "state", string(m.claim.State), "outcome", string(r.Outcome), "error", r.Error)
-	m.answered(r.DeliveryID)
-	a.why = "refused: " + r.Error
-	return errors.Join(m.takeBackPending(ctx, taskUnread), m.settleAnswer(ctx, a))
-}
-
-func lateRefused(m *Machine, ctx context.Context, ev Event) error {
-	r := ev.(StreamLateRefusal)
-	a, repeat := m.answerOf(r.DeliveryID, r.SendID)
-	if repeat {
-		return nil
-	}
-	outcome := m.agentRefusalOutcome(ctx, r.Outcome)
-	a.failed = outcome != runtime.OutcomeAgentBusy
-	m.noteSendAnswered(a, m.answersAnEarlierSend(r) || m.readSend(r))
-	if done, err := refusedElsewhere(m, ctx, r, a, outcome); done {
-		return err
-	}
-	m.answered(r.DeliveryID)
-	if a.failed {
-		m.log.Warn("supervise: the agent refused an acknowledged prompt and is in no turn; the task waits for the next send",
-			"delivery", r.DeliveryID, "outcome", string(outcome), "error", r.Error)
-		return m.promptAnswered(ctx, taskUnread, r.Error, a)
-	}
-	m.log.Warn("supervise: the agent refused an acknowledged prompt; it is in a turn of its own",
-		"delivery", r.DeliveryID, "error", r.Error)
-	return m.promptAnsweredBusy(ctx, a)
-}
-
-func (m *Machine) recordBusyTurn(ctx context.Context) error {
-	return m.recordAgentTurn(ctx, "supervise: the agent's busy answer records the claim working; its task waits for the end of the turn the agent is in")
-}
-
-func (m *Machine) recordAgentTurn(ctx context.Context, line string) error {
-	if state := m.claim.State; state != StateReady && state != StateIdle {
-		return nil
-	}
-	m.claim.State = StateWorking
-	m.busyTurn = true
-	m.log.Info(line, "delivery", pendingID(m.claim.Pending), "outstanding", m.outstanding)
-	m.startTurn("")
-	if err := m.durableWrite(ctx, StateWorking, m.persist); err != nil {
-		return err
-	}
-	return m.putStep(ctx, StepRecord{TurnStartedAt: m.deps.Clock.Now()})
-}
-
 func turnStarted(m *Machine, ctx context.Context, ev Event) error {
 	m.lostCompaction = nil
 	m.claim.State = StateWorking
-	return m.beginTurn(ctx, ev.(StreamTurnStart), m.startTurn)
+	return m.beginTurn(ctx, ev.(StreamTurnStart))
 }
 
-func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart, dateStart func(delivery string)) error {
-	m.claim.Budgets.PromptFailures, m.claim.Budgets.PromptRetires = 0, 0
-	p := m.claim.Pending
-	if m.claim.RecordedSessionBackend() != runtime.BackendCodex {
-		m.askRetired = nil
-	}
-	news, basis := m.turnAnswers(ctx)
-	if basis == turnByAsk && start.DeliveryID == "" && !m.asked.carried {
-		basis = turnNone
-	} else {
-		m.asked = askedTask{}
-	}
-	own := p != nil && p.ConfirmedAt.IsZero() && (start.DeliveryID == p.ID || (start.DeliveryID == "" && basis != turnNone))
-	persist, task := m.persist, ""
-	if own {
-		confirm := m.confirmCarrying
-		switch {
-		case basis == turnByAsk:
-			m.forgetOutstanding()
-			m.askConfirmed = p.ID
-		case start.DeliveryID == "" && basis == turnByQuestion:
-			confirm = m.confirmByQuestion
-		case start.DeliveryID == "" && basis == turnByUnansweredPrompt:
-			confirm = func(ctx context.Context, news []byte) error {
-				return m.confirmInDoubt(ctx, news, doubtEventUnanswered)
-			}
-		}
-		if basis != turnBySend {
-			m.unansweredPrompt = unansweredSend{}
-		}
-		persist, task = func(ctx context.Context) error { return confirm(ctx, news) }, p.ID
-	}
-	dateStart(task)
-	err := m.durableWrite(ctx, StateWorking, persist)
-	if err != nil || start.NoWork {
+func (m *Machine) beginTurn(ctx context.Context, start StreamTurnStart) error {
+	m.startTurn()
+	if err := m.durableWrite(ctx, StateWorking, m.persist); err != nil || start.NoWork {
 		return err
 	}
 	return m.putStep(ctx, StepRecord{TurnStartedAt: m.deps.Clock.Now()})
-}
-
-func toolStepped(m *Machine, ctx context.Context, ev Event) error {
-	s := ev.(StreamToolStep)
-	now := m.deps.Clock.Now()
-	step := StepRecord{At: now}
-	if m.staleStep(s) {
-		step.At = time.Time{}
-	}
-	switch {
-	case s.CallID == "":
-	case s.End:
-		open, held := m.takeOpenCall(s.CallID)
-		if !held {
-			m.log.Info("supervise: a tool call ended whose start this daemon never read; its arguments are unmeasured",
-				"tool", s.Tool, "call", s.CallID)
-		}
-		step.Tool, step.CallID = s.Tool, s.CallID
-		step.ArgsBytes, step.ArgsHash, step.StartedAt = open.argsBytes, open.argsHash, open.startedAt
-		step.EndedAt = now
-	default:
-		open := openCall{argsBytes: s.ArgsBytes, argsHash: s.ArgsHash, startedAt: now}
-		m.holdOpenCall(s.CallID, open)
-		step.Tool, step.CallID = s.Tool, s.CallID
-		step.ArgsBytes, step.ArgsHash, step.StartedAt = open.argsBytes, open.argsHash, open.startedAt
-	}
-	return m.putStep(ctx, step)
-}
-
-func (m *Machine) staleStep(s StreamToolStep) bool {
-	conn, connected := m.deps.Conns.Conn(m.claim.Token)
-	return !connected || s.ConnSequence < conn.Sequence()
 }
 
 func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 	m.lostCompaction = nil
-	if m.busyTurn {
-		m.busyTurn = false
-		return m.beginTurn(ctx, ev.(StreamTurnStart), m.busyTurnBegun)
-	}
 	if _, open := m.claim.OpenTurn(); m.compacting == nil && open {
-		if m.turnStartRead && ev.(StreamTurnStart).DeliveryID == "" {
+		if m.turnStartRead {
 			m.logRunInOpenTurn()
 		}
 		m.turnStartRead = true
 		return nil
 	}
 	if m.compacting != nil {
-		if m.compacting.inTurn && m.turnStartRead && ev.(StreamTurnStart).DeliveryID == "" {
-			m.logTurn(turnEndedLine, m.turnsDelivery, "endRead", false)
+		if m.compacting.inTurn && m.turnStartRead {
+			m.logTurn(turnEndedLine, "endRead", false)
 		}
 		m.compacting.inTurn, m.compacting.back = true, StateIdle
 	} else {
-		m.askFirst, m.restoredTurn = false, false
+		m.restoredTurn = false
 	}
 	m.log.Info("supervise: a turn started while this claim works for a compaction; the claim is left working for it",
 		"generation", m.claim.Generation, "compactionKnown", m.compacting != nil)
-	return m.beginTurn(ctx, ev.(StreamTurnStart), m.startTurn)
+	return m.beginTurn(ctx, ev.(StreamTurnStart))
 }
 
 func (m *Machine) logRunInOpenTurn() {
-	m.logTurn(turnEndedLine, m.turnsDelivery, "endRead", false)
-	m.turnsDelivery = ""
-	m.logTurn(turnStartedLine, "", "inOpenTurn", true)
-}
-
-func (m *Machine) busyTurnBegun(delivery string) {
-	m.clearTurnUndo()
-	m.claim.LastTurnStart = m.deps.Clock.Now()
-	if delivery != "" {
-		m.turnsDelivery = delivery
-	}
-	m.turnStartRead = true
-	m.logTurn("supervise: the turn the agent reported has begun", delivery)
+	m.logTurn(turnEndedLine, "endRead", false)
+	m.logTurn(turnStartedLine, "inOpenTurn", true)
 }
 
 func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 	m.clearTurnUndo()
 	m.endTurn()
-	m.asked = askedTask{}
 	m.restoredTurn, m.unansweredTurnAsks = false, 0
 	m.claim.LastTurnEnd = m.deps.Clock.Now()
 	m.claim.Budgets.Deaths = 0
@@ -1552,18 +907,12 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 		m.compacting.inTurn, m.compacting.back = false, StateIdle
 		return nil
 	}
-	m.askFirst, m.busyTurn = false, false
 	m.lostCompaction = nil
 	m.claim.State = StateIdle
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
-	if err := m.settle(ctx); err != nil {
-		return err
-	}
-	if m.resultPending() {
-		return nil
-	}
+	m.reportEnd()
 	return m.afterTurn(ctx)
 }
 
@@ -1584,318 +933,16 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 			}
 		}
 	}
-	return m.sendPending(ctx)
-}
-
-func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
-	p := m.claim.Pending
-	if p == nil || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
-		return nil
-	}
-	m.log.Info("supervise: a turn this daemon never saw begin has ended; the task it holds unread is sent now",
-		"delivery", p.ID, "phase", string(p.Phase), "generation", p.Generation)
-	return m.sendPending(ctx)
-}
-
-type takenTurnEnd struct {
-	generation, number uint64
-}
-
-func (t takenTurnEnd) took(generation, number uint64) bool {
-	return number != 0 && t.generation == generation && number <= t.number
-}
-
-func (m *Machine) turnEndGeneration(ev StreamTurnEnd) uint64 {
-	if ev.Generation != 0 {
-		return ev.Generation
-	}
-	return m.claim.Generation
-}
-
-type turnEndAcker interface {
-	AckTurnEnd(ctx context.Context, turnEnd uint64) error
-}
-
-type connGeneration interface {
-	Generation() uint64
-}
-
-func (m *Machine) takeTurnEnd(ctx context.Context, generation, number uint64) {
-	m.turnEndTaken = takenTurnEnd{generation: generation, number: number}
-	m.ackTurnEnd(ctx, generation, number)
-}
-
-func (m *Machine) ackTurnEnd(ctx context.Context, generation, number uint64) {
-	conn, ok := m.deps.Conns.Conn(m.claim.Token)
-	if !ok {
-		return
-	}
-	acker, ok := conn.(turnEndAcker)
-	if !ok {
-		return
-	}
-	if named, ok := conn.(connGeneration); ok && generation != 0 && named.Generation() != generation {
-		m.log.Info("supervise: the connection of this claim runs another run than the one that sent the turn end, so it is not told of it",
-			"turnEnd", number, "sentBy", generation, "connection", named.Generation())
-		return
-	}
-	if err := acker.AckTurnEnd(ctx, number); err != nil {
-		m.log.Info("supervise: the shim was not told that this turn end is recorded; it sends the end again when it next connects",
-			"turnEnd", number, "error", err)
-	}
-}
-
-func projectReleaseCleared(m *Machine, ctx context.Context, _ Event) error { return m.sendPending(ctx) }
-
-func (m *Machine) noTurnResulted(ctx context.Context, r StreamPromptResult) error {
-	a, repeat := m.answerOf(r.DeliveryID, r.SendID)
-	if repeat {
-		return nil
-	}
-	aborted, outcome := r.Status == shimwire.PromptStatusAborted, r.Outcome
-	if !aborted {
-		outcome = m.agentRefusalOutcome(ctx, outcome)
-		a.failed = outcome != runtime.OutcomeAgentBusy
-	}
-	m.noteSendAnswered(a, false)
-	if m.unansweredPrompt.delivery == r.DeliveryID {
-		m.unansweredPrompt = unansweredSend{}
-	}
-	m.completedTask = ""
-	if m.waitedOutOf(r.DeliveryID) {
-		why := "acknowledged, and Oh My Pi ran no turn for it"
-		if r.Error != "" {
-			why += ": " + r.Error
-		}
-		return m.waitedOutAnswer(ctx, a, a.failed, outcome, why)
-	}
-	m.answered(r.DeliveryID)
-	if aborted {
-		m.log.Info("supervise: an abort dropped the prompt before Oh My Pi started it; the task goes back unread and is sent again",
-			"delivery", r.DeliveryID)
-		err := m.takeBackPending(ctx, taskUnread)
-		m.disownTurn()
-		return errors.Join(err, m.settleAnswer(ctx, a))
-	}
-	if a.failed {
-		m.log.Warn("supervise: acknowledged, and Oh My Pi ran no turn for the prompt",
-			"delivery", r.DeliveryID, "outcome", string(outcome), "error", r.Error)
-		return m.promptAnswered(ctx, taskRead, r.Error, a)
-	}
-	m.log.Warn("supervise: Oh My Pi ran no turn for the prompt; it is in a turn of its own, whose end sends the task again",
-		"delivery", r.DeliveryID, "error", r.Error)
-	return m.promptAnsweredBusy(ctx, a)
-}
-
-func promptResulted(m *Machine, ctx context.Context, ev Event) error {
-	r := ev.(StreamPromptResult)
-	if !r.AgentInvoked {
-		return m.noTurnResulted(ctx, r)
-	}
-	m.noteSendAnswered(taskAnswer{delivery: r.DeliveryID, request: r.SendID}, false)
-	if m.unansweredPrompt.delivery == r.DeliveryID {
-		m.unansweredPrompt = unansweredSend{}
-	}
-	ran, acknowledged := m.promptNews(r.DeliveryID)
-	m.forgetOutstanding()
-	m.waitedOut = waitedOut{}
-	if _, err := m.recordSessionAgent(ctx, m.claim.Pending); err != nil {
-		return err
-	}
-	m.completedTask = ""
-	if r.Status == shimwire.PromptStatusCompleted && r.Error == "" {
-		m.completedTask = m.claim.Pending.ID
-	}
-	recorded := false
-	if r.TurnSequence != 0 && (r.Status == shimwire.PromptStatusCompleted || r.Error != "") {
-		recorded = m.recordTurnOutcome(TurnOutcome{
-			Generation: m.claim.Generation, Sequence: r.TurnSequence, Refused: r.Error != "", Message: r.Error,
-		})
-	}
-	if r.Error != "" {
-		return m.providerErrored(ctx, r)
-	}
-	m.ranTask = m.claim.Pending.ID
-	again := m.claim.EndedWork.SentAgain == m.ranTask
-	if again {
-		m.claim.EndedWork.SentAgain = ""
-	}
-	ended := false
-	if !m.refusedTurnAfter(r.TurnSequence) {
-		ended = m.providerErrorRunOver("supervise: a turn of this task ended with no provider error; the run of provider errors is over",
-			"delivery", r.DeliveryID)
-	}
-	if ended || again || recorded {
-		if err := m.persist(ctx); err != nil {
-			return err
-		}
-	}
-	if p := m.claim.Pending; p.ConfirmedAt.IsZero() {
-		m.log.Info("supervise: the task's prompt ran a turn the daemon never matched to it; confirming it from the result",
-			"delivery", r.DeliveryID)
-		if !acknowledged {
-			ran = m.acknowledgedNews(p)
-		}
-		if err := m.confirmCarrying(ctx, ran); err != nil {
-			return err
-		}
-	}
-	var unsaved error
-	p := m.claim.Pending
-	repeated := p.Ran
-	if !repeated {
-		p.Ran = true
-		if unsaved = m.markDeliveryRan(ctx); unsaved != nil && m.refusal != nil {
-			return unsaved
-		}
-	}
-	var err error
-	switch {
-	case m.claim.State == StateWorking:
-		err = m.sendPending(ctx)
-	default:
-		if !repeated {
-			m.endUnreported = true
-		}
-		if err = m.settle(ctx); err == nil {
-			err = m.afterTurn(ctx)
-		}
-	}
-	return errors.Join(unsaved, err)
-}
-
-type waitedOut struct {
-	id         string
-	generation uint64
-	request    string
-}
-
-func (m *Machine) waitedOutOf(id string) bool {
-	w := m.waitedOut
-	return w.id != "" && w.id == id && w.generation == m.claim.Generation && pendingID(m.claim.Pending) == id
-}
-
-func (m *Machine) waitedOutAnswer(ctx context.Context, a taskAnswer, read bool, o runtime.Outcome, why string) error {
-	m.answered(a.delivery)
-	m.waitedOut = waitedOut{}
-	m.disarm(TimerTurn)
-	a.why = why
-	settled := m.settleAnswer(ctx, a)
-	return errors.Join(settled, m.waitedOutTask(ctx, a.delivery, read, o, why))
-}
-
-func (m *Machine) waitedOutTask(ctx context.Context, id string, read bool, o runtime.Outcome, why string) error {
-	p := m.claim.Pending
-	busy := o == runtime.OutcomeAgentBusy
-	record := busy && p.ConfirmedAt.IsZero()
-	if !p.ConfirmedAt.IsZero() && !m.sendUnanswered() {
-		m.log.Warn("supervise: a prompt whose wait for its turn ran out was answered with no turn, so the turn taken for it was another's; the task goes back to waiting",
-			"delivery", id, "pending", p.ID, "outcome", string(o), "why", why)
-		err := m.takeBackPending(ctx, read)
-		m.disownTurn()
-		if err != nil {
-			return err
-		}
-		if m.claim.State == StateIdle {
-			return m.afterTurn(ctx)
-		}
-		if busy {
-			return m.recordBusyTurn(ctx)
-		}
-		return nil
-	}
-	m.log.Info("supervise: a prompt whose wait for its turn ran out was answered with no turn; it was charged when the wait ran out, so nothing more is charged",
-		"delivery", id, "outcome", string(o), "why", why)
-	if read {
-		return nil
-	}
-	if record {
-		return errors.Join(m.markUnread(ctx), m.recordBusyTurn(ctx))
-	}
-	return m.markUnread(ctx)
-}
-
-func (m *Machine) resultPending() bool {
-	p := m.claim.Pending
-	if p == nil {
-		return false
-	}
-	if m.sendUnanswered() && m.send.id == p.ID {
-		return true
-	}
-	if !m.awaitsResult() && !m.restoredDoubtStands() {
-		return false
-	}
-	switch m.claim.State {
-	case StateReady, StateIdle, StateWorking:
-		return true
-	}
-	return false
-}
-
-func (m *Machine) sendUnanswered() bool {
-	return m.send != nil && !m.send.resulted
+	return nil
 }
 
 const restoredDoubtTurnLog = "supervise: the agent is in a prompt at the bound of a task whose confirmation is in doubt; the claim is recorded working for that prompt's turn, and the bound counts again from its end"
 
 const waitedOutTurnLog = "supervise: the shim answered the send from its record of the task's prompt, whose wait for its turn ran out; the agent holds that prompt, and the claim is recorded working for its turn"
 
-func (m *Machine) restoredResultWaits() bool {
-	if m.rereadOwed != "" || !m.restoredDoubtStands() {
-		return false
-	}
-	if state := m.claim.State; state != StateReady && state != StateIdle {
-		return false
-	}
-	if m.sendUnanswered() && m.send.id == m.claim.Pending.ID {
-		return false
-	}
-	_, connected := m.deps.Conns.Conn(m.claim.Token)
-	return connected
-}
-
-func (m *Machine) armRestoredResult() {
-	if !m.restoredResultWaits() {
-		return
-	}
-	id := m.claim.Pending.ID
-	if a, armed := m.timers[TimerRestoredResult]; armed && a.deliveryID == id {
-		return
-	}
-	doubt := &m.restoredDoubt
-	if doubt.due.IsZero() {
-		doubt.due = m.deps.Clock.Now().Add(m.deps.Timeouts.RPC)
-		if until, waits := m.writesWait(); waits && until.After(doubt.due) {
-			doubt.due = until
-		}
-	}
-	m.armAt(TimerRestoredResult, doubt.due, id)
-}
-
-func restoredResultDue(m *Machine, ctx context.Context, _ Event) error {
-	if !m.restoredResultWaits() {
-		return nil
-	}
-	if m.acknowledgedPrompt() {
-		conn, _ := m.deps.Conns.Conn(m.claim.Token)
-		if streaming, _ := m.streaming(ctx, conn); streaming {
-			return m.recordAgentTurn(ctx, restoredDoubtTurnLog)
-		}
-	}
-	m.forgetOutstanding()
-	doubt, event := m.claim.Pending.ID, m.restoredDoubt.event
-	err := m.takeBackPending(ctx, taskRead)
-	m.log.Info(ResentInDoubtLine, "delivery", doubt, "event", event)
-	if err != nil {
-		return err
-	}
-	return m.afterTurn(ctx)
-}
-
 func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 	return m.probe(ctx, func(context.Context) error {
-		m.arm(TimerBoot, m.deps.Timeouts.Boot, "")
+		m.arm(TimerBoot, m.deps.Timeouts.Boot)
 		return nil
 	}, TimerBoot, m.deps.Timeouts.Boot)
 }
@@ -1913,7 +960,7 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 			m.endCauseFailedStart(endNeverReady(never))
 		}
 		if err != nil {
-			m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
+			m.arm(TimerRegistration, m.deps.Timeouts.Probe)
 			return fmt.Errorf("retire %s, whose agent %s: %w", m.claim.Token, never, err)
 		}
 		o := m.endOutcome(runtime.OutcomeNeverRegistered, "the registration deadline")
@@ -1923,7 +970,7 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 	}
 	return m.probe(ctx, func(ctx context.Context) error {
 		if err := m.checkLaunch(ctx); err != nil {
-			m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
+			m.arm(TimerRegistration, m.deps.Timeouts.Probe)
 			return fmt.Errorf("retire %s, whose agent %s: %w", m.claim.Token, never, err)
 		}
 		incarnation := m.claim.Locator.Incarnation
@@ -1932,7 +979,7 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		fails := m.relaunchSpends(o)
 		if !fails {
 			if err := m.stopProcess(ctx, endNeverReady(never)); err != nil {
-				m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
+				m.arm(TimerRegistration, m.deps.Timeouts.Probe)
 				return fmt.Errorf("retire %s, whose agent %s: stop: %w", m.claim.Token, never, err)
 			}
 		}
@@ -1951,28 +998,6 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		}
 		return m.relaunchAfterFailure(ctx, o, noEnd, nil)
 	}, TimerRegistration, m.deps.Timeouts.Probe)
-}
-
-func noTurn(m *Machine, ctx context.Context, _ Event) error {
-	if id, held := m.heldPrompt(); held {
-		m.answeredBusy = ""
-		m.answered(id)
-		m.log.Warn("supervise: the prompt the handoff held started no turn; its task goes again under its id once nothing holds it, charged nothing",
-			"delivery", id)
-		return m.sendPending(ctx)
-	}
-	outcome, read := runtime.OutcomeNoTurnStarted, taskRead
-	if p := m.claim.Pending; p != nil && m.answeredBusy == p.ID {
-		outcome, read = runtime.OutcomeAgentBusy, taskUnread
-	}
-	m.log.Warn("supervise: acknowledged, and no turn started within the wait", "wait", m.deps.Timeouts.RPC,
-		"delivery", pendingID(m.claim.Pending), "outcome", string(outcome))
-	w := waitedOut{id: pendingID(m.claim.Pending), generation: m.claim.Generation}
-	if m.prompts.delivery == w.id {
-		w.request = m.prompts.acked
-	}
-	m.waitedOut = w
-	return m.promptFailed(ctx, outcome, read)
 }
 
 func spawn(m *Machine, ctx context.Context, ev Event) error {
@@ -2032,7 +1057,7 @@ func register(m *Machine, ctx context.Context, ev Event) error {
 	if err != nil {
 		return err
 	}
-	if reader, ok := m.deps.Runtime.(runtime.WorkerImageReader); ok && m.recordsWorkerEvents() {
+	if reader, ok := m.deps.Runtime.(runtime.WorkerImageReader); ok && m.deps.WorkerRelease != "" && m.claim.Issue != "" {
 		image, found := reader.WorkerImageReference(m.claim.Issue)
 		if !found {
 			m.log.Warn("supervise: the worker image of the registering process was not read; its launch names none",
@@ -2152,10 +1177,7 @@ func finishReady(m *Machine, ctx context.Context) error {
 	if err := m.durableWrite(ctx, StateReady, m.persist); err != nil {
 		return err
 	}
-	if err := m.queueRelaunch(ctx); err != nil {
-		return err
-	}
-	return m.sendPending(ctx)
+	return m.queueRelaunch(ctx)
 }
 
 func reready(m *Machine, ctx context.Context, _ Event) error {
@@ -2208,7 +1230,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	if r, ok := ev.(RequestRetry); ok {
 		oneAttemptLeft = r.OneAttemptLeft
 	}
-	leftSession, refusedRun, lastRefusal := m.claim.Session, m.claim.RefusedRun(), m.claim.LastRefusal()
+	leftSession := m.claim.Session
 	asked, direct := ev.(RequestAskedRetry)
 	session.newCodexHome = fresh && direct && (asked.By == AskedByOperator || asked.By == AskedByController)
 	retried, isRetry := ev.(RequestRetry)
@@ -2220,8 +1242,7 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 	}
 	return m.revive(ctx, "retry", exemptWake(ev), true, nil, start, session, func() {
 		if fresh {
-			m.log.Info("supervise: retrying in a new session", "why", why, "session", leftSession,
-				"refusedRun", refusedRun, "lastRefusal", lastRefusal)
+			m.log.Info("supervise: retrying in a new session", "why", why, "session", leftSession)
 		}
 		budgets := Budgets{}
 		if oneAttemptLeft {
@@ -2355,23 +1376,7 @@ func (m *Machine) end(ctx context.Context, kind endKind) error {
 	return m.ended(ctx, kind, stopMade)
 }
 
-func deliverLater(m *Machine, ctx context.Context, ev Event) error {
-	return m.queue(ctx, ev.(RequestDeliver))
-}
-
-func deliverNow(m *Machine, ctx context.Context, ev Event) error {
-	if err := m.queue(ctx, ev.(RequestDeliver)); err != nil {
-		return err
-	}
-	return m.sendPending(ctx)
-}
-
 func failSessionConflict(m *Machine, ctx context.Context, ev Event) error {
-	if m.claim.State == StateWorking {
-		if err := m.interrupted(ctx, "the daemon failed the claim, whose session name is not its own", ordinaryEnd); err != nil {
-			return fmt.Errorf("take back the task of %s before its failure: %w", m.claim.Token, err)
-		}
-	}
 	return m.fail(ctx, CauseLaunchRefused, ev.(SessionConflict).Reason)
 }
 
@@ -2406,7 +1411,7 @@ func exitReadAgain(m *Machine, ctx context.Context, _ Event) error {
 		m.forgetUnproductiveExits()
 		return m.persist(ctx)
 	case exitReadFailed:
-		m.arm(TimerExitRead, m.deps.Timeouts.Probe, "")
+		m.arm(TimerExitRead, m.deps.Timeouts.Probe)
 	}
 	return nil
 }
@@ -2479,7 +1484,7 @@ func (m *Machine) resumeArchitectExit() bool {
 	switch c.ArchitectExitStep {
 	case ArchitectExitRead:
 		if _, armed := m.timers[TimerExitRead]; !armed && m.deps.ExitAwaits != nil {
-			m.arm(TimerExitRead, m.deps.Timeouts.Probe, "")
+			m.arm(TimerExitRead, m.deps.Timeouts.Probe)
 		}
 	case ArchitectExitRelaunch:
 		m.reviveAfterWindow(m.deps.Clock.Now(), "unproductive exit", false, true, StartWork{}, reviveSession{charged: true}, nil)
@@ -2515,11 +1520,8 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	if m.claim.UpdateRound == open.Round {
 		return nil
 	}
-	m.log.Info("supervise: an update round is open on this claim; a task its agent has not begun waits for the new pod",
+	m.log.Info("supervise: an update round is open on this claim",
 		"round", open.Round, "reasons", open.Reasons)
-	if err := m.dropUpdateTask(ctx); err != nil {
-		return err
-	}
 	opened := m.deps.Clock.Now()
 	m.clearUpdate()
 	m.claim.UpdateRound, m.claim.UpdateReasons, m.claim.UpdateOpenedAt = open.Round, open.Reasons, &opened
@@ -2527,54 +1529,7 @@ func openPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	// The daemon asks the claim's worker to answer the round only at a pod update walk that reads the round on
 	// the claim, so it asks for that walk once the round is written rather than at its next sweep.
 	m.wantPodRound()
-	if err := m.persist(ctx); err != nil {
-		return err
-	}
-	return m.sendPending(ctx)
-}
-
-const updateTaskPrefix = "update:"
-
-func updatesRound(d *Delivery, round string) bool {
-	if d == nil || round == "" {
-		return false
-	}
-	of, ok := updateRoundOf(d.ID)
-	return ok && of == round
-}
-
-func updateRoundOf(id string) (string, bool) {
-	rest, ok := strings.CutPrefix(id, updateTaskPrefix)
-	if !ok {
-		return "", false
-	}
-	cut := strings.LastIndex(rest, ":")
-	if cut <= 0 {
-		return "", false
-	}
-	return rest[:cut], true
-}
-
-// UpdateAsk reports whether this delivery is the ask of an older daemon for an update round.
-func (d Delivery) UpdateAsk() bool {
-	_, asks := updateRoundOf(d.ID)
-	return asks
-}
-
-func (m *Machine) dropUpdateTask(ctx context.Context) error {
-	if m.dropsUpdateTask() {
-		m.log.Info("supervise: the update round is over for this claim; the ask an older daemon queued as a task and nothing read is taken back",
-			"round", m.claim.UpdateRound, "delivery", m.claim.Pending.ID)
-		if err := m.retirePending(ctx); err != nil {
-			return err
-		}
-	}
-	return m.answerAskFirstAfterDrop(ctx)
-}
-
-func (m *Machine) dropsUpdateTask() bool {
-	p := m.claim.Pending
-	return updatesRound(p, m.claim.UpdateRound) && p.ConfirmedAt.IsZero()
+	return m.persist(ctx)
 }
 
 func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
@@ -2616,14 +1571,8 @@ func (m *Machine) startAfterPodRound(ctx context.Context) error {
 }
 
 func (m *Machine) leaveRound(ctx context.Context) error {
-	if err := m.dropUpdateTask(ctx); err != nil {
-		return err
-	}
 	m.clearUpdate()
 	if err := m.persist(ctx); err != nil {
-		return err
-	}
-	if err := m.sendPending(ctx); err != nil {
 		return err
 	}
 	m.wakeHeldTaskLaunch()
@@ -2676,9 +1625,6 @@ func podUpdateSignalled(m *Machine, ctx context.Context, ev Event) error {
 	m.claim.UpdateHead = signal.Head
 	m.log.Info("supervise: the worker answered the update round; its work is pushed and its process may be replaced",
 		"round", m.claim.UpdateRound, "head", signal.Head)
-	if p := m.claim.Pending; p != nil && p.PhaseAssignment && (p.Prompted || !p.ConfirmedAt.IsZero()) {
-		m.invalidateWork(fmt.Sprintf("update:%d:%d:%s%s", p.Generation, len(signal.Round), signal.Round, p.ID))
-	}
 	m.wantPodRound()
 	return m.persist(ctx)
 }
@@ -2704,3 +1650,28 @@ func leftPodRoundRefusal(c Claim) error {
 }
 
 func nothingToDo(*Machine, context.Context, Event) error { return nil }
+
+func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, answered bool) {
+	asking, cancel := context.WithTimeout(ctx, m.deps.Timeouts.RPC)
+	defer cancel()
+	state, err := conn.GetState(asking)
+	if err != nil {
+		m.log.Warn("supervise: the agent could not say whether it is in a turn", "error", err)
+		return false, false
+	}
+	return state.IsStreaming, true
+}
+
+func freshSession(ev Event) (bool, string) {
+	asked := false
+	switch ev := ev.(type) {
+	case RequestRetry:
+		asked = ev.FreshSession
+	case RequestAskedRetry:
+		asked = ev.FreshSession
+	}
+	if asked {
+		return true, "the retry asked for a new session"
+	}
+	return false, ""
+}

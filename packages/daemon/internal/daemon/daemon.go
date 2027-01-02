@@ -358,9 +358,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.catchUpRetryDelay, workflow.catchUpRootTimeout = o.catchUpRetry, o.catchUpRootTimeout
 		workflow.refreshClock = o.refreshClock
 		workflow.controllerTicks = o.controllerTicks
-		workflow.totalsClock, workflow.totalsRead, workflow.finalsWaitBegan = plan.totalsClock, o.totalsRead, o.finalsWaitBegan
-		workflow.modelTotalsJoined = o.modelTotalsJoined
-		workflow.taskConfirmedApplied, workflow.beforeAdmissionMove = o.taskConfirmedApplied, o.beforeAdmissionMove
+		workflow.beforeAdmissionMove = o.beforeAdmissionMove
 		plan.identityAs = workflow.identityAs
 		plan.knownIdentity = workflow.knownIdentity
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
@@ -374,19 +372,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.repositoryRoles = workflow.roleFiles.definedRoles
 		plan.controllerRepository, _ = workflow.roleFiles.controllerRepository, workflow.roleFiles.controllerSkills
 		plan.owner = workflow.owningArchitect
-		plan.stepStands, plan.rootHears, plan.treeClosable = workflow.stepStands, workflow.rootHears, workflow.treeClosable
-		plan.waitHolds, plan.waitTaskCurrent = workflow.waitHolds, workflow.waitTaskCurrent
+		plan.stepStands, plan.treeClosable = workflow.stepStands, workflow.treeClosable
+		plan.waitTaskCurrent = workflow.waitTaskCurrent
 		plan.lookHolds = workflow.lookHolds
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
 		plan.waitsOnChildren = workflow.waitsOnChildren
 		plan.exitAwaits = workflow.exitAwaits
 		plan.cacheRepositories = workflow.cacheRepositories
-		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
+		plan.taskText, plan.workingCopy = workflow.taskText, workflow.workingCopy
 		plan.retireBoundReports = workflow.retireBoundReports
 		plan.readReportRetryStart = workflow.readReportRetryStart
-		plan.reportTaskText = workflow.reportTaskText
-		plan.taskConfirmed = workflow.taskConfirmed
 		plan.recordStartFailure = workflow.startFailures.record
 		plan.podTriesStopped = workflow.podTriesStopped
 		if workflow.taskIssues != nil {
@@ -402,14 +398,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.PublishWorkerEvents(workflow.queueWorkerEvent)
 		st.QueueNewsLooks(workflow.queueNewsAgain)
 		st.QueueStoppedSteps(workflow.queueStoppedStep)
-		plan.workerEvent = workflow.enqueueWorkerEvent
-		plan.workerEventsWith = workflow.writeWithWorkerEvents
-		plan.workerPrompt = workflow.enqueueWorkerPrompt
 		plan.workerRelease = cmp.Or(o.release, "(devel)")
 		log.Info("legion daemon state events on", "project", cfg.Project, "run", runID, "schemaVersion", workflow.bootSchemaVersion)
 		st.PublishRoleHolders(workflow.wakeRoleHolders)
 		st.ReleaseLeftSessionClaims(workflow.wakeClaimRelease)
-		plan.providerErrorRunReached = workflow.providerErrorRunReached
 		plan.roleFailed = workflow.roleFailed
 		pauses, err := newProjectPause(cfg, st, workflow, plan.clock, log, plan.pauseFlag)
 		if err != nil {
@@ -639,9 +631,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				return err
 			}
 			if err := workflow.replayTerminal(settling, s.claims, bootTimeoutOf(settling)); err != nil {
-				return err
-			}
-			if err := workflow.recoverLateCounts(settling, bootTimeoutOf(settling)); err != nil {
 				return err
 			}
 			return workflow.reconcileDesignNewsAtBoot(settling, bootTimeoutOf(settling))

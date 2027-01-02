@@ -200,7 +200,7 @@ func checkSharedStepSnapshot(t *testing.T, proveCoverage bool) {
 	awaitSample(1, 1)
 	testwait.Receive(t, "the start collector to keep the first snapshot", sampled)
 	run := readRun()
-	start := run.StartTotals
+	start := run.StartLaunch
 	if run.Mark != record.RunOpen || start == nil || start.Generation != generation || start.Read == nil ||
 		start.Read.Totals.Read != 1 || !slices.Equal(start.Read.Totals.Counts, []shimwire.ModelCount{{Model: model, Calls: 1}}) {
 		t.Fatalf("open step %s has start %+v, want one call in the first snapshot of launch 2", run.Kept.ID, start)

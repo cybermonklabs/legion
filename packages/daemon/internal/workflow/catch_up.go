@@ -119,7 +119,6 @@ const (
 	ReadyNoTaskLingers       = "the tree lingers"
 	ReadyNoTaskPhaseFinished = "the phase's terminating fact has come"
 	ReadyNoTaskNoClaim       = "the daemon holds no claim row of the worker"
-	ReadyNoTaskHoldsWork     = "the claim holds work of the phase"
 	ReadyNoTaskQueuedRow     = "a queued start or stop covers the role"
 	ReadyNoTaskCompleted     = "this session completed the assignment"
 
@@ -166,16 +165,6 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if held == nil {
 		e.gaveNoTask(ctx, fact, at, ReadyNoTaskNoClaim)
 		return nil
-	}
-	if supervise.HoldsWork(held.Pending) {
-		ended, err := e.heldLookEnded(ctx, tx, issue, held.Role, *held.Pending)
-		if err != nil {
-			return err
-		}
-		if !ended {
-			e.gaveNoTask(ctx, fact, at, ReadyNoTaskHoldsWork)
-			return nil
-		}
 	}
 	if queuedRowCovers(run, *root, at) {
 		e.gaveNoTask(ctx, fact, at, ReadyNoTaskQueuedRow)
@@ -281,17 +270,6 @@ func openStepIn(open []record.RunningStep, role claim.Role) (record.RunningStep,
 		return open[at], true
 	}
 	return record.RunningStep{}, false
-}
-
-func (e *Engine) heldLookEnded(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, pending supervise.Delivery) (bool, error) {
-	if pending.CheckLook.Look <= 0 {
-		return false, nil
-	}
-	check, err := e.store.ProductionCheckAt(ctx, tx, issue.Key, pending.CheckLook.OpenedAt)
-	if err != nil {
-		return false, err
-	}
-	return !record.LookHolds(&issue, check, role, pending.CheckLook, pending.LookID), nil
 }
 
 func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue) (record.CatchUpTree, string, error) {

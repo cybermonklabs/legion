@@ -92,10 +92,9 @@ const queueSandboxCheckCloses = `with closes as (
 			select 1 from project_pauses p where p.project = b.project and p.ended_at is null
 		)
 		and not exists (
-			select 1 from claims c left join pending_task_deliveries d on d.claim_token = c.token
+			select 1 from claims c
 			where c.issue = b.issue and c.project = lower(b.project) and c.state not in ('queued', 'failed')
-				and (c.activity_background or c.activity_at is null
-					or c.activity_at < greatest(d.delivered_at, d.confirmed_at))
+				and (c.activity_background or c.activity_at is null)
 		)
 		and not exists (
 			select 1 from outbox s where s.issue = b.issue and s.project = b.project and s.kind = 'issue_suspend'

@@ -295,28 +295,6 @@ func HandsNoNewWork(wait record.RunWait, entry int64, resume, interrupted bool) 
 	return resume && entry == 0 || interrupted || entry != 0 && entry <= wait.TakenEntry
 }
 
-func (e *Engine) WaitHoldsSend(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery) (string, bool, error) {
-	issue, err := e.store.Issue(ctx, tx, c.Issue)
-	if err != nil || issue == nil {
-		return "", false, err
-	}
-	run, stands, err := StandingWait(ctx, e.store, tx, *issue, c.Token)
-	if err != nil || !stands {
-		return "", false, err
-	}
-	taken := run.Wait.TakenDelivery != "" && d.ID == run.Wait.TakenDelivery
-	return run.Wait.ID, d.Relaunch() || taken || HandsNoNewWork(*run.Wait, d.Entry, false, d.Interrupted), nil
-}
-
-func (e *Engine) EndWaitAtSend(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery, id string) error {
-	run, found, err := e.store.RunOfWait(ctx, tx, c.Issue, id)
-	if err != nil || !found || run.Claim != c.Token {
-		return err
-	}
-	_, err = endRunWait(ctx, tx, e.store, run, "new work: delivery "+d.ID, "send:"+d.ID, e.now())
-	return err
-}
-
 func (e *Engine) WaitTaskCurrent(ctx context.Context, tx pgx.Tx, c supervise.Claim, id string) (bool, error) {
 	run, found, err := e.store.RunOfWait(ctx, tx, c.Issue, id)
 	if err != nil || !found || run.Wait == nil || run.Claim != c.Token || run.Wait.Session != c.Session || !record.WaitEndWakes(run.Wait.EndCause) {

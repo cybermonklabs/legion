@@ -742,8 +742,6 @@ type ClaimView struct {
 	LastStartFailure     string                 `json:"lastStartFailure,omitempty"`
 	LastStartFailureAt   *time.Time             `json:"lastStartFailureAt,omitempty"`
 	LastReady            *time.Time             `json:"lastReady,omitempty"`
-	ProviderErrorRun     int                    `json:"providerErrorRun,omitempty"`
-	PendingTask          *PendingTaskView       `json:"pendingTask,omitempty"`
 	Step                 *StepView              `json:"step,omitempty"`
 	Wake                 *WakeView              `json:"wake,omitempty"`
 	Failure              *ClaimFailureView      `json:"failure,omitempty"`
@@ -774,25 +772,6 @@ func FailureViewOf(c supervise.Claim) *ClaimFailureView {
 	}
 }
 
-type PendingTaskView struct {
-	Phase         phase.Phase `json:"phase,omitempty"`
-	QueuedAt      time.Time   `json:"queuedAt"`
-	SendFailures  int         `json:"sendFailures,omitempty"`
-	LastSendError string      `json:"lastSendError,omitempty"`
-}
-
-func PendingTaskViewOf(d *supervise.Delivery) *PendingTaskView {
-	if d == nil {
-		return nil
-	}
-	return &PendingTaskView{
-		Phase:         d.Phase,
-		QueuedAt:      d.QueuedAt,
-		SendFailures:  d.SendFailures,
-		LastSendError: d.LastSendError,
-	}
-}
-
 func ClaimViewOf(c supervise.Claim) ClaimView {
 	return ClaimView{
 		Session:            c.Session,
@@ -805,9 +784,7 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		UpdateRound:        c.UpdateRound,
 		UpdateHead:         c.UpdateHead,
 		UpdateReasons:      c.UpdateReasons,
-		ProviderErrorRun:   c.ProviderErrorRun,
 		LaunchProfile:      c.LaunchProfile,
-		PendingTask:        PendingTaskViewOf(c.Pending),
 		Step:               StepViewOf(c.Step),
 		LastTurnStart:      instant(c.LastTurnStart),
 		LastTurnEnd:        instant(c.LastTurnEnd),

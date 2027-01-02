@@ -19,33 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-func (w *workflowRuntime) designNews(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error) {
-	if len(d.News) == 0 {
-		return d.Task, d.News, nil
-	}
-	carried, err := heldNews(c, d.News)
-	if err != nil {
-		return "", nil, err
-	}
-	var sent renderedNews
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		sent, err = renderNews(ctx, tx, w.records, w.gatedSteps, c.Token, carried, d.News, d.RoundNamed, time.Now)
-		return err
-	}); err != nil {
-		return "", nil, fmt.Errorf("read what the news the task held for %s carries says now: %w", c.Token, err)
-	}
-	if len(sent.dropped) > 0 {
-		if err := w.queueDesignNews(ctx, sent.dropped); err != nil {
-			return "", nil, fmt.Errorf("queue the reconcile of the news the task held for %s dropped: %w", c.Token, err)
-		}
-	}
-	if d.NewsOnly && !sent.says {
-		return "", nil, nil
-	}
-	return sent.task, sent.news, nil
-}
-
 func heldNews(c supervise.Claim, news []byte) (record.DeliveryNews, error) {
 	var carried record.DeliveryNews
 	if err := json.Unmarshal(news, &carried); err != nil {

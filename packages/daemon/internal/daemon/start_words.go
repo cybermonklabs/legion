@@ -27,18 +27,14 @@ func startCarriesNews(payload record.SuperviseRequest) bool {
 // noNews is the payload of a start's stored text that holds no news of the design.
 const noNews = "null"
 
-// taskOfStartRow is the task of a start row as the machine takes it, without its news and its kept decisions.
-func taskOfStartRow(row int64, token claim.Token, payload record.SuperviseRequest) supervise.RequestDeliver {
-	generation, id := payload.Generation, fmt.Sprintf("%s%d", outboxDeliveryPrefix, row)
+// taskOfStartRow is the work that a start row names, without the news of the design.
+func taskOfStartRow(row int64, payload record.SuperviseRequest) supervise.StartTask {
+	task := supervise.StartTask{Row: row, Task: payload.Task, Phase: payload.Phase, Generation: payload.Generation,
+		Entry: payload.Entry, Role: payload.Role, LookID: payload.LookID, RetroRun: supervise.RetroRun(payload.RetroRun),
+		RetroWake: payload.RetroWake, NewsOnly: payload.News, PlanTask: payload.PlanTask, WaitID: payload.WaitID}
 	if payload.RetroWake {
-		generation, id = 0, supervise.RetroWakeTaskID(id)
+		task.Generation = 0
 	}
-	task := supervise.RequestDeliver{Claim: token, Task: payload.Task, MinPluginContract: payload.MinPluginContract,
-		Phase: payload.Phase, Generation: generation,
-		Entry: payload.Entry, Role: payload.Role, ResendEntry: payload.ResendEntry, RoundNamed: payload.RoundNamed,
-		LookID:   payload.LookID,
-		RetroRun: supervise.RetroRun(payload.RetroRun), Agent: payload.Agent,
-		ID: id, Row: row, Reason: wakeReason(payload.WakeKind, payload.WakeDetail), NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch, WaitID: payload.WaitID}
 	if payload.CheckLook > 0 {
 		task.CheckLook = supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
 	}
@@ -60,8 +56,8 @@ func taskOfStartRow(row int64, token claim.Token, payload record.SuperviseReques
 
 // startWords is what a start by command says itself, beside the news: nothing where the agent's task or its catch-up
 // says it. It also says why its words no longer hold, or "". Of words that are written already it says only that.
-func (r *outbox) startWords(ctx context.Context, row int64, of record.StartOf, machine *supervise.Machine, written string) (d supervise.Delivery, why string, err error) {
-	payload, task := of.Request, taskOfStartRow(row, of.Agent, of.Request)
+func (r *outbox) startWords(ctx context.Context, row int64, of record.StartOf, machine *supervise.Machine, written string) (said supervise.StartTask, why string, err error) {
+	payload, task := of.Request, taskOfStartRow(row, of.Request)
 	if written != "" {
 		task.Task = written
 	} else if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) (err error) {
@@ -78,15 +74,15 @@ func (r *outbox) startWords(ctx context.Context, row int64, of record.StartOf, m
 		}
 		return err
 	}); err != nil {
-		return d, "", fmt.Errorf("read what the start of %s says beside its task: %w", of.Agent, err)
+		return said, "", fmt.Errorf("read what the start of %s says beside its task: %w", of.Agent, err)
 	}
 	if task.Task == "" {
-		return d, "", nil
+		return said, "", nil
 	}
-	if d, why, err = machine.DeliveryHolds(ctx, task, written == ""); errors.Is(err, supervise.ErrMachineBusy) {
+	if said, why, err = machine.StartTaskHolds(ctx, task, written == ""); errors.Is(err, supervise.ErrMachineBusy) {
 		err = wait.Errorf("the words of a start wait for the machine of %s: %w", of.Agent, err)
 	}
-	return d, why, err
+	return said, why, err
 }
 
 func (r *outbox) treeStartWithoutKept(ctx context.Context, tx pgx.Tx, payload record.SuperviseRequest) (string, error) {
@@ -183,9 +179,7 @@ func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.
 		if payload.News && !words.says {
 			words = startNews{}
 		}
-		if d.RetroRun > 0 || d.Phase == phase.Retro {
-			words.task += d.StepGuidance()
-		}
+		words.task += d.RetroGuidance()
 		composed := record.FirstPublish{Message: words.task, Payload: cmp.Or(string(words.news), noNews), DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt)}
 		written, err = r.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, composed, nil)
 		if err != nil || written != composed || len(words.news) == 0 {

@@ -30,20 +30,6 @@ func (s *supervision) raisePluginFloors(claims []supervise.Claim, bound time.Dur
 			(c.State != supervise.StateReady && c.State != supervise.StateIdle) {
 			continue
 		}
-		if p := c.Pending; supervise.HoldsTask(p) && p.ConfirmedAt.IsZero() {
-			m, supervised := s.supervisor.Machine(c.Token)
-			if !supervised || p.Phase == "" || p.NewsOnly {
-				continue
-			}
-			call, done := context.WithTimeout(pass, bootCallBound(pass))
-			err := m.RaisePluginFloor(call, floor, p.ID)
-			done()
-			if err != nil && pass.Err() == nil {
-				s.log.Warn("supervise: the boot could not give an older plugin's pending task the plugin floor; the next boot tries again",
-					"claim", c.Token, "pluginContract", c.PluginContract, "floor", floor, "error", err)
-			}
-			continue
-		}
 		owed = append(owed, c)
 	}
 	if len(owed) > 0 && s.olderPluginTasks != nil {

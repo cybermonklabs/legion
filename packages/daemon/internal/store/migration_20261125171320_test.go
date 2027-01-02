@@ -66,7 +66,7 @@ func storedStart(t *testing.T, store *Store, place record.StepPlace) string {
 	}); err != nil {
 		t.Fatalf("read the latest run of LEGION-208: %v", err)
 	}
-	return startWords(run.Ref.Starts(), string(run.Claim), run.StartedAt, run.Mark, run.StartTotals != nil)
+	return startWords(run.Ref.Starts(), string(run.Claim), run.StartedAt, run.Mark, run.StartLaunch != nil)
 }
 
 func startWords(starts int64, token string, started time.Time, mark record.StepRun, totals bool) string {
@@ -149,8 +149,8 @@ func TestTheLaunchTotalsWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if err := records.KeepStartTotals(ctx, tx, run.Ref,
-			record.StartTotals{Generation: agent.Generation, Live: true, Read: &read, FromZero: agent.Generation + 1}); err != nil {
+		if err := records.KeepStartLaunch(ctx, tx, run.Ref,
+			record.StartLaunch{Generation: agent.Generation, Live: true, Read: &read, FromZero: agent.Generation + 1}); err != nil {
 			return err
 		}
 		if err := records.KeepRead(ctx, tx, record.LaunchKey{Claim: agent.Token, Generation: agent.Generation}, read); err != nil {

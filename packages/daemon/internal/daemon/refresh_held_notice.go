@@ -28,9 +28,6 @@ func (w *workflowRuntime) noticeHeldRefresh(ctx context.Context, c supervise.Cla
 		Reason: fmt.Sprintf("The %s on %s runs plugin contract %d. Its refresh to contract %d waits for the current turn to end.",
 			c.Role, c.Issue, c.PluginContract, contract),
 	}
-	if c.Pending != nil {
-		notice.Phase = c.Pending.Phase
-	}
 	row, err := record.NewOutboxRow(c.Issue, notice, since)
 	if err != nil {
 		return err

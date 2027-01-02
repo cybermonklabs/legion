@@ -64,12 +64,10 @@ var ErrTokenRefused = errors.New("runtime: the launcher did not read its project
 const CompactTimeout = 10 * time.Minute
 
 type Conn interface {
-	Prompt(ctx context.Context, send Send, message string) error
 	GetState(ctx context.Context) (ConnState, error)
 	Compact(ctx context.Context, customInstructions string, bound time.Duration) error
 	AgentSecretsEnrollment(ctx context.Context, enrollmentID string) error
 	AgentSecretsToken(ctx context.Context) (string, error)
-	ModelTotals(ctx context.Context) (LaunchTotals, error)
 	Sequence() uint64
 }
 
@@ -86,16 +84,4 @@ type UnpushedRead struct {
 }
 
 type UnpushedWork struct {
-}
-
-type LaunchTotals struct {
-	Generation  uint64
-	Totals      shimwire.Totals
-	StableSince time.Time
-	ObservedAt  time.Time
-}
-
-// Covers reports whether the stream proved the totals unchanged from at to the reply.
-func (t LaunchTotals) Covers(at time.Time) bool {
-	return !t.StableSince.IsZero() && !at.Before(t.StableSince) && !at.After(t.ObservedAt)
 }

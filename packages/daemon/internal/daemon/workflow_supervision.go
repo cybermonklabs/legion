@@ -177,75 +177,6 @@ func (w *workflowRuntime) claimReady(c supervise.Claim) {
 	w.readied.add(c.Token)
 }
 
-func (w *workflowRuntime) taskConfirmed(ctx context.Context, c supervise.Claim) {
-	if c.Pending != nil && c.Pending.TaskLaunch != nil {
-		return
-	}
-	if ctx.Err() != nil {
-		return
-	}
-	applying, cancel := context.WithTimeout(pg.Worker(ctx, pg.ClassSupervise), readyReleaseTimeout)
-	defer cancel()
-	fact := intake.TaskConfirmed{Issue: c.Issue, Role: c.Role, Generation: c.Generation}
-	id, delivery := fmt.Sprintf("task-confirmed:%s:%d", c.Token, c.Generation), ""
-	if p := c.Pending; p != nil {
-		id, delivery = fmt.Sprintf("task-confirmed:%s:%s", c.Token, p.ID), p.ID
-	}
-	_, err := intake.ApplyFact(applying, w.pool, "supervise", id, fact, w.handlers...)
-	if err != nil {
-		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
-			return
-		}
-		w.log.Warn("apply the confirmation of a task", "claim", c.Token, "error", err)
-	}
-	if w.taskConfirmedApplied != nil {
-		w.taskConfirmedApplied(c.Token, delivery, err)
-	}
-}
-
-type ownerToldStore struct {
-	supervise.Store
-	st      *store.Store
-	records record.Store
-}
-
-func recordingOwnerTold(st *store.Store, records record.Store) supervise.Store {
-	return ownerToldStore{Store: st, st: st, records: records}
-}
-
-func (s ownerToldStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
-	if d.OwnerStep == nil || d.ConfirmedAt.IsZero() {
-		return s.Store.PutClaimAndDelivery(ctx, c, d)
-	}
-	var over bool
-	err := s.st.TransactTask(ctx, c.Token, d.Kept, func(ctx context.Context, tx pgx.Tx) (err error) {
-		var delivered bool
-		if over, delivered, err = s.st.PutClaimAndDeliveryResultTx(ctx, tx, c, d); err != nil || !delivered {
-			return err
-		}
-		return markOwnerToldTx(ctx, tx, s.records, c, d)
-	})
-	if err != nil {
-		return false, err
-	}
-	return over, nil
-}
-
-func markOwnerToldTx(ctx context.Context, tx pgx.Tx, records record.Store, c supervise.Claim, d supervise.Delivery) error {
-	if d.OwnerStep == nil || d.ConfirmedAt.IsZero() {
-		return nil
-	}
-	mark, ok := ownerToldMark(c, c.Session)
-	if !ok {
-		return nil
-	}
-	run, found, err := records.RunOfNotice(ctx, tx, c.Issue, record.NoticeStep(*d.OwnerStep))
-	if err != nil || !found {
-		return err
-	}
-	return records.MarkOwnerStepTold(ctx, tx, run.Ref, mark)
-}
-
 func (w *workflowRuntime) sessionLost(c supervise.Claim, cause supervise.SessionLoss, detail string) {
 	w.applySessionFact(c, fmt.Sprintf("session-lost:%s:%s", c.Token, c.Abandoned.Session),
 		intake.SessionLost{Issue: c.Issue, Role: c.Role, Claim: intake.NamedClaim(c), Detail: detail, Cause: cause, Session: c.Abandoned.Session},
@@ -279,26 +210,6 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 		}
 		if _, err := intake.ApplyFact(ctx, w.pool, "supervise", id, fact, w.handlers...); err != nil {
 			w.log.Warn(what, "claim", c.Token, "error", err)
-		}
-	}()
-}
-
-func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason string) {
-	if c.Issue == "" || claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
-		return
-	}
-	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason}
-	go func() {
-		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
-		defer cancel()
-		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			row, err := record.NewOutboxRow(c.Issue, notice, time.Now().UTC())
-			if err != nil {
-				return err
-			}
-			return w.records.Enqueue(ctx, tx, row)
-		}); err != nil {
-			w.log.Warn("queue the provider-errors notice of a run of provider errors", "claim", c.Token, "error", err)
 		}
 	}()
 }
@@ -346,20 +257,6 @@ func architectDyingNotice(c supervise.Claim, limits supervise.Limits) record.Not
 }
 
 const stallBackstopNotice = "worker-stalled"
-
-func (s *supervision) promptAnswersReached(ctx context.Context, c supervise.Claim, reason string) (bool, error) {
-	if c.Issue == "" || s.plan.enqueue == nil {
-		s.log.Warn("supervise: a pending task keeps failing with an answer, and this daemon has no owner of its issue to tell",
-			"claim", c.Token, "issue", c.Issue, "reason", reason)
-		return false, nil
-	}
-	written, err := s.plan.enqueue(ctx, c.Issue, record.Notice{Kind: stallBackstopNotice, Role: c.Role, Reason: reason})
-	if err == nil && !written {
-		s.log.Warn("supervise: a pending task of a claim of another project's issue keeps failing with an answer; no owner is told",
-			"claim", c.Token, "issue", c.Issue, "reason", reason)
-	}
-	return written, err
-}
 
 func (w *workflowRuntime) releaseReadied(ctx context.Context) {
 	for {

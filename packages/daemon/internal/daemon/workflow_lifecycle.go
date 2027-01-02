@@ -226,10 +226,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		w.outbox.Run(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
-	group.Go(func() error {
-		w.runDeliveredEndRecovery(pg.Worker(running, pg.ClassFacts), record.LateCountKept)
-		return nil
-	})
 	if w.startFailures != nil {
 		group.Go(func() error {
 			w.startFailures.run(pg.Worker(running, pg.ClassSupervise))

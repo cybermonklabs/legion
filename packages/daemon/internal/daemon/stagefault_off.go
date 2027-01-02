@@ -9,8 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func stagedSupervision(conns runtime.Conns, specs supervise.Specs, _ *supervisor, _ *slog.Logger) (runtime.Conns, supervise.Specs) {
-	return conns, specs
+func stagedSpecs(specs supervise.Specs, _ *slog.Logger) supervise.Specs {
+	return specs
 }
 
 func stagedNoInstall(supervise.Claim) bool { return false }

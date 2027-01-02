@@ -41,7 +41,7 @@ func (e *Engine) olderPluginTask(ctx context.Context, tx pgx.Tx, fact intake.Old
 
 func (e *Engine) olderPluginOwnerStep(ctx context.Context, tx pgx.Tx, fact intake.OlderPluginTask) error {
 	owed, err := e.ownersOwedStep(ctx, tx, fact.Issue, fact.Claim)
-	if err != nil || owed == nil || supervise.HoldsTask(owed.claim.Pending) {
+	if err != nil || owed == nil {
 		return err
 	}
 	run := owed.step.step.place.Notice(owed.step.run.Ref.Starts())

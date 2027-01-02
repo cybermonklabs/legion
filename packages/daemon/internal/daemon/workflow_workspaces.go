@@ -45,15 +45,15 @@ func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
 	}
 }
 
-func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error) {
+func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, task string) (string, error) {
 	if c.WorkingRepository == nil {
-		return d.Task, d.News, nil
+		return task, nil
 	}
 	rewrite := func(task string) string { return w.engine.WorkingCopyAtSend(task, c.Issue, *c.WorkingRepository) }
 	if c.Locator != nil && c.Locator.Sandbox != nil && w.virtualWorkspaceOf != nil {
 		virtual, err := w.virtualWorkspaceOf(*c.Locator)
 		if err != nil {
-			return "", nil, fmt.Errorf("read the receiving pod's workspace: %w", err)
+			return "", fmt.Errorf("read the receiving pod's workspace: %w", err)
 		}
 		dir := func(name string, repo ghrepo.Repository) string {
 			_, _, task := strings.Cut(name, ".")
@@ -68,29 +68,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 			return w.engine.WorkingCopyAtSendIn(task, c.Issue, *c.WorkingRepository, dir)
 		}
 	}
-	task := rewrite(d.Task)
-	if len(d.News) == 0 {
-		return task, d.News, nil
-	}
-	carried, err := heldNews(c, d.News)
-	if err != nil {
-		return "", nil, err
-	}
-	own := rewrite(carried.Task)
-	if own == carried.Task {
-		return task, d.News, nil
-	}
-	carried.Task = own
-	news, err := json.Marshal(carried)
-	if err != nil {
-		return "", nil, fmt.Errorf("encode the news the task held for %s carries: %w", c.Token, err)
-	}
-	return task, news, nil
-}
-
-func (w *workflowRuntime) taskWorkingCopy(ctx context.Context, c supervise.Claim, task string) (string, error) {
-	rewritten, _, err := w.workingCopy(ctx, c, supervise.Delivery{Task: task})
-	return rewritten, err
+	return rewrite(task), nil
 }
 
 type ownerStepPlacement int
@@ -102,7 +80,7 @@ const (
 )
 
 func (w *workflowRuntime) ownerStepWorkingCopy(ctx context.Context, owner supervise.Claim, task string) (string, ownerStepPlacement, error) {
-	rendered, err := w.taskWorkingCopy(ctx, owner, task)
+	rendered, err := w.workingCopy(ctx, owner, task)
 	return rendered, ownerStepCanPublish, err
 }
 

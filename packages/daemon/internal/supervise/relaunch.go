@@ -71,13 +71,6 @@ func relaunchSentence(ended EndedWork, task bool) string {
 	return strings.Join(said, " ")
 }
 
-func (e EndedWork) inFrontOf(d Delivery) EndedWork {
-	if !d.Interrupted {
-		e.Turn, e.TaskTurn = e.Turn || e.TaskTurn, false
-	}
-	return e
-}
-
 func backgroundKinds(kinds []string) string {
 	var named []string
 	for _, kind := range kinds {
@@ -102,14 +95,6 @@ func backgroundKind(kind string) string {
 
 const relaunchTaskPrefix = "relaunch:"
 
-func relaunchTask(id string) bool { return strings.HasPrefix(id, relaunchTaskPrefix) }
-
-func (d Delivery) Relaunch() bool { return relaunchTask(d.ID) }
-
-func HoldsTask(pending *Delivery) bool { return pending != nil && !pending.Relaunch() }
-
-func HoldsWork(pending *Delivery) bool { return HoldsTask(pending) && !pending.NewsOnly }
-
 // ServedRole is the built-in role whose program and way to get a task the agent of this claim has. It is
 // empty for a role of a plan or a repository that has not started yet.
 func (c Claim) ServedRole() claim.Role {
@@ -133,35 +118,4 @@ func (m *Machine) queueRelaunch(ctx context.Context) error {
 
 func (m *Machine) agentRun() bool {
 	return m.deps.AgentRun != nil && m.deps.AgentRun(m.claim.Token, m.claim.Generation)
-}
-
-// DropAgentRelaunch retires the old delivery when the runner owns the interruption.
-func (m *Machine) DropAgentRelaunch(ctx context.Context) error {
-	m.mu.Lock()
-	defer m.unlock()
-	p := m.claim.Pending
-	if p == nil || !p.Relaunch() || p.TaskLaunch != nil {
-		return nil
-	}
-	if m.claim.EndedWork.AgentRun && m.agentRun() && m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
-		m.claim.EndedWork.Told, m.claim.EndedWork.ToldBy = true, "agent-run"
-	}
-	return m.retirePending(ctx)
-}
-
-// TaskMessageBlocked records why a held delivery prevents binding a command task once per state.
-func (m *Machine) TaskMessageBlocked(reason string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	p := m.claim.Pending
-	if p == nil {
-		return
-	}
-	key := fmt.Sprintf("%d/%s/%s/%s", m.claim.Generation, m.claim.State, p.ID, reason)
-	if key == m.taskBlockedTold {
-		return
-	}
-	m.taskBlockedTold = key
-	m.log.Warn("supervise: a held message prevents binding a task by command", "claim", m.claim.Token,
-		"delivery", p.ID, "state", m.claim.State, "reason", reason)
 }
