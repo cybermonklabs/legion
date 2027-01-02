@@ -515,11 +515,11 @@ test("a person's own write is checked for its Origin even with a bearer token, a
       method: "POST",
     });
 
-  const signedIn = await post("/api/v2/rum/forward", {
+  const signedIn = await post("/api/internal/rum/forward", {
     authorization: "Bearer agent",
     cookie: "dispatch_fake_login=alice",
   });
-  const bearerOnly = await post("/api/v2/rum/forward", { authorization: "Bearer agent" });
+  const bearerOnly = await post("/api/internal/rum/forward", { authorization: "Bearer agent" });
   const report = await post("/api/csp-reports", {});
 
   expect(signedIn.status).toBe(403);

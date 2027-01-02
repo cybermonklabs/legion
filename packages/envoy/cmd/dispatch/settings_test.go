@@ -149,7 +149,7 @@ func rumSettingReachesShell(setting, field string) func(*testing.T) {
 		if err != nil {
 			t.Fatal("boot refused a complete RUM configuration")
 		}
-		if got := rumShellConfig(t, boot); len(got) != 5 || got[field] != values[setting] || got["proxy"] != "/api/v2/rum/forward" {
+		if got := rumShellConfig(t, boot); len(got) != 5 || got[field] != values[setting] || got["proxy"] != "/api/internal/rum/forward" {
 			t.Errorf("%s did not reach the dashboard shell as %s with the same-origin forward", setting, field)
 		}
 		missing := withOverrides(values, map[string]string{setting: " "})
