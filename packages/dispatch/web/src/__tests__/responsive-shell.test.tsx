@@ -1,11 +1,4 @@
 import { afterEach, beforeAll, expect, spyOn } from "bun:test";
-import type {
-  Agent,
-  InboxRow,
-  IssueDetails,
-  UserAgentState,
-  UserAgentStates,
-} from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -30,6 +23,13 @@ import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
+import type {
+  Agent,
+  InboxRow,
+  IssueDetails,
+  UserAgentState,
+  UserAgentStates,
+} from "@legion/contracts";
 import {
   conversationPage,
   IDS,
