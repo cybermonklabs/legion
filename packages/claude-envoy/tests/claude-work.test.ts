@@ -1352,16 +1352,30 @@ test.each([
 )
 
 test.each([
-  ["a person's prompt that quotes them", "running", {}],
-  ["Claude Code's delivery of them", "completed", delivered],
+  ["a person's prompt that quotes them", "running", [{}], "Why did I get this?\n"],
+  [
+    "a person's queued prompt that quotes them",
+    "running",
+    [{ operation: "enqueue" }, {}],
+    "Why did I get this?\n",
+  ],
+  [
+    "a person's queued prompt that quotes them and was removed",
+    "running",
+    [{ operation: "enqueue" }, { operation: "remove" }],
+    "Why did I get this?\n",
+  ],
+  ["Claude Code's queue entry of them", "completed", [{ operation: "enqueue" }], ""],
+  ["Claude Code's delivery of them", "completed", [delivered], ""],
   [
     "Claude Code's delivery that names its origin",
     "completed",
-    { ...delivered, origin: { kind: "task-notification" } },
+    [{ ...delivered, origin: { kind: "task-notification" } }],
+    "",
   ],
 ] as const)(
   "the notices of a subagent and of its own subagent in %s leave both %s",
-  (_label, state, source) => {
+  (_label, state, sources, before) => {
     const view = watching(MADE - 1)
     ownAgents(view, ["parent"])
     view.work.child("aparent", called("mid", 10, "aparent"))
@@ -1370,15 +1384,16 @@ test.each([
       (id) =>
         `<task-notification>\n<task-id>a${id}</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n<summary>Agent ${id} finished</summary>\n</task-notification>`,
     )
-    const at = new Date(MADE + 20_000).toISOString()
-    view.feed([
-      {
-        message: { content: told.join("\n"), role: "user" },
-        timestamp: at,
-        type: "user",
+    const content = `${before}${told.join("\n")}`
+    view.feed(
+      sources.map((source, index) => ({
+        ...("operation" in source
+          ? { content, type: "queue-operation" }
+          : { message: { content, role: "user" }, type: "user" }),
+        timestamp: new Date(MADE + 20_000 + index).toISOString(),
         ...source,
-      },
-    ])
+      })),
+    )
     const rows = view.last().subagents.map(({ id, state }) => `${id} ${state}`)
     expect(rows).toEqual([`parent ${state}`, `mid ${state}`])
   },
