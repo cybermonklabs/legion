@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A root that the controller parked while its production check was open now takes a person's next `todo`: the root goes on in the same run. Before, the daemon refused that `todo` at each try ("the Todo did not readmit generation …"), and the root stayed parked. A later edit of that root starts nothing; only the next `todo` starts a new run.
+time: 2027-01-02T08:00:00Z
+custom:
+  Issue: INFRA-8526
