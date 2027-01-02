@@ -91,9 +91,10 @@ type TopicChange struct {
 }
 
 // ListAt names a list in the service's log and the stay of the session that it belongs to. The host stores it
-// whole. It compares ListSeq alone, and only with that of a copy of the same LogID: a copy with a higher one came
-// under a newer list. CameBy is 0 for a session that has never moved between the two paths. Write is
-// empty where the service speaks version 58 of the calls.
+// whole. It compares ListSeq alone, and only within the same LogID: a copy with a higher one came under a newer
+// list, and a message that the host handled with a lower Word.LogSeq is older than this list. CameBy is 0 for a
+// session that has never moved between the two paths. Write is empty where the service speaks version 58 of the
+// calls.
 type ListAt struct {
 	LogID   string
 	ListSeq uint64

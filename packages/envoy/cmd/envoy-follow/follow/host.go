@@ -41,7 +41,6 @@ type host struct {
 	mu      sync.Mutex
 	list    *topicList
 	savedAt time.Time
-	hasAGap bool
 	shown   string
 	asks    []func(changes []nativeclient.TopicChange, known bool, err error)
 }
@@ -65,7 +64,7 @@ func (h *host) Give(_ context.Context, given nativeclient.Item, answer func(nati
 		h.judges(i, m.Unreadable.Mail)
 	default:
 		h.mu.Lock()
-		h.hasAGap = true
+		h.list.gapComes()
 		h.mu.Unlock()
 		defer h.gapIsQueued()
 	}
@@ -87,7 +86,10 @@ func (h *host) judges(i *item, mail native.SessionMailCopy) {
 
 func (h *host) bringsTheGapOfTheRunBefore() {
 	h.mu.Lock()
-	isDue := h.list.owesGap && !h.hasAGap && h.clock.Now().Sub(h.savedAt) >= askedEvery
+	isDue := h.list.owesGap && h.clock.Now().Sub(h.savedAt) >= askedEvery
+	if isDue {
+		h.list.gapComes()
+	}
 	h.mu.Unlock()
 	if isDue {
 		h.handsOnGaps(nativeclient.SessionNews{Missing: []nativeclient.MissingMail{{}}}, func(error) {})
@@ -97,8 +99,7 @@ func (h *host) bringsTheGapOfTheRunBefore() {
 
 func (h *host) gapIsQueued() {
 	h.mu.Lock()
-	h.list.owes(false)
-	h.hasAGap = false
+	h.list.gaps--
 	h.mu.Unlock()
 	h.out.looksAgain()
 }
@@ -106,7 +107,6 @@ func (h *host) gapIsQueued() {
 func (h *host) Save(_ context.Context, n nativeclient.SessionNews, stored func(error)) {
 	h.mu.Lock()
 	bringsAGap := h.list.takes(n)
-	h.hasAGap = h.hasAGap || bringsAGap || n.Gap != nil
 	h.savedAt = h.clock.Now()
 	report, isSettled, isEmpty, isDue := h.list.report(h.program), h.list.isSettled(), h.list.isEmpty(), h.list.isDue()
 	isNews := isSettled && report != h.shown
