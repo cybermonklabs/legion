@@ -2,6 +2,7 @@
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+source "$root/scenario-junit.sh"
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -205,8 +206,10 @@ plan_at() {
 }
 
 fail() {
-  printf 'FAIL: %s, line %s: %s\nexit status %s, output:\n%s\n' \
-    "$scenario" "${BASH_LINENO[1]}" "$1" "$status" "$result" >&2
+  local line
+  printf -v line 'FAIL: %s, line %s: %s' "$scenario" "${BASH_LINENO[1]}" "$1"
+  printf '%s\nexit status %s, output:\n%s\n' "$line" "$status" "$result" >&2
+  scenario_junit_fail "$scenario" "$line" "exit status $status, plan: ${result%%$'\n'*}"
   cat "$work/error" >&2
   exit 1
 }
@@ -1144,4 +1147,5 @@ fi
 for scenario in "${scenarios[@]}"; do
   "$scenario"
   printf 'PASS: %s\n' "$scenario"
+  scenario_junit_pass "$scenario"
 done
