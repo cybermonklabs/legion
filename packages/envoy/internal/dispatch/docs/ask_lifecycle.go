@@ -352,22 +352,40 @@ func (s *Service) ClosedIssueVersions(ctx context.Context, issueKey string, rest
 		if err != nil {
 			return nil, fmt.Errorf("read the latest version of document %s: %w", document.artifactID, err)
 		}
-		changed, err := contentChangedSinceVersion(ctx, tx, document.artifactID, latest.docUpdateVersion)
+		owes, err := owesVersionAfter(ctx, tx, document.artifactID, latest.docUpdateVersion)
 		if err != nil {
-			return nil, fmt.Errorf("read the updates of document %s after its latest version: %w", document.artifactID, err)
+			return nil, err
 		}
-		pending := pendingRoomOf(ctx, tx, document.artifactID)
-		owed := pending != nil && pending.changed
-		if changed && !owed {
-			if owed, err = settlementPending(ctx, tx, document.artifactID); err != nil {
-				return nil, fmt.Errorf("read whether document %s owes a settlement: %w", document.artifactID, err)
-			}
-		}
-		if !owed {
+		if !owes {
 			versions = append(versions, ClosedIssueVersion{artifactID: document.artifactID, version: latest.Version, stored: latest.stored(), mover: mover})
 		}
 	}
 	return versions, nil
+}
+
+// OwesVersion is whether document artifactID has content that its newest version lacks and that still
+// waits for a version. tx holds the lock of the document's room, so the answer stands until tx ends.
+func OwesVersion(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error) {
+	latest, err := latestVersion(ctx, tx, artifactID)
+	if err != nil {
+		return false, fmt.Errorf("read the latest version of document %s: %w", artifactID, err)
+	}
+	return owesVersionAfter(ctx, tx, artifactID, latest.docUpdateVersion)
+}
+
+func owesVersionAfter(ctx context.Context, tx pgx.Tx, artifactID string, settledThrough int64) (bool, error) {
+	changed, err := contentChangedSinceVersion(ctx, tx, artifactID, settledThrough)
+	if err != nil {
+		return false, fmt.Errorf("read the updates of document %s after its latest version: %w", artifactID, err)
+	}
+	if pending := pendingRoomOf(ctx, tx, artifactID); !changed || pending != nil && pending.changed {
+		return changed, nil
+	}
+	owed, err := settlementPending(ctx, tx, artifactID)
+	if err != nil {
+		return false, fmt.Errorf("read whether document %s owes a settlement: %w", artifactID, err)
+	}
+	return owed, nil
 }
 
 func (s *Service) FollowClosedIssueVersions(ctx context.Context, issueKey string, versions []ClosedIssueVersion) error {

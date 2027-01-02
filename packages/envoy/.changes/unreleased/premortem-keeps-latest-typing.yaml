@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Converting a pre-mortem first saves the version that holds its latest typing.
+  If that version cannot be saved, the conversion refuses the request and keeps the document active.
+  A dry run still reads the latest saved version and saves no version.
+time: 2027-01-02T04:40:00Z
+custom:
+  Issue: INFRA-10565
