@@ -1,15 +1,21 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
@@ -83,6 +89,58 @@ func TestASessionThatBeganOnTheNewPathIsNotServedForARequestWithoutAPath(t *test
 			}
 			rig.requireNoConsumer(t, c.session)
 			rig.requireNothingWritten(t, c.session)
+		})
+	}
+}
+
+func TestARegistrationWaitsOutAPauseOfTheHubAtItsLook(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name, refused string
+		pause         time.Duration
+	}{
+		{"a pause of a second and a half", "", 1500 * time.Millisecond},
+		{"a pause that leaves the registration only the time to answer", "path_unknown", sendRequestBudget - knownRecordWriteTimeout},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			const session = "ses_there_paused"
+			url := testnats.URL(t)
+			proxy := testnats.StartProxy(t, url)
+			client, err := bus.ConnectOwningStream([]string{proxy.URL()}, heldClient(t, bus.WithReplicas(1))...)
+			if err != nil {
+				t.Fatalf("connect the listener: %v", err)
+			}
+			t.Cleanup(client.Close)
+			rig := newSessionConsumerRigOn(t, client, url)
+			followMoves(t, rig)
+			rig.readsListEntries(t)
+			held := clocktest.New(time.Now())
+			rig.deps.clock, rig.deps.consumers.clock = held, held
+			read := proxy.Withhold("$JS.API.STREAM.MSG.GET."+bus.Stream, `"last_by_subj":"`+native.SessionListPrefix+session+`"`)
+			t.Cleanup(read.Release)
+
+			body := consumerRegistration(session, "epoch-1")
+			answered := serveInBackground(rig.mux, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+			testwait.Receive(t, "the registration's read of the session's list", read.Held())
+			held.Advance(c.pause)
+			if c.refused == "" {
+				read.Release()
+			}
+			answer := testwait.Receive(t, "the registration to be answered", answered)
+			if c.refused != "" {
+				refusal := subscribeRefusal{raw: answer.Body.String(), status: answer.Code}
+				if err := json.Unmarshal([]byte(refusal.raw), &refusal); err != nil {
+					t.Fatalf("decode the refusal %s: %v", refusal.raw, err)
+				}
+				refusal.requireRefused(t, http.StatusServiceUnavailable, c.refused)
+				rig.requireNoConsumer(t, session)
+				return
+			}
+			if answer.Code != http.StatusOK {
+				t.Fatalf("a registration whose list the hub read after %v: status %d: %s", c.pause, answer.Code, answer.Body.String())
+			}
+			rig.requireConsumer(t, session)
 		})
 	}
 }
