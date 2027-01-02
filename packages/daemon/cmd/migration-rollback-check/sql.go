@@ -814,12 +814,13 @@ func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
 				// names, so a drop with CASCADE refuses.
 				c := column{relation: table}
 				change := columnChange{column: c}
-				if drop.GetBehavior() == pgquery.DropBehavior_DROP_CASCADE {
-					change.risk = "drops " + c.String() + " and dependent objects"
+				if drop.GetBehavior() != pgquery.DropBehavior_DROP_CASCADE {
+					continue // MUTANT: a plain drop escapes the read check
 				}
+				change.risk = "drops " + c.String() + " and dependent objects"
 				changes = append(changes, change)
 			}
-			return changes, len(changes) > 0
+			return changes, true
 		}
 	case *pgquery.Node_RenameStmt:
 		rename := typed.RenameStmt
