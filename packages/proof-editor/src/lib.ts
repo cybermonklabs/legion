@@ -12,7 +12,6 @@ import {
   serializerCtx,
 } from "@milkdown/core";
 import type { Ctx, MilkdownPlugin } from "@milkdown/ctx";
-import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { clipboard } from "@milkdown/plugin-clipboard";
