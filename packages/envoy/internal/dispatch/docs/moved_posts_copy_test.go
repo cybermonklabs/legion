@@ -4,6 +4,7 @@ package docs
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -119,6 +120,13 @@ func TestACopiedMessageKeepsTheBlocksItWasStoredWith(t *testing.T) {
 	migrateMovedPosts(t, database)
 	if got := blocks("comment"); got != want {
 		t.Errorf("the copy's blocks = %q, want the message's, %q", got, want)
+	}
+	var texts []string
+	if err := database.Pool.QueryRow(ctx, `select array_agg(text order by block_id) from comment_block_texts where comment_id = $1`, post).Scan(&texts); err != nil {
+		t.Fatalf("read the recorded texts of the copy's blocks: %v", err)
+	}
+	if !slices.Equal(texts, []string{lead, last}) {
+		t.Errorf("the recorded texts of the copy's blocks = %q, want %q", texts, []string{lead, last})
 	}
 	if indexed, err := refs.ReindexScopeSource(ctx, database.Pool, database.Pool.Begin, nil, "comment", post, testOrigins, refs.ScopeChange{WholeBecause: "a test"}); err != nil || !indexed {
 		t.Fatalf("index the copy again = %v (%v), want it indexed", indexed, err)
