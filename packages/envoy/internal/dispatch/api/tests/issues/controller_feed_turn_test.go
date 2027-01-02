@@ -48,6 +48,9 @@ func beginFeed(t *testing.T, database *store.Store) pgx.Tx {
 		t.Fatalf("begin the other write: %v", err)
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+	if err := storetest.LetSitIdle(t.Context(), tx); err != nil {
+		t.Fatal(err)
+	}
 	return tx
 }
 

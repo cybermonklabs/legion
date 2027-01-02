@@ -123,8 +123,8 @@ func TestRankWritesOfBothBuildsAreStoredWholeWithNoRankTwice(t *testing.T) {
 				if landed[write.title] {
 					continue
 				}
-				if answer.status != http.StatusInternalServerError {
-					t.Errorf("the write %q answered %s, want %d, or %d after a deadlock", write.title, answer, write.status, http.StatusInternalServerError)
+				if answer.status != http.StatusServiceUnavailable {
+					t.Errorf("the write %q answered %s, want %d, or %d after a deadlock", write.title, answer, write.status, http.StatusServiceUnavailable)
 				}
 				testwait.Eventually(t, "the process to log the deadlock that failed "+write.title, func() bool {
 					return len(loggedDeadlocks(write.process.Output.String())) > 0

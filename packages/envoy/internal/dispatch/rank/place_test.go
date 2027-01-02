@@ -76,7 +76,8 @@ func TestARunPassesTheNextRankWhereNoneIsFreeBeforeIt(t *testing.T) {
 	}{
 		{sortedRanks{"a", "a", "a0"}, 2, []string{"a0U", "b"}},
 		{sortedRanks{"a", "a", "a0", "a1"}, 2, []string{"a0U", "a0V"}},
-		{sortedRanks{"a", "a", "a", "a00"}, 3, []string{"a0", "a00U", "b"}},
+		{sortedRanks{"a", "a", "a00", "a00U"}, 2, []string{"a0", "a00F"}},
+		{sortedRanks{"a", "a", "a", "a00"}, 3, []string{"a0", "b", "c"}},
 		{sortedRanks{"a", "a", "a", "a0"}, 3, []string{"a0U", "b", "c"}},
 		{sortedRanks{"a", "a", "b"}, 2, []string{"aU", "aV"}},
 	} {
