@@ -418,6 +418,15 @@ export function useRenderedMarkdown(
         if (localizeAgentTimestamps) drawAgentTimestamps(body);
         drawDateMentions(body);
         if (references === undefined) prepareDraftMarkdown(body);
+        const previousFrames = drawnTables.current?.frames;
+        if (
+          retained === undefined &&
+          tableScope !== undefined &&
+          previousFrames !== undefined &&
+          body instanceof HTMLElement
+        ) {
+          loadedTablePart()?.stagePostTableHints(body, parsed, tableScope, previousFrames);
+        }
       };
       const askDocument = references === undefined || Card === undefined ? undefined : parsed;
       const paintHeld = heldForPaint.current;

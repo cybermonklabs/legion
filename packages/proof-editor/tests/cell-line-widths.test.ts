@@ -4,6 +4,7 @@ import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { DecorationSet, type EditorView } from "@milkdown/kit/prose/view";
 import { drawCellLineWidths } from "../src/cell-line-widths";
 import { cellLineWidthsPlugin } from "../src/cell-line-widths-plugin";
+import { tableParts } from "../src/table-frame-dom";
 import { withDomWindow } from "./dom-window";
 import { typeText, withMarksEditor } from "./marks-editor";
 import { documentTable, placeInCell, TABLE_ACTIONS, TABLE_DOCUMENT } from "./table-actions";
@@ -296,9 +297,7 @@ test("resizing a table column does not measure the cell text again", async () =>
     const paragraph = table?.querySelector("p");
     if (!table || !paragraph) throw new Error("expected a table with text");
     const doc = table.ownerDocument;
-    const columns = doc.createElement("colgroup");
-    columns.setAttribute("data-markdown-table-colgroup", "");
-    table.prepend(columns);
+    const { colgroup } = tableParts(doc, table);
     const stop = drawCellLineWidths(rig.body);
     const change = (edit: () => void): Promise<void> => {
       const { promise, resolve } = Promise.withResolvers<void>();
@@ -315,7 +314,7 @@ test("resizing a table column does not measure the cell text again", async () =>
       rig.drawFrame();
       expect(rig.drawnWidth()).toBe("101px");
       rig.columnWidth("120px");
-      await change(() => columns.append(doc.createElement("col")));
+      await change(() => colgroup.append(doc.createElement("col")));
       rig.drawFrame();
       expect(rig.drawnWidth(), "a layout-only change keeps the measured text").toBe("101px");
       await change(() => {

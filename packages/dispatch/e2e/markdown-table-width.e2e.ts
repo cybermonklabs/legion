@@ -9,6 +9,7 @@ import {
   listComments,
   seedAskWithQuestion,
 } from "./api";
+import { withPeer } from "./document-pages";
 import { documentEditor, openSpec } from "./editor";
 import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
@@ -620,6 +621,151 @@ test("a table uses its widest cell on every page @webkit @firefox", async ({ pag
       expect
         .soft(Math.abs(sorted - second), `${where} sorted page one ${sorted}, page two ${second}`)
         .toBeLessThanOrEqual(WIDTH_TOLERANCE);
+    });
+  }
+});
+
+// SLOW(>=2s): a second browser saves two edits to a paged comment.
+test("a paged comment keeps its natural widths through repaint @webkit @firefox", async ({
+  browser,
+  page,
+}, info) => {
+  const headings = ["Note", "Rank"];
+  const medium = "A medium line of several words";
+  const shortened = "This edited text is still the widest cell";
+  const body = (count: number, first: string, last: string) => {
+    const rows = Array.from({ length: count }, () => ["ok", "A"]);
+    rows[0] = [first, "A"];
+    if (count > 51) rows[50] = [medium, "A"];
+    rows[count - 1] = [last, "Z"];
+    return markdownTable(headings, rows);
+  };
+  await page.setViewportSize(DESKTOP);
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Paged comment repaint" });
+  const reference = await createComment(issue.key, {
+    body: markdownTable(headings, [
+      ["now", "A"],
+      [medium, "A"],
+      [shortened, "Z"],
+    ]),
+  });
+  const url = `/issues/${issue.key}/conversation`;
+  const note = (table: Locator) => table.getByRole("columnheader", { name: /^Note\b/ });
+  const width = (cell: Locator) =>
+    cell.evaluate((element) => element.getBoundingClientRect().width);
+  await pinFontFaces(page);
+  await page.goto(url);
+  await expectPinnedFaces(page);
+  const referenceTable = (await openTableComment(page, reference.id)).locator(POST_TABLE);
+  expect(
+    expectLayout("shortened reference", await readTable("shortened reference", referenceTable))
+  ).toBe("one line");
+  const shortenedWidth = await width(note(referenceTable));
+  for (const count of [51, 500]) {
+    await test.step(`${count} rows`, async () => {
+      const comment = await createComment(
+        issue.key,
+        { body: body(count, "ok", LONG_PROSE) },
+        { login: "bob" }
+      );
+      await page.reload();
+      const table = (await openTableComment(page, comment.id)).locator(POST_TABLE);
+      const first = table.locator("tr:visible > td:first-child").first();
+      const heading = note(table);
+      await expect.poll(() => width(heading)).toBeGreaterThan(700);
+      const start = await width(heading);
+      await withPeer(browser, async (peer) => {
+        await peer.goto(url);
+        const card = await openTableComment(peer, comment.id);
+        const edit = async (label: string, last: string, expected: number) => {
+          await card.getByRole("button", { name: "Edit", exact: true }).click();
+          await card
+            .getByRole("textbox", { name: "Edit comment", exact: true })
+            .fill(body(count, label, last));
+          const old = await table.elementHandle();
+          const monitor = await old.evaluateHandle((original) => {
+            const root = original.closest(".dispatch-markdown");
+            const samples: { width: number; hint: string; hidden: boolean }[] = [];
+            let id: number;
+            function sample() {
+              const current = root?.querySelector("table");
+              const header = current?.querySelector("th");
+              const lastRow = current?.querySelector(
+                "[data-markdown-table-content] > tr:last-child"
+              );
+              if (current !== original && header != null && lastRow != null) {
+                samples.push({
+                  width: header.getBoundingClientRect().width,
+                  hint: header.style.getPropertyValue("--proof-column-line"),
+                  hidden: getComputedStyle(lastRow).display === "none",
+                });
+              }
+              id = requestAnimationFrame(sample);
+            }
+            id = requestAnimationFrame(sample);
+            return {
+              stop() {
+                cancelAnimationFrame(id);
+                return { detached: !original.isConnected, samples };
+              },
+            };
+          });
+          let trace: {
+            detached: boolean;
+            samples: { width: number; hint: string; hidden: boolean }[];
+          };
+          let settled: number;
+          try {
+            const saved = peer.waitForResponse(
+              (response) =>
+                response.request().method() === "PUT" &&
+                response.url().endsWith(`/api/v2/comments/${comment.id}/body`)
+            );
+            await card.getByRole("button", { name: "Save", exact: true }).click();
+            expect((await saved).ok()).toBe(true);
+            await expect(first).toHaveText(label);
+            await expect
+              .poll(async () => Math.abs((await width(heading)) - expected))
+              .toBeLessThanOrEqual(WIDTH_TOLERANCE);
+            await nextFrames(page);
+            settled = await width(heading);
+          } finally {
+            trace = await monitor.evaluate((reading) => reading.stop());
+            await monitor.dispose();
+            await old.dispose();
+          }
+          const { detached, samples } = trace;
+          const reading = { start, expected, settled, ...trace };
+          console.log(
+            `PAGED REPAINT ${info.project.name} ${count} ${label} ${JSON.stringify(reading)}`
+          );
+          await info.attach(`paged-${count}-${label}`, {
+            body: JSON.stringify(reading),
+            contentType: "application/json",
+          });
+          expect(detached).toBe(true);
+          expect(samples.length).toBeGreaterThan(1);
+          expect(samples.every(({ hidden }) => hidden)).toBe(true);
+          expectPixels(settled, expected, `${count} rows after ${label}`, WIDTH_TOLERANCE);
+          expectPixels(samples[0].width, start, "first replacement frame", WIDTH_TOLERANCE);
+          expectPixels(
+            samples[samples.length - 1].width,
+            expected,
+            "last replacement frame",
+            WIDTH_TOLERANCE
+          );
+          const deviations = samples.map(({ width }) =>
+            Math.min(Math.abs(width - start), Math.abs(width - expected))
+          );
+          expect.soft(Math.max(...deviations)).toBeLessThanOrEqual(WIDTH_TOLERANCE);
+        };
+        await edit("yes", LONG_PROSE, start);
+        if (count === 500) {
+          expect(shortenedWidth).toBeLessThan(start - 300);
+          await edit("now", shortened, shortenedWidth);
+        }
+      });
     });
   }
 });

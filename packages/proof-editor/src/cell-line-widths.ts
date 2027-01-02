@@ -1,4 +1,5 @@
-import { FIRST_PAGE_ATTR, TABLE_PAGE_SIZE } from "./table-rows";
+import { TABLE_FRAME_MARKS } from "./table-frame-dom";
+import { TABLE_PAGE_SIZE } from "./table-rows";
 
 const CELL_LINE = "--proof-cell-line";
 const COLUMN_LINE = "--proof-column-line";
@@ -23,12 +24,21 @@ interface CellLines {
   readonly fonts: WeakMap<HTMLTableElement, string>;
 }
 
+interface ColumnHint {
+  readonly body: number;
+  readonly header: number | undefined;
+}
+
+const marks = TABLE_FRAME_MARKS;
+
 const roots = new Set<CellLines>();
 const readerOf = new WeakMap<Element, CellLines>();
 const made = new WeakSet<Node>();
 const widths = new WeakMap<HTMLTableCellElement, number>();
 const paged = new WeakSet<HTMLTableElement>();
 const columnHints = new Set<HTMLTableElement>();
+const completedColumnHints = new WeakMap<HTMLTableElement, readonly ColumnHint[]>();
+const heldColumnHints = new WeakSet<HTMLTableElement>();
 let waiting = new Map<HTMLTableCellElement, CellLines>();
 let deferred = new Map<HTMLTableCellElement, CellLines>();
 let wholes = new Set<HTMLTableElement>();
@@ -52,11 +62,7 @@ export function editorCellLineBox(document: Document): HTMLElement {
 }
 
 function cellContent(cell: HTMLTableCellElement): Element {
-  return (
-    cell.querySelector(
-      ":scope > [data-markdown-table-header] > [data-markdown-table-header-text]"
-    ) ?? cell
-  );
+  return cell.querySelector(`:scope > [${marks.header}] > [${marks.headerText}]`) ?? cell;
 }
 
 function editorBox(content: Element): HTMLElement | undefined {
@@ -67,7 +73,7 @@ function editorBox(content: Element): HTMLElement | undefined {
 function reads(lines: CellLines, cell: HTMLTableCellElement): boolean {
   return (
     lines.host === "body" ||
-    cell.parentElement?.parentElement?.hasAttribute("data-markdown-table-projected") === true ||
+    cell.parentElement?.parentElement?.hasAttribute(marks.projected) === true ||
     editorBox(cellContent(cell)) !== undefined
   );
 }
@@ -91,15 +97,20 @@ function canRead(cells: ReadonlyMap<HTMLTableCellElement, CellLines>): boolean {
 }
 
 function schedule(): void {
-  if (frame !== undefined || (waiting.size === 0 && wholes.size === 0 && !canRead(deferred)))
+  if (
+    frame !== undefined ||
+    (waiting.size === 0 && wholes.size === 0 && columnHints.size === 0 && !canRead(deferred))
+  )
     return;
   frame = requestAnimationFrame(readWaitingCells);
 }
 
 function firstHiddenRow(table: HTMLTableElement): number {
-  const frame = table.parentElement?.parentElement;
-  if (frame?.hasAttribute("data-markdown-table-active")) return 1;
-  if (frame?.hasAttribute(FIRST_PAGE_ATTR)) return TABLE_PAGE_SIZE + 1;
+  const scroll = table.parentElement;
+  const frame = scroll?.parentElement;
+  if (!scroll?.hasAttribute(marks.scroll) || !frame?.hasAttribute(marks.frame)) return Infinity;
+  if (frame.hasAttribute(marks.active)) return 1;
+  if (frame.hasAttribute(marks.firstPage)) return TABLE_PAGE_SIZE + 1;
   return Infinity;
 }
 
@@ -131,7 +142,7 @@ function waitForTable(lines: CellLines, table: HTMLTableElement): void {
   if (!queued) return;
   if (
     firstHidden < Infinity ||
-    (source?.hasAttribute("data-markdown-table-content") && sourceIndex > TABLE_PAGE_SIZE + 1)
+    (source?.hasAttribute(marks.content) && sourceIndex > TABLE_PAGE_SIZE + 1)
   ) {
     paged.add(table);
   }
@@ -155,7 +166,7 @@ function waitForCell(lines: CellLines, cell: HTMLTableCellElement): void {
   const isHidden =
     row !== null &&
     row.sectionRowIndex >= firstHiddenRow(table) &&
-    row.parentElement?.hasAttribute("data-markdown-table-content") === true;
+    row.parentElement?.hasAttribute(marks.content) === true;
   queueCell(lines, cell, isHidden);
   if (paged.has(table)) columnHints.add(table);
 }
@@ -176,8 +187,7 @@ function changed(lines: CellLines, records: readonly MutationRecord[]): void {
       continue;
     }
     const element = record.target instanceof Element ? record.target : record.target.parentElement;
-    if (element?.closest("[data-markdown-table-header-controls], [data-markdown-table-colgroup]"))
-      continue;
+    if (element?.closest(`[${marks.headerControls}], [${marks.colgroup}]`)) continue;
     const cell = element?.closest<HTMLTableCellElement>("td, th");
     if (cell != null && lines.root.contains(cell)) {
       waitForCell(lines, cell);
@@ -276,6 +286,30 @@ function setColumnHint(cell: HTMLTableCellElement, width: number): void {
   }
 }
 
+function setCellLine(cell: HTMLTableCellElement, length: string): void {
+  if (cell.style.getPropertyValue(CELL_LINE) !== length) {
+    cell.style.setProperty(CELL_LINE, length);
+  }
+}
+
+export function carryColumnHints(previous: HTMLTableElement, table: HTMLTableElement): void {
+  const hints = completedColumnHints.get(previous);
+  const cells = table.rows[0]?.cells;
+  if (hints === undefined || cells?.length !== hints.length || completedColumnHints.has(table))
+    return;
+  for (const [column, { body, header }] of hints.entries()) {
+    const cell = cells[column];
+    setColumnHint(cell, body);
+    if (header !== undefined) setCellLine(cell, `${header}px`);
+  }
+  completedColumnHints.set(table, hints);
+  heldColumnHints.add(table);
+}
+
+export function releaseColumnHints(table: HTMLTableElement): void {
+  if (heldColumnHints.delete(table) && columnHints.has(table)) schedule();
+}
+
 function writeColumnHints(table: HTMLTableElement): void {
   const source = table.tBodies[0];
   const header = table.rows[0];
@@ -289,6 +323,15 @@ function writeColumnHints(table: HTMLTableElement): void {
   }
   for (const [column, cell] of Array.from(header.cells).entries()) {
     setColumnHint(cell, widest[column] ?? 0);
+  }
+  if (readerOf.get(table)?.host === "body") {
+    completedColumnHints.set(
+      table,
+      Array.from(header.cells, (cell, column) => ({
+        body: widest[column] ?? 0,
+        header: widths.get(cell),
+      }))
+    );
   }
 }
 
@@ -380,9 +423,7 @@ function readWaitingCells(): void {
     }
     const length = `${rounded}px`;
     if (temporary) {
-      if (cell.style.getPropertyValue(CELL_LINE) !== length) {
-        cell.style.setProperty(CELL_LINE, length);
-      }
+      setCellLine(cell, length);
     } else {
       const line = box.firstElementChild;
       if (line !== null && line.getAttribute("width") !== length) {
@@ -407,7 +448,8 @@ function readWaitingCells(): void {
   }
   if (deferred.size === 0) {
     for (const table of columnHints) {
-      if (readerOf.get(table)?.composing) continue;
+      const lines = readerOf.get(table);
+      if (lines?.composing || lines?.pending.has(table) || heldColumnHints.has(table)) continue;
       writeColumnHints(table);
       columnHints.delete(table);
     }

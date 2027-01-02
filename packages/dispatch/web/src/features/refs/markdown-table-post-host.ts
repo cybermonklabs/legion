@@ -3,6 +3,7 @@ import type {
   ProseMirrorNode,
   RenderSpecWithAttrs,
 } from "@legion/proof-editor/display";
+import { carryColumnHints, releaseColumnHints } from "@legion/proof-editor/display";
 import {
   applyWidths,
   frameHeaderCell,
@@ -195,6 +196,55 @@ function postHost(
   return host;
 }
 
+function* matchingTables(
+  element: ParentNode,
+  parsed: ProseMirrorNode,
+  tableKey: string,
+  previous: readonly PostTableEntry[]
+) {
+  const frames = element.querySelectorAll<HTMLElement>(`[${marks.frame}][${marks.node}]`);
+  if (frames.length === 0) return;
+  const nodes = tableNodesOf(parsed);
+  const priorByKey = new Map(previous.map((entry) => [entry.stateKey, entry.frame] as const));
+  for (const frame of frames) {
+    const mark = frame.getAttribute(marks.node);
+    const ordinal = mark === null || !/^\d+$/.test(mark) ? -1 : Number(mark);
+    const node = nodes[ordinal];
+    if (node === undefined) continue;
+    const stateKey = `${tableKey}:${ordinal}`;
+    const prior = priorByKey.get(stateKey);
+    yield { frame, node, ordinal, stateKey, prior };
+  }
+}
+
+function carryTableHints(
+  table: HTMLTableElement,
+  node: ProseMirrorNode,
+  prior: TableFrameHost | undefined
+): void {
+  const oldHeader = prior?.node.firstChild;
+  if (
+    prior !== undefined &&
+    oldHeader != null &&
+    node.childCount > TABLE_PAGE_SIZE + 1 &&
+    node.firstChild?.eq(oldHeader)
+  ) {
+    carryColumnHints(prior.table, table);
+  }
+}
+
+export function stagePostTableHints(
+  element: HTMLElement,
+  parsed: ProseMirrorNode,
+  tableKey: string,
+  previous: readonly PostTableEntry[]
+): void {
+  for (const { frame, node, prior } of matchingTables(element, parsed, tableKey, previous)) {
+    const table = slot(frame, marks.scroll).querySelector<HTMLTableElement>(":scope > table");
+    if (table !== null) carryTableHints(table, node, prior);
+  }
+}
+
 export function postTableHosts(
   element: HTMLElement,
   parsed: ProseMirrorNode,
@@ -203,32 +253,27 @@ export function postTableHosts(
   previous: readonly PostTableEntry[] = NO_TABLES,
   swapped?: Map<HTMLElement, HTMLElement>
 ): readonly PostTableEntry[] {
-  const frames = element.querySelectorAll<HTMLElement>(`[${marks.frame}][${marks.node}]`);
-  if (frames.length === 0) return NO_TABLES;
-  const nodes = tableNodesOf(parsed);
-  const priorByKey = new Map(previous.map((entry) => [entry.stateKey, entry.frame] as const));
   const revision = ++tablePaints;
   const hosts: PostTableEntry[] = [];
-  for (const frame of frames) {
-    const mark = frame.getAttribute(marks.node);
-    const ordinal = mark === null || !/^\d+$/.test(mark) ? -1 : Number(mark);
-    const node = nodes[ordinal];
-    if (node === undefined) continue;
-    const stateKey = `${tableKey}:${ordinal}`;
-    const prior = priorByKey.get(stateKey);
+  for (const { frame, node, ordinal, stateKey, prior } of matchingTables(
+    element,
+    parsed,
+    tableKey,
+    previous
+  )) {
     if (prior !== undefined) keepFrameControls(frame, prior, swapped);
-    hosts.push({
-      frame: postHost(
-        frame,
-        node,
-        ordinal,
-        prior?.key ?? nextKey++,
-        prior?.frame === frame ? prior.revision : revision,
-        stateKey,
-        views
-      ),
+    const host = postHost(
+      frame,
+      node,
+      ordinal,
+      prior?.key ?? nextKey++,
+      prior?.frame === frame ? prior.revision : revision,
       stateKey,
-    });
+      views
+    );
+    carryTableHints(host.table, node, prior);
+    releaseColumnHints(host.table);
+    hosts.push({ frame: host, stateKey });
   }
-  return hosts;
+  return hosts.length === 0 ? NO_TABLES : hosts;
 }
