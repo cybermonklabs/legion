@@ -469,20 +469,6 @@ func TestAttemptInOneRow(t *testing.T) {
 		requireBothSidesAgree(t, pool, "after the attempt's next write", comment)
 	})
 
-	t.Run("a queue row that goes takes its attempt out of the queue", func(t *testing.T) {
-		tx, _ := w.begin(t)
-		comment := attemptWithoutKey(t, tx, session)
-		olderQueues(t, tx, "message", comment, session, "a-gone")
-		olderQueues(t, tx, "comment", comment, session, "b-stays")
-		oneRowCommit(t, tx)
-		oneRowExec(t, pool, "delete the second row", `delete from delivery_intents where post_id = $1 and dedupe_id = 'b-stays'`, comment)
-		requireSendings(t, pool, "after the row of another key went", comment, sendingOfAttempt{State: "pending", Key: "a-gone"})
-		oneRowExec(t, pool, "delete the row", `delete from delivery_intents where post_id = $1`, comment)
-		requireSendings(t, pool, "after its row went", comment, sendingOfAttempt{State: "pending"})
-		oneRowExec(t, pool, "claim the attempt", `update comment_deliveries set claimed_at = now() where `+oneRowAttempt, comment, session)
-		requireQueue(t, pool, "after the claim", comment)
-	})
-
 	t.Run("a refused write inside a savepoint leaves the triggers at work", func(t *testing.T) {
 		tx, _ := w.begin(t)
 		comment := attemptWithoutKey(t, tx, session)

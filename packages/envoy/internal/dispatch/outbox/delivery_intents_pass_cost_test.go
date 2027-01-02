@@ -151,7 +151,7 @@ func TestAPassThatReadsOnKeepsASessionsOrder(t *testing.T) {
 			if sends := listener.allSends(); len(sends) != 0 {
 				t.Errorf("the listener took %v from the pass that read on, want none: s-both's first mention goes before its second", sends)
 			}
-			seedExec(t, rig.database, "the end of the batch that waited", `delete from delivery_intents where event_id = $1`, *waiting.EventID)
+			seedExec(t, rig.database, "the end of the batch that waited", storetest.LeaveTheQueueSQL+`where send_event_id = $1`, *waiting.EventID)
 			if pass := outbox.relayDueIntents(ctx, unfenced{}); pass.failed || pass.fenced {
 				t.Fatalf("the next pass answered failed=%t fenced=%t", pass.failed, pass.fenced)
 			}

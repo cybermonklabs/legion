@@ -1003,7 +1003,7 @@ func TestAnUndecidedCopyGoesUnderTheKeyOfItsOwnEventsFailedMention(t *testing.T)
 		{name: "none: a mention of an earlier event", mentions: []mention{{ofRole, session, "failed"}},
 			arrange: `update delivery_intents set event_id = event_id - 1 where post_id = $1`},
 		{name: "none: an attempt that records no event", mentions: []mention{{ofRole, session, "failed"}},
-			arrange: `delete from delivery_intents where post_id = $1`},
+			arrange: storetest.LeaveTheQueueSQL + `where comment_id = $1`},
 		{name: "the newest attempt of a mention", mentions: []mention{{ofRole, session, "failed"}, {ofRole, session, "failed"}},
 			atListener: agentKey(ofRole) + ":2", atService: roleKey(ofRole) + ":2"},
 		{name: "the first attempt, beside a Retry of an earlier event", mentions: []mention{{ofRole, session, "failed"}, {ofRole, session, "failed"}},

@@ -48,7 +48,7 @@ alter table public.comment_deliveries
     check (jsonb_typeof(send_ended_envelopes) = 'object') not valid;
 
 create trigger delivery_intents_to_attempt
-  after insert or delete or update of event_id, event_owner, event_seq, dedupe_id, state, attempt_count, next_attempt_at,
+  after insert or update of event_id, event_owner, event_seq, dedupe_id, state, attempt_count, next_attempt_at,
     first_tried_at, last_error, created_at, settled_at, receipt_event_id, holder_at_send, holder_epoch_at_send
   on public.delivery_intents for each row execute function public.delivery_intents_to_attempt();
 create trigger attempt_to_delivery_intents

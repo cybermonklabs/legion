@@ -7,7 +7,8 @@
 --
 -- From the queue to the attempt (delivery_intents_to_attempt). A row reaches its attempt only where the attempt has no key yet, or
 -- has the key and the time that this row had before the write. So of two rows that wait for one attempt the first one wins,
--- and a row that changes its key or its time takes the attempt along. A row that goes takes its key off the attempt.
+-- and a row that changes its key or its time takes the attempt along. No build deletes a row, so no trigger says what its attempt
+-- would then hold.
 --
 -- From the attempt to the queue (attempt_to_delivery_intents). Only an attempt with its key has a row. The build before stores an
 -- attempt without its key first, and then its own row with no "on conflict", in one transaction. A row that the attempt's
@@ -58,16 +59,6 @@ begin
     return null;
   end if;
   perform set_config('dispatch.attempt_followed', 'on', true);
-  if tg_op = 'DELETE' then
-    update public.comment_deliveries d
-    set send_event_id = null, send_event_owner = null, send_event_seq = null, send_key = null, send_queued_at = null, send_tries = null,
-        send_first_tried_at = null, send_next_try_at = null, send_last_error = null, send_holder = null, send_holder_epoch = null,
-        send_ended_at = null, send_outcome = null, send_receipt_event_id = null
-    where d.comment_id = old.post_id and d.target = old.target and d.attempt = old.attempt
-      and d.send_key = held_key and d.send_queued_at = held_at;
-    perform set_config('dispatch.attempt_followed', '', true);
-    return null;
-  end if;
   update public.comment_deliveries d
   set send_event_id = new.event_id, send_event_owner = new.event_owner, send_event_seq = new.event_seq, send_key = new.dedupe_id,
       send_queued_at = new.created_at, send_tries = new.attempt_count, send_first_tried_at = new.first_tried_at,

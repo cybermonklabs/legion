@@ -727,9 +727,7 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 					update comment_deliveries set created_at = now() - interval '73 hours', claimed_at = now() - interval '73 hours'
 					where comment_id = $1 and attempt = 1
 				`, commentID)
-				seedExec(t, database, "the intent that build did not write", `
-					delete from delivery_intents where post_id = $1 and attempt = 1
-				`, commentID)
+				seedExec(t, database, "the intent that build did not write", storetest.LeaveTheQueueSQL+`where comment_id = $1 and attempt = 1`, commentID)
 			},
 			wantKey: eventKey,
 		},
