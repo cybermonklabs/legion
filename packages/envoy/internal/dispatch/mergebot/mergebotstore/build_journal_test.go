@@ -717,7 +717,7 @@ func TestRecordBuildCauseUsesTheFirstResult(t *testing.T) {
 			event.Cause = &mergebot.Cause{Unknown: "the cause"}
 			got, _, err := s.RecordBuildCause(ctx, event)
 			if tc.refused {
-				if err == nil || !strings.Contains(err.Error(), "a cause needs an accepted failed build result") {
+				if err == nil || !strings.Contains(err.Error(), "a cause or a comparison with the base needs an accepted failed build result") {
 					t.Fatalf("RecordBuildCause after a first pass = %+v, %v; want the refusal for no failed result", got, err)
 				}
 				return
