@@ -97,6 +97,9 @@ func TestMergeBotMainFailureDocumentSetting(t *testing.T) {
 		{name: "build_land_malformed", mode: mergebot.ModeLand, tester: mergebot.TesterBuild, document: "not-a-uuid", wantProblem: "invalid"},
 		{name: "build_stage_missing", mode: mergebot.ModeStage, tester: mergebot.TesterBuild},
 		{name: "github_stage_missing", mode: mergebot.ModeStage, tester: mergebot.TesterGitHub},
+		{name: "github_land_missing", mode: mergebot.ModeLand, tester: mergebot.TesterGitHub, wantProblem: "required"},
+		{name: "github_land_valid", mode: mergebot.ModeLand, tester: mergebot.TesterGitHub, document: document},
+		{name: "github_land_malformed", mode: mergebot.ModeLand, tester: mergebot.TesterGitHub, document: "not-a-uuid", wantProblem: "invalid"},
 		{name: "github_land_recover_build_missing", mode: mergebot.ModeLand, tester: mergebot.TesterGitHub, keepBuildFile: true, wantProblem: "required"},
 		{name: "github_land_recover_build_valid", mode: mergebot.ModeLand, tester: mergebot.TesterGitHub, keepBuildFile: true, document: document},
 	} {

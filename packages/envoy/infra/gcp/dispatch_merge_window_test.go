@@ -337,6 +337,7 @@ func TestMergeBotModesRender(t *testing.T) {
 			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
 			if row.repos != nil {
 				inputs["mergeWindowRepos"] = stringArray(row.repos...)
+				inputs["mergeBotMainFailureDocument"] = property.New(dispatchMainFailureDocument)
 			}
 			if row.modes != nil {
 				modes := map[string]property.Value{}
@@ -358,6 +359,70 @@ func TestMergeBotModesRender(t *testing.T) {
 				return
 			}
 			require.Equal(t, row.wantValue, env[variable])
+		})
+	}
+}
+
+const dispatchMainFailureDocument = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+func TestMergeBotMainFailureDocumentRender(t *testing.T) {
+	t.Parallel()
+	const variable = "DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT"
+	const uuidRule = "mergeBotMainFailureDocument must be the nonzero UUID of the main failure document"
+	seed, _ := testnats.User(t)
+	for _, row := range []struct {
+		name      string
+		repos     []string
+		mode      string
+		document  string
+		wantError string
+	}{
+		{name: "unset", repos: []string{"owner-a/repo-a"}},
+		{name: "unset while a repository stages", repos: []string{"owner-a/repo-a"}, mode: "stage"},
+		{name: "unset while a repository drains", repos: []string{"owner-a/repo-a"}, mode: "drain:rollback-1"},
+		{
+			name: "unset while a repository lands", repos: []string{"owner-a/repo-a"}, mode: "land",
+			wantError: "owner-a/repo-a is in land mode, which needs mergeBotMainFailureDocument: Dispatch refuses to start without it",
+		},
+		{name: "set while a repository lands", repos: []string{"owner-a/repo-a"}, mode: "land", document: dispatchMainFailureDocument},
+		{name: "set while a repository prints", repos: []string{"owner-a/repo-a"}, mode: "print", document: dispatchMainFailureDocument},
+		{name: "capital hex digits", repos: []string{"owner-a/repo-a"}, mode: "land", document: strings.ToUpper(dispatchMainFailureDocument)},
+		{name: "the zero UUID", repos: []string{"owner-a/repo-a"}, mode: "land", document: "00000000-0000-0000-0000-000000000000", wantError: uuidRule},
+		{name: "no hyphens", repos: []string{"owner-a/repo-a"}, mode: "land", document: strings.ReplaceAll(dispatchMainFailureDocument, "-", ""), wantError: uuidRule},
+		{name: "in braces", repos: []string{"owner-a/repo-a"}, mode: "land", document: "{" + dispatchMainFailureDocument + "}", wantError: uuidRule},
+		{name: "a seed", repos: []string{"owner-a/repo-a"}, mode: "land", document: seed, wantError: uuidRule},
+		{
+			name: "no merge window", document: dispatchMainFailureDocument,
+			wantError: "mergeBotMainFailureDocument needs mergeWindowRepos: set them, or unset mergeBotMainFailureDocument",
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
+			if row.repos != nil {
+				inputs["mergeWindowRepos"] = stringArray(row.repos...)
+			}
+			if row.mode != "" {
+				inputs["mergeBotModes"] = property.New(property.NewMap(map[string]property.Value{"owner-a/repo-a": property.New(row.mode)}))
+				inputs["mergeBotGroupSizes"] = property.New(property.NewMap(map[string]property.Value{"owner-a/repo-a": property.New(float64(4))}))
+			}
+			if row.document != "" {
+				inputs["mergeBotMainFailureDocument"] = property.New(row.document)
+			}
+			m, _, err := constructDispatch(t, inputs, false)
+			if row.wantError != "" {
+				require.ErrorContains(t, err, row.wantError)
+				require.NotContains(t, strings.ToUpper(err.Error()), seed)
+				require.Empty(t, m.Types(), "no resource registers with a refused mergeBotMainFailureDocument")
+				return
+			}
+			require.NoError(t, err)
+			env := appEnv(t, m)
+			if row.document == "" {
+				require.NotContains(t, env, variable)
+				return
+			}
+			require.Equal(t, row.document, env[variable])
 		})
 	}
 }

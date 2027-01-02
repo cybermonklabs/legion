@@ -662,6 +662,8 @@ func (h *mergeBotRuntime) startServer() {
 		"DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST": "1"}
 	env["GOMAXPROCS"] = "4"
 	env["PATH"] = os.Getenv("PATH")
+	// Land mode, with either tester, refuses to start without a main failure document.
+	env["DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT"] = uuid.NewString()
 	if h.scenario.BuildService {
 		credentials := filepath.Join(h.t.TempDir(), "adc.json")
 		if err := os.WriteFile(credentials, runtimeJSON(h.t, map[string]string{
@@ -674,7 +676,6 @@ func (h *mergeBotRuntime) startServer() {
 		env["STORAGE_EMULATOR_HOST"] = h.githubURL
 		env["DISPATCH_MERGE_BOT_NEW_STAGING_TESTER"] = mergebot.TesterBuild
 		env["DISPATCH_MERGE_BOT_BUILD_TESTER_FILE"] = buildTesterFile(h.t)
-		env["DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT"] = uuid.NewString()
 	}
 	if h.scenario.CreateStaged {
 		env["DISPATCH_TEST_CREATE_STAGED"] = "1"

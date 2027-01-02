@@ -3,6 +3,7 @@ package gcp
 import (
 	"maps"
 	"math"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -209,6 +210,30 @@ func dispatchMergeBotProfilePrefix(prefix string) bool {
 
 func dispatchMergeBotProfiles(profiles map[string]string) string {
 	return dispatchMergeBotModes(profiles)
+}
+
+// dispatchMergeBotMainFailureDocumentRule is a UUID in its hyphenated form, as Dispatch parses it.
+var dispatchMergeBotMainFailureDocumentRule = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// refuseDispatchMergeBotMainFailureDocument refuses what Dispatch refuses at startup: a repository in
+// land mode with no main failure document, whichever tester it has, and a document that is not a
+// nonzero UUID. It refuses the document with no merge window too, as no merge bot would read it.
+func refuseDispatchMergeBotMainFailureDocument(document string, modes map[string]string, repos []string) error {
+	if document == "" {
+		for _, repo := range slices.Sorted(maps.Keys(modes)) {
+			if dispatchMergeBotMode(modes[repo]) == "land" {
+				return core.InputErrorf("mergeBotMainFailureDocument", "%s is in land mode, which needs mergeBotMainFailureDocument: Dispatch refuses to start without it", repo)
+			}
+		}
+		return nil
+	}
+	if len(repos) == 0 {
+		return core.InputErrorf("mergeBotMainFailureDocument", "mergeBotMainFailureDocument needs mergeWindowRepos: set them, or unset mergeBotMainFailureDocument")
+	}
+	if !dispatchMergeBotMainFailureDocumentRule.MatchString(document) || strings.Trim(document, "0-") == "" {
+		return core.InputErrorf("mergeBotMainFailureDocument", "mergeBotMainFailureDocument must be the nonzero UUID of the main failure document, such as 0f8fad5b-d9cb-469f-a165-70867728950e")
+	}
+	return nil
 }
 
 func dispatchMergeWindowPod(image string) corev1.PodSpecArgs {

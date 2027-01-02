@@ -92,10 +92,12 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 		} else {
 			boot.MergeBotMainFailureDocument = document.String()
 		}
-	} else if boot.MergeBotBuildTester != nil || boot.MergeBotNewStagingTester == mergebot.TesterBuild {
+	} else {
+		// Land mode writes to main's record with either tester: a GitHub group that merged with
+		// failed tests no member can have caused (spec R5), and a build-service run on main.
 		for _, mode := range boot.MergeBotModes {
 			if mode == mergebot.ModeLand {
-				problems.add(mainFailureDocument, "required", errors.New(mainFailureDocument+" is required when the build tester is configured and a repository is in land mode"))
+				problems.add(mainFailureDocument, "required", errors.New(mainFailureDocument+" is required when a repository is in land mode"))
 				break
 			}
 		}

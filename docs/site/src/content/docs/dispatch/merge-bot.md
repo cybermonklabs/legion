@@ -622,7 +622,7 @@ An unfinished or lost run supplies no base evidence and does not hold the next g
 Dispatch records a lost run as `none` with its diagnostic. It does not submit a replacement automatically.
 Drain build-service land stagings before upgrading from a version that did not record the confirmed squash's parent and tree.
 A red run records its failed tests with their fix owners.
-Set `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` before configuring a Build Service tester in land mode.
+Set `DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT` before you put a repository in land mode, with either tester: Dispatch refuses to start without it.
 Use the UUID of a private project document or a document on an open issue.
 If the bot cannot attribute a failure to a package owner, it uses the project's default assignee for a project document, or the issue's holder or assignee for an issue document.
 The document records failures only after a confirmed landing has finished or its full run on `main` reports a failure.

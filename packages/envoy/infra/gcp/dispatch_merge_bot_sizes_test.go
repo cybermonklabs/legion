@@ -43,6 +43,7 @@ func TestMergeBotGroupSizesRender(t *testing.T) {
 			inputs := dispatchConstructBaseInputs()
 			inputs["mergeWindowImage"] = property.New(dispatchMergeWindowImage)
 			inputs["mergeWindowRepos"] = stringArray("owner-a/repo-a", "owner-b/repo-b")
+			inputs["mergeBotMainFailureDocument"] = property.New(dispatchMainFailureDocument)
 			if row.sizes != nil {
 				values := map[string]property.Value{}
 				for repo, n := range row.sizes {
