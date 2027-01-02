@@ -296,10 +296,12 @@ func TestRepositoryReadGapPublishesActionRequiredUntilRecovery(t *testing.T) {
 // minutes after a complete read.
 // The rules require the window's check, where a give-way concludes action_required. The budget
 // here holds half a minute's attempts, as many as a patch may use and fewer than a new run may.
+// A second head, opened after the gap, has no run and lacks the same fact: it waits, so neither
+// pass creates a run for it.
 //
 // Fails where a head that waits for facts keeps whatever run is posted: the give-way stays after
-// the budget frees; and where the patch takes the whole minute's allowance: it is written while
-// the budget holds half of it.
+// the budget frees; where the patch takes the whole minute's allowance: it is written while the
+// budget holds half of it; and where the heads do not wait: the second head gets a run.
 func TestAWaitingHeadReplacesItsGiveWayRunWithinTheCheckWriteBudget(t *testing.T) {
 	t.Parallel()
 	r := factWaitRig(t)
@@ -316,6 +318,9 @@ func TestAWaitingHeadReplacesItsGiveWayRunWithinTheCheckWriteBudget(t *testing.T
 	stamp := lastRead.Format(time.RFC3339)
 	gaveWay := r.requireRun(t, "the read gap", head, "action_required", "Could not judge: GitHub not read since "+stamp)
 	w.since()
+	r.issue("ACME-2", "ACME", 1, "0020")
+	waiter := r.open(2, "ACME-2", true, "t.txt")
+	r.h.Reconcile()
 
 	var spent int
 	if err := r.h.Store.Pool.QueryRow(t.Context(), `select count(*) from merge_window_post_attempts
@@ -331,6 +336,7 @@ func TestAWaitingHeadReplacesItsGiveWayRunWithinTheCheckWriteBudget(t *testing.T
 	r.h.Exec(`update merge_window_repositories set read_at = $1`, now)
 	r.h.Pass()
 	r.requireNotJudged(t, "after a complete read", 1, "the merge bot's groups")
+	r.requireNotJudged(t, "after a complete read", 2, "the merge bot's groups")
 	requireYoungFact(t, r.h, "the merge bot's groups", now)
 	w.require(t, "after a complete read, with half the minute's budget spent")
 	if kept := r.requireRun(t, "with half the minute's budget spent", head, "action_required", gaveWay.Title); kept.ID != gaveWay.ID {
@@ -349,6 +355,72 @@ func TestAWaitingHeadReplacesItsGiveWayRunWithinTheCheckWriteBudget(t *testing.T
 	}
 	if strings.Contains(shown.Title+" "+shown.Summary, stamp) || !strings.Contains(shown.Summary, "the merge bot's groups") {
 		t.Errorf("the wait's run reads %q: %q, want the wait's summary in place of the give-way's", shown.Title, shown.Summary)
+	}
+	if run, ok := r.h.GitHub.LatestCheckRun(waiter); ok {
+		t.Errorf("the second head, which waits, has run %d %s %q, want none", run.ID, run.Conclusion, run.Title)
+	}
+}
+
+// A journal that lost the answer to a title patch learns the title GitHub shows where either title
+// is a give-way. A head that waits for a young fact then replaces the give-way GitHub shows, and
+// keeps the wait GitHub shows.
+//
+// Fails where the journal copies only a legacy give-way's title: the give-way stays after a
+// complete read (github_shows_the_give_way), or the wait is written over (github_shows_the_wait).
+func TestAWaitReadsTheTitleGitHubShowsAfterALostTitleResponse(t *testing.T) {
+	t.Parallel()
+	const waitTitle = "Not judged: #1 waits for the merge bot's groups"
+	for _, tc := range []struct {
+		name            string
+		giveWayOnGitHub bool
+	}{
+		{name: "github_shows_the_give_way", giveWayOnGitHub: true},
+		{name: "github_shows_the_wait"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := factWaitRig(t)
+			r.h.RequireChecks("ci-ok", checknames.MergeWindowCheck)
+			w := &writes{h: r.h}
+			r.issue("ACME-1", "ACME", 1, "0010")
+			head := r.open(1, "ACME-1", true, "s.txt")
+			now := time.Now().UTC().Truncate(time.Microsecond)
+			lastRead := now.Add(-mergewindow.GitHubReadBound - time.Second)
+			r.h.Reconcile()
+			r.h.Exec(`update merge_window_repositories set read_at = $2 where repo = $1`, mergewindowtest.Repo, lastRead)
+			r.h.Clock.Set(now)
+			r.h.Pass()
+			gaveWay := r.requireRun(t, "the read gap", head, "action_required", "Could not judge: GitHub not read since "+lastRead.Format(time.RFC3339))
+			if tc.giveWayOnGitHub {
+				r.h.Exec(`update merge_window_verdicts set title = $3 where repo = $1 and head_sha = $2`, mergewindowtest.Repo, head, waitTitle)
+			} else {
+				late := gaveWay
+				late.Method, late.Title = http.MethodPatch, waitTitle
+				r.h.GitHub.LandLatePatch(late)
+				r.requireRun(t, "the late title patch", head, "action_required", waitTitle)
+			}
+			r.h.Exec(`insert into merge_window_post_attempts (installation, attempted_at, repo, head_sha, unresolved)
+				values ('installation:1', $1, $2, $3, true)`, now, mergewindowtest.Repo, head)
+			w.since()
+
+			r.h.Evaluator.Bot = botWithNoFacts{r.h.Evaluator.Bot}
+			r.h.Exec(`update merge_window_repositories set read_at = $1`, now)
+			reads := r.h.GitHub.PublicationReads()
+			r.h.Pass()
+			if r.h.GitHub.PublicationReads() <= reads {
+				t.Fatal("the pass did not observe the unresolved title patch")
+			}
+			r.requireNotJudged(t, "after a complete read", 1, "the merge bot's groups")
+			requireYoungFact(t, r.h, "the merge bot's groups", now)
+			if tc.giveWayOnGitHub {
+				w.require(t, "after a complete read, GitHub showing the give-way", patch(head))
+			} else {
+				w.require(t, "after a complete read, GitHub showing the wait")
+			}
+			if shown := r.requireRun(t, "after a complete read", head, "action_required", waitTitle); shown.ID != gaveWay.ID {
+				t.Errorf("the head's run is %d, want run %d with the wait's title", shown.ID, gaveWay.ID)
+			}
+		})
 	}
 }
 
