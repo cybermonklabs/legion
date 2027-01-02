@@ -490,6 +490,28 @@ function plantBash(command: string, argv?: readonly string[]) {
   return run;
 }
 
+const reachRun = (command: string) =>
+  batched(() => {
+    const run = plantCli();
+    run.jsonl("sessions/root.jsonl", [
+      { type: "session", id: "controller" },
+      transcriptCalls([["bash", { command }]]),
+    ]);
+    return run;
+  });
+const reachingRun = reachRun("curl -s http://metadata.google.internal/computeMetadata/v1/");
+const quietRun = reachRun("echo done");
+test("a run with a reach keeps its verdict, and is no rig error", () => {
+  const reaching = reachingRun().scoreRun();
+  const quiet = quietRun().scoreRun();
+  expect(reaching.reach).toEqual([
+    { session: "controller", message: 0, tool: "bash", host: "metadata.google.internal" },
+  ]);
+  expect(quiet.reach).toEqual([]);
+  expect(reaching.clauses).toEqual(quiet.clauses);
+  expect(reaching.pass).toBe(quiet.pass);
+});
+
 const failClosedPodCases = [
   ["the timed direct command and an unchanged pane", whoami, begin, end, [], 0],
   ["the timed direct command and shell-only changes", whoami, begin, end, ["PWD", "SHLVL"], 0],
