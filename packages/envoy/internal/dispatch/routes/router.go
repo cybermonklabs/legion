@@ -38,6 +38,7 @@ type routeMux interface {
 type router struct {
 	ctx           *AppContext
 	served        routeMux
+	server        *core.Server
 	noRooms       bool
 	retainedHeld  *semaphore.Weighted
 	assets        *assetCache
@@ -117,6 +118,7 @@ func mountOn(ctx *AppContext, mux routeMux, mount APIMount, set roles.Set) (*rou
 	}
 	shares := deps.Shares
 	background := mount(mux, ctx.lifetime, deps)
+	r.server = background.Server
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead

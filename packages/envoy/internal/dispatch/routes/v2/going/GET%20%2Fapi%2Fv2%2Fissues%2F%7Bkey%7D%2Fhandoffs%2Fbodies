@@ -1,1 +1,1 @@
-GET /api/v2/handoffs
+GET /api/v2/handoffs?issue={key}&include=body

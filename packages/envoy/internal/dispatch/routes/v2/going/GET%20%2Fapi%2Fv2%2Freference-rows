@@ -1,1 +1,1 @@
-GET /api/v2/references
+GET /api/v2/references?to={to}&sort=-cited_at

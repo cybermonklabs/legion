@@ -1,1 +1,1 @@
-GET /api/v2/follows
+GET /api/v2/follows?node={key}

@@ -1,1 +1,1 @@
-GET /api/v2/projects/{key}
+GET /api/v2/projects/{key}?include=sources

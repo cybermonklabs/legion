@@ -1,1 +1,1 @@
-GET /api/v2/artifacts
+GET /api/v2/artifacts?issue={key}

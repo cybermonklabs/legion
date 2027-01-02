@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The `410` of an `/api/v1` address names the query that its new address needs. For the issues of a
+  project it says `GET /api/v2/issues?project={key}`. It said `GET /api/v2/issues`, which lists the
+  issues of every project. Where the new address does not take that query yet, the `410` names the old
+  address under `/api/v2`.
+time: 2027-01-02T11:00:00Z
+custom:
+  Issue: INFRA-10469

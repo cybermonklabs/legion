@@ -1,1 +1,1 @@
-GET /api/v2/me/grants
+GET /api/v2/me/grants?kind=machine_login

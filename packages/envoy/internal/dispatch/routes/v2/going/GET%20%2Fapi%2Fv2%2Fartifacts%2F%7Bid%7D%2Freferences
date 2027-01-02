@@ -1,1 +1,1 @@
-GET /api/v2/references
+GET /api/v2/references?to={ref} and GET /api/v2/references?from={ref}
