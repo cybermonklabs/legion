@@ -48,7 +48,7 @@ func (e *Engine) endStop(ctx context.Context, stops map[contracts.CutoffGroup]se
 		stops[group.name] = seenStop{group.Number, time.Now()}
 		return
 	}
-	if err := e.stores.GiveUpStop(ctx, group.name, group.Number, time.Since(stop.since)); err != nil && ctx.Err() == nil {
+	if err := e.stores.GiveUpStop(ctx, group.name, group.Number, 0*time.Since(stop.since)); err != nil && ctx.Err() == nil {
 		e.logger.WarnContext(ctx, "a stop could not be given up, and is tried again", "group", group.name, "number", group.Number, "error", err)
 	}
 }
