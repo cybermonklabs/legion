@@ -140,6 +140,10 @@ const LET_GO_AFTER = 3;
 
 const POSTS_ABOVE = 15;
 
+const CLOCK_LEAD_MS = 1_000;
+
+const TREE_TAKEN_MS = 100;
+
 function scrollBesideTheTree(): void {
   const beside = document.createElement("div");
   beside.style.cssText =
@@ -214,7 +218,14 @@ test("a reader who opens Edit title with the keyboard while the tree waits for i
   const open = await ask(key, "Which order does the reader see after a restart?", OPEN);
 
   let letGo = Promise.withResolvers<void>();
+  let clockHeld = Promise.withResolvers<void>();
   let held = 0;
+  const readsTree = (url: URL) => url.pathname === `/api/v2/issues/${key}/tree`;
+  await page.clock.install();
+  await page.route(readsTree, async (route) => {
+    await clockHeld.promise;
+    await route.continue();
+  });
   await page.route(
     (url) => url.pathname === `/api/v1/issues/${key}/asks`,
     async (route) => {
@@ -228,25 +239,40 @@ test("a reader who opens Edit title with the keyboard while the tree waits for i
   const editor = page.getByRole("textbox", { name: "Issue title" });
   await page.addInitScript(recordTreeRowScrolls);
 
+  const openWithTheTreeWaiting = async () => {
+    letGo = Promise.withResolvers<void>();
+    clockHeld = Promise.withResolvers<void>();
+    held = 0;
+    await page.goto(`/issues/${key}/conversation?conversation=tree`);
+    await expect
+      .poll(() => held, { message: "the questions' read was not held back" })
+      .toBeGreaterThan(0);
+    await page.clock.pauseAt((await page.evaluate(() => Date.now())) + CLOCK_LEAD_MS);
+    const treeRead = page.waitForResponse((response) => readsTree(new URL(response.url())));
+    clockHeld.resolve();
+    await (await treeRead).finished();
+    await page.clock.runFor(TREE_TAKEN_MS);
+    await expect(row, "the tree was drawn before its questions' read was let go").toHaveCount(0);
+  };
+  const letTheQuestionsCome = async () => {
+    letGo.resolve();
+    await page.clock.resume();
+  };
+
   for (const size of [
     { height: 844, width: 390 },
     { height: 900, width: 1440 },
   ]) {
     await test.step(`${size.width} px, the reader in the title's editor`, async () => {
-      letGo = Promise.withResolvers<void>();
-      held = 0;
       await page.setViewportSize(size);
-      await page.goto(`/issues/${key}/conversation?conversation=tree`);
-      await expect
-        .poll(() => held, { message: "the questions' read was not held back" })
-        .toBeGreaterThan(0);
+      await openWithTheTreeWaiting();
       await edit.focus();
       await page.keyboard.press("Enter");
       await expect(editor, "Enter on Edit title opened no editor").toBeFocused();
       const before = await editor.inputValue();
       await expect(row, "the tree was drawn before the reader opened the editor").toHaveCount(0);
       for (const [index, letter] of [...TYPED].entries()) {
-        if (index === LET_GO_AFTER) letGo.resolve();
+        if (index === LET_GO_AFTER) await letTheQuestionsCome();
         await page.keyboard.type(letter);
         await page.waitForTimeout(40);
       }
@@ -258,17 +284,11 @@ test("a reader who opens Edit title with the keyboard while the tree waits for i
       await page.keyboard.press("Escape");
     });
     await test.step(`${size.width} px, nobody busy, a program scrolls beside the tree`, async () => {
-      letGo = Promise.withResolvers<void>();
-      const treeRead = page.waitForResponse(
-        (response) => new URL(response.url()).pathname === `/api/v2/issues/${key}/tree`
-      );
-      await page.goto(`/issues/${key}/conversation?conversation=tree`);
-      await treeRead;
-      await expect(row, "the tree was drawn before its questions' read was let go").toHaveCount(0);
+      await openWithTheTreeWaiting();
       await page.evaluate(scrollBesideTheTree);
       await page.waitForTimeout(100);
       await expect(row, "the tree was drawn before the program's scroll").toHaveCount(0);
-      letGo.resolve();
+      await letTheQuestionsCome();
       await expect(row, "the first focus did not go to the waiting question's row").toBeFocused();
       await expect(row, "the first focus left the waiting question out of sight").toBeInViewport();
       expect(
@@ -277,13 +297,7 @@ test("a reader who opens Edit title with the keyboard while the tree waits for i
       ).toContain(`ask/${open}`);
     });
     await test.step(`${size.width} px, the reader wheels beside the tree, then the page scrolls the tree's box`, async () => {
-      letGo = Promise.withResolvers<void>();
-      const treeRead = page.waitForResponse(
-        (response) => new URL(response.url()).pathname === `/api/v2/issues/${key}/tree`
-      );
-      await page.goto(`/issues/${key}/conversation?conversation=tree`);
-      await treeRead;
-      await expect(row, "the tree was drawn before its questions' read was let go").toHaveCount(0);
+      await openWithTheTreeWaiting();
       const beside = await page.evaluate(boxForTheReadersWheel);
       await page.mouse.move(beside.x, beside.y);
       await page.mouse.wheel(0, 100);
@@ -298,7 +312,7 @@ test("a reader who opens Edit title with the keyboard while the tree waits for i
       ).toBeGreaterThan(0);
       await page.waitForTimeout(100);
       await expect(row, "the tree was drawn before the page's own scroll").toHaveCount(0);
-      letGo.resolve();
+      await letTheQuestionsCome();
       await expect(row, "the first focus did not go to the waiting question's row").toBeFocused();
       await expect(
         row,

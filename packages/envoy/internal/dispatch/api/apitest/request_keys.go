@@ -55,6 +55,15 @@ func Replayed(response *httptest.ResponseRecorder) bool {
 	return response.Header().Get(contracts.IdempotencyReplayedHeader) == "?1"
 }
 
+// RequireAnswerAgain holds that repeat is the kept answer of the write that first answered.
+func RequireAnswerAgain(t testing.TB, what string, first, repeat *httptest.ResponseRecorder) {
+	t.Helper()
+	if repeat.Code != first.Code || !Replayed(repeat) || repeat.Body.String() != first.Body.String() {
+		t.Errorf("%s answered %d %s (replayed: %t), want the first answer again: %d %s",
+			what, repeat.Code, repeat.Body.String(), Replayed(repeat), first.Code, first.Body.String())
+	}
+}
+
 func HeldUntilReleased(t *testing.T) (<-chan struct{}, func()) {
 	t.Helper()
 	release := make(chan struct{})

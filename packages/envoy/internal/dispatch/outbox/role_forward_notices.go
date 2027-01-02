@@ -1,5 +1,4 @@
 //envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
 package outbox
 
 import (
@@ -18,9 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const keptForwardNotices = bus.KeptForwardedSubjectPrefix + ">"
@@ -54,7 +53,7 @@ func recordKeptForward(ctx context.Context, deps Deps, instance uuid.UUID, store
 		refusal = fmt.Errorf("its dedupe key %q and its source event id %q name no delivery's copy", notice.DedupeKey, notice.SourceEventID)
 	case pastBound != nil:
 		refusal = pastBound
-	case !roles.Valid(notice.Role):
+	case !roleresolution.Valid(notice.Role):
 		refusal = fmt.Errorf("its role %q is no role name", notice.Role)
 	case strings.TrimSpace(notice.Session) == "":
 		refusal = errors.New("it names no session")

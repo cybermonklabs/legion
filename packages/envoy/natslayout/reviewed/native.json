@@ -93,7 +93,8 @@
     "consumer-drill",
     "capture-read",
     "session-move",
-    "session-watch"
+    "session-watch",
+    "wake-advisories"
   ],
   "services": [
     {
@@ -1043,8 +1044,14 @@
     }
   ],
   "exceptions_here_alone": [
-    { "pattern": "notifications.envoy.mailbox.>", "except": ["notifications.envoy.mailbox.role.*.hold.barrier"] },
-    { "pattern": "notifications.envoy.mailbox.role.>", "except": ["notifications.envoy.mailbox.role.*.hold.barrier"] }
+    {
+      "pattern": "notifications.envoy.mailbox.>",
+      "except": ["notifications.envoy.mailbox.role.*.hold.barrier"]
+    },
+    {
+      "pattern": "notifications.envoy.mailbox.role.>",
+      "except": ["notifications.envoy.mailbox.role.*.hold.barrier"]
+    }
   ],
   "families": [
     {

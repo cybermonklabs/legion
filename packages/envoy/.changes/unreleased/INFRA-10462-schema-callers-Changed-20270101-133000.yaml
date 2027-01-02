@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The page reads the lines of a GitHub link at `GET /api/v2/snippets`, and the command bar's agent reads the limits of a write at `GET /api/v2/schema`; both show what they showed before. A refusal of a lens without a known kind, `envoy-dispatch lens-kind-add --help` and the API documents of the lens routes send the reader to `lens_kinds` of `GET /api/v2/schema`.
+time: 2027-01-01T13:30:00Z
+custom:
+  Issue: INFRA-10462
