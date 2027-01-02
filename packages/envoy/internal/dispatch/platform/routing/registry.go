@@ -296,6 +296,7 @@ func listClosedSets(r huma.Registry) {
 				nullable := *object
 				nullable.Nullable = true
 				nullable.Description = stated.Description
+				nullable.ReadOnly, nullable.WriteOnly = stated.ReadOnly, stated.WriteOnly
 				stated = &nullable
 			}
 			schema.Properties[key] = stated

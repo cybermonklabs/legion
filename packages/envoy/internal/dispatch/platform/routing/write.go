@@ -70,6 +70,9 @@ func ErrorOf(ctx huma.Context, status int, message string, errs ...error) huma.S
 	if request, ok := RequestOf(ctx.Context()); ok {
 		request.MarkRefused()
 		if !request.handling && status < http.StatusInternalServerError {
+			if request.nullableFaults != nil {
+				errs = mergeInputFaults(errs, request.nullableFaults())
+			}
 			err = readFault(err, errs)
 		}
 	}

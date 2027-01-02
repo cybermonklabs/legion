@@ -11,8 +11,14 @@ import (
 )
 
 type nullableRequestPart struct {
-	Branch string `json:"branch" required:"true" maxLength:"5"`
-	Depth  int    `json:"depth" minimum:"0"`
+	Branch string                `json:"branch" required:"true" maxLength:"5"`
+	Depth  int                   `json:"depth" minimum:"0"`
+	Later  *nullableRequestChild `json:"later" required:"true" ornull:"true"`
+	Note   *string               `json:"note"`
+}
+
+type nullableRequestChild struct {
+	Count int `json:"count" required:"true" minimum:"0"`
 }
 
 type nullableRequestInput struct {
@@ -39,14 +45,18 @@ func TestANullableRequestObjectKeepsItsNestedChecksAndOtherFields(t *testing.T) 
 		name, body, code, location string
 		status                     int
 	}{
-		{"null", `{"optional":null,"required":{"branch":"main"}}`, "", "", http.StatusNoContent},
-		{"an object", `{"optional":{"branch":"main","depth":1},"required":{"branch":"main"}}`, "", "", http.StatusNoContent},
-		{"a missing object", `{"required":{"branch":"main"}}`, "INVALID_INPUT", "body.optional", http.StatusBadRequest},
-		{"a nested member missing", `{"optional":{},"required":{"branch":"main"}}`, "INVALID_INPUT", "body.optional.branch", http.StatusBadRequest},
-		{"a nested value of another type", `{"optional":{"branch":2},"required":{"branch":"main"}}`, "INVALID_INPUT", "body.optional.branch", http.StatusBadRequest},
-		{"a nested text over its limit", `{"optional":{"branch":"longer"},"required":{"branch":"main"}}`, "CAP_EXCEEDED", "body.optional.branch", http.StatusBadRequest},
-		{"a nested number below its bound", `{"optional":{"branch":"main","depth":-1},"required":{"branch":"main"}}`, "INVALID_INPUT", "body.optional.depth", http.StatusBadRequest},
-		{"the same type in a non-nullable field", `{"optional":{"branch":"main"},"required":null}`, "INVALID_INPUT", "body.required", http.StatusBadRequest},
+		{"null", `{"optional":null,"required":{"branch":"main","later":null}}`, "", "", http.StatusNoContent},
+		{"an object", `{"optional":{"branch":"main","depth":1,"later":null},"required":{"branch":"main","later":null}}`, "", "", http.StatusNoContent},
+		{"nullable children", `{"optional":{"branch":"main","later":null,"note":null},"required":{"branch":"main","later":null}}`, "", "", http.StatusNoContent},
+		{"a missing object", `{"required":{"branch":"main","later":null}}`, "INVALID_INPUT", "body", http.StatusBadRequest},
+		{"a nested member missing", `{"optional":{"later":null},"required":{"branch":"main","later":null}}`, "INVALID_INPUT", "body.optional", http.StatusBadRequest},
+		{"a nested value of another type", `{"optional":{"branch":2,"later":null},"required":{"branch":"main","later":null}}`, "INVALID_INPUT", "body.optional.branch", http.StatusBadRequest},
+		{"a null required nested value", `{"optional":{"branch":null,"later":null},"required":{"branch":"main","later":null}}`, "INVALID_INPUT", "body.optional.branch", http.StatusBadRequest},
+		{"a nested text over its limit", `{"optional":{"branch":"longer","later":null},"required":{"branch":"main","later":null}}`, "CAP_EXCEEDED", "body.optional.branch", http.StatusBadRequest},
+		{"a nested number below its bound", `{"optional":{"branch":"main","depth":-1,"later":null},"required":{"branch":"main","later":null}}`, "INVALID_INPUT", "body.optional.depth", http.StatusBadRequest},
+		{"a null required grandchild", `{"optional":{"branch":"main","later":{"count":null}},"required":{"branch":"main","later":null}}`, "INVALID_INPUT", "body.optional.later.count", http.StatusBadRequest},
+		{"the same type in a non-nullable field", `{"optional":null,"required":null}`, "INVALID_INPUT", "body.required", http.StatusBadRequest},
+		{"a null required child before a capped sibling", `{"optional":{"branch":null,"later":null},"required":{"branch":"longer","later":null}}`, "INVALID_INPUT", "body.optional.branch", http.StatusBadRequest},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			before := handled
