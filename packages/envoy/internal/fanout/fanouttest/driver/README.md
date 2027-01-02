@@ -1,0 +1,194 @@
+# Load driver
+
+The driver holds thousands of agents' sessions at once and writes down which message each of them got, and when.
+It holds them through `nativeclient`, the library that agents use, so they behave as agents' sessions do.
+It starts no server and no service, and it judges nothing.
+
+Some words that this page uses:
+
+- **The log** is the stream `ENVOY_NOTIFICATIONS`, where every message is stored first. A message's number is its place there.
+- **Fan-out** is the service that copies each message into the mailbox of every session that it is for.
+- **A topic** is a name under which messages go out, such as that of one issue. A session gets the messages of the topics that it follows, and those addressed to it.
+- **The read service** is the one that sessions talk to. It tells them their mail and keeps what they follow. Its program is `envoy-catchup`.
+- **A list** is what a session tells the read service at its start: which topics it follows.
+- **A receipt** is a session's word to the read service that it has handled its mail up to a message. Mail without a receipt comes again.
+- **The staged day** is a file with the mail of a real day, which [the pace harness](../README.md) plays.
+
+## Play everything on one machine
+
+The driver's own test starts three NATS servers, fan-out and the read service, holds the sessions, sends them mail, and compares the record with what was sent.
+This plays it with 21,700 sessions, from `packages/envoy`, and leaves the record in `/data/run1/record-0`:
+
+```bash
+DRIVER_TEST_SESSIONS=21700 DRIVER_TEST_DRIVERS=1 DRIVER_TEST_READ_SERVICES=3 \
+DRIVER_TEST_START_SECONDS=440 DRIVER_TEST_RETURN_SECONDS=200 DRIVER_TEST_LOOK_SECONDS=300 \
+DRIVER_TEST_OUT=/data/run1 \
+  go test -tags natslive -count=1 -v -timeout 100m -run TestTheRecordHoldsWhatWasSent ./internal/fanout/fanouttest/cmd/driver
+```
+
+It does this in order:
+
+1. The sessions sign in for the first time, and get mail. Meanwhile the test plays a made day of one second, in which ten sessions named `ends-…` end and ten named `comes-…` come. So 21,690 are here from then on.
+2. They leave, get mail, and come back over a while. Each must then have all its mail, with a receipt.
+3. They leave, get mail, and come back while the read service is stopped. The record must then lack exactly that mail.
+4. They leave, get mail, and come back all at once. The record must name exactly those that still lack mail at the end.
+
+| Setting | Default | What it sets |
+| --- | --- | --- |
+| `DRIVER_TEST_SESSIONS` | 48 | How many sessions there are |
+| `DRIVER_TEST_DRIVERS` | 2 | How many drivers share them |
+| `DRIVER_TEST_READ_SERVICES` | 1 | How many replicas of the read service run |
+| `DRIVER_TEST_START_SECONDS` | 0 | Over how long the sessions come the first time. 0 is all at once |
+| `DRIVER_TEST_RETURN_SECONDS` | 1 | Over how long they come back in step 2 |
+| `DRIVER_TEST_LOOK_SECONDS` | 0 | After how long step 4 ends. 0 waits until every session has its mail |
+| `DRIVER_TEST_OUT` | None | The full path of a directory that keeps each driver's [record](#read-its-record), as `record-0`, `record-1` and so on. Name a new one for each run. Without it the records are gone when the test ends |
+
+The test brings its own NATS servers. With 21,700 sessions, give it 30 processors and 100 GiB of memory, and allow two open files for each session (`ulimit -n`).
+The test's servers keep their streams in `/dev/shm`, or on the disk where that has less than 16 MiB. Mail for thousands of sessions needs the disk, so start such a run with a small `/dev/shm`, such as `docker run --shm-size=8m`. The disk that it then takes is that of `TMPDIR`.
+
+## Hold sessions on servers of your own
+
+The driver can use any servers on which fan-out and the read service run already:
+
+- Use servers that no real agent uses. Too many sessions at once stop the read service for everybody there.
+- Begin each run on empty stores. The sessions have the same names in each run, and would get the mail of the one before.
+- [Fan-out](../../../../cmd/fanout/README.md) and [the read service](../../../../cmd/catchup/README.md) name the stores and settings that they need, and what makes each store.
+- `ENVOY_MAILBOXES` must have the `RePublish` of `topology.Declared`, by which the server sends each new copy on to its session at once. Without it a session hears of new mail only once every 90 seconds.
+- The sessions sign in to NATS without a login, while the two services have theirs. So the servers need a user for such clients, `no_auth_user`, that may publish and subscribe to everything.
+
+[`rig_live_test.go`](../cmd/driver/rig_live_test.go) of the driver's test sets up all of this.
+
+Build it in a clean checkout, from `packages/envoy`. Each connection's name then holds the commit, by which an operator finds the driver.
+
+```bash
+CGO_ENABLED=0 go build -trimpath -o driver ./internal/fanout/fanouttest/cmd/driver
+```
+
+Start one driver, or one on each of several machines:
+
+```bash
+export PACE_WORD=<a secret that you choose>
+./driver run -listen=0.0.0.0:7000 -out=<new directory> \
+  -servers=nats://n1:4222,nats://n2:4222,nats://n3:4222 -sessions=21700 -share=0/3
+```
+
+- It is ready once it has printed `commands at <address>`.
+- `-share=0/3` holds every third session. Two more drivers hold `1/3` and `2/3`. Without it one driver holds all.
+- The sessions are called `driver-0`, `driver-1` and so on, and follow no topic. They get the mail that is addressed to them.
+- With `-replay=<staged day> -arrangement=busiest-15m` the day's sessions come first, under the names and topics that `pace run` gives them, and the made ones fill up to `-sessions`.
+- `-clocks=n1:7777,n2:7777` names each `pace server` whose clock the driver shall compare with its own. They must have the same `PACE_WORD`. Without it nothing in the record tells how far the machines' clocks stand apart.
+- `-log-servers` names the log's servers where these are [a set of their own](../README.md#two-sets-of-servers).
+
+One driver with 21,700 sessions has one connection for each, so allow it 1,000 open files more than that. It took up to two thirds of a processor and 5.4 GiB of memory.
+
+### Tell it what to do
+
+```bash
+./driver tell -at=d1:7000,d2:7000,d3:7000 -over=440s come
+```
+
+This gives each named driver one command at the same moment, and prints how each then stands. `PACE_WORD` must be the drivers'. Flags go before the command.
+
+| Command | What the driver does |
+| --- | --- |
+| `come` | Its sessions sign in, all at once or, with `-over=<time>`, evenly over that time. That time is for all drivers together: each spreads its own share over the whole of it. It answers when the last session has started. After a `leave` they come back. |
+| `send` | It writes one message to each of its sessions, or as many as `-each=<n>` says, also to those that are gone. It answers once the log has them all, and with an error where the log does not answer for a minute. |
+| `leave` | Its sessions stop as an agent's do whose program ends. They keep their topics and what they had saved. It answers when the last one has left. It cuts short a `come` that is still under way, which then answers with an error. |
+| `play` | Its sessions change their topics, end and first come when they did on the staged day. `-began=<time>` is the moment at which the day's mail began to play, such as `2027-01-01T12:00:00Z`. |
+| `state` | Nothing but the answer. |
+| `end` | Its sessions leave, and it closes its record. It answers when the record is whole, and then the program ends. |
+
+The answer has these numbers:
+
+| Number | What it counts |
+| --- | --- |
+| `sessions` | The driver's sessions |
+| `here` | Those that are signed in or trying to be |
+| `signed_in` | How often the read service has stored the first list of a session. One that ends on the day and comes again counts once more. It never falls, so it tells you about the first `come` only |
+| `returning` | Those that came back and do not have all their waiting mail with its receipt yet |
+| `got` | How often a session got a message |
+
+Where the answer also has `failed`, the driver could not write its record or read a clock, and its value says why. Do not trust the record then.
+
+### The order of a run
+
+1. `-over=440s come`. From a second shell, look at `state` meanwhile. All are in when that command has answered and `signed_in` equals `here`.
+2. `send`, and wait until `got` has grown by `here`.
+3. `leave`, then `send`: this mail waits.
+4. `-over=200s come`. All have their mail when that command has answered, `returning` is 0, and `got` has grown by `here` once more.
+5. `end`, and read the record of each driver.
+
+Let no more than 256 messages wait for one session, and no more than 100,000 in all. For more, the read service needs its [setting for old mail](../../../../cmd/catchup/README.md#old-mail).
+
+`play` needs a program that writes the day's mail to these servers meanwhile.
+`pace run` is no such program, since it starts servers and a replica of fan-out of its own, and stops them at its end. The test shows `play` with a day of one second.
+
+A session that ends on the day has ended only once the read service has said that its list is gone.
+The session can ask for that only once it has signed in. So one that the day ends while it is gone ends after the next `come`, and one that is still signing in ends when it is through.
+Where a session leaves before that, or the service does not answer, `words.tsv` has `not ended` for it. It keeps its topics until the next `come`, and then tries again.
+
+### How fast sessions may come
+
+Let 21,700 new sessions come over 440 seconds, and let them come back over 200 seconds.
+Three servers, fan-out, the read service and one driver on a machine of 30 processors gave these results:
+
+| Sessions | Come | Replicas of the read service | Result |
+| --- | --- | --- | --- |
+| 6,000 new | 40 a second | 1 | each signed in within a second |
+| 21,700 new | 49 a second | 3 | all signed in when the last had started |
+| 21,700 new | 98 a second | 3 | 3,484 signed in, then no more |
+| 6,000 new | 200 a second | 1 | 264 signed in after 50 seconds |
+| 21,700 back | over 200 seconds | 3 | each had its mail within 2 seconds in one run, and within 5 in another |
+| 21,700 back | at once | 3 | 1,516 had their mail after five minutes in one run, and 6 in another. In a third, 294 had it after ten minutes |
+
+The limit is one NATS server: the one that leads the stream `KV_envoy_session_records`.
+Where the read service finds no record of a session, it asks that server to confirm that there is none.
+A new session costs about 13 such questions and 3 more for each replica, and one that comes back costs 3.
+The server answered 2,000 to 3,000 questions a second, so more replicas do not help.
+
+Past the limit the read service refuses calls after nine seconds, the sessions ask again, and it does not recover while they do.
+In a first `come` you see it when `signed_in` stands still while `here` grows, and in a later one when `returning` only grows.
+Look into `words.tsv` and `library.jsonl` of the record first: a refused login or a missing store looks the same, and the reason stands there.
+Otherwise give `leave`, and come again over a longer time.
+
+## Read its record
+
+The record is the directory of `-out`. It is whole once `end` has answered. After a `state` you can read it too, but then it lacks each message whose receipt is not answered yet.
+Each table begins with a line of column names.
+Each time in it is nanoseconds since 1970 by the driver's own clock, and an empty one never came.
+A length of time is in nanoseconds too.
+
+| File | A line for | Columns |
+| --- | --- | --- |
+| `messages.tsv` | each time that a session got a message | the session, the message's number, when the session got it, when the receipt for it was answered, and the message's id |
+| `sent.tsv` | each message of `send` | the session, the message's number, when the log had answered, and the message's id |
+| `returns.tsv` | each return of a session | the session, when it started to come back, when it had all the mail that waited, and when its last receipt was answered, which is empty where no mail waited |
+| `sign-ins.tsv` | each connection of a session | the session, when it was made, and the name of the session's rights, which its mailbox's subject holds too |
+| `words.tsv` | each event of a session beside its mail, such as a lost connection, a refused topic or `not ended` | the session, when, what, and about what |
+| `late.tsv` | each second | the end of the second, and the longest time by which the driver woke up too late in it |
+| `clocks.jsonl` | each comparison of clocks, every ten seconds | for each address of `-clocks`, in `ahead` the seconds by which its clock was ahead of the driver's (negative where it was behind), and in `unknown` how wrong that can be |
+| `machine.json` | the whole run | how busy the driver's container and its machine were |
+| `library.jsonl` | each warning of the library | |
+
+**Who lacks a message?**
+Each line of `sent.tsv` whose session and number are in no line of `messages.tsv` is a message that the session never got.
+A session that ended on the staged day, or that never came, lacks its mail rightly, and `send` writes to it too. In the test these are the ten named `ends-…`.
+For other mail, such as that of a topic, the record cannot say who should have got it. Ask the program that sent it.
+
+`returns.tsv` is a quicker look at the last return: where the third column of a session's last line is empty, the session did not have all its waiting mail when it left again or when the driver ended.
+It goes by what the read service said was waiting. So it does not show mail that fan-out lost, nor mail that came later.
+`words.tsv` can hold the cause: a topic that the read service refused brings no mail.
+
+**Is a message that stands twice a fault?**
+After a recovery of the log a message can have another number there. So compare the ids, which stay the same.
+It is right only where the session left and came back between the two, and the receipt of the earlier line never came.
+A session that leaves before its receipt is answered gets the message again after its return, unless the receipt had reached the read service and only its answer was lost.
+Where a mailbox is made anew, a message that the session got from the old one, and whose receipt was not answered yet, stays without a receipt in the record.
+
+**How exact is a time?**
+It can be too late by what `late.tsv` says in its first line at or after that time.
+Mail of `send` needs no other clock: take the time in `sent.tsv` off the one in `messages.tsv`. A session can get a message a moment before the log's answer is there.
+
+The record holds no time of a server.
+The time at which a stream stored a message is by the clock of the server that leads that stream.
+To compare it, take that server's `ahead` in the nearest line of `clocks.jsonl` off it, and count `unknown` as the error.
