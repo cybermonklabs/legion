@@ -23,7 +23,7 @@ import (
 const runConversationsMember = "conversation_sessions"
 
 type madeRun struct {
-	record  model.StepRecord
+	run     IssueRun
 	made    time.Time
 	undated []string
 }
@@ -102,21 +102,47 @@ func (s *Server) readIssueRuns(ctx context.Context, key string, conversations bo
 		if read.answer, err = issueRunsInSnapshot(ctx, tx, key, project, at); err != nil {
 			return err
 		}
-		if read.answer.Holders, err = s.seenRoleHolders(ctx, tx, read.answer.Holders); err != nil {
-			return err
-		}
-		viewer, _ := core.ViewerFrom(ctx)
-		if !conversations || viewer.Restricted {
+		if viewer, _ := core.ViewerFrom(ctx); viewer.Restricted {
 			return nil
 		}
-		handoffs, err := handoffSummariesIn(ctx, tx, key)
+		return s.readFullMemberParts(ctx, tx, &read, at, conversations)
+	})
+	return read, err
+}
+
+func (s *Server) readFullMemberParts(ctx context.Context, tx pgx.Tx, read *issueRunsSnapshot, at *time.Time, conversations bool) error {
+	key := read.answer.Issue
+	attestations, err := workflowstore.IssueAttestations(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	read.answer.Attestations = make([]model.AttestationRecord, len(attestations))
+	for index, attestation := range attestations {
+		read.answer.Attestations[index] = shownAttestation(ctx, attestation)
+	}
+	if at == nil {
+		holders, revision, _, err := legionkit.ReadIssueRoleHolderSetRevised(ctx, tx, key)
 		if err != nil {
 			return err
 		}
-		read.conversations, err = s.recordedStepConversations(ctx, tx, stepSessions(read.answer.Runs, handoffs))
+		if read.answer.Holders, err = s.seenRoleHolders(ctx, tx, holders.Holders); err != nil {
+			return err
+		}
+		read.answer.HoldersRevision = &revision
+	}
+	if !conversations {
+		return nil
+	}
+	handoffs, err := handoffSummariesIn(ctx, tx, key)
+	if err != nil {
 		return err
-	})
-	return read, err
+	}
+	records := make([]model.StepRecord, len(read.answer.Runs))
+	for index, run := range read.answer.Runs {
+		records[index] = run.StepRecord
+	}
+	read.conversations, err = s.recordedStepConversations(ctx, tx, stepSessions(records, handoffs))
+	return err
 }
 
 func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at *time.Time) (IssueRuns, error) {
@@ -144,36 +170,16 @@ func issueRunsInSnapshot(ctx context.Context, tx pgx.Tx, key, project string, at
 			read.Tasks = append(read.Tasks, IssueRunTask{Task: task.Task, Document: task.Document, Needs: task.Needs, Planned: task.Planned})
 		}
 	}
-	undated := map[string][]string{}
+	ends := map[string]workflowstore.NativeRun{}
 	for _, run := range native {
 		if carried[run.ID] {
-			undated[run.ID] = run.Undated
+			ends[run.ID] = run
 		}
 	}
-	read.Runs = orderedIssueRuns(ctx, steps, StepRecordsOf(tasks), undated, native)
-	viewer, _ := core.ViewerFrom(ctx)
-	if !viewer.Restricted {
-		attestations, err := workflowstore.IssueAttestations(ctx, tx, key)
-		if err != nil {
-			return IssueRuns{}, err
-		}
-		read.Attestations = make([]model.AttestationRecord, len(attestations))
-		for index, attestation := range attestations {
-			read.Attestations[index] = shownAttestation(ctx, attestation)
-		}
-	}
+	read.Runs = orderedIssueRuns(ctx, steps, StepRecordsOf(tasks), ends, native)
 	if at != nil {
 		asof.LeaveOut(ctx, "/holders", "/holders_revision")
-		return read, nil
 	}
-	if viewer.Restricted {
-		return read, nil
-	}
-	holders, revision, _, err := legionkit.ReadIssueRoleHolderSetRevised(ctx, tx, key)
-	if err != nil {
-		return IssueRuns{}, err
-	}
-	read.Holders, read.HoldersRevision = holders.Holders, &revision
 	return read, nil
 }
 
@@ -185,30 +191,31 @@ func nativeRecordsOf(native []workflowstore.NativeRun) []model.StepRecord {
 	return records
 }
 
-func orderedIssueRuns(ctx context.Context, steps []workflowstore.StepRead, positional []model.StepRecord, undated map[string][]string, native []workflowstore.NativeRun) []model.StepRecord {
+func orderedIssueRuns(ctx context.Context, steps []workflowstore.StepRead, positional []model.StepRecord, ends map[string]workflowstore.NativeRun, native []workflowstore.NativeRun) []IssueRun {
 	made := make(map[string]time.Time, len(steps))
 	for _, step := range steps {
 		made[step.ID] = step.MadeAt
 	}
 	runs := make([]madeRun, 0, len(positional)+len(native))
 	for _, record := range positional {
-		runs = append(runs, madeRun{record: record, made: made[record.ID], undated: undated[record.ID]})
+		end := ends[record.ID]
+		runs = append(runs, madeRun{run: IssueRun{StepRecord: record, Summary: end.Summary}, made: made[record.ID], undated: end.Undated})
 	}
 	for _, run := range native {
 		if _, recorded := made[run.ID]; !recorded && !run.OfItsStep {
-			runs = append(runs, madeRun{record: run.StepRecord, made: *run.StartedAt, undated: run.Undated})
+			runs = append(runs, madeRun{run: IssueRun{StepRecord: run.StepRecord, Summary: run.Summary}, made: *run.StartedAt, undated: run.Undated})
 		}
 	}
 	slices.SortFunc(runs, func(left, right madeRun) int {
-		return cmp.Or(left.made.Compare(right.made), strings.Compare(left.record.ID, right.record.ID))
+		return cmp.Or(left.made.Compare(right.made), strings.Compare(left.run.ID, right.run.ID))
 	})
-	records := make([]model.StepRecord, len(runs))
+	ordered := make([]IssueRun, len(runs))
 	place := asof.ElementsOf("/runs")
-	for index, run := range runs {
-		records[index] = run.record
-		for _, member := range run.undated {
+	for index, made := range runs {
+		ordered[index] = made.run
+		for _, member := range made.undated {
 			asof.LeaveOut(ctx, place(index)+"/"+member)
 		}
 	}
-	return records
+	return ordered
 }
