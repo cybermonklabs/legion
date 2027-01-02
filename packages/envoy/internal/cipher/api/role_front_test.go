@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/rolefront"
 )
 
@@ -252,36 +253,38 @@ func newFamiliesServer(t *testing.T, families []identity.RoleFamily, adjust func
 	}, ciphertest.WithRoleFront(front))
 }
 
+// registerPod registers a session for pod's token, as registrar, with header.
+func registerPod(ts *testServer, t *testing.T, registrar, pod string, header http.Header) (int, []byte) {
+	t.Helper()
+	return ts.roleCall(t, roleCall{method: http.MethodPost, path: "/v1/oauth/exchange/pod-sessions", body: map[string]any{
+		"pod_token": ts.accountToken(t, pod, "pod-uid-"+uuid.NewString(), time.Hour), "session": "implementer-" + uuid.NewString()[:8],
+	}}, ts.accountToken(t, registrar, "", time.Hour), header)
+}
+
 func TestARegistrarIsItsRoleUnderAnEnforcingFront(t *testing.T) {
 	t.Parallel()
-	register := func(ts *testServer, t *testing.T, registrar, pod string, header http.Header) (int, []byte) {
-		t.Helper()
-		return ts.roleCall(t, roleCall{method: http.MethodPost, path: "/v1/oauth/exchange/pod-sessions", body: map[string]any{
-			"pod_token": ts.accountToken(t, pod, "pod-uid-"+uuid.NewString(), time.Hour), "session": "implementer-" + uuid.NewString()[:8],
-		}}, ts.accountToken(t, registrar, "", time.Hour), header)
-	}
 	registrarRoles := groupsHeader("service-legion-daemon", "pod-register", "exchange-acme")
 	t.Run("off", func(t *testing.T) {
 		t.Parallel()
 		ts := newTestServer(t)
-		if status, body := register(ts, t, daemonAccount, ciphertest.ExchangeRolesAccount, nil); status != http.StatusOK {
+		if status, body := registerPod(ts, t, daemonAccount, ciphertest.ExchangeRolesAccount, nil); status != http.StatusOK {
 			t.Fatalf("a listed registrar with the front off = %d %s, want 200", status, body)
 		}
-		if status, body := register(ts, t, daemonAccount, ciphertest.ExchangeRolesAccount, headers(groupsHeader("introspect"), subjectHeaders(rolePodPrincipal, "jobs-acme"))); status != http.StatusOK {
+		if status, body := registerPod(ts, t, daemonAccount, ciphertest.ExchangeRolesAccount, headers(groupsHeader("introspect"), subjectHeaders(rolePodPrincipal, "jobs-acme"))); status != http.StatusOK {
 			t.Fatalf("a listed registrar whose client headers name no registrar role and a fixed pod, with the front off = %d %s, want 200: nothing reads them", status, body)
 		}
 		ts.ServiceLogins[sessionAccount] = enroll.ServiceLogin{Service: "example-session"}
-		status, body := register(ts, t, sessionAccount, ciphertest.ExchangeRolesAccount, headers(registrarRoles, subjectHeaders(rolePodPrincipal, "exchange-acme")))
+		status, body := registerPod(ts, t, sessionAccount, ciphertest.ExchangeRolesAccount, headers(registrarRoles, subjectHeaders(rolePodPrincipal, "exchange-acme")))
 		roleRefused(t, "a registrar no pair lists whose client headers name the registrar's roles", status, body, http.StatusForbidden, "POD_REGISTRAR_NOT_LISTED")
 	})
 	t.Run("enforce", func(t *testing.T) {
 		t.Parallel()
 		ts := newEnforcingServer(t, nil)
 		pod := subjectHeaders(rolePodPrincipal, "exchange-acme")
-		if status, body := register(ts, t, daemonAccount, ciphertest.ExchangeRolesAccount, headers(registrarRoles, pod)); status != http.StatusOK {
+		if status, body := registerPod(ts, t, daemonAccount, ciphertest.ExchangeRolesAccount, headers(registrarRoles, pod)); status != http.StatusOK {
 			t.Fatalf("a registrar in the pod-register group registering a pod of its project = %d %s, want 200", status, body)
 		}
-		if status, body := register(ts, t, daemonAccount, ciphertest.ExchangeAccount, headers(registrarRoles, pod)); status != http.StatusOK {
+		if status, body := registerPod(ts, t, daemonAccount, ciphertest.ExchangeAccount, headers(registrarRoles, pod)); status != http.StatusOK {
 			t.Fatalf("a registrar registering a pod whose exchange entry fixes its session, but whose roles fix none = %d %s, want 200: the entry decides nothing", status, body)
 		}
 		for _, c := range []struct {
@@ -302,11 +305,11 @@ func TestARegistrarIsItsRoleUnderAnEnforcingFront(t *testing.T) {
 			{what: "a read-only pod, whose session is fixed", header: headers(registrarRoles, subjectHeaders(rolePodPrincipal, "read-only", "service-legion-daemon")), status: http.StatusConflict, code: "SESSION_FIXED"},
 			{what: "a daemon's pod, whose session is fixed", header: headers(registrarRoles, subjectHeaders(rolePodPrincipal, "exchange-acme", "pod-register")), status: http.StatusConflict, code: "SESSION_FIXED"},
 		} {
-			status, body := register(ts, t, daemonAccount, ciphertest.ExchangeRolesAccount, c.header)
+			status, body := registerPod(ts, t, daemonAccount, ciphertest.ExchangeRolesAccount, c.header)
 			roleRefused(t, c.what, status, body, c.status, c.code)
 		}
 		ts.ServiceLogins[sessionAccount] = enroll.ServiceLogin{Service: "example-session"}
-		status, body := register(ts, t, sessionAccount, ciphertest.ExchangeRolesAccount, headers(registrarRoles, pod))
+		status, body := registerPod(ts, t, sessionAccount, ciphertest.ExchangeRolesAccount, headers(registrarRoles, pod))
 		roleRefused(t, "a registrar in the group that no pair lists for the pod's account", status, body, http.StatusForbidden, "POD_REGISTRAR_NOT_LISTED")
 		if rows := ts.column(t, `select count(*)::text from oauth_pod_sessions`); !slices.Equal(rows, []string{"2"}) {
 			t.Fatalf("oauth_pod_sessions holds %v rows, want the two admitted registrations alone", rows)
@@ -314,28 +317,30 @@ func TestARegistrarIsItsRoleUnderAnEnforcingFront(t *testing.T) {
 	})
 }
 
+// serviceLogin is account's token login, with header.
+func serviceLogin(ts *testServer, t *testing.T, account string, header http.Header) (int, []byte) {
+	t.Helper()
+	return ts.req(t, http.MethodPost, "/v1/launcher-credentials/token", flat(header), map[string]any{
+		"token": ts.accountToken(t, account, uuid.NewString(), 20*time.Minute), "request": ts.daemonRequest(t, newSigningKey(t)),
+	})
+}
+
 func TestAServiceIsItsServiceRoleUnderAnEnforcingFront(t *testing.T) {
 	t.Parallel()
-	login := func(ts *testServer, t *testing.T, account string, header http.Header) (int, []byte) {
-		t.Helper()
-		return ts.req(t, http.MethodPost, "/v1/launcher-credentials/token", flat(header), map[string]any{
-			"token": ts.accountToken(t, account, uuid.NewString(), 20*time.Minute), "request": ts.daemonRequest(t, newSigningKey(t)),
-		})
-	}
 	daemonPrincipal := "wp-legion-daemon-test@example-project.iam.gserviceaccount.com"
 	t.Run("off", func(t *testing.T) {
 		t.Parallel()
 		ts := newTestServer(t)
-		if status, body := login(ts, t, daemonAccount, subjectHeaders(daemonPrincipal, "service-other")); status != http.StatusOK {
+		if status, body := serviceLogin(ts, t, daemonAccount, subjectHeaders(daemonPrincipal, "service-other")); status != http.StatusOK {
 			t.Fatalf("a listed service whose client header names another service, with the front off = %d %s, want 200: nothing reads it", status, body)
 		}
-		status, body := login(ts, t, unlistedAccount, subjectHeaders(daemonPrincipal, "service-legion-daemon"))
+		status, body := serviceLogin(ts, t, unlistedAccount, subjectHeaders(daemonPrincipal, "service-legion-daemon"))
 		roleRefused(t, "an unlisted account whose client header names the service, with the front off", status, body, http.StatusForbidden, "ACCOUNT_NOT_LISTED")
 	})
 	t.Run("enforce", func(t *testing.T) {
 		t.Parallel()
 		ts := newEnforcingServer(t, nil)
-		if status, body := login(ts, t, unlistedAccount, subjectHeaders(daemonPrincipal, "service-legion-daemon")); status != http.StatusOK {
+		if status, body := serviceLogin(ts, t, unlistedAccount, subjectHeaders(daemonPrincipal, "service-legion-daemon")); status != http.StatusOK {
 			t.Fatalf("an account no list names, in the legion-daemon service's group = %d %s, want 200", status, body)
 		}
 		for _, c := range []struct {
@@ -350,7 +355,7 @@ func TestAServiceIsItsServiceRoleUnderAnEnforcingFront(t *testing.T) {
 			{what: "a listed service with no subject roles header", header: nil, status: http.StatusForbidden, code: "ROLE_HEADER_REFUSED"},
 			{what: "a listed service whose role is in the caller's header alone", header: groupsHeader("service-legion-daemon"), status: http.StatusForbidden, code: "ROLE_HEADER_REFUSED"},
 		} {
-			status, body := login(ts, t, daemonAccount, c.header)
+			status, body := serviceLogin(ts, t, daemonAccount, c.header)
 			roleRefused(t, c.what, status, body, c.status, c.code)
 		}
 	})
@@ -410,44 +415,46 @@ func TestAPodsEnrollmentIsHeldToItsServiceRoleUnderAnEnforcingFront(t *testing.T
 	})
 }
 
+// podTrade is account's pod token exchange naming session, with header.
+func podTrade(ts *testServer, t *testing.T, account, session string, header http.Header) exchanged {
+	t.Helper()
+	sent := flat(header)
+	sent["Content-Type"] = "application/x-www-form-urlencoded"
+	client := &http.Client{Transport: cipherclient.NewDPoPTransport(newSigningKey(t), http.DefaultTransport)}
+	subject := ts.audienceToken(t, account, "pod-uid-"+uuid.NewString(), ciphertest.ExchangeAudience, time.Hour)
+	answer := send(t, client, request(t, http.MethodPost, ts.URL+"/v1/oauth/token", strings.NewReader(podExchangeForm(subject, session).Encode()), sent))
+	var body struct {
+		AccessToken string `json:"access_token"`
+		Error       string `json:"error"`
+		Description string `json:"error_description"`
+	}
+	if err := json.Unmarshal(answer.body, &body); err != nil {
+		t.Fatalf("decode the exchange's answer, status %d: %v", answer.status, err)
+	}
+	return exchanged{status: answer.status, code: body.Error, description: body.Description, issued: body.AccessToken != ""}
+}
+
 func TestAPodsTradeReadsItsSubjectHeadersUnderAnEnforcingFront(t *testing.T) {
 	t.Parallel()
-	trade := func(ts *testServer, t *testing.T, account, session string, header http.Header) exchanged {
-		t.Helper()
-		sent := flat(header)
-		sent["Content-Type"] = "application/x-www-form-urlencoded"
-		client := &http.Client{Transport: cipherclient.NewDPoPTransport(newSigningKey(t), http.DefaultTransport)}
-		subject := ts.audienceToken(t, account, "pod-uid-"+uuid.NewString(), ciphertest.ExchangeAudience, time.Hour)
-		answer := send(t, client, request(t, http.MethodPost, ts.URL+"/v1/oauth/token", strings.NewReader(podExchangeForm(subject, session).Encode()), sent))
-		var body struct {
-			AccessToken string `json:"access_token"`
-			Error       string `json:"error"`
-			Description string `json:"error_description"`
-		}
-		if err := json.Unmarshal(answer.body, &body); err != nil {
-			t.Fatalf("decode the exchange's answer, status %d: %v", answer.status, err)
-		}
-		return exchanged{status: answer.status, code: body.Error, description: body.Description, issued: body.AccessToken != ""}
-	}
 	readerPrincipal := "wp-example-reader@example-project.iam.gserviceaccount.com"
 	reader := subjectHeaders(readerPrincipal, "read-only", "service-example-reader")
 	t.Run("off", func(t *testing.T) {
 		t.Parallel()
 		ts := newTestServer(t)
-		if got := trade(ts, t, ciphertest.ExchangeAccount, ciphertest.ExchangeSession, subjectHeaders(readerPrincipal, "jobs-acme")); !got.issued {
+		if got := podTrade(ts, t, ciphertest.ExchangeAccount, ciphertest.ExchangeSession, subjectHeaders(readerPrincipal, "jobs-acme")); !got.issued {
 			t.Fatalf("a listed pod whose client header names other roles, with the front off = %+v, want a token: nothing reads it", got)
 		}
-		if got := trade(ts, t, unlistedAccount, "", reader); got.issued || got.status != http.StatusBadRequest {
+		if got := podTrade(ts, t, unlistedAccount, "", reader); got.issued || got.status != http.StatusBadRequest {
 			t.Fatalf("an unlisted pod whose client header names read-only, with the front off = %+v, want 400: the list decides", got)
 		}
 	})
 	t.Run("enforce", func(t *testing.T) {
 		t.Parallel()
 		ts := newEnforcingServer(t, nil)
-		if got := trade(ts, t, unlistedAccount, "", reader); !got.issued {
+		if got := podTrade(ts, t, unlistedAccount, "", reader); !got.issued {
 			t.Fatalf("an account no list names, in the read-only group = %+v, want a token", got)
 		}
-		if got := trade(ts, t, unlistedAccount, "example-reader", reader); !got.issued {
+		if got := podTrade(ts, t, unlistedAccount, "example-reader", reader); !got.issued {
 			t.Fatalf("a read-only pod naming the session its principal gives = %+v, want a token", got)
 		}
 		for _, c := range []struct {
@@ -461,11 +468,11 @@ func TestAPodsTradeReadsItsSubjectHeadersUnderAnEnforcingFront(t *testing.T) {
 			{what: "a pod in no scope role's group", account: unlistedAccount, header: subjectHeaders(readerPrincipal, "service-example-reader", "issue-create")},
 			{what: "a read-only pod with no principal", account: unlistedAccount, header: http.Header{rolefront.SubjectRolesHeader: {groupsOf("read-only", "service-example-reader")}}},
 		} {
-			if got := trade(ts, t, c.account, c.session, c.header); got.issued || got.status != http.StatusForbidden || got.code != "access_denied" {
+			if got := podTrade(ts, t, c.account, c.session, c.header); got.issued || got.status != http.StatusForbidden || got.code != "access_denied" {
 				t.Fatalf("%s = %+v, want 403 access_denied", c.what, got)
 			}
 		}
-		if got := trade(ts, t, unlistedAccount, "another", reader); got.issued || got.status != http.StatusBadRequest {
+		if got := podTrade(ts, t, unlistedAccount, "another", reader); got.issued || got.status != http.StatusBadRequest {
 			t.Fatalf("a read-only pod naming a session other than its principal's = %+v, want 400", got)
 		}
 	})
@@ -482,5 +489,83 @@ func TestTheAppRoleDecidesWhichOperationsACallerMakes(t *testing.T) {
 	roleRefused(t, "a redelivery by a caller in both App groups, past the operation check to the broker's own binding", status, body, http.StatusServiceUnavailable, "APP_OPERATIONS_UNBOUND")
 	if got := decode[wireError](t, body).Error; !strings.Contains(got, `"dispatch"`) {
 		t.Fatalf("the refusal reads %q, want it to name the dispatch binding github-app takes", got)
+	}
+}
+
+func TestAFamilyTheFrontLeavesOutKeepsItsList(t *testing.T) {
+	t.Parallel()
+	allBut := func(left identity.RoleFamily) []identity.RoleFamily {
+		var families []identity.RoleFamily
+		for _, family := range identity.RoleFamilies {
+			if family != left {
+				families = append(families, family)
+			}
+		}
+		return families
+	}
+	t.Run("powers", func(t *testing.T) {
+		t.Parallel()
+		ts := newFamiliesServer(t, allBut(identity.RolePowers), nil)
+		call := roleCall{method: http.MethodGet, path: "/v1/pending/count?approver=" + url.QueryEscape(testApprover)}
+		if status, body := ts.roleCall(t, call, ts.uiToken, nil); status != http.StatusOK {
+			t.Fatalf("dispatch, listed, with no header, the powers family left out = %d %s, want 200: the list decides", status, body)
+		}
+		status, body := ts.roleCall(t, call, ts.accountToken(t, unlistedAccount, "", time.Hour), groupsHeader("decision-relay"))
+		roleRefused(t, "an unlisted caller in the decision-relay group, the powers family left out", status, body, http.StatusForbidden, "ACCOUNT_NOT_LISTED")
+	})
+	t.Run("registrars", func(t *testing.T) {
+		t.Parallel()
+		ts := newFamiliesServer(t, allBut(identity.RoleRegistrars), nil)
+		if status, body := registerPod(ts, t, daemonAccount, ciphertest.ExchangeRolesAccount, groupsHeader("service-legion-daemon")); status != http.StatusOK {
+			t.Fatalf("a listed registrar in no pod-register group, registering a pod with no subject headers, the registrars family left out = %d %s, want 200: the pairs decide", status, body)
+		}
+	})
+	t.Run("services", func(t *testing.T) {
+		t.Parallel()
+		ts := newFamiliesServer(t, allBut(identity.RoleServices), nil)
+		if status, body := serviceLogin(ts, t, daemonAccount, nil); status != http.StatusOK {
+			t.Fatalf("a listed service with no subject headers, the services family left out = %d %s, want 200: BROKER_SERVICE_LOGINS decides", status, body)
+		}
+		status, body := serviceLogin(ts, t, unlistedAccount, subjectHeaders("wp-legion-daemon-test@example-project.iam.gserviceaccount.com", "service-legion-daemon"))
+		roleRefused(t, "an unlisted account in the legion-daemon service's group, the services family left out", status, body, http.StatusForbidden, "ACCOUNT_NOT_LISTED")
+	})
+	t.Run("exchange", func(t *testing.T) {
+		t.Parallel()
+		ts := newFamiliesServer(t, allBut(identity.RoleExchange), nil)
+		if got := podTrade(ts, t, ciphertest.ExchangeAccount, ciphertest.ExchangeSession, nil); !got.issued {
+			t.Fatalf("a listed pod with no subject headers, the exchange family left out = %+v, want a token: the exchange list decides", got)
+		}
+		reader := subjectHeaders("wp-example-reader@example-project.iam.gserviceaccount.com", "read-only", "service-example-reader")
+		if got := podTrade(ts, t, unlistedAccount, "", reader); got.issued || got.status != http.StatusBadRequest {
+			t.Fatalf("an unlisted pod in the read-only group, the exchange family left out = %+v, want 400: the exchange list decides", got)
+		}
+	})
+}
+
+func TestUnderAnEnforcingFrontAWorkloadPrincipalTradesOnlyItsProjectedToken(t *testing.T) {
+	t.Parallel()
+	const principal = "wp-example-reader@example-project.iam.gserviceaccount.com"
+	googleRig := func(t *testing.T, front identity.RoleFront) *accountRig {
+		t.Helper()
+		issuer := oidctest.New(t)
+		return &accountRig{issuer: issuer, key: issuer.PublishKey(t, "google-key"), testServer: newProfiledTestServer(t, "", func(d *api.Deps) {
+			d.RoleFront = front
+			d.Enroll.ServiceFromRoles = front.Decides(identity.RoleServices)
+		}, ciphertest.WithRoleFront(front), ciphertest.WithGoogleIssuer(issuer))}
+	}
+	for _, families := range [][]identity.RoleFamily{nil, {identity.RoleExchange}} {
+		r := googleRig(t, enforcedFront(t, families...))
+		answer, token := r.tradeForm(t, newSigningKey(t), r.googleForm(r.googleToken(t, principal, "110"+principal, time.Now().Add(-time.Minute)), "", ""))
+		if token != "" || answer.status != http.StatusForbidden || answer.code != "access_denied" || !strings.Contains(answer.description, "workload principal") {
+			t.Errorf("a Google identity token of the workload principal %s, families %v = %d %s %q, want 403 access_denied naming the workload principal", principal, families, answer.status, answer.code, answer.description)
+		}
+		if got := podTrade(r.testServer, t, unlistedAccount, "", subjectHeaders(principal, "read-only", "service-example-reader")); !got.issued {
+			t.Errorf("the same workload's projected token, in the read-only group, families %v = %+v, want a token: the front's mapping is its one way in", families, got)
+		}
+	}
+	off := googleRig(t, identity.RoleFront{})
+	answer, _ := off.tradeForm(t, newSigningKey(t), off.googleForm(off.googleToken(t, principal, "110"+principal, time.Now().Add(-time.Minute)), "", ""))
+	if answer.status != http.StatusBadRequest || answer.code == "access_denied" {
+		t.Errorf("a Google identity token of %s with the front off = %d %s %q, want 400: no VM entry lists it, and nothing refuses it as a workload principal", principal, answer.status, answer.code, answer.description)
 	}
 }
