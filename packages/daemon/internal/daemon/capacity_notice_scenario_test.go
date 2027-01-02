@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"testing"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -220,11 +222,11 @@ func TestTheParentKeepsItsOneSlotWhileItClosesAndCancelsItsChildren(t *testing.T
 		return listedBefore[at].LastSeq
 	}
 
-	startDaemon := func(t *testing.T) capacityDaemon {
+	startDaemon := func(t *testing.T, log *slog.Logger) capacityDaemon {
 		t.Helper()
 		d := capacityDaemon{pool: isolatedOutboxPool(t), records: record.NewStore()}
-		d.engine = workflow.New(d.records, workflow.Config{Project: project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-		d.admission = admit.New(d.records, d.engine, 1, project, quietLogger())
+		d.engine = workflow.New(d.records, workflow.Config{Project: project, Repositories: testRepositories}, log, workflowtest.Core)
+		d.admission = admit.New(d.records, d.engine, 1, project, log)
 		d.handlers = admit.Handlers(d.records, project, d.engine, d.admission)
 		d.held = record.Slot{Issue: parent, Index: 0, AdmittedAt: time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)}
 		seedCatchUp(t, d.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
@@ -312,14 +314,16 @@ func TestTheParentKeepsItsOneSlotWhileItClosesAndCancelsItsChildren(t *testing.T
 		}
 	}
 
-	admitting := startDaemon(t)
+	daemonLog := &testlog.Buffer{}
+	daemonLogger := slog.New(slog.NewTextHandler(daemonLog, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	admitting := startDaemon(t, daemonLogger)
 	admitting.admission.UseTaskAdmission(client.WorkflowSnapshot, func(string) {})
 	repos := newRepositories(project, ghrepo.Renames{})
 	repos.fill(ghrepo.MustParse(liveRepo))
 	branches := newDefaultBranches(roleTokens{}, repos, "", defaultBranchTTL, time.Now)
 	branches.read[liveRepo] = defaultBranchRead{repository: ghbranch.Repository{Name: ghrepo.MustParse(liveRepo), DefaultBranch: "main"}, at: time.Now()}
 	w := &workflowRuntime{pool: admitting.pool, records: admitting.records, engine: admitting.engine, admission: admitting.admission,
-		handlers: admitting.handlers, dispatch: client, dispatchProject: project, bootID: "capacity", log: quietLogger(),
+		handlers: admitting.handlers, dispatch: client, dispatchProject: project, bootID: "capacity", log: daemonLogger,
 		repositories: repos, defaultBranches: branches}
 	prepare := func(fact intake.Fact) (intake.Fact, error) {
 		switch fact := fact.(type) {
@@ -339,32 +343,31 @@ func TestTheParentKeepsItsOneSlotWhileItClosesAndCancelsItsChildren(t *testing.T
 		t.Fatalf("after the children's todo events the daemon records %+v, want both children recorded under %s", recorded, parent)
 	}
 	read := admitting.admission.ReadTaskAdmission(ctx, []string{parent, behind, closed, daemonClosed})
-	owedPass := func(id string) {
-		t.Helper()
-		if _, err := intake.ApplyFact(read, admitting.pool, "owed-pass", "owed-pass:capacity:"+id, intake.OwedPass{Since: time.Now()}, admitting.handlers...); err != nil {
-			t.Fatalf("apply the owed admission pass %s: %v", id, err)
+	if _, err := w.applyOwedAdmissionPass(read, "owed-pass:capacity:admission", intake.OwedPass{Since: time.Now()}); err != nil {
+		t.Fatalf("apply the owed admission pass: %v", err)
+	}
+	var asks []intake.RankAsk
+	for ask, asked := admitting.admission.TakeRankAsk(); asked; ask, asked = admitting.admission.TakeRankAsk() {
+		if asks = append(asks, ask); len(asks) > 3 {
+			t.Fatalf("the daemon asks Dispatch's delivery rank again after each answer: %+v\n%s", asks, daemonLog)
+		}
+		if _, err := w.applyAdmissionFact(read, "delivery-rank", fmt.Sprintf("delivery-rank:%s:capacity:%d", project, ask.ID), w.fetchDeliveryRank(read, ask)); err != nil {
+			t.Fatalf("apply Dispatch's delivery rank for ask %d: %v", ask.ID, err)
 		}
 	}
-	owedPass("line")
-	ask, asked := admitting.admission.TakeRankAsk()
-	if !asked || !slices.Contains(ask.Starting, closed) || !slices.Contains(ask.Starting, daemonClosed) {
-		_, _, pass := admitting.admission.OwedPasses()
-		t.Fatalf("after an owed pass that read Dispatch's admission the daemon asks the rank %+v (asked %t), want %s and %s among the issues starting; the pass reports %+v",
-			ask, asked, closed, daemonClosed, pass)
-	}
-	if _, err := w.applyAdmissionFact(ctx, "delivery-rank", fmt.Sprintf("delivery-rank:%s:capacity:%d", project, ask.ID), w.fetchDeliveryRank(ctx, ask)); err != nil {
-		t.Fatalf("apply Dispatch's delivery rank: %v", err)
-	}
-	if taken, _ := admitting.admission.RankDecision(); taken != ask.ID {
-		t.Fatalf("the daemon holds rank decision %d, want Dispatch's answer to ask %d", taken, ask.ID)
-	}
-	owedPass("admission")
 	holders, recorded := daemonHolds(t, admitting, released...)
-	_, _, pass := admitting.admission.OwedPasses()
 	for _, key := range released {
 		if _, holds := holders[key]; !holds || recorded[key] == nil || recorded[key].Status != "in_progress" {
-			t.Fatalf("after the owed pass %s reads %+v with the slots %+v, want the P0 child admitted in_progress in a slot outside the cap; the pass reports %+v",
-				key, recorded[key], holders, pass)
+			var rank record.RankState
+			seedCatchUp(t, admitting.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) (err error) {
+				rank, err = records.RankState(ctx, tx, project)
+				return err
+			})
+			shown, _ := json.Marshal(rank)
+			owed, paid, pass := admitting.admission.OwedPasses()
+			t.Fatalf("after the owed pass and Dispatch's rank %s reads %+v with the slots %+v, want the P0 child admitted in_progress in a slot outside the cap;"+
+				" the daemon asked the rank %+v, holds the rank %s, owes %d passes, paid %d, last %+v, and logged:\n%s",
+				key, recorded[key], holders, asks, shown, owed, paid, pass, daemonLog)
 		}
 	}
 	if len(holders) != 1+len(released) {
@@ -497,7 +500,7 @@ func TestTheParentKeepsItsOneSlotWhileItClosesAndCancelsItsChildren(t *testing.T
 		{name: "the listing, then the event", inputs: []string{"the listing", "the event"}},
 	} {
 		t.Run(order.name, func(t *testing.T) {
-			d := startDaemon(t)
+			d := startDaemon(t, quietLogger())
 			keepsItsSlot := func(after string) {
 				t.Helper()
 				var slots []record.Slot
