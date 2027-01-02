@@ -620,6 +620,7 @@ func TestAProjectReleaseAndRestartOnTheSameConfiguration(t *testing.T) {
 			m.checkCutShort(t, rd, m.unstarted, false)
 			m.checkCutShort(t, rd, m.restarting, true)
 			r.letStart(m.unstarted)
+			r.agents.setPlan(m.silent.key, string(m.silent.role), idleRigPlan{Background: moveBackground, TakeTurn: true})
 			wakes := m.restartOn(t, first, rd, true)
 			m.checkStarts(t, first, rd, wakes)
 			m.checkStartedAgain(t, first, rd, m.unstarted)
