@@ -70,6 +70,7 @@ var listsPagedByOffsetAlone = []string{
 	"/api/v2/agents/states",
 	"/api/v2/agents/{session_id}/answers",
 	"/api/v2/agents/{session_id}/artifacts",
+	"/api/v2/agents/{session_id}/comments",
 	"/api/v2/agents/{session_id}/messages",
 	"/api/v2/agents/{session_id}/unsubscribe-requests",
 	"/api/v2/artifacts/{id}/asks",

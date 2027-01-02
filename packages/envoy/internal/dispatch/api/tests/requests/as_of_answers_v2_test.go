@@ -63,7 +63,7 @@ func TestTheV2AnswersAtACutAreTheV1AnswersAtIt(t *testing.T) {
 	callers := rig.Callers(t)
 	for name, query := range map[string]url.Values{"whole": {}, "cut at max_chars": {"max_chars": {"60"}}} {
 		same := func(caller apitest.AsOfReader, query url.Values) int {
-			old, whole := readPastAnswers(t, rig, caller, "/api/v1"+pastAnswers+"?"+query.Encode(), cut), readPastAnswers(t, rig, caller, "/api/v2"+pastAnswers+"?"+query.Encode(), cut)
+			old, whole := readPastAnswers(t, rig, caller, "/api/v1"+pastAnswers+"?targeted_comments=true&"+query.Encode(), cut), readPastAnswers(t, rig, caller, "/api/v2"+pastAnswers+"?"+query.Encode(), cut)
 			if !reflect.DeepEqual(whole.items, old.items) || !slices.Equal(whole.absent, old.absent) {
 				difference, _ := apitest.FirstDifference("", any(old.items), any(whole.items))
 				t.Errorf("%s, %s: /api/v2 answers %d items without %v, want the %d of /api/v1 without %v: %s", name, caller.Name, len(whole.items), whole.absent, len(old.items), old.absent, difference)
