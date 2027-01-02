@@ -668,7 +668,7 @@ func (s *Server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows, err := referenceRowsV2(r.Context(), s.Deps.Store.Pool, listed.Items, texttrees.Wanted(r))
+	rows, err := referenceRowsV2(r.Context(), s.StoreOf(r.Context()).Pool, listed.Items, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

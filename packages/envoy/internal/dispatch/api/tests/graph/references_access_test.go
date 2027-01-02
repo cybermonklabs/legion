@@ -65,9 +65,9 @@ func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, 
 // database of its own, take c-access's seed and the same seed without the rows the second reader may
 // not read, and each is sent its own world's whole reads, paired by name: every form of a read as the
 // second reader and as the agent whose token names the public project alone, one form for each node
-// as the first, and those of X as the third. Each answer of the second reader and of the agent,
+// as the first, and those of X as the third, a limited member of the public project. Each answer of the last three,
 // normalized by its world, must be the same on both databases, and carry an ETag on both or on
-// neither; the third reader's answers 403 on both; and a read must not err alike on both. The first reader may read
+// neither; and a read must not err alike on both, but for the two of /api/v1 that refuse a limited member. The first reader may read
 // every row, so her answers on the two databases differ: the comparison of hers must fail, or the
 // normalizer erases a difference. To stay within the 60 s of a small target, both databases are
 // seeded at once, eight reads go at a time and each connection keeps the plan of a statement
@@ -134,8 +134,8 @@ func requireReadableRows(t *testing.T, full referencesAccessArm) {
 // TestAReferencesReadOfANodeTheReaderMayNotReadAnswersAsOneNoNodeHolds is Part 1 of c-access with a
 // private project, over each node the second reader may not read: the full seed holds it and the
 // other database holds no node at its address. Every form of a read is sent as the second reader and
-// as the agent. One form for each node as the first reader shows that the seed holds it, and the reads of one node as
-// the third show the refusal, which the route answers before it looks for a node.
+// as the agent. One form for each node as the first reader shows that the seed holds it, and the reads of one node go out
+// as the third too.
 //
 //nolint:paralleltest // its two databases and their reads already run side by side (withReferencesAccessArms) to end within a case's 60-second cap, and a test beside it would share their processors.
 func TestAReferencesReadOfANodeTheReaderMayNotReadAnswersAsOneNoNodeHolds(t *testing.T) {
@@ -367,7 +367,7 @@ func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, co
 				firstReaderDiffers++
 			}
 			continue
-		case read.Login == apitest.ReferencesAccessThirdReader && !read.Backlinks:
+		case read.Login == apitest.ReferencesAccessThirdReader && (strings.HasPrefix(read.Path, "/api/v1/references?") || strings.HasPrefix(read.Path, "/api/v1/reference-targets?")):
 			if fullStatus != http.StatusForbidden || withoutStatus != http.StatusForbidden || fullTagged || withoutTagged {
 				t.Errorf("%s answers %d (an ETag: %t) on the seed and %d (%t) without the second reader's rows, want 403 and no ETag on both",
 					read.Name, fullStatus, fullTagged, withoutStatus, withoutTagged)

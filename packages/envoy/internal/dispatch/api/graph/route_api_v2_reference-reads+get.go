@@ -14,7 +14,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/reference-reads", Caller: routing.Caller{Kind: routing.CallerSignedIn},
-		Sight: routing.SightFiltered,
+		Sight: routing.SightFiltered, OnRequestPool: true,
 		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfMemberReads,
 			WriteNote: "Writes nothing itself: each read runs the single read it names, whose own route " +
 				"states what that read writes."},

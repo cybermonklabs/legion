@@ -76,7 +76,7 @@ func (s *Server) getIssueReferences(w http.ResponseWriter, r *http.Request) {
 func (s *Server) issueReferenceMembers(
 	ctx context.Context, who model.Actor, key string, latestOnly bool,
 ) ([]model.ReferenceMember, refs.References, error) {
-	if _, _, err := core.IssueStatus(ctx, key, core.PooledOwnerRead(s.Deps.Store.Pool)); err != nil {
+	if _, _, err := core.IssueStatus(ctx, key, core.PooledOwnerRead(s.StoreOf(ctx).Pool)); err != nil {
 		return nil, refs.References{}, err
 	}
 	closure, err := s.issueClosure(ctx, who, key)
@@ -87,7 +87,7 @@ func (s *Server) issueReferenceMembers(
 	for index, member := range closure.Members {
 		refKeys[index] = member.RefKey
 	}
-	artifacts, err := s.loadArtifactsByRefKey(ctx, s.Deps.Store.Pool, refKeys, latestOnly)
+	artifacts, err := s.loadArtifactsByRefKey(ctx, s.StoreOf(ctx).Pool, refKeys, latestOnly)
 	if err != nil {
 		return nil, refs.References{}, err
 	}

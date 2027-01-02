@@ -100,7 +100,7 @@ func (s *Server) DocumentVersionAt(ctx context.Context, artifactID string, versi
 	if version == 0 {
 		return s.Deps.Docs.TextWithSchemaVersion(ctx, artifactID)
 	}
-	return core.DocumentVersionIn(ctx, s.Deps.Store.Pool, artifactID, version)
+	return core.DocumentVersionIn(ctx, s.StoreOf(ctx).Pool, artifactID, version)
 }
 
 func DocumentFootnoteContext[K comparable](ctx context.Context, stored versions.Stored, texts map[K]DrawnText, ranged bool) (map[K]core.BlockTreeSource, map[K]string, error) {

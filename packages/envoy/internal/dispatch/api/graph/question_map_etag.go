@@ -157,7 +157,7 @@ func (s *Server) checkQuestionMapNotModified(ctx context.Context, aad []byte, if
 		}
 	}
 
-	revisions, err := refs.ReadQuestionMapRevisions(ctx, s.Deps.Store.Pool, refs.QuestionMapRevisionKeys{
+	revisions, err := refs.ReadQuestionMapRevisions(ctx, s.StoreOf(ctx).Pool, refs.QuestionMapRevisionKeys{
 		Documents:      sortedMapKeys(docSet),
 		OwnerIssues:    sortedMapKeys(ownerIssueSet),
 		OwnerArtifacts: sortedMapKeys(ownerArtifactSet),

@@ -681,6 +681,21 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			{Setup: []string{catalogueLimitedViewer, catalogueUnseenProject}, SQL: `select * from public.dispatch_hidden_projects(array['CAT', 'NONE'])`},
 		},
 	},
+	"dispatch_person_visible": {
+		Rows: []string{
+			catalogueProject,
+			`insert into public.access_groups (name, owner) values ('cat-group', 'a')`,
+			`insert into public.access_group_members (group_name, person) values ('cat-group', 'cat-grouped')`,
+			`insert into public.project_access (project_key, principal_kind, principal, added_by)
+				select 'CAT', kind, principal, '{"kind":"user","id":"a"}' from (values ('person', 'cat-listed'), ('group', 'cat-group')) listed (kind, principal)`,
+			`insert into public.people (email, member_kind) values ('cat-full', 'full')`,
+		},
+		Calls: ownerCalls(
+			`select public.dispatch_person_visible('cat-listed', null)`,
+			`select public.dispatch_person_visible('cat-grouped', null)`,
+			`select public.dispatch_person_visible('cat-full', null)`,
+		),
+	},
 	"dispatch_project_hidden_private": {
 		Rows:  []string{catalogueProject, cataloguePrivateProject},
 		Calls: ownerCalls(`select public.dispatch_project_hidden_private('CAT', '{}')`),

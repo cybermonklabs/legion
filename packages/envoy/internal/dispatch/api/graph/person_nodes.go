@@ -295,7 +295,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 	if err != nil {
 		return PersonNodes{}, false, err
 	}
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
+	tx, err := s.StoreOf(ctx).Pool.Snapshot(ctx)
 	if err != nil {
 		return PersonNodes{}, false, err
 	}
