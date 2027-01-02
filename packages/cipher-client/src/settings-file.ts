@@ -1,6 +1,13 @@
 import type { Stats } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { join } from "node:path";
+import {
+  BOUNDED_READ,
+  FILE_MOST_BYTES,
+  type FileReadKind,
+  FileTooLargeError,
+  readOpenedFile,
+} from "./bounded-file";
 import { readErrorCode, SettingError } from "./error-text";
 
 export const SETTINGS_FILE_KEYS = [
@@ -19,9 +26,25 @@ const RENEW_TEST_SECOND_VAR = "AGENT_SECRETS_RENEW_TEST_SECOND";
 
 export const SETTINGS_FILE_SHOWN = "~/.config/agent-secrets/config";
 
+export type SettingsFileRefusal =
+  | FileReadKind
+  | "read-failed"
+  | "changed"
+  | "foreign-owner"
+  | "writable"
+  | "line-too-long"
+  | "not-key-value"
+  | "test-only-key"
+  | "unknown-key";
+
 export class SettingsFileError extends SettingError {
-  constructor(message: string) {
-    super(message);
+  constructor(
+    message: string,
+    readonly kind: SettingsFileRefusal,
+    readonly line?: number,
+    options?: ErrorOptions
+  ) {
+    super(message, options);
     this.name = "SettingsFileError";
   }
 }
@@ -57,47 +80,63 @@ function kindOf(named: Stats): string {
 export async function readSettingsFile(env: HomeEnvironment): Promise<ReadonlyMap<string, string>> {
   const path = settingsFilePath(env);
   if (path === "") return new Map();
-  const refuse = (message: string) =>
-    new SettingsFileError(message.replaceAll(path, SETTINGS_FILE_SHOWN));
+  const refuse = (
+    message: string,
+    kind: SettingsFileRefusal,
+    line?: number,
+    options?: ErrorOptions
+  ) => new SettingsFileError(message.replaceAll(path, SETTINGS_FILE_SHOWN), kind, line, options);
   let named: Stats;
   try {
     named = await stat(path);
   } catch (error) {
     if (readErrorCode(error) === "ENOENT") return new Map();
-    throw refuse(`read the settings file ${path}: ${readErrorCode(error)}`);
+    throw refuse(`read the settings file ${path}: ${readErrorCode(error)}`, "read-failed");
   }
   if (!named.isFile()) {
     throw refuse(
-      `the settings file ${path} is not a regular file (${kindOf(named)}); nothing was read from it`
+      `the settings file ${path} is not a regular file (${kindOf(named)}); nothing was read from it`,
+      "not-a-regular-file"
     );
   }
   let data: Buffer;
-  const file = await open(path, "r").catch((error: unknown) => {
-    throw refuse(`read the settings file ${path}: ${readErrorCode(error)}`);
+  const file = await open(path, BOUNDED_READ).catch((error: unknown) => {
+    throw refuse(`read the settings file ${path}: ${readErrorCode(error)}`, "read-failed");
   });
   try {
     const info = await file.stat();
     if (info.dev !== named.dev || info.ino !== named.ino || !info.isFile()) {
       throw refuse(
-        `the settings file ${path} changed while it was opened; nothing was read from it`
+        `the settings file ${path} changed while it was opened; nothing was read from it`,
+        "changed"
       );
     }
     const uid = process.getuid?.();
     if (uid !== undefined && info.uid !== uid && info.uid !== 0) {
       throw refuse(
-        `the settings file ${path} is owned by uid ${info.uid}, not by this user (uid ${uid}), and it names the broker this machine proves its identity to; nothing in it was read: make it yours, or remove it`
+        `the settings file ${path} is owned by uid ${info.uid}, not by this user (uid ${uid}), and it names the broker this machine proves its identity to; nothing in it was read: make it yours, or remove it`,
+        "foreign-owner"
       );
     }
     const mode = info.mode & 0o777;
     if ((mode & 0o022) !== 0) {
       throw refuse(
-        `the settings file ${path} can be written by its group or by others (mode ${mode.toString(8).padStart(4, "0")}), and it names the broker this machine proves its identity to; nothing in it was read: run chmod go-w ${path}`
+        `the settings file ${path} can be written by its group or by others (mode ${mode.toString(8).padStart(4, "0")}), and it names the broker this machine proves its identity to; nothing in it was read: run chmod go-w ${path}`,
+        "writable"
       );
     }
-    data = await file.readFile();
+    data = await readOpenedFile(file, FILE_MOST_BYTES);
   } catch (error) {
     if (error instanceof SettingsFileError) throw error;
-    throw refuse(`read the settings file ${path}: ${readErrorCode(error)}`);
+    if (error instanceof FileTooLargeError) {
+      throw refuse(
+        `the settings file ${path} is over ${FILE_MOST_BYTES} bytes; nothing was read from it`,
+        "too-large",
+        undefined,
+        { cause: error }
+      );
+    }
+    throw refuse(`read the settings file ${path}: ${readErrorCode(error)}`, "read-failed");
   } finally {
     await file.close();
   }
@@ -111,22 +150,29 @@ export async function readSettingsFile(env: HomeEnvironment): Promise<ReadonlyMa
   for (const [index, bytes] of lines.entries()) {
     const n = index + 1;
     if (bytes.length + 1 > MAX_LINE_BYTES) {
-      throw refuse(`read the settings file ${path}: bufio.Scanner: token too long`);
+      throw refuse(
+        `read the settings file ${path}: bufio.Scanner: token too long`,
+        "line-too-long"
+      );
     }
     const raw = bytes.toString("utf8");
     const line = trimGoSpace(raw.replace(/\r$/, ""));
     if (line === "" || line.startsWith("#")) continue;
     const cut = line.indexOf("=");
-    if (cut < 0) throw refuse(`${path} line ${n} is not KEY=value`);
+    if (cut < 0) throw refuse(`${path} line ${n} is not KEY=value`, "not-key-value", n);
     const key = trimGoSpace(line.slice(0, cut));
     if (key === RENEW_TEST_SECOND_VAR) {
       throw refuse(
-        `${path} line ${n} sets ${RENEW_TEST_SECOND_VAR}, which is for tests alone and never allowed in the settings file; remove it`
+        `${path} line ${n} sets ${RENEW_TEST_SECOND_VAR}, which is for tests alone and never allowed in the settings file; remove it`,
+        "test-only-key",
+        n
       );
     }
     if (!(SETTINGS_FILE_KEYS as readonly string[]).includes(key)) {
       throw refuse(
-        `${path} line ${n} sets a key this file does not take (not printed); it takes ${SETTINGS_FILE_KEYS.join(", ")}`
+        `${path} line ${n} sets a key this file does not take (not printed); it takes ${SETTINGS_FILE_KEYS.join(", ")}`,
+        "unknown-key",
+        n
       );
     }
     settings.set(key, trimGoSpace(line.slice(cut + 1)));

@@ -78,6 +78,8 @@ The agent host entries describe calls from the TypeScript plugins.
 
 - `packages/cipher-client/ARCHITECTURE.md`: the TypeScript client of the secrets broker's token exchange.
 
+- `packages/legion-cli/ARCHITECTURE.md`: the release of Legion's native Go commands, the launcher that the Envoy plugins carry, and how the worker image installs the commands.
+
 - `packages/pi-envoy/ARCHITECTURE.md`: the Oh My Pi plugin every session loads, with the Envoy tools and the `dispatch` command.
 
 - `plugins/pi-dispatch/ARCHITECTURE.md`: Dispatch for Oh My Pi, the `dispatch` command on `PATH` and the Dispatch skills; it is not on npm, no installer installs it, and no pod loads the copy the worker image carries.
@@ -137,7 +139,7 @@ The agent host entries describe calls from the TypeScript plugins.
   `.github/workflows/release-envoy-infra.yaml` releases the Pulumi plugin of `packages/envoy/infra` and publishes the PostgreSQL fixture for Kubernetes load tests.
   Automatic runs of `release.yaml` go one after another in each of two groups, one for pushes whose squash commit message ends with the line `Release-Lane: urgent` and one for every other push, and no newer push stops one that has started.
   The `plan_and_reserve` job in `.github/workflows/release.yaml` holds `release-production` with `queue: max`, which the AWS provider's reservation shares, while it calls `.github/workflows/dispatch-grant-backfill.yaml`.
-  The called workflow freezes the seven automatic-version plans in a read-only job and reserves their exact source tags in a dependency-free job.
+  The called workflow freezes the automatic version plans in a read-only job and reserves their exact source tags in a dependency-free job.
   Direct Dispatch grant backfills keep their own queue with one pending run.
   Builds run concurrently outside that lock.
   Each signer's `publish` job holds a queue of its own (`release-publish-worker`, `release-publish-listener`, `release-publish-infra`) and revalidates its exact tag and public-release coverage before each versioned write it makes.
@@ -149,6 +151,23 @@ The agent host entries describe calls from the TypeScript plugins.
   Proven workflow drift defers an automatic family; other reservation refusals fail.
   The fixed-version AWS provider reserves before preparing its source and treats every refusal as fatal.
   No release job receives a deploy key.
+
+- The `legion-cli-v<version>` release ships self-contained Go commands for Linux and macOS on amd64 and arm64.
+  A credential-free build packs each platform's archive and npm package, and the ship check runs both copies on a native runner.
+  The build lists the shipped commands in the release notes and passes that text to the publisher.
+  The worker publisher attests the assets and creates the GitHub release with their `SHA256SUMS`.
+  If `legion_cli.npm` lists the platform packages, the publisher uses npm trusted publishing before it creates that release.
+  An empty `binaries` object in `.github/legion-cli.json` skips the release family and leaves the worker image and plugins on their own build paths.
+  A listed command with `plugins: []` ships in the release with no plugin launcher.
+  A command with `image: true` is on the worker image's `PATH`; with `image: false` the image holds it only in its platform package.
+  The planner verifies the published `SHA256SUMS` attestation from `worker-image.yaml` on `main` before reusing the checksums.
+  A release image takes the platform package from the same run when the family releases, or verifies its attestation from the same workflow on `main` when it reuses a public release.
+  The image checks the package against `SHA256SUMS` before installing it.
+  A manual test image builds the listed commands without a version stamp.
+  Plugins listed for a command pin the new version or the previously published version when the family is skipped.
+  Claude Envoy and Codex Envoy release independently, and each carries the commands that name it.
+  A command with `floating: false` publishes those plugins under the npm dist-tag `held`, so updates that follow `latest` do not take them.
+  Publication fails if `latest` names that held version.
 
 - Each project runs one daemon: on a shared box, with its tmux server, or on Kubernetes, with one Agent Sandbox pod per issue.
   A host runs one Envoy listener for its sessions; a pod reaches the listener at the deployment's `envoy_url`.

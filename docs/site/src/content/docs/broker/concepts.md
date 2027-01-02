@@ -2386,7 +2386,7 @@ All this keeps the name only for as long as its binding stands, which is until 9
 token minted under the name has expired; then the next claim takes the name, also while the person is
 held.
 Dispatch reads no hold on any broker token yet, so a token minted before the hold can still read
-Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default), as a
+Dispatch as the session until it expires, `BROKER_ACCESS_TOKEN_SECONDS` (540 s by default), as a
 person's own token minted before a hold can; it writes nothing there.
 The holder's enrollment renews as every session's does, through a hold and an outage of Dispatch
 alike, so a hold that ends finds the box still enrolled; what the key admits is held at each use
@@ -2398,7 +2398,7 @@ holder by such a trade, not taken by the trader, unless Dispatch holds the perso
 deletes the lapsed row (`oauthstore/store.go`); after that the name is unheld, and its next claim
 takes it.
 Ending the enrollment refuses the next such trade; a token already minted lives out its own
-lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (900 s by default).
+lifetime, `BROKER_ACCESS_TOKEN_SECONDS` (540 s by default).
 Nothing ties such a token to a sign-in either: a revoke of the person's sign-in, which ends
 everything that sign-in gave, ends none of these tokens, since the sign-in gave none of them.
 The broker logs each such trade at INFO once it has committed:
@@ -2410,8 +2410,11 @@ The launcher starts the box before it enrols the session's key, and marks that w
 `enrollment.pending` in the box's key directory: it copies `key.pem` in first, and writes
 `enrollment` once the broker has made the enrollment, which binds the session's name to its person.
 While that marker is fresh and either file is missing, the box's client waits, for
-`AGENT_SECRETS_ENROLL_WAIT` at most (20 s by default), as the Go `agent-secrets` does, and fails the
-call rather than trade too early, so its next call asks again.
+`AGENT_SECRETS_ENROLL_WAIT` at most (20 s by default), as the Go `agent-secrets` does.
+The call fails if the files are still missing when the wait ends.
+A Go session credential sends with a fresh token it holds in memory without reading the identity
+files or asking the metadata server.
+It resolves the current identity when it needs a token from the cache or a new trade.
 A trade made before the enrollment, by a client of an older release or one that started before the
 launcher wrote the marker, claims the unheld name for the machine's fleet, as any first claim of a
 name does, and the launcher, refused that name, enrols the box under its own name and no session
@@ -2754,7 +2757,7 @@ with what narrows it and how its credential goes in:
 | `elevenlabs` | an API key | swaps it in | `api.elevenlabs.io` | `xi-api-key` | 12 hours |
 | `anthropic` | an Anthropic organization's token by workload identity federation (`anthropic-federation`) | mints the token at Anthropic's token exchange and swaps it in; the kind's `allow` is `GET`, `POST` and `DELETE` under `/v1/organizations/` | `api.anthropic.com` | `Authorization` | 1 hour |
 | `evals` | a ClickHouse login's password | swaps it in, at a private destination | `transcript-store.<tailnet>.ts.net` | `X-ClickHouse-Key` | 12 hours |
-| `dispatch` | a CI run's results token, or a person's approve token, which the broker mints and holds | swaps it in with a DPoP proof, at a private destination | `dispatch.<tailnet>.ts.net` | `Authorization` | 15 minutes |
+| `dispatch` | a CI run's results token, or a person's approve token, which the broker mints and holds | swaps it in with a DPoP proof, at a private destination | `dispatch.<tailnet>.ts.net` | `Authorization` | the lesser of `BROKER_ACCESS_TOKEN_SECONDS` and 15 minutes |
 
 An `anthropic-federation` secret is minted as its type says ([Requests and grants](#requests-and-grants)):
 the broker reads the Google identity token of the account `BROKER_SERVICE_ACCOUNT_SECRETS` binds to
@@ -2899,7 +2902,8 @@ at start (`broker: the approve capability`, with the host and the grant digest, 
 A session on such a box trades the person's sign-in, asking for
 `requested_token_type=urn:envoy:params:oauth:token-type:proxy-placeholder`, and is answered a
 placeholder (`agent-secrets-placeholder-approve-…`) of a grant of that person and session that
-lasts 15 minutes, with the proxy's URL, its authority and the one host under `proxy`. Nobody
+lasts the lesser of `BROKER_ACCESS_TOKEN_SECONDS` and 15 minutes, with the proxy's URL, its
+authority and the one host under `proxy`. Nobody
 approves the grant: the sign-in is its authority, and revoking the sign-in ends it. Only a person's
 sign-in is granted the placeholder. The proxy mints a token for the grant on each broker pod, of
 the scope `approve` and the project scope person and bound to that pod's key, at the grant's first

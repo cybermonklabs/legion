@@ -10,12 +10,12 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/redact"
@@ -289,20 +289,18 @@ func (s SignInStore) Read(path string) (SignInRecord, error) {
 }
 
 func (s signInDirectory) read(name string) (SignInRecord, error) {
-	file, err := s.root.Open(name)
+	file, err := s.root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return SignInRecord{}, fmt.Errorf("open a sign-in in %s: %w", SignInStoreName, redact.File(err))
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return SignInRecord{}, fmt.Errorf("stat a sign-in in %s: %w", SignInStoreName, redact.File(err))
-	}
-	if !info.Mode().IsRegular() {
+	raw, info, err := readOpenedFile(file, dispatchCredentialFileLimit)
+	switch {
+	case errors.Is(err, errDispatchFileNotRegular) || errors.Is(err, syscall.EISDIR):
 		return SignInRecord{}, fmt.Errorf("a sign-in in %s is not a regular file", SignInStoreName)
-	}
-	raw, err := io.ReadAll(file)
-	if err != nil {
+	case errors.Is(err, errDispatchFileTooLarge):
+		return SignInRecord{}, fmt.Errorf("a sign-in in %s is over %d bytes, many times a sign-in's size", SignInStoreName, dispatchCredentialFileLimit)
+	case err != nil:
 		return SignInRecord{}, fmt.Errorf("read a sign-in in %s: %w", SignInStoreName, redact.File(err))
 	}
 	named, err := s.root.Stat(name)

@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/beside"
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -102,7 +103,25 @@ func harness(gateway, tokenFile, session, role string) (*beside.HarnessSettings,
 func address(name string) string { return strings.TrimRight(strings.TrimSpace(os.Getenv(name)), "/") }
 
 func login(session string) (http.RoundTripper, []bus.DialOption, error) {
-	client, err := cipherclient.NewMachineClient(os.Getenv, session)
+	subject, err := cipherclient.OwnKeyIdentity(os.Getenv, "envoy-agent")
+	if err != nil {
+		return nil, nil, err
+	}
+	if subject == nil {
+		return nil, nil, fmt.Errorf("%s names no identity, so the agent has no login at Envoy", cipherclient.IdentityVar)
+	}
+	projects, err := cipherclient.TradeProjects(os.Getenv)
+	if err != nil {
+		return nil, nil, err
+	}
+	key, err := cipherclient.OwnKeyMachineKey(os.Getenv, "envoy-agent")
+	if err != nil {
+		return nil, nil, err
+	}
+	client, err := cipherclient.New(cipherclient.Config{
+		BrokerURL: cipheraddr.New(os.Getenv(cipherclient.BrokerURLVar)), Key: key, Subject: subject, Session: session,
+		Projects: projects, NoLauncherCredential: true, HTTP: cipherclient.HTTPClient(),
+	})
 	if err != nil {
 		return nil, nil, err
 	}

@@ -59,6 +59,7 @@ Exit codes:
   0  delivered or stored
   2  nothing was sent: a wrong argument or setting, this help, no sign-in, or no right to send
   3  the role service answered something else: refused, unavailable or an error
+     (after unavailable with the reason maybe_stored, make the same send again with --id)
   4  no answer came: no hub, no role service there, or the wait ended
 `
 
@@ -161,7 +162,7 @@ func signInRoleSender(lookup func(string) (string, bool)) (*roleSender, error) {
 	case len(urls) == 0:
 		return nil, fmt.Errorf("%s is required: the hub's NATS URLs, comma separated", probe.NATSURLsSetting)
 	}
-	identity, err := cipherclient.MachineIdentity(getenv)
+	identity, err := cipherclient.OwnKeyIdentity(getenv, "envoy-probe")
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +177,7 @@ func signInRoleSender(lookup func(string) (string, bool)) (*roleSender, error) {
 	if err != nil {
 		return nil, err
 	}
-	key, err := cipherclient.MachineKey(getenv)
+	key, err := cipherclient.OwnKeyMachineKey(getenv, "envoy-probe")
 	if err != nil {
 		return nil, err
 	}

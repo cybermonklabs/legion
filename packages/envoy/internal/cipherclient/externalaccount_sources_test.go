@@ -168,22 +168,31 @@ func iamCredentialsAt(t *testing.T, base string) *http.Client {
 
 func TestAnExchangeThatAnswersNoAccessTokenMintsNothing(t *testing.T) {
 	t.Parallel()
-	sts := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"` + accessField + `":"","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":3600}`))
-	})
+	exchange := func(access string) string {
+		return newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"` + accessField + `":"` + access + `","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":3600}`))
+		})
+	}
 	var minted atomic.Int64
 	iam := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		minted.Add(1)
 		http.Error(w, "no credential", http.StatusUnauthorized)
 	})
-	identity := &ExternalAccountIdentity{CredentialsJSON: externalAccountJSON(t, sts, map[string]any{"file": subjectTokenFile(t, "file-subject-token")}),
-		ServiceAccount: "robot@example.iam.gserviceaccount.com", Audience: testAudience, HTTP: ownHTTPClient(t), IAMCredentialsURL: iam}
-	_, _, err := identity.Token(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "the exchange answered no access token") {
-		t.Fatalf("Token: %v; want the empty access_token named", err)
+	mint := func(sts string) error {
+		identity := &ExternalAccountIdentity{CredentialsJSON: externalAccountJSON(t, sts, map[string]any{"file": subjectTokenFile(t, "file-subject-token")}),
+			ServiceAccount: "robot@example.iam.gserviceaccount.com", Audience: testAudience, HTTP: ownHTTPClient(t), IAMCredentialsURL: iam}
+		_, _, err := identity.Token(context.Background())
+		return err
+	}
+	err := mint(exchange(""))
+	if err == nil || strings.ContainsAny(err.Error(), "\r\n") {
+		t.Fatalf("Token: %v; want a one-line refusal of the empty access_token", err)
 	}
 	if n := minted.Load(); n != 0 {
 		t.Fatalf("generateIdToken saw %d requests; want none", n)
+	}
+	if controlErr := mint(exchange("federated")); controlErr == nil || controlErr.Error() == err.Error() || minted.Load() == 0 {
+		t.Fatalf("control: an exchange that answers an access token: %v, with %d generateIdToken requests; want a refusal of its own after a request", controlErr, minted.Load())
 	}
 }

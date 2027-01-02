@@ -749,7 +749,7 @@ A case run without `LEGION_TEST_CODEX_SHARED_PLUGIN` builds the plugin itself.
 The check exits 1 if the plugin build or any version fails, even if another version is unknown.
 With no failures, it exits 2 (`UNKNOWN`) for a missing prerequisite, a failed stack build, a skipped case, or a version that a `CODEX_SHARED_VERSION_UNKNOWN` marker (below) makes UNKNOWN.
 It exits 0 only when all versions pass.
-The cases `listed`, `terminals`, `delivered`, `isolated`, `ended`, `resumed`, `first-prompt`, `ephemeral-first`, `stopped` and `own-process`
+The cases `listed`, `terminals`, `terminals-embedded`, `delivered`, `isolated`, `ended`, `resumed`, `first-prompt`, `ephemeral-first`, `stopped` and `own-process`
 run on Codex 0.164.0, 0.170.0, 0.171.0, 0.172.0, 0.173.0 and 0.174.0.
 The `ended` case starts B only after A's first turn ends and an owner entry is published.
 It requires A's plugin server to be the owner before A unloads.
@@ -791,9 +791,10 @@ The check makes that one further attempt alone, and judges the last one.
 A version fails if any run fails; otherwise a run that ends UNKNOWN leaves that version UNKNOWN, so the case does not pass.
 On 0.164.0, `ended` and the CLI load in `resumed` use `codex resume <thread id> <nonce>` in tmux;
 other versions use `codex queue --resume`.
-The 0.164.0 `terminals` case records the exit status and refusal of `codex agents --no-daemon`
-and checks the other three launches.
-Each `terminals` row prints `<row> served by <version>`.
+The `terminals` case opens plain `codex` twice and `codex agents` once in one Codex home, and requires all three to share one app server.
+The `terminals-embedded` case opens `codex agents --no-daemon`.
+On 0.164.0 it requires only that this command exits 1 with Codex's refusal: no plugin server starts, so its verdict line ends with `(served by unknown)`.
+Each terminal that these two cases open prints `<row> served by <version>`.
 For plain `codex` and `codex agents`, this is the shared app server's version.
 For `codex agents --no-daemon`, it is that process's own version.
 The `own-process` case also checks interactive Codex 0.154.0.
@@ -820,7 +821,7 @@ Cleanup reports `CODEX_SHARED_UPDATER <value> in CODEX_HOME <path>`.
 A PID means cleanup stopped a verified updater.
 An invalid record fails cleanup instead of producing a state line.
 
-Every case but `terminals` and `own-process` starts its app server with `codex app-server daemon start`, under `RUST_LOG=error,codex_core::hook_runtime=trace,codex_hooks::engine::command_runner=trace` and `LOG_FORMAT=json`.
+Every case but `terminals`, `terminals-embedded` and `own-process` starts its app server with `codex app-server daemon start`, under `RUST_LOG=error,codex_core::hook_runtime=trace,codex_hooks::engine::command_runner=trace` and `LOG_FORMAT=json`.
 Its `app-server-daemon/daemon.stderr.log` then holds the new and close lines of each `run_session_end_hooks` span and each `SessionEnd` hook, with the hook's outcome and timeout, beside the lines Codex writes there with no `RUST_LOG`, now as JSON.
 When a wait for a thread's `SessionEnd` hook times out, its error gives Codex's records of that close (`tests/codex-daemon-records.ts`), read only then: the logs database's row of the thread's unload, the spans and hooks of the trace in that window with their start, end, outcome, duration and timeout, which of them are this close's, and the thread's logs rows inside `run_session_end_hooks`.
 Each record names its logs row or trace line, a record neither source holds is named as not found or not recorded, and a source that cannot be read is named with the reason.
@@ -834,7 +835,7 @@ An unreadable version is `unreadable`.
 Each version's verdict line, and each run's line in `stopped`, ends with `(served by <versions>)`, or `(served by unknown)` when the run printed none.
 The case's final `PASS` line lists the versions it ran on, with no such suffix.
 A run that another version, or a version that could not be read, served prints a `CODEX_SHARED_VERSION_UNKNOWN` marker, which makes it UNKNOWN whether its assertions passed or failed.
-A shared case with no plugin server prints that marker only when its assertions passed, so it is UNKNOWN when they passed and stays FAIL when they failed, since no other version is in evidence.
+A shared case with no plugin server, other than `terminals-embedded` on 0.164.0, prints that marker only when its assertions passed, so it is UNKNOWN when they passed and stays FAIL when they failed, since no other version is in evidence.
 The grouped `own-process` check allows both binaries' versions, but each row must use its own binary's version.
 In `stopped`, a version marker does not permit another attempt.
 
@@ -857,7 +858,7 @@ The missing-record and invalid-JSON assertions still run independently.
 Use `--no-trust` as a negative control: registration-dependent cases must fail when Codex does not trust the hooks.
 Use `--plugin-ref <commit>` to build the plugin from that commit instead of the working copy.
 The check requires Linux x64, Bun, npm, Go, Git and tar.
-The `terminals`, `own-process`, `ended` and `resumed` cases also require tmux.
+The `terminals`, `terminals-embedded`, `own-process`, `ended` and `resumed` cases also require tmux.
 
 Native case cleanup first runs `codex app-server daemon stop` normally.
 If the managed server remains alive after ten seconds, cleanup prints the elapsed time, server PID and observed live plugin PIDs and commands.
@@ -887,7 +888,15 @@ The smoke accepts six environment inputs:
 - `CODEX_SMOKE_MISROUTE_SECOND`: default `0`. Set `1` to send the second nonce to the first thread. This negative control must fail.
 - `CODEX_SMOKE_NO_HOLD`: default `0`. Set `1` to leave Codex's automatic app-server updates on. This negative control, run past the updater's switch to a newer release, must read UNKNOWN at the next row and name the new version. Any other value reads UNKNOWN.
 
-The smoke copies the supplied config into its fresh `CODEX_HOME` before plugin installation, without changing the source file.
+Before plugin installation, the smoke copies the supplied config into a private folder in `/dev/shm`, without changing the source file.
+The Codex login lies in that folder too, so no disk holds either.
+In the fresh `CODEX_HOME`, `auth.json`, `config.toml`, `.credentials.json` (logins of MCP servers), `secrets` (logins of providers) and `shell_snapshots` (the terminal's environment variables) are links to it.
+Codex does not write through the link `.credentials.json`, so a login to an MCP server fails in the smoke.
+Put no key in a provider's address (`query_params`), since Codex logs the address of each request in `CODEX_HOME`.
+The smoke runs `codex login` with that folder as `CODEX_HOME`, because the command first deletes `auth.json`, which in the real home would delete the link.
+When the smoke cannot make that folder, it stops before any login.
+It deletes the folder when it ends, also when its cleanup fails.
+A smoke that is killed leaves its folder, `codex-smoke.<process namespace>.<PID>.<start time>.<random>`, and the next smoke in the same process namespace deletes each such folder whose process has ended.
 With a supplied config, it runs no `codex login` command, including `login status`.
 An unreadable or invalid config stops the smoke without a login attempt.
 Without this input, the smoke retains its interactive Codex login behavior.
@@ -929,13 +938,13 @@ The command center can start that task in the directory of the task selected in 
 It takes the one thread that has an answer in its rollout and had no rollout before the window opened.
 No such thread, or more than one, reads UNKNOWN.
 
-The smoke requires Linux with readable `/proc` process files, plus `codex`, `dispatch`, `jq` and `tmux`.
+The smoke requires Linux with readable `/proc` process files and a writable `/dev/shm`, plus `codex`, `dispatch`, `jq` and `tmux`.
 Installing a specific plugin release also requires `npm` and `tar`.
 On exit, it stops its tmux server and runs native daemon stop.
 It then reads the native updater's PID record and verifies its command, exact `CODEX_HOME` and process start time through `/proc`.
 Only that verified updater receives SIGTERM, followed by SIGKILL if it remains alive after five seconds.
 Both waits are bounded to five seconds. An exited updater, including a zombie, needs no signal.
-If ownership cannot be verified or the updater does not stop, cleanup reports failure and retains the temporary home.
+If ownership cannot be verified or the updater does not stop, cleanup reports failure, and retains and names the temporary home, which then holds no login.
 Cleanup failure changes a successful smoke's exit status to 1 and preserves an existing failure or unknown status.
 
 ```bash

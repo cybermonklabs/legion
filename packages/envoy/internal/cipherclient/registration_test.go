@@ -96,21 +96,17 @@ func waitForRegistration(t *testing.T, refusals int) (*Token, error, []stubReque
 func unregisteredLines(records []slog.Record) []slog.Record {
 	var lines []slog.Record
 	for _, record := range records {
-		session := ""
+		attrs := map[string]string{}
 		record.Attrs(func(attr slog.Attr) bool {
-			if attr.Key == "session" {
-				session = attr.Value.String()
-			}
+			attrs[attr.Key] = attr.Value.String()
 			return true
 		})
-		if session == registeredSession && record.Message == unregisteredLogLine {
+		if _, waited := attrs["waited"]; waited && attrs["session"] == registeredSession && attrs["in"] != "" && attrs["status"] != "" {
 			lines = append(lines, record)
 		}
 	}
 	return lines
 }
-
-const unregisteredLogLine = "the secrets broker has no registration for this pod's session yet; trading again until it lands"
 
 func TestAPodTradesOnceItsSessionIsRegistered(t *testing.T) {
 	t.Parallel()
@@ -194,7 +190,7 @@ func TestEveryOtherRefusalStaysPermanent(t *testing.T) {
 		{"a broker, or a proxy before it, that did not take the request", 408, "invalid_request", "the stand-in answered this trade", false},
 		{"a proof outside the skew window", 400, "invalid_dpop_proof", "", false},
 		{"a nonce the broker wanted", 400, "use_dpop_nonce", "", false},
-		{"no entry lists the account", 400, "invalid_grant", "no entry lists the account this token names", true},
+		{"no entry lists the service account", 400, "invalid_request", "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: no entry lists the service account system:serviceaccount:legion:worker.", true},
 		{"a session another identity holds", 400, "invalid_grant", "The session name 'implementer-g1' belongs to another identity.", true},
 		{"a revoked sign-in", 400, "invalid_grant", "ada@example.com's sign-in on this machine was revoked", true},
 		{"the unregistered words under another code", 400, "invalid_request", description, true},

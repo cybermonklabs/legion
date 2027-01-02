@@ -116,6 +116,7 @@ LISTENER=.github/workflows/release-envoy-listener.yaml
 INFRA=.github/workflows/release-envoy-infra.yaml
 PROVIDER=.github/workflows/aws-provider.yaml
 BACKFILL=.github/workflows/dispatch-grant-backfill.yaml
+CLI=.github/workflows/release-legion-cli.yaml
 
 write_green() {
   local dir=$1
@@ -249,8 +250,16 @@ jobs:
         with:
           persist-credentials: false
       - run: echo hello
+  legion_cli_build:
+    needs: plan_and_reserve
+    if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.legion_cli_state == 'reserved'
+    uses: ./.github/workflows/release-legion-cli.yaml
+    permissions:
+      contents: read
+    with:
+      version: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_cli.version }}
   publish:
-    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, codex_envoy_build, pi_cipher_build, claude_code_cipher_build, codex_cipher_build, claude_code_dispatch_build, codex_dispatch_build, worker_image, pi_legion_publish]
+    needs: [plan_and_reserve, legion_cli_build, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, codex_envoy_build, pi_cipher_build, claude_code_cipher_build, codex_cipher_build, claude_code_dispatch_build, codex_dispatch_build, worker_image, pi_legion_publish]
     if: always() && github.event_name == 'push' && needs.plan_and_reserve.result == 'success' && needs.pi_legion_publish.result == 'success'
     uses: ./.github/workflows/worker-image.yaml
     with:
@@ -723,7 +732,17 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" claude-code-dispatch-v --tag "claude-code-dispatch-v$CLAUDE_CODE_DISPATCH"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" codex-dispatch-v --tag "codex-dispatch-v$CODEX_DISPATCH"
           "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-v --tag "legion-v$LEGION"
+          "$GITHUB_WORKSPACE/.github/scripts/release-current-source.sh" legion-cli-v --tag "legion-cli-v$LEGION_CLI"
           printf 'current=true\npi_envoy=true\npi_legion=true\npi_dispatch=true\nclaude=true\ncodex=true\npi_cipher=true\nclaude_code_cipher=true\ncodex_cipher=true\nclaude_code_dispatch=true\ncodex_dispatch=true\n' >> "$GITHUB_OUTPUT"
+      - id: legion_cli_attest
+        name: Attest the CLI release assets
+        if: steps.source.outcome == 'success' && steps.source.outputs.legion_cli == 'true' && steps.legion_cli_inputs.outcome == 'success'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: ${{ runner.temp }}/legion-cli-assets/*
+      - name: Publish Legion CLI
+        if: steps.source.outcome == 'success' && steps.source.outputs.legion_cli == 'true' && steps.legion_cli_attest.outcome == 'success'
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "legion-cli-v$LEGION_CLI" notes SHA256SUMS'
       - name: Publish Pi Envoy
         if: steps.source.outcome == 'success' && steps.source.outputs.pi_envoy == 'true'
         run: '"$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/pi-envoy "$PI_ENVOY" package.tgz'
@@ -997,6 +1016,19 @@ jobs:
       - uses: actions/setup-go@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: packages/envoy/infra/aws-provider/build.sh prepare --work-dir work --output-dir source
       - run: .github/scripts/release-push.sh no-credential
+  verify:
+    needs: targets
+    runs-on: macos-15
+    permissions:
+      contents: read
+    env:
+      GIT_CONFIG_NOSYSTEM: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: packages/envoy/infra/aws-provider/build.sh verify --work-dir work
+      - run: .github/scripts/release-push.sh no-credential
   publish:
     needs: [targets, prepare]
     if: always() && !cancelled() && needs.targets.result == 'success' && needs.prepare.result == 'success'
@@ -1023,6 +1055,32 @@ ln -s "$script_dir/shell_commands.py" "$green/.github/scripts/shell_commands.py"
 ln -s "$script_dir/workflow_conditions.py" "$green/.github/scripts/workflow_conditions.py"
 write_green "$green/.github/workflows"
 printf 'jobs: {}\n' > "$green/.github/workflows/dispatch-ci-inputs.yaml"
+cat > "$green/$CLI" <<'YAML'
+name: Check Legion CLI
+on:
+  workflow_call:
+  pull_request:
+jobs:
+  build:
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: legion-cli-release build --version 1.2.3 --out out
+      - run: .github/scripts/release-push.sh no-credential
+  ship_check:
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          "$RUNNER_TEMP/bin/legion-cli-release" ship-check --target linux/amd64 assets 1.2.3
+      - run: .github/scripts/release-push.sh no-credential
+YAML
 
 echo "case: production, test image and backfill jobs hold their credential boundaries"
 root=$(fixture green)
@@ -1037,6 +1095,13 @@ refuses() {
   check "$2 in $1: exits 1" "$(is "$status" 1)"
   check "$2 in $1: names the problem" "$(contains "$out" "^::error::$1:[0-9]*: $5")"
 }
+
+refuses "$CLI" cli-ship-without-tripwire $'      - run: .github/scripts/release-push.sh no-credential\n' '' \
+  "job 'ship_check' runs dependency code (.*), so its last step must be the tripwire" 2
+refuses "$WORKER" cli-unguarded 'steps.source.outputs.legion_cli == '\''true'\''' "steps.source.outputs.current == 'true'" \
+  "job 'publish' step 'Publish Legion CLI' must follow the source guard" 2
+refuses "$WORKER" cli-no-exact-tag 'release-current-source.sh" legion-cli-v --tag' 'release-current-source.sh" legion-v --tag' \
+  "job 'publish' step 'source' must run the checkout's read-only exact-tag guard"
 reserve_line=$'          reservation=$("$GITHUB_WORKSPACE/.github/scripts/release-create.sh" --reserve "$TAG")\n'
 for row in "$BACKFILL reserve_releases" "$PROVIDER reserve"; do
   read -r workflow job <<< "$row"
@@ -1165,6 +1230,26 @@ run_check "$root"
 check "a workflow that calls itself: exits 1" "$(is "$status" 1)"
 check "names the loop at its uses line" \
   "$(contains "$out" "^::error::$IMAGE:$(line_of "$root/$IMAGE" '^    uses:'): job 'envoy_image_build / image' calls $IMAGE in a loop")"
+
+echo "case: a relative path runs the repository's code; an array's elements run nothing"
+provider_verify=$'      - run: packages/envoy/infra/aws-provider/build.sh verify --work-dir work\n'
+refuses "$PROVIDER" provider-verify-no-tripwire "$provider_tripwire" '' \
+  "job 'verify' runs dependency code (step 2 runs 'packages/envoy/infra/aws-provider/build.sh'), so its last step must be the tripwire" 3
+root=$(fixture provider-verify-anchored)
+mutate "$root/$PROVIDER" "$provider_verify" $'      - run: \'"$GITHUB_WORKSPACE/packages/envoy/infra/aws-provider/build.sh" verify --work-dir work\'\n'
+mutate "$root/$PROVIDER" "$provider_tripwire" '' 3
+run_check "$root"
+check "the script behind \$GITHUB_WORKSPACE, no tripwire: exits 1" "$(is "$status" 1)"
+check "the script behind \$GITHUB_WORKSPACE, no tripwire: names it" \
+  "$(contains "$out" "^::error::$PROVIDER:[0-9]*: job 'verify' runs dependency code (.*GITHUB_WORKSPACE/packages/envoy/infra/aws-provider/build\\.sh.*), so its last step must be the tripwire")"
+reserve_array=$'          members=(package/dist package/legion)\n          left_out=(--wildcards\n            --exclude=\'package/legion/roles/*/skills\')\n'
+root=$(fixture reservation-array)
+mutate "$root/$PROVIDER" "$reserve_line" "$reserve_array$reserve_line"
+run_check "$root"
+if [ "$status" -ne 0 ]; then printf '%s\n' "$out"; fi
+check "array elements with a / in a credentialed job: exits 0" "$(is "$status" 0)"
+refuses "$PROVIDER" reservation-relative-path "$reserve_line" $'          package/dist\n'"$reserve_line" \
+  "job 'reserve' holds a credential, but step 'Reserve the tag' runs 'package/dist'; dependency code"
 
 echo "case: the called workflow runs only through its callers and keeps their guards (rule 10)"
 real_image="$script_dir/../workflows/release-envoy-image.yaml"
@@ -2842,7 +2927,7 @@ refuses "$WORKER" worker-unqueued-npm 'run: skopeo copy --all --preserve-digests
 refuses "$LISTENER" listener-unqueued-latest '"$IMAGE" amd64.oci.tar' '"$IMAGE:latest" amd64.oci.tar' \
   "job 'publish_indexes' step 'Publish the commit index' moves a shared name"
 refuses "$WORKER" worker-unqueued-unguarded "steps.source.outcome == 'success' && " '' \
-  "job 'publish_worker' step 'Push the worker commit tag' must follow the source guard" 11
+  "job 'publish_worker' step 'Push the worker commit tag' must follow the source guard" 13
 refuses "$WORKER" worker-unqueued-family 'release-current-source.sh" legion-v --tag "legion-v$LEGION"' \
   'release-current-source.sh" pi-envoy-v --tag "pi-envoy-v$PI_ENVOY"' \
   "job 'publish_worker' step 'source' must run the checkout's read-only exact-tag guard" 2
@@ -2864,6 +2949,25 @@ refuses "$LISTENER" listener-unqueued-latest-input \
   $'        run: \'"$GITHUB_WORKSPACE/.github/scripts/release-publish-index.sh" "$IMAGE" amd64.oci.tar arm64.oci.tar >> "$GITHUB_OUTPUT"\'' \
   $'        uses: docker/build-push-action@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          push: true\n          tags: ghcr.io/example/listener:latest' \
   "job 'publish_indexes' step 'Publish the commit index' moves a shared name"
+
+root=$(fixture cli-release-in-publisher)
+add_publish_step "$root" $'      - name: Generate notes on PATH\n        run: legion-cli-release notes assets\n      - name: Generate notes from a download\n        run: |\n          "$RUNNER_TEMP/bin/legion-cli-release" notes assets\n'
+run_check "$root"
+check "refuses the CLI release program in a credentialed job" "$(is "$status" 1)"
+check "names the program on PATH" "$(contains "$out" "step 'Generate notes on PATH' runs 'legion-cli-release'")"
+check "names the downloaded program" "$(contains "$out" "step 'Generate notes from a download' runs '.*bin/legion-cli-release'")"
+
+root=$(fixture renamed-cli-attestation)
+mutate "$root/$WORKER" 'id: legion_cli_attest' 'id: renamed_cli_attestation'
+mutate "$root/$WORKER" 'steps.legion_cli_attest.outcome' 'steps.renamed_cli_attestation.outcome'
+run_check "$root"
+check "accepts a renamed CLI attestation with the CLI source guard" "$(is "$status" 0)"
+mutate "$root/$WORKER" "steps.source.outputs.legion_cli == 'true' && steps.legion_cli_inputs.outcome" \
+  "steps.source.outputs.current == 'true' && steps.legion_cli_inputs.outcome"
+run_check "$root"
+check "refuses a renamed CLI attestation with the wrong source guard" "$(is "$status" 1)"
+check "names the CLI guard required by the renamed attestation" \
+  "$(contains "$out" "step 'Attest the CLI release assets' must follow the source guard and require its successful outcome and legion_cli=true")"
 
 echo "part $part_n/$part_k made $part_runs of $check_runs check runs"
 if ((part_runs == 0)); then lib_check "part $part_n/$part_k makes at least one check run" false; fi
