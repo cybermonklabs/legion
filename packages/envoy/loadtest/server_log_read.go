@@ -17,6 +17,7 @@ import (
 const (
 	serverLogReadStopped = 3
 	serverLogReadDropped = 4
+	serverLogReadEnded   = 5
 	serverLogPoll        = 100 * time.Millisecond
 	serverLogLineFrom    = "0001-01-01T00:00:00Z"
 )
@@ -36,7 +37,8 @@ func runServerLogRead(args []string) error {
 	var o serverLogReadOptions
 	fs := newCommandFlagSet("server-log-read", "-dir <dir> [-since-time <t> | -from <position> | -tail <n>] [-limit-bytes <n>] [-follow] [-positions] [-timestamps]",
 		"Prints the log that loadgen server-log keeps in -dir, of the server's newest start, as the server wrote it.\n"+
-			"With -follow it goes on to the server's end. It exits "+strconv.Itoa(serverLogReadStopped)+" where loadgen server-log stopped the server, and\n"+
+			"With -follow it goes on to the server's end and exits "+strconv.Itoa(serverLogReadEnded)+" there, since kubectl exec gives 0 for a dropped\n"+
+			"connection too. It exits "+strconv.Itoa(serverLogReadStopped)+" where loadgen server-log stopped the server, and\n"+
 			strconv.Itoa(serverLogReadDropped)+" where a part of the log that it was asked for is no longer held; standard error says which.")
 	fs.StringVar(&o.dir, "dir", "", "the directory that loadgen server-log was given (required)")
 	since := fs.String("since-time", "", "begin at the first line of this time or later, RFC3339; a line that has no time has the one before's")
@@ -161,7 +163,10 @@ func (p *serverLogPrinter) print(life string, reader *serverLogReader) error {
 		if stop := serverLogStopOf(life); stop != nil {
 			return exitStatusError{serverLogReadStopped, fmt.Errorf("%w, so the server was stopped", stop)}
 		}
-		return os.WriteFile(filepath.Join(life, serverLogWasRead), nil, 0o600)
+		if err := os.WriteFile(filepath.Join(life, serverLogWasRead), nil, 0o600); err != nil || !p.o.follow {
+			return err
+		}
+		return exitStatusError{serverLogReadEnded, errors.New("the server ended, and its log was printed to its end")}
 	}
 }
 
