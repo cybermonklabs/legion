@@ -402,9 +402,9 @@ func TestATodoOfARunningRootTakesTheUnreadVerifiedCloseBeforeIt(t *testing.T) {
 	}
 }
 
-func TestAListingReadsTheLogOfARootOnceForEachCloseItTakes(t *testing.T) {
+func TestAListingReadsTheLogOfALinkedRootAloneOnceForEachCloseItTakes(t *testing.T) {
 	t.Parallel()
-	for _, edit := range []rootEdit{renameOfAFreeRoot, linkUnderALiveTree} {
+	for _, edit := range []rootEdit{renameOfAFreeRoot, {name: "a rename of a linked root", field: "title", before: liveParent, after: liveParent}} {
 		t.Run(edit.name, func(t *testing.T) {
 			t.Parallel()
 			h := newHistoryRig(t, edit)
@@ -424,9 +424,13 @@ func TestAListingReadsTheLogOfARootOnceForEachCloseItTakes(t *testing.T) {
 				h.storeAll(listing.steps)
 				before := h.served.reads.Load()
 				h.list(false)
-				if got, root := h.served.reads.Load()-before, h.issue(); got != listing.reads || root.VerifiedClosedRoot() != listing.verified {
+				reads, verified := listing.reads, listing.verified
+				if edit.after == "" {
+					reads, verified = 0, false
+				}
+				if got, root := h.served.reads.Load()-before, h.issue(); got != reads || root.VerifiedClosedRoot() != verified {
 					t.Errorf("a listing that shows %s reads the log %d times and leaves the close verified: %t; want %d and %t",
-						listing.shows, got, root.VerifiedClosedRoot(), listing.reads, listing.verified)
+						listing.shows, got, root.VerifiedClosedRoot(), reads, verified)
 				}
 			}
 		})
