@@ -945,57 +945,105 @@ func (s *Store) HoldsImportedTaskDelivery(ctx context.Context, c supervise.Claim
 		p.NewsOnly || p.CheckLook.Look != 0 || p.RetroRun != 0) {
 		return false, nil
 	}
-	stage, err := ReadTaskWorkflowImport(ctx, s.pool, c.Issue)
-	if err != nil || stage.ID == "" {
+	retained, err := s.readRetainedTaskRuns(ctx, c)
+	if err != nil || retained.stage.ID == "" {
 		return false, err
 	}
-	var source LegacyTaskSource
-	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
-		return false, err
-	}
-	source, err = source.WithUncountedRuns(c.Issue, stage.Generation, stage.Tasks)
-	if err != nil {
-		return false, err
-	}
-	queued, err := source.QueuedTaskRuns(c.Issue)
-	if err != nil {
-		return false, err
-	}
-	original := slices.IndexFunc(source.Claims, func(prior LegacyTaskClaim) bool {
-		return prior.Token == string(c.Token) && prior.Role == string(c.Role) && prior.Session == c.Session &&
-			prior.Generation != 0 && prior.Generation <= c.Generation
-	})
-	for attempt, d := range queued {
-		if !d.MatchesPending(c) && !(p == nil && d.OutboxRow != 0 && original >= 0 && d.Claim == string(c.Token)) {
+	for attempt, d := range retained.queued {
+		if !d.MatchesPending(c) && !(p == nil && d.OutboxRow != 0 && retained.original >= 0 && d.Claim == string(c.Token)) {
 			continue
 		}
-		if stage.Payload == nil {
-			live, err := source.LiveTaskLaunches(c.Issue, stage.Generation, nil)
+		if retained.stage.Payload == nil {
+			live, err := retained.source.LiveTaskLaunches(c.Issue, retained.stage.Generation, nil)
 			if errors.Is(err, ErrRetainedTaskInput) {
 				return true, nil
 			}
 			_, launched := live[attempt]
 			return !launched, err
 		}
-		var sealed struct {
-			Attempts []struct {
-				ID       string     `json:"id"`
-				Current  bool       `json:"current"`
-				Launches []struct{} `json:"launches"`
-				Report   *struct{}  `json:"report"`
-			} `json:"attempts"`
-		}
-		if err := json.Unmarshal(stage.Payload, &sealed); err != nil {
-			return false, err
-		}
-		for _, a := range sealed.Attempts {
-			if a.ID == attempt && a.Current && len(a.Launches) == 0 && a.Report == nil {
-				return true, nil
-			}
-		}
-		return false, nil
+		a, found, err := retained.attempt(attempt)
+		return found && len(a.Launches) == 0, err
 	}
 	return false, nil
+}
+
+// RetainsImportedTaskText reports whether the task roster still owes the original conversation of this
+// claim the retained message of its earlier release, which then also tells what that release's process left.
+func (s *Store) RetainsImportedTaskText(ctx context.Context, c supervise.Claim) (bool, error) {
+	if c.Issue == "" || c.Pending != nil || c.Session == "" || !c.EndedWork.Tells() {
+		return false, nil
+	}
+	retained, err := s.readRetainedTaskRuns(ctx, c)
+	if err != nil || retained.stage.ID == "" || retained.original < 0 ||
+		c.EndedWork.Generation > retained.source.Claims[retained.original].Generation {
+		return false, err
+	}
+	for attempt, d := range retained.queued {
+		if d.Claim != string(c.Token) {
+			continue
+		}
+		if retained.stage.Payload == nil {
+			return true, nil
+		}
+		if _, found, err := retained.attempt(attempt); found || err != nil {
+			return found, err
+		}
+	}
+	return false, nil
+}
+
+type retainedTaskRuns struct {
+	stage    TaskWorkflowImportStage
+	source   LegacyTaskSource
+	queued   map[string]LegacyTaskDelivery
+	original int
+}
+
+type sealedImportAttempt struct {
+	ID       string     `json:"id"`
+	Current  bool       `json:"current"`
+	Launches []struct{} `json:"launches"`
+	Report   *struct{}  `json:"report"`
+}
+
+func (s *Store) readRetainedTaskRuns(ctx context.Context, c supervise.Claim) (retainedTaskRuns, error) {
+	retained := retainedTaskRuns{original: -1}
+	stage, err := ReadTaskWorkflowImport(ctx, s.pool, c.Issue)
+	if err != nil || stage.ID == "" {
+		return retained, err
+	}
+	var source LegacyTaskSource
+	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
+		return retained, err
+	}
+	source, err = source.WithUncountedRuns(c.Issue, stage.Generation, stage.Tasks)
+	if err != nil {
+		return retained, err
+	}
+	queued, err := source.QueuedTaskRuns(c.Issue)
+	if err != nil {
+		return retained, err
+	}
+	original := slices.IndexFunc(source.Claims, func(prior LegacyTaskClaim) bool {
+		return prior.Token == string(c.Token) && prior.Role == string(c.Role) && prior.Session == c.Session &&
+			prior.Generation != 0 && prior.Generation <= c.Generation
+	})
+	return retainedTaskRuns{stage: stage, source: source, queued: queued, original: original}, nil
+}
+
+func (r retainedTaskRuns) attempt(id string) (sealedImportAttempt, bool, error) {
+	var sealed struct {
+		Attempts []sealedImportAttempt `json:"attempts"`
+	}
+	if err := json.Unmarshal(r.stage.Payload, &sealed); err != nil {
+		return sealedImportAttempt{}, false, err
+	}
+	for _, a := range sealed.Attempts {
+		if a.ID == id && a.Current && a.Report == nil {
+			return a, true, nil
+		}
+	}
+	return sealedImportAttempt{}, false, nil
 }
 
 func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (TaskWorkflowImportStage, error) {

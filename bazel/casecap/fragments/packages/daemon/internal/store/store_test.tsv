@@ -566,6 +566,7 @@
 ["TestTheRollForwardMarksUncountedEachIssueTheEarlierReleaseMoved"]	300
 ["TestTheRollForwardReadsNoEntryARollbackPastTheEntriesNumberedAgain"]	300
 ["TestTheRollForwardUncountsOnlyThePlacesTheEarlierReleaseMayHaveStarted"]	300
+["TestTheRosterOwesTheOriginalConversationTheRetainedTextOfItsEarlierRelease"]	300
 ["TestTheRoundAClaimLeftRoundTrips"]	300
 ["TestTheRoundCountsLeaveThePhasesAndTheTasks"]	300
 ["TestTheRoundCountsMigrationDeletesTheNoticesNoReleaseWrites"]	300

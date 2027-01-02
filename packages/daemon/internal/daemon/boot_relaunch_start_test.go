@@ -513,6 +513,7 @@ func TestAnUnconfirmedImportedDeliveryWaitsForItsTaskLaunchAtBoot(t *testing.T) 
 
 func holdImportedStarts(p *pacedLaunchRig) {
 	p.sup.deps.TaskSessionOwed, p.sup.deps.ImportedTaskPending = p.st.TaskSessionOwed, p.st.HoldsImportedTaskDelivery
+	p.sup.deps.ImportedTaskText = p.st.RetainsImportedTaskText
 }
 
 func checkImportedDeliveryAtBoot(t *testing.T, cut string) {

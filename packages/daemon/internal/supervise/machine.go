@@ -445,6 +445,7 @@ type Deps struct {
 	TaskProcessHeld         func(context.Context, Claim) (bool, error)
 	TaskSessionOwed         func(context.Context, Delivery) (bool, error)
 	ImportedTaskPending     func(context.Context, Claim) (bool, error)
+	ImportedTaskText        func(context.Context, Claim) (bool, error)
 	// TaskStartDue asks the daemon's task roster to run the claim's task launch again: the wake pacing held
 	// the claim's task process start (ErrTaskStartPaced) and its turn has come, or the pod update round that the
 	// start waited for has ended. It runs on the machine, so it must not wait for the roster's pass. The daemon
