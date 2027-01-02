@@ -411,7 +411,8 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 		registered.Huma.MaxBodyBytes = -1
 		registered.Huma.RejectUnknownQueryParameters = true
 		registered.Huma.Middlewares = huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
-			if err := binding.shape.passedOver(ctx, !facts.Policy.NoSession); err != nil {
+			request, _ := humago.Unwrap(ctx)
+			if err := facts.PassedOver(request); err != nil {
 				_ = huma.WriteErr(api, ctx, http.StatusBadRequest, err.Error(), err)
 				return
 			}

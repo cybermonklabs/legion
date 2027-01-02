@@ -227,8 +227,9 @@ func (d *V2Decoder) ReadQuery(r *http.Request) (*http.Request, error) {
 	return read, nil
 }
 
-// keepQuery keeps the query for the layers that look at it, where Huma reads the request: its refusal
-// of the query comes last, so that a caller without the right learns nothing of what the route takes.
+// keepQuery keeps the query for the layers that look at it, where Huma reads the request: the query is
+// refused behind every gate (KeyedWrites for a write with a key, else Huma), so that a caller without
+// the right learns nothing of what the route takes.
 func (d *V2Decoder) keepQuery(r *http.Request) *http.Request {
 	given := r.URL.Query()
 	d.noteListQuery(r, given)
