@@ -151,6 +151,24 @@ func TestAStopCompletesOnTheEvidenceTheExecutorAppends(t *testing.T) {
 		if err := r.completeStop(t, request); err != nil {
 			t.Fatalf("the stop did not complete once the evidence discharged the right: %v", err)
 		}
+
+		// The close the executor kept for the discharged right is dropped on the log's word, not
+		// tried again against a reaper whose generation may be retired by now. Control: the close
+		// is still kept, and the log still refuses the handoff, so a try would be counted.
+		r.e.closes.mu.Lock()
+		kept := len(r.e.closes.pending[r.sid])
+		r.e.closes.mu.Unlock()
+		if kept != 1 {
+			t.Fatalf("the executor keeps %d closes for the session after its refused retry; want 1", kept)
+		}
+		before := refused.Load()
+		r.e.retryCloses(ctx, r.sid)
+		if refused.Load() != before {
+			t.Fatal("the executor tried again the close of a right the evidence had discharged")
+		}
+		if left := r.e.closes.take(r.sid); len(left) != 0 {
+			t.Fatalf("the executor still keeps closes %+v for a right the evidence discharged", left)
+		}
 	})
 }
 

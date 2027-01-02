@@ -87,12 +87,46 @@ func (e *Executor) closeFailed(c ticketClose, err error) {
 
 // retryCloses tries again every close this executor still owes for the session. Each close also
 // settles the evidence it was holding back, when that evidence is already written.
+//
+// A right the log no longer holds open was closed by evidence of its own: an authenticated empty
+// that answered its generation's drain challenge, or a fence of this incarnation, discharges it
+// in the transaction that writes that evidence. Its close is dropped without asking the reaper,
+// whose generation may be retired by then. When the log cannot be read, every close is tried.
 func (e *Executor) retryCloses(ctx context.Context, session uuid.UUID) {
-	for _, c := range e.closes.take(session) {
+	owed := e.closes.take(session)
+	if len(owed) == 0 {
+		return
+	}
+	held, known := e.openRights(ctx, session)
+	for _, c := range owed {
+		if known && !held[c.attempt] {
+			e.cfg.Logf("executor: the log no longer holds the right of %s (attempt %s) open, so its close is dropped", c.what, c.attempt)
+			continue
+		}
 		if err := e.tryClose(ctx, c); err != nil {
 			e.closeFailed(c, err)
 		}
 	}
+}
+
+// openRights is the set of this incarnation's rights the log still holds open in the session.
+// known is false when the log could not be read, and nothing can then be dropped on its word.
+func (e *Executor) openRights(ctx context.Context, session uuid.UUID) (map[uuid.UUID]bool, bool) {
+	incarnation, err := uuid.Parse(e.incarnation)
+	if err != nil {
+		e.cfg.Logf("executor: read this incarnation %q: %v", e.incarnation, err)
+		return nil, false
+	}
+	open, err := e.cfg.Log.OpenLaunchTickets(ctx, session, e.cfg.ID, incarnation)
+	if err != nil {
+		e.cfg.Logf("executor: read the open launch rights of %s: %v", incarnation, err)
+		return nil, false
+	}
+	held := make(map[uuid.UUID]bool, len(open))
+	for _, t := range open {
+		held[t.AttemptID] = true
+	}
+	return held, true
 }
 
 // tryClose closes one right against what became of its launch. When the launch itself did not
