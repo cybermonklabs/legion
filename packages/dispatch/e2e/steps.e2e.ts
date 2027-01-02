@@ -1041,6 +1041,71 @@ for (const [view, read] of [
   });
 }
 
+for (const ran of [true, false]) for (const [view, read] of [
+  ["plan", "steps"],
+  ["artifacts", "references"],
+] as const) {
+  // SLOW(>=2s): a plan with runs and an issue linked both ways, one read held until a finger is down.
+  test(`PROBE12 ran=${ran} on ${view}, a tap opens the next fold although the ${read} of the first one arrive under the finger`, async ({
+    browser,
+  }) => {
+    const { issue, run } = await historicalTask();
+    if (ran) await putStep(issue.key, crypto.randomUUID(), {
+      ...run,
+      ended_at: at("10:50"),
+      started_at: at("10:45"),
+      task: "t1",
+    });
+    const linked = await createIssue({ project: issue.project, title: "Linked both ways" });
+    await createMessage(issue.key, { body: `Waits for dispatch://${linked.key}.` });
+    await createMessage(linked.key, { body: `Follows dispatch://${issue.key}.` });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 844, width: 390 },
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto(`/issues/${issue.key}/${view}`);
+      const main = page.getByTestId("main-content");
+      const folds = main.getByRole("button", {
+        name: /^(Steps and runs|References \(|Referenced by \()/,
+      });
+      await expect(folds).toHaveCount(2);
+      const [first, next] = [folds.first(), folds.last()];
+      const loading = main.getByText(`Loading ${read}…`, { exact: true });
+      const answer = await holdFirstRequest(
+        page,
+        ({ pathname }) => pathname === `/api/v1/issues/${issue.key}/${read}`
+      );
+      await first.tap();
+      const route = await answer.held;
+      await expect(loading).toBeVisible();
+
+      const finger = await pressFinger(page, await centerOf(next));
+      const place = await next.boundingBox();
+      const arrived = page.waitForResponse((response) => response.request() === route.request());
+      await route.continue();
+      await (await arrived).finished();
+      const seen: string[] = [];
+      for (let turn = 0; turn < 7; turn += 1) {
+        const box = await next.boundingBox();
+        seen.push(`${turn * 50}ms y=${Math.round(box?.y ?? -1)} first=${Math.round((await first.boundingBox())?.y ?? -1)} loading=${await loading.count()}`);
+        await page.waitForTimeout(50);
+      }
+      console.log(`PROBE12 ran=${ran} ${view} down at y=${Math.round(place?.y ?? -1)} | ${seen.join(" | ")}`);
+      await finger.lift();
+      await page.waitForTimeout(400);
+      console.log(`PROBE12 ran=${ran} ${view} after the lift next=${await next.getAttribute("aria-expanded")} first=${await first.getAttribute("aria-expanded")} y=${Math.round((await next.boundingBox())?.y ?? -1)}`);
+
+      await expect(next).toHaveAttribute("aria-expanded", "true");
+      await expect(first).toHaveAttribute("aria-expanded", "true");
+      await expect(loading).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 for (const action of ["scrolls away", "goes Back to Plan"]) {
   // SLOW(>=2s): Hold the document until the saved run opens and the reader leaves it.
   test(`a late Plan document keeps the reader's place after the reader ${action} @phone`, async ({
