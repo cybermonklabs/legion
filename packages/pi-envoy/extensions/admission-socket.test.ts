@@ -768,7 +768,7 @@ describe("on Envoy's native path", () => {
       const { host, envoy } = await startAdmitted("taken");
       const raw = personMail();
       host.dispatch.stores(raw);
-      const accept = holdRequest(host.dispatch, "/accept");
+      const accept = holdRequest(host.dispatch, "/state");
       const word = envoy.library.give("m-1", raw);
       await until("Dispatch to be asked for the message", rowProbe(accept.isAsked));
       expect((await request(socket, "close")).turn_running).toBe(true);
