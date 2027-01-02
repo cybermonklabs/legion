@@ -23,6 +23,11 @@ import (
 // for the same answer key (INFRA-204, "One answer").
 const AnswerReplayedHeader = "Dispatch-Answer-Replayed"
 
+// AnswerReplayedValue is the value of AnswerReplayedHeader on a replayed answer: a structured
+// field true (RFC 9651). The transfer reads it in each server process's own probe of the keyed
+// path (ProbeAnswerReservation).
+const AnswerReplayedValue = "?1"
+
 // AnswerRequest is the answer identity a keyed writer sends on a delivery reply: the key it derived
 // (listenerwire.AnswerKey) and the original recipient and delivery that the key was derived from.
 // Dispatch never trusts the key: it recomputes it from the delivery's grant.
@@ -236,7 +241,7 @@ func (s *Server) replayReservedComment(w http.ResponseWriter, r *http.Request, t
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	w.Header().Set(AnswerReplayedHeader, "?1")
+	w.Header().Set(AnswerReplayedHeader, AnswerReplayedValue)
 	routing.WriteJSON(w, http.StatusOK, reply)
 }
 
@@ -255,7 +260,7 @@ func (s *Server) replayReservedMessage(w http.ResponseWriter, r *http.Request, t
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	w.Header().Set(AnswerReplayedHeader, "?1")
+	w.Header().Set(AnswerReplayedHeader, AnswerReplayedValue)
 	routing.WriteJSON(w, http.StatusOK, ReplyRead{ShapedMessage: NewShapedMessage(reply, texttrees.Wanted(r)), Duplicate: true})
 }
 
