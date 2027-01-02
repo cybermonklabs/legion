@@ -776,15 +776,14 @@ func stateWithGuarded(ctx context.Context, state []byte, guarded guardedPart, ma
 // each client with the first clock of its refused suffix, sorted by client, which the append cut
 // out (cutRefusedGuards): a version of 0 with suffixes is an update the cut left nothing of. The
 // caller learns from them the refusals another process committed, which no message tells this one.
-func (p *PgVersioned) AppendGuardedUpdate(ctx context.Context, room string, update []byte, message *messageRecord) (persistence.Version, [][2]uint64, error) {
-	ranges, err := insertedRanges(update)
+func (p *PgVersioned) AppendGuardedUpdate(ctx context.Context, room string, update BrowserUpdate) (persistence.Version, [][2]uint64, error) {
+	ranges, err := insertedRanges(update.Update)
 	if err != nil {
 		return 0, nil, err
 	}
 	var cut [][2]uint64
-	guarded := unplacedUpdate(ctx, update)
-	guarded.guarded, guarded.message, guarded.refusedCut = ranges, message, &cut
-	version, err := p.appendUpdates(ctx, room, []BrowserUpdate{guarded}, false)
+	update.guarded, update.refusedCut = ranges, &cut
+	version, err := p.appendUpdates(ctx, room, []BrowserUpdate{update}, false)
 	return version, cut, err
 }
 
@@ -854,7 +853,14 @@ func cutRefusedFrom(from map[crdt.ClientID]uint64, updates []BrowserUpdate) ([]B
 			if err != nil {
 				return nil, fmt.Errorf("cut a refused part before storing a guarded update: %w", err)
 			}
+<<<<<<< bb9bc8015e06faf673a0c607e5e37a3c997bdb25
+			update.guarded = withoutRanges(update.guarded, update.refused)
+			if len(update.guarded) == 0 && update.Credit == update.guardedCredit {
+				update.Credit = nil
+			}
+=======
 			update.Update, update.guarded = cut, withoutRanges(update.guarded, refused)
+>>>>>>> b92005825c3e16dfa9b2c0d634d1a82d3caab944
 			if update.instance == nil {
 				content, err := crdt.ContentIDsFromUpdateV1(update.Update)
 				if err != nil {

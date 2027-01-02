@@ -96,6 +96,9 @@ type documentUpdateClass struct {
 	continues      bool
 	owed           int64
 	othersMeasured int64
+
+	unmeasuredCredit *UpdateCredit
+	guardedCredit    *UpdateCredit
 }
 
 func (c *documentUpdateClass) charged() int { return len(c.content()) + int(c.owed) }
@@ -245,17 +248,12 @@ func (s *Service) unusedLocked(state *roomState) bool {
 }
 
 type parkedBytes struct {
-	update    []byte
-	instance  *roomInstance
-	seq       uint64
-	guarded   bool
-	origin    any
-	admission *schemaAdmission
-	message   *messageRecord
-	class     *queuedClass
-
-	othersMeasured int64
-	credit         *UpdateCredit
+	update   BrowserUpdate
+	instance *roomInstance
+	seq      uint64
+	guarded  bool
+	origin   any
+	class    *queuedClass
 }
 
 func (s *Service) queueUpdateClass(room string, update []byte, class documentUpdateClass, stored bool) *queuedClass {

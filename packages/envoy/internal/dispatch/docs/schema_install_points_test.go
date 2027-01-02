@@ -290,10 +290,10 @@ func TestAnExcerptRecordAnInstallOvertookIsLeftForTheNextPass(t *testing.T) {
 	read := pmdoc.ServedSchema()
 	installRespellingSchema(t)
 	drift := refs.ExcerptDrift{FromID: id, Version: 1}
-	if outcome, err := service.recordReconciledExcerpts(context.Background(), drift, nil, nil, read); err != nil || outcome != excerptOvertaken {
+	if outcome, err := service.recordReconciledExcerpts(context.Background(), drift, nil, nil, DocumentStamp{}, read); err != nil || outcome != excerptOvertaken {
 		t.Fatalf("an excerpt record whose read an install overtook = %v (%v), want it left for the next pass", outcome, err)
 	}
-	if outcome, err := service.recordReconciledExcerpts(context.Background(), drift, nil, nil, pmdoc.ServedSchema()); err != nil || outcome != excerptRecorded {
+	if outcome, err := service.recordReconciledExcerpts(context.Background(), drift, nil, nil, DocumentStamp{}, pmdoc.ServedSchema()); err != nil || outcome != excerptRecorded {
 		t.Fatalf("the excerpt record read under the served schema = %v (%v), want it recorded", outcome, err)
 	}
 }
@@ -403,7 +403,7 @@ func TestARebuildAcrossAnInstallTakesTheHeldBackEditThatTheInstalledSchemaAdmits
 			heldBack := newProofHistory(t, 3, base, edit).write(listed)
 			persist := NewPgVersioned(database)
 			appendUpdates(t, persist, artifactID, base, edit)
-			if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, heldBack, nil); err != nil {
+			if _, _, err := persist.AppendGuardedUpdate(context.Background(), artifactID, BrowserUpdate{Update: heldBack}); err != nil {
 				t.Fatalf("append the edit that the server holds back: %v", err)
 			}
 			service, held, _ := newUnloadableService(t, database)
