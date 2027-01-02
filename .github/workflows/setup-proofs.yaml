@@ -1,21 +1,8 @@
 name: Setup proofs
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - .github/workflows/setup-proofs.yaml
-      - packages/envoy/deploy/compose/buckets.Dockerfile*
-      - packages/envoy/deploy/compose/single-node.compose.yml
-      - packages/envoy/deploy/compose/single-node.nats.conf
-      - packages/envoy/docker/Dockerfile*
-      - packages/envoy/internal/singlenode/*.go
-      - packages/envoy/internal/singlenodetest/setup_test.go
-      - packages/envoy/internal/singlenodetest/testdata/**
-      - scripts/e2e/lib/run-verdict.sh
-      - scripts/e2e/lib/transcript.sh
-      - scripts/e2e/one-machine-setup.sh
-  workflow_dispatch:
+  push:
+    branches: [INFRA-10180/own-postgres-trial]
 
 concurrency:
   group: setup-proofs-${{ github.event.pull_request.number || github.run_id }}
@@ -29,6 +16,10 @@ jobs:
     name: the one-machine setup starts, moves and restarts with its messages
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        broken: [nothing, any-database]
     timeout-minutes: 60
     cache-mode: read
     steps:
@@ -39,6 +30,11 @@ jobs:
         with:
           go-version-file: packages/envoy/go.mod
           cache: false
+      - name: Let each number open every database
+        if: matrix.broken == 'any-database'
+        run: |
+          sed -i 's/local  sameuser  all       peer/local  all       all       peer/' packages/envoy/deploy/compose/single-node.compose.yml
+          git diff --exit-code && exit 1 || git diff
       - name: Run the setup with Docker Compose
         env:
           ONE_MACHINE_EVIDENCE_DIR: ${{ runner.temp }}/evidence
@@ -46,5 +42,5 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: one-machine-setup
+          name: one-machine-setup-${{ matrix.broken }}
           path: ${{ runner.temp }}/evidence
