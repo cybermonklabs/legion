@@ -1101,7 +1101,6 @@ live_reads() {
     reads+=(
       "issue-comments|same|agent|/api/v1/issues/$key/comments"
       "issue-asks|same|agent|/api/v1/issues/$key/asks"
-      "issue-results|same|agent|/api/v1/issues/$key/results"
       "v2-issue-comments|same|agent|/api/v2/issues/$key/comments"
       "v2-issue-asks|same|agent|/api/v2/issues/$key/asks"
       "v2-issue-checks|same|agent|/api/v2/issues/$key/checks"

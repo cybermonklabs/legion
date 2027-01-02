@@ -1214,14 +1214,14 @@ async function credentialRows(
       .map(Number);
     return { branch_commits: branches, events, pull_request_heads: heads };
   };
-  const results = issuePath(manifest.issue, "/results");
+  const checks = `/api/v2/issues/${encodeURIComponent(manifest.issue)}/checks`;
   const ask = async (
     credential: string,
     headers: Record<string, string>,
     write?: { readonly path: string; readonly body: string }
   ): Promise<CredentialRow> => {
     const method = write === undefined ? "GET" : "POST";
-    const path = write?.path ?? results;
+    const path = write?.path ?? checks;
     const response = await fetch(new URL(path, stack.proxy_url), {
       body: write?.body,
       headers,

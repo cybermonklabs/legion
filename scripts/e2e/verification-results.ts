@@ -107,16 +107,13 @@ function asPerson(method: string, path: string, body?: Json): Promise<unknown> {
   return dispatchCall(dispatchUrl, method, path, { Cookie: personCookie, Origin: origin }, body);
 }
 
-async function checksOf(key: string, at?: string): Promise<readonly CheckBlock[]> {
-  const query = at === undefined ? "" : `?at=${encodeURIComponent(at)}`;
-  const body = (await asSession("GET", issuePath(key, `/results${query}`))) as {
-    checks: CheckBlock[];
-  };
-  return body.checks;
-}
-
-async function checkOf(key: string, blockID: string): Promise<CheckBlock> {
-  const found = (await checksOf(key)).find((check) => check.block_id === blockID);
+async function checkOf(key: string, blockID: string, at?: string): Promise<CheckBlock> {
+  const query = new URLSearchParams({ check: blockID, ...(at === undefined ? {} : { at }) });
+  const body = (await asSession(
+    "GET",
+    `/api/v2/issues/${encodeURIComponent(key)}/checks?${query}`
+  )) as { items: CheckBlock[] };
+  const found = body.items.find((check) => check.block_id === blockID);
   if (found === undefined) throw new Error(`${key} has no check ${blockID}`);
   return found;
 }
@@ -744,8 +741,8 @@ A default-branch result is compared with the default branch alone.
     if (!printedAt.includes(`the commit you named, ${named}`)) {
       return `the command with --at ${what} named another basis`;
     }
-    const checks = await checksOf(basesIssue, named);
-    for (const check of checks) {
+    for (const blockID of ["before", "after", "branch"]) {
+      const check = await checkOf(basesIssue, blockID, named);
       const bases = (check.compared_with ?? []).map((basis) => `${basis.kind} ${basis.commit}`);
       if (bases.join(", ") !== `named ${named}`) {
         return `?at=${what}: check ${check.block_id} compares with ${comparedOf(check)}`;
@@ -1035,10 +1032,10 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
     run: "bash scripts/e2e/verification-results.sh",
     surface: "cli",
   });
-  const childCheck = (await checksOf(child, commits.attributionBranch))[0];
-  const childStands = (childCheck?.results ?? []).map(standsOf).join(", ");
+  const childCheck = await checkOf(child, "child", commits.attributionBranch);
+  const childStands = (childCheck.results ?? []).map(standsOf).join(", ");
   note(
-    `${child} with ?at=${commits.attributionBranch.slice(0, 12)} compares with ${comparedOf(childCheck as CheckBlock)}, and its result stands ${childStands}`
+    `${child} with ?at=${commits.attributionBranch.slice(0, 12)} compares with ${comparedOf(childCheck)}, and its result stands ${childStands}`
   );
   if (childStands !== "at_basis") return `the child's results stand ${childStands}, want at_basis`;
   const childHeads = await checkOf(child, "child");

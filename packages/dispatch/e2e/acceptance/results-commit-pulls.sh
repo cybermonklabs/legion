@@ -241,18 +241,18 @@ want_ended() {
 }
 
 results() {
-  on "$1" GET "/api/v1/issues/$2/results"
+  on "$1" GET "/api/v2/issues/$2/checks?check=k1"
   if [[ "$status" == 200 ]]; then
     cp "$work/body" "$work/results.json"
   else
     printf '{}' >"$work/results.json"
-    miss read "process $1's GET /api/v1/issues/$2/results answered $status: $(body)"
+    miss read "process $1's GET /api/v2/issues/$2/checks?check=k1 answered $status: $(body)"
   fi
 }
 
 standing() {
   jq -r --arg id "${result_id[$1]}" \
-    'first(.checks[]?.results[]? | select(.id == $id) | .commit_stands.answer // "none") // "absent"' \
+    'first(.items[]?.results[]? | select(.id == $id) | .commit_stands.answer // "none") // "absent"' \
     "$work/results.json" 2>/dev/null || printf 'unreadable'
 }
 

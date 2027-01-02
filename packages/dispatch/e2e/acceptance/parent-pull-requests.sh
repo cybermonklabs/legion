@@ -159,11 +159,11 @@ pull_reads() {
 
 
 results_json() {
-  cli api --path "/api/v1/issues/$key/results" >"$work/api.out" 2>"$work/api.err" ||
-    fail "$1" "dispatch api --path /api/v1/issues/$key/results" "it exited $?: $(<"$work/api.out") $(<"$work/api.err")"
+  cli api --path "/api/v2/issues/$key/checks?check=c1" >"$work/api.out" 2>"$work/api.err" ||
+    fail "$1" "dispatch api --path /api/v2/issues/$key/checks?check=c1" "it exited $?: $(<"$work/api.out") $(<"$work/api.err")"
   sed -n '/^{/,$p' "$work/api.out" >"$work/body"
-  jq -e '.checks | arrays' "$work/body" >/dev/null 2>&1 ||
-    fail "$1" "dispatch api --path /api/v1/issues/$key/results" "no checks in: $(head -c 600 "$work/api.out")"
+  jq -e '.items | arrays' "$work/body" >/dev/null 2>&1 ||
+    fail "$1" "dispatch api --path /api/v2/issues/$key/checks?check=c1" "no checks in: $(head -c 600 "$work/api.out")"
   keep "$work/body" "$1-results.json"
 }
 
@@ -228,13 +228,13 @@ row_pass_stands_at_parent() {
   local row="$1" want compared line named=""
   results_json "$row"
   want="$(jq -cn --arg p "$parent" --arg h "$h1" '{kind: "pull_request", repo: $p, pull_request: 7, commit: $h}')"
-  compared="$(jq -c '[.checks[] | select(.block_id == "c1") | .compared_with[]? | {kind, repo, pull_request, commit}]' \
+  compared="$(jq -c '[.items[] | select(.block_id == "c1") | .compared_with[]? | {kind, repo, pull_request, commit}]' \
     "$work/body")" || fail "$row" "read c1's compared_with" "unreadable: $(body)"
   jq -e --argjson want "$want" 'any(.[]; . == $want)' <<<"$compared" >/dev/null ||
     fail "$row" "c1 is compared with the head of $parent#7 at $h1" "it is compared with $compared"
   pass "$row" "c1 is compared with $want"
   expect "$row" "a pass of c1 stands: pass_stands.answer is yes" '["yes"]' \
-    '[.checks[] | select(.block_id == "c1") | .pass_stands.answer]'
+    '[.items[] | select(.block_id == "c1") | .pass_stands.answer]'
   run "$row" "read the results of $key" results --issue "$key"
   keep "$work/out" "$row-results.txt"
   while IFS= read -r line; do
@@ -289,7 +289,7 @@ row_merged_upstream_closes() {
     "select coalesce((select on_branch::text from branch_commits where repo = '$parent' and branch = 'main' and sha = '$m1'), 'no row')"
   results_json "$row"
   expect "$row" "the results read compares c1 with the head of $parent#7, merged" '[true]' \
-    --arg p "$parent" '[.checks[] | select(.block_id == "c1") | .compared_with[]? | select(.repo == $p and .pull_request == 7) | .merged]'
+    --arg p "$parent" '[.items[] | select(.block_id == "c1") | .compared_with[]? | select(.repo == $p and .pull_request == 7) | .merged]'
 }
 
 row_no_read_after_close() {

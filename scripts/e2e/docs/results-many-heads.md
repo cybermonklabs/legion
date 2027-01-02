@@ -2,7 +2,7 @@
 
 - `results-many-heads.sh`
 
-  the default results read, `GET /api/v1/issues/{key}/results` as the packaged `dispatch results` command makes it, compares every open pull-request head of a large issue inside the client's 60 s bound, driven through the real `envoy-dispatch` against a loopback PostgreSQL the caller names, a NATS of the run's own, the e2e harness's fake Envoy and fake GitHub, the head's real Envoy listener, through which the head's CI reaches Dispatch's CI record, and a capturing proxy between the command and the server:
+  the default results read, as the packaged `dispatch results` command makes it, compares every open pull-request head of a large issue inside the client's 60 s bound, driven through the real `envoy-dispatch` against a loopback PostgreSQL the caller names, a NATS of the run's own, the e2e harness's fake Envoy and fake GitHub, the head's real Envoy listener, through which the head's CI reaches Dispatch's CI record, and a capturing proxy between the command and the server:
   the head answers what the baseline answers with no delay, in full, brief, JSON, `--at` and the v2 checks route;
   with a control delay on each commit-pulls request the baseline times out through released client 21.93.0 and the head answers whole through that client and the current one;
   three released clients read the head as they read the baseline;

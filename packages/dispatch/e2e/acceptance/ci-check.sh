@@ -496,11 +496,11 @@ derived k2 "c-ci prints the pass of CI run contracts at the open head" c-ci pass
   success 101 "$ci_words"
 line k2 "the result's reading is one line: the run's conclusion, its output title and summary, and its URL" \
   "  Reading: conclusion: success\ncontracts success\nThe contracts job concluded success.\nhttps://github.com/$driven_repo/actions/runs/40/job/$(id_of 9001)"
-get "/api/v1/issues/$k2_open/results"
-want_status 200 k2 "GET /results answers"
+get "/api/v2/issues/$k2_open/checks?check=c-ci"
+want_status 200 k2 "GET /checks answers"
 expect k2 "the one result is the derived one: its id, role, producer, run and commit" \
   "$(jq -cn --arg sha "$open_sha" --arg id "ci-run:$(id_of 9001)" '[[$id,"ci","github_app","github-actions","contracts",$sha]]')" \
-  '[.checks[] | select(.block_id == "c-ci") | .results[] | [.id, .role, .actor.kind, .actor.id, .run, .commit_sha]]'
+  '[.items[] | select(.block_id == "c-ci") | .results[] | [.id, .role, .actor.kind, .actor.id, .run, .commit_sha]]'
 no_rows k2 "check_results holds no row for $k2_open's c-ci" "$k2_open_artifact" c-ci
 
 ci_issue k2 "a check CI proves, whose run failed"
@@ -575,11 +575,11 @@ stage_head k2 "$k2_long" 106 "$long_sha" open
 results k2 "$k2_long"
 derived k2 "a run with a long summary still answers its pass" c-ci pass "$long_sha" success 106 \
   "$ci_words"
-get "/api/v1/issues/$k2_long/results"
-want_status 200 k2 "GET /results answers with the long summary"
+get "/api/v2/issues/$k2_long/checks?check=c-ci"
+want_status 200 k2 "GET /checks answers with the long summary"
 expect k2 "the reading holds the run's summary cut to 2,000 runes, between its conclusion and its URL" \
   "$(jq -cn --arg url "https://github.com/$driven_repo/actions/runs/40/job/$(id_of 9006)" '["conclusion: success",2000,$url]')" \
-  '[.checks[] | select(.block_id == "c-ci") | .results[0].observed | split("\n") | .[0], (.[1] | length), .[2]]'
+  '[.items[] | select(.block_id == "c-ci") | .results[0].observed | split("\n") | .[0], (.[1] | length), .[2]]'
 
 
 ci_issue k3 "a check CI proves, through every outcome of its run"
