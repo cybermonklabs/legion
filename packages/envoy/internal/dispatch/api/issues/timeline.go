@@ -68,11 +68,11 @@ var IssueTimelineText = fmt.Sprintf(" include=timeline adds timeline: the issue'
 	"The runs of every child are read first in plan order, and then the newest of a child past %[3]d: where that second read "+
 	"fails or runs out of the budget, such a child keeps its first %[3]d in plan order and signs_incomplete is true. "+
 	"The estimate history, the children's spans, the children's runs and the issue's own early signs share one read budget of %[5]s: "+
-	"signs_incomplete is true where the estimate history, a child run read or an early sign read failed or ran out of it. "+
-	"A failed first read of the children's runs leaves null runs and omitted_runs on every child and null folded_agent_spans. "+
-	"A null span list means the child history could not be read in the budget. "+
+	"signs_incomplete is true where the estimate history or the first read of the children's runs failed or ran out of it, the latter with null runs and "+
+	"omitted_runs on every child and null folded_agent_spans, and a null span list means the child history could not be read in it. "+
+	"An early sign read that fails or runs out of the budget also sets signs_incomplete. The timeline keeps earlier results. "+
 	"On the issue's own tasks, sent_back counts failed tests and reviews. large_pull_request gives the repo, number and "+
-	"predicted duration relative to the repository's median-sized pull request for the largest qualifying visible open pull request. "+
+	"fitted merge time relative to the repository's median-sized pull request for the largest qualifying visible open pull request. "+
 	"slow_first_run_hours gives the implement hours before the first test or review when that time is in the project's slowest third. "+
 	"Each sign needs at least 50 usable comparisons. The three fields are null on descendant tasks. "+
 	"Completion comes from Legion's recorded pass or completed planned steps with every "+
