@@ -5,8 +5,8 @@ import type { RenderInboundResult } from "@legion/envoy-client/delivery";
 import { type HandledIdentity, HandledIdentitySchema } from "@legion/envoy-client/host/identity";
 import type { RegistrationAnswer } from "@legion/envoy-client/host/session-registry";
 import {
-  ChildRefusedError,
   type ChildRefusal,
+  ChildRefusedError,
   childRefusalOf,
   isChildRefusal,
 } from "./ended-subagent-mail";
@@ -61,6 +61,7 @@ export interface SubagentTopicRelay {
     named: readonly string[],
     saves?: FollowSaves
   ): Promise<string[]>;
+  subagentEvent?(channel: string, data: unknown): void;
 }
 
 interface EnvoySessionRecord {
