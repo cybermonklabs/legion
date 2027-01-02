@@ -67,17 +67,19 @@ type keeperCall struct {
 }
 
 // keeperBroker answers as the broker does: the enrollment of a thumbprint it holds live answers
-// 200 with that enrollment's id and any other 201 with a new one, and the renewal of an
-// enrollment it ended answers ENROLLMENT_NOT_LIVE. Every lease ends an hour after the fake's now.
+// 200 with that enrollment's id and the lease it holds, any other 201 with a new one, and the
+// renewal of an enrollment it ended answers ENROLLMENT_NOT_LIVE. A lease ends an hour after the
+// fake's now when the broker makes or renews its enrollment, and only a renewal moves it.
 type keeperBroker struct {
 	clock  *clocktest.Fake
 	server *httptest.Server
 
-	mu    sync.Mutex
-	calls []keeperCall
-	live  map[string]string
-	ended map[string]bool
-	made  int
+	mu     sync.Mutex
+	calls  []keeperCall
+	live   map[string]string
+	leases map[string]time.Time
+	ended  map[string]bool
+	made   int
 	// endsAtOnce ends each enrollment as the broker makes it, noLease answers each renewal with
 	// no lease end, and refusal refuses each renewal for good with that code.
 	endsAtOnce bool
@@ -87,7 +89,7 @@ type keeperBroker struct {
 
 func newKeeperBroker(t *testing.T, fake *clocktest.Fake) *keeperBroker {
 	t.Helper()
-	b := &keeperBroker{clock: fake, live: map[string]string{}, ended: map[string]bool{}}
+	b := &keeperBroker{clock: fake, live: map[string]string{}, leases: map[string]time.Time{}, ended: map[string]bool{}}
 	b.server = httptest.NewServer(http.HandlerFunc(b.serve))
 	t.Cleanup(b.server.Close)
 	return b
@@ -113,21 +115,28 @@ func (b *keeperBroker) serve(w http.ResponseWriter, r *http.Request) {
 			b.made++
 			id = fmt.Sprintf("enrollment-%d", b.made)
 			b.live[thumbprint] = id
+			b.leases[id] = b.clock.Now().Add(time.Hour)
 			if b.endsAtOnce {
 				b.ended[id] = true
 				delete(b.live, thumbprint)
 			}
 		}
+		lease := b.leases[id]
 		b.mu.Unlock()
 		if live {
 			w.WriteHeader(http.StatusOK)
 		} else {
 			w.WriteHeader(http.StatusCreated)
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"enrollment_id": id, "lease_expires_at": b.clock.Now().Add(time.Hour)})
+		_ = json.NewEncoder(w).Encode(map[string]any{"enrollment_id": id, "lease_expires_at": lease})
 	case renewal && strings.HasSuffix(renewed, "/renew"):
 		b.mu.Lock()
-		ended, noLease, refusal := b.ended[strings.TrimSuffix(renewed, "/renew")], b.noLease, b.refusal
+		id := strings.TrimSuffix(renewed, "/renew")
+		ended, noLease, refusal := b.ended[id], b.noLease, b.refusal
+		lease := b.clock.Now().Add(time.Hour)
+		if !ended && refusal == "" && !noLease {
+			b.leases[id] = lease
+		}
 		b.mu.Unlock()
 		switch {
 		case ended:
@@ -139,7 +148,7 @@ func (b *keeperBroker) serve(w http.ResponseWriter, r *http.Request) {
 		case noLease:
 			_ = json.NewEncoder(w).Encode(map[string]any{})
 		default:
-			_ = json.NewEncoder(w).Encode(map[string]any{"lease_expires_at": b.clock.Now().Add(time.Hour)})
+			_ = json.NewEncoder(w).Encode(map[string]any{"lease_expires_at": lease})
 		}
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -403,13 +412,17 @@ func TestAPodKeeperStartedAgainTakesUpItsKeyAndEnrollment(t *testing.T) {
 	keyPEM, err := os.ReadFile(filepath.Join(dir, PodKeyFile))
 	require.NoError(t, err)
 	before := len(broker.callsSoFar())
+	// The clock moves on before the second keeper starts, so the lease its renewal of the
+	// enrollment it takes up wins (70 minutes after keeperStart) differs from the lease the
+	// broker's take-up answer names, which no renewal has moved since the first keeper's.
+	fake.Set(keeperStart.Add(10 * time.Minute))
 
 	second := newTestKeeper(t, broker, fake, tokenFile, dir)
 	logs := logTo(second)
 	startKeeper(t, second)
 	require.Equal(t, "enrollment-1", second.EnrollmentID(), "a keeper started again takes up the live enrollment of the key it holds")
 	require.Equal(t, []map[string]any{
-		{"level": "INFO", "enrollment": "enrollment-1", "lease_expires_at": keeperStart.Add(time.Hour).Format(time.RFC3339), "enrolled": false},
+		{"level": "INFO", "enrollment": "enrollment-1", "lease_expires_at": keeperStart.Add(70 * time.Minute).Format(time.RFC3339), "enrolled": false},
 	}, logged(t, logs, "cipherclient: the pod's enrollment is live", "enrollment", "lease_expires_at", "enrolled"),
 		"a keeper started again logs the enrollment it took up, with the lease of the renewal that took it up")
 	again, err := os.ReadFile(filepath.Join(dir, PodKeyFile))
@@ -418,7 +431,7 @@ func TestAPodKeeperStartedAgainTakesUpItsKeyAndEnrollment(t *testing.T) {
 	enrollment, err := os.ReadFile(filepath.Join(dir, PodEnrollmentFile))
 	require.NoError(t, err)
 	require.Equal(t, "enrollment-1\n", string(enrollment))
-	awaitRenewal(t, fake, keeperStart.Add(20*time.Minute), "the second keeper's wait after its first renewal")
+	awaitRenewal(t, fake, keeperStart.Add(30*time.Minute), "the second keeper's wait after its first renewal, a third of what is left of its lease")
 	calls := broker.callsSoFar()[before:]
 	require.Equal(t, []string{
 		"/v1/launcher-credentials/token", "/v1/enrollments",

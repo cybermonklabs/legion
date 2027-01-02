@@ -491,7 +491,9 @@ func splitArgs(args []string, takesValue map[string]bool) (flagArgs, positional 
 
 func encodeKeyPEM(key *ecdsa.PrivateKey) ([]byte, error) { return cipherclient.EncodePEMKey(key) }
 
-func loadKey(path, file string) (*ecdsa.PrivateKey, error) { return cipherclient.LoadPEMKey(path, file) }
+func loadKey(path, file string) (*ecdsa.PrivateKey, error) {
+	return cipherclient.LoadPEMKey(path, file)
+}
 
 func parseKeyPEM(data []byte, name string) (*ecdsa.PrivateKey, error) {
 	return cipherclient.ParsePEMKey(data, name)
