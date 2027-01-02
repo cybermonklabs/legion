@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -53,32 +51,19 @@ func TestAMoveSentAtBothAddressesIsDecidedByItsState(t *testing.T) {
 }
 
 func aSessionIsReservedConsumedAndAssigned(t *testing.T, first, again moveCalls) {
-	const proof = "the-box-registration-proof"
 	box := testserver.NewBrokerCaller(t)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/registry/"+apitest.BrokerTestSession || r.URL.Query().Get("view") != "live-move-registration" {
-			http.NotFound(w, r)
-			return
-		}
-		core.WriteJSON(w, http.StatusOK, map[string]string{
-			"session_id": apitest.BrokerTestSession, "registration_principal": "person:" + apitest.BrokerTestPerson,
-			"key_thumbprint": box.Jkt, "proof_hash": apitest.MoveProofHash(proof),
-		})
-	}))
-	testcleanup.Add(t, listener.Close)
+	listener := listenerWithMoves(t, map[[2]string]any{{apitest.BrokerTestSession, listenerwire.LiveMoveRegistrationView}: liveBoxRegistration(box)})
 	issuer := apitest.NewServiceTokenIssuer(t)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Oidc: issuer.Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
 	})
-	token := apitest.PersonScopedTokenAnswer(box.Jkt)
-	token.Machine = "box@project.iam.gserviceaccount.com"
-	rig.Broker.Says("box", token)
+	signInOnABox(rig, box)
 	handler := rig.Handler
 	if first.onRequests != nil {
 		handler = testserver.RoutesOnRequests(t, rig.Database, rig.Served, first.onRequests...)
 	}
 	reserve := func(calls moveCalls, sandbox string) *httptest.ResponseRecorder {
-		method, path, body := calls.reserve(map[string]string{"session_id": apitest.BrokerTestSession, "sandbox_uid": sandbox, "registration_proof": proof})
+		method, path, body := calls.reserve(map[string]string{"session_id": apitest.BrokerTestSession, "sandbox_uid": sandbox, "registration_proof": boxMoveProof})
 		answer := httptest.NewRecorder()
 		handler.ServeHTTP(answer, box.Presenting(t, method, path, "box", body))
 		return answer
@@ -159,27 +144,11 @@ func TestARequestAssignsALegacyMoveAsTheOwner(t *testing.T) {
 }
 
 func aRequestAssignsALegacyMoveAsTheOwner(t *testing.T, calls moveCalls) {
-	const account = "system:serviceaccount:agent-sessions:agent-session"
-	var reads atomic.Int32
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/registry/"+apitest.BrokerTestSession || r.URL.Query().Get("view") != listenerwire.StoppedMoveRegistrationView {
-			http.NotFound(w, r)
-			return
-		}
-		reads.Add(1)
-		core.WriteJSON(w, http.StatusOK, listenerwire.StoppedMoveRegistration{
-			SessionID: apitest.BrokerTestSession, Principal: "service:" + account, KeyThumbprint: "old-key",
-		})
-	}))
-	testcleanup.Add(t, listener.Close)
-	issuer := apitest.NewServiceTokenIssuer(t)
-	watch := core.ServiceSubject{Issuer: "central", Subject: apitest.SessionMoveWatch}
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL:             listener.URL,
-		Oidc:                 oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "central", URL: issuer.URL()}}, apitest.ServiceTokenAudience),
-		SessionMoveConsumers: []core.ServiceSubject{watch},
-		SessionMoveLegacy:    core.SessionMoveLegacy{Watch: watch, Account: account},
+	listener := listenerWithMoves(t, map[[2]string]any{
+		{apitest.BrokerTestSession, listenerwire.StoppedMoveRegistrationView}: stoppedLegacyRegistration(apitest.BrokerTestSession),
 	})
+	issuer := apitest.NewServiceTokenIssuer(t)
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, legacyWatchServer(listener, issuer))
 	if calls.onRequests != nil {
 		handler = testserver.RoutesOnRequests(t, database, served, calls.onRequests...)
 	}
@@ -199,62 +168,48 @@ func aRequestAssignsALegacyMoveAsTheOwner(t *testing.T, calls moveCalls) {
 	}
 	again := assign()
 	apitest.RequireTaken(t, "assign the legacy session again", again, http.StatusOK)
-	if again.Body.String() != first.Body.String() || reads.Load() != 1 {
-		t.Errorf("the second assignment answers %s after %d reads of the registration, want the first answer %s from the stored move", again.Body, reads.Load(), first.Body)
+	if again.Body.String() != first.Body.String() || listener.reads.Load() != 1 {
+		t.Errorf("the second assignment answers %s after %d reads of the registration, want the first answer %s from the stored move", again.Body, listener.reads.Load(), first.Body)
 	}
 }
 
-// TestASessionMoveAnswersTheSameInEachStateOfRowSecurity sends each call at the address of API internal to a server that has a
-// request pool beside its store. The record of the moves is closed to requests, so the handlers read and change it under their
-// owner rule: with its rows hidden from the role of requests, the assignment that stands is still found.
+// TestASessionMoveAnswersTheSameInEachStateOfRowSecurity sends each call under /api/internal to a server that has a request pool
+// beside its store. The record of the moves is closed to the role of requests, so the handlers read and change it under their owner rule.
 func TestASessionMoveAnswersTheSameInEachStateOfRowSecurity(t *testing.T) {
 	t.Parallel()
-	const proof, account = "the-box-registration-proof", "system:serviceaccount:agent-sessions:agent-session"
 	const legacySession = "019a0000-1234-7000-8000-0000000000d3"
 	box := testserver.NewBrokerCaller(t)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path + "?" + r.URL.RawQuery {
-		case "/v1/registry/" + apitest.BrokerTestSession + "?view=" + listenerwire.LiveMoveRegistrationView:
-			core.WriteJSON(w, http.StatusOK, map[string]string{
-				"session_id": apitest.BrokerTestSession, "registration_principal": "person:" + apitest.BrokerTestPerson,
-				"key_thumbprint": box.Jkt, "proof_hash": apitest.MoveProofHash(proof),
-			})
-		case "/v1/registry/" + legacySession + "?view=" + listenerwire.StoppedMoveRegistrationView:
-			core.WriteJSON(w, http.StatusOK, listenerwire.StoppedMoveRegistration{
-				SessionID: legacySession, Principal: "service:" + account, KeyThumbprint: "old-key",
-			})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	testcleanup.Add(t, listener.Close)
+	listener := listenerWithMoves(t, map[[2]string]any{
+		{apitest.BrokerTestSession, listenerwire.LiveMoveRegistrationView}: liveBoxRegistration(box),
+		{legacySession, listenerwire.StoppedMoveRegistrationView}:          stoppedLegacyRegistration(legacySession),
+	})
 	issuer := apitest.NewServiceTokenIssuer(t)
-	watch := core.ServiceSubject{Issuer: "central", Subject: apitest.SessionMoveWatch}
 	var roles atomic.Pointer[storetest.RequestRoles]
 	roles.Store(&storetest.RequestRoles{})
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
-		EnvoyURL:             listener.URL,
-		Oidc:                 oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "central", URL: issuer.URL()}}, apitest.ServiceTokenAudience),
-		SessionMoveConsumers: []core.ServiceSubject{watch},
-		SessionMoveLegacy:    core.SessionMoveLegacy{Watch: watch, Account: account},
-		Register:             testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, apptest.RegisterModules),
-	})
-	token := apitest.PersonScopedTokenAnswer(box.Jkt)
-	token.Machine = "box@project.iam.gserviceaccount.com"
-	rig.Broker.Says("box", token)
+	serving := legacyWatchServer(listener, issuer)
+	serving.Register = testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, apptest.RegisterModules)
+	rig := testserver.NewBrokerTokenRigOn(t, serving)
+	signInOnABox(rig, box)
 	watching := issuer.MintAs(t, apitest.SessionMoveWatch)
 	generation := time.Now().UTC().Add(time.Minute).Format(time.RFC3339Nano)
 	reserve := func() *httptest.ResponseRecorder {
 		method, path, body := internalMoves.reserve(map[string]string{
-			"session_id": apitest.BrokerTestSession, "sandbox_uid": requestedSandbox, "registration_proof": proof,
+			"session_id": apitest.BrokerTestSession, "sandbox_uid": requestedSandbox, "registration_proof": boxMoveProof,
 		})
 		return rig.Serve(box.Presenting(t, method, path, "box", body))
 	}
 	change := func(call moveCall, fields map[string]string) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder { return call.by(t, rig.Handler, watching, fields) }
 	}
+	consume := change(internalMoves.consume, map[string]string{
+		"session_id": apitest.BrokerTestSession, "sandbox_uid": requestedSandbox, "person": apitest.BrokerTestPerson,
+	})
 	assign := change(internalMoves.assign, map[string]string{
 		"session_id": apitest.BrokerTestSession, "sandbox_uid": otherSandbox, "person": apitest.BrokerTestPerson, "generation": generation,
+	})
+	assignLegacy := change(internalMoves.assign, map[string]string{
+		"session_id": legacySession, "sandbox_uid": "019a0000-1234-7000-8000-0000000000d4", "person": "alice@example.com",
+		"generation": generation, "legacy_source_sandbox_uid": "019a0000-1234-7000-8000-0000000000d5",
 	})
 	limit := func() { testserver.SeedMember(t, rig.Database, rig.Deps, "carol@example.com", "restricted", "") }
 
@@ -266,22 +221,16 @@ func TestASessionMoveAnswersTheSameInEachStateOfRowSecurity(t *testing.T) {
 			status int
 		}{
 			{"reserve a move", reserve, http.StatusCreated},
-			{"consume it", change(internalMoves.consume, map[string]string{
-				"session_id": apitest.BrokerTestSession, "sandbox_uid": requestedSandbox, "person": apitest.BrokerTestPerson,
-			}), http.StatusOK},
+			{"consume it", consume, http.StatusOK},
 			{"assign the next Sandbox", assign, http.StatusOK},
-			{"assign a legacy move", change(internalMoves.assign, map[string]string{
-				"session_id": legacySession, "sandbox_uid": "019a0000-1234-7000-8000-0000000000d4", "person": "alice@example.com",
-				"generation": generation, "legacy_source_sandbox_uid": "019a0000-1234-7000-8000-0000000000d5",
-			}), http.StatusOK},
+			{"send the same assignment again", assign, http.StatusOK},
+			{"assign a legacy move", assignLegacy, http.StatusOK},
 		} {
 			state.RequireRole(t, call.name, func() {
 				apitest.RequireTaken(t, call.name+" while "+state.Name, call.send(), call.status)
 			})
 		}
 	})
-	storetest.HideFromRequests(t, rig.Database, "session_moves", "true")
-	apitest.RequireTaken(t, "the same assignment again with the moves hidden from requests", assign(), http.StatusOK)
 }
 
 func TestAPodsTokenIsHeldToItsSandboxOnRequests(t *testing.T) {

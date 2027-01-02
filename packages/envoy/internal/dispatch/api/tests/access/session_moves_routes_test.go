@@ -53,9 +53,7 @@ func TestTheAddressOfASessionsMoveNamesTheSessionThatMoves(t *testing.T) {
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, Oidc: apitest.NewServiceTokenIssuer(t).Verifier(t), SessionMoveConsumers: []core.ServiceSubject{{Subject: apitest.SessionMoveWatch}},
 	})
-	token := apitest.PersonScopedTokenAnswer(box.Jkt)
-	token.Machine = "box@project.iam.gserviceaccount.com"
-	rig.Broker.Says("box", token)
+	signInOnABox(rig, box)
 	reserve := func(session string) *httptest.ResponseRecorder {
 		method, path, body := internalMoves.reserve(map[string]string{"session_id": session, "sandbox_uid": requestedSandbox, "registration_proof": proof})
 		return rig.Serve(box.Presenting(t, method, path, "box", body))
