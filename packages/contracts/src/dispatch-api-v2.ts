@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type {
+  paths,
   Receipt,
   Submission,
   WriteRecipient,
@@ -31,6 +32,9 @@ export {
   VerifiedCloseStateSchema,
 } from "./dispatch-verified-close";
 export { type WorkflowSnapshot, WorkflowSnapshotFactsSchema } from "./dispatch-workflow-snapshot";
+
+export type MyCredentialRequests =
+  paths["/api/v2/me/credential-requests"]["get"]["responses"][200]["content"]["application/json"];
 
 export type WorkflowRunReportInput = Omit<Submission, "session"> & { readonly session?: never };
 

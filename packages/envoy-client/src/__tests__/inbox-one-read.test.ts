@@ -76,8 +76,8 @@ const server = Bun.serve({
     if (pathname === "/api/v2/me") {
       return Response.json({ ...WHOAMI_NO_CUT, person: VIEWER });
     }
-    if (pathname === "/api/v2/credential-requests")
-      return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
+    if (pathname === "/api/v2/me/credential-requests")
+      return Response.json({ items: [], total: null, next: null });
     if (pathname === "/api/v2/me/inbox") {
       const items = [
         mentionEntry(Date.now()),

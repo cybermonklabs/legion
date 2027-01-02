@@ -161,6 +161,7 @@ import {
   type MilestoneInput,
   type MilestoneRead,
   type MilestoneWritten,
+  type MyCredentialRequests,
   type NodeOperationsInput,
   type NodeOperationsWritten,
   type PageOfAgentStateRow,
@@ -2475,7 +2476,19 @@ export class DispatchClient {
   }
 
   async credentialPending(): Promise<CredentialPendingRow[]> {
-    return this.#wholeList(["api", "v2", "credential-requests"], (row) => row.record_id);
+    const rows: CredentialPendingRow[] = [];
+    let page: object | undefined = { limit: LIST_PAGE };
+    while (page !== undefined) {
+      const { items, next }: MyCredentialRequests = await this.#json(
+        "GET",
+        ["api", "v2", "me", "credential-requests"],
+        undefined,
+        page
+      );
+      rows.push(...(items ?? []));
+      page = next ? Object.fromEntries(new URL(next, this.#baseUrl).searchParams) : undefined;
+    }
+    return rows;
   }
 
   async createProject(input: CreateProjectInput): Promise<WithWriteRecipients<ProjectV2>> {
