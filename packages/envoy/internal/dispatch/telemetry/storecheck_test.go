@@ -435,6 +435,20 @@ func TestTheRightsCompareEachPrivilege(t *testing.T) {
 	if missing, extra, _ := telemetry.CompareGrants(revoked); missing != 2 || extra != 0 {
 		t.Errorf("a REVOKE of two privileges on one table compares as %d missing, %d extra, want 2 missing", missing, extra)
 	}
+	columns := schemaGrantsText() + "REVOKE SELECT(delivery_id, repository) ON events.github_deliveries FROM legion_schema\n"
+	if missing, _, _ := telemetry.CompareGrants(columns); missing != 1 {
+		t.Errorf("a REVOKE of one privilege on two columns compares as %d missing, want 1", missing)
+	}
+	// The text ClickHouse 26.8.34.13 answered in CI for the harness's schema login: it writes the
+	// global CREATE ROLE grant as ON *.
+	answered := "GRANT CLUSTER ON *.* TO legion_schema\n" +
+		"GRANT CREATE ROLE ON * TO legion_schema\n" +
+		"GRANT SELECT, INSERT, ALTER TABLE, ALTER VIEW, CREATE TABLE, CREATE VIEW, DROP TABLE, DROP VIEW ON events.* TO legion_schema WITH GRANT OPTION\n" +
+		"GRANT ALTER ROLE ON legion_dispatch_reader TO legion_schema\n" +
+		"GRANT ALTER ROLE ON legion_reader TO legion_schema\n"
+	if missing, extra, roles := telemetry.CompareGrants(answered); missing != 0 || extra != 0 || roles != 0 {
+		t.Errorf("the grants ClickHouse answered compare as %d missing, %d extra, %d roles, want none", missing, extra, roles)
+	}
 }
 
 // The definition's hash leaves out the definer, whose name each deployment chooses, and keeps every
@@ -527,10 +541,14 @@ func TestTheStoreCheckDefinitionsAreCurrent(t *testing.T) {
 		"(or copy it from the test's outputs), then commit it. The file it should hold:\n%s", telemetry.DefinitionsFile, storeCheckDefinitionsWriteEnv, telemetry.DefinitionsFile, text)
 }
 
-// The check's real statements read a migrated store of the harness's pinned ClickHouse: each item
-// reads with full coverage as the schema login, the versions, definitions (against the
-// expected definitions file), rights and replicas pass, and the visibility matches a snapshot of the
-// rows the store holds.
+// The check's real statements read a migrated store of the harness's pinned ClickHouse as the
+// schema login, which holds no grant on a system table. ClickHouse 26.8 requires one to read
+// system.zookeeper_connection, system.replicas, system.mutations, system.distributed_ddl_queue and
+// system.parts (access_control_improvements.select_from_system_db_requires_grant is true where the
+// server config leaves it out, as production's does). So, as in production: the versions,
+// definitions (against the expected definitions file), rights and visibility pass; keeper, replicas,
+// changes and rewrite are unknown with code 497 and read nothing; and the refused rewrite does not
+// read as open, so the rewrite phase does not read it again.
 func TestTheStoreCheckReadsAFreshStore(t *testing.T) {
 	store := sharedStore.Start(t, telemetrytest.EnvOptions())
 	store.Migrate(t)
@@ -543,18 +561,20 @@ func TestTheStoreCheckReadsAFreshStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := check.Done(t.Context(), projects, nil)
-	for _, item := range []string{telemetry.CheckVersions, telemetry.CheckRights, telemetry.CheckReplicas, telemetry.CheckVisibility} {
+	for _, item := range []string{telemetry.CheckVersions, telemetry.CheckRights, telemetry.CheckVisibility, telemetry.CheckDefinitions} {
 		wantItem(t, done, 0, item, telemetry.CheckPass, nil)
 	}
-	wantItem(t, done, 0, telemetry.CheckDefinitions, telemetry.CheckPass, nil)
-	for _, item := range []string{telemetry.CheckKeeper, telemetry.CheckChanges} {
-		got := done.Copies[0].Items[item]
-		if got.Coverage != 1 {
-			t.Errorf("%s = %+v, want every read of it read on the harness store", item, got)
+	for _, item := range []string{telemetry.CheckKeeper, telemetry.CheckReplicas, telemetry.CheckChanges, telemetry.CheckRewrite} {
+		if got := done.Copies[0].Items[item]; got.State != telemetry.CheckUnknown || got.Code != 497 || got.Coverage != 0 {
+			t.Errorf("%s = %+v, want unknown with code 497 and no coverage: the schema login holds no grant on a system table", item, got)
 		}
 	}
-	if got := done.Copies[0].Items[telemetry.CheckRewrite]; got.State == telemetry.CheckUnavailable || got.Code != 0 {
-		t.Errorf("rewrite = %+v, want its statement read", got)
+	rewrite := check.Rewrite(t.Context())
+	if got := rewrite.Copies[0].Items[telemetry.CheckRewrite]; got.State != telemetry.CheckUnknown || got.Code != 497 {
+		t.Errorf("the rewrite phase's read = %+v, want unknown with code 497", got)
+	}
+	if open, failed := telemetry.RewriteOpen(rewrite); open || failed {
+		t.Errorf("a refused rewrite read: RewriteOpen = %t, %t, want neither, so the phase reads it once", open, failed)
 	}
 	if !done.Control {
 		t.Error("the visibility control does not hold on a store that holds the snapshot's project")

@@ -654,13 +654,14 @@ type grantTuple struct {
 
 // ParseGrants reads the lines SHOW GRANTS answers into one tuple for each privilege, counts the
 // grants of a role, whose own rights SHOW GRANTS does not list, and counts each privilege a REVOKE
-// line takes back from a wider grant.
+// line takes back from a wider grant. ClickHouse writes a global grant of a privilege that no
+// database holds, such as CREATE ROLE, as ON *; it reads as ON *.*.
 func ParseGrants(text string) (tuples map[grantTuple]bool, roles, revoked int) {
 	tuples = map[grantTuple]bool{}
 	for line := range strings.Lines(text) {
 		if body, ok := strings.CutPrefix(strings.TrimSpace(line), "REVOKE "); ok {
 			if on := strings.LastIndex(body, " ON "); on >= 0 {
-				revoked += len(strings.Split(body[:on], ","))
+				revoked += len(privileges(body[:on]))
 			} else {
 				revoked++
 			}
@@ -686,11 +687,33 @@ func ParseGrants(text string) (tuples map[grantTuple]bool, roles, revoked int) {
 			continue
 		}
 		target := strings.ReplaceAll(strings.TrimSpace(body[on+len(" ON "):to]), "`", "")
-		for privilege := range strings.SplitSeq(body[:on], ",") {
-			tuples[grantTuple{privilege: strings.TrimSpace(privilege), on: target, option: option}] = true
+		if target == "*" {
+			target = "*.*"
+		}
+		for _, privilege := range privileges(body[:on]) {
+			tuples[grantTuple{privilege: privilege, on: target, option: option}] = true
 		}
 	}
 	return tuples, roles, revoked
+}
+
+// privileges splits a list of privileges at each comma outside parentheses, so SELECT(a, b) is one
+// privilege.
+func privileges(list string) []string {
+	var out []string
+	depth, start := 0, 0
+	for i, r := range list {
+		switch {
+		case r == '(':
+			depth++
+		case r == ')' && depth > 0:
+			depth--
+		case r == ',' && depth == 0:
+			out = append(out, strings.TrimSpace(list[start:i]))
+			start = i + 1
+		}
+	}
+	return append(out, strings.TrimSpace(list[start:]))
 }
 
 // expectedGrants are the schema login's grants as eventstoreaccess.SchemaGrants states them.
