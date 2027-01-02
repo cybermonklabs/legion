@@ -440,7 +440,7 @@ func endKeyFillStep(step string) string {
 }
 
 func (s *Store) endStepsOfLeavingTables(ctx context.Context, classes RowSecurityList) error {
-	leaving := []string{"answer_agreements", "comment_thread_follows", "decision_keeps"}
+	leaving := slices.Clone(droppedKeyFillTables)
 	for name, table := range classes {
 		if table.Leaving != "" {
 			leaving = append(leaving, name)
