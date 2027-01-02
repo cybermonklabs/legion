@@ -1,4 +1,4 @@
--- 20270102072000_role_epochs.up.sql
+-- 20270102130000_role_epochs.up.sql
 --
 -- role_epochs holds the highest epoch of its holder under which an effect of each role was recorded.
 -- role is the key of the role's claim (contracts.RoleClaimOf), so the forms of one name share a row.

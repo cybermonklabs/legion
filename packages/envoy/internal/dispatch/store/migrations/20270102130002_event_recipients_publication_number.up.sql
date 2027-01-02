@@ -1,4 +1,4 @@
--- 20270102072002_event_recipients_publication_number.up.sql
+-- 20270102130002_event_recipients_publication_number.up.sql
 --
 -- The publication ids of the copies of an event that one role was sent. Envoy keeps the answer to an id
 -- for 72 hours, so a copy that goes again after a refusal, or after its hour ended, needs a new one.

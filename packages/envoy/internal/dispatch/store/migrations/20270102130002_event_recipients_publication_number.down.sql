@@ -1,4 +1,4 @@
--- 20270102072002_event_recipients_publication_number.down.sql
+-- 20270102130002_event_recipients_publication_number.down.sql
 --
 -- An operator runs this by hand, once no process serves a build that uses the columns.
 alter table event_recipients
@@ -7,4 +7,4 @@ alter table event_recipients
     drop column payload_left_out,
     drop column reached_holder;
 
-delete from schema_migrations where version = 20270102072002;
+delete from schema_migrations where version = 20270102130002;
