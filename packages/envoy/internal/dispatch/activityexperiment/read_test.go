@@ -291,7 +291,7 @@ func TestTheReaderAnswersEachContractDocument(t *testing.T) {
 			if name == "no-store" {
 				source = nil
 			}
-			page, err := Reader(source)(context.Background(), readOf(t, fix, database, doc.Request))
+			page, err := Reader(source, nil)(context.Background(), readOf(t, fix, database, doc.Request))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -326,7 +326,7 @@ func TestOneRemovedRowOrOneHiddenExperimentChangesTheAnswer(t *testing.T) {
 	database := seed(t, fix, "public")
 	request, want := contract(t, "one-experiment")
 	store := &fixtureStore{t: t, fix: fix, drop: func(h activity.ExperimentHour) bool { return h.SessionID == "s2" }}
-	page, err := Reader(store)(context.Background(), readOf(t, fix, database, request))
+	page, err := Reader(store, nil)(context.Background(), readOf(t, fix, database, request))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -342,7 +342,7 @@ func TestOneRemovedRowOrOneHiddenExperimentChangesTheAnswer(t *testing.T) {
 
 	hidden := readOf(t, fix, database, "GET /api/v2/activity?project=EXP&from=2027-01-01T00:00:00Z&to=2027-01-01T04:00:00Z&by=experiment")
 	hidden.Scope.Issues = []string{"EXP-1", "EXP-2", "EXP-4"}
-	list, err := Reader(&fixtureStore{t: t, fix: fix})(context.Background(), hidden)
+	list, err := Reader(&fixtureStore{t: t, fix: fix}, nil)(context.Background(), hidden)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +351,7 @@ func TestOneRemovedRowOrOneHiddenExperimentChangesTheAnswer(t *testing.T) {
 	}
 	hidden.Request.Labels, hidden.Request.Include = []string{"experiment:beta-01"}, []string{activity.IncludeNumbers}
 	var missing *activity.LabelNotFound
-	if _, err := Reader(&fixtureStore{t: t, fix: fix})(context.Background(), hidden); !errors.As(err, &missing) || missing.Label != "experiment:beta-01" {
+	if _, err := Reader(&fixtureStore{t: t, fix: fix}, nil)(context.Background(), hidden); !errors.As(err, &missing) || missing.Label != "experiment:beta-01" {
 		t.Errorf("asking for beta-01 with its issue out of the scope answers %v, want LabelNotFound", err)
 	}
 }
@@ -373,7 +373,7 @@ func TestAPrivateProjectOrARefusedReadGivesNoStoreFigure(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			store := &fixtureStore{t: t, fix: fix, err: row.err}
-			page, err := Reader(store)(context.Background(), readOf(t, fix, seed(t, fix, row.visibility), request))
+			page, err := Reader(store, nil)(context.Background(), readOf(t, fix, seed(t, fix, row.visibility), request))
 			if err != nil {
 				t.Fatal(err)
 			}

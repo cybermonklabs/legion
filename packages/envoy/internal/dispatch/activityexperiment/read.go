@@ -33,13 +33,17 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/mlflowgrades"
 )
 
-// Reader is the reader of by=experiment over store. A nil store is a deployment with no telemetry
-// reader: every figure only the store gives is then null beside the reason not_configured.
-func Reader(store activity.ExperimentStore) activity.IssueReader {
+// Reader is the reader of by=experiment over store and grades. A nil store is a deployment with no
+// telemetry reader: every figure only the store gives is then null beside the reason
+// not_configured. A nil grades is a deployment with no grade source: the grader's counts are then
+// null beside the reason no_grader_data. The grades of an experiment are read only when the store
+// says that every issue of its runs stands in a public project the viewer sees.
+func Reader(store activity.ExperimentStore, grades activity.GradeStore) activity.IssueReader {
 	return func(ctx context.Context, read activity.Read) (activity.Page[activity.IssueRow], error) {
-		return readExperiments(ctx, read, store)
+		return readExperiments(ctx, read, store, grades)
 	}
 }
 
@@ -64,7 +68,7 @@ func experimentRow(label string, issues int) activity.IssueRow {
 	return activity.IssueRow{Key: label, Title: id, Experiment: &activity.ExperimentRow{ID: id, Label: label, Issues: issues}}
 }
 
-func readExperiments(ctx context.Context, read activity.Read, store activity.ExperimentStore) (activity.Page[activity.IssueRow], error) {
+func readExperiments(ctx context.Context, read activity.Read, store activity.ExperimentStore, grades activity.GradeStore) (activity.Page[activity.IssueRow], error) {
 	request := read.Request
 	answer := activity.Page[activity.IssueRow]{
 		Limit:      request.Limit,
@@ -95,6 +99,9 @@ func readExperiments(ctx context.Context, read activity.Read, store activity.Exp
 		}
 		if numbers {
 			if answer.Telemetry, err = readHours(ctx, read, store, sources); err != nil {
+				return answer, err
+			}
+			if err := readGrades(ctx, read, grades, sources); err != nil {
 				return answer, err
 			}
 		}
@@ -213,6 +220,39 @@ func readHours(ctx context.Context, read activity.Read, store activity.Experimen
 		sources[i].hours = hours
 	}
 	return telemetry, nil
+}
+
+func readGrades(ctx context.Context, read activity.Read, grades activity.GradeStore, sources []labelled) error {
+	for i := range sources {
+		s := &sources[i]
+		switch {
+		case s.unknown != nil || grades == nil:
+			continue
+		case !s.hours.ExperimentVisible:
+			s.gradesUnknown = new(hiddenGrades)
+			continue
+		}
+		if _, err := read.Recheck(ctx); err != nil {
+			return err
+		}
+		found, err := grades.ExperimentGrades(ctx, s.id)
+		switch {
+		case err == nil:
+			if found == nil {
+				found = []activity.ExperimentGrade{}
+			}
+			s.grades = found
+		case ctx.Err() != nil:
+			return errors.Join(ctx.Err(), err)
+		case errors.Is(err, mlflowgrades.RunMissing):
+			s.gradesUnknown = new(noGradeRun)
+		case errors.Is(err, mlflowgrades.RunAmbiguous):
+			s.gradesUnknown = new(gradeRuns)
+		default:
+			s.gradesUnknown = new(gradesFailed)
+		}
+	}
+	return nil
 }
 
 func checkRows(rows []activity.ExperimentHour) error {

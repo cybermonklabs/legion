@@ -18,12 +18,26 @@ const (
 	reasonPrivateProject = "private_project"
 	reasonCostInvalid    = "cost_invalid"
 	reasonSessionsHidden = "sessions_hidden"
+	reasonHidden         = "experiment_hidden"
+	reasonNoGradeRun     = "no_grade_run"
+	reasonGradeRuns      = "grade_run_ambiguous"
+	reasonGradesFailed   = "grades_unavailable"
+	reasonNoGradeYet     = "no_grade_yet"
+	reasonNotChecked     = "functions_not_checked"
 )
 
 var (
 	waitNotRecorded = activity.Unknown{Reason: reasonNotRecorded, Detail: "no record the reader may read gives this wait"}
 	toolWorkUnknown = activity.Unknown{Reason: reasonNotRecorded, Detail: "the session hours give no tool work by class"}
-	noGraderData    = activity.Unknown{Reason: reasonNoGraderData, Detail: "Dispatch reads no grader count of the experiment"}
+	noGraderData    = activity.Unknown{Reason: reasonNoGraderData, Detail: "the deployment sets no grade source"}
+	hiddenGrades    = activity.Unknown{Reason: reasonHidden,
+		Detail: "the experiment's runs do not all stand in public projects the viewer sees"}
+	noGradeRun   = activity.Unknown{Reason: reasonNoGradeRun, Detail: "the grade source holds no run of the experiment"}
+	gradeRuns    = activity.Unknown{Reason: reasonGradeRuns, Detail: "the grade source holds more than one run of the experiment"}
+	gradesFailed = activity.Unknown{Reason: reasonGradesFailed,
+		Detail: "the grade source did not answer in time, or gave an answer the reader refuses"}
+	noGradeYet = activity.Unknown{Reason: reasonNoGradeYet, Detail: "the grader scored no push of the experiment before the window's end"}
+	notChecked = activity.Unknown{Reason: reasonNotChecked, Detail: "the grader has not checked the functions of this push"}
 )
 
 type group struct {
@@ -70,12 +84,48 @@ type pull struct {
 }
 
 type source struct {
-	id      string
-	issues  int
-	hours   activity.ExperimentHours
-	unknown *activity.Unknown
-	pulls   []pull
-	cut     time.Time
+	id            string
+	issues        int
+	hours         activity.ExperimentHours
+	unknown       *activity.Unknown
+	pulls         []pull
+	cut           time.Time
+	grades        []activity.ExperimentGrade
+	gradesUnknown *activity.Unknown
+}
+
+func (s source) gradeUnknown() *activity.Unknown {
+	if s.unknown != nil {
+		return s.unknown
+	}
+	if s.gradesUnknown != nil {
+		return s.gradesUnknown
+	}
+	return new(noGraderData)
+}
+
+func (s source) newestGrade(w activity.Window) *activity.ExperimentGrade {
+	var newest *activity.ExperimentGrade
+	for i, g := range s.grades {
+		if g.At.Before(w.To) && !g.At.After(s.cut) && (newest == nil || g.At.After(newest.At)) {
+			newest = &s.grades[i]
+		}
+	}
+	return newest
+}
+
+func (s source) gradeNumbers(w activity.Window) ([]activity.GradeNumbers, *activity.Unknown) {
+	out := []activity.GradeNumbers{}
+	if s.grades == nil {
+		return out, s.gradeUnknown()
+	}
+	for _, g := range s.grades {
+		if w.Holds(g.At) && !g.At.After(s.cut) {
+			out = append(out, activity.GradeNumbers{At: g.At, Points: g.Points, PointsTotal: g.PointsTotal,
+				Functions: g.Functions, FunctionsTotal: g.FunctionsTotal})
+		}
+	}
+	return out, nil
 }
 
 func (s source) unknownFor(w activity.Window) *activity.Unknown {
@@ -323,8 +373,24 @@ func (s source) delivered(w activity.Window) activity.Delivered {
 			}
 		}
 	}
-	return activity.Delivered{MergedPulls: &merged, LastMergedAt: last, OpenPulls: open,
-		PointsUnknown: new(noGraderData), FunctionsUnknown: new(noGraderData)}
+	d := activity.Delivered{MergedPulls: &merged, LastMergedAt: last, OpenPulls: open}
+	if s.grades == nil {
+		d.PointsUnknown, d.FunctionsUnknown = s.gradeUnknown(), s.gradeUnknown()
+		return d
+	}
+	g := s.newestGrade(w)
+	if g == nil {
+		d.PointsUnknown, d.FunctionsUnknown = new(noGradeYet), new(noGradeYet)
+		return d
+	}
+	d.GradedAt, d.Points, d.PointsTotal, d.Functions, d.FunctionsTotal = new(g.At), g.Points, g.PointsTotal, g.Functions, g.FunctionsTotal
+	if g.Points == nil || g.PointsTotal == nil {
+		d.PointsUnknown = activity.NewUnknown(reasonNotRecorded, "the grade source gives no point count for this push")
+	}
+	if g.Functions == nil {
+		d.FunctionsUnknown = new(notChecked)
+	}
+	return d
 }
 
 func (s source) merges(w activity.Window) int {
@@ -477,6 +543,7 @@ func (s source) numbers(w activity.Window) activity.ExperimentNumbers {
 			USD: hc.usd, USDUnknown: hc.unknown, ModelCalls: new(hc.calls), Unpriced: new(hc.unpriced), Merges: merges,
 			Sessions: new(sessions)})
 	}
+	n.Grades, n.GradesUnknown = s.gradeNumbers(w)
 	return n
 }
 
@@ -499,5 +566,6 @@ func (s source) unknownNumbers(w activity.Window, u *activity.Unknown) activity.
 			n.Hours = append(n.Hours, activity.HourNumbers{Hour: h.From.Truncate(hour), USDUnknown: u, Merges: merges})
 		}
 	}
+	n.Grades, n.GradesUnknown = s.gradeNumbers(w)
 	return n
 }

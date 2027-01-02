@@ -64,7 +64,7 @@ func (s source) figures(w activity.Window) activity.SelectionFigures {
 	}
 	return activity.SelectionFigures{
 		From: w.From, To: w.To,
-		PointsReason: new(noGraderData.Detail), FunctionsReason: new(noGraderData.Detail),
+		PointsReason: new(comparedWithoutGrades), FunctionsReason: new(comparedWithoutGrades),
 		Merges: *n.Delivered.MergedPulls, MergesReason: mergesShort,
 		WorkMs: n.Parts.Work, WorkMsReason: sessionsShort,
 		USD: n.Cost.USD, USDReason: usdReason,
@@ -73,6 +73,8 @@ func (s source) figures(w activity.Window) activity.SelectionFigures {
 		Roles: roles,
 	}
 }
+
+const comparedWithoutGrades = "the comparison does not read the grader's counts"
 
 type value struct {
 	v      *float64

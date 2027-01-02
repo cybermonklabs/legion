@@ -48,7 +48,8 @@ type ExperimentRow struct {
 // of the store counts nothing later. Parts are the framework's groups of the span states, and the
 // three waits no record gives are always null. Roles come first by work, then by role; Tools by
 // time, then by class; Hours hold each UTC hour of the window with agent time, a model call or a
-// merge.
+// merge; Grades hold each push the grader scored in the window, oldest first, empty and beside
+// GradesUnknown when the grades are not known.
 type ExperimentNumbers struct {
 	Sessions         *SessionCounts   `json:"sessions"`
 	SessionsUnknown  *Unknown         `json:"sessions_unknown"`
@@ -68,6 +69,8 @@ type ExperimentNumbers struct {
 	ToolsUnknown     *Unknown         `json:"tools_unknown"`
 	ToolsWorkUnknown *Unknown         `json:"tools_work_unknown"`
 	Hours            []HourNumbers    `json:"hours" nullable:"false"`
+	Grades           []GradeNumbers   `json:"grades" nullable:"false"`
+	GradesUnknown    *Unknown         `json:"grades_unknown"`
 }
 
 // SessionCounts counts the sessions with agent time or a model call in the window: Named are root
@@ -79,16 +82,32 @@ type SessionCounts struct {
 }
 
 // Delivered is what the experiment delivered: the pull requests credited to its issues that merged
-// in the window, the last of those merges, the ones open at the cut, and the grader's counts.
+// in the window, the last of those merges, the ones open at the cut, and the grader's counts of the
+// newest push it scored before the window's end: that push's time, the accepted point theorems of
+// those that exist, and the functions it checked of those that exist.
 type Delivered struct {
 	MergedPulls        *int       `json:"merged_pulls"`
 	MergedPullsUnknown *Unknown   `json:"merged_pulls_unknown"`
 	LastMergedAt       *time.Time `json:"last_merged_at"`
 	OpenPulls          int        `json:"open_pulls"`
+	GradedAt           *time.Time `json:"graded_at"`
 	Points             *int       `json:"points"`
+	PointsTotal        *int       `json:"points_total"`
 	PointsUnknown      *Unknown   `json:"points_unknown"`
 	Functions          *int       `json:"functions"`
+	FunctionsTotal     *int       `json:"functions_total"`
 	FunctionsUnknown   *Unknown   `json:"functions_unknown"`
+}
+
+// GradeNumbers is one push of the experiment that the grader scored in the window: its time, the
+// accepted point theorems of those that exist, and the functions it checked of those that exist,
+// each null when the grade source gives none for that push.
+type GradeNumbers struct {
+	At             time.Time `json:"at"`
+	Points         *int      `json:"points"`
+	PointsTotal    *int      `json:"points_total"`
+	Functions      *int      `json:"functions"`
+	FunctionsTotal *int      `json:"functions_total"`
 }
 
 // Cost is what the model calls that started in the window cost: USD sums the priced calls, and
@@ -241,14 +260,33 @@ type ExperimentStore interface {
 	ExperimentHours(ctx context.Context, scope Scope, experiment string, issues []string, window Window) (ExperimentHours, error)
 }
 
+// GradeStore gives the grader's counts of an experiment from the grade source of the deployment.
+type GradeStore interface {
+	ExperimentGrades(ctx context.Context, experiment string) ([]ExperimentGrade, error)
+}
+
+// ExperimentGrade is one push of an experiment that the grader scored: the push's time, and the
+// accepted point theorems, how many exist, the functions the grader checked and how many exist,
+// each nil when the grade source gives none for that push.
+type ExperimentGrade struct {
+	At             time.Time
+	Points         *int
+	PointsTotal    *int
+	Functions      *int
+	FunctionsTotal *int
+}
+
 // ExperimentHours is what an ExperimentStore answers: DataFrom, from when the store's span rows are
 // complete, DataTo, through when they hold every span that arrived, each nil when the store gives
-// none, HidesSessions when the store left out a session the viewer may not see, and the hour rows.
+// none, HidesSessions when the store left out a session the viewer may not see, ExperimentVisible
+// when every issue of the experiment's runs stands in a public project the viewer sees, and the
+// hour rows.
 type ExperimentHours struct {
-	DataFrom      *time.Time
-	DataTo        *time.Time
-	HidesSessions bool
-	Rows          []ExperimentHour
+	DataFrom          *time.Time
+	DataTo            *time.Time
+	HidesSessions     bool
+	ExperimentVisible bool
+	Rows              []ExperimentHour
 }
 
 // ExperimentHour is one hour row of a session: its host and ID, the role of its issue worker, the

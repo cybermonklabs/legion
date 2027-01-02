@@ -315,7 +315,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		CheckInClockHook:         core.CheckInClockOf(input.Clock),
 		Telemetry:                input.Telemetry,
 		ActivityDeps: core.ActivityDeps{ActivityExperiments: input.ActivityExperiments,
-			ActivityExperimentReader: activityexperiment.Reader(activityexperiment.TelemetryStore(input.Telemetry))},
+			ActivityExperimentReader: activityexperiment.Reader(activityexperiment.TelemetryStore(input.Telemetry), nil)},
 		Logger: input.Logger,
 	}
 	deps.SetMergeBot(input.Store)
