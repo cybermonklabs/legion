@@ -20,7 +20,7 @@ import (
 // Configured is value when it holds more than white space, as the plugins' configuredValue reads a
 // setting.
 func Configured(value string) (string, bool) {
-	if strings.TrimSpace(value) == "" {
+	if TrimJS(value) == "" {
 		return "", false
 	}
 	return value, true
