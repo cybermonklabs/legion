@@ -4,6 +4,7 @@ package natscallout
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
@@ -1065,4 +1068,66 @@ func TestARequestDroppedPastThePendingLimitIsCounted(t *testing.T) {
 		return drops, drops == 2
 	})
 	hold.release()
+}
+
+func TestTheOpeningOfABurstIsMeasured(t *testing.T) {
+	s := startFlooded(t)
+	a := s.service.answer
+	_, userKey := testnats.User(t)
+	token := strings.Repeat("t", 900)
+	const n = 5000
+	machine := runtime.GOMAXPROCS(0)
+	defer runtime.GOMAXPROCS(machine)
+	for name, req := range map[string]Request{
+		"a session": {Token: token, Sig: "flood", Nonce: "nonce", Host: floodHost},
+		"a service": {User: natscred.ServiceUser, Password: token, Nonce: "nonce", Host: floodHost},
+	} {
+		msg := s.requests.message(t, userKey, signInRow{req: req})
+		key := msg.Header.Get(serverXKeyHeader)
+		plain, err := a.xkey.Open(msg.Data, key)
+		require.NoError(t, err)
+		claims, err := jwt.DecodeAuthorizationRequestClaims(string(plain))
+		require.NoError(t, err)
+		t.Errorf("%s: %d bytes sealed, %d open", name, len(msg.Data), len(plain))
+		steps := []struct {
+			name string
+			do   func()
+		}{
+			{"the whole opening", func() {
+				a.open(&nats.Msg{Sub: msg.Sub, Reply: msg.Reply, Header: msg.Header, Data: msg.Data}, receipt{at: time.Now(), now: time.Now()})
+			}},
+			{"unsealing", func() { _, _ = a.xkey.Open(msg.Data, key) }},
+			{"decoding with the check of the signature", func() { _, _ = jwt.DecodeAuthorizationRequestClaims(string(plain)) }},
+			{"decoding without the check", func() {
+				parts := strings.Split(string(plain), ".")
+				raw, _ := base64.RawURLEncoding.DecodeString(parts[1])
+				var read jwt.AuthorizationRequestClaims
+				_ = json.Unmarshal(raw, &read)
+			}},
+			{"who asks", func() {
+				_ = credentialKind(Request{Token: claims.ConnectOptions.Token, Sig: claims.ConnectOptions.SignedNonce, User: claims.ConnectOptions.Username, Password: claims.ConnectOptions.Password})
+			}},
+		}
+		for _, processors := range []int{1, 2, 4, machine} {
+			runtime.GOMAXPROCS(processors)
+			for _, step := range steps {
+				work := make(chan struct{}, processors)
+				var wait sync.WaitGroup
+				began := time.Now()
+				for range n {
+					wait.Add(1)
+					work <- struct{}{}
+					go func() {
+						defer wait.Done()
+						step.do()
+						<-work
+					}()
+				}
+				wait.Wait()
+				took := time.Since(began)
+				t.Errorf("%s, %d processors: %s: %d in %s, %s of a processor each", name, processors, step.name, n, took.Round(time.Millisecond), (took * time.Duration(processors) / n).Round(time.Microsecond))
+			}
+		}
+		runtime.GOMAXPROCS(machine)
+	}
 }
