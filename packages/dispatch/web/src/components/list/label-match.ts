@@ -1,4 +1,4 @@
-const OWN_FOLDS: Readonly<Record<number, number>> = { 0x131: 0x131, 0xfb05: 0xfb06 };
+const OWN_FOLDS: Readonly<Record<number, number>> = { 305: 0x131, 64261: 0xfb06 };
 
 function onePoint(text: string): boolean {
   return Array.from(text).length === 1;

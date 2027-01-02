@@ -18,7 +18,12 @@ function ask(target: string): Ask {
 }
 
 function issue(key: string, labels?: readonly string[]): Issue {
-  return { key, project: "CORE", title: `Issue ${key}`, ...(labels === undefined ? {} : { labels }) };
+  return {
+    key,
+    project: "CORE",
+    title: `Issue ${key}`,
+    ...(labels === undefined ? {} : { labels }),
+  };
 }
 
 function answered(id: string, on: Issue, at: string, by = "alice"): AskThread {
@@ -62,7 +67,8 @@ type AnswersPage = Result<"/api/v2/me/answers", "get">;
 function answersPage(target: string): AnswersPage {
   const answer = answerOf(target);
   const off = offContract("GET", "/api/v2/me/answers", answer.status, answer.body);
-  if (answer.status !== 200 || off !== undefined) throw new Error(`${target}: ${off ?? answer.status}`);
+  if (answer.status !== 200 || off !== undefined)
+    throw new Error(`${target}: ${off ?? answer.status}`);
   const page: AnswersPage = answer.body as AnswersPage;
   return page;
 }
@@ -73,7 +79,10 @@ function askIds(target: string): string[] {
 
 function refusedCode(target: string): { code: unknown; status: number } {
   const { body, status } = answerOf(target);
-  return { code: typeof body === "object" && body !== null && "code" in body ? body.code : undefined, status };
+  return {
+    code: typeof body === "object" && body !== null && "code" in body ? body.code : undefined,
+    status,
+  };
 }
 
 test("the fake's answers list the person's own answers newest first, each with its issue's labels, and fit the contract", () => {
@@ -107,7 +116,13 @@ test("the fake's dismissed threads answer an empty page of the contract's shape,
   const answer = answerOf(
     "/api/v2/me/threads?kind=reply&kind=agent&limit=200&state=dismissed&label=frontend"
   );
-  expect(answer.body).toEqual({ as_of: doneWorld().at, items: [], limit: 200, offset: 0, total: null });
+  expect(answer.body).toEqual({
+    as_of: doneWorld().at,
+    items: [],
+    limit: 200,
+    offset: 0,
+    total: null,
+  });
   expect(offContract("GET", "/api/v2/me/threads", 200, answer.body)).toBeUndefined();
   expect(respond(doneEndpoints, doneWorld(), ask("/api/v2/me/threads?state=inbox"))).toEqual({
     unanswered: "expected state=dismissed, got inbox",
