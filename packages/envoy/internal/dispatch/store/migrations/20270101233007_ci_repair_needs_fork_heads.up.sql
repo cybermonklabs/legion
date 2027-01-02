@@ -4,13 +4,17 @@
 -- held_runs, held_suites and held_attempts), with the arms of a fork's head (INFRA-3663). A pull
 -- request of a fork's parent is keyed under the parent while its head is the fork's commit
 -- (pull_request_heads.head_repo, 20270101233006, or read_via on a row the release before wrote), so
--- the fork's record at that head was never listed. askable and quiet_heads each gain, beside every
--- arm that selects (lower(h.repo), h.head_sha), the arm
--- (lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)), h.head_sha) where that is
--- not lower(h.repo), written as one arm on head_repo and one on read_via where head_repo is null so
--- each reads by its partial index on head_sha (pull_request_heads_cross_head,
--- pull_request_heads_read_via_head) for one head's read; quiet_heads' former-heads test names a
--- former head through its row's head repository too. Need 12 stays as 20261230123000 wrote it.
+-- the fork's record at that head was never listed. askable and quiet_heads each list both keys of a
+-- head from one scan of pull_request_heads, unnest(array[lower(h.repo),
+-- lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via))]), and the union keeps one
+-- row where the two keys are the same. A reader's head_sha filter still goes into each arm, so one
+-- head's read finds its rows by pull_request_heads_commit and pull_request_former_heads_head. One arm
+-- for each key made a reader plan about 1.6 times as long as the view of 20261230123000, because the
+-- planner plans these CTEs again at each of their uses, and a read with a 300 ms bound then failed
+-- (TestASlowReadOfTheNeedsStopsNothingElseInAPass). The CTEs stay not materialized: a materialized
+-- CTE takes no head filter, so one head's read would read every open head. quiet_heads' former-heads
+-- test names a former head through its row's head repository too. Need 12 stays as 20261230123000
+-- wrote it.
 --
 -- Its number is above every migration of the set it was merged into: the runner applies each file a
 -- database has not recorded in version order (pgmigrate.PlanRun), so a file numbered below
@@ -32,50 +36,21 @@ set local lock_timeout = '3s';
 
 create or replace view ci_repair_needs with (security_invoker = on) as
 with askable as not materialized (
-    select lower(h.repo) as repo, h.head_sha
+    select unnest(array[lower(h.repo), lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via))]) as repo, h.head_sha
     from pull_request_heads h
     where h.state = 'open'
         or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days')
     union
-    select lower(h.head_repo), h.head_sha
-    from pull_request_heads h
-    where (h.state = 'open'
-            or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
-        and h.head_repo is not null and lower(h.head_repo) <> lower(h.repo)
-    union
-    select lower(h.read_via), h.head_sha
-    from pull_request_heads h
-    where (h.state = 'open'
-            or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
-        and h.read_via is not null and h.head_repo is null and lower(h.read_via) <> lower(h.repo)
-    union
-    select lower(f.repo), f.head_sha
+    select unnest(array[lower(f.repo), lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via))]), f.head_sha
     from pull_request_former_heads f
     join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
-    union
-    select lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)), f.head_sha
-    from pull_request_former_heads f
-    join pull_request_heads h on h.repo = f.repo and h.number = f.number and h.state = 'open'
-    where lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via)) <> lower(h.repo)
 ),
 quiet_heads as not materialized (
     select q.repo, q.head_sha from (
-        select lower(h.repo) as repo, h.head_sha
+        select unnest(array[lower(h.repo), lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via))]) as repo, h.head_sha
         from pull_request_heads h
         where h.state = 'open'
             or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days')
-        union
-        select lower(h.head_repo), h.head_sha
-        from pull_request_heads h
-        where (h.state = 'open'
-                or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
-            and h.head_repo is not null and lower(h.head_repo) <> lower(h.repo)
-        union
-        select lower(h.read_via), h.head_sha
-        from pull_request_heads h
-        where (h.state = 'open'
-                or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days'))
-            and h.read_via is not null and h.head_repo is null and lower(h.read_via) <> lower(h.repo)
         union
         select lower(w.repo), w.head_sha
         from ci_workflow_runs w
