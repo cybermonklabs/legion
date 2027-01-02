@@ -44,7 +44,7 @@ func openLateLinkStore(t *testing.T) (*Store, RowSecurityList) {
 	installPropagation(t, database, classes, graphRowSecurityTables...)
 	const writer = `{"kind":"user","id":"carol"}`
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility) values
-		('OPEN', 'Open', 'carol', 'public'), ('HIDE', 'Hide', 'dave', 'private'), ('FAR', 'Far', 'dave', 'private')`)
+		('OPEN', 'Open', 'carol', 'public'), ('HIDE', 'Hide', 'dave', 'private')`)
 	changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values ('OPEN-1', 'OPEN', 1, 'Visible', 'U', $1)`, writer)
 	changeRow(t, database, `insert into artifacts (id, project_key, slug, name, kind, created_by) values ($1, 'OPEN', 'text', 'Text', 'doc', $2)`, linkingDocument, writer)
 	changeRow(t, database, `insert into comments (id, issue_key, author, body) values ($1, 'OPEN-1', $2, 'A comment.')`, linkingPost, writer)

@@ -22,9 +22,10 @@ const joinedRowSecurityHeader = `-- The stamps, the propagation and the owner-ru
 -- those that their own registry knew, and this replaces each one that differs. A row that was written to a table without a
 -- stamp holds no keys until the key fill, whose last walk gives the suggestions that a content stage stamped the keys of
 -- their graph nodes.
--- A suggestion, the facts of an issue and its filings follow other rows from here on, so a step of the key fill that has begun
--- over them begins again. The key fill then waits until somebody lets it go on: the server of the release before, which runs until
--- this one has taken its place, could otherwise end such a step under the rule that it knows, and nobody would begin it again.
+-- A suggestion follows its graph node from here on, and a row that names an issue that is not there yet follows that issue when
+-- it comes, so a step of the key fill that has begun over one of these tables begins again. That pauses the key fill, because the
+-- server of the release before, which runs until this one has taken its place, could otherwise end such a step under the rule that
+-- it knows, and nobody would begin it again.
 set local lock_timeout = '500ms';
 `
 
@@ -134,7 +135,9 @@ func forgetsVersion(migration string) string {
 
 var propagatedFirstHere = []string{"issues"}
 
-var judgedAnewHere = []string{"issue_facts", "issue_filings", "write_suggestions"}
+var judgedAnewHere = []string{
+	"issue_facts", "issue_filings", "issue_sessions", "issue_task_progress_rules", "question_owner_revisions", "write_suggestions",
+}
 
 // RowSecurityJoinedMigrations renders each function and trigger of the registry that the migrations before them make in
 // another form, or not at all. Each Down restores that form. Those migrations render from releasedRegistry, in which no graph

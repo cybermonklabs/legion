@@ -49,7 +49,6 @@ var triggerWholeReads = []triggerWholeRead{
 		bound:  "one row per content of a repository's check map; in a pod 2,000 took 3.7 ms",
 	},
 	{table: "merge_bot_tree_checks", function: "pull_request_item_heads_row_security_propagate", reason: "no server stores a row in it", bound: "empty"},
-	{table: "merge_bot_tree_checks", function: "pull_request_items_row_security_propagate", reason: "no server stores a row in it", bound: "empty"},
 	{
 		table: "issue_external_links", function: "check_states_owe_project_approval_requirement",
 		reason: "a project's first or last gated step can change the checks of each of its issues that links a pull request", bound: changedProject,

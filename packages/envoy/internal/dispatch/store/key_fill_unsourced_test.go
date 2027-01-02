@@ -23,6 +23,8 @@ func openOldCatalog(t *testing.T) oldCatalog {
 	changeRow(t, catalog.database, `update request_key_steps set entry = '{"key":"KEYCASE-1"}'`)
 	changeRow(t, catalog.database, `update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by id limit 1)`)
 	changeRow(t, catalog.database, `update word_questions set person = 'carol'`)
+	changeRow(t, catalog.database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		select 'comment', id::text, 'comment', 'project', 'live', created_at, author, 0 from comments`)
 	storedByAnEarlierRelease(t, catalog.database, itemClaimsRead(true))
 	if err := catalog.database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
@@ -197,9 +199,7 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 				return edge.Table == name && RowSecurityClasses[source].passesAtInsert(edge)
 			})
 		}
-		if _, marked := lostSources[name]; marked {
-			afterInsert = false
-		}
+		_, marked := lostSources[name]
 		own := map[string]catalogRows{
 			"going_requests":         {keys: `[["SEEDA", null, null, [], false, []]]`, complete: true},
 			"request_keys":           {keys: `[[null, "deployment", [], [], false, []]]`, complete: true},
@@ -242,6 +242,13 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 		requireAsBefore := func(way string, q Queryer) {
 			t.Helper()
 			rows := catalog.read(t, q, name)
+			if marked {
+				if !rows.complete || !isClosed(rows) {
+					t.Errorf("%s of %s once its sources %v are saved gives complete=%t %s, want a row that stays closed until another write", way, name, sources, rows.complete, rows.keys)
+				}
+				kept = append(kept, name)
+				return
+			}
 			want := before
 			if !afterInsert {
 				want = missing

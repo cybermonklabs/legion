@@ -8,7 +8,7 @@ import (
 
 const apartFromItemSQL = `
 	with apart as (
-		select format('the item of %s#%s holds the claims %s, and its sources give %s', i.repo, i.number, held.claims, given.claims), i.repo, i.number from pull_request_items i
+		select format('the item of %s#%s holds the claims %s, and its sources give %s', i.repo, i.number, held.claims, given.claims) as said, i.repo, i.number from pull_request_items i
 		cross join lateral pull_request_item_claims(i.repo, i.number) c
 		cross join lateral (select concat_ws(' ', i.item_claim_issue_keys, i.item_claims_unread, i.item_own_claimed, i.item_words_unread) as claims) held
 		cross join lateral (select concat_ws(' ', c.issue_keys, c.unread, c.own_claimed, c.words_unread) as claims) given

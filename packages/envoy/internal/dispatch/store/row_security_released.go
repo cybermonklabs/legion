@@ -18,11 +18,11 @@ func beforeRelationships(source RowSecurityList) RowSecurityList {
 		}
 		classes[name] = table
 	}
-	components, coverage := classes["components"], classes["search_coverage_issues"]
-	components.FixedKeys, components.StoredAgain = "", false
+	components, coverage, suggestions := classes["components"], classes["search_coverage_issues"], classes["write_suggestions"]
+	components.FixedKeys, components.StoredAgain, suggestions.OneArtifactSearch = "", false, true
 	for index := range coverage.Parents {
 		coverage.Parents[index].Late = true
 	}
-	classes["components"], classes["search_coverage_issues"] = components, coverage
+	classes["components"], classes["search_coverage_issues"], classes["write_suggestions"] = components, coverage, suggestions
 	return classes
 }

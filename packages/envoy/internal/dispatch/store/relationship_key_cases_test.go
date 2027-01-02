@@ -61,9 +61,8 @@ func pullRequestRowsKeyCase() rowSecurityKeyCase {
 		},
 		Move: func(t *testing.T, database *Store) {
 			changeRow(t, database, `update pull_request_heads set issue_key = 'KEYCASE-2' where number = 1`)
-			changeRow(t, database, `update pull_request_heads set issue_key = 'KEYCASE-1' where number = 2`)
 			settleItems(t, database)
-			changeRow(t, database, `update merge_window_stack_lending set lower_issue = 'KEYCASE-2', lender_issue = 'KEYCASE-1'`)
+			changeRow(t, database, `update merge_window_stack_lending set lower_issue = 'KEYCASE-2'`)
 		},
 		WriteOld: func(t *testing.T, database *Store) {
 			changeRow(t, database, `update pull_request_heads set checked_at = now()`)
@@ -72,16 +71,16 @@ func pullRequestRowsKeyCase() rowSecurityKeyCase {
 		},
 		Verify: func(t *testing.T, database *Store, phase string) {
 			t.Helper()
-			first, second := "SEEDA", "SEEDB"
+			first, both := "SEEDA", "SEEDA SEEDB"
 			if phase == "moved" {
-				first, second = second, first
+				first, both = "SEEDB", "SEEDB"
 			}
 			contentWant(t, database, `select string_agg(concat_ws(' ', place, held), ', ' order by place) from (
 				select 'item ' || number, 'SEEDA' = any(target_project_keys), 'SEEDB' = any(target_project_keys) from pull_request_items
 				union all select 'head ' || number, 'SEEDA' = any(target_project_keys), 'SEEDB' = any(target_project_keys) from pull_request_heads
 				union all select 'lending', 'SEEDA' = any(target_project_keys), 'SEEDB' = any(target_project_keys) from merge_window_stack_lending
 			) stored(place, of_a, of_b), concat_ws(' ', case when of_a then 'SEEDA' end, case when of_b then 'SEEDB' end) held`,
-				"head 1 "+first+", head 2 "+second+", item 1 "+first+", item 2 "+second+", lending SEEDA SEEDB")
+				"head 1 "+first+", head 2 SEEDB, item 1 "+first+", item 2 SEEDB, lending "+both)
 		},
 	}
 }
