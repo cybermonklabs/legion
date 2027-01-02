@@ -136,9 +136,18 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 		slot := dispatch.WorkflowTaskSlot{Key: key, TeamRun: take.TeamRun, Attempt: attemptID, LaunchReady: true, ReadinessRevision: 6}
 		return snapshot, slot
 	}
+	type stagedTask struct {
+		snapshot dispatch.WorkflowSnapshot
+		slot     dispatch.WorkflowTaskSlot
+	}
+	prestaged := make(map[string]stagedTask)
 	start := func(key string, role claim.Role, choice *string, revision string) (claim.Token, *runtime.Locator) {
 		t.Helper()
-		snapshot, slot := stage(key, role, choice, revision)
+		staged, found := prestaged[key]
+		if !found {
+			staged.snapshot, staged.slot = stage(key, role, choice, revision)
+		}
+		snapshot, slot := staged.snapshot, staged.slot
 		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 			t.Fatalf("start task %s: %v", key, err)
 		}
@@ -215,6 +224,10 @@ func TestNativeTaskLaunchUsesSeparateWorkingCopies(t *testing.T) {
 		return err == nil && info.Size() > beforeAttach.Size()
 	})
 	sharedIntact("by the tester's attach")
+	for _, pair := range []struct{ key, revision string }{{"isolated-a", headA}, {"isolated-b", headB}} {
+		snapshot, slot := stage(pair.key, claim.RoleImplementer, &worktree, pair.revision)
+		prestaged[pair.key] = stagedTask{snapshot: snapshot, slot: slot}
+	}
 	a := readStart("isolated-a", claim.RoleImplementer, &worktree, headA)
 	b := readStart("isolated-b", claim.RoleImplementer, &worktree, headB)
 	if shared != (receipt{layout.Issue, sharedHead}) || attached != shared {
