@@ -25,8 +25,9 @@ go_library(
         "migrate.go",
         "reads.go",
         "run.go",
+        "storecheck.go",
     ],
-    embedsrcs = glob(["schema/*.up.sql"]),  # keep
+    embedsrcs = glob(["schema/*.up.sql"]) + ["storecheck_definitions.tsv"],  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/telemetry",
     visibility = [
         "//dispatch:__subpackages__",
@@ -582,6 +583,12 @@ CONTAINER_PARTS = {
     "telemetry_containers_node_changed_audience_test": [
         "TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads",
     ],
+    "telemetry_containers_store_check_definitions_test": [
+        "TestTheStoreCheckDefinitionsAreCurrent",
+    ],
+    "telemetry_containers_store_check_reads_test": [
+        "TestTheStoreCheckReadsAFreshStore",
+    ],
 }
 
 # keep
@@ -612,6 +619,8 @@ _PART_BUDGETS = {
     "telemetry_containers_reader_settings_test": ("small", 60),
     "telemetry_containers_public_view_isolation_repository_test": ("small", 60),
     "telemetry_containers_node_changed_audience_test": ("small", 60),
+    "telemetry_containers_store_check_definitions_test": ("small", 60),
+    "telemetry_containers_store_check_reads_test": ("small", 60),
     "telemetry_containers_bus_writer_test": ("small", 60),
     "telemetry_containers_check_attempt_request_test": ("small", 60),
     "telemetry_containers_check_attempts_timeline_test": ("small", 60),
@@ -993,6 +1002,7 @@ go_test(
         "state_spans_golden_test.go",
         "store_schema_test.go",
         "store_test.go",
+        "storecheck_test.go",
         "telemetry_test.go",
         "timeline_checks_test.go",
         "timeline_claims_linear_test.go",

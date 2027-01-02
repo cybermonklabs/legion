@@ -31,3 +31,7 @@ func DropViewerFilter(t testing.TB) {
 	viewerClause = func([]string) string { return "1" }
 	t.Cleanup(func() { viewerClause = kept })
 }
+
+// SetExpectedDefinitions gives a store check the expected definitions of a test in place of
+// storecheck_definitions.tsv's (storecheck_test.go).
+func SetExpectedDefinitions(check *StoreCheck, expected map[string]string) { check.expected = expected }

@@ -4,6 +4,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/eventstoreaccess"
@@ -107,6 +108,33 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			t.Errorf("DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE: password = %q, want the file's trimmed text ahead of the bare variable", boot.ClickHouse.Read.Password)
 		}
 		refusedWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_READ_USER": "legion_dispatch", "DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE": filepath.Join(t.TempDir(), "missing")}), "DISPATCH_CLICKHOUSE_READ_PASSWORD_FILE")
+	},
+	"DISPATCH_CLICKHOUSE_REPLICA_URLS": func(t *testing.T) {
+		if boot := resolveWith(t, withClickHouse(nil)); boot.ClickHouse.ReplicaURLs != nil {
+			t.Errorf("no DISPATCH_CLICKHOUSE_REPLICA_URLS: ReplicaURLs = %q, want none, so the check reads DISPATCH_CLICKHOUSE_URL alone", boot.ClickHouse.ReplicaURLs)
+		}
+		const copies = "http://clickhouse-0.clickhouse.example:8123/, https://clickhouse-1.clickhouse.example:8443"
+		boot := resolveWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_REPLICA_URLS": copies}))
+		if want := []string{"http://clickhouse-0.clickhouse.example:8123", "https://clickhouse-1.clickhouse.example:8443"}; !slices.Equal(boot.ClickHouse.ReplicaURLs, want) {
+			t.Errorf("DISPATCH_CLICKHOUSE_REPLICA_URLS: ReplicaURLs = %q, want %q, in order and without trailing slashes", boot.ClickHouse.ReplicaURLs, want)
+		}
+		if boot.ClickHouse.URL != "http://clickhouse.example:8123" {
+			t.Errorf("DISPATCH_CLICKHOUSE_REPLICA_URLS: URL = %q, want DISPATCH_CLICKHOUSE_URL's, which the migrations keep", boot.ClickHouse.URL)
+		}
+		for _, value := range []string{
+			"clickhouse-0.example:8123",
+			"http://clickhouse-0.example:8123,ftp://clickhouse-1.example",
+			"http://user:secret@clickhouse-0.example:8123",
+			"http://clickhouse-0.example:8123?user=x",
+			"http://clickhouse-0.example:8123,,http://clickhouse-1.example:8123",
+			"http://clickhouse-0.example:8123,http://clickhouse-0.example:8123/",
+			"http://a.example,http://b.example,http://c.example,http://d.example,http://e.example,http://f.example,http://g.example,http://h.example,http://i.example",
+		} {
+			refusedWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_REPLICA_URLS": value}), "DISPATCH_CLICKHOUSE_REPLICA_URLS")
+		}
+		refusedWith(t, map[string]string{"DISPATCH_CLICKHOUSE_REPLICA_URLS": "http://clickhouse-0.example:8123"}, "DISPATCH_CLICKHOUSE_REPLICA_URLS is read only beside DISPATCH_CLICKHOUSE_URL")
+		refusedWith(t, map[string]string{"DISPATCH_ROLES": "api", "DISPATCH_CLICKHOUSE_URL": "http://clickhouse.example:8123", "DISPATCH_CLICKHOUSE_REPLICA_URLS": "http://clickhouse-0.example:8123"},
+			"DISPATCH_CLICKHOUSE_REPLICA_URLS is read only beside DISPATCH_CLICKHOUSE_SCHEMA_USER")
 	},
 })
 

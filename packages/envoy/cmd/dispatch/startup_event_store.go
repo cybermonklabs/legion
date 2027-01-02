@@ -73,10 +73,28 @@ const (
 	eventStoreProjectsCaughtUp   = "dispatch: the ClickHouse event store's copy of each project's visibility and repositories is current again"
 )
 
-func runEventStore(ctx context.Context, cfg telemetry.Config, database *store.Store, wake <-chan struct{}) {
+// eventStoreCheckNotStartedLine is logged with the error of the embedded files the check reads,
+// which holds no store data.
+const eventStoreCheckNotStartedLine = "dispatch: the check of the event store's copies did not start; its gauges stay missing"
+
+// runEventStore applies the event store's migrations and keeps each project's visibility in it.
+// With gauges, it also runs the store check (event_store_check.go) in a goroutine of its own, which
+// nothing here waits for until ctx ends.
+func runEventStore(ctx context.Context, cfg telemetry.Config, database *store.Store, wake <-chan struct{}, gauges *storeCheckGauges) {
 	refresh := &projectsRefresh{
 		read: projectVisibilities(database.Pool), store: telemetry.NewSnapshot(cfg),
 		timeout: eventStoreProjectsPassTimeout, current: time.Now(),
+	}
+	var checks sync.WaitGroup
+	defer checks.Wait()
+	if gauges != nil {
+		if check, err := telemetry.NewStoreCheck(cfg); err != nil {
+			slog.Error(eventStoreCheckNotStartedLine, "error", err)
+		} else {
+			refresh.signals = newStoreCheckSignals()
+			run := newStoreCheckRun(check, gauges, refresh.read, refresh.signals)
+			checks.Go(func() { run.run(ctx) })
+		}
 	}
 	keepProjects(ctx, refresh, wake, func(ctx context.Context) bool {
 		return telemetry.Run(ctx, cfg, database.WithClickHouseMigrationKey, clock.Real(), telemetry.RetryInterval)
@@ -91,6 +109,7 @@ func keepProjects(ctx context.Context, refresh *projectsRefresh, wake <-chan str
 		migrations.Go(func() {
 			if migrate(ctx) {
 				refresh.migrated.Store(true)
+				refresh.signals.markMigrated()
 				migrated <- struct{}{}
 			}
 		})
@@ -119,6 +138,8 @@ type projectsRefresh struct {
 	store    projectsStore
 	timeout  time.Duration
 	migrated atomic.Bool
+	// signals, where set, hear the migrations' end and the first successful pass after it.
+	signals  *storeCheckSignals
 	current  time.Time
 	failed   error
 	late     bool
@@ -159,6 +180,7 @@ func (r *projectsRefresh) pass(ctx context.Context) (int, error) {
 	case migrated && !r.booted:
 		slog.Info(eventStoreProjectsBootLine, "stored", stored)
 		r.booted = true
+		r.signals.markBooted()
 	case stored > 0:
 		slog.Info(eventStoreProjectsLine, "projects", stored)
 	}

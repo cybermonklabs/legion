@@ -30,6 +30,10 @@ type Config struct {
 	// Read is the login Dispatch's reads of the views run as (Reader), a user of the role
 	// legion_dispatch_reader; with no user, Dispatch reads no view and shows no flow number.
 	Read eventstoreaccess.Login
+	// ReplicaURLs are the base URLs of each copy's HTTP interface, in copy order
+	// (DISPATCH_CLICKHOUSE_REPLICA_URLS), which the worker's store check reads (StoreCheck); with
+	// none, the check reads URL alone as copy 0.
+	ReplicaURLs []string
 }
 
 // Enabled reports whether the deployment configures ClickHouse.
