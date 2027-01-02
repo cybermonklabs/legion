@@ -411,8 +411,11 @@ func TestASynchronizeEnvelopeRecordsItsBeforeAsAFormerHead(t *testing.T) {
 // held as a former head at the read's event time, under the rule a push keeps: only while the pull
 // request stays open, and only for a read strictly after the later of the moments it last closed
 // and reopened. A read at the head the row holds, a read no newer than the row, a read in the
-// reopen's own second and a read of a pull request whose close Dispatch stored keep none. It fails
-// where a read that moves the head keeps no former head.
+// reopen's own second and a read of a pull request whose close Dispatch stored keep none. A read
+// cannot tell when the head it replaced left, only that it left after the row's event, so a close
+// or a reopen delivered later, whose moment is no earlier than that event, removes the head it
+// kept, as it removes a head a push replaced before it; a push that names the head as its before
+// gives its exact time. It fails where a read that moves the head keeps no former head.
 func TestADeliveryReconcileReadKeepsTheHeadItReplaced(t *testing.T) {
 	t.Parallel()
 	const repo = deliveryRepo
@@ -483,6 +486,45 @@ func TestADeliveryReconcileReadKeepsTheHeadItReplaced(t *testing.T) {
 		}
 		if got := rig.formerHeads(repo, number); len(got) != 0 {
 			t.Fatalf("#%d keeps the former heads %v, want none: the head it held before its close may be of the lifetime the close ended", number, got)
+		}
+	})
+
+	t.Run("a close and a reopen delivered after the read remove the head it kept", func(t *testing.T) {
+		t.Parallel()
+		rig := newFormerHeadsRig(t, 426)
+		const number = 126
+		rig.deliver(repo, number, opened(formerH1, at(0)))
+		rig.read(repo, number, opened(formerH2, at(20)))
+		rig.deliver(repo, number, closedUnmerged(formerH1, at(10)))
+		rig.deliver(repo, number, reopened(formerH1, at(15)))
+		if row := rig.lifetime(repo, number); row.state != "open" || row.head != formerH2 {
+			t.Fatalf("#%d = %s at %.4s after the late close and reopen, want open at %.4s", number, row.state, row.head, formerH2)
+		}
+		if got := rig.formerHeads(repo, number); len(got) != 0 {
+			t.Fatalf("#%d keeps the former heads %v, want none: the read at %s shows only that %.4s left after %s, so it may have left before the close at %s",
+				number, got, at(20).Format(time.TimeOnly), formerH1, at(0).Format(time.TimeOnly), at(10).Format(time.TimeOnly))
+		}
+	})
+
+	t.Run("a push that names the head the read kept gives its exact time", func(t *testing.T) {
+		t.Parallel()
+		rig := newFormerHeadsRig(t, 427)
+		for number, push := range map[int]bool{127: false, 128: true} {
+			rig.deliver(repo, number, opened(formerH1, at(0)))
+			rig.deliver(repo, number, closedUnmerged(formerH1, at(5)))
+			rig.deliver(repo, number, reopened(formerH1, at(10)))
+			rig.read(repo, number, opened(formerH2, at(20)))
+			if push {
+				rig.deliver(repo, number, pushed(formerH1, formerH2, at(18)))
+			}
+			rig.deliver(repo, number, closedUnmerged(formerH1, at(12)))
+			rig.deliver(repo, number, reopened(formerH1, at(14)))
+		}
+		if got := rig.formerHeads(repo, 127); len(got) != 0 {
+			t.Fatalf("#127 keeps the former heads %v, want none: with no push, %.4s may have left before the close at %s", got, formerH1, at(12).Format(time.TimeOnly))
+		}
+		if got, want := rig.formerHeads(repo, 128), []string{formerAt(formerH1, at(18))}; !slices.Equal(got, want) {
+			t.Fatalf("#128 keeps the former heads %v, want %v: the push at %s, after the reopen at %s, names %.4s", got, want, at(18).Format(time.TimeOnly), at(14).Format(time.TimeOnly), formerH1)
 		}
 	})
 }

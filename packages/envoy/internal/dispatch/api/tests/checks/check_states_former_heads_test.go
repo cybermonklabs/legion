@@ -162,6 +162,18 @@ func TestAFormerHeadIsAHeadAPushEventNamed(t *testing.T) {
 		r.RequireFormerHeads(t, "the read of C in the push's own second", repo, 86, apitest.FormerA)
 	})
 
+	t.Run("a close and a reopen delivered after a read remove the head it kept", func(t *testing.T) {
+		t.Parallel()
+		r := newSettlingMarksRig(t, 1)
+		r.WriteHead(t, repo, 87, "ACME-1", apitest.PrEventOf("opened", apitest.FormerA, 0))
+		r.WriteHead(t, repo, 87, "ACME-1", apitest.PrEventOf("read", apitest.FormerC, 20))
+		r.RequireFormerHeads(t, "the read of C", repo, 87, apitest.FormerA)
+		r.WriteHead(t, repo, 87, "ACME-1", apitest.PrEventOf("closed", apitest.FormerA, 10))
+		r.WriteHead(t, repo, 87, "ACME-1", apitest.PrEventOf("reopened", apitest.FormerA, 15))
+		r.RequireHead(t, "the late close and reopen", repo, 87, "open", apitest.FormerC)
+		r.RequireFormerHeads(t, "the late close and reopen: A may have left before the close", repo, 87)
+	})
+
 	t.Run("a force push back to a head leaves it the open head and one former head", func(t *testing.T) {
 		t.Parallel()
 		r := newSettlingMarksRig(t, 1)
