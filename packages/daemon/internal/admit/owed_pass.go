@@ -417,7 +417,7 @@ func (a *Admission) logPass(run *passRun) {
 	report := run.report
 	a.log.Info("admission: pass", "fact", report.Fact, "owed", report.Owed, "began", report.Began,
 		"duration", report.Ended.Sub(report.Began), "paid", report.Paid, "reads", run.reads, "paused", run.paused,
-		"admitted", run.admitted, "released", run.released)
+		"admitted", run.admitted, "released", run.released, "capacityHeld", report.CapacityHeld)
 }
 
 func afterCommitBeforeNextFact(ctx context.Context, fn func()) {

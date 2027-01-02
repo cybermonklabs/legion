@@ -153,6 +153,9 @@ func TestProviderCapacityHoldEndsOnRestartAndFreshRefusalsHoldAgain(t *testing.T
 	testwait.Eventually(t, "the admission pass of the controller tick", func() bool {
 		return len(capacityLiveTickPasses(t, r)) > ticks
 	})
+	if tick := capacityLiveTickPasses(t, r)[ticks]; tick["capacityHeld"] != float64(2) {
+		t.Fatalf("the controller tick's pass during the fresh hold = %v; want the two held admissions it did not judge again still counted", tick)
+	}
 	if hold := readCapacityLiveHold(t, r); hold == nil || hold.HeldAdmissions != 2 {
 		t.Fatalf("after a controller tick with no fresh reads during the hold, state shows %+v; want the two held admissions still counted", hold)
 	}
