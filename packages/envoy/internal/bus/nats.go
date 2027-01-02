@@ -84,6 +84,7 @@ type connectOpts struct {
 	connectionChanged           func(up bool, err error)
 	writeDeadline               time.Duration
 	inboxPrefix                 string
+	answerRoom                  int
 	permissionErrOnSubscribe    bool
 	observer                    *connectionObserver
 	remoteNATSAuthorized        bool
@@ -132,6 +133,9 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	}
 	if o.inboxPrefix != "" {
 		settings = append(settings, nats.CustomInboxPrefix(o.inboxPrefix))
+	}
+	if o.answerRoom > 0 {
+		settings = append(settings, nats.SyncQueueLen(o.answerRoom))
 	}
 	if o.permissionErrOnSubscribe {
 		settings = append(settings, nats.PermissionErrOnSubscribe(true))
@@ -310,6 +314,13 @@ func WithWriteDeadline(d time.Duration) DialOption {
 
 func WithInboxPrefix(prefix string) DialOption {
 	return func(o *connectOpts) { o.inboxPrefix = prefix }
+}
+
+// WithAnswerRoom sets how many messages each subscription without a callback holds until its caller takes them. nats.go
+// makes room for 65,536 of them, half a megabyte, for each one, and each confirmed request has a subscription of its
+// own. A subscription that gets more than messages at once loses the rest, so messages is above the largest pull.
+func WithAnswerRoom(messages int) DialOption {
+	return func(o *connectOpts) { o.answerRoom = messages }
 }
 
 func WithRemoteNATSAuthorization(authorized bool) DialOption {
@@ -544,7 +555,7 @@ type Client struct {
 // variable, WithConnectInBackground, which
 // returns the connection before it has connected (a core subscription made on it before then is
 // sent once it connects), WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline,
-// WithRedialWait, WithInboxPrefix, WithLogger, WithReconnectErrClock, WithRefusedSubscriptions,
+// WithRedialWait, WithInboxPrefix, WithAnswerRoom, WithLogger, WithReconnectErrClock, WithRefusedSubscriptions,
 // WithConnectionChanges, First and After of a StartTries, and, for a test, WithClock, WithDialClock and WithReconnectWait.
 // WithConnectInBackground implies WithPromptReconnect, whose connection stays open
 // however often a server refuses it.
