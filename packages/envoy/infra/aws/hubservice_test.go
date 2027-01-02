@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
+	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/fanout/service"
 	"github.com/sjawhar/envoy/internal/roleservice/server"
 )
@@ -58,6 +59,19 @@ func hubServices() map[string]hubServiceRow {
 			natsURLs: func(environ []string) ([]string, error) {
 				values, err := service.ReadSettings(environ)
 				return values.LogURLs, err
+			},
+		},
+		"read service": {
+			typ: "envoy-infra:aws:ReadService", name: "reads", program: "envoy-catchup", tokenSetting: "ENVOY_CATCHUP_NATS_TOKEN_FILE", settle: 45 * time.Second,
+			args: envoyaws.ReadServiceArgs{
+				Image: exampleDispatchImage, NatsUrls: pulumi.ToStringArray([]string{hubServiceNATS}), NatsAudience: "fixture-nats-login",
+				ClusterArn: pulumi.String("arn:aws:ecs:us-west-2:000000000000:cluster/example"), SubnetIds: pulumi.ToStringArray([]string{"subnet-a", "subnet-b"}),
+				SecurityGroupId: pulumi.String("sg-example"), NamePrefix: "trial-", IamPath: "/envoy/",
+				GitHubRepositoryRenames: "acme/old=acme/new", SourceCheck: true,
+			},
+			natsURLs: func(environ []string) ([]string, error) {
+				values, err := catchup.ReadSettings(environ)
+				return values.NATSURLs, err
 			},
 		},
 	}
@@ -170,6 +184,41 @@ func TestAServiceOfTheHubRefusesInputsItCannotRunWith(t *testing.T) {
 				require.NotContains(t, err.Error(), "planted-password")
 			})
 		}
+	}
+}
+
+func TestTheReadServiceHasRoomForTheOldMailItHolds(t *testing.T) {
+	task := func(t *testing.T, gib *property.Value) (map[string]string, map[string]any, error) {
+		in := inputs(t, hubServices()["read service"].args, fromUpstream)
+		if gib != nil {
+			in["oldMailGib"] = *gib
+		}
+		m, _, err := construct(t, "envoy-infra:aws:ReadService", "reads", in, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		children := childrenOf(t, m)
+		var containers []listenerTaskContainer
+		require.NoError(t, json.Unmarshal([]byte(children["reads-task"].Inputs["containerDefinitions"].StringValue()), &containers))
+		return containers[0].env(t), inputsOf(t, children, "reads-task"), nil
+	}
+	env, size, err := task(t, nil)
+	require.NoError(t, err)
+	require.NotContains(t, env, "ENVOY_CATCHUP_OLD_MAIL_GIB")
+	require.Equal(t, "768MiB", env["GOMEMLIMIT"])
+	require.Equal(t, "2048", size["memory"])
+	for gib, want := range map[float64]struct{ memory, goMemory string }{2: {"4096", "3GiB"}, 6: {"8192", "7GiB"}} {
+		value := property.New(gib)
+		env, size, err = task(t, &value)
+		require.NoError(t, err)
+		require.Equal(t, strconv.Itoa(int(gib)), env["ENVOY_CATCHUP_OLD_MAIL_GIB"])
+		require.Equal(t, want.goMemory, env["GOMEMLIMIT"])
+		require.Equal(t, want.memory, size["memory"])
+	}
+	for _, gib := range []float64{1, 7} {
+		value := property.New(gib)
+		_, _, err := task(t, &value)
+		require.ErrorContains(t, err, "oldMailGib")
 	}
 }
 
