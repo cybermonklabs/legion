@@ -174,6 +174,7 @@ import {
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { issueHeader } from "./issue-page-p";
+import { pressChord } from "./keyboard";
 import { onBody } from "./keyboard-issue";
 import { expectIssueReference } from "./reference-surfaces";
 import { rewriteScripts } from "./rewrite-scripts";
@@ -1502,8 +1503,7 @@ test("an issue opened by a link lands on Dashboard with its question waiting, an
         await pickPreset(page, PRESET_NAMES.conversation);
       } else {
         await focusThePage(page);
-        await page.keyboard.press("t");
-        await page.keyboard.press("c");
+        await pressChord(page, "t", "c");
       }
       await expect(page).toHaveURL(new RegExp(`${presetPath(seeded.key, "conversation")}$`));
       await expectIssuePageDrawn(page);
@@ -1538,8 +1538,7 @@ test("an issue opened by a link lands on Dashboard with its question waiting, an
         `the answered question still waits on Dashboard at ${at}`
       ).toHaveCount(0);
       await focusThePage(page);
-      await page.keyboard.press("t");
-      await page.keyboard.press("c");
+      await pressChord(page, "t", "c");
       await expect(page).toHaveURL(new RegExp(`${presetPath(seeded.key, "conversation")}$`));
       await expectIssuePageDrawn(page);
       await expectOpeningLanded(page);
@@ -2536,8 +2535,7 @@ test("the children are one group of rows of the outline @phone", async ({ browse
     const blocked = seeded.children.blocked;
     const [firstChild = "", secondChild = ""] = seeded.children.keys;
     const toChildren = async (from: string, at: string) => {
-      await page.keyboard.press("t");
-      await page.keyboard.press("h");
+      await pressChord(page, "t", "h");
       await expect
         .poll(() => focusedNodeId(page), {
           message: `t h ${from} does not focus the group's first row at ${at}`,
@@ -2686,8 +2684,7 @@ test("the children are one group of rows of the outline @phone", async ({ browse
       await expect(keys).toBeHidden();
       await expect(tabStopRow(page)).toBeFocused();
       const before = await focusedNodeId(page);
-      await page.keyboard.press("t");
-      await page.keyboard.press("h");
+      await pressChord(page, "t", "h");
       await nextFrames(page);
       expect(await focusedNodeId(page), "t h moved the focus on an issue with no children").toBe(
         before
@@ -2724,14 +2721,12 @@ test("a view replaces the outline, and the outline comes back", async ({ browser
     }
 
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     await expect(page).toHaveURL(new RegExp(`${presetPath(seeded.key, "spec")}$`));
     await expect(outlineRows(page), "t s left the outline drawn under the Spec view").toHaveCount(
       0
     );
-    await page.keyboard.press("t");
-    await page.keyboard.press("c");
+    await pressChord(page, "t", "c");
     await expect
       .poll(() => outlineRows(page).count(), { message: "t c did not draw the outline again" })
       .toBeGreaterThan(0);
@@ -5512,8 +5507,7 @@ test("a held Conversation chord yields after the reader moves to a parent link t
       await nextFrames(page);
       await holdFrames(page);
       try {
-        await page.keyboard.press("t");
-        await page.keyboard.press("c");
+        await pressChord(page, "t", "c");
         await expect(page).toHaveURL(`/issues/${seeded.key}/conversation`);
         expect(await heldFrameCount(page), "the view chord queued no held frame").toBeGreaterThan(
           0

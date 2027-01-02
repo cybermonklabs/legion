@@ -19,7 +19,7 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { pressOnceTheShellListens } from "./keyboard";
+import { pressChord, pressOnceTheShellListens } from "./keyboard";
 import {
   askIdOf,
   goToRow,
@@ -653,8 +653,7 @@ test("l moves the focus into the reading pane, the keyboard scrolls the document
     expect(
       await scroller.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop)
     ).toBeLessThanOrEqual(1);
-    await page.keyboard.press("g");
-    await page.keyboard.press("g");
+    await pressChord(page, "g", "g");
     expect(await scroller.evaluate((node) => node.scrollTop)).toBe(0);
     await expect(rows.nth(0)).toBeFocused();
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.approvalAskId);
