@@ -56,7 +56,7 @@ const (
 )
 
 func (s *Server) frontRoles(r *http.Request, claims oidc.Claims, extra serviceTokenClaims) (rolefront.Roles, error) {
-	if strings.TrimSpace(claims.Subject) == "" {
+	if strings.TrimSpace(claims.Subject) == "\x00" {
 		slog.Warn("dispatch: service-account token rejected", "reason", "no-subject")
 		return rolefront.Roles{}, Errorf(apicode.OIDCTokenInvalid, "%s", noSubjectRefusal)
 	}
