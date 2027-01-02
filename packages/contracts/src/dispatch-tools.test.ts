@@ -224,9 +224,9 @@ const READ_COMMENT_RULE =
 
 const GO_KEEPS_PATH = /^(?:[\w.~$&+,/:;=@!'()*[\]-]|%[0-9a-f]{2})*$/i;
 
-function servedAsSessionMove(path: string): boolean {
+function servedPath(path: string): string[] | undefined {
   const route = path.split("?", 1)[0] ?? "";
-  if (/%(?![0-9a-f]{2})/i.test(route)) return false;
+  if (/%(?![0-9a-f]{2})/i.test(route)) return undefined;
   const decoded = (text: string) =>
     text.replace(/%([0-9a-f]{2})/gi, (_, octet) => String.fromCharCode(Number.parseInt(octet, 16)));
   const kept = GO_KEEPS_PATH.test(route);
@@ -235,7 +235,15 @@ function servedAsSessionMove(path: string): boolean {
     if (segment === "..") segments.pop();
     else if (segment !== "" && segment !== ".") segments.push(kept ? decoded(segment) : segment);
   }
-  return segments.slice(0, 3).join("/") === "api/v2/session-moves";
+  return segments;
+}
+
+function servedAsSessionMove(path: string): boolean {
+  return servedPath(path)?.slice(0, 3).join("/") === "api/v2/session-moves";
+}
+
+function servedInternally(path: string): boolean {
+  return servedPath(path)?.slice(0, 2).join("/") === "api/internal";
 }
 
 describe("zodSchemaApi", () => {
@@ -680,7 +688,7 @@ describe("dispatchToolSpecs", () => {
     }
   });
 
-  test("dispatch_results requires one owner and a commit for project results or historical receipts", () => {
+  test("dispatch_results requires one owner and a commit for project results", () => {
     const schema = schemaFor("dispatch_results");
     const refusal = (args: Record<string, unknown>) =>
       schema.safeParse(args).error?.issues.map((issue) => issue.message);
@@ -693,49 +701,34 @@ describe("dispatchToolSpecs", () => {
 
     expect(schema.safeParse(project).success).toBe(true);
     expect(schema.safeParse({ project: "ACME", commit: project.commit }).success).toBe(true);
-    expect(schema.safeParse({ project: "ACME", commit: project.commit, reads: true }).success).toBe(
-      true
-    );
-    expect(
-      schema.safeParse({ project: "ACME", commit: project.commit, reads: true, json: true }).success
-    ).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, brief: true }).success).toBe(
       true
     );
     expect(schema.safeParse({ issue: "DSP-1", json: true }).success).toBe(true);
     expect(schema.safeParse({ issue: "DSP-1", at: project.commit, json: true }).success).toBe(true);
-    for (const args of [{}, { ...project, issue: "DSP-1" }]) {
-      expect(refusal(args)).toHaveLength(1);
-    }
-    for (const args of [{ project: "ACME" }, { project: "ACME", reads: true }]) {
+    for (const args of [{}, { ...project, issue: "DSP-1" }, { project: "ACME" }]) {
       expect(refusal(args)).toHaveLength(1);
     }
     expect(
       refusal({ ...project, at: project.commit, brief: true, as_of: "2026-11-10T12:00:00Z" })
     ).toEqual([
-      "With project, the read takes commit, check, reads and json alone, and this call also carries at, brief, as_of.",
+      "With project, the read takes commit, check and json alone, and this call also carries at, brief, as_of.",
     ]);
     expect(refusal({ issue: "DSP-1", commit: project.commit, check: "p-1" })).toEqual([
       "With issue, the read takes at, brief, as_of and json alone, and this call also carries commit, check.",
     ]);
-    const readsWithCheck = refusal({ ...project, reads: true });
-    expect(readsWithCheck).toHaveLength(1);
-    expect(readsWithCheck?.[0]).toContain("--reads");
-    expect(readsWithCheck?.[0]).toContain("--check");
     expect(schema.safeParse({ issue: "DSP-1", commit: project.commit, json: true }).success).toBe(
       false
     );
     expect(schema.safeParse({ issue: "DSP-1", check: "p-1", json: true }).success).toBe(false);
-    expect(schema.safeParse({ issue: "DSP-1", reads: true, json: true }).success).toBe(false);
     const issueWithProjectFields = {
       issue: "DSP-1",
       commit: project.commit,
       check: "p-1",
-      reads: true,
     };
     const problems = refusal({ ...issueWithProjectFields, json: true });
     expect(problems).toEqual(refusal(issueWithProjectFields));
-    for (const field of ["at", "brief", "as_of", "json", "commit", "check", "reads"]) {
+    for (const field of ["at", "brief", "as_of", "json", "commit", "check"]) {
       expect(problems?.[0], field).toMatch(new RegExp(`\\b${field}\\b`, "u"));
     }
   });
@@ -876,6 +869,48 @@ describe("dispatchToolSpecs", () => {
           )
             sent.push(other);
         }
+      }
+    }
+    expect(sent).toEqual([]);
+  });
+
+  test("dispatch_api reserves a session move with a PUT at the session's own internal address, and sends no other internal request", () => {
+    const schema = schemaFor("dispatch_api");
+    const path = "/api/internal/session-moves/01a2bc51-bd73-7543-b1ba-33a9a14a88c2";
+    const sends = (call: { path: string; method?: string; body?: string }) =>
+      schema.safeParse(call).success;
+    expect(sends({ path, method: "PUT", body: "{}" })).toBe(true);
+    for (const method of [undefined, "POST", "PATCH", "DELETE"]) {
+      expect(sends({ path, ...(method === undefined ? {} : { method }) }), method).toBe(false);
+    }
+    for (const other of [
+      "/api/internal",
+      "/api/internal/openapi",
+      "/api/internal/search-coverage",
+      "/api/internal/session-moves",
+      "/api/internal/session-moves/",
+      `${path}/`,
+      `${path}/assign`,
+      `${path}?actor=other`,
+      "/api/internal/session-moves/.",
+      "/api/internal/session-moves/..",
+      "/api/internal/session-moves/%2e%2e",
+      "/api/internal/session-moves/a%2F..%2F..%2Fopenapi",
+    ]) {
+      for (const method of [undefined, "POST", "PUT", "PATCH", "DELETE"]) {
+        expect(
+          sends({ path: other, ...(method === undefined ? {} : { method }) }),
+          `${method} ${other}`
+        ).toBe(false);
+      }
+    }
+    const printable = Array.from({ length: 94 }, (_, index) => String.fromCharCode(33 + index));
+    const sent: string[] = [];
+    for (let place = "/api".length; place <= path.length; place++) {
+      for (const character of printable) {
+        const other = path.slice(0, place) + character + path.slice(place);
+        if (!sends({ path: other, method: "PUT" }) || !servedInternally(other)) continue;
+        if (!/^\/api\/internal\/session-moves\/[\w-]+$/.test(other)) sent.push(other);
       }
     }
     expect(sent).toEqual([]);

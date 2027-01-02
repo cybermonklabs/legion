@@ -140,6 +140,9 @@ func (s *sideServers) replayRow(ctx context.Context, tx pgx.Tx, row sidebyside.C
 	return false, fmt.Errorf("the operation %q is not one the change log writes", row.Op)
 }
 
+// aTriggerInserted reports whether a trigger of a row replayed earlier in this transaction inserted a row
+// with the key of row: where one recorded statement wrote a row and the row its trigger writes, the
+// trigger comes first here. It reads the change log and not the table, so the row may be gone since.
 func aTriggerInserted(ctx context.Context, tx pgx.Tx, table string, key []string, row map[string]json.RawMessage) (bool, error) {
 	if len(key) == 0 {
 		return false, nil

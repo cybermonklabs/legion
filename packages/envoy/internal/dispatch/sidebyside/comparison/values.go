@@ -312,6 +312,7 @@ func epochOf(value any) (time.Time, bool) {
 	return time.UnixMilli(n), true
 }
 
+// objectInBase64 starts each JSON object that holds a member and is written in base64: it is `{"`.
 const objectInBase64 = "eyJ"
 
 // cursorObject decodes a text that is a JSON object in base64, as a list's cursor is.

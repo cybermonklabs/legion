@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  With `DISPATCH_SEARCH_INDEX_JOINS=steps`, the job `search index compaction` gives the old pages of a
+  join back in short steps wherever the join made a segment of more than 64 MB. Before, it did so only
+  above 512 MB, and after a smaller join one step gave up to about 0.7 GB of pages back at once: every
+  save and search of that index waited for it, up to about 29 seconds. Until the pages are back the job
+  joins small segments alone. With `writes`, the default, nothing changes.
+time: 2027-01-01T19:15:00Z
+custom:
+  Issue: INFRA-7302

@@ -3,8 +3,8 @@
 package graph_test
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"reflect"
 	"strings"
@@ -25,14 +25,23 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+type schemaRouteAnswer struct {
+	blockSchemaMembers
+	LensKinds []graphkit.LensKindReadForTest `json:"lens_kinds"`
+}
+
+type blockSchemaMembers struct {
+	Version, Nodes, Marks, Types json.RawMessage
+}
+
 func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	ctx := context.Background()
 	versionBefore := storeSchemaVersion(t, ctx, database)
 
-	schemaBefore := testserver.ReadBlockSchemaRoute(t, handler)
-	read := testserver.ReadLensKindsRoute(t, handler)
+	schemaBefore := apitest.DecodeAnswer[schemaRouteAnswer](t, testserver.ReadSchemaRoute(t, handler))
+	read := schemaBefore.LensKinds
 	for _, kind := range read {
 		if len(kind.Sources) != 1 {
 			t.Errorf("the lens kind %s carries %d constrained_by tuples to a constraint node, want one: its source is missing", kind.ID, len(kind.Sources))
@@ -56,7 +65,8 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 		t.Fatalf("commit the add: %v", err)
 	}
 
-	again := testserver.ReadLensKindsRoute(t, handler)
+	schemaAfter := apitest.DecodeAnswer[schemaRouteAnswer](t, testserver.ReadSchemaRoute(t, handler))
+	again := schemaAfter.LensKinds
 	found := false
 	for _, kind := range again {
 		if kind.ID != added.ID {
@@ -144,8 +154,8 @@ func TestLensKindCatalogueIsSeededWithItsSources(t *testing.T) {
 	if versionAfter := storeSchemaVersion(t, ctx, database); versionAfter != versionBefore {
 		t.Errorf("the store's block schema version is %d after the add, want %d as before it", versionAfter, versionBefore)
 	}
-	if schemaAfter := testserver.ReadBlockSchemaRoute(t, handler); !bytes.Equal(schemaAfter, schemaBefore) {
-		t.Errorf("the block schema route answers another schema after the add:\n%s\nwant it as before the add:\n%s", schemaAfter, schemaBefore)
+	if before, after := schemaBefore.blockSchemaMembers, schemaAfter.blockSchemaMembers; !reflect.DeepEqual(after, before) || len(after.Types) == 0 {
+		t.Errorf("the schema route answers another block schema after the add:\n%s\nwant it as before the add:\n%s", after, before)
 	}
 }
 
