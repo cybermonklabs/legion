@@ -277,14 +277,17 @@ func TestAStoppedKeyFillStartsOnlyOnceItsStopIsCleared(t *testing.T) {
 func TestAKeyFillStopsAtAStepThatFailsAtEveryTry(t *testing.T) {
 	t.Parallel()
 	for _, step := range []struct {
-		name, statement, stopped string
-		tries                    int
+		name, statement, stopped, state string
+		tries, cancellations            int
 	}{
 		{"a column that is not there", `select no_such_column, 0, 0 from guarded_parent where ctid >= $1::tid and ctid < $2::tid`,
-			`the key fill cannot run its step guarded_parent: SQLSTATE 42703: column "no_such_column" does not exist`, 3},
-		{"a value that quotes a row", `select fail_step('invalid_text_representation'), 0, 0 where $1::tid < $2::tid`, "the key fill cannot run its step guarded_parent: SQLSTATE 22P02", 3},
-		{"control: a full disk", `select fail_step('disk_full'), 0, 0 where $1::tid < $2::tid`, "", 1},
-		{"control: a deadlock", `select fail_step('deadlock_detected'), 0, 0 where $1::tid < $2::tid`, "", 1},
+			`the key fill cannot run its step guarded_parent: SQLSTATE 42703: column "no_such_column" does not exist`, pgerrcode.UndefinedColumn, 3, 0},
+		{"a value that quotes a row", `select fail_step('invalid_text_representation'), 0, 0 where $1::tid < $2::tid`,
+			"the key fill cannot run its step guarded_parent: SQLSTATE 22P02", pgerrcode.InvalidTextRepresentation, 3, 0},
+		{"control: a row error after a query cancellation", `select fail_step(case when is_called then 'invalid_text_representation' else 'query_canceled' end), 0, 0 from key_fill_attempt where $1::tid < $2::tid`,
+			"the key fill cannot run its step guarded_parent: SQLSTATE 22P02", pgerrcode.InvalidTextRepresentation, 3, 1},
+		{"control: a full disk", `select fail_step('disk_full'), 0, 0 where $1::tid < $2::tid`, "", pgerrcode.DiskFull, 1, 0},
+		{"control: a deadlock", `select fail_step('deadlock_detected'), 0, 0 where $1::tid < $2::tid`, "", pgerrcode.DeadlockDetected, 1, 0},
 	} {
 		t.Run(step.name, func(t *testing.T) {
 			t.Parallel()
@@ -294,17 +297,34 @@ func TestAKeyFillStopsAtAStepThatFailsAtEveryTry(t *testing.T) {
 			database.locking.Clock = clock
 			changeRow(t, database, `create function fail_step(state text) returns bigint language plpgsql as $$
 				begin raise exception 'the words of a row' using errcode = state; end $$`)
-			tries := 0
+			if step.cancellations != 0 {
+				changeRow(t, database, `create sequence key_fill_attempt`)
+			}
+			tries, cancellations := 0, 0
 			around := func(_ context.Context, batch func() (bool, error)) (bool, error) {
 				done, err := batch()
-				if err != nil {
+				state := ReadSQLState(err)
+				switch {
+				case err == nil:
+				case state.Is(step.state):
 					tries++
+				case state.Is(pgerrcode.QueryCanceled) && state.PgError().Message == "the words of a row":
+					cancellations++
+					if step.cancellations != 0 {
+						changeRow(t, database, `select setval('key_fill_attempt', 1)`)
+					}
+				case state.Is(pgerrcode.QueryCanceled, pgerrcode.LockNotAvailable, TransactionTimeout):
+				default:
+					t.Errorf("an unexpected error from the batch: %v", err)
 				}
 				return done, err
 			}
 			err := database.fillKeys(t.Context(), discardLog, classes, []keyFill{{table: guardedParent, statement: step.statement, around: around}, {table: guardedChild}})
-			if err == nil || tries != step.tries {
-				t.Errorf("the fill ends with %v after %d tries of the step, want an error after %d", err, tries, step.tries)
+			if tries != step.tries || !ReadSQLState(err).Is(step.state) {
+				t.Errorf("the fill ends with %v after %d tries of the step, want SQLSTATE %s after %d", err, tries, step.state, step.tries)
+			}
+			if cancellations != step.cancellations {
+				t.Errorf("PostgreSQL returned %d planted query cancellations, want %d", cancellations, step.cancellations)
 			}
 			contentWant(t, database, `select paused || ' ' || coalesce(stopped_because, '') from key_fill_control`, fmt.Sprintf("%t %s", step.stopped != "", step.stopped))
 			contentWant(t, database, `select (count(*) filter (where done_at is not null))::text from key_fills where table_name = 'guarded_child'`, "0")
