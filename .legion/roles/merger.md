@@ -15,18 +15,22 @@
 
 - **Read each object once, then again only when an event names it.**
   In the first turn of your assignment and after a relaunch, make each read this file asks for once.
-  After that, a wake makes a GitHub read that this file asks for only where its event names the object:
-  - the pull request’s event (`github.cybermonklabs.legion.pr.<number>`: a push, a base change, a merge or a close): the pull request;
-  - the checks-settled event whose `sha` is the current head (`github.cybermonklabs.legion.pr.<number>.checks`): that head’s checks;
-  - a review event (`github.cybermonklabs.legion.pr.<number>.review`): the head’s reviews;
-  - a ruleset’s readiness event (`github.cybermonklabs.legion.readiness`, or `github.cybermonklabs.~organization.readiness` for a ruleset of the organization): the rules;
-  - the deadline of a wait that no event ended: what the wait waits on;
-  - a message, or a comment that mentions your role: what it names.
-  Subscribe to both readiness topics beside the pull request’s topics.
-  Read no GitHub object again that no event changed since you last read it, such as the rules, or the checks and reviews of a head that has not moved.
-  On a wake that makes a write or a verdict, such as a `READY`, a hold, a pushed base merge, a return, a report or a notice to the architect, first read the pull request’s live head and the rules once, unless that wake already read them.
+  In that turn, subscribe to `github.cybermonklabs.legion.pr.<number>`, `github.cybermonklabs.legion.pr.<number>.checks`, `github.cybermonklabs.legion.pr.<number>.review` and `github.cybermonklabs.legion.pr.<number>.merge_state`.
+  Unsubscribe from them when the pull request merges or closes.
+  After that turn, a wake makes a GitHub read only where its event names the object, or where a route below says so.
+  The pull request’s event (a push, a base change, a merge or a close) and its conflict event (`merge_state`) name the pull request.
+  A checks-settled event whose `sha` is the current head names that head’s checks.
+  A checks-settled event for another `sha` names the pull request: read it once, and if that `sha` is its head, read its checks.
+  A review event names the head’s reviews.
+  The deadline of a wait that no event ended names what the wait waits on.
+  A message, or a comment that mentions your role, names the objects it refers to.
+  Retry a GitHub read that failed at the next wake, whatever woke you.
+  Read the rules once before a decision that depends on them, at most once a wake: the route, whether a failed check is required, or whether a review is required.
+  On a wake that makes a write or a verdict, such as a `READY`, a `hold #<number>` line, a pushed base merge, a return or a notice to the architect, first read the pull request’s live head once, unless that wake already read it.
+  If the live head is not the head you judged, make no verdict on the old head.
+  Apart from those reads, read no GitHub object again that no event changed since you last read it, such as the reviews of a head that has had no review event.
   The issue’s comments are Dispatch’s, not GitHub’s: read them on each wake as the routes below say.
-  The merge bot’s departure comment mentions no role, so no event brings it.
+  The merge bot’s departure comment mentions no role, so it wakes no one.
 
 - **A base merge into an accepted pull request, on every route below.**
   Use the merger prompt's conflict worker classification to decide whether the planned attestations and acceptance stand.
@@ -63,7 +67,7 @@
   A repair that must wait sends its hold first, as below.
   The train lands a repair before other pull requests, a repair of `main` first.
   Send that message again for each new head, and record its first line in the issue’s comments as below.
-  When the wait ends, read the pull request; wait again until it merges.
+  When the pull request’s event reports it merged, follow “After GitHub confirms each merge”; otherwise wait again.
   Move the head only to resolve a conflict yourself, or for a failed check: follow “Diagnosis”, read the train’s comment on the pull request for its compile check, and rerun none of its checks.
   If the change did not cause the failure, tell the architect once with the evidence and wait as above.
 
@@ -83,7 +87,9 @@
   Take no queue step and make no merge.
   Report on this route only a merge GitHub confirms, or return a failed required CI check as “Return” in the merger prompt describes.
   On each wake, read the issue’s comments (`dispatch read --ref dispatch://<issue>/comments`).
-  Read the current head’s checks at its checks-settled event, and its reviews once at each new head and at each review event, as “Read each object once” says.
+  Until the current head’s checks-settled event comes, read its checks on each wake.
+  After that event, read them again only at the next checks-settled event for that head or at a new head.
+  Read its reviews once at each new head and at each review event.
   For a failed required check other than `merge-bot` and the window’s check, follow “Diagnosis” and “Return”.
   Where `main` requires the window’s check, read it as “Route” in the merger prompt says: `Legion merge order` first, and `merge-window` only where the head has no `Legion merge order` run.
   A read of it that has not passed, such as a failed, pending or `action_required` run, or a head with no run of either name, is a hold of the merge window: wait on it, and return nothing for it.
