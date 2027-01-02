@@ -533,12 +533,11 @@ func TestThePlansRefusalOfAClearedPriorityNamesNoHiddenParent(t *testing.T) {
 	for _, row := range []struct {
 		title, parent string
 		detaches      bool
-		named         string
 	}{
-		{"below the private issue, the priority alone", hidden, false, "an ancestor"},
-		{"below the private issue, the parent too", hidden, true, "an ancestor"},
-		{"two below the private issue, the priority alone", between, false, "an ancestor"},
-		{"below the public issue, the priority alone", seen, false, seen},
+		{"below the private issue, the priority alone", hidden, false},
+		{"below the private issue, the parent too", hidden, true},
+		{"two below the private issue, the priority alone", between, false},
+		{"below the public issue, the priority alone", seen, false},
 	} {
 		issue := apitest.CreatedIssue(t, row.title, apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": apitest.CommandWitnessProject, "title": row.title, "parent": row.parent, "priority": 2, "force": true}, "")).Key
@@ -552,13 +551,13 @@ func TestThePlansRefusalOfAClearedPriorityNamesNoHiddenParent(t *testing.T) {
 			t.Fatalf("%s: Auto-review released rows %v, want the clear, which the token's own credential writes", row.title, released)
 		}
 		write := r.Answer.Run[0]
-		answer, err := r.Client.Call(t.Context(), agentwire.CallRequest{Run: r.Request.Run, LeaseToken: r.Request.LeaseToken,
+		_, err := r.Client.Call(t.Context(), agentwire.CallRequest{Run: r.Request.Run, LeaseToken: r.Request.LeaseToken,
 			Step: 2, Call: 1, Kind: agentwire.KindRoute, Row: &write.PlanRow, Tool: write.Tool, Arguments: write.Arguments})
-		said := string(answer.Body)
-		if err != nil || answer.Status != http.StatusForbidden || !strings.Contains(said, apicode.OAuthScopeRequired.Name()) ||
-			!strings.Contains(said, "would take priority 0 from "+row.named+",") || strings.Contains(said, hidden) {
-			t.Errorf("%s: the clear is answered %d %q (%v), want %s that names %s and never %s",
-				row.title, answer.Status, said, err, apicode.OAuthScopeRequired.Name(), row.named, hidden)
+		var refused *agentwire.Error
+		landings, read := goingplan.Landings(t.Context(), w.Db.Pool, r.Request.Run)
+		if !errors.As(err, &refused) || refused.Reason != "SCOPE_MISSING:p0" || strings.Contains(refused.Message, hidden) || read != nil || len(landings) != 0 {
+			t.Errorf("%s: the clear stops the run with %v and keeps %d landings (%v), want SCOPE_MISSING:p0 that never names %s, and no landing",
+				row.title, err, len(landings), read, hidden)
 		}
 		apitest.RequireTaken(t, "stop the run", apitest.DispatchRequest(t, w.Bob, http.MethodPut, r.Path+"/state",
 			map[string]string{"state": "stopped"}, ""), http.StatusOK)

@@ -496,6 +496,7 @@ type CallAnswer struct {
 	Decision    *DecisionAnswer `json:"decision,omitempty"`
 	Unsaved     bool            `json:"unsaved,omitempty"`
 	Bound       *ProseBound     `json:"bound,omitempty"`
+	Challenge   *string         `json:"-"`
 }
 
 // ProseBound is what one prose call may spend under its run's level: the most output tokens it

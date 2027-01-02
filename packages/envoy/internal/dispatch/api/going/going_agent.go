@@ -618,8 +618,7 @@ var GoingEndWords = map[string]string{
 	goingAgentKilled:                          "planning the change panicked",
 }
 
-var GoingGrantEndCodes = []string{goingGrantSessionEnded, goingGrantSignInExpired, goingGrantTokenRevoked, goingGrantTokenExpired, goingGrantMembershipEnded,
-	goingGrantSourceLost}
+var GoingGrantEndCodes = goingGrantEndCodes()
 
 func GoingEndReason(code, level string) (string, bool) {
 	if _, known := goingrun.Levels[level]; !known {
