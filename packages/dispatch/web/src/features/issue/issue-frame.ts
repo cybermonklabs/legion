@@ -58,7 +58,7 @@ export interface IssueFrameProps {
  * What the one issue page draws round its tabs and panels. `Frame` draws into the two boxes the
  * page gives it, and holds no panel, so a change of frame leaves the panels mounted.
  */
-export interface IssuePageFrame {
+export interface PageFrame {
   readonly Decisions?: ComponentType<DecisionsPartsSourceProps>;
   readonly Frame: ComponentType<IssueFrameProps>;
   /** What stands between the tabs and the panels. */

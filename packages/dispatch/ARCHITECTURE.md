@@ -277,6 +277,8 @@ Each concern goes through one module (paths under `web/src/`):
   From then on the page counts as drawn for that load, whatever it reads later, so a press anywhere ends the hold, as the line says.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
+  The issues table, in Done and in Open, reads the names of the agents that it draws, because a project can have thousands of issues.
+  It reads the names of every issue's agents only while the view searches, filters, groups or orders by them, or while the list of a filter by them is open.
 
 - The address of a file that a stored text holds: `fileAtVersion` in `features/refs/file-address.ts`, so a picture or a link at an old file route is drawn by the address that the page itself uses for a file.
   The stored text keeps its address: a drawn link carries it in `data-dispatch-href`, which a quote, a copy and a click read.

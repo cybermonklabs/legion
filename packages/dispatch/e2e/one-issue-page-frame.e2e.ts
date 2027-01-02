@@ -1,6 +1,5 @@
 /** @stack real each row signs in for real and turns the one issue page on through that login's
  *  stored preference, and reads a conversation tree, an ask and a spec that the server seeded */
-import { ISSUE_TAB_LABELS } from "../web/src/features/issue/issue-tab-list";
 import { treeRowPath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
 import {
@@ -1055,15 +1054,12 @@ test("a reader with the preference off keeps today's shell on the issue page", a
       await route.continue();
     });
     const arrival = page.goto(`/issues/${key}`).catch(() => undefined);
-    const tabs = page.locator('[aria-busy="true"] [role="tablist"]');
-    await expect(tabs).toBeVisible();
+    const frame = page.getByTestId("main-content").locator('[aria-busy="true"]');
+    await expect(frame).toBeVisible();
     expect(
-      (await tabs.innerText())
-        .split("\n")
-        .map((word) => word.trim())
-        .filter((word) => word !== ""),
-      "today's skeleton does not name the page's tabs"
-    ).toEqual([...ISSUE_TAB_LABELS]);
+      await frame.ariaSnapshot(),
+      "the loading frame tells a screen reader of a control or a word that no page has yet"
+    ).toBe("");
     held.resolve();
     await arrival;
   } finally {
@@ -1154,7 +1150,10 @@ test("the issue page's skeleton fits a phone and names no tab @phone", async ({ 
         (await skeleton.innerText()).trim(),
         `the frame's skeleton names a tab at ${width} px`
       ).toBe("");
-      await expect(skeleton.locator('[role="toolbar"] > *')).toHaveCount(5);
+      expect(
+        await skeleton.ariaSnapshot(),
+        `the frame's skeleton names a control at ${width} px`
+      ).toBe("");
       const layout = await page.evaluate(() => ({
         client: document.documentElement.clientWidth,
         scroll: document.documentElement.scrollWidth,

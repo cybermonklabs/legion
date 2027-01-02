@@ -75,7 +75,7 @@ import {
 import { DecisionsPanel } from "./DecisionsPanel";
 import { useDocumentsDrawn } from "./documents-drawn";
 import { ItemMatchList } from "./ItemMatchList";
-import type { DecisionsParts, IssueHead, IssuePageFrame } from "./issue-frame";
+import type { DecisionsParts, IssueHead, PageFrame } from "./issue-frame";
 import { stateForIssue } from "./pins";
 import { SpecToolbar } from "./SpecToolbar";
 import { type TabChord, tabBindings } from "./tab-chords";
@@ -96,7 +96,7 @@ function hasNothingToShow(
   return standsFailed(read) || (read.isError && isReadRefusal(read.error));
 }
 
-export function IssuePage({ opened, ...frame }: IssuePageFrame): ReactNode {
+export function IssuePage({ opened, ...frame }: PageFrame): ReactNode {
   const { hash, pathname, search } = useLocation();
   const threadsRuledOut = useThreadsRuledOut(search);
   const route = parseIssuePath(pathname, search);
@@ -340,7 +340,7 @@ function IssueDetail({
   root,
   route: address,
   threadsInset = "",
-}: Omit<IssuePageFrame, "opened"> & { readonly route: IssueRoute }): ReactNode {
+}: Omit<PageFrame, "opened"> & { readonly route: IssueRoute }): ReactNode {
   const whole = dashboard === "new";
   const route = useBodyUnderDetails(address, detailsHoldHistory);
   const {

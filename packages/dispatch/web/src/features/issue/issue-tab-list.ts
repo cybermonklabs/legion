@@ -29,8 +29,6 @@ const TABS: readonly TabDefinition<IssueTab>[] = [
   { id: "collaborators", label: "Collaborators" },
 ];
 
-export const ISSUE_TAB_LABELS: readonly string[] = issueTabs(false).map((tab) => tab.label);
-
 /** The one list of the issue's tabs, whatever row the frame draws them in. */
 export function issueTabs(
   threads: boolean,

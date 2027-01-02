@@ -1,8 +1,8 @@
 diff --git a/packages/dispatch/e2e/load-settled-expected.ts b/packages/dispatch/e2e/load-settled-expected.ts
-index a969ced..0d02ea7 100644
+index 3b5504be4e01..4ca3fe295644 100644
 --- a/packages/dispatch/e2e/load-settled-expected.ts
 +++ b/packages/dispatch/e2e/load-settled-expected.ts
-@@ -35,8 +35,13 @@ export const LOAD_SETTLED_EXPECTED: Record<
+@@ -36,8 +36,13 @@ export const LOAD_SETTLED_EXPECTED: Record<
    { loaded: string; requests: readonly RouteCount[] }
  > = {
    notification: {
@@ -10,15 +10,15 @@ index a969ced..0d02ea7 100644
      loaded: "[data-issue-page] [aria-label='Requirements empty state']",
 -    requests: PAGE_LOAD,
 +    requests: [
-+      { count: 3, route: "/api/v1/issues/:id" },
 +      { count: 3, route: "/api/v1/issues/:id/asks" },
++      { count: 2, route: "/api/v1/issues/:id" },
 +      ...PAGE_LOAD.filter(({ route }) => !/^\/api\/v1\/issues\/:id(?:\/asks)?$/.test(route)),
 +    ],
    },
    query: {
      loaded: "[data-issue-page] [aria-label='Requirements empty state']",
 diff --git a/packages/dispatch/web/src/api/notify-scheduler.ts b/packages/dispatch/web/src/api/notify-scheduler.ts
-index 24d79663da8..c4c9ad12a8c 100644
+index 24d79663da81..c4c9ad12a8c3 100644
 --- a/packages/dispatch/web/src/api/notify-scheduler.ts
 +++ b/packages/dispatch/web/src/api/notify-scheduler.ts
 @@ -1,5 +1,12 @@
@@ -50,7 +50,7 @@ index 24d79663da8..c4c9ad12a8c 100644
    return Object.assign(schedule, { queued: () => waiting.length });
  }
 diff --git a/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx b/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
-index fd7f129..9c7891a 100644
+index 39468e16017a..47aa8e76cb09 100644
 --- a/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
 +++ b/packages/dispatch/web/src/features/issue-page/NewIssueFrame.tsx
 @@ -1,7 +1,8 @@
@@ -63,9 +63,9 @@ index fd7f129..9c7891a 100644
 +import { putOffNextRun } from "../../api/notify-scheduler";
  import { issueQuery } from "../../api/queries";
  import { useKeptElement } from "../../components/useKeptElement";
- import type { IssueFrameProps } from "../issue/issue-frame";
-@@ -23,6 +24,36 @@ export default function NewIssueFrame({ beside, head, over, route }: IssueFrameP
-   // The page reads the issue with its documents alone; Details lists its files too.
+ import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
+@@ -26,6 +27,36 @@ function NewIssueFrame({ beside, head, over, route }: IssueFrameProps): ReactNod
+   // The panels see the issue's documents alone; Details lists its files too.
    const whole = useQuery(issueQuery(route.key, true)).data;
    const issue = head === undefined ? undefined : (whole ?? head.issue);
 +  // Planted fault (e2e/planted-faults/b6): once the page's reads have all answered, a planted

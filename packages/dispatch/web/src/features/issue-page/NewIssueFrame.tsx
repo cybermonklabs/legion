@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { issueQuery } from "../../api/queries";
 import { useKeptElement } from "../../components/useKeptElement";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
-import type { IssueFrameProps, IssuePageFrame } from "../issue/issue-frame";
+import type { IssueFrameProps, PageFrame } from "../issue/issue-frame";
 import { openedOnNewPage } from "../refs/page-routes";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { DecisionsPartsPanel } from "./DecisionsPartsPanel";
@@ -42,7 +42,7 @@ function NewIssueFrame({ beside, head, over, route }: IssueFrameProps): ReactNod
   );
 }
 
-export const NEW_FRAME: IssuePageFrame = {
+export const NEW_FRAME: PageFrame = {
   Decisions: DecisionsPartsPanel,
   Frame: NewIssueFrame,
   OverPanels: ChildrenSection,
