@@ -452,7 +452,10 @@ var sightKinds = map[string]string{
 	"GET /api/v1/search/results":            "ask comment document issue message",
 }
 
-var sightUnreadOptions = map[string]string{}
+var sightUnreadOptions = map[string]string{
+	"GET /api/v2/activity include=numbers":  "include goes only with by=experiment, which DISPATCH_ACTIVITY_EXPERIMENTS keeps off in the walk's server",
+	"GET /api/v2/activity include=sessions": "include goes only with by=experiment, which DISPATCH_ACTIVITY_EXPERIMENTS keeps off in the walk's server",
+}
 
 func sightListsKinds(name string) bool {
 	return slices.ContainsFunc([]string{"/me/inbox", "/me/answers", "/events", "/search", "/reference", "/nodes", "/graph"}, func(part string) bool { return strings.Contains(name, part) })
