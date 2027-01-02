@@ -116,3 +116,54 @@ func TestASourceChangeWaitsAgainWhenTheSourceMovedAfterItsPlanWasShown(t *testin
 		}
 	}
 }
+
+// TestASourceRowReadsItsRepositoryAsItsRouteSpellsIt: the person's plan changes or removes a
+// project's source through a path that spells its repository in other letters and with .git, a
+// path its route reads as the source the project holds. The row shows the branch of that source,
+// and waits again when the branch moves outside the bar after the plan shows it. A repository of a
+// near name is no source the project holds: its row shows none.
+func TestASourceRowReadsItsRepositoryAsItsRouteSpellsIt(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"spec-sources", "architecture-sources"} {
+		for method, body := range map[string]map[string]any{http.MethodPut: {"branch": "release"}, http.MethodDelete: nil} {
+			for spelled, held := range map[string]bool{"Legion/Arch.git": true, "legion/arch-old": false, "legion/arc": false} {
+				t.Run(kind+"_"+method+"_"+strings.ReplaceAll(spelled, "/", "_"), func(t *testing.T) {
+					t.Parallel()
+					w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false, func(options *testserver.TestServerOptions) {
+						app := testserver.ArchitectureAppOptions(t, apitest.TwoSourceFake())
+						options.App, options.GithubAPIBase = app.App, app.GithubAPIBase
+					})
+					project := apitest.CommandWitnessProject
+					apitest.CreateTestProject(t, w.Alice, project)
+					sources := "/api/v2/projects/" + project + "/" + kind + "/"
+					changedSinceWrite(t, w, "name the source legion/arch on main", http.MethodPut, sources+"legion/arch", map[string]any{"branch": "main"}, http.StatusOK)
+					path, client := w.Propose(t, "change the source "+spelled, apitest.CommandCall(t, method, sources+spelled, body))
+					shown := w.ReadPlan(t, path)
+					if len(shown.Rows) != 1 {
+						t.Fatalf("the plan shows %+v, want one row", shown.Rows)
+					}
+					if !held {
+						if before := strings.TrimSpace(string(shown.Rows[0].Before)); before != "" && before != "null" {
+							t.Errorf("the row of %s shows the source as %s, want none: the project holds no source from it", spelled, before)
+						}
+						return
+					}
+					if !sourceShows(shown.Rows[0], "main") {
+						t.Errorf("the row of %s shows the source as %s, want the branch main of legion/arch, the source its route reads", spelled, shown.Rows[0].Before)
+					}
+					apitest.SeedExec(t, w.Db, "move the source's branch outside the bar", `update `+strings.ReplaceAll(kind, "-", "_")+` set branch = 'hotfix'
+						where project_key = $1 and repo = 'legion/arch'`, project)
+					if res := w.Review(t, path, shown, apitest.CommandTick{Row: 0, Tick: true}); res.Code != http.StatusOK && res.Code != http.StatusConflict {
+						t.Fatalf("the approval of the plan as it was shown answered %d %s", res.Code, res.Body)
+					}
+					if claim, err := client.Claim(t.Context(), agentwire.ClaimRequest{Instance: "source-spelled-witness"}); err != nil || claim.Run != nil {
+						t.Fatalf("the approval of a row of %s whose source changed after the plan showed it released the row to a worker: %+v, %v", spelled, claim.Run, err)
+					}
+					if fresh := w.ReadPlan(t, path); fresh.Version == shown.Version || fresh.State != "waiting" || fresh.Rows[0].State != "waiting" || !sourceShows(fresh.Rows[0], "hotfix") {
+						t.Fatalf("after the source moved the plan is %s with rows %+v, want a new version whose row shows the branch now and waits", fresh.State, fresh.Rows)
+					}
+				})
+			}
+		}
+	}
+}
