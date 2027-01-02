@@ -36,6 +36,32 @@ type acceptedMigration struct {
 }
 
 var acceptedMigrations = []acceptedMigration{{
+	version:    20270102021500,
+	path:       daemon + "/internal/store/migrations/20270102021500_kept_approvals.up.sql",
+	fileSHA256: "e9e3eac6182094bb1a6008712ad2e2e6560ce0b34f83c2126295a7fedbc55d17",
+	previous: []string{"9e71d3661b588ca3ecb78eed556d68948f3106b9", "750766b914174612a2bb9614979a54d2dca9f76d", "7851704c5c791288552cd035d806041a24f0e6a2", "675c7b75e01d05903536ece0a3b0ff1798a47974",
+		"1d79fcb85b0988bfa0a3a69488c5960b57178dd3", "3edb37077e595d5da284f8fb5f11a424e41bb80b", "4387d391b34da667e8043167521bb1b10d9b7fab", "05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc",
+		"0ac561cff8aa31918c8ae65d0e8c7f904b31683f", "1fa43df4aac76f2b7f6b3053e8e7335e5fea6238", "ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424",
+		"399f783af661eb4ec9d5489793411b889cd3bcde", "856ecea9a76bc10b38b7d02483672c22f0bb335d", "ec8be675345123d635aa355dff5c707293223d75",
+		"eeefd052746c32c9687397d1ceb36dc48f53b2e0", "8cb167e785c52954d9a8638c13e8686293668d9c"},
+	findings: []string{
+		"DO sha256:7a7b59e0807cbe72c1363fe29ca91426799b2b1b46656840cb4e96edf478aa8c",
+		"FOREIGN KEY public.kept_approvals REFERENCES public.issues (key)",
+		"FOREIGN KEY public.kept_approvals REFERENCES public.outbox (id)",
+		"CREATE TRIGGER kept_approvals_tree_fence ON public.kept_approvals",
+		"CREATE TRIGGER kept_approvals_truncate_fence ON public.kept_approvals",
+		"CREATE FUNCTION sha256:52b0ddaa3d206eda7b65b7066dc217af6b0c4cbef86642b963dcb5594f568c52",
+		"CREATE TRIGGER kept_approvals_old_table ON public.kept_approvals",
+	},
+	reason: "the foreign keys and the triggers are on kept_approvals, a table that this migration makes and that none of 59.2.0 (9e71d366), 59.3.0 (750766b9), 59.4.1 (7851704c), 60.0.0 (675c7b75), 60.0.1 (1d79fcb8), 61.0.0 (3edb3707), 61.0.1 (4387d391), 61.1.0 (05d81a8b), 61.2.0 (0ac561cf), 61.2.1 (1fa43df4), 61.2.2 (ed1e51c4), 61.3.0 (399f783a), 61.3.1 (856ecea9), 61.3.2 (ec8be675), 61.4.0 (eeefd052) and 61.4.1 (8cb167e7) names, nor the function, so a statement of theirs reaches it through the two foreign keys alone. " +
+		"They refuse no delete, since a delete from issues cascades and a delete from outbox sets claimed_by to null. They refuse a change of issues.key or outbox.id that a kept row names and a truncate of issues or outbox, and no release changes either column or truncates either table. " +
+		"legion_tree_fence then runs for the root's row, as it does for readmitted_approvals, which has the same two foreign keys and the same fence: the deleted row is the root's own or a message to it, so a scope that may delete it may write the approval too. " +
+		"No statement of these releases runs legion_keep_old_approval, because the trigger's condition pg_trigger_depth() = 0 is false for what a foreign key writes. Their reads and writes of readmitted_approvals stay as they are. " +
+		"The function writes rows of readmitted_approvals alone, each a copy of a row of kept_approvals, whose checks are as strict as those of readmitted_approvals. " +
+		"It sets no search path, role or setting, runs no dynamic SQL and defines nothing, and no column of an earlier release changes. " +
+		"The DO block runs before any definition and makes none. It takes, in tries of at most half a second, the locks on outbox and issues that the two foreign keys take anyway, so a write of these releases waits for the migration as it would without the block, and no longer deadlocks with it. It puts lock_timeout back, and where it gets no locks within 15 seconds it fails the migration, which then has changed nothing. " +
+		"This rests on three assumptions. The two releases never write one root at the same time, since each write takes the project's leader lock and checks the epoch. This release writes kept_approvals from statements alone, never from a trigger. And the function takes a transaction lock for the root before it reads kept_approvals, so the second of two writers sees what the first one wrote.",
+}, {
 	version:    20270101200110,
 	path:       daemon + "/internal/store/migrations/20270101200110_pause_task_starts.up.sql",
 	fileSHA256: "8221409906d23625e0ffadf5ece511db4c44ba2cc31ff10ce05cf4e811556fa9",
@@ -50,31 +76,6 @@ var acceptedMigrations = []acceptedMigration{{
 		"The check's classifier reads no CREATE TRIGGER, so each trigger is a finding that only an audit can accept; the replay then runs the previous release's TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason, which needs both triggers on the table. " +
 		"No earlier release knows the table: none of 55.2.0 (8325873f), 55.3.0 (003ec7da), 55.4.0 (65532ff1), 56.0.0 (d32d78ca), 57.0.0 (c484c760), 58.0.0 (8bf5efed), 58.1.0 (b9da5401), 58.2.0 (13c555a1), 58.3.0 (89c1dd2d) and 59.0.0 (aa881450) names project_pause_task_starts, so no write of theirs reaches the triggers. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
-}, {
-	version:    20270102021500,
-	path:       daemon + "/internal/store/migrations/20270102021500_kept_approvals.up.sql",
-	fileSHA256: "e9e3eac6182094bb1a6008712ad2e2e6560ce0b34f83c2126295a7fedbc55d17",
-	previous: []string{"9e71d3661b588ca3ecb78eed556d68948f3106b9", "750766b914174612a2bb9614979a54d2dca9f76d", "7851704c5c791288552cd035d806041a24f0e6a2", "675c7b75e01d05903536ece0a3b0ff1798a47974",
-		"1d79fcb85b0988bfa0a3a69488c5960b57178dd3", "3edb37077e595d5da284f8fb5f11a424e41bb80b", "4387d391b34da667e8043167521bb1b10d9b7fab", "05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc",
-		"0ac561cff8aa31918c8ae65d0e8c7f904b31683f", "1fa43df4aac76f2b7f6b3053e8e7335e5fea6238", "ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424",
-		"399f783af661eb4ec9d5489793411b889cd3bcde", "856ecea9a76bc10b38b7d02483672c22f0bb335d", "ec8be675345123d635aa355dff5c707293223d75"},
-	findings: []string{
-		"DO sha256:7a7b59e0807cbe72c1363fe29ca91426799b2b1b46656840cb4e96edf478aa8c",
-		"FOREIGN KEY public.kept_approvals REFERENCES public.issues (key)",
-		"FOREIGN KEY public.kept_approvals REFERENCES public.outbox (id)",
-		"CREATE TRIGGER kept_approvals_tree_fence ON public.kept_approvals",
-		"CREATE TRIGGER kept_approvals_truncate_fence ON public.kept_approvals",
-		"CREATE FUNCTION sha256:52b0ddaa3d206eda7b65b7066dc217af6b0c4cbef86642b963dcb5594f568c52",
-		"CREATE TRIGGER kept_approvals_old_table ON public.kept_approvals",
-	},
-	reason: "the foreign keys and the triggers are on kept_approvals, a table that this migration makes and that none of 59.2.0 (9e71d366), 59.3.0 (750766b9), 59.4.1 (7851704c), 60.0.0 (675c7b75), 60.0.1 (1d79fcb8), 61.0.0 (3edb3707), 61.0.1 (4387d391), 61.1.0 (05d81a8b), 61.2.0 (0ac561cf), 61.2.1 (1fa43df4), 61.2.2 (ed1e51c4), 61.3.0 (399f783a), 61.3.1 (856ecea9) and 61.3.2 (ec8be675) names, nor the function, so a statement of theirs reaches it through the two foreign keys alone. " +
-		"They refuse no delete, since a delete from issues cascades and a delete from outbox sets claimed_by to null. They refuse a change of issues.key or outbox.id that a kept row names and a truncate of issues or outbox, and no release changes either column or truncates either table. " +
-		"legion_tree_fence then runs for the root's row, as it does for readmitted_approvals, which has the same two foreign keys and the same fence: the deleted row is the root's own or a message to it, so a scope that may delete it may write the approval too. " +
-		"No statement of these releases runs legion_keep_old_approval, because the trigger's condition pg_trigger_depth() = 0 is false for what a foreign key writes. Their reads and writes of readmitted_approvals stay as they are. " +
-		"The function writes rows of readmitted_approvals alone, each a copy of a row of kept_approvals, whose checks are as strict as those of readmitted_approvals. " +
-		"It sets no search path, role or setting, runs no dynamic SQL and defines nothing, and no column of an earlier release changes. " +
-		"The DO block runs before any definition and makes none. It takes, in tries of at most half a second, the locks on outbox and issues that the two foreign keys take anyway, so a write of these releases waits for the migration as it would without the block, and no longer deadlocks with it. It puts lock_timeout back, and where it gets no locks within 15 seconds it fails the migration, which then has changed nothing. " +
-		"This rests on three assumptions. The two releases never write one root at the same time, since each write takes the project's leader lock and checks the epoch. This release writes kept_approvals from statements alone, never from a trigger. And the function takes a transaction lock for the root before it reads kept_approvals, so the second of two writers sees what the first one wrote.",
 }}
 
 type recordMatch struct {
