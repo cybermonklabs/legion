@@ -1,3 +1,4 @@
+import type { Project } from "@legion/contracts";
 import {
   SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
@@ -5,7 +6,7 @@ import {
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   searchWordsLeftOutNotice,
 } from "@legion/contracts/dispatch-api-constants";
-import type { ProjectV2, SearchResult } from "@legion/contracts/dispatch-api-v2";
+import type { SearchResult } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import {
   Badge,
@@ -101,7 +102,7 @@ import { useTieredSearch } from "./useTieredSearch";
 const GoingCard = lazy(() => import("./GoingCard"));
 
 const emptyResults: SearchResult[] = [];
-const emptyProjects: ProjectV2[] = [];
+const emptyProjects: Project[] = [];
 const ACTIONS_GROUP_ID = "search-group-actions";
 const MORE_ACTIONS_GROUP_ID = "search-group-more-actions";
 const PROJECTS_GROUP_ID = "search-group-projects";
@@ -117,7 +118,7 @@ interface ActionRow {
 interface ProjectRow {
   id: string;
   kind: "project";
-  project: ProjectV2;
+  project: Project;
 }
 
 interface ResultRow {
@@ -349,7 +350,7 @@ function useSearchNarrowing({
 }: {
   filters: SearchBarFilters;
   onFilters: (filters: SearchBarFilters) => void;
-  projects: UseQueryResult<ProjectV2[]>;
+  projects: UseQueryResult<Project[]>;
 }): FilterTriggerProps {
   const projectList = projects.data ?? emptyProjects;
   const [open, setOpen] = useState(false);

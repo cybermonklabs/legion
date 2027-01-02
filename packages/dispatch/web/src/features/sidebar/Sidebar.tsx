@@ -1,4 +1,4 @@
-import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
+import type { Project } from "@legion/contracts";
 import { Button, CONTROL_GAP, CONTROL_ROW, IconButton } from "@legion/design/ui";
 import { DeferredTooltip as Tooltip } from "@legion/design/ui/deferred-tooltip";
 import { useQuery } from "@tanstack/react-query";
@@ -38,12 +38,12 @@ import { NAV_CORNER, NAV_ROWS } from "./nav-look";
 const PEEK =
   "absolute inset-y-0 right-0 flex items-center opacity-0 group-focus-within/peek:opacity-100 group-hover/peek:opacity-100 any-pointer-coarse:static any-pointer-coarse:opacity-100";
 
-function projectWords(projects: readonly ProjectV2[]) {
+function projectWords(projects: readonly Project[]) {
   const named = new Map<string, number>();
   const tidy = (words: string) => words.trim().replace(/\s+/gu, " ");
   const same = (words: string) => tidy(words).toLowerCase();
   for (const { name } of projects) named.set(same(name), (named.get(same(name)) ?? 0) + 1);
-  return ({ key, name }: ProjectV2) => {
+  return ({ key, name }: Project) => {
     const label = tidy(name);
     if (label === "") return { label: key };
     return {

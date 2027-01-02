@@ -12,7 +12,7 @@ import { expect } from "@playwright/test";
 import { agentIn, livePath, messageTurn, runCurrent, runId, seed, writer } from "./agent-name";
 import { setLiveSessions } from "./agents";
 import { createIssue, createMessage, createProject } from "./api";
-import { askCard } from "./inbox-pane";
+import { askCard, headMenu } from "./inbox-pane";
 import { knownMisses } from "./stub/known-misses";
 import { markIssuesRead } from "./stub/read-issues";
 import { stubbed } from "./stub/stub-test";
@@ -32,7 +32,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub-phone",
-    request: "GET //stub/api/v2/issues?limit=250&offset=0&open=true&project=AGT",
+    request: "GET //stub/api/v1/issues?open=true&project=AGT",
     row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
   }
 );
@@ -89,7 +89,7 @@ test("on a phone the ask card's More opens the asker's copy handles, and the ask
 
   await more.tap();
   await expect(more).toHaveAttribute("aria-expanded", "true");
-  const handles = card.locator("[data-ask-card-head] [data-ask-more-menu]");
+  const handles = headMenu(page);
   await expect(
     handles.getByRole("menuitem", { name: `Copy session ID ${runId}`, exact: true })
   ).toBeVisible();

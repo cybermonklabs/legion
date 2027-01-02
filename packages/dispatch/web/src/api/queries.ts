@@ -42,6 +42,7 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
+import { noteDispatchTime } from "./dispatch-clock";
 import {
   INBOX_WAITING_ON_ME,
   inboxAsksOf,
@@ -397,6 +398,25 @@ export const issueStepsQuery = (key: string) =>
     meta: { discardOnAccessRefusal: true },
   });
 
+export const issueTimelineQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "timeline"],
+    queryFn: async () => {
+      const read = await api.getIssueTimeline(key);
+      const asOf = Date.parse(read.as_of);
+      if (Number.isFinite(asOf)) noteDispatchTime(asOf);
+      return read;
+    },
+    meta: { discardOnAccessRefusal: true },
+  });
+
+export const issueMilestonesQuery = (key: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "milestones"],
+    queryFn: () => api.getIssueMilestones(key),
+    meta: { discardOnAccessRefusal: true },
+  });
+
 export const issueCommentsKey = (key: string) => ["comments", key] as const;
 
 export const issueAsksQuery = (key: string) =>
@@ -696,6 +716,15 @@ const advancesIssuesParams = (listing: AdvancesListing, open = false) => ({
 
 export function everyAdvancesIssue(listing: AdvancesListing, open = false) {
   const params = advancesIssuesParams(listing, open);
+  if (
+    listing.advances === "none" ||
+    listing.advances === "any" ||
+    listing.own ||
+    listing.statuses?.length ||
+    listing.moved
+  ) {
+    return api.listIssues(params);
+  }
   return everyIssue((page) => api.listIssuePage({ ...params, ...page }));
 }
 

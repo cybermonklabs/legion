@@ -6,9 +6,9 @@ import type {
   IssuePriority,
   IssueSummary,
   IssueSummaryPage,
+  Project,
   UpdateIssueInput,
 } from "@legion/contracts";
-import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   focusManager,
   type InfiniteData,
@@ -2349,10 +2349,10 @@ test("a refused assignee pick restores the later Inbox assignment while recovery
   }
 });
 
-const projects: ProjectV2[] = [
+const projects: Project[] = [
   {
     created_at: "2026-10-01T00:00:00Z",
-    default_repository: "acme/widgets",
+    default_repo: "acme/widgets",
     gated_steps: [],
     key: "CORE",
     name: "Core",

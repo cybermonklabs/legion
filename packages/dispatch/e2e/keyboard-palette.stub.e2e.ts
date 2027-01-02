@@ -40,7 +40,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v2/issues?limit=250&offset=0&open=true&project=CORE",
+    request: "GET //stub/api/v1/issues?open=true&project=CORE",
     row: "a board card's row runs on the card that opened the palette",
   },
   {
@@ -55,7 +55,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v2/issues?limit=250&offset=0&open=true&project=OPS",
+    request: "GET //stub/api/v1/issues?open=true&project=OPS",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
   },
   {

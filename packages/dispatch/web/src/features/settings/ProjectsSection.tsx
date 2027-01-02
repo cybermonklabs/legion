@@ -1,4 +1,4 @@
-import type { CreateProjectInput } from "@legion/contracts";
+import type { CreateProjectInput, Project } from "@legion/contracts";
 import { PROJECT_NAME_MAX } from "@legion/contracts/dispatch-api-constants";
 import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
@@ -131,7 +131,7 @@ export function ProjectsSection(): ReactNode {
                     <TableCell>
                       <DefaultRepositoryCell
                         project={candidate.key}
-                        stored={candidate.default_repository ?? null}
+                        stored={candidate.default_repo ?? null}
                       />
                     </TableCell>
                     <TableCell tone="muted">
@@ -534,7 +534,7 @@ function DefaultRepositoryCell({
 }
 
 function useDefaultRepositoryWrite(project: string): ProjectSettingWrite<string | null> {
-  return useProjectSettingWrite<string | null, ProjectV2[]>({
+  return useProjectSettingWrite<string | null, Project[]>({
     label: (repo) =>
       repo === null
         ? `${project}'s default repository cleared`
@@ -545,13 +545,13 @@ function useDefaultRepositoryWrite(project: string): ProjectSettingWrite<string 
     setting: "default-repository",
     store: (rows, saved) =>
       rows?.map((row) =>
-        row.key === saved.key ? withDefaultRepository(row, saved.default_repository) : row
+        row.key === saved.key ? withDefaultRepo(row, saved.default_repository) : row
       ),
     what: "the default repository",
   });
 }
 
-function withDefaultRepository(project: ProjectV2, repo: string | undefined): ProjectV2 {
-  const { default_repository: _previous, ...rest } = project;
-  return repo === undefined ? rest : { ...rest, default_repository: repo };
+function withDefaultRepo(project: Project, repo: string | undefined): Project {
+  const { default_repo: _previous, ...rest } = project;
+  return repo === undefined ? rest : { ...rest, default_repo: repo };
 }

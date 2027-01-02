@@ -23,10 +23,9 @@ const (
 	searchIndexStepSlow              = 5 * time.Second
 	searchIndexGiveBackLimit         = time.Second
 	searchIndexGiveBackCalls         = 256
-	searchIndexGiveBackFewCalls      = 32
 	searchIndexGiveBackJoinLimit     = 5 * time.Second
 	searchIndexGiveBackJoinEach      = 32
-	searchIndexGiveBackFewJoinEach   = 8
+	searchIndexGiveBackFirstJoinEach = 8
 )
 
 const (
@@ -52,7 +51,7 @@ type searchIndexCompactor interface {
 	SearchIndexOwesJoin(ctx context.Context, index string) (bool, error)
 	CompactSearchIndex(ctx context.Context, index string) (store.SearchIndexStep, error)
 	EndSearchIndexStepWaitedFor(ctx context.Context) (bool, error)
-	CompactFullSearchIndex(ctx context.Context, index string, limit time.Duration) (store.SearchIndexStep, error)
+	CompactFullSearchIndex(ctx context.Context, counted store.SearchIndexLevels, limit time.Duration) (store.SearchIndexStep, error)
 	LeaveSearchIndexJoinsToSteps(ctx context.Context) error
 	searchIndexWriter
 }
@@ -226,7 +225,7 @@ func (p *searchIndexCompaction) join(ctx context.Context, afterStep func()) (ok 
 				delete(p.vacuumed, index.Index)
 				continue
 			}
-			step, err := p.step(ctx, index.Index)
+			step, err := p.step(ctx, index)
 			if !errors.Is(err, store.ErrSearchIndexStepBesideVacuum) && !errors.Is(err, store.ErrSearchIndexStepHeld) {
 				delete(p.vacuumed, index.Index)
 			}
@@ -332,25 +331,27 @@ func (p *searchIndexCompaction) owesJoin(ctx context.Context, index store.Search
 // meanwhile was found after up to 65 s. So that step has searchIndexGiveBackLimit, and where it is cut off it is
 // called again at the next pass, until a call ends by itself. Pages that it gave back stay so, and such a cut
 // does not count towards the two that pause an index. Each call gives back 16 MB at least, so
-// searchIndexGiveBackCalls are enough for the largest join, and searchIndexGiveBackFewCalls for one of segments
-// of up to 64 MB. After as many the step has its whole limit again.
+// searchIndexGiveBackCalls are enough for the largest join. After as many the step has its whole limit again.
 //
 // The call that gives the last pages back also joins eight segments, and no call gives pages back without a
-// join to make. Eight small ones took up to 1.7 s, so one call in searchIndexGiveBackJoinEach has
-// searchIndexGiveBackJoinLimit. After a join of segments of up to 64 MB, which is frequent and leaves pages for
-// about six calls, it is one in searchIndexGiveBackFewJoinEach, so that the small segments do not wait for long.
-func (p *searchIndexCompaction) step(ctx context.Context, index string) (store.SearchIndexStep, error) {
+// join to make. Eight small ones took up to 1.7 s, so every call that searchIndexGiveBackJoinEach divides has
+// searchIndexGiveBackJoinLimit. Before the first of those it is every one that searchIndexGiveBackFirstJoinEach
+// divides: a join of segments of up to 64 MB is frequent and leaves pages for about six calls, and a process that
+// starts can find no old pages at all. The small segments then wait for about a minute and not for four.
+func (p *searchIndexCompaction) step(ctx context.Context, counted store.SearchIndexLevels) (store.SearchIndexStep, error) {
+	index := counted.Index
 	if p.writeOut != nil {
 		return p.compactor.CompactSearchIndex(ctx, index)
 	}
 	limit := time.Duration(0)
 	if left := p.giveBacks[index]; left > 0 {
 		limit = searchIndexGiveBackLimit
-		if left%searchIndexGiveBackJoinEach == 1 || left <= searchIndexGiveBackFewCalls && left%searchIndexGiveBackFewJoinEach == 1 {
+		call := searchIndexGiveBackCalls - left + 1
+		if call%searchIndexGiveBackJoinEach == 0 || call < searchIndexGiveBackJoinEach && call%searchIndexGiveBackFirstJoinEach == 0 {
 			limit = searchIndexGiveBackJoinLimit
 		}
 	}
-	step, err := p.compactor.CompactFullSearchIndex(ctx, index, limit)
+	step, err := p.compactor.CompactFullSearchIndex(ctx, counted, limit)
 	if step.NotShort {
 		delete(p.giveBacks, index)
 		slog.Warn(searchIndexGiveBackSyncLine, "index", index, "took", step.Took)
@@ -360,10 +361,10 @@ func (p *searchIndexCompaction) step(ctx context.Context, index string) (store.S
 
 // noteLargeJoin reads from the counts that old pages of a large join can wait in index: where the number of
 // segments of more than 64 MB at a level has changed since this process last counted, and, at its first count,
-// where such a segment stands. The number falls where eight of up to 512 MB become one of that size again, and one
-// more of that size comes from eight of up to 64 MB, which leave fewer pages. The pages wait until eight small
-// segments stand again, and nothing else tells a process that starts meanwhile of them. It also reads that a later
-// step has joined new segments, which a step does only after it has given all old pages back.
+// where such a segment stands. The number falls where eight of up to 512 MB become one of that size again. The
+// pages wait until eight small segments stand again, and nothing else tells a process that starts meanwhile of
+// them. It also reads that a later step has joined new segments, which a step does only after it has given all old
+// pages back.
 func (p *searchIndexCompaction) noteLargeJoin(index store.SearchIndexLevels) {
 	before := p.levels[index.Index]
 	p.levels[index.Index] = index.Levels
@@ -372,14 +373,10 @@ func (p *searchIndexCompaction) noteLargeJoin(index store.SearchIndexLevels) {
 		if level < len(before) {
 			stood = before[level]
 		}
-		if level < 2 || segments == stood {
-			continue
+		if level >= 2 && segments != stood {
+			p.giveBacks[index.Index] = searchIndexGiveBackCalls
+			return
 		}
-		p.giveBacks[index.Index] = searchIndexGiveBackCalls
-		if level == 2 && segments > stood && len(before) > 0 {
-			p.giveBacks[index.Index] = searchIndexGiveBackFewCalls
-		}
-		return
 	}
 	if len(before) > 0 && index.Levels[0] < before[0] {
 		delete(p.giveBacks, index.Index)

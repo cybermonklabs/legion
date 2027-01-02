@@ -1,6 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { ArchitectureSource } from "@legion/contracts";
-import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
+import type { ArchitectureSource, Project } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -36,7 +35,7 @@ const architectureSource: ArchitectureSource = {
   repo: "legion/arch",
 };
 
-const core: ProjectV2 = {
+const core: Project = {
   created_at: "2026-09-01T00:00:00Z",
   gated_steps: [],
   key: "CORE",
@@ -509,7 +508,7 @@ async function sourcesOf(
   list: typeof api.listProjectArchitectureSources,
   put: typeof api.putArchitectureSource,
   remove: typeof api.deleteArchitectureSource,
-  projects: ProjectV2[] = [core]
+  projects: Project[] = [core]
 ) {
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
   const mocks = [
@@ -822,7 +821,7 @@ test("a refused removal or refresh names its source, and goes once that source l
   }
 });
 
-const ops: ProjectV2 = { ...core, key: "OPS", name: "Operations" };
+const ops: Project = { ...core, key: "OPS", name: "Operations" };
 const opsSource: ArchitectureSource = {
   ...architectureSource,
   project: "OPS",

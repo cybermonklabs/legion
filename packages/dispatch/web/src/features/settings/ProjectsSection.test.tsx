@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { AuthenticatedUser } from "@legion/contracts";
+import type { AuthenticatedUser, Project } from "@legion/contracts";
 import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the submit site below is a form submitted with no control pressed, which user-event has no form for
@@ -27,7 +27,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const core: ProjectV2 = {
+const core: Project = {
   created_at: "2026-09-01T00:00:00Z",
   key: "CORE",
   name: "Core",
@@ -38,9 +38,10 @@ const core: ProjectV2 = {
 
 type ProjectPatch = Parameters<typeof api.patchProject>[1];
 
-function savedProject(row: ProjectV2, patch: ProjectPatch): ProjectV2 {
+function savedProject({ default_repo: repo, ...row }: Project, patch: ProjectPatch): ProjectV2 {
   return {
     ...row,
+    ...(repo === undefined ? {} : { default_repository: repo }),
     ...(patch.default_assignee == null ? {} : { default_assignee: patch.default_assignee }),
   };
 }
@@ -303,19 +304,18 @@ test("with no default assignee picked, New project files nothing", async () => {
 });
 
 interface ProjectServer {
-  list: () => Promise<ProjectV2[]>;
+  list: () => Promise<Project[]>;
   patch: (project: string, input: ProjectPatch) => Promise<ProjectV2>;
 }
 
-function projectServer(initial: ProjectV2[]): ProjectServer {
+function projectServer(initial: Project[]): ProjectServer {
   let rows = initial.map((row) => ({ ...row }));
   return {
     list: async () => rows.map((row) => ({ ...row })),
     patch: async (project, input) => {
-      const { default_repository: _previous, ...rest } =
-        rows.find(({ key }) => key === project) ?? core;
+      const { default_repo: _previous, ...rest } = rows.find(({ key }) => key === project) ?? core;
       const stored = input.default_repository?.toLowerCase();
-      const row = stored === undefined ? rest : { ...rest, default_repository: stored };
+      const row = stored === undefined ? rest : { ...rest, default_repo: stored };
       rows = rows.map((candidate) => (candidate.key === project ? row : candidate));
       return savedProject(row, input);
     },
@@ -346,8 +346,8 @@ function renderOverServer(server: ProjectServer) {
   };
 }
 
-const withDefault: ProjectV2[] = [
-  { ...core, default_repository: "acme/widgets" },
+const withDefault: Project[] = [
+  { ...core, default_repo: "acme/widgets" },
   { ...core, key: "OPS", name: "Operations" },
 ];
 
@@ -535,9 +535,9 @@ test("a default repository the server refuses shows the server's reason under th
   const user = userEvent.setup();
   const server = projectServer(withDefault);
   const refusal =
-    "this request's credential names project CORE, and a project's default_repository belongs to the deployment rather than to a project";
+    "this request's credential does not hold the settings scope, which the member default_repository requires";
   const patch = spyOn(api, "patchProject")
-    .mockRejectedValueOnce(new ApiError(403, { code: "PROJECT_SCOPE_DEPLOYMENT", error: refusal }))
+    .mockRejectedValueOnce(new ApiError(403, { code: "OAUTH_SCOPE_REQUIRED", error: refusal }))
     .mockImplementation(server.patch);
   const { done } = renderOverServer(server);
   try {

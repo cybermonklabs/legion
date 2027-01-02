@@ -3,7 +3,7 @@ import type { IssueSummary, IssueSummaryPage } from "@legion/contracts";
 import { ISSUE_STATUSES } from "@legion/contracts/dispatch-tools-constants";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { issuePageOf } from "../features/project/issue-page-fixture";
-import { everyIssue, everyIssueInOwnSlots } from "./issue-pages";
+import { everyIssue } from "./issue-pages";
 
 const rank = (place: number) => String(place).padStart(4, "0");
 const rankAfter = (place: number) => `${rank(place)}V`;
@@ -219,25 +219,6 @@ test("two walks at once have four pages out between them, and never more", async
   await pages.answerEach();
   expect(pages.mostOut()).toBe(4);
   expect((await walks).map(keysOf)).toEqual([keys(1, 1460), keys(1, 1460)]);
-});
-
-test("a list read in its own slots waits for no page of another walk, and has four pages out itself", async () => {
-  const shared = heldPages();
-  const walks = Promise.all([everyIssue(shared.readPage), everyIssue(shared.readPage)]);
-  await turn();
-  for (const page of [...shared.out]) page.resolve();
-  await turn();
-  expect(shared.out).toHaveLength(4);
-
-  const own = heldPages();
-  const walk = everyIssueInOwnSlots(own.readPage);
-  await own.answerEach();
-  expect(own.mostOut()).toBe(4);
-  expect(keysOf(await walk)).toEqual(keys(1, 1460));
-  expect(shared.out).toHaveLength(4);
-
-  await shared.answerEach();
-  await walks;
 });
 
 async function failedWalk(failure: Error) {

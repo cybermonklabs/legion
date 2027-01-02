@@ -147,7 +147,7 @@ test("inbox: an issue closed while the Inbox read is in flight drops its ask fro
     const ask = await createAsk(closing.key, { question: "An ask whose issue closes" }, bob);
     await held.arrived;
     const projectsRead = page.waitForRequest(
-      (request) => new URL(request.url()).pathname === "/api/v2/projects"
+      (request) => new URL(request.url()).pathname === "/api/v1/projects"
     );
     await patchIssue(closing.key, { status: "done" }, bob);
     await projectsRead;

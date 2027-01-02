@@ -23,8 +23,8 @@ import {
   type IssueDetails,
   type MyRepliesResponse,
   type MyReplyRow,
+  type Project,
 } from "@legion/contracts";
-import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
@@ -10281,6 +10281,18 @@ test("l reads the column, and Escape returns the focus to the row l was pressed 
     expect(selectedIds()).toEqual(["ask-b"]);
 
     await user.keyboard("l");
+    const more = within(screen.getByTestId("inbox-pane")).getByRole("button", {
+      name: /^More for /,
+    });
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("menuitem", { name: "Open page" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(more).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(shortRow("ask-a")).toHaveFocus();
+
+    await user.keyboard("l");
     expect(scroller()).toHaveFocus();
     await user.keyboard("k");
     await waitFor(() => expect(selectedIds()).toEqual(["ask-a"]));
@@ -14552,7 +14564,7 @@ describe("the approval mark", () => {
       },
     };
     const issue = { ...issueFixture, artifacts: [spec] };
-    const projects: ProjectV2[] = [
+    const projects: Project[] = [
       {
         created_at: "2026-09-09T00:00:00Z",
         gated_steps: ["criteria", "spec"],

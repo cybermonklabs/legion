@@ -31,6 +31,7 @@ import {
   storedValues,
   watchShown,
 } from "./pick-writes";
+import { sql } from "./psql";
 import { navigateInApp } from "./sends";
 import { pickIssueFlag } from "./table-controls";
 import { expect, type Locator, test } from "./test";
@@ -564,6 +565,47 @@ test("on a phone an issue and its question that wait on a long address keep to t
   expect(drawn, "the turn line keeps inside the screen").toBeLessThan(screen);
 });
 
+test("a limited member's page draws the lists of their project, and asks /api/v1 for none of them", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  await createProject({ key: "OPS", name: "Operations" });
+  const open = await createIssue({ project: "CORE", title: "Open work" });
+  const done = await createIssue({ project: "CORE", title: "Finished work" });
+  await patchIssue(done.key, { status: "done" });
+  await putProjectAccessPerson("CORE", "bob@example.com");
+  await putIssueState(open.key, { pinned: true }, { login: "bob@example.com" });
+  const context = await asUser(browser, "bob@example.com");
+  try {
+    await sql("update people set member_kind = 'restricted' where email = 'bob@example.com'");
+    const page = await context.newPage();
+    const lists = logReads(page, ({ pathname }) =>
+      /^\/api\/v[12]\/(?:issues|projects)$/u.test(pathname)
+    );
+    const table = page.getByRole("table");
+    const sidebar = page.getByRole("complementary", { name: "Navigation" });
+    await page.goto("/projects/CORE/issues");
+    await expect(table.getByText("Open work")).toBeVisible();
+    await expect(sidebar.getByText("Open work")).toBeVisible();
+    await expect(sidebar.getByText("Core", { exact: true })).toBeVisible();
+    await expect(sidebar.getByText("Operations")).toHaveCount(0);
+    await page.goto("/projects/CORE/issues?view=done&sort=key");
+    await expect(table.getByText("Finished work")).toBeVisible();
+
+    const asked = (pathname: string, param: string, value: string) =>
+      lists.some(({ url }) => {
+        const read = new URL(url, "http://dispatch.test");
+        return read.pathname === pathname && read.searchParams.get(param) === value;
+      });
+    expect(lists.filter(({ url }) => url.startsWith("/api/v1/"))).toEqual([]);
+    expect(asked("/api/v2/projects", "offset", "0")).toBe(true);
+    expect(asked("/api/v2/issues", "pinned", "true")).toBe(true);
+    expect(asked("/api/v2/issues", "open", "true")).toBe(true);
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): one project's view Done at three layouts, each over two gaps with the list of projects held.
 test("after a gap the view Done names its project by the key in its address until the list of projects answers, with the sidebar shown, with it hidden and on a phone", async ({
   browser,
@@ -578,7 +620,7 @@ test("after a gap the view Done names its project by the key in its address unti
     let held: Promise<void> | undefined;
     let withProject = true;
     await page.route(
-      (url) => url.pathname === "/api/v2/projects",
+      (url) => url.pathname === "/api/v1/projects",
       async (route) => {
         if (route.request().method() !== "GET") {
           await route.fallback();
@@ -586,10 +628,9 @@ test("after a gap the view Done names its project by the key in its address unti
         }
         await held;
         const response = await route.fetch();
-        const page = (await response.json()) as { readonly items: readonly { key: string }[] };
-        const others = page.items.filter(({ key }) => key !== "NAMED");
+        const projects = (await response.json()) as readonly { readonly key: string }[];
         await route.fulfill({
-          json: withProject ? page : { ...page, items: others, total: others.length },
+          json: withProject ? projects : projects.filter(({ key }) => key !== "NAMED"),
           response,
         });
       }

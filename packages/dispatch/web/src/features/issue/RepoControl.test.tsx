@@ -1,6 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import type { Issue, IssueDetails, IssueSummary } from "@legion/contracts";
-import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
+import type { Issue, IssueDetails, IssueSummary, Project } from "@legion/contracts";
 import { GITHUB_REPOSITORY_NAMES } from "@legion/contracts/github-repository-names";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the focus that arms the lazy read of the project list, which user-event has no form for
@@ -94,10 +93,10 @@ const summary: IssueSummary = {
   created_at: issue.created_at,
 };
 
-const projects: ProjectV2[] = [
+const projects: Project[] = [
   {
     created_at: "2026-10-01T00:00:00Z",
-    default_repository: "acme/widgets",
+    default_repo: "acme/widgets",
     gated_steps: [],
     key: "CORE",
     name: "Core",
@@ -106,7 +105,7 @@ const projects: ProjectV2[] = [
   },
   {
     created_at: "2026-10-01T00:00:00Z",
-    default_repository: "other/thing",
+    default_repo: "other/thing",
     gated_steps: [],
     key: "OTHER",
     name: "Other",
@@ -115,8 +114,8 @@ const projects: ProjectV2[] = [
   },
 ];
 
-const noCoreDefault: ProjectV2[] = projects.map(({ default_repository, ...project }) =>
-  project.key === "CORE" ? project : { ...project, default_repository }
+const noCoreDefault: Project[] = projects.map(({ default_repo, ...project }) =>
+  project.key === "CORE" ? project : { ...project, default_repo }
 );
 
 const detailKey = ["issue", issue.key] as const;
@@ -145,7 +144,7 @@ function CachedControl({ commits }: { commits: Commits<string | null> }): ReactN
 
 function renderControl(
   own: { repo: string | null; resolvedRepo: string | null },
-  listed: ProjectV2[] = projects,
+  listed: Project[] = projects,
   { failFirstRead = false }: { failFirstRead?: boolean } = {}
 ) {
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(listed);
@@ -718,7 +717,7 @@ test("RepoControl shows the item for an issue whose project has no default repos
   );
   try {
     await waitFor(() =>
-      expect(queryClient.getQueryData<ProjectV2[]>(["projects"])).toEqual(noCoreDefault)
+      expect(queryClient.getQueryData<Project[]>(["projects"])).toEqual(noCoreDefault)
     );
     await act(async () => {});
     expect(screen.queryByText("Repository:")).toBeNull();

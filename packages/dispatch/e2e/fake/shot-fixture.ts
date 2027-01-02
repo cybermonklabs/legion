@@ -14,7 +14,7 @@ import { browserOptions } from "./shot-server";
 export const TOKEN = "shot-test";
 const LIVE = 'new WebSocket("ws://" + location.host + "/ws/live?web_build=shot-test");';
 const SHOWN = 'document.getElementById("shown")';
-const ANSWERED = 'await (await fetch("/api/v2/projects")).json();';
+const ANSWERED = 'await (await fetch("/api/v1/projects")).json();';
 const CACHED_ARTIFACT = "/api/v1/artifacts/019a2c01-0000-7000-8000-000000000201/versions/1";
 const EMPTY_ARTIFACT = "/api/v1/artifacts/019a2c01-0000-7000-8000-000000000202/versions/1";
 export const COVERED_FAILURE = "/api/v1/artifacts/019a2c01-0000-7000-8000-000000000203/versions/1";
@@ -242,7 +242,7 @@ export function useShotFixture(): ShotFixture {
                 return;
               }
               const stream = url.searchParams.get("shot-stream");
-              if (url.pathname !== "/api/v2/projects" || stream === null) {
+              if (url.pathname !== "/api/v1/projects" || stream === null) {
                 next();
                 return;
               }

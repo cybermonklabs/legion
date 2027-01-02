@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -42,7 +43,8 @@ type router struct {
 	assets        *assetCache
 	eventHead     func(context.Context) (int64, error)
 	pageScripts   pageScripts
-	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
+	pageLogin     func(http.ResponseWriter, *http.Request, []string) (page core.PageCaller, ok bool)
+	memberKind    func(http.ResponseWriter, *http.Request, core.PageCaller) (kind *string, ok bool)
 	askAtCommit   func(context.Context, http.ResponseWriter, *http.Request) context.Context
 	sourceMap     http.HandlerFunc
 	cspReportRate *rate.Limiter
@@ -121,6 +123,7 @@ func mountOn(ctx *AppContext, mux routeMux, mount APIMount, set roles.Set) (*rou
 		r.eventHead = background.EventHead
 	}
 	r.pageLogin = background.PageLogin
+	r.memberKind = background.PageMemberKind
 	r.askAtCommit = background.AskAtCommit
 	r.sourceMap = background.SourceMap
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart), shares))
@@ -168,6 +171,10 @@ var addressWords = sync.OnceValue(func() *logform.Words {
 	patterns := text.PagePatterns()
 	for _, route := range api.DeclaredRoutes() {
 		patterns = append(patterns, route.Pattern)
+	}
+	for route := range EndedV2Routes {
+		_, pattern, _ := strings.Cut(route, " ")
+		patterns = append(patterns, pattern)
 	}
 	return logform.WordsOf(patterns...)
 })

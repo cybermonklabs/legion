@@ -127,7 +127,7 @@ test("third-round cached replies need fresh evidence for each passing size durin
       close: (page) => fixture.pages.close(page),
       async open(size, dark, pageOrigin) {
         if (size.name === "desktop") {
-          const response = await other.get("/api/v2/projects");
+          const response = await other.get("/api/v1/projects");
           expect(response.status()).toBe(200);
         }
         return await fixture.pages.open(size, dark, pageOrigin);

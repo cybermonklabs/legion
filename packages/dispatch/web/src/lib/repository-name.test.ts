@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
+import type { Project } from "@legion/contracts";
 import {
   GITHUB_REPOSITORY_NAMES,
   parseGitHubRepository,
@@ -66,7 +66,7 @@ test("the path storedRepoParams builds for each accepted row's stored name reads
 
 test("the default-repository cell sends each row the server takes, and refuses each it refuses", async () => {
   const user = userEvent.setup();
-  let projects: ProjectV2[] = rowsAsTyped.map((_, index) => ({
+  let projects: Project[] = rowsAsTyped.map((_, index) => ({
     created_at: "2026-09-01T00:00:00Z",
     gated_steps: [],
     key: `R${index}`,
@@ -79,9 +79,10 @@ test("the default-repository cell sends each row the server takes, and refuses e
   const patch = spyOn(api, "patchProject").mockImplementation(async (project, input) => {
     const stored = input.default_repository?.toLowerCase();
     projects = projects.map((row) =>
-      row.key === project && stored !== undefined ? { ...row, default_repository: stored } : row
+      row.key === project && stored !== undefined ? { ...row, default_repo: stored } : row
     );
-    return projects.find(({ key }) => key === project) as ProjectV2;
+    const { default_repo: repo, ...saved } = projects.find(({ key }) => key === project) as Project;
+    return repo === undefined ? saved : { ...saved, default_repository: repo };
   });
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });

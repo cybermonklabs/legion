@@ -84,7 +84,7 @@ test("the priority page's first row stays where it first stood while the descrip
   const wholeHeld: string[] = [];
   await page.route(
     (url) =>
-      url.pathname === "/api/v2/issues" &&
+      url.pathname === "/api/v1/issues" &&
       url.searchParams.has("advances") &&
       url.searchParams.get("limit") !== String(ISSUE_PAGE_ROWS),
     async (route) => {

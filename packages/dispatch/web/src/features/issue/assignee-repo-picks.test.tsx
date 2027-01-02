@@ -1,6 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import type { Issue, IssueDetails, UpdateIssueInput } from "@legion/contracts";
-import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
+import type { Issue, IssueDetails, Project, UpdateIssueInput } from "@legion/contracts";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -30,10 +29,10 @@ const details: IssueDetails = { ...issueDetails, ...issue };
 
 const detailKey = issueQuery(issue.key).queryKey;
 
-const projects: ProjectV2[] = [
+const projects: Project[] = [
   {
     created_at: "2026-10-01T00:00:00Z",
-    default_repository: "acme/widgets",
+    default_repo: "acme/widgets",
     gated_steps: [],
     key: "CORE",
     name: "Core",

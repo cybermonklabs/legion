@@ -254,7 +254,7 @@ test("a settled page can finish a background API request during capture", async 
     const screenshot = page.screenshot.bind(page);
     page.screenshot = async (options) => {
       await page.evaluate(async () => {
-        const response = await fetch("/api/v2/projects", { cache: "no-store" });
+        const response = await fetch("/api/v1/projects", { cache: "no-store" });
         if (!response.ok) throw new Error(`projects returned ${response.status}`);
         await response.json();
       });

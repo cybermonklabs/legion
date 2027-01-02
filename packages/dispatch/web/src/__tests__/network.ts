@@ -1,6 +1,6 @@
 import type { WhoamiUser } from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
-import type { MeInboxEntry, ProjectV2 } from "@legion/contracts/dispatch-api-v2";
+import type { MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import { FetchInterceptor } from "@mswjs/interceptors/fetch/web";
 import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest/web";
 import { http, type RequestHandler } from "msw";
@@ -16,9 +16,6 @@ const reached: string[] = [];
 export function requestsThatReachedNetwork(): string[] {
   return reached.splice(0);
 }
-
-export const projectsAnswer = (items: readonly ProjectV2[]) =>
-  Response.json({ items, limit: 200, offset: 0, total: items.length });
 
 const shellHandlers: RequestHandler[] = [
   http.get("/auth/whoami", () =>
@@ -50,13 +47,13 @@ const shellHandlers: RequestHandler[] = [
     Response.json({ code: "ADMIN_REQUIRED", error: "Administrator required" }, { status: 403 })
   ),
   http.get("/api/v1/agents", () => Response.json([])),
-  http.get("/api/v1/agents/states", () =>
+  http.get("/api/v2/agents/states", () =>
     Response.json({ items: [], limit: 100, offset: 0, total: 0 })
   ),
-  http.get("/api/v1/agents/pods", () =>
+  http.get("/api/v2/agents/pods", () =>
     Response.json({ items: [], limit: 100, offset: 0, total: 0 })
   ),
-  http.get("/api/v2/projects", () => projectsAnswer([])),
+  http.get("/api/v1/projects", () => Response.json([])),
   http.get("/api/v1/projects/:key/legion/daemon", () => Response.json(null)),
   http.get("/api/v1/me/replies", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
   http.get("/api/v1/inbox", () => Response.json([])),
@@ -66,7 +63,7 @@ const shellHandlers: RequestHandler[] = [
   ),
   http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
   http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
-  http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
+  http.get("/api/v2/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),
   http.get("/api/v2/issues/:key", ({ request, params }) => {
     const url = new URL(request.url);

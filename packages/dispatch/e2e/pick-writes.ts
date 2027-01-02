@@ -135,10 +135,7 @@ export function detailRead(issueKey: string): (url: URL) => boolean {
 }
 
 export function listRead(param: string, value: string): (url: URL) => boolean {
-  return (url) =>
-    url.pathname === "/api/v2/issues" &&
-    url.searchParams.get(param) === value &&
-    url.searchParams.get("limit") !== "1";
+  return (url) => url.pathname === "/api/v1/issues" && url.searchParams.get(param) === value;
 }
 
 export const inboxRead = (url: URL): boolean =>

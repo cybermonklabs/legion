@@ -19,7 +19,6 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
 import { expectView } from "./issue-views";
 import { isLiveSocketUrl } from "./live-socket-watch";
-import { listRead } from "./pick-writes";
 import { expect, type Locator, test, type WebSocket } from "./test";
 import { asUser } from "./users";
 
@@ -153,7 +152,7 @@ test("live: a message on another issue reads neither the Inbox count nor the pin
     if (url.pathname === "/api/v2/me/inbox" && url.searchParams.get("shape") === "counts") {
       countReads += 1;
     }
-    if (url.pathname === "/api/v2/issues" && url.searchParams.get("pinned") === "true") {
+    if (url.pathname === "/api/v1/issues" && url.searchParams.get("pinned") === "true") {
       pinnedReads += 1;
     }
     if (url.pathname === `/api/v1/issues/${viewedIssue.key}`) viewedReads += 1;
@@ -246,8 +245,8 @@ test("live: resolving an ask updates its pinned issue's open-ask count", async (
     const url = new URL(request.url());
     if (
       request.method() === "GET" &&
-      url.pathname === "/api/v2/issues" &&
-      url.searchParams.get("pinned") === "true"
+      url.pathname === "/api/v1/issues" &&
+      url.search === "?pinned=true"
     ) {
       pinnedReads += 1;
     }
@@ -597,21 +596,21 @@ test("live: an event during a project list's first load fetches it again once th
   try {
     const page = await alice.newPage();
     const { promise: inFlight, resolve: reachedServer } = Promise.withResolvers<void>();
-    const isList = listRead("project", "CORE");
+    const listUrl = /\/api\/v1\/issues\?project=CORE/;
     let listRequests = 0;
     let listsInFlight = 0;
     let mostInFlight = 0;
     page.on("request", (request) => {
-      if (!isList(new URL(request.url()))) return;
+      if (!listUrl.test(request.url())) return;
       listsInFlight += 1;
       mostInFlight = Math.max(mostInFlight, listsInFlight);
     });
     const settle = (request: { url(): string }) => {
-      if (isList(new URL(request.url()))) listsInFlight -= 1;
+      if (listUrl.test(request.url())) listsInFlight -= 1;
     };
     page.on("requestfinished", settle);
     page.on("requestfailed", settle);
-    await page.route(isList, async (route) => {
+    await page.route(listUrl, async (route) => {
       listRequests += 1;
       if (listRequests > 1) {
         await route.continue();

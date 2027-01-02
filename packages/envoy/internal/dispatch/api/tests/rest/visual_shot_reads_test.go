@@ -185,6 +185,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/asks/{id}":                           "/api/v1/asks/" + c.ask,
 		"/api/v1/credential-requests":                 "/api/v1/credential-requests?approver=me",
 		"/api/v1/inbox":                               "/api/v1/inbox",
+		"/api/v1/issues":                              "/api/v1/issues",
 		"/api/v1/issues/{key}":                        "/api/v1/issues/" + c.issue,
 		"/api/v1/issues/{key}/artifacts":              "/api/v1/issues/" + c.issue + "/artifacts",
 		"/api/v1/issues/{key}/asks":                   "/api/v1/issues/" + c.issue + "/asks?thread=1",
@@ -202,6 +203,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/me/documents/{id}/read":              "/api/v1/me/documents/" + c.spec + "/read",
 		"/api/v1/me/replies":                          "/api/v1/me/replies",
 		"/api/v1/me/state":                            "/api/v1/me/state",
+		"/api/v1/projects":                            "/api/v1/projects",
 		"/api/v1/projects/{key}/architecture-sources": "/api/v1/projects/" + c.project + "/architecture-sources",
 		"/api/v1/projects/{key}/artifacts/{slug}":     "/api/v1/projects/" + c.project + "/artifacts/" + c.runbookSlug,
 		"/api/v1/reference-targets":                   apitest.ReferenceTargetsOf(c.statements...),
@@ -357,10 +359,15 @@ func shotAuthReads(served *api.ServerForTest, cookies identity.CookieIdentity, c
 		"/auth/whoami": func(ctx context.Context) error {
 			request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/auth/whoami", nil)
 			request.AddCookie(cookie)
-			if _, err := cookies.Login(request); err != nil {
+			login, err := cookies.Login(request)
+			if err != nil {
 				return err
 			}
-			_, err := api.ServerEventFeedHeadForTest(served, ctx)
+			if _, err := api.ServerEventFeedHeadForTest(served, ctx); err != nil {
+				return err
+			}
+			viewed := core.RequestWithViewerForTest(request, model.Actor{Kind: "user", ID: login})
+			_, err = api.ServerRequestViewerForTest(served, viewed.Context())
 			return err
 		},
 	}
@@ -505,13 +512,13 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		}
 		handler.ServeHTTP(w, r)
 	})
-	if _, ran := shotRead(t, planted, served, statements, cookie, "/api/v2/projects"); !slices.ContainsFunc(
-		violationsOnly(shotWriteViolations(shotReadChannel, "GET /api/v2/projects", ran)),
+	if _, ran := shotRead(t, planted, served, statements, cookie, "/api/v1/projects"); !slices.ContainsFunc(
+		violationsOnly(shotWriteViolations(shotReadChannel, "GET /api/v1/projects", ran)),
 		func(violation string) bool {
-			return strings.HasPrefix(violation, "GET /api/v2/projects wrote projects: ")
+			return strings.HasPrefix(violation, "GET /api/v1/projects wrote projects: ")
 		},
 	) {
-		t.Errorf("a write planted in GET /api/v2/projects was not named by the read and its table among %d statements: %v", len(ran), ran)
+		t.Errorf("a write planted in GET /api/v1/projects was not named by the read and its table among %d statements: %v", len(ran), ran)
 	}
 
 	socketServer := httptest.NewServer(handler)

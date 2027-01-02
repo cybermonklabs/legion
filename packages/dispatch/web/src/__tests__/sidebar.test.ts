@@ -1,6 +1,11 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import type { CredentialPendingRow, IssueSummary, MyRepliesResponse } from "@legion/contracts";
-import type { PrioritiesV2, ProjectV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  CredentialPendingRow,
+  IssueSummary,
+  MyRepliesResponse,
+  Project,
+} from "@legion/contracts";
+import type { PrioritiesV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -80,7 +85,7 @@ function issue(overrides: Partial<IssueSummary> = {}): IssueSummary {
   };
 }
 
-function project(overrides: Partial<ProjectV2> = {}): ProjectV2 {
+function project(overrides: Partial<Project> = {}): Project {
   return {
     created_at: "2026-09-10T00:00:00Z",
     key: "CORE",

@@ -3390,10 +3390,10 @@ test("offline, Start next hands the focus to the marked row's checkbox in the re
     let writes = 0;
     let landed = false;
     await page.route(
-      (url) => url.pathname === "/api/v2/issues" || written.test(url.pathname),
+      (url) => url.pathname === "/api/v1/issues" || written.test(url.pathname),
       async (route) => {
         const request = route.request();
-        if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v2/issues") {
+        if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/issues") {
           if (writes === 0) return route.fallback();
           heldReads.push(route);
           return;
@@ -3748,7 +3748,7 @@ test("the project List's Claimed by filter draws no count of the lapsed claims b
   let holding = true;
   const held: Route[] = [];
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -3803,9 +3803,8 @@ test("the project List's header filters draw no count while the closed issues th
   const held: Route[] = [];
   await page.route(
     (url) =>
-      url.pathname === "/api/v2/issues" &&
+      url.pathname === "/api/v1/issues" &&
       url.searchParams.get("project") === "CORE" &&
-      url.searchParams.get("limit") !== "1" &&
       !url.searchParams.has("open"),
     async (route) => {
       if (holding) {
@@ -4427,7 +4426,7 @@ test("with the agent list refused, the project List's header filters draw each c
   let served = 0;
   let asked = 0;
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       asked += 1;
       if (refusing) {
@@ -4929,7 +4928,7 @@ test("with the agent list refused, the project List's header filters keep each c
   let holding = false;
   const held: Route[] = [];
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);
@@ -5466,7 +5465,7 @@ test("with the agent list refilling from the start, the project List still says 
     status: 503,
   };
   await page.route(
-    (url) => url.pathname === "/api/v1/agents/states",
+    (url) => url.pathname === "/api/v2/agents/states",
     async (route) => {
       if (holding) {
         held.push(route);

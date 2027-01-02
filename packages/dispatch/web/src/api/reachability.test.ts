@@ -15,8 +15,8 @@ function learned(body: () => void): [Reachable, string | undefined][] {
 
 test("a read's failed route is not recorded, so its answer tells no one", () => {
   const told = learned(() => {
-    unreachable(routeOf("GET", "/api/v2/issues?project=CORE"));
-    reachable("answer", routeOf("GET", "/api/v2/issues?project=CORE"));
+    unreachable(routeOf("GET", "/api/v1/issues?project=CORE"));
+    reachable("answer", routeOf("GET", "/api/v1/issues?project=CORE"));
     unreachable(routeOf("HEAD", "/api/v1/issues/CORE-1"));
     reachable("answer", routeOf("HEAD", "/api/v1/issues/CORE-1"));
   });

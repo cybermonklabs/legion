@@ -68,11 +68,6 @@ async function readIssue(running: Fake, key: string, login?: string) {
   return read.body as Result<"/api/v1/issues/{key}", "get">;
 }
 
-async function pinnedRows(running: Fake) {
-  const answer = await call(running, "GET", "/api/v2/issues?pinned=true&limit=250&offset=0");
-  return (answer.body as Result<"/api/v2/issues", "get">).items ?? [];
-}
-
 function mark(running: Fake, key: string, body: unknown) {
   return call(running, "PUT", `/api/v1/me/issues/${key}/state`, { body });
 }
@@ -673,7 +668,7 @@ test("issue task progress counts Markdown list items and ignores task-looking co
 test("the pinned list holds the marks with pinned set, in Go's order, each row from the issue's state", async () => {
   const { running } = shell();
   const pinnedList = async () =>
-    (await pinnedRows(running)).map(
+    ((await call(running, "GET", "/api/v1/issues?pinned=true")).body as IssueSummary[]).map(
       ({ closed_at, key, status }) => `${key} ${status} ${closed_at === null ? "open" : "closed"}`
     );
 
@@ -712,7 +707,7 @@ test("the pinned list holds the marks with pinned set, in Go's order, each row f
     })
   );
   for (const key of ["CORE-2", "CORE-10"]) await mark(even, key, { pinned: true });
-  const rows = await pinnedRows(even);
+  const rows = (await call(even, "GET", "/api/v1/issues?pinned=true")).body as IssueSummary[];
   expect(rows.map(({ key }) => key)).toEqual(["CORE-10", "CORE-2"]);
 });
 
@@ -959,7 +954,9 @@ test("the asks read refuses a state, a document and include_issue_open as Dispat
 test("Close issue withdraws the open questions in every read of them, and Reopen restores them", async () => {
   const running = twoQuestions();
   const pinnedAsks = async () =>
-    (await pinnedRows(running)).map(({ key, open_asks }) => `${key} ${open_asks}`);
+    ((await call(running, "GET", "/api/v1/issues?pinned=true")).body as IssueSummary[]).map(
+      ({ key, open_asks }) => `${key} ${open_asks}`
+    );
   await mark(running, "CORE-21", { pinned: true });
 
   expect((await readIssue(running, "CORE-21")).open_asks?.map(({ id }) => id)).toEqual(["q-open"]);
