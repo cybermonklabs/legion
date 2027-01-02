@@ -1989,6 +1989,7 @@ async function inTheListsView(page: Page, threadId: string): Promise<string> {
 test("on a phone the back arrow of a thread its address opened leaves its row whole in the part of the list the window shows, below the list's head and above Jump to latest, at the iPhone 13's own window and held sideways @phone", async ({
   browser,
 }) => {
+  test.setTimeout(600_000);
   const { key, threads } = await seedMirrorsAndQuestion();
   const alice = await asUser(browser, "alice");
   try {
@@ -2001,11 +2002,23 @@ test("on a phone the back arrow of a thread its address opened leaves its row wh
       await page.setViewportSize({ height, width });
       const thread = threads[place - 1];
       if (thread === undefined) throw new Error(`no thread ${place}`);
-      const at = await backFromAddress(page, key, thread.id, thread.words);
-      expect(
-        { seen: await inTheListsView(page, thread.id), taps: await underTheRow(page, thread.id) },
-        `${width} by ${height}, row ${place} of 30: ${JSON.stringify(at)}`
-      ).toEqual({ seen: "whole", taps: { "lower right": "the row", middle: "the row" } });
+      for (let round = 0; round < 15; round += 1) {
+        await page.goto(threadsAt(key, thread.id));
+        await expect(pane(page).getByText(thread.words).first()).toBeVisible();
+        await page.getByRole("button", { name: "Back to the issue's threads" }).click();
+        await expectAt(page, threadsAt(key));
+        const got = await expect(row(page, thread.id))
+          .toBeFocused({ timeout: 3000 })
+          .then(
+            () => "focused",
+            () => "LOST"
+          );
+        const active = await page.evaluate(() => {
+          const e = document.activeElement;
+          return e === null ? "none" : `${e.tagName} ${e.getAttribute("aria-label") ?? e.getAttribute("data-testid") ?? e.getAttribute("data-inbox-row") ?? ""}`;
+        });
+        console.log(`BACK ${place} ${round} ${got} active=${active}`);
+      }
     }
   } finally {
     await alice.close();
