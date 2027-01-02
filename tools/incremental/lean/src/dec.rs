@@ -61,6 +61,15 @@ impl<'a> Dec<'a> {
         Ok(self.take(1)?[0])
     }
 
+    /// Yes or no, as the byte 1 or 0.
+    pub fn flag(&mut self) -> Result<bool> {
+        match self.byte()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            other => wrong(format!("{other} where it has to say yes or no")),
+        }
+    }
+
     /// Eight bytes, the lowest first.
     pub fn word(&mut self) -> Result<u64> {
         let word = self.take(8)?;

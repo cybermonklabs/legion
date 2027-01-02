@@ -1,8 +1,9 @@
 # The Lean plug-in
 
 `leanplug` builds a Lake project.
-A module compiles again only when something that its last compile used has changed since.
-An edited proof, for example, compiles its own module again and not the modules that only use the theorem.
+A module compiles again when something that its last compile used has changed since.
+An edited proof, for example, compiles its own module again and not the modules that use only what the theorem states.
+Where the records can't say what a compile used or what changed, the module compiles again too.
 
 It needs the Lean of [sjawhar/lean4](https://github.com/sjawhar/lean4), release r27 or r27.2.
 `lean --version` does not name the release, but `lean --help` has to name `--qkeys`. The project's file `lean-toolchain` can name another one.

@@ -192,6 +192,7 @@ pub mod field {
     pub const NONE: u8 = 0;
     pub const ANY: u8 = 5;
     pub const LIST: u8 = 6;
+    pub const IMPORT_ALL: u8 = 7;
     pub const DECLARATION: u8 = 8;
     pub const PROVIDERS: u8 = 9;
     pub const IS_MODULE: u8 = 11;
@@ -308,7 +309,7 @@ pub fn read(bytes: &[u8]) -> Result<Contrib<'_>> {
             if merge.kind != merge::OTHER {
                 merge.statement = from.digest()?;
             }
-            if [merge::AXIOM, merge::UNSAFE_AXIOM].contains(&merge.kind) && from.byte()? == 1 {
+            if [merge::AXIOM, merge::UNSAFE_AXIOM].contains(&merge.kind) && from.flag()? {
                 merge.head = Some((hash(one_of(&mut from)?)?, from.number()?));
             }
             if merge.kind != merge::THEOREM {
@@ -347,8 +348,8 @@ pub fn read(bytes: &[u8]) -> Result<Contrib<'_>> {
         push(view, key(kind::ENTRY, field::CONTAINS, first, name), [1, 1]);
     }
     for _ in 0..from.count()? {
-        let (view, extension, is_answered) = (from.byte()?, one_of(&mut from)?, from.byte()?);
-        if is_answered == 0 {
+        let (view, extension, is_answered) = (from.byte()?, one_of(&mut from)?, from.flag()?);
+        if !is_answered {
             unsearched.push((view, extension));
         }
     }

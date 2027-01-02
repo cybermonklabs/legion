@@ -75,8 +75,8 @@ pub fn read(bytes: &[u8]) -> Result<Keys<'_>> {
     let mut from = Dec::open(bytes, b"QKEY", VERSION)?;
     let digest = from.take(32)?;
     let (module, _identity) = (from.name()?, from.bytes()?);
-    let runtime = if from.byte()? == 1 { Some(from.bytes()?) } else { None };
-    let is_search_free = from.byte()? == 1;
+    let runtime = if from.flag()? { Some(from.bytes()?) } else { None };
+    let is_search_free = from.flag()?;
     let mut flags = Vec::new();
     for _ in 0..from.count()? {
         flags.push((from.byte()?, from.text()?));

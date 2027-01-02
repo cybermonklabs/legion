@@ -51,7 +51,28 @@ fn is_by_extension(kind: u8) -> bool {
     [kind::ENTRY, kind::SCOPE, kind::MODULE_ENTRIES].contains(&kind)
 }
 
+/// Whether this version knows what the question asks (Lean's `QKind.fields` and `Selector`).
+fn is_known(shape: &Shape) -> bool {
+    let fields: &[u8] = match shape.kind {
+        // Of a constant: what it means, all of it, its value, and its type.
+        kind::CONST => &[1, 2, 3, 4],
+        kind::ENTRY => &[field::NONE, field::PROVIDERS, field::FIND, field::CONTAINS],
+        kind::EXTRA => &[field::NONE, field::DECLARATION],
+        kind::MODULE => &[field::NONE, field::IS_MODULE],
+        kind::MODULES => &[field::NONE, field::IMPORT_ALL],
+        kind::MODULES_UNDER => &[field::ANY, field::LIST],
+        kind::CONST..=kind::EXTRA | kind::MODULE_PLACE | kind::MODULE_ORDER | kind::TOOLCHAIN | kind::CONFLICTS => {
+            &[field::NONE]
+        }
+        _ => &[],
+    };
+    fields.contains(&shape.field) && shape.through <= through::IR
+}
+
 /// What the compile with this record used, for a file without the `module` header.
+///
+/// Three things are not in it, since each is a question of its own, and who calls this has to ask them for each module: which Lean
+/// compiles, whether the import refuses two declarations of one name, and whether there is a module of Lean's own below it.
 pub fn used(keys: &Keys) -> Result<Uses> {
     let mut groups: Vec<Group> = vec![(vec![number(kind::INITS, field::NONE, false, ANONYMOUS)], vec![0])];
     let mut list = false;
@@ -68,6 +89,9 @@ pub fn used(keys: &Keys) -> Result<Uses> {
             let is_code = shape.through == through::IR;
             let with = |first| derived.map_or(first, |last| with_last(first, last));
             let mut push = |kind, field, first| to.push(number(kind, field, is_code, with(first)));
+            if !is_known(shape) {
+                return Ok(Uses::All("it asked something that this version does not know"));
+            }
             match shape.kind {
                 // No module is exported to a file without the header, so this has no answer.
                 _ if shape.through == through::PUBLIC => {}
@@ -102,10 +126,7 @@ pub fn used(keys: &Keys) -> Result<Uses> {
                 }
                 kind if is_by_extension(kind) => push(kind, shape.field, first),
                 kind::INITS => {}
-                kind::HEADER..=kind::EXTRA => push(shape.kind, shape.field, ANONYMOUS),
-                _ => {
-                    return Ok(Uses::All("it asked something that this version does not know"));
-                }
+                _ => push(shape.kind, shape.field, ANONYMOUS),
             }
         }
         let names = |last: &str| -> Vec<u64> {
@@ -284,17 +305,29 @@ pub fn line_differs(module: &str, then_meta: bool, now_meta: bool) -> Result<Vec
     Ok(given.groups())
 }
 
-fn compare(given: &mut Given, then: Option<&Contrib>, now: Option<&Contrib>) -> Result<()> {
+/// What these items answer, by view and key.
+fn by_key<'a>(items: impl Iterator<Item = &'a Item<'a>>) -> Result<HashMap<(u8, Key<'a>), Digest>> {
+    let mut all = HashMap::new();
+    for item in items {
+        if all.insert((item.view, item.key), item.digest).is_some() {
+            return Err(Error::new("it says one key twice"));
+        }
+    }
+    Ok(all)
+}
+
+fn compare<'a>(given: &mut Given, then: Option<&'a Contrib<'a>>, now: Option<&'a Contrib<'a>>) -> Result<()> {
     let Some(one) = then.or(now) else {
         return Ok(());
     };
-    let mut views = views(one).to_vec();
+    let views = views(one);
+    // The views with one digest in both. They have the same in both.
+    let mut same: Vec<u8> = Vec::new();
     if let (Some(then), Some(now)) = (then, now) {
-        // A view with one digest in both gives the same in both.
         let digest = |of: &Contrib, view| of.head.view(view).filter(|digest| *digest != UNVOUCHED);
         let made = |of: &Contrib| of.head.flags & flag::RECONSTRUCTED;
         let is_same = |view: &u8| digest(then, *view).is_some() && digest(then, *view) == digest(now, *view);
-        views.retain(|view| made(then) != made(now) || !is_same(view));
+        same.extend(views.iter().filter(|view| made(then) == made(now) && is_same(view)));
     } else {
         let beginnings = prefixes(one.head.module)?;
         given.member(&beginnings);
@@ -303,35 +336,41 @@ fn compare(given: &mut Given, then: Option<&Contrib>, now: Option<&Contrib>) -> 
             given.add(view::PLAIN, kind::MODULES_UNDER, field::ANY, ANONYMOUS, name);
         }
     }
-    let is_read = |item: &&Item| views.contains(&item.view);
-    let mut left: HashMap<(u8, Key), Digest> = HashMap::new();
-    if let Some(then) = then {
-        for item in then.items.iter().filter(is_read) {
-            if left.insert((item.view, item.key), item.digest).is_some() {
-                return Err(Error::new("it says one key twice"));
-            }
+    // A digest that stands for other rows than these says nothing, and then nobody can say what else changed.
+    let is_other = |view: &u8| {
+        if same.contains(view) { Err(Error::new("a view has other rows under the same digest")) } else { Ok(()) }
+    };
+    let items =
+        |of: Option<&'a Contrib<'a>>| of.into_iter().flat_map(|of| &of.items).filter(|item| views.contains(&item.view));
+    let mut left = by_key(items(then))?;
+    for ((view, key), digest) in by_key(items(now))? {
+        let before = left.remove(&(view, key));
+        if before != Some(digest) {
+            is_other(&view)?;
         }
-    }
-    for item in now.into_iter().flat_map(|now| &now.items).filter(is_read) {
-        let before = left.remove(&(item.view, item.key));
         // Nothing vouches for what stands under this one, so nobody can say that it is the same.
-        if before != Some(item.digest) || item.digest == UNVOUCHED {
-            given.item(item.view, &item.key, before, Some(item.digest))?;
+        if before != Some(digest) || digest == UNVOUCHED {
+            given.item(view, &key, before, Some(digest))?;
         }
     }
     // With the feature `planted` this program forgets what is lost, for a test that has to find that.
     for ((view, key), digest) in left.iter().filter(|_| !cfg!(feature = "planted")) {
+        is_other(view)?;
         given.item(*view, key, Some(*digest), None)?;
     }
     for contrib in [then, now].into_iter().flatten() {
-        for (view, extension) in contrib.unsearched.iter().filter(|(view, _)| views.contains(view)) {
+        let is_read = |view: &u8| views.contains(view) && !same.contains(view);
+        for (view, extension) in contrib.unsearched.iter().filter(|(view, _)| is_read(view)) {
             let name = hash(extension)?;
             given.add(*view, more::SEARCH, field::NONE, ANONYMOUS, name);
         }
     }
-    let rows = |of: Option<&Contrib>| of.map(|of| format!("{:?}", inits(of))).filter(|rows| rows != "[]");
+    let (rows_then, rows_now) = (then.map(inits).unwrap_or_default(), now.map(inits).unwrap_or_default());
+    if rows_then != rows_now && same.len() == views.len() {
+        return Err(Error::new("its views have other initializers under the same digests"));
+    }
     let is_vouched = |of: Option<&Contrib>| of.is_none_or(|of| !has_unvouched_inits(of));
-    if rows(then) != rows(now) || !is_vouched(then) || !is_vouched(now) {
+    if rows_then != rows_now || !is_vouched(then) || !is_vouched(now) {
         given.add(view::PLAIN, kind::INITS, field::NONE, ANONYMOUS, 0);
     }
     Ok(())

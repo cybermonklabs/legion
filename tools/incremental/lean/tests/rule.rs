@@ -257,6 +257,19 @@ fn a_question_that_this_version_does_not_know() {
         let all = rule::used(&keys::read(&asked).unwrap()).unwrap();
         assert!(matches!(all, Uses::All(_)), "{kind}: {all:?}");
     }
+    // The same for a field or a way of reading that it does not know, and no module exports an unknown kind by that alone.
+    let strange = [
+        (kind::CONST, field::NONE, LOADED),
+        (kind::CONST, 200, LOADED),
+        (kind::SCOPE, field::LIST, LOADED),
+        (kind::CONST, 1, 200),
+        (200, field::NONE, through::PUBLIC),
+    ];
+    for (kind, field, through) in strange {
+        let asked = record(&[Question::new(kind, field, through, "A.x")], None);
+        let all = rule::used(&keys::read(&asked).unwrap()).unwrap();
+        assert!(matches!(all, Uses::All(_)), "{kind} {field} {through}: {all:?}");
+    }
 }
 
 #[test]
@@ -357,6 +370,55 @@ fn a_record_that_does_not_say_all_or_says_it_twice() {
     places.iter().for_each(|at| twice[at + 9] = b'x');
     assert_eq!(places.len(), 1);
     assert!(contrib::read(&twice).is_ok() && rule::differs(Some(&twice), Some(&bytes)).is_err());
+    assert!(rule::differs(Some(&bytes), Some(&twice)).is_err(), "it is the new one that says it twice");
+}
+
+/// A record with the digests that this other one has for its views.
+fn with_digests_of(of: &Module, other: &Module) -> Vec<u8> {
+    let mut file = of.encode();
+    for (view, rows) in &of.views {
+        let bytes = |digest: [u64; 2]| [digest[0].to_le_bytes(), digest[1].to_le_bytes()].concat();
+        let own = bytes(rows.digest(*view));
+        let at: Vec<usize> = (0..file.len() - 15).filter(|at| file[*at..*at + 16] == own[..]).collect();
+        assert_eq!(at.len(), 1);
+        file[at[0]..at[0] + 16].copy_from_slice(&bytes(other.views[view].digest(*view)));
+    }
+    file
+}
+
+/// A view's digest stands before its rows, and a record in which it is the digest of other rows decides nothing.
+#[test]
+fn a_view_with_other_rows_under_the_same_digest() {
+    let changes: [fn(&mut Rows); 4] = [
+        |rows| rows.constant("A.x", 2),
+        |rows| rows.constant("A.new", 1),
+        |rows| drop(rows.constants.remove("A.y")),
+        |rows| rows.init("A.w", 3),
+    ];
+    for (number, change) in changes.into_iter().enumerate() {
+        let (then, now) = two(change);
+        let (bytes, wrong) = (then.encode(), with_digests_of(&now, &then));
+        assert!(rule::differs(Some(&bytes), Some(&now.encode())).is_ok_and(|keys| !keys.is_empty()), "{number}");
+        assert!(rule::differs(Some(&bytes), Some(&wrong)).is_err(), "{number}");
+        assert!(rule::differs(Some(&wrong), Some(&bytes)).is_err(), "{number}");
+    }
+    // The same rows under the same digest say that nothing changed, also where a search has no answer.
+    let (_, now) = two(|rows| rows.array("map", false));
+    assert!(rule::differs(Some(&now.encode()), Some(&now.encode())).unwrap().is_empty());
+}
+
+/// What stands for yes or no is 1 or 0. Any other byte could hide that a search has no answer.
+#[test]
+fn a_yes_or_no_that_is_neither() {
+    let (then, now) = two(|rows| rows.array("map", false));
+    let (yes, no) = (two(|rows| rows.array("map", true)).1.encode(), now.encode());
+    // The start of the other one names the extension too, so they are as long as each other from the end alone.
+    let from_end = yes.iter().rev().zip(no.iter().rev()).position(|(yes, no)| (*yes, *no) == (1, 0)).unwrap();
+    let mut neither = no.clone();
+    neither[no.len() - 1 - from_end] = 2;
+    assert!(contrib::read(&no).is_ok() && contrib::read(&yes).is_ok());
+    assert!(contrib::read(&neither).is_err() && rule::unvouched(&neither).is_err());
+    assert!(rule::differs(Some(&then.encode()), Some(&neither)).is_err());
 }
 
 /// A module that has something of each kind.
