@@ -435,7 +435,7 @@ func (u *testerReceiptUpgrade) accept(t *testing.T, test receiptUpgradeCase) (re
 	var issue struct{ Key string }
 	readTesterReceiptJSON(t, p.call(t, http.MethodPost, "/api/v2/issues", jsonBody(t, map[string]string{"project": u.project, "title": "Tester receipt upgrade", "spec": "Verify the bound tester."}), http.StatusCreated), &issue)
 	u.issue = issue.Key
-	if test.preColumn || test.candidateIntake && !test.missingHead {
+	if !test.settled {
 		releaseChecks = holdWorkerLeases(t, "hold publication until the tester waits and Verification names the check", u.db,
 			[]string{apidelivery.CheckStatesLeasePrefixForTest + u.issue}, p)
 	}
