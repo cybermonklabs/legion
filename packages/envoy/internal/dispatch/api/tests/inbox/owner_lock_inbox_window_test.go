@@ -43,8 +43,8 @@ func newInboxWindow(t *testing.T, away bool) inboxWindow {
 	window := inboxWindow{handler: handler, database: database, deps: deps}
 	leftIssue := apitest.CreateInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
 	window.rightIssue = apitest.CreateInteractionIssue(t, handler, "RIGHT", "Marks on the right", "A spec").Key
-	window.left = apitest.SeedUnreadThread(t, handler, "/api/v1/issues/"+leftIssue+"/comments", "Ready on the left?")
-	window.right = apitest.SeedUnreadThread(t, handler, "/api/v1/issues/"+window.rightIssue+"/comments", "Ready on the right?")
+	window.left = apitest.SeedUnreadIssueThread(t, handler, leftIssue, "Ready on the left?")
+	window.right = apitest.SeedUnreadIssueThread(t, handler, window.rightIssue, "Ready on the right?")
 	window.rightAsk = apitest.CreateAnswerListAsk(t, handler, window.rightIssue, "Which way?").ID
 	root, reply := apitest.AgentThread(t, handler, "btw", "Deploy is tonight.", "Noted.")
 	window.agent, window.reply = root.ID, reply.ID

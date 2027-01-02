@@ -101,17 +101,16 @@ func TestInboxReadMarksEveryUnreadThreadThroughTheMark(t *testing.T) {
 	apitest.AssignIssue(t, handler, seed.FirstIssue, "alice")
 	ask := apitest.CreateAnswerListAsk(t, handler, seed.FirstIssue, "Which way on the deploy?")
 	apitest.CreateThreadComment(t, handler, seed.FirstIssue, map[string]any{"body": "Why ask?", "ask_id": ask.ID}, "alice")
-	apitest.SessionComment(t, handler, "/api/v1/issues/"+seed.FirstIssue+"/comments", map[string]any{"body": "Because.", "ask_id": ask.ID})
+	apitest.CreateThreadComment(t, handler, seed.FirstIssue, map[string]any{"body": "Because.", "ask_id": ask.ID, "actor": apitest.SessionActor()}, "")
 
-	alreadyRead := apitest.SeedUnreadThread(t, handler, "/api/v1/issues/"+seed.SecondIssue+"/comments", "Read already?")
-	later := apitest.SeedUnreadThread(t, handler, "/api/v1/issues/"+seed.SecondIssue+"/comments", "Not yet read?")
+	alreadyRead := apitest.SeedUnreadIssueThread(t, handler, seed.SecondIssue, "Read already?")
+	later := apitest.SeedUnreadIssueThread(t, handler, seed.SecondIssue, "Not yet read?")
 	cutoff := testserver.DatabaseNow(t, database.Pool)
 	if response := apitest.MarkThreadReadV2(t, handler, "alice", alreadyRead, cutoff.Add(time.Second)); response.Code != http.StatusOK {
 		t.Fatalf("read %s past the mark: status=%d body=%s", alreadyRead, response.Code, response.Body.String())
 	}
 	readFurther, _ := apitest.ThreadMark(t, database, "alice", alreadyRead)
-	apitest.SessionComment(t, handler, "/api/v1/issues/"+seed.SecondIssue+"/comments",
-		map[string]any{"body": "One more thing.", "reply_to": later})
+	apitest.CreateThreadComment(t, handler, seed.SecondIssue, map[string]any{"body": "One more thing.", "reply_to": later, "actor": apitest.SessionActor()}, "")
 
 	agentStates := apitest.CountEvents(t, database, "user_agent_state.updated")
 	if marked := heldMarksUpdated(t, handler, "alice", apitest.SetThroughV2("read_through", cutoff, nil)); marked != 5 {
@@ -278,7 +277,7 @@ func TestInboxReadRacingASessionReply(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Race", "A spec")
 	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Racing"}, "alice")
-	apitest.SessionComment(t, handler, comments, map[string]any{"body": "Reply", "reply_to": root.ID})
+	apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Reply", "reply_to": root.ID, "actor": apitest.SessionActor()}, "")
 	marks := 0
 	for round := range apitest.RaceRounds {
 		before, _ := apitest.ThreadMark(t, database, "alice", root.ID)
@@ -315,12 +314,11 @@ func TestInboxReadRacingOneThreadsOwnMark(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mark race", "A spec")
-	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	shared := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Racing"}, "alice")
 	other := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Also racing"}, "alice")
 	for round := range apitest.RaceRounds {
-		apitest.SessionComment(t, handler, comments, map[string]any{"body": "Reply", "reply_to": shared.ID})
-		apitest.SessionComment(t, handler, comments, map[string]any{"body": "Reply", "reply_to": other.ID})
+		apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Reply", "reply_to": shared.ID, "actor": apitest.SessionActor()}, "")
+		apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Reply", "reply_to": other.ID, "actor": apitest.SessionActor()}, "")
 		mark := testserver.DatabaseNow(t, database.Pool)
 		all, one := apitest.Race(t, round,
 			func() *httptest.ResponseRecorder {
@@ -411,10 +409,9 @@ func TestInboxReadRacingAnotherMarkAll(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{InboxStatementBound: apitest.PastTheRun})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Two presses", "A spec")
-	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	threads := make([]string, 0, inboxReadRaceThreads)
 	for index := range inboxReadRaceThreads {
-		threads = append(threads, apitest.SeedUnreadThread(t, handler, comments, fmt.Sprintf("Racing %d?", index)))
+		threads = append(threads, apitest.SeedUnreadIssueThread(t, handler, issue.Key, fmt.Sprintf("Racing %d?", index)))
 	}
 	for round := range apitest.RaceRounds {
 		unreadAgain(t, database, threads)
@@ -478,7 +475,7 @@ func TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder(t *testing.T) {
 	}
 	for _, project := range []string{named, sorted} {
 		issue := apitest.CreateInteractionIssue(t, handler, project, "Unread in "+project, "A spec")
-		apitest.SeedUnreadThread(t, handler, "/api/v1/issues/"+issue.Key+"/comments", "Read me in "+project+"?")
+		apitest.SeedUnreadIssueThread(t, handler, issue.Key, "Read me in "+project+"?")
 	}
 
 	holder, err := database.Pool.Begin(ctx)

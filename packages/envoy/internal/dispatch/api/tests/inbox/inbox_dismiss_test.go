@@ -100,7 +100,7 @@ func TestDismissTakesWhatTheFiltersMatchThroughTheMark(t *testing.T) {
 	t.Parallel()
 	seed := testserver.SeedInboxRead(t)
 	handler, database := seed.Handler, seed.Database
-	later := apitest.SeedUnreadThread(t, handler, "/api/v1/issues/"+seed.SecondIssue+"/comments", "Written after?")
+	later := apitest.SeedUnreadIssueThread(t, handler, seed.SecondIssue, "Written after?")
 
 	if dismissed := apitest.DismissThroughV2(t, handler, "alice", seed.Cutoff, map[string]any{"project": []string{"TEST"}}); dismissed != 3 {
 		t.Fatalf("dismissed = %d, want TEST's two issue threads and its document thread", dismissed)
@@ -164,7 +164,6 @@ func TestDismissEndsWhenSomebodyElseWritesAgain(t *testing.T) {
 	t.Parallel()
 	seed := testserver.SeedInboxRead(t)
 	handler, database := seed.Handler, seed.Database
-	comments := "/api/v1/issues/" + seed.FirstIssue + "/comments"
 
 	if dismissed := testserver.DismissV2(t, handler, database, "alice",
 		apitest.ThreadV2(seed.First), apitest.MessageV2(seed.Agent)); dismissed != 2 {
@@ -179,7 +178,7 @@ func TestDismissEndsWhenSomebodyElseWritesAgain(t *testing.T) {
 		t.Fatalf("state=dismissed = %#v, want the thread the caller replied in still there", away)
 	}
 
-	apitest.SessionComment(t, handler, comments, map[string]any{"body": "One more thing.", "reply_to": seed.First})
+	apitest.CreateThreadComment(t, handler, seed.FirstIssue, map[string]any{"body": "One more thing.", "reply_to": seed.First, "actor": apitest.SessionActor()}, "")
 	if at := apitest.ThreadDismissal(t, database, "alice", seed.First); at != nil {
 		t.Fatalf("thread %s still carries the mark %s after somebody else wrote in it", seed.First, at)
 	}
@@ -473,10 +472,9 @@ func TestDismissedPagesFromItsCursor(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Dismissed order", "A spec")
-	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	threads := []string{}
 	for index := range 3 {
-		thread := apitest.SeedUnreadThread(t, handler, comments, fmt.Sprintf("Dismissed %d?", index))
+		thread := apitest.SeedUnreadIssueThread(t, handler, issue.Key, fmt.Sprintf("Dismissed %d?", index))
 		if dismissed := testserver.DismissV2(t, handler, database, "alice", apitest.ThreadV2(thread)); dismissed != 1 {
 			t.Fatalf("dismiss %s: changed %d, want 1", thread, dismissed)
 		}
@@ -526,10 +524,9 @@ func TestDismissRacingAnotherDismissAndAMarkAll(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{InboxStatementBound: apitest.PastTheRun})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Two dismisses", "A spec")
-	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	threads := make([]string, 0, inboxReadRaceThreads)
 	for index := range inboxReadRaceThreads {
-		threads = append(threads, apitest.SeedUnreadThread(t, handler, comments, fmt.Sprintf("Racing %d?", index)))
+		threads = append(threads, apitest.SeedUnreadIssueThread(t, handler, issue.Key, fmt.Sprintf("Racing %d?", index)))
 	}
 	for round := range apitest.RaceRounds {
 		apitest.RestoreV2(t, handler, "alice", threadMarks(threads)...)

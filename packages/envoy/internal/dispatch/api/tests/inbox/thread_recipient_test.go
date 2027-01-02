@@ -288,7 +288,7 @@ func TestAMessageRoutesPostMentionsItsTargetAlone(t *testing.T) {
 				requireWokenOf(t, post.ID, "")
 				return
 			}
-			retried := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/messages/"+post.ID+"/deliveries", map[string]any{"delivery": "btw"}, "alice")
+			retried := apitest.RetryDelivery(t, rig.Handler, post.ID, "btw", "alice")
 			apitest.RequireTaken(t, "retry the message", retried, http.StatusCreated)
 			requirePartiesOf(t, post.ID, row.target)
 			requireWokenOf(t, post.ID, row.target)

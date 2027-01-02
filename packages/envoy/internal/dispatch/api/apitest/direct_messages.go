@@ -8,9 +8,14 @@ import (
 	"testing"
 )
 
+func FollowUpMessage(t *testing.T, handler http.Handler, messageID string, input map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	return BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/reply?follow_up=true", input)
+}
+
 func ReplyTo(t *testing.T, handler http.Handler, rootID, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	return BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+rootID+"/reply?follow_up=true", map[string]any{
+	return FollowUpMessage(t, handler, rootID, map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": body,
 	})
 }

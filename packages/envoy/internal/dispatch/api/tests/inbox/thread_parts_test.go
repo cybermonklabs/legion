@@ -112,7 +112,7 @@ func newPartlessRig(t *testing.T, limit func(*testing.T, seenRig)) partlessRig {
 	apitest.WantStatus(t, "snooze the ask", rig.send(t, http.MethodPatch, "/api/v2/me/marks/ask/"+rig.snoozed,
 		map[string]any{"snoozed_until": "2126-01-07T00:00:00Z"}), http.StatusOK)
 	rig.commented = apitest.CreateThreadComment(t, rig.handler, issue, map[string]any{"body": "Is it out?"}, "alice").ID
-	apitest.SessionComment(t, rig.handler, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "It is out.", "reply_to": rig.commented})
+	apitest.CreateThreadComment(t, rig.handler, issue, map[string]any{"body": "It is out.", "reply_to": rig.commented, "actor": apitest.SessionActor()}, "")
 	rig.comments(t, "/api/v1/issues/"+hidden+"/comments", seenWords[countsPrivateProject], map[string]any{})
 
 	rig.threads(t, countsPublicProject)

@@ -23,7 +23,7 @@ func TestInboxMarksAreTimedBeforeTheirPostCommitObserver(t *testing.T) {
 			t.Parallel()
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: testserver.CommitObservationTrace{}})
 			key := testserver.CreatePlainIssue(t, handler, "MARK")
-			thread := apitest.SeedUnreadThread(t, handler, "/api/v1/issues/"+key+"/comments", "Ready?")
+			thread := apitest.SeedUnreadIssueThread(t, handler, key, "Ready?")
 			method, pattern, path := http.MethodPatch, "/api/v2/me/marks", "/api/v2/me/marks"
 			version := apitest.ThreadRowWrites(t, database, "alice", thread).Version
 			item := map[string]any{"kind": "thread", "id": thread, "dismissed": true, "version": version}

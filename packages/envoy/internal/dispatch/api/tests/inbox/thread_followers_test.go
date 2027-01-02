@@ -548,15 +548,10 @@ func TestTheThreadFollowersReadListsEachSessionTheThreadReachesToTheSharedToken(
 	root := f.Comment(t, map[string]any{
 		"body": "Is this the spec we ship?", "anchor": map[string]any{"artifact": "spec", "quote": "The issue's spec."},
 	}, "alice")
-	replied := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+f.Issue+"/comments", map[string]any{
+	replied := apitest.CreateThreadComment(t, f.Handler, f.Issue, map[string]any{
 		"body": "It is.", "reply_to": root, "actor": apitest.ClaimActorBody(apitest.AnswersSession, "The writer"),
-	})
-	if replied.Code != http.StatusCreated {
-		t.Fatalf("%s replies in the thread: status=%d body=%s", apitest.AnswersSession, replied.Code, replied.Body.String())
-	}
-	reply := apitest.DecodeBody[struct {
-		ID string `json:"id"`
-	}](t, replied).ID
+	}, "")
+	reply := replied.ID
 	followed := apitest.SessionRequest(t, f.Handler, http.MethodPut, "/api/v2/comments/"+root+"/followers/"+apitest.AnswersOther, map[string]any{
 		"actor": apitest.ClaimActorBody(apitest.AnswersOther, "The follower"),
 	})
@@ -696,12 +691,9 @@ func TestTheThreadFollowersReadListsAWriterTheSpecAlsoCreditsOnceAsAWriter(t *te
 	f.Credit(t, apitest.ClaimActorBody(apitest.AnswersSession, "The writer"))
 	f.Credit(t, apitest.ClaimActorBody(specSession, "The spec writer"))
 	root := f.Comment(t, map[string]any{"body": "Which day do we cut the release?"}, "alice")
-	replied := apitest.SessionRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+f.Issue+"/comments", map[string]any{
+	apitest.CreateThreadComment(t, f.Handler, f.Issue, map[string]any{
 		"body": "Friday.", "reply_to": root, "actor": apitest.ClaimActorBody(apitest.AnswersSession, "The writer"),
-	})
-	if replied.Code != http.StatusCreated {
-		t.Fatalf("%s replies in the thread: status=%d body=%s", apitest.AnswersSession, replied.Code, replied.Body.String())
-	}
+	}, "")
 
 	f.RequireThreadFollowers(t, root, "with a writer the spec credits too", []conversations.CommentThreadFollowerForTest{
 		{SessionID: apitest.AnswersSession, Title: "The writer", How: recipients.HowWriter},

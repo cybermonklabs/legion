@@ -31,7 +31,7 @@ func acceptedSendAnswered(t *testing.T, body, reply, outcome string) (http.Handl
 	if outcome != "" {
 		input["command_outcome"] = outcome
 	}
-	answered := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+root.ID+"/reply", input)
+	answered := apitest.ReplyToMessage(t, handler, root.ID, input)
 	if answered.Code != http.StatusCreated {
 		t.Fatalf("reply: %d %s", answered.Code, answered.Body.String())
 	}

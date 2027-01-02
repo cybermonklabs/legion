@@ -75,6 +75,11 @@ func SeedUnreadThread(t *testing.T, handler http.Handler, path, body string) str
 	return root.ID
 }
 
+func SeedUnreadIssueThread(t *testing.T, handler http.Handler, issueKey, body string) string {
+	t.Helper()
+	return SeedUnreadThread(t, handler, "/api/v1/issues/"+issueKey+"/comments", body)
+}
+
 func UnreadThreads(t *testing.T, handler http.Handler, login string) []string {
 	t.Helper()
 	page := GetMyReplies(t, handler, login, "?kind=reply,agent")

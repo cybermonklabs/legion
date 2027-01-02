@@ -39,14 +39,12 @@ func seedThreadTypes(t *testing.T) threadTypeSeed {
 		seed.decision, reviewed.PrimaryArtifactID)
 	f.SeedAskWithReaderThread(t, f.Issue, seed.decision)
 
-	comments := "/api/v1/issues/" + f.Issue + "/comments"
-	root := apitest.OwnDismissComment(t, f.Handler, comments, map[string]any{"body": "Ready to merge?"}, "alice")
-	apitest.OwnDismissComment(t, f.Handler, comments, map[string]any{"body": "Checks passed.", "reply_to": root.ID}, "bob")
+	root := apitest.CreateThreadComment(t, f.Handler, f.Issue, map[string]any{"body": "Ready to merge?"}, "alice")
+	apitest.CreateThreadComment(t, f.Handler, f.Issue, map[string]any{"body": "Checks passed.", "reply_to": root.ID}, "bob")
 	seed.comment = root.ID
 
-	messages := "/api/v1/issues/" + f.Issue + "/messages"
-	message := apitest.OwnDismissMessage(t, f.Handler, messages, map[string]any{"body": "Is the deploy window open?"}, "alice")
-	apitest.OwnDismissMessage(t, f.Handler, messages, map[string]any{"body": "Until six.", "in_reply_to": message.ID}, "bob")
+	message := apitest.CreateIssueMessage(t, f.Handler, f.Issue, map[string]any{"body": "Is the deploy window open?"}, "alice")
+	apitest.CreateIssueMessage(t, f.Handler, f.Issue, map[string]any{"body": "Until six.", "in_reply_to": message.ID}, "bob")
 	seed.message = message.ID
 
 	agent, _ := apitest.AgentThread(t, f.Handler, "btw", "Can you look at the build?", "Looking now.")

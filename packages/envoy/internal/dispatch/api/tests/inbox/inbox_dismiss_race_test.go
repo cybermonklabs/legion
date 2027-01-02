@@ -483,8 +483,7 @@ func TestDismissLeavesAReplyThreadWhoseOlderCommentLandsBeforeThePress(t *testin
 	handler, database := seed.Handler, seed.Database
 	writing := apitest.BeginGateHold(t, database, "the comment this test holds")
 	stamp := testserver.DatabaseNow(t, writing.Tx)
-	apitest.SessionComment(t, handler, "/api/v1/issues/"+seed.FirstIssue+"/comments",
-		map[string]any{"body": "One more thing.", "reply_to": seed.First})
+	apitest.CreateThreadComment(t, handler, seed.FirstIssue, map[string]any{"body": "One more thing.", "reply_to": seed.First, "actor": apitest.SessionActor()}, "")
 	body := testserver.DismissBodyV2(t, database, "alice", apitest.ThreadV2(seed.First))
 	drawn := apitest.ThreadRowWrites(t, database, "alice", seed.First)
 

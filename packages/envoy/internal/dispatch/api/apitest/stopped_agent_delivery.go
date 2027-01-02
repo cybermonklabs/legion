@@ -204,9 +204,14 @@ func AssertHandedOff(t *testing.T, name string, message model.Message, sessionID
 	}
 }
 
+func ReplyToMessage(t *testing.T, handler http.Handler, messageID string, input map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	return BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/reply", input)
+}
+
 func ReplyAs(t *testing.T, handler http.Handler, messageID, sessionID, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	return BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/reply", map[string]any{
+	return ReplyToMessage(t, handler, messageID, map[string]any{
 		"actor": map[string]any{"kind": "session", "id": sessionID}, "attempt": 1, "body": body,
 	})
 }

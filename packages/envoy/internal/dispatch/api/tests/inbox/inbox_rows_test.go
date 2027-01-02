@@ -27,9 +27,8 @@ func TestInboxRowsCarryThePriorityProjectReadMarkCountAndAnchor(t *testing.T) {
 	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
 		"body": "Which fox?", "anchor": map[string]any{"artifact": "spec", "quote": "brown fox"},
 	}, "alice")
-	comments := "/api/v1/issues/" + issue.Key + "/comments"
-	apitest.SessionComment(t, handler, comments, map[string]any{"body": "The quick one.", "reply_to": root.ID})
-	second := apitest.SessionComment(t, handler, comments, map[string]any{"body": "And the lazy dog.", "reply_to": root.ID})
+	apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "The quick one.", "reply_to": root.ID, "actor": apitest.SessionActor()}, "")
+	second := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "And the lazy dog.", "reply_to": root.ID, "actor": apitest.SessionActor()}, "")
 
 	row := apitest.ThreadRowV2(t, apitest.GetMyThreadsV2(t, handler, "alice", ""), root.ID)
 	if row.Priority == nil || *row.Priority != 1 {
@@ -71,7 +70,7 @@ func TestInboxRowsCarryTheirIssuesStatus(t *testing.T) {
 	}
 	askID := apitest.DecodeBody[model.Ask](t, asked).ID
 	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Which fox?"}, "alice")
-	apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "The quick one.", "reply_to": root.ID})
+	apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "The quick one.", "reply_to": root.ID, "actor": apitest.SessionActor()}, "")
 
 	for _, status := range []string{"todo", "in_progress"} {
 		if moved := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"status": status}, "alice"); moved.Code != http.StatusOK {
@@ -113,18 +112,12 @@ func TestInboxRowsCountEveryUnreadMessageInAThread(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Messages", "A spec")
 	root := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "Status?"}, "alice")
-	first := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
+	first := apitest.SessionMessage(t, handler, issue.Key, map[string]any{
 		"body": "Green.", "in_reply_to": root.ID, "actor": apitest.SessionActor(),
 	})
-	if first.Code != http.StatusCreated {
-		t.Fatalf("session reply: status=%d body=%s", first.Code, first.Body.String())
-	}
-	deeper := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
-		"body": "And deploying.", "in_reply_to": apitest.DecodeBody[model.Message](t, first).ID, "actor": apitest.SessionActor(),
+	apitest.SessionMessage(t, handler, issue.Key, map[string]any{
+		"body": "And deploying.", "in_reply_to": first.ID, "actor": apitest.SessionActor(),
 	})
-	if deeper.Code != http.StatusCreated {
-		t.Fatalf("deeper session reply: status=%d body=%s", deeper.Code, deeper.Body.String())
-	}
 	if row := apitest.ThreadRowV2(t, apitest.GetMyThreadsV2(t, handler, "alice", ""), root.ID); row.UnreadCount != 2 {
 		t.Fatalf("unread_count = %d, want the reply and the reply under it", row.UnreadCount)
 	}
@@ -232,7 +225,7 @@ func TestInboxRowsMergeReplyAndAgentRowsNewestFirst(t *testing.T) {
 	handler, _, _, _, _ := testserver.DirectConversationFrom(t, "alice")
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Merged", "A spec")
 	older := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Ready?"}, "alice")
-	apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Yes.", "reply_to": older.ID})
+	apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Yes.", "reply_to": older.ID, "actor": apitest.SessionActor()}, "")
 	newer, _ := apitest.AgentThread(t, handler, "btw", "One more thing.", "On it.")
 
 	page := apitest.GetMyThreadsV2(t, handler, "alice", "?kind=reply,agent")
@@ -259,7 +252,7 @@ func TestInboxRowsUnderStateInboxListReadThreads(t *testing.T) {
 	handler, _, _, _, _ := testserver.DirectConversationFrom(t, "alice")
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Read", "A spec")
 	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Ready?"}, "alice")
-	reply := apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Yes.", "reply_to": root.ID})
+	reply := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Yes.", "reply_to": root.ID, "actor": apitest.SessionActor()}, "")
 	if marked := apitest.MarkThreadReadV2(t, handler, "alice", root.ID, reply.CreatedAt); marked.Code != http.StatusOK {
 		t.Fatalf("mark the thread: status=%d body=%s", marked.Code, marked.Body.String())
 	}
@@ -313,7 +306,7 @@ func TestInboxRowsKeepAnOpenAskNobodyElsesInboxRowCovers(t *testing.T) {
 	for key, issueKey := range map[string]string{"mine": mine.Key, "bobs": bobs.Key, "nobodys": nobodys.Key} {
 		ask := apitest.CreateAnswerListAsk(t, handler, issueKey, "Which way on "+key+"?")
 		apitest.CreateThreadComment(t, handler, issueKey, map[string]any{"body": "Why ask?", "ask_id": ask.ID}, "alice")
-		apitest.SessionComment(t, handler, "/api/v1/issues/"+issueKey+"/comments", map[string]any{"body": "Because.", "ask_id": ask.ID})
+		apitest.CreateThreadComment(t, handler, issueKey, map[string]any{"body": "Because.", "ask_id": ask.ID, "actor": apitest.SessionActor()}, "")
 		asks[key] = ask.ID
 	}
 	onDocument := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/asks", map[string]any{
@@ -323,15 +316,12 @@ func TestInboxRowsKeepAnOpenAskNobodyElsesInboxRowCovers(t *testing.T) {
 		t.Fatalf("document ask: status=%d body=%s", onDocument.Code, onDocument.Body.String())
 	}
 	documentAsk := apitest.DecodeBody[model.Ask](t, onDocument)
-	alicesReply := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{
+	apitest.CreateDocumentComment(t, handler, document.ID, map[string]any{
 		"body": "Why?", "ask_id": documentAsk.ID,
 	}, "alice")
-	if alicesReply.Code != http.StatusCreated {
-		t.Fatalf("alice's reply on the document ask: status=%d body=%s", alicesReply.Code, alicesReply.Body.String())
-	}
-	apitest.SessionComment(t, handler, "/api/v1/artifacts/"+document.ID+"/comments", map[string]any{
-		"body": "Because.", "ask_id": documentAsk.ID,
-	})
+	apitest.CreateDocumentComment(t, handler, document.ID, map[string]any{
+		"body": "Because.", "ask_id": documentAsk.ID, "actor": apitest.SessionActor(),
+	}, "")
 
 	page := apitest.GetMyThreadsV2(t, handler, "alice", "")
 	if apitest.ListsThreadV2(page, asks["mine"]) {
@@ -356,7 +346,7 @@ func TestInboxRowsAnswerWithTheSnapshotsOwnTime(t *testing.T) {
 	handler, database, _, _, _ := testserver.DirectConversationFrom(t, "alice")
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "As of", "A spec")
 	root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Ready?"}, "alice")
-	apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Yes.", "reply_to": root.ID})
+	apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Yes.", "reply_to": root.ID, "actor": apitest.SessionActor()}, "")
 	apitest.AgentThread(t, handler, "btw", "Deploy is tonight.", "Noted.")
 
 	before := testserver.DatabaseNow(t, database.Pool)

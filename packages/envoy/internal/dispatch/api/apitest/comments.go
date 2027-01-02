@@ -25,6 +25,20 @@ func CreateThreadComment(t testing.TB, handler http.Handler, issueKey string, in
 	return DecodeBody[model.Comment](t, response)
 }
 
+func CreateDocumentComment(t testing.TB, handler http.Handler, artifactID string, input map[string]any, login string) model.Comment {
+	t.Helper()
+	var response *httptest.ResponseRecorder
+	if login == "" {
+		response = SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/comments", input)
+	} else {
+		response = DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/comments", input, login)
+	}
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create comment: status=%d body=%s", response.Code, response.Body.String())
+	}
+	return DecodeBody[model.Comment](t, response)
+}
+
 func CommentEventTypes(t *testing.T, handler http.Handler, issueKey string) []string {
 	t.Helper()
 	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events", nil, "alice")

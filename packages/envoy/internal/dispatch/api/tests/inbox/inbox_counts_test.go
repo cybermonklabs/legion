@@ -157,11 +157,9 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 	handed := testserver.OpenAskAs(t, handler, alicesIssue, asker, "Who signs it off?")
 	send("hand an ask to bob", http.MethodPatch, "/api/v2/asks/"+handed, map[string]any{"asked_of": "bob"}, "alice", http.StatusOK)
 	agentTurn := testserver.OpenAskAs(t, handler, alicesIssue, asker, "Shall I go on?")
-	if reply := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+alicesIssue+"/comments", map[string]any{
+	apitest.CreateThreadComment(t, handler, alicesIssue, map[string]any{
 		"body": "Still working on it.", "ask_id": agentTurn, "turn": "agent", "actor": map[string]any{"kind": "session", "id": asker},
-	}); reply.Code != http.StatusCreated {
-		t.Fatalf("reply to the ask with turn agent: status=%d body=%s", reply.Code, reply.Body.String())
-	}
+	}, "")
 	snoozed := testserver.OpenAskAs(t, handler, alicesIssue, asker, "Which day?")
 	send("snooze an ask for an hour", http.MethodPatch, "/api/v2/me/marks/ask/"+snoozed,
 		map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)}, "alice", http.StatusOK)
@@ -176,7 +174,7 @@ func TestTheCountReadsAgreeWithTheInbox(t *testing.T) {
 	answered := testserver.OpenAskAs(t, handler, alicesIssue, answeredAsker, "Ship it?")
 	apitest.AnswerAskV2(t, handler, answered, "alice", map[string]any{"selected": []string{"Yes"}})
 	send("an ask bob writes", http.MethodPost, "/api/v2/issues/"+alicesIssue+"/asks", map[string]any{"question": "Can I take the notes?"}, "bob", http.StatusCreated)
-	dismissed := apitest.SeedUnreadThread(t, handler, "/api/v1/issues/"+alicesIssue+"/comments", "Are the release notes current?")
+	dismissed := apitest.SeedUnreadIssueThread(t, handler, alicesIssue, "Are the release notes current?")
 	if !slices.Contains(apitest.UnreadThreadsV2(t, handler, "alice"), dismissed) {
 		t.Fatalf("UNKNOWN: alice's unread threads do not hold %s before she dismisses it, so its dismissal proves nothing", dismissed)
 	}
@@ -549,7 +547,7 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 		issue := apitest.RequireCreatedIssue(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": project, "title": "Release checklist"}, "bob"))
 		root := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Is the checklist ready?"}, "bob")
-		apitest.SessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "Yes.", "reply_to": root.ID})
+		apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Yes.", "reply_to": root.ID, "actor": apitest.SessionActor()}, "")
 		return root.ID
 	}
 	public, private := replyOn(countsPublicProject), replyOn(countsPrivateProject)

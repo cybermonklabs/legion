@@ -176,7 +176,7 @@ func (rig seenRig) direct(t *testing.T, project string) string {
 	}
 	root := apitest.DecodeBody[model.Message](t, created).ID
 	testserver.AwaitIntentsSettled(t, rig.database, root)
-	replied := apitest.BearerRequest(t, rig.handler, http.MethodPost, "/api/v1/messages/"+root+"/reply?follow_up=true", map[string]any{
+	replied := apitest.FollowUpMessage(t, rig.handler, root, map[string]any{
 		"actor": map[string]any{"kind": "session", "id": session}, "attempt": 1, "body": "The " + word + " burns.",
 	})
 	if replied.Code != http.StatusCreated {
