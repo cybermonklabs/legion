@@ -22,6 +22,7 @@ import {
 import { Mapping } from "@milkdown/prose/transform";
 import type { EditorView } from "@milkdown/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
+import { normalizeTableIn } from "./table-frame-protection";
 
 export const DOCUMENT_LOAD_META = "proof-editor:document-load";
 
@@ -338,11 +339,9 @@ export const proofTableEditingPlugin = (selectsWords?: (view: EditorView) => boo
       },
       appendTransaction(transactions, oldState, newState) {
         if (waitsForAnEdit(transactions, oldState.doc, newState.doc)) return null;
-        return __normalizeSelection(
-          newState,
-          repairChangedTables(transactions, oldState.doc, newState),
-          ALLOW_TABLE_NODE_SELECTION
-        );
+        const repair = repairChangedTables(transactions, oldState.doc, newState);
+        const normalized = __normalizeSelection(newState, repair, ALLOW_TABLE_NODE_SELECTION);
+        return normalized == null ? normalized : normalizeTableIn(normalized);
       },
     });
   });

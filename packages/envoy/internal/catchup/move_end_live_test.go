@@ -52,12 +52,18 @@ func moveToolUser() string {
 	return userEntry(natscred.ServiceUser, "tool", natsgrant.SessionMove())
 }
 
+func (h *mailHub) toolsHub() *live.Hub {
+	h.t.Helper()
+	hub, err := live.Open([]string{h.url}, natscred.ServiceFile(tokenFile(h.t, "tool"), "--token-file"), clock.Real())
+	require.NoError(h.t, err)
+	h.t.Cleanup(hub.Close)
+	return hub
+}
+
 func (h *mailHub) moveTool(session string) (asks func(native.MoveEndRequest) native.MoveEndResult) {
 	t := h.t
 	t.Helper()
-	hub, err := live.Open([]string{h.url}, natscred.ServiceFile(tokenFile(t, "tool"), "--token-file"), clock.Real())
-	require.NoError(t, err)
-	t.Cleanup(hub.Close)
+	hub := h.toolsHub()
 	tool := hub.NewSide(hub)
 	return func(request native.MoveEndRequest) native.MoveEndResult {
 		t.Helper()

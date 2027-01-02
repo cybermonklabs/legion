@@ -22,6 +22,7 @@ function Fruit({
   const [shown, setShown] = useState<readonly string[]>([]);
   const [left, setLeft] = useState<readonly string[]>([]);
   const list = useListbox({
+    id: "fruit",
     extraRow: (words) => (creates && words !== "" ? words : undefined),
     labelOf: (option) => option,
     normalize: (words) => words.toLowerCase(),
@@ -44,6 +45,10 @@ function Fruit({
       <button onClick={() => list.setActive(null)} type="button">
         Unmark
       </button>
+      <button onClick={() => list.search("", "Cherry")} type="button">
+        All, at Cherry
+      </button>
+      <output aria-label="Marked id">{list.activeId}</output>
       <output aria-label="Marked">{list.active}</output>
       <output aria-label="Rows">{list.rows.join()}</output>
       <output aria-label="Created">{list.extra}</output>
@@ -98,6 +103,22 @@ test("words show the row that they mark, and nothing where no row is left", () =
   expect(says("Shown")).toBe("Cherry,Apple");
   type("q");
   expect(says("Shown")).toBe("Cherry,Apple");
+});
+
+test("words set with a row to mark leave the mark on that row and show it", () => {
+  render(<Fruit />);
+  type("an");
+  fireEvent.click(screen.getByRole("button", { name: "All, at Cherry" }));
+  expect(says("Rows")).toBe("Apple,Banana,Cherry");
+  expect(says("Marked")).toBe("Cherry");
+  expect(says("Shown")).toBe("Banana,Cherry");
+});
+
+test("a row's id begins with the list's and holds the row in a form that an id can have", () => {
+  render(<Fruit options={["Blood orange", "Apple"]} />);
+  expect(says("Marked id")).toBe("fruit-option-Blood%20orange");
+  fireEvent.click(screen.getByRole("button", { name: "Unmark" }));
+  expect(says("Marked id")).toBe("");
 });
 
 test.each(["altKey", "ctrlKey", "metaKey"])(
@@ -201,6 +222,63 @@ test.each([
   expect(says("Marked")).toBe("Apple");
   expect(says("Picked")).toBe("");
   expect(says("Left")).toBe("");
+});
+
+function Plain() {
+  const [picked, setPicked] = useState("");
+  const list = useListbox({
+    id: "plain",
+    labelOf: (option) => option,
+    normalize: (words) => words.toLowerCase(),
+    onPick: setPicked,
+    options: FRUIT,
+  });
+  return (
+    <div data-testid="panel" style={{ overflowY: "auto" }}>
+      <input aria-label="Words" {...list.searchProps} />
+      <div aria-label="Fruit" id={list.optionsId} role="listbox">
+        {list.visible.map((row) => (
+          <div aria-selected={false} id={list.rowId(row)} key={row} role="option" tabIndex={-1}>
+            {row}
+          </div>
+        ))}
+      </div>
+      <output aria-label="Picked">{picked}</output>
+    </div>
+  );
+}
+
+test("the search box takes its id, its words, its keys and the names of the list and the marked row from the hook", () => {
+  render(<Plain />);
+  const box = words();
+  expect(box.id).toBe("plain-search");
+  expect(box.getAttribute("aria-controls")).toBe(screen.getByRole("listbox").id);
+  const marked = () => box.getAttribute("aria-activedescendant");
+  expect(marked()).toBe(screen.getByRole("option", { name: "Apple" }).id);
+  expect(press("ArrowDown")).toBe(false);
+  expect(marked()).toBe(screen.getByRole("option", { name: "Banana" }).id);
+  type("ch");
+  expect((box as HTMLInputElement).value).toBe("ch");
+  expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(["Cherry"]);
+  press("Enter");
+  expect(says("Picked")).toBe("Cherry");
+  type("q");
+  expect(marked()).toBeNull();
+});
+
+test("where the caller shows no row itself, the panel scrolls until the marked row is in it", () => {
+  render(<Plain />);
+  const panel = screen.getByTestId("panel");
+  Object.defineProperty(panel, "clientHeight", { value: 30 });
+  panel.getBoundingClientRect = () => new DOMRect(0, 0, 100, 30);
+  screen.getAllByRole("option").forEach((row, at) => {
+    row.getBoundingClientRect = () => new DOMRect(0, at * 20 - panel.scrollTop, 100, 20);
+  });
+  const shown = ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp"].map((key) => {
+    press(key);
+    return panel.scrollTop;
+  });
+  expect(shown, "Banana, Cherry, Apple, Cherry").toEqual([10, 30, 0, 30]);
 });
 
 function Ready({

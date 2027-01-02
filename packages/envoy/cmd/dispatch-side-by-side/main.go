@@ -39,9 +39,11 @@
 // request of the plan reached a route that production answers 2xx (1xx for a socket), or no request was
 // sent at all. It could not run either where --out holds a file or a checkout has a change that is in no
 // commit. go run answers 1 for both 1 and 2. A side whose work does not
-// end within five minutes of a request is a difference, and its world ends there. Where the base and the
-// head build one server, as where a head changes tests alone, the report and the last line say that
-// both sides are the same code: such a run judges no change.
+// end within five minutes of a request is a difference, and its world ends there. So is a side whose store
+// refuses a write of a Setup, as it does where a build answered the id of no row. A world that ends
+// before each kind of request of a route was sent makes the exit 2. Where the base and the head build
+// one server, as where a head changes tests alone, the report and the last line say that both sides are
+// the same code: such a run judges no change.
 //
 // A question-map ETag is compared by its authenticated JSON state. Each side records its fixture key
 // and captures the associated data at its producer. A missing key, missing capture or failed
