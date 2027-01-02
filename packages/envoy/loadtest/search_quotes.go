@@ -32,7 +32,8 @@ const (
 	searchPhraseTexts  = 20000
 	searchPhraseSlice  = 20000
 	searchPhraseSlices = 10
-	// With fewer samples, over one in ten of the phrases classed just above the rarest are as rare as those.
+	// With fewer samples, phrases of the two smallest sizes are often taken for one another. The larger
+	// sizes, which cost the most, come out right from one sample.
 	searchPhraseSlicesFew = 3
 	searchPhraseBound     = 20 * time.Minute
 	searchPhraseLetters   = 120
