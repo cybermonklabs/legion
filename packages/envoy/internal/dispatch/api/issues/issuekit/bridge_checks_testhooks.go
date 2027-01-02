@@ -19,5 +19,5 @@ func LiveCloseChecksForTest(ctx context.Context, q core.Queryer, documents docs.
 	if err != nil {
 		return nil, err
 	}
-	return checkkit.ProjectedCheckBlocks(ctx, q, projection, nil)
+	return checkkit.ProjectedCheckBlocks(ctx, q, documents.Codec(), projection, nil)
 }

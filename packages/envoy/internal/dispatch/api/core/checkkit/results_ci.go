@@ -90,7 +90,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 		if !docs.CarriesCICheck(docs.CheckAttributesOfBlock(checks[index])) {
 			continue
 		}
-		if err := reader.words.Annotate(ctx, s.Deps.Store.Pool, &checks[index]); err != nil {
+		if err := reader.words.Annotate(ctx, s.Deps.Store.Pool, s.Deps.Text, &checks[index]); err != nil {
 			return nil, err
 		}
 		if ValidCICheck(checks[index], HasOrdinaryResult(checks[index].Results)) {
@@ -298,7 +298,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 					logCannotDecide(head, p.name, false, selected, at.recordPulls, at.recordGap)
 				}
 				if fallback {
-					bridge, err := EventBridgeCIAnswer(ctx, s.Deps.Store.Pool, at.absenceVerified, selected, at.read.ByID, *p.check, p.name, head, false, &supersessions, unreadCase)
+					bridge, err := EventBridgeCIAnswer(ctx, s.Deps.Store.Pool, s.Deps.Text, at.absenceVerified, selected, at.read.ByID, *p.check, p.name, head, false, &supersessions, unreadCase)
 					if err != nil {
 						return nil, err
 					}

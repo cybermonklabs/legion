@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -313,7 +314,7 @@ func TestCIAttesterPlanFailuresFollowCheckAndResultOrder(t *testing.T) {
 			where id = $1::uuid`, id, index)
 	}
 	q := &ciAttesterPlanReads{QueryerForTest: database.Pool}
-	loaded, err := checkkit.LoadCheckResultsForTest(t.Context(), q, verification)
+	loaded, err := checkkit.LoadCheckResultsForTest(t.Context(), q, doctext.Go(), verification)
 	if err != nil {
 		t.Fatalf("load the reviewer's stored ancestor results: %v", err)
 	}
@@ -343,7 +344,7 @@ func TestCIAttesterPlanFailuresFollowCheckAndResultOrder(t *testing.T) {
 					update check_results set recorded_at = '2026-12-01 12:03:00+00'::timestamptz where id = $1::uuid`, older)
 			}
 			q.reads = nil
-			_, err := checkkit.LoadCheckResultsForTest(t.Context(), q, verification)
+			_, err := checkkit.LoadCheckResultsForTest(t.Context(), q, doctext.Go(), verification)
 			want := fmt.Sprintf("read roles of the selected plan %s at version 1: outside Proof schema: element this build does not know: "+
 				"the version declares schema version %d, and this build reads schema version %d and below",
 				plans[first.plan], pmdoc.SchemaVersion()+first.plan+1, pmdoc.SchemaVersion())

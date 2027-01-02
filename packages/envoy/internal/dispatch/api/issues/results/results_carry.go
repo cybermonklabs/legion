@@ -114,7 +114,7 @@ func (s *Server) PrepareResultCarry(ctx context.Context, q core.Queryer, issueKe
 		}
 	}
 	var words checkkit.CheckWordsMemo
-	if err := words.Annotate(ctx, q, &atSource); err != nil {
+	if err := words.Annotate(ctx, q, s.Deps.Text, &atSource); err != nil {
 		return nil, err
 	}
 	judge := func(at displaymodel.CheckBlock) model.PassStandsSubject {

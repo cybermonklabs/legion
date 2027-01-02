@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
@@ -124,7 +125,7 @@ func TestDelegationAttributionConsumers(t *testing.T) {
 					}
 				}
 				for _, writer := range []string{rig.Subject, other.Subject, "legion-daemon:ACME"} {
-					record, err := reviewer.BuildRecord(t.Context(), rig.Database, reviewer.Subject{
+					record, err := reviewer.BuildRecord(t.Context(), rig.Database, doctext.Go(), reviewer.Subject{
 						Text: reviewer.Text{Kind: reviewer.KindComment, Body: "The next text."}, IssueKey: own.Issue, Writer: writer,
 					})
 					if err != nil {

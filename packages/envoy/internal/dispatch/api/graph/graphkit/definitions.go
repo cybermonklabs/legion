@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -397,8 +398,11 @@ func (s *Server) blockWordingAt(ctx context.Context, askID string, subject revie
 		question string
 		options  []model.AskOption
 	)
-	if err = stored.Admit(); err == nil {
+	if err = stored.AdmitWith(ctx, s.Deps.Text); err == nil {
 		question, options, err = docs.AskBlockWording(stored.Text, subject.BlockID)
+	}
+	if failed := doctext.Unanswered(ctx, err); failed != nil {
+		return nil, docs.NoAnswer(subject.DocumentID, failed)
 	}
 	if err != nil {
 		var unreadable *docs.ErrAskBlockUnrepresentable

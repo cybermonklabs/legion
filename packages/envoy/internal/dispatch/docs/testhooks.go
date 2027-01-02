@@ -279,7 +279,7 @@ func (s *Service) SeedStoredVersionForTest(ctx context.Context, artifactID, mark
 	if parsed, err := pmdoc.ParseRendering(markdown); err == nil {
 		schemaVersion = pmdoc.DocumentSince(parsed)
 	}
-	ids, err := versions.StoredPlanTaskIDs(markdown)
+	ids, err := versions.StoredPlanTaskIDs(ctx, s.codec, markdown)
 	if err != nil {
 		return model.Version{}, err
 	}

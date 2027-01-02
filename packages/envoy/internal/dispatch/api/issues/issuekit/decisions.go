@@ -82,7 +82,7 @@ func (s *Server) ReadDecisionNode(ctx context.Context, q core.Queryer, who model
 	if document.IssueKey == nil || document.Kind != "doc" {
 		return displaymodel.Decision{}, false, nil
 	}
-	decisions, err := decisionread.Decisions(ctx, q, who,
+	decisions, err := decisionread.Decisions(ctx, q, s.Deps.Text, who,
 		[]decisionread.Node{{Kind: refs.BlockNodeKind, ID: refs.BlockAddress(document.RefKey, blockID)}})
 	if err != nil || len(decisions) == 0 || decisions[0].Kind != "agent" {
 		return displaymodel.Decision{}, false, err

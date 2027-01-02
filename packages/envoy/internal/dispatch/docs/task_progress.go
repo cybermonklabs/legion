@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -19,7 +20,7 @@ import (
 )
 
 // TaskProgressRule names the rule this build reads a document's task items by (pmdoc.CountTasks,
-// pmdoc.CountTasksMarkdown): a box opens a task only at the start of a list item's first paragraph
+// doctext.CountTasks): a box opens a task only at the start of a list item's first paragraph
 // or text block, so a heading that opens with a box is text. It numbers that reading of a count,
 // and not the block schema, the renderer or the display tree's cache. Every count this build
 // writes stamps it, beside the version it counted, in issue_task_progress_rules (migration
@@ -126,7 +127,7 @@ const (
 // another build's process held would run none of it. An issue a pass could not lock or record
 // stays owed, and the pass asks for the next one taskProgressRetryFirst after it, doubling to a
 // minute (retryBackoffInForce), until a pass leaves none. Each issue's latest version markdown
-// is read for its task items alone (pmdoc.CountTasksMarkdown), so a spec the Proof schema refuses
+// is read for its task items alone (doctext.CountTasks), so a spec the Proof schema refuses
 // elsewhere - a table row wider than its header - is still counted; an issue whose spec the reader
 // cannot read at all is logged and counted as holding none, so one broken document does not hold
 // the rest back. No wait of the loop holds a transaction or an owner lock, and every wait ends with
@@ -349,7 +350,10 @@ func (s *Service) reconcileTaskProgressBatch(ctx context.Context, after int64, p
 	}
 	schema := pmdoc.ServedSchema()
 	s.taskProgressTest.taskProgressSeams.runInCount(ctx, result.keys)
-	counted := s.countTaskProgress(snapshot)
+	counted, err := s.countTaskProgress(ctx, snapshot)
+	if err != nil {
+		return result, err
+	}
 	if schemaMovedFrom(schema) != nil {
 		result.remaining = true
 		return result, nil
@@ -414,21 +418,24 @@ func (s *Service) snapshotTaskProgress(ctx context.Context, after int64, page in
 	return snapshot, last, read, err
 }
 
-func (s *Service) countTaskProgress(snapshot []taskProgressIssue) []taskProgressIssue {
-	for index := range snapshot {
-		issue := &snapshot[index]
-		if issue.markdown == "" {
-			continue
+func (s *Service) countTaskProgress(ctx context.Context, snapshot []taskProgressIssue) (counted []taskProgressIssue, err error) {
+	for _, issue := range snapshot {
+		issue.progress, err = doctext.CountTasks(ctx, s.codec, issue.markdown)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
 		}
-		progress, err := pmdoc.CountTasksMarkdown(issue.markdown)
-		if err != nil {
-			s.log().Warn("dispatch: issue task progress reconciliation cannot read the spec; counting none",
+		if errors.Is(err, doctext.ErrNoAnswer) {
+			s.log().Warn("dispatch: issue task progress reconciliation got no answer about the spec; the issue stays owed",
 				"issue", issue.key, "error", LoggedError(err))
 			continue
 		}
-		issue.progress = progress
+		if err != nil {
+			s.log().Warn("dispatch: issue task progress reconciliation cannot read the spec; counting none",
+				"issue", issue.key, "error", LoggedError(err))
+		}
+		counted = append(counted, issue)
 	}
-	return snapshot
+	return counted, nil
 }
 
 const taskProgressPublish = `

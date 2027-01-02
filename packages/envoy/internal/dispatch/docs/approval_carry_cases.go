@@ -167,20 +167,20 @@ func withApprovedCheckRuns(version, approved *pmdoc.Node) (*pmdoc.Node, bool) {
 	})
 }
 
-// withoutProseOf leaves out each top-level block of tree outside the typed blocks whose Markdown
-// other holds at its top level too, as many times as other holds it, so that prose moved to
-// another place leaves both trees and prose added, removed or reworded stays in one of them.
+// withoutProseOf leaves out each top-level block of tree outside the typed blocks that other holds
+// at its top level too, as many times as other holds it, so that prose moved to another place leaves
+// both trees and prose added, removed or reworded stays in one of them.
 func withoutProseOf(tree, other *pmdoc.Node) (*pmdoc.Node, bool) {
 	held := map[string]int{}
 	for _, child := range other.Children {
-		if markdown, prose := untypedBlockMarkdown(child); prose {
-			held[markdown]++
+		if sum, prose := untypedBlockSum(child); prose {
+			held[sum]++
 		}
 	}
 	kept, took := make([]*pmdoc.Node, 0, len(tree.Children)), false
 	for _, child := range tree.Children {
-		if markdown, prose := untypedBlockMarkdown(child); prose && held[markdown] > 0 {
-			held[markdown]--
+		if sum, prose := untypedBlockSum(child); prose && held[sum] > 0 {
+			held[sum]--
 			took = true
 			continue
 		}
@@ -197,12 +197,11 @@ func withoutProseOf(tree, other *pmdoc.Node) (*pmdoc.Node, bool) {
 	return &copied, true
 }
 
-func untypedBlockMarkdown(node *pmdoc.Node) (string, bool) {
+func untypedBlockSum(node *pmdoc.Node) (string, bool) {
 	if _, typed := pmdoc.BlockTypeAttributes(node.Type); typed {
 		return "", false
 	}
-	markdown, err := pmdoc.Render(&pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{node}})
-	return markdown, err == nil
+	return pmdoc.BlockSum(node), true
 }
 
 // CheckKeepsApprovedAssertion accepts an unchanged check or one that only adds a mark it lacked.
@@ -339,20 +338,12 @@ func withoutBlocksFilled(tree *pmdoc.Node, drop func(*pmdoc.Node) bool) (*pmdoc.
 }
 
 func carryVerdictOver(ctx context.Context, codec doctext.Codec, input carryInput, cases []carryCase) (string, bool, error) {
-	written, err := pmdoc.Render(input.approved)
-	if err != nil {
-		return "", false, err
-	}
-	writer := doctext.Go().Writer()
-	if whole, err := doctext.SameDocument(ctx, codec, input.approvedText, doctext.Text{Markdown: written, Writer: &writer}); err != nil || !whole {
-		return "", false, err
-	}
 	skipped := make([]bool, len(cases))
 	approved, version, took := input.neutral(cases, skipped)
 	if !took {
 		return "", false, nil
 	}
-	if same, err := renderSame(approved, version); err != nil || !same {
+	if same, err := sameWriting(ctx, codec, approved, version); err != nil || !same {
 		return "", false, err
 	}
 	if !blockIDsStand(approved, version) {
@@ -362,7 +353,7 @@ func carryVerdictOver(ctx context.Context, codec doctext.Codec, input carryInput
 	for index, carried := range cases {
 		skipped[index] = true
 		approvedWithout, versionWithout, _ := input.neutral(cases, skipped)
-		same, err := renderSame(approvedWithout, versionWithout)
+		same, err := sameWriting(ctx, codec, approvedWithout, versionWithout)
 		if err != nil {
 			return "", false, err
 		}
@@ -374,10 +365,25 @@ func carryVerdictOver(ctx context.Context, codec doctext.Codec, input carryInput
 	if len(changes) == 0 {
 		return "", false, nil
 	}
+	if stands, err := standsAsWritten(ctx, codec, input.approvedText, input.approved); err != nil || !stands {
+		return "", false, err
+	}
 	if input.carriedTo > 0 {
 		return strings.Join(changes, ", and ") + fmt.Sprintf(carriedChainReasonEnd, input.carriedTo), true, nil
 	}
 	return strings.Join(changes, ", and ") + carriedReasonEnd, true, nil
+}
+
+func standsAsWritten(ctx context.Context, codec doctext.Codec, text doctext.Text, tree *pmdoc.Node) (bool, error) {
+	writings, err := codec.Write(ctx, []doctext.Run{{Blocks: tree.Children, Place: doctext.Whole}})
+	if err != nil {
+		return false, err
+	}
+	if writings[0].Markdown == "" && writings[0].Refused != nil {
+		return false, writings[0].Refused
+	}
+	writer := codec.Writer()
+	return doctext.SameDocument(ctx, codec, text, doctext.Text{Markdown: writings[0].Markdown, Writer: &writer})
 }
 
 func (input carryInput) neutral(cases []carryCase, skipped []bool) (approved, version *pmdoc.Node, took bool) {
@@ -399,13 +405,13 @@ var turnCases = []carryCase{attributeRemovalCase}
 func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, codec doctext.Codec, artifactID string, earlier, number int, stored versions.Stored, tree *pmdoc.Node, overtaken bool) (bool, error) {
 	logger := ledgerFrom(ctx).logger()
 	if tree == nil {
-		parsed, err := stored.Tree()
+		parsed, err := stored.TreeWith(ctx, codec)
 		if err != nil {
 			return false, skipUnreadableVersion(logger, artifactID, number, err)
 		}
 		tree, overtaken = parsed, false
-	} else if !provedByItsText(overtaken, stored.Text, tree) {
-		return false, nil
+	} else if proved, err := provedByItsText(ctx, codec, overtaken, stored.Text, tree); err != nil || !proved {
+		return false, err
 	}
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
 	if err != nil || !agrees || len(shown.nodes) == 0 {
@@ -422,25 +428,54 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, codec doctext.Cod
 	return alone, nil
 }
 
-func provedByItsText(overtaken bool, markdown string, tree *pmdoc.Node) bool {
+func provedByItsText(ctx context.Context, codec doctext.Codec, overtaken bool, markdown string, tree *pmdoc.Node) (bool, error) {
 	if !overtaken {
-		return true
+		return true, nil
 	}
-	parsed, err := pmdoc.ParseRendering(markdown)
+	parsed, _, err := doctext.ReadStored(ctx, codec, markdown, nil)
 	if err != nil {
-		return false
+		return false, doctext.Unanswered(ctx, err)
 	}
-	same, err := renderSame(parsed, tree)
-	return err == nil && same
+	same, err := sameWriting(ctx, codec, parsed, tree)
+	return same && err == nil, doctext.Unanswered(ctx, err)
 }
 
-func renderSame(a, b *pmdoc.Node) (bool, error) {
-	aText, err := pmdoc.Render(a)
+func sameWriting(ctx context.Context, codec doctext.Codec, a, b *pmdoc.Node) (bool, error) {
+	for _, tree := range []*pmdoc.Node{a, b} {
+		if err := tree.Validate(); err != nil {
+			return false, err
+		}
+	}
+	if len(a.Children) != len(b.Children) {
+		return false, nil
+	}
+	for index, block := range a.Children {
+		other := b.Children[index]
+		if pmdoc.BlockSum(block) == pmdoc.BlockSum(other) {
+			continue
+		}
+		if same, err := sameBlockWriting(ctx, codec, index, block, other); err != nil || !same {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+func sameBlockWriting(ctx context.Context, codec doctext.Codec, index int, a, b *pmdoc.Node) (bool, error) {
+	place := doctext.Inside
+	if index == 0 {
+		place = doctext.Opening
+	}
+	writings, err := codec.Write(ctx, []doctext.Run{{Blocks: []*pmdoc.Node{a}, Place: place}, {Blocks: []*pmdoc.Node{b}, Place: place}})
 	if err != nil {
 		return false, err
 	}
-	bText, err := pmdoc.Render(b)
-	return err == nil && aText == bText, err
+	for _, writing := range writings {
+		if writing.Markdown == "" && writing.Refused != nil {
+			return false, writing.Refused
+		}
+	}
+	return writings[0].Markdown == writings[1].Markdown, nil
 }
 
 func blockIDsStand(approved, version *pmdoc.Node) bool {

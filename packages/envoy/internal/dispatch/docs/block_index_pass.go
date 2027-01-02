@@ -561,7 +561,7 @@ func (s *Service) preparePass(ctx context.Context, q refs.BatchQueryer, artifact
 	if err != nil {
 		return preparedPass{}, false, err
 	}
-	ages, err := refs.ReadTextAges(ctx, q, versions.HeadForm, artifactID, before, pass.version, earlier)
+	ages, err := refs.ReadTextAges(ctx, q, s.codec, versions.HeadForm, artifactID, before, pass.version, pass.markdown, earlier)
 	if err != nil {
 		return preparedPass{}, false, err
 	}

@@ -137,7 +137,7 @@ func (s *Server) DiscoverIssueChecks(
 	if narrowed {
 		selected = core.CheckResultSelectWithoutObserved
 	}
-	recorded, err := loadCheckResults(ctx, s.Deps.Store.Pool, artifact.ID, selected)
+	recorded, err := loadCheckResults(ctx, s.Deps.Store.Pool, s.Deps.Text, artifact.ID, selected)
 	if err != nil {
 		return IssueCheckResults{}, nil, err
 	}
@@ -229,7 +229,7 @@ func (s *Server) DiscoverIssueChecks(
 	for index := range checks {
 		check := &checks[index]
 		if atCut {
-			ordinary, err := words.hasOrdinaryResult(ctx, s.Deps.Store.Pool, check)
+			ordinary, err := words.hasOrdinaryResult(ctx, s.Deps.Store.Pool, s.Deps.Text, check)
 			if err != nil {
 				return IssueCheckResults{}, reader, err
 			}

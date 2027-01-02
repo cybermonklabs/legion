@@ -484,15 +484,15 @@ func (s *Server) compareChecksAsClose(ctx context.Context, issueKey string, atDe
 	var projection *checkkit.IssueStateVerification
 	var checks []displaymodel.CheckBlock
 	if inputs.ApprovedVersion != 0 {
-		checks, err = checkkit.ApprovedCheckBlocks(ctx, pool, artifact.ID, inputs.ApprovedVersion, "", nil)
+		checks, err = checkkit.ApprovedCheckBlocks(ctx, pool, s.Deps.Text, artifact.ID, inputs.ApprovedVersion, "", nil)
 	} else if projection, err = liveVerification(ctx, s.Deps.Docs, artifact.ID); err == nil {
-		checks, err = checkkit.ProjectedCheckBlocks(ctx, pool, projection, nil)
+		checks, err = checkkit.ProjectedCheckBlocks(ctx, pool, s.Deps.Text, projection, nil)
 	}
 	if err != nil || len(checks) == 0 {
 		return read, err
 	}
 	checkkit.AddressChecks(checks, artifact)
-	results, err := checkkit.LoadCheckResults(ctx, pool, artifact.ID)
+	results, err := checkkit.LoadCheckResults(ctx, pool, s.Deps.Text, artifact.ID)
 	if err != nil {
 		return nil, err
 	}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,7 +36,7 @@ func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the checks of %s at the cut: %w", artifact.ID, err)
 	}
-	tree, err := docs.ReadStoredVersion(stored)
+	tree, err := docs.ReadStoredVersion(ctx, s.Deps.Text, artifact.ID, stored)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the check blocks of document %s: %w", artifact.ID, err)
 	}
@@ -50,7 +51,7 @@ func (s *Server) checkBlocksAtTheCut(ctx context.Context, artifact model.Artifac
 	return checks, words, nil
 }
 
-func (w *checkWordsAtTheCut) hasOrdinaryResult(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock) (bool, error) {
+func (w *checkWordsAtTheCut) hasOrdinaryResult(ctx context.Context, q store.Queryer, codec doctext.Codec, check *displaymodel.CheckBlock) (bool, error) {
 	if w == nil || w.version <= 0 || w.texts[check.BlockID] == "" {
 		return HasOrdinaryResult(check.Results), nil
 	}
@@ -64,7 +65,7 @@ func (w *checkWordsAtTheCut) hasOrdinaryResult(ctx context.Context, q store.Quer
 		ArtifactID: check.ArtifactID, BlockID: check.BlockID, Version: w.version, SHA256: refs.BlockTextSum(text),
 		Results: slices.Clone(check.Results),
 	}
-	if err := w.memo.Annotate(ctx, q, &words); err != nil {
+	if err := w.memo.Annotate(ctx, q, codec, &words); err != nil {
 		return false, err
 	}
 	return HasOrdinaryResult(words.Results), nil

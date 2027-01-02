@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -79,7 +80,7 @@ func TestATaskIdentityReadsOnlyTheHistoryItWalks(t *testing.T) {
 		artifactID, string(versions.Encode(steady, steady)), sum[:], len(steady)); err != nil {
 		t.Fatalf("store version 20 as a delta of version 21: %v", err)
 	}
-	_, listed, err := VersionBlocks(artifactID, versions.Stored{Text: steady + "\n" + fresh})
+	_, listed, err := VersionBlocks(ctx, doctext.Go(), artifactID, versions.Stored{Text: steady + "\n" + fresh})
 	if err != nil {
 		t.Fatalf("list the blocks of version 40: %v", err)
 	}
@@ -103,7 +104,7 @@ func TestATaskIdentityReadsOnlyTheHistoryItWalks(t *testing.T) {
 			t.Fatalf("version 40 lists %d blocks of %s, want 1", len(blocks), test.task)
 		}
 		before := returned.rows.Load()
-		if err := AddVersionTaskIdentities(ctx, traced, artifactID, refKey, 40, blocks); err != nil {
+		if err := AddVersionTaskIdentities(ctx, traced, doctext.Go(), artifactID, refKey, 40, blocks); err != nil {
 			t.Fatalf("identify %s: %v", test.task, err)
 		}
 		if want := refs.BlockAddress(refKey, test.task) + test.start; blocks[0].BlockID != want {
@@ -162,7 +163,7 @@ func TestTaskIdentitiesUseQualifiedIndexOrSavedStarts(t *testing.T) {
 	for number := 1; number <= versionCount; number++ {
 		indexTaskVersion(t, database, artifactID, number, markdownOf(number))
 	}
-	_, listed, err := VersionBlocks(artifactID, versions.Stored{Text: markdownOf(versionCount)})
+	_, listed, err := VersionBlocks(ctx, doctext.Go(), artifactID, versions.Stored{Text: markdownOf(versionCount)})
 	if err != nil {
 		t.Fatalf("list the blocks of version %d: %v", versionCount, err)
 	}
@@ -173,7 +174,7 @@ func TestTaskIdentitiesUseQualifiedIndexOrSavedStarts(t *testing.T) {
 		t.Helper()
 		blocks := slices.Clone(listed)
 		before := returned.rows.Load()
-		if err := AddVersionTaskIdentities(ctx, traced, artifactID, refKey, versionCount, blocks); err != nil {
+		if err := AddVersionTaskIdentities(ctx, traced, doctext.Go(), artifactID, refKey, versionCount, blocks); err != nil {
 			t.Fatalf("identify the tasks %s: %v", what, err)
 		}
 		identities := make(map[string]string, len(blocks))
@@ -217,7 +218,7 @@ func TestTaskIdentitiesUseQualifiedIndexOrSavedStarts(t *testing.T) {
 	}
 	check("with the rows of dropped out of the index", want, 39)
 	for number := 1; number <= versionCount; number++ {
-		ids, err := versions.StoredPlanTaskIDs(markdownOf(number))
+		ids, err := versions.StoredPlanTaskIDs(ctx, doctext.Go(), markdownOf(number))
 		if err != nil {
 			t.Fatalf("read the tasks of version %d: %v", number, err)
 		}
@@ -250,7 +251,7 @@ func TestTaskIdentitiesUseQualifiedIndexOrSavedStarts(t *testing.T) {
 func indexTaskVersion(t *testing.T, database *store.Store, artifactID string, number int, markdown string) {
 	t.Helper()
 	ctx := context.Background()
-	rendered, blocks, err := VersionRenderingBlocks(versions.Stored{Text: markdown})
+	rendered, blocks, err := VersionRenderingBlocks(context.Background(), doctext.Go(), "a document", versions.Stored{Text: markdown})
 	if err != nil {
 		t.Fatalf("render the blocks of version %d: %v", number, err)
 	}

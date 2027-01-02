@@ -151,7 +151,7 @@ func (s *Server) issueChildBranch(r *http.Request, who model.Actor, key string, 
 		return displaymodel.IssueTreeRead{}, err
 	}
 	used := len(frame) + 1
-	preparer := IssueTreeTextSource{Query: tx, Trees: texttrees.Wanted(r)}
+	preparer := IssueTreeTextSource{Query: tx, Codec: s.Deps.Text, Trees: texttrees.Wanted(r)}
 	for i := range children {
 		child := &children[i]
 		child.Needs = slices.DeleteFunc(child.Needs, func(key string) bool { return !allowed[key] })

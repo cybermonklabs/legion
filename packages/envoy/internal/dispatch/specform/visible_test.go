@@ -21,7 +21,7 @@ func requireJudged(t *testing.T, rows []judgedRow) {
 	t.Helper()
 	for _, row := range rows {
 		stored := storedMarkdown(t, row.markdown)
-		extracted, err := ExtractDocument("spec.md", 1, stored)
+		extracted, err := extractDocument("spec.md", 1, stored)
 		if err != nil {
 			t.Fatalf("%s: %v", row.name, err)
 		}
@@ -233,7 +233,7 @@ func TestOneLinkGivesOneFinding(t *testing.T) {
 		{"the control: the words are the address", "Dispatch stores each comment, as <dispatch://ACME-1> shows.",
 			`it links to a record of Dispatch: "dispatch://ACME-1"`},
 	} {
-		extracted, err := ExtractDocument("spec.md", 1, storedMarkdown(t, requirement("r", test.body)))
+		extracted, err := extractDocument("spec.md", 1, storedMarkdown(t, requirement("r", test.body)))
 		if err != nil {
 			t.Fatalf("%s: %v", test.name, err)
 		}
@@ -438,7 +438,7 @@ func TestAFootnoteIsJudgedOnceAndGivesEachFindingOnce(t *testing.T) {
 		{"the control: two statements that share a clean footnote", requirement("c1", "Dispatch stores it.[^n]") + "\n" +
 			requirement("c2", "Dispatch shows it.[^n]") + "\n[^n]: The note says so.\n", 0, nil},
 	} {
-		extracted, err := ExtractDocument("spec.md", 1, storedMarkdown(t, test.markdown))
+		extracted, err := extractDocument("spec.md", 1, storedMarkdown(t, test.markdown))
 		if err != nil {
 			t.Fatalf("%s: %v", test.name, err)
 		}
@@ -487,7 +487,7 @@ func TestAReferenceReadsEachFootnoteWhoseLabelMatchesItUpToCase(t *testing.T) {
 			"\n[^a]: Dispatch keeps it.\n\n[^z]: Ada Lovelace approved it.\n",
 			"a", []string{"a"}, nil},
 	} {
-		extracted, err := ExtractDocument("spec.md", 1, storedMarkdown(t, test.markdown))
+		extracted, err := extractDocument("spec.md", 1, storedMarkdown(t, test.markdown))
 		if err != nil {
 			t.Fatalf("%s: %v", test.name, err)
 		}
@@ -632,7 +632,7 @@ func TestASectionBelongsToItsContainer(t *testing.T) {
 	} {
 		for _, container := range sectionContainers {
 			stored := storedMarkdown(t, test.document(container.wrap))
-			extracted, err := ExtractDocument("spec.md", 1, stored)
+			extracted, err := extractDocument("spec.md", 1, stored)
 			if err != nil {
 				t.Fatalf("%s, in %s: %v", test.name, container.name, err)
 			}
@@ -662,7 +662,7 @@ func TestOtherProseOfADocumentIsNoTextOfTheSpec(t *testing.T) {
 		{"the title of a callout with the name of a person", control + ":::callout{#note title=\"Ada Lovelace\"}\nDispatch stores each record.\n:::\n", nil},
 		{"the control: the link in a requirement", control + requirement("linked", "See [the issue](dispatch://ACME-12)."), []string{"statement linked dispatch-link"}},
 	} {
-		extracted, err := ExtractDocument("spec.md", 1, storedMarkdown(t, test.markdown))
+		extracted, err := extractDocument("spec.md", 1, storedMarkdown(t, test.markdown))
 		if err != nil {
 			t.Fatalf("%s: %v", test.name, err)
 		}
@@ -699,7 +699,7 @@ func TestTheReferenceRulesJudgeTheWordsThatThePageShows(t *testing.T) {
 		"whole-record": "Dispatch keeps dispatch://ACME-12.", "config": "Dispatch reads the file Web.Config at boot.",
 	}
 	for _, row := range rows {
-		extracted, err := ExtractDocument("spec.md", 1, storedMarkdown(t, row.markdown))
+		extracted, err := extractDocument("spec.md", 1, storedMarkdown(t, row.markdown))
 		if err != nil {
 			t.Fatalf("%s: %v", row.name, err)
 		}

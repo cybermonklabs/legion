@@ -5,11 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"sync"
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -56,9 +56,10 @@ type VersionTexts struct {
 	testHooks versionTextsTestHooks
 }
 
-// BlockText is the text of a block of a stored version. held false says that the version was read and does not
-// hold the block. A version that nobody can read is an UnreadableVersionError.
-func (c *VersionTexts) BlockText(ctx context.Context, q store.Queryer, artifactID string, version int, blockID string) (text string, held bool, err error) {
+// BlockText is the text of a block of a stored version, as the version stores it; codec says where it
+// stands. held false says that the version was read and does not hold the block. A version that nobody can
+// read is an UnreadableVersionError. Where codec gives no answer the error is that of codec.
+func (c *VersionTexts) BlockText(ctx context.Context, q store.Queryer, codec doctext.Codec, artifactID string, version int, blockID string) (text string, held bool, err error) {
 	c = c.testHooks.aroundRead(c)
 	var stored *versions.Stored
 	blocks, _, err := pmdoc.UnderOneSchema(ctx, func(schema pmdoc.Schema) (versionBlocks, error) {
@@ -73,7 +74,7 @@ func (c *VersionTexts) BlockText(ctx context.Context, q store.Queryer, artifactI
 			}
 			stored = &read
 		}
-		return c.parse(key, *stored), nil
+		return c.parse(ctx, codec, key, *stored)
 	})
 	if err != nil {
 		return "", false, fmt.Errorf("read the blocks of version %d of %s: %w", version, artifactID, err)
@@ -99,19 +100,27 @@ func readableVersion(ctx context.Context, q store.Queryer, artifactID string, ve
 	return stored, err
 }
 
-func (c *VersionTexts) parse(key versionKey, stored versions.Stored) versionBlocks {
-	parsed, _, _ := c.parsing.Do(key.artifactID+"@"+strconv.Itoa(key.version)+"/"+strconv.FormatUint(key.schema.Serial(), 10), func() (any, error) {
+func (k versionKey) call() string {
+	return fmt.Sprintf("%s@%d/%d", k.artifactID, k.version, k.schema.Serial())
+}
+
+func (c *VersionTexts) parse(ctx context.Context, codec doctext.Codec, key versionKey, stored versions.Stored) (versionBlocks, error) {
+	shared := context.WithoutCancel(ctx)
+	parsed, err, _ := c.parsing.Do(key.call(), func() (any, error) {
 		if blocks, found := c.get(key); found {
 			return blocks, nil
 		}
-		blocks := versionBlocksOf(stored)
+		blocks, err := versionBlocksOf(shared, codec, stored)
+		if err != nil {
+			return versionBlocks{}, err
+		}
 		c.testHooks.afterParse()
 		if pmdoc.ServedSchema() == key.schema {
 			c.put(key, blocks)
 		}
 		return blocks, nil
 	})
-	return parsed.(versionBlocks)
+	return parsed.(versionBlocks), err
 }
 
 func (c *VersionTexts) get(key versionKey) (versionBlocks, bool) {
@@ -138,16 +147,26 @@ func (c *VersionTexts) put(key versionKey, blocks versionBlocks) {
 	}
 }
 
-func versionBlocksOf(stored versions.Stored) versionBlocks {
-	rendered, offsets, err := versionBlockOffsets(stored)
+func versionBlocksOf(ctx context.Context, codec doctext.Codec, stored versions.Stored) (versionBlocks, error) {
+	if stored.File {
+		return versionBlocks{}, nil
+	}
+	tree, reading, err := stored.ReadWith(ctx, codec)
+	if failed := doctext.Unanswered(ctx, err); failed != nil {
+		return versionBlocks{}, failed
+	}
+	var offsets []pmdoc.BlockOffset
+	if err == nil {
+		offsets, err = pmdoc.StoredOffsets(tree, reading.Source)
+	}
 	if err != nil {
-		return versionBlocks{unreadable: err}
+		return versionBlocks{unreadable: err}, nil
 	}
 	texts := make(map[string]string, len(offsets))
 	for _, offset := range offsets {
 		if _, seen := texts[offset.ID]; !seen {
-			texts[offset.ID] = rendered[offset.From:offset.To]
+			texts[offset.ID] = stored.Text[offset.From:offset.To]
 		}
 	}
-	return versionBlocks{texts: texts}
+	return versionBlocks{texts: texts}, nil
 }

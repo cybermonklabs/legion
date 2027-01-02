@@ -92,7 +92,7 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, co
 	decision, err := repeatUnderDocumentSchema(ctx, artifactID, func(overtaken bool) (carryDecision, error) {
 		judged := rendered
 		if judged.tree == nil {
-			parsed, err := pmdoc.ParseRendering(rendered.markdown)
+			parsed, _, err := doctext.ReadStored(ctx, codec, rendered.markdown, nil)
 			if err != nil {
 				return carryDecision{unreadable: err}, nil
 			}
@@ -144,8 +144,11 @@ func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, codec doct
 			return carryDecision{reason: reason, origin: origin}, nil
 		}
 	}
-	if !provedByItsText(overtaken, rendered.markdown, tree) || len(shown.nodes) == 0 && !holdsDecision(tree) && !holdsBlockOf(tree, "check", "requirement") {
+	if len(shown.nodes) == 0 && !holdsDecision(tree) && !holdsBlockOf(tree, "check", "requirement") {
 		return carryDecision{}, nil
+	}
+	if proved, err := provedByItsText(ctx, codec, overtaken, rendered.markdown, tree); err != nil || !proved {
+		return carryDecision{}, err
 	}
 	approved, approvedText, readable, err := approvedVersion(ctx, logger, tx, codec, artifactID, newest.Version)
 	if err != nil || !readable {
@@ -515,13 +518,11 @@ func approvedVersion(ctx context.Context, logger *slog.Logger, q store.Queryer, 
 	if stored.File {
 		return nil, text, false, nil
 	}
-	if err := stored.Admit(); err != nil {
-		return nil, text, false, skipUnreadableVersion(logger, artifactID, number, err)
-	}
-	tree, reading, err := doctext.ReadStored(ctx, codec, stored.Text, nil)
+	tree, reading, err := stored.ReadWith(ctx, codec)
 	if err != nil {
 		return nil, text, false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
+	pmdoc.EnsureBlockIDs(tree)
 	return tree, doctext.Text{Markdown: stored.Text, Writer: stored.RendererVersion}, !reading.Links, nil
 }
 

@@ -116,11 +116,11 @@ func (s *Server) artifactBlocksAtTheCut(ctx context.Context, artifactID, place s
 	if err != nil {
 		return nil, fmt.Errorf("read the version of document %s at the cut: %w", artifactID, err)
 	}
-	rendered, blocks, err := docs.VersionRenderingBlocks(stored)
+	markdown, blocks, err := docs.VersionRenderingBlocks(ctx, s.Deps.Text, artifactID, stored)
 	if err != nil {
 		return nil, err
 	}
-	blocksAtTheCut(ctx, rendered, blocks, digests, place)
+	blocksAtTheCut(ctx, markdown, blocks, digests, place)
 	return blocks, nil
 }
 

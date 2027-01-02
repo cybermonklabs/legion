@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -292,7 +293,7 @@ func (s *Server) takeParentApproval(ctx context.Context, key string, project cor
 			response.Reviews[i] = *document.existing
 			continue
 		}
-		if err := core.TaskApprovalReviewChanged(ctx, tx, document.artifact.ID, document.version, "approved", false); err != nil {
+		if err := core.TaskApprovalReviewChanged(ctx, tx, s.Deps.Text, document.artifact.ID, document.version, "approved", false); err != nil {
 			return parentApprovalResponse{}, "", err
 		}
 		response.created = true
@@ -359,7 +360,7 @@ type parentDocumentVerdict struct {
 
 func (s *Server) judgeParentDocument(ctx context.Context, q core.Queryer, parent, kind, refName string,
 	parentDoc, childDoc model.Artifact, version int, links parentApprovalLinks) (parentDocumentVerdict, error) {
-	current, err := readParentApprovalContent(ctx, q, childDoc, version, kind)
+	current, err := readParentApprovalContent(ctx, q, s.Deps.Text, childDoc, version, kind)
 	if err != nil {
 		return parentDocumentVerdict{}, err
 	}
@@ -367,7 +368,7 @@ func (s *Server) judgeParentDocument(ctx context.Context, q core.Queryer, parent
 	if err != nil {
 		return parentDocumentVerdict{}, err
 	}
-	previous, err := readParentApprovalContent(ctx, q, childDoc, prior, kind)
+	previous, err := readParentApprovalContent(ctx, q, s.Deps.Text, childDoc, prior, kind)
 	if err != nil {
 		return parentDocumentVerdict{}, err
 	}
@@ -392,7 +393,7 @@ func (s *Server) judgeParentDocument(ctx context.Context, q core.Queryer, parent
 		if approvedParent, err = readParentApprovalBasis(ctx, q, parentDoc.ID, false); err != nil {
 			return parentDocumentVerdict{}, err
 		}
-		if targets, err = readParentApprovalContent(ctx, q, parentDoc, approvedParent, kind); err != nil {
+		if targets, err = readParentApprovalContent(ctx, q, s.Deps.Text, parentDoc, approvedParent, kind); err != nil {
 			return parentDocumentVerdict{}, err
 		}
 	}
@@ -433,7 +434,7 @@ type parentApprovalContent struct {
 	blocks map[string]*pmdoc.Node
 }
 
-func readParentApprovalContent(ctx context.Context, q core.Queryer, doc model.Artifact, version int, kind string) (parentApprovalContent, error) {
+func readParentApprovalContent(ctx context.Context, q core.Queryer, codec doctext.Codec, doc model.Artifact, version int, kind string) (parentApprovalContent, error) {
 	if version == 0 {
 		return parentApprovalContent{}, nil
 	}
@@ -450,7 +451,10 @@ func readParentApprovalContent(ctx context.Context, q core.Queryer, doc model.Ar
 	if stored.File {
 		return parentApprovalContent{}, unreadable("the stored version has no Markdown.")
 	}
-	tree, err := docs.ReadStoredVersion(stored)
+	tree, err := docs.ReadStoredVersion(ctx, codec, doc.ID, stored)
+	if failed := doctext.Unanswered(ctx, err); failed != nil {
+		return parentApprovalContent{}, failed
+	}
 	if err != nil {
 		return parentApprovalContent{}, unreadable("the stored document is outside the schema this build can read.")
 	}

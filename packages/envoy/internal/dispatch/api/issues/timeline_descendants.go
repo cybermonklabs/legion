@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -59,7 +60,7 @@ var timelineChildPlanDocuments = `
 		order by (artifacts.role = 'plan') desc nulls last, artifacts.created_at desc, artifacts.id limit 1
 	) a`
 
-func (answer *issueTimeline) readDescendantTasks(ctx context.Context, q pgx.Tx, viewer model.Viewer) error {
+func (answer *issueTimeline) readDescendantTasks(ctx context.Context, q pgx.Tx, codec doctext.Codec, viewer model.Viewer) error {
 	caller, _, ok := core.AdmittedCallerIn(ctx)
 	if !ok {
 		return core.ErrNoAdmittedCaller
@@ -92,7 +93,7 @@ func (answer *issueTimeline) readDescendantTasks(ctx context.Context, q pgx.Tx, 
 			selected[issue] = plan
 		}
 	}
-	documents, err := readTimelineChildPlanDocuments(ctx, q, actor, keys, selected)
+	documents, err := readTimelineChildPlanDocuments(ctx, q, codec, actor, keys, selected)
 	if err != nil {
 		return err
 	}
@@ -111,7 +112,7 @@ func (answer *issueTimeline) readDescendantTasks(ctx context.Context, q pgx.Tx, 
 	if err != nil {
 		return err
 	}
-	generated, err := readTimelineChildGeneratedTasks(ctx, q, selected, documents)
+	generated, err := readTimelineChildGeneratedTasks(ctx, q, codec, selected, documents)
 	if err != nil {
 		return err
 	}
@@ -164,7 +165,7 @@ type timelineChildPlanDocument struct {
 	version  int
 }
 
-func readTimelineChildPlanDocuments(ctx context.Context, q pgx.Tx, actor any, keys []string, plans map[string]*workflowstore.MadePlan) (map[string]*timelineChildPlanDocument, error) {
+func readTimelineChildPlanDocuments(ctx context.Context, q pgx.Tx, codec doctext.Codec, actor any, keys []string, plans map[string]*workflowstore.MadePlan) (map[string]*timelineChildPlanDocument, error) {
 	selected := make([]string, len(keys))
 	for i, key := range keys {
 		if plan := plans[key]; plan != nil && plan.Plan.Document != nil {
@@ -205,7 +206,7 @@ func readTimelineChildPlanDocuments(ctx context.Context, q pgx.Tx, actor any, ke
 			continue
 		}
 		doc.version = version.Number
-		doc.Markdown, doc.Blocks, err = docs.VersionBlocks(doc.ID, version)
+		doc.Markdown, doc.Blocks, err = docs.VersionBlocks(ctx, codec, doc.ID, version)
 		if err != nil {
 			return nil, err
 		}

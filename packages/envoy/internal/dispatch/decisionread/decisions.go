@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agreements"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -31,7 +33,9 @@ func TextSum(text string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func Decisions(ctx context.Context, q store.Queryer, who model.Actor, nodes []Node) ([]displaymodel.Decision, error) {
+// Decisions reads the nodes that are decisions. codec reads the versions and the recorded texts that say
+// since when each stands.
+func Decisions(ctx context.Context, q store.Queryer, codec doctext.Codec, who model.Actor, nodes []Node) ([]displaymodel.Decision, error) {
 	decisions := []displaymodel.Decision{}
 	if len(nodes) == 0 {
 		return decisions, nil
@@ -52,7 +56,7 @@ func Decisions(ctx context.Context, q store.Queryer, who model.Actor, nodes []No
 	if err != nil {
 		return nil, err
 	}
-	versions := &walker{q: q, versions: map[versionKey]versionRead{}}
+	versions := &walker{q: q, codec: codec, versions: map[versionKey]versionRead{}}
 	var stood []staleBasis
 	for index := range nodes {
 		node, found := held[index]
@@ -472,6 +476,7 @@ var errUnreadable = errors.New("the text does not read back")
 
 type walker struct {
 	q        store.Queryer
+	codec    doctext.Codec
 	versions map[versionKey]versionRead
 	err      error
 }
@@ -502,15 +507,23 @@ func (w *walker) version(ctx context.Context, artifactID string, number int) ver
 	default:
 		read.at = &metadata.CreatedAt
 		if !stored.File {
-			if tree, err := stored.Tree(); err == nil {
-				read.tree = tree
-			} else {
-				read.unreadable = true
+			read.tree, err = stored.TreeWith(ctx, w.codec)
+			if w.unanswered(ctx, artifactID, err) {
+				return versionRead{}
 			}
+			read.unreadable = err != nil
 		}
 	}
 	w.versions[key] = read
 	return read
+}
+
+func (w *walker) unanswered(ctx context.Context, artifactID string, err error) bool {
+	failed := doctext.Unanswered(ctx, err)
+	if failed != nil && w.err == nil {
+		w.err = docs.NoAnswer(artifactID, failed)
+	}
+	return failed != nil
 }
 
 func (w *walker) sameWords(ctx context.Context, basis staleBasis, number int) (same, read bool) {
@@ -518,7 +531,7 @@ func (w *walker) sameWords(ctx context.Context, basis staleBasis, number int) (s
 	if version.tree == nil {
 		return false, false
 	}
-	words, _, held := blockWords(version.tree, basis.isType, basis.blockID)
+	words, _, held := w.blockWords(ctx, basis.artifactID, version.tree, basis.isType, basis.blockID)
 	return held && words == basis.words, true
 }
 
@@ -551,7 +564,7 @@ func (w *walker) changed(ctx context.Context, node heldNode, isType func(blockTy
 		if read.tree == nil {
 			return "", nil, false, read.at, read.unreadable
 		}
-		words, block, held := blockWords(read.tree, isType, node.blockID)
+		words, block, held := w.blockWords(ctx, node.artifactID, read.tree, isType, node.blockID)
 		return words, block, held, read.at, false
 	}
 	fromRow := func(row int) (string, *pmdoc.Node, bool, bool) {
@@ -559,11 +572,15 @@ func (w *walker) changed(ctx context.Context, node heldNode, isType func(blockTy
 		if text == nil {
 			return "", nil, false, false
 		}
-		tree, err := pmdoc.ParseRendering(pmdoc.PieceMarkdown(*text))
-		if err != nil {
+		readings, err := w.codec.Read(ctx, []doctext.Piece{{Markdown: *text, Source: doctext.Stored, Place: doctext.Inside}})
+		if w.unanswered(ctx, node.artifactID, err) {
+			return "", nil, false, false
+		}
+		if err != nil || readings[0].Refused != nil {
 			return "", nil, false, true
 		}
-		words, block, held := blockWords(tree, isType, node.blockID)
+		tree := &pmdoc.Node{Type: "doc", Children: readings[0].Blocks}
+		words, block, held := w.blockWords(ctx, node.artifactID, tree, isType, node.blockID)
 		return words, block, held, false
 	}
 	back := func(version, below int) bool {
@@ -593,7 +610,7 @@ func (w *walker) changed(ctx context.Context, node heldNode, isType func(blockTy
 			return answer, nil
 		}
 		if words, _, held, _ := fromRow(row); !held || words != answer.words {
-			return answer, nil
+			return answer, w.err
 		}
 		answer.version, answer.at = node.texts[row].Version, node.texts[row].At
 	} else {
@@ -606,7 +623,7 @@ func (w *walker) changed(ctx context.Context, node heldNode, isType func(blockTy
 			return answer, fmt.Errorf("the recorded text of block %q: %w", node.blockID, errUnreadable)
 		}
 		if !held {
-			return answer, nil
+			return answer, w.err
 		}
 		answer = changedWords{words: words, block: block, version: node.texts[row].Version, at: node.texts[row].At}
 	}
@@ -627,14 +644,14 @@ func (w *walker) changed(ctx context.Context, node heldNode, isType func(blockTy
 			return answer, nil
 		}
 		if words, _, held, _ := fromRow(next); !held || words != answer.words {
-			return answer, nil
+			return answer, w.err
 		}
 		answer.version, answer.at = node.texts[next].Version, node.texts[next].At
 		row = next
 	}
 }
 
-func blockWords(tree *pmdoc.Node, isType func(blockType string) bool, blockID string) (string, *pmdoc.Node, bool) {
+func (w *walker) blockWords(ctx context.Context, artifactID string, tree *pmdoc.Node, isType func(blockType string) bool, blockID string) (string, *pmdoc.Node, bool) {
 	var found *pmdoc.Node
 	pmdoc.Walk(tree, func(block *pmdoc.Node) bool {
 		if isType(block.Type) && refs.TypedBlockID(block) == blockID {
@@ -645,17 +662,21 @@ func blockWords(tree *pmdoc.Node, isType func(blockType string) bool, blockID st
 	if found == nil {
 		return "", nil, false
 	}
-	words, err := ownWords(found)
-	if err != nil {
+	words, err := ownWords(ctx, w.codec, found)
+	if w.unanswered(ctx, artifactID, err) || err != nil {
 		return "", nil, false
 	}
 	return words, found, true
 }
 
-func ownWords(block *pmdoc.Node) (string, error) {
+func ownWords(ctx context.Context, codec doctext.Codec, block *pmdoc.Node) (string, error) {
 	if pmdoc.TypeWaitsOnPerson(block.Type) {
 		content, _ := pmdoc.TypedContent(block)
-		return pmdoc.Render(&pmdoc.Node{Type: "doc", Children: content})
+		writings, err := codec.Write(ctx, []doctext.Run{{Blocks: content, Place: doctext.Whole}})
+		if err != nil {
+			return "", err
+		}
+		return writings[0].Markdown, writings[0].Refused
 	}
 	attributes, _ := pmdoc.BlockTypeAttributes(block.Type)
 	own := *block

@@ -19,7 +19,7 @@ func NewSpecForm(specRoots string, origins text.Origins, documents docs.API) (co
 	if err != nil {
 		return core.SpecForm{}, err
 	}
-	form := core.SpecForm{Roots: roots, Origins: origins}
+	form := core.SpecForm{Roots: roots, Origins: origins, Codec: documents.Codec()}
 	documents.SetFormGate(form.CarryBreaksForm)
 	return form, nil
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -201,7 +202,7 @@ func TestAPlanTaskServesARequirementOfItsOwnIssuesConversationTree(t *testing.T)
 	if want := `serves="` + block + " " + ours.Address + `"`; !strings.Contains(read.Markdown, want) {
 		t.Errorf("work.md reads %s, want it to hold %s", read.Markdown, want)
 	}
-	cited, err := core.ReadTaskSpecCitations(context.Background(), rig.database.Pool, workflowstore.PlanDocument{ArtifactID: artifact, Version: version})
+	cited, err := core.ReadTaskSpecCitations(context.Background(), rig.database.Pool, doctext.Go(), workflowstore.PlanDocument{ArtifactID: artifact, Version: version})
 	if err != nil {
 		t.Fatalf("read the citations of work.md: %v", err)
 	}

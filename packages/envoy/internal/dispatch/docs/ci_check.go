@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -344,7 +345,7 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 			}
 			if rule == "" && contracts.NamesCIOK(check.CICheck) {
 				if !heldRead {
-					if held, heldReadable, err = ciOKBaseline(ctx, tx, artifactID); err != nil {
+					if held, heldReadable, err = ciOKBaseline(ctx, tx, r.codec, artifactID); err != nil {
 						return err
 					}
 					heldRead = true
@@ -377,7 +378,7 @@ func (r *settlementReconciliation) reconcileCICheckBlocks(
 	return nil
 }
 
-func ciOKBaseline(ctx context.Context, tx pgx.Tx, artifactID string) (map[string]CheckAttributes, bool, error) {
+func ciOKBaseline(ctx context.Context, tx pgx.Tx, codec doctext.Codec, artifactID string) (map[string]CheckAttributes, bool, error) {
 	var stored versions.Stored
 	err := tx.QueryRow(ctx, `
 		select coalesce(`+versions.TextOf("")+`, ''), coalesce(`+versions.SchemaVersionOf("")+`, 0) from artifact_versions
@@ -390,9 +391,9 @@ func ciOKBaseline(ctx context.Context, tx pgx.Tx, artifactID string) (map[string
 	if err != nil {
 		return nil, false, fmt.Errorf("read document %s's newest version from before %s: %w", artifactID, contracts.CIOKEvidenceEnd.Format(time.RFC3339), err)
 	}
-	tree, err := stored.Tree()
+	tree, err := stored.TreeWith(ctx, codec)
 	if err != nil {
-		return nil, false, nil
+		return nil, false, doctext.Unanswered(ctx, err)
 	}
 	return heldCheckAttributes(tree), true, nil
 }

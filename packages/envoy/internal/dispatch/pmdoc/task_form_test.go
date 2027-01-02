@@ -717,8 +717,8 @@ func TestTaskHeadingBoxReadsAsText(t *testing.T) {
 					}
 				})
 			}
-			if got, err := CountTasksMarkdown(fx.Markdown); err != nil || got != (TaskProgress{}) {
-				t.Errorf("CountTasksMarkdown = %+v, %v; want 0/0", got, err)
+			if got, err := countTasksMarkdown(fx.Markdown); err != nil || got != (TaskProgress{}) {
+				t.Errorf("countTasksMarkdown = %+v, %v; want 0/0", got, err)
 			}
 		})
 	}
@@ -811,8 +811,8 @@ func TestTaskBoxQuotesAgree(t *testing.T) {
 					t.Fatal(err)
 				}
 				fromTree := CountTasks(doc)
-				if got, err := CountTasksMarkdown(fx.Markdown); err != nil || got != fromTree {
-					t.Errorf("CountTasksMarkdown = %+v, %v; CountTasks = %+v", got, err, fromTree)
+				if got, err := countTasksMarkdown(fx.Markdown); err != nil || got != fromTree {
+					t.Errorf("countTasksMarkdown = %+v, %v; CountTasks = %+v", got, err, fromTree)
 				}
 				finder := NewQuoteFinder(doc)
 				walk(doc, func(node *Node, path []int, pos, end int) bool {

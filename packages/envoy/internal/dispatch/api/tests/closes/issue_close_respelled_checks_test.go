@@ -594,7 +594,7 @@ func TestACloseTakesACheckFromTheIndexOrCountsNoResultForIt(t *testing.T) {
 				if writes {
 					version++
 				}
-				prepared, err := checkkit.PreparedCloseChecksForTest(t.Context(), rig.Database.Pool, document, markdown, version)
+				prepared, err := checkkit.PreparedCloseChecksForTest(t.Context(), rig.Database.Pool, rig.documents.Codec(), document, markdown, version)
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchwire/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -16,8 +17,8 @@ import (
 
 const AgentArtifactsListMaxForTest = agentArtifactsListMax
 
-func CompareVersionsForTest(ctx context.Context, before, after versions.Stored, reads func(bytes int)) (documents.ArtifactChanges, error) {
-	return compareVersions(ctx, before, after, comparisonHooks{reads: reads})
+func CompareVersionsForTest(ctx context.Context, codec doctext.Codec, artifactID string, before, after versions.Stored, reads func(bytes int)) (documents.ArtifactChanges, error) {
+	return compareVersions(ctx, codec, artifactID, before, after, comparisonHooks{reads: reads})
 }
 
 func CutVersionBlocksForTest(v *cutVersion) []cutBlock { return v.blocks }
@@ -45,8 +46,8 @@ func NewFileTextExtractorForTest(database *store.Store, commit string, c clock.C
 
 var ReadArtifactMultipartHeaderForTest = readArtifactMultipartHeader
 
-func ReadCutVersionForTest(stored versions.Stored, reads func(bytes int)) (cutVersion, error) {
-	return readCutVersion(stored, comparisonHooks{reads: reads})
+func ReadCutVersionForTest(ctx context.Context, codec doctext.Codec, artifactID string, stored versions.Stored, reads func(bytes int)) (cutVersion, error) {
+	return readCutVersion(ctx, codec, artifactID, stored, comparisonHooks{reads: reads})
 }
 
 var RefuseLongSummaryForTest = RefuseLongSummary

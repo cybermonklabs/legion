@@ -58,16 +58,25 @@ func (r *storedOrderReplayRows) Scan(dest ...any) error {
 	return nil
 }
 
+func foldRender(t *testing.T, doc *crdt.Doc) storedRender {
+	t.Helper()
+	render, err := renderStoredFold(context.Background(), doctext.Go(), doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return render
+}
+
 func replayStoredOrder(t *testing.T, since time.Time, updates ...[]byte) StoredOrderReport {
 	t.Helper()
 	tx := &storedOrderReplayTx{updates: updates}
 	doc := newDocumentCopy()
-	before := renderStoredFold(doc)
+	before := foldRender(t, doc)
 	for _, update := range updates {
 		if err := crdt.ApplyUpdateV1(doc, update, nil); err != nil {
 			t.Fatal(err)
 		}
-		after := renderStoredFold(doc)
+		after := foldRender(t, doc)
 		tx.classes = append(tx.classes, !before.renders || !after.renders || before.markdown != after.markdown)
 		before = after
 	}

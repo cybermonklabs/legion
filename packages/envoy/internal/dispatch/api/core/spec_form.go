@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -36,8 +37,9 @@ const (
 const ActRead specform.Act = "read"
 
 type SpecForm struct {
-	Roots   []string     `json:"-" dispatch:"private"`
-	Origins text.Origins `json:"-" dispatch:"private"`
+	Roots   []string      `json:"-" dispatch:"private"`
+	Origins text.Origins  `json:"-" dispatch:"private"`
+	Codec   doctext.Codec `json:"-" dispatch:"private"`
 }
 
 type specScope struct {
@@ -459,7 +461,7 @@ func (j *specFormJudge) read(ctx context.Context, document *specFormDocument) (s
 	if err != nil {
 		return specform.Extracted{}, err
 	}
-	extracted, err := specform.ExtractStoredDocument(document.artifact.Name, document.version, markdown, declared)
+	extracted, err := specform.ExtractStoredDocument(ctx, j.form.Codec, document.artifact.Name, document.version, markdown, declared)
 	if unreadable := (*specform.UnreadableError)(nil); errors.As(err, &unreadable) {
 		document.unreadable = &SpecFormFinding{
 			Document: document.artifact.Name, ArtifactID: document.artifact.ID, Version: document.version, Finding: unreadable.Finding(),
@@ -467,7 +469,7 @@ func (j *specFormJudge) read(ctx context.Context, document *specFormDocument) (s
 		return specform.Extracted{Counts: map[specform.Kind]int{}}, nil
 	}
 	if err != nil {
-		return specform.Extracted{}, err
+		return specform.Extracted{}, docs.NoAnswer(document.artifact.ID, err)
 	}
 	if document.Root != nil {
 		where := listedWhere(document.artifact.Name, document.version, *document.artifact.IssueKey)

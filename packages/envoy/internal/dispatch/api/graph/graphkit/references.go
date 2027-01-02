@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -241,7 +242,8 @@ func (s *Server) blockWithText(ctx context.Context, who model.Actor, address str
 }
 
 func (s *Server) owedBlockText(ctx context.Context, artifactID string, version int, blockID string) (string, bool, error) {
-	return s.OwedVersionTexts.BlockText(ctx, s.Deps.Store.Pool, artifactID, version, blockID)
+	text, held, err := s.OwedVersionTexts.BlockText(ctx, s.Deps.Store.Pool, s.Deps.Text, artifactID, version, blockID)
+	return text, held, docs.NoAnswer(artifactID, err)
 }
 
 func hidesBlock(ctx context.Context, q store.Queryer, who model.Actor, nodeID string) (hidden bool, err error) {

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -170,7 +171,7 @@ func (m matchedCheck) reference() string {
 func (s *Server) resolveMatchedCheck(ctx context.Context, q core.Queryer, match *matchedCheck) (held bool, err error) {
 	check := &match.check
 	if version := check.approvalCandidate; version != 0 {
-		approved, held, err := approvedCheckResolution(ctx, q, check.CheckBlockRef, version)
+		approved, held, err := approvedCheckResolution(ctx, q, s.Deps.Text, check.CheckBlockRef, version)
 		if err != nil {
 			return false, err
 		}
@@ -276,7 +277,7 @@ func (s *Server) resolveCheckPin(ctx context.Context, q core.Queryer, check Chec
 	currentVersion := latest
 	var approved checkResolution
 	if indexed.approvalCandidate != 0 {
-		resolution, held, err := approvedCheckResolution(ctx, q, check, indexed.approvalCandidate)
+		resolution, held, err := approvedCheckResolution(ctx, q, s.Deps.Text, check, indexed.approvalCandidate)
 		if err != nil {
 			return checkResolution{}, err
 		}
@@ -288,18 +289,18 @@ func (s *Server) resolveCheckPin(ctx context.Context, q core.Queryer, check Chec
 			}
 		}
 	}
-	pinned, held, err := s.OwedVersionTexts.BlockText(ctx, q, check.ArtifactID, pin, check.BlockID)
+	pinned, held, err := s.OwedVersionTexts.BlockText(ctx, q, s.Deps.Text, check.ArtifactID, pin, check.BlockID)
 	if err != nil {
-		return checkResolution{}, err
+		return checkResolution{}, docs.NoAnswer(check.ArtifactID, err)
 	}
 	if !held {
 		return checkResolution{}, unknownResultPin(value, currentVersion)
 	}
 	current := pinned
 	if pin != currentVersion {
-		current, held, err = s.OwedVersionTexts.BlockText(ctx, q, check.ArtifactID, currentVersion, check.BlockID)
+		current, held, err = s.OwedVersionTexts.BlockText(ctx, q, s.Deps.Text, check.ArtifactID, currentVersion, check.BlockID)
 		if err != nil {
-			return checkResolution{}, err
+			return checkResolution{}, docs.NoAnswer(check.ArtifactID, err)
 		}
 		if !held || (pinned != current && !checkkit.EqualCheckWords(pinned, current)) {
 			return checkResolution{}, unknownResultPin(value, currentVersion)
@@ -316,9 +317,9 @@ func (s *Server) resolveCheckPin(ctx context.Context, q core.Queryer, check Chec
 
 	behind := indexed.Version == 0
 	if !behind && indexed.Version != latest && indexed.Version != pin {
-		stamped, held, err := s.OwedVersionTexts.BlockText(ctx, q, check.ArtifactID, indexed.Version, check.BlockID)
+		stamped, held, err := s.OwedVersionTexts.BlockText(ctx, q, s.Deps.Text, check.ArtifactID, indexed.Version, check.BlockID)
 		if err != nil {
-			return checkResolution{}, err
+			return checkResolution{}, docs.NoAnswer(check.ArtifactID, err)
 		}
 		behind = !held || (stamped != current && !checkkit.EqualCheckWords(stamped, current))
 	}
@@ -333,8 +334,8 @@ func (s *Server) resolveCheckPin(ctx context.Context, q core.Queryer, check Chec
 	}, nil
 }
 
-func approvedCheckResolution(ctx context.Context, q core.Queryer, ref CheckBlockRef, version int) (checkResolution, bool, error) {
-	checks, err := checkkit.ApprovedCheckBlocks(ctx, q, ref.ArtifactID, version, ref.BlockID, nil)
+func approvedCheckResolution(ctx context.Context, q core.Queryer, codec doctext.Codec, ref CheckBlockRef, version int) (checkResolution, bool, error) {
+	checks, err := checkkit.ApprovedCheckBlocks(ctx, q, codec, ref.ArtifactID, version, ref.BlockID, nil)
 	if err != nil || len(checks) == 0 {
 		return checkResolution{}, false, err
 	}

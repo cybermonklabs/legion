@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,13 +40,13 @@ type CheckWordsMemo struct {
 	snapshots map[checkWordsSnapshot]map[string]string
 }
 
-func (m *CheckWordsMemo) Annotate(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock) error {
+func (m *CheckWordsMemo) Annotate(ctx context.Context, q store.Queryer, codec doctext.Codec, check *displaymodel.CheckBlock) error {
 	for index := range check.Results {
 		result := &check.Results[index]
 		if result.CheckWordsMoved != nil {
 			continue
 		}
-		moved, err := m.checkWordsMoved(ctx, q, check, result)
+		moved, err := m.checkWordsMoved(ctx, q, codec, check, result)
 		if err != nil {
 			return err
 		}
@@ -54,14 +55,14 @@ func (m *CheckWordsMemo) Annotate(ctx context.Context, q store.Queryer, check *d
 	return nil
 }
 
-func (m *CheckWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, check *displaymodel.CheckBlock, result *displaymodel.CheckResult) (bool, error) {
+func (m *CheckWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, codec doctext.Codec, check *displaymodel.CheckBlock, result *displaymodel.CheckResult) (bool, error) {
 	if check.SHA256 == result.CheckSHA256 || check.Version == result.CheckVersion {
 		return false, nil
 	}
 	key := checkWordsKey{check.ArtifactID, check.BlockID, check.Version}
 	history := m.checks[key]
 	if !history.stored {
-		stored, err := m.recordedCheckText(ctx, q, key.artifact, key.block, key.version, check.SHA256)
+		stored, err := m.recordedCheckText(ctx, q, codec, key.artifact, key.block, key.version, check.SHA256)
 		if err != nil {
 			return false, err
 		}
@@ -80,7 +81,7 @@ func (m *CheckWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, c
 	stamp := checkWordStamp{result.CheckVersion, result.CheckSHA256}
 	moved, held := history.moved[stamp]
 	if !held {
-		previous, err := m.recordedCheckText(ctx, q, key.artifact, key.block, stamp.version, stamp.digest)
+		previous, err := m.recordedCheckText(ctx, q, codec, key.artifact, key.block, stamp.version, stamp.digest)
 		if err != nil {
 			return false, err
 		}
@@ -91,7 +92,7 @@ func (m *CheckWordsMemo) checkWordsMoved(ctx context.Context, q store.Queryer, c
 }
 
 // Recovered Markdown is evidence only if it matches the digest recorded with the result.
-func (m *CheckWordsMemo) recordedCheckText(ctx context.Context, q store.Queryer, artifact, block string, version int, digest string) (string, error) {
+func (m *CheckWordsMemo) recordedCheckText(ctx context.Context, q store.Queryer, codec doctext.Codec, artifact, block string, version int, digest string) (string, error) {
 	text, err := refs.RecordedBlockTextAt(ctx, q, artifact, block, version)
 	if err != nil || text != "" || version <= 0 {
 		return text, err
@@ -99,7 +100,7 @@ func (m *CheckWordsMemo) recordedCheckText(ctx context.Context, q store.Queryer,
 	key := checkWordsSnapshot{artifact, version}
 	texts, held := m.snapshots[key]
 	if !held {
-		tree, _, err := storedCheckVersionTree(ctx, q, artifact, version, true)
+		tree, _, err := storedCheckVersionTree(ctx, q, codec, artifact, version, true)
 		var unreadable *refs.UnreadableVersionError
 		if err != nil && !errors.As(err, &unreadable) {
 			return "", err

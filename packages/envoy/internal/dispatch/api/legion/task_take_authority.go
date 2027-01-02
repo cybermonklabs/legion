@@ -14,12 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake, tookNativePlan *bool, requireArchitectSession, teamAbsentWhenLocked bool) (workflowstore.TaskAuthority, error) {
+func authorizeTaskTake(ctx context.Context, tx pgx.Tx, codec doctext.Codec, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, task workflowstore.PlanTask, input workflowstore.TaskTake, tookNativePlan *bool, requireArchitectSession, teamAbsentWhenLocked bool) (workflowstore.TaskAuthority, error) {
 	var authority workflowstore.TaskAuthority
 	if input.TeamIssue == "" || input.TeamIssue == workflow.Issue {
 		if !writer.ProvesProjectDaemon(workflow.Project) || slices.Contains(model.IssueStatusesParked, workflow.Status) || input.Capability != nil {
@@ -66,7 +67,7 @@ func authorizeTaskTake(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, 
 		}
 	}
 	if attempt == "" {
-		attempt, err = takeNativeTeamPlan(ctx, tx, writer, input)
+		attempt, err = takeNativeTeamPlan(ctx, tx, codec, writer, input)
 		if err != nil {
 			return authority, err
 		}
@@ -107,7 +108,7 @@ func authorizedOutsideTeamPlan(ctx context.Context, tx pgx.Tx, input workflowsto
 	return attempt, err
 }
 
-func takeNativeTeamPlan(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, input workflowstore.TaskTake) (string, error) {
+func takeNativeTeamPlan(ctx context.Context, tx pgx.Tx, codec doctext.Codec, writer core.IssueWriter, input workflowstore.TaskTake) (string, error) {
 	if err := core.RequireActiveTaskIssue(ctx, tx, input.TeamIssue); err != nil {
 		return "", err
 	}
@@ -122,7 +123,7 @@ func takeNativeTeamPlan(ctx context.Context, tx pgx.Tx, writer core.IssueWriter,
 	grant, changed, err := team.Take(ctx, tx, slot.Key, team.Project, workflowstore.TaskTake{
 		TeamRun: input.TeamRun, RequestID: uuid.NewString(), ReadinessRevision: slot.ReadinessRevision,
 	}, workflowstore.TaskAuthority{}, false, nil, func() error {
-		return legionkit.RequireTaskSourceApproval(ctx, tx, team, *definition)
+		return legionkit.RequireTaskSourceApproval(ctx, tx, codec, team, *definition)
 	})
 	if err != nil {
 		return "", err

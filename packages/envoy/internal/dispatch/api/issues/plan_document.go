@@ -113,11 +113,11 @@ func (s *Server) readPlanTaskBlocks(ctx context.Context, q core.Queryer, issue s
 	if err != nil {
 		return "", "", nil, err
 	}
-	markdown, blocks, err := docs.VersionBlocks(id.String(), *stored)
+	markdown, blocks, err := docs.VersionBlocks(ctx, s.Deps.Text, id.String(), *stored)
 	if err != nil {
 		return "", "", nil, err
 	}
-	if err := docs.AddVersionTaskIdentities(ctx, q, id.String(), ref, document.Version, blocks); err != nil {
+	if err := docs.AddVersionTaskIdentities(ctx, q, s.Deps.Text, id.String(), ref, document.Version, blocks); err != nil {
 		return "", "", nil, err
 	}
 	return ref, markdown, blocks, nil

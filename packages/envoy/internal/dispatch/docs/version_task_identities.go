@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -27,7 +28,7 @@ const planTaskBlockType = "plan_task"
 // The graph address may be reused after removal, so an identity also needs the first version of
 // this uninterrupted run.
 // q is the read snapshot that supplied the requested version's blocks.
-func AddVersionTaskIdentities(ctx context.Context, q store.Queryer, artifactID, refKey string, selected int, blocks []model.ArtifactBlock) error {
+func AddVersionTaskIdentities(ctx context.Context, q store.Queryer, codec doctext.Codec, artifactID, refKey string, selected int, blocks []model.ArtifactBlock) error {
 	var savedStarts map[string]int
 	loaded := selected <= 1
 	for i := range blocks {
@@ -37,9 +38,9 @@ func AddVersionTaskIdentities(ctx context.Context, q store.Queryer, artifactID, 
 		}
 		if !loaded {
 			var err error
-			savedStarts, err = readVersionTaskRunStarts(ctx, q, artifactID, selected, blocks)
+			savedStarts, err = readVersionTaskRunStarts(ctx, q, codec, artifactID, selected, blocks)
 			if err != nil {
-				return fmt.Errorf("read task identities for document %s at version %d: %w", artifactID, selected, err)
+				return fmt.Errorf("read task identities for document %s at version %d: %w", artifactID, selected, NoAnswer(artifactID, err))
 			}
 			loaded = true
 		}
@@ -52,7 +53,7 @@ func AddVersionTaskIdentities(ctx context.Context, q store.Queryer, artifactID, 
 	return nil
 }
 
-func readVersionTaskRunStarts(ctx context.Context, q store.Queryer, artifactID string, selected int, blocks []model.ArtifactBlock) (map[string]int, error) {
+func readVersionTaskRunStarts(ctx context.Context, q store.Queryer, codec doctext.Codec, artifactID string, selected int, blocks []model.ArtifactBlock) (map[string]int, error) {
 	saved, _, err := versions.ReadTaskRunStarts(ctx, q, artifactID, selected)
 	if err != nil {
 		return nil, err
@@ -76,15 +77,15 @@ func readVersionTaskRunStarts(ctx context.Context, q store.Queryer, artifactID s
 		candidate = indexed
 	}
 	if candidate != nil {
-		valid, err := admitsTaskRuns(ctx, q, artifactID, selected, starts, candidate, indexed, saved != nil)
+		valid, err := admitsTaskRuns(ctx, q, codec, artifactID, selected, starts, candidate, indexed, saved != nil)
 		if err != nil || valid {
 			return candidate, err
 		}
 	}
-	return starts, extendTaskRunsFromStoredVersions(ctx, q, artifactID, selected, starts)
+	return starts, extendTaskRunsFromStoredVersions(ctx, q, codec, artifactID, selected, starts)
 }
 
-func admitsTaskRuns(ctx context.Context, q store.Queryer, artifactID string, selected int, requested, candidate, indexed map[string]int, verifyMaps bool) (bool, error) {
+func admitsTaskRuns(ctx context.Context, q store.Queryer, codec doctext.Codec, artifactID string, selected int, requested, candidate, indexed map[string]int, verifyMaps bool) (bool, error) {
 	confirmed := verifyMaps && indexed != nil
 	oldest := selected
 	var ids []string
@@ -173,7 +174,7 @@ func admitsTaskRuns(ctx context.Context, q store.Queryer, artifactID string, sel
 				}
 				continue
 			}
-			valid, err := checkTaskRunText(ctx, q, artifactID, version, requested, candidate, boundaries[number], checkRun, verifyMaps)
+			valid, err := checkTaskRunText(ctx, q, codec, artifactID, version, requested, candidate, boundaries[number], checkRun, verifyMaps)
 			if err != nil || !valid {
 				return false, err
 			}
@@ -182,11 +183,14 @@ func admitsTaskRuns(ctx context.Context, q store.Queryer, artifactID string, sel
 	return true, nil
 }
 
-func checkTaskRunText(ctx context.Context, q store.Queryer, artifactID string, version versions.Stored, requested, candidate map[string]int, boundary []string, checkRun, verifyMaps bool) (bool, error) {
-	if err := version.Admit(); err != nil {
-		return false, nil
+func checkTaskRunText(ctx context.Context, q store.Queryer, codec doctext.Codec, artifactID string, version versions.Stored, requested, candidate map[string]int, boundary []string, checkRun, verifyMaps bool) (bool, error) {
+	if err := version.AdmitWith(ctx, codec); err != nil {
+		return false, doctext.Unanswered(ctx, err)
 	}
-	blocks, err := pmdoc.VersionSource(version.Text)
+	blocks, err := doctext.ReadSource(ctx, codec, version.Text)
+	if failed := doctext.Unanswered(ctx, err); failed != nil {
+		return false, failed
+	}
 	if err != nil {
 		if checkRun || !verifyMaps || !errors.Is(documentSchemaError(err), ErrDocOutsideSchema) {
 			return false, nil
@@ -315,10 +319,10 @@ const firstHistoryPage = 8
 
 // The block index can omit intermediate versions. Read consecutive stored versions to detect
 // when a slug was absent or named a block of a different type.
-func extendTaskRunsFromStoredVersions(ctx context.Context, q store.Queryer, artifactID string, selected int, starts map[string]int) error {
+func extendTaskRunsFromStoredVersions(ctx context.Context, q store.Queryer, codec doctext.Codec, artifactID string, selected int, starts map[string]int) error {
 	for highest, page := selected-1, firstHistoryPage; highest >= 1; highest, page = highest-page, page*2 {
 		lowest := max(highest-page+1, 1)
-		reached, err := extendTaskRunsFromPage(ctx, q, artifactID, lowest, highest, starts)
+		reached, err := extendTaskRunsFromPage(ctx, q, codec, artifactID, lowest, highest, starts)
 		if err != nil || reached != lowest {
 			return err
 		}
@@ -330,8 +334,8 @@ func extendTaskRunsFromStoredVersions(ctx context.Context, q store.Queryer, arti
 // extended a task's run, lowest when every version of the page did. A version's text is read
 // through the versions accessor, since an earlier version may be stored as a delta of the one after
 // it, and it is admitted by the schema version it declares before it is parsed, as every read of a
-// stored version is (versions.Stored.Admit).
-func extendTaskRunsFromPage(ctx context.Context, q store.Queryer, artifactID string, lowest, highest int, starts map[string]int) (int, error) {
+// stored version is (versions.Stored.AdmitWith).
+func extendTaskRunsFromPage(ctx context.Context, q store.Queryer, codec doctext.Codec, artifactID string, lowest, highest int, starts map[string]int) (int, error) {
 	rows, err := storedPlanVersionPage(ctx, q, artifactID, lowest, highest)
 	if err != nil {
 		return 0, err
@@ -347,7 +351,7 @@ func extendTaskRunsFromPage(ctx context.Context, q store.Queryer, artifactID str
 		if number != reached-1 || text == nil {
 			return reached, nil
 		}
-		stored, err := planTaskVersionSource(versions.Stored{Number: number, Text: *text, SchemaVersion: schemaVersion})
+		stored, err := planTaskVersionSource(ctx, codec, versions.Stored{Number: number, Text: *text, SchemaVersion: schemaVersion})
 		if err != nil {
 			return 0, err
 		}
@@ -377,7 +381,7 @@ func storedPlanVersionPage(ctx context.Context, q store.Queryer, artifactID stri
 // UnmarkedPlanTaskIDs returns candidate slugs that never named a plan task between the
 // selection and the newest document. For a plan without a chosen version, use the newest
 // revision that existed when it was selected. The caller has already checked the newest text.
-func UnmarkedPlanTaskIDs(ctx context.Context, tx pgx.Tx, artifactID string, selectedVersion int, selectedAt time.Time, candidates map[string]bool) (map[string]bool, error) {
+func UnmarkedPlanTaskIDs(ctx context.Context, tx pgx.Tx, codec doctext.Codec, artifactID string, selectedVersion int, selectedAt time.Time, candidates map[string]bool) (map[string]bool, error) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
@@ -393,10 +397,10 @@ func UnmarkedPlanTaskIDs(ctx context.Context, tx pgx.Tx, artifactID string, sele
 	unmarked := maps.Clone(candidates)
 	for highest, page := newest-1, firstHistoryPage; highest >= first && len(unmarked) != 0; highest, page = highest-page, page*2 {
 		lowest := max(highest-page+1, first)
-		version, err := removeMarkedPlanTaskIDs(ctx, tx, artifactID, lowest, highest, unmarked)
+		version, err := removeMarkedPlanTaskIDs(ctx, tx, codec, artifactID, lowest, highest, unmarked)
 		if err != nil {
-			if version == 0 {
-				return nil, err
+			if version == 0 || doctext.Unanswered(ctx, err) != nil {
+				return nil, NoAnswer(artifactID, err)
 			}
 			slog.WarnContext(ctx, "dispatch: unreadable earlier plan version in timeline", "artifact", artifactID, "version", version, "error", err)
 			return nil, nil
@@ -405,7 +409,7 @@ func UnmarkedPlanTaskIDs(ctx context.Context, tx pgx.Tx, artifactID string, sele
 	return unmarked, nil
 }
 
-func removeMarkedPlanTaskIDs(ctx context.Context, tx pgx.Tx, artifactID string, lowest, highest int, unmarked map[string]bool) (int, error) {
+func removeMarkedPlanTaskIDs(ctx context.Context, tx pgx.Tx, codec doctext.Codec, artifactID string, lowest, highest int, unmarked map[string]bool) (int, error) {
 	var unreadable int
 	err := pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error {
 		rows, err := storedPlanVersionPage(ctx, savepoint, artifactID, lowest, highest)
@@ -423,7 +427,7 @@ func removeMarkedPlanTaskIDs(ctx context.Context, tx pgx.Tx, artifactID string, 
 				continue
 			}
 			stored.Text = *markdown
-			source, err := planTaskVersionSource(stored)
+			source, err := planTaskVersionSource(ctx, codec, stored)
 			if err != nil {
 				unreadable = stored.Number
 				return err
@@ -455,11 +459,11 @@ func removeMarkedPlanTaskIDs(ctx context.Context, tx pgx.Tx, artifactID string, 
 	return 0, err
 }
 
-func planTaskVersionSource(stored versions.Stored) ([]pmdoc.SourceBlock, error) {
-	if err := stored.Admit(); err != nil {
+func planTaskVersionSource(ctx context.Context, codec doctext.Codec, stored versions.Stored) ([]pmdoc.SourceBlock, error) {
+	if err := stored.AdmitWith(ctx, codec); err != nil {
 		return nil, fmt.Errorf("admit version %d: %w", stored.Number, documentSchemaError(err))
 	}
-	source, err := pmdoc.VersionSource(stored.Text)
+	source, err := doctext.ReadSource(ctx, codec, stored.Text)
 	if err != nil {
 		return nil, fmt.Errorf("parse version %d: %w", stored.Number, documentSchemaError(err))
 	}

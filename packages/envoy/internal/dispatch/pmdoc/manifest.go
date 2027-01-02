@@ -658,11 +658,20 @@ func SchemaVersion() int {
 // Only once it has refused does it parse text, the version's, to name that element first, as a
 // parse refuses it (UnknownElements); a parse that finds no such element leaves the versions alone.
 func AdmitDeclared(declared int, text string) error {
+	return AdmitDeclaredWith(declared, func() error {
+		_, err := ParseRendering(text)
+		return err
+	})
+}
+
+// AdmitDeclaredWith is AdmitDeclared for a version whose text read reads: it answers why that text is
+// refused, or nil.
+func AdmitDeclaredWith(declared int, read func() error) error {
 	reads := SchemaVersion()
 	if declared <= reads {
 		return nil
 	}
-	if _, err := ParseRendering(text); errors.Is(err, ErrUnknownElement) {
+	if err := read(); errors.Is(err, ErrUnknownElement) {
 		return fmt.Errorf("%w; the version declares schema version %d, and this build reads schema version %d and below", err, declared, reads)
 	}
 	return fmt.Errorf("%w: %w: the version declares schema version %d, and this build reads schema version %d and below",

@@ -201,7 +201,8 @@ func (form PieceForm) readRefused(markdown string, outside *outsideFootnotes, re
 	at := storedOffsets(markdown, normalized, rest, markdownOffsets{mark: mark, nuls: replacementsIn(unmarked)})
 	addresses := 0
 	for node := root; node != nil && addresses <= MaxDocumentBytes; node = nextInTree(root, node) {
-		addresses += copiedAddress(node)
+		use, _ := referenceUseOf(node)
+		addresses += len(use.destination) + len(use.title)
 	}
 	var blocks []*Node
 	var starts []int
@@ -231,20 +232,6 @@ func definesLink(root ast.Node) bool {
 		}
 	}
 	return false
-}
-
-func copiedAddress(node ast.Node) int {
-	switch link := node.(type) {
-	case *ast.Link:
-		if link.Reference != nil {
-			return len(link.Destination) + len(link.Title)
-		}
-	case *ast.Image:
-		if link.Reference != nil {
-			return len(link.Destination) + len(link.Title)
-		}
-	}
-	return 0
 }
 
 func refusedBlocksOf(reader markdownReader, source []byte, unclosedFrontmatter bool, budget *WriteBudget) (root ast.Node, err error) {
@@ -333,14 +320,6 @@ func WritePiece(blocks, before []*Node, form PieceForm) PieceWriting {
 	if err := validateWithin(doc, form.Parent); err != nil {
 		return PieceWriting{Refused: err}
 	}
-	for _, block := range before {
-		if isList(block) {
-			continue
-		}
-		if err := validateNode(block, 1); err != nil {
-			return PieceWriting{Refused: err}
-		}
-	}
 	if !form.Whole && len(blocks) == 1 && writtenClass(blocks[0]) == blockEmptyParagraph {
 		writing := PieceWriting{Starts: []int{0}, Same: true}
 		if id := blocks[0].ID(); id != "" {
@@ -348,7 +327,10 @@ func WritePiece(blocks, before []*Node, form PieceForm) PieceWriting {
 		}
 		return writing
 	}
-	lead := form.standInsBefore(before)
+	lead, err := form.standInsBefore(before)
+	if err != nil {
+		return PieceWriting{Refused: err}
+	}
 	around := slices.Concat(lead, blocks, form.standInDefinitions(blocks))
 	r, err := renderDocument(documentOf(around), maxSpanCells, false, true)
 	if err != nil {
@@ -368,7 +350,7 @@ func WritePiece(blocks, before []*Node, form PieceForm) PieceWriting {
 		writing.Offsets[index].From -= from
 		writing.Offsets[index].To -= from
 	}
-	writing.Offsets = withUnwritten(doc, writing.Offsets)
+	writing.Offsets = withUnwritten(doc, markdown, writing.Offsets)
 	counts, err := form.readBack(doc, markdown)
 	writing.Elements, writing.Nodes, writing.Cells = counts.elements, counts.nodes, counts.cells
 	writing.Same, writing.Refused = err == nil, err
@@ -404,36 +386,57 @@ func unwrittenParagraphs(doc *Node) map[*Node]*Node {
 	if holdsOnlyAnEmptyParagraph(doc) {
 		return map[*Node]*Node{doc.Children[0]: nil}
 	}
-	followers := map[*Node]*Node{}
-	Walk(doc, func(node *Node) bool {
-		if node.Type == "list_item" && opensWithUnwrittenParagraph(node) {
-			followers[node.Children[0]] = node.Children[1]
+	unwritten := map[*Node]*Node{}
+	var under func(node, item *Node)
+	under = func(node, item *Node) {
+		switch {
+		case (node.Type == "list_item" || opensWithAParagraph(node.Type)) && opensWithUnwrittenParagraph(node):
+			unwritten[node.Children[0]] = node.Children[1]
+		case item != nil && IsTypedBlock(node.Type) && holdsOnlyAnEmptyParagraph(node) && !itemWritesOnly(item, node):
+			unwritten[node.Children[0]] = node
 		}
-		return true
-	})
-	return followers
+		switch node.Type {
+		case "blockquote":
+			item = nil
+		case "list_item":
+			item = node
+		}
+		for _, child := range node.Children {
+			if !isInlineNodeType(child.Type) {
+				under(child, item)
+			}
+		}
+	}
+	under(doc, nil)
+	return unwritten
 }
 
-func withUnwritten(doc *Node, offsets []BlockOffset) []BlockOffset {
-	before := map[string]*Node{}
-	for paragraph, follower := range unwrittenParagraphs(doc) {
+func withUnwritten(doc *Node, markdown string, offsets []BlockOffset) []BlockOffset {
+	before, inside := map[string]*Node{}, map[string]*Node{}
+	for paragraph, beside := range unwrittenParagraphs(doc) {
 		switch {
 		case paragraph.ID() == "":
-		case follower == nil:
+		case beside == nil:
 			return []BlockOffset{{ID: paragraph.ID(), Type: paragraph.Type}}
+		case len(beside.Children) > 0 && beside.Children[0] == paragraph:
+			inside[beside.ID()] = paragraph
 		default:
-			before[follower.ID()] = paragraph
+			before[beside.ID()] = paragraph
 		}
 	}
-	if len(before) == 0 {
+	if len(before)+len(inside) == 0 {
 		return offsets
 	}
-	all := make([]BlockOffset, 0, len(offsets)+len(before))
+	all := make([]BlockOffset, 0, len(offsets)+len(before)+len(inside))
 	for _, offset := range offsets {
 		if paragraph := before[offset.ID]; paragraph != nil {
 			all = append(all, BlockOffset{ID: paragraph.ID(), Type: paragraph.Type, From: offset.From, To: offset.From})
 		}
 		all = append(all, offset)
+		if paragraph := inside[offset.ID]; paragraph != nil {
+			fence := len(strings.TrimRight(markdown[:offset.To], ":"))
+			all = append(all, BlockOffset{ID: paragraph.ID(), Type: paragraph.Type, From: fence, To: fence})
+		}
 	}
 	return all
 }
@@ -463,23 +466,24 @@ func standInParagraph() *Node {
 	return &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: standInDefinitionText}}}
 }
 
-func (form PieceForm) standInsBefore(before []*Node) []*Node {
+func (form PieceForm) standInsBefore(before []*Node) ([]*Node, error) {
 	if form.atDocumentStart() {
-		return nil
+		return nil, nil
 	}
 	stands := []*Node{standInParagraph()}
 	for _, block := range before {
 		stand := standInParagraph()
-		switch {
-		case isList(block):
+		if isList(block) {
 			item := &Node{Type: "list_item", Attrs: Attrs{Core: tightListItemCore}, Children: []*Node{stand}}
 			stand = &Node{Type: block.Type, Attrs: Attrs{Core: block.Attrs.Core}, Children: []*Node{item}}
-		case writtenClass(block) == blockEmptyParagraph:
+		} else if err := validateNode(block, 1); err != nil {
+			return nil, err
+		} else if writtenClass(block) == blockEmptyParagraph {
 			stand = &Node{Type: "paragraph"}
 		}
 		stands = append(stands, stand)
 	}
-	return stands
+	return stands, nil
 }
 
 func (form PieceForm) standInDefinitions(blocks []*Node) []*Node {

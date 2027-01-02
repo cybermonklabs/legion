@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -54,6 +55,7 @@ func (v *versionBlocks) sum() error {
 }
 
 type versionsRead struct {
+	codec      doctext.Codec
 	artifactID string
 	latest     latestVersionRow
 	read       map[int]*versionBlocks
@@ -71,10 +73,11 @@ func (r *versionsRead) at(ctx context.Context, tx pgx.Tx, number int) (*versionB
 		}
 	}
 	r.read[number] = nil
-	if tree, err := stored.Tree(); err == nil {
+	tree, err := stored.TreeWith(ctx, r.codec)
+	if err == nil {
 		r.read[number] = &versionBlocks{number: number, tree: tree}
 	}
-	return r.read[number], nil
+	return r.read[number], doctext.Unanswered(ctx, err)
 }
 
 func (r *versionsRead) lastDecided(ctx context.Context, tx pgx.Tx, searched int, blockID string, decided model.AskEditPrevious) (*versionAsk, error) {
@@ -151,7 +154,7 @@ func asksOtherThanDecided(ctx context.Context, tx pgx.Tx, node *pmdoc.Node, rows
 }
 
 func (s *Service) putDecidedWordingsBack(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, rows map[string]asks.Ask, latest latestVersionRow, credit settlementVersionCredit, issueClosed bool) (repairs []wordingRepair, err error) {
-	read := &versionsRead{artifactID: artifactID, latest: latest, read: map[int]*versionBlocks{}}
+	read := &versionsRead{codec: s.codec, artifactID: artifactID, latest: latest, read: map[int]*versionBlocks{}}
 	var under func(parent *pmdoc.Node) error
 	under = func(parent *pmdoc.Node) error {
 		for index := 0; index < len(parent.Children); index++ {

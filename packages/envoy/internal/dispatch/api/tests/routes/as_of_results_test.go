@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -202,7 +203,7 @@ func newPastResults(t *testing.T) pastResults {
 		delete(body, "role")
 		keep(row.check, row.role, apitest.BearerRequest(t, handler, http.MethodPost, past.target, body))
 	}
-	recorded, err := checkkit.LoadCheckResultsForTest(t.Context(), database.Pool, past.artifact)
+	recorded, err := checkkit.LoadCheckResultsForTest(t.Context(), database.Pool, doctext.Go(), past.artifact)
 	if err != nil {
 		t.Fatalf("load check results before the cut: %v", err)
 	}
@@ -400,7 +401,7 @@ func TestWhatChangesAfterTheCutLeavesItsResultsAsTheyWere(t *testing.T) {
 	}
 	past.github.shut.Store(true)
 	check := displaymodel.CheckBlock{ArtifactID: past.artifact, BlockID: "c2", Version: past.fallback.CheckVersion, SHA256: past.fallback.CheckSHA256}
-	if err := checkkit.MarkCISupersessionForTest(t.Context(), past.Database.Pool, &check, "acme/widgets", apitest.HeadCommit,
+	if err := checkkit.MarkCISupersessionForTest(t.Context(), past.Database.Pool, doctext.Go(), &check, "acme/widgets", apitest.HeadCommit,
 		*checkkit.NewCiSupersedingRunForTest(checkkit.CiSupersedingRunFieldsForTest{Id: 83, Outcome: checkkit.CiSupersededFailureForTest})); err != nil {
 		t.Fatalf("mark the recorded fallback superseded after the cut: %v", err)
 	}

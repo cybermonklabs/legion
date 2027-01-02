@@ -120,7 +120,7 @@ func PlanBlockBatch(ctx context.Context, q store.Queryer, form versions.Form, in
 		won: true, part: true, batch: &choice, namesSurvivingRows: index.stand.owed || index.stand.stale(),
 	}
 	texts := indexing.planBlockTexts(index, version.Markdown, version.Origins, choice.nodes, now)
-	if err := indexing.planTextSince(ctx, q, index, version.Ages); err != nil {
+	if err := indexing.planTextSince(ctx, q, index, version, choice.nodes); err != nil {
 		return BlockIndexing{}, false, err
 	}
 	indexing.planRespellings(index, version.Markdown, choice.nodes)

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -64,11 +65,11 @@ func (v batchedVersion) prepare(t *testing.T) VersionBlocks {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ages, err := ReadTextAges(ctx, pool, versions.HeadForm, artifact, before, v.number, TextAges{})
+	markdown, blocks := documentOf(v.parts)
+	ages, err := ReadTextAges(ctx, pool, doctext.Go(), versions.HeadForm, artifact, before, v.number, markdown, TextAges{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	markdown, blocks := documentOf(v.parts)
 	return VersionBlocks{
 		ArtifactID: artifact, Record: record, Number: v.number, At: v.record.at,
 		Markdown: markdown, Blocks: blocks, Located: text.ExtractAt(markdown, testOrigins), Pointers: v.pointers, Origins: testOrigins, Ages: &ages,
@@ -330,7 +331,11 @@ func (v batchedVersion) storeQuestionLinks(t *testing.T, ask string) {
 func batchedParagraph(id, body string) part { return part{id, "paragraph", body} }
 
 func citingPart(id, typ, target string) part {
-	return part{id, typ, "Block " + id + " cites dispatch://" + target + "."}
+	words := "Block " + id + " cites dispatch://" + target + "."
+	if typ != "paragraph" {
+		words = ":::" + typ + "{#" + id + "}\n" + words + "\n:::"
+	}
+	return part{id, typ, words}
 }
 
 func TestATextIsDatedAfterTheLastOneOfItsBlock(t *testing.T) {

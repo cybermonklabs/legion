@@ -691,6 +691,9 @@ The six share one module, which pins their dependency versions, and one image; t
   A refusal is about one text and stands in that text's answer.
   An error is no answer for any text: the caller stores nothing, and no caller asks the other copy instead.
   A build without the editor's code refuses to start with the setting on.
+  One document can have two texts, one from each writer, and one text can hold blocks of both.
+  So other bytes alone never mean another document: `doctext.SameDocument` compares what two stored texts hold, and the block index dates a block by `pmdoc.BlockSum`, which is the same whoever wrote the block.
+  A read of a stored version answers its stored bytes and the places of its blocks in them, and never writes the version anew.
   The codec decides what a text holds, and `pmdoc` keeps the schema, the ids and the checks that need the live document.
   `internal/dispatch/text` stands below it and imports no codec: a function there that needs the places of a document's blocks is given them.
 

@@ -70,7 +70,7 @@ func TestTheRulesReadTheTextThatThePersonReads(t *testing.T) {
 			nil, "two", KindStatement, year + "\nDispatch shows it."},
 	} {
 		stored := storedMarkdown(t, test.markdown)
-		extracted, err := ExtractDocument("spec.md", 1, stored)
+		extracted, err := extractDocument("spec.md", 1, stored)
 		if err != nil {
 			t.Fatalf("%s: %v", test.name, err)
 		}
@@ -92,7 +92,7 @@ func TestATextIsNamedByTheIDOfTheStoredBlock(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := tree.Children[0].ID()
-	got, err := ExtractDocument("spec.md", 1, stored)
+	got, err := extractDocument("spec.md", 1, stored)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestATextIsNamedByTheIDOfTheStoredBlock(t *testing.T) {
 }
 
 func TestADocumentThatTheParserRefusesIsAnError(t *testing.T) {
-	if _, err := ExtractDocument("spec.md", 3, "<div>\nblock HTML\n</div>\n"); err == nil {
+	if _, err := extractDocument("spec.md", 3, "<div>\nblock HTML\n</div>\n"); err == nil {
 		t.Fatal("ExtractDocument of block HTML: no error, want the parser's refusal")
 	}
 }

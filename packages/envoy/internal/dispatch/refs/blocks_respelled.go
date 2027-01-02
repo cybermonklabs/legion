@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
@@ -291,7 +290,7 @@ func nodesOf(outline []outlined, reading doctext.Reading) map[string]*pmdoc.Node
 		if len(nodes) == len(written) || written[len(nodes)].typ != block.Type {
 			return nil
 		}
-		nodes[written[len(nodes)].id] = nodeAt(reading.Blocks, block.Path)
+		nodes[written[len(nodes)].id] = block.Node(reading.Blocks)
 		if block.Type == "table" {
 			table = block.Path + "."
 		}
@@ -300,17 +299,4 @@ func nodesOf(outline []outlined, reading doctext.Reading) map[string]*pmdoc.Node
 		return nil
 	}
 	return nodes
-}
-
-func nodeAt(blocks []*pmdoc.Node, path string) *pmdoc.Node {
-	var node *pmdoc.Node
-	for step := range strings.SplitSeq(path, ".") {
-		index, err := strconv.Atoi(step)
-		if err != nil || index >= len(blocks) {
-			return nil
-		}
-		node = blocks[index]
-		blocks = node.Children
-	}
-	return node
 }

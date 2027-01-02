@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -136,7 +137,7 @@ func requireVersionMarkdown(t *testing.T, handler http.Handler, artifactID strin
 		answered := apitest.DecodeBody[documents.ArtifactVersionTextForTest](t, response)
 		want := markdown
 		if strings.HasSuffix(read.path, "?blocks=true") {
-			rendered, _, err := docs.VersionBlocks(artifactID, versions.Stored{Text: markdown})
+			rendered, _, err := docs.VersionBlocks(t.Context(), doctext.Go(), artifactID, versions.Stored{Text: markdown})
 			if err != nil {
 				t.Fatalf("render the expected version blocks: %v", err)
 			}

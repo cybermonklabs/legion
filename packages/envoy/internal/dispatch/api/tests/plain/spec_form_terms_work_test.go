@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
@@ -104,7 +105,7 @@ func TestTheWalksOfTheListOfTermsEndAtALargeSize(t *testing.T) {
 				})
 				contested[index] = []string{"lease"}
 			}
-			joins, _, err := core.DefinitionJoinsForTest(t.Context(), approvedOnce{}, root, roots, documents, contested)
+			joins, _, err := core.DefinitionJoinsForTest(t.Context(), approvedOnce{}, doctext.Go(), root, roots, documents, contested)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -143,7 +144,7 @@ func TestTheWalksOfTheListOfTermsEndAtALargeSize(t *testing.T) {
 				*core.NewApprovedSpecDocumentForTest(core.ApprovedSpecDocumentFieldsForTest{Id: "second", Name: "spec.md", Issue: "ACME-3", Version: 1, Terms: terms}),
 			}
 			definers, keys := core.DefinersOfForTest(documents)
-			joins, _, err := core.DefinitionJoinsForTest(t.Context(), approvedOnce{}, root, roots, documents, core.ContestedOfForTest(documents, definers, keys))
+			joins, _, err := core.DefinitionJoinsForTest(t.Context(), approvedOnce{}, doctext.Go(), root, roots, documents, core.ContestedOfForTest(documents, definers, keys))
 			if err != nil {
 				t.Fatal(err)
 			}

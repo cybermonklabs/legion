@@ -17,7 +17,7 @@ The merger refuses a stale head.
 Only the current head can merge.
 :::
 `
-	got, err := ExtractDocument("spec.md", 4, markdown)
+	got, err := extractDocument("spec.md", 4, markdown)
 	if err != nil {
 		t.Fatal(err)
 	}
