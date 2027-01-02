@@ -25,15 +25,22 @@ Production serves the three addresses already. Its present commit, `750766b91417
 - `features/conversation/conversation-comments.ts`: the code for a server that answers a page request with the whole list is gone, because the new address has no such answer.
 - The name of the single comment's read in Dispatch's timing rows follows the address, so the timing report gets format 9. Reports of format 8 and older still validate with the old name.
 - Tests, the browser suite's fake server, its recordings and the list of reads of the visual review name the new addresses.
+- `e2e/shell.stub.e2e.ts`: the row "a page whose entry chunk is missing once reloads and renders the app" failed once in a full replay, and then passed 25 times in a row here and on `main`. Just before the row ends, the page can send one more read, who follows the issue. `main` names that read for the sibling row only. Now both rows name it, and two other entries of that list name the address that the page has asked since #22395.
 
 ## Proven by
 
 | What | How | Result |
 |---|---|---|
-| the browser rows that expect *no* such request can still see one | `refresh-freshness:289`, `issue-threads-tab:909`, `issue-page-threads:3338` on a real server | 3 pass |
+| a person sees the same rows, in the same order, as fast | @@ROWS@@ | @@ROWSRESULT@@ |
+| the browser tests that this changes | on a real server, PostgreSQL 18, chromium and iphone | @@REAL@@ |
+| | `main`'s form of the same tests, with the new page | red: 74 of 777 rows fail, and each of the 74 passes in its new form |
+| the rows that expect *no* such request can still see one | `refresh-freshness:289`, `issue-threads-tab:909`, `issue-page-threads:3338` on a real server | 3 pass |
 | | the same three, with one request to the new address sent inside the page | red: each fails and names the new address |
-| the stub rows with the recordings of `main` | replay, 176 rows | red: 62 fail |
-| the results on this head | | still running, they follow here |
+| the rows that replay a recording | all 176 | 175 pass; the other is the row of `shell.stub.e2e.ts` above, @@SHELL@@ |
+| | the new page with the recordings before this change | red: 62 of 176 fail |
+| unit tests | the whole web suite; `packages/contracts`; `e2e/fake`, `e2e/stub` and `scripts` | 25,228, 5,007 and 743 pass, none fails |
+| Go | `internal/dispatch/api/tests/rest`, `internal/dispatch/accesslog`, `internal/contracts` | pass |
+| types and lint | `bun run typecheck`, `bunx biome check` | clean |
 
 **The recordings.** 137 answers in 66 files got their new address and the headers and the form of `/api/v2`. No other entry changed. They were not recorded again, because a new recording of the same rows makes the files more than twice as long. A full new recording was made for comparison: 129 of 137 answers are equal to it apart from ids and times, and the other 8 differ by an older `Vary` header or are requests that only one of the two runs sent.
 

@@ -3,9 +3,18 @@ import { writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { promisify } from "node:util";
 
-import { listComments, resolveComment } from "./api";
+import {
+  createArtifactComment,
+  createComment,
+  createProject,
+  createProjectDocument,
+  listComments,
+  resolveComment,
+} from "./api";
 import { seedLargeConversation } from "./conversation-large-seed";
 import { stackValue } from "./harness-ports";
+import { inboxAt } from "./inbox-pane-scroll";
+import { asSession, replyRowId } from "./inbox-threads";
 import { withIssuePage } from "./issue-page-option";
 import { seedThreads } from "./issue-page-threads";
 import { withDatabase } from "./pg-url";
@@ -21,6 +30,7 @@ const READER = "alice";
 const ROWS = [
   "data-turn",
   "data-inbox-row",
+  "data-inbox-thread-turn",
   "data-thread-row",
   "data-thread-entry",
   "data-history-item",
@@ -285,11 +295,42 @@ function differences(left: readonly string[], right: readonly string[]): string[
   return found;
 }
 
+async function seedInbox(issue: string): Promise<{ readonly anchored: string; readonly thread: string }> {
+  const root = await createComment(issue, { body: "How far back does a cold start replay?" });
+  for (let index = 1; index <= 30; index += 1) {
+    await createComment(
+      issue,
+      { body: `Answer ${index}: the replay goes back \`${index}\` windows.`, reply_to: root.id },
+      asSession()
+    );
+  }
+  await createProject({ key: "ROWS", name: "Rows" });
+  const line = "The mirror replays the ledger on a cold start, window by window.";
+  const notes = Array.from({ length: 20 }, (_, index) => [`Note ${index + 1}: the ledger keeps a clock.`, ""]).flat();
+  const document = await createProjectDocument("ROWS", {
+    content: ["# Mirror runbook", "", ...notes, line, "", ...notes].join("\n"),
+    name: "mirror-runbook.md",
+  });
+  const head = await createArtifactComment(document.artifact.id, {
+    anchor: { artifact: document.artifact.slug, quote: "replays the ledger" },
+    body: "How long is one window?",
+  });
+  for (let index = 1; index <= 3; index += 1) {
+    await createArtifactComment(
+      document.artifact.id,
+      { body: `Answer ${index}: one hour.`, reply_to: head.id },
+      asSession()
+    );
+  }
+  return { anchored: head.id, thread: root.id };
+}
+
 test("the new page draws the rows of the old page, in their order, as fast", async ({ browser }) => {
   test.setTimeout(14_000_000);
   await sql("set statement_timeout = 0");
   const long = await seedLargeConversation();
   const small = await seedThreads();
+  const inbox = await seedInbox(small.key);
   const counts = {
     long: (await sql(`select count(*) from comments where issue_key = '${long.key}'`)).trim(),
     small: (await listComments(small.key)).length,
@@ -306,7 +347,8 @@ test("the new page draws the rows of the old page, in their order, as fast", asy
     { least: 1, name: "small threads tab", path: `/issues/${small.key}/threads?threads=1` },
     { least: 1, name: "small comment link", path: link },
     { least: 10, name: "long threads tab", path: `/issues/${long.key}/threads?threads=1` },
-    { least: 1, name: "inbox", path: "/inbox" },
+    { least: 6, name: "inbox thread", path: inboxAt(replyRowId(inbox.thread)) },
+    { least: 5, name: "inbox document thread", path: inboxAt(replyRowId(inbox.anchored)) },
     { least: 10, name: "small outline", outline: true, path: `/issues/${small.key}/conversation` },
     { least: 1, name: "small outline spec", outline: true, path: `/issues/${small.key}/spec` },
     { least: 10, name: "small outline threads", outline: true, path: `/issues/${small.key}/threads` },
