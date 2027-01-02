@@ -476,6 +476,17 @@ func (j *Journal) SetConversation(conversation Conversation) error {
 	})
 }
 
+// CutOff opens a conversation whose earlier turn was interrupted together with the disk of its journal, and owes that
+// turn. The end of that turn is in no list of ends: the one who says that it was cut off knows that end already.
+func (j *Journal) CutOff(conversation Conversation) error {
+	return j.change(func(s *state, now time.Time) error {
+		s.Conversation = conversation
+		s.Owed = &Debt{End: End{Turn: uuid.NewString(), Conversation: conversation.ID, At: now, Confirmed: true,
+			Ending: Ending{Reason: launcherwire.EndReasonInterrupted}}}
+		return nil
+	})
+}
+
 // Choose records a setting that a client chose, in the place of an earlier choice of the same setting.
 func (j *Journal) Choose(choice Choice) error {
 	return j.change(func(s *state, _ time.Time) error {

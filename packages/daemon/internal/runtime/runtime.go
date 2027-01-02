@@ -850,6 +850,8 @@ type SpawnSpec struct {
 	PhaseCommits PhaseCommits
 
 	AgentProgram string
+	// CutTurn says that the last process of the claim ended in the middle of a turn, and that none began since.
+	CutTurn bool
 
 	CodexFreshGeneration uint64
 	CodexHomeGeneration  uint64

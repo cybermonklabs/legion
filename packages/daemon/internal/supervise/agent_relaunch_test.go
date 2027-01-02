@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -37,6 +38,34 @@ func TestAnAgentRunRelaunchLeavesTheInterruptionToItsRunner(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOnlyAStartAfterACutOffTurnSaysThatATurnWasCutOff(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateReady)
+	h.m.deps.AgentRun = func(claim.Token, uint64) bool { return true }
+	wants := func(when string, want bool) {
+		t.Helper()
+		spec, err := h.m.spawnSpec(h.ctx, "boot", false, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spec.CutTurn != want {
+			t.Errorf("%s the start says that a turn was cut off: %t, want %t", when, spec.CutTurn, want)
+		}
+	}
+	wants("before any turn", false)
+	h.must(StreamTurnStart{Claim: testToken})
+	h.clock.Advance(time.Minute)
+	h.observe(runtime.Gone)
+	wants("after the end of the process during a turn", true)
+	h.relaunched()
+	wants("while the new process has begun no turn", true)
+	h.reach(StateReady)
+	h.clock.Advance(time.Minute)
+	h.must(StreamTurnStart{Claim: testToken})
+	wants("once a turn began again", false)
 }
 
 func TestALegacyProcessInterruptionIsNotToldByANewAgentRun(t *testing.T) {
