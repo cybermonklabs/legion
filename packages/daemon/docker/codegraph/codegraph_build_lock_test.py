@@ -9,6 +9,7 @@ holds a file named deaf it ignores SIGTERM, and in one that holds a file named o
 PID it writes to orphan.pid. The scene's flock records each call's arguments, then runs the real flock(1).
 """
 
+import json
 import os
 import re
 import shlex
@@ -1995,6 +1996,95 @@ class TheImagesCodegraphOnAListedCheckout(unittest.TestCase):
                     s.error(f"codegraph {command_args} ran {log}, want no intercept")
                 if s.started():
                     s.error(f"codegraph {command_args} built {actions(s.started())}, want no build")
+
+
+# The repositories of codegraph-base's lists, as the image bakes them (base/config.json).
+LEGION = {"repositoryId": 1146927990, "repo": "github.com/cybermonklabs/legion", "defaultBranch": "main"}
+AGENT_INFRA = {"repositoryId": 1418087578, "repo": "github.com/theorem-labs/agent-infra", "defaultBranch": "main"}
+LEGION_ORIGIN = "https://github.com/cybermonklabs/legion.git"
+# Git without the machine's or the user's configuration, for the rows' checkouts and for codegraph-base's reads of them.
+GIT_ALONE = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+
+
+def node_binary():
+    """The Node that runs codegraph-base, by its real path: a version manager's shim needs an environment of its own."""
+    node = shutil.which("node")
+    if not node:
+        raise AssertionError("node is not on PATH, and codegraph-base runs on it")
+    return subprocess.run([node, "-p", "process.execPath"], check=True, capture_output=True, text=True).stdout.strip()
+
+
+class TheImagesCodegraphWithCodegraphBasesOwnClassify(unittest.TestCase):
+    """The image's codegraph with codegraph-base's own classify beside it (base/ in this directory, run on Node) and the
+    intercept stub: whether a full build runs intercept or CodeGraph's CLI, as codegraph-base reads the checkout's
+    origins and its lists (the baked copy, the copy held in the pod store, and the buckets' v1/sources.json, here on a
+    file:// backend)."""
+
+    def scene(self, baked):
+        """A scene with codegraph-base's classify and baked as its baked list: (scene, environment for the launcher)."""
+        s = Scene(base=True)
+        link = os.path.join(s.libexec, "codegraph-base", "codegraph-base")
+        os.remove(link)
+        os.symlink(os.path.join(HERE, "base", "codegraph-base"), link)
+        config = os.path.join(s.tmp, "config.json")
+        with open(config, "w") as file:
+            json.dump({"buckets": {"us-west1": "west", "us-central1": "central"}, "sources": baked}, file)
+        self.buckets = os.path.join(s.tmp, "buckets")
+        self.store = os.path.join(s.tmp, "store")
+        return s, {
+            "CODEGRAPH_BASE_NODE": node_binary(),
+            "CODEGRAPH_BASE_CONFIG": config,
+            "CODEGRAPH_BASES_BUCKETS": "us-west1=west,us-central1=central",
+            "CODEGRAPH_BASES_BACKEND": "file://" + self.buckets,
+            "CODEGRAPH_BASES_METADATA": "off",
+            "CODEGRAPH_BASES_STORE": self.store,
+            **GIT_ALONE,
+        }
+
+    def checkout(self, s, name, origin, *config):
+        """A Git checkout under the scene with origin (or none) and each (key, value) of config set in it."""
+        checkout = os.path.join(s.tmp, "work", name)
+        os.makedirs(checkout)
+        env = {**os.environ, **GIT_ALONE}
+        subprocess.run(["git", "init", "-q", checkout], check=True, env=env)
+        if origin:
+            subprocess.run(["git", "-C", checkout, "remote", "add", "origin", origin], check=True, env=env)
+        for key, value in config:
+            subprocess.run(["git", "-C", checkout, "config", key, value], check=True, env=env)
+        return os.path.realpath(checkout)
+
+    def routes(self, s, env, checkout, listed, *args, cwd=None):
+        """Runs the image's codegraph with args (init CHECKOUT by default) in cwd, and errs unless it ran intercept under
+        the lock and built nothing (listed), or built CHECKOUT with CodeGraph's CLI and ran no intercept."""
+        argv = list(args) or ["init", checkout]
+        command = s.start(
+            env, "/bin/sh", "-c", 'cd "$1" && shift && exec "$@"', "caller", cwd or s.tmp, s.codegraph, *argv
+        )
+        if (code := command.wait()) != 0:
+            s.error(f"codegraph {argv} exited {code}; stderr:\n{command.stderr()}")
+        if listed:
+            if s.started():
+                s.error(f"codegraph {argv} in a listed checkout built {actions(s.started())}, want no build")
+            if s.read_log() != [f"intercept held {' '.join(argv)}"]:
+                s.error(f"codegraph {argv} ran {s.read_log()}, want intercept with its arguments under the lock")
+            return
+        if s.read_log():
+            s.error(f"codegraph {argv} ran {s.read_log()}, want no intercept")
+        if actions(s.started()) != [f"init {checkout}"]:
+            s.error(f"codegraph {argv} built {actions(s.started())}, want init {checkout}")
+
+    def test_runs_intercept_when_the_configured_origin_is_listed_and_git_fetches_from_a_mirror(self):
+        mirror = ("url.https://mirror.example.com/cybermonklabs/.insteadOf", "https://github.com/cybermonklabs/")
+        for name, origin, config, listed in (
+            ("a listed origin that insteadOf sends to a mirror", LEGION_ORIGIN, [mirror], True),
+            ("CONTROL: the listed origin", LEGION_ORIGIN, [], True),
+            ("CONTROL: an unlisted origin sent to the mirror", "https://github.com/cybermonklabs/other.git", [mirror], False),
+        ):
+            with self.subTest(name):
+                s, env = self.scene({"revision": 1, "sources": [LEGION, AGENT_INFRA]})
+                with s:
+                    self.routes(s, env, self.checkout(s, "repo", origin, *config), listed)
+
 
 
 if __name__ == "__main__":

@@ -79,7 +79,10 @@ export function indexDirName(env = process.env) {
 
 export class ClassifyError extends Error {}
 
-// { state: "listed"|"unlisted", root, repo, repositoryId, defaultBranch, indexDir } of the checkout that holds dir.
+// { state: "listed"|"unlisted", root, repo, repositoryId, defaultBranch, indexDir } of the checkout that holds dir. It is
+// listed when either of its origins is: the URL Git uses (insteadOf applied) or the configured remote.origin.url, so a
+// mirror that insteadOf puts in place of a listed GitHub origin leaves the checkout listed. An unlisted checkout's repo
+// is the first origin that names a repository, or null when neither does (then no list can name it).
 // Throws ClassifyError for a directory that does not exist or a Git that cannot run.
 export function classify(dir, sources, env = process.env) {
   let real;
@@ -98,16 +101,15 @@ export function classify(dir, sources, env = process.env) {
   const root = top ? fs.realpathSync(top) : real;
   const indexDir = path.join(root, indexDirName(env));
   if (!top) return { state: "unlisted", root, repo: null, indexDir };
-  // The URL Git uses (insteadOf applied); it echoes the name back when origin is not configured.
-  let url = git(root, ["ls-remote", "--get-url", "origin"]);
-  let repo = url && url !== "origin" ? normalizeOrigin(url) : null;
-  if (!repo) {
-    url = (git(root, ["config", "--get-all", "remote.origin.url"]) || "").split("\n")[0];
-    repo = normalizeOrigin(url);
-  }
-  if (!repo) return { state: "unlisted", root, repo: null, indexDir };
-  const source = findSource(sources, repo);
-  if (!source) return { state: "unlisted", root, repo, indexDir };
+  // The URL Git uses echoes the name back when origin is not configured.
+  const effective = git(root, ["ls-remote", "--get-url", "origin"]);
+  const configured = (git(root, ["config", "--get-all", "remote.origin.url"]) || "").split("\n")[0];
+  const repos = [effective && effective !== "origin" ? effective : null, configured]
+    .map((url) => normalizeOrigin(url))
+    .filter(Boolean);
+  if (repos.length === 0) return { state: "unlisted", root, repo: null, indexDir };
+  const source = repos.map((repo) => findSource(sources, repo)).find(Boolean);
+  if (!source) return { state: "unlisted", root, repo: repos[0], indexDir };
   return {
     state: "listed",
     root,

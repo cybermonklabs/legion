@@ -80,6 +80,55 @@ test("classify uses the URL Git uses, after insteadOf, before the configured one
   assert.equal(result.json.repo, "github.com/cybermonklabs/legion");
 });
 
+test("classify says listed when the configured origin is listed and insteadOf rewrites it to a mirror", () => {
+  const { dir } = repo([{ "a.ts": "a\n" }]);
+  assert.equal(
+    run(["classify", dir], env()).code,
+    0,
+    "CONTROL: the configured GitHub origin is listed"
+  );
+  // Git fetches from a mirror, a valid HTTPS URL of another host; the checkout is still one of legion.
+  git(
+    dir,
+    "config",
+    "url.https://mirror.example.com/cybermonklabs/.insteadOf",
+    "https://github.com/cybermonklabs/"
+  );
+  assert.equal(
+    git(dir, "ls-remote", "--get-url", "origin"),
+    "https://mirror.example.com/cybermonklabs/legion.git",
+    "CONTROL: Git's effective origin is the mirror"
+  );
+  const result = run(["classify", dir], env());
+  assert.equal(
+    result.code,
+    0,
+    `classify said ${result.stdout.trim()}, want listed by the configured origin`
+  );
+  assert.equal(result.json.repo, "github.com/cybermonklabs/legion");
+  assert.equal(result.json.repositoryId, 1146927990);
+});
+
+test("classify says listed when the effective origin is listed and the configured one is not", () => {
+  const { dir } = repo([{ "a.ts": "a\n" }], {
+    origin: "https://mirror.example.com/cybermonklabs/legion.git",
+  });
+  assert.equal(
+    run(["classify", dir], env()).code,
+    10,
+    "CONTROL: the configured mirror is not listed"
+  );
+  git(
+    dir,
+    "config",
+    "url.https://github.com/cybermonklabs/.insteadOf",
+    "https://mirror.example.com/cybermonklabs/"
+  );
+  const result = run(["classify", dir], env());
+  assert.equal(result.code, 0, result.stdout);
+  assert.equal(result.json.repo, "github.com/cybermonklabs/legion");
+});
+
 test("classify says unlisted with exit 10 for another repository, a checkout without origin and a plain directory", () => {
   const other = repo([{ "a.ts": "a\n" }], { origin: "https://github.com/someone/else.git" });
   assert.equal(run(["classify", other.dir], env()).code, 10);
