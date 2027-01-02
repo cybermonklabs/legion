@@ -46,7 +46,7 @@ held_or_ended() { compgen -G "$LOADTEST_CLUSTER_ROOT/*/held" >/dev/null || ! kil
 held_until() {
   wait_for "tenfold to hold its copy or end" held_or_ended
   compgen -G "$LOADTEST_CLUSTER_ROOT/*/held" >/dev/null || fail "tenfold ended without a hold: $(tail -n 8 "$tmp/held-out")"
-  run=$(jq -r .data.run "$fake/lock.json")
+  run=$(jq -r .data.run "$fake/${LOADTEST_RUN_NAME:+$LOADTEST_RUN_NAME-}lock.json")
   run_dir=$LOADTEST_CLUSTER_ROOT/$run
 }
 
@@ -71,7 +71,7 @@ held_started() { grep -E "^($1) " "$fake/runner-starts" || true; }
 
 part_tenfold_hold() {
 
-local HELD_FLAGS HELD_PID bad migrate_image held_plan=$tmp/held-plan.json
+local HELD_FLAGS HELD_PID bad migrate_image mark load down back held_plan=$tmp/held-plan.json
 echo '{"share": 1}' >"$held_plan"
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_MIGRATE=carries
@@ -112,10 +112,12 @@ run_cluster next --namespace "$ns" -- window low --rate-multiple 1
 wait_for "the window low to end" grep -qF 'HOLD: window low ended with status' "$tmp/held-out"
 grep -qF 'HOLD: window low ended with status 0' "$tmp/held-out" || fail "the window low failed: $(tail -n 5 "$tmp/held-out")"
 { grep '^replay-mix-low ' "$fake/runner-starts" | grep -qF -- '-rate-multiple 1 '; } || fail "the window low did not run at its own rate: $(grep '^replay-mix-low' "$fake/runner-starts")"
-for bad in "--worker-replicas 0|is not a whole number from 1 to 99" "--db-reading a|takes no --db-reading"; do
+for bad in "--worker-replicas 100|--worker-replicas '100' is not a whole number from 1 to 99" "--api-replicas 0|--api-replicas '0' is not a whole number from 1 to 99" \
+  "--worker-replicas 0 --kill-at 30s|--worker-replicas 0 goes with no --kill-at" "--worker-replicas 0 --background-multiple 2|--worker-replicas 0 goes with no --background-multiple" \
+  "--db-reading a|takes no --db-reading"; do
   # shellcheck disable=SC2086 # the command's words
   run_cluster next --namespace "$ns" -- window bad ${bad%%|*}
-  wait_for "the window with ${bad%%|*} to be refused" grep -qF "${bad#*|}" "$tmp/held-out"
+  wait_for "the window with ${bad%%|*} to be refused" grep -qF -- "${bad#*|}" "$tmp/held-out"
 done
 run_cluster next --namespace "$ns" -- window one-pod --api-replicas 1 --worker-replicas 1 --report-note "one pod of each role" \
   --schedule "$replay_schedule_file" --plan "$held_plan" --mix-change "$mix_add_one" --mix-change "$mix_add_two"
@@ -130,6 +132,23 @@ mix_changes_in_argv "$fake/plan-argv.jsonl" "$run_dir/tmp/replay-mix-one-pod-cop
   fail "next window did not give replay-plan both mix additions as two ordered arguments"
 mix_changes_in_argv "$fake/runner-argv.jsonl" replay-mix-one-pod ||
   fail "next window did not give loadgen run both mix additions as two ordered arguments"
+workers_since() { awk -v from="$1" 'NR > from && match($0, /scale deployment dispatch-worker --replicas [0-9]+/) { print substr($0, RSTART + 44, RLENGTH - 44) }' "$fake/kubectl.log" | tr '\n' ' '; }
+mark=$(wc -l <"$fake/kubectl.log")
+run_cluster next --namespace "$ns" -- window no-worker --worker-replicas 0
+wait_for "the window no-worker to end" grep -qF 'HOLD: window no-worker ended with status' "$tmp/held-out"
+grep -qF 'HOLD: window no-worker ended with status 0' "$tmp/held-out" || fail "the window no-worker failed: $(tail -n 5 "$tmp/held-out")"
+load=$(kline_after "$mark" 'run -source mix -allow-foreign -name no-worker ')
+down=$(awk -v from="$mark" 'NR > from && index($0, "scale deployment dispatch-worker --replicas 0") { at = NR } NR == load { print at; exit }' load="${load:-0}" "$fake/kubectl.log")
+back=$(awk -v from="${down:-0}" 'NR > from && /scale deployment dispatch-worker --replicas [1-9]/ { print NR; exit }' "$fake/kubectl.log")
+{ [ -n "$load" ] && [ -n "$down" ] && [ -z "$back" ] && [[ $(workers_since "$mark") == *"2 0 "* ]]; } ||
+  fail "the worker did not start for the window's checks and go to 0 before the load, to stay there (load at ${load:-none}, worker at 0 at ${down:-none}, back at ${back:-none}): $(workers_since "$mark")"
+{ held_started replay-mix-no-worker | grep -qE -- ' -step-parts [^ ]*,ci_lane[, ]' && ! held_started replay-mix-no-worker | grep -qE -- ' -step-parts [^ ]*,outbox' &&
+  held_started replay-mix-one-pod | grep -qE -- ' -step-parts [^ ]*,outbox[, ]' && [ ! -e "$run_dir/steps/no-worker/outbox-watch.jsonl" ]; } ||
+  fail "a window with no worker read an outbox that nobody sends, or promised its part: $(held_started replay-mix-no-worker)"
+{ [ "$(jq -c '[.deployments[].replicas]' "$run_dir/steps/no-worker/layout.json")" = "[2,0]" ] && [ "$(jq -c '[.deployments[].replicas]' "$run_dir/state.json")" = "[2,2]" ] &&
+  jq -e '.report_notes | any(startswith("no worker ran in this window (--worker-replicas 0)"))' "$run_dir/state.json" >/dev/null; } ||
+  fail "the step does not say that no worker ran in its window: $(jq -c .deployments "$run_dir/steps/no-worker/layout.json") $(jq -c .report_notes "$run_dir/state.json")"
+mark=$(wc -l <"$fake/kubectl.log")
 run_cluster next --namespace "$ns" -- window invalid-change --mix-change "$mix_add_one" --mix-change 'add malformed'
 wait_for "the second mix change to be refused" grep -qF -- "--mix-change 'add malformed' is not" "$tmp/held-out"
 ! grep -q '^replay-mix-invalid-change ' "$fake/runner-starts" || fail "a held window started with a malformed second mix change"
@@ -138,15 +157,26 @@ wait_for "the hold to refuse to lose its copy" grep -qF "HOLD: run $run stays: n
 run_cluster down --namespace "$ns" --run "$run"
 { ((RC != 0)) && grep -qF "down: nothing was removed: no snapshot holds the finished copy of run $run" "$tmp/out" && [ -f "$fake/lock.json" ]; } ||
   fail "down removed a finished copy that no snapshot holds: exit $RC: $(tail -n 3 "$tmp/out")"
+: >"$fake/pods-follow-scale"
 run_cluster next --namespace "$ns" -- go-on
-held_ended
+held_repeated
 ((RC == 0)) || fail "tenfold after its holds exited $RC: $(tail -n 8 "$tmp/held-out")"
-[ "$(jq -c '[.deployments[].replicas]' "$run_dir/steps/tf/layout.json")" = "[2,2]" ] || fail "the run's own window did not run with the run's pods after the window one-pod: $(jq -c .deployments "$run_dir/steps/tf/layout.json")"
+[ "$(jq -c '[.deployments[].replicas]' "$run_dir/steps/tf/layout.json")" = "[2,2]" ] || fail "the run's own window did not run with the run's pods after the window one-pod and the one with no worker: $(jq -c .deployments "$run_dir/steps/tf/layout.json")"
+load=$(kline_after "$mark" 'run -source mix -allow-foreign -name tf ')
+at_load() {
+  awk -v from="$mark" -v load="${load:-0}" -v d="$1" 'NR <= from || NR >= load + 0 { next }
+    index($0, "scale deployment " d " --replicas ") { n = $NF; ready = "" }
+    index($0, "rollout status deployment/" d " ") { ready = " ready" }
+    END { print n ready }' "$fake/kubectl.log"
+}
+[ "$(at_load dispatch), $(at_load dispatch-worker)" = "2 ready, 2 ready" ] ||
+  fail "the window after the one with no worker did not have the run's two API pods and two workers rolled out before its load (load at ${load:-none}): dispatch $(at_load dispatch), dispatch-worker $(at_load dispatch-worker), the worker's scales $(workers_since "$mark")"
+! jq -e '.report_notes | any(startswith("no worker ran"))' "$run_dir/state.json" >/dev/null || fail "the window after the one with no worker says that no worker ran: $(jq -c .report_notes "$run_dir/state.json")"
 { grep '^replay-mix-tf ' "$fake/runner-starts" | grep -qF -- '-rate-multiple 10 '; } || fail "the run's own window did not run at its rate after the window low: $(grep '^replay-mix-tf' "$fake/runner-starts")"
 [ "$(grep -cF 'vacuum (analyze) public.priority_members' "$fake/kubectl.log")" = 1 ] ||
   fail "a window with other pods of the same build vacuumed the copy again: $(grep -cF 'vacuum (analyze) public.priority_members' "$fake/kubectl.log") times"
 [ ! -f "$fake/lock.json" ] || fail "tenfold did not run down after its last window"
-pass "tenfold holds its copy and the lock when a step fails after the load, tries nothing by itself, repeats that step alone on next -- repeat, and with --hold-before-window waits before its window, runs a window of another name and rate and one with one pod of each role and its own --plan there, and goes on to its own"
+pass "tenfold holds its copy and the lock when a step fails after the load, tries nothing by itself, repeats that step alone on next -- repeat, and with --hold-before-window waits before its window, runs a window of another name and rate, one with one pod of each role and its own --plan, and one with no worker, which stops before the load and is back for the next window, and goes on to its own"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-tenfold-hold-end
@@ -740,6 +770,45 @@ run_cluster snapshot --namespace "$ns" --delete other
 run_cluster snapshot --namespace "$ns" --delete "$name"
 { ((RC == 0)) && [ ! -f "$fake/snapshot.$name.json" ]; } || fail "snapshot --delete left $name: exit $RC: $(cat "$tmp/out")"
 pass "snapshot --delete deletes a snapshot that cluster.sh took and no other"
+}
+
+part_named_tenfold() {
+
+local HELD_FLAGS HELD_PID name other_lock first
+reset_fake
+rm -rf -- "$fake/pgdisk"
+export LOADTEST_CLUSTER_ROOT=$tmp/root-named-tenfold FAKE_FAST_SLEEP=$replay_fast_sleep FAKE_MIGRATE=carries
+export "${pod_dsn_env[@]}"
+write_lock "$other_run" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+other_lock=$(cat "$fake/lock.json")
+held_args
+export LOADTEST_RUN_NAME=own7 DSN_HOST=own7-postgres.$ns.svc
+run_cluster tenfold "${HELD_FLAGS[@]}" --snapshot-class example-delete
+((RC == 0)) || fail "tenfold of own7 with its database in the cluster, beside another run's lock, exited $RC: $(tail -n 8 "$tmp/out")"
+first=$(jq -r '.metadata.labels["dispatch-loadtest/copy"]' "$fake"/snapshot.copy-*.json) name=copy-$first
+[ "$(grep -F '"persistentVolumeClaimName": ' "$fake/named.yaml" | tr -d ' ')" = '"persistentVolumeClaimName":"own7-data-own7-postgres-0"' ] ||
+  fail "tenfold of own7 did not take one snapshot, of its own claim: $(grep -F '"persistentVolumeClaimName": ' "$fake/named.yaml")"
+named_postgres_holds own7 tenfold
+named_calls_hold tenfold
+{ [ "$(cat "$fake/lock.json")" = "$other_lock" ] && [ ! -f "$fake/own7-lock.json" ] && [ -f "$fake/own7-run-state.json" ] && [ ! -e "$fake/run-state.json" ]; } ||
+  fail "own7's tenfold changed the other run's lock, left its own, or kept its state under a name that every run shares"
+pass "a named tenfold on a dump loads, copies, takes the snapshot of its own claim, runs its window and goes down beside another run's lock, naming only its own Postgres"
+
+rm -rf -- "$fake/runner" "$fake/restore-runs" "$fake/runner-starts" "$fake/named.yaml"
+: >"$fake/applied.yaml"
+: >"$fake/kubectl.log"
+export LOADTEST_RUN_NAME=own8 DSN_HOST=own8-postgres.$ns.svc
+HELD_FLAGS=("${up_args[@]}" --dispatch-commit "$commit_ok" "${HELD_FLAGS[@]:$((${#up_args[@]} + 6))}")
+FAKE_PVCS="data-postgres-0 own7-data-own7-postgres-0" run_cluster tenfold "${HELD_FLAGS[@]}" --from-snapshot "$name"
+((RC == 0)) || fail "tenfold --from-snapshot of own8 beside the claims of two other copies exited $RC: $(tail -n 8 "$tmp/out")"
+grep -qF "dataSource: {apiGroup: snapshot.storage.k8s.io, kind: VolumeSnapshot, name: $name}" "$fake/named.yaml" || fail "own8's claim is not made from the snapshot"
+named_postgres_holds own8 "tenfold --from-snapshot"
+named_calls_hold "tenfold --from-snapshot" own8
+[ "$(cat "$fake/lock.json")" = "$other_lock" ] || fail "own8's tenfold changed the other run's lock"
+FAKE_PVCS="own8-data-own8-postgres-0" run_cluster tenfold "${HELD_FLAGS[@]}" --from-snapshot "$name"
+{ ((RC != 0)) && grep -qF 'still holds the claim own8-data-own8-postgres-0 of another copy' "$tmp/out"; } || fail "own8 started on a claim of its own name that an earlier copy left: exit $RC: $(tail -n 3 "$tmp/out")"
+unset LOADTEST_RUN_NAME
+pass "a second named tenfold starts from a clone of the first one's snapshot beside the claims of two other copies, naming only its own objects, and is still refused where a claim of its own name stands"
 }
 
 part_tenfold_copy_record() {

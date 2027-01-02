@@ -1,7 +1,6 @@
 # shellcheck shell=bash
 
 HOLD_IDLE_SECONDS=3600 HOLD_END_SLACK_SECONDS=1200 HOLD_POLL_SECONDS=5
-RUN_STATE_SECRET=loadtest-run-state
 HELD_ARGS=() HELD_CHILD="" HELD_KEEP="" HELD_NEXT="" HELD_FAILED=0
 
 SNAPSHOT_KIND=volumesnapshots.snapshot.storage.k8s.io SNAPSHOT_COPY_LABEL=dispatch-loadtest/copy
@@ -45,8 +44,8 @@ snapshot_end_check() {
 snapshot_volume() {
   local said size have
   have=$(kube get pvc -o name) || die "up: --from-snapshot $1: kubectl could not list the claims of $NS; nothing was created"
-  ! grep -qxF persistentvolumeclaim/data-postgres-0 <<<"$have" ||
-    die "up: --from-snapshot $1: $NS still holds the claim data-postgres-0 of another copy, whose disk Postgres would take in place of the snapshot's; remove that run first with cluster.sh down. Nothing was created"
+  ! grep -qxF "persistentvolumeclaim/${P}data-${P}postgres-0" <<<"$have" ||
+    die "up: --from-snapshot $1: $NS still holds the claim ${P}data-${P}postgres-0 of another copy, whose disk Postgres would take in place of the snapshot's; remove that run first with cluster.sh down. Nothing was created"
   said=$(snapshot_read "$1") || return 1
   [ -n "$said" ] || die "up: --from-snapshot $1: $NS holds no such VolumeSnapshot"
   [ "$(jq -r --arg l "$SNAPSHOT_COPY_LABEL" '.metadata.labels[$l] // ""' <<<"$said")" != "" ] ||
@@ -59,25 +58,25 @@ snapshot_volume() {
 
 postgres_up() {
   ! held_outside || return 0
-  copy_is_ours "the StatefulSet postgres" || die "refusing to start Postgres in $NS: the lock does not give this run that StatefulSet (above)"
-  kube scale statefulset postgres --replicas 1 >/dev/null || die "kubectl could not scale the StatefulSet postgres to 1"
-  kube_for 1260 rollout status statefulset/postgres --timeout=1200s >/dev/null || die "Postgres was not ready within 20 min of its start"
+  copy_is_ours "the StatefulSet ${P}postgres" || die "refusing to start Postgres in $NS: the lock does not give this run that StatefulSet (above)"
+  kube scale statefulset "${P}postgres" --replicas 1 >/dev/null || die "kubectl could not scale the StatefulSet ${P}postgres to 1"
+  kube_for 1260 rollout status "statefulset/${P}postgres" --timeout=1200s >/dev/null || die "Postgres was not ready within 20 min of its start"
 }
 
 postgres_down() {
   local log=$RUN_DIR/logs/postgres-stop.log follow deadline
-  kubectl -n "$NS" logs -f postgres-0 -c postgres --since=10s >"$log" 2>&1 &
+  kubectl -n "$NS" logs -f "${P}postgres-0" -c postgres --since=10s >"$log" 2>&1 &
   follow=$!
-  copy_is_ours "the StatefulSet postgres" || die "refusing to stop Postgres in $NS: the lock does not give this run that StatefulSet (above)"
-  kube scale statefulset postgres --replicas 0 >/dev/null || die "kubectl could not scale the StatefulSet postgres to 0"
+  copy_is_ours "the StatefulSet ${P}postgres" || die "refusing to stop Postgres in $NS: the lock does not give this run that StatefulSet (above)"
+  kube scale statefulset "${P}postgres" --replicas 0 >/dev/null || die "kubectl could not scale the StatefulSet ${P}postgres to 0"
   deadline=$((EPOCHSECONDS + 300))
-  while [ -n "$(kube get pod postgres-0 --ignore-not-found -o name)" ]; do
-    ((EPOCHSECONDS < deadline)) || die "$CMD: the pod postgres-0 is still there 300 s after its StatefulSet went to 0"
+  while [ -n "$(kube get pod "${P}postgres-0" --ignore-not-found -o name)" ]; do
+    ((EPOCHSECONDS < deadline)) || die "$CMD: the pod ${P}postgres-0 is still there 300 s after its StatefulSet went to 0"
     sleep 2
   done
   wait "$follow" 2>/dev/null || true
   grep -qF 'database system is shut down' "$log" ||
-    die "$CMD: the pod postgres-0 did not say that Postgres shut down cleanly (${log#"$RUN_DIR"/}), so its disk was left as it is"
+    die "$CMD: the pod ${P}postgres-0 did not say that Postgres shut down cleanly (${log#"$RUN_DIR"/}), so its disk was left as it is"
 }
 
 # shellcheck disable=SC2016 # expanded by the runner's sh
@@ -98,15 +97,15 @@ snapshot_records_put() {
   kube_read exec "$RUNNER_POD" -c runner -- cat /work/run-records.tar >"$file" && [ "$(sha256_of "$file")" = "$sum" ] ||
     die "snapshot: the copy's records came back from the runner incomplete"
   postgres_exec -t 900 -i sh -c 'cat >"$1"' sh "$SNAPSHOT_RECORDS" <"$file" || die "snapshot: writing the copy's records beside the database failed"
-  [ "$(kube_read exec postgres-0 -c postgres -- sha256sum "$SNAPSHOT_RECORDS" | cut -d' ' -f1)" = "$sum" ] ||
+  [ "$(kube_read exec "${P}postgres-0" -c postgres -- sha256sum "$SNAPSHOT_RECORDS" | cut -d' ' -f1)" = "$sum" ] ||
     die "snapshot: the copy's records beside the database are not the ones the runner holds"
 }
 
 # snapshot_rank_gone: the ranking copy holds the source unscrubbed, so no snapshot may hold it.
 snapshot_rank_gone() {
   local left
-  left=$(kube_read get deployment dispatch-rank --ignore-not-found -o name) || die "snapshot: reading whether dispatch-rank is gone failed"
-  [ -z "$left" ] || die "snapshot: the ranking's Deployment dispatch-rank still stands, so no snapshot is taken; copy --resume deletes it"
+  left=$(kube_read get deployment "${P}dispatch-rank" --ignore-not-found -o name) || die "snapshot: reading whether ${P}dispatch-rank is gone failed"
+  [ -z "$left" ] || die "snapshot: the ranking's Deployment ${P}dispatch-rank still stands, so no snapshot is taken; copy --resume deletes it"
   left=$(psql_at postgres "select count(*) from pg_database where datname = '$COPY_RANK_DB'") || die "snapshot: reading whether $COPY_RANK_DB is gone failed"
   [ "$left" = 0 ] || die "snapshot: the unscrubbed ranking copy $COPY_RANK_DB still stands, so no snapshot is taken; copy --resume drops it"
 }
@@ -127,11 +126,11 @@ snapshot_take() {
     stop_copy
     psql_maintenance dispatch checkpoint >/dev/null || die "snapshot: the checkpoint before the snapshot failed"
     postgres_down
-    jq -n --arg n "$name" --arg c "$class" --arg r "$RUN" --arg l "$SNAPSHOT_COPY_LABEL" --arg s "$(state '.restore.snapshot // ""')" --arg d "$(state .dispatch_commit)" --arg e "${OPT[snapshot-ends]:-}" \
+    jq -n --arg n "$name" --arg c "$class" --arg p "${P}data-${P}postgres-0" --arg r "$RUN" --arg l "$SNAPSHOT_COPY_LABEL" --arg s "$(state '.restore.snapshot // ""')" --arg d "$(state .dispatch_commit)" --arg e "${OPT[snapshot-ends]:-}" \
       '{apiVersion: "snapshot.storage.k8s.io/v1", kind: "VolumeSnapshot",
         metadata: {name: $n, labels: {"app.kubernetes.io/part-of": "dispatch-loadtest", ($l): $r},
           annotations: ({"dispatch-loadtest/dump-snapshot": $s, "dispatch-loadtest/dispatch-commit": $d} + (if $e == "" then {} else {"dispatch-loadtest/ends": $e} end))},
-        spec: {volumeSnapshotClassName: $c, source: {persistentVolumeClaimName: "data-postgres-0"}}}' |
+        spec: {volumeSnapshotClassName: $c, source: {persistentVolumeClaimName: $p}}}' |
       kube create -f - >/dev/null || die "snapshot: kubectl could not create the VolumeSnapshot $name"
   fi
   deadline=$((EPOCHSECONDS + SNAPSHOT_TAKE_SECONDS))
@@ -216,12 +215,12 @@ snapshot_adopt() {
     runner_exec mkdir -p "$COPY_DIR" || die "up: mkdir $COPY_DIR in the runner failed"
     runner_put "$record" "$COPY_DIR/copy.json"
   else
-    held=$(kube_read exec postgres-0 -c postgres -- sh -c "if [ -e $SNAPSHOT_RECORDS ]; then echo kept; else echo missing; fi") ||
+    held=$(kube_read exec "${P}postgres-0" -c postgres -- sh -c "if [ -e $SNAPSHOT_RECORDS ]; then echo kept; else echo missing; fi") ||
       die "up: looking for the copy's records $SNAPSHOT_RECORDS on the snapshot's disk failed"
     [ "$held" = kept ] ||
       die "up: the snapshot's disk holds no $SNAPSHOT_RECORDS, the copy's records that cluster.sh snapshot writes there; for a snapshot made without it, give the copy's copy.json as --copy-record FILE"
-    sum=$(kube_read exec postgres-0 -c postgres -- sha256sum "$SNAPSHOT_RECORDS" | cut -d' ' -f1)
-    kube_read exec postgres-0 -c postgres -- cat "$SNAPSHOT_RECORDS" >"$file" && [ "$(sha256_of "$file")" = "$sum" ] ||
+    sum=$(kube_read exec "${P}postgres-0" -c postgres -- sha256sum "$SNAPSHOT_RECORDS" | cut -d' ' -f1)
+    kube_read exec "${P}postgres-0" -c postgres -- cat "$SNAPSHOT_RECORDS" >"$file" && [ "$(sha256_of "$file")" = "$sum" ] ||
       die "up: the copy's records on the snapshot's disk came back incomplete"
     record=$RUN_DIR/tmp/run-records-copy.json
     tar -xOf "$file" "${COPY_DIR#/work/}/copy.json" >"$record" || die "up: the copy's records hold no copy.json"
@@ -270,8 +269,7 @@ cmd_snapshot() {
   snapshot_take "${OPT[snapshot-class]}" "$name"
 }
 
-# Only --take-over reads the Secret, and a run on a Cloud SQL instance refuses it. The Secret's name
-# is one for the namespace, which such runs share under names of their own.
+# Only --take-over reads the Secret, and a run on a Cloud SQL instance refuses it.
 run_state_keep() {
   local manifest
   ! held_outside || return 0
@@ -478,13 +476,23 @@ held_window_options() {
         MIX_CHANGES+=("${words[i + 1]}") mix_changed=1
         ;;
       api-replicas | worker-replicas)
-        [[ ${words[i + 1]} =~ ^[1-9][0-9]?$ ]] || die "tenfold: window ${words[0]}: ${words[i]} '${words[i + 1]}' is not a whole number from 1 to 99"
+        [[ $flag = worker-replicas && ${words[i + 1]} = 0 || ${words[i + 1]} =~ ^[1-9][0-9]?$ ]] ||
+          die "tenfold: window ${words[0]}: ${words[i]} '${words[i + 1]}' is not a whole number from 1 to 99 (--worker-replicas: from 0)"
         [ "${OPT[layout]:-all}" = split ] || die "tenfold: window ${words[0]}: ${words[i]} is only for a run of --layout split"
-        OPT[$flag]=${words[i + 1]}
+        if [ "${words[i + 1]}" = 0 ]; then REPLAY_NO_WORKER=1; else OPT[$flag]=${words[i + 1]}; fi
         ;;
       *) OPT[$flag]=${words[i + 1]} ;;
     esac
   done
+  if [ -n "$REPLAY_NO_WORKER" ]; then
+    for flag in background-multiple phase-duration embed-pending phase-pending background-base phase-mix; do
+      [[ $given == *" $flag "* ]] || unset "OPT[$flag]"
+    done
+    for flag in background-multiple kill-at rollout-at; do
+      [ -z "${OPT[$flag]:-}" ] || die "tenfold: window ${words[0]}: --worker-replicas 0 goes with no --$flag, which needs the worker"
+    done
+    REPORT_NOTES+=("no worker ran in this window (--worker-replicas 0): the outbox was not read, no event left Dispatch for the bus, and what the report counts of background work is what the window left owed")
+  fi
   mix_after_judged_hour "${OPT[mix]:-}" || return 0
   for flag in schedule schedule-start-minute plan background-multiple phase-duration embed-pending phase-pending background-base phase-mix; do
     [[ $given == *" $flag "* ]] || unset "OPT[$flag]"
@@ -569,7 +577,7 @@ held_bus_up() {
   held_bus_wants
   if "$BUS_NEW"; then
     HUB_CLAIM_GI=$BUS_GI
-    for pod in "${HUB_PODS[@]}"; do claims+=("nats-js-$pod $BUS_GI"); done
+    for pod in "${HUB_PODS[@]}"; do claims+=("${P}nats-js-$P$pod $BUS_GI"); done
     held=$(kube_read get pvc -o json) &&
       held=$(jq '[.items[] | select(.metadata.name | IN($ARGS.positional[])) | .spec.resources.requests.storage
         | capture("^(?<n>[0-9]+)Gi$").n | tonumber] | add // 0' --args "${claims[@]% *}" <<<"$held") ||
@@ -729,7 +737,7 @@ held_exit() {
     isolated run_state_keep
     rm -f -- "$RUN_DIR/held"
     for name in sampler heartbeat; do stop_daemon "$name"; done
-    note "tenfold: exiting with status $rc; run $RUN's copy, its pods and the lock stay. Go on from a new Job with tenfold --take-over $RUN and this run's flags, or remove it with cluster.sh down --namespace $NS --run $RUN (--discard-copy where no snapshot of it is ready to use)"
+    note "tenfold: exiting with status $rc; run $RUN's copy, its pods and the lock stay. Go on from a new Job${RUN_NAME:+ of the same name (run-job --own-names --name $RUN_NAME)} with tenfold --take-over $RUN and this run's flags, or remove it with cluster.sh down --namespace $NS --run $RUN (--discard-copy where no snapshot of it is ready to use)"
   elif [ -n "${RUN_TAKEN:-}" ]; then
     note "tenfold: exiting with status $rc; tearing run $RUN down"
     isolated down_run
@@ -795,7 +803,7 @@ held_take_over() {
   [ "$(state .run)" = "$run" ] || die "tenfold: --take-over $run: the kept state.json is of run $(state .run); nothing was changed"
   [ -z "${OPT[dispatch-commit]:-}" ] || [ "$(state .dispatch_commit)" = "${OPT[dispatch-commit]}" ] ||
     die "tenfold: --take-over $run: the copy runs Dispatch at $(state .dispatch_commit), not --dispatch-commit ${OPT[dispatch-commit]}; nothing was changed"
-  began=$(kube get job runner -o 'jsonpath={.status.startTime}') && began=$(date -u -d "$began" +%s) ||
+  began=$(kube get job "${P}runner" -o 'jsonpath={.status.startTime}') && began=$(date -u -d "$began" +%s) ||
     die "tenfold: --take-over $run: reading when the runner Job started failed; nothing was changed"
   runner_seconds=$((EPOCHSECONDS - began + ${JOB_DEADLINE_SECONDS:-$RUNNER_DEADLINE_SECONDS}))
   HOLDER_POD=$(hostname)
@@ -807,7 +815,7 @@ held_take_over() {
     die "tenfold: --take-over $run: the lock $LOCK changed while this Job took it, so nothing else was changed"
   RUN_TAKEN=1 HELD_KEEP=1
   set_run "$run"
-  kube patch job runner --type merge -p "{\"spec\":{\"activeDeadlineSeconds\":$runner_seconds}}" >/dev/null ||
+  kube patch job "${P}runner" --type merge -p "{\"spec\":{\"activeDeadlineSeconds\":$runner_seconds}}" >/dev/null ||
     die "tenfold: --take-over $run: the runner Job would end with the first Job's deadline, and kubectl could not move it to this Job's"
   # shellcheck disable=SC2016 # $p, $n, $s and $i are jq's variables
   state_set '.holder_pod = $p | .pid_ns = $n | .runner_deadline_seconds = $s | if $i == "" then . else .github_fake.image = $i end

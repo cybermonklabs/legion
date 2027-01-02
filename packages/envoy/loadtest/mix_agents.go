@@ -426,6 +426,9 @@ func (d mixDocument) plannedRoutes(changes []string, share float64) ([]mixPlanne
 		if c.Op != mixRedrawOp {
 			at(mixKey{c.method, c.route}).Added = true
 		}
+		if len(c.Without) > 0 {
+			s.moveRequired(c, at)
+		}
 	}
 	out := make([]mixPlannedRoute, 0, len(planned))
 	for _, p := range planned {

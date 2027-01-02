@@ -2,8 +2,10 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -224,13 +226,13 @@ type mixFormDraw struct {
 }
 
 func (e *mixEntry) plannedForms() []mixFormDraw {
-	held := e.source.ReadForms
-	if held == nil || e.Kind != kindRead || e.poll || e.Query != "" || e.source.Method != e.Method || e.source.Route != e.Route {
+	held := e.heldForms()
+	if len(held) == 0 || e.Kind != kindRead || e.poll || e.Query != "" || e.source.Method != e.Method || e.source.Route != e.Route {
 		return nil
 	}
-	out := make([]mixFormDraw, 0, len(held.Forms))
+	out := make([]mixFormDraw, 0, len(held))
 	upTo := 0.0
-	for _, form := range held.Forms {
+	for _, form := range held {
 		upTo += form.Share
 		query, _ := mixFormQuery(e.Method+" "+e.Route, form.Form)
 		out = append(out, mixFormDraw{query: query, upTo: upTo})
@@ -277,11 +279,197 @@ func (s *mixSetup) formsSentPlain() []mixFormSentPlain {
 		}
 		named[mount] = true
 		held := e.source.ReadForms
+		if held == nil {
+			continue
+		}
 		for _, form := range held.Forms {
-			if _, why := mixFormQuery(mount, form.Form); why != "" {
+			sent := slices.ContainsFunc(e.heldForms(), func(f mixFormShare) bool { return f.Form == form.Form })
+			if _, why := mixFormQuery(mount, form.Form); why != "" && sent {
 				out = append(out, mixFormSentPlain{Name: mount, Form: form.Form, Share: form.Share, Lines: held.Lines, Span: held.Span, Why: why})
 			}
 		}
 	}
 	return out
+}
+
+const mixMovedSuffix = " moved"
+
+type mixMoved struct {
+	Forms   []mixFormShare `json:"forms"`
+	Offered int64          `json:"offered"`
+	Sent    int64          `json:"sent"`
+}
+
+type mixPart struct {
+	from     string
+	forms    []mixFormShare
+	browsers float64
+}
+
+func (e *mixEntry) heldForms() []mixFormShare {
+	switch {
+	case e.part != nil:
+		return e.part.forms
+	case e.source.ReadForms != nil:
+		return e.source.ReadForms.Forms
+	}
+	return nil
+}
+
+func (e *mixEntry) browsersOfPeople() float64 {
+	if e.part != nil {
+		return e.part.browsers
+	}
+	return e.source.browserPeopleShare()
+}
+
+func (c *mixChange) withoutGap() string {
+	for _, field := range c.Without {
+		if !slices.Contains(mixFormFields[c.Source], field) {
+			return fmt.Sprintf("the replay knows no form of %s that names the query field %q", c.Source, field)
+		}
+	}
+	mount := c.method + " " + c.route
+	switch {
+	case c.Callers != "":
+		return "without=<field> moves the requests of every caller kind; leave callers=<kind> out"
+	case c.method != http.MethodGet:
+		return fmt.Sprintf("without=<field> moves reads, and %s is none", mount)
+	case mount == c.Source && c.takes(c.query):
+		return "its target names none of the fields of without=<field>, so it has the form that the line moves"
+	case !slices.Equal(routeHoles(c.Source), routeHoles(c.route)):
+		return fmt.Sprintf("a moved request keeps the values of its path, and %s does not have the placeholders of %s", mount, c.Source)
+	}
+	return ""
+}
+
+func (c *mixChange) takes(queries ...string) bool {
+	return !slices.ContainsFunc(c.Without, func(field string) bool {
+		return slices.ContainsFunc(queries, func(query string) bool { return queryNames(query, field) })
+	})
+}
+
+func (c *mixChange) part(src, dst *mixEntry) func(kind string) float64 {
+	mount := src.Method + " " + src.Route
+	q := mixReadQueries[mount]
+	forms := src.heldForms()
+	if forms == nil {
+		forms = []mixFormShare{{Form: mixPlainForm, Share: 1}}
+	}
+	kept, moved, old := []mixFormShare{}, []mixFormShare{}, 0.0
+	for _, form := range forms {
+		query, _ := mixFormQuery(mount, form.Form)
+		if !c.takes(src.Query, q.Query, query) {
+			kept = append(kept, form)
+			continue
+		}
+		moved = append(moved, form)
+		old += form.Share
+		if c.Share < 1 {
+			kept = append(kept, mixFormShare{Form: form.Form, Share: form.Share * (1 - c.Share)})
+		}
+	}
+	if len(moved) > 0 && len(moved) == len(forms) {
+		old = 1
+	}
+	for i := range moved {
+		moved[i].Share /= old
+	}
+	agents := c.Share * old
+	for i := range kept {
+		kept[i].Share /= 1 - agents
+	}
+	browsers, inBrowser := src.browsersOfPeople(), 0.0
+	if c.takes(src.Query, cmp.Or(q.Browser, q.Query)) {
+		inBrowser = c.Share
+	}
+	people := browsers*inBrowser + (1-browsers)*agents
+	src.part, dst.part = &mixPart{forms: kept}, &mixPart{from: mount}
+	if people < 1 {
+		src.part.browsers = browsers * (1 - inBrowser) / (1 - people)
+	}
+	if people > 0 {
+		dst.part.browsers = browsers * inBrowser / people
+	}
+	c.Moved = &mixMoved{Forms: moved}
+	return func(kind string) float64 {
+		if kind == mixPersonKind || kind == mixAnonymousKind {
+			return people
+		}
+		return agents
+	}
+}
+
+func (s *mixSetup) moveTopUp(changes []mixChange) {
+	for i := range changes {
+		c := &changes[i]
+		if len(c.Without) == 0 {
+			continue
+		}
+		if src := s.entry(c.Source + " (top-up)"); src != nil {
+			c.shift(src, s.entry(c.Target), sortedKeys(src.callerDays))
+		}
+	}
+}
+
+func (s *mixSetup) moveRequired(c mixChange, at func(mixKey) *mixPlannedRoute) {
+	var moved float64
+	dst := s.entry(c.Target)
+	for _, kind := range sortedKeys(dst.rates) {
+		moved += dst.rates[kind]
+	}
+	if moved == 0 {
+		return
+	}
+	method, route, _ := strings.Cut(c.Source, " ")
+	from, to := at(mixKey{method, route}), at(mixKey{c.method, c.route})
+	required := from.RequiredPerSecond * (moved / (from.PerSecond + moved))
+	from.RequiredPerSecond -= required
+	to.RequiredPerSecond += required
+}
+
+func checkMovedRoutes(ctx context.Context, a *api, changes []mixChange) error {
+	for _, c := range changes {
+		if len(c.Without) == 0 {
+			continue
+		}
+		path := c.route
+		for _, hole := range routeHoles(c.route) {
+			path = strings.ReplaceAll(path, "{"+hole+"}", "0")
+		}
+		res := a.send(ctx, c.method, path, who{}, "", nil, "", sendOptions{anonymous: true})
+		if res.err != nil {
+			return fmt.Errorf("-mix-change %q: ask the server whether it has %s %s: %w", c.Text, c.method, c.route, res.err)
+		}
+		if res.status == http.StatusNotFound && strings.Contains(string(res.body), "no route for "+c.method) {
+			return fmt.Errorf("-mix-change %q: the server has no route %s %s, so the run sends no load; give a build that has the route, or leave the line out", c.Text, c.method, c.route)
+		}
+	}
+	return nil
+}
+
+func movedCounts(changes []mixChange, counted func(name string) (offered, sent int64)) []mixChange {
+	out := slices.Clone(changes)
+	for i := range out {
+		if out[i].Moved == nil {
+			continue
+		}
+		moved := *out[i].Moved
+		moved.Offered, moved.Sent = counted(out[i].Target)
+		out[i].Moved = &moved
+	}
+	return out
+}
+
+func (c mixChange) movedText() string {
+	target := strings.TrimSuffix(c.Target, mixMovedSuffix)
+	if len(c.Moved.Forms) == 0 {
+		return fmt.Sprintf("the mix holds no request of %s whose query names none of %s, so none went to %s", c.Source, strings.Join(c.Without, ", "), target)
+	}
+	forms := make([]string, len(c.Moved.Forms))
+	for i, form := range c.Moved.Forms {
+		forms[i] = fmt.Sprintf("%s %.3g%%", form.Form, 100*form.Share)
+	}
+	return fmt.Sprintf("%d requests sent to %s in place of %s, of %d offered: those whose query names none of %s. By the mix's shares their forms were %s",
+		c.Moved.Sent, target, c.Source, c.Moved.Offered, strings.Join(c.Without, ", "), strings.Join(forms, ", "))
 }

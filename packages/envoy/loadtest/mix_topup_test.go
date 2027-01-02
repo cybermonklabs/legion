@@ -455,3 +455,28 @@ func TestMixTopUpReadsTheCredentialOwnersAnswers(t *testing.T) {
 		t.Fatalf("the minted personal token read %+v, want only its owner's answer at limit 50, offset 0", page)
 	}
 }
+
+// A top-up gives a route the rate of a later count. It counts the requests that a line moved away by
+// their query, and what it adds goes to the new route too.
+func TestMixTopUpOfAMovedRouteAddsNoRequestInTheOldForm(t *testing.T) {
+	t.Parallel()
+	const old, successor = "/api/v1/issues/{key}/references", "/api/v2/issues/{key}/references"
+	p, err := mixReplayPlanOf([]string{"-source", "mix", "-mix", mixFixtureFile, "-copy", copyFixtureFile, "-duration", "1m", "-mix-hour", mixHourDay,
+		"-mix-change", "move 1.0 GET " + old + " -> GET " + successor + " without=counts,direction",
+		"-mix-top-up", topUpTestFile(t, topUpTestRoute(t, "GET", old, 2))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left, moved float64
+	for _, e := range p.Entries {
+		if strings.HasPrefix(e.Name, "GET "+old) {
+			left += e.PerSecond
+		}
+		if strings.HasPrefix(e.Name, "GET "+successor) {
+			moved += e.PerSecond
+		}
+	}
+	if left != 0 || math.Abs(moved-2) > 1e-9 {
+		t.Errorf("the plan leaves %g requests/s in the old form and moves %g, want all 2 of the top-up moved", left, moved)
+	}
+}

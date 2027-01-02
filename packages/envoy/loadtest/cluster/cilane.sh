@@ -273,7 +273,7 @@ ci_lane_fake() {
   local name=$1 pod=$2 method=$3 path=$4 body=${5:-} args out rc
   args=(curl -fsS --max-time 30 -X "$method")
   [ -z "$body" ] || args+=(-H 'Content-Type: application/json' --data "$body")
-  out=$(copy_exec "$pod" envoy-dispatch "the Dispatch pod $pod" "${args[@]}" "http://github-fake.$NS.svc:9022$path" </dev/null 2>&1) || {
+  out=$(copy_exec "$pod" envoy-dispatch "the Dispatch pod $pod" "${args[@]}" "http://${P}github-fake.$NS.svc:9022$path" </dev/null 2>&1) || {
     rc=$?
     die "replay-mix $name: the CI lane's step stopped the run before load: $method $path of the GitHub fake, sent from $pod, failed ($rc): $(tr '\n' ' ' <<<"$out")"
   }

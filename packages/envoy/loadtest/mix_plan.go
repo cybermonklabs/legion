@@ -255,6 +255,7 @@ func planMix(s *mixSetup, duration time.Duration, stream uint64) mixPlanCounts {
 			out.PollsPerSessionMax = max(out.PollsPerSessionMax, perSession[id])
 		}
 	}
+	out.Changes = movedCounts(s.changes, func(name string) (int64, int64) { return int64(offered[name]), 0 })
 	out.Search = search.record(s.pools.search)
 	out.Documents = s.docReports(docs)
 	if s.pools.dry {

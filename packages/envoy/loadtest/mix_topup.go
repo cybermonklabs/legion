@@ -124,16 +124,23 @@ func (s *mixSetup) applyTopUp() error {
 		r.PerSecond *= share
 		var templates []*mixEntry
 		var baseline float64
+		note := ""
 		for _, e := range s.recorded() {
+			if e.part != nil && e.part.from == r.Method+" "+r.Route {
+				e.finish()
+				baseline += e.total
+				note = "a -mix-change sends requests of this route as " + e.Name + ", and offered and sent do not count them"
+				continue
+			}
 			if e.Method == r.Method && e.Route == r.Route && !e.toppedUp && !e.oneProject {
 				e.finish()
 				baseline += e.total
-				if !e.closes {
+				if !e.closes && (e.part == nil || e.part.from == "") {
 					templates = append(templates, e)
 				}
 			}
 		}
-		line := mixTopUpRate{Method: r.Method, Route: r.Route, Basis: r.Basis, MixPerSecond: baseline, GivenPerSecond: in.doc.Routes[i].PerSecond, PerSecond: math.Max(baseline, r.PerSecond)}
+		line := mixTopUpRate{Method: r.Method, Route: r.Route, Basis: r.Basis, MixPerSecond: baseline, GivenPerSecond: in.doc.Routes[i].PerSecond, PerSecond: math.Max(baseline, r.PerSecond), Note: note}
 		if r.Route == "/api/v1/me/answers" {
 			line.Query = "limit=50, offset=0 (server defaults; source query values unavailable)"
 		}

@@ -163,6 +163,12 @@ func sizingReadingsOf(step string, layout *stepLayout, procs []dispatchProcess, 
 	for _, d := range layout.Deployments {
 		role := sizingRoleReading{Deployment: d.Name, Roles: d.Roles, Replicas: d.Replicas, CPU: d.CPU, Memory: d.Memory,
 			MinutesExpected: int(we.Sub(ws) / time.Minute)}
+		if d.Replicas == 0 {
+			role.AcquireUnmeasured = "no pod of this Deployment ran in this window"
+			role.Gaps = append(role.Gaps, role.AcquireUnmeasured)
+			out.Roles = append(out.Roles, role)
+			continue
+		}
 		if samples == nil {
 			role.Gaps = append(role.Gaps, "the step holds no cgroup.jsonl, so CPU and memory were not read")
 		} else {

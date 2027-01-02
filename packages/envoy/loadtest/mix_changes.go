@@ -30,7 +30,7 @@ const mixRedrawOp = "redraw"
 
 const mixChangeForms = "'add <METHOD> <route>[?query] like <METHOD> <route> [callers=<kind>] share=<f>', " +
 	"'add " + mixSpecRoute + "|" + mixBoardMoveRoute + " like <METHOD> <route> [callers=<kind>] one-project[=<KEY>] per-hour=<n>|share=<f>', " +
-	"'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>]' or 'redraw <METHOD> <route> max-bytes=<n>|max-issues=<n>'"
+	"'move <f> <METHOD> <route> -> <METHOD> <route>[?query] [callers=<kind>|without=<field>[,<field>]]' or 'redraw <METHOD> <route> max-bytes=<n>|max-issues=<n>'"
 
 type mixChange struct {
 	Text                 string         `json:"text"`
@@ -41,6 +41,8 @@ type mixChange struct {
 	Target               string         `json:"target"`
 	Callers              string         `json:"callers,omitempty"`
 	OneProject           *mixOneProject `json:"one_project,omitempty"`
+	Without              []string       `json:"without,omitempty"`
+	Moved                *mixMoved      `json:"moved,omitempty"`
 	MaxBytes             int            `json:"max_bytes,omitempty"`
 	MaxIssues            int            `json:"max_issues,omitempty"`
 	Redraw               *mixRedraw     `json:"redraw,omitempty"`
@@ -128,6 +130,8 @@ func parseMixChange(text string) (mixChange, error) {
 			return fail(fmt.Sprintf("%q is not max-bytes=<n> or max-issues=<n>", kv))
 		case ok && k == "callers" && v != "":
 			c.Callers = v
+		case ok && k == "without" && c.Op == "move":
+			c.Without = strings.Split(v, ",")
 		case ok && k == "share" && c.Op == "add":
 			share, err := strconv.ParseFloat(v, 64)
 			if err != nil || !finite(share) || share <= 0 {
@@ -149,11 +153,16 @@ func parseMixChange(text string) (mixChange, error) {
 				c.OneProject.Source = mixOneProjectMostCreates
 			}
 		default:
-			return fail(fmt.Sprintf("%q is not callers=<kind>%s", kv, map[bool]string{true: ", share=<f>, per-hour=<n> or one-project[=<KEY>]"}[c.Op == "add"]))
+			return fail(fmt.Sprintf("%q is not callers=<kind>%s", kv, map[string]string{"add": ", share=<f>, per-hour=<n> or one-project[=<KEY>]", "move": " or without=<field>[,<field>]"}[c.Op]))
 		}
 	}
 	if c.Op == "add" {
 		if why := c.addGap(); why != "" {
+			return fail(why)
+		}
+	}
+	if len(c.Without) > 0 {
+		if why := c.withoutGap(); why != "" {
 			return fail(why)
 		}
 	}
@@ -172,10 +181,13 @@ func parseMixChange(text string) (mixChange, error) {
 	if c.OneProject != nil {
 		c.Target = mixOneProjectNames[c.Target]
 	}
+	if len(c.Without) > 0 {
+		c.Target += mixMovedSuffix
+	}
 	return c, nil
 }
 
-func (s *mixSetup) apply(c mixChange) error {
+func (s *mixSetup) apply(c *mixChange) error {
 	if c.Op == mixRedrawOp {
 		return nil
 	}
@@ -194,6 +206,9 @@ func (s *mixSetup) apply(c mixChange) error {
 		kinds = []string{c.Callers}
 	}
 	dst := s.entry(c.Target)
+	if dst != nil && len(c.Without) > 0 {
+		return fmt.Errorf("-mix-change %q: another line moves requests to %s by the fields of their query; give one such line for each target", c.Text, mixEntryName(c.method, c.route, c.query))
+	}
 	if dst == nil {
 		class := classifyRoute(c.method, c.route)
 		dst = &mixEntry{Name: c.Target, Method: c.method, Route: c.route, Query: c.query, Family: class.Family, Kind: class.Kind,
@@ -201,17 +216,27 @@ func (s *mixSetup) apply(c mixChange) error {
 		s.entries = append(s.entries, dst)
 	}
 	if c.PerHour > 0 {
-		return s.applyPerHour(c, src, dst, kinds)
+		return s.applyPerHour(*c, src, dst, kinds)
+	}
+	c.shift(src, dst, kinds)
+	return nil
+}
+
+func (c *mixChange) shift(src, dst *mixEntry, kinds []string) {
+	shareOf := func(string) float64 { return c.Share }
+	if len(c.Without) > 0 {
+		shareOf = c.part(src, dst)
 	}
 	for _, kind := range kinds {
-		moved := c.Share * src.rates[kind]
-		perDay := c.Share * src.callerDays[kind]
+		share := shareOf(kind)
+		moved := share * src.rates[kind]
+		perDay := share * src.callerDays[kind]
 		dst.rates[kind] += moved
 		dst.callerDays[kind] += perDay
 		dst.perDay += perDay
 		srcHours, dstHours := src.callerHours[kind], dst.callerHours[kind]
 		for h, n := range srcHours {
-			perHour := c.Share * n
+			perHour := share * n
 			dstHours[h] += perHour
 			dst.perHour[h] += perHour
 			if c.Op == "move" {
@@ -227,7 +252,6 @@ func (s *mixSetup) apply(c mixChange) error {
 			src.callerHours[kind] = srcHours
 		}
 	}
-	return nil
 }
 
 func (s *mixSetup) planRedraws() error {
@@ -383,6 +407,8 @@ func (c mixChange) reportText() string {
 	}
 	b := c.Redraw
 	switch {
+	case c.Moved != nil:
+		return c.Text + ": " + c.movedText()
 	case c.Op == "move":
 		return fmt.Sprintf("%s: share %g of %s's requests from %s moved to %s", c.Text, c.Share, c.Source, callers, c.Target)
 	case c.PerHour > 0:

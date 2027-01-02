@@ -179,11 +179,11 @@ end_run "$end_run_store" --run "$run" --at "$at"
 [ "$(awk '{ print $1 }' "$store.deletes" | sort -un | head -1)" = "$((clock_start + 180))" ] || fail "end-run --run deleted before its time: $(cut -c1-120 "$store.deletes")"
 # shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
 keeps='
-held_copy_stays() { [ -n "$1" ] || echo "no snapshot holds the finished copy"; }' taken='
+held_copy_stays() { [ -n "$1" ] || echo "no snapshot holds the finished copy of $RUN_STATE_SECRET"; }' taken='
 kube_lock_get() { jq -n --arg r "$TAKEN_RUN" "{data: {run: \$r, \"holder-pod\": \"other-abcde\"}}"; }'
 fill "$incluster"
 end_run "$end_run_store$keeps" --run "$run" --at "$at"
-{ ((RC != 0)) && [ ! -e "$store.deletes" ] && grep -qF 'end-run: nothing was deleted: no snapshot holds the finished copy' "$tmp/out"; } ||
+{ ((RC != 0)) && [ ! -e "$store.deletes" ] && grep -qF 'end-run: nothing was deleted: no snapshot holds the finished copy of loadtest-run-state' "$tmp/out"; } ||
   fail "end-run --run deleted a finished copy that down keeps: exit $RC: $(cat "$tmp/out")"
 end_run "$end_run_store$keeps" --run "$run" --discard-copy --at "$at"
 { ((RC == 0)) && [ "$(names)" = "$others_names" ]; } || fail "end-run --run --discard-copy left the copy: exit $RC: $(cat "$tmp/out")"
@@ -192,6 +192,29 @@ TAKEN_RUN=$run end_run "$end_run_store$taken" --run "$run" --discard-copy --at "
 { ((RC != 0)) && [ ! -e "$store.deletes" ] && grep -qF "the lock names other-abcde as the holder of run $run, and that is no pod of the Job own7" "$tmp/out"; } ||
   fail "end-run --run deleted a run that another Job took over: exit $RC: $(cat "$tmp/out")"
 pass "end-run --run deletes a run with its Postgres in the namespace at its time, and deletes nothing where down would keep the finished copy and no --discard-copy is given, or where another Job holds the run"
+
+fill "$objects"
+end_run "$end_run_store$keeps" --at "$at"
+{ ((RC != 0)) && [ ! -e "$store.deletes" ] && grep -qF 'end-run: nothing was deleted: no snapshot holds the finished copy of own7-loadtest-run-state' "$tmp/out"; } ||
+  fail "end-run of a named run deleted a finished copy that down keeps, or looked for its state under another run's name: exit $RC: $(cat "$tmp/out")"
+TAKEN_RUN=$run end_run "$end_run_store$taken" --discard-copy --at "$at"
+{ ((RC != 0)) && [ ! -e "$store.deletes" ] && grep -qF "the lock names other-abcde as the holder of run $run, and that is no pod of the Job own7" "$tmp/out"; } ||
+  fail "end-run of a named run deleted it though another Job took it over: exit $RC: $(cat "$tmp/out")"
+end_run "$end_run_store$keeps" --discard-copy --at "$at"
+{ ((RC == 0)) && [ "$(names)" = "$others_names" ]; } || fail "end-run --discard-copy of a named run left the copy: exit $RC: $(cat "$tmp/out")"
+pass "end-run of a named run finds its lock and kept state under its name, and deletes nothing where down would keep the finished copy and no --discard-copy is given, or where another Job holds the run"
+
+# shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
+STORE=$store LONE_RUN=$run run_cluster_override "$end_run_store"'
+main() {
+  local o
+  for o; do
+    jq -n --arg kind "${o%%/*}" --arg name "${o#*/}" --arg r "$LONE_RUN" "{items: [{kind: \$kind, metadata: {name: \$name, labels: {\"dispatch-loadtest/run\": \$r}}}]}" >"$STORE"
+    printf "%s %s\n" "$o" "$(end_run_ids own7 "")"
+  done
+}' StatefulSet/own7-postgres Service/own7-postgres PersistentVolumeClaim/own7-data-own7-postgres-0 Secret/own7-postgres-credentials Secret/own7-loadtest-run-state
+{ ((RC == 0)) && [ "$(grep -c " $run\$" "$tmp/out")" = 5 ]; } || fail "end-run does not find a named run by each part of its own Postgres or its kept state alone: exit $RC: $(cat "$tmp/out")"
+pass "end-run finds a named run of which one part of its Postgres or its kept state alone is left"
 
 # shellcheck disable=SC2016 # expanded by cluster.sh's shell when the override runs
 bad='now() { printf 1800000000; }; scratch_clone() { printf "clone ends %s\n" "$3"; exit 0; }

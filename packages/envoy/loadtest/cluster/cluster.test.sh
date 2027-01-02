@@ -779,6 +779,8 @@ if [[ " $* " == *" -- /opt/loadgen/loadgen server-log-read -dir /var/run/server-
 fi
 fake_p=${LOADTEST_RUN_NAME:+$LOADTEST_RUN_NAME-}
 sent=("$@")
+# A named run's calls alone, its daemons' included, beside those of every run in kubectl.log.
+[ -z "$fake_p" ] || printf '%s\n' "$*" >>"$FAKE_DIR/${fake_p}kubectl.log"
 [ -z "$fake_p" ] || set -- "${@//"$fake_p"/}"
 lockf=$FAKE_DIR/${fake_p}lock.json
 read_input() {
@@ -1320,14 +1322,29 @@ case $verb in
       # held_take_over's reads: the lock holder's pod, which has ended unless FAKE_HOLDER_PHASE says
       # otherwise, and the Secret that keeps the run's state.json.
       *"get pod test-worker-0 --ignore-not-found -o json")
-        jq -n --arg u "$(jq -r '.data."holder-uid"' "$FAKE_DIR/lock.json")" --arg p "${FAKE_HOLDER_PHASE:-Failed}" \
+        jq -n --arg u "$(jq -r '.data."holder-uid"' "$lockf")" --arg p "${FAKE_HOLDER_PHASE:-Failed}" \
           '{metadata: {name: "test-worker-0", uid: $u}, status: {phase: $p}}'
         ;;
       *"get volumesnapshots.snapshot.storage.k8s.io "*)
         for a in "$@"; do [ ! -f "$FAKE_DIR/snapshot.$a.json" ] || cat "$FAKE_DIR/snapshot.$a.json"; done
         ;;
       *"get job runner -o jsonpath={.status.startTime}") printf '2026-12-29T00:00:00Z' ;;
-      *"get secret loadtest-run-state "*) [ ! -f "$FAKE_DIR/run-state.json" ] || cat "$FAKE_DIR/run-state.json" ;;
+      *"get secret loadtest-run-state "*) [ ! -f "$FAKE_DIR/${fake_p}run-state.json" ] || cat "$FAKE_DIR/${fake_p}run-state.json" ;;
+      # A pod with no name of its own (LOADTEST_RUN_NAME) that reads a named run's lock or kept state.
+      *"get configmap "*"-dispatch-loadtest-lock "* | *"get secret "*"-loadtest-run-state "*)
+        name=$(awk '{ for (i = 1; i < NF; i++) if ($i == "configmap" || $i == "secret") { print $(i + 1); exit } }' <<<"$*")
+        name=${name/%dispatch-loadtest-lock/lock} name=${name/%loadtest-run-state/run-state}
+        [ ! -f "$FAKE_DIR/$name.json" ] || cat "$FAKE_DIR/$name.json"
+        ;;
+      # run_prefix_find's read: the locks and the kept states that carry the run's label.
+      *"get configmaps,secrets -l "*" -o name")
+        for name in "$FAKE_DIR"/*lock.json; do
+          [ ! -f "$name" ] || [ "$(jq -r .data.run "$name")" != "${sel#*=}" ] || printf 'configmap/%sdispatch-loadtest-lock\n' "$(basename "$name" lock.json)"
+        done
+        for name in "$FAKE_DIR"/*run-state.json; do
+          [ ! -f "$name" ] || [ "$(jq -r '.metadata.labels["dispatch-loadtest/run"]' "$name")" != "${sel#*=}" ] || printf 'secret/%sloadtest-run-state\n' "$(basename "$name" run-state.json)"
+        done
+        ;;
       # sign_in_issuer_place's read of Service stub-identity's cluster IP: FAKE_STUB_IDENTITY_IP, or
       # 10.96.0.77.
       *"get service stub-identity -o jsonpath={.spec.clusterIP}") printf '%s' "${FAKE_STUB_IDENTITY_IP-10.96.0.77}" ;;
@@ -1350,8 +1367,8 @@ case $verb in
       *"get service postgres -o jsonpath={.metadata.labels.dispatch-loadtest/run}")
         if [ -n "${FAKE_PG_SERVICE_RUN+set}" ]; then
           printf '%s' "$FAKE_PG_SERVICE_RUN"
-        elif [ -f "$FAKE_DIR/lock.json" ]; then
-          jq -j '.data.run // ""' "$FAKE_DIR/lock.json"
+        elif [ -f "$lockf" ]; then
+          jq -j '.data.run // ""' "$lockf"
         fi
         ;;
       *" get resourcequota -o json")
@@ -1466,9 +1483,16 @@ case $verb in
         api=""
         [[ $sel != *dispatch-loadtest/api=true* ]] || api=true
         [[ $sel != *dispatch-loadtest/api=false* ]] || api=false
-        jq --arg d "$deployment" --arg n "$replicas" --arg api "$api" '
+        stopped=""
+        [ ! -e "$FAKE_DIR/pods-follow-scale" ] ||
+          stopped=$(awk 'match($0, /scale deployment [^ ]+ --replicas [0-9]+/) { split(substr($0, RSTART, RLENGTH), w, " "); last[w[3]] = w[5] + 0 }
+            END { for (d in last) if (last[d] == 0) print d }' "$FAKE_DIR/kubectl.log")
+        jq --arg d "$deployment" --arg n "$replicas" --arg api "$api" --arg p "$fake_p" --arg stopped "$stopped" '
           .metadata.resourceVersion = "" |
+          .items |= map(if .metadata.name == "postgres-0" then .metadata.name = $p + "postgres-0" else . end) |
           (if $api == "" then . else .items |= map(select(.metadata.labels["dispatch-loadtest/api"] == $api)) end) |
+          ($stopped | split("\n")) as $gone |
+          .items |= map((.metadata.labels["dispatch-loadtest/deployment"] // "") as $of | select($of == "" or ($gone | all(. != $of)))) |
           if $d == "" then . else
             .items |= map(select(.metadata.labels["dispatch-loadtest/deployment"] == $d and $n != "0"))
           end' "$file"
@@ -1631,7 +1655,7 @@ case $verb in
         /^[^[:space:]#]/ { metadata = 0 }
         END { emit(); print "" }' <<<"$input")
     fi
-    [ "$objects" != Secret/loadtest-run-state ] || printf '%s\n' "$input" >"$FAKE_DIR/run-state.json"
+    [ "$objects" != Secret/loadtest-run-state ] || printf '%s\n' "$input" >"$FAKE_DIR/${fake_p}run-state.json"
     if [[ " $objects " == *" StatefulSet/nats "* ]]; then
       rm -f -- "$FAKE_DIR/hub-removed"
       if [ -n "${FAKE_PVCS_FILE:-}" ]; then
@@ -1648,8 +1672,8 @@ case $verb in
     if [[ " $* " == *" patch configmap dispatch-loadtest-lock --type json -p "* ]]; then
       jq --argjson p "${*: -1}" 'reduce $p[] as $o (.; ($o.path | ltrimstr("/") | split("/")) as $at
         | if $o.op == "test" then (if getpath($at) == $o.value then . else error("the test of \($o.path) failed") end) else setpath($at; $o.value) end)' \
-        "$FAKE_DIR/lock.json" >"$FAKE_DIR/lock.json.new" || exit 1
-      mv -- "$FAKE_DIR/lock.json.new" "$FAKE_DIR/lock.json"
+        "$lockf" >"$lockf.new" || exit 1
+      mv -- "$lockf.new" "$lockf"
     fi
     if [[ $* == *" patch statefulset nats "* ]]; then
       case $(jq -r '"\(.metadata.resourceVersion) \(.spec.replicas)"' <<<"${*: -1}") in
@@ -1799,9 +1823,9 @@ case $verb in
     fi
     run=${sel#dispatch-loadtest/run=}
     run=${run%%,*}
-    if [ -f "$lockf" ] && [ "$(jq -r .data.run "$lockf")" = "$run" ]; then
-      rm -f "$lockf"
-    fi
+    for name in "$FAKE_DIR"/*lock.json; do
+      [ ! -f "$name" ] || [ "$(jq -r .data.run "$name")" != "$run" ] || rm -f "$name"
+    done
     ;;
   exec)
     # FAKE_RUNNER_EXEC_FAIL=FILE: once FILE exists, every exec into the runner pod fails the way
@@ -2288,10 +2312,23 @@ case $verb in
       # refuses the guard on dispatch, FAKE_RANK_GUARD=broker the one on the ranking copy
       # (DSN_DBNAME=dispatch_rank), naming broker as the guard refuses a database that still holds
       # it; FAKE_GUARD=other-instance refuses the guard that is given an Auth Proxy, as one that reaches
-      # another server; any other value passes. Each call is recorded so a part sees it ran.
+      # another server; any other value passes. An in-cluster guard that is handed two run ids, or a
+      # Service (-pg-service) that is not the DSN's host, is refused as loadgen refuses it. Each call is
+      # recorded so a part sees it ran.
       *"copy -check-target"*)
         printf '%s\n' "${cmd[*]}" >>"$FAKE_DIR/guard-runs"
         guard_kind=${FAKE_GUARD:-pass}
+        if [[ "${sent[*]}" =~ \ -namespace\ ([^\ ]+)\ (-pg-service\ ([^\ ]+)\ )?-service-run\ ([^\ ]+)\ -lock-run\ ([^\ ]+) ]]; then
+          guard_host=${BASH_REMATCH[3]}.${BASH_REMATCH[1]}.svc
+          if [ -n "${BASH_REMATCH[3]}" ] && [ "${DSN_HOST:-}" != "$guard_host" ]; then
+            echo "loadgen copy: refusing incluster target: DSN host \"${DSN_HOST:-}\" must be \"$guard_host\" or \"$guard_host.cluster.local\"" >&2
+            exit 1
+          fi
+          if [ "${BASH_REMATCH[4]}" != "${BASH_REMATCH[5]}" ]; then
+            echo "loadgen copy: refusing incluster target: service ${BASH_REMATCH[1]}/${BASH_REMATCH[3]:-postgres} run label \"${BASH_REMATCH[4]}\" does not match lock \"${BASH_REMATCH[5]}\"" >&2
+            exit 1
+          fi
+        fi
         [[ $c != *DSN_DBNAME=dispatch_rank* ]] || guard_kind=${FAKE_RANK_GUARD:-pass}
         if [ "$guard_kind" = other-instance ] && [[ $c == *" -proxy-address "* ]]; then
           echo 'loadgen copy: 10.9.8.7:5432 is a server started 2026-12-22T09:00:00.123456Z and the Auth Proxy at 127.0.0.1:5432 reaches one started 2026-12-22T08:00:00.654321Z' >&2
@@ -2844,8 +2881,8 @@ case $verb in
         hz_commit=null
         if [ -n "${FAKE_HEALTHZ_COMMIT:-}" ]; then
           hz_commit=$FAKE_HEALTHZ_COMMIT
-        elif [ -f "$FAKE_DIR/lock.json" ]; then
-          hz_commit=$(jq -c '.dispatch_commit // null' "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$FAKE_DIR/lock.json")/state.json" 2>/dev/null) || hz_commit=null
+        elif [ -f "$lockf" ]; then
+          hz_commit=$(jq -c '.dispatch_commit // null' "$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$lockf")/state.json" 2>/dev/null) || hz_commit=null
         fi
         hz_outbox=${FAKE_HEALTHZ_OUTBOX:-}
         for hz_pod in ${FAKE_HEALTHZ_NO_OUTBOX:-}; do
@@ -5047,7 +5084,7 @@ reset_fake() {
     "$fake/drive-job.log" "$fake/drive-credentials" "$fake/drive-term" "$fake/drive-term-at" "$fake/drive-pod-wait-polls" "$fake/drive-lost" "$fake/drive-end" \
     "$fake/pods.role.drive.json" "$fake/cgroup-merge-roles.log" \
     "$fake/pods.role.restore.json" "$fake/restore-job.log" "$fake/restore-runs" "$fake/restore-stdin" "$fake/restore-source" "$fake/pod-cpu.log" "$fake"/podlog.* "$fake"/followlog.* "$fake"/livelog.* \
-    "$fake/run-state.json" "$fake"/snapshot* "$fake/pgdisk/run-records.tar" \
+    "$fake"/*run-state.json "$fake"/*-kubectl.log "$fake"/snapshot* "$fake/pgdisk/run-records.tar" \
     "$fake/dispatch-delete.log" "$fake/replay-ids-move.sql" "$fake/fixture-preparation.sql" "$fake/mix-credentials-runs" \
     "$fake/jobs.yaml" "$fake/job-events.log" "$fake/term-sent" "$fake/seed-migrated" "$fake/request-roles" "$fake/runner-running" "$fake/run-objects.json" "$fake/events.json" \
     "$fake/upkeep-runs" "$fake"/sq.*.yaml "$fake/scratch-sql.yaml" "$fake/scratch-sql-calls" "$fake/scratch-sql-events" "$fake/failover-logins" "$fake/psql-runs" "$fake/pod-calls" "$fake/cloudsql-dispatch-db" \
@@ -5062,7 +5099,7 @@ reset_fake() {
     "$fake/healthz.log" \
     "$fake/dispatch-patches" "$fake/nats-lingers" "$fake/nats-back" "$fake/listens" "$fake/count-ended" "$fake/drive-release" "$fake/drive-database" "$fake/owners-read" "$fake/owners-read-in-count" "$fake/rollout-started" \
     "$fake/dispatch-patch-started" "$fake/dispatch-patch-release" "$fake/dispatch-reads" \
-    "$fake/log-parameters-off"
+    "$fake/log-parameters-off" "$fake/pods-follow-scale"
   rm -rf -- "$fake/runner" "$fake/bundle-fixture" "$fake/drive" "$fake/restore" "$fake"/recall-cm.* "$fake"/recall-work.* "$fake/graph-jobs" "$fake/window-end-files" "$fake/load-starts" "$fake"/job.migrate-* \
     "$fake/private-log" "$fake/pg-unclean" "$fake/rank-chart"
   write_pods
@@ -8960,9 +8997,6 @@ for bad in Own7 own7- "$(printf 'a%.0s' {1..31})"; do
   LOADTEST_RUN_NAME=$bad run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
   { ((RC != 0)) && grep -qF "LOADTEST_RUN_NAME '$bad' is not" "$tmp/out"; } || fail "up took LOADTEST_RUN_NAME '$bad': exit $RC: $(cat "$tmp/out")"
 done
-LOADTEST_RUN_NAME=own7 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
-{ ((RC != 0)) && grep -qF 'a run with a name of its own (LOADTEST_RUN_NAME own7) takes --database cloudsql' "$tmp/out"; } ||
-  fail "up took a run with a name of its own on the in-cluster database: exit $RC: $(cat "$tmp/out")"
 no_create || fail "up created something before refusing a run's name"
 
 write_lock "$other_run" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -9048,24 +9082,137 @@ LOADTEST_RUN_NAME=own7 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of own7 exited $RC: $(cat "$tmp/out")"
 [ ! -f "$fake/own7-lock.json" ] || fail "down of own7 left its lock"
 [ "$(cat "$fake/lock.json")" = "$other_lock" ] || fail "down of own7 changed the other run's lock"
-pass "a run with a name of its own (LOADTEST_RUN_NAME) comes up beside another run's lock with a lock and objects of its own, each named NAME-..., its Services selecting its own pods, its pods dialling its own Services and the file store's host aliased to its own, every kubectl call naming its own objects, and down leaves the other run's lock; a bad name and the in-cluster database are refused before anything is made"
+pass "a run with a name of its own (LOADTEST_RUN_NAME) comes up beside another run's lock with a lock and objects of its own, each named NAME-..., its Services selecting its own pods, its pods dialling its own Services and the file store's host aliased to its own, every kubectl call naming its own objects, and down leaves the other run's lock; a bad name is refused before anything is made"
 }
 
-# named_calls_hold VERB: fails where a kubectl call of the run own7 names an object without the run's
+named_objects() {
+  PATH=$real_path python3 -c 'import sys,yaml
+made = set()
+for d in yaml.safe_load_all(open(sys.argv[1])):
+    for o in (d["items"] if d and d.get("kind") == "List" else [d] if d else []):
+        made.add(o["kind"] + "/" + o["metadata"]["name"])
+print("\n".join(sorted(made)))' "$1"
+}
+
+named_postgres_holds() {
+  local said
+  said=$(grep -hoE "[-a-z0-9]*postgres(-0|-credentials|\.$ns\.svc)|(statefulset|service|StatefulSet|Service)[/ ][-a-z0-9]*postgres\b" "$fake/$1-kubectl.log" "$fake/named.yaml" | sort -u)
+  [ -n "$said" ] || fail "$2 of $1 names no Postgres object"
+  said=$(grep -vE "(^|[/ ])($1-data-)?$1-postgres" <<<"$said") || return 0
+  fail "$2 of $1 names a Postgres that is not $1's, $(tr '\n' ' ' <<<"$said"): $(grep -hE -m3 "(^|[^-])${said%%$'\n'*}" "$fake/$1-kubectl.log" "$fake/named.yaml" | cut -c1-300)"
+}
+
+part_named_incluster() {
+local name line want said all held plain rows
+local -A runs=()
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-named-incluster
+export "${pod_dsn_env[@]}"
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+((RC == 0)) || fail "up of the run with no name exited $RC: $(cat "$tmp/out")"
+runs[plain]=$(jq -r .data.run "$fake/lock.json")
+cat "$fake/created.yaml" "$fake/applied.yaml" >"$tmp/plain.yaml" 2>/dev/null
+all=$(named_objects "$tmp/plain.yaml") || fail "the manifests of the run with no name do not parse"
+plain=$all
+for want in StatefulSet/postgres Service/postgres Secret/postgres-credentials; do
+  grep -qxF "$want" <<<"$plain" || fail "the run with no name made no $want: $(tr '\n' ' ' <<<"$plain")"
+done
+for name in own7 own8; do
+  rm -f -- "$fake/named.yaml"
+  : >"$fake/$name-kubectl.log"
+  DSN_HOST=$name-postgres.$ns.svc LOADTEST_RUN_NAME=$name run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+  ((RC == 0)) || fail "up of $name with its database in the cluster, beside ${!runs[*]}, exited $RC: $(cat "$tmp/out")"
+  runs[$name]=$(jq -r .data.run "$fake/$name-lock.json")
+  cp -- "$fake/named.yaml" "$tmp/$name.yaml"
+  said=$(named_objects "$tmp/$name.yaml") || fail "$name's manifests do not parse"
+  for want in StatefulSet Service Secret; do
+    [ "$want" = Secret ] && want+=/$name-postgres-credentials || want+=/$name-postgres
+    grep -qxF "$want" <<<"$said" || fail "$name made no $want: $(tr '\n' ' ' <<<"$said")"
+  done
+  ! grep -v "/$name-" <<<"$said" || fail "$name made objects without its name, which another run would take over: $(grep -v "/$name-" <<<"$said" | tr '\n' ' ')"
+  all+=$'\n'$said
+  named_postgres_holds "$name" up
+  grep -qF "rollout status statefulset/$name-postgres " "$fake/$name-kubectl.log" || fail "up of $name did not wait for its own Postgres: $(grep 'rollout status' "$fake/$name-kubectl.log")"
+  doc_of StatefulSet "$name-postgres" "$tmp/$name.yaml" | grep -qxF "        name: $name-data" || fail "$name's Postgres has no claim of its own name"
+  doc_of Service "$name-postgres" "$tmp/$name.yaml" | grep -qF "dispatch-loadtest/run: ${runs[$name]}" || fail "$name's Service does not select by its own run"
+  said=$(grep -A1 -E '^ +- name: DSN_HOST$' "$tmp/$name.yaml" | grep -F 'value:' | sort -u)
+  [[ $said =~ ^\ +value:\ \"?$name-postgres\.$ns\.svc\"?$ ]] || fail "$name's pods are not given its own Postgres as the DSN's host: $said"
+done
+said=$(sort <<<"$all" | uniq -d)
+[ -z "$said" ] || fail "two runs in one namespace made the same object, so the second took the first's over: $(tr '\n' ' ' <<<"$said")"
+! grep -hE '^ *(- )?(nodePort|hostPort|hostNetwork|hostPID):' "$tmp/plain.yaml" "$tmp/own7.yaml" "$tmp/own8.yaml" || fail "a run takes a port of its node, which two runs on one node would share"
+[ "$(printf '%s\n' "${runs[@]}" | sort -u | wc -l)" = 3 ] || fail "two of the three runs have one run id: ${runs[*]}"
+for name in plain own7 own8; do
+  [ "$(jq -r .data.run "$fake/$([ "$name" = plain ] || echo "$name-")lock.json")" = "${runs[$name]}" ] || fail "the lock of $name does not name its run after the other ups"
+done
+pass "two runs with names of their own and one without stand in one namespace with their databases in the cluster, each with its own lock, Postgres, Service, claim and login, every Postgres call naming its own, no object that two of them made, and no port of a node"
+
+# shellcheck disable=SC2016 # expanded by the command under test
+local guard='main() { CMD=copy; parse "namespace run" "" "$@"; use_run; copy_load_state; copy_guard copy ""; }'
+rm -f -- "$fake/guard-runs"
+: >"$fake/own7-kubectl.log"
+DSN_HOST=own7-postgres.$ns.svc LOADTEST_RUN_NAME=own7 run_cluster_override "$guard" --namespace "$ns"
+((RC == 0)) || fail "own7's target guard exited $RC: $(cat "$tmp/out")"
+grep -qF -- "-namespace $ns -pg-service own7-postgres -service-run ${runs[own7]} -lock-run ${runs[own7]}" <<<"$(grep -F check-target "$fake/own7-kubectl.log")" ||
+  fail "own7's guard does not hold the copy to its own Service, its own Service's run and its own lock's: $(grep -F check-target "$fake/own7-kubectl.log")"
+{ grep -qF "get service own7-postgres -o jsonpath" "$fake/own7-kubectl.log" && grep -qF "get configmap own7-dispatch-loadtest-lock " "$fake/own7-kubectl.log" &&
+  ! grep -qE 'get (service postgres|configmap dispatch-loadtest-lock) ' "$fake/own7-kubectl.log"; } || fail "own7's guard read another run's Service or lock: $(grep -E 'get (service|configmap)' "$fake/own7-kubectl.log")"
+DSN_HOST=own7-postgres.$ns.svc FAKE_PG_SERVICE_RUN=${runs[own8]} LOADTEST_RUN_NAME=own7 run_cluster_override "$guard" --namespace "$ns"
+{ ((RC != 0)) && grep -qF "run label \"${runs[own8]}\" does not match lock \"${runs[own7]}\"" "$tmp/out"; } || fail "own7's guard passed a Service of own8's run: exit $RC: $(cat "$tmp/out")"
+for name in own8-postgres postgres; do
+  DSN_HOST=$name.$ns.svc LOADTEST_RUN_NAME=own7 run_cluster_override "$guard" --namespace "$ns"
+  { ((RC != 0)) && grep -qF "DSN host \"$name.$ns.svc\" must be \"own7-postgres.$ns.svc\"" "$tmp/out"; } || fail "own7's guard passed a DSN that leads to $name: exit $RC: $(cat "$tmp/out")"
+done
+held=$(cat "$fake/own7-lock.json")
+jq --arg r "${runs[own8]}" '.data.run = $r' <<<"$held" >"$fake/own7-lock.json"
+: >"$fake/own7-kubectl.log"
+DSN_HOST=own7-postgres.$ns.svc LOADTEST_RUN_NAME=own7 run_cluster copy --namespace "$ns" --run "${runs[own7]}" --private-projects none --public-projects "$public_projects" --multiple 1
+{ ((RC != 0)) && grep -qF "${runs[own8]}" "$tmp/out" && ! grep -qE ' (create|apply|delete|scale) ' "$fake/own7-kubectl.log"; } ||
+  fail "a copy of own7 went on though its lock names own8's run: exit $RC: $(cat "$tmp/out")"
+DSN_HOST=own7-postgres.$ns.svc LOADTEST_RUN_NAME=own7 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
+{ ((RC != 0)) && ! grep -qE ' (apply|delete|scale) ' "$fake/own7-kubectl.log"; } || fail "a second up named own7 went on while the lock own7-dispatch-loadtest-lock is held: exit $RC: $(cat "$tmp/out")"
+printf '%s\n' "$held" >"$fake/own7-lock.json"
+pass "a named run's target guard reads its own Service and its own lock, and refuses a Service that is another run's, a DSN that leads to another run's Postgres and a lock that names another run"
+
+jq -n --arg r "${runs[own7]}" '{metadata: {name: "own7-loadtest-run-state", labels: {"dispatch-loadtest/run": $r}},
+  data: {"state.json": ({database: "incluster", steps: {copy: {ended_at: "2026-12-20T10:00:00Z"}}} | tojson | @base64)}}' >"$fake/own7-run-state.json"
+: >"$fake/kubectl.log"
+LOADTEST_CLUSTER_ROOT=$tmp/root-another-pod run_cluster down --namespace "$ns" --run "${runs[own7]}"
+{ ((RC != 0)) && grep -qF "down: nothing was removed: no snapshot holds the finished copy of run ${runs[own7]}" "$tmp/out" && ! grep -qF ' delete ' "$fake/kubectl.log"; } ||
+  fail "down from a pod without own7's name removed its finished copy, which no snapshot holds: exit $RC: $(cat "$tmp/out")"
+LOADTEST_CLUSTER_ROOT=$tmp/root-another-pod run_cluster down --namespace "$ns" --run "${runs[own7]}" --discard-copy
+((RC == 0)) || fail "down --discard-copy of own7 from another pod exited $RC: $(cat "$tmp/out")"
+rows=$(grep -F ' delete ' "$fake/kubectl.log")
+{ [ -n "$rows" ] && ! grep -vF "dispatch-loadtest/run=${runs[own7]}" <<<"$rows"; } || fail "down of own7 deleted by something other than its own run label: $rows"
+{ [ ! -f "$fake/own7-lock.json" ] && [ "$(jq -r .data.run "$fake/own8-lock.json")" = "${runs[own8]}" ] && [ "$(jq -r .data.run "$fake/lock.json")" = "${runs[plain]}" ]; } ||
+  fail "down of own7 left its lock or took another run's"
+: >"$fake/kubectl.log"
+LOADTEST_RUN_NAME=own8 run_cluster status --namespace "$ns"
+((RC == 0)) || fail "own8 does not stand after own7's down: exit $RC: $(cat "$tmp/out")"
+LOADTEST_RUN_NAME=own8 run_cluster down --namespace "$ns"
+{ ((RC == 0)) && [ ! -f "$fake/own8-lock.json" ] && [ "$(jq -r .data.run "$fake/lock.json")" = "${runs[plain]}" ]; } || fail "down of own8 exited $RC, left its lock or took the plain run's: $(cat "$tmp/out")"
+! grep -F ' delete ' "$fake/kubectl.log" | grep -vF "dispatch-loadtest/run=${runs[own8]}" || fail "down of own8 deleted by something other than its own run label"
+pass "down of one named run with its database in the cluster removes its own run alone and leaves the other runs whole, and from a pod without the run's name it still finds the run's kept state and refuses to lose a finished copy that no snapshot holds"
+
+cp -- "$tmp/own7.yaml" "$fake/named.yaml"
+end_run_created "up of a run with its database in the cluster"
+}
+
+# named_calls_hold VERB [NAME]: fails where a kubectl call of the run NAME (own7) names an object without the run's
 # name in it, or selects by a label whose value the run's manifests hold only with the prefix added or
 # taken off, as a wait that finds no pod and goes on does.
 named_calls_hold() {
-  local named docs labels sent
+  local named docs labels sent own=${2:-own7}
   named=$(grep -oE '(^| )((deployment|statefulset|job|service|svc|configmap|secret|pvc)s?[/ ][a-z0-9][-a-z0-9.]*|job-name=[-a-z0-9]+)' "$fake/kubectl.log" | sed 's/^ //' | sort -u)
   [ -n "$named" ] || fail "$1 under a name of its own: kubectl.log names no object"
-  ! grep -vF own7- <<<"$named" || fail "$1 under a name of its own names an object that is not own7's: $(grep -vF own7- <<<"$named" | tr '\n' ' ')"
+  ! grep -vF "$own-" <<<"$named" || fail "$1 under a name of its own names an object that is not $own's: $(grep -vF "$own-" <<<"$named" | tr '\n' ' ')"
   docs=$(PATH=$real_path python3 -c 'import sys,yaml,json
 for d in yaml.safe_load_all(open(sys.argv[1])):
     if d: print(json.dumps(d))' "$fake/named.yaml") || fail "named.yaml does not parse as YAML"
   labels=$(jq -r '.. | objects | .labels? // empty | objects | to_entries[] | .key + "=" + (.value | tostring)' <<<"$docs" | sort -u)
   while IFS= read -r sent; do
     ! grep -qxF -- "$sent" <<<"$labels" || continue
-    ! grep -qxF -- "${sent/=own7-/=}" <<<"$labels" && ! grep -qxF -- "${sent/=/=own7-}" <<<"$labels" ||
+    ! grep -qxF -- "${sent/=$own-/=}" <<<"$labels" && ! grep -qxF -- "${sent/=/=$own-}" <<<"$labels" ||
       fail "$1 under a name of its own selects pods by $sent, which no object of the run carries: $(grep -m1 -F -- "$sent" "$fake/kubectl.log")"
   done < <(grep -oE -- '-l [^ ]+' "$fake/kubectl.log" | cut -c4- | tr , '\n' | grep -F = | sort -u)
 }
@@ -12147,21 +12294,22 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
   --merge-window-no-record "the test's merge window worker has no record of the day"
 { ((RC != 0)) && grep -q -- "--mix-change 'move 0.5 GET /api/v1/issues/{key}/results' is not" "$tmp/out"; } ||
   fail "tenfold took a --mix-change with no target: exit $RC"
-for refused in 'redraw GET /api/v1/issues max-bytes=0' 'redraw GET /api/v1/issues max-rows=500' 'redraw GET /api/v1/issues?project=X max-issues=500'; do
+local part='move 1.0 GET /api/v1/issues/{key}/references -> GET /api/v2/issues/{key}/references without='
+for refused in 'redraw GET /api/v1/issues max-bytes=0' 'redraw GET /api/v1/issues max-rows=500' 'redraw GET /api/v1/issues?project=X max-issues=500' "$part" "${part}counts callers=user"; do
   run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${embed_args[@]}" \
     --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf --mix-change "$refused" \
     --github-fake sample --github-fake-image "$fake_image" --merge-window-no-record "the test's merge window worker has no record of the day"
   { ((RC != 0)) && grep -qF -- "--mix-change '$refused' is not" "$tmp/out"; } ||
     fail "tenfold took --mix-change '$refused': exit $RC: $(tail -3 "$tmp/out")"
 done
-for redraw in 'redraw GET /api/v1/issues max-bytes=5000000' 'redraw GET /api/v2/issues max-issues=2000'; do
+for taken in 'redraw GET /api/v1/issues max-bytes=5000000' 'redraw GET /api/v2/issues max-issues=2000' "${part}counts,direction"; do
   run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" "${embed_args[@]}" \
-    --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf --mix-change "$redraw" --merge-views 20 \
+    --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf --mix-change "$taken" --merge-views 20 \
     --github-fake sample --github-fake-image "$fake_image" --merge-window-no-record "the test's merge window worker has no record of the day"
   { ((RC != 0)) && grep -qF -- "--merge-views belongs to --merges-per-day" "$tmp/out" && ! grep -qF -- "--mix-change" "$tmp/out"; } ||
-    fail "tenfold refused --mix-change '$redraw', or did not go on to the check after it: exit $RC: $(tail -3 "$tmp/out")"
+    fail "tenfold refused --mix-change '$taken', or did not go on to the check after it: exit $RC: $(tail -3 "$tmp/out")"
 done
-pass "tenfold takes a --mix-change 'redraw <METHOD> <route> max-bytes=<n>' or 'max-issues=<n>' and refuses one with no whole number above 0, another bound or a query"
+pass "tenfold takes a --mix-change 'redraw <METHOD> <route> max-bytes=<n>' or 'max-issues=<n>' and refuses one with no whole number above 0, another bound or a query; it takes a move with without=<field>[,<field>] and refuses one with no field or with callers=<kind> beside it"
 
 reset_fake
 printf '%s\n' '{'"$mix_day"', "source": "Cloud Logging, the worker'"'"'s container", "lines": [' \
@@ -13704,6 +13852,9 @@ FAKE_COPY_SOURCE=dump run_cluster replay-mix --namespace "$ns" other --mix "$rep
 { [ ! -d "$run_dir/steps/other" ] && ! grep -qE '^[a-z-]+-other ' "$fake/runner-starts" &&
   ! awk -v b="$base" 'NR > b && / (create|apply) /' "$fake/kubectl.log" | grep -q .; } ||
   fail "replay-mix made its step, started a runner job or applied something before refusing the running stub embedder's answer times: $(grep -E -- '-other ' "$fake/runner-starts")"
+run_cluster_override 'REPLAY_NO_WORKER=1' replay-mix --namespace "$ns" other --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}"
+{ ((RC != 0)) && grep -qF "copy is of a seed, whose window reads the worker's attribution pass, so --worker-replicas 0 is not for it; nothing was started" "$tmp/out" && [ ! -d "$run_dir/steps/other" ]; } ||
+  fail "a window with no worker on a seed's copy was not refused for the attribution pass (exit $RC): $(tail -n 3 "$tmp/out")"
 jq --arg sha "$sha" '.stub_embed = {answer_time: "fallback", latency: "250ms", why: "no record of production'"'"'s embedding calls holds the test'"'"'s day", query_delays: {sha256: $sha, lines: 4}}' \
   "$run_dir/state.json" >"$tmp/seed-embed-state.json" && mv "$tmp/seed-embed-state.json" "$run_dir/state.json"
 FAKE_COPY_SOURCE=dump run_cluster replay-mix --namespace "$ns" other --mix "$replay_mix_file" --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m "${embed_args[@]}" \

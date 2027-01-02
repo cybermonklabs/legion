@@ -277,6 +277,12 @@ Files under -out:
   in_window, rx_queue, tx_queue, active_opens, passive_opens, active_opens_per_s,
   passive_opens_per_s and error. Unread numeric values are null. Error fields
   are omitted when empty.
+  With -source mix, failed-requests.tsv has one line per request of the window
+  that got no answer (status 0) or a 5xx one: sent_at, method, route, address,
+  status, error, took_ms and pod, the Dispatch pod that answered. An address
+  names each query field, without its value where that can be a text. The first
+  line counts the failed requests, the lines kept and those dropped at the
+  file's bounds.
   relay-frames.csv has one row per relay frame. Columns in order: session,
   subject, stream_seq, delivered, stored_at_ns, recv_ns, event_id, duplicate,
   identity, done.
@@ -1254,6 +1260,9 @@ func execute(cfg runConfig, sf seedFile) error {
 	a.journal = cfg.journal
 	defer a.client.CloseIdleConnections()
 	if cfg.mixReplay != nil {
+		if err := checkMovedRoutes(ctx, a, cfg.mixReplay.changes); err != nil {
+			return err
+		}
 		if err := st.prepareCloses(ctx, a); err != nil {
 			return err
 		}
@@ -1554,6 +1563,11 @@ func execute(cfg runConfig, sf seedFile) error {
 		sum.Sessions.ActiveError = activeErr.Error()
 	}
 	writeJSONFile(filepath.Join(cfg.out, "summary.json"), sum, 0o644, lg)
+	if st.mix != nil {
+		if err := st.mix.failed.write(cfg.out); err != nil {
+			lg.Printf("write %s: %v", failedRequestsFile, err)
+		}
+	}
 	if cfg.replay == nil {
 		if err := st.writeWindowRequests(); err != nil {
 			return fmt.Errorf("write %s: %w", windowRequestsFile, err)

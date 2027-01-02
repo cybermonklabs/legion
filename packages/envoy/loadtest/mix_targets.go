@@ -68,13 +68,14 @@ const (
 )
 
 var (
-	mixSharedTokenViewer    = access.ResolveArgumentSQL("'" + sharedTokenCredential + "'")
-	mixSharedTokenIssue     = `i.project_key in ` + mixReadable + ` and ` + outsideProbeProjects("i.project_key")
-	mixSharedTokenAsk       = mixSharedTokenItem("k")
-	mixSharedTokenComment   = mixSharedTokenItem("c")
-	mixSharedTokenResult    = mixIssueReadable("r.issue_key") + ` and ` + outsideProbeProjects("split_part(r.issue_key, '-', 1)") + ` and (r.check_issue_key is null or ` + mixIssueReadable("r.check_issue_key") + `)`
-	mixLiveDocument         = mixVisibleDocument("a")
-	mixNodesOpenIssue       = mixLookUp("issues", "i", `i.key = n.attributes->>'issue' and i.closed_at is null and `+mixSharedTokenIssue)
+	mixSharedTokenViewer  = access.ResolveArgumentSQL("'" + sharedTokenCredential + "'")
+	mixSharedTokenIssue   = `i.project_key in ` + mixReadable + ` and ` + outsideProbeProjects("i.project_key")
+	mixSharedTokenAsk     = mixSharedTokenItem("k")
+	mixSharedTokenComment = mixSharedTokenItem("c")
+	mixSharedTokenResult  = mixIssueReadable("r.issue_key") + ` and ` + outsideProbeProjects("split_part(r.issue_key, '-', 1)") + ` and (r.check_issue_key is null or ` + mixIssueReadable("r.check_issue_key") + `)`
+	mixLiveDocument       = mixVisibleDocument("a")
+	mixNodesOpenIssue     = ` cross join lateral (select n.attributes->>'issue' as key offset 0) named` +
+		mixLookUp("issues", "i", `i.key = named.key and i.closed_at is null and `+mixSharedTokenIssue)
 	mixPlanDocument         = mixRoleDocument("plan")
 	mixVerificationDocument = mixRoleDocument("verification")
 	mixRecordedChecks       = `select r.issue_key, '', '', jsonb_agg(jsonb_build_object('check', r.check_block_id, 'issue', checked.owner, 'document', checked.slug,

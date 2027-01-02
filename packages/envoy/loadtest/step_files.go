@@ -37,7 +37,7 @@ var stepFilesKeptBack = []stepFilesHeld{
 	{"statement texts", []string{pgStatementsFileName, "index-upkeep.json", "neighbour-profile.json"}},
 	{"the operator's own queries of the copy and the rows that they read", []string{"db-readings", dbReadingsFileName}},
 	{"the queries that read production's busiest hour", []string{productionPeakFile}},
-	{"ids of what the copy holds", []string{conditionalPrimeFile, openDocsListsDocs, openDocsListsFallback, "owners.jsonl", "phase-rooms", effectsInputFile, lostPairsName,
+	{"ids of what the copy holds", []string{conditionalPrimeFile, openDocsListsDocs, openDocsListsFallback, "owners.jsonl", "phase-rooms", effectsInputFile, failedRequestsFile, lostPairsName,
 		prSubscribersFile, prewindowRoomsFile, "relay-frames.csv", "roster-sessions.json", routeSeedIDsFile, seedReadersFile, windowRequestsFile}},
 	{"an intake run's deliveries by their ids, and what its queues and servers did", []string{"accepted.jsonl", "backlog-ci.json", "backlog-other.json", "failed.jsonl", "handled.jsonl", "instants.jsonl", "unaccepted.jsonl"}},
 	{"the words of an error or of a refusal", []string{"accept-backlog.json", "cgroup.json", "cgroup.jsonl", "cgroup-step.jsonl.gz", copyStepsFile, githubFakeFile, mergesFile,

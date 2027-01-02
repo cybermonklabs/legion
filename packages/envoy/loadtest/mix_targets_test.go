@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -1436,8 +1437,21 @@ func TestReplayRefusedResultCannotNameALegalStoredCheck(t *testing.T) {
 	}
 }
 
+func withRole(t *testing.T, dsn, role string) string {
+	t.Helper()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("role", role)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
 // Each node names its issue, and each approval request its documents, in a JSON column. The reads
-// that follow these names go over the copy's rows a fixed number of times.
+// that follow these names go over the copy's rows a fixed number of times, under row rules too, where
+// PostgreSQL compares an index only with a plain value.
 func TestTheRowsThatAJSONColumnNamesAreFoundInAFixedNumberOfPasses(t *testing.T) {
 	t.Parallel()
 	c := writeTargetCopy(t)
@@ -1471,6 +1485,16 @@ func TestTheRowsThatAJSONColumnNamesAreFoundInAFixedNumberOfPasses(t *testing.T)
 		})
 		if len(rows) < 800 {
 			t.Errorf("%s holds %d targets, want each of the 800 written here", mount, len(rows))
+		}
+		underRowRules := c
+		underRowRules.url = withRole(t, c.url, "pg_read_all_data")
+		var same []mixTarget
+		underRowRules.readsAtMost(t, mount+" for a login under row rules", 30*written, func(conn *pgx.Conn) (err error) {
+			same, err = readMixTargets(context.Background(), conn, mixTargetSpecs[mount].held, "", nil, nil, mixPoolLimit, mixReplicaForm{multiple: 1})
+			return err
+		})
+		if len(same) != len(rows) {
+			t.Errorf("%s holds %d targets for a login under row rules, and %d for the tables' owner", mount, len(same), len(rows))
 		}
 	}
 	if requested := c.value(t, `select count(*)::text from asks where kind = 'approval' and state = 'open'`); requested != "801" {
