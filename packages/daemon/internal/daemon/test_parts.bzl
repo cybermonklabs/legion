@@ -48,6 +48,10 @@ _REAL_TASK_PROCESS = [
     "TestABootAdoptsTheRealProcessACrashedLaunchStartedAndRecordsNoneForOneItDidNotStart",
 ]
 
+_IMPORT_COMPLETION_AUTHORITY = [
+    "TestImportChecksCarriedCompletionAuthority",
+]
+
 _WORKER_STREAM_TLS = [
     "TestTheDaemonServesTheWorkerStreamOnItsTLSAPIPort",
 ]
@@ -178,6 +182,7 @@ PART_TESTS = (
     + _TREE_STOP
     + _SESSION_PARK_STOP
     + _REAL_TASK_PROCESS
+    + _IMPORT_COMPLETION_AUTHORITY
     + _ACCEPTANCE_BRIEF
     + _RETURNED_IMPLEMENTER
     + _RETRO_WAIT
@@ -352,6 +357,26 @@ def daemon_test_parts(daemon_test_env):
         args = [
             "-test.run",
             anchored(_REAL_TASK_PROCESS),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
+    go_test_part(
+        name = "daemon_import_completion_authority_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_IMPORT_COMPLETION_AUTHORITY),
         ],
         deadline = 60,
         images = [],
