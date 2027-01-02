@@ -40,6 +40,7 @@ go_test(
         "mail_test.go",
         "member_test.go",
         "person_test.go",
+        "project_question_test.go",
         "projectaccess_test.go",
         "recorded_dispatch_test.go",
         "slack_channels_test.go",

@@ -517,7 +517,7 @@ func TestAnOlderAnswerDoesNotReplaceANewerOne(t *testing.T) {
 	}()
 	testwait.Receive(t, "the first question to reach Dispatch", entered)
 	clock.advance(time.Second)
-	if answer, err := client.Access(t.Context(), "PRIV", "carol@example.com"); err != nil || answer.Visible {
+	if answer, err := client.Access(projectaccess.Fresh(t.Context()), "PRIV", "carol@example.com"); err != nil || answer.Visible {
 		t.Fatalf("the later question = %+v, %v; want not visible", answer, err)
 	}
 	free()
