@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -40,6 +42,22 @@ func readsOfStates(t *testing.T) (*taskwayRuns, *taskIssueQueue, issueReads, cla
 		t.Fatal(err)
 	}
 	return p.agentRuns, queue, client, token
+}
+
+func TestTheStateOfTheControllerReadsNoIssue(t *testing.T) {
+	t.Parallel()
+	_, _, w, _, _ := decideRig(t)
+	logs := &syncBuffer{}
+	w.log = slog.New(slog.NewTextHandler(logs, nil))
+	queue, err := newTaskIssueQueue(w, issueReads{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queue.life, w.taskIssues = t.Context(), queue
+	w.wakeTaskClaimSlot(t.Context(), supervise.Claim{Token: claim.ControllerToken(w.projectID), Role: claim.RoleController})
+	if logs.String() != "" {
+		t.Errorf("the controller has no issue, and the log says:\n%s", logs)
+	}
 }
 
 // The issue of a task whose former agent is busy is owed a read on a timer that grows to ten minutes. The
