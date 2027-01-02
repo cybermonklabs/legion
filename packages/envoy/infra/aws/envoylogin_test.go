@@ -2,7 +2,10 @@ package aws_test
 
 import (
 	"encoding/json"
+	"io"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path"
@@ -280,6 +283,54 @@ func TestTheLoginsRoleMayDoWhatItNeedsAndNoMore(t *testing.T) {
 	require.Equal(t, want, policies(loginArgs()))
 	want["login-task-read-seeds"] = append(want["login-task-read-seeds"], statement{"Allow", "kms:Decrypt", []any{loginKeyArn}})
 	require.Equal(t, want, policies(loginArgsWithEveryInput()))
+}
+
+func TestTheLoginRingsWhereNoTaskAnswersTheHub(t *testing.T) {
+	m, resp, err := construct(t, loginType, "login", inputs(t, loginArgs(), fromUpstream), false)
+	require.NoError(t, err)
+	children := childrenOf(t, m)
+	alarm := inputsOf(t, children, "login-login-level")
+	require.Equal(t, "LessThanThreshold", alarm["comparisonOperator"])
+	require.InDelta(t, 0, alarm["threshold"], 0)
+	require.Equal(t, "Maximum", alarm["statistic"], "one task that answers is enough")
+	require.InDelta(t, 300, alarm["period"].(float64)*alarm["datapointsToAlarm"].(float64), 0)
+	require.Equal(t, alarm["evaluationPeriods"], alarm["datapointsToAlarm"])
+	require.Equal(t, "breaching", alarm["treatMissingData"])
+	require.Equal(t, []any{resp.State.Get("alarmTopicArn").AsString()}, alarm["alarmActions"])
+	requireWaitsFor(t, children, "login-login-level", "login-service")
+
+	containers, _ := loginContainers(t, loginArgs())
+	level := containers["login-level"]
+	require.False(t, level.Essential)
+	require.Equal(t, "http://127.0.0.1:13392/metrics", level.env(t)["LOGIN_METRICS_URL"])
+	require.NotContains(t, containerDefinitions(t, children, "login-task")[0]["dependsOn"], map[string]any{"containerName": "login-level", "condition": "SUCCESS"})
+	published := func(metrics string) string {
+		program := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, metrics) }))
+		defer program.Close()
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "sleep"), []byte("#!/bin/sh\nkill -TERM \"$PPID\"\n"), 0o700))
+		cmd := exec.CommandContext(t.Context(), level.EntryPoint[0], level.EntryPoint[1:]...)
+		cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "LOGIN_METRICS_URL=" + program.URL, "LOGIN_SERVICE=" + level.env(t)["LOGIN_SERVICE"]}
+		out, err := cmd.Output()
+		require.NoError(t, err, "the container ends at once when its task stops")
+		return string(out)
+	}
+	for metrics, want := range map[string]float64{
+		"broker_nats_callout_login_level -1\n":                                                      -1,
+		"broker_nats_callout_login_level 2\nbroker_nats_callout_login_level{hub=\"native\"} 3\n":    2,
+		"broker_nats_callout_login_level 2\nbroker_nats_callout_login_level{hub=\"native\"} -1\n":   -1,
+		"broker_nats_callout_login_level_old -1\nbroker_nats_callout_login_level{hub=\"native\"} 0": 0,
+	} {
+		var line map[string]any
+		require.NoError(t, json.Unmarshal([]byte(published(metrics)), &line), metrics)
+		require.InDelta(t, want, line["LoginLevel"], 0, metrics)
+		measured := line["_aws"].(map[string]any)["CloudWatchMetrics"].([]any)[0].(map[string]any)
+		require.Equal(t, alarm["namespace"], measured["Namespace"])
+		require.Equal(t, alarm["metricName"], measured["Metrics"].([]any)[0].(map[string]any)["Name"])
+		require.Equal(t, []any{[]any{"Service"}}, measured["Dimensions"])
+		require.Equal(t, map[string]any{"Service": line["Service"]}, alarm["dimensions"])
+	}
+	require.Empty(t, published("# nothing yet\n"), "a task that has not measured its level counts as missing")
 }
 
 func TestTheLoginNamesThePortOfItsRoutesAndOpensNone(t *testing.T) {

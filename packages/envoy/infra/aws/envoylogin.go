@@ -3,6 +3,7 @@ package aws
 import (
 	"cmp"
 	_ "embed"
+	"fmt"
 	"maps"
 	"net/url"
 	"regexp"
@@ -10,6 +11,7 @@ import (
 	"strings"
 
 	awssdk "github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -28,10 +30,14 @@ const (
 	envoyLoginSeedGroup   = "10000"
 
 	envoyLoginMaximumPercent = 200
+	envoyLoginLevelMinutes   = 5
 )
 
 //go:embed envoylogin_seeds.sh
 var envoyLoginSeedsScript string
+
+//go:embed envoylogin_level.sh
+var envoyLoginLevelScript string
 
 var (
 	kmsKeyArnShape       = regexp.MustCompile(`^arn:aws(?:-[a-z0-9-]+)?:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$`)
@@ -168,7 +174,7 @@ func (args EnvoyLoginArgs) service() (hubService, error) {
 		user: "envoy:" + envoyLoginSeedGroup, livePath: "/livez",
 		moreTokens: []hubServiceToken{{"signInService.audience", envoyLoginSignInToken, envoyLoginSignInDir, args.SignInService.Audience}},
 		volumes:    []string{envoyLoginSeeds},
-		parts:      args.parts, policies: args.policies,
+		parts:      args.parts, policies: args.policies, alarms: envoyLoginAlarms,
 		clusterArn: args.ClusterArn, securityGroupId: args.SecurityGroupId, subnetIds: args.SubnetIds,
 		alarmTopicArn: args.AlarmTopicArn, boundary: args.PermissionsBoundaryArn,
 		region: args.Region, iamPath: args.IamPath, namePrefix: args.NamePrefix, baseTags: args.BaseTags, logRetentionDays: args.LogRetentionDays,
@@ -187,7 +193,7 @@ func (args EnvoyLoginArgs) seedArns() pulumi.StringArrayOutput {
 		}).(pulumi.StringArrayOutput)
 }
 
-func (args EnvoyLoginArgs) parts(region pulumi.StringOutput) pulumi.Output {
+func (args EnvoyLoginArgs) parts(physical string, region pulumi.StringOutput) pulumi.Output {
 	return pulumi.All(stringsOrNone(args.NatsUrls), stringsOrNone(args.NativeNatsUrls), pulumi.StringMap(args.Settings).ToStringMapOutput(),
 		args.DatabaseUrl, args.seedArns(), region).ApplyT(func(v []any) (hubServiceParts, error) {
 		settings, databaseURL, seedArns, awsRegion := v[2].(map[string]string), v[3].(string), v[4].([]string), environment("AWS_REGION", v[5].(string))
@@ -228,6 +234,13 @@ func (args EnvoyLoginArgs) parts(region pulumi.StringOutput) pulumi.Output {
 					{Key: "environment", Value: append(envoyLoginEnvironment(migration), awsRegion)},
 				}},
 			},
+			beside: []hubServiceContainer{{envoyLoginContainer + "-level", args.Image, core.Object{
+				{Key: "entryPoint", Value: []string{"/bin/sh", "-ec", envoyLoginLevelScript}},
+				{Key: "environment", Value: []core.Object{
+					environment("LOGIN_METRICS_URL", fmt.Sprintf("http://127.0.0.1:%d/metrics", workload.HealthPort)),
+					environment("LOGIN_SERVICE", physical),
+				}},
+			}}},
 		}, nil
 	})
 }
@@ -259,6 +272,18 @@ func (args EnvoyLoginArgs) policies(ctx *pulumi.Context, region pulumi.StringOut
 			return connectPolicy(brokerIDs{account: v[0].(string), region: v[1].(string)}, resourceID, user), nil
 		}).(pulumi.StringOutput)},
 	}
+}
+
+func envoyLoginAlarms(physical string, logGroup pulumi.StringOutput) []hubServiceAlarm {
+	return []hubServiceAlarm{{"-login-level", &cloudwatch.MetricAlarmArgs{
+		Name: pulumi.String(physical + "-login-level"),
+		AlarmDescription: pulumi.Sprintf("No task of the hub's login has answered sign-ins at the hub for %d minutes, so nothing new can sign in there by token. "+
+			"The metric is the login level of the program, -1 while it answers at none. Read the newest lines of %s.", envoyLoginLevelMinutes, logGroup),
+		Namespace: pulumi.String("EnvoyLogin"), MetricName: pulumi.String("LoginLevel"), Dimensions: pulumi.StringMap{"Service": pulumi.String(physical)},
+		Statistic: pulumi.String("Maximum"), Period: pulumi.Int(60),
+		EvaluationPeriods: pulumi.Int(envoyLoginLevelMinutes), DatapointsToAlarm: pulumi.Int(envoyLoginLevelMinutes),
+		Threshold: pulumi.Float64(0), ComparisonOperator: pulumi.String("LessThanThreshold"), TreatMissingData: pulumi.String("breaching"),
+	}}}
 }
 
 func envoyLoginDatabaseUser(address string) (string, error) {

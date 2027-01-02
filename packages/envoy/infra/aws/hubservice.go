@@ -39,8 +39,9 @@ type hubService struct {
 	maximumPercent int
 	moreTokens     []hubServiceToken
 	volumes        []string
-	parts          func(region pulumi.StringOutput) pulumi.Output
+	parts          func(physical string, region pulumi.StringOutput) pulumi.Output
 	policies       func(ctx *pulumi.Context, region pulumi.StringOutput, invoke pulumi.InvokeOption) []hubServicePolicy
+	alarms         func(physical string, logGroup pulumi.StringOutput) []hubServiceAlarm
 
 	clusterArn, securityGroupId, alarmTopicArn, boundary pulumi.StringInput
 	subnetIds                                            pulumi.StringArrayInput
@@ -58,9 +59,14 @@ type hubServicePolicy struct {
 	document pulumi.StringInput
 }
 
+type hubServiceAlarm struct {
+	suffix string
+	args   *cloudwatch.MetricAlarmArgs
+}
+
 type hubServiceParts struct {
 	environment, mounts []core.Object
-	first               []hubServiceContainer
+	first, beside       []hubServiceContainer
 }
 
 type hubServiceContainer struct {
@@ -183,7 +189,7 @@ func (s hubService) run(ctx *pulumi.Context, name string, comp pulumi.Resource) 
 
 	taskArgs := fargateTask{
 		family: physical, cpu: s.cpu, memory: s.memory, executionRoleArn: execution.Arn, taskRoleArn: taskRole.Arn, tags: tags,
-		containerDefinitions: pulumi.All(s.partsOf(region), logs.Name, region).ApplyT(func(v []any) string {
+		containerDefinitions: pulumi.All(s.partsOf(physical, region), logs.Name, region).ApplyT(func(v []any) string {
 			return s.containers(v[0].(hubServiceParts), v[1].(string), v[2].(string))
 		}).(pulumi.StringOutput),
 	}.args()
@@ -219,6 +225,14 @@ func (s hubService) run(ctx *pulumi.Context, name string, comp pulumi.Resource) 
 	if _, err := cloudwatch.NewMetricAlarm(ctx, name+"-no-running-task", alarm, child...); err != nil {
 		return none, err
 	}
+	if s.alarms != nil {
+		for _, alarm := range s.alarms(physical, logs.Name) {
+			alarm.args.AlarmActions, alarm.args.OkActions, alarm.args.Tags = pulumi.Array{topic}, pulumi.Array{topic}, tags
+			if _, err := cloudwatch.NewMetricAlarm(ctx, name+alarm.suffix, alarm.args, withOpts(child, pulumi.DependsOn([]pulumi.Resource{service}))...); err != nil {
+				return none, err
+			}
+		}
+	}
 	return hubServiceMade{
 		serviceArn: service.ID().ToStringOutput(), serviceName: service.Name, taskDefinitionArn: task.Arn,
 		taskRoleArn: taskRole.Arn, logGroupName: logs.Name, alarmTopicArn: topic, routesPort: s.routesPort,
@@ -241,9 +255,9 @@ func checkProgramRecords(text string) error {
 	return nil
 }
 
-func (s hubService) partsOf(region pulumi.StringOutput) pulumi.Output {
+func (s hubService) partsOf(physical string, region pulumi.StringOutput) pulumi.Output {
 	if s.parts != nil {
-		return s.parts(region)
+		return s.parts(physical, region)
 	}
 	return s.natsUrls.ToStringArrayOutput().ApplyT(func(natsURLs []string) (hubServiceParts, error) {
 		if len(natsURLs) == 0 {
@@ -284,6 +298,8 @@ func (s hubService) containers(parts hubServiceParts, logGroup, region string) s
 	}
 	for _, container := range first {
 		need(container.name, "SUCCESS")
+	}
+	for _, container := range append(first, parts.beside...) {
 		others = append(others, append(append(core.Object{
 			{Key: "name", Value: container.name},
 			{Key: "image", Value: container.image},

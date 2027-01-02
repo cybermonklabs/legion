@@ -59,6 +59,7 @@ go_library(
     ],
     embedsrcs = [
         "dispatch_bootstrap.sh.tmpl",
+        "envoylogin_level.sh",
         "envoylogin_seeds.sh",
         "rds-global-bundle.pem",
         "secretsbroker_bootstrap.sql",
