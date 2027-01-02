@@ -2137,3 +2137,87 @@ func TestAMemberWaitsTheWholeLimitForItsConflictAnswerAgainAfterAnotherFactOfIts
 	w.stepAfter(t, time.Second)
 	w.requireLeft(t, 1, "no merge for 10 minutes: the merge window still reads whether #1 conflicts")
 }
+
+// A member's silence ends where the landing reads the fact itself: a member whose pull request
+// GitHub answered at each step for 11 minutes, while the landing waited for a fact of the whole
+// repository, does not leave at the next failed read of it.
+func TestAnAnsweredReadEndsTheSilenceOfAMemberBesideARepositoryWait(t *testing.T) {
+	w := newWaitingLanding(t, 3)
+	w.journalWindow()
+	restore := w.unreadPullRequest(1)
+	w.step(t)
+	restore()
+	w.readiness.Snapshot.Unread = "the merge queue"
+	for range 11 {
+		w.stepAfter(t, time.Minute)
+	}
+	w.requireOpen(t, "while GitHub answers the read of #1 at each step,")
+	w.unreadPullRequest(1)
+	w.stepAfter(t, time.Second)
+	w.requireOpen(t, "at the second failed read of #1, 11 minutes after the first, with 11 answered reads between,")
+}
+
+// A member whose changed files GitHub answered at each step for 11 minutes, while the landing
+// waited for a fact of the whole repository, does not leave at the next failed read of them.
+func TestAnAnsweredReadEndsTheSilenceOfAMembersChangedFilesBesideARepositoryWait(t *testing.T) {
+	w := newWaitingLanding(t, 3)
+	w.journalWindow()
+	github := w.b.StagingGitHub
+	changesFailFor(w, 1)
+	w.step(t)
+	w.b.StagingGitHub = github
+	w.readiness.Snapshot.Unread = "the merge queue"
+	for range 11 {
+		w.stepAfter(t, time.Minute)
+	}
+	w.requireOpen(t, "while GitHub answers the read of the changed files of #1 at each step,")
+	changesFailFor(w, 1)
+	w.stepAfter(t, time.Second)
+	w.requireOpen(t, "at the second failed read of the changed files of #1, 11 minutes after the first, with 11 answered reads between,")
+}
+
+// An upper layer whose pull request GitHub answered at each step for 11 minutes, while the first
+// layer waited for its conflict answer, does not leave at the next failed read of it.
+func TestAnAnsweredReadEndsTheSilenceOfAnUpperLayerBesideAnotherLayersWait(t *testing.T) {
+	w := newWaitingLanding(t, 3, 1, 2)
+	w.journalWindow()
+	restore := w.unreadPullRequest(2)
+	w.step(t)
+	restore()
+	w.conflictReadPending(1, 2, 3)
+	for range 11 {
+		w.stepAfter(t, time.Minute)
+	}
+	w.requireOpen(t, "while GitHub answers the read of #2 at each step and no conflict answer comes,")
+	w.unreadPullRequest(2)
+	w.stepAfter(t, time.Second)
+	w.requireOpen(t, "at the second failed read of #2, 11 minutes after the first, with 11 answered reads between,")
+}
+
+// A member that had its conflict answer for 9 minutes, while it waited for its rank behind another
+// member, waits the whole limit when it lacks the answer again.
+func TestAConflictAnswerEndsTheSilenceOfAMemberThatWaitsBehindAnother(t *testing.T) {
+	w := newWaitingLanding(t, 3)
+	w.journalWindow()
+	answered := w.readiness.Evaluation
+	answered.Admissions, answered.Heads = slices.Clone(answered.Admissions), slices.Clone(answered.Heads)
+	w.conflictReadPending(1, 2)
+	w.step(t)
+	w.readiness.Evaluation = answered
+	github := w.pull(1).GitHubReadiness
+	w.pull(1).GitHubReadiness = nil
+	w.pull(2).Rank.Known = false
+	for range 9 {
+		w.stepAfter(t, time.Minute)
+	}
+	w.requireOpen(t, "while the conflict answer of #2 is there and its rank is not,")
+	w.pull(1).GitHubReadiness = github
+	w.pull(2).Rank.Known = true
+	w.conflictReadPending(2)
+	w.stepAfter(t, time.Minute)
+	w.requireOpen(t, "as #2 lacks its conflict answer again, after 9 minutes with it,")
+	w.stepAfter(t, mergebot.LandingWaitLimit-time.Second)
+	w.requireOpen(t, "a second before the limit of #2's new wait,")
+	w.stepAfter(t, time.Second)
+	w.requireLeft(t, 2, "no merge for 10 minutes: the merge window still reads whether #2 conflicts")
+}
