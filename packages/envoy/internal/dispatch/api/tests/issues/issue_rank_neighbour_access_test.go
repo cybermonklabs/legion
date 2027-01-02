@@ -24,17 +24,21 @@ type holdRankNeighbourRead struct {
 	resolve    int
 	neighbours int
 	atNeighbor int
+	checked    int
 }
 
 func (h *holdRankNeighbourRead) arm(before func(), atNeighbor int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.before, h.resolve, h.neighbours, h.atNeighbor = before, 0, 0, atNeighbor
+	h.before, h.resolve, h.neighbours, h.atNeighbor, h.checked = before, 0, 0, atNeighbor, 0
 }
 
 func (h *holdRankNeighbourRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	h.mu.Lock()
 	before := h.before
+	if strings.Contains(data.SQL, "select count(*) from issues n cross join writer") {
+		h.checked++
+	}
 	if before != nil && strings.Contains(data.SQL, access.VisibleProjectsSQL) {
 		h.resolve++
 	}
@@ -50,6 +54,12 @@ func (h *holdRankNeighbourRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn
 		before()
 	}
 	return ctx
+}
+
+func (h *holdRankNeighbourRead) checkedNeighbours() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.checked
 }
 
 func (*holdRankNeighbourRead) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
@@ -135,5 +145,117 @@ func TestARankMoveReadsItsNeighbourWithTheAccessOfItsTransaction(t *testing.T) {
 				t.Errorf("the refused move of %s gives it the rank %q, want its rank %q", open[0], after, before)
 			}
 		})
+	}
+}
+
+func TestARankMoveChecksAccessBeforeRejectingAnInvalidBeforeNeighbour(t *testing.T) {
+	t.Parallel()
+	for _, form := range []string{"blank", "self"} {
+		t.Run(form, func(t *testing.T) {
+			t.Parallel()
+			probe := &holdRankNeighbourRead{}
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
+			moved := apitest.CreateListedIssues(t, handler, "OPEN", 1)[0]
+			after := apitest.CreateListedIssues(t, handler, "VAULT", 1)[0]
+			testserver.SeedMember(t, database, deps, "bob", "full", "")
+			before := " \t "
+			if form == "self" {
+				before = moved
+			}
+			patch := func(after string) map[string]any {
+				return map[string]any{"rank": map[string]string{"after": after, "before": before}}
+			}
+			requireRankPatchRefusal(t, handler, moved, patch(after), http.StatusBadRequest, "RANK_INPUT", "rank neighbor must name another issue")
+			requireRankPatchRefusal(t, handler, moved, patch("VAULT-999"), http.StatusBadRequest, "RANK_INPUT", "rank neighbor does not exist")
+			revoked := false
+			probe.arm(func() {
+				testserver.MakeMessageProjectPrivate(t, deps)
+				revoked = true
+			}, 1)
+			requireRankPatchRefusal(t, handler, moved, patch(after), http.StatusBadRequest, "RANK_INPUT", "rank neighbor does not exist")
+			if !revoked {
+				t.Fatal("the request never reached the planning read of its named neighbor")
+			}
+		})
+	}
+}
+
+func TestARankMoveChecksRevokedAccessAfterItsLastRetry(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"visible", "revoked"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			probe := &holdRankNeighbourRead{}
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
+			open := apitest.CreateListedIssues(t, handler, "OPEN", 3)
+			after := apitest.CreateListedIssues(t, handler, "VAULT", 1)[0]
+			testserver.SeedMember(t, database, deps, "bob", "full", "")
+			for key, rank := range map[string]string{open[0]: "U", open[1]: "M", open[2]: "T", after: "F"} {
+				apitest.SeedExec(t, database, "set the rank of "+key, `update issues set rank = $2 where key = $1`, key, rank)
+			}
+			attempt := 0
+			var changeGap func()
+			changeGap = func() {
+				apitest.SeedExec(t, database, "change the issue immediately after the named neighbor",
+					`update issues set rank = $2 where key = $1`, open[1], []string{"C", "M", "C"}[attempt])
+				attempt++
+				if attempt < 3 {
+					probe.arm(changeGap, 2)
+				} else if mode == "revoked" {
+					testserver.MakeMessageProjectPrivate(t, deps)
+				}
+			}
+			probe.arm(changeGap, 2)
+			patch := map[string]any{"rank": map[string]string{"after": after}}
+			if mode == "revoked" {
+				requireRankPatchRefusal(t, handler, open[0], patch, http.StatusBadRequest, "RANK_INPUT", "rank neighbor does not exist")
+			} else {
+				requireRankPatchRefusal(t, handler, open[0], patch, http.StatusConflict, "RANK_CONTENDED", "the issues around this move kept changing while it ran; nothing changed, so retry")
+			}
+			if attempt != 3 {
+				t.Fatalf("the request reached %d allocation reads, want 3", attempt)
+			}
+			var rank string
+			if err := database.Pool.QueryRow(t.Context(), `select rank from issues where key = $1`, open[0]).Scan(&rank); err != nil || rank != "U" {
+				t.Fatalf("the refused move left rank %q, want U: %v", rank, err)
+			}
+		})
+	}
+}
+
+func TestARankPlanChecksRevokedAccessBeforeAStaleSequence(t *testing.T) {
+	t.Parallel()
+	probe := &holdRankNeighbourRead{}
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: probe})
+	moved := apitest.CreateListedIssues(t, handler, "OPEN", 1)[0]
+	neighbour := apitest.CreateListedIssues(t, handler, "VAULT", 1)[0]
+	testserver.SeedMember(t, database, deps, "bob", "full", "")
+	var sequence int64
+	if err := database.Pool.QueryRow(t.Context(), `select last_seq from issues where key = $1`, moved).Scan(&sequence); err != nil {
+		t.Fatalf("read the sequence before changing %s: %v", moved, err)
+	}
+	apitest.WantStatus(t, "advance the issue sequence", apitest.DispatchRequest(t, handler, http.MethodPatch,
+		"/api/v1/issues/"+moved, map[string]any{"title": "A newer title"}, "alice"), http.StatusOK)
+	patch := map[string]any{"expected_sequence": sequence, "rank": map[string]string{"after": neighbour}}
+	requireRankPatchRefusal(t, handler, moved, patch, http.StatusConflict, "ISSUE_CHANGED", "the issue changed since the sequence you read")
+	revoked := false
+	probe.arm(func() {
+		testserver.MakeMessageProjectPrivate(t, deps)
+		revoked = true
+	}, 1)
+	requireRankPatchRefusal(t, handler, moved, patch, http.StatusBadRequest, "RANK_INPUT", "rank neighbor does not exist")
+	if checked := probe.checkedNeighbours(); !revoked || checked != 1 {
+		t.Fatalf("the plan reached revocation %t and made %d live neighbor checks, want true and 1", revoked, checked)
+	}
+}
+
+func requireRankPatchRefusal(t *testing.T, handler http.Handler, moved string, patch map[string]any, status int, code, message string) {
+	t.Helper()
+	resp := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moved, patch, "bob")
+	if resp.Code != status {
+		t.Fatalf("PATCH %s with %v: status %d, want %d: %s", moved, patch, resp.Code, status, resp.Body.String())
+	}
+	if got, detail := testserver.RefusalOf(t, resp); got != code || detail != message {
+		t.Fatalf("PATCH %s with %v: %s %q, want %s %q", moved, patch, got, detail, code, message)
 	}
 }
