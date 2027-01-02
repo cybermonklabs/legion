@@ -1,0 +1,19 @@
+This head, a61422df, is 3eddad65 with main at 3ebb3a0cd4 merged into it, a new line of `node/comment` in kinds.txt, and new lines in the store's README. Main brings #11493, by which every plain post is a comment.
+
+Run at this head, on the cluster with `bazel test` (@RUN@): @OUTCOME@
+- The unchanged tree: @HEAD@
+- A new node kind, a new link kind and a new command with no statement, or with that of an existing one: each is refused, and the test names it. @REFUSED@
+- All 29 cases whose patch touches a file that changed since 3eddad65 ran again, and node_none, command_none and command_own with them. node_copy has the new words of `node/comment`, so it is a copy again.
+@BD@
+
+Carried from my result 1dd33a9e-2960-432b-8f1c-a7b142c5627d at 3d49749c, and from the older results that it names: the other 31 cases. Those results name the commit at which each of them ran.
+- An independent reader compared 3eddad65 with this head and found no carried case that the merge reaches. Main adds no node kind, type, link or `dispatch` command, and the tests and the check of the database that refuse one are the same: store/type_statements_test.go, kindstest/, graphstore/kinds.go with its test, checks/graph-kinds, the tests of toolspec, and dispatch-command.test.ts.
+- From 3d49749c to 3eddad65 those files are the same too.
+- Changed, and why it does not reach a carried case: storetest.go makes its templates at another time, and its check of the kinds is the same. 27 migrations came in, and none changes a column that a planted view reads. The first sentence of `dispatch_comment` is new, and no carried case copies it.
+- The patch of each of the 63 cases applies to this head.
+
+What the carries do not show: a planted case of bun_test_dispatch, graph-kinds or kindstest_test did not run again in the merged tree. Those targets ran on the unchanged tree.
+
+Programs: branch legion/INFRA-10502.tester-scratch.
+
+Rests on: packages/envoy/internal/dispatch/statements/, graphstore/, blockwire/, toolspec/, store/type_statements_test.go, store/store_test.go, store/storetest/storetest.go, store/table_statements.txt, packages/envoy/checks/graph-kinds, packages/contracts/src/dispatch-tools, packages/envoy-client/src/dispatch-command.ts with its help and test, and .github/scripts/ci-required.py.

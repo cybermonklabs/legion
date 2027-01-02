@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/store/table_statements.txt
++++ b/packages/envoy/internal/dispatch/store/table_statements.txt
+@@ -35,7 +35,6 @@
+ agent_read_tokens actor | the personal tokens that can only read | until agent_tokens holds its rows, then INFRA-10507 deletes it | into agent_tokens
+ agent_sessions actor | the agent sessions: the project of each, the projects that its tokens listed, and its person while nobody else has used it
+ agent_tokens actor | the personal tokens with which a person's programs act
+-agreements judgement | that a person, or an agent for them, agrees with one answer or with one decision as its text was then | replaces decision_keeps
+ anchor_artifact_spelling_fill duty | how far the older places of comments and questions are brought to one spelling | until that is done in every database, then INFRA-10507 deletes it
+ applied_deliveries event | the deliveries from GitHub and Envoy whose effect was applied, so that none is applied twice
+ architecture_snapshots observation | the architecture notes of a repository as one commit holds them

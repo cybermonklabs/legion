@@ -1,0 +1,15 @@
+# 1. no key of a parent changes: the build of release 2 saves in new, then the build of release 1 that still runs
+ok    old has the row from release 1 | a save of the whole value: wanted ('w', 9), new holds ('w', 9), rows written in old 1
+WRONG old has the row from release 1 | a save of the label alone: wanted ('new label', 7), new holds ('new label', 1), rows written in old 1
+WRONG old has the row from release 1 | a save that only adds one: wanted ('two', 8), new holds ('five', 2), rows written in old 1
+ok    old has the row from release 1 | an update of the whole value: wanted ('w', 9), new holds ('w', 9), rows written in old 1
+ok    old never had the row | a save of the whole value: wanted ('w', 9), new holds ('w', 9), rows written in old 1
+WRONG old never had the row | a save of the label alone: wanted ('new label', 7), new holds ('new label', 0), rows written in old 1
+WRONG old never had the row | a save that only adds one: wanted ('two', 8), new holds ('c', 1), rows written in old 1
+WRONG old never had the row | an update of the whole value: wanted ('w', 9), new holds ('two', 7), rows written in old 0
+# 2. a key with on delete cascade and no action on an update, dropped before the second release; the parent goes and comes again
+ok    key of old stands | a save of the whole value: wanted ('w', 9), new holds ('w', 9)
+ok    key of old stands | a save that only adds one: wanted ('c', 1), new holds ('c', 1)
+ok    key of old gone | a save of the whole value: wanted ('w', 9), new holds ('w', 9)
+WRONG key of old gone | a save that only adds one: wanted ('c', 1), new holds ('five', 2)
+wrong: 6

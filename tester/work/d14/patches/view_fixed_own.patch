@@ -1,0 +1,26 @@
+diff --git a/packages/envoy/internal/dispatch/statements/kinds.txt b/packages/envoy/internal/dispatch/statements/kinds.txt
+index 58c3899dbe..6d6460186d 100644
+--- a/packages/envoy/internal/dispatch/statements/kinds.txt
++++ b/packages/envoy/internal/dispatch/statements/kinds.txt
+@@ -60,6 +60,7 @@ link/copied_from link | a question in a document has its words from a question t
+ link/decided_by link | a question or a decision was settled by this person or session
+ link/delivered_to link | a comment, a question or a message reached this session or role | until every answer takes it from the record of deliveries, then INFRA-10505 deletes it
+ link/depends_on link | a component needs another component to work | until needs holds its links, then INFRA-10503 deletes it | into link/needs
++link/escorted_by link | an issue has this session walk beside it | nearest link/followed_by: that one is for the news of a question
+ link/followed_by link | a question, or the thread of a comment, sends its news to this session
+ link/from_ask link | a decision came out of the answer to this question
+ link/has_kind link | an analysis is of this kind of analysis
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270101235912_graph_edges_escort.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270101235912_graph_edges_escort.up.sql
+new file mode 100644
+index 0000000000..3b9c44e8c8
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270101235912_graph_edges_escort.up.sql
+@@ -0,0 +1,8 @@
++set local lock_timeout = '3s';
++do $make$
++begin
++  execute 'create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind) with (security_invoker = on) as '
++    || rtrim(pg_get_viewdef('public.graph_edges'::regclass), ';') || $arm$
++  union all
++  select 'issue', i.key, 'escorted_by', 'session', i.key, i.created_at, null::bigint, null::text from issues i where false$arm$;
++end $make$;

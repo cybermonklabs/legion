@@ -1,0 +1,25 @@
+diff --git a/packages/envoy/internal/dispatch/graphstore/kinds.go b/packages/envoy/internal/dispatch/graphstore/kinds.go
+--- a/packages/envoy/internal/dispatch/graphstore/kinds.go
++++ b/packages/envoy/internal/dispatch/graphstore/kinds.go
+@@ -194,3 +194,5 @@
+ 	}
+ 	return nil
+ }
++
++var _ = declareType("courier", "waybill")
+diff --git a/packages/envoy/internal/dispatch/statements/kinds.txt b/packages/envoy/internal/dispatch/statements/kinds.txt
+--- a/packages/envoy/internal/dispatch/statements/kinds.txt
++++ b/packages/envoy/internal/dispatch/statements/kinds.txt
+@@ -95,6 +95,7 @@
+ node/component node | one part of the architecture of a repository, with the paths of its code | kind component
+ node/conclusion judgement | why the code and its specification differ, and which of the two is wrong | kind block
+ node/constraint observation | a standard or a measurement from outside that a requirement must obey, with where it is found | kind constraint
++node/courier node | somebody who carries bags | nearest node/session: a session carries nothing
+ node/criterion text | one thing that must be true before work counts as done, in the words of a document | kind block
+ node/decision judgement | what was decided for an issue and why, and what it took the place of | kind block
+ node/delivery_attempt delivery | one try to send a comment, an answer or a message to a session or a role, and how it ended | kind delivery_attempt
+@@ -126,3 +127,4 @@
+ node/step event | one run of an agent on a step of a task, with its state and its report | kind step
+ node/supersession judgement | that a branch of an issue's conversation no longer counts, proposed by a session or agreed by a person | nearest node/decision: it says what was decided for an issue, and not that a part of its conversation no longer counts | kind supersession
+ node/supertag node | a type of node, which says what fields and what content its nodes have | kind supertag
++node/waybill text | the list of what one bag holds | kind courier | nearest node/session: a session carries nothing

@@ -1,0 +1,77 @@
+## taken out: nothing | foreign keys: no action | step 4 updates first: true
+ok    R1: build 0 adds a mark and a row with no kind: 0 rows of old
+ok    R1: build 0 saves an item with no row: wanted ('one', 1, '7open sealed one'), {'build 0': ('one', 1, '7open sealed one'), 'build 1': ('one', 1, '7open sealed one')}
+ok    R1: build 0 saves it again, the parent is at 8 by now: wanted ('two', 1, '7open sealed one'), {'build 0': ('two', 1, '7open sealed one'), 'build 1': ('two', 1, '7open sealed one')}
+ok    R1: build 0 adds one: wanted ('two', 2, '7open sealed one'), {'build 0': ('two', 2, '7open sealed one'), 'build 1': ('two', 2, '7open sealed one')}
+ok    R1: build 0 then build 1 saves it: wanted ('three', 2, '7open sealed one'), {'build 0': ('three', 2, '7open sealed one'), 'build 1': ('three', 2, '7open sealed one')}
+ok    R1: build 0 saves every value, the parent is at 8: wanted ('full', 5, '8open sealed one'), {'build 0': ('full', 5, '8open sealed one'), 'build 1': ('full', 5, '8open sealed one')}
+ok    R1: build 0 deletes the row of the same name whose kind is null: wanted ('three', 2, '7open sealed one'), {'build 0': ('three', 2, '7open sealed one'), 'build 1': ('three', 2, '7open sealed one')}
+ok    R1: build 0 deletes the mark of the same name: wanted ('three', 2, '7open sealed one'), {'build 0': ('three', 2, '7open sealed one'), 'build 1': ('three', 2, '7open sealed one')}
+ok    R1: build 0 deletes and inserts in one transaction: wanted ('four', 1, '8open sealed four'), {'build 0': ('four', 1, '8open sealed four'), 'build 1': ('four', 1, '8open sealed four')}
+ok    R1: build 0 deletes the item, then changes the key of the parent
+ok    R1: build 0 deletes the item, then the parent
+ok    R1: build 1 adds a mark and a row with no kind: 0 rows of old
+ok    R1: build 1 saves an item with no row: wanted ('one', 1, '7open sealed one'), {'build 0': ('one', 1, '7open sealed one'), 'build 1': ('one', 1, '7open sealed one')}
+ok    R1: build 1 saves it again, the parent is at 8 by now: wanted ('two', 1, '7open sealed one'), {'build 0': ('two', 1, '7open sealed one'), 'build 1': ('two', 1, '7open sealed one')}
+ok    R1: build 1 adds one: wanted ('two', 2, '7open sealed one'), {'build 0': ('two', 2, '7open sealed one'), 'build 1': ('two', 2, '7open sealed one')}
+ok    R1: build 1 then build 0 saves it: wanted ('three', 2, '7open sealed one'), {'build 0': ('three', 2, '7open sealed one'), 'build 1': ('three', 2, '7open sealed one')}
+ok    R1: build 1 saves every value, the parent is at 8: wanted ('full', 5, '8open sealed one'), {'build 0': ('full', 5, '8open sealed one'), 'build 1': ('full', 5, '8open sealed one')}
+ok    R1: build 1 deletes the row of the same name whose kind is null: wanted ('three', 2, '7open sealed one'), {'build 0': ('three', 2, '7open sealed one'), 'build 1': ('three', 2, '7open sealed one')}
+ok    R1: build 1 deletes the mark of the same name: wanted ('three', 2, '7open sealed one'), {'build 0': ('three', 2, '7open sealed one'), 'build 1': ('three', 2, '7open sealed one')}
+ok    R1: build 1 deletes and inserts in one transaction: wanted ('four', 1, '8open sealed four'), {'build 0': ('four', 1, '8open sealed four'), 'build 1': ('four', 1, '8open sealed four')}
+ok    R1: build 1 deletes the item, then changes the key of the parent
+ok    R1: build 1 deletes the item, then the parent
+ok    R1: race of 8 connections, 4 s: 1433 writes, 69 that met a parent coming or going, errors none, 0 of 575 added ones lost, 0 rows with no version, 0 rows differ
+ok    R2: build 1 deletes an item of release 1, then the parent
+ok    R2: build 1 deletes an item of release 1, then the key of the parent
+ok    R2: build 1 deletes the parent of an item of release 1: refused, update or delete on table "boxes" violates foreign key constraint "tags_box_fkey" on table "tags"
+ok    R2: build 1 deletes an item of release 1, then the parent with its items
+ok    R2: build 2 deletes an item of release 1, then the parent
+ok    R2: build 2 deletes an item of release 1, then the key of the parent
+ok    R2: build 2 deletes the parent of an item of release 1: refused, update or delete on table "boxes" violates foreign key constraint "tags_box_fkey" on table "tags"
+ok    R2: build 2 deletes an item of release 1, then the parent with its items
+ok    R2: build 1 saves an item with no row: wanted ('one', 1, '7open sealed one'), {'build 1': ('one', 1, '7open sealed one'), 'build 2': ('one', 1, '7open sealed one')}
+ok    R2: build 1 saves it again, the parent is at 8 by now: wanted ('two', 1, '7open sealed one'), {'build 1': ('two', 1, '7open sealed one'), 'build 2': ('two', 1, '7open sealed one')}
+ok    R2: build 1 adds one: wanted ('two', 2, '7open sealed one'), {'build 1': ('two', 2, '7open sealed one'), 'build 2': ('two', 2, '7open sealed one')}
+ok    R2: build 1 then build 2 saves it: wanted ('three', 2, '7open sealed one'), {'build 1': ('three', 2, '7open sealed one'), 'build 2': ('three', 2, '7open sealed one')}
+ok    R2: build 1 saves every value, the parent is at 8: wanted ('full', 5, '8open sealed one'), {'build 1': ('full', 5, '8open sealed one'), 'build 2': ('full', 5, '8open sealed one')}
+ok    R2: build 1 deletes the row of the same name whose kind is null: wanted ('three', 2, '7open sealed one'), {'build 1': ('three', 2, '7open sealed one'), 'build 2': ('three', 2, '7open sealed one')}
+ok    R2: build 1 deletes the mark of the same name: wanted ('three', 2, '7open sealed one'), {'build 1': ('three', 2, '7open sealed one'), 'build 2': ('three', 2, '7open sealed one')}
+ok    R2: build 1 deletes and inserts in one transaction: wanted ('four', 1, '8open sealed four'), {'build 1': ('four', 1, '8open sealed four'), 'build 2': ('four', 1, '8open sealed four')}
+ok    R2: build 1 deletes the item, then changes the key of the parent
+ok    R2: build 1 deletes the item, then the parent
+ok    R2: build 2 saves an item with no row: wanted ('one', 1, '7open sealed one'), {'build 1': ('one', 1, '7open sealed one'), 'build 2': ('one', 1, '7open sealed one')}
+ok    R2: build 2 saves it again, the parent is at 8 by now: wanted ('two', 1, '7open sealed one'), {'build 1': ('two', 1, '7open sealed one'), 'build 2': ('two', 1, '7open sealed one')}
+ok    R2: build 2 adds one: wanted ('two', 2, '7open sealed one'), {'build 1': ('two', 2, '7open sealed one'), 'build 2': ('two', 2, '7open sealed one')}
+ok    R2: build 2 then build 1 saves it: wanted ('three', 2, '7open sealed one'), {'build 1': ('three', 2, '7open sealed one'), 'build 2': ('three', 2, '7open sealed one')}
+ok    R2: build 2 saves every value, the parent is at 8: wanted ('full', 5, '8open sealed one'), {'build 1': ('full', 5, '8open sealed one'), 'build 2': ('full', 5, '8open sealed one')}
+ok    R2: build 2 deletes the row of the same name whose kind is null: wanted ('three', 2, '7open sealed one'), {'build 1': ('three', 2, '7open sealed one'), 'build 2': ('three', 2, '7open sealed one')}
+ok    R2: build 2 deletes the mark of the same name: wanted ('three', 2, '7open sealed one'), {'build 1': ('three', 2, '7open sealed one'), 'build 2': ('three', 2, '7open sealed one')}
+ok    R2: build 2 deletes and inserts in one transaction: wanted ('four', 1, '8open sealed four'), {'build 1': ('four', 1, '8open sealed four'), 'build 2': ('four', 1, '8open sealed four')}
+ok    R2: build 2 deletes the item, then changes the key of the parent
+ok    R2: build 2 deletes the item, then the parent
+ok    R2: race of 8 connections, 4 s: 717 writes, 40 that met a parent coming or going, errors none, 0 of 273 added ones lost, 0 rows with no version, 0 rows differ
+ok    R2: a process of build 0 saves: notes takes no writes
+ok    R2: a process of build 0 deletes: notes takes no writes
+ok    R3: build 2 saves an item with no row: wanted ('one', 1, '7open sealed one'), {'build 2': ('one', 1, '7open sealed one'), 'build 3': ('one', 1, '7open sealed one')}
+ok    R3: build 2 saves it again, the parent is at 8 by now: wanted ('two', 1, '7open sealed one'), {'build 2': ('two', 1, '7open sealed one'), 'build 3': ('two', 1, '7open sealed one')}
+ok    R3: build 2 adds one: wanted ('two', 2, '7open sealed one'), {'build 2': ('two', 2, '7open sealed one'), 'build 3': ('two', 2, '7open sealed one')}
+ok    R3: build 2 then build 3 saves it: wanted ('three', 2, '7open sealed one'), {'build 2': ('three', 2, '7open sealed one'), 'build 3': ('three', 2, '7open sealed one')}
+ok    R3: build 2 saves every value, the parent is at 8: wanted ('full', 5, '8open sealed one'), {'build 2': ('full', 5, '8open sealed one'), 'build 3': ('full', 5, '8open sealed one')}
+ok    R3: build 2 deletes the row of the same name whose kind is null: wanted ('three', 2, '7open sealed one'), {'build 2': ('three', 2, '7open sealed one'), 'build 3': ('three', 2, '7open sealed one')}
+ok    R3: build 2 deletes the mark of the same name: wanted ('three', 2, '7open sealed one'), {'build 2': ('three', 2, '7open sealed one'), 'build 3': ('three', 2, '7open sealed one')}
+ok    R3: build 2 deletes and inserts in one transaction: wanted ('four', 1, '8open sealed four'), {'build 2': ('four', 1, '8open sealed four'), 'build 3': ('four', 1, '8open sealed four')}
+ok    R3: build 2 deletes the item, then changes the key of the parent
+ok    R3: build 2 deletes the item, then the parent
+ok    R3: build 3 saves an item with no row: wanted ('one', 1, '7open sealed one'), {'build 2': ('one', 1, '7open sealed one'), 'build 3': ('one', 1, '7open sealed one')}
+ok    R3: build 3 saves it again, the parent is at 8 by now: wanted ('two', 1, '7open sealed one'), {'build 2': ('two', 1, '7open sealed one'), 'build 3': ('two', 1, '7open sealed one')}
+ok    R3: build 3 adds one: wanted ('two', 2, '7open sealed one'), {'build 2': ('two', 2, '7open sealed one'), 'build 3': ('two', 2, '7open sealed one')}
+ok    R3: build 3 then build 2 saves it: wanted ('three', 2, '7open sealed one'), {'build 2': ('three', 2, '7open sealed one'), 'build 3': ('three', 2, '7open sealed one')}
+ok    R3: build 3 saves every value, the parent is at 8: wanted ('full', 5, '8open sealed one'), {'build 2': ('full', 5, '8open sealed one'), 'build 3': ('full', 5, '8open sealed one')}
+ok    R3: build 3 deletes the row of the same name whose kind is null: wanted ('three', 2, '7open sealed one'), {'build 2': ('three', 2, '7open sealed one'), 'build 3': ('three', 2, '7open sealed one')}
+ok    R3: build 3 deletes the mark of the same name: wanted ('three', 2, '7open sealed one'), {'build 2': ('three', 2, '7open sealed one'), 'build 3': ('three', 2, '7open sealed one')}
+ok    R3: build 3 deletes and inserts in one transaction: wanted ('four', 1, '8open sealed four'), {'build 2': ('four', 1, '8open sealed four'), 'build 3': ('four', 1, '8open sealed four')}
+ok    R3: build 3 deletes the item, then changes the key of the parent
+ok    R3: build 3 deletes the item, then the parent
+ok    R3: race of 8 connections, 4 s: 904 writes, 47 that met a parent coming or going, errors none, 0 of 350 added ones lost, 0 rows with no version, 0 rows differ
+## wrong: 0

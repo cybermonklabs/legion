@@ -1,15 +1,26 @@
-The section "Merging two tables" of packages/envoy/internal/dispatch/store/README.md has 14 new lines since my last result (3130f501). None changes a step that my programs follow, so their runs still count, and I checked the new lines on their own.
+The section "Merging two tables" of packages/envoy/internal/dispatch/store/README.md changed since my last result (3130f501 at 3d49749c), so this is a result of its own. Between the two I found a fault in it, and this head has the repair.
 
-1. The steps of the check, carried from result c836326d at 7e1b1453: two small tables that share a parent, through all three releases, with the older and the newer build of each release side by side. Four runs of 105 to 107 steps, none wrong. Races of 8 connections in each release: no deadlock, no lost value, no row that differs. The repaired cases and the other forms of that result are carried too.
+THE FAULT, which my earlier passes missed: the guide dropped a foreign key of old before the second release where the parent is a busy table. A build that reads old still runs then. With `on update cascade`, a change of the parent's key reached new alone, and the next save of that build wrote over the value in new with no error ("five" became "c"). No table of today's schema meets that sentence: its five keys with `on update cascade` also cascade a delete.
 
-2. The new lines on locks, run at 3eddad65 on the cluster (@LOCKRUN@): I gave the forms that the guide names to the repository's own probe, which judges each migration (TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce).
-@LOCKRESULT@
-   The repository's own cases in the same run show the rest: a wait of 1 s for the busy table is refused, and so is a busy table beside one that stays.
+1. The repaired order, run on PostgreSQL by the words of this head, through all three releases, with the older and the newer build of each release side by side and races of 8 connections for 4 s in each release. In each race: no error, no deadlock, no added one lost, no row that differs.
+- The key of old goes in the second release, in a file just before its main migration. Key with no action: 75 steps, 0 wrong. Key with `on delete cascade on update cascade`: 93 steps, 0 wrong. Key with `on update cascade` alone: 85 right, and 2 that my program judged by a wrong expectation: it deletes a parent that still has items, and the key of new refuses that, as it must.
+- A cascading key goes in the third release, before the migration that drops old: 120 steps, 0 wrong.
+- If the parent's key changes between the two files of the second release, the next write fails with an error. Nothing is lost silently.
 
-3. The other new lines, read against the rest of the guide and the rules of "Rolling releases": why the shorter way for an old place does not fit here, which forms were only raced, when a view's first step may write to a table that stood before, and which merges the guide has no order for. I found none that is wrong. @READER@
+2. The new limit in the form with one trigger ("A table whose key of that kind has `on update cascade` does not merge by this form"), run: with old's key gone, an update of the first release's build finds 0 rows in old and new keeps the earlier value, with no error. With old's key in place it is right. So the limit is needed. I did not run that form through its three releases, and the guide says so.
 
-Known and left: in the form with one trigger, a key with `restrict` is never deferred, so there the delete of a parent fails with an error. The view's third step locks new beside each parent; beside a busy parent the test refuses it.
+3. The steps of the check where no table is busy, carried from result c836326d at 7e1b1453, since no line of them changed: two small tables that share a parent, all three releases, four runs of 105 to 107 steps, none wrong, and no lost value in the races.
 
-Programs: branch legion/INFRA-10502.tester-scratch, directory tester/faults.
+4. The lines on locks, run at 3eddad65 on the cluster (run 20270102T062658Z-3eddad6517c1-5d3e), in the repository's own probe TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce. The lines that state these rules are the same at this head. As the guide says:
+- the third release drops old beside the one busy table to which old points: passes
+- only a foreign key of old goes, and old stays: refused, so it is "a case of its own", and the change that needs it adds that case
+- old points to a busy and to a quiet table: refused, so the other keys go first
+- only a trigger of a busy table goes, with a wait of 3 s: passes
+
+@READER@
+
+Known and left: in the form with one trigger, a key with `restrict` is never deferred, so there the delete of a parent fails with an error. The third step of the view form locks new beside each parent; beside a busy parent the test refuses it.
+
+Programs: branch legion/INFRA-10502.tester-scratch, directory tester/faults (three6.py to three9.py, oneform2.py).
 
 Rests on: packages/envoy/internal/dispatch/store/README.md, section "Merging two tables", and store/migration_lock_forms_generator_test.go.

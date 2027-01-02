@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/refs/source_access_test.go b/packages/envoy/internal/dispatch/refs/source_access_test.go
+index 2f203308ba..4627c766ed 100644
+--- a/packages/envoy/internal/dispatch/refs/source_access_test.go
++++ b/packages/envoy/internal/dispatch/refs/source_access_test.go
+@@ -46,6 +46,9 @@ type accessSource struct {
+ func TestEverySourceKindOfTheListAnswersTheAccessRule(t *testing.T) {
+ 	t.Parallel()
+ 	database := storetest.Open(t)
++	if _, err := database.Pool.Exec(t.Context(), `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event) values ('document', 'one', 'invented_box', 'project', 'live', now(), '{"kind": "system", "id": "test"}', 0)`); err != nil {
++		t.Fatal(err)
++	}
+ 	ctx := context.Background()
+ 	seed := beginReferencedBySeed(t, database)
+ 	createReferenceProject(t, seed.tx, "ACME")

@@ -1,0 +1,3 @@
+ok    on update cascade | key of old stands | the item and whether its work is owed: ('q', 'five', True), marks with no item: []
+WRONG on update cascade | key of old gone, as the second release drops it | the item and whether its work is owed: ('q', 'five', False), marks with no item: [('p',)]
+ok    on delete cascade on update cascade | key of old stands | the item and whether its work is owed: ('q', 'five', True), marks with no item: []

@@ -1,0 +1,26 @@
+diff --git a/packages/envoy/internal/dispatch/statements/kinds.txt b/packages/envoy/internal/dispatch/statements/kinds.txt
+index 58c3899dbe..abfb5b16e7 100644
+--- a/packages/envoy/internal/dispatch/statements/kinds.txt
++++ b/packages/envoy/internal/dispatch/statements/kinds.txt
+@@ -95,6 +95,7 @@ node/comment_block text | one part of a comment | until every part of a text is
+ node/component node | one part of the architecture of a repository, with the paths of its code | kind component
+ node/conclusion judgement | why the code and its specification differ, and which of the two is wrong | kind block
+ node/constraint observation | a standard or a measurement from outside that a requirement must obey, with where it is found | kind constraint
++node/courier duty |  what Somebody  WROTE about an issue, a document or a question, or to a project, a session or a role, or a change of words that they propose | nearest node/session: a courier is a vehicle | kind courier
+ node/criterion text | one thing that must be true before work counts as done, in the words of a document | kind block
+ node/decision judgement | what was decided for an issue and why, and what it took the place of | kind block
+ node/delivery_attempt delivery | one try to send a comment, an answer or a message to a session or a role, and how it ended | kind delivery_attempt
+diff --git a/packages/envoy/internal/dispatch/store/migrations/20270101235911_courier_supertag.up.sql b/packages/envoy/internal/dispatch/store/migrations/20270101235911_courier_supertag.up.sql
+new file mode 100644
+index 0000000000..5fa3809be5
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20270101235911_courier_supertag.up.sql
+@@ -0,0 +1,8 @@
++-- The type of a courier.
++insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
++values ('supertag', 'courier', 'supertag', 'project', 'live', '{}', '2027-01-01 14:00:00+00', '{"id": "courier-supertag", "kind": "system"}', 0);
++
++insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
++values
++  ('supertag', 'courier', 'state', 'value', 'live', '2027-01-01 14:00:00+00', '{"id": "courier-supertag", "kind": "system"}', 0, null, true),
++  ('supertag', 'courier', 'visibility', 'value', 'project', '2027-01-01 14:00:00+00', '{"id": "courier-supertag", "kind": "system"}', 0, null, true);

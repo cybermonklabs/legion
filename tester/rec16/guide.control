@@ -1,0 +1,15 @@
+In the third release, with an empty body ("begin end") for the parent's function, the delete of a parent fails: "control reached end of trigger procedure without RETURN". With "return null", 0 rows are deleted and no error comes.
+
+Each repair taken out of the program makes its own case fail, and with it the case passes:
+- without the copy from old's row: 8 steps wrong, the filled column is empty for the newer build
+- without the second read of old's row: 8 wrong, the value of the `after insert` trigger is lost for the newer build
+- without a trigger name that sorts first: 8 wrong, that value is lost for the older build
+- without the default: 40 wrong
+- with `<>` in place of `is distinct from`: 16 wrong, a row with no kind makes and deletes a row of old
+- without the save's own value: 1 wrong, a save of every column empties it
+- with old's key left: 4 wrong, "violates foreign key constraint" when the parent goes or gets another key; with `on delete cascade` 2 wrong, for the change of the key alone
+
+New controls for this head:
+- old's key with `on update cascade` dropped before the second release, as the guide said until now: 6 steps wrong, and a value is overwritten with no error
+- old's key with no action on an update left standing in the second release, against the guide: 2 wrong, "violates foreign key constraint notes_box_fkey" when the parent's key changes
+- in the lock probe, a trigger of a busy table that goes with a wait of 4 s: refused
