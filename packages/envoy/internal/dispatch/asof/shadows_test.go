@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -271,8 +272,8 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 		'{"branch":"main","environment":"Original gateway"}', '{"branch":"main","environment":"Repaired gateway"}')`,
 		earlier, later, w.encode(alice), made.Add(2*time.Minute))
 
-	w.exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ('acme/widgets', 'main', $1, '{}', $2)`, strings.Repeat("c", 40), made)
+	w.exec(storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ('acme/widgets', 'main', $1, '{}', $2)`), strings.Repeat("c", 40), made)
 	w.exec(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_complete, event_at, checked_at)
 		values ('acme/widgets', 7, $1, 'legion/asof-1', 'main', 'merged', 'ASOF-1', true, $2, $2)`, strings.Repeat("b", 40), made)
 	w.exec(`insert into workflow_task_slots (issue_key, task_key, task_id) values ('ASOF-1', 'default/work', 'work')`)

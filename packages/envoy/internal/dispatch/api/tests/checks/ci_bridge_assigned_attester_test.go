@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestTheReviewerFallbackRequiresATaskWithoutATester(t *testing.T) {
@@ -120,9 +121,9 @@ func TestTheReviewersAbsentJobPassDoesNotTakeTheUnstartedTestersPlace(t *testing
 				t.Errorf("legacy gate before the custom step starts: %+v (%v), want standing=%s", gate.Checks, err, row.want)
 			}
 			if row.startedType != "" {
-				apitest.SeedExec(t, database, "the merge window's read of the check's repository", `
-					insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-					values ($1, 'main', $2, '{}', now())`, repo, apitest.HeadCommit)
+				apitest.SeedExec(t, database, "the merge window's read of the check's repository", storetest.WindowSeed(`
+					insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+					values ($1, 'main', $2, '{}', now())`), repo, apitest.HeadCommit)
 				callers, err := database.Pool.Leases()
 				if err != nil {
 					t.Fatal(err)

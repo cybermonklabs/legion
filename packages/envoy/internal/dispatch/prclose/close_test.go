@@ -1103,8 +1103,8 @@ func TestTheCloseCommentTellsNothingOfAPrivateProjectsIssue(t *testing.T) {
 	t.Parallel()
 	recorded := func(private *bool) func(*rulesRig) {
 		return func(r *rulesRig) {
-			r.exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, private)
-				values ($1, 'main', 'base', '{}', $2, $3)`, testRepo, r.now, private)
+			r.exec(storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at, private)
+				values ($1, 'main', 'base', '{}', $2, $3)`), testRepo, r.now, private)
 		}
 	}
 	for _, tc := range []struct {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // declaredKeyIssues are three issues of the project WORK, whose default repository is acme/tools and
@@ -54,8 +55,8 @@ func setWorkVisibility(t *testing.T, ctx context.Context, pool *store.Pool, visi
 // private says, nil for a row no read recorded that of.
 func seedWindowRepositoryRow(t *testing.T, ctx context.Context, pool *store.Pool, repo string, private *bool) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at, private)
-		values ($1, 'main', 'base', '{}', now(), $2)`, repo, private); err != nil {
+	if _, err := pool.Exec(ctx, storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at, private)
+		values ($1, 'main', 'base', '{}', now(), $2)`), repo, private); err != nil {
 		t.Fatalf("make %s a merge window repository: %v", repo, err)
 	}
 }

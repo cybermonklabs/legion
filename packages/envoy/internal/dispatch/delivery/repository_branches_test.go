@@ -661,8 +661,8 @@ func TestAMergeWindowDefaultBranchChangeCorrectsFinalization(t *testing.T) {
 	broker := events.NewBroker()
 	reconcile.WithHeads(reconcile.attributor, broker)
 	const repo = "acme/widgets"
-	if _, err := pool.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'trunk', 'base', '{}', now() - interval '2 minutes')`, repo); err != nil {
+	if _, err := pool.Exec(ctx, storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'trunk', 'base', '{}', now() - interval '2 minutes')`), repo); err != nil {
 		t.Fatal(err)
 	}
 	if err := recordRepositoryBranch(ctx, pool, broker, repo, "trunk", time.Now().Add(-time.Hour)); err != nil {
@@ -680,7 +680,7 @@ func TestAMergeWindowDefaultBranchChangeCorrectsFinalization(t *testing.T) {
 		t.Fatal(err)
 	}
 	var branch string
-	if err := pool.QueryRow(ctx, `select default_branch from merge_window_repositories where repo = $1`, repo).Scan(&branch); err != nil || branch != "main" {
+	if err := pool.QueryRow(ctx, `select followed_branch from merge_window_repositories where repo = $1`, repo).Scan(&branch); err != nil || branch != "main" {
 		t.Fatalf("the window recorded branch %q, error %v, want main", branch, err)
 	}
 	if found := finalizedPayloads(t, ctx, pool, issue); len(found) != 2 || found[0].Protected || !found[1].Protected {

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -758,8 +759,8 @@ type nextChangeWork struct {
 
 func openNextChangePulls(t *testing.T, f testserver.TaskSettlementFixture, pulls ...nextChangeWork) {
 	t.Helper()
-	apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now()) on conflict (repo) do nothing`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	apitest.SeedExec(t, f.Database, "the protected default branch", storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now()) on conflict (repo) do nothing`), apitest.SettlementRepo, strings.Repeat("b", 40))
 	for _, pull := range pulls {
 		f.ServeTaskPullIdentity(apitest.SettlementRepo, pull.pull)
 		apitest.WriteHead(t, f.Database, apitest.SettlementRepo, pull.pull, pull.head, "open", f.Issue.Key)

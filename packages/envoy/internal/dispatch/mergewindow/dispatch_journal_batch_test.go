@@ -23,8 +23,8 @@ func TestDispatchJournalDrainsBacklogWithoutLosingSources(t *testing.T) {
 	exec(`insert into projects (key, name, default_assignee, default_repo) values ('ACME', 'Acme', 'alice', 'acme/widgets')`)
 	exec(`insert into issues (key, project_key, number, title, rank, created_by) values
 		('ACME-1', 'ACME', 1, 'Claim', 'a', '{}'), ('ACME-2', 'ACME', 2, 'Wrong broad attribution', 'b', '{}')`)
-	exec(`insert into merge_window_repositories (repo, default_branch, base_sha, read_at, required_checks)
-		values ('Acme/Widgets', 'main', 'base', now(), '{}')`)
+	exec(storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, read_at, required_checks)
+		values ('Acme/Widgets', 'main', 'base', now(), '{}')`))
 	exec(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, checked_at, issue_key)
 		values ('Acme/Widgets', 7, 'head-7', 'branch-7', 'main', 'open', now(), 'ACME-2'),
 		('Acme/Widgets', 8, 'head-8', 'branch-8', 'main', 'open', now(), 'ACME-2')`)

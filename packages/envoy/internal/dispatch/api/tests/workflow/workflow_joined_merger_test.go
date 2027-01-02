@@ -292,7 +292,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				push("main", head)
 				h.PushMain(currentBase, head)
 				var observed string
-				if err := f.Database.Pool.QueryRow(t.Context(), `select base_sha from merge_window_repositories where repo = $1 and default_branch = 'main'`, repo).Scan(&observed); err != nil || observed != head {
+				if err := f.Database.Pool.QueryRow(t.Context(), `select followed_commit from merge_window_repositories where repo = $1 and followed_branch = 'main'`, repo).Scan(&observed); err != nil || observed != head {
 					t.Fatalf("protected main observation: got %s, err=%v, want %s", observed, err, head)
 				}
 				currentBase = head

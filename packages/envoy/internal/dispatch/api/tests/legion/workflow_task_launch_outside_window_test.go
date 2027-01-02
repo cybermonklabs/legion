@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -68,9 +69,9 @@ func TestFirstTaskLaunchOutsideTheMergeWindowTakesGitHubsDefaultHeadAsItsReviewB
 				fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"type":"commit","sha":%q}}`, githubHead)
 			})
 			if tc.window {
-				apitest.SeedExec(t, rig.Database, "record the merge window's read of the repository", `
-					insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-					values ($1, 'main', $2, '{}', now())`, repo, windowBase)
+				apitest.SeedExec(t, rig.Database, "record the merge window's read of the repository", storetest.WindowSeed(`
+					insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+					values ($1, 'main', $2, '{}', now())`), repo, windowBase)
 			}
 			if tc.then != "" {
 				apitest.SeedExec(t, rig.Database, "change what Dispatch knows since that read", tc.then, repo)
@@ -160,9 +161,9 @@ func TestLaunchesOfAJoinedInputAndItsChecksTakeAReviewBaseOutsideTheMergeWindow(
 				insert into repository_default_branches (repo, default_branch, read_at) values ($1, 'main', now())
 				on conflict (repo) do update set default_branch = excluded.default_branch, read_at = excluded.read_at`, repo)
 			if tc.window {
-				apitest.SeedExec(t, f.Database, "record the merge window's read of the repository", `
-					insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-					values ($1, 'main', $2, '{}', now())`, repo, windowBase)
+				apitest.SeedExec(t, f.Database, "record the merge window's read of the repository", storetest.WindowSeed(`
+					insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+					values ($1, 'main', $2, '{}', now())`), repo, windowBase)
 			}
 			var reads atomic.Int32
 			f.Github.Answer(http.MethodGet, "/repos/"+repo+"/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `merge_window_repositories` no longer has the columns `default_branch` and `base_sha`. The default
+  branch of a repository stands in `repository_default_branches`, and its newest commit in
+  `workflow_task_readiness_base_tips`. What the merge window followed last stands in
+  `followed_branch` and `followed_commit`. The migration stops, and changes nothing, if a row holds
+  other values in the old columns than in the new ones.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-10506

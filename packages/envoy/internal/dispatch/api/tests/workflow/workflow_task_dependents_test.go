@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -130,9 +131,9 @@ func TestJoinedTerminalFinalizationWakesTheOriginalIssue(t *testing.T) {
 	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(containing))
 	apitest.WantStatus(t, "the original project does not read the containing issue",
 		apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/issues/"+containing, nil, "bob"), http.StatusNotFound)
-	apitest.SeedExec(t, tour.Database, "the protected default branch", `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.CloseRepo, apitest.HeadCommit)
+	apitest.SeedExec(t, tour.Database, "the protected default branch", storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), apitest.CloseRepo, apitest.HeadCommit)
 	apitest.SeedJoinedPulls(t, tour.Database, original, &containing, true)
 	apitest.FinishJoinedPull(t, tour.Database)
 	client := testserver.RunTaskDependencyOutbox(t, tour)

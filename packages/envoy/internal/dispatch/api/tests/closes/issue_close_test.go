@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1194,8 +1195,8 @@ func TestAVerifiedCloseRefusesWorkWithNoDelivery(t *testing.T) {
 		rig.ProtectedMerge(t, 70)
 		testserver.WantCloseRefused(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), apicode.CloseDeliveryMissing,
 			apitest.CloseRepo+"#70", "no default branch is recorded for "+apitest.CloseRepo)
-		apitest.SeedExec(t, rig.Database, "record the default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-			values ($1, 'main', 'base', '{}', now())`, apitest.CloseRepo)
+		apitest.SeedExec(t, rig.Database, "record the default branch", storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+			values ($1, 'main', 'base', '{}', now())`), apitest.CloseRepo)
 		testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
 	})
 	t.Run("every planned merge must deliver", func(t *testing.T) {

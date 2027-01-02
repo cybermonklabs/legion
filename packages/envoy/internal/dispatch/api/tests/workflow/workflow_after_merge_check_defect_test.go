@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce records a failed result of an
@@ -56,8 +57,8 @@ func TestAnAfterMergeCheckFailureOnTheOpenIssueTellsTheArchitectOnce(t *testing.
 			t.Parallel()
 			work := map[string]any{"id": "work", "role": "implementer", "merges": false}
 			f := testserver.NewTaskSettlementFixture(t, work)
-			apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-				values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+			apitest.SeedExec(t, f.Database, "the protected default branch", storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40))
 			architect := f.Worker(t, "session-architect")
 			register := func(t *testing.T) {
 				t.Helper()

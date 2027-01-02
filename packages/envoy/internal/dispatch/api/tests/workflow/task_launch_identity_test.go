@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestReportPullRequestLegacyLaunchAcceptsProjectIdentityAfterRename(t *testing.T) {
@@ -241,8 +242,8 @@ func TestReportDeliversALegacyLaunchAfterItsPullIdentityArrives(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true},
 		map[string]any{"id": "dependent", "role": "implementer", "needs": []string{"source"}})
 	f.Github.RejectRequests(t)
-	apitest.SeedExec(t, f.Database, "record the protected default branch", `insert into merge_window_repositories
-		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`,
+	apitest.SeedExec(t, f.Database, "record the protected default branch", storetest.WindowSeed(`insert into merge_window_repositories
+		(repo, followed_branch, followed_commit, required_checks, read_at) values ($1, 'main', $2, '{}', now())`),
 		apitest.SettlementRepo, strings.Repeat("b", 40))
 	attempt := f.Take(t, "source", f.Team)
 	worker := f.Worker(t, "session-0123456789abcdef")

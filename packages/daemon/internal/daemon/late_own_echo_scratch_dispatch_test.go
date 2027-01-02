@@ -217,8 +217,8 @@ func (s *lateEchoScratch) recordDispatchMerge(merge record.Merge) {
 		s.t.Fatalf("open scratch Dispatch's database: %v", err)
 	}
 	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, $2, $3, '{}', now())`, merge.Repo, merge.Base, merge.SHA); err != nil {
+	if _, err := conn.Exec(ctx, windowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, $2, $3, '{}', now())`), merge.Repo, merge.Base, merge.SHA); err != nil {
 		s.t.Fatalf("record the default branch of %s on scratch Dispatch: %v", merge.Repo, err)
 	}
 	if _, err := conn.Exec(ctx, `insert into pull_request_heads

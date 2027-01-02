@@ -248,13 +248,13 @@ func (f *composedOutside) deliveryListener() *statesListener {
 	}
 	defer conn.Close(f.t.Context())
 	head := f.gitHome.Head(f.t, "main")
-	if _, err := conn.Exec(f.t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now()) on conflict (repo) do nothing`, composedSourceRepo, head); err != nil {
+	if _, err := conn.Exec(f.t.Context(), windowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now()) on conflict (repo) do nothing`), composedSourceRepo, head); err != nil {
 		f.t.Fatal(err)
 	}
 	var recorded bool
-	if err := conn.QueryRow(f.t.Context(), `select default_branch = 'main' and base_sha = $2
-		from merge_window_repositories where repo = $1`, composedSourceRepo, head).Scan(&recorded); err != nil || !recorded {
+	if err := conn.QueryRow(f.t.Context(), `select sha = $2
+		from workflow_task_readiness_base_tips where repo = $1 and base_ref = 'main'`, composedSourceRepo, head).Scan(&recorded); err != nil || !recorded {
 		f.t.Fatalf("verify the isolated repository's default branch at %s: recorded=%t (%v)", head, recorded, err)
 	}
 	composedCapture(f.t, f.name+"-repository-default.json", map[string]string{

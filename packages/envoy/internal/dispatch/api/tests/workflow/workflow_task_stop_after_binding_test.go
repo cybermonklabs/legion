@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestAStopAfterALaunchIsBoundRefusesThatLaunchAfterTheIssueResumes holds a native task's bound
@@ -43,9 +44,9 @@ func TestAStopAfterALaunchIsBoundRefusesThatLaunchAfterTheIssueResumes(t *testin
 			team := uuid.NewString()
 			repo, number := apitest.SettlementRepo, apitest.SettlementPull
 			rig.HoldSettlementRepository(t)
-			apitest.SeedExec(t, rig.Database, "record the repository's protected default branch", `
-				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-				values ($1, 'main', $2, '{}', now())`, repo, apitest.TaskWorkflowHead)
+			apitest.SeedExec(t, rig.Database, "record the repository's protected default branch", storetest.WindowSeed(`
+				insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`), repo, apitest.TaskWorkflowHead)
 			apitest.WriteHead(t, rig.Database, repo, number, apitest.TaskWorkflowHead, "open", issue)
 			apitest.VerifyFixturePullRepository(t, rig.Database, repo, number)
 			mergeRead := func(as testserver.TourCaller) bool {

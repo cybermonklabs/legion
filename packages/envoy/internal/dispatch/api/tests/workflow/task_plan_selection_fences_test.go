@@ -623,9 +623,9 @@ func TestAnImplementationRoleCanGiveTheOnlyIndependentPassForAMerge(t *testing.T
 				t.Fatalf("selected checker did not keep its role, agent and target: %+v", selected)
 			}
 
-			apitest.SeedExec(t, f.Database, "record the protected default branch", `
-				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-				values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+			apitest.SeedExec(t, f.Database, "record the protected default branch", storetest.WindowSeed(`
+				insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40))
 			apitest.SeedExec(t, f.Database, "attribute the pull request to the issue", `
 				update pull_request_heads set attribution_complete = true
 				where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
@@ -780,9 +780,9 @@ func TestAnOlderImplementerLaunchCannotMergeUncheckedWork(t *testing.T) {
 			apitest.RequireRefused(t, selectPlan(apitest.WithFields(check, map[string]any{"attests": []string{"b"}})),
 				http.StatusBadRequest, "PLAN_INPUT")
 			apitest.WantStatus(t, "select the built-in implementer as the only assigned checker", selectPlan(check), http.StatusOK)
-			apitest.SeedExec(t, f.Database, "record the protected default branch", `
-				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-				values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+			apitest.SeedExec(t, f.Database, "record the protected default branch", storetest.WindowSeed(`
+				insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40))
 			apitest.SeedExec(t, f.Database, "attribute the pull request to the issue", `
 				update pull_request_heads set attribution_complete = true
 				where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull)
@@ -875,9 +875,9 @@ func TestStoredRepositoryImplementationKeepsItsOwnCheckedDelivery(t *testing.T) 
 	buildTask := map[string]any{"id": "build", "role": "repo-builder", "needs": []string{"base"}}
 	reviewTask := map[string]any{"id": "review", "role": "reviewer", "attests": []string{"base", "build"}}
 	f := testserver.NewTaskSettlementFixture(t, baseTask, buildTask, reviewTask)
-	apitest.SeedExec(t, f.Database, "record the protected default branch", `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	apitest.SeedExec(t, f.Database, "record the protected default branch", storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40))
 	apitest.SeedExec(t, f.Database, "attribute the pull request to the issue", `
 		update pull_request_heads set attribution_complete = true where repo = $1 and number = $2`,
 		apitest.SettlementRepo, apitest.SettlementPull)

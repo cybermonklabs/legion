@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type workflowChangeRead struct {
@@ -138,7 +139,7 @@ func TestWorkflowChangesAnswersEachWriteOnce(t *testing.T) {
 	apitest.SeedPeople(t, database, "alice")
 	issue := testserver.CreateTestIssue(t, handler, "WO", "A planned issue")
 	apitest.SeedExec(t, database, "the merge window's read of a repository",
-		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ('acme/widgets', 'main', 'base', '{}', now())`)
+		storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at) values ('acme/widgets', 'main', 'base', '{}', now())`))
 	apitest.SeedExec(t, database, "an open pull request of the issue",
 		`insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ('acme/widgets', 7, 'head-seven', 'open', $1)`, issue)
 	plan := uuid.NewString()

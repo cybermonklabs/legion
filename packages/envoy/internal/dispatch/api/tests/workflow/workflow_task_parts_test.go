@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -519,9 +520,9 @@ func TestThePassOfAProtectedDeliveryOutlivesAStoppedSettle(t *testing.T) {
 			rig := newTaskPartsRig(t, map[string]any{"id": "build", "role": "implementer", "merges": true},
 				map[string]any{"id": "test", "role": "tester", "attests": []string{"build"}},
 				map[string]any{"id": "other", "role": "implementer", "merges": false})
-			apitest.SeedExec(t, rig.Database, "record the protected branch", `
-				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-				values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+			apitest.SeedExec(t, rig.Database, "record the protected branch", storetest.WindowSeed(`
+				insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40))
 			branch := "legion/" + rig.Issue.Key
 			apitest.SeedExec(t, rig.Database, "attribute the tested pull to this issue", `
 				update pull_request_heads set attribution_complete = true, head_ref = $3 where repo = $1 and number = $2`,

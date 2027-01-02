@@ -23,6 +23,7 @@ import (
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -308,8 +309,8 @@ func newFenceCIRig(t *testing.T) *fenceCIRig {
 	ci.fenceRig = newFenceRigOn(t, serving)
 	testserver.SetDefaultRepository(t, ci.Handler, fenceTestProject, fenceCIRepo)
 	apitest.SeedExec(t, ci.Database, "the default branch of "+fenceCIRepo,
-		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, fenceCIRepo)
+		storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`), fenceCIRepo)
 	ci.issue = apitest.IssueOfProject(t, ci.Handler, fenceTestProject, "An issue a daemon closes", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
 	for _, pull := range []struct {
 		number      int

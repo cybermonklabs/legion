@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -474,9 +475,9 @@ func TestAnAdmissionOfTheBuildBeforeAndADeliveryWriteCommitTogether(t *testing.T
 	previous := builds.startNamed(t, true, previousApplication, daemons.env(t))
 	current := builds.startNamed(t, false, currentApplication, daemons.env(t))
 	installWritePauses(t, builds.database)
-	apitest.SeedExec(t, builds.database, "the protected base of "+apitest.ProtectedDeliveryRepo, `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.ProtectedDeliveryRepo, apitest.DeliveryHeadSHA(0))
+	apitest.SeedExec(t, builds.database, "the protected base of "+apitest.ProtectedDeliveryRepo, storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`), apitest.ProtectedDeliveryRepo, apitest.DeliveryHeadSHA(0))
 	apitest.SeedExec(t, builds.database, "the pause before a head write's commit", `
 		create constraint trigger dispatch_test_pause_head after insert or update on pull_request_heads
 		deferrable initially deferred for each row execute function dispatch_test_pause_write()`)

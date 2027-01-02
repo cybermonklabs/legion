@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/roundtrip"
 )
@@ -272,8 +273,8 @@ func (rig *inclusionCloseRig) setupReports(t *testing.T, repo, reported, head, m
 		map[string]any{"project": rig.Project, "title": fmt.Sprintf("Deliver %d pull requests", tasks), "spec": "A spec\n", "force": true}, "alice")
 	rig.Issue = apitest.DecodeBody[struct{ Key string }](t, apitest.WantStatus(t, "create the issue", response, http.StatusCreated)).Key
 	apitest.SeedExec(t, rig.Database, "record the repository's default branch",
-		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, repo)
+		storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`), repo)
 	names, planned := make([]string, tasks), make([]any, tasks)
 	for i := range tasks {
 		names[i] = fmt.Sprintf("%s-%d", inclusionTask, i+1)

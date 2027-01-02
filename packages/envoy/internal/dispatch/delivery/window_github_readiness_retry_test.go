@@ -481,7 +481,8 @@ func TestAReadThatGetsATestMergeOfAnOlderBaseKeepsGitHubsConflictResultThere(t *
 			}
 			// Dispatch's record of the tip can lag the tip that the read saw: the landing's member
 			// still counts only a read at the tip it saw.
-			if _, err := r.pool.Exec(ctx, `update merge_window_repositories set base_sha = 'older-base', base_moved_at = clock_timestamp() where repo = 'acme/widgets'`); err != nil {
+			if _, err := r.pool.Exec(ctx, `update workflow_task_readiness_base_tips set sha = 'older-base', observed_at = clock_timestamp()
+				where repo = 'acme/widgets' and base_ref = 'main'`); err != nil {
 				t.Fatal(err)
 			}
 			if p, got := readinessSnapshotOfSeven(t, ctx, r); got.Ready || got.Fact != mergewindow.UnreadState || p.ReadinessBeforePush {

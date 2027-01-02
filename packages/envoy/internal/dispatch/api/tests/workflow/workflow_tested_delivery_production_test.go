@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const testedDeliveryAfterMergeCheck = ":::check{#k1 when=\"after_merge\"}\nThe merged change answers in production.\n:::\n"
@@ -30,8 +31,8 @@ func TestAttestedProtectedDeliveriesDoNotOfferAutomaticTesters(t *testing.T) {
 			{"id": "review-reviewed", "role": "reviewer", "agent": "review-reviewed", "attests": []string{"reviewed"}},
 		},
 	}), http.StatusOK)
-	apitest.SeedExec(t, f.Database, "record the default branch", `insert into merge_window_repositories
-		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`,
+	apitest.SeedExec(t, f.Database, "record the default branch", storetest.WindowSeed(`insert into merge_window_repositories
+		(repo, followed_branch, followed_commit, required_checks, read_at) values ($1, 'main', $2, '{}', now())`),
 		apitest.SettlementRepo, strings.Repeat("b", 40))
 	apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+f.Issue.Key, "verification.md", testedDeliveryAfterMergeCheck)
 	settle := func(stage string) {

@@ -33,7 +33,7 @@ func seedLinkWindowRepositoryIdentity(t *testing.T, h *mergewindowtest.Harness) 
 		insert into project_repository_ids (project, repo, repository_id)
 		select p.key, w.repo, $2
 		from projects p join merge_window_repositories w on w.repo = p.default_repo
-		where p.key = 'WIN' and w.repo = $1 and w.default_branch <> ''
+		where p.key = 'WIN' and w.repo = $1 and w.followed_branch <> ''
 	`, mergewindowtest.Repo, mergewindowtest.RepositoryID)
 	if recorded.RowsAffected() != 1 {
 		t.Fatalf("recorded %d repository IDs for project WIN, want one for the window's %s", recorded.RowsAffected(), mergewindowtest.Repo)

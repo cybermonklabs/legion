@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestIndependentVerifiedCloseFollowsARenamedPullWithItsOldOpenObservation(t *testing.T) {
@@ -41,8 +42,8 @@ func TestIndependentVerifiedCloseFollowsARenamedPullWithItsOldOpenObservation(t 
 			plan := map[string]any{"tasks": []any{apitest.CloseTask(inclusionTask, map[string]any{"merges": true})}}
 			apitest.WantStatus(t, "register the task plan", rig.PutPlan(t, uuid.NewString(), plan), http.StatusOK)
 			apitest.SeedExec(t, rig.Database, "the default branch before and after rename",
-				`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-				 values ($1, 'main', 'base', '{}', now()), ($2, 'main', 'base', '{}', now())`, apitest.CloseRepo, apitest.InclusionRepo)
+				storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+				 values ($1, 'main', 'base', '{}', now()), ($2, 'main', 'base', '{}', now())`), apitest.CloseRepo, apitest.InclusionRepo)
 			now := time.Now().UTC()
 			old := delivery.PullRequestHead{
 				Repo: apitest.CloseRepo, Number: inclusionPull, PullRepositoryID: originalRepo, PullRequestID: originalPull,
@@ -170,8 +171,8 @@ func TestAPassAtTheMergeOfARenamedRepositoryLetsTheVerifiedCloseThrough(t *testi
 				apitest.SeedExec(t, rig.Database, "store the merged pull under the renamed repository's new name",
 					`update pull_request_heads set repo = $3 where repo = $1 and number = $2`, apitest.CloseRepo, 70, renamed)
 				apitest.SeedExec(t, rig.Database, "the default branch of the new name",
-					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-					values ($1, 'main', 'base', '{}', now())`, renamed)
+					storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+					values ($1, 'main', 'base', '{}', now())`), renamed)
 				apitest.VerifyFixturePullRepository(t, rig.Database, renamed, 70)
 			}
 			checks := []string{"k5", "k6"}
@@ -245,8 +246,8 @@ func TestARepositoryThatTookTheOldNameDoesNotAnswerForTheRenamedOne(t *testing.T
 			apitest.SeedExec(t, rig.Database, "store the merged pull under the renamed repository's new name",
 				`update pull_request_heads set repo = $3 where repo = $1 and number = $2`, apitest.CloseRepo, 70, renamed)
 			apitest.SeedExec(t, rig.Database, "the default branch of the new name",
-				`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-				values ($1, 'main', 'base', '{}', now())`, renamed)
+				storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+				values ($1, 'main', 'base', '{}', now())`), renamed)
 			apitest.VerifyFixturePullRepository(t, rig.Database, renamed, 70)
 			if !tc.stands {
 				apitest.SeedExec(t, rig.Database, "the repository that took the old name carries a commit on its main",
@@ -357,8 +358,8 @@ func TestAVerifiedChildCloseUsesItsParentsMergeInARenamedRepository(t *testing.T
 				"tasks": []any{apitest.CloseTask("delegate", map[string]any{"child_issue": child.Issue, "merges": false}), apitest.CloseTask("deliver", map[string]any{"merges": true})},
 			}), http.StatusOK)
 			apitest.SeedExec(t, child.Database, "the default branch of the new name",
-				`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-				values ($1, 'main', 'base', '{}', now())`, renamed)
+				storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+				values ($1, 'main', 'base', '{}', now())`), renamed)
 
 			childAttempt, childReceipt := uuid.NewString(), uuid.NewString()
 			child.SeedAttempt(t, "work", childAttempt, childReceipt, "null")

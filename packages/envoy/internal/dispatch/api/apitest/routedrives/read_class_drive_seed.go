@@ -535,9 +535,8 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	}
 	w.Values["nearCopy"] = nearCopy
 
-	if _, err := w.Raw.Pool.Exec(context.Background(), `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', 'base', $3, now() + make_interval(secs => $2));
+	if _, err := w.Raw.Pool.Exec(context.Background(), storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', 'base', $3, now() + make_interval(secs => $2))`)+`;
 		`, windowRepo, apitest.RunLeft(t).Seconds(), []string{checknames.MergeWindowCheck}); err != nil {
 		t.Fatalf("record the merge window's read of %s: %v", windowRepo, err)
 	}

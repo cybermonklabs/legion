@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -46,9 +47,9 @@ func TestVerifiedCloseUsesTheProtectedDeliveryForAfterMergeChecks(t *testing.T) 
 					"source": "default", "generation": 1,
 					"tasks": []map[string]any{{"id": "input", "role": "implementer", "merges": true}},
 				}), http.StatusOK)
-			if _, err := f.Database.Pool.Exec(t.Context(), `
-				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-				values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40)); err != nil {
+			if _, err := f.Database.Pool.Exec(t.Context(), storetest.WindowSeed(`
+				insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+				values ($1, 'main', $2, '{}', now())`), apitest.SettlementRepo, strings.Repeat("b", 40)); err != nil {
 				t.Fatal(err)
 			}
 			apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
@@ -83,8 +84,8 @@ func TestVerifiedCloseUsesTheProtectedDeliveryForAfterMergeChecks(t *testing.T) 
 				repository = "acme/widgets-renamed"
 				apitest.SeedExec(t, f.Database, "record the original pull at the provider's renamed repository", `update pull_request_heads
 					set repo = $3 where repo = $1 and number = $2`, apitest.SettlementRepo, apitest.SettlementPull, repository)
-				apitest.SeedExec(t, f.Database, "read the default branch of the renamed original repository", `insert into merge_window_repositories
-					(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`, repository, strings.Repeat("b", 40))
+				apitest.SeedExec(t, f.Database, "read the default branch of the renamed original repository", storetest.WindowSeed(`insert into merge_window_repositories
+					(repo, followed_branch, followed_commit, required_checks, read_at) values ($1, 'main', $2, '{}', now())`), repository, strings.Repeat("b", 40))
 			}
 			apitest.VerifyFixturePullRepository(t, f.Database, repository, apitest.SettlementPull)
 			if tc.newerIncomplete {

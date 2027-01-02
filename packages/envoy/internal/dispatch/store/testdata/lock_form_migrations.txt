@@ -84,3 +84,4 @@
 20270102040900_base_tip_pushes.up.sql
 20270102041000_repository_base_places.up.sql
 20270102041100_window_followed.up.sql
+20270102050000_window_followed_alone.up.sql

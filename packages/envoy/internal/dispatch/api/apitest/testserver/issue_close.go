@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type CloseRig struct {
@@ -116,8 +117,8 @@ func newCloseRig(t *testing.T, project string, options TestServerOptions) CloseR
 	tour := &RouteTour{Handler: handler, Database: database, Served: served, BrokerTokens: broker}
 	issue := IssueInRepository(t, handler, project, apitest.CloseRepo, "A verified close")
 	apitest.SeedExec(t, database, "the default branch of "+apitest.CloseRepo,
-		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, apitest.CloseRepo)
+		storetest.WindowSeed(`insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
+		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`), apitest.CloseRepo)
 	caller := NewBrokerCaller(t)
 	token := "a-close-daemon-token-" + project
 	tour.BrokerSays(token, LiveDaemonTokenOf(caller.Jkt, project))

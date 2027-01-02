@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -184,8 +185,8 @@ func TestAConvertedMergersNextAttemptIsAConvertedMergerToo(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			m, task := heldConvertedMerger(t, nil)
-			apitest.SeedExec(t, m.Database, "the protected default branch", `insert into merge_window_repositories
-				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`,
+			apitest.SeedExec(t, m.Database, "the protected default branch", storetest.WindowSeed(`insert into merge_window_repositories
+				(repo, followed_branch, followed_commit, required_checks, read_at) values ($1, 'main', $2, '{}', now())`),
 				apitest.SettlementRepo, strings.Repeat("b", 40))
 			head, merged := apitest.TaskWorkflowHead, m.work
 			var fix workflowstore.TaskAttempt
@@ -264,8 +265,8 @@ func TestAConvertedMergerReportsTheMergeCommitOfItsPullRequest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			f := testserver.NewTaskSettlementFixture(t)
-			apitest.SeedExec(t, f.Database, "the protected default branch", `insert into merge_window_repositories
-				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`,
+			apitest.SeedExec(t, f.Database, "the protected default branch", storetest.WindowSeed(`insert into merge_window_repositories
+				(repo, followed_branch, followed_commit, required_checks, read_at) values ($1, 'main', $2, '{}', now())`),
 				apitest.SettlementRepo, strings.Repeat("b", 40))
 			work, merger, binding := uuid.NewString(), uuid.NewString(), uuid.NewString()
 			worker := f.Worker(t, "session-merged-merger")

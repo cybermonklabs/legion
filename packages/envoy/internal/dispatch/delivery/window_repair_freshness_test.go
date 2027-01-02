@@ -251,7 +251,7 @@ func TestReadsKeepARepairAfterBasePush(t *testing.T) {
 				t.Fatalf("read across the base push: %v", err)
 			}
 			var base string
-			if err := r.pool.QueryRow(ctx, `select base_sha from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base); err != nil || base != "base-2" {
+			if err := r.pool.QueryRow(ctx, `select followed_commit from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base); err != nil || base != "base-2" {
 				t.Fatalf("stored base commit after the push = %q, err %v, want base-2", base, err)
 			}
 			if got := windowRepairNumbers(t, r); !slices.Equal(got, []int{100}) {

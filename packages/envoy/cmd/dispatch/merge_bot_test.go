@@ -83,9 +83,9 @@ func TestNativeWindowFindsItsAppWithoutANumericSetting(t *testing.T) {
 	const repo = "acme/widgets"
 	const appID = 4242
 	pool := storetest.Open(t).Pool
-	if _, err := pool.Exec(t.Context(), `insert into merge_window_repositories
-		(repo,default_branch,base_sha,required_checks,merge_queue,read_at,github_readiness_complete_at)
-		values($1,'main','base','{merge-window}',true,clock_timestamp(),clock_timestamp())`, repo); err != nil {
+	if _, err := pool.Exec(t.Context(), storetest.WindowSeed(`insert into merge_window_repositories
+		(repo,followed_branch,followed_commit,required_checks,merge_queue,read_at,github_readiness_complete_at)
+		values($1,'main','base','{merge-window}',true,clock_timestamp(),clock_timestamp())`), repo); err != nil {
 		t.Fatal(err)
 	}
 	var reads atomic.Int64
@@ -128,9 +128,9 @@ func TestTheBootsSnapshotTakesDispatchVerificationOnlyFromTheSettingsApp(t *test
 	const repo = "acme/widgets"
 	const dispatchApp = 4343
 	pool := storetest.Open(t).Pool
-	if _, err := pool.Exec(t.Context(), `insert into merge_window_repositories
-		(repo,default_branch,base_sha,required_checks,merge_queue,read_at,github_readiness_complete_at)
-		values($1,'main','base','{Dispatch verification}',false,clock_timestamp(),clock_timestamp())`, repo); err != nil {
+	if _, err := pool.Exec(t.Context(), storetest.WindowSeed(`insert into merge_window_repositories
+		(repo,followed_branch,followed_commit,required_checks,merge_queue,read_at,github_readiness_complete_at)
+		values($1,'main','base','{Dispatch verification}',false,clock_timestamp(),clock_timestamp())`), repo); err != nil {
 		t.Fatal(err)
 	}
 	url := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) { githubtest.Unexpected(t, w, r) }})
@@ -167,9 +167,9 @@ func TestTheBrokerBackedWindowLoadsItsSnapshotWithoutAnAppKey(t *testing.T) {
 	const repo = "acme/widgets"
 	const dispatchApp = 4343
 	pool := storetest.Open(t).Pool
-	if _, err := pool.Exec(t.Context(), `insert into merge_window_repositories
-		(repo,default_branch,base_sha,required_checks,merge_queue,read_at,github_readiness_complete_at)
-		values($1,'main','base','{}',false,clock_timestamp(),clock_timestamp())`, repo); err != nil {
+	if _, err := pool.Exec(t.Context(), storetest.WindowSeed(`insert into merge_window_repositories
+		(repo,followed_branch,followed_commit,required_checks,merge_queue,read_at,github_readiness_complete_at)
+		values($1,'main','base','{}',false,clock_timestamp(),clock_timestamp())`), repo); err != nil {
 		t.Fatal(err)
 	}
 	client, err := githubapp.NewRepositoryReader("http://127.0.0.1:1", func(context.Context, string, string) (string, int64, time.Time, error) {
@@ -289,9 +289,9 @@ func TestTheBootsProducerFollowsTheRulesGitHubAppliesNow(t *testing.T) {
 	const repo = "acme/widgets"
 	const dispatchApp = 4444
 	pool := storetest.Open(t).Pool
-	if _, err := pool.Exec(t.Context(), `insert into merge_window_repositories
-		(repo,default_branch,base_sha,required_checks,merge_queue,read_at,github_readiness_complete_at)
-		values($1,'main','base','{merge-window}',true,clock_timestamp(),clock_timestamp())`, repo); err != nil {
+	if _, err := pool.Exec(t.Context(), storetest.WindowSeed(`insert into merge_window_repositories
+		(repo,followed_branch,followed_commit,required_checks,merge_queue,read_at,github_readiness_complete_at)
+		values($1,'main','base','{merge-window}',true,clock_timestamp(),clock_timestamp())`), repo); err != nil {
 		t.Fatal(err)
 	}
 	url := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) { githubtest.Unexpected(t, w, r) }})

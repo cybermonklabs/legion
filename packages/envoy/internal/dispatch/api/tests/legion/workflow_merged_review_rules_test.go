@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/roundtrip"
 )
@@ -97,10 +98,10 @@ func testMergedReviewSettlesFromRollup(t *testing.T, roleType string) {
 	apitest.SeedExec(t, r.Database, "advance the base to the merge", `
 		update workflow_task_readiness_base_tips set sha = $2, observed_at = clock_timestamp()
 		where repo = $1 and base_ref = 'main'`, repo, merge)
-	apitest.SeedExec(t, r.Database, "observe main at the merge for the sweep", `
-		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+	apitest.SeedExec(t, r.Database, "observe main at the merge for the sweep", storetest.WindowSeed(`
+		insert into merge_window_repositories (repo, followed_branch, followed_commit, required_checks, read_at)
 		values ($1, 'main', $2, '{ci-ok}', clock_timestamp())
-		on conflict (repo) do update set base_sha = excluded.base_sha, required_checks = excluded.required_checks, read_at = excluded.read_at`, repo, merge)
+		on conflict (repo) do update set followed_commit = excluded.followed_commit, required_checks = excluded.required_checks, read_at = excluded.read_at`), repo, merge)
 	policy := map[string]any{
 		"action": "edited", "repository": map[string]any{"full_name": repo, "default_branch": "main"},
 		"repository_ruleset": map[string]any{"id": 71, "target": "branch", "enforcement": "active", "updated_at": time.Now().UTC(),
