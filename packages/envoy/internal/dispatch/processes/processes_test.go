@@ -418,8 +418,9 @@ func registerDashboard(t *testing.T, db *store.Store, build string) *Registratio
 	return r
 }
 
-// insertEarlierBuildProcess inserts a server_processes row as an earlier build writes it (no row
-// in any registration table of its own), with heartbeat_at aged by age before now().
+// insertEarlierBuildProcess inserts the server_processes row of a process of an earlier build, with
+// heartbeat_at aged by age before now(), and leaves its rows of the fact tables to the trigger
+// server_process_facts_kept.
 func insertEarlierBuildProcess(t *testing.T, database *store.Store, age time.Duration) string {
 	t.Helper()
 	var id string
