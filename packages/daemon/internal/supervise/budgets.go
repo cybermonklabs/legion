@@ -404,9 +404,6 @@ func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (
 			Reason: "the claim has a process now, so its session was kept; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
 	}
 	if fresh {
-		if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
-			return "", err
-		}
 		if _, err := m.mayForget(ctx, "retry in a new session"); err != nil {
 			return "", err
 		}
