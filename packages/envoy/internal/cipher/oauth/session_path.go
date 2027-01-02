@@ -98,7 +98,7 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 	if told.Path != "" {
 		response.SetExtra(oauthwire.ExtraPath, string(told.Path))
 	}
-	if p.paths.OwnSends && told.Path == sessionpath.Native && told.Problem == "" {
+	if p.paths.OwnSends && told.Path == sessionpath.Native && told.Problem == "" && oauthwire.StatedRights(claims, request.GetGrantedScopes()).MaySendToTeams() {
 		response.SetExtra(oauthwire.ExtraSends, oauthwire.SendsOwn)
 	}
 	if told.Place != nil {

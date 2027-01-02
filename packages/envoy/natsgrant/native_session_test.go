@@ -35,7 +35,7 @@ func TestANativeSessionIsBoundToItsSessionAndItsContext(t *testing.T) {
 	}
 }
 
-func TestASessionStoresMessagesUnderItsOwnProjectsAndATeamsAsAFullMember(t *testing.T) {
+func TestAFullMembersSessionAloneStoresMessagesUnderItsProjectsAndATeams(t *testing.T) {
 	t.Parallel()
 	person := func(edit func(*native.TokenAnswer)) native.TokenAnswer {
 		rights := native.TokenAnswer{Scope: native.RoleScopeNamed, Projects: []string{"P1", "P2"}, OnBehalfOf: "person:a@example.com", Member: native.TokenMemberFull}
@@ -47,11 +47,13 @@ func TestASessionStoresMessagesUnderItsOwnProjectsAndATeamsAsAFullMember(t *test
 		rights natsgrant.Permissions
 		token  native.TokenAnswer
 	}{
-		"a full member": {natsgrant.Permissions{Publish: append(slices.Clone(agents), "notifications.team.>"), PublishDeny: []string{"notifications.team.program.>"}},
+		"a full member": {natsgrant.Permissions{Publish: append([]string{"notifications.team.>"}, agents...), PublishDeny: []string{"notifications.team.program.>"}},
 			person(func(*native.TokenAnswer) {})},
-		"a limited member": {natsgrant.Permissions{Publish: agents}, person(func(r *native.TokenAnswer) { r.Member = native.TokenMemberLimited })},
-		"no project":       {natsgrant.Permissions{Publish: agents[:1]}, person(func(r *native.TokenAnswer) { r.Member, r.Projects = native.TokenMemberLimited, nil })},
-		"read only":        {natsgrant.Permissions{}, person(func(r *native.TokenAnswer) { r.ReadOnly = true })},
+		"a full member with no project": {natsgrant.Permissions{Publish: []string{"notifications.team.>", agents[0]}, PublishDeny: []string{"notifications.team.program.>"}},
+			person(func(r *native.TokenAnswer) { r.Projects = nil })},
+		"a limited member":                       {natsgrant.Permissions{}, person(func(r *native.TokenAnswer) { r.Member = native.TokenMemberLimited })},
+		"a token that does not say who it is of": {natsgrant.Permissions{}, person(func(r *native.TokenAnswer) { r.Member = "" })},
+		"read only":                              {natsgrant.Permissions{}, person(func(r *native.TokenAnswer) { r.ReadOnly = true })},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

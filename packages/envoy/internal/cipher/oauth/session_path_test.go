@@ -171,16 +171,18 @@ func TestATokenThatLetsItsSessionInOnNativeSaysThatTheSessionStoresItsOwnMessage
 	for _, row := range []struct {
 		name   string
 		told   sessionpath.Told
+		asks   []string
 		answer map[string]any
 	}{
-		{"native", sessionpath.Told{Path: sessionpath.Native}, map[string]any{"envoy_path": "native", "envoy_sends": "own"}},
-		{"legacy", sessionpath.Told{Path: sessionpath.Legacy}, map[string]any{"envoy_path": "legacy"}},
-		{"too_old", sessionpath.Told{Path: sessionpath.Native, Problem: sessionpath.ProgramTooOld},
+		{"native", sessionpath.Told{Path: sessionpath.Native}, []string{"true"}, map[string]any{"envoy_path": "native", "envoy_sends": "own"}},
+		{"legacy", sessionpath.Told{Path: sessionpath.Legacy}, []string{"true"}, map[string]any{"envoy_path": "legacy"}},
+		{"too_old", sessionpath.Told{Path: sessionpath.Native, Problem: sessionpath.ProgramTooOld}, []string{"true"},
 			map[string]any{"envoy_path": "native", "envoy_path_problem": "program_too_old"}},
+		{"a program that does not ask whether its person is a full member", sessionpath.Told{Path: sessionpath.Native}, nil, map[string]any{"envoy_path": "native"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			question.answers(row.told, nil)
-			status, body := f.exchange(t, f.podPathForm(t, "pod-uid-1", "implementer-g2", url.Values{"envoy_paths": {"legacy native"}}), key)
+			status, body := f.exchange(t, f.podPathForm(t, "pod-uid-1", "implementer-g2", url.Values{"envoy_paths": {"legacy native"}, "envoy_member": row.asks}), key)
 			accessTokenOf(t, status, body)
 			answersPath(t, body, row.answer)
 		})
