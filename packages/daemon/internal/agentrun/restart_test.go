@@ -1428,3 +1428,45 @@ func TestCallOfAFinishedTurnOfTheProgramIsForgotten(t *testing.T) {
 		})
 	}
 }
+
+// A turn that the program started itself, for a message that its plugin brought, is work like any other: when the
+// launcher or the program ends in it, the next launcher goes on with it and names the call that had no answer.
+func TestTurnOfTheProgramGoesOnAfterItsLauncherEnds(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(r *rig){
+		"the launcher is stopped": func(r *rig) {
+			if err := r.end(); err != nil {
+				r.t.Fatal(err)
+			}
+			r.launch()
+		},
+		"the program dies": func(r *rig) {
+			r.crash()
+			r.launch()
+		},
+		"the launcher dies": func(r *rig) { r.dies() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Show()
+					return agentruntest.Outcome{}
+				}
+				r.launch()
+				go r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+					turn.Call("run the long command")
+					return turn.Hold()
+				})
+				pass(time.Second)
+				end(r)
+				pass(time.Hour)
+				prompts := r.prompts()
+				if len(prompts) != 1 || !strings.Contains(prompts[0], "was interrupted") || !strings.Contains(prompts[0], "- `run the long command`") {
+					t.Fatalf("the launcher ended in a turn that the program started itself, and the next one sent the prompts %q, want one that goes on with the interrupted turn and names its call", prompts)
+				}
+			})
+		})
+	}
+}
