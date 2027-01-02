@@ -8,10 +8,10 @@ import {
   useRef,
   useState,
 } from "react";
-import { type KeyBinding, type KeymapScope, useKeymap } from "../../features/shell/keymap";
-import { ViewportAnchor } from "../../features/shell/ViewportAnchor";
+import { type KeyBinding, type KeymapScope, useKeymap } from "../../hooks/keymap";
 import { focusLost, scrollToNearest } from "../focus-place";
 import { landMarkedControl, type MarkedPlace, useLastMarkedPlace } from "../SelectionBar";
+import { ViewportAnchor } from "../ViewportAnchor";
 import { holdRows, withHeld } from "./hold-rows";
 import { changeEndAfterKeep } from "./keep-start";
 import { ListPaneFrame, type ShownItem } from "./ListPaneFrame";
@@ -893,7 +893,7 @@ export function ListPane<Row extends ListRow, Bands = undefined>({
   });
 
   // Two columns from the split width, the reading column to the right of the list, each scrolling in
-  // itself inside the height the page gives them (`app.tsx` makes the Inbox page fill the
+  // itself inside the height the page gives them (`app-shell.tsx` makes the Inbox page fill the
   // viewport here). Below that width, a row the reader opened is read in place of the list
   // and its header, under the view's own Inbox control, in a box that scrolls in itself for the
   // same reason (`useInboxFillsViewport`); the list and the header stay mounted, hidden, so the

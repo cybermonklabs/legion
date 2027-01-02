@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -54,7 +53,7 @@ var (
 )
 
 const inboxDismissLockAgentRoots = `
-	select 1 from messages
+	select 1 from comments
 	where id = any($1::uuid[])
 	order by id
 	for update`
@@ -98,24 +97,24 @@ var (
 
 const (
 	inboxDismissMarkAgentThreads = `
-	insert into user_agent_thread_dismissed (login, message_id, dismissed_at)
+	insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at)
 	select $1, named.root, least($2::text::timestamptz, now())
 	from unnest($3::uuid[]) with ordinality as named(root, position)
 	order by named.position
-	on conflict (login, message_id) do update
+	on conflict (comment_id, login) do update
 	  set dismissed_at = excluded.dismissed_at
-	  where user_agent_thread_dismissed.dismissed_at < excluded.dismissed_at
-	returning message_id::text, xmax = 0 as inserted`
+	  where user_agent_comment_thread_dismissed.dismissed_at < excluded.dismissed_at
+	returning comment_id::text, xmax = 0 as inserted`
 	inboxDismissLockAgentThreads = `
-	select 1 from user_agent_thread_dismissed
-	where login = $1 and message_id = any($2::uuid[])
-	order by message_id
+	select 1 from user_agent_comment_thread_dismissed
+	where login = $1 and comment_id = any($2::uuid[])
+	order by comment_id
 	for no key update`
 	inboxRestoreAgentThreadRows = `
-	delete from user_agent_thread_dismissed
-	where login = $1 and message_id = any($3::uuid[])
+	delete from user_agent_comment_thread_dismissed
+	where login = $1 and comment_id = any($3::uuid[])
 	  and dismissed_at <= coalesce($2::text::timestamptz, 'infinity')
-	returning message_id::text, false`
+	returning comment_id::text, false`
 )
 
 func lockInboxAgentThreads(ctx context.Context, tx pgx.Tx, login string, roots []string) error {
@@ -298,7 +297,7 @@ func readInboxNamedRoots(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, read *inboxReadThreads, credential []byte,
 ) error {
 	if roots := seenByCaller(ctx, rows.roots); len(roots) > 0 {
-		args := append(core.UnreadDirectRepliesArgs(actor.ID, nil), roots, credential)
+		args := append(unreadDirectRepliesArgs(actor.ID), roots, credential)
 		if err := readInboxAgentRows(ctx, tx, read, plan.agentByID, args); err != nil {
 			return err
 		}
@@ -316,7 +315,7 @@ func seenByCaller(ctx context.Context, ids []string) []string {
 func checkInboxDismissAgentRoots(
 	ctx context.Context, tx pgx.Tx, actor model.Actor, read *inboxReadThreads, credential []byte,
 ) error {
-	marks := core.UnreadDirectRepliesArgs(actor.ID, nil)
+	marks := unreadDirectRepliesArgs(actor.ID)
 	newest := inboxDismissSeenOf(read.rootVersions, read.agentRoots)
 	drawn := read.drawnUnread
 	if drawn == nil {

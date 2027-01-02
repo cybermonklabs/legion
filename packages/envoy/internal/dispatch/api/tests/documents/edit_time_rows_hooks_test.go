@@ -50,7 +50,7 @@ func (s *editServer) innermostWith(t *testing.T, document editedDocument, text s
 func (s *editServer) guardInTable(t *testing.T, document editedDocument, op model.EditOp, block string) []model.EditBlockPrecondition {
 	t.Helper()
 	stale := []model.EditBlockPrecondition{{ID: block, Token: "sha256:" + strings.Repeat("0", 64)}}
-	refused := apitest.DispatchRequest(t, s.handler, http.MethodPost, "/api/v1/artifacts/"+document.id+"/edits", map[string]any{
+	refused := apitest.DispatchRequest(t, s.handler, http.MethodPost, "/api/v2/artifacts/"+document.id+"/edits", map[string]any{
 		"ops": []model.EditOp{op}, "precondition": map[string]any{"blocks": stale},
 	}, "alice")
 	if !refusedStale(t, refused, block) {

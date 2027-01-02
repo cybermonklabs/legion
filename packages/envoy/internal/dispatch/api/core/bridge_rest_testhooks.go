@@ -20,6 +20,8 @@ type GoingRouteMutationForTest = GoingRouteMutation
 
 var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
 
+var LockDirectPostForTest = LockDirectPost
+
 var LockSpecTermsForTest = lockSpecTerms
 
 const MarksBesideTheInboxForTest = MarksBesideTheInbox
@@ -81,10 +83,6 @@ const TestHookTimeoutForTest = testHookTimeout
 type TestHookWaitForTest = TestHookWait
 
 const TestHooksChannelForTest = TestHooksChannel
-
-var UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE("")
-
-var UnreadDirectRepliesCTEOfForTest = UnreadDirectRepliesCTE
 
 type WriteConflictHookForTest = WriteConflictHook
 

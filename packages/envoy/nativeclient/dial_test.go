@@ -4,9 +4,13 @@ import (
 	"context"
 	"io"
 	"net"
+	"slices"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/nativeclient"
 )
@@ -67,4 +71,25 @@ func TestADialThroughNATSLastsAsLongAsTheHostSets(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestTheEndOfASignInIsNoWarning(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.start(t)
+		after(10 * time.Minute)
+		r.svc.mu.Lock()
+		events := r.svc.conn.events
+		r.svc.mu.Unlock()
+		events.Failed(nats.ErrAuthExpired)
+		r.svc.lose(nil)
+		after(time.Minute)
+		if lines := r.logs.lines("WARN"); len(lines) != 0 {
+			t.Errorf("a healthy session warns of %q", lines)
+		}
+		if !slices.ContainsFunc(r.logs.lines("INFO"), func(line string) bool { return strings.Contains(line, "the session's sign-in has ended") }) {
+			t.Error("the log does not say why the connection has ended")
+		}
+	})
 }

@@ -65,7 +65,7 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		if got := apitest.CheckOf(t, read(), "source"); got.CIRepo != applicabilitySource || got.PassStands.Answer == model.PassStandsYes || len(got.ComparedWith) != 0 || got.CI != nil || len(got.Results) != 0 {
 			t.Fatalf("a missing source head must not fall back to the primary or derive CI: %+v", got)
 		}
-		if response := apitest.ApplyOp(t, handler, id, map[string]any{
+		if response := apitest.ApplyOpFrom(t, handler, id, apitest.UploadBase(t, handler, id), map[string]any{
 			"op": "retype", "block": "source", "type": "check",
 			"attributes": map[string]any{"ci_repo": "Acme/Legion.git", "run": "Read the source head."},
 		}); response.Code != http.StatusOK {
@@ -74,7 +74,7 @@ func TestCheckRepositoryApplicabilityRoundTrips(t *testing.T) {
 		requireScope("native update")
 		markdown := testserver.DocumentMarkdown(t, handler, id)
 		broken.FailNextLoad(id)
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+id+"/rebuilds",
 			map[string]any{"markdown": markdown + "\nRebuilt.\n"}, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("rebuild scoped document: %d %s", response.Code, response.Body.String())
 		}

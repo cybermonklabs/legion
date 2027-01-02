@@ -47,7 +47,7 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
-import { useFootInset } from "../../hooks/useFootInset";
+import { FOOT_COMPOSER_ROOM, useFootInset } from "../../hooks/useFootInset";
 import type { HeldPress } from "../../hooks/useHeldThroughPress";
 import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
@@ -116,7 +116,9 @@ import {
 } from "./ComposerSendState";
 import {
   effectiveTargetsOf,
+  modeTargetsOf,
   oneOrMany,
+  replyInMode,
   resolveOutbound,
   resolveOutboundDelivery,
   resolvePlainDelivery,
@@ -340,6 +342,7 @@ export interface OutlineAnswers {
       readonly after: string;
       readonly before: OneOrMany;
       readonly instead: ComposerWords["delivery"]["unsupported"]["instead"];
+      readonly thread: string;
     };
   };
   readonly elsewhere: ElsewhereWords;
@@ -1006,7 +1009,8 @@ export function MentionComposer({
   useFootInset(
     frame === undefined ? formRef : frameRef,
     composerFootInsetActive(dormant, docked, frame !== undefined),
-    "page"
+    "page",
+    frame === undefined ? undefined : FOOT_COMPOSER_ROOM
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: the name's hash is its identity; the key array itself is rebuilt by some hosts on every render, so with `mutationKey` among the dependencies the composer would register again on every render of such a host; `keepDraft` calls through a ref (useKeptDrafts), so the one registered stays current
   useEffect(() => {
@@ -1043,11 +1047,12 @@ export function MentionComposer({
   });
   const agents = suppliedAgents ?? parties.agents;
   const options = useMemo(() => mentionOptions(agents, labels), [agents, labels]);
-  const { targetOptions, plainMode } = resolvePlainDelivery(owner, replyTo, sendParties, options);
+  const modes = resolvePlainDelivery(owner, replyTo, sendParties, options);
+  const { targetOptions, plainMode, threadMode } = modes;
   const composedRequest = (
     sentBody = body,
     sentReplacement = replacement,
-    sentPlainMode = plainMode,
+    sentModes = modes,
     blocks = followedBlocks.current,
     seeds = replySeeds.current
   ) =>
@@ -1059,8 +1064,8 @@ export function MentionComposer({
         kind,
         multiple,
         owner,
-        plainDelivery: sentPlainMode,
-        replyTo,
+        plainDelivery: sentModes.plainMode,
+        replyTo: replyInMode(replyTo, sentModes.threadMode),
         saveEdit,
         statement,
         urgency,
@@ -1075,10 +1080,10 @@ export function MentionComposer({
     held?.pickedDelivery !== undefined && unedited(held, composedRequest(preparedBody))
       ? held.pickedDelivery
       : undefined;
-  const delivery = { heldPicked, owner, parties: sendParties, plainMode, replyTo };
+  const delivery = { heldPicked, owner, parties: sendParties, plainMode, threadMode };
   const outbound = resolveOutbound(preparedBody, delivery);
   const { outboundMode, unsupportedOptions, unsupported, deaf, plainNotice, alternatives } =
-    resolveOutboundDelivery(outbound, { ...delivery, body, targetOptions });
+    resolveOutboundDelivery(outbound, { ...delivery, body, replyTo, targetOptions });
   const deletedReply = resolveDeletedReply(replyTo, replyParent, answers?.deletedReply, standing);
   const elsewhereReason = elsewhereReasonOf(elsewhere, held, listingOf, answers?.elsewhere);
   const submitInput = {
@@ -1171,8 +1176,8 @@ export function MentionComposer({
       { addressed, prepared, sentBody, visibleBody }: AddressedSend,
       refused: HeldSend | undefined
     ): PreparedSend | (() => Promise<PreparedSend>) | undefined => {
-      const sentPlainMode = resolvePlainDelivery(owner, replyTo, addressed, options).plainMode;
-      const composed = composedRequest(sentBody, visible.replacement, sentPlainMode, blocks, seeds);
+      const sentModes = resolvePlainDelivery(owner, replyTo, addressed, options);
+      const composed = composedRequest(sentBody, visible.replacement, sentModes, blocks, seeds);
       const prior = refused?.request;
       const picked =
         prior?.pickedDelivery !== undefined && unedited(prior, composed)
@@ -1182,7 +1187,8 @@ export function MentionComposer({
         ...delivery,
         heldPicked: picked,
         parties: addressed,
-        plainMode: sentPlainMode,
+        plainMode: sentModes.plainMode,
+        threadMode: sentModes.threadMode,
       });
       const reason = resolveSubmitReason(plan, {
         ...submitInput,
@@ -1213,22 +1219,32 @@ export function MentionComposer({
         readsAgents &&
         edit === undefined &&
         kind !== "ask" &&
-        replyTo?.parentKind !== "message" &&
+        (replyTo?.thread === undefined || replyTo.thread.delivery === "steer") &&
         picked === undefined &&
         sentTargets.length > 0 &&
         plan.body === sentBody &&
         (sentTargets.join("\n") !== namedTargets || !parties.current);
       if (waitsForStates) {
         return async () => {
-          const rows = await readAgentStates(queryClient, addressNames(sentTargets));
-          const { plainMode } = resolvePlainDelivery(
+          const rows = await readAgentStates(
+            queryClient,
+            addressNames(modeTargetsOf(owner, replyTo, addressed))
+          );
+          const { plainMode, threadMode } = resolvePlainDelivery(
             owner,
             replyTo,
             addressed,
             mentionOptions(rows, labels)
           );
           forgetUnsent();
-          return { ...next, request: { ...request, plainDelivery: plainMode } };
+          return {
+            ...next,
+            request: {
+              ...request,
+              plainDelivery: plainMode,
+              replyTo: replyInMode(replyTo, threadMode),
+            },
+          };
         };
       }
       forgetUnsent();
@@ -1267,7 +1283,7 @@ export function MentionComposer({
   const ownLabel = composerOwnLabel(editing, inline, kind);
   const bodyLabel = composerBodyLabel(ownLabel, editing, kind, outline?.names?.field);
   const title = composerTitle(editing, kind);
-  const writes = composerWrites(editing, kind, owner, replyTo);
+  const writes = composerWrites(editing, kind, owner);
   const { pickerIssue, pickerProject } = composerPickerScope(owner);
   const { tones, mutedTone, quietTone, failedTone } = composerTones(palette, outlined);
   const drawnIn = outlined ? "page" : palette;
@@ -1317,9 +1333,10 @@ export function MentionComposer({
       deafOutlineMessage={outlineDeafMessage(deaf, unsupportedOptions, answers?.delivery.deaf)}
       failedTone={failedTone}
       hasOutlineAnswers={answers !== undefined}
+      inThread={replyTo !== null && owner.kind !== "session"}
       mutedTone={mutedTone}
       outboundMode={outboundMode}
-      plainMode={plainMode}
+      plainMode={threadMode ?? plainMode}
       plainNotice={plainNotice}
       unsupported={unsupported}
       unsupportedOptions={unsupportedOptions}

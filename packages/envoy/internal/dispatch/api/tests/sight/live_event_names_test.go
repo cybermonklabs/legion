@@ -69,13 +69,14 @@ func (socket eventSocket) rowsThrough(t *testing.T, last plantedEvent) map[int64
 	return rows
 }
 
-// TestAnOpenSocketNamesNothingOfAHiddenProject reads the planted events of TestEventListsNameNothingOfAHiddenProject from an open
-// socket, as a page gets them. An outsider gets each event without what it holds of the hidden project, and so do a limited member of the
-// visible project and an agent whose token names only another project, though its person is on the list. What the event says of the
-// visible project stays, and so do its authors. The event of a step that a writer of the hidden project recorded reaches none of them. A
-// limited member, and an agent whose token lacks its person's scope, get no answer of the conversation with the visible agent, which acts
-// for another person. Controls: the member on the list and an agent of theirs on the project get each event whole but the title of a
-// delivery to a role, which nobody gets while a project is private, and the full members get each whole once the project is public.
+// TestAnOpenSocketNamesNothingOfAHiddenProject reads the planted events of TestEventListsNameNothingOfAHiddenProject from an open socket,
+// as a page gets them. An outsider gets each event without what it holds of the hidden project, and so do a limited member of the visible
+// project and an agent whose token names only another project, though its person is on the list. What the event says of the visible
+// project stays, and so do its authors. The event of a step that a writer of the hidden project recorded reaches none of them. A limited
+// member, and an agent whose token lacks its person's scope, get no answer of the conversation with the visible agent, which acts for
+// another person, and a limited member gets no event of a message that an agent of somebody else's refused. Controls: the member on the
+// list and an agent of theirs on the project get each event whole but the title of a delivery to a role, which nobody gets while a
+// project is private, and the full members get each whole once the project is public.
 func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	f := routedrives.NewSightFixture(t)
@@ -89,7 +90,7 @@ func TestAnOpenSocketNamesNothingOfAHiddenProject(t *testing.T) {
 		testserver.SubscribeEvents(t, socket.SocketClient, "events", &after)
 		for _, event := range planted {
 			if sees := public || sees && !event.forNobody; reader.gets(event.plantedEvent, sees) {
-				event.check(t, socket.reader, socket.next(t, event), sees)
+				event.check(t, socket.reader, reader, socket.next(t, event), sees)
 			}
 		}
 	}
@@ -130,7 +131,7 @@ func TestAnEventWrittenUnderAnOpenSocketNamesNothingOfAHiddenProject(t *testing.
 	for index, reader := range readers {
 		for _, event := range rows {
 			if reader.gets(event.plantedEvent, reader.sees) {
-				event.check(t, sockets[index].reader, sockets[index].next(t, event), reader.sees && !event.forNobody)
+				event.check(t, sockets[index].reader, reader.eventReader, sockets[index].next(t, event), reader.sees && !event.forNobody)
 			}
 		}
 	}
@@ -167,7 +168,7 @@ func TestAnEventThatASocketReadsAgainNamesNothingOfAHiddenProject(t *testing.T) 
 			held.Release()
 			testserver.EventsStart(t, socket.SocketClient, "events")
 			for _, event := range planted {
-				event.check(t, socket.reader, socket.next(t, event), sees && !event.forNobody)
+				event.check(t, socket.reader, reader, socket.next(t, event), sees && !event.forNobody)
 			}
 		})
 	}
@@ -185,7 +186,7 @@ func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 	}{
 		"about agents":            {access.RosterSessionsSQL, []string{follower}},
 		"about check results":     {"select r.id::text, r.role from check_results r", []string{result}},
-		"about answered messages": {"select m.id::text from messages m where m.id = any", []string{words}},
+		"about answered messages": {"select c.id::text from comments c where c.id = any", []string{words}},
 		"about cited items":       {"select d.id::text from artifacts d where d.id = any", []string{question}},
 		"about runs of a step":    {"select t.to_id, n.id, n.attributes, n.made_by", nil},
 	} {
@@ -197,13 +198,14 @@ func TestAFailedQuestionHidesWhatItAskedAboutAndTheEventGoesOut(t *testing.T) {
 			planted, after := plantNamingEvents(t, f)
 			server := httptest.NewServer(f.Rig.Handler)
 			testcleanup.Add(t, server.Close)
-			socket := openEventSocket(t, f, server, personReader(t, apitest.SightControl))
+			reader := personReader(t, apitest.SightControl)
+			socket := openEventSocket(t, f, server, reader)
 			failing.Passes = 0
 			testserver.SubscribeEvents(t, socket.SocketClient, "events", &after)
 			for _, event := range planted {
 				row := socket.next(t, event)
 				if slices.Contains([]string{follower, result, words, question}, event.name) {
-					event.check(t, socket.reader+" while the question "+name+" fails", row, !slices.Contains(tc.hides, event.name))
+					event.check(t, socket.reader+" while the question "+name+" fails", reader, row, !slices.Contains(tc.hides, event.name))
 				}
 			}
 			if failing.Failed.Load() == 0 {
@@ -257,30 +259,31 @@ func TestAHiddenEventDoesNotMakeAPageReadItsReaderAgain(t *testing.T) {
 }
 
 // TestAnAnswerInADirectConversationHidesTheTextThatItRepeats cuts an event of each form that a direct conversation's answer takes for
-// a reader who may read one message. The text of any other post goes, also where the answered post is no message. Controls: the answer to
-// that message keeps it, and so does a comment of a document.
+// a reader who may read one post. The text of any other post goes. A comment answers the post that its field answers names, and the first
+// post of its thread where that field names none. Controls: the answer to the post that the reader may read keeps its text, and so does a
+// comment of a document.
 func TestAnAnswerInADirectConversationHidesTheTextThatItRepeats(t *testing.T) {
 	t.Parallel()
 	const readable, other = "00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
-	const comment = "00000000-0000-4000-8000-000000000003"
-	document := "00000000-0000-4000-8000-000000000004"
+	document := "00000000-0000-4000-8000-000000000003"
 	names := core.EventNames{Answered: map[string]bool{readable: true}}
 	for name, tc := range map[string]struct {
-		kind, answers string
-		artifact      *string
-		keeps         bool
+		kind, names string
+		artifact    *string
+		keeps       bool
 	}{
-		"a message that answers a readable one":        {"message.answered", readable, nil, true},
-		"a message that answers another":               {"message.answered", other, nil, false},
-		"a direct comment that answers a readable one": {"comment.created", readable, nil, true},
-		"a direct comment that answers another":        {"comment.created", other, nil, false},
-		"a direct comment that answers a comment":      {"comment.edited", comment, nil, false},
-		"a comment of a document":                      {"comment.created", other, &document, true},
+		"a message that answers a readable one":                          {"message.answered", `"in_reply_to":"` + readable + `"`, nil, true},
+		"a message that answers another":                                 {"message.answered", `"in_reply_to":"` + other + `"`, nil, false},
+		"a direct comment that answers a readable one":                   {"comment.created", `"reply_to":"` + other + `","answers":"` + readable + `"`, nil, true},
+		"a direct comment that answers another under a readable one":     {"comment.created", `"reply_to":"` + readable + `","answers":"` + other + `"`, nil, false},
+		"a direct comment that names a readable first post alone":        {"comment.created", `"reply_to":"` + readable + `","answers":null`, nil, true},
+		"a direct comment that names a first post it may not read alone": {"comment.edited", `"reply_to":"` + other + `"`, nil, false},
+		"a comment of a document":                                        {"comment.created", `"reply_to":"` + other + `"`, &document, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			event := model.Event{Type: tc.kind, ArtifactID: tc.artifact, Payload: json.RawMessage(
-				`{"body":"An answer","in_reply_to":"` + tc.answers + `","reply_body":"The words","reply_block":{"text":"The words"}}`)}
+				`{"body":"An answer",` + tc.names + `,"reply_body":"The words","reply_block":{"text":"The words"}}`)}
 			if _, err := (&core.Server{}).ProjectEventRelationships(t.Context(), &event, model.Viewer{Open: true, AnyPrivate: true}, func() bool { return false }, names); err != nil {
 				t.Fatal(err)
 			}

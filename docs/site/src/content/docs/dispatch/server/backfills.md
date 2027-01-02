@@ -180,7 +180,8 @@ Raise `refs.BlockIndexMarkingRule` when what a pass or its tick owes changes (wh
 Block-index event reads stop at the safe horizon because event ids are not commit order and an uncapped cursor can pass an event that is still committing.
 Every tick with a proven safe horizon reads its events, also with no other build live, because an earlier build writes rows with no node and sets no mark.
 Events also owe the object pass, because that build can hold every period of the shared lease while it serves.
-The object pass runs in a loop of its own, under the lease `object-nodes`: it reads four tables and every document node to their end, which takes more than a minute at ten times production's rows, and large documents wait for the block index's lease.
+The object pass runs in a loop of its own, under the lease `object-nodes`: it reads three tables (the issues, the documents and the asks) and every document node to their end, which takes more than a minute at ten times production's rows, and large documents wait for the block index's lease.
+For the comments the pass reads no table whole (`graphcensus.writeCommentPass`): it takes the comments naming no node through an index of those alone (`comments_naming_no_node`), and one batch of 200 direct posts a run from a cursor.
 One process of a build runs it ten minutes after the build's last pass ended (`block_index_event_cursors.object_nodes_finished_at`), at each tick while another build serves, and once events owe it.
 It logs `dispatch: object pass` when it wrote something.
 The tick takes document revision rows before nodes, matching the block writers' lock order to avoid a cycle.
@@ -193,6 +194,26 @@ The comment backfill locks the owner and rereads the row, so that a cached batch
 
 An eventless conversation upload from a build that writes no node can appear as `missing` in the census until the periodic object pass reaches it.
 The orphan sweep leaves a document's block descendants alone because physical removal accepts no stored writing.
+
+Release 1, which makes every stored message a comment with the same id, gives its block-index loop a second tick, the moved posts' tick (`docs.Service.ReconcileMovedPosts`).
+It marks the copied posts owed their embedding windows (`oweMovedWindows`), 32 at a time in id order from the cursor `moved_posts_copy.windows_cursor`, which is null once every post has been reached, and writes the windows of each 32 before it marks the next.
+That tick runs in a process whose roles include `worker`, on the lease connection of the job `block index reconciliation`.
+Its lease is its own, `moved-posts`, which the release before never takes, so a process of that release that serves each period of the shared `block-index` lease first does not hold it back.
+A tick that marked any logs `dispatch: moved posts` with `windows_owed`, the copied posts it marked.
+The embedding queue then embeds an old post as it does any comment.
+A tick marks at most 160 posts, and the next one comes 2 seconds later until every post is reached.
+It marks none while 480 texts of comments wait for their vectors, so a text written now waits behind about 540 texts of old posts at most: 20 seconds at the 1,782 texts a minute that production once embedded, and under a minute at 580.
+It marks none either while a newly written text has waited for its vector for over a minute, and then looks again after 30 seconds.
+So the old posts are done as fast as the queue embeds them: a post has about two windows, so 70,000 take 80 minutes at 1,782 texts a minute, and two hours where 1,170 a minute are left for them.
+A newly written text that a failed call put off still counts from when it was queued, so an outage of the model service stops the marks until such texts have their vectors.
+One that the service refuses each time holds the marks back for about eight minutes, until it is dead; an old post's text that it refuses holds nothing back.
+A post whose windows cannot be written stays owed, each block-index tick tries it again, and 480 of those hold the old posts back until they are repaired.
+A deleted post and a post with no issue are passed over.
+A post whose windows were written since the copy is windowed again, which queues no text that is as it was.
+On a deployment with no embedder no text leaves the queue, so its old posts wait, and the cursor stays, until it has one.
+Before any process of release 1 serves, the release pass that copies the moved posts (`moved-posts-copy`) records, once every step of the copy has ended and before it marks the copy done, the block texts of each post that the release before had indexed (`docs.DrainCopiedBlockTexts`).
+Where the drain fails, the pass fails and leaves the copy not done, and its next run goes on from the posts still queued.
+The store's [rolling-release notes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases) give the locks and the record in full.
 
 ### The recipients' catch-up pass
 
@@ -212,8 +233,12 @@ A session id longer than 1,905 bytes gets no row, and the pass logs its event.
 The file text extractor claims the latest owed version first, so that a version inserted during the backfill does not wait for every older file.
 A version that the release before inserts during a roll has a lane of its own, so it is read at once.
 Where a search items worker of the release before takes that version's queue row first, search finds the file only after the roll, and only with `DISPATCH_FILE_SEARCH=all`.
-The backlog lane, which reads the files stored before this server started, pauses 30 s for each MiB of text so that it does not hold up other search writes; with thousands of files it takes days.
+The backlog lane, which reads the files stored before this server started, takes at most 250,000 bytes of text a second, so that it does not hold up other search writes.
+It counts only the text that a search reads, at most 64 KiB of each file.
+It also stands still while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the database are in a transaction, as [the two search fills](/legion/dispatch/running-dispatch/) do, and its log says when such a pause starts and ends.
 Only with `DISPATCH_FILE_SEARCH=all` does that lane also bring into the search table each stored text file that the table lacks, a file that another process left out during a roll among them.
+Of such files it takes up to 100 at once, with at most 1 MiB of such text together.
+So 200,000 files with 5 GB of such text take about six hours on a database that is not busy.
 
 ### The version pass
 
@@ -244,7 +269,7 @@ Two settings drive it, each read once at boot:
 
 **The first delta row sets how far back a rollback can go.**
 From it on, also in the middle of a roll, no build before `legion-envoy-v42.0.0` is a rollback target, since it reads a delta row as a file version.
-The [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once) is above it, so every release that Dispatch may be rolled back to reads delta rows.
+The [rollback floor](/legion/dispatch/server/processes/#running-more-than-one-process) is above it, so every release that Dispatch may be rolled back to reads delta rows.
 A roll from a build before `legion-envoy-v42.0.0` writes that row once every process of that build is replaced.
 A roll from `legion-envoy-v42.0.0` or later writes it while both builds serve, about 30 seconds after the first `worker` process starts, and both builds read it.
 A deployment that must keep a rollback past `legion-envoy-v42.0.0` open starts every process with `DISPATCH_VERSION_PASS=off` until it no longer needs it.

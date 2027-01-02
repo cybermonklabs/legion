@@ -1,10 +1,15 @@
 import type { Actor, GraphEdge } from "@legion/contracts";
+import {
+  codeRanges,
+  isInCode,
+  leadingMarkLength,
+  type TextExtent,
+} from "@legion/contracts/code-ranges";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { referenceSpans } from "@legion/contracts/reference-spans";
 import { stepCharacters } from "@legion/contracts/text-cut";
 import { dispatchOrigins } from "../../api/origins";
 import { routeItem } from "./block-reference";
-import { codeRanges, isInCode, leadingMarkLength, type TextExtent } from "./code-ranges";
 import { issueKeyPattern } from "./page-routes";
 import {
   buildDispatchReference,
@@ -49,8 +54,10 @@ export type TextSource = TextSourceIdentity &
       }
   );
 
-export function isSessionMessage(source: TextSource | undefined): boolean {
-  return source?.kind === "message" && source.authorKind === "session";
+export function isSessionPost(source: TextSource | undefined): boolean {
+  return (
+    (source?.kind === "message" || source?.kind === "comment") && source.authorKind === "session"
+  );
 }
 
 export function textSourceKind(kind: string): TextSource["kind"] | undefined {
@@ -111,7 +118,9 @@ export function excerptSource(node: GraphEdge["node"]): TextSource | undefined {
     holder.id,
     node.issue_key,
     kind === "artifact" ? holder.id : holder.question_document,
-    kind === "message" && node.made_by?.length === 1 ? node.made_by[0]?.kind : undefined
+    (kind === "message" || kind === "comment") && node.made_by?.length === 1
+      ? node.made_by[0]?.kind
+      : undefined
   );
 }
 
@@ -353,13 +362,17 @@ function itemKinds(
   return kinds;
 }
 
+// Every stored message is a comment with the same id, so the read of a short message address
+// answers that comment.
 function wholeId(
   items: readonly { id: string; kind: ReferenceTargetKind }[],
   prefix: string,
   kind: ReferenceTargetKind
 ): string | undefined {
+  const named = (item: { kind: ReferenceTargetKind }) =>
+    item.kind === kind || (kind === "message" && item.kind === "comment");
   return uniquePrefixMatch(
-    items.filter((item) => item.kind === kind).map((item) => item.id),
+    items.filter(named).map((item) => item.id),
     prefix
   );
 }

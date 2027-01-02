@@ -3,6 +3,7 @@ import {
   type DispatchToolSpec,
   ISSUE_REFERENCE,
   imagesArgument,
+  MESSAGE_IS_A_COMMENT,
   messageValidation,
   WRITE_RECIPIENTS_RULE,
 } from "./shared";
@@ -13,13 +14,15 @@ export function dispatch_message() {
     order: 2100,
     example: { issue: "DSP-1", body: "Implementation started." },
     description:
-      "Send a reply or completed result a person needs now, not a progress report. Use dispatch ask for an action only a person can take. " +
+      "Post a message on an issue or answer a direct message, with a reply or completed result a person needs now, not a progress report. " +
+      "Use dispatch ask for an action only a person can take. " +
       "For a design question, put an ask block in the issue's document. " +
       "For a design decision, put a decision block in the spec's Decisions section. " +
       "Use dispatch comment for document feedback. " +
       "If the incoming message includes a reply_with command, use it. " +
       "A message with expects_reply: false asks for no reply. Its card identifies the item if you need to answer anyway. " +
-      "If an Agents-page Send or Aside arrives as a user message in Oh My Pi, reply there instead of calling dispatch message.",
+      "If an Agents-page Send or Aside arrives as a user message in Oh My Pi, reply there instead of calling dispatch message. " +
+      `${MESSAGE_IS_A_COMMENT} Use dispatch comment --issue for an issue note, dispatch comment --reply-to <id> to answer a direct post, and dispatch read --comment <id> to read it.`,
     arguments: (z) => ({
       issue: z
         .string()

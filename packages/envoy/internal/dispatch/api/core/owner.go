@@ -3,26 +3,50 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"net/http"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *Server) DocumentOwnerOf(ctx context.Context, q Queryer, id string, version ApiVersion, deleted DeletedDocument) (model.Artifact, Owner, error) {
+func SessionOwner(session string) Owner {
+	return Owner{SessionID: new(session)}
+}
+
+func CommentOwner(comment model.Comment) Owner {
+	return Owner{IssueKey: comment.IssueKey, ArtifactID: comment.ArtifactID, SessionID: comment.DirectSessionID}
+}
+
+// LockedDirectPosts is the transaction of a write in a direct conversation: a post of the thread that
+// the write loads through it is locked before it is read. A check of what the write would answer loads
+// the same posts through a plain Queryer and locks none.
+type LockedDirectPosts struct {
+	pgx.Tx `dispatch:"private"`
+}
+
+func LockDirectPost(ctx context.Context, tx pgx.Tx, id string) error {
+	if err := store.ExecLockWait(ctx, tx, `select 1 from comments where id = $1 for no key update`, id); err != nil {
+		return fmt.Errorf("lock the direct post %s: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Server) DocumentOwnerOf(ctx context.Context, q Queryer, id string, version ApiVersion, deleted DeletedDocument) (Owner, error) {
 	artifact, err := LoadArtifactRowByID(ctx, q, id)
 	if err == nil && deleted == RefusesDeleted {
 		err = ArtifactDeletedError(artifact)
 	}
 	if err != nil {
-		return model.Artifact{}, Owner{}, err
+		return Owner{}, err
 	}
 	if err := RefuseNoProjectDocument(version, artifact); err != nil {
-		return model.Artifact{}, Owner{}, err
+		return Owner{}, err
 	}
-	return artifact, DocumentOwner(artifact.ID), nil
+	return DocumentOwner(artifact.ID), nil
 }
 
 func (s *Server) LoadProject(ctx context.Context, q Queryer, key string) (model.Project, error) {
@@ -82,6 +106,6 @@ func (s *Server) RefuseMissingIssueOnPool(ctx context.Context, key string) error
 	return RefuseMissingIssue(ctx, pool, key)
 }
 
-func (s *Server) DocumentOwnerFromRequest(ctx context.Context, q Queryer, r *http.Request, deleted DeletedDocument) (model.Artifact, Owner, error) {
+func (s *Server) DocumentOwnerFromRequest(ctx context.Context, q Queryer, r *http.Request, deleted DeletedDocument) (Owner, error) {
 	return s.DocumentOwnerOf(ctx, q, r.PathValue("id"), RequestAPIVersion(r), deleted)
 }

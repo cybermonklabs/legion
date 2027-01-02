@@ -1,0 +1,36 @@
+{
+  "architect": [
+    {
+      "tool": "legion",
+      "input": {
+        "op": "register_plan",
+        "issue": "${ISSUE}",
+        "artifactId": "plan-md",
+        "version": 1
+      }
+    },
+    {
+      "say": "The steps are done."
+    }
+  ],
+  "implementer": [
+    {
+      "bash": "dispatch task start"
+    },
+    {
+      "bash": ": agent-restart-call; for i in $(seq 305); do date +%s; sleep 1; done",
+      "pty": true,
+      "timeout": 360
+    },
+    {
+      "bash": "for i in $(seq 45); do date +%s; sleep 1; done",
+      "times": 10
+    },
+    {
+      "bash": "dispatch task start >/dev/null && c=$(git rev-parse HEAD) && dispatch report --body \"{\\\"summary\\\": \\\"The steps of the issue are done.\\\", \\\"commit\\\": \\\"$c\\\", \\\"body\\\": \\\"{\\\\\\\"head\\\\\\\": \\\\\\\"$c\\\\\\\"}\\\"}\""
+    },
+    {
+      "say": "The steps are done."
+    }
+  ]
+}

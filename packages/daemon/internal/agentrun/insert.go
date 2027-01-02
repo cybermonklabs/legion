@@ -58,6 +58,8 @@ func (r *runner) newWorkspace() error {
 		if err := r.failure(r.journal.SetConversation(opens)); err != nil {
 			return err
 		}
+	} else if r.journal.Message(note.ID).State == journal.MessageStarted {
+		return nil // It was taken back since, and the journal has what of it is still to be said.
 	}
 	return r.failure(r.journal.Hold(note))
 }
@@ -152,6 +154,12 @@ func (r *runner) add(job Job) {
 	r.hold(kept)
 	r.items = append(r.items, it)
 	r.notify()
+}
+
+func (r *runner) stillWaits(it *item) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Contains(r.items, it)
 }
 
 func (it *item) names(id string) bool {
@@ -293,7 +301,7 @@ func (r *runner) insert(ctx context.Context) {
 }
 
 func (r *runner) nextItem() func() {
-	if r.session == nil || r.closing {
+	if r.session == nil || r.closing || r.rewinding {
 		return nil
 	}
 	items := slices.Clone(r.items)
@@ -323,6 +331,7 @@ func (r *runner) nextItem() func() {
 			// A turn that has not asked the model is no work yet, such as a command that the program answers itself: a word
 			// steered into it would start work, and only starts decides that.
 			session := r.session
+			r.steering++
 			return func() { r.steer(it, t, session) }
 		}
 	}
@@ -361,6 +370,12 @@ func (r *runner) startFor(it *item) {
 }
 
 func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
+	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.steering--
+		r.notify()
+	}()
 	if r.holds(it) {
 		return
 	}
@@ -375,6 +390,7 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 	}
 	r.mu.Lock()
 	r.gave[sent] = t
+	r.sends(sent, nil, it.blocks)
 	r.mu.Unlock()
 	err = session.Steer(r.life, it.blocks, map[string]any{legionacp.KeyMessageID: sent})
 	r.mu.Lock()
@@ -468,7 +484,7 @@ func (r *runner) settled(it *item) bool {
 func (r *runner) seek(it *item, look func() bool) {
 	it.sought = true
 	r.watchers.Go(func() {
-		for wait := firstLook; !look(); wait = min(2*wait, slowestLook) {
+		for wait := firstLook; r.stillWaits(it) && !look(); wait = min(2*wait, slowestLook) {
 			if backoff.Sleep(r.life, wait) != nil {
 				return
 			}
@@ -492,13 +508,22 @@ func (r *runner) went(it *item) {
 	r.release(it)
 }
 
-// release drops what the journal holds of an item, so that a later start of the launcher does not say it.
+// release drops what the journal holds of an item, so that a later start of the launcher does not say it. What a note
+// said comes again when its message is taken back.
 func (r *runner) release(it *item) {
 	var ids []string
 	for _, job := range it.jobs {
 		ids = append(ids, job.ID)
 	}
-	if err := r.failure(r.journal.Release(ids...)); err != nil {
+	save := func() error { return r.journal.Release(ids...) }
+	if it.quiet || it.lost {
+		told := journal.Told{Message: it.id, Jobs: it.jobs}
+		if it.tried != nil {
+			told.Prompt = it.tried.message
+		}
+		save = func() error { return r.journal.Tell(told) }
+	}
+	if err := r.failure(save()); err != nil {
 		r.log.Error("the journal still holds the job, so a restart says that its result may be lost", "job", it.id, "error", err)
 	}
 }

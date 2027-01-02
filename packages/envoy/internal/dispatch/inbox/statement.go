@@ -216,7 +216,7 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 	login := b.bind(func(r Request) any { return r.Reader })
 	rawID := b.lazy(func(r Request) any { return r.Who.ID })
 	credential := b.bind(func(r Request) any { return r.Credential })
-	_, atCut := asof.CutFrom(ctx)
+	cut, atCut := asof.CutFrom(ctx)
 	sh := shapeOf(r, which)
 	st := template{counting: sh.counting, atCut: atCut}
 	asks := which == askHalf
@@ -282,13 +282,20 @@ func build(ctx context.Context, r Request, which half) (template, error) {
 			mine = `
 		  and ` + askrows.WaitsOn(login)
 		}
+		openThen := ``
+		if atCut {
+			ctes += `,
+	` + asof.OpenThen(cut.Literal())
+			openThen = `
+		  and a.id = ` + asof.AnyOpenThen
+		}
 		ctes += `,
 	open_asks as materialized (
 		select a.id, a.issue_key, a.artifact_id, a.type, coalesce(a.last_reply_at, a.created_at) as at,
 		       a.person, a.turn, ` + snoozeColumn + ` as snoozed_until
 		from ` + askrows.Seen(viewer, askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Type, askrows.CreatedAt,
 			askrows.LastReplyAt, askrows.AskedOf, askrows.Person, askrows.Turn, askrows.Open, askrows.IssueOpen) + ` a` + snoozeJoin + `
-		where a.open and a.issue_open` + mine + `
+		where a.open and a.issue_open` + openThen + mine + `
 	),
 	waiting_asks as materialized (
 		select o.type from open_asks o
@@ -603,7 +610,8 @@ func buildThreadParts(sh shape, login, visibility string) []string {
 	return []string{
 		`array(select row(listed.*) from (
 				with recursive page as (
-					select kept.thread_id, kept.kind, kept.replied_at, kept.dismissed_at, kept.last_reply_id,
+					select kept.thread_id, case kept.kind when 'message' then 'comment' else kept.kind end as kind,
+					       kept.replied_at, kept.dismissed_at, kept.last_reply_id,
 					       kept.issue_key, kept.artifact_id, kept.read_through, kept.project_key, kept.unread, kept.version
 					from ` + pageRowsOf(sh, login, "kept") + `kept.thread_id = any(` + pageThreads + `)
 				),` + bindFragment(inboxsql.MyRepliesPageRestFor("$2"), login, visibility) + `

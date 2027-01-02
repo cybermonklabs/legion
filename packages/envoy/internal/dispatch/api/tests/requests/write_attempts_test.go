@@ -314,6 +314,32 @@ func TestAWriteConflictAnswersInTheFormOfItsVersion(t *testing.T) {
 	}
 }
 
+func TestASettingsWriteThatMeetsAnotherWriteAnswersAProblem(t *testing.T) {
+	t.Parallel()
+	handler, _, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
+	apitest.CreateTestProject(t, handler, "SETS")
+	const daemon = "/api/v2/projects/SETS/legion/daemon"
+	for _, write := range []struct {
+		method, path string
+		body         any
+		stored       int
+	}{
+		{http.MethodPut, daemon, map[string]any{"state_url": "http://legion-settings.invalid:13370"}, http.StatusOK},
+		{http.MethodDelete, daemon, nil, http.StatusNoContent},
+	} {
+		if stored := apitest.DispatchRequest(t, handler, write.method, write.path, write.body, "alice"); stored.Code != write.stored {
+			t.Fatalf("%s %s, with no other write: %d %s, want %d", write.method, write.path, stored.Code, stored.Body.String(), write.stored)
+		}
+		apitest.ArmConflict(t, handler, write.method, write.path, "every", store.BeforeFirstWrite, "")
+		response := apitest.DispatchRequest(t, handler, write.method, write.path, write.body, "alice")
+		testserver.RequireWriteConflict(t, response, "")
+		problem := apitest.DecodeBody[dispatchwire.Problem](t, response)
+		if media := response.Header().Get("Content-Type"); media != apirefusal.ProblemContentType || problem.Type != dispatchwire.ProblemType(problem.Code) || problem.Status != response.Code {
+			t.Errorf("%s %s answered %+v as %s, want a problem", write.method, write.path, problem, media)
+		}
+	}
+}
+
 func TestAWriteConflictLeavesWhatAnEarlierHolderOfTheKeyCommitted(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
@@ -827,7 +853,7 @@ func TestAConditionalEditThatConflictsIsMadeOnce(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Settle: time.Hour})
 	document := apitest.CreateInteractionIssue(t, handler, "COND", "Holds a conditional edit", "before").PrimaryArtifactID
-	path := "/api/v1/artifacts/" + document + "/edits"
+	path := "/api/v2/artifacts/" + document + "/edits"
 	read := apitest.ReadDocumentPrecondition(t, handler, document)
 	apitest.ArmConflict(t, handler, http.MethodPost, path, 1, store.BeforeFirstWrite, "")
 	updates, versions, _ := apitest.DocumentMutationCounts(t, database, document)

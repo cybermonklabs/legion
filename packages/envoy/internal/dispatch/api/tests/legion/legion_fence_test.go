@@ -968,8 +968,8 @@ func TestNoEarlierBuildRegistersOnceAFenceStands(t *testing.T) {
 		t.Fatalf("this build's fence registration beside a fence: %v", err)
 	}
 	if _, err := thisBuild.Exec(ctx, `
-		insert into server_processes (instance, commit, owner_lock_protocol, legion_state_intake)
-		values ($1, 'c1', 1, 1)`, checking); err != nil {
+		insert into server_processes (instance, commit, owner_lock_protocol)
+		values ($1, 'c1', 1)`, checking); err != nil {
 		_ = thisBuild.Rollback(ctx)
 		t.Fatalf("this build's registration beside a fence: %v, want it admitted", err)
 	}
@@ -1443,8 +1443,8 @@ type fenceRouteWrite struct {
 // store, which no row names. The marked status write at /api/v2 also runs under a key, with a fresh
 // write_id and the issue's current sequence. The delivery rank's
 // POST, which the daemon's client sends and which writes nothing, answers 200 once released and
-// stores nothing, its read-only transaction counted nowhere. Each write that the daemon's
-// documentedCalls lists in place (daemonClientWrites) has a row, and so has each address of a write
+// stores nothing, its read-only transaction counted nowhere. Each write that the daemon's client
+// sends to Dispatch (daemonClientWrites) has a row, and so has each address of a write
 // under /api/internal that is for the daemon, other than the call that raises the fence. The row of a
 // route with a second address is sent there first, where it is refused too and stores nothing
 // (withSecondAddresses). Each other write moves the request
@@ -1484,7 +1484,7 @@ func TestARaiseRefusesEachDaemonRouteBeforeItCommits(t *testing.T) {
 				name := route.Method + " " + route.Pattern
 				raises := core.CallerKindFactsOfForTest(route.Caller.Kind).FenceRefuses != nil
 				forDaemon := route.AtInternal() && slices.Contains(route.Internal.Programs, core.LegionDaemon)
-				if name == daemonDirectReplies || forDaemon && route.Method != http.MethodGet && !raises {
+				if forDaemon && route.Method != http.MethodGet && !raises {
 					client[name] = true
 				}
 			}
@@ -1591,7 +1591,7 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 		"actor": daemon,
 	})
 	file := []byte("the bytes a deposed daemon uploads\n")
-	var message, mention, ask, root, closeWait string
+	var message, mention, direct, ask, root, closeWait string
 	daemonTarget := "session:" + fenceTestDaemon
 	outagePath := "/api/v2/projects/" + fenceTestProject + "/legion-outages"
 	outageJoin := func(item, effect int) map[string]any {
@@ -1616,9 +1616,13 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 	}
 	askTheDaemon := func(t *testing.T) {
 		message = apitest.CreateIssueMessage(t, rig.Handler, issue.Key, map[string]any{"body": "A question for the daemon's session."}, apitest.BrokerTestPerson).ID
-		apitest.SeedExec(t, rig.Database, "the message's attempt to the daemon's session", `
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-			values ($1, 1, 'steer', $2, 'pending')`, message, fenceTestDaemon)
+		apitest.SeedExec(t, rig.Database, "the message's target, the daemon's session, and its attempt", `
+			with mention as (
+				insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+				values ($1, $2, 'steer', $3)
+			)
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+			values ($1, $2, 1, 'steer', $3, 'pending')`, message, daemonTarget, fenceTestDaemon)
 	}
 	mentionTheDaemon := func(t *testing.T) {
 		mention = apitest.CreateThreadComment(t, rig.Handler, issue.Key, map[string]any{"body": "A mention of the daemon's session."}, apitest.BrokerTestPerson).ID
@@ -1629,6 +1633,21 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 			)
 			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 			values ($1, $2, 1, 'steer', $3, 'pending')`, mention, daemonTarget, fenceTestDaemon)
+	}
+	writeToTheDaemon := func(t *testing.T) {
+		if err := rig.Database.Pool.QueryRow(t.Context(), `
+			insert into comments (author, body, direct_session_id)
+			values (jsonb_build_object('kind', 'user', 'id', $1::text), 'A direct post for the daemon.', $2) returning id::text`,
+			apitest.BrokerTestPerson, fenceTestDaemon).Scan(&direct); err != nil {
+			t.Fatalf("write a direct post to the daemon's session: %v", err)
+		}
+		apitest.SeedExec(t, rig.Database, "the direct post's mention of the daemon's session and its attempt", `
+			with mention as (
+				insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+				values ($1, $2, 'steer', $3)
+			)
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+			values ($1, $2, 1, 'steer', $3, 'pending')`, direct, daemonTarget, fenceTestDaemon)
 	}
 	claimIt := func(t *testing.T) {
 		apitest.WantStatus(t, "the daemon's claim of the issue",
@@ -1724,6 +1743,10 @@ func fenceIssueRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWri
 		{route: "POST /api/v2/comments/{id}/replies", before: mentionTheDaemon, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, "/api/v2/comments/"+mention+"/replies", 2,
 				map[string]any{"actor": daemon, "target": daemonTarget, "attempt": 1, "body": "The answer of a deposed daemon."})
+		}},
+		{route: "POST /api/v2/comments/{id}/direct-replies", before: writeToTheDaemon, request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPost, "/api/v2/comments/"+direct+"/direct-replies", 2,
+				map[string]any{"actor": daemon, "attempt": 1, "body": "The answer of a deposed daemon."})
 		}},
 		{route: "POST /api/v1/issues/{key}/comments", before: askAQuestion, request: func(t *testing.T) *http.Request {
 			return rig.daemonWrite(t, http.MethodPost, issuePath+"/comments", 2,
@@ -2256,7 +2279,7 @@ func TestARefusedConditionalEditStoresNothingAndGivesItsTurnBack(t *testing.T) {
 	requireFenceAnswer(t, "the raise to 2", rig.Serve(rig.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
 	notes := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.issues[fenceTestProject], "notes.md", "before\n").Artifact.ID
 	edit := func(epoch int64, with string) *http.Request {
-		return rig.daemonWrite(t, http.MethodPost, "/api/v1/artifacts/"+notes+"/edits", epoch, map[string]any{
+		return rig.daemonWrite(t, http.MethodPost, "/api/v2/artifacts/"+notes+"/edits", epoch, map[string]any{
 			"ops":          []map[string]string{{"op": "replace", "find": "before", "with": with}},
 			"precondition": map[string]string{"document": apitest.ReadDocumentPrecondition(t, rig.Handler, notes).Token},
 			"actor":        apitest.DaemonSessionOf(fenceTestProject),
@@ -2339,7 +2362,7 @@ func TestAStaleEpochAtCommitIsAnsweredOnceThoughAnInstallMeetsTheWait(t *testing
 		return request
 	}
 	apitest.WantStatus(t, "the message before the raise", rig.Serve(message("a-message-before-the-raise")), http.StatusCreated)
-	stored := func() int64 { return apitest.CountRows(t, rig.Database, `select count(*) from messages`) }
+	stored := func() int64 { return apitest.CountRows(t, rig.Database, `select count(*) from comments`) }
 	messages, checks := stored(), rig.checkCounts(t)
 	var runs atomic.Int64
 	*api.ServerDecodedWriteSteppedForTest(rig.Served) = func() { runs.Add(1) }

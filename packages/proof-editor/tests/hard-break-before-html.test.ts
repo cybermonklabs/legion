@@ -212,7 +212,6 @@ const markRows: (readonly [
   name: string,
   content: readonly DocumentJSON[],
   written: string,
-  read: string,
   live?: string,
 ])[] = [];
 for (const [mark, a] of marks) {
@@ -221,13 +220,11 @@ for (const [mark, a] of marks) {
       `after ${mark.type} on a head row of two cells`,
       [textNode("x"), breakNode, textNode("a", mark), textNode(" | b "), htmlNode(delimiterHtml)],
       `x\\\n${a} | b <span a="b\n    |-|-|\nc">\n`,
-      '<span a="b\n |-|-|\nc">',
     ],
     [
       `after ${mark.type} on a head row of one cell`,
       [textNode("x"), breakNode, textNode("a", mark), textNode(" b "), htmlNode(delimiterHtml)],
       `x\\\n${a} b <span a="b\n|-|-|\nc">\n`,
-      delimiterHtml,
     ]
   );
 }
@@ -236,20 +233,17 @@ markRows.push(
     "after a pipe written as it is",
     [textNode("x"), breakNode, textNode("a | b "), htmlNode(delimiterHtml)],
     'x\\\na | b <span a="b\n    |-|-|\nc">\n',
-    '<span a="b\n |-|-|\nc">',
   ],
   [
     "after a pipe opening the line, on a head row of one cell",
     [textNode("x"), breakNode, textNode("| b "), htmlNode(delimiterHtml)],
     'x\\\n\\| b <span a="b\n|-|-|\nc">\n',
-    delimiterHtml,
     'x\\\n| b <span a="b\n|-|-|\nc">\n',
   ],
   [
     "after a pipe opening the line, on a head row of two cells",
     [textNode("x"), breakNode, textNode("| a | b "), htmlNode(delimiterHtml)],
     'x\\\n\\| a | b <span a="b\n    |-|-|\nc">\n',
-    '<span a="b\n |-|-|\nc">',
     'x\\\n| a | b <span a="b\n    |-|-|\nc">\n',
   ]
 );
@@ -260,13 +254,11 @@ for (const [mark, a] of marks.filter(([mark]) => mark.type !== "inlineCode")) {
       `in ${mark.type} after a head row's text of two cells`,
       [textNode("x"), breakNode, textNode("a | b "), htmlNode(delimiterHtml, mark)],
       `x\\\na | b ${open}<span a="b\n    |-|-|\nc">${close}\n`,
-      '<span a="b\n |-|-|\nc">',
     ],
     [
       `in ${mark.type} after a head row's text of one cell`,
       [textNode("x"), breakNode, textNode("a "), htmlNode(delimiterHtml, mark)],
       `x\\\na ${open}<span a="b\n    |-|-|\nc">${close}\n`,
-      '<span a="b\n |-|-|\nc">',
     ],
     [
       `in ${mark.type} over the hard break`,
@@ -276,12 +268,11 @@ for (const [mark, a] of marks.filter(([mark]) => mark.type !== "inlineCode")) {
         htmlNode('<span a="|b|\n|-|-|\nc">', mark),
       ],
       `${open}x\\\n<span a="|b|\n    |-|-|\nc">${close}\n`,
-      '<span a="|b|\n |-|-|\nc">',
     ]
   );
 }
 
-for (const [name, content, written, read, liveWritten = written] of markRows) {
+for (const [name, content, written, liveWritten = written] of markRows) {
   for (const where of ["at the top level", "in a bullet list item", "in a quote"] as const) {
     test(`both writers judge a delimiter row in HTML on a hard break's line ${name} ${where}`, async () => {
       const engine = await createHeadlessProof();
@@ -290,9 +281,7 @@ for (const [name, content, written, read, liveWritten = written] of markRows) {
       expect(headless).toBe(writtenIn(where, written));
       expect(live).toBe(writtenIn(where, liveWritten));
       const wanted = withoutBlockIds(
-        withoutLeafMarks(
-          documentFromJSON(engine.schema, withHtml(tree, read))
-        ).toJSON() as DocumentJSON
+        withoutLeafMarks(documentFromJSON(engine.schema, tree)).toJSON() as DocumentJSON
       );
       for (const markdown of new Set([written, liveWritten])) {
         expect(
@@ -382,53 +371,48 @@ const setextRows: readonly (readonly [
   level: 1 | 2,
   html: string,
   written: string,
-  read: string,
   goWritten: string,
 ])[] = [
-  [1, "<div>", "x\\\n    <div>\n=========\n", "<div>", "x\\\n    <div>\n===\n"],
+  [1, "<div>", "x\\\n    <div>\n=========\n", "x\\\n    <div>\n===\n"],
   [
     1,
     '<span a="\n- y\n">',
     'x\\\n<span a="\n    - y\n">\n==\n',
-    '<span a="\n - y\n">',
     'x\\\n<span a="\n    - y\n">\n===\n',
   ],
   [
     1,
     '<meta\ta="b">',
     'x\\\n    <meta\ta="b">\n================\n',
-    '<meta\ta="b">',
     'x\\\n    <meta\ta="b">\n===\n',
   ],
-  [2, "<div>", "x\\\n    <div>\n---------\n", "<div>", "x\\\n    <div>\n---\n"],
+  [2, "<div>", "x\\\n    <div>\n---------\n", "x\\\n    <div>\n---\n"],
   [
     2,
     '<span a="\n- y\n">',
     'x\\\n<span a="\n    - y\n">\n--\n',
-    '<span a="\n - y\n">',
     'x\\\n<span a="\n    - y\n">\n---\n',
   ],
   [
     2,
     '<meta\ta="b">',
     'x\\\n    <meta\ta="b">\n----------------\n',
-    '<meta\ta="b">',
     'x\\\n    <meta\ta="b">\n---\n',
   ],
 ];
 
-for (const [level, html, written, read, goWritten] of setextRows) {
+for (const [level, html, written, goWritten] of setextRows) {
   test(`both writers keep a hard break before ${JSON.stringify(html)} in a heading of level ${level} as in a paragraph`, async () => {
     const engine = await createHeadlessProof();
-    const heading = (value: string): DocumentJSON => ({
+    const heading: DocumentJSON = {
       type: "doc",
       content: [
-        { type: "heading", attrs: { level }, content: [textNode("x"), breakNode, htmlNode(value)] },
+        { type: "heading", attrs: { level }, content: [textNode("x"), breakNode, htmlNode(html)] },
       ],
-    });
-    expect(await bothWritings(engine, heading(html))).toEqual([written, written]);
+    };
+    expect(await bothWritings(engine, heading)).toEqual([written, written]);
     const wanted = withoutBlockIds(
-      documentFromJSON(engine.schema, heading(read)).toJSON() as DocumentJSON
+      documentFromJSON(engine.schema, heading).toJSON() as DocumentJSON
     );
     for (const markdown of [written, goWritten]) {
       expect(withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON)).toEqual(

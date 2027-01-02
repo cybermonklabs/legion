@@ -32,6 +32,7 @@ const (
 	DelegationIssueComment    DelegationWrite = "issue-comment"
 	DelegationDocumentComment DelegationWrite = "document-comment"
 	DelegationCommentReply    DelegationWrite = "comment-reply"
+	DelegationDirectReply     DelegationWrite = "direct-reply"
 	DelegationIssueMessage    DelegationWrite = "issue-message"
 	DelegationMessageReply    DelegationWrite = "message-reply"
 	DelegationResolve         DelegationWrite = "resolve"
@@ -91,7 +92,8 @@ const (
 // limited credential may do there, how its body is bounded and keyed, its shape columns, its
 // refusals and its command bindings. A route file's declaration and a row state these as flat
 // fields (policy), and a module's defaults fill each field a declaration leaves at its zero value
-// (WithDefaults). TestHook is a route that only a server with the test-hooks flag serves, at its
+// (WithDefaults). DryRunKey names the boolean key of a write's query that makes one request its dry run
+// (Request.DryRun). TestHook is a route that only a server with the test-hooks flag serves, at its
 // /api/v1 path and at a twin under /api/v2/_test.
 type Policy struct {
 	Caller                  Caller
@@ -116,12 +118,12 @@ type Policy struct {
 	Delegation              DelegationWrite
 	DelegationState         string
 	DelegationRead          bool
+	DryRunKey               string
 	ResultsScope            bool
 	DeploysScope            bool
 	Judge                   *JudgeAdmission
 	PublisherReads          bool
 	TargetsPathIssue        bool
-	SendsOnLaterPost        bool
 	OutsideTeam             OutsideTeam
 	ProjectScopedCallers    bool
 	CallerIntrospection     bool
@@ -130,6 +132,7 @@ type Policy struct {
 	VariesOnAsks            bool
 	BodyLimit               BodyLimit
 	NoRequestKey            bool
+	SessionOwnsKey          bool
 	RequiresRequestKey      bool
 	NoWriteRecipients       bool
 	KeptAnswer              KeptAnswer
@@ -267,7 +270,6 @@ type StatusBody struct {
 
 type IDRoute struct {
 	Kind            string
-	OrDefinition    bool
 	WithinIssue     bool
 	Blocks          bool
 	NotFound        apicode.Code

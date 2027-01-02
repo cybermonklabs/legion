@@ -1,0 +1,5 @@
+kind: Fixed
+body: While an installation's check writes are spent, the merge window now posts the first `merge-window` run of a head with no run before every run that replaces the conclusion recorded at another head, a success that clears a red run included, so a burst of changed verdicts at heads that have a run no longer keeps a new head without one for many passes. A hold that revokes a recorded pass still posts first, before every merge group's run, and the merge groups' runs still post before the first runs.
+time: 2027-01-02T07:42:08Z
+custom:
+    Issue: INFRA-7964

@@ -42,7 +42,7 @@ func searchExactNumberSourcesSQL() string {
                   order by v.number desc limit 1)`
 	body := `coalesce((select ` + versions.TextOf("v") + ` from public.artifact_versions v
                   where v.artifact_id = a.id order by v.number desc limit 1),
-                 (select f.text from public.file_text f where f.artifact_id = a.id and f.state = 'text'), '')`
+                 (select ` + store.SearchedFileText("f.text") + ` from public.file_text f where f.artifact_id = a.id and f.state = 'text'), '')`
 	return `with selected as materialized (
   select c.kind, c.id
     from jsonb_to_recordset($3::jsonb) as c(kind text, id text)
@@ -56,7 +56,6 @@ select s.kind, s.id,
          when 'comment' then (select array[` + refs.StatusCommentBodySQL("c.body", "c.author", "$2") + `]
                                 from public.comments c where c.id = ` + store.CanonicalUUID("s.id") + `)
          when 'ask' then (select k.found_pieces from ` + askrows.Now(askrows.Judged(askrows.ID, askrows.FoundPieces)) + ` k where k.id = ` + store.CanonicalUUID("s.id") + `)
-         when 'message' then (select array[m.body] from public.messages m where m.id = ` + store.CanonicalUUID("s.id") + `)
        end as fields
   from selected c join public.search_items s on s.kind = c.kind and s.id = c.id
  where s.search @@ phraseto_tsquery('english', $1)`

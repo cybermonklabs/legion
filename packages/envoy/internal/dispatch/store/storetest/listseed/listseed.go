@@ -95,9 +95,10 @@ type Sizes struct {
 
 // TestSizes are the sizes the api package's page tests seed (plan task 1): 22,890 sessions;
 // person-0 with 10,000 issue marks and 1,000 of each other stored kind, and 10,000 threads to 10
-// sessions; person-1 with 10,000 threads to 10,000 sessions; person-2 with 10 threads to the same
-// 10 sessions as person-0; four more people with a little of everything; an issue with 10,000
-// comments and 10,000 events, and a document with 10,000 comments.
+// sessions; person-1 with 10,000 threads to 10,000 sessions, 7,500 of them dismissed, 10,600
+// document marks and 1,000 marks of each other stored kind; person-2 with 10 threads to the same 10
+// sessions as person-0; four more people with a little of everything; an issue with 10,000 comments
+// and 10,000 events, and a document with 10,000 comments.
 func TestSizes() Sizes {
 	few := Person{Threads: 20, ThreadSessions: 10, IssueMarks: 20, DocumentMarks: 20, ThreadMarks: 20, MessageMarks: 5, AskMarks: 20}
 	return Sizes{
@@ -109,7 +110,7 @@ func TestSizes() Sizes {
 		DocumentComments: 10000,
 		People: []Person{
 			{Threads: 10000, ThreadSessions: 10, IssueMarks: 10000, DocumentMarks: 1000, ThreadMarks: 1000, MessageMarks: 1000, AskMarks: 1000},
-			{Threads: 10000, ThreadSessions: 10000, IssueMarks: 20, DocumentMarks: 20, ThreadMarks: 20, MessageMarks: 5, AskMarks: 20},
+			{Threads: 10000, ThreadSessions: 10000, IssueMarks: 1000, DocumentMarks: 10600, ThreadMarks: 1000, MessageMarks: 7500, AskMarks: 1000},
 			{Threads: 10, ThreadSessions: 10, IssueMarks: 20, DocumentMarks: 20, ThreadMarks: 20, MessageMarks: 5, AskMarks: 20},
 			few, few, few, few,
 		},
@@ -359,7 +360,7 @@ func seedPerson(ctx context.Context, db DB, index int, person Person, sessionIDs
 		statement string
 		arguments []any
 	}{
-		{"direct messages", rootsStatement, []any{idPrefix + prefix, login, sessions, person.Threads, Epoch}},
+		{"direct posts", rootsStatement, []any{idPrefix + prefix, login, sessions, person.Threads, Epoch}},
 		{"sessions' answers", answersStatement, []any{idPrefix + prefix, sessions, person.Threads, Epoch}},
 		{"sessions' answers to their answers", answersAgainStatement, []any{idPrefix + prefix, sessions, person.Threads, Epoch}},
 		{"own replies", ownRepliesStatement, []any{idPrefix + prefix, login, sessions, person.Threads, Epoch}},
@@ -580,27 +581,29 @@ const seedProjects = `('` + ListsProject + `', '` + SecondProject + `')`
 
 const (
 	rootsStatement = `
-	insert into messages (id, author, body, target, created_at)
+	insert into comments (id, author, body, direct_session_id, created_at)
 	select md5($1::text || 'root/' || i)::uuid, jsonb_build_object('kind', 'user', 'id', $2::text), 'Question ' || i,
-	       'session:' || ($3::text[])[i % cardinality($3::text[]) + 1], $5::timestamptz + i * interval '2 minutes'
+	       ($3::text[])[i % cardinality($3::text[]) + 1], $5::timestamptz + i * interval '2 minutes'
 	from generate_series(0, $4::int - 1) i`
 	answersStatement = `
-	insert into messages (id, author, body, target, in_reply_to, created_at)
+	insert into comments (id, author, body, direct_session_id, reply_to, answers, created_at)
 	select md5($1::text || 'answer/' || i)::uuid, jsonb_build_object('kind', 'session', 'id', ($2::text[])[i % cardinality($2::text[]) + 1]),
-	       'Answer ' || i, 'session:' || ($2::text[])[i % cardinality($2::text[]) + 1], md5($1::text || 'root/' || i)::uuid,
+	       'Answer ' || i, ($2::text[])[i % cardinality($2::text[]) + 1], md5($1::text || 'root/' || i)::uuid,
+	       md5($1::text || 'root/' || i)::uuid,
 	       $4::timestamptz + i * interval '2 minutes' + interval '1 minute'
 	from generate_series(0, $3::int - 1) i`
 	answersAgainStatement = `
-	insert into messages (id, author, body, target, in_reply_to, created_at)
+	insert into comments (id, author, body, direct_session_id, reply_to, answers, created_at)
 	select md5($1::text || 'answer-again/' || i)::uuid, jsonb_build_object('kind', 'session', 'id', ($2::text[])[i % cardinality($2::text[]) + 1]),
-	       'More on ' || i, 'session:' || ($2::text[])[i % cardinality($2::text[]) + 1], md5($1::text || 'answer/' || i)::uuid,
+	       'More on ' || i, ($2::text[])[i % cardinality($2::text[]) + 1], md5($1::text || 'root/' || i)::uuid,
+	       md5($1::text || 'answer/' || i)::uuid,
 	       $4::timestamptz + i * interval '2 minutes' + interval '2 minutes'
 	from generate_series(0, $3::int - 1) i where i % 2 = 0`
 	ownRepliesStatement = `
-	insert into messages (id, author, body, target, in_reply_to, created_at)
+	insert into comments (id, author, body, direct_session_id, reply_to, answers, created_at)
 	select md5($1::text || 'own-reply/' || i)::uuid, jsonb_build_object('kind', 'user', 'id', $2::text), 'And ' || i,
-	       'session:' || ($3::text[])[i % cardinality($3::text[]) + 1], md5($1::text || 'root/' || i)::uuid,
-	       $5::timestamptz + i * interval '2 minutes' + interval '90 seconds'
+	       ($3::text[])[i % cardinality($3::text[]) + 1], md5($1::text || 'root/' || i)::uuid,
+	       md5($1::text || 'root/' || i)::uuid, $5::timestamptz + i * interval '2 minutes' + interval '90 seconds'
 	from generate_series(0, $4::int - 1) i where i % 3 = 0`
 	readMarksStatement = `
 	insert into user_agent_read (login, session_id, read_through)
@@ -625,7 +628,7 @@ const (
 	from generate_series(0, $4::int - 1) i
 	where i % 7 = 3 and i + cardinality($3::text[]) < $4::int`
 	messageMarksStatement = `
-	insert into user_agent_thread_dismissed (login, message_id, dismissed_at)
+	insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at)
 	select $2::text, md5($1::text || 'root/' || i)::uuid, $4::timestamptz + i * interval '2 minutes' + interval '10 minutes'
 	from generate_series(0, $3::int - 1) i`
 	issueMarksStatement = `

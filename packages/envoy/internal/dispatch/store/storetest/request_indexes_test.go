@@ -166,7 +166,7 @@ func TestTheIndexCheckAnswersEachControlAsItIsNamed(t *testing.T) {
 			t.Errorf("control %q: skipped is %t", at, skipped)
 		}
 		if answer == "CLOSED" {
-			if len(faults) != 1 || !faults[0].Closed || faults[0].Table != "search_items" {
+			if len(faults) != 1 || !faults[0].Closed || faults[0].Table != closedControlTable {
 				t.Errorf("control %q: the check answered %v, want the use of a table of the server alone", at, faults)
 			}
 			continue
@@ -1041,7 +1041,9 @@ func TestAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyAppr
 	}
 
 	proofs["probe_words"] = OwnerFunctionProof{
-		Rows:  catalogueSearched,
+		Rows: []string{catalogueProject,
+			`insert into public.search_items (kind, id, project_key, subject_project, author, written_at, node_kind, node_id, text, search)
+			values ('issue', 'CAT-1', 'CAT', 'CAT', '{"kind":"user","id":"a"}'::jsonb, now(), 'issue', 'CAT-1', 'catalogueword', 'catalogueword') on conflict do nothing`},
 		Calls: ownerCalls(`select * from public.probe_words('catalogueword')`),
 	}
 
@@ -1361,7 +1363,9 @@ func TestIsTestSenderClassifiesByFileAndTestPackage(t *testing.T) {
 
 func TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders(t *testing.T) {
 	t.Parallel()
-	requirePolicyOn(t, Open(t).Pool, "search_items")
+	pool := Open(t).Pool
+	requirePolicyOn(t, pool, closedControlTable)
+	requireJudgedProcesses(t, pool)
 	for _, child := range []struct {
 		name, mode, wantSummary, wantTestsAlone string
 		exits                                   int
@@ -1436,7 +1440,7 @@ func TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders(t *testin
 					t.Errorf("the child reported faults %q for a tests-alone closed read, want none", named)
 				}
 			} else {
-				for _, want := range []string{"CLOSED:", "search_items", "store.SendRequestStatementForTest (testhooks.go:"} {
+				for _, want := range []string{"CLOSED:", closedControlTable, "store.SendRequestStatementForTest (testhooks.go:"} {
 					if !strings.Contains(named, want) {
 						t.Errorf("the child named faults %q, want %q", named, want)
 					}

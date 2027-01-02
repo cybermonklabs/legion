@@ -387,6 +387,15 @@ func readProvenance(t *testing.T, database *store.Store, fromKind, fromID string
 	return got
 }
 
+func Stamp(ctx context.Context, tx pgx.Tx, fromKind, fromID string, eventID int64) error {
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
+			queueStamp(b, fromKind, fromID, strconv.FormatInt(eventID, 10))
+		})
+		return nil
+	})
+}
+
 func replaceRefs(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, insertedAt *time.Time, whole bool) ([]Target, error) {
 	replacement, err := PlanReplace(ctx, tx, fromKind, fromID, found, insertedAt)
 	if err != nil {
@@ -506,7 +515,7 @@ func TestReplaceKeepsAnEdgeOfANodeKindThisBuildDoesNotKnow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin fixture transaction: %v", err)
 	}
-	insertReference(t, tx, "comment", "c1", "future", "x#y")
+	insertReference(t, tx, "comment", "c1", "invented_future", "x#y")
 	insertReference(t, tx, "comment", "c1", "issue", "CORE-9")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit fixture: %v", err)
@@ -517,7 +526,7 @@ func TestReplaceKeepsAnEdgeOfANodeKindThisBuildDoesNotKnow(t *testing.T) {
 	for _, row := range readProvenance(t, database, "comment", "c1") {
 		targets = append(targets, row.ToKind+"/"+row.ToID)
 	}
-	if want := []string{"future/x#y", "issue/CORE-1"}; !reflect.DeepEqual(targets, want) {
+	if want := []string{"invented_future/x#y", "issue/CORE-1"}; !reflect.DeepEqual(targets, want) {
 		t.Fatalf("edges after the rewrite = %v; want %v", targets, want)
 	}
 }
@@ -593,9 +602,9 @@ func TestGraphReadsSkipANodeKindThisBuildCannotAddress(t *testing.T) {
 	createReferenceIssue(t, tx, "OPS-1", "OPS")
 	commentID := createReferenceComment(t, tx, "CORE-1")
 	insertReference(t, tx, "comment", commentID, "issue", "CORE-1")
-	insertReference(t, tx, "future", "x#y", "issue", "CORE-1")
-	insertReference(t, tx, "comment", commentID, "future", "x#y")
-	insertReference(t, tx, "future", "x#y", "issue", "OPS-1")
+	insertReference(t, tx, "invented_future", "x#y", "issue", "CORE-1")
+	insertReference(t, tx, "comment", commentID, "invented_future", "x#y")
+	insertReference(t, tx, "invented_future", "x#y", "issue", "OPS-1")
 
 	incoming, err := Edges(ctx, tx, model.ServerReader, Query{Direction: "in", Kind: "issue", ID: "CORE-1", Kinds: []string{"mentions"}})
 	if err != nil {

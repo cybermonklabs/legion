@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -26,7 +28,7 @@ import (
 )
 
 type collaboratorsAnswer struct {
-	issues.IssueCollaboratorsForTest
+	nodes.IssueCollaboratorsForTest
 }
 
 func (a collaboratorsAnswer) person(t *testing.T, login string) (reasons []string, lastAt *string) {
@@ -60,7 +62,7 @@ func (a collaboratorsAnswer) sessionIDs() []string {
 	return ids
 }
 
-func roleRecordedAt(t *testing.T, stored issues.IssueRoleHoldersForTest, role string) time.Time {
+func roleRecordedAt(t *testing.T, stored plans.IssueRoleHoldersForTest, role string) time.Time {
 	t.Helper()
 	for _, holder := range stored.Holders {
 		if holder.Role == role {
@@ -81,18 +83,18 @@ func readCollaborators(t *testing.T, handler http.Handler, key string) collabora
 		IssueKey       string `json:"issue_key"`
 		LegionRegistry string `json:"legion_registry"`
 		Items          []struct {
-			issues.CollaboratorAgent
+			nodes.CollaboratorAgent
 			Login string `json:"login"`
 		} `json:"items"`
 	}](t, response)
 	if read.IssueKey != key {
 		t.Fatalf("collaborators issue_key = %q, want %q", read.IssueKey, key)
 	}
-	answer := collaboratorsAnswer{issues.IssueCollaboratorsForTest{IssueKey: read.IssueKey, LegionRegistry: read.LegionRegistry}}
+	answer := collaboratorsAnswer{nodes.IssueCollaboratorsForTest{IssueKey: read.IssueKey, LegionRegistry: read.LegionRegistry}}
 	for _, row := range read.Items {
 		switch row.Kind {
 		case "user":
-			answer.People = append(answer.People, issues.CollaboratorPerson{Kind: row.Kind, Login: row.Login, Reasons: row.Reasons, LastAt: row.LastAt})
+			answer.People = append(answer.People, nodes.CollaboratorPerson{Kind: row.Kind, Login: row.Login, Reasons: row.Reasons, LastAt: row.LastAt})
 		case "session":
 			answer.Agents = append(answer.Agents, row.CollaboratorAgent)
 		default:
@@ -156,7 +158,7 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	apitest.WantStatus(t, "alice's answer", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
 		"text": "Yes",
 	}, "alice"), http.StatusOK)
-	apitest.WantStatus(t, "document edit", apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	apitest.WantStatus(t, "document edit", apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "quick", "with": "slow"}}, "actor": map[string]any{"kind": "session", "id": "ses-editor"},
 	}), http.StatusOK)
 
@@ -255,6 +257,44 @@ func TestIssueCollaboratorsListsEverySourceOncePerPersonAndSession(t *testing.T)
 	apitest.WantStatus(t, "a page of one collaborator", first, http.StatusOK)
 	if page := apitest.DecodeBody[collaboratorsPage](t, first); !reflect.DeepEqual(page.Items, whole.Items[:1]) || page.Total != whole.Total {
 		t.Fatalf("a page of one collaborator is %s, want %v of a total of %d", first.Body.String(), whole.Items[:1], whole.Total)
+	}
+}
+
+// A Legion agent in a free place of its issue's pod claims the place's name and not its role's, so
+// the address the collaborators give for its role is the claim the daemon stored for the holder: a
+// message to that address reaches the holder, and every session of the role carries the address.
+func TestAMessageToARolesAddressReachesItsHolderInAFreePlace(t *testing.T) {
+	t.Parallel()
+	listener := apitest.NewRoleRouteListener(t)
+	listener.Keeps = true
+	handler, database := testserver.NewTargetedMessageHandler(t, listener.Server.URL)
+	key := apitest.CreateInteractionIssue(t, handler, "TEST", "A retro in a free place", "spec").Key
+	place := testserver.ClaimTokenOf(key, "place-1")
+	listener.Claim(place, "ses-retro", true)
+	before := testserver.PublishRoleHolderSessionSet(t, handler, key, []legionkit.IssueRoleHolderSetEntryForTest{
+		{Role: "retro", Session: "ses-retro-before", Claim: testserver.ClaimTokenOf(key, "retro")},
+	})
+	apitest.AwaitDatabasePast(t, database, before.Holders[0].RecordedAt)
+	testserver.PublishRoleHolderSessionSet(t, handler, key, []legionkit.IssueRoleHolderSetEntryForTest{
+		{Role: "retro", Session: "ses-retro", Claim: place, WorksStep: true},
+	})
+
+	answer := readCollaborators(t, handler, key)
+	index := slices.Index(answer.sessionIDs(), "ses-retro")
+	if index < 0 || answer.Agents[index].Legion == nil {
+		t.Fatalf("agents = %v, want ses-retro as retro", answer.sessionIDs())
+	}
+	address := answer.Agents[index].Legion.RoleToken
+	message := apitest.CreateIssueMessage(t, handler, key, map[string]any{
+		"body": "How did it go?", "target": "role:" + address, "delivery": "aside",
+	}, "alice")
+	if got := message.Deliveries; len(got) != 1 || got[0].State != model.DeliveryStateSent || got[0].SessionID != "ses-retro" {
+		t.Fatalf("the message to %s, the address of retro: deliveries = %+v, want one sent to ses-retro", address, got)
+	}
+	for _, agent := range answer.Agents {
+		if agent.Legion == nil || agent.Legion.RoleToken != place {
+			t.Fatalf("%s legion = %+v, want the address %s on every session of retro", agent.SessionID, agent.Legion, place)
+		}
 	}
 }
 
@@ -550,7 +590,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("publish architect ses-b on %s: status=%d body=%s", key, response.Code, response.Body.String())
 		}
-		atB := roleRecordedAt(t, apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, response), "architect")
+		atB := roleRecordedAt(t, apitest.DecodeBody[plans.IssueRoleHoldersForTest](t, response), "architect")
 		if atB.Before(released) {
 			t.Fatalf("ses-b's pair is recorded at %s, before the lock it waited for was released at %s",
 				apiform.Timestamp(atB), apiform.Timestamp(released))

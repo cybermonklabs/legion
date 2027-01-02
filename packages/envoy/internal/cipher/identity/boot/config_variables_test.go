@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity/aws"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
@@ -42,6 +43,8 @@ const (
 	varDeviceAud     = "example-device-audience"
 	varNATSK8sAud    = "envoy-nats"
 	varNATSGoogleAud = "envoy-nats-google"
+	varAWSIssuer     = "https://00000000-0000-0000-0000-000000000000.tokens.sts.global.api.aws"
+	varNATSAWSAud    = "envoy-nats-aws"
 	varRegisterAud   = "example-registration"
 	varOIDCIssuer    = "https://actors.example"
 	varOIDCAudience  = "https://cipher.example"
@@ -334,7 +337,7 @@ func TestEachProviderLoadsItsVariables(t *testing.T) {
 			read: func(t *testing.T, cfg config.Config) {
 				runs, _ := boot.ConfigOf[github.Config](cfg.Identity, github.Kind)
 				want := github.DeployEntry{Repository: varRepository, RepositoryID: varRepoID, Workflow: varWorkflow, Ref: varRef, Recorder: varRecorder, Session: varDeploySession}
-				if len(runs.Deploys) != 1 || runs.Deploys[0] != want {
+				if len(runs.Deploys) != 1 || !reflect.DeepEqual(runs.Deploys[0], want) {
 					t.Errorf("the github provider's deploy entries = %+v, want [%+v]", runs.Deploys, want)
 				}
 			},
@@ -445,6 +448,31 @@ func TestEachProviderLoadsItsVariables(t *testing.T) {
 			},
 			badWithoutNATS: true,
 			bad:            map[string]string{"BROKER_NATS_GOOGLE_AUDIENCE": varNATSGoogleAud},
+			names:          []string{"BROKER_NATS", "BROKER_NATS_URLS"},
+		},
+		{
+			variable: "BROKER_AWS_OIDC_ISSUER",
+			good:     map[string]string{"BROKER_AWS_OIDC_ISSUER": varAWSIssuer, "BROKER_NATS_AWS_AUDIENCE": varNATSAWSAud},
+			nats:     true,
+			read: func(t *testing.T, cfg config.Config) {
+				if roles, _ := boot.ConfigOf[aws.Config](cfg.Identity, aws.Kind); roles.Issuer != varAWSIssuer {
+					t.Errorf("the aws provider's issuer = %q, want %q", roles.Issuer, varAWSIssuer)
+				}
+			},
+			bad:   map[string]string{"BROKER_AWS_OIDC_ISSUER": varAWSIssuer},
+			names: []string{"BROKER_AWS_OIDC_ISSUER", "BROKER_NATS_AWS_AUDIENCE"},
+		},
+		{
+			variable: "BROKER_NATS_AWS_AUDIENCE",
+			good:     map[string]string{"BROKER_AWS_OIDC_ISSUER": varAWSIssuer, "BROKER_NATS_AWS_AUDIENCE": varNATSAWSAud},
+			nats:     true,
+			read: func(t *testing.T, cfg config.Config) {
+				if roles, _ := boot.ConfigOf[aws.Config](cfg.Identity, aws.Kind); roles.NATSAudience != varNATSAWSAud {
+					t.Errorf("the aws provider's NATS audience = %q, want %q", roles.NATSAudience, varNATSAWSAud)
+				}
+			},
+			badWithoutNATS: true,
+			bad:            map[string]string{"BROKER_AWS_OIDC_ISSUER": varAWSIssuer, "BROKER_NATS_AWS_AUDIENCE": varNATSAWSAud},
 			names:          []string{"BROKER_NATS", "BROKER_NATS_URLS"},
 		},
 		{

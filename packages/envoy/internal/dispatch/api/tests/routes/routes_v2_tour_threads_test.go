@@ -137,12 +137,12 @@ func TestV2PostCorrections(t *testing.T) {
 	}
 
 	for _, post := range []struct {
-		kind, pattern, corrections, column string
-		make                               func(*testing.T) string
-		missing                            apicode.Code
+		kind, pattern, corrections string
+		make                       func(*testing.T) string
+		missing                    apicode.Code
 	}{
-		{"comment", "/comments/{id}", "/comments/{id}/corrections", "comment_id", func(t *testing.T) string { return tour.Comment(t, tour.Issue(t)) }, apicode.CommentNotFound},
-		{"message", "/messages/{id}", "/messages/{id}/corrections", "message_id", func(t *testing.T) string { return tour.TargetedMessage(t, tour.Issue(t)) }, apicode.MessageNotFound},
+		{"comment", "/comments/{id}", "/comments/{id}/corrections", func(t *testing.T) string { return tour.Comment(t, tour.Issue(t)) }, apicode.CommentNotFound},
+		{"message", "/messages/{id}", "/messages/{id}/corrections", func(t *testing.T) string { return tour.TargetedMessage(t, tour.Issue(t)) }, apicode.MessageNotFound},
 	} {
 		t.Run(post.kind, func(t *testing.T) {
 			id := post.make(t)
@@ -190,7 +190,7 @@ func TestV2PostCorrections(t *testing.T) {
 
 			tied := newer.EditedAt.Add(time.Hour)
 			if _, err := tour.Database.Pool.Exec(t.Context(), `
-				insert into post_body_history (`+post.column+`, body, edited_by, edited_at)
+				insert into post_body_history (comment_id, body, edited_by, edited_at)
 				values ($1, 'tied one', '{"kind":"user","id":"alice"}', $2), ($1, 'tied two', '{"kind":"user","id":"alice"}', $2)
 			`, id, tied); err != nil {
 				t.Fatalf("write two corrections at one time: %v", err)

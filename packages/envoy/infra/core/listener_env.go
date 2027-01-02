@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"math"
 	"net"
 	"net/url"
 	"path"
@@ -178,8 +179,11 @@ func CheckSenderLimit(prefix string, perMinute, burst *int) (int, int, error) {
 		if *burst < 1 {
 			return 0, 0, InputErrorf(burstInput, "%s %d is below 1; leave it unset for a burst of the rate", burstInput, *burst)
 		}
+		if *burst > math.MaxInt32 {
+			return 0, 0, InputErrorf(burstInput, "%s %d is above %d", burstInput, *burst, math.MaxInt32)
+		}
 		if perMinute == nil {
-			return 0, 0, InputErrorf(burstInput, "%s is given without %s, and the listener refuses a burst with no rate when it boots",
+			return 0, 0, InputErrorf(burstInput, "%s is given without %s, and the service refuses a burst with no rate when it starts",
 				burstInput, rateInput)
 		}
 		size = *burst
@@ -276,6 +280,20 @@ func checkNATSURLs(input, setting string, urls []string) error {
 	return nil
 }
 
+// RefuseNATSURLLogin refuses an address that holds a login, where the service signs in with a token: the NATS
+// client would sign in with the address's login and never ask for the token. named is how the refusal writes the
+// value of input.
+func RefuseNATSURLLogin(input, named, address string) error {
+	if !strings.Contains(address, "://") {
+		address = "nats://" + address
+	}
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil {
+		return InputErrorf(input, "%s must name a NATS server without URL credentials when the service signs in with a token", named)
+	}
+	return nil
+}
+
 // DispatchNativeNATSURLs is the value of EnvDispatchNativeNATSURLs for a component's nativeNatsUrls, and empty
 // where that input is. It refuses a list that Dispatch would refuse at its start, and a server of the
 // container's own.
@@ -305,15 +323,10 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 	if err := checkNATSURLs("natsUrls", EnvNATSURLs, natsURLs); err != nil {
 		return nil, err
 	}
-	for i, u := range natsURLs {
-		if c.NATSServiceTokenFile != "" {
-			address := u
-			if !strings.Contains(address, "://") {
-				address = "nats://" + address
-			}
-			parsed, err := url.Parse(address)
-			if err != nil || parsed.Hostname() == "" || parsed.User != nil {
-				return nil, InputErrorf("natsUrls", "natsUrls[%d] must name a NATS server without URL credentials when a service token file is set", i)
+	if c.NATSServiceTokenFile != "" {
+		for i, u := range natsURLs {
+			if err := RefuseNATSURLLogin("natsUrls", fmt.Sprintf("natsUrls[%d]", i), u); err != nil {
+				return nil, err
 			}
 		}
 	}

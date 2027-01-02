@@ -89,7 +89,7 @@ function timingServer({
             headers: { "set-cookie": `${cookie}; Path=/`, location: "/" },
           });
         }
-        if (path === `/api/v1/issues/${issue}/asks` && request.method === "POST") {
+        if (path === `/api/v2/issues/${issue}/asks` && request.method === "POST") {
           expect(request.headers.get("authorization")).toBe("Bearer e2e-token");
           expect(request.headers.has("cookie")).toBe(false);
           const body = await request.json();
@@ -107,7 +107,7 @@ function timingServer({
           project = body.key;
           return Response.json({ key: project }, { status: 201 });
         }
-        if (path === "/api/v1/issues" && request.method === "POST") {
+        if (path === "/api/v2/issues" && request.method === "POST") {
           const body = await request.json();
           expect(body.project).toBe(project);
           return Response.json({ key: issue }, { status: 201 });
@@ -171,7 +171,15 @@ function timingServer({
                 state: press.fault === "unfinished" ? "failed" : "defined",
                 definitions: [{ words: "revision log", meaning: wording }],
               }
-            : { ask: { id, question: wording, rewrite: { state: "rewritten" } } }
+            : {
+                id,
+                multiple: false,
+                options: [],
+                question: wording,
+                rewrite: { state: "rewritten" },
+                thread: {},
+                urgency: "med",
+              }
         );
       } catch (error) {
         rejected.push(error);
@@ -340,7 +348,7 @@ test("uses the preview agent token when a deployment token is set", async () => 
   const release = Promise.withResolvers<void>();
   const { server } = timingServer({
     hold: {
-      path: `/api/v1/issues/${issue}/asks`,
+      path: `/api/v2/issues/${issue}/asks`,
       arrived: (request) => arrived.resolve(request.headers.get("authorization")),
       release: release.promise,
     },

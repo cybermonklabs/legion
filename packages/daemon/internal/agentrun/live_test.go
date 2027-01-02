@@ -482,12 +482,18 @@ func (r *liveRun) diesAfterAStop(t *testing.T, program liveProgram, command live
 		t.Errorf("a person stopped the work, and after the restart the agent was told %q, and the turn %q runs", told()[earlier:], turn)
 	}
 	const next = "Say what became of your background job, in one sentence."
-	ends := len(r.daemon.ends())
+	asked := func() int {
+		return len(slices.DeleteFunc(program.asked(t, r.rig), func(text string) bool { return !strings.Contains(text, asksStart) }))
+	}
+	ends, questions := len(r.daemon.ends()), asked()
 	r.liveTurn(t, next)
 	eventually(t, time.Minute, "the next message got no turn", func() bool { return len(r.daemon.ends()) > ends && r.daemon.last().Turn == "" })
 	time.Sleep(15 * time.Second)
-	if got := told()[earlier:]; len(got) != 1 || !strings.Contains(got[0], next) || len(r.daemon.ends()) != ends+1 {
-		t.Errorf("the agent was told %q in %d turns, want its jobs once, before the next message", got, len(r.daemon.ends())-ends)
+	eventually(t, time.Minute, "a turn still runs", func() bool { return r.daemon.last().Turn == "" })
+	turns := len(r.daemon.ends()) - ends - (asked() - questions)
+	if got := told()[earlier:]; len(got) != 1 || !strings.Contains(got[0], next) || turns != 1 {
+		t.Errorf("the agent was told %q in %d turns, not counting a question of the launcher about the task that this agent "+
+			"cannot start, want its jobs once, before the next message", got, turns)
 	}
 	wantHeld(t, r.rig)
 	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
@@ -562,7 +568,7 @@ func (tc liveCase) run(t *testing.T, program liveProgram, r *rig, seen *recorder
 	before := len(r.daemon.ends())
 	gap := longestGap(t, filepath.Join(r.settings.Journal, "state.json"))
 	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
-	seconds, then := "25", "Now end your turn at once."
+	seconds, then := "25", "Now end your turn at once, with no other tool call in this turn: do not wait for the command, and do not look at it again."
 	if tc.ends == inLastAnswer {
 		seconds, then = "6", "After that one call, call no other tool in this turn: answer this message at once with a text, all the numbers from 1 to 600, each spelled out in English words on a line of its own. Leave none out, and say nothing about the command. This holds for this turn only: when the output reaches you later, write it into the file as I asked."
 	}
@@ -684,7 +690,7 @@ func runs(text string) bool {
 	commands, _ := filepath.Glob("/proc/[0-9]*/cmdline")
 	return slices.ContainsFunc(commands, func(path string) bool {
 		command, _ := os.ReadFile(path)
-		return strings.Contains(string(command), text)
+		return strings.Contains(strings.ReplaceAll(string(command), "\x00", " "), text)
 	})
 }
 

@@ -18,9 +18,9 @@ const laterUnreadable = time.Minute
 var errContended = errors.New("another write of the lease came first each time")
 
 // Options are what an engine has beside its stores. The engines of one process share their Signals, since a
-// registry would write a second set beside the first, and their Charge, which takes one send off the limit of
-// a session or says how long the session has to wait. A nil Charge is no limit. PassEvery is the time from one
-// pass of Run to the next, a minute if it is zero.
+// registry would write a second set beside the first and each engine would clean up by itself, and their
+// Charge, which takes one send off the limit of a session or says how long the session has to wait. A nil
+// Charge is no limit. PassEvery is the time from one pass of Run to the next, a minute if it is zero.
 type Options struct {
 	Now     func() time.Time
 	Logger  *slog.Logger
@@ -40,7 +40,6 @@ type Engine struct {
 	charge  func(session string) time.Duration
 	groups  *groups
 	mail    *rolemailbox.Box
-	tidied  time.Time
 	wake    wakeSecret
 
 	passEvery time.Duration
@@ -57,34 +56,20 @@ func New(stores Stores, options Options) *Engine {
 	}
 }
 
-type facts struct {
-	rolelease.Facts
-	lease, key uint64
-}
-
-func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role, endsKey bool) (facts, error) {
-	lease, revision, err := e.lease(ctx, role)
+func (e *Engine) read(ctx context.Context, group Group, role rolelease.Role) (rolelease.Facts, uint64, error) {
+	lease, record, err := e.lease(ctx, role)
 	if err != nil {
-		return facts{}, err
+		return rolelease.Facts{}, 0, err
 	}
-	f := facts{Facts: rolelease.Facts{Lease: lease, LeasesLostAt: group.LeasesLostAt}, lease: revision}
-	if endsKey || lease.None() {
-		if f.Key, f.key, err = e.suspendedRole(ctx, role); err != nil {
-			return facts{}, err
-		}
-	}
-	if holder := f.Named(); holder != nil {
-		if f.Mark, err = e.stores.Marks.Read(ctx, holder.Session); err != nil {
-			f.Mark = rolelease.Mark{}
-			e.logger.WarnContext(ctx, "a suspend mark cannot be read", "role", role.Key(), "session", holder.Session, "error", err)
-		}
+	f := rolelease.Facts{Lease: lease, LeasesLostAt: rolelease.Latest(group.LeasesLostAt, record.LostAt), RestoredAt: group.RestoredAt}
+	if holder := lease.Holder; holder != nil {
 		if f.Presence, err = e.stores.Presence.Read(ctx, holder.Session, holder.Process); err != nil {
 			f.Presence = rolelease.Presence{}
 			e.logger.WarnContext(ctx, "a presence cannot be read", "role", role.Key(), "session", holder.Session, "error", err)
 		}
 	}
 	f.Now = e.now()
-	return f, nil
+	return f, record.Revision, nil
 }
 
 func (e *Engine) public(ctx context.Context) rolelease.Public {

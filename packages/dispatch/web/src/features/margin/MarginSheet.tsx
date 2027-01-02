@@ -3,6 +3,12 @@ import { Button, Tab, TabList, Tabs } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
 import { armHeldClick } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
+import {
+  COMPACT_VIEWPORT_QUERY,
+  PHONE_VIEWPORT_QUERY,
+  useDialog,
+  useMediaQuery,
+} from "../../hooks/useDialog";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFocusOrigin } from "../../hooks/useFocusOrigin";
 import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
@@ -12,12 +18,6 @@ import type { ComposerKind } from "../conversation/composer-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
 import { useMarginDrawer, useMarginSlotFill } from "../issue-page/margin-slot";
-import {
-  COMPACT_VIEWPORT_QUERY,
-  PHONE_VIEWPORT_QUERY,
-  useDialog,
-  useMediaQuery,
-} from "../shell/useDialog";
 import {
   CommentsTab,
   type MarginComposer,
@@ -527,8 +527,7 @@ export function MarginSheet({
             <ThreadCard
               actionFailure={actionFailures.get(phoneThread.key)}
               artifactSlug={visibleArtifact.slug}
-              // biome-ignore lint/plugin: a spacing value outside the scale; the shared design's migration replaces it
-              className="min-h-full pb-32"
+              className="min-h-full pb-[var(--foot-composer-room,8rem)]"
               composerClassName={`fixed inset-x-0 bottom-0 z-10 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
               expanded
               hovered={selection.hoveredMarkId === phoneThread.anchor?.mark_id}

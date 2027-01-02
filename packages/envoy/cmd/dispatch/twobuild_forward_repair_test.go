@@ -418,7 +418,7 @@ func TestForwardRepairTransitionThroughBrokerCallout(t *testing.T) {
 	const failedComment = "Comment committed by the failed build."
 	procF.mention(t, issueR, failedComment)
 	notesF := uploadForwardRepairDocument(t, procF, issueF, "failed-notes.md", "Document committed by the failed build.")
-	procF.call(t, http.MethodPost, "/api/v1/artifacts/"+notesR+"/edits",
+	procF.call(t, http.MethodPost, "/api/v2/artifacts/"+notesR+"/edits",
 		jsonBody(t, map[string]any{"ops": []map[string]string{{"op": "replace", "find": "Served document before failure.", "with": "Shared document updated by the failed build."}}}), http.StatusOK)
 	requireForwardRepairIssue(t, procR, issueF, "F-1")
 	requireForwardRepairComment(t, procR, issueR, failedComment)

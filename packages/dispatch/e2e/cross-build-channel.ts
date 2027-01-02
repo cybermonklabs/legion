@@ -2,6 +2,7 @@ import type { Stack } from "./harness-pool";
 
 export const privateStackRequest = "dispatch-cross-build-stack";
 export const privateStackAccepted = "dispatch-cross-build-stack-accepted";
+const browserExitKind = "dispatch-cross-build-browser-exit";
 export const previousPgTemplateVariable = "DISPATCH_E2E_PREVIOUS_PG_TEMPLATE";
 export const previousPgKeyVariable = "DISPATCH_E2E_PREVIOUS_PG_KEY";
 export const previousPgDigestVariable = "DISPATCH_E2E_PREVIOUS_PG_DIGEST";
@@ -35,11 +36,20 @@ export async function receivePrivateStack(ports: readonly string[]): Promise<Sta
     await new Promise<void>((resolve, reject) => {
       send(privateStackAccepted, (error) => (error ? reject(error) : resolve()));
     });
+    process.once("exit", (code) => {
+      if (process.connected) send({ kind: browserExitKind, code });
+    });
     return stack;
   } finally {
     process.off("message", message);
     process.off("disconnect", disconnected);
   }
+}
+
+export function browserExitCode(value: unknown): number | undefined {
+  if (value === null || typeof value !== "object" || !("kind" in value)) return undefined;
+  if (value.kind !== browserExitKind || !("code" in value)) return undefined;
+  return typeof value.code === "number" ? value.code : undefined;
 }
 
 function validStack(value: unknown, ports: readonly string[]): value is Stack {

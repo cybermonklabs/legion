@@ -16,9 +16,9 @@ import (
 // none of them any more.
 //
 // Unseen is whether the credential's reader does not see the project it lists, so its list lets it
-// reach no private project. It is false for a credential of no person, and for a results token, which
-// writes for the project it lists whoever its entry's person is. A Legion daemon's own token sees the
-// project it lists (DaemonProject).
+// reach no private project, and a restricted member's list no project at all. It is false for a
+// credential of no person, and for a results token, which writes for the project it lists whoever its
+// entry's person is. A Legion daemon's own token sees the project it lists (DaemonProject).
 type Credential struct {
 	Listed     []string
 	Restricted bool
@@ -43,9 +43,10 @@ func DaemonProject(token *model.Credential) (string, bool) {
 // A full member's credential, and a credential that names no person, are covered for every
 // project that is not private, whatever they list, and for a private project only when they list
 // it and their person sees it (Unseen): a list decides only which private projects they reach. A
-// restricted member's credential that lists projects is covered for those alone, private or public:
-// its list narrows what its person sees further. One that lists none is covered as a full member's
-// is, for the projects that are not private, but one that lost its whole list is covered for none.
+// restricted member's credential that lists projects is covered for those alone that its person sees,
+// private or public: its list narrows what its person sees further. One that lists none is covered
+// as a full member's is, for the projects that are not private, but one that lost its whole list is
+// covered for none.
 // A results token's credential is covered for its one project alone, as a restricted member's that
 // lists that project is. A browser lists nothing and is its person, so this rule is not asked of it.
 //
@@ -68,7 +69,7 @@ func DaemonProject(token *model.Credential) (string, bool) {
 // SeesAnswerProject calls it, through ListedCredential, for the checks a result's check value
 // matches (resolveCheck) and for a result's check when the server retries or writes it.
 func CredentialCovers(cred Credential, project string, private bool) bool {
-	listed := slices.Contains(cred.Listed, project) && !(private && cred.Unseen)
+	listed := slices.Contains(cred.Listed, project) && !(cred.Unseen && (private || cred.Restricted))
 	if cred.Restricted && (cred.Lost || len(cred.Listed) > 0) {
 		return listed
 	}

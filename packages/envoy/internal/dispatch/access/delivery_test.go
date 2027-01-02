@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/frameprojects"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
 func TestADeliveryIsReadByWhoReadsTheProjectsOfItsRole(t *testing.T) {
@@ -56,8 +57,70 @@ func TestADeliveryIsReadByWhoReadsTheProjectsOfItsRole(t *testing.T) {
 	}
 }
 
+func TestWhatBecameOfAMessageIsReadByThoseWhoseOwnTheAgentIs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := seedAccess(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into session_owners (session_id, login, first_at) values
+			('ses_bobs', 'bob@other.example', now()),
+			('ses_left', 'bob@other.example', now() - interval '1 hour'), ('ses_left', 'carol@example.com', now());
+		insert into projects (key, name, default_assignee, visibility) values ('HIDDEN', 'Hidden', 'olga@example.com', 'private');
+		insert into agent_sessions (id, person, target_project_keys) values
+			('ses_named', 'bob@other.example', '{}'), ('ses_working', 'carol@example.com', '{PRIV}'), ('ses_in_hidden', 'carol@example.com', '{PRIV,HIDDEN}');
+		insert into session_projects_filled default values
+	`); err != nil {
+		t.Fatalf("seed the agents: %v", err)
+	}
+	const limited, limitedsAgent, full, server = "a limited member", "an agent of theirs", "a full member", "the server"
+	viewers := map[string]model.Viewer{
+		limited:       {Person: bob, Restricted: true, Sees: []string{"PRIV", "OTHER"}, AnyPrivate: true},
+		limitedsAgent: {Person: bob, Session: "ses_running", Restricted: true, Sees: []string{"PRIV", "OTHER"}, AnyPrivate: true},
+		full:          {Person: carol, Open: true, Sees: []string{"PRIV", "PUB"}, AnyPrivate: true},
+		server:        *model.ServerViewer,
+	}
+	everyone := passes(limited, limitedsAgent, full, server)
+	for _, row := range []struct {
+		name, target, state string
+		read                map[string]bool
+	}{
+		{"a message that failed for an agent that the limited member signed in", "session:ses_bobs", "failed", everyone},
+		{"a message that reached one that a full member signed in since", "session:ses_left", "sent", passes(full, server)},
+		{"a message that failed for one that the limited member only named", "session:ses_named", "failed", passes(full, server)},
+		{"a message that failed for an id that nobody has", "session:ses_nobody", "failed", passes(full, server)},
+		{"a message that failed for the agent that reads", "session:ses_running", "failed", passes(limitedsAgent, full, server)},
+		{"a message that reached an agent of their project", "session:ses_working", "sent", everyone},
+		{"a message that an agent of their project accepted", "session:ses_working", "", everyone},
+		{"a message that waits for an agent of their project", "session:ses_working", "queued", passes(full, server)},
+		{"a message that failed for an agent of their project", "session:ses_working", "failed", passes(full, server)},
+		{"a message that reached an agent with a login for a hidden project too", "session:ses_in_hidden", "sent", passes(full, server)},
+		{"a message that failed for a role", "role:legion-priv-tester", "failed", everyone},
+		{"a mention of an id that nobody has", "session:ses_nobody", "failed", everyone},
+	} {
+		message := strings.HasPrefix(row.name, "a message ")
+		for name, viewer := range viewers {
+			agents, err := ReadAddressedAgents(ctx, database.Pool, []string{strings.TrimPrefix(row.target, "session:")}, viewer)
+			if err != nil {
+				t.Fatalf("%s for %s: %v", row.name, name, err)
+			}
+			var sql bool
+			if err := database.Pool.QueryRow(ctx, "select "+ReceiptClause("$2::boolean", "$3::text", "''::text", "$4::text", "$1"), VisibilityArgument(viewer), message, row.target, row.state).Scan(&sql); err != nil {
+				t.Fatalf("%s for %s: %v", row.name, name, err)
+			}
+			reads := ReadsDelivery(viewer, row.target, "")
+			if message {
+				reads = ReadsMessageDelivery(viewer, row.target, "", row.state, agents)
+			}
+			if reads != row.read[name] || sql != row.read[name] {
+				t.Errorf("%s: %s reads what became of it %t in Go and %t in SQL, want %t", row.name, name, reads, sql, row.read[name])
+			}
+		}
+	}
+}
+
 func TestADeliveryKeptForARoleReadsAsOneThatWaits(t *testing.T) {
 	t.Parallel()
+	ran := model.SessionAnswerCommandRan
 	told, when := "told", time.Date(2027, time.January, 1, 1, 0, 0, 0, time.UTC)
 	writer := &model.Actor{Kind: "user", ID: "writer@example.com"}
 	members := func(name string, delivery any) map[string]json.RawMessage {
@@ -80,9 +143,10 @@ func TestADeliveryKeptForARoleReadsAsOneThatWaits(t *testing.T) {
 			"a mention", `null`,
 			model.CommentDelivery{
 				CommentID: "c1", Target: "role:legion-priv-tester", Attempt: 2, Delivery: "steer", SessionID: &told, EnvelopeID: &told, Duplicate: true,
-				State: model.DeliveryStateSent, Error: &told, ResolveError: &told, ReplyID: &told, CreatedAt: when, FirstTriedAt: &when, StoppedAt: &when,
+				State: model.DeliveryStateSent, Error: &told, ResolveError: &told, ReplyID: &told, CreatedAt: when, RequestedBy: writer, AcceptedAt: &when, AcceptedAs: &told,
+				WithdrawnAt: &when, Urgency: &told, ConnectedOnly: true, CommandOutcome: &ran, QueuesUnknownSession: true, FirstTriedAt: &when, StoppedAt: &when,
 			},
-			model.CommentDelivery{CommentID: "c1", Target: "role:legion-priv-tester", Attempt: 2, Delivery: "steer", State: model.DeliveryStateQueued, CreatedAt: when},
+			model.CommentDelivery{CommentID: "c1", Target: "role:legion-priv-tester", Attempt: 2, Delivery: "steer", State: model.DeliveryStateQueued, CreatedAt: when, RequestedBy: writer},
 		},
 		{
 			"a message", `""`,

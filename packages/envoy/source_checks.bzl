@@ -34,5 +34,6 @@ def envoy_source_checks():
             data = go_files + ["//:bazel_pins"],
             tags = [_GOFMT_TAG] + ([] if package == "packages/envoy/infra" or package.startswith("packages/envoy/infra/") else ["x86_64"]),
             test = "//packages/envoy/checks/gofmt",
+            command_case = True,
             tools = ["gofmt", "source_tree"],
         )

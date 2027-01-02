@@ -32,11 +32,7 @@ func TestArtifactBlocksReferenceCanonicalMarkdownByteRanges(t *testing.T) {
 		Markdown string `json:"markdown"`
 		Token    string `json:"token"`
 	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifact.ID+"?include=text", nil, "alice"))
-	blocksResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/blocks", nil, "alice")
-	if blocksResponse.Code != http.StatusOK {
-		t.Fatalf("get blocks: status=%d body=%s", blocksResponse.Code, blocksResponse.Body.String())
-	}
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, blocksResponse)
+	blocks := apitest.DocumentBlocks(t, handler, artifact.ID, "alice")
 	if len(blocks) != 2 {
 		t.Fatalf("blocks = %#v, want heading and paragraph", blocks)
 	}
@@ -72,11 +68,13 @@ func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
 	testserver.WindowOwedOwners(t, deps)
 	documentBlocks := func(step string) []model.ArtifactBlock {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=blocks", nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: get the document's blocks: status=%d body=%s", step, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[[]model.ArtifactBlock](t, response)
+		return apitest.DecodeBody[struct {
+			Blocks []model.ArtifactBlock `json:"blocks"`
+		}](t, response).Blocks
 	}
 	itemBlocks := func(step, path string) []displaymodel.ItemBlock {
 		t.Helper()
@@ -144,7 +142,7 @@ func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
 	}
 
 	if _, err := database.Pool.Exec(context.Background(),
-		`delete from embeddings where kind = 'message_block' and split_part(id, '#', 1) = 'message/' || $1`, message.ID); err != nil {
+		`delete from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1`, message.ID); err != nil {
 		t.Fatalf("drop the message's windows: %v", err)
 	}
 	for index, block := range itemBlocks("with no window", "/api/v1/messages/"+message.ID+"/blocks") {

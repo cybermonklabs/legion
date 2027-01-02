@@ -30,14 +30,14 @@ import {
 import { boardMoveMutationKey, projectIssuesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { causedByReader, pressArmed, pressMadeIn } from "../../components/focus-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { useTableLayout } from "../../components/table-layout";
+import { appKeymap, useKeymapScope } from "../../hooks/keymap";
 import { newSendKey } from "../../lib/send-key";
 import { runningAgent } from "../credentials/agent-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readSelectedIssues } from "../search/bar-scope";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
 import { plainWrite } from "../writes/write-kind";
@@ -297,7 +297,7 @@ test("rows keep parent links, unread marks, asks, progress and route reach, with
   expect(within(row).getByTestId("issue-route-unreachable").textContent).toContain(
     "Nobody holds it right now"
   );
-  expect(within(row).getByTitle("Unread")).toBeDefined();
+  expect(within(row).getByRole("img", { name: "Unread" }).getAttribute("title")).toBe("Unread");
   expect(within(row).getByRole("button", { name: pickNamed("Priority of CORE-1") })).toBeDefined();
 });
 
@@ -385,7 +385,7 @@ test("a long label shortens to an ellipsis inside its pill, with the whole label
   table([issue("CORE-1", { labels: [long] })]);
   const row = await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
   const words = within(row).getByText(long);
-  expect(words).toHaveAttribute("title", long);
+  expect(words.parentElement?.getAttribute("title")).toBe(long);
   expect(words.className).toContain("truncate");
 });
 

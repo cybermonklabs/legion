@@ -1,4 +1,4 @@
-import { SearchField } from "@legion/design/ui";
+import { Button, SearchField } from "@legion/design/ui";
 import { useState } from "react";
 
 export const title = "Search fields";
@@ -19,6 +19,10 @@ export function Page() {
       <div className="flex items-center gap-4">
         <span className="shrink-0">Shortcuts</span>
         <SearchField beside label="Filter shortcuts" placeholder="Filter" />
+      </div>
+      <div className="flex items-center gap-4" data-testid="row">
+        <SearchField beside hint="f" inRow label="Search asks" placeholder="Search" />
+        <Button variant="ghost">Close</Button>
       </div>
     </div>
   );

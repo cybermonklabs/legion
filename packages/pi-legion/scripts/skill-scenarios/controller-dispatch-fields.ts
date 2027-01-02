@@ -140,6 +140,7 @@ const SCOPED_BODY = [
         "milestones.map_key.issues.[] milestones.map_key.waits_for.asks.[] milestones.map_key.waits_for.issues.[] milestones.map_key.waits_for.milestones.[]",
         "references to other records",
       ],
+      ["milestones.map_key.status", "state or routing tags"],
       ["milestones.map_key.tasks.[]", "task keys in the issue's selected plan"]
     ),
   },
@@ -390,6 +391,7 @@ const SCOPED_BODY = [
     match: routes([
       ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
       ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
+      ["PUT", "/api/v2/comments/{id}/deliveries/{attempt}/state"],
     ]),
     fields: exclusions(
       ["envoy_stored_at", "machine delivery timing (RFC3339 timestamp), not person-written prose"],
@@ -707,6 +709,28 @@ const SCOPED_BODY = [
     fields: exclusions(["words_revision", "write precondition, not the replacement"]),
   },
   {
+    match: routes([
+      ["POST", "/api/v1/artifacts/{id}/asks"],
+      ["POST", "/api/v1/issues/{key}/asks"],
+      ["PATCH", "/api/v1/asks/{id}"],
+      ["POST", "/api/v2/artifacts/{id}/asks"],
+      ["POST", "/api/v2/issues/{key}/asks"],
+      ["PATCH", "/api/v2/asks/{id}"],
+    ]),
+    fields: exclusions(["pictures.[].ref", "references to code, deployments or attachments"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v2/artifacts/{id}/asks"],
+      ["POST", "/api/v2/issues/{key}/asks"],
+      ["PATCH", "/api/v2/asks/{id}"],
+    ]),
+    fields: exclusions([
+      "uploads.[].header uploads.[].mime uploads.[].name",
+      "the image uploads a dry run (dry_run=true) plans; a dry run records nothing",
+    ]),
+  },
+  {
     match: routes([["POST", "/api/v2/going-requests"]]),
     fields: exclusions(
       ["context.block context.path context.project", "unused context inputs on this route"],
@@ -755,6 +779,7 @@ const SCOPED_BODY = [
     match: routes([
       ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
       ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
+      ["PUT", "/api/v2/comments/{id}/deliveries/{attempt}/state"],
     ]),
     fields: exclusions([
       "first_handling",
@@ -784,6 +809,10 @@ const SCOPED_QUERY = [
     match: routes([
       ["POST", "/api/v1/messages/{id}/reply"],
       ["POST", "/api/v2/messages/{id}/replies"],
+      ["POST", "/api/v1/comments/{id}/reply"],
+      ["POST", "/api/v2/comments/{id}/replies"],
+      ["POST", "/api/v1/comments/{id}/direct-replies"],
+      ["POST", "/api/v2/comments/{id}/direct-replies"],
     ]),
     fields: exclusions(["follow_up", "reply routing flag"]),
   },
@@ -823,6 +852,14 @@ const SCOPED_QUERY = [
       ["obsolete_receipt", "the obsolete report receipt's nonzero UUID"],
       ["result", "the launch retirement result (checkout_mismatch)"]
     ),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v2/artifacts/{id}/asks"],
+      ["POST", "/api/v2/issues/{key}/asks"],
+      ["PATCH", "/api/v2/asks/{id}"],
+    ]),
+    fields: exclusions(["dry_run", "dry-run flag (true or false); a dry run records nothing"]),
   },
 ];
 export const UPLOAD_METADATA_FIELDS = ["name", "summary"] as const;

@@ -149,10 +149,7 @@ func (s *Server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 				if event.Event.ID <= after {
 					continue
 				}
-				page := []events.RelayedEvent{event}
-				if !access.SeesEveryRow(delivery.viewer) {
-					page = withWaitingEvents(page, subscription.Events)
-				}
+				page := withWaitingEvents([]events.RelayedEvent{event}, subscription.Events)
 				if !delivery.sendPage(ctx, after, page, nil) {
 					return
 				}
@@ -276,6 +273,10 @@ func (d *socketEventDelivery) readAgain(page []events.RelayedEvent, readFor *mod
 
 func (s *Server) readContent(ctx context.Context, viewer model.Viewer, page []events.RelayedEvent) error {
 	caller, _ := model.SocketReader(ctx)
+	rules, err := receiptRules(ctx, s.Database(), page, viewer)
+	if err != nil {
+		return err
+	}
 	places := make(map[int64]int, len(page))
 	var asReader, asOwner []int64
 	for index, relayed := range page {
@@ -283,7 +284,7 @@ func (s *Server) readContent(ctx context.Context, viewer model.Viewer, page []ev
 		switch {
 		case access.SeesEveryRow(viewer), !held && givenPastTheRowRules(caller, viewer, event):
 			asOwner = append(asOwner, event.ID)
-		case held && (event.Type == model.ControllerFeedEventType || givenPastTheRowRules(caller, viewer, event) || seesEvent(caller, viewer, event) == eventHidden):
+		case held && (event.Type == model.ControllerFeedEventType || givenPastTheRowRules(caller, viewer, event) || seesEvent(caller, viewer, event, rules) == eventHidden):
 			continue
 		default:
 			asReader = append(asReader, event.ID)
@@ -296,7 +297,6 @@ func (s *Server) readContent(ctx context.Context, viewer model.Viewer, page []ev
 	`
 	var rows []model.Event
 	if len(asReader) > 0 {
-		var err error
 		if rows, err = s.ReadEventRowsFor(ctx, viewer, byID, asReader); err != nil {
 			return err
 		}
@@ -418,6 +418,12 @@ func (d *socketEventDelivery) currentViewer(page []events.RelayedEvent) (model.V
 	if caller.Credential == nil || d.viewer.All || !slices.ContainsFunc(page, related) {
 		return d.viewer, nil
 	}
+	if access.SeesEveryRow(d.viewer) {
+		// A shared read that failed falls back to this page's own, so one failure does not end every open page at once.
+		if restrictions, err := Of(d.server).restrictionsFromNow(d.ctx); err == nil && !restrictions.HideFrom(d.viewer) {
+			return d.viewer, nil
+		}
+	}
 	return d.server.ViewerOf(d.ctx, caller)
 }
 
@@ -468,6 +474,10 @@ func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64,
 	seesAll := access.SeesEveryRow(d.viewer)
 	var hidden, asked []int64
 	var written []time.Time
+	rules, err := receiptRules(d.ctx, d.server.Database(), page, d.viewer)
+	if err != nil {
+		return nil, err
+	}
 	for _, relayed := range page {
 		event := relayed.Event
 		sight := eventSeen
@@ -475,7 +485,7 @@ func (d *socketEventDelivery) hiddenEvents(page []events.RelayedEvent) ([]int64,
 		case relayed.Encoded == nil, event.Type == model.ControllerFeedEventType:
 			sight = eventHidden
 		case !seesAll:
-			sight = seesEvent(caller, d.viewer, event)
+			sight = seesEvent(caller, d.viewer, event, rules)
 		}
 		switch {
 		case sight == eventHidden:
@@ -545,11 +555,19 @@ const (
 
 var personalEventTypes = []string{model.UserStateUpdatedEventType, model.UserThreadStateUpdatedEventType}
 
-func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) eventSight {
+func receiptRules(ctx context.Context, q core.Queryer, page []events.RelayedEvent, viewer model.Viewer) (core.AttemptRules, error) {
+	relayed := make([]model.Event, len(page))
+	for index, event := range page {
+		relayed[index] = event.Event
+	}
+	return core.ReadReceiptRules(ctx, q, relayed, viewer)
+}
+
+func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event, rules core.AttemptRules) eventSight {
 	if !store.JudgesEventType(event.Type) {
 		return eventAsked
 	}
-	if !core.ReadsReceipt(viewer, event) {
+	if !rules.ReadsReceipt(viewer, event) {
 		return eventHidden
 	}
 	switch event.Type {

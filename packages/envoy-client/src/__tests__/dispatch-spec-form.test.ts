@@ -3,6 +3,7 @@ import type { SpecFormFinding, SpecFormRead, SpecFormTerm } from "@legion/contra
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
+import { pageOf } from "../../test/page-answer";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { executeDispatchTool, resetAdviceMemory } from "../dispatch-execute";
@@ -256,9 +257,10 @@ const server = Bun.serve({
       const text = await request.text();
       const body: unknown = text === "" ? undefined : JSON.parse(text);
       requests.push({ method: request.method, path: pathname, search, body });
-      if (pathname === "/api/v1/issues" && request.method === "GET") {
+      if (pathname === "/api/v2/issues" && request.method === "GET") {
         const parent = url.searchParams.get("parent");
-        return Response.json(ISSUES.filter((issue) => issue.parent === parent).map(summaryBody));
+        const children = ISSUES.filter((issue) => issue.parent === parent).map(summaryBody);
+        return Response.json(pageOf(children, url));
       }
       const issue =
         /^\/api\/v2\/issues\/([^/]+)$/.exec(pathname) ??
@@ -275,11 +277,9 @@ const server = Bun.serve({
         }
         return Response.json(issueBody(held));
       }
-      const artifact = /^\/api\/v1\/artifacts\/([^/]+)\/(spec-form|approval-requests)$/.exec(
-        pathname
-      );
-      if (artifact !== null && artifact[2] === "spec-form" && request.method === "GET") {
-        const read = forms[artifact[1] ?? ""];
+      const formOf = /^\/api\/v1\/artifacts\/([^/]+)\/spec-form$/.exec(pathname);
+      if (formOf !== null && request.method === "GET") {
+        const read = forms[formOf[1] ?? ""];
         if (read === undefined) {
           return Response.json(
             { code: "NO_VERSION", error: "the document has no settled version to read yet" },
@@ -291,7 +291,8 @@ const server = Bun.serve({
       if (/^\/api\/v2\/artifacts\/[^/]+$/.test(pathname) && request.method === "GET") {
         return Response.json({ blocks: [] });
       }
-      if (artifact !== null && artifact[2] === "approval-requests" && request.method === "POST") {
+      const approvalOf = /^\/api\/v2\/artifacts\/([^/]+)\/approval-requests$/.exec(pathname);
+      if (approvalOf !== null && request.method === "POST") {
         if (approval.kind === "refused") return Response.json(approval.body, { status: 409 });
         const sent = body as { summary: string };
         return Response.json(
@@ -299,13 +300,13 @@ const server = Bun.serve({
             ask: {
               id: "ask-9",
               issue_key: "ACME-2",
-              artifact_id: artifact[1],
+              artifact_id: approvalOf[1],
               kind: "approval",
               question: `Approve spec.md (version 12)? ${sent.summary}`,
               waiting_on_person: PERSON,
             },
             approval: { state: "awaiting", latest_version: 12, version: 12, carries_version: null },
-            artifact_id: artifact[1],
+            artifact_id: approvalOf[1],
             coverage: null,
             version: 12,
             ...(approval.specForm === undefined ? {} : { spec_form: approval.specForm }),

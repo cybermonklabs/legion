@@ -129,11 +129,11 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 		returning id::text
 	`)
 	issueMessage := insertScopeRow(t, tx, "issue message", `
-		insert into messages (issue_key, author, body) values ('ACME-1', '{"kind":"session","id":"s1"}', 'hello')
+		insert into comments (issue_key, author, body, moved) values ('ACME-1', '{"kind":"session","id":"s1"}', 'hello', true)
 		returning id::text
 	`)
 	directMessage := insertScopeRow(t, tx, "direct message", `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'hello', 'session:s1')
+		insert into comments (author, body, direct_session_id, moved) values ('{"kind":"user","id":"alice"}', 'hello', 's1', true)
 		returning id::text
 	`)
 
@@ -158,8 +158,8 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 		{"an issue comment", Target{"comment", issueComment}, spec},
 		{"a reply to an issue comment", Target{"comment", issueThreadReply}, spec},
 		{"a reply looping on itself", Target{"comment", loopingReply}, ""},
-		{"an issue message", Target{"message", issueMessage}, spec},
-		{"a direct message", Target{"message", directMessage}, ""},
+		{"an issue message, as its comment", Target{"comment", issueMessage}, spec},
+		{"a direct message, as its comment", Target{"comment", directMessage}, ""},
 	}
 	want := map[string][]Target{spec: {}, notes: {}, project: {}}
 	for _, shape := range shapes {
@@ -186,6 +186,13 @@ func TestScopeOfAndScopeSourcesAgree(t *testing.T) {
 			t.Errorf("scope sources of %s = %v; want %v", doc, got, sources)
 		}
 	}
+	for _, message := range []struct {
+		name, id, scope string
+	}{{"an issue message", issueMessage, spec}, {"a direct message", directMessage, ""}} {
+		if got, err := ScopeOf(ctx, tx, model.Actor{}, "message", message.id); err != nil || got.Document != message.scope {
+			t.Errorf("scope of %s read as a message = %q, %v; want its comment's, %q", message.name, got.Document, err, message.scope)
+		}
+	}
 	if got, err := ScopeOf(ctx, tx, model.Actor{}, "comment", "c1"); err != nil || got.Document != "" {
 		t.Fatalf("scope of a source that is not a uuid = %q, %v; want none", got.Document, err)
 	}
@@ -209,8 +216,8 @@ func insertScopeComment(t *testing.T, tx pgx.Tx, comment scopeComment) string {
 func insertScopeMessage(t *testing.T, tx pgx.Tx, issueKey string) string {
 	t.Helper()
 	return insertScopeRow(t, tx, "message", `
-		insert into messages (issue_key, author, body, target)
-		values (nullif($1, ''), '{"kind":"user","id":"alice"}', 'hello', case when $1 = '' then 'session:s1' end)
+		insert into comments (issue_key, author, body, direct_session_id, moved)
+		values (nullif($1, ''), '{"kind":"user","id":"alice"}', 'hello', case when $1 = '' then 's1' end, true)
 		returning id::text
 	`, issueKey)
 }
@@ -327,7 +334,7 @@ func TestScopesOfAgreesWithScopeOf(t *testing.T) {
 	privateAskReply := askReplyOf(t, tx, privateAsk)
 	reserveForAuthor(t, tx, "ask", privateAsk)
 	privateMessage := insertScopeMessage(t, tx, issue)
-	reserveForAuthor(t, tx, "message", privateMessage)
+	reserveForAuthor(t, tx, "comment", privateMessage)
 	secretIssueAsk := insertScopeAsk(t, tx, secretIssue, "", nil)
 	secretIssueComment := insertScopeComment(t, tx, scopeComment{issueKey: secretIssue})
 	secretIssueReply := insertScopeComment(t, tx, scopeComment{issueKey: secretIssue, replyTo: secretIssueComment})
@@ -776,16 +783,6 @@ func TestPendingScopeAgreesWithScopeOf(t *testing.T) {
 			PendingSource{IssueKey: &issue}, issueComment, spec},
 		{"a reply to a comment whose thread loops", "comment",
 			PendingSource{IssueKey: &issue, ReplyTo: &loopingReply}, replyToOf(t, tx, loopingReply), ""},
-		{"a message on an issue", "message",
-			PendingSource{IssueKey: &issue}, insertScopeRow(t, tx, "issue message", `
-				insert into messages (issue_key, author, body) values ('ACME-1', '{"kind":"session","id":"s1"}', 'hello')
-				returning id::text
-			`), spec},
-		{"a message on no issue", "message",
-			PendingSource{}, insertScopeRow(t, tx, "direct message", `
-				insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'hello', 'session:s1')
-				returning id::text
-			`), ""},
 	} {
 		pending, err := NewPendingDocument(shape.kind, shape.pending).Scope(ctx, tx)
 		if err != nil {

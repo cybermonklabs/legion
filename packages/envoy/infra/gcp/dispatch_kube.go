@@ -729,9 +729,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.MergeWindowQueueCaps) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", dispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps)))
 	}
-	if len(args.MergeWindowRunningHolderLimits) > 0 {
-		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS", dispatchMergeWindowRunningHolderLimits(args.MergeWindowRunningHolderLimits)))
-	}
 	if len(args.MergeBotModes) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_MODES", dispatchMergeBotModes(args.MergeBotModes)))
 	}
@@ -826,6 +823,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.roleService {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ROLE_DELIVERY", "service"))
 	}
+	if s.sessionsOverEnvoy {
+		appEnv = append(appEnv, valueEnv("DISPATCH_SESSION_DELIVERY", "envoy"))
+	}
 	if socks5Proxy != "" {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_SOCKS5_PROXY", socks5Proxy))
 	}
@@ -883,13 +883,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appEnv = append(appEnv,
 			secretEnv("DISPATCH_GITHUB_LINK_CLIENT_SECRET", s.githubLinkClientSecretName, s.githubLinkClientSecretKey),
 			valueEnv("DISPATCH_GITHUB_LINK_CALLBACK_URL", s.serverURL()+"/auth/github/callback"))
-	}
-	if cancel := s.mergeGroupCancel; cancel.appClientID != "" {
-		if len(cancel.workflows) > 0 {
-			appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_GROUP_CANCELS", strings.Join(cancel.workflows, ",")))
-		}
-		appEnv = append(appEnv, valueEnv("DISPATCH_CANCEL_APP_CLIENT_ID", cancel.appClientID), valueEnv("DISPATCH_CANCEL_APP_ID", cancel.appID),
-			secretEnv("DISPATCH_CANCEL_APP_PEM_B64", cancel.keySecretName, cancel.keySecretKey))
 	}
 	if s.azure.embedder {
 		appEnv = append(appEnv, valueEnv("DISPATCH_EMBEDDER", "azure"),

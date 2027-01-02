@@ -2,6 +2,7 @@ package checkkit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -34,7 +36,7 @@ func ciResultRoleRefused(result *displaymodel.CheckResult) bool {
 	return result.CIAbsent && (result.Role == "" || result.Role == workflowstore.RoleAcceptance)
 }
 
-func annotateCIAttesters(ctx context.Context, q core.Queryer, results map[string][]displaymodel.CheckResult) error {
+func annotateCIAttesters(ctx context.Context, q store.Queryer, results map[string][]displaymodel.CheckResult) error {
 	_, atCut := asof.CutFrom(ctx)
 	var plans map[string]ciAttesterPlan
 	for _, block := range slices.Sorted(maps.Keys(results)) {
@@ -103,7 +105,7 @@ func annotateCIAttesters(ctx context.Context, q core.Queryer, results map[string
 				if basis.plan != nil && basis.plan.Document != nil {
 					basis.roleTypes, err = ciPlanRoleTypes(ctx, q, *basis.plan.Document)
 					if err != nil {
-						return err
+						return storedPlanErrorTold(ctx, q, result.IssueKey, basis.plan.Document.Version, err)
 					}
 				}
 				basis.readPlan = true
@@ -138,7 +140,7 @@ func annotateCIAttesters(ctx context.Context, q core.Queryer, results map[string
 	return nil
 }
 
-func ciPlanRoleTypes(ctx context.Context, q core.Queryer, doc workflowstore.PlanDocument) (map[string]string, error) {
+func ciPlanRoleTypes(ctx context.Context, q store.Queryer, doc workflowstore.PlanDocument) (map[string]string, error) {
 	stored, err := versions.Text(ctx, q, doc.ArtifactID, doc.Version)
 	if err != nil {
 		return nil, fmt.Errorf("read the selected plan %s at version %d: %w", doc.ArtifactID, doc.Version, err)
@@ -160,6 +162,29 @@ func ciPlanRoleTypes(ctx context.Context, q core.Queryer, doc workflowstore.Plan
 		return true
 	})
 	return roles, nil
+}
+
+type storedPlanError struct {
+	words string
+	cause error
+}
+
+func (e *storedPlanError) Error() string { return e.words }
+
+func (e *storedPlanError) Is(target error) bool { return errors.Is(e.cause, target) }
+
+func storedPlanErrorTold(ctx context.Context, q store.Queryer, issue string, version int, err error) error {
+	if store.ReadSQLState(err).PgError() != nil {
+		return err
+	}
+	ctx, _, viewerErr := core.SnapshotViewerOf(ctx, q)
+	switch {
+	case errors.Is(viewerErr, core.ErrNoRequestViewer):
+		return err
+	case viewerErr == nil && core.IssueKeySeen(ctx)(issue):
+		return &storedPlanError{words: fmt.Sprintf("The stored plan of %s at version %d could not be read.", issue, version), cause: err}
+	}
+	return &storedPlanError{words: "A stored plan could not be read.", cause: err}
 }
 
 func (b ciAttesterPlan) taskOf(step *workflowstore.StepRead) *workflowstore.PlanTask {

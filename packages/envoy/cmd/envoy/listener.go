@@ -40,8 +40,11 @@ func (e *envoy) at(ctx context.Context) (*listenerclient.Client, string, error) 
 	if err != nil {
 		return nil, "", err
 	}
-	return &listenerclient.Client{URL: e.listener, HTTP: &http.Client{Transport: transport, Timeout: callLimit}}, session.Session, nil
+	return &listenerclient.Client{URL: e.listener, HTTP: &http.Client{Transport: transport, Timeout: callLimit, CheckRedirect: noRedirect}}, session.Session, nil
 }
+
+// noRedirect keeps the agent's login from a host that an answer names.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // refusal says what Envoy answered in its own words.
 func refusal(err error) error {
@@ -193,6 +196,14 @@ func messageFlags(flags *flag.FlagSet) *message {
 	return m
 }
 
+func (m *message) sent(lines *strings.Builder, id, to string, duplicate bool) {
+	if duplicate && m.key != "" {
+		fmt.Fprintf(lines, "Envoy already had message %s to %s under this key, and sent nothing new. A new text needs a new key.\n", id, to)
+		return
+	}
+	fmt.Fprintf(lines, "Sent message %s to %s.\n", id, to)
+}
+
 var keyPattern = regexp.MustCompile(contracts.IdempotencyKeyPattern)
 
 func (m *message) body(e *envoy) (listenerwire.MessageBody, error) {
@@ -240,7 +251,8 @@ func (m *message) body(e *envoy) (listenerwire.MessageBody, error) {
 	return body, nil
 }
 
-// post sends a message. Its key makes a second try the same message, so a try without an answer goes again.
+// post sends a message. Its key makes a second try the same message, so a try without an answer goes again. A refusal
+// of a later try does not say that the message of an earlier one did not go.
 func (e *envoy) post(ctx context.Context, client *listenerclient.Client, path, key string, request, into any) ([]byte, error) {
 	for try := 1; ; try++ {
 		var raw json.RawMessage
@@ -249,10 +261,11 @@ func (e *envoy) post(ctx context.Context, client *listenerclient.Client, path, k
 			return raw, json.Unmarshal(raw, into)
 		}
 		var refused *listenerclient.Refusal
-		if errors.As(err, &refused) && refused.Status < http.StatusInternalServerError {
+		final := errors.As(err, &refused) && refused.Status < http.StatusInternalServerError
+		if final && try == 1 {
 			return nil, refusal(err)
 		}
-		if try == sendTries {
+		if final || try == sendTries {
 			return nil, &unsureError{fmt.Sprintf("nobody knows whether the message went: %v\nRun the same command again with --idempotency-key %s: then it goes once.", refusal(err), key)}
 		}
 		time.Sleep(e.pause)
@@ -284,7 +297,7 @@ func sessionSend(flags *flag.FlagSet) func(context.Context, *envoy, []string) er
 			answer.Recipient = target
 		}
 		var lines strings.Builder
-		fmt.Fprintf(&lines, "Sent message %s to %s.\n", answer.EventID, answer.Recipient)
+		m.sent(&lines, answer.EventID, answer.Recipient, answer.Duplicate)
 		switch answer.State {
 		case "stopped":
 			lines.WriteString("The session is not connected now. " + stoppedFor + ".\n")
@@ -331,7 +344,7 @@ func topicPublish(flags *flag.FlagSet) func(context.Context, *envoy, []string) e
 			return err
 		}
 		var lines strings.Builder
-		fmt.Fprintf(&lines, "Sent message %s to %s.\n", answer.EventID, topic)
+		m.sent(&lines, answer.EventID, topic, answer.Duplicate)
 		switch {
 		case answer.Kept:
 			fmt.Fprintf(&lines, "Nobody live holds the role. Envoy keeps the message until %s.\n", clockTime(answer.KeptUntil))

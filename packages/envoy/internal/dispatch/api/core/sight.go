@@ -14,9 +14,19 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// PriorityStatement is statement, which resolves priorities with refs.IssuePriorityTerms, as the reader of ctx is sent it: word
+// for word while nothing can be hidden from them, so that read keeps its plan, and else as refs.ReadPastHiddenParents gives it.
+func PriorityStatement(ctx context.Context, statement string) string {
+	if !ViewerHidesRows(ctx) {
+		return statement
+	}
+	return refs.ReadPastHiddenParents(statement)
+}
 
 func SpecFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *string, findings []SpecFormFinding, list SpecFormList) (*string, []SpecFormFinding, SpecFormList, error) {
 	return specFormHeldFrom(ctx, q, read, root, findings, list, "you")
@@ -91,6 +101,26 @@ func WithheldIssueKeys(ctx context.Context, q store.Queryer, keys []string) func
 	return func(key string) bool { return err != nil || hidden[key] }
 }
 
+func DirectPostIDs(ctx context.Context, q store.Queryer, ids []string) (map[string]bool, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `select c.id::text from comments c
+		where c.id = any($1::uuid[]) and c.issue_key is null and c.artifact_id is null`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read which references are direct posts: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which references are direct posts: %w", err)
+	}
+	direct := make(map[string]bool, len(found))
+	for _, id := range found {
+		direct[id] = true
+	}
+	return direct, nil
+}
+
 func (s *Server) RequestViewerOf(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	if lazy, carried := r.Context().Value(RequestViewerKey{}).(*LazyViewer); carried && lazy.Read.Load() {
 		if lazy.Err != nil {
@@ -133,7 +163,7 @@ type heldForFullMembersKey struct{}
 // CallerAfterWait reads ctx's caller again after a wait and repeats what HoldForFullMembers asked of them. It answers the
 // context to go on with.
 func (s *Server) CallerAfterWait(ctx context.Context) (context.Context, error) {
-	ctx, viewer, err := SnapshotViewerOf(ctx, s.Database())
+	ctx, viewer, err := s.readCallerAgain(ctx)
 	if err == nil {
 		err = heldMemberRefusal(ctx, viewer)
 	}

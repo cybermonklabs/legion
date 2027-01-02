@@ -3,9 +3,11 @@
 package pace
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -23,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// writesList is the read service's list of session a of a set with topics beside the session's own name.
 func writesList(ctx context.Context, js nats.JetStreamContext, set, sets int, topics ...string) (seq uint64, err error) {
 	session := fanouttest.SetName("a", set, sets)
 	entry := fanouttest.FixtureListEntry{Session: session, Kind: fanouttest.ListKind, Topics: append(topics, "notifications.agent."+session), Context: rightsOf(session), Change: uint64(1 + len(topics))}
@@ -42,9 +43,6 @@ func writesList(ctx context.Context, js nats.JetStreamContext, set, sets int, to
 	return stored.Sequence, nil
 }
 
-// standingServices are the log, the mailboxes and fan-out's bucket on servers that stand, the list of session a
-// of each set as a read service writes it, a fan-out that reads on until the test ends, and another writer in
-// the log. The mailboxes let the test delete a copy.
 func standingServices(t *testing.T, sets int) *nats.Conn {
 	t.Helper()
 	ctx, stop := context.WithCancel(testnats.Context(t))
@@ -160,7 +158,7 @@ func TestAPlayBesideServicesThatRunNamesTheOneCopyThatIsGone(t *testing.T) {
 		}
 	}
 	clear(l.ListSeqs)
-	if err := rec.FindLists(fanouttest.FixtureLists{}); err != nil || !slices.Equal(l.ListSeqs, wrote[:]) {
+	if err := rec.findLists(fanouttest.FixtureLists{}); err != nil || !slices.Equal(l.ListSeqs, wrote[:]) {
 		t.Fatalf("a later judge finds the lists of the record at %v, %v; want them at %v", l.ListSeqs, err, wrote)
 	}
 	var ours []fanouttest.StoredCopy
@@ -196,6 +194,76 @@ func TestAPlayBesideServicesThatRunNamesTheOneCopyThatIsGone(t *testing.T) {
 	summary, err = rec.Judge(runProcesses, t.TempDir())
 	if named := fmt.Sprintf("has no copy of %d\n", gone.LogSeq); err == nil || !strings.Contains(summary, "\npace MISS ") || !strings.Contains(summary, gone.Session+" of slice ") || !strings.Contains(summary, named) {
 		t.Fatalf("with %s's copy of %d gone: %v, want a miss that names it:\n%s", gone.Session, gone.LogSeq, err, summary)
+	}
+}
+
+type beforeWrites struct {
+	net.Conn
+	of   string
+	then func()
+}
+
+func (c beforeWrites) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(c.of)) {
+		c.then()
+	}
+	return c.Conn.Write(p)
+}
+
+func (c beforeWrites) Dial(network, address string) (net.Conn, error) {
+	conn, err := net.Dial(network, address)
+	return &beforeWrites{conn, c.of, c.then}, err
+}
+
+func TestASecondCopyThatComesWhileThePlayReadsTheLogIsNamed(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	ctx, conn := testnats.Context(t), testnats.Connect(t, url)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, subject := range map[string]string{bus.Stream: "notifications.agent.>", native.MailboxStream: native.SessionMailboxPrefix + ">"} {
+		if _, err := js.AddStream(&nats.StreamConfig{Name: name, Subjects: []string{subject}}, nats.Context(ctx)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	copied := make(chan *nats.Msg, 1)
+	if _, err := js.Subscribe("notifications.agent.a", func(message *nats.Msg) {
+		of, err := message.Metadata()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		header, err := native.CopyHeader{MailboxID: "mailboxes", LogSeq: of.Sequence.Stream, LogID: "log", ListSeq: 1, MessageID: fanouttest.FixtureContext("message"), Kind: native.SessionMailCopyKindMessage, LogTime: of.Timestamp.UnixNano()}.Encode()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		mail := &nats.Msg{Subject: native.SessionMailboxPrefix + "a." + rightsOf("a"), Header: header}
+		if _, err := js.PublishMsg(mail, nats.Context(ctx)); err != nil {
+			t.Error(err)
+		}
+		copied <- mail
+	}, nats.OrderedConsumer()); err != nil {
+		t.Fatal(err)
+	}
+	again := sync.OnceFunc(func() {
+		if _, err := js.PublishMsg(<-copied, nats.Context(ctx)); err != nil {
+			t.Error(err)
+		}
+	})
+	log := testnats.Connect(t, url, nats.SetCustomDialer(beforeWrites{of: `"headers_only":true`, then: again}))
+	day := stagedDay(t, []string{"a"}, fanouttest.ReplayRecord{List: &fanouttest.ReplayList{Time: stagedFrom, Session: "a", Kind: fanouttest.ListKind, Topics: []string{"notifications.agent.a"}}},
+		fanouttest.ReplayRecord{Message: &fanouttest.ReplayMessage{Seq: 8, Time: stagedFrom.Add(time.Minute), Subject: "notifications.agent.a", Source: "agent", DataBytes: 900, HeaderNames: []string{native.HeaderNatsMsgID}, To: []int32{0}}})
+	rec := &Record{}
+	Play(ctx, PlayConfig{Arrangement: fanouttest.Arrangement{Name: "beside", From: time.Minute, Span: time.Second, Sets: 1, Paced: true, NoConditions: true}, Log: log, Mailboxes: conn,
+		Lists: fanouttest.FixtureLists{}, Replay: day, Out: t.TempDir(), Ends: time.Now().Add(time.Hour)}, rec)
+	if r := rec.Result; r.Ended != "" || !rec.Read || !rec.LogRead {
+		t.Fatalf("the play ended with %q, was read: %v, its log too: %v", r.Ended, rec.Read, rec.LogRead)
+	}
+	if summary, err := rec.Judge(runProcesses, t.TempDir()); err == nil || !strings.Contains(summary, "1 of 1 copies were stored twice") {
+		t.Errorf("a second copy that came after all owed ones were read, and before the play's end: %v, want a miss that names it:\n%s", err, summary)
 	}
 }
 

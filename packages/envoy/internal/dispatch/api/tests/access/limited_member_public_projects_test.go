@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -162,7 +164,9 @@ func TestALimitedMemberWhileNoProjectIsPrivate(t *testing.T) {
 	record(child, "unseen", limitedUnseenRun)
 	later := record(work, "both", limitedSeenRun)
 
-	for _, path := range []string{"/api/v1/issues/" + work + "/results", "/api/v2/issues/" + work + "/checks"} {
+	past := "?as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
+	for _, path := range []string{"/api/v1/issues/" + work + "/results", "/api/v2/issues/" + work + "/checks",
+		"/api/v1/issues/" + work + "/results" + past, "/api/v2/issues/" + work + "/checks" + past} {
 		t.Run("results "+path, func(t *testing.T) {
 			requireRead(t, path)
 			body := send(t, limited, http.MethodGet, path, nil, http.StatusOK)

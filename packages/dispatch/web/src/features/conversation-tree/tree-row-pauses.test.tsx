@@ -5,7 +5,7 @@ import { answerRequests } from "../../__tests__/network";
 import type { WriteRequest } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
-import "../writes/kinds";
+import "../../writes.generated";
 import { KEY, onShortWait, READER } from "./tree-fixtures";
 import { POST_PAUSE_MS, resetTreeLineStores } from "./tree-line-store";
 import { readLines } from "./tree-lines";

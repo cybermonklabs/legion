@@ -2,8 +2,8 @@ import { type RefObject, useEffect, useRef } from "react";
 
 import { HELD } from "../../components/focus-place";
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";
-import { type KeyBinding, useKeymap } from "../shell/keymap";
-import { focusOnDocument } from "../shell/roving";
+import { type KeyBinding, useKeymap } from "../../hooks/keymap";
+import { focusOnDocument } from "../../lib/roving";
 import { quotableSelection } from "../threads/quote-reply";
 import { type RowAction, rowActionSelector } from "./DecisionActions";
 import { bringOnScreen } from "./identity-block";
@@ -187,13 +187,13 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     );
     return [...chips, ...rest.filter((link) => !chips.includes(link)), ...controls];
   };
-  const moveTo = (index: number, atTheEnd?: string): void => {
+  const moveTo = (index: number, atTheEnd?: string, options?: FocusOptions): void => {
     const { elements } = drawn();
     if (elements.length === 0) return;
     const target = elements[Math.min(Math.max(index, 0), elements.length - 1)];
     if (target === undefined) return;
     tree.onReport(atTheEnd !== undefined && target === document.activeElement ? atTheEnd : "");
-    moveToRow(target);
+    moveToRow(target, options);
     tree.onMove?.(target);
   };
   const goTo = (id: string): void => {
@@ -244,7 +244,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       keys: "End",
       label: "Move to the last row",
       palette: false,
-      run: () => moveTo(END, KEY_REPORTS.last_row),
+      run: () => moveTo(END, KEY_REPORTS.last_row, { preventScroll: true }),
       when: () => inTheTree() && !scrollsABlock(),
     },
     {

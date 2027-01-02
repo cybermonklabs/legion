@@ -22,7 +22,7 @@ section can use the words without stopping to explain them.
   runtime (`worker_backends` in `legion.yaml`); it does the same work through the same `legion`
   tool and keeps its conversation the same way.
 - **[Dispatch](/legion/dispatch/)** is where people and agents meet: the issue, its spec, the
-  questions an agent asks you, the approvals, the messages and the status everyone reads. Legion
+  questions an agent asks you, the approvals, the comments and the status everyone reads. Legion
   never reads or writes a GitHub issue.
 - **GitHub** holds the code: the issue branch `legion/<KEY>`, the branches of its tasks, and its
   pull requests. Each issue targets one repository, the one Dispatch resolves for it (its
@@ -399,7 +399,7 @@ An issue gets the label in one of these ways:
 
 - **A person hands it over**, from the issue header in the Dispatch dashboard.
 
-- **A person asks the controller to**, in a message or the answer to one of its asks, and the
+- **A person asks the controller to**, in a comment or the answer to one of its asks, and the
   controller sets the label for them.
 
 - **A Legion agent reports a clear defect**, one whose fix needs no choice of
@@ -722,6 +722,7 @@ Dispatch records a failed check after delivery as a defect.
 The architect plans a new task on the same issue and keeps the original delivery and its valid results.
 The next change starts once the current tasks finish, including waiting tasks.
 An incidental defect from a merger or retro follows the same path.
+Only a fix that a check of a standing, unmerged result needs starts earlier, since that merge waits for the check, whether the plan names the check or the work that the result recorded asks for it.
 
 The new task names the recorded defects it will address. Other defects stay visible in Dispatch.
 

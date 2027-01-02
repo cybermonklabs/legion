@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "react";
 
 import { focusableIn } from "../../components/focus-place";
+import { appKeymap, type KeyBinding, useKeymap } from "../../hooks/keymap";
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
-import { appKeymap, type KeyBinding, useKeymap } from "../shell/keymap";
 import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
 import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
 import { ROW_ATTRIBUTE } from "./row-name";
@@ -29,6 +29,7 @@ export interface TreeKeys {
   readonly option: (key: string) => boolean;
   readonly maySettle: boolean;
   readonly mayWrite: boolean;
+  readonly openMenu: (id: string) => void;
   readonly openUnder: (id: string) => void;
   readonly select: (id: string) => void;
   readonly selected: string | null;
@@ -50,13 +51,19 @@ function onOwnControl(): boolean {
   return active instanceof HTMLElement && active.matches(OWN_CONTROL);
 }
 
-function inAnswer(): boolean {
+function inAnswerForm(): boolean {
   return document.activeElement?.closest(IN_ANSWER) != null;
+}
+
+function inAnswer(): boolean {
+  return inAnswerForm() && document.activeElement?.matches(BODY_LINKS) !== true;
 }
 
 const ROW = `[${ROW_ATTRIBUTE}]`;
 
-const BODY_LINKS = '[data-tree-words] a[href], [data-tree-words] [role="link"]';
+const BODY_LINKS = ["words", "choices", "fields"]
+  .flatMap((part) => [`[data-tree-${part}] a[href]`, `[data-tree-${part}] [role="link"]`])
+  .join(", ");
 
 function rowHolding(list: HTMLElement | null): HTMLElement | null {
   const row = document.activeElement?.closest<HTMLElement>(ROW) ?? null;
@@ -152,6 +159,24 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       },
     },
     {
+      effect: "moves the reader",
+      id: "tree-menu",
+      keys: ["Shift+F10", "ContextMenu"],
+      label: "Open the row's menu",
+      run: () => {
+        const row = current();
+        if (row !== undefined) keys().openMenu(row.id);
+      },
+      when: () => {
+        const { editing, selected } = keys();
+        return (
+          editing === false &&
+          selected !== null &&
+          document.activeElement?.getAttribute(ROW_ATTRIBUTE) === selected
+        );
+      },
+    },
+    {
       effect: "moves nothing",
       id: "tree-indent",
       keys: "Tab",
@@ -162,6 +187,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
         if (selected === null || !tree.rows.has(selected)) return;
         moveRow(selected, "indent");
       },
+      when: () => !inAnswerForm(),
     },
     {
       effect: "moves nothing",
@@ -174,6 +200,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
         if (selected === null || !tree.rows.has(selected)) return;
         moveRow(selected, "outdent");
       },
+      when: () => !inAnswerForm(),
     },
     {
       effect: "moves the reader",
@@ -278,7 +305,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       effect: "moves the reader",
       id: "tree-next-link",
       keys: "f",
-      label: "Next link in the row's words",
+      label: "Next link in the row",
       palette: false,
       run: () => {
         const row = rowHolding(keys().list);

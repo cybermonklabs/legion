@@ -224,7 +224,7 @@ describe("DispatchClient's unkeyed read-only POST", () => {
     const error = await failure(client(fetchImpl, retry, signal).deliveryRank("DSP", input));
 
     expect(sent.map((request) => `${request.method} ${request.url}`)).toEqual(
-      answers.map(() => "POST http://dispatch.test/api/v1/projects/DSP/delivery-rank")
+      answers.map(() => "POST http://dispatch.test/api/v2/projects/DSP/delivery-rank")
     );
     expect(sent.map((request) => request.body)).toEqual(answers.map(() => JSON.stringify(input)));
     for (const request of sent) expect(request.headers).not.toHaveProperty("Idempotency-Key");
@@ -321,7 +321,7 @@ describe("DispatchClient's unkeyed read-only POST", () => {
         status,
       });
       expect(error.message).toStartWith(
-        "POST http://dispatch.test/api/v1/projects/DSP/delivery-rank answered"
+        "POST http://dispatch.test/api/v2/projects/DSP/delivery-rank answered"
       );
     }
   );
@@ -427,9 +427,7 @@ describe("DispatchClient's writes", () => {
         ({ key, route }) => (key !== null) !== (route === undefined || readsKey(route))
       )
     ).toEqual([]);
-    expect(changes.filter(({ route }) => route === undefined).map(({ by }) => by)).toEqual([
-      "acceptCommentDelivery",
-    ]);
+    expect(changes.filter(({ route }) => route === undefined)).toEqual([]);
     const keys = changes.flatMap(({ key }) => (key === null ? [] : [key]));
     expect(new Set(keys).size).toBe(keys.length);
     expect([...new Set(changes.map(({ by }) => by))].sort()).toEqual([

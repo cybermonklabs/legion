@@ -52,8 +52,21 @@ func run() error {
 	restore := flag.String("restore", "", "restore this fixture into a new running server")
 	holdViews := flag.Bool("hold-views", false, "with -restore: the server holds its refreshable views from its start "+
 		"(stop_refreshable_materialized_views_on_startup); start none of them (telemetrytest.RestoreHeldFixture)")
-	endpoint := flag.String("url", "", "HTTP URL of the server receiving the fixture")
+	migrateOnly := flag.Bool("migrate", false, "apply this build's migrations to the running server at -url, and print the version of each one applied")
+	schemaPassword := flag.String("schema-password", telemetrytest.Schema.Password, "with -migrate: the password of the schema login")
+	endpoint := flag.String("url", "", "HTTP URL of the server receiving the fixture or the migrations")
 	flag.Parse()
+	if *migrateOnly {
+		if *endpoint == "" {
+			return errors.New("-url is required with -migrate")
+		}
+		applied, err := telemetry.Migrate(context.Background(),
+			eventstoreaccess.NewClient(*endpoint, eventstoreaccess.Login{User: telemetrytest.Schema.User, Password: *schemaPassword}), telemetrytest.Unlocked)
+		for _, version := range applied {
+			fmt.Println(version)
+		}
+		return err
+	}
 	if *holdViews && *restore == "" {
 		return errors.New("-hold-views needs -restore")
 	}

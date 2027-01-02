@@ -6,12 +6,11 @@ import type {
   CommentWithTrees,
   DispatchEvent,
   InboxRow,
-  MessageThreadRow,
-  MessageWithTrees,
   MyReplyRow,
   MyReplyThreadRow,
 } from "@legion/contracts";
 
+import type { IssueCheckIn } from "../../api/client";
 import { compareTimestamps } from "../../lib/timestamps";
 import { isDecisionAsk } from "../inbox/ask-decision";
 import { isViewer } from "../refs/actor";
@@ -23,6 +22,7 @@ export type IssuePriorities = Required<
 >;
 
 export interface IssueOfThreads extends IssuePriorities {
+  readonly checkIn?: IssueCheckIn | null | undefined;
   readonly key: string;
   readonly title: string;
 }
@@ -50,8 +50,7 @@ export type AskSource = Pick<
 
 export type IssueThreadSource =
   | { readonly kind: "ask"; readonly row: AskSource }
-  | { readonly kind: "comment"; readonly row: CommentThreadRow }
-  | { readonly kind: "message"; readonly row: MessageThreadRow };
+  | { readonly kind: "comment"; readonly row: CommentThreadRow };
 
 export interface IssueThreadStream {
   readonly more: boolean;
@@ -113,8 +112,6 @@ function sourceId(source: IssueThreadSource): string {
       return source.row.id;
     case "comment":
       return source.row.comment.id;
-    case "message":
-      return source.row.message.id;
   }
 }
 
@@ -124,8 +121,6 @@ function sourceEntries(source: IssueThreadSource): string[] {
       return [source.row.id, ...(source.row.thread.replies ?? []).map((reply) => reply.id)];
     case "comment":
       return [source.row.comment.id, ...(source.row.replies ?? []).map((reply) => reply.id)];
-    case "message":
-      return [source.row.message.id, ...(source.row.replies ?? []).map((reply) => reply.id)];
   }
 }
 
@@ -168,26 +163,34 @@ function lastTurn(root: Turn, replies: readonly Turn[] | null, at: string): MyRe
   };
 }
 
-export function withIssuePriority(issue: IssuePriorities, thread: MyReplyRow): MyReplyRow {
-  return { ...thread, ...replyPrioritiesOf(issue) };
+function checkInOf(issue: IssueOfThreads, thread: string): Pick<MyReplyRow, "check_in"> {
+  if (issue.checkIn?.thread_id !== thread) return {};
+  const { id, mark, next_due_at, state } = issue.checkIn;
+  return { check_in: { id, mark, next_due_at, state } };
 }
 
-function postRow(
+export function withIssue(issue: IssueOfThreads, thread: MyReplyRow): MyReplyRow {
+  const row = { ...thread, ...replyPrioritiesOf(issue) };
+  if (issue.checkIn === undefined) return row;
+  const { check_in: _held, ...rest } = row;
+  return { ...rest, ...checkInOf(issue, thread.thread_id) };
+}
+
+function commentRow(
   issue: IssueOfThreads,
-  kind: "comment" | "message",
-  root: CommentWithTrees | MessageWithTrees,
-  replies: readonly (CommentWithTrees | MessageWithTrees)[] | null,
-  at: string
+  { comment: root, last_activity_at: at, replies }: CommentThreadRow
 ): MyReplyThreadRow {
   return {
+    ...(root.anchor === null ? {} : { anchor: root.anchor }),
     deleted_at: root.deleted_at ?? undefined,
     deleted_by: root.deleted_by ?? undefined,
     edited_at: root.edited_at ?? undefined,
     issue: { key: issue.key, title: issue.title },
-    kind,
+    kind: "comment",
     ...replyPrioritiesOf(issue),
+    ...checkInOf(issue, root.id),
     read_through: at,
-    ref: buildIssuePath({ id: root.id, key: issue.key, kind }),
+    ref: buildIssuePath({ id: root.id, key: issue.key, kind: "comment" }),
     reply: lastTurn(root, replies, at),
     root_author: root.author,
     subject: firstLine(root.body),
@@ -273,19 +276,7 @@ export function inboxAskThread(issue: IssueOfThreads, ask: InboxRow, at: string)
 }
 
 export function issueThreadRow(issue: IssueOfThreads, source: IssueThreadSource): MyReplyThreadRow {
-  switch (source.kind) {
-    case "ask":
-      return askRow(issue, source.row);
-    case "comment": {
-      const { comment, last_activity_at, replies } = source.row;
-      const row = postRow(issue, "comment", comment, replies, last_activity_at);
-      return comment.anchor === null ? row : { ...row, anchor: comment.anchor };
-    }
-    case "message": {
-      const { last_activity_at, message, replies } = source.row;
-      return postRow(issue, "message", message, replies, last_activity_at);
-    }
-  }
+  return source.kind === "ask" ? askRow(issue, source.row) : commentRow(issue, source.row);
 }
 
 export function mergeIssueThreads(
@@ -321,9 +312,7 @@ export function mergeIssueThreads(
     }
     positions.push(position);
     const marked = marks.get(id);
-    rows.push(
-      marked === undefined ? issueThreadRow(issue, source) : withIssuePriority(issue, marked)
-    );
+    rows.push(marked === undefined ? issueThreadRow(issue, source) : withIssue(issue, marked));
   }
   return {
     boundary,

@@ -1,12 +1,13 @@
 import { innermostModal, watchModals } from "@legion/design/ui";
 import { type RefObject, useLayoutEffect } from "react";
 
-import { putTheBoxAt } from "../features/doc/readers-place";
+import { putTheBoxAt } from "../lib/readers-place";
 import { remPixels } from "../lib/rem-pixels";
 
 const FOOT_LAYERS = [
   { name: "page", overDialogs: false, room: true },
   { name: "banner", overDialogs: true, room: true },
+  { name: "read", overDialogs: true, room: true },
   { name: "failure", overDialogs: true, room: true },
   { name: "status", overDialogs: false, room: true },
   { name: "top", overDialogs: false, room: true },
@@ -67,6 +68,10 @@ export const FOOT_TOP_EVENT = "foot-top-change";
 export const DOCUMENT_SCROLL_ATTRIBUTE = "data-document-scroll";
 
 export const FOOT_COMPOSER_FRAME_BOUND = "max-h-[calc(100dvh-6rem)] overflow-y-auto";
+
+/** How far a composer with a frame of its own reaches up from the foot of the screen; unset while
+ *  none is drawn. */
+export const FOOT_COMPOSER_ROOM = "--foot-composer-room";
 
 const SPACER_BOXES: Readonly<Record<string, "block" | "flexbox">> = {
   block: "block",

@@ -154,7 +154,7 @@ func taskEndSentTo(row record.OutboxRow, notice record.Notice) (claim.Token, boo
 // holds, as the listener answers, drops the saved publication, so the next attempt goes to the
 // architect of the plan now, and it wakes no architect for the send.
 func (r *outbox) resendTaskEnd(ctx context.Context, row record.OutboxRow, payload record.Notice, tree treeSnapshot, architect claim.Token) error {
-	if err := r.waitForEarlierNotice(row, tree, architect, r.ownerRuns(tree.coming)); err != nil {
+	if err := r.waitForEarlierNotice(ctx, row, tree, architect, r.ownerRuns(tree.coming)); err != nil {
 		return err
 	}
 	first := *row.FirstPublish

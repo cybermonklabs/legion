@@ -44,7 +44,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"that stands - the pre-mortem conversion moves the address of the document it retires to the lens " +
 		"it writes in its place - names that lens as node, and the edges listed beside it are the " +
 		"document's citations; a lens the caller may not see leaves the address answering as it would " +
-		"with no move. An invalid reference returns 400 INVALID_REFERENCE. A message " +
+		"with no move. An ask or a comment node, as the queried node, an edge's other end or a link's, carries " +
+		"moved_to where it became another item by a change of its kind: the canonical dispatch:// address of the last " +
+		"item of that chain of changes, absent where the caller may not see that item. An invalid reference returns 400 INVALID_REFERENCE. A message " +
 		"block cannot have a version pin and returns the same error if it has one. An invalid since returns " +
 		"400 INVALID_SINCE. Dispatch returns 404 for a missing node, an unpinned block that does not exist " +
 		"now or a document block ID longer than " + strconv.Itoa(text.MaxBlockIDBytes) + " UTF-8 bytes. An absent document version, an unindexed version for a live block ID, a " +

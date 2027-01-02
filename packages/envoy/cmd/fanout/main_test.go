@@ -74,6 +74,8 @@ func TestAWrongStartNamesWhatIsWrong(t *testing.T) {
 		"a day without a time":          {nil, with("ENVOY_FANOUT_INSTRUCTIONS_FROM=2027-01-01"), "ENVOY_FANOUT_INSTRUCTIONS_FROM"},
 		"no quiet copy":                 {nil, with("ENVOY_FANOUT_QUIET_COPIES=0"), "ENVOY_FANOUT_QUIET_COPIES"},
 		"a count with a unit":           {nil, with("ENVOY_FANOUT_QUIET_COPIES=10k"), "ENVOY_FANOUT_QUIET_COPIES"},
+		"a source check that is on":     {nil, with("ENVOY_FANOUT_SOURCE_CHECK=on"), "ENVOY_FANOUT_SOURCE_CHECK"},
+		"a source check in capitals":    {nil, with("ENVOY_FANOUT_SOURCE_CHECK=TRUE"), "ENVOY_FANOUT_SOURCE_CHECK"},
 	} {
 		var stdout, stderr bytes.Buffer
 		if code := run(over, row.args, row.environ, &stdout, &stderr, noSlices); code != 2 {
@@ -99,15 +101,20 @@ func TestTheSettingsReachTheProgram(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(values.NativeURLs) != 0 || values.HealthPort != 8080 || values.QuietCopies != 1 || !values.InstructionsFrom.IsZero() {
+	if len(values.NativeURLs) != 0 || values.HealthPort != 8080 || values.QuietCopies != 1 || !values.InstructionsFrom.IsZero() || values.SourceCheck {
 		t.Errorf("without the other settings: %+v", values)
 	}
+	for _, off := range []string{"", "false"} {
+		if values, err := service.ReadSettings(append(slices.Clone(least), "ENVOY_FANOUT_SOURCE_CHECK="+off)); err != nil || values.SourceCheck {
+			t.Errorf("with the source check %q: %v %v, want it off", off, values.SourceCheck, err)
+		}
+	}
 	values, err = service.ReadSettings(append(least, "NATIVE_NATS_URLS=nats://127.0.0.1:4223, nats://127.0.0.1:4224",
-		"ENVOY_FANOUT_HEALTH_PORT=9000", "ENVOY_FANOUT_QUIET_COPIES=10000", "ENVOY_FANOUT_INSTRUCTIONS_FROM=2027-01-01T09:00:00Z"))
+		"ENVOY_FANOUT_HEALTH_PORT=9000", "ENVOY_FANOUT_QUIET_COPIES=10000", "ENVOY_FANOUT_INSTRUCTIONS_FROM=2027-01-01T09:00:00Z", "ENVOY_FANOUT_SOURCE_CHECK=true"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(values.NativeURLs) != 2 || values.HealthPort != 9000 || values.QuietCopies != 10000 || values.InstructionsFrom.Hour() != 9 {
+	if len(values.NativeURLs) != 2 || values.HealthPort != 9000 || values.QuietCopies != 10000 || values.InstructionsFrom.Hour() != 9 || !values.SourceCheck {
 		t.Errorf("with every setting: %+v", values)
 	}
 }

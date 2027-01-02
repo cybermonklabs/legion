@@ -1,5 +1,5 @@
 import type { Actor, DisplayTree } from "@legion/contracts";
-import { DisclosureButton } from "@legion/design/ui";
+import { DisclosureButton, Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -14,7 +14,7 @@ import {
 import { whoAmIQuery } from "../../api/queries";
 import { useRelativeTimeTick } from "../../components/list/age";
 import { compactAgeWords } from "../../components/list/relative-time";
-import { unreadDotBg } from "../../theme/classes";
+import { UnreadDot } from "../../components/list/UnreadDot";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { isViewer } from "../refs/actor";
@@ -147,31 +147,6 @@ function useFootOpen(
   return [choice === undefined ? state : { ...state, decided: true, open: choice }, choose];
 }
 
-function UnreadDot(): ReactNode {
-  return (
-    <span
-      aria-label="Unread"
-      className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
-      data-foot-line-unread-mark=""
-      role="img"
-    />
-  );
-}
-
-function Chevron({ up }: { up: boolean }): ReactNode {
-  return (
-    <svg aria-hidden="true" className="size-3.5" fill="none" viewBox="0 0 16 16">
-      <path
-        d={up ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4"}
-        stroke="currentColor"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        strokeWidth="1.5"
-      />
-    </svg>
-  );
-}
-
 export function FootConversation({
   children,
   count,
@@ -273,7 +248,7 @@ export function FootConversation({
                   <span className="sr-only">, {repliesWords(count)}</span>
                 </>
               )}
-              <Chevron up={!open} />
+              <Icon name={open ? "chevron-down" : "chevron-up"} />
             </span>
           </DisclosureButton>
         </div>

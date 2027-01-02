@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -115,13 +116,13 @@ const issueRoleHolderSetStatement = `
 
 // ReadIssueRoleHolderSet reads the stored set of issueKey's role holders, and says whether the
 // issue exists.
-func ReadIssueRoleHolderSet(ctx context.Context, q core.Queryer, issueKey string) (IssueRoleHolderSet, bool, error) {
+func ReadIssueRoleHolderSet(ctx context.Context, q store.Queryer, issueKey string) (IssueRoleHolderSet, bool, error) {
 	set, _, found, err := ReadIssueRoleHolderSetRevised(ctx, q, issueKey)
 	return set, found, err
 }
 
 // ReadIssueRoleHolderSetRevised is ReadIssueRoleHolderSet with the revision of the set's fold.
-func ReadIssueRoleHolderSetRevised(ctx context.Context, q core.Queryer, issueKey string) (IssueRoleHolderSet, int64, bool, error) {
+func ReadIssueRoleHolderSetRevised(ctx context.Context, q store.Queryer, issueKey string) (IssueRoleHolderSet, int64, bool, error) {
 	rows, err := q.Query(ctx, issueRoleHolderSetStatement, issueKey, legionclaim.Roles)
 	if err != nil {
 		return IssueRoleHolderSet{}, 0, false, err
@@ -158,4 +159,32 @@ func CompareRoleHolderOrder(aRole, aSession, bRole, bSession string) int {
 
 func LegionRoleTokenOf(key, role string) string {
 	return legionclaim.RoleToken(strings.ToLower(core.LegionProjectOf(key)), key, role)
+}
+
+// RoleHolderFoldWins says whether a, and not b, is its role's one holder where a single holder of
+// a role is named: the one whose claim works the role's step, then the one recorded last, then the
+// greater session id.
+func RoleHolderFoldWins(a, b IssueRoleHolderSetRecord) bool {
+	if a.WorksStep != b.WorksStep {
+		return a.WorksStep
+	}
+	if !a.RecordedAt.Equal(b.RecordedAt) {
+		return a.RecordedAt.After(b.RecordedAt)
+	}
+	return a.Session > b.Session
+}
+
+// AddressOf is the Legion role token that reaches role's holder on the issue key: the claim the
+// daemon stored for the holder that RoleHolderFoldWins picks, since an agent in a free place of the
+// issue's pod, a task agent and an agent with a plan's name claim their own names and not the
+// role's; and the token of the role's name where the set names no holder of role, or no claim.
+func (set IssueRoleHolderSet) AddressOf(key, role string) string {
+	var holder IssueRoleHolderSetRecord
+	held := false
+	for _, candidate := range set.Holders {
+		if candidate.Role == role && (!held || RoleHolderFoldWins(candidate, holder)) {
+			holder, held = candidate, true
+		}
+	}
+	return cmp.Or(holder.Claim, LegionRoleTokenOf(key, role))
 }

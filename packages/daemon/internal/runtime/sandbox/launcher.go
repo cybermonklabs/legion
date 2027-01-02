@@ -454,8 +454,6 @@ func orderCodex(l launch, order *shimwire.LauncherAgentOrder) {
 		order.ModelGateway.TokenFile = runtime.CodexPodTokenFile
 	}
 	order.Conversation = cmp.Or(l.spec.ResumeSession, l.spec.ResumeSessionID)
-	order.ToolServers = []shimwire.LauncherToolServer{{Name: "envoy", Command: codexInstall.Bun,
-		Args: runtime.CodexRoleArgs(codexInstall.Plugin+"/dist/envoy-channel.js", "--host", "codex")}}
 }
 
 func takesEnvoyProgram(l launch, env []string) bool {
@@ -579,6 +577,12 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		if command.ResumeFile != "" {
 			command.ResumeSessionID = l.spec.ResumeSessionID
 		}
+	}
+	if l.recorded != nil {
+		// The recorded start names its session by the expectation alone: the launcher compares it
+		// with the ID agent-start handed it, and the frame carries no resume of its own.
+		command.Recorded = l.recorded
+		command.ResumeFile, command.ResumeSession, command.ResumeSessionID = "", "", ""
 	}
 	return command
 }

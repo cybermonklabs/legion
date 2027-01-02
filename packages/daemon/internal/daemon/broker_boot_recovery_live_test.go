@@ -276,7 +276,7 @@ func (r *bootRun) startDispatch() {
 		}
 	})
 	r.dispatch, _, _, _ = startBrokerDispatch(t, brokerDispatchSetup{
-		root: root, binary: r.infra.binaries["dispatch"], brokerURL: front.URL, accountTokenFile: r.infra.dispatchToken,
+		root: root, binary: r.infra.binaries["dispatch"], brokerURL: front.URL, accountTokenFile: r.infra.dispatchToken, listener: &rigListener{},
 		ownOrigin: true, log: bootEvidenceFile(t, r.dir, "dispatch.log"), extra: []string{"DISPATCH_TRUSTED_PROXY_RANGES=127.0.0.2/32"},
 	})
 	command = r.dispatch.command
@@ -286,7 +286,7 @@ func (r *bootRun) startDispatch() {
 	})
 	dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 2)}, Timeout: 5 * time.Second}
 	r.reader = &http.Transport{Proxy: nil, DialContext: dialer.DialContext, MaxIdleConns: 512, MaxIdleConnsPerHost: 512}
-	r.direct(http.MethodGet, "/api/v1/whoami", true, nil, http.StatusOK)
+	r.direct(http.MethodGet, "/api/v2/me", true, nil, http.StatusOK)
 	r.direct(http.MethodPost, "/api/v2/projects", false, map[string]any{
 		"key": bootFixtureProject, "name": "The broker boot recovery fixture", "default_assignee": bootOperator, "actor": rigSetupActor,
 	}, http.StatusCreated)
@@ -824,7 +824,7 @@ func (r *bootRun) dispatchRead(ctx context.Context, role *bootRole) {
 	}
 	call, cancel := context.WithDeadline(ctx, entry.Deadline)
 	defer cancel()
-	request, err := http.NewRequestWithContext(call, http.MethodGet, r.dispatch.base+"/api/v1/whoami", nil)
+	request, err := http.NewRequestWithContext(call, http.MethodGet, r.dispatch.base+"/api/v2/me", nil)
 	if err != nil {
 		r.workloadErrors.Add(1)
 		return

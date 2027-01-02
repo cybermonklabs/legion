@@ -21,6 +21,7 @@ type RoleRouteListener struct {
 	successors map[string][]string
 	principals map[string]string
 	Silent     bool
+	Keeps      bool
 	pending    bool
 	Server     *httptest.Server
 }
@@ -130,6 +131,9 @@ func (l *RoleRouteListener) Serve(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"event_id": "envelope-" + input.IdempotencyKey, "recipient": input.TargetSession, "state": "connected",
 		})
+	case l.Keeps && r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(map[string]any{"event_id": "kept-1", "kept": true, "kept_reason": "unclaimed", "kept_until": 1793003600000})
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"error":"not found"}`))
