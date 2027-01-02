@@ -157,7 +157,9 @@ function sourceGitEnv(env, protocol) {
   };
 }
 
-// Fetches the tip of refs/heads/<branch> at depth 1 into dir: { commit, tree, committerTime }.
+// Fetches the tip of refs/heads/<branch> at depth 1 into dir: { commit, tree, observedAt }. observedAt is the time in
+// milliseconds when the fetch began, the moment the remote names its refs: the entry's runSequence, which orders
+// builds by when they saw the branch, not by the commit's own time, which can repeat or go back.
 function fetchTip({ dir, url, branch, broker, repo, env }) {
   const protocol = url.startsWith("file://") ? "file" : "https";
   const genv = sourceGitEnv(env, protocol);
@@ -181,6 +183,7 @@ function fetchTip({ dir, url, branch, broker, repo, env }) {
     "origin",
     `refs/heads/${branch}`,
   ];
+  const observedAt = Date.now();
   if (broker) {
     execFileSync(
       "agent-secrets",
@@ -213,7 +216,7 @@ function fetchTip({ dir, url, branch, broker, repo, env }) {
   return {
     commit,
     tree: git("rev-parse", "--verify", `${commit}^{tree}`),
-    committerTime: Number(git("show", "-s", "--format=%ct", commit)),
+    observedAt,
   };
 }
 
@@ -395,18 +398,15 @@ export async function build(args, env = process.env) {
       hash,
       "00000000-0000-4000-8000-000000000000"
     ).index;
-    // A bucket whose newest usable entry names this commit is done; one whose newest entry is of a later commit
-    // (committer time) gets nothing from this older one.
+    // The same decision publish makes again at the compare-and-swap: a bucket whose newest usable entry names this
+    // commit is done; one whose newest usable entry came from a later tip fetch gets nothing from this one.
     const todo = [];
     for (const region of regions) {
       const bucket = opts.buckets[region];
       try {
         const current = await readJson(backend, bucket, indexName);
-        const newest = current ? newestEntry(current.value) : null;
-        if (newest && newest.commit === tip.commit)
-          result.buckets[region] = { result: "skipped", entry: newest.generation };
-        else if (newest && newest.runSequence >= tip.committerTime)
-          result.buckets[region] = { result: "superseded" };
+        const decided = ordering(current?.value, tip.commit, tip.observedAt);
+        if (decided) result.buckets[region] = decided;
         else todo.push(region);
       } catch (error) {
         result.buckets[region] = { result: "failed" };
@@ -519,9 +519,20 @@ export async function build(args, env = process.env) {
   return { code, result };
 }
 
+// The place of a build of commit whose tip fetch began at runSequence, against the index: { result: "skipped", entry }
+// when the newest usable entry already names the commit, { result: "superseded" } when it came from a tip fetch at or
+// after this one, else null (append).
+export function ordering(index, commit, runSequence) {
+  const newest = index ? newestEntry(index) : null;
+  if (!newest) return null;
+  if (newest.commit === commit) return { result: "skipped", entry: newest.generation };
+  if (newest.runSequence >= runSequence) return { result: "superseded" };
+  return null;
+}
+
 // Publishes one built base to one bucket: both objects with ifGenerationMatch=0, then the index entry under a
-// compare-and-swap. An index whose newest usable entry has a runSequence at or past this one's gets nothing, and the
-// uploaded objects go.
+// compare-and-swap that decides its place again (ordering) against the index it replaces. A build that is skipped or
+// superseded there gets no entry, and its uploaded objects go.
 export async function publish({
   backend,
   bucket,
@@ -563,7 +574,7 @@ export async function publish({
     created,
     publishedAt: null,
     run: job,
-    runSequence: tip.committerTime,
+    runSequence: tip.observedAt,
     kind: "full",
     manifest: {
       object: names.manifest,
@@ -580,13 +591,12 @@ export async function publish({
     raw: { size: raw.size, sha256: raw.sha256 },
     withdrawn: false,
   };
-  let superseded = false;
+  let decided = null;
   let expired = [];
   await updateJson(backend, bucket, names.index, (current) => {
     const index = current ?? emptyIndex(null);
-    const newest = newestEntry(index);
-    superseded = Boolean(newest && newest.runSequence >= entry.runSequence);
-    if (superseded) return undefined;
+    decided = ordering(index, entry.commit, entry.runSequence);
+    if (decided) return undefined;
     const now = Date.now();
     const next = {
       ...index,
@@ -599,11 +609,11 @@ export async function publish({
     expired = retained.expired;
     return retained.index;
   });
-  if (superseded) {
+  if (decided) {
     // Publish nothing: the objects of an entry that no index lists go.
     await backend.remove(bucket, names.manifest, { generation: manifestPut.generation });
     await backend.remove(bucket, names.database, { generation: databasePut.generation });
-    return { result: "superseded" };
+    return decided;
   }
   for (const gone of expired) {
     const old = objectNames(opts.repo, opts.repositoryId, hash, gone.generation);

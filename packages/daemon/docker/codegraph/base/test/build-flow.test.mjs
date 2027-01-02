@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { engineHash, readEngine } from "../lib/engine.mjs";
 import { createFileBackend } from "../lib/file-backend.mjs";
+import { objectNames } from "../lib/model.mjs";
 import { bucketsOf, ENGINE, HISTORY, ID, index, publish, REPO } from "./flow-helpers.mjs";
 import { env, FAKE_ENGINE, git, repo, run, tmpdir } from "./helpers.mjs";
 import { unknownMembers } from "./s2names.mjs";
@@ -117,30 +118,123 @@ test("build skips a bucket whose newest usable entry already names the commit, a
   assert.match(wrongRole.stderr, /is a test bucket, and this build writes production buckets/);
 });
 
-test("an older commit that finishes after a newer one is recorded as superseded and publishes nothing", async () => {
+// A commit whose parent is parent and whose tree is treeOf's, with parent's committer time: a different commit in the
+// same committer second.
+function sameSecondCommit(source, parent, treeOf) {
+  const date = `@${git(source, "show", "-s", "--format=%ct", parent)} +0000`;
+  return execFileSync(
+    "git",
+    ["-C", source, "commit-tree", `${treeOf}^{tree}`, "-p", parent, "-m", "same second"],
+    {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_AUTHOR_NAME: "t",
+        GIT_AUTHOR_EMAIL: "t@example.invalid",
+        GIT_COMMITTER_NAME: "t",
+        GIT_COMMITTER_EMAIL: "t@example.invalid",
+        GIT_AUTHOR_DATE: date,
+        GIT_COMMITTER_DATE: date,
+      },
+    }
+  ).trim();
+}
+
+// Sets the run sequence of the newest entry of the bucket's index, as a builder that saw the tip then would have.
+async function setNewestRunSequence(e, bucket, runSequence) {
+  const backend = createFileBackend(bucketsOf(e));
+  const name = objectNames(REPO, ID, ENGINE, "00000000-0000-4000-8000-000000000000").index;
+  const current = await backend.read(bucket, name);
+  const idx = JSON.parse(current.data);
+  idx.entries.at(-1).runSequence = runSequence;
+  await backend.upload(
+    bucket,
+    name,
+    { data: Buffer.from(JSON.stringify(idx)) },
+    { ifGenerationMatch: current.generation }
+  );
+}
+
+function generationCount(e, bucket) {
+  return fs.readdirSync(
+    path.join(
+      bucketsOf(e),
+      bucket,
+      "objects",
+      `v1/${REPO}/repositories/${ID}/engines/${ENGINE}/generations`
+    )
+  ).length;
+}
+
+test("a different commit in the same committer second as the published one publishes: the builder orders by when it fetched the tip", async () => {
+  const e = env();
+  const { dir, commits } = repo(HISTORY);
+  const first = publish(e, dir, commits[2]);
+  assert.equal(first.code, 0, first.stderr);
+  const same = sameSecondCommit(dir, commits[2], commits[3]);
+  assert.notEqual(same, commits[2]);
+  assert.equal(
+    git(dir, "show", "-s", "--format=%ct", same),
+    git(dir, "show", "-s", "--format=%ct", commits[2]),
+    "CONTROL: the two commits share a committer second"
+  );
+  const before = Date.now();
+  const next = publish(e, dir, same);
+  const after = Date.now();
+  assert.equal(next.code, 0, next.stderr);
+  assert.equal(next.json.buckets["us-west1"].result, "published");
+  assert.equal(next.json.buckets["us-central1"].result, "published");
+  for (const bucket of ["west", "central"]) {
+    const idx = await index(e, bucket);
+    assert.deepEqual(
+      idx.entries.map((x) => x.commit),
+      [commits[2], same]
+    );
+    const [older, newer] = idx.entries.map((x) => x.runSequence);
+    assert.ok(older < newer, "the later observation has the higher run sequence");
+    assert.ok(
+      newer >= before && newer <= after,
+      "the run sequence is the time in milliseconds the builder fetched the tip"
+    );
+  }
+});
+
+test("a branch moved back to an older commit publishes that commit: the later observation is the newer entry", async () => {
   const e = env();
   const { dir, commits } = repo(HISTORY);
   assert.equal(publish(e, dir, commits[2]).code, 0);
+  const back = publish(e, dir, commits[1]);
+  assert.equal(back.code, 0, back.stderr);
+  assert.equal(back.json.buckets["us-west1"].result, "published");
+  assert.equal(back.json.buckets["us-central1"].result, "published");
+  assert.deepEqual(
+    (await index(e)).entries.map((x) => x.commit),
+    [commits[2], commits[1]]
+  );
+});
+
+test("a build whose tip fetch is older than the newest entry's is recorded as superseded and publishes nothing", async () => {
+  const e = env();
+  const { dir, commits } = repo(HISTORY);
+  assert.equal(publish(e, dir, commits[2]).code, 0);
+  // Another builder fetched the tip an hour from now and published it: this build's fetch is the older one.
+  const later = Date.now() + 3600_000;
+  for (const bucket of ["west", "central"]) await setNewestRunSequence(e, bucket, later);
   const late = publish(e, dir, commits[1]);
   assert.equal(late.code, 0, late.stderr);
+  assert.equal(late.json.state, "superseded");
   assert.equal(late.json.buckets["us-west1"].result, "superseded");
   assert.equal(late.json.buckets["us-central1"].result, "superseded");
-  const idx = await index(e);
-  assert.deepEqual(
-    idx.entries.map((x) => x.commit),
-    [commits[2]]
-  );
-  assert.equal(
-    idx.entries[0].runSequence,
-    Number(git(dir, "show", "-s", "--format=%ct", commits[2]))
-  );
-  const generations = path.join(
-    bucketsOf(e),
-    "west",
-    "objects",
-    `v1/${REPO}/repositories/${ID}/engines/${ENGINE}/generations`
-  );
-  assert.equal(fs.readdirSync(generations).length, 1, "no objects of the superseded generation");
+  for (const bucket of ["west", "central"]) {
+    const idx = await index(e, bucket);
+    assert.deepEqual(
+      idx.entries.map((x) => [x.commit, x.runSequence]),
+      [[commits[2], later]]
+    );
+    assert.equal(generationCount(e, bucket), 1, "no objects of the superseded generation");
+  }
 });
 
 test("a failure in one bucket does not hold the other", async () => {

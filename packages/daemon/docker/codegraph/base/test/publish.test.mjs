@@ -19,8 +19,9 @@ function sha(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");
 }
 
-// A built base in dir and the arguments publish takes for it, of a commit with committer time committerTime.
-function built(dir, backend, committerTime) {
+// A built base in dir and the arguments publish takes for it: commit (a new one when not given), whose tip the builder
+// fetched at observedAt (milliseconds).
+function built(dir, backend, observedAt, commit = crypto.randomBytes(20).toString("hex")) {
   const generation = crypto.randomUUID();
   const compressed = path.join(dir, `${generation}.zst`);
   const bytes = crypto.randomBytes(64);
@@ -36,9 +37,9 @@ function built(dir, backend, committerTime) {
     packed: { size: bytes.length, sha256: sha(bytes) },
     raw: { size: 128, sha256: "b".repeat(64) },
     tip: {
-      commit: crypto.randomBytes(20).toString("hex"),
+      commit,
       tree: crypto.randomBytes(20).toString("hex"),
-      committerTime,
+      observedAt,
     },
     generation,
     created: new Date().toISOString(),
@@ -50,7 +51,7 @@ function built(dir, backend, committerTime) {
   };
 }
 
-test("publish appends a newer commit, and gives an older one nothing and removes its objects, at compare-and-swap time", async () => {
+test("publish appends a later tip fetch, and gives an earlier one nothing and removes its objects, at compare-and-swap time", async () => {
   const dir = tmpdir();
   const backend = createFileBackend(path.join(dir, "buckets"));
   const newer = built(dir, backend, 2000);
@@ -60,7 +61,7 @@ test("publish appends a newer commit, and gives an older one nothing and removes
     "CONTROL: the first base publishes"
   );
   const indexName = newer.names.index;
-  // The older commit passed the check before its build; the index changed while it built.
+  // The earlier fetch passed the check before its build; the index changed while it built.
   const older = built(dir, backend, 1000);
   assert.deepEqual(await publish(older), { result: "superseded" });
   const index = (await readJson(backend, "west", indexName)).value;
@@ -109,4 +110,28 @@ test("publish ignores a withdrawn newer entry when it orders a commit", async ()
   }));
   const older = built(dir, backend, 1000);
   assert.equal((await publish(older)).result, "published");
+});
+
+test("publish skips at compare-and-swap time when the newest usable entry already names the commit, and removes its objects", async () => {
+  const dir = tmpdir();
+  const backend = createFileBackend(path.join(dir, "buckets"));
+  const first = built(dir, backend, 2000);
+  assert.equal((await publish(first)).result, "published", "CONTROL: the first base publishes");
+  // A second builder fetched the same tip later and passed its check before the first one published.
+  const again = built(dir, backend, 3000, first.tip.commit);
+  assert.deepEqual(await publish(again), { result: "skipped", entry: first.generation });
+  const index = (await readJson(backend, "west", first.names.index)).value;
+  assert.deepEqual(
+    index.entries.map((e) => e.generation),
+    [first.generation]
+  );
+  assert.equal(await backend.stat("west", again.names.manifest), null, "its manifest is removed");
+  assert.equal(await backend.stat("west", again.names.database), null, "its database is removed");
+  // A withdrawn entry of the commit is not usable: the same commit publishes again.
+  await updateJson(backend, "west", first.names.index, (current) => ({
+    ...current,
+    withdrawn: [first.generation],
+  }));
+  const rebuilt = built(dir, backend, 4000, first.tip.commit);
+  assert.deepEqual(await publish(rebuilt), { result: "published", entry: rebuilt.generation });
 });
