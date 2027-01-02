@@ -135,6 +135,11 @@ const CASES: readonly WriteRowCase[] = [
     method: "ask",
     route: "POST /api/v2/issues/{key}/asks",
     call: (client) => client.ask("ACME-1", { question: "Which?", actor }),
+    never: {
+      status: 200,
+      branch: 0,
+      why: "the verdict of a dry run, which only compareAsk asks for",
+    },
   },
   {
     method: "createProject",
@@ -234,6 +239,11 @@ const CASES: readonly WriteRowCase[] = [
     method: "artifactAsk",
     route: "POST /api/v2/artifacts/{id}/asks",
     call: (client) => client.artifactAsk("doc-1", { question: "Which?", actor }),
+    never: {
+      status: 200,
+      branch: 0,
+      why: "the verdict of a dry run, which only compareAsk asks for",
+    },
   },
   {
     method: "suggest",

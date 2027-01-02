@@ -143,6 +143,7 @@ type DepsInput struct {
 	Docs docs.API
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
 	RewriteDefine            *core.RewriteDefine
+	AskCompare               *core.AskCompare
 	Events                   *events.Broker
 	ResolveWriteDestinations core.WriteDestinationResolver
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
@@ -289,6 +290,7 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		SearchDeps:               search.NewSearchDeps(input.SearchDepsInput),
 		GoingDeps:                core.GoingDeps(input.GoingDepsInput),
 		RewriteDefine:            input.RewriteDefine,
+		AskCompare:               input.AskCompare,
 		Envoy:                    directory,
 		Events:                   input.Events,
 		ResolveWriteDestinations: input.ResolveWriteDestinations,
@@ -636,6 +638,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	}}
 	apigoing2.RegisterGoingRunEvents(s.Server, deps)
 	s.BrokerTokenCheck = (&apiaccess.Server{Server: s.Server}).BrokerTokenStillLive
+	s.NearestAsks = searchkit.NewNearestAsks(s.Server)
 	s.NameSteps = apiusecases.Of(s.Server).WithOtherInvocationSteps
 	apiissues2.RegisterIssueMapsState(s.Server)
 	apigraph.RegisterQuestionsState(s.Server, deps)

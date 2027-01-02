@@ -103,6 +103,7 @@ import {
 import { backToList, inboxList, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { focusAfterStaleness } from "./inbox-pane-scroll";
 import { COMPACT_VIEWPORT_WIDTH, replyRowId } from "./inbox-threads";
+import { issueFootReferences } from "./issue-details";
 import { seedConversationState } from "./issue-layout-seed";
 import { asPlanner, PROJECT } from "./issue-layout-seed-support";
 import { requirementText } from "./issue-layout-seed-text";
@@ -135,7 +136,6 @@ import {
   detailsRow,
   filesList,
   liveUpdateTakesTheParentLink,
-  marginSection,
   marginSectionDisclosure,
   pinsList,
 } from "./issue-page-h";
@@ -5931,6 +5931,7 @@ test("each list of Details shows 20 entries and a control for the next 20", asyn
       "Files and documents"
     );
 
+    await closeDetails(page);
     const { control: referencedBy, panel } = await openReferencedBy(page);
     const referenceRows = panel.locator("[data-reference-rows]");
     const counted = new RegExp(`^${PROPERTY_LABELS.referenced_by} \\((\\d+)\\)$`, "u");
@@ -7776,7 +7777,7 @@ test("a row's chip whose target is gone wraps inside the page at 390 px", async 
 });
 
 async function openReferencedBy(page: Page): Promise<{ control: Locator; panel: Locator }> {
-  const control = marginSection(page, "references").getByRole("button", {
+  const control = issueFootReferences(page).getByRole("button", {
     name: new RegExp(`^${PROPERTY_LABELS.referenced_by}`, "u"),
   });
   await control.click();
@@ -7819,7 +7820,6 @@ async function pressLinkToItself(
     const page = await alice.newPage();
     await page.setViewportSize(viewportAt(width));
     await gotoIssue(page, opened);
-    await openDetails(page);
     const { panel } = await openReferencedBy(page);
     const link = excerptLinkTo(panel, key);
     await expect(link, "Referenced by draws no link to the issue in its excerpt").toHaveCount(1);
@@ -7845,7 +7845,7 @@ async function pressLinkToItself(
   }
 }
 
-test("at 390 px a press on the key of a link in Details' Referenced by to the issue itself keeps ?issue_page=new and loads no document", async ({
+test("at 390 px a press on the key of a link in the foot's Referenced by to the issue itself keeps ?issue_page=new and loads no document", async ({
   browser,
 }) => {
   await pressLinkToItself(browser, 390, "key");
@@ -8008,7 +8008,7 @@ test("an issue address with ?issue_page=new opens the new page with the setting 
 });
 
 // SLOW(>=2s): two issues and a citing comment written, a sign-in, one load of the issue with
-test("a link in Details' Referenced by to the issue itself, pressed at ?issue_page=new with the setting off, keeps the new page and loads no document", async ({
+test("a link in the foot's Referenced by to the issue itself, pressed at ?issue_page=new with the setting off, keeps the new page and loads no document", async ({
   browser,
 }) => {
   await pressLinkToItself(browser, 1440, "link");
