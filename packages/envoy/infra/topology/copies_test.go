@@ -29,9 +29,11 @@ func TestTopologyMakesEveryStoreOnAHubOfOneServerWithOneCopy(t *testing.T) {
 		return code, out.String(), problems.String()
 	}
 
-	code, _, problems := run("apply")
-	require.Equal(t, 1, code, "a single server made a store of three copies, so this test shows nothing")
-	require.Contains(t, problems, "replicas")
+	for _, more := range [][]string{nil, {"--copies", "5"}} {
+		code, _, problems := run("apply", more...)
+		require.Equal(t, 1, code, "%q: a single server made a store of several copies, so this test shows nothing", more)
+		require.Contains(t, problems, "replicas")
+	}
 
 	code, made, problems := run("apply", "--copies", "1")
 	require.Equal(t, 0, code, problems)

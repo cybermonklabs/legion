@@ -149,10 +149,11 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     raises each limit to the declared one. KV_envoy_webhook_handled takes no cap below its 25 GiB,
     since the listener refuses a smaller bucket and then answers each webhook with an error. It
     defaults to 0, no cap.
-  --copies is how many copies the hub keeps of each store, from 1 to 5, in place of the table's 3: 1
-    for a hub of a single server, which can keep no more. A declared reader with a number of copies of
-    its own gets the same. Give apply and check one number. A store that stands with more copies
-    keeps them, and both commands name it as owed. It defaults to 0, the table's own.
+  --copies is how many copies the hub keeps of each store, from 1 to 5, in place of the table's 3.
+    Use 1 for a hub of one server, which can keep no more. Each declared reader has as many copies as
+    its store. Give the same number to apply and to check. apply raises a store that stands with
+    fewer copies. A store that stands with more keeps them, and both commands name it as owed. It
+    defaults to 0, the table's own.
   --token-file holds the topology service's token for the auth service. --seed-file instead
     holds a static topology user's nkey seed. apply also takes --google-audience
     for a Google service identity token from the metadata server. Choose exactly one credential.
@@ -286,8 +287,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, around su
 	if *maxStoreBytes < 0 {
 		return usage("--max-store-bytes must be 0 or greater")
 	}
-	if *copies < 0 || *copies > topology.MaxCopies {
-		return usage(fmt.Sprintf("--copies must be from 1 to %d, or 0 for the table's own", topology.MaxCopies))
+	if *copies < 0 || *copies > bus.MaxReplicas {
+		return usage(fmt.Sprintf("--copies must be from 1 to %d, or 0 for the table's own", bus.MaxReplicas))
 	}
 	if *admitWait < 0 {
 		return usage("--admit-wait must be 0 or greater")
