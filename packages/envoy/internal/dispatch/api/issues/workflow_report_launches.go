@@ -32,8 +32,15 @@ type runLaunchRetirementQuery struct {
 	Result          string `query:"result" enum:"checkout_mismatch"`
 }
 
-func runReportLaunchNumber(r *http.Request) (int64, error) {
-	number, err := strconv.ParseInt(r.PathValue("number"), 10, 64)
+type submittedLaunch struct {
+	report.Binding
+	named             string
+	durableReports    bool
+	requiresWorkerKey bool
+}
+
+func runReportLaunchNumber(named string) (int64, error) {
+	number, err := strconv.ParseInt(named, 10, 64)
 	if err != nil || number < 1 {
 		return 0, core.Errorf(apicode.RunReportInput, "launch number must be a positive integer")
 	}
@@ -41,24 +48,30 @@ func runReportLaunchNumber(r *http.Request) (int64, error) {
 }
 
 func (s *Server) putRunLaunch(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReportPrepared(w, r, true, s.prepareRunLaunch, s.bindReportLaunch)
+	route := core.V2Query[runLaunchBindingQuery](r).ReportWriteRoute
+	prepare, bind := s.runLaunchSteps(submittedLaunch{Binding: core.V2Body[report.Binding](r), named: r.PathValue("number"),
+		durableReports: route != nil, requiresWorkerKey: route != nil && *route == report.WorkerKeyWriteRoute})
+	s.mutateRunReportPrepared(w, r, true, prepare, bind)
 }
 
-func (s *Server) bindReportLaunch(write *runReportWrite) (any, error) {
-	r := write.request
-	input := core.V2Body[report.Binding](r)
+func (s *Server) runLaunchSteps(input submittedLaunch) (prepare func(*runReportWrite) error, bind func(*runReportWrite) (any, error)) {
+	return func(write *runReportWrite) error { return s.prepareRunLaunch(write, input) },
+		func(write *runReportWrite) (any, error) { return s.bindReportLaunch(write, input) }
+}
+
+func (s *Server) bindReportLaunch(write *runReportWrite, input submittedLaunch) (any, error) {
 	id, err := core.RunReportUUID("binding_id", input.BindingID)
 	if err != nil {
 		return nil, err
 	}
-	number, err := runReportLaunchNumber(r)
+	number, err := runReportLaunchNumber(input.named)
 	if err != nil {
 		return nil, err
 	}
 	if input.TeamRun != "" {
 		return s.bindTaskLaunch(write, input, number, id)
 	}
-	if route := core.V2Query[runLaunchBindingQuery](r).ReportWriteRoute; route != nil && *route == report.WorkerKeyWriteRoute {
+	if input.requiresWorkerKey {
 		return nil, core.Errorf(apicode.RunReportInput, "only task launches can require a worker key")
 	}
 	if !write.writer.ProvesProjectDaemon(write.project) {
@@ -67,9 +80,9 @@ func (s *Server) bindReportLaunch(write *runReportWrite) (any, error) {
 	if input.Start < 1 || !text.IsSessionID(input.Session) {
 		return nil, core.Errorf(apicode.RunReportInput, "a launch requires a session ID and positive start ordinal")
 	}
-	ctx := r.Context()
+	ctx := write.ctx
 	launch := workflowstore.RunLaunch{Run: write.Run, Session: input.Session, BindingID: id, Number: number, Start: input.Start,
-		DurableReports: core.V2Query[runLaunchBindingQuery](r).ReportWriteRoute != nil}
+		DurableReports: input.durableReports}
 	bound, err := workflowstore.ReadRunLaunch(ctx, write.tx, write.Issue, write.Run, number)
 	if err == nil {
 		if bound.Placement != nil {
@@ -137,15 +150,17 @@ func (s *Server) bindReportLaunch(write *runReportWrite) (any, error) {
 }
 
 func (s *Server) deleteRunLaunch(w http.ResponseWriter, r *http.Request) {
-	s.mutateRunReport(w, r, true, s.retireReportLaunch)
+	query := core.V2Query[runLaunchRetirementQuery](r)
+	s.mutateRunReport(w, r, true, func(write *runReportWrite) (any, error) {
+		return s.retireReportLaunch(write, r.PathValue("number"), query, r.Header.Get("X-Dispatch-Task-Binding"))
+	})
 }
 
-func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
-	number, err := runReportLaunchNumber(write.request)
+func (s *Server) retireReportLaunch(write *runReportWrite, named string, query runLaunchRetirementQuery, binding string) (any, error) {
+	number, err := runReportLaunchNumber(named)
 	if err != nil {
 		return nil, err
 	}
-	query := core.V2Query[runLaunchRetirementQuery](write.request)
 	if query.Result != "" && (query.Cancel || query.Downgrade) {
 		return nil, core.Errorf(apicode.RunReportInput, "a checkout mismatch requires ordinary retirement")
 	}
@@ -155,7 +170,7 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 	if query.ObsoleteReceipt != "" && !query.Downgrade {
 		return nil, core.Errorf(apicode.RunReportInput, "obsolete_receipt requires downgrade retirement")
 	}
-	ctx := write.request.Context()
+	ctx := write.ctx
 	launch, err := workflowstore.ReadRunLaunch(ctx, write.tx, write.Issue, write.Run, number)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if !query.Downgrade || query.ObsoleteReceipt != "" {
@@ -170,7 +185,6 @@ func (s *Server) retireReportLaunch(write *runReportWrite) (any, error) {
 		return nil, err
 	}
 	if query.Result != "" {
-		binding := write.request.Header.Get("X-Dispatch-Task-Binding")
 		if launch.Placement == nil || subtle.ConstantTimeCompare([]byte(binding), []byte(launch.BindingID)) != 1 {
 			return nil, core.ErrReportStale
 		}
@@ -256,7 +270,7 @@ func (write *runReportWrite) returnObsoleteReport(launch workflowstore.RunLaunch
 	if err != nil {
 		return err
 	}
-	ctx := write.request.Context()
+	ctx := write.ctx
 	receipt, err := workflowstore.ReadRunReport(ctx, write.tx, write.Issue, write.Run, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return core.ErrReportStale
