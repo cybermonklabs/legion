@@ -4,6 +4,7 @@ overload_lab.py sessions OUT FROM TO   each minute of a run: how many sessions s
 overload_lab.py statements OUT FROM TO the statements with the most time between two moments
 overload_lab.py session-writes OUT FROM TO the same for the statements that record a session
 overload_lab.py stacks FILE            the goroutines of a profile (debug=2), grouped by where they stand
+overload_lab.py windows RUN            p95 and p99 of the references list in each minute and each five minutes of a run
 overload_lab.py pods EVENTS RUN        each change of a pod during a run, and what callers got around its freeze
 FROM and TO are seconds since 1970. OUT holds what the watcher beside the Job wrote.
 """
@@ -68,6 +69,28 @@ def moment(text):
     return datetime.datetime.fromisoformat(whole + "+00:00").timestamp() + float("0." + (rest or "0"))
 
 
+def windows(run):
+    steps = json.load(open(f"{run}/overload-steps.json"))
+    first, last = moment(steps[0]["from"]), moment(steps[-1]["to"])
+    rows = open(f"{run}/attempts.tsv", errors="replace")
+    names = next(rows).rstrip("\n").split("\t")
+    sent, took, status, method, route = (names.index(n) for n in ("sent_ns", "ms", "status", "method", "route"))
+    minutes = collections.defaultdict(list)
+    for row in rows:
+        cells = row.rstrip("\n").split("\t")
+        at = int(cells[sent]) / 1e9
+        if first <= at < last and cells[method] == "GET" and cells[route] == "/api/v1/references" and cells[status][:1] == "2":
+            minutes[int((at - first) // 60)].append(float(cells[took]))
+
+    def at_share(values, share):
+        return round(sorted(values)[min(len(values) - 1, int(share * len(values)))]) if values else 0
+
+    print(f"windows {run.rsplit('/', 1)[-1]} from {steps[0]['from'][11:19]}, references p95/p99 by minute: " + " ".join(f"{at_share(minutes[m], .95)}/{at_share(minutes[m], .99)}" for m in range(round((last - first) / 60))))
+    for m in range(0, round((last - first) / 60) - 4, 5):
+        values = [v for n in range(m, m + 5) for v in minutes[n]]
+        print(f"windows {run.rsplit('/', 1)[-1]} minutes {m} to {m + 5}: {len(values)} answers, p95 {at_share(values, .95)} ms, p99 {at_share(values, .99)} ms")
+
+
 def pods(events, run):
     steps = json.load(open(f"{run}/overload-steps.json"))
     first, last = moment(steps[0]["from"]), moment(steps[-1]["to"])
@@ -104,4 +127,5 @@ if __name__ == "__main__":
      "statements": lambda: statements(rest[0], int(rest[1]), int(rest[2])),
      "session-writes": lambda: statements(rest[0], int(rest[1]), int(rest[2]), SESSION_WRITES),
      "stacks": lambda: stacks(rest[0]),
+     "windows": lambda: windows(rest[0]),
      "pods": lambda: pods(rest[0], rest[1])}[command]()
