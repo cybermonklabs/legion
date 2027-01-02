@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/presence"
 )
 
 func TestAgentsListsLiveSessionsNewestFirstForHumans(t *testing.T) {
@@ -415,7 +416,7 @@ func TestAgentsAnswer503ThroughTheSilenceWindow(t *testing.T) {
 		_, _ = w.Write(refusal)
 	}))
 	testcleanup.Add(t, listener.Close)
-	_, err = envoy.New(listener.URL).Sessions(t.Context())
+	_, _, err = envoy.New(listener.URL).Sessions(t.Context())
 	apitest.RequireCarries(t, "the listener client's session list", err, canary)
 	var logs logtest.Buffer
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clocktest.Held(),
@@ -635,5 +636,29 @@ func TestAgentsReportsARefillingListenerAsRefilling(t *testing.T) {
 	response := apitest.DispatchRequest(t, testserver.AgentsHandlerWithStore(t, plain.URL, storetest.Open(t)), http.MethodGet, "/api/v1/agents", nil, "alice")
 	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"ENVOY_UNAVAILABLE"`) {
 		t.Fatalf("a 503 without the refilling code: status %d: %s, want ENVOY_UNAVAILABLE", response.Code, response.Body.String())
+	}
+}
+
+func TestTheAgentsAnswersSayWhileNoAbsenceIsKnown(t *testing.T) {
+	t.Parallel()
+	sessions := &apitest.NativeSessions{}
+	handler := testserver.NativeServer(t, sessions)
+	for _, path := range []string{"/api/v2/agents?limit=1", "/api/v1/agents/states?id=ses-native", "/api/v2/agents/states?id=ses-native"} {
+		for _, stands := range []struct {
+			name    string
+			service presence.ServiceRecord
+			want    any
+		}{
+			{"away", apitest.ReadServiceAway(), true},
+			{"back", apitest.ReadServiceBack(), nil},
+		} {
+			sessions.Stand(stands.service, nil)
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
+			answer := apitest.DecodeBody[map[string]any](t, response)
+			if items, listed := answer["items"].([]any); response.Code != http.StatusOK || !listed || len(items) != 0 || answer["absence_unknown"] != stands.want {
+				t.Errorf("GET %s with the read service %s: status=%d body=%s, want no items and absence_unknown %v",
+					path, stands.name, response.Code, response.Body.String(), stands.want)
+			}
+		}
 	}
 }

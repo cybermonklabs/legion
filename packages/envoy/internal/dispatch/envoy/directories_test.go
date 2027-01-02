@@ -109,7 +109,7 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 	server.Deregister(t, running)
 
 	all := func(directory Directory) string {
-		sessions, err := directory.Sessions(t.Context())
+		sessions, _, err := directory.Sessions(t.Context())
 		return answered(t, untimed(sessions), err)
 	}
 	var listed string

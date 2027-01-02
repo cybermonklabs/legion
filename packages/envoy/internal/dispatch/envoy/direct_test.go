@@ -3,6 +3,7 @@ package envoy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
@@ -36,6 +37,7 @@ type standInSessions struct {
 	asked    listenerwire.SendsResolveReadRequest
 	resolve  func(listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error)
 	resolved []listenerwire.SendsResolveRequest
+	served   func() (presence.ServiceRecord, error)
 }
 
 func (s *standInSessions) Follows(context.Context, string) ([]listenerwire.InterestRow, error) {
@@ -102,11 +104,18 @@ func (s *standInSessions) EverySession(context.Context) ([]presence.SessionPrese
 	return all, nil
 }
 
+func (s *standInSessions) ReadServiceRecord(context.Context) (presence.ServiceRecord, error) {
+	if s.served != nil {
+		return s.served()
+	}
+	return presence.ServiceRecord{}, s.err
+}
+
 func TestDirectTellsAnOutageFromAnAbsence(t *testing.T) {
 	t.Parallel()
 	asker := Asker{SessionID: "s1"}
 	methods := map[string]func(context.Context, *Direct) error{
-		"Sessions": func(ctx context.Context, d *Direct) error { _, err := d.Sessions(ctx); return err },
+		"Sessions": func(ctx context.Context, d *Direct) error { _, _, err := d.Sessions(ctx); return err },
 		"SessionsByID": func(ctx context.Context, d *Direct) error {
 			_, err := d.SessionsByID(ctx, []string{"s1"})
 			return err
@@ -218,7 +227,7 @@ func TestAListLetsNATSAnswerThePresenceReadWhereTheRolesAreAway(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		sessions := &slowPresence{standInSessions: &standInSessions{err: &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: io.ErrUnexpectedEOF}}}
-		if _, err := NewDirect(New(""), sessions, nil, nil).Sessions(t.Context()); !errors.Is(err, ErrUnavailable) {
+		if _, _, err := NewDirect(New(""), sessions, nil, nil).Sessions(t.Context()); !errors.Is(err, ErrUnavailable) {
 			t.Errorf("err = %v, want ErrUnavailable", err)
 		}
 		if sessions.cut {
@@ -248,7 +257,7 @@ func TestAListThatAsksAboutSeveralSessionsFailsOnce(t *testing.T) {
 			direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), refusedReads{
 				standInSessions: &standInSessions{roles: listenerwire.SessionsRolesAnswer{Registered: registered}}, err: row.err,
 			}, nil, nil)
-			_, err := direct.Sessions(t.Context())
+			_, _, err := direct.Sessions(t.Context())
 			var refilling *RefillingError
 			if errors.As(err, &refilling) != row.refilling || errors.Is(err, ErrUnavailable) == row.refilling {
 				t.Errorf("err = %v, want a RefillingError: %t", err, row.refilling)
@@ -363,7 +372,10 @@ func TestDirectJudgesASessionByItsPresenceAndTheEndpoint(t *testing.T) {
 				err   error
 				roles []string
 			}{
-				"Sessions":     {func() ([]Session, error) { return direct.Sessions(t.Context()) }, every, everyErr, []string{"reviewer"}},
+				"Sessions": {func() ([]Session, error) {
+					sessions, _, err := direct.Sessions(t.Context())
+					return sessions, err
+				}, every, everyErr, []string{"reviewer"}},
 				"SessionsByID": {func() ([]Session, error) { return direct.SessionsByID(t.Context(), []string{"s1"}) }, row.listed, nil, []string{}},
 			} {
 				listed, err := list.read()
@@ -454,6 +466,208 @@ func TestDirectReadsTheHolderOfARoleAtTheRoleService(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAnOldPresenceFreesNobodyWhileTheReadServiceIsAway(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2027, time.January, 1, 12, 0, 0, 0, time.UTC)
+	stored := func(age time.Duration) map[string]presence.SessionPresence {
+		return map[string]presence.SessionPresence{"s1": {SessionID: "s1", Entries: []presence.PresenceEntry{
+			{StoredAt: now.Add(-age), Record: &native.Presence{SessionID: "s1", Plugin: "pi-envoy", PluginVersion: "9.1.0"}},
+		}}}
+	}
+	listener := func(state string) func() (listenerwire.SendsResolveAnswer, error) {
+		return func() (listenerwire.SendsResolveAnswer, error) {
+			return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeSession, Session: &listenerwire.ResolvedSession{
+				SessionID: "s1", State: state, Handoff: true,
+			}}, nil
+		}
+	}
+	record := func(since, last time.Duration) func() (presence.ServiceRecord, error) {
+		return func() (presence.ServiceRecord, error) {
+			return presence.ServiceRecord{Since: now.Add(-since), StoredAt: now.Add(-last), Revision: 1}, nil
+		}
+	}
+	held := standInRoles(func() (native.RoleLeaseRead, error) {
+		return native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 7, Holder: &native.RoleLeaseHolder{Session: "s1", HolderState: native.HolderLive}}, nil
+	})
+	direct := func(sessions *standInSessions, logs *logtest.Buffer, on bool) *Direct {
+		sessions.roles.Registered = []listenerwire.SessionRoles{{SessionID: "s1", Roles: []string{}}}
+		roles := NewRoleReader(RoleCaller{}, held, clock.Real(), slog.New(slog.DiscardHandler))
+		return NewDirect(New("", WithClock(clocktest.New(now)), withLogger(slog.New(slog.NewTextHandler(logs, nil)))), sessions, nil, roles, WithNativeFollowers(on))
+	}
+
+	type answer struct {
+		state string
+		err   error
+	}
+	unresponsive, gone, unavailable := answer{state: StateUnresponsive}, answer{err: ErrNotFound}, answer{err: ErrUnavailable}
+	type service struct {
+		name   string
+		record func() (presence.ServiceRecord, error)
+		on     bool
+	}
+	known := []service{
+		{"its record is fresh", record(5*time.Minute, 90*time.Second), true},
+	}
+	away := []service{
+		{"its record is old", record(time.Hour, 91*time.Second), true},
+		{"its record is young", record(299*time.Second, time.Second), true},
+		{"its record is missing", func() (presence.ServiceRecord, error) { return presence.ServiceRecord{}, nil }, true},
+		{"its record gets no answer", func() (presence.ServiceRecord, error) {
+			return presence.ServiceRecord{}, &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: io.ErrUnexpectedEOF}
+		}, true},
+	}
+	off := []service{{"the setting is off", record(time.Hour, 91*time.Second), false}}
+	for _, row := range []struct {
+		listener              string
+		present               map[string]presence.SessionPresence
+		known, away, settings answer
+	}{
+		{listenerwire.ResolvedStopped, stored(30 * time.Minute), unresponsive, unavailable, gone},
+		{listenerwire.ResolvedStopped, nil, gone, unavailable, gone},
+		{listenerwire.ResolvedUnknown, stored(30 * time.Minute), unresponsive, unavailable, unresponsive},
+		{listenerwire.ResolvedUnknown, nil, gone, unavailable, gone},
+		{listenerwire.ResolvedGone, stored(30 * time.Minute), gone, gone, gone},
+		{listenerwire.ResolvedGone, nil, gone, gone, gone},
+	} {
+		for _, set := range []struct {
+			services []service
+			want     answer
+			unknown  bool
+		}{{known, row.known, false}, {away, row.away, true}, {off, row.settings, false}} {
+			for _, service := range set.services {
+				age := "an old presence"
+				if row.present == nil {
+					age = "no presence"
+				}
+				t.Run(row.listener+", "+age+", "+service.name, func(t *testing.T) {
+					t.Parallel()
+					var logs logtest.Buffer
+					directory := direct(&standInSessions{present: row.present, read: listener(row.listener), served: service.record}, &logs, service.on)
+					found, err := directory.Session(t.Context(), "s1")
+					if found.State != set.want.state || !errors.Is(err, set.want.err) || (err == nil) != (set.want.err == nil) {
+						t.Errorf("Session = %+v (%v), want the state %q and the error %v", found, err, set.want.state, set.want.err)
+					}
+					if ended := errors.Is(set.want.err, ErrNotFound); HandsOff(err) != ended {
+						t.Errorf("Session hands a message off: %t, want the listener's word where the session is gone: %t", HandsOff(err), ended)
+					}
+					if _, _, pluginErr := directory.SessionPlugin(t.Context(), "s1"); !errors.Is(pluginErr, set.want.err) || (pluginErr == nil) != (set.want.err == nil) {
+						t.Errorf("SessionPlugin failed with %v, want %v", pluginErr, set.want.err)
+					}
+					holder := set.want
+					if errors.Is(holder.err, ErrNotFound) {
+						holder = answer{state: StateGone}
+					}
+					if got, err := directory.Role(t.Context(), "planner"); got.State != holder.state || !errors.Is(err, holder.err) || (err == nil) != (holder.err == nil) {
+						t.Errorf("Role = %+v (%v), want the state %q and the error %v", got, err, holder.state, holder.err)
+					}
+					listed, unknown, err := directory.Sessions(t.Context())
+					if err != nil || unknown != set.unknown || len(listed) != len(row.present) {
+						t.Errorf("Sessions = %+v, absence unknown: %t (%v), want %d sessions and %t", listed, unknown, err, len(row.present), set.unknown)
+					}
+					want := 0
+					if _, unread := service.record(); unread != nil {
+						want = 1
+					}
+					if got := strings.Count(logs.String(), "\n"); got != want {
+						t.Errorf("Dispatch logged %d lines, want %d, since only a record that it cannot read is a fault to log:\n%s", got, want, logs.String())
+					}
+				})
+			}
+		}
+	}
+
+	t.Run("a presence that turns new after the record is read", func(t *testing.T) {
+		t.Parallel()
+		var logs logtest.Buffer
+		for name, read := range map[string]func(*Direct) (string, error){
+			"Session": func(d *Direct) (string, error) {
+				found, err := d.Session(t.Context(), "s1")
+				return found.State, err
+			},
+			"Sessions": func(d *Direct) (string, error) {
+				listed, _, err := d.Sessions(t.Context())
+				if len(listed) != 1 {
+					return "", err
+				}
+				return listed[0].State, err
+			},
+		} {
+			sessions := &standInSessions{present: stored(30 * time.Minute), read: listener(listenerwire.ResolvedStopped)}
+			sessions.served = func() (presence.ServiceRecord, error) {
+				sessions.present = stored(time.Second)
+				return presence.ServiceRecord{}, nil
+			}
+			if state, err := read(direct(sessions, &logs, true)); state != StateLive || err != nil {
+				t.Errorf("%s answers the state %q (%v), want live", name, state, err)
+			}
+		}
+	})
+}
+
+func TestTheListsLogAnUnreadServiceRecordOnce(t *testing.T) {
+	t.Parallel()
+	var logs logtest.Buffer
+	sessions := &standInSessions{}
+	direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), sessions, nil, nil, WithNativeFollowers(true))
+	left, leave := context.WithCancel(t.Context())
+	leave()
+	unread := errors.New("the record does not decode")
+	for index, list := range []struct {
+		ctx    context.Context
+		err    error
+		logged int
+	}{
+		{left, context.Canceled, 0},
+		{t.Context(), unread, 1},
+		{t.Context(), unread, 1},
+		{t.Context(), nil, 1},
+		{t.Context(), unread, 2},
+	} {
+		sessions.served = func() (presence.ServiceRecord, error) { return presence.ServiceRecord{}, list.err }
+		if _, unknown, err := direct.Sessions(list.ctx); !unknown || err != nil {
+			t.Errorf("list %d: absence unknown: %t (%v), want true and no error", index, unknown, err)
+		}
+		if got := strings.Count(logs.String(), "level=WARN"); got != list.logged || strings.Count(logs.String(), unread.Error()) != list.logged {
+			t.Errorf("list %d: %d warnings so far, want %d with the cause:\n%s", index, got, list.logged, logs.String())
+		}
+	}
+}
+
+type unansweredRecord struct{ *standInSessions }
+
+func (unansweredRecord) ReadServiceRecord(ctx context.Context) (presence.ServiceRecord, error) {
+	<-ctx.Done()
+	return presence.ServiceRecord{}, ctx.Err()
+}
+
+func (unansweredRecord) Read(_ context.Context, request listenerwire.SendsResolveReadRequest) (listenerwire.SendsResolveAnswer, error) {
+	return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeSession, Session: &listenerwire.ResolvedSession{
+		SessionID: request.SessionID, State: listenerwire.ResolvedUnknown,
+	}}, nil
+}
+
+func (unansweredRecord) Present(ctx context.Context, _ []string) (map[string]presence.SessionPresence, error) {
+	return nil, ctx.Err()
+}
+
+func TestAListAnswersInsideItsLimitWhileTheServiceRecordDoesNot(t *testing.T) {
+	t.Parallel()
+	var registered []listenerwire.SessionRoles
+	for index := range unrecordedReadsAtOnce + 1 {
+		registered = append(registered, listenerwire.SessionRoles{SessionID: fmt.Sprintf("s%d", index), Roles: []string{}})
+	}
+	synctest.Test(t, func(t *testing.T) {
+		const routeRosterTimeout = 2 * time.Second
+		ctx, cancel := context.WithTimeout(t.Context(), routeRosterTimeout)
+		defer cancel()
+		sessions := unansweredRecord{&standInSessions{roles: listenerwire.SessionsRolesAnswer{Registered: registered}}}
+		listed, absenceUnknown, err := NewDirect(New(""), sessions, nil, nil, WithNativeFollowers(true)).Sessions(ctx)
+		if err != nil || !absenceUnknown || len(listed) != 0 {
+			t.Errorf("Sessions = %+v, absence unknown: %t (%v), want no session, true and no error", listed, absenceUnknown, err)
+		}
+	})
 }
 
 func TestPrivateCopyRefusalIsTheEndpointsWord(t *testing.T) {

@@ -18,9 +18,11 @@ import (
 // EnvoySessions stands in for Envoy's endpoints and presence records under an envoy.Direct. Each field
 // answers one question, and a nil one answers that there is nobody.
 type EnvoySessions struct {
-	Following func(subject string) []listenerwire.InterestRow
-	Recorded  func(sessionID string) []presence.PresenceEntry
-	Found     func(sessionID string) (listenerwire.ResolvedSession, error)
+	Following     func(subject string) []listenerwire.InterestRow
+	Recorded      func(sessionID string) []presence.PresenceEntry
+	EveryRecorded func() []presence.SessionPresence
+	Served        func() (presence.ServiceRecord, error)
+	Found         func(sessionID string) (listenerwire.ResolvedSession, error)
 	// Unregistered is every session that runs with no registration.
 	Unregistered func() []listenerwire.UnregisteredSession
 	Resolved     func(listenerwire.SendsResolveRequest) (listenerwire.SendsResolveAnswer, error)
@@ -110,7 +112,18 @@ func (s *EnvoySessions) Present(_ context.Context, ids []string) (map[string]pre
 
 func (s *EnvoySessions) EverySession(context.Context) ([]presence.SessionPresence, error) {
 	s.ask("every session")
-	return nil, nil
+	if s.EveryRecorded == nil {
+		return nil, nil
+	}
+	return s.EveryRecorded(), nil
+}
+
+func (s *EnvoySessions) ReadServiceRecord(context.Context) (presence.ServiceRecord, error) {
+	s.ask("read service")
+	if s.Served == nil {
+		return presence.ServiceRecord{}, nil
+	}
+	return s.Served()
 }
 
 // EnvoyPublisher stands in for the stream under an envoy.Direct. It stores each message whose id is new.

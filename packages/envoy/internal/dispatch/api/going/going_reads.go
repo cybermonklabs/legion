@@ -58,8 +58,9 @@ type goingRosterRow struct {
 }
 
 type goingRoster struct {
-	Total    int              `json:"total"`
-	Sessions []goingRosterRow `json:"sessions"`
+	Total          int              `json:"total"`
+	Sessions       []goingRosterRow `json:"sessions"`
+	AbsenceUnknown bool             `json:"absence_unknown,omitempty"`
 }
 
 func sameGoingRoster(saved, current []byte) bool {
@@ -85,7 +86,7 @@ func sameGoingRoster(saved, current []byte) bool {
 	return reflect.DeepEqual(prior, now)
 }
 
-func (s *Server) goingRosterTold(ctx context.Context, reader model.Actor, listed []core.AgentResponse, answer agentwire.CallAnswer) (agentwire.CallAnswer, error) {
+func (s *Server) goingRosterTold(ctx context.Context, reader model.Actor, listed []core.AgentResponse, absenceUnknown bool, answer agentwire.CallAnswer) (agentwire.CallAnswer, error) {
 	viewer, err := s.ViewerOf(ctx, reader)
 	if err != nil {
 		return agentwire.CallAnswer{}, err
@@ -151,7 +152,9 @@ func (s *Server) goingRosterTold(ctx context.Context, reader model.Actor, listed
 	if err != nil {
 		return agentwire.CallAnswer{}, err
 	}
-	result := goingRoster{Total: len(listed) + len(gone), Sessions: make([]goingRosterRow, 0, min(maxSessions, len(listed)+len(gone)))}
+	result := goingRoster{
+		Total: len(listed) + len(gone), Sessions: make([]goingRosterRow, 0, min(maxSessions, len(listed)+len(gone))), AbsenceUnknown: absenceUnknown,
+	}
 	slots := maxSessions - len(kept)
 	if slots > 0 && len(listed) > slots {
 		slices.SortStableFunc(listed, func(a, b core.AgentResponse) int { return cmp.Compare(a.SessionID, b.SessionID) })
@@ -166,8 +169,9 @@ func (s *Server) goingRosterTold(ctx context.Context, reader model.Actor, listed
 	for _, agent := range listed[:min(len(listed), slots)] {
 		result.Sessions = append(result.Sessions, goingRosterRow{AgentResponse: agent, Claims: claims[agent.SessionID]})
 	}
+	state := core.StateTold(envoy.StateGone, absenceUnknown)
 	for _, id := range kept {
-		result.Sessions = append(result.Sessions, goingRosterRow{AgentResponse: core.AgentResponse{Session: envoy.Session{SessionID: id, Title: titles[id], State: envoy.StateGone}}, Claims: claims[id]})
+		result.Sessions = append(result.Sessions, goingRosterRow{AgentResponse: core.AgentResponse{Session: envoy.Session{SessionID: id, Title: titles[id], State: state}}, Claims: claims[id]})
 	}
 	answer.Body, err = json.Marshal(result)
 	if len(answer.Body) > agentwire.CallBodyLimit {

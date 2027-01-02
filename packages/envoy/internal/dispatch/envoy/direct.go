@@ -10,6 +10,7 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/errgroup"
@@ -21,7 +22,14 @@ import (
 	"github.com/sjawhar/envoy/presence"
 )
 
-const unrecordedReadsAtOnce = 8
+const (
+	unrecordedReadsAtOnce = 8
+	serviceRecordWait     = time.Second
+)
+
+// ErrAbsenceUnknown reports a session that nothing says is live, while nothing can say that it ended either.
+// Session, SessionPlugin and Role give it, and it is ErrUnavailable and ErrUnreachable too.
+var ErrAbsenceUnknown = errors.New("nothing says that the session stopped: the read service, which writes the presence of native sessions, is away or not back for long enough")
 
 // SessionsClient is what a Direct needs of envoybus.DispatchSessions, whose comments say what each
 // error means.
@@ -34,6 +42,7 @@ type SessionsClient interface {
 	Roles(ctx context.Context) (listenerwire.SessionsRolesAnswer, error)
 	Present(ctx context.Context, ids []string) (map[string]presence.SessionPresence, error)
 	EverySession(ctx context.Context) ([]presence.SessionPresence, error)
+	ReadServiceRecord(ctx context.Context) (presence.ServiceRecord, error)
 }
 
 type roleRoutes interface {
@@ -53,15 +62,32 @@ type roleRoutes interface {
 // request is ErrUnavailable alone. Neither is ever an empty list or ErrNotFound.
 type Direct struct {
 	roleRoutes
-	sessions  SessionsClient
-	publisher PublisherClient
-	roles     *RoleReader
-	clock     clock.Clock
-	logger    *slog.Logger
+	sessions        SessionsClient
+	publisher       PublisherClient
+	roles           *RoleReader
+	clock           clock.Clock
+	logger          *slog.Logger
+	nativeFollowers bool
+	recordUnread    atomic.Bool
 }
 
-func NewDirect(client *Client, sessions SessionsClient, publisher PublisherClient, roles *RoleReader) *Direct {
-	return &Direct{roleRoutes: client, sessions: sessions, publisher: publisher, roles: roles, clock: client.clock, logger: client.logger}
+type DirectOption func(*Direct)
+
+// WithNativeFollowers says whether a session can be on Envoy's native path (DISPATCH_NATIVE_FOLLOWERS).
+// No listener knows such a session, so the endpoint's stopped and unknown say nothing of it. The read
+// service alone writes its presence, so while that service is away an old presence, or none, says nothing
+// either. Each read takes that service's record before the presence, since a newer record must not judge
+// an older presence.
+func WithNativeFollowers(on bool) DirectOption {
+	return func(d *Direct) { d.nativeFollowers = on }
+}
+
+func NewDirect(client *Client, sessions SessionsClient, publisher PublisherClient, roles *RoleReader, options ...DirectOption) *Direct {
+	d := &Direct{roleRoutes: client, sessions: sessions, publisher: publisher, roles: roles, clock: client.clock, logger: client.logger}
+	for _, option := range options {
+		option(d)
+	}
+	return d
 }
 
 var _ Directory = (*Direct)(nil)
@@ -94,11 +120,33 @@ func (d *Direct) listFailure(asked string, err error) error {
 	return d.failure(asked, err)
 }
 
-func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
+// absenceKnown is whether a session has stopped when nothing says that it is live. It waits for the read service's
+// record half the two seconds that the callers of Sessions give it, so that a record without an answer leaves
+// the presence its time. Since a page lists again and again, it logs failed reads once until one succeeds.
+func (d *Direct) absenceKnown(ctx context.Context) bool {
+	if !d.nativeFollowers {
+		return true
+	}
+	recordCtx, cancel := d.clock.WithTimeout(ctx, serviceRecordWait)
+	defer cancel()
+	service, err := d.sessions.ReadServiceRecord(recordCtx)
+	if err != nil {
+		if ctx.Err() == nil && !d.recordUnread.Swap(true) {
+			d.logger.Warn("dispatch: cannot read the record that Envoy's read service keeps of itself, so Dispatch cannot tell that a session stopped", "error", err)
+		}
+		return false
+	}
+	d.recordUnread.Store(false)
+	return service.AbsenceKnown(d.clock.Now())
+}
+
+func (d *Direct) Sessions(ctx context.Context) (found []Session, absenceUnknown bool, err error) {
 	var listed []presence.SessionPresence
 	var held listenerwire.SessionsRolesAnswer
+	var absenceKnown bool
 	var reads errgroup.Group
 	reads.Go(func() (err error) {
+		absenceKnown = d.absenceKnown(ctx)
 		if listed, err = d.sessions.EverySession(ctx); err != nil {
 			return fmt.Errorf("the presence of every session: %w", err)
 		}
@@ -111,7 +159,7 @@ func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
 		return nil
 	})
 	if err := reads.Wait(); err != nil {
-		return nil, d.listFailure("the list of sessions", err)
+		return nil, false, d.listFailure("the list of sessions", err)
 	}
 	now, sessions := d.clock.Now(), make(map[string]Session, len(listed))
 	for _, row := range listed {
@@ -130,8 +178,8 @@ func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
 		found.Roles = row.Roles
 		sessions[row.SessionID] = found
 	}
-	if err := d.addUnrecorded(ctx, sessions, held.Registered); err != nil {
-		return nil, d.listFailure("the list of sessions", err)
+	if err := d.addUnrecorded(ctx, sessions, held.Registered, absenceKnown); err != nil {
+		return nil, false, d.listFailure("the list of sessions", err)
 	}
 	for _, row := range held.Registered {
 		if found, present := sessions[row.SessionID]; present {
@@ -139,10 +187,10 @@ func (d *Direct) Sessions(ctx context.Context) ([]Session, error) {
 			sessions[row.SessionID] = found
 		}
 	}
-	return slices.SortedFunc(maps.Values(sessions), func(a, b Session) int { return cmp.Compare(a.SessionID, b.SessionID) }), nil
+	return slices.SortedFunc(maps.Values(sessions), func(a, b Session) int { return cmp.Compare(a.SessionID, b.SessionID) }), !absenceKnown, nil
 }
 
-func (d *Direct) addUnrecorded(ctx context.Context, sessions map[string]Session, registered []listenerwire.SessionRoles) error {
+func (d *Direct) addUnrecorded(ctx context.Context, sessions map[string]Session, registered []listenerwire.SessionRoles, absenceKnown bool) error {
 	ctx, cancel := d.clock.WithTimeout(ctx, CallWindow)
 	defer cancel()
 	found := make([]Session, len(registered))
@@ -153,7 +201,8 @@ func (d *Direct) addUnrecorded(ctx context.Context, sessions map[string]Session,
 			continue
 		}
 		reads.Go(func() (err error) {
-			if found[index], _, err = d.running(readCtx, row.SessionID, nil); errors.Is(err, ErrNotFound) {
+			found[index], _, err = d.running(readCtx, row.SessionID, nil, absenceKnown)
+			if errors.Is(err, ErrNotFound) || errors.Is(err, ErrAbsenceUnknown) {
 				return nil
 			}
 			return err
@@ -187,18 +236,21 @@ func (d *Direct) SessionsByID(ctx context.Context, ids []string) ([]Session, err
 }
 
 func (d *Direct) Session(ctx context.Context, sessionID string) (Session, error) {
-	found, _, err := d.running(ctx, sessionID, nil)
+	found, _, err := d.running(ctx, sessionID, nil, d.absenceKnown(ctx))
 	return found, d.sessionFailure(sessionID, err)
 }
 
 func (d *Direct) SessionPlugin(ctx context.Context, sessionID string) (plugin, version string, err error) {
-	_, record, err := d.running(ctx, sessionID, nil)
+	_, record, err := d.running(ctx, sessionID, nil, d.absenceKnown(ctx))
 	return record.Plugin, record.PluginVersion, d.sessionFailure(sessionID, err)
 }
 
 func (d *Direct) sessionFailure(sessionID string, err error) error {
 	if err == nil || errors.Is(err, ErrNotFound) {
 		return err
+	}
+	if errors.Is(err, ErrAbsenceUnknown) {
+		return unreachable(fmt.Errorf("%w: the session %s: %w", ErrUnavailable, sessionID, err))
 	}
 	return d.failure("the session "+sessionID, err)
 }
@@ -207,7 +259,7 @@ func (d *Direct) sessionFailure(sessionID string, err error) error {
 // it is live. Presence alone would say unresponsive of every session at work while no listener is there
 // to write it, and the claims of a session that is unresponsive for long are taken from it. process is
 // that of presentSession.
-func (d *Direct) running(ctx context.Context, sessionID string, process *string) (Session, native.Presence, error) {
+func (d *Direct) running(ctx context.Context, sessionID string, process *string, absenceKnown bool) (Session, native.Presence, error) {
 	ctx, cancel := d.clock.WithTimeout(ctx, CallWindow)
 	defer cancel()
 	held, err := d.sessions.Present(ctx, []string{sessionID})
@@ -219,6 +271,7 @@ func (d *Direct) running(ctx context.Context, sessionID string, process *string)
 		return found, record, nil
 	}
 	read, err := d.readSend(ctx, sessionID)
+	stopped, unknown := read.State == listenerwire.ResolvedStopped, read.State == listenerwire.ResolvedUnknown
 	switch {
 	case err != nil:
 		return Session{}, native.Presence{}, err
@@ -228,7 +281,9 @@ func (d *Direct) running(ctx context.Context, sessionID string, process *string)
 		}
 		found.State, found.LastSeen, found.FromRecord = read.State, max(found.LastSeen, read.LastSeen), read.FromRecord
 		return found, record, nil
-	case read.State == listenerwire.ResolvedUnknown && present:
+	case (stopped || unknown) && !absenceKnown:
+		return Session{}, native.Presence{}, ErrAbsenceUnknown
+	case present && (unknown || stopped && d.nativeFollowers):
 		return found, record, nil
 	}
 	absent := lookupNotFoundError{handoff: read.Handoff}

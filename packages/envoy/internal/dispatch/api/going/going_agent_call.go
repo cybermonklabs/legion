@@ -231,14 +231,25 @@ func (a *AgentListener) answerRead(ctx context.Context, caller core.ResolvedCall
 	default:
 		return a.serveRead(ctx, caller, path), nil
 	}
+	var said struct {
+		AbsenceUnknown bool `json:"absence_unknown"`
+	}
 	listed, answer, err := core.GoingPages(url.Values{"sort": {"-last_seen"}}, func(row core.AgentResponse) string { return row.SessionID },
 		func(page url.Values) (agentwire.CallAnswer, error) {
-			return a.serveRead(ctx, caller, path+"?"+page.Encode()), nil
+			answer := a.serveRead(ctx, caller, path+"?"+page.Encode())
+			if answer.Status != http.StatusOK || answer.Cut {
+				return answer, nil
+			}
+			// A page leaves absence_unknown out where it is false, so one page's true holds for the rest of the list.
+			if page.Get("offset") == "0" {
+				said.AbsenceUnknown = false
+			}
+			return answer, json.Unmarshal(answer.Body, &said)
 		})
 	if err != nil || answer.Status != http.StatusOK || answer.Cut {
 		return answer, err
 	}
-	return Of(a.S).goingRosterTold(ctx, caller.Actor, listed, answer)
+	return Of(a.S).goingRosterTold(ctx, caller.Actor, listed, said.AbsenceUnknown, answer)
 }
 
 func limitsOfSchema(answer agentwire.CallAnswer) (agentwire.CallAnswer, error) {

@@ -13,6 +13,7 @@ import type {
   IssueCoverage,
   IssueProgress,
   IssueRouteStatus,
+  IssueRouteStatusReason,
   MessageEventPayload,
   ReferenceLink,
 } from "@legion/contracts";
@@ -123,7 +124,7 @@ export function claimText(
       : " · unresponsive";
   const marker =
     holding === "unknown"
-      ? " · liveness unknown"
+      ? ` · liveness unknown${agents?.absenceUnknown ? " (Envoy can't tell right now whether it is running, so the claim may not be free; try again in a few minutes)" : ""}`
       : holding === "lapsed"
         ? " · not running"
         : holding === "unresponsive"
@@ -139,8 +140,9 @@ function holderLiveness(
 ): ClaimHolderLiveness {
   if (claim.actor.kind !== "session") return read;
   const row = agents?.liveness.get(claim.actor.id);
+  const holderState = read.holder_state ?? row?.holder_state;
+  if (agents?.absenceUnknown && holderState !== "live") return { holder_state: "unknown" };
   if (row === undefined) return read;
-  const holderState = read.holder_state ?? row.holder_state;
   const lastSeen = read.last_seen ?? row.last_seen;
   const takeableAt = read.takeable_at ?? row.takeable_at;
   return {
@@ -153,6 +155,7 @@ function holderLiveness(
 export interface LiveAgents {
   readonly titles: ReadonlyMap<string, string>;
   readonly liveness: ReadonlyMap<string, ClaimHolderLiveness>;
+  readonly absenceUnknown: boolean;
 }
 
 export async function liveAgents(
@@ -168,10 +171,11 @@ export async function liveAgents(
     return undefined;
   }
   try {
-    const agents = await client.agentStates(sessions);
+    const { absenceUnknown, rows } = await client.agentStates(sessions);
     return {
-      titles: new Map(agents.map((agent) => [agent.session_id, agent.title])),
-      liveness: new Map(agents.map((agent) => [agent.session_id, agentLiveness(agent)])),
+      titles: new Map(rows.map((agent) => [agent.session_id, agent.title])),
+      liveness: new Map(rows.map((agent) => [agent.session_id, agentLiveness(agent)])),
+      absenceUnknown,
     };
   } catch {
     return undefined;
@@ -214,6 +218,14 @@ export function sessionsNamedBy(issue: RoutedIssue & Pick<Issue, "claim">): read
   return issue.route_holder == null ? holders : [...holders, issue.route_holder];
 }
 
+const UNKNOWN_REACH: Record<IssueRouteStatusReason, string> & Partial<Record<string, string>> = {
+  refilling:
+    " (the Envoy listener's agent list is refilling, so whether it reaches anyone is unknown; try again in a moment)",
+  unreachable: " (the Envoy listener did not answer, so whether it reaches anyone is unknown)",
+  absence_unknown:
+    " (Envoy can't tell right now which agents are running, so whether it reaches anyone is unknown; try again in a few minutes)",
+};
+
 export function routeText(
   issue: RoutedIssue,
   {
@@ -240,10 +252,8 @@ export function routeText(
     no_holder: issue.route.startsWith("role:")
       ? " (nobody holds it right now)"
       : " (that session is not running right now)",
-    unknown:
-      issue.route_status_reason === "refilling"
-        ? " (the Envoy listener's agent list is refilling, so whether it reaches anyone is unknown; try again in a moment)"
-        : " (the Envoy listener did not answer, so whether it reaches anyone is unknown)",
+    // A newer server can send a reason that this client does not know.
+    unknown: UNKNOWN_REACH[issue.route_status_reason ?? "unreachable"] ?? UNKNOWN_REACH.unreachable,
   };
   const status = issue.route_status;
   return issue.route + (status != null && isRouteStatus(status) ? reach[status] : "");

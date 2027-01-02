@@ -145,7 +145,7 @@ func (d *Direct) Role(ctx context.Context, role string) (Session, error) {
 	if err != nil {
 		return Session{}, err
 	}
-	holder, _, err := d.running(ctx, held.SessionID, &held.ClientInstanceID)
+	holder, _, err := d.running(ctx, held.SessionID, &held.ClientInstanceID, d.absenceKnown(ctx))
 	err = d.sessionFailure(held.SessionID, err)
 	if errors.Is(err, ErrNotFound) {
 		holder, err = Session{SessionID: held.SessionID, State: StateGone}, nil
@@ -178,7 +178,7 @@ func (h *HolderSessions) Holder(ctx context.Context, sessionID string) (rolereso
 // takes it. One that the endpoint has gone has an entry of its last time instead: an event for a role is kept
 // for the next holder where the holder is known to be gone, and waits where nothing dates it.
 func (h *HolderSessions) HolderProcess(ctx context.Context, sessionID, clientInstanceID string) (roleresolution.SessionEntry, error) {
-	found, _, err := h.direct.running(ctx, sessionID, &clientInstanceID)
+	found, _, err := h.direct.running(ctx, sessionID, &clientInstanceID, true)
 	var absent lookupNotFoundError
 	switch {
 	case err == nil:

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -76,7 +77,8 @@ func (rig agentsListRig) silence() {
 
 type agentsListAnswer struct {
 	statesAnswer
-	Unread []string `json:"unread"`
+	Unread         []string `json:"unread"`
+	AbsenceUnknown bool     `json:"absence_unknown"`
 }
 
 func agentsListOf(t *testing.T, what string, response *httptest.ResponseRecorder) agentsListAnswer {
@@ -871,6 +873,40 @@ func TestTheAgentsListCallsNoSessionEndedWithoutAFreshListOfThoseThatRun(t *test
 	for _, query := range []string{"", "?role=" + listRole} {
 		if refused := rig.Read(t, "/api/v2/agents"+query, ""); refused.Code != http.StatusServiceUnavailable {
 			t.Errorf("GET /api/v2/agents%s with no list of those that run: %d %s, want 503", query, refused.Code, refused.Body)
+		}
+	}
+}
+
+func TestTheAgentsListCallsNoSessionEndedWhileNoAbsenceIsKnown(t *testing.T) {
+	t.Parallel()
+	sessions := &apitest.NativeSessions{}
+	reader := &apitest.FakePodReader{BindingsField: map[string]podview.Binding{listRunning: {Pod: "example-pod-a"}}}
+	rig := newAgentsListRig(t, testserver.TestServerOptions{PodView: reader, EnvoyDirectory: testserver.NativeDirectory(sessions)})
+	rig.recordEnded(t, listEnded)
+	running := map[string]time.Time{listRunning: time.Now()}
+	for _, stands := range []struct {
+		readService    string
+		stand          func()
+		ended          string
+		absenceUnknown bool
+		unread         []string
+	}{
+		{"away", func() { sessions.Stand(apitest.ReadServiceAway(), running) }, "unknown", true, []string{"pod"}},
+		{"back", func() { sessions.Stand(apitest.ReadServiceBack(), running) }, "gone", false, nil},
+	} {
+		stands.stand()
+		testserver.ExpireStoredRoster(t, rig.served)
+		answer := rig.list(t, "include=pod&ids="+listRunning+","+listEnded)
+		live, _ := answer.item(listRunning)
+		ended, _ := answer.item(listEnded)
+		if live["state"] != "live" || live["pod"] == nil || ended["state"] != stands.ended || ended["title"] != "The ended planner" ||
+			answer.AbsenceUnknown != stands.absenceUnknown || !slices.Equal(answer.Unread, stands.unread) {
+			t.Errorf("with the read service %s the list is %v with absence_unknown %t and %v unread, want the live session with its pod, the other %s, %t and %v",
+				stands.readService, answer.Items, answer.AbsenceUnknown, answer.Unread, stands.ended, stands.absenceUnknown, stands.unread)
+		}
+		if holders := rig.list(t, "role="+listRole); len(holders.Items) != 0 || holders.AbsenceUnknown != stands.absenceUnknown {
+			t.Errorf("with the read service %s the holders of a role are %v with absence_unknown %t, want none with %t",
+				stands.readService, holders.Items, holders.AbsenceUnknown, stands.absenceUnknown)
 		}
 	}
 }

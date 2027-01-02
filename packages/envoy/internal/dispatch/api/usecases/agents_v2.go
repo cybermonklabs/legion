@@ -58,6 +58,7 @@ type agentRow struct {
 type agentsPage struct {
 	core.Page[agentRow] `dispatch:"private"`
 	Unread              []string `json:"unread,omitempty" enum:"state,role,pod,asks"`
+	AbsenceUnknown      bool     `json:"absence_unknown,omitempty"`
 }
 
 func (s *Server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
@@ -140,9 +141,10 @@ func (s *Server) agentsPageOf(ctx context.Context, w http.ResponseWriter, roster
 	for index, agent := range told {
 		pod, read := pods[agent.SessionID]
 		rows[index] = agentRow{AgentResponse: agent, Pod: pod}
-		podUnread = podUnread || withPods && !read && roster.Lists(agent.SessionID)
+		podUnread = podUnread || withPods && (!read && roster.Lists(agent.SessionID) || agent.State == core.AgentStateUnknown)
 	}
 	answer.Page = core.NewPage(rows, page.Total, query.PageQuery)
+	answer.AbsenceUnknown = roster.AbsenceUnknown()
 	if !roster.Answered {
 		answer.Unread = append(answer.Unread, "state")
 		if len(query.Role) > 0 {

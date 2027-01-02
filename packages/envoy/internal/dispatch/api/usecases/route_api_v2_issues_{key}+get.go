@@ -47,9 +47,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"claim is in, read from the Envoy listener, each null where there is none; where the listener did not " +
 			"answer, a route's route_status is unknown with route_status_reason unreachable or refilling, a session " +
 			"holder's holder_state is unknown, and route_holder, last_seen and takeable_at are null; " +
-			"a route reads no_holder where the caller may not see its holder or the project of its role, and where they may not see the session that " +
-			"holds the claim, last_seen is null, holder_state is gone and takeable_at is now if the claim can be taken " +
-			"now, and else holder_state is unknown; " +
+			"while Dispatch cannot tell that a session stopped (absence_unknown at GET /api/v2/agents), a route that " +
+			"reaches no live session reads unknown with the reason absence_unknown, and a session holder that is not " +
+			"live has holder_state unknown and takeable_at null; " +
+			"a route reads as one that nobody holds where the caller may not see its holder or the project of its role, " +
+			"and where they may not see the session that holds the claim, last_seen is null, holder_state is gone and " +
+			"takeable_at is now if the claim can be taken now, and else holder_state is unknown; " +
 			"referenced_by_count, how many references to it stand; pull_request, one pull request that Dispatch " +
 			"attributes to it, as {repo, number, state, url}: the open one with the highest number, else the one that " +
 			"merged last, else the closed one with the highest number, left out when it has none (GET " +

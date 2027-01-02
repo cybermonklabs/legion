@@ -25,9 +25,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"capabilities, state (live or unresponsive, as the listener judges the session's last registration) and "+
 			"last_seen: null for a live session and the listener's epoch milliseconds for an unresponsive one, so a "+
 			"heartbeat changes no answer. "+core.AgentFromRecordText+" "+core.SessionHeldText+" "+
-			"A missing row does not tell the caller whether the session is running. "+
+			"A missing row does not tell the caller whether the session is running. "+core.AbsenceUnknownText+" "+
 			"limit 1 to %d (default %d, so one page holds every answer) and offset; {items, total, limit, "+
-			"offset}, total the sessions listed. No value, more than %d, an empty value, or a value longer than %d "+
+			"offset, absence_unknown}, total the sessions listed. No value, more than %d, an empty value, or a value longer than %d "+
 			"bytes is 400 INVALID_QUERY naming the parameter. 503 ENVOY_UNAVAILABLE where Dispatch has no listener "+
 			"configured, 503 ENVOY_REFILLING with a Retry-After while the listener refills its list, and 503 for as "+
 			"long as the listener has not answered.", contracts.KnownSessionsMax, contracts.KnownSessionsMax,
@@ -37,7 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query: core.AgentStatesQuery{},
 		List:  routing.ListBounds{Default: contracts.KnownSessionsMax, Max: contracts.KnownSessionsMax},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: core.Page[agentStateRow]{},
+			Status: http.StatusOK, Response: agentStatePage{},
 			TaggedAtV1: "Every page polls the states of the sessions and roles it draws, and most polls find them as " +
 				"they were: a poll that names the tag of the answer it holds is answered 304 with no body.",
 		},
