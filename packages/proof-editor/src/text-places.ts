@@ -1,11 +1,14 @@
-import type { Nodes, Root, RootContent } from "mdast";
-import type { CompileContext, Extension } from "mdast-util-from-markdown";
+import type { CompileContext, Extension, fromMarkdown } from "mdast-util-from-markdown";
 import remarkParse from "remark-parse";
 import { type Processor, unified } from "unified";
 import type { BlockSchema } from "./block-schema.js";
 import { applyParseRemarkPlugins } from "./remark-plugins.js";
 import type { Place } from "./server-text.js";
 import { utf8Offsets } from "./utf8-offsets.js";
+
+type Root = ReturnType<typeof fromMarkdown>;
+type RootContent = Root["children"][number];
+type Nodes = Root | RootContent;
 
 interface Span {
   readonly start: number;
