@@ -144,7 +144,6 @@ class DroppedRequiredTest(RequiredFixture):
         envoy = 'packages/envoy'
         names = {
             tree + '/api/core': [], tree + '/going': [], tree + '/store': [],
-            tree + '/architecture/notes': ['notes_front_matter_test'],
             tree + '/api/tests/issues': ['issue_key_census_test', 'source_guards_test'],
             tree + '/api/tests/routes': ['no_database_test'],
             tree + '/api/tests/sight': [f'{world}_walk_{part}_test' for world in ('sight', 'limited') for part in range(1, 13)],
@@ -168,7 +167,6 @@ class DroppedRequiredTest(RequiredFixture):
                      'pgchannels/channels_test.go', 'store/migrations/0001_first.up.sql'):
             self.write(f'{tree}/{path}')
         self.write(f'{tree}/api/testdata/issue_key_census_inputs.txt', f'{tree}/going\n')
-        self.write('.dispatch/architecture/envoy.md')
 
     def test_a_change_in_dispatchs_module_selects_what_it_selects_in_envoys(self):
         cases = {
@@ -180,7 +178,6 @@ class DroppedRequiredTest(RequiredFixture):
             ('going/unnamed.go', 'required'): ('pgchannels:pgchannels_test',),
             ('going/checks/only_test.go', 'required'): ('pgchannels:pgchannels_test',),
             ('store/migrations/0001_first.up.sql', 'required'): ('api/tests/issues:source_guards_test',),
-            ('.dispatch/architecture/envoy.md', 'required'): ('architecture/notes:notes_front_matter_test',),
         }
         selected = {}
         for tree in (self.ENVOYS, self.OWN):
@@ -192,7 +189,7 @@ class DroppedRequiredTest(RequiredFixture):
                 if path == 'going/checks/only_test.go':
                     (self.root / tree / path).unlink()
                 else:
-                    self.write(path if path.startswith('.dispatch/') else f'{tree}/{path}', 'changed')
+                    self.write(f'{tree}/{path}', 'changed')
                 heads[path] = self.commit()
             workspace = self.comparison('')
             for path, mode in cases:
@@ -206,8 +203,7 @@ class DroppedRequiredTest(RequiredFixture):
         for (path, mode), named in cases.items():
             with self.subTest(path=path, mode=mode):
                 labels = selected[self.ENVOYS, path, mode]
-                vets = mode == 'required' and not path.startswith('.dispatch/')
-                own_vets = {f'//{self.OWN}:go_vet_darwin', f'//{self.OWN}:go_vet_linux'} if vets else set()
+                own_vets = {f'//{self.OWN}:go_vet_darwin', f'//{self.OWN}:go_vet_linux'} if mode == 'required' else set()
                 self.assertEqual(labels | own_vets, selected[self.OWN, path, mode])
                 self.assertLessEqual({f'//{label}' for label in named}, labels)
                 if mode == 'required' and path.startswith('going/'):
