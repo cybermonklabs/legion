@@ -91,6 +91,10 @@ func mixItemRow(route, hole, value string) string {
 }
 
 func mixItemLookups(e *mixEntry) []mixItemLookup {
+	if e.correlation == correlateReferenced {
+		_, table := holeResolver(e.Route, "id")
+		return []mixItemLookup{{list: "addresses of the " + table.Table, holes: []string{"id"}, extra: "named.owner", from: mixReferencedOwner(table.Table)}}
+	}
 	holes := routeHoles(e.Route)
 	has := func(hole string) bool { return slices.Contains(holes, hole) }
 	artifact := mixLookUp("artifacts", "a", `a.id = `+store.CastableUUID("l.v1")+` and `+mixItemArtifact(e.Route, "a"))
@@ -157,7 +161,7 @@ func (s *mixSetup) itemWithinSpans(route string, item mixItem) bool {
 func loadMixItemRows(ctx context.Context, conn *pgx.Conn, p *mixPools, s *mixSetup) error {
 	p.itemRows = map[string]map[string]string{}
 	lookups, listed := map[string]mixItemLookup{}, map[string]map[string][]string{}
-	for _, e := range s.itemEntries() {
+	for _, e := range slices.Concat(s.itemEntries(), s.referencedEntries()) {
 		route := s.itemRoute(e)
 		if route == nil || e.Kind == kindWrite || itemGap(e) != "" {
 			continue

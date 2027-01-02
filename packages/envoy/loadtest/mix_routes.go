@@ -271,7 +271,7 @@ const (
 )
 
 var mixQueryDraws = []mixQueryDraw{drawQuestion, drawSearch, drawProject, drawKeyRef, drawKey, drawRepo, drawWords,
-	drawHandoffIDs, drawFromVersion, drawToVersion, drawListedSessions, drawSessionChunk, drawItems, drawBaseBranch, drawApprovedHead, drawNewHead}
+	drawHandoffIDs, drawFromVersion, drawToVersion, drawListedSessions, drawSessionChunk, drawItems, drawReference, drawBaseBranch, drawApprovedHead, drawNewHead}
 
 type mixCorrelation int
 
@@ -290,6 +290,7 @@ const (
 	correlateBoardMove
 	correlateClose
 	correlateWeighed
+	correlateReferenced
 )
 
 func mixCorrelationOf(route string, q mixReadQuery) mixCorrelation {
@@ -412,7 +413,7 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v1/reference-row-count":                                    {Subject: []string{"to", "surface", "kind", "node_kind"}, Query: mixReferencedBy},
 	"GET /api/v1/reference-rows":                                         {Subject: []string{"to", "surface", "kind", "node_kind"}, Query: mixReferencedBy},
 	"GET /api/v1/reference-targets":                                      {Subject: []string{"ref"}, Query: "ref={key_ref}"},
-	"GET /api/v1/references":                                             {Subject: []string{"to", "from"}, Query: "to={key_ref}"},
+	"GET /api/v1/references":                                             {Subject: []string{"to", "from"}, Query: "{reference}"},
 	"GET /api/v1/references/questions":                                   {Subject: []string{"kind", "id"}, Query: "{question}"},
 	"GET /api/v1/related-checks":                                         {},
 	"GET /api/v1/repositories/{owner}/{repo}/snippet":                    {Subject: []string{"blob"}},
@@ -484,7 +485,7 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/reference-row-count":                                    {Subject: []string{"to", "surface", "kind", "node_kind"}, Query: mixReferencedBy},
 	"GET /api/v2/reference-rows":                                         {Subject: []string{"to", "surface", "kind", "node_kind"}, Query: mixReferencedBy},
 	"GET /api/v2/reference-targets":                                      {Subject: []string{"ref"}, Query: "ref={key_ref}"},
-	"GET /api/v2/references":                                             {Subject: []string{"to", "from"}, Query: "to={key_ref}"},
+	"GET /api/v2/references":                                             {Subject: []string{"to", "from"}, Query: "{reference}"},
 	"GET /api/v2/related-check-stats":                                    {},
 	"GET /api/v2/repositories/{owner}/{repo}/forward-merge":              {Subject: []string{"base", "from", "to"}, Query: "base={base_branch}&from={approved_head}&to={new_head}"},
 	"GET /api/v2/repositories/{owner}/{repo}/snippet":                    {Subject: []string{"blob"}},

@@ -591,6 +591,7 @@ go_library(
         "mix_read_forms.go",
         "mix_reads_more.go",
         "mix_redact.go",
+        "mix_references.go",
         "mix_replay.go",
         "mix_replay_run.go",
         "mix_request.go",
@@ -3668,6 +3669,7 @@ go_test(
 # gazelle:exclude mix_population_test.go
 # gazelle:exclude mix_reads_more_test.go
 # gazelle:exclude mix_reads_test.go
+# gazelle:exclude mix_references_test.go
 # gazelle:exclude mix_registered_test.go
 # gazelle:exclude mix_replay_test.go
 # gazelle:exclude mix_search_burst_test.go
@@ -3748,6 +3750,7 @@ go_test(
         "mix_population_test.go",
         "mix_reads_more_test.go",
         "mix_reads_test.go",
+        "mix_references_test.go",
         "mix_registered_test.go",
         "mix_replay_test.go",
         "mix_search_burst_test.go",
