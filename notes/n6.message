@@ -1,0 +1,15 @@
+dispatch: a stall no longer undoes a stored check run, and the run keeps its App (INFRA-10507)
+
+PostgreSQL ends a transaction that holds the check-run journal's lock and then
+sends nothing for a second. It also ended the one that stores GitHub's answer,
+and the next pass could post that verdict again. The lock is now on the writes
+of an attempt alone. A write of a verdict, and one that changes only an
+attempt's unresolved, take none, in both builds: the window makes them on the
+session that holds its lease.
+
+Where the configuration has the App's client id alone, the window wrote 0 as
+the App of each run, also over a known one. It now reads the App's id from
+GitHub once, and a write without an id keeps the one that the run has.
+
+Omp-Session: 01a2cf79-b492-77da-a492-6697e57b59c7
+Legion-Role: implementer

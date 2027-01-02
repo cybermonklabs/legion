@@ -3,9 +3,15 @@
 Not for merging. Everything here supports two changes: the move of the merge window's journal (pull request 20257)
 and the later deletion of its old tables.
 
-- The head of the pull request: `ed48b3d291cd446442bca16518c937e836cdbf44`.
-- The deletion on that head: `a349032bf22aab6af7a5e8f38d3082d3cdb03cfd`, branch `scratch/INFRA-10507-w2-journal-3`.
-- The deletion with the lock-form test of `floor-drops`: `17add193f1647ca5e5e285e8cac7ff9538d9c4c5`, branch `scratch/INFRA-10507-w2-journal-trial-2`.
+- The candidate for the head of the pull request: `4c1ec4f8028b55e7bec0210ad3302390b2928fe6`, branch `scratch/INFRA-10507-journal-answer-2`. Its parent merges `main` at `7d673cb7` into `ed48b3d2`.
+- Its control, with the lock triggers of `ed48b3d2`: `5419d0b336f9a5c73dc236079b02ae4a8475c201`, branch `scratch/INFRA-10507-journal-answer-2-control`. The two stall tests have to fail there.
+- The deletion: `13cdc1edc4bdd8f08c3fb51f9b3bcfd2775b29ad`, branch `scratch/INFRA-10507-w2-journal-5`. Its parent `48255c99335587b37ebd6eb7b85f9df256497f12` merges the candidate with `main` at `008a9629`, which has the lock rule of #22176. So it needs no trial commit.
+
+To put the deletion on another head: `tools/w4.sh <work directory> <repository> <head>`. It needs `tools/resolve3.py`, `tools/commit.py` and `notes/w2.message` under the work directory.
+
+`trial/` holds the measurements of the lock's rule on a PostgreSQL 18 server of its own: `stress.sh` counts transactions and deadlocks, `run2.sh` plays a stall between the two statements of a confirmation.
+
+The steps below made the first version of the deletion, before the lock changed.
 
 `tools/` applies the deletion to another commit:
 

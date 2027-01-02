@@ -1,0 +1,10 @@
+\set i random(1,2)
+begin;
+select pg_advisory_xact_lock(9,:i) \gset x
+delete from merge_window_post_attempts where installation='i'||:i and attempted_at<=now()-interval '300 ms' and not unresolved;
+insert into merge_window_post_attempts(installation,attempted_at) values ('i'||:i,clock_timestamp()) returning id as att \gset
+commit;
+\sleep 1 ms
+delete from merge_window_post_attempts where id=:att;
+select coalesce(max(id),0) as late from merge_window_post_attempts where unresolved \gset
+update merge_window_post_attempts set received_run_id=:late,observe_after=null where id=:late and unresolved;
