@@ -33,6 +33,10 @@ func (w *CallerWorld) Probe(t *testing.T, mount CallerMount, request *http.Reque
 	case !mount.Socket:
 		route := mount.Route
 		route.Handler = counter
+		// The lookups of an operation read the server that they were bound on, and the table's has no database.
+		if hooks := route.Hooks; hooks.Project != nil || hooks.DocumentOwner != nil || hooks.ID != nil {
+			route.Hooks = w.servedRoute(t, mount).Hooks
+		}
 		if route.AuthorizeRequestKey != nil {
 			route.AuthorizeRequestKey = w.servedRoute(t, mount).AuthorizeRequestKey
 		}
