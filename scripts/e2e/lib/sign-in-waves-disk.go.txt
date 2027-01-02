@@ -22,10 +22,12 @@ const (
 )
 
 // wavesDisk is the disk of a PostgreSQL server that the script started itself, as sync-floor.c serves it: a write
-// of the log takes at least the time that stands in floor.
+// of the log takes at least the time that stands in floor. rest is the shortest that a commit took beside its write in
+// this run.
 type wavesDisk struct {
 	floor              *os.File
 	production, target time.Duration
+	rest               time.Duration
 	server, processors int
 }
 
@@ -124,14 +126,18 @@ func (s *wavesServer) oneCommit(t *testing.T) wavesCommit {
 // settle finds the shortest time of a write with which a commit takes the disk's target. measure sets such a time
 // and measures the commits under it. settle aims wavesCommitSpare above the target, since the disk can get faster
 // during a round, and sets the time again until a commit is no more than wavesCommitOff from that. Where a write
-// takes clearly longer than its shortest time, the disk is the slow part, and the time stays. It is never so short
-// that a commit would end before the target whose write the disk ends at once.
+// takes clearly longer than its shortest time, the disk is the slow part, and the time stays. With the shortest rest
+// of the run it is never less than wavesCommitOff above the target: the rest changes by some of that from round to
+// round, and a commit whose write the disk ends at once must still take the target.
 func (d *wavesDisk) settle(now wavesCommit, measure func(least time.Duration) wavesCommit) (least time.Duration, took wavesCommit, settled bool) {
 	next := d.target + wavesCommitSpare - now.beside
 	for range wavesCommitTries {
 		least = max(next, 0)
 		took = measure(least)
-		off, shortest := d.target+wavesCommitSpare-took.all, d.target-took.beside
+		if d.rest == 0 || took.beside < d.rest {
+			d.rest = took.beside
+		}
+		off, shortest := d.target+wavesCommitSpare-took.all, d.target+wavesCommitOff-d.rest
 		if off.Abs() <= wavesCommitOff && least >= shortest {
 			return least, took, true
 		}
@@ -163,7 +169,6 @@ func (s *wavesServer) holdCommits(t *testing.T, when string) {
 // for first: a commit whose write the disk ends at once has to take the target, and no more than it needs to.
 func wavesDiskSettles(t *testing.T) {
 	const us, beside = time.Microsecond, 65 * time.Microsecond
-	d := &wavesDisk{target: wavesShortestCommit}
 	for _, disk := range []struct {
 		slow, fast         time.Duration
 		ofTwenty, waitings int
@@ -185,11 +190,22 @@ func wavesDiskSettles(t *testing.T) {
 			}
 			return wavesCommitOf(took, writes)
 		}
+		d := &wavesDisk{target: wavesShortestCommit}
 		least, _, _ := d.settle(measure(0), measure)
 		if shortest := least + beside; shortest < d.target || shortest > d.target+wavesCommitSpare+wavesCommitOff {
 			t.Errorf("%d of 20 writes take %s and the others %s, and %d commits wait for another write first: a commit can take %s, want %s to %s",
 				disk.ofTwenty, disk.fast, disk.slow, disk.waitings, shortest, d.target, d.target+wavesCommitSpare+wavesCommitOff)
 		}
+	}
+	d, least := &wavesDisk{target: wavesShortestCommit}, time.Duration(0)
+	for _, rest := range []time.Duration{45 * us, 110 * us} {
+		measure := func(least time.Duration) wavesCommit {
+			return wavesCommit{all: least + rest, write: least, beside: rest}
+		}
+		least, _, _ = d.settle(measure(0), measure)
+	}
+	if shortest := least + 45*us; shortest < d.target {
+		t.Errorf("a commit took 45µs beside its write in one round and 110µs in the next: then it can take %s, want %s", shortest, d.target)
 	}
 }
 
