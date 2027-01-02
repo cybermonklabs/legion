@@ -188,7 +188,7 @@ func sendTaskHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			writeJSONError(w, http.StatusServiceUnavailable, "could not confirm the recipient's registration")
 			return
 		}
-		if !found || !edgeScopeOf(r, nil).shows(current) || d.privateProjects.holdOf(r).unseen(entryScope(current)) != nil ||
+		if !found || !edgeScopeOf(r, nil).shows(current) || d.privateProjects.holdOf(r).unseen(request.TargetSession, entryScope(current)) != nil ||
 			d.sessions.EntryState(current) == session.Gone {
 			writeJSONError(w, http.StatusNotFound, "no live recipient for this exact-session task")
 			return

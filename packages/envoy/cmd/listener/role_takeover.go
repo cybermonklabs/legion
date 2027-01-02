@@ -1265,8 +1265,8 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 		return roleFrameResult{}
 	}
 	eventID, _ := roleframe.FieldText("event_id", frame.EventID)
-	stored := bus.StoredMessage{Sequence: msg.StreamSeq, Subject: msg.Subject, Time: msg.StoredAt, MsgID: msg.Header.Get(nats.MsgIdHdr), Keep: bus.KeepOf(msg.Subject, msg.Header)}
-	if stored.Keep.Receipts && retiredControllerNotice(frame.Envelope(), role, stored) {
+	notice := bus.StoredMessage{Sequence: msg.StreamSeq, Subject: msg.Subject, Time: msg.StoredAt, MsgID: msg.Header.Get(nats.MsgIdHdr), Keep: bus.KeepOf(msg.Subject, msg.Header)}
+	if notice.Keep.Receipts && retiredControllerNotice(frame.Envelope(), role, notice) {
 		if reserve != nil && !reserve() {
 			return roleFrameResult{}
 		}
