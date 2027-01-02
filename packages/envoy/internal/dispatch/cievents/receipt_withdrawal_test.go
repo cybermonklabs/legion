@@ -308,58 +308,52 @@ func TestARedeliverysFirstReceiptHoldsForItsOwnMinute(t *testing.T) {
 	}
 }
 
-// ReadChecksOrFirstReceipts answers the check selection's view, which holds a first receipt's context
-// as main's receipt holds it, and whether first receipts alone hold it, with the head's evidence
-// generation, which each receipt that changes the head raises: a reader that reads GitHub for such a
-// head keeps that answer while the generation stands. A receipt of an accepted copy, which main's
-// receipt stands for too, is no first receipt.
+// ReadPastStuckFirstReceipts answers the check selection's view, which holds a first receipt's
+// context, and whether it is whole but for stuck first receipts. In its first minute in the record a
+// first receipt holds the readers, as main's receipt holds them at the same position of the receipt
+// stream (the listener stores the receipt of the accepted copy or a withdrawal within 11 seconds).
+// After that minute its listener is known to have ended between its two receipts, where main stores no
+// receipt, so the view is whole past it. A redelivery's first receipt holds for its own first minute.
+// A receipt of an accepted copy, which main's receipt stands for, holds at any age.
 // Controls: with no receipt the view is whole (the reader sees no other gap); the first receipt's gap
-// is in the view (the check selection holds the context).
-// Mutants: a first receipt reads as no hold by first receipts (held false; fails); a receipt of an
-// accepted copy reads as one (held true; fails); the generation stands through a receipt that changes
-// the head (the same generation after the second first receipt; fails).
-func TestReadChecksOrFirstReceiptsNamesAHeadThatOnlyFirstReceiptsHold(t *testing.T) {
+// is in the view at every step (the check selection holds the context).
+// Mutants: the readers hold at a first receipt at any age (not whole after its minute; fails); the
+// readers hold at no first receipt (whole in its first minute; fails); a redelivery's first receipt
+// keeps the row's store time (whole in the redelivery's first minute; fails); a receipt of an accepted
+// copy ends its hold after a minute (whole once it is two minutes old; fails).
+func TestReadPastStuckFirstReceiptsAnswersPastAFirstReceiptOnlyAfterItsFirstMinute(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
 	registry := NewRegistry()
-	read := func(step string, wantHeld, wantBuildHeld bool) int64 {
+	read := func(step string, wantWhole, wantHeld bool) {
 		t.Helper()
-		view, held, generation, err := ReadChecksOrFirstReceipts(t.Context(), pool, testRepo, readerSHA)
+		view, whole, err := ReadPastStuckFirstReceipts(t.Context(), pool, testRepo, readerSHA)
 		if err != nil {
 			t.Fatalf("%s: %v", step, err)
 		}
-		buildHeld := slices.ContainsFunc(view.Touching("build"), func(gap Gap) bool { return gap.Reason == GapCICopyNotApplied })
-		if held != wantHeld || buildHeld != wantBuildHeld || view.Whole() == wantBuildHeld {
-			t.Errorf("%s: held by first receipts %t, build held %t, whole %t; want %t, %t, %t (gaps %+v)",
-				step, held, buildHeld, view.Whole(), wantHeld, wantBuildHeld, !wantBuildHeld, view.Missing)
+		held := slices.ContainsFunc(view.Touching("build"), func(gap Gap) bool { return gap.Reason == GapCICopyNotApplied })
+		if whole != wantWhole || held != wantHeld {
+			t.Errorf("%s: whole %t and build held %t, want %t and %t (gaps %+v)", step, whole, held, wantWhole, wantHeld, view.Missing)
 		}
-		return generation
 	}
-	read("control: with no receipt", false, false)
-	markOwed := func(results []Result) {
+	// aged moves the time the intake stored the row's newest first receipt two minutes back.
+	aged := func() {
 		t.Helper()
-		var applied []Applied
-		for _, result := range results {
-			applied = append(applied, result.Applied...)
-		}
-		tx, err := pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = tx.Rollback(t.Context()) }()
-		if err := MarkOwed(t.Context(), tx, applied); err != nil {
-			t.Fatal(err)
-		}
-		if err := tx.Commit(t.Context()); err != nil {
+		if _, err := pool.Exec(t.Context(), `update ci_receipt_debts set first_receipt_stored_at = first_receipt_stored_at - interval '2 minutes'`); err != nil {
 			t.Fatal(err)
 		}
 	}
-	markOwed(applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "first", 5, 1, "")))
-	before := read("while a first receipt holds", true, true)
-	markOwed(applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "second", 6, 2, "")))
-	if after := read("while two first receipts hold", true, true); after == before {
-		t.Errorf("the head's generation stood at %d through a second first receipt at the head; want it raised", after)
-	}
-	markOwed(applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "first", 9, 3, "copy_accepted")))
+	read("control: with no receipt", true, false)
+	applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "first", 5, 1, ""))
+	read("in the first receipt's first minute", false, true)
+	aged()
+	read("two minutes after the intake stored the first receipt", true, true)
+	applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "first", 5, 3, ""))
+	read("in the first minute of a redelivery's first receipt", false, true)
+	aged()
+	read("two minutes after the intake stored the redelivery's first receipt", true, true)
+	applyReceipts(t, pool, registry, checkRunReceiptRaw(t, "first", 9, 4, "copy_accepted"))
 	read("while the receipt of the accepted copy holds", false, true)
+	aged()
+	read("two minutes after the receipt of the accepted copy", false, true)
 }

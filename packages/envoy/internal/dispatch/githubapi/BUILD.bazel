@@ -27,7 +27,6 @@ go_library(
 go_test(
     name = "githubapi_test",
     srcs = [
-        "cache_revision_test.go",
         "cache_snapshot_test.go",
         "cache_test.go",
         "contract_test.go",

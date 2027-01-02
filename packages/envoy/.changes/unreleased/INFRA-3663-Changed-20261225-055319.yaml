@@ -44,11 +44,11 @@ body: |-
   owed. A redelivery's first receipt stands after that withdrawal and holds again, from its own
   publish, as main's receipt of that attempt would. Where no withdrawal and no later receipt end a
   hold, the delivery reconcile's prune deletes the row 72 hours after it was stored and marks its
-  head's check states owed in the same commit; the view itself reads no clock. While first receipts
-  alone hold a head, the merge bot's stored runs and the GitHub proxy read GitHub for it, as main,
-  whose receipt holds it at the same position, does, and both keep that answer while the head's
-  evidence generation stands (`ci_head_evidence`, which each applied receipt or copy that changes
-  the head raises), so such a receipt costs each of them one request per generation. When the stream
+  head's check states owed in the same commit; the view itself reads no clock. In a first receipt's
+  first minute in the record, the merge bot's stored runs and the GitHub proxy hold at it and read
+  GitHub, as main, whose receipt holds the head at the same position, does. After that minute its
+  listener is known to have ended between its two receipts, where main stores no receipt, so both
+  answer past it from the record, as main does, with no GitHub request. When the stream
   later accepts a copy of that delivery, the receipt
   owes the copy, as a copy-first listener's receipt does. Once the copy intake can
   no longer apply its copy it is set aside: `envoy_dispatch_ci_oldest_unread_head_seconds` and

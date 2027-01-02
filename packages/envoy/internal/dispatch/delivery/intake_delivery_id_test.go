@@ -365,14 +365,14 @@ func TestCIReceiptPruneKeepsEveryReceiptNoAnswerOfAnotherEpochSettles(t *testing
 }
 
 // A receipt stored before its copy, with no copy accepted (copy_seq 0), holds its context in
-// ci_receipt_uncovered for 72 hours (contracts.GitHubCIReceiptTTL) after it was published, and then leaves
-// the view, where main's release stores no receipt for a copy that the broker never accepted. Prune keeps
-// it while it holds and removes it with the rest of the receipts of its age once it does not. A receipt
-// that names its accepted copy holds its context at any age until the copy is applied, as main's does,
-// so prune keeps it.
-// Mutants: the view holds a receipt with no accepted copy at any age ("old" is kept; fails); the 72 hours
-// also end a receipt that names its copy ("old-exact" is pruned; fails).
-func TestCIReceiptPruneRemovesAReceiptWithNoAcceptedCopyOnceItHoldsNothing(t *testing.T) {
+// ci_receipt_uncovered at any age until its row goes; the view reads no clock. Prune removes it 72 hours
+// (contracts.GitHubCIReceiptTTL) after it was stored, also while it holds, where main's release stores no
+// receipt for a copy that the broker never accepted, and keeps a younger one. A receipt that names its
+// accepted copy holds its context at any age until the copy is applied, as main's does, so prune keeps it.
+// TestThePruneEndsAFirstReceiptsHoldAt72HoursAndMarksItsHead checks the marks of that commit.
+// Mutants: prune keeps a receipt with no accepted copy while it holds ("old" is kept; fails); prune
+// also removes a receipt that names its copy ("old-exact" is pruned; fails).
+func TestCIReceiptPruneRemovesAReceiptWithNoAcceptedCopyAt72Hours(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	exec := func(sql string, args ...any) {

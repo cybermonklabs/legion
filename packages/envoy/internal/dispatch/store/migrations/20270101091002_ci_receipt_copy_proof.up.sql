@@ -4,7 +4,10 @@ set local lock_timeout = '1s';
 -- the receipt stream (its epoch, then its sequence) of the newest first receipt a row took: a receipt
 -- that the listener stored before it published the copy, with no copy accepted (copy_seq 0). A
 -- withdrawal ends the hold of the first receipts published before it, and a first receipt of a later
--- attempt holds again, from its own publish (ci_receipt_uncovered).
+-- attempt holds again, from its own publish (ci_receipt_uncovered). first_receipt_stored_at is when the
+-- receipt intake stored that first receipt (its transaction's time): the readers that choose between
+-- the record and GitHub hold at such a row for its first minute in the record only
+-- (cievents.ReadPastStuckFirstReceipts, cievents.WorkflowRunsAt).
 alter table ci_receipt_debts
     add column copy_seq bigint,
     add column answered_status_created_at timestamptz,
@@ -12,7 +15,8 @@ alter table ci_receipt_debts
     add column copy_wait_through bigint not null default 0,
     add column first_receipt_at timestamptz,
     add column first_receipt_epoch bigint,
-    add column first_receipt_seq bigint;
+    add column first_receipt_seq bigint,
+    add column first_receipt_stored_at timestamptz;
 
 -- applied_receipt_published_at is the newest publish time of a receipt that the receipt intake
 -- (dispatch-ci-receipts) has applied: each batch it commits raises it to the newest of the receipts
@@ -152,7 +156,8 @@ begin
         return;
     end if;
     grant select (answered_status_created_at, answered_status_id, copy_seq, copy_wait_through,
-        first_receipt_at, first_receipt_epoch, first_receipt_seq) on public.ci_receipt_debts to dispatch_reader;
+        first_receipt_at, first_receipt_epoch, first_receipt_seq, first_receipt_stored_at) on public.ci_receipt_debts
+        to dispatch_reader;
     grant select (copy_seq) on public.ci_receipt_uncovered to dispatch_reader;
     grant select (applied_receipt_published_at) on public.ci_event_positions to dispatch_reader;
     grant select (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid, raw_seq,

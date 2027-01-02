@@ -296,13 +296,9 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		apirefusal.Write(w, r, refusalform.V1, apicode.GitHubUpstream, "GitHub installation token could not be minted")
 		return
 	}
-	revision := ""
 	if facts != nil && read.stored != nil && r.Header.Get(SourceHeader) != SourceGitHub &&
 		!slices.ContainsFunc(read.permissions, func(permission string) bool { return !grants.Reads(permission) }) {
-		var body []byte
-		var ok bool
-		var err error
-		body, ok, revision, err = read.stored(r.Context(), facts, storedTarget{repository: name, group: group, path: path, rawQuery: r.URL.RawQuery})
+		body, ok, err := read.stored(r.Context(), facts, storedTarget{repository: name, group: group, path: path, rawQuery: r.URL.RawQuery})
 		switch {
 		case err != nil:
 			if !accesslog.ClosedByClient(w, err) {
@@ -331,7 +327,7 @@ func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client,
 		if read.sharesSpellings {
 			key.path = "/repos/" + strings.ToLower(name) + strings.TrimPrefix(target, "/repos/"+name)
 		}
-		return cache.readKept(r.Context(), key, revision, stales, func(ctx context.Context, etag string) (proxyResponse, error) {
+		return cache.read(r.Context(), key, stales, func(ctx context.Context, etag string) (proxyResponse, error) {
 			body, status, header, err := client.ReadConditionalWithin(ctx, token, target, etag, limit)
 			if err == nil {
 				if limited := githubapp.RateLimit(status, header, body); limited != nil {
