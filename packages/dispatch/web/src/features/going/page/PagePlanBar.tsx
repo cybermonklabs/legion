@@ -35,32 +35,31 @@ export interface PageBarModel {
   readonly waitsForChanges: boolean;
 }
 
-function Waiting({ model }: { readonly model: PageBarModel }): ReactNode {
+function WaitingWords({ model }: { readonly model: PageBarModel }): ReactNode {
   const rows = (model.plan.rows ?? []).filter(inReview);
   const ticked = rows.filter((row) => isTicked(model.ticks, row.row));
   return (
-    <>
-      <span className="flex min-w-0 flex-col">
-        <span className={`text-sm font-semibold ${textPrimaryOnSurface}`}>
-          {planCount(ticked)} planned
-        </span>
-        <span className={`text-xs ${textMutedOnSurface}`} data-testid="going-page-bar-drawn">
-          {drawnWords(model.drawn, ticked.length)}
-        </span>
+    <span className="flex min-w-0 flex-col">
+      <span className={`text-sm font-semibold ${textPrimaryOnSurface}`}>
+        {planCount(ticked)} planned
       </span>
-      <ApproveControls model={model} rows={model.plan.rows ?? []} />
-    </>
+      <span className={`text-xs ${textMutedOnSurface}`} data-testid="going-page-bar-drawn">
+        {drawnWords(model.drawn, ticked.length)}
+      </span>
+    </span>
   );
 }
 
 export function PagePlanBar({ model }: { readonly model: PageBarModel }): ReactNode {
-  let body: ReactNode;
+  let words: ReactNode;
+  let actions: ReactNode = null;
   switch (model.phase) {
     case "review":
-      body = <Waiting model={model} />;
+      words = <WaitingWords model={model} />;
+      actions = <ApproveControls model={model} rows={model.plan.rows ?? []} />;
       break;
     case "landing":
-      body = model.waitsForChanges ? (
+      words = model.waitsForChanges ? (
         <span className={`text-sm ${textSecondaryOnSurface}`}>{APPROVAL_KEPT}</span>
       ) : (
         <span className={`flex items-center gap-2 text-sm ${textSecondaryOnSurface}`}>
@@ -70,25 +69,25 @@ export function PagePlanBar({ model }: { readonly model: PageBarModel }): ReactN
       );
       break;
     default:
-      body = (
-        <>
-          <span className={`text-sm ${textPrimaryOnSurface}`}>
-            {model.undone === undefined
-              ? resultWords(model.plan)
-              : undoneWords(model.plan.rows ?? [], model.plan, model.undone)}
-          </span>
-          {model.undo === undefined || model.undone !== undefined ? null : (
-            <Button onClick={model.undo} variant="secondary">
-              Undo
-            </Button>
-          )}
-        </>
+      words = (
+        <span className={`text-sm ${textPrimaryOnSurface}`}>
+          {model.undone === undefined
+            ? resultWords(model.plan)
+            : undoneWords(model.plan.rows ?? [], model.plan, model.undone)}
+        </span>
       );
+      actions =
+        model.undo === undefined || model.undone !== undefined ? null : (
+          <Button onClick={model.undo} variant="secondary">
+            Undo
+          </Button>
+        );
   }
+  // The buttons keep together: a narrow bar puts them all on the next line, never Conversation alone.
   return (
     <section
       aria-label="Planned changes"
-      className={`pointer-events-auto flex max-w-[min(44rem,calc(100vw-2rem))] flex-wrap items-center gap-3 rounded-lg border px-4 py-3 shadow-xl ${borderDefault} ${surfaceBg}`}
+      className={`pointer-events-auto flex max-w-[min(48rem,calc(100vw-2rem))] flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border px-4 py-3 shadow-xl ${borderDefault} ${surfaceBg}`}
       data-phase={model.phase}
       data-testid="going-page-bar"
       onKeyDown={(event) => {
@@ -98,10 +97,16 @@ export function PagePlanBar({ model }: { readonly model: PageBarModel }): ReactN
         model.onOpen();
       }}
     >
-      {body}
-      <Button onClick={model.onOpen} variant="secondary">
-        Conversation
-      </Button>
+      {words}
+      <span
+        className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2"
+        data-testid="going-page-bar-actions"
+      >
+        {actions}
+        <Button onClick={model.onOpen} variant="secondary">
+          Conversation
+        </Button>
+      </span>
     </section>
   );
 }
