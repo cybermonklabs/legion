@@ -126,3 +126,36 @@ func TestEventsWaitEndsAtItsDeadlineWhenEnvoysRetryAfterOutlastsIt(t *testing.T)
 		t.Errorf("the wait ran the GitHub CLI, or its marker could not be read: %v", err)
 	}
 }
+
+// Not parallel: sets the command's Envoy URL, PATH and GitHub CLI.
+func TestEventsWaitAnswersAnUnavailableListenerBeforeTheListenerEndsItsReply(t *testing.T) {
+	release := make(chan struct{})
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(listenerwire.APIError{Code: listenerwire.CodeEventWaitUnavailable, Error: "event subscription unavailable"})
+		_ = http.NewResponseController(w).Flush()
+		// A wait that lost its subscription sends this answer, then deletes its consumer before the reply ends.
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(listener.Close)
+	t.Cleanup(func() { close(release) })
+	_, ghCalled := ghWaitRetryCommands(t)
+	t.Setenv("ENVOY_URL", listener.URL)
+
+	var stdout, stderr bytes.Buffer
+	start := time.Now()
+	code := run(t.Context(), []string{"legion", "events", "wait", "--subject", eventsWaitSubject, "--since", time.Now().UTC().Format(time.RFC3339Nano),
+		"--match", "number=42", "--deadline", "20s"}, &stdout, &stderr)
+	took := time.Since(start)
+	if code != 1 || stdout.String() != "" || !strings.Contains(stderr.String(), "HTTP 503: event subscription unavailable") || took >= ghWaitRefusalRead {
+		t.Fatalf("exit %d after %s, stdout %q, stderr %q; want exit 1 and the listener's 503 before the listener ends its reply, well within %s",
+			code, took, &stdout, &stderr, ghWaitRefusalRead)
+	}
+	if _, err := os.Stat(ghCalled); !os.IsNotExist(err) {
+		t.Errorf("the wait ran the GitHub CLI, or its marker could not be read: %v", err)
+	}
+}
