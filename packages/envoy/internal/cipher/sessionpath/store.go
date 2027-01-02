@@ -536,6 +536,14 @@ func (s Store) storeFirst(ctx context.Context, l Login, path Path, link string, 
 	return first, nil
 }
 
+// Forget deletes the path of session, whose next sign-in stores one as that of a new session does.
+func (s Store) Forget(ctx context.Context, session string) error {
+	if _, err := s.Pool.Exec(ctx, `delete from `+s.table("session_paths")+` where session = $1`, session); err != nil {
+		return fmt.Errorf("sessionpath: delete a session's path: %w", err)
+	}
+	return nil
+}
+
 // Sweep deletes the rows that count as none, the longest unused first and at most 10,000. It leaves a row
 // that another transaction has locked to a later sweep: a connection can be renewing its path, and a sweep
 // that waits for one row while it has others locked could hold up a batch of logins.

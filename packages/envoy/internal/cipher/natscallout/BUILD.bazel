@@ -217,6 +217,7 @@ go_library(
         "answerkeys.go",
         "callout.go",
         "decide.go",
+        "decide_within.go",
         "decision_log.go",
         "drops.go",
         "holdview.go",

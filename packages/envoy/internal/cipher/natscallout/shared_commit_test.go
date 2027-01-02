@@ -183,10 +183,7 @@ func TestADecisionGivesEachPartItsTimeAtTheLoginsDatabase(t *testing.T) {
 					},
 				}
 				began := time.Now()
-				turn := &turn{deciding: make(chan struct{}, 1), committing: make(chan struct{}, 1), ends: began.Add(decideBudget)}
-				ctx, cancel := context.WithDeadline(t.Context(), turn.ends)
-				defer cancel()
-				_, refused := (&answerer{deps: deps, decide: Decide, clock: clock.Real()}).decideWithin(ctx, turn)(s.request(t, "nonce"))
+				_, refused := DecideWithin(t.Context(), deps, nil, s.request(t, "nonce"))
 				require.Equal(t, row.ends, time.Since(began), "when the sign-in was answered with %v", refused)
 				if !row.refused {
 					require.Nil(t, refused)
