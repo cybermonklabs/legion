@@ -17,11 +17,13 @@ const SessionLockNamespace int32 = 0x53455353
 
 const firstUseLock = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 
+const LimitLockWaitSQL = `select set_config('lock_timeout', ceil(extract(epoch from current_setting('transaction_timeout')::interval) * 800)::text, true)
+	where current_setting('lock_timeout')::interval not between interval '1 ms' and current_setting('transaction_timeout')::interval * 0.8`
+
 const limitSessionUse = `
 	select set_config('transaction_timeout', '0', true) where current_setting('transaction_timeout')::interval > interval '5 s';
 	select set_config('transaction_timeout', '5s', true) where current_setting('transaction_timeout') = '0';
-	select set_config('lock_timeout', ceil(extract(epoch from current_setting('transaction_timeout')::interval) * 800)::text, true)
-	where current_setting('lock_timeout')::interval not between interval '1 ms' and current_setting('transaction_timeout')::interval * 0.8`
+	` + LimitLockWaitSQL
 
 func lockFirstUse(ctx context.Context, tx pgx.Tx, session string) error {
 	return ExecLockWait(ctx, tx, firstUseLock, SessionLockNamespace, session)
