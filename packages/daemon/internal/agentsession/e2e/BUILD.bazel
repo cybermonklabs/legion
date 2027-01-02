@@ -377,13 +377,13 @@ MEMORY_TAGS = [
 [
     go_test_part(
         name = "e2e_memory_" + part + "_test",
-        size = E2E_SIZE,
+        size = "medium" if part == "idle_release_run" else E2E_SIZE,
         of = "e2e_test",
         args = [
             "-test.run",
             anchored([test]),
         ],
-        deadline = E2E_DEADLINE,
+        deadline = 120 if part == "idle_release_run" else E2E_DEADLINE,
         shared = True,
         tags = MEMORY_TAGS,
         visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
