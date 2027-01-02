@@ -2449,5 +2449,26 @@ sys.exit(result.returncode)
 """
 
 
+
+class ZZTimingProbe(unittest.TestCase):
+    def test_zz_the_probe_fails_so_bazel_prints_the_log(self):
+        self.fail("timing probe: not a real failure")
+
+
+_timing_run = unittest.TestCase.run
+
+
+def _timed_run(self, result=None):
+    start = time.monotonic()
+    try:
+        return _timing_run(self, result)
+    finally:
+        sys.stderr.write(f"PROBE-TIME {time.monotonic() - start:8.2f} {self.id()}\n")
+        sys.stderr.flush()
+
+
+unittest.TestCase.run = _timed_run
+
+
 if __name__ == "__main__":
     unittest.main()
