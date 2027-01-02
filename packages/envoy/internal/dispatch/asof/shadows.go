@@ -195,13 +195,15 @@ func historyEventsCount(events, rewrites, cut string) string {
 // policy keeps a condition on a payload out of the indexes, so the function searches the index as the tables' owner and
 // gives the ids of the events that the caller may see.
 //
-// A caller tests the time, orders and limits outside the select, which OFFSET 0 keeps its own: PostgreSQL has no
-// statistics of what a payload names and takes an item to have hundreds of events, so beside the function such a test can
-// read as the cheaper scan of events_created_at, and such an order as one of events_post_text_changes, to its end.
+// PostgreSQL has no statistics of what a payload names and takes an item to have hundreds of events, so beside the function
+// another index can look cheaper, such as one of a type, of events_created_at or of events_post_text_changes, and a read then
+// goes through it to its end. So each event is looked up by its id alone (the inner OFFSET 0), and a caller tests the time,
+// orders and limits outside the select (the outer one).
 func keyedEvents(function, arguments, types string) string {
 	return `select e.id, e.type, e.created_at, e.payload, e.actor
 			from public.` + function + `(` + arguments + `) found
-			join public.events e on e.id = found.id
+			cross join lateral (select one.id, one.type, one.created_at, one.payload, one.actor
+				from public.events one where one.id = found.id offset 0) e
 			where e.type in ` + types + `
 			offset 0`
 }
