@@ -12,11 +12,13 @@ const TaskReturnModeHeader = "Legion-Task-Return"
 // GroupedTaskReturnMode tells Dispatch that the daemon sends explicit grouped Returns.
 const GroupedTaskReturnMode = "grouped"
 
-// TaskTake requests custody at the readiness revision returned by the snapshot.
+// TaskTake requests custody at the readiness revision returned by the snapshot. A daemon names its
+// team's run and that revision. The architect of a team, which takes with its own credential, sends
+// RequestID alone.
 type TaskTake struct {
-	TeamRun           string                 `json:"team_run" required:"true"`
+	TeamRun           string                 `json:"team_run"`
 	RequestID         string                 `json:"request_id" required:"true"`
-	ReadinessRevision int64                  `json:"readiness_revision" required:"true" minimum:"1"`
+	ReadinessRevision int64                  `json:"readiness_revision" minimum:"1"`
 	TeamIssue         string                 `json:"team_issue,omitempty"`
 	ArchitectSession  string                 `json:"architect_session,omitempty"`
 	HeldAttempt       string                 `json:"held_attempt,omitempty"`
