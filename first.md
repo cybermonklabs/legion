@@ -1,18 +1,47 @@
-**Outcome:** The old `/api/v1` addresses of Dispatch can go without a red daemon test in 97 of the daemon's test files: each of them now calls `/api/v2`.
+**Outcome:** In 91 test files of the daemon, the calls that went to `/api/v1` of a real Dispatch go to `/api/v2`, so a deleted `/api/v1` route no longer turns those calls red.
 
-**Why:** Eight teams delete `/api/v1` routes of Dispatch this week. The daemon's tests start a real Dispatch, and many of them still created issues, uploaded documents and read events on `/api/v1`, so each deletion would turn them red. This is the first of two pull requests for INFRA-10568. The second moves what is left.
+**Why:** Teams delete Dispatch's `/api/v1` routes now. Many of the daemon's tests start a real Dispatch and still created issues, uploaded documents and read events through the old routes. This is the first of two pull requests for INFRA-10568. The second one moves the calls that are left.
 
 **Change:**
 
-- A test that creates an issue on `/api/v2` sends `"force": true`, because `/api/v2` answers `409 POSSIBLE_DUPLICATE` to an issue that nearly copies another.
-- A test that reads a list decodes the `/api/v2` page through one of two types in the new file `dispatch_lists_test.go`: `wholeList` fails the test when the page is not the whole list, and `pageRows` takes one page.
-- A few reads moved to another address because `/api/v2` has no address of the same name. For example, `/role-holders` is `/role-holder-set`, `/whoami` is `/me`, and `/schema/blocks` is `/block-schema`.
-- No test is new, and no assertion is gone.
+- A test that creates an issue sends `"force": true`, because `POST /api/v2/issues` answers `409 POSSIBLE_DUPLICATE` to an issue that nearly copies another one.
+- A test that reads a list decodes the page through a type in the new file `dispatch_lists_test.go`. `wholeList` fails the test when the page is not the whole list. `pageRows` takes one page.
+- Some calls have another address or form on `/api/v2`: `/whoami` is `/me`, `/results/{id}/retract` is `/results/{id}/state`, `/artifacts/{id}/text` is `/artifacts/{id}?include=text`, `GET /issues/{key}/results` is `/issues/{key}/checks`, and `GET /issues/{key}/steps` is `/issues/{key}/step-tasks`.
+- `/api/v2` refuses an edit that deletes a block when the edit does not name the version that the caller read (`428 PRECONDITION_REQUIRED`, since #20911). `carrier_authored_cancellation_live_test.go` and `plan_task_size_helpers_test.go` now read the document's token first and send it.
+- Three tests made the same call on `/api/v1` and on `/api/v2`: `issue_create_scope_live_test.go`, `check_states_live_ci_from_events_reads_test.go` and `plan_task_size_helpers_test.go`. Each keeps the `/api/v2` call with its assertions. The comparison of the two answers goes, because only one of them is left.
+- The stand-in for GitHub in `check_states_live_github_test.go` answers the read of a workflow's state, which Dispatch now makes before it lists the workflow's runs.
+- No test is new or switched off, and no other assertion is gone.
 
-**Where to look:** INFRA-10463's reviewer has read these changes on the branch `INFRA-10463/scratch-g9`, over the range `116232992d..3b431b2eba`. `main` has moved since, so only the following files are new to read.
+**What is new to read:** INFRA-10463's reviewer read most of this on the branch `INFRA-10463/scratch-g9`, as the range `116232992d..3b431b2eba`. `main` has moved since then. All files below are in `packages/daemon/internal/daemon`.
 
-- These files had a conflict with `main`, all in `packages/daemon/internal/daemon`: `check_states_live_done_reads_checks_test.go`, `check_states_live_github_test.go`, `check_states_live_test.go`, `composed_workflows_live_test.go`, `done_by_checks_rig_test.go`, `done_by_checks_test.go`, `issue_stop_live_test.go`, `outbox_scratch_dispatch_test.go`, `owner_steps_rig_test.go`, `person_handover_scratch_dispatch_test.go`, `plan_one_plan_test.go`, `plan_roles_test.go`, `rig_daemon_pane_live_test.go`, `step_records_rig_test.go`, `task_backlog_reopen_test.go`, `tasks_live_test.go` and `tasks_release_rig_test.go`. `main` has deleted two more, `checker_wait_test.go` and `handoff_report_live_test.go`, so they stay deleted.
-- These files changed without a conflict, because the code around them had moved: `late_count_recovery_test.go` and `step_models_boundary_test.go` now read the issue on each step, where `/api/v2` has it, and no longer once on the list.
-- `dispatch_broker_live_test.go` gets one helper, `pathPastVersion`, which another file of this change calls.
-- 15 files of that range come with the second pull request, as INFRA-10568's plan says: INFRA-10463's own pull request changes them too.
+- A conflict with `main` in 17 files: `check_states_live_done_reads_checks_test.go`, `check_states_live_github_test.go`, `check_states_live_test.go`, `composed_workflows_live_test.go`, `done_by_checks_rig_test.go`, `done_by_checks_test.go`, `issue_stop_live_test.go`, `outbox_scratch_dispatch_test.go`, `owner_steps_rig_test.go`, `person_handover_scratch_dispatch_test.go`, `plan_one_plan_test.go`, `plan_roles_test.go`, `rig_daemon_pane_live_test.go`, `step_records_rig_test.go`, `task_backlog_reopen_test.go`, `tasks_live_test.go` and `tasks_release_rig_test.go`. In `plan_roles_test.go` and `tasks_live_test.go`, `main` already had the change, so they are not in this diff.
+- `main` deleted `checker_wait_test.go` and `handoff_report_live_test.go`, so they stay deleted.
+- Changed without a conflict, because the code around them had moved: `late_count_recovery_test.go` and `step_models_boundary_test.go`. `/api/v2` names the issue on each step, so each test checks it there.
+- Added after that review, for the edits with a token: `documentToken`, `deleteBlock` and `sendEdit` in `person_handover_scratch_dispatch_test.go`, the one call of `deleteBlock` in `carrier_authored_cancellation_live_test.go`, and `sizeEdits` in `plan_task_size_helpers_test.go`.
+- `dispatch_broker_live_test.go` gets only the helper `pathPastVersion`, which `issue_create_production_kind_live_test.go` calls.
+- The other changes of that range to 16 files come with the second pull request, because INFRA-10463's own pull request changes those files too.
 
+**Proven by:** every Bazel target that runs a changed test, and the live proofs of `scripts/e2e` that can run on a build machine. @@COUNT@@ One target and five live proofs fail for a cause that is not this change. They are listed below.
+
+**Not proven:** these live proofs did not run, because each needs a kind cluster, Docker, a model or a script that the repository does not have: `first-message-pod-kind`, `issue-create-production-kind`, `issue-create-scope`, `project-release-kind`, `broker-boot-recovery`, `approved-version-news`, `goal-check-live` with a model, and `TestV34LegacyHandoffWorksAgainstNewDispatchLive`. I compared their calls with the `/api/v2` document and with the calls of the tests that ran.
+
+These fail for a cause that is not this change:
+
+- The target `daemon_step_models_chain_test` fails on `main` `454c76d704` too, also when it runs alone. A planner's step still counts as running after 30 seconds, or the test's own 55 seconds run out. With this change on the older `main` `d61a40279a` it passed.
+- `first-message-receipt.sh` and `first-message-phase.sh` fail on `main` too, at the same line: a restarted daemon does not find the file of its Dispatch token (`rig_live_test.go:484`).
+- `first-message-scope.sh` fails on `main` too, at the same line: the worker's transcript does not get its first message within 3 minutes (`first_message_scope_live_test.go:112`).
+@@LEFT@@
+- `check-states.sh` fails on `main` too, in one row, `named`: Dispatch names the checks `k6` and `k1` for a pull request, and the test expects `k6`. The run on `main` and the run with the change pass and fail in the same 39 rows.
+- `plan-task-size.sh` starts from the database of a build of 11 December. Today's Dispatch refuses to upgrade that database in one step since #20938, so the proof stops when that Dispatch starts. I did not run it on `main` without the change. Its steps on that build pass. The whole proof passes when the build of schema 18 takes the place of that build.
+
+## Verification
+
+Each command ran on the remote test runner at a pushed commit.
+
+| What | Commit | Result |
+|---|---|---|
+| Every target of a changed test, the `//scripts` proofs and `//:gazelle_test` | `@@HEAD@@` | @@COUNT2@@ |
+| `go vet` of `internal/daemon`, with and without `-tags e2e`, and `gofmt -l` | the same | clean |
+@@LIVE@@
+
+An earlier run on `main` `d61a40279a` failed in `//scripts:composed_workflows_test`, because Dispatch's migration `20270101135900` refused an older database. The same target fails there without this change. #22244 repaired it.
