@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -119,6 +121,7 @@ func readbackStoppedRoleStaysUnclaimed(t *testing.T, pairing string) {
 
 func readbackLiveRoleFirstInputIsItsMessage(t *testing.T, pairing string) {
 	w := newReadbackRoleWakeRig(t, pairing)
+	inputs := w.watchInputs()
 	offer := w.offer("live", true)
 	w.requireKept(offer)
 	w.requireRetainedWake(offer)
@@ -127,37 +130,58 @@ func readbackLiveRoleFirstInputIsItsMessage(t *testing.T, pairing string) {
 	}
 	w.finishWork()
 	tester, start := takePlanTask(w.r, w.client, "test", claim.RoleTester)
-	prompted := time.Now()
 	spawn := lastLaunch(t, w.r.rt, tester.token)
 	held := w.r.d.claim(tester.token)
 	if tester.token != w.tester || spawn.Claim != w.tester || spawn.Role != claim.RoleTester || held.Session != tester.session {
 		t.Fatalf("the launch of the live role is %s (role %s) with claim session %s, session %s, want %s as tester on its own session",
 			spawn.Claim, spawn.Role, held.Session, tester.session, w.tester)
 	}
-	t.Logf("%s: the daemon launched %s as %s on session %s (attempt %s, launch %d) and its launch prompt reached the session at %s",
-		pairing, spawn.Claim, spawn.Role, tester.session, start.Run, start.Launch, prompted.Format(time.RFC3339Nano))
-	inbox, _ := findingInbox(t, w.listener, w.bus, tester)
-	first := testwait.ReceiveWithin(t, 30*time.Second, "the live role's first Envoy input", "the listener hands the kept message to the role's new holder", inbox)
-	delivered := time.Now()
-	if first.text() != offer.message {
-		t.Fatalf("The live role receives its original message as its first input: the first input of %s is %q (event %s), want %q",
-			tester.session, first.text(), first.EventID, offer.message)
+	t.Logf("%s: the fake runtime started %s as %s on session %s (attempt %s, launch %d, delivery %s)",
+		pairing, spawn.Claim, spawn.Role, tester.session, start.Run, start.Launch, start.BindingID)
+	registerEnvoySession(t, w.listener, tester)
+	if !testwait.Holds(30*time.Second, testwait.Poll, func() bool { return len(inputs.taken(w.tester)) > 1 }) {
+		t.Fatalf("The live role receives its original message as its first input: the session %s took no input after its launch prompt within 30s: %s",
+			tester.session, inputs)
 	}
-	t.Logf("%s: the live role's session %s received %q as its first Envoy input (event %s) at %s, after the launch prompt at %s",
-		pairing, tester.session, first.text(), first.EventID, delivered.Format(time.RFC3339Nano), prompted.Format(time.RFC3339Nano))
-	again := time.NewTimer(readbackQuiet)
-	defer again.Stop()
-	for {
-		select {
-		case next := <-inbox:
-			if next.text() == offer.message {
-				t.Fatalf("The live role receives its original message as its first input: %s received %q a second time (event %s)", tester.session, offer.message, next.EventID)
-			}
-			t.Logf("%s: the live role's session %s then received %q (event %s)", pairing, tester.session, next.text(), next.EventID)
-		case <-again.C:
-			return
+	quiet := time.NewTimer(readbackQuiet)
+	<-quiet.C
+	taken := inputs.taken(w.tester)
+	t.Logf("%s: every input to a session, in order, as the tester's shim connection took the daemon's prompts and its Envoy delivery subject %s<session> took Envoy's: %s",
+		pairing, idleRigDeliverSubjectPrefix, inputs)
+	launch := taken[0]
+	if launch.kind != readbackDaemonPrompt || launch.delivery != start.BindingID || launch.session != tester.session {
+		t.Fatalf("The live role receives its original message as its first input: the first input the tester took is %s, want its launch prompt %s on %s",
+			launch, start.BindingID, tester.session)
+	}
+	first := taken[1]
+	needles := append([]string{offer.message, offer.marker, offer.eventID, first.envelope.EventID, first.envelope.Summary}, offer.copies...)
+	spec, err := json.Marshal(spawn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, needle := range needles {
+		if needle != "" && strings.Contains(launch.message, needle) {
+			t.Fatalf("The live role receives its original message as its first input: the launch prompt %s carries %q, a copy or notice of the message",
+				launch, needle)
+		}
+		if needle != "" && strings.Contains(string(spec), needle) {
+			t.Fatalf("The live role receives its original message as its first input: the launch of %s carries %q, a copy or notice of the message: %s",
+				tester.session, needle, spec)
 		}
 	}
+	const launchIsNoDelivery = "the launch prompt is not a delivery of the message: it starts the session, as the daemon's launch of the tester's task, and carries neither the message, its first line, its summary nor its publish or bus event ID"
+	if first.kind != readbackEnvoyDelivery || first.session != tester.session || first.envelope.Payload != offer.message {
+		t.Fatalf("The live role receives its original message as its first input: the first input %s took after its launch prompt is %s, want the Envoy delivery of the published message %q byte for byte, with no daemon notice, summary or other delivery before it; %s",
+			tester.session, first, offer.message, launchIsNoDelivery)
+	}
+	for _, later := range taken[2:] {
+		if strings.Contains(later.message+later.envelope.Payload+later.envelope.Summary, offer.marker) {
+			t.Fatalf("The live role receives its original message as its first input: after its first input %s took %s, a second copy or notice of the message",
+				tester.session, later)
+		}
+	}
+	t.Logf("%s: the first input %s took after its launch prompt is the Envoy delivery %s of the published message, byte-equal to it; %s",
+		pairing, tester.session, first.envelope.EventID, launchIsNoDelivery)
 }
 
 func readbackUnretainedOfferSuppliesNoInput(t *testing.T, pairing string) {
@@ -281,8 +305,11 @@ func (w *readbackRoleWakeRig) finishWork() {
 
 type readbackOffer struct {
 	name      string
+	marker    string
 	message   string
 	published readbackPublished
+	eventID   string
+	copies    []string
 	wake      readbackStored
 	envelope  readbackEnvelope
 	report    map[string]json.RawMessage
@@ -319,7 +346,8 @@ func (w *readbackRoleWakeRig) offer(name string, keep bool) *readbackOffer {
 	t.Helper()
 	readbackRevisionChecked(t, w.pairing.client, "the "+name+" offer")
 	readbackRevisionChecked(t, w.pairing.listener, "the "+name+" offer")
-	offer := &readbackOffer{name: name, message: "READBACK-" + strings.ToUpper(name) + "-" + w.r.key}
+	marker := "READBACK-" + strings.ToUpper(name) + "-" + w.r.key
+	offer := &readbackOffer{name: name, marker: marker, message: marker + "\nThe original " + name + " message to " + string(w.tester) + "."}
 	offer.published = readbackPublish(t, w.pairing.client, w.listener.url, w.topic, offer.message,
 		"readback-"+name+"-"+w.r.key, w.owner.session, keep)
 	t.Logf("%s: the %s offer of %q to %s (keep %t): publish response %s", w.pairing.name, name, offer.message, w.topic, keep, offer.published.raw)
@@ -382,6 +410,7 @@ func (w *readbackRoleWakeRig) requireKept(offer *readbackOffer) {
 	if len(envelopes) == 0 {
 		t.Fatalf("the retained %s offer %s left no bus envelope for %s: %s", offer.name, offer.message, w.tester, w.roleCopies())
 	}
+	offer.eventID, offer.copies = answer.EventID, envelopes
 	t.Logf("%s: the %s offer's publish ID is %s and its bus envelope IDs are %v; equality is not required", w.pairing.name, offer.name, answer.EventID, envelopes)
 }
 
@@ -544,4 +573,99 @@ func readbackEarlierListenerWakes(t *testing.T) (*readbackOffer, *readbackOffer)
 		offers = append(offers, offer)
 	}
 	return offers[0], offers[1]
+}
+
+const (
+	readbackDaemonPrompt  = "daemon prompt"
+	readbackEnvoyDelivery = "Envoy delivery"
+	readbackEnvoyProbe    = "Envoy probe"
+)
+
+type readbackInput struct {
+	at       time.Time
+	kind     string
+	token    claim.Token
+	session  string
+	delivery string
+	message  string
+	envelope readbackEnvelope
+	headers  nats.Header
+}
+
+func (i readbackInput) String() string {
+	at := i.at.Format(time.RFC3339Nano)
+	if i.kind == readbackDaemonPrompt {
+		return fmt.Sprintf("%s %s to %s at %s: %q", i.kind, i.delivery, i.session, at, i.message)
+	}
+	return fmt.Sprintf("%s %s to %s at %s (headers %v): payload %q, summary %q%s", i.kind, i.envelope.EventID, i.session, at, i.headers,
+		i.envelope.Payload, i.envelope.Summary, i.message)
+}
+
+type readbackInputs struct {
+	mu       sync.Mutex
+	sessions map[string]claim.Token
+	seen     []readbackInput
+}
+
+func (i *readbackInputs) String() string {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	lines := make([]string, 0, len(i.seen))
+	for n, input := range i.seen {
+		lines = append(lines, fmt.Sprintf("\n  %d. %s", n+1, input))
+	}
+	return strings.Join(lines, "")
+}
+
+func (i *readbackInputs) taken(token claim.Token) []readbackInput {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	var taken []readbackInput
+	for _, input := range i.seen {
+		if input.kind != readbackEnvoyProbe && i.sessions[input.session] == token {
+			taken = append(taken, input)
+		}
+	}
+	return taken
+}
+
+func (w *readbackRoleWakeRig) watchInputs() *readbackInputs {
+	t := w.t
+	t.Helper()
+	inputs := &readbackInputs{sessions: map[string]claim.Token{}}
+	tap := func(c *stepClaimant, prompt shimwire.Prompt) {
+		inputs.mu.Lock()
+		defer inputs.mu.Unlock()
+		inputs.sessions[c.session] = c.token
+		inputs.seen = append(inputs.seen, readbackInput{at: time.Now(), kind: readbackDaemonPrompt, token: c.token, session: c.session,
+			delivery: prompt.DeliveryID, message: prompt.Message})
+	}
+	w.r.promptTap.Store(&tap)
+	sub, err := w.bus.Subscribe(idleRigDeliverSubjectPrefix+">", func(msg *nats.Msg) {
+		input := readbackInput{at: time.Now(), kind: readbackEnvoyDelivery, session: strings.TrimPrefix(msg.Subject, idleRigDeliverSubjectPrefix), headers: msg.Header}
+		if msg.Header.Get(idleRigProbeHeader) == "1" {
+			input.kind = readbackEnvoyProbe
+		} else if err := json.Unmarshal(msg.Data, &input.envelope); err != nil {
+			input.message = fmt.Sprintf(", undecodable %q: %v", msg.Data, err)
+		}
+		inputs.mu.Lock()
+		token, known := inputs.sessions[input.session]
+		input.token = token
+		inputs.seen = append(inputs.seen, input)
+		inputs.mu.Unlock()
+		if known {
+			_ = msg.Respond([]byte(idleRigRelayDone))
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = sub.Unsubscribe()
+		w.r.promptTap.Store(nil)
+	})
+	if err := w.bus.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	return inputs
 }
