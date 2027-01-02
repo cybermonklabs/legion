@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  An agent's edit of a large document holds the document's lock for less time and takes less memory.
+  It counts the ids of the document's blocks once, before it takes the lock, and it reads the text of
+  the newest version only where the length and the stored digest of that text do not answer.
+time: 2027-01-02T06:35:00Z
+custom:
+  Issue: INFRA-7430

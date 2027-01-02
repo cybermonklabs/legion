@@ -473,3 +473,52 @@ func TestAnEditWeighsTheDocumentAsItStandsUnderItsLock(t *testing.T) {
 		})
 	}
 }
+
+//nolint:paralleltest // it counts the nodes that the whole process visits (pmdoc.CountTreeWorkForTest).
+func TestAnEditReadsNoBlockAgainForItsIDs(t *testing.T) {
+	const paragraphs = 400
+	tree, err := pmdoc.Parse(strings.Repeat("A paragraph.\n\n", paragraphs))
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := pmdoc.ValidateDocument(tree, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid = valid.WithDistinctBlockIDs()
+	edited := *tree
+	edited.Children = slices.Clone(tree.Children)
+	edited.Children[7] = tree.Children[7].Clone()
+	edited.Children[7].Children[0].Text = "Another paragraph."
+	reads := func(work func() error) int {
+		t.Helper()
+		var read atomic.Int64
+		defer pmdoc.CountTreeWorkForTest(func(nodes int) { read.Add(int64(nodes)) })()
+		if err := work(); err != nil {
+			t.Fatal(err)
+		}
+		return int(read.Load())
+	}
+	var start *batchTree
+	starts := reads(func() (err error) {
+		start, err = editTree(valid, func() (*pmdoc.Node, error) { return nil, errors.New("the edit reads a tree of its own") })
+		return err
+	})
+	stamps := reads(func() error {
+		if stamped := start.stampAskBlocks(); stamped != nil {
+			t.Errorf("the edit renames the asks %+v", stamped)
+		}
+		return nil
+	})
+	settles := func(ids *pmdoc.DistinctBlockIDs) int {
+		return reads(func() error {
+			_, err := settleBatchTree(editBatch{beforeTree: tree, tree: &edited, distinctIDs: ids})
+			return err
+		})
+	}
+	with, without := settles(start.distinctIDs), settles(nil)
+	t.Logf("the start of an edit reads %d nodes, its ask blocks %d, its end %d, and %d where the ids are not known", starts, stamps, with, without)
+	if starts != 0 || stamps != 0 || without-with < paragraphs {
+		t.Errorf("the edit reads %d nodes at its start, %d for its ask blocks and %d at its end, want 0, 0 and %d less than %d", starts, stamps, with, paragraphs, without)
+	}
+}
