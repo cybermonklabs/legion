@@ -59,3 +59,6 @@ To do after the pod change: read the kept run f43f in the bucket; store.sh at d2
 
 ## 10:02Z
 - ReadBackReader: no fault that holds the change; the red line is a test fault (O is what placeRun gives). Drafts corrected as they asked. Still open: @RBRUN (two places in run.final). Expect card -5 "O", was "M", and card -9 "KU" with 0 events; exit=0 on both kept sets decides.
+
+## 10:18Z
+- Run 17e5: both kept sets exit 0 (336 and 370 of each write kept; -5 O, -9 KU). run.final filled. Left: FinalReader (dl10507/verdict3), record.sh, handoff with result/report.final.
