@@ -157,14 +157,6 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 ) ([]closeBlock, error) {
 	checks := read.checks
 	var blocks []closeBlock
-	children, err := OpenChildren(ctx, q, before.Key)
-	if err != nil {
-		return nil, err
-	}
-	if len(children) > 0 {
-		reason, named := core.CloseChildReason(before.Key, children, sees)
-		blocks = append(blocks, closeBlock{code: apicode.CloseChildOpen, keys: named, reason: reason, reasonDetails: children})
-	}
 	workflow, err := workflowstore.ReadTaskWorkflowForClose(ctx, q, before.Key, inclusions)
 	if err != nil {
 		return nil, fmt.Errorf("read the delivery of %s: %w", before.Key, err)
