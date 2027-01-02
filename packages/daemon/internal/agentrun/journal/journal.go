@@ -310,9 +310,9 @@ type End struct {
 	Overdue    *Overdue `json:"overdue,omitempty"`
 }
 
-// work says whether the end is one of work of the agent: the program asked the model in the turn, or a person stopped
+// Work says whether the end is one of work of the agent: the program asked the model in the turn, or a person stopped
 // the turn, since a stop wins.
-func (e End) work() bool { return !e.Unasked || e.Reason == launcherwire.EndReasonStopped }
+func (e End) Work() bool { return !e.Unasked || e.Reason == launcherwire.EndReasonStopped }
 
 // Retry is what the launcher knows of its new tries after a model error. Failures is how many turns
 // failed since one completed or was stopped. Due is when the next try is due, and is zero when the
@@ -1033,7 +1033,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			calls = open.Calls
 		}
 		s.Ends = append(s.Ends, end)
-		work := end.work()
+		work := end.Work()
 		switch {
 		case ending.Reason == launcherwire.EndReasonCompleted:
 			if !open.Settled && work {
