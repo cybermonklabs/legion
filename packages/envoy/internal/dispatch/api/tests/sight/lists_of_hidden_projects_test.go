@@ -216,6 +216,7 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		{"/api/v1/people", []string{apitest.SightControl}, nil},
 		{"/api/v1/users", []string{apitest.SightControl}, nil},
 		{"/api/v2/users", []string{apitest.SightControl}, nil},
+		{"/api/v2/people", []string{apitest.SightControl}, nil},
 	}
 	personPages := []string{"/api/v1/people/%s/nodes", "/api/v2/nodes?person=%s"}
 	require := func(when string, reader listReader, target string, want, without []string) {

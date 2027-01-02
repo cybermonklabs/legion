@@ -1,6 +1,7 @@
 package humadoc
 
 import (
+	"github.com/sjawhar/envoy/dispatchops/people"
 	"github.com/sjawhar/envoy/dispatchops/settings"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -11,5 +12,6 @@ import (
 func Sets() []*routing.Set {
 	return []*routing.Set{
 		settings.Operations,
+		people.Operations,
 	}
 }

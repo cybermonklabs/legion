@@ -1,8 +1,11 @@
 package access
 
 import (
+	"context"
 	"errors"
 	"net/http"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -38,38 +41,46 @@ func (s *Server) putMember(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.MemberInput, err.Error())
 		return
 	}
-	if kind == model.MemberRestricted {
-		core.WriteError(w, r, apicode.RestrictedMemberUnavailable, "making a person a restricted member is not yet available in this release")
+	var written model.Member
+	err = s.changeMember(r.Context(), r.PathValue("email"), kind, func(_ pgx.Tx, member model.Member) error {
+		written = member
+		return nil
+	})
+	if owns, ok := errors.AsType[*access.MemberOwns](err); ok {
+		s.WriteMemberOwns(w, r, owns)
 		return
 	}
-	ctx := r.Context()
-	tx, err := s.Begin(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	routing.WriteJSON(w, http.StatusOK, written)
+}
+
+// changeMember makes the person email a member of kind. answer reads the answer in the same transaction. The caller
+// turns an *access.MemberOwns into its refusal, because that names only the projects that the viewer reads.
+func (s *Server) changeMember(ctx context.Context, email string, kind model.MemberKind, answer func(pgx.Tx, model.Member) error) error {
+	if kind == model.MemberRestricted {
+		return core.Errorf(apicode.RestrictedMemberUnavailable, "making a person a restricted member is not yet available in this release")
+	}
+	tx, err := s.Begin(ctx)
+	if err != nil {
+		return err
+	}
 	defer tx.Rollback(ctx)
-	member, err := access.SetMemberKind(ctx, tx, r.PathValue("email"), kind)
-	var owns *access.MemberOwns
+	member, err := access.SetMemberKind(ctx, tx, email, kind)
 	switch {
-	case errors.As(err, &owns):
-		s.WriteMemberOwns(w, r, owns)
-		return
 	case errors.Is(err, access.ErrPrincipalInput), errors.Is(err, access.ErrMemberKindInput):
-		core.WriteError(w, r, apicode.MemberInput, err.Error())
-		return
+		return core.Errorf(apicode.MemberInput, "%s", err)
 	case errors.Is(err, access.ErrMemberNotFound):
-		core.WriteError(w, r, apicode.MemberNotFound, err.Error())
-		return
+		return core.Errorf(apicode.MemberNotFound, "%s", err)
 	case err != nil:
-		s.WriteHandlerError(w, r, err)
-		return
+		return err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	if err := answer(tx, member); err != nil {
+		return err
 	}
-	routing.WriteJSON(w, http.StatusOK, member)
+	return tx.Commit(ctx)
 }
 
 func (s *Server) WriteMemberOwns(w http.ResponseWriter, r *http.Request, owns *access.MemberOwns) {
@@ -78,7 +89,5 @@ func (s *Server) WriteMemberOwns(w http.ResponseWriter, r *http.Request, owns *a
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteError(w, r, apicode.MemberOwns, owns.Message(func(project string) bool {
-		return viewer.Reads(project)
-	}))
+	s.WriteHandlerError(w, r, refusedMemberOwns(viewer, owns))
 }
