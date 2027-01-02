@@ -50,7 +50,7 @@ export type SafeDeleteScenarioContext = {
   directory: string;
 };
 
-type ScenarioMode = "deployment" | "test" | "staging";
+type ScenarioMode = "deployment" | "test";
 type EditorRegistry = {
   site: SafeDeleteScenarioContext;
   phase: RegistryBeforePhase;
@@ -60,7 +60,6 @@ type EditorRegistry = {
 type HttpAnswer<T> = {
   status: number;
   code?: string;
-  error?: string;
   body?: T;
   writeReceipts?: string[];
   recipientEnvelope?: boolean;
@@ -93,9 +92,6 @@ type DocumentEvidence = {
   registry?: ScenarioDocument["registry"];
   writeReceipts: string[];
   storage: "PENDING";
-};
-type IneligibleDocument = Pick<DocumentEvidence, "path" | "artifactId" | "issueKey" | "checks"> & {
-  storage: "NOT_RUN";
 };
 
 function responseCode(body: { code?: unknown } | undefined): string | undefined {
@@ -243,7 +239,6 @@ async function cli(
               .catch(() => undefined)) as
               | {
                   code?: unknown;
-                  error?: unknown;
                   value?: unknown;
                   write_recipients?: { items?: unknown };
                 }
@@ -253,7 +248,6 @@ async function cli(
         answer = {
           status: response.status,
           code: responseCode(body),
-          ...(typeof body?.error === "string" ? { error: body.error } : {}),
           recipientEnvelope:
             body?.value === null &&
             Array.isArray(body.write_recipients?.items) &&
@@ -319,62 +313,54 @@ async function openEditor(
   address: string,
   marker: string,
   id: string,
-  registry?: EditorRegistry
-): Promise<RegistryEvidence | undefined> {
-  const evidence =
-    registry === undefined ? undefined : await readRegistry(registry.site, registry.phase);
-  const checkTiming = registry?.deployment ? registryEvidenceOrdered : registryEvidenceFresh;
+  registry: EditorRegistry
+): Promise<RegistryEvidence> {
+  const evidence = await readRegistry(registry.site, registry.phase);
+  const checkTiming = registry.deployment ? registryEvidenceOrdered : registryEvidenceFresh;
   const assertRegistryTiming = (observedAt: number) => {
-    if (evidence !== undefined && !checkTiming(evidence, observedAt)) {
+    if (!checkTiming(evidence, observedAt)) {
       throw new ScenarioSetupError(
         `UNKNOWN: ${evidence.snapshot.phase}: registry evidence is too old or has invalid timing`
       );
     }
   };
   assertRegistryTiming(Date.now());
-  const sockets = evidence === undefined ? [] : watchDocumentSockets(page, id);
-  const snapshot = evidence?.snapshot;
-  const scope =
-    snapshot === undefined
-      ? undefined
-      : admits(snapshot.served, snapshot.live, 1)
-        ? "read-write"
-        : "readonly";
+  const sockets = watchDocumentSockets(page, id);
+  const { snapshot } = evidence;
+  const scope = admits(snapshot.served, snapshot.live, 1) ? "read-write" : "readonly";
   await page.goto(address, { waitUntil: "domcontentloaded" });
-  if (evidence !== undefined && snapshot !== undefined) {
-    await waitFor(
-      async () => authenticationOutcome(sockets[0], id),
-      (observed) => observed !== undefined
+  await waitFor(
+    async () => authenticationOutcome(sockets[0], id),
+    (observed) => observed !== undefined
+  );
+  const observedAt = Date.now();
+  assertRegistryTiming(observedAt);
+  const socket = sockets[0];
+  const observed = authenticationOutcome(socket, id);
+  if (
+    socket?.url.searchParams.get("schema_version") !== String(snapshot.served.version) ||
+    socket?.url.searchParams.get("schema_creatable") !== String(snapshot.served.creatable) ||
+    observed?.kind !== "authenticated" ||
+    observed.scope !== scope
+  ) {
+    throw new ScenarioSetupError(
+      `${snapshot.phase}: ${id}'s socket expected ${scope} at ${snapshot.served.version}/${snapshot.served.creatable}, observed ${JSON.stringify(observed ?? null)}`
     );
-    const observedAt = Date.now();
-    assertRegistryTiming(observedAt);
-    const socket = sockets[0];
-    const observed = authenticationOutcome(socket, id);
-    if (
-      socket?.url.searchParams.get("schema_version") !== String(snapshot.served.version) ||
-      socket?.url.searchParams.get("schema_creatable") !== String(snapshot.served.creatable) ||
-      observed?.kind !== "authenticated" ||
-      observed.scope !== scope
-    ) {
-      throw new ScenarioSetupError(
-        `${snapshot.phase}: ${id}'s socket expected ${scope} at ${snapshot.served.version}/${snapshot.served.creatable}, observed ${JSON.stringify(observed ?? null)}`
-      );
-    }
-    evidence.socket = {
-      artifactId: id,
-      version: Number(socket.url.searchParams.get("schema_version")),
-      creatable: Number(socket.url.searchParams.get("schema_creatable")),
-      observedAt,
-      documentSince: 1,
-      scope: observed.scope,
-    };
-    if (registry?.deployment) {
-      const phase = registryAfterPhase(registry.phase);
-      const after = await readRegistry(registry.site, phase);
-      const problem = registryAfterProblem(evidence, observedAt, after);
-      if (problem !== undefined) throw new ScenarioSetupError(`UNKNOWN: ${phase}: ${problem}`);
-      evidence.after = after;
-    }
+  }
+  evidence.socket = {
+    artifactId: id,
+    version: Number(socket.url.searchParams.get("schema_version")),
+    creatable: Number(socket.url.searchParams.get("schema_creatable")),
+    observedAt,
+    documentSince: 1,
+    scope: observed.scope,
+  };
+  if (registry.deployment) {
+    const phase = registryAfterPhase(registry.phase);
+    const after = await readRegistry(registry.site, phase);
+    const problem = registryAfterProblem(evidence, observedAt, after);
+    if (problem !== undefined) throw new ScenarioSetupError(`UNKNOWN: ${phase}: ${problem}`);
+    evidence.after = after;
   }
   await expect(documentEditor(page)).toContainText(marker);
   await expect(connectedDot(page)).toHaveText("connected");
@@ -387,8 +373,8 @@ async function openStartingPage(
   address: string,
   label: string,
   id: string,
-  registry: EditorRegistry | undefined
-): Promise<RegistryEvidence | undefined> {
+  registry: EditorRegistry
+): Promise<RegistryEvidence> {
   const evidence = await openEditor(page, address, seed, id, registry);
   if ((await page.context().cookies()).length !== 0) {
     throw new ScenarioSetupError(`${label} was not a cookie-free document page`);
@@ -464,10 +450,12 @@ async function runSurface(
   site: SafeDeleteScenarioContext,
   path: "page" | "cli",
   mode: ScenarioMode
-): Promise<DocumentEvidence | IneligibleDocument> {
-  const staging = mode === "staging";
-  const editorRegistry = (phase: RegistryBeforePhase): EditorRegistry | undefined =>
-    staging ? undefined : { site, phase, deployment: mode === "deployment" };
+): Promise<DocumentEvidence> {
+  const editorRegistry = (phase: RegistryBeforePhase): EditorRegistry => ({
+    site,
+    phase,
+    deployment: mode === "deployment",
+  });
   const name = `Delete check ${path} ${site.runId}`;
   const target = await prepare(site, name);
   const { artifactId, issueKey, address } = target;
@@ -484,18 +472,6 @@ async function runSurface(
     );
   }
   if (original.body.document_delete !== true) {
-    if (
-      staging &&
-      original.body.document_delete === false &&
-      typeof original.body.markdown === "string"
-    ) {
-      mark(
-        "selected document permits delete",
-        false,
-        `${answerLine(original)}; count ${original.body.delete_count}; document_delete: ${original.body.document_delete}`
-      );
-      return { path, artifactId, issueKey, checks, storage: "NOT_RUN" };
-    }
     throw new ScenarioSetupError(`${path}: scratch document did not report delete enabled`);
   }
 
@@ -832,9 +808,7 @@ async function runSurface(
         checks,
         rawSocket,
         bReplay,
-        ...(step1 === undefined || step1Second === undefined || step3 === undefined
-          ? {}
-          : { registry: [step1, step1Second, step3] }),
+        registry: [step1, step1Second, step3],
         writeReceipts,
         storage: "PENDING",
       };
@@ -851,55 +825,9 @@ export async function runSafeDeleteScenario<T>(
   site: SafeDeleteScenarioContext,
   mode: ScenarioMode,
   observe: (document: DocumentEvidence) => Promise<T>
-): Promise<
-  | { documents: [T, T]; ineligible?: never }
-  | { documents: [IneligibleDocument] | [T, IneligibleDocument]; ineligible: true }
-> {
+): Promise<{ documents: [T, T] }> {
   const page = await runSurface(browser, site, "page", mode);
-  if (page.storage === "NOT_RUN") return { documents: [page], ineligible: true };
   const observedPage = await observe(page);
   const cli = await runSurface(browser, site, "cli", mode);
-  if (cli.storage === "NOT_RUN") return { documents: [observedPage, cli], ineligible: true };
   return { documents: [observedPage, await observe(cli)] };
-}
-
-export async function probeStagingSmokeProject(
-  site: SafeDeleteScenarioContext,
-  flagOn: boolean,
-  otherProject: string
-) {
-  const smoke = { ...site, project: otherProject };
-  const target = await prepare(smoke, `Staging flag check ${site.runId}`);
-  const address = `/api/v1/artifacts/${target.artifactId}/text`;
-  const initial = await api<LiveText>(smoke, address);
-  if (initial.status !== 200) {
-    throw new ScenarioSetupError(`Initial read in ${otherProject}: ${answerLine(initial)}`);
-  }
-  const original = initial.body?.markdown;
-  const hasText = typeof original === "string";
-  const removed = await cli(smoke, target, "artifact-delete");
-  const during = await api<LiveText>(smoke, address);
-  const restored = await cli(smoke, target, "artifact-restore");
-  const final = await api<LiveText>(smoke, address);
-  return {
-    artifactId: target.artifactId,
-    issueKey: target.issueKey,
-    initialMatches: initial.body?.document_delete === flagOn && hasText && original.includes(seed),
-    deleteStatus: removed.answer.status,
-    deleteCode: removed.answer.code,
-    deleteExit: removed.exit,
-    deleteRecipientsEnvelope: removed.answer.recipientEnvelope === true,
-    deleteNamesProjectFlag:
-      removed.answer.error?.includes("document_delete") === true &&
-      removed.answer.error.split(/\W+/u).includes(otherProject),
-    readAfterDeleteStatus: during.status,
-    readAfterDeleteCode: during.code,
-    textUnchangedAfterDeleteRefusal:
-      during.status === 200 && hasText && during.body?.markdown === original,
-    restoreStatus: restored.answer.status,
-    restoreCode: restored.answer.code,
-    restoreExit: restored.exit,
-    finalReadStatus: final.status,
-    finalTextMatches: final.status === 200 && hasText && final.body?.markdown === original,
-  };
 }

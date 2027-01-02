@@ -3,14 +3,10 @@ import { lstat, writeFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { test } from "@playwright/test";
 
-import {
-  probeStagingSmokeProject,
-  runSafeDeleteScenario,
-  ScenarioSetupError,
-} from "../scenarios/safe-delete-scenario";
+import { runSafeDeleteScenario, ScenarioSetupError } from "../scenarios/safe-delete-scenario";
 import { prepareSafeDeleteRun } from "./production-delete-preflight";
-import { readScenario, stagingSmokeRecord } from "./production-read-evidence";
-import { record, UnknownEvidence } from "./production-read-receipt";
+import { readScenario } from "./production-read-evidence";
+import { UnknownEvidence } from "./production-read-receipt";
 
 class ScenarioCheckError extends Error {}
 
@@ -35,7 +31,7 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
   if (!dir?.isDirectory() || (dir.mode & 0o077) !== 0 || dir.uid !== process.getuid?.()) {
     throw new Error("DISPATCH_CHECK_DIR must be a private directory owned by this user");
   }
-  for (const result of ["scenario.json", "staging-smoke.json", "scenario-error.txt"]) {
+  for (const result of ["scenario.json", "scenario-error.txt"]) {
     if (
       await lstat(join(directory, result)).then(
         () => true,
@@ -47,45 +43,26 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
   }
   try {
     const compact = process.env.DISPATCH_CHECK_TEST_COMPACTION === "1";
-    const { context, mode, control, deployment, otherProject, revoke } = await prepareSafeDeleteRun(
+    const { context, mode, control, deployment, revoke } = await prepareSafeDeleteRun(
       process.env,
       runId,
       directory
     );
     let revoked: number | undefined;
-    const run = async () => {
-      const surfaces = await runSafeDeleteScenario(browser, context, mode, async (document) => {
-        if (compact) {
-          if (document.writeReceipts.length < 2) {
-            throw new ScenarioSetupError("The compaction case did not write multiple updates");
-          }
-          await compactDocument(context.origin, context.bearer, document.artifactId);
-          document.checks.push({
-            name: "compaction hook accepted",
-            passed: true,
-            observed: "HTTP 204",
-          });
+    const { documents } = await runSafeDeleteScenario(browser, context, mode, async (document) => {
+      if (compact) {
+        if (document.writeReceipts.length < 2) {
+          throw new ScenarioSetupError("The compaction case did not write multiple updates");
         }
-        return {
-          ...document,
-          storage: mode === "staging" ? ("NOT_RUN" as const) : document.storage,
-        };
-      });
-      const { health } = deployment;
-      const smoke =
-        otherProject === undefined || surfaces.ineligible
-          ? undefined
-          : {
-              project: otherProject,
-              observation: await probeStagingSmokeProject(
-                context,
-                record(health) && health.document_delete === "on",
-                otherProject
-              ),
-            };
-      return { ...surfaces, smoke };
-    };
-    const { documents, ineligible, smoke } = await run().finally(async () => {
+        await compactDocument(context.origin, context.bearer, document.artifactId);
+        document.checks.push({
+          name: "compaction hook accepted",
+          passed: true,
+          observed: "HTTP 204",
+        });
+      }
+      return document;
+    }).finally(async () => {
       revoked = await revoke?.();
     });
     if (revoked !== undefined) {
@@ -108,22 +85,8 @@ test("records the page and CLI delete scenarios for the storage read", async ({ 
       deployment,
       documents,
     };
-    const recordPath = join(directory, mode === "staging" ? "staging-smoke.json" : "scenario.json");
-    const result = ineligible
-      ? {
-          ...scenario,
-          otherProject,
-          verdict: "FAIL",
-          reasons: documents.flatMap(({ path, checks }) =>
-            checks
-              .filter(({ passed }) => !passed)
-              .map(({ name, observed }) => `${path}: ${name} (${observed})`)
-          ),
-        }
-      : smoke === undefined
-        ? readScenario(scenario)
-        : stagingSmokeRecord(scenario, smoke.observation, smoke.project);
-    await writeFile(recordPath, `${JSON.stringify(result, null, 2)}\n`, {
+    const result = readScenario(scenario);
+    await writeFile(join(directory, "scenario.json"), `${JSON.stringify(result, null, 2)}\n`, {
       flag: "wx",
       mode: 0o600,
     });

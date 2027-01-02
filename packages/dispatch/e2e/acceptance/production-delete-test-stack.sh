@@ -4,13 +4,11 @@ set -euo pipefail
 umask 077
 
 case "${1:-pass}" in
-  pass|compaction|checkpoint|empty|staging-on|staging-project) control=none ;;
+  pass|compaction|checkpoint|empty) control=none ;;
   delete_count_fence_off|capability_check_off|generation_check_off) control=$1 ;;
-  *) printf 'Usage: %s [pass|delete_count_fence_off|capability_check_off|generation_check_off|compaction|checkpoint|empty|staging-on|staging-project]\n' "$0" >&2; exit 2 ;;
+  *) printf 'Usage: %s [pass|delete_count_fence_off|capability_check_off|generation_check_off|compaction|checkpoint|empty]\n' "$0" >&2; exit 2 ;;
 esac
 case_name=${1:-pass}
-flag=project:SDCHECK
-if [[ $case_name == staging-on ]]; then flag=on; fi
 
 cd -- "$(dirname -- "$0")/../.."
 acceptance=e2e/acceptance
@@ -20,20 +18,9 @@ base_process_env tools_env
 if [[ ${DISPATCH_E2E_REUSE_SERVERS:-} != 1 ]]; then
   : "${DISPATCH_E2E_SERVER_BIN:?A prebuilt Dispatch test server is required}"
   : "${DISPATCH_E2E_WEB_DIST:?A prebuilt Dispatch web bundle is required}"
-  if [[ $case_name == staging-* ]]; then
-    : "${TEST_SRCDIR:?Run the staging smoke with Bazel}"
-    : "${BUN_RUNNER_RUNFILE_ONLY_STAGING_BINARY:?The stamped fixture server is required}"
-    staged="$TEST_SRCDIR/$BUN_RUNNER_RUNFILE_ONLY_STAGING_BINARY/dispatch"
-    [[ -x $staged ]]
-    DISPATCH_CHECK_S1_DIGEST=$(sha256sum "$DISPATCH_E2E_SERVER_BIN")
-    DISPATCH_CHECK_S2_DIGEST=$(sha256sum "$staged")
-    export DISPATCH_CHECK_S1_DIGEST="sha256:${DISPATCH_CHECK_S1_DIGEST%% *}"
-    export DISPATCH_CHECK_S2_DIGEST="sha256:${DISPATCH_CHECK_S2_DIGEST%% *}"
-    export DISPATCH_E2E_SERVER_BIN="$staged"
-  fi
   harness_env=()
   append_process_env harness_env TEST_SRCDIR TEST_UNDECLARED_OUTPUTS_DIR DISPATCH_CHECK_EVIDENCE_DIR \
-    DISPATCH_CHECK_S1_DIGEST DISPATCH_CHECK_S2_DIGEST DISPATCH_CHECK_CHROMIUM_EXECUTABLE \
+    DISPATCH_CHECK_CHROMIUM_EXECUTABLE \
     DISPATCH_E2E_SERVER_BIN DISPATCH_E2E_WEB_DIST DISPATCH_E2E_PG_IMAGE DISPATCH_E2E_SUPERVISED_STACK \
     DISPATCH_E2E_PG_CONNECTIONS \
     PLAYWRIGHT_BROWSERS_PATH PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS DOCKER_HOST CI
@@ -41,7 +28,7 @@ if [[ ${DISPATCH_E2E_REUSE_SERVERS:-} != 1 ]]; then
     DISPATCH_E2E_REAL_BROKER=0 DISPATCH_E2E_PROCESSES=1 DISPATCH_E2E_SIGNIN= \
     DISPATCH_E2E_IDENTITY=cookie \
     DISPATCH_E2E_PG_BIN="${PGBIN:-${DISPATCH_E2E_PG_BIN:-}}" \
-    DISPATCH_E2E_DOCUMENT_DELETE_MODE="$flag" \
+    DISPATCH_E2E_DOCUMENT_DELETE_MODE=project:SDCHECK \
     bash "$acceptance/with-harness.sh" bash "$acceptance/production-delete-test-stack.sh" "$case_name"
 fi
 if [[ -n ${DISPATCH_E2E_PG_BIN:-} ]]; then
@@ -70,37 +57,6 @@ append_process_env scenario_env DISPATCH_URL DISPATCH_CHECK_MODE DISPATCH_CHECK_
   DISPATCH_CHECK_CONTROL DISPATCH_CHECK_TEST_COMPACTION DISPATCH_CHECK_CHROMIUM_EXECUTABLE \
   DISPATCH_E2E_PORT DISPATCH_E2E_REUSE_SERVERS DEV_SIGNIN_LOGIN \
   PLAYWRIGHT_BROWSERS_PATH PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS CI
-
-if [[ $case_name == staging-* ]]; then
-  export DISPATCH_CHECK_KUBE_CONTEXT=none DISPATCH_CHECK_OTHER_PROJECT=OTHER
-  export DISPATCH_CHECK_S1_TAG=fixture-s1 DISPATCH_CHECK_S2_TAG=fixture-s2
-  export DISPATCH_CHECK_S2_COMMIT=c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1
-  staging_env=()
-  append_process_env staging_env DISPATCH_CHECK_KUBE_CONTEXT DISPATCH_CHECK_OTHER_PROJECT \
-    DISPATCH_CHECK_S1_TAG DISPATCH_CHECK_S1_DIGEST DISPATCH_CHECK_S2_TAG DISPATCH_CHECK_S2_DIGEST DISPATCH_CHECK_S2_COMMIT
-  env -i "${tools_env[@]}" "${scenario_env[@]}" "${staging_env[@]}" bash "$acceptance/production-delete-check.sh"
-  smoke=$DISPATCH_CHECK_DIR/staging-smoke.json
-  jq -e --arg mode "${flag%%:*}" --arg commit "$DISPATCH_CHECK_S2_COMMIT" '
-    .mode == "staging" and .verdict == "PASS" and .reasons == [] and
-    .otherProject == "OTHER" and .smokeProject.issueKey != null and
-    (.smokeProject.issueKey | startswith("OTHER-")) and
-    .deployment.kubernetes == {context: "none", skipped: true} and
-    .deployment.health.document_delete == $mode and .deployment.health.commit == $commit and
-    .deployment.health.fleet_commit == $commit and
-    (.deployment.health.fleet_pods | length == 1 and all(.[]; .commit == $commit and .document_delete == $mode)) and
-    ([.documents[].path] == ["page", "cli"]) and all(.documents[]; .storage == "NOT_RUN")
-  ' "$smoke" >/dev/null
-  for unexpected in scenario.json read-request.json doc-updates-read.sql final.json; do
-    [[ ! -e $DISPATCH_CHECK_DIR/$unexpected ]]
-  done
-  record=$(jq -c . "$smoke")
-  if [[ $record =~ dsp_[a-zA-Z0-9_-]{43} ]]; then
-    printf 'Test evidence contains a credential-shaped value and cannot be printed.\n' >&2
-    exit 1
-  fi
-  printf 'staging-smoke.json %s\n' "$record"
-  exit 0
-fi
 
 : "${DATABASE_URL:?with-harness.sh must supply a disposable database}"
 export DISPATCH_CHECK_DATABASE_URL="$DATABASE_URL"

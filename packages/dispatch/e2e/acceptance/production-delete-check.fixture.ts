@@ -27,8 +27,6 @@ const fault = process.env.COMMAND_ONE_FIXTURE;
 const origin = fixtureRoute.origin;
 assert.equal(process.env.DISPATCH_URL, origin);
 const commit = process.env.DISPATCH_CHECK_S2_COMMIT;
-const staging = process.env.DISPATCH_CHECK_KUBE_CONTEXT === "none";
-const flag = staging ? "on" : "project";
 const preference = 'return=representation; include="dispatch-recipients"';
 const recipients = { known: true, items: [], event_ids: [] };
 const actor = { kind: "session", id: "fixture-agent" };
@@ -53,7 +51,6 @@ const events: {
   status?: number;
   markdown?: string;
   count?: number;
-  eligible?: boolean;
 }[] = [];
 const slug = "check-doc";
 function artifact(doc: Document) {
@@ -84,8 +81,8 @@ const server = Bun.serve({
       return Response.json({
         commit,
         fleet_commit: commit,
-        document_delete: flag,
-        fleet_pods: [{ pod: "safe-delete-0", commit, document_delete: flag }],
+        document_delete: "project",
+        fleet_pods: [{ pod: "safe-delete-0", commit, document_delete: "project" }],
       });
     }
     if (url.pathname === "/api/v1/whoami") {
@@ -115,7 +112,7 @@ const server = Bun.serve({
       documents.push({
         issue,
         id: `8c032166-a618-47cb-8598-${String(ordinal).padStart(12, "0")}`,
-        surface: project === "OTHER" ? "other" : title.split(" ")[2],
+        surface: title.split(" ")[2],
         markdown: "",
         count: 0,
         deleted: false,
@@ -183,11 +180,7 @@ const server = Bun.serve({
       );
     }
     if (method === "GET" && suffix === "text") {
-      if (doc.surface === "page" && fault === "unreadable") {
-        return Response.json({ code: "NOT_FOUND" }, { status: 404 });
-      }
       if (doc.deleted) return Response.json({ code: "ARTIFACT_DELETED" }, { status: 410 });
-      const eligible = !(doc.surface === "page" && fault === "ineligible");
       const markdown =
         doc.justRestored && doc.surface === "page" && fault === "changed"
           ? `${doc.markdown}\nNot in the pre-delete text.`
@@ -198,13 +191,12 @@ const server = Bun.serve({
         status: 200,
         markdown,
         count: doc.count,
-        eligible,
       });
       return Response.json({
         markdown,
         unsettled: false,
         delete_count: doc.count,
-        document_delete: eligible,
+        document_delete: true,
       });
     }
     if (method === "GET" && suffix === "versions") return Response.json({ markdown: doc.markdown });

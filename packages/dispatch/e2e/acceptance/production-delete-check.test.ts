@@ -81,48 +81,11 @@ if (process.env.COMMAND_ONE_FIXTURE) {
     ).toBe(true);
   }, 35_000);
 
-  test("staging records an ineligible document as a behavior failure without opening a browser", () => {
-    const failed = runCommand("ineligible", { staging: true });
-    expect(failed.events).toEqual([
-      expect.objectContaining({
-        action: "read",
-        surface: "page",
-        status: 200,
-        count: 0,
-        eligible: false,
-      }),
-    ]);
-    expect(failed.status, failed.output).toBe(1);
-    expect(failed.scenario).toBeUndefined();
-    expect(failed.setupError).toBeUndefined();
-    expect(failed.smoke).toMatchObject({
-      mode: "staging",
-      verdict: "FAIL",
-      project: "SDCHECK",
-      deployment: {
-        health: { document_delete: "on" },
-        kubernetes: { context: "none", skipped: true },
-      },
-      documents: [
-        { path: "page", issueKey: "SDCHECK-1", storage: "NOT_RUN", checks: [{ passed: false }] },
-      ],
-      reasons: [expect.stringMatching(/page:.*HTTP 200.*count 0.*document_delete: false/u)],
-    });
-    expect(failed.smoke.documents[0].checks).toHaveLength(1);
-
-    const unreadable = runCommand("unreadable", { staging: true });
-    expect(unreadable.status, unreadable.output).toBe(2);
-    expect(unreadable.setupError).toContain("HTTP 404");
-    expect(unreadable.scenario).toBeUndefined();
-    expect(unreadable.smoke).toBeUndefined();
-  }, 35_000);
-
   test("production forwards UNKNOWN for an empty authenticated pod roster", () => {
     const empty = runCommand("empty-roster");
     expect(empty.status, empty.output).toBe(2);
     expect(empty.stderr).toMatch(/^UNKNOWN: .*no live pods/mu);
     expect(empty.scenario).toBeUndefined();
-    expect(empty.smoke).toBeUndefined();
     expect(empty.events).toEqual([]);
     expect(empty.requests).toEqual([]);
   }, 20_000);
@@ -186,7 +149,6 @@ if (process.env.COMMAND_ONE_FIXTURE) {
       expect(refused.status, refused.output).toBe(2);
       expect(refused.stderr).toMatch(reason);
       expect(refused.scenario).toBeUndefined();
-      expect(refused.smoke).toBeUndefined();
       expect(refused.requests).toEqual([]);
       expect(refused.events).toEqual([]);
     },
@@ -204,10 +166,7 @@ interface Observation {
 
 function runCommand(
   fault: string,
-  {
-    staging = false,
-    profile = "approved",
-  }: { staging?: boolean; profile?: "approved" | "alternate" | "missing" } = {}
+  { profile = "approved" }: { profile?: "approved" | "alternate" | "missing" } = {}
 ) {
   const directory = mkdtempSync(join(tmpdir(), "safe-delete-command-"));
   const bearer = `dsp_${"z".repeat(43)}`;
@@ -247,7 +206,7 @@ function runCommand(
     const releaseCommit = git("rev-parse", "HEAD");
     writeS2MergeFixture(directory, releaseCommit);
     const routeFile = join(directory, "production-route.json");
-    if (!staging && profile !== "missing") {
+    if (profile !== "missing") {
       writeFileSync(
         routeFile,
         profile === "alternate"
@@ -261,9 +220,6 @@ function runCommand(
       `
 if [ "\${4:-}" = playwright ]; then
   exec "$FIXTURE_BUN" --no-env-file test "$FIXTURE_TEST" > "$DISPATCH_CHECK_DIR/playwright.log" 2>&1
-fi
-if [ "\${1:-}" = --no-env-file ] && [ "\${2:-}" = -e ]; then
-  exec "$FIXTURE_BUN" "$@"
 fi
 exit 99
 `
@@ -309,9 +265,6 @@ esac
           DISPATCH_CHECK_S2_COMMIT: releaseCommit,
           DISPATCH_CHECK_S2_MERGE_COMMIT: releaseCommit,
           GIT_DIR: join(directory, ".git"),
-          ...(staging
-            ? { DISPATCH_CHECK_KUBE_CONTEXT: "none", DISPATCH_CHECK_OTHER_PROJECT: "OTHER" }
-            : {}),
           ...(profile === "missing" ? {} : { DISPATCH_CHECK_PRODUCTION_ROUTE_FILE: routeFile }),
           COMMAND_ONE_FIXTURE: fault,
           FIXTURE_BUN: process.execPath,
@@ -323,17 +276,12 @@ esac
     );
     if (result.error) throw result.error;
     const output = result.stdout + result.stderr + (read("playwright.log") ?? "");
-    const written = [
-      "scenario.json",
-      "staging-smoke.json",
-      "scenario-error.txt",
-      "fixture-observations.json",
-    ];
+    const written = ["scenario.json", "scenario-error.txt", "fixture-observations.json"];
     if ([output, ...written.map(read)].some((text) => text?.includes(bearer))) {
       throw new Error("Command 1 leaked the fixture credential");
     }
     expect(read("kube-calls")?.trimEnd().split("\n") ?? [], output).toEqual(
-      !staging && profile === "approved" ? kubeCalls : []
+      profile === "approved" ? kubeCalls : []
     );
     for (const file of [
       "unexpected-command",
@@ -352,8 +300,6 @@ esac
       stderr: result.stderr,
       output,
       scenario: json("scenario.json"),
-      smoke: json("staging-smoke.json"),
-      setupError: read("scenario-error.txt"),
       events,
       requests,
     };

@@ -249,18 +249,12 @@ test("command 3 checks the profile again before polling a published request", as
   }
 });
 
-test("reader bypasses the production profile in test and staging modes", async () => {
+test("reader bypasses the production profile in test mode", async () => {
   const f = fixture();
   try {
     const overrides = {
       DISPATCH_CHECK_PRODUCTION_ROUTE_FILE: join(f.directory, "not-present.json"),
     };
-    const staged = await f.run("request", [], {
-      ...overrides,
-      DISPATCH_CHECK_KUBE_CONTEXT: "none",
-    });
-    expect(staged.status, staged.stderr).toBe(3);
-    expect(staged.stderr).toContain("selects staging; no database read is allowed");
     const origin = "http://127.0.0.1:12345";
     f.put("scenario.json", scenarioAt(origin, "test"));
     const local = await f.run("request", [], {

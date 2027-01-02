@@ -87,18 +87,6 @@ It reports unknown if a bound is missing or changes, a row in the retained range
 The check proves what the database holds in one consistent read. A row missing from PostgreSQL itself, which looks the same as a legitimate fold, is outside what it can see.
 A retained fold that contains garbage-collected content gives `UNKNOWN`: PostgreSQL no longer holds the earlier text needed to prove it was never stored.
 
-For a staging smoke, set `DISPATCH_URL` to staging and set `DISPATCH_CHECK_PROJECT` to the selected scratch project.
-Set `DISPATCH_CHECK_OTHER_PROJECT` to a different project in which the staging personal bearer can write.
-Set `DISPATCH_CHECK_KUBE_CONTEXT=none` to select staging mode. It verifies the release against `/healthz` and the fleet, and records that it did not read Kubernetes.
-Staging does not read the production route profile.
-Run only `production-delete-check.sh`, once with the staging flag `project:<DISPATCH_CHECK_PROJECT>` and once with `on`, each in a new private directory.
-The page delete returns 204; the CLI requests a recipients envelope and gets 200. Each then reads 410, restores with 200, and reads the exact pre-delete text.
-The document in the other project must refuse delete and restore with 409 when the flag excludes it. When the flag is `on`, the CLI deletes and restores it and checks the exact text.
-The command writes `staging-smoke.json` with `PASS` and exits 0 if all checks hold, or writes `FAIL` and the reasons and exits 1 if a behavior check fails. Setup errors exit 2.
-If a selected document's successful initial read reports `document_delete: false`, that is a behavior failure, not a setup error.
-Staging makes no database request. Commands 2 through 4 refuse staging mode and staging records.
-On the private stack, `//packages/dispatch:e2e_safe_delete_staging_project` and `//packages/dispatch:e2e_safe_delete_staging_on` exercise both settings in Chromium.
-
 `e2e/acceptance/stores-moved-staging.sh` is the driver of the check `c-stores-moved-staging`.
 Its six inputs are required, and an unset or malformed one exits 2 before any read: `STAGING_REPOSITORY` (`owner/name`), `STAGING_TEST_NAME`, `STAGING_RUN_ID`, `CANDIDATE_SHA` (this head), `CANDIDATE_IMAGE_DIGEST` (`sha256:<64 hex digits>`, read from the build of this head's image) and `BASELINE_SHA` (the source commit of the baseline build the tester recorded).
 It needs `gh` with `api --paginate --slurp` support, `jq` and `unzip`.

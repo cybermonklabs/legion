@@ -730,8 +730,7 @@ export async function readRegistryForPhase(
 ): Promise<RegistryEvidence> {
   const mode = process.env.DISPATCH_CHECK_MODE ?? "deployment";
   requireEvidence(
-    (mode === "test" || mode === "deployment") &&
-      process.env.DISPATCH_CHECK_KUBE_CONTEXT !== "none",
+    mode === "test" || mode === "deployment",
     "registry reads require the test stack or approved deployment mode"
   );
   requireEvidence(
@@ -824,10 +823,6 @@ async function main() {
     extra === undefined && (command === "request" || command === "wait"),
     "use production-read-request.sh [--resend] [scenario.json] or production-read-wait.sh [output-slug]"
   );
-  requireEvidence(
-    process.env.DISPATCH_CHECK_KUBE_CONTEXT !== "none",
-    "DISPATCH_CHECK_KUBE_CONTEXT=none selects staging; no database read is allowed"
-  );
   const mode = process.env.DISPATCH_CHECK_MODE ?? "deployment";
   const issue = mode === "deployment" ? productionReadIssue : undefined;
   requireEvidence(
@@ -842,7 +837,6 @@ async function main() {
     "the scenario record must be DISPATCH_CHECK_DIR/scenario.json"
   );
   const { scenario, scenarioSha256 } = await scenarioIn(directory);
-  requireEvidence(scenario.mode !== "staging", "staging smoke records do not have a database read");
   requireEvidence(
     scenario.mode === mode &&
       scenario.origin === readOrigin(process.env.DISPATCH_URL, scenario.mode),

@@ -13,7 +13,6 @@ import {
   releaseCommitPattern,
   requireEvidence,
   schema,
-  UnknownEvidence,
   uuid,
 } from "./production-read-receipt";
 import {
@@ -64,7 +63,7 @@ export interface ScenarioDocument {
   bReplay?: SocketEvidence;
   registry?: [RegistryEvidence, RegistryEvidence, RegistryEvidence];
   writeReceipts: string[];
-  storage: "PENDING" | "NOT_RUN";
+  storage: "PENDING";
 }
 export interface Scenario {
   runId: string;
@@ -72,7 +71,7 @@ export interface Scenario {
   endedAt: string;
   origin: string;
   project: string;
-  mode: "test" | "staging" | "deployment";
+  mode: "test" | "deployment";
   control: Control;
   deployment: Record<string, unknown>;
   documents: [ScenarioDocument, ScenarioDocument];
@@ -114,13 +113,6 @@ export function readOrigin(value: unknown, mode: Scenario["mode"]): string {
   return url.origin;
 }
 
-export function enabledDeleteMode(
-  value: unknown,
-  mode: Scenario["mode"]
-): value is "project" | "on" {
-  return value === "project" || (mode === "staging" && value === "on");
-}
-
 function iso(value: unknown): value is string {
   return (
     matches(value, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/u) &&
@@ -129,17 +121,13 @@ function iso(value: unknown): value is string {
   );
 }
 
-function readDocument(
-  value: unknown,
-  path: ScenarioDocument["path"],
-  storage: ScenarioDocument["storage"]
-): ScenarioDocument {
+function readDocument(value: unknown, path: ScenarioDocument["path"]): ScenarioDocument {
   requireEvidence(
     record(value) &&
       value.path === path &&
       matches(value.artifactId, uuid) &&
       matches(value.issueKey, issueKey) &&
-      value.storage === storage &&
+      value.storage === "PENDING" &&
       record(value.texts) &&
       Array.isArray(value.checks),
     `the ${path} document record is invalid`
@@ -190,7 +178,7 @@ function readDocument(
       ? {}
       : { bReplay: readSocket(value.bReplay, `the ${path} B replay observation is invalid`) }),
     writeReceipts,
-    storage,
+    storage: "PENDING",
   };
 }
 
@@ -271,7 +259,7 @@ function readSocket(value: unknown, reason: string): SocketEvidence {
   };
 }
 
-export function deploymentEvidence(value: Record<string, unknown>, mode: "deployment" | "staging") {
+export function deploymentEvidence(value: Record<string, unknown>) {
   const { health, releases, kubernetes } = value;
   function release(entry: unknown): entry is {
     tag: string;
@@ -293,7 +281,7 @@ export function deploymentEvidence(value: Record<string, unknown>, mode: "deploy
       record(kubernetes),
     "the deployed scenario lacks release, health or Kubernetes evidence"
   );
-  const selected = mode === "deployment" ? releases.served : releases.s2;
+  const selected = releases.served;
   requireEvidence(
     record(selected) && matches(selected.digest, /^sha256:[0-9a-f]{64}$/u),
     "the selected release image digest is missing or invalid"
@@ -307,39 +295,30 @@ export function deploymentEvidence(value: Record<string, unknown>, mode: "deploy
     health.commit === commit,
     "the health commit does not match the selected release"
   );
-  if (mode === "deployment") {
-    const { mergeCommit } = releases.s2;
-    requireEvidence(
-      matches(mergeCommit, releaseCommitPattern),
-      "the S2 merge commit is missing or invalid"
-    );
-  }
+  const { mergeCommit } = releases.s2;
+  requireEvidence(
+    matches(mergeCommit, releaseCommitPattern),
+    "the S2 merge commit is missing or invalid"
+  );
   requireEvidence(
     health.fleet_commit === commit,
     "the fleet commit does not match the selected release"
   );
   requireEvidence(
-    enabledDeleteMode(health.document_delete, mode),
+    health.document_delete === "project",
     "the health delete flag mode is invalid for the scenario"
   );
   const fleet = health.fleet_pods;
-  const skipped =
-    mode === "staging" && kubernetes.context === "none" && kubernetes.skipped === true;
-  requireEvidence(
-    mode !== "staging" || (skipped && Object.keys(kubernetes).length === 2),
-    "staging must record that Kubernetes was skipped"
-  );
   requireEvidence(
     Array.isArray(fleet) &&
       fleet.length > 0 &&
-      (skipped ||
-        (kubernetes.context !== "none" &&
-          kubernetes.skipped !== true &&
-          typeof kubernetes.replicas === "number" &&
-          Number.isSafeInteger(kubernetes.replicas) &&
-          fleet.length === kubernetes.replicas &&
-          Array.isArray(kubernetes.pods) &&
-          kubernetes.pods.length === kubernetes.replicas)),
+      kubernetes.context !== "none" &&
+      kubernetes.skipped !== true &&
+      typeof kubernetes.replicas === "number" &&
+      Number.isSafeInteger(kubernetes.replicas) &&
+      fleet.length === kubernetes.replicas &&
+      Array.isArray(kubernetes.pods) &&
+      kubernetes.pods.length === kubernetes.replicas,
     "the deployed scenario does not enumerate the healthy replica count"
   );
   const names = new Set<string>();
@@ -355,7 +334,6 @@ export function deploymentEvidence(value: Record<string, unknown>, mode: "deploy
     );
     names.add(entry.pod);
   }
-  if (skipped) return;
   requireEvidence(
     Array.isArray(kubernetes.pods),
     "the deployed scenario has no Kubernetes pod roster"
@@ -384,7 +362,7 @@ export function readScenario(value: unknown): Scenario {
       iso(value.endedAt) &&
       value.startedAt <= value.endedAt &&
       matches(value.project, /^[A-Z][A-Z0-9_]*$/u) &&
-      (value.mode === "test" || value.mode === "deployment" || value.mode === "staging") &&
+      (value.mode === "test" || value.mode === "deployment") &&
       (value.control === "none" ||
         (value.mode === "test" &&
           (value.control === "delete_count_fence_off" ||
@@ -395,22 +373,20 @@ export function readScenario(value: unknown): Scenario {
       value.documents.length === 2,
     "the scenario record is incomplete or invalid"
   );
-  const privateSmoke = value.mode === "staging" && value.deployment.testHarness === true;
-  const origin = readOrigin(value.origin, privateSmoke ? "test" : value.mode);
+  const origin = readOrigin(value.origin, value.mode);
   requireEvidence(origin === value.origin, "the scenario did not record a canonical origin");
-  if (value.mode !== "test") deploymentEvidence(value.deployment, value.mode);
-  const storage = value.mode === "staging" ? "NOT_RUN" : "PENDING";
+  if (value.mode !== "test") deploymentEvidence(value.deployment);
   const source = value.documents;
   const runId = value.runId;
   const issue = value.mode === "deployment" ? productionReadIssue : null;
   const readSurface = (index: number, path: ScenarioDocument["path"]): ScenarioDocument => {
-    const document = readDocument(source[index], path, storage);
+    const document = readDocument(source[index], path);
     const held = source[index];
     requireEvidence(record(held), `the ${path} document record is invalid`);
     const { registry } = held;
     if (issue === null && registry === undefined) return document;
     requireEvidence(
-      storage !== "NOT_RUN" && Array.isArray(registry) && registry.length === 3,
+      Array.isArray(registry) && registry.length === 3,
       `the ${path} document lacks registry evidence for its three socket phases`
     );
     return {
@@ -459,87 +435,6 @@ export function readScenario(value: unknown): Scenario {
     control: value.control,
     deployment: value.deployment,
     documents: [page, cli],
-  };
-}
-
-interface SmokeProjectObservation {
-  artifactId: string;
-  issueKey: string;
-  initialMatches: boolean;
-  deleteStatus: number;
-  deleteCode?: string;
-  deleteExit: number;
-  deleteRecipientsEnvelope: boolean;
-  deleteNamesProjectFlag: boolean;
-  readAfterDeleteStatus: number;
-  readAfterDeleteCode?: string;
-  textUnchangedAfterDeleteRefusal: boolean;
-  restoreStatus: number;
-  restoreCode?: string;
-  restoreExit: number;
-  finalReadStatus: number;
-  finalTextMatches: boolean;
-}
-
-export function stagingSmokeRecord(
-  value: unknown,
-  smokeProject: SmokeProjectObservation,
-  otherProject: string
-) {
-  const scenario = readScenario(value);
-  const { health } = scenario.deployment;
-  requireEvidence(scenario.mode === "staging" && record(health), "expected a staging smoke");
-  const reasons: string[] = [];
-  for (const { path, checks } of scenario.documents) {
-    if (!checks.some(({ name }) => name === "restored text exactly matches its pre-delete text")) {
-      reasons.push(`${path}: exact restored text was not compared`);
-    }
-    for (const { name, passed, observed } of checks) {
-      if (!passed) reasons.push(`${path}: ${name} (${observed})`);
-    }
-  }
-  requireEvidence(
-    matches(otherProject, /^[A-Z][A-Z0-9]{1,9}$/u) &&
-      otherProject !== scenario.project &&
-      matches(smokeProject.artifactId, uuid) &&
-      scenario.documents.every(({ artifactId }) => artifactId !== smokeProject.artifactId) &&
-      issueKey.test(smokeProject.issueKey) &&
-      smokeProject.issueKey.startsWith(`${otherProject}-`),
-    "the additional staging document is not in the configured other project"
-  );
-  const enabled = health.document_delete === "on";
-  if (!smokeProject.initialMatches) {
-    reasons.push(`${otherProject}: the first read did not match the expected text and flag`);
-  }
-  const expectedLifecycle = enabled
-    ? smokeProject.deleteExit === 0 &&
-      smokeProject.deleteStatus === 200 &&
-      smokeProject.deleteRecipientsEnvelope &&
-      smokeProject.readAfterDeleteStatus === 410 &&
-      smokeProject.readAfterDeleteCode === "ARTIFACT_DELETED" &&
-      smokeProject.restoreExit === 0 &&
-      smokeProject.restoreStatus === 200
-    : smokeProject.deleteExit !== 0 &&
-      smokeProject.deleteStatus === 409 &&
-      smokeProject.deleteCode === "ARTIFACT_NOT_UNTOUCHED" &&
-      smokeProject.deleteNamesProjectFlag &&
-      smokeProject.readAfterDeleteStatus === 200 &&
-      smokeProject.textUnchangedAfterDeleteRefusal &&
-      smokeProject.restoreExit !== 0 &&
-      smokeProject.restoreStatus === 409 &&
-      smokeProject.restoreCode === "RESTORE_NOT_AVAILABLE";
-  if (!expectedLifecycle) {
-    reasons.push(`${otherProject}: delete, read and restore did not give the expected answers`);
-  }
-  if (smokeProject.finalReadStatus !== 200 || !smokeProject.finalTextMatches) {
-    reasons.push(`${otherProject}: the final text differs from the original text`);
-  }
-  return {
-    ...scenario,
-    otherProject,
-    smokeProject,
-    verdict: reasons.length === 0 ? "PASS" : "FAIL",
-    reasons,
   };
 }
 
@@ -651,12 +546,6 @@ export async function privateDirectory() {
     dir.isDirectory() && (dir.mode & 0o077) === 0 && dir.uid === process.getuid?.(),
     "DISPATCH_CHECK_DIR must be a private directory owned by this user"
   );
-  try {
-    await lstat(join(path, "staging-smoke.json"));
-    throw new UnknownEvidence("staging smoke records do not have a database read");
-  } catch (error) {
-    if (!record(error) || error.code !== "ENOENT") throw error;
-  }
   return path;
 }
 

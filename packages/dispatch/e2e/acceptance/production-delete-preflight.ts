@@ -9,7 +9,6 @@ import {
 import {
   type Control,
   deploymentEvidence,
-  enabledDeleteMode,
   readOrigin,
   type Scenario,
 } from "./production-read-evidence";
@@ -33,7 +32,6 @@ type Preflight = {
   mode: Scenario["mode"];
   control: Control;
   deployment: Record<string, unknown>;
-  otherProject?: string;
   revoke?: () => Promise<number>;
 };
 
@@ -48,7 +46,7 @@ function request(origin: string, path: string, init?: RequestInit): Promise<Resp
 async function checkHealth(origin: string, mode: Scenario["mode"]) {
   const response = await request(origin, "/healthz");
   const body: unknown = await response?.json().catch(() => undefined);
-  if (response?.status !== 200 || !record(body) || !enabledDeleteMode(body.document_delete, mode)) {
+  if (response?.status !== 200 || !record(body) || body.document_delete !== "project") {
     throw new ScenarioSetupError("/healthz does not report an allowed document-delete mode");
   }
   if (mode === "deployment" && (!Array.isArray(body.fleet_pods) || body.fleet_pods.length === 0)) {
@@ -165,7 +163,7 @@ async function checkCredential(origin: string, bearer: string): Promise<void> {
   }
 }
 
-async function testCredential(origin: string, projectKeys: string[], login: string, runId: string) {
+async function testCredential(origin: string, project: string, login: string, runId: string) {
   const signIn = await request(origin, devSignInPath(login));
   const cookie = signIn?.status === 302 ? sessionCookieFrom(signIn) : undefined;
   if (cookie === undefined) {
@@ -183,8 +181,7 @@ async function testCredential(origin: string, projectKeys: string[], login: stri
   if (existing?.status !== 200 || !Array.isArray(projects)) {
     throw new ScenarioSetupError(`Harness project list: ${answerLine(existing)}`);
   }
-  for (const project of projectKeys) {
-    if (projects.some((entry: unknown) => record(entry) && entry.key === project)) continue;
+  if (!projects.some((entry: unknown) => record(entry) && entry.key === project)) {
     const made = await post("/api/v1/projects", {
       key: project,
       name: "Document delete acceptance",
@@ -195,7 +192,7 @@ async function testCredential(origin: string, projectKeys: string[], login: stri
   }
   const minted = await post("/api/v1/me/agent-tokens", {
     name: `Document delete check ${runId}`,
-    projects: projectKeys,
+    projects: [project],
     scopes: ["person"],
     expires_at: new Date(Date.now() + 30 * 60_000).toISOString(),
   });
@@ -237,17 +234,11 @@ export async function prepareSafeDeleteRun(
     return value;
   };
   const selection = env.DISPATCH_CHECK_MODE ?? "deployment";
-  const staging = env.DISPATCH_CHECK_KUBE_CONTEXT === "none";
-  if (selection === "staging" && !staging) {
-    throw new ScenarioSetupError(
-      "DISPATCH_CHECK_MODE=staging requires DISPATCH_CHECK_KUBE_CONTEXT=none"
-    );
-  }
   const testHarness = selection === "test";
-  const mode = staging ? "staging" : testHarness ? "test" : "deployment";
+  const mode = testHarness ? "test" : "deployment";
   const control = controls.find((value) => value === (env.DISPATCH_CHECK_CONTROL ?? "none"));
   if (
-    (selection !== "test" && selection !== "deployment" && selection !== "staging") ||
+    (selection !== "test" && selection !== "deployment") ||
     control === undefined ||
     (mode !== "test" && control !== "none")
   ) {
@@ -256,16 +247,8 @@ export async function prepareSafeDeleteRun(
   if (env.DISPATCH_CHECK_TEST_COMPACTION === "1" && mode !== "test") {
     throw new ScenarioSetupError("NORESULT: compaction is a control for the test stack only");
   }
-  const origin = readOrigin(env.DISPATCH_URL, testHarness ? "test" : mode);
+  const origin = readOrigin(env.DISPATCH_URL, mode);
   const project = take("DISPATCH_CHECK_PROJECT", PROJECT_KEY_PATTERN);
-  const otherProject = staging
-    ? take("DISPATCH_CHECK_OTHER_PROJECT", PROJECT_KEY_PATTERN)
-    : undefined;
-  if (otherProject === project) {
-    throw new ScenarioSetupError(
-      "DISPATCH_CHECK_OTHER_PROJECT must differ from DISPATCH_CHECK_PROJECT"
-    );
-  }
   const site = { origin, project, runId, directory };
   if (
     testHarness &&
@@ -293,54 +276,35 @@ export async function prepareSafeDeleteRun(
       digest: take(`DISPATCH_CHECK_${label}_DIGEST`, /^sha256:[0-9a-f]{64}$/u),
     });
     const s2 = { ...release("S2"), commit: take("DISPATCH_CHECK_S2_COMMIT", releaseCommitPattern) };
-    const route = staging ? undefined : await productionRouteIn(env);
-    if (route !== undefined && origin !== route.origin) {
+    const route = await productionRouteIn(env);
+    if (origin !== route.origin) {
       throw new ScenarioSetupError("DISPATCH_URL must match the approved production route");
     }
-    const kubernetes =
-      route === undefined ? { context: "none", skipped: true } : readKubernetes(env, route.kube);
+    const kubernetes = readKubernetes(env, route.kube);
     const health = await checkHealth(origin, mode);
     const releases = {
       s1: release("S1"),
-      s2,
-      ...(mode === "deployment"
-        ? {
-            s2: {
-              ...s2,
-              mergeCommit: take("DISPATCH_CHECK_S2_MERGE_COMMIT", releaseCommitPattern),
+      s2: { ...s2, mergeCommit: take("DISPATCH_CHECK_S2_MERGE_COMMIT", releaseCommitPattern) },
+      served:
+        health.commit === s2.commit
+          ? { commit: s2.commit, digest: s2.digest }
+          : {
+              commit: take("DISPATCH_CHECK_SERVED_COMMIT", releaseCommitPattern),
+              digest: take("DISPATCH_CHECK_SERVED_DIGEST", /^sha256:[0-9a-f]{64}$/u),
             },
-            served:
-              health.commit === s2.commit
-                ? { commit: s2.commit, digest: s2.digest }
-                : {
-                    commit: take("DISPATCH_CHECK_SERVED_COMMIT", releaseCommitPattern),
-                    digest: take("DISPATCH_CHECK_SERVED_DIGEST", /^sha256:[0-9a-f]{64}$/u),
-                  },
-          }
-        : {}),
     };
-    deployment = {
-      health,
-      releases,
-      kubernetes,
-      ...(testHarness ? { testHarness: true } : {}),
-    };
-    deploymentEvidence(deployment, mode);
-    if (mode === "deployment") verifyServedRelease(deployment, env, checkout);
+    deployment = { health, releases, kubernetes };
+    deploymentEvidence(deployment);
+    verifyServedRelease(deployment, env, checkout);
   }
-  const prepared: Omit<Preflight, "context" | "revoke"> = {
-    mode,
-    control,
-    deployment,
-    ...(otherProject === undefined ? {} : { otherProject }),
-  };
+  const prepared: Omit<Preflight, "context" | "revoke"> = { mode, control, deployment };
   if (supplied !== undefined) {
     await checkCredential(origin, supplied.bearer);
     return { ...prepared, context: { ...site, ...supplied } };
   }
   const { bearer, revoke } = await testCredential(
     origin,
-    otherProject === undefined ? [project] : [project, otherProject],
+    project,
     env.DEV_SIGNIN_LOGIN ?? "alice",
     runId
   );

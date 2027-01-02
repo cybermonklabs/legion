@@ -294,7 +294,7 @@ test("production accepts a served descendant of the S2 merge and still checks ev
         pods: [{ name: "dispatch-1", phase: "Running", ready: true, digest: laterImage }],
       },
     };
-    expect(() => deploymentEvidence(evidence, "deployment")).not.toThrow();
+    expect(() => deploymentEvidence(evidence)).not.toThrow();
     writeS2MergeFixture(checkout, mergeCommit);
     const env = {
       PATH: `${checkout}:${process.env.PATH ?? ""}`,
@@ -319,16 +319,14 @@ test("production accepts a served descendant of the S2 merge and still checks ev
       ...pod,
       commit: s2Tag,
     }));
-    expect(() => deploymentEvidence(wrongPod, "deployment")).toThrow("pod commit does not match");
+    expect(() => deploymentEvidence(wrongPod)).toThrow("pod commit does not match");
 
     const wrongImage = structuredClone(evidence);
     wrongImage.kubernetes.pods = wrongImage.kubernetes.pods.map((pod) => ({
       ...pod,
       digest: image,
     }));
-    expect(() => deploymentEvidence(wrongImage, "deployment")).toThrow(
-      "image digest does not match"
-    );
+    expect(() => deploymentEvidence(wrongImage)).toThrow("image digest does not match");
   } finally {
     rmSync(checkout, { recursive: true, force: true });
   }
@@ -424,21 +422,5 @@ test("production treats an empty health roster as unknown even with a ready pod"
     await expect(fixture.preflight()).rejects.toThrow(/^UNKNOWN: .*no .*pods/u);
     expect(fixture.kubeCalls()).toEqual([who, deploy, pods]);
     expect(fixture.requests).toEqual(["/healthz"]);
-  });
-});
-
-test("staging ignores the production route file and checks health and identity only", async () => {
-  await withFixture(async (fixture) => {
-    machine = "fixture-other-box";
-    fixture.env.DISPATCH_CHECK_KUBE_CONTEXT = "none";
-    fixture.env.DISPATCH_CHECK_OTHER_PROJECT = "OTHER";
-    fixture.env.DISPATCH_CHECK_PRODUCTION_ROUTE_FILE = `${fixture.routeFile}.missing`;
-    fixture.env.DISPATCH_CHECK_S2_COMMIT = fixture.env.DISPATCH_CHECK_SERVED_COMMIT;
-    expect(await fixture.preflight()).toMatchObject({
-      mode: "staging",
-      deployment: { kubernetes: { context: "none", skipped: true } },
-    });
-    expect(fixture.kubeCalls()).toEqual([]);
-    expect(fixture.requests).toEqual(["/healthz", "/api/v1/whoami"]);
   });
 });

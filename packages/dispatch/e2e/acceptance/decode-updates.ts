@@ -383,17 +383,9 @@ async function main() {
       flag === "--from-artifact" && extra === undefined,
       "use --from-artifact [output-slug]"
     );
-    requireEvidence(
-      process.env.DISPATCH_CHECK_KUBE_CONTEXT !== "none",
-      "DISPATCH_CHECK_KUBE_CONTEXT=none selects staging; no database read is allowed"
-    );
     directory = await privateDirectory();
     const held = await scenarioIn(directory);
     scenario = held.scenario;
-    requireEvidence(
-      scenario.mode !== "staging",
-      "staging smoke records do not have a database read"
-    );
     requireEvidence(
       scenario.mode === (process.env.DISPATCH_CHECK_MODE ?? "deployment"),
       "the recorded scenario mode differs from the decoder mode"
@@ -456,7 +448,7 @@ async function main() {
       ],
     };
   }
-  if (directory !== undefined && scenario?.mode !== "staging") {
+  if (directory !== undefined) {
     try {
       await putJson(join(directory, "final.json"), {
         mode: scenario?.mode ?? null,
