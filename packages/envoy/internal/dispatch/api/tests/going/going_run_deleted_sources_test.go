@@ -76,7 +76,7 @@ func TestAPostDeletedBeforeTheQuestionWithholdsNoAnswer(t *testing.T) {
 	run.Reads(t, "/api/v2/issues/"+issue+"/comments", "deleted_at")
 	run.Reads(t, "/api/v2/issues/"+issue+"/messages", "deleted_at")
 	run.Reads(t, "/api/v2/issues/"+issue+"/events?limit=2", ".created")
-	run.Reads(t, "/api/v2/issues/"+issue+"/events", "message.deleted")
+	run.Reads(t, "/api/v2/issues/"+issue+"/events", "comment.deleted")
 	run.Finishes(t, "Two posts were deleted.")
 	if reply := barRunReply(t, w.Bob, run.RunField.ID); reply != "Two posts were deleted." {
 		t.Errorf("an answer that read no word of the deleted posts reads %q", reply)

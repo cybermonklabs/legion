@@ -592,17 +592,19 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 
 const goingDeliveredStatement = `with made as (select unnest($1::uuid[]) as id),
 	sent as (
-		select made.id as made, m.id, m.target from made join messages m on m.id = made.id
+		select made.id as made, c.id,
+			c.direct_session_id is not null or exists (select from comment_mentions t where t.comment_id = c.id) as targeted
+		from made join comments c on c.id = made.id
 		union all
-		select made.id, m.id, m.target from made join messages m on m.broadcast_id = made.id
+		select made.id, c.id, true from made join comments c on c.broadcast_id = made.id
 	),
 	outcome as (
 		select s.made, case
-			when not exists (select from message_deliveries d where d.message_id = s.id)
-				then case when s.target is null then '` + goingplan.DeliveredPosted + `' else '` + goingplan.DeliveredUnknown + `' end
-			when exists (select from message_deliveries d where d.message_id = s.id and d.state = '` + model.DeliveryStateSent + `') then '` + goingplan.DeliveredSent + `'
-			when exists (select from message_deliveries d where d.message_id = s.id and d.state = '` + model.DeliveryStateQueued + `') then '` + goingplan.DeliveredQueued + `'
-			when exists (select from message_deliveries d where d.message_id = s.id and d.state = '` + model.DeliveryStatePending + `') then '` + goingplan.DeliveredPending + `'
+			when not exists (select from comment_deliveries d where d.comment_id = s.id)
+				then case when s.targeted then '` + goingplan.DeliveredUnknown + `' else '` + goingplan.DeliveredPosted + `' end
+			when exists (select from comment_deliveries d where d.comment_id = s.id and d.state = '` + model.DeliveryStateSent + `') then '` + goingplan.DeliveredSent + `'
+			when exists (select from comment_deliveries d where d.comment_id = s.id and d.state = '` + model.DeliveryStateQueued + `') then '` + goingplan.DeliveredQueued + `'
+			when exists (select from comment_deliveries d where d.comment_id = s.id and d.state = '` + model.DeliveryStatePending + `') then '` + goingplan.DeliveredPending + `'
 			else '` + goingplan.DeliveredFailed + `' end as outcome
 		from sent s
 	)

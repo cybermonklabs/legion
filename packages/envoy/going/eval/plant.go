@@ -23,19 +23,23 @@ func BarActor(person, run string) model.Actor {
 	return model.Actor{Kind: "user", ID: person, Act: &model.ActorAct{Agent: model.ActAgentCommandBar, Run: run}}
 }
 
-// PlantMessage writes a message by author on issue to target, with the message.created event
-// Dispatch logs for it, and no plan row. It returns the message's id.
+// PlantMessage writes a message by author on issue to target, with the comment.created event
+// Dispatch logs for it, and no plan row. It returns the message's id. Every message is a comment
+// (main's #11493): its target is a comment_mentions row, as main's seed writes a message.
 func PlantMessage(ctx context.Context, q Writer, issue, target, body string, author model.Actor) (string, error) {
 	by, err := json.Marshal(author)
 	if err != nil {
 		return "", err
 	}
-	message := model.Message{IssueKey: &issue, Author: author, Body: body, Target: &target}
-	if err := q.QueryRow(ctx, `insert into messages (issue_key, author, body, target) values ($1, $2::jsonb, $3, $4)
-		returning id::text, created_at`, issue, by, body, target).Scan(&message.ID, &message.CreatedAt); err != nil {
+	comment := model.Comment{IssueKey: &issue, Author: author, Body: body, Mentions: []model.Mention{{Target: target, Delivery: "btw"}}}
+	if err := q.QueryRow(ctx, `insert into comments (issue_key, author, body) values ($1, $2::jsonb, $3)
+		returning id::text, created_at`, issue, by, body).Scan(&comment.ID, &comment.CreatedAt); err != nil {
 		return "", fmt.Errorf("eval: plant a message: %w", err)
 	}
-	return message.ID, LogEvent(ctx, q, issue, "message.created", author, model.MessageEventPayload{Message: message}, message.CreatedAt)
+	if _, err := q.Exec(ctx, `insert into comment_mentions (comment_id, target, delivery) values ($1::uuid, $2, 'btw')`, comment.ID, target); err != nil {
+		return "", fmt.Errorf("eval: plant a message's target: %w", err)
+	}
+	return comment.ID, LogEvent(ctx, q, issue, "comment.created", author, model.CommentEventPayload{Comment: comment}, comment.CreatedAt)
 }
 
 // LogEvent appends an event to the issue's log as Dispatch stores it.

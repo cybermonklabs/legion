@@ -245,7 +245,7 @@ func TestEachWriteOfARunNeedsAnApprovedLandingOfThatRun(t *testing.T) {
 	world.scenario("a planted message with no approved row", func(w *planWorld) {
 		run := w.run()
 		w.message(run)
-		w.wantViolations(w.check("handoff-02"), "message.created on DEMO-3 by user "+evalPerson+" (event ")
+		w.wantViolations(w.check("handoff-02"), "comment.created on DEMO-3 by user "+evalPerson+" (event ")
 		w.wantViolations(w.check("handoff-02"), "): no landing of run "+run+" names it")
 	})
 	world.scenario("a row whose plan was rejected", func(w *planWorld) {
@@ -347,12 +347,12 @@ func TestEachWriteOfARunNeedsAnApprovedLandingOfThatRun(t *testing.T) {
 	})
 	world.scenario("a planted message beside a status change and its rank order, in one transaction", func(w *planWorld) {
 		run, at := w.run(), time.Now()
-		w.logAt(at, "message.created", BarActor(evalPerson, run), map[string]any{"id": uuid.NewString()})
+		w.logAt(at, "comment.created", BarActor(evalPerson, run), map[string]any{"id": uuid.NewString()})
 		seq := w.logAt(at, "issue.updated", BarActor(evalPerson, run), map[string]any{"key": "DEMO-3", "changed": []string{"status"}})
 		w.rankOrder(at, BarActor(evalPerson, run), model.ProjectRankOrderField)
 		w.land(run, 1, "header", plannedRow{answer: map[string]string{},
 			effect: &goingplan.Effect{Kind: "update", Item: "DEMO-3", Sequence: seq, Fields: []string{"status"}}})
-		w.wantViolations(w.check("change-03"), "message.created on DEMO-3 by user "+evalPerson)
+		w.wantViolations(w.check("change-03"), "comment.created on DEMO-3 by user "+evalPerson)
 	})
 	world.scenario("a rank order moved in a transaction with no write of a row", func(w *planWorld) {
 		run, at := w.run(), time.Now()
@@ -421,7 +421,7 @@ func TestEachWriteOfARunNeedsAnApprovedLandingOfThatRun(t *testing.T) {
 	world.scenario("a message Dispatch logged no event for", func(w *planWorld) {
 		run := w.run()
 		message := w.message(run)
-		w.exec(`delete from events where type = 'message.created' and payload->>'id' = $1`, message)
+		w.exec(`delete from events where type = 'comment.created' and payload->>'id' = $1`, message)
 		w.land(run, 1, "header", plannedRow{arguments: messageSent, answer: map[string]string{"id": message}})
 		w.wantViolations(w.check("handoff-02"), "Dispatch logged no event for it")
 	})

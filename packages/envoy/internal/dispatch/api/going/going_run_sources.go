@@ -894,15 +894,15 @@ var hiddenSourcesSQL = `
 	union all
 	select 'comment', wanted.id from unnest($6::text[]) wanted(id) where not exists (
 		select from comments c where c.id = ` + store.CastableUUID("wanted.id") + ` and c.deleted_at is null
-			and ($3 or ` + access.ItemClause("c", "$1") + `) and ` + refs.VisibleKind("comment", "c.id::text", "$2") + `)
+			and ($3 or ` + access.PostClause("c", "$1") + `) and ` + refs.VisibleKind("comment", "c.id::text", "$2") + `)
 	union all
 	select 'ask', wanted.id from unnest($7::text[]) wanted(id) where not exists (
 		select from asks k where k.id = ` + store.CastableUUID("wanted.id") + `
 			and ($3 or ` + access.ItemClause("k", "$1") + `) and ` + refs.VisibleKind("ask", "k.id::text", "$2") + `)
 	union all
 	select 'message', wanted.id from unnest($8::text[]) wanted(id) where not exists (
-		select from messages m where m.id = ` + store.CastableUUID("wanted.id") + ` and m.deleted_at is null
-			and ($3 or ` + access.MessageClause("m", "$1") + `) and ` + refs.VisibleKind("message", "m.id::text", "$2") + `)
+		select from comments c where c.id = ` + store.CastableUUID("wanted.id") + ` and c.deleted_at is null and c.artifact_id is null
+			and ($3 or ` + access.PostClause("c", "$1") + `) and ` + refs.VisibleKind("comment", "c.id::text", "$2") + `)
 	union all
 	select 'issue', wanted.key from unnest($9::text[]) wanted(key) where not exists (
 		select from issues i where i.key = wanted.key and ($3 or ` + access.ProjectClause("i.project_key", "$1") + `))

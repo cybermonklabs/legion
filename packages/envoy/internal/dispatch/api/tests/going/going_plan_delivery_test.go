@@ -39,10 +39,13 @@ func sendOnApproval(t *testing.T, w testserver.CommandWitness, words, route stri
 
 func (m sentMessage) attempts(t *testing.T, states ...string) {
 	t.Helper()
-	apitest.SeedExec(t, m.w.Db, "take away the message's attempts", `delete from message_deliveries where message_id = $1::uuid`, m.message)
+	apitest.SeedExec(t, m.w.Db, "take away the message's attempts", `delete from comment_deliveries where comment_id = $1::uuid`, m.message)
 	for i, state := range states {
-		apitest.SeedExec(t, m.w.Db, "attempt "+state, `insert into message_deliveries (message_id, attempt, delivery, session_id, state)
-			values ($1::uuid, $2, 'aside', 'legion-ferry-1', $3)`, m.message, i+1, state)
+		apitest.SeedExec(t, m.w.Db, "attempt "+state, `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+			select c.id, to_session.target, $2, 'aside', substring(to_session.target from '^session:(.*)$'), $3
+			from comments c, lateral (select coalesce('session:' || c.direct_session_id,
+				(select t.target from comment_mentions t where t.comment_id = c.id order by t.target limit 1), 'session:legion-ferry-1') as target) to_session
+			where c.id = $1::uuid`, m.message, i+1, state)
 	}
 }
 
@@ -143,8 +146,8 @@ func TestAMessageRowTheServerRefusesSaysSoWithItsReasonStoresNothingAndTheOtherR
 		t.Errorf("the other message's row reads %s %q, delivered %q; want it done with its one message", rows[1].State, rows[1].Reason, deliveredText(rows[1].Delivered))
 	}
 	var replies, kept int
-	if err := w.Db.Pool.QueryRow(t.Context(), `select count(*) filter (where in_reply_to = $1::uuid or body = $2), count(*) filter (where body = $3)
-		from messages`, answered, replied, told).Scan(&replies, &kept); err != nil {
+	if err := w.Db.Pool.QueryRow(t.Context(), `select count(*) filter (where body = $1), count(*) filter (where body = $2)
+		from comments`, replied, told).Scan(&replies, &kept); err != nil {
 		t.Fatal(err)
 	}
 	if replies != 0 || kept != 1 {
@@ -174,7 +177,7 @@ func TestAPostOnAnIssuesThreadSaysItIsPostedAndUndoLeavesIt(t *testing.T) {
 		t.Errorf("after Undo the post's row says delivered %q, want %q as before", got, "posted 1")
 	}
 	var posted int
-	if err := w.Db.Pool.QueryRow(t.Context(), `select count(*) from messages where issue_key = $1 and body = $2 and deleted_at is null`, issue, body).Scan(&posted); err != nil {
+	if err := w.Db.Pool.QueryRow(t.Context(), `select count(*) from comments where issue_key = $1 and body = $2 and deleted_at is null`, issue, body).Scan(&posted); err != nil {
 		t.Fatal(err)
 	}
 	if posted != 1 {
@@ -189,7 +192,7 @@ func TestABroadcastRowSaysWhatBecameOfEachRecipientsMessage(t *testing.T) {
 	m := sendOnApproval(t, w, "Tell the planner and the tester to stand down", "/api/v2/broadcasts",
 		map[string]any{"body": "Stand down and report status.", "delivery": "steer", "session_ids": []string{"planner", "tester"}})
 	var recipients []string
-	rows, err := w.Db.Pool.Query(t.Context(), `select id::text from messages where broadcast_id = $1::uuid order by target`, m.message)
+	rows, err := w.Db.Pool.Query(t.Context(), `select id::text from comments where broadcast_id = $1::uuid order by direct_session_id`, m.message)
 	if err == nil {
 		for rows.Next() {
 			var id string
