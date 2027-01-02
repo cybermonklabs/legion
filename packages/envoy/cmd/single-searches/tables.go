@@ -67,6 +67,7 @@ func tables(all []*took, run []string, proc bool) {
 		{"page", "statement_page", func(it *took) float64 { return it.page }},
 		{"busy_less_io", "", func(it *took) float64 { return it.busy - it.io }},
 		{"io", "", func(it *took) float64 { return it.io }},
+		{"slowest_walk", "statement_slowest_walk", func(it *took) float64 { return it.slowest }},
 	}
 	if proc {
 		parts = append(parts, struct {

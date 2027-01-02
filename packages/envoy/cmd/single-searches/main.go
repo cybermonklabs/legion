@@ -37,6 +37,9 @@ It reads DATABASE_URL, and writes nothing to that database. Each of these settin
   SINGLE_SHARES   shares of every, one-large and one-small in the mixture (68,31,1)
   SINGLE_SEED     the draw of the searches (9502)
   SINGLE_EMBED_MS how long the stand-in of the embedding waits (400)
+  SINGLE_WORDS_ONLY any value: search by words alone
+Times are in milliseconds. In the form off the page holds the search by meaning too. In the form on, walks is what the search still waited for
+its graph walks once its words and the embedding were there, slowest_walk is the slowest single walk, and second is the second round.
 exit 0: every search ran. 3: a search was stopped or failed, or the time ran out. 4: something is missing. 1: another fault.
 `
 
@@ -67,7 +70,7 @@ var (
 	said  = func() map[string]bool {
 		known := map[string]bool{}
 		for _, one := range strings.Fields(`every one-large one-small mixed all wide narrow author builtin one-wide one-narrow one-author none on off auto try run yes no proc busy warm first timed
-			ok canceled by_words in_part marked failed not_reached ran hard_stop words embed walks slowest_walk second page whole cpu io
+			ok canceled by_words no_embedding in_part marked failed not_reached ran hard_stop words embed walks slowest_walk second page whole cpu io
 			busy_less_io unknown search_word_changes session_rule_parallel_safe meaning_vectors embeddings search_items issue ask message`) {
 			known[one] = true
 		}

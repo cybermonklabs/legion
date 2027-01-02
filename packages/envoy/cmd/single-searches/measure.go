@@ -124,7 +124,8 @@ func (c *counts) since(from, now used, one *took) {
 }
 
 // state names what an answer lacks. canceled: a statement ran into its limit, and no answer came. by_words: the half by meaning did, and
-// the search by words answered. in_part: a part of the half by meaning is left out. marked: another mark of the server.
+// the search by words answered. no_embedding: the server waited no longer for the embedding, and answered by words. in_part: a part of the
+// half by meaning is left out. marked: another mark of the server.
 func state(degraded string, err error) string {
 	switch {
 	case core.SearchStatementEnded(err) || errors.Is(err, core.ErrSearchTimedOut) || errors.Is(err, core.ErrSearchDeadlinePassed):
@@ -133,6 +134,8 @@ func state(degraded string, err error) string {
 		return "failed"
 	case degraded == contracts.SearchDegradedMeaningTimeout:
 		return "by_words"
+	case degraded == contracts.SearchDegradedEmbedderUnavailable:
+		return "no_embedding"
 	case degraded == contracts.SearchDegradedMeaningPartial:
 		return "in_part"
 	case degraded != "":
@@ -243,7 +246,7 @@ const warming = -1
 // run sends one search to the server of a form and says what it took.
 func (p *program) run(one *search, form string, round int) *took {
 	p.embed.vector = one.vector
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: one.words, Project: one.project, Limit: 20, Viewer: p.viewer, Who: model.Actor{Kind: "user", ID: "single-searches-nobody"}})
+	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: one.words, Project: one.project, Limit: 20, KeywordsOnly: os.Getenv("SINGLE_WORDS_ONLY") != "", Viewer: p.viewer, Who: model.Actor{Kind: "user", ID: "single-searches-nobody"}})
 	trace := core.NewSearchTrace()
 	var from used
 	if round != warming {
