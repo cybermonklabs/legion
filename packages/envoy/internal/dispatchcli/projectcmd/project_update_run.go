@@ -5,20 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
-	"github.com/sjawhar/envoy/dispatchwire/issues"
+	"github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 )
-
-type projectUpdateBody struct {
-	Actor             *issues.Actor   `json:"actor"`
-	DefaultAssignee   *string         `json:"default_assignee,omitempty"`
-	DefaultRepository json.RawMessage `json:"default_repository,omitempty"`
-	ProvenSessions    *bool           `json:"proven_sessions,omitempty"`
-}
 
 func runProjectUpdate(ctx context.Context, x dispatchcli.Exec, args []string) error {
 	key := args[0]
@@ -48,7 +40,7 @@ func runProjectUpdate(ctx context.Context, x dispatchcli.Exec, args []string) er
 	if err != nil {
 		return err
 	}
-	body := projectUpdateBody{Actor: actor}
+	body := projects.UpdateInput{Actor: actor}
 	if hasAssignee {
 		body.DefaultAssignee = &assignee
 	}
@@ -61,10 +53,11 @@ func runProjectUpdate(ctx context.Context, x dispatchcli.Exec, args []string) er
 	if hasProven {
 		body.ProvenSessions = &on
 	}
-	var query url.Values
+	var session string
 	if hasAssignee || hasProven && !on {
-		query = url.Values{"session": {actor.ID}}
+		session = actor.ID
 	}
+	query := projects.UpdateQuery{Session: session}.Values()
 	answer, err := x.Step(ctx, "update-project", dispatchcli.StepInput{Path: map[string]string{"key": key}, Query: query, Body: body}, nil)
 	if err != nil {
 		return err
