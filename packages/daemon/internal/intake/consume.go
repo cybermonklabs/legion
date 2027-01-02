@@ -1388,6 +1388,15 @@ func nakOutcome(what, nakWhat string, err error) messageOutcome {
 	return messageOutcome{kind: outcomeNak, what: what, nakWhat: nakWhat, err: err}
 }
 
+// droppingUnowned marks a failure of fact for a drop at once where no Legion issue owns the event: fact
+// is the event as Dispatch stores it, and it cannot bring its issue into a Legion tree, so the event
+// needs no action. A failure before the daemon read the stored event keeps the retry, since what the
+// event would do is not known yet.
+func (o messageOutcome) droppingUnowned(fact Fact) messageOutcome {
+	o.dropUnowned = !mayEnterWorkflow(fact)
+	return o
+}
+
 type messageLog func(level slog.Level, line string, attributes ...any)
 
 func handleMessage(work context.Context, log messageLog, position *streamPosition, spec ConsumerSpec, pool store.TxPool, decoded decodedMessage, handlers []Handler) messageOutcome {
@@ -1400,22 +1409,20 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		decoded = stored
 		if issue, ok := decoded.Fact.(DispatchIssue); ok {
 			if err := settleGivenUpBefore(work, spec, pool, handlers, issue); err != nil {
-				return nakOutcome("settle the issue's given-up earlier events", "nak the event behind its issue's given-up event", err)
+				return nakOutcome("settle the issue's given-up earlier events", "nak the event behind its issue's given-up event", err).droppingUnowned(decoded.Fact)
 			}
 		}
 	}
 
 	prepared, err := prepareRepository(work, spec, decoded.Fact)
 	if err != nil {
-		return nakOutcome("prepare the issue's repository", "nak the repository preparation", err)
+		return nakOutcome("prepare the issue's repository", "nak the repository preparation", err).droppingUnowned(decoded.Fact)
 	}
 	decoded.Fact = prepared
 
 	result, err := ApplyFact(withStreamPosition(work, position), pool, decoded.Source, decoded.EventID, decoded.Fact, handlers...)
 	if err != nil {
-		outcome := nakOutcome("retryable intake processing failure", "nak intake processing failure", err)
-		outcome.dropUnowned = !mayEnterWorkflow(decoded.Fact)
-		return outcome
+		return nakOutcome("retryable intake processing failure", "nak intake processing failure", err).droppingUnowned(decoded.Fact)
 	}
 
 	if result.Duplicate {

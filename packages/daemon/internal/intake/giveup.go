@@ -240,7 +240,7 @@ func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Ms
 			return err
 		}
 		if unowned {
-			return r.dropFailedEvent(ctx, tx, message, metadata, failing, decodeErr.Error(), attributes...)
+			return r.dropFailedEvent(ctx, tx, message, metadata, failing, r.mayHaveFailed(metadata), decodeErr.Error(), attributes...)
 		}
 		given, recorded, err := record.NewStore().RecordUndecodable(ctx, tx, failing, int(metadata.NumDelivered), decodeErr.Error(), now)
 		if err != nil || !recorded {
@@ -251,8 +251,11 @@ func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Ms
 	return err == nil, err
 }
 
-func (r consumerRun) dropFailedEvent(ctx context.Context, tx pgx.Tx, message jetstream.Msg, metadata *jetstream.MsgMetadata, failing record.IntakeMessage, why string, attributes ...any) error {
-	if r.mayHaveFailed(metadata) {
+// dropFailedEvent drops a failed event that no Legion issue owns. It deletes the event's open failure,
+// where open says the event can have one, and logs the dropped warning: no record is kept and nobody
+// is told.
+func (r consumerRun) dropFailedEvent(ctx context.Context, tx pgx.Tx, message jetstream.Msg, metadata *jetstream.MsgMetadata, failing record.IntakeMessage, open bool, why string, attributes ...any) error {
+	if open {
 		if _, err := record.NewStore().ClearIntakeFailure(ctx, tx, failing.Project, failing.Consumer, failing.StreamSeq, failing.StoredAt); err != nil {
 			return err
 		}
@@ -283,11 +286,15 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 			givenUp = true
 		case uint64(failure.EndedDelivery) < delivered-1 && giveUpDue(delivered-1, failure.FirstFailedAt, now, spec):
 			givingUp = true
-			owner, _, err := ownerOfFailedEvent(ctx, tx, failing, decoded)
+			owner, unowned, err := ownerOfFailedEvent(ctx, tx, failing, decoded)
 			if err != nil {
 				return err
 			}
-			return r.giveUpOpen(ctx, tx, metadata, failure.ID, owner, record.GiveUpDidNotEnd, didNotEndError(delivered-1, failure.LastError), now)
+			why := didNotEndError(delivered-1, failure.LastError)
+			if unowned {
+				return r.dropAtGiveUp(ctx, tx, message, metadata, failing, record.GiveUpDidNotEnd, why)
+			}
+			return r.giveUpOpen(ctx, tx, metadata, failure.ID, owner, record.GiveUpDidNotEnd, why, now)
 		}
 		return nil
 	})
@@ -352,7 +359,7 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 		}
 		if unowned && (outcome.dropUnowned || gitHubEvent(failing)) {
 			dropping = true
-			return r.dropFailedEvent(ctx, tx, message, metadata, failing, lastError)
+			return r.dropFailedEvent(ctx, tx, message, metadata, failing, r.mayHaveFailed(metadata), lastError)
 		}
 		failure, err := note(ctx, tx, failing, int(delivered), lastError, now)
 		if err != nil || !failure.OnRecord() {
@@ -371,6 +378,9 @@ func (r consumerRun) recordFailure(ctx context.Context, message jetstream.Msg, m
 			return nil
 		}
 		givingUp = true
+		if unowned {
+			return r.dropAtGiveUp(ctx, tx, message, metadata, failing, reason, lastError)
+		}
 		return r.giveUpOpen(ctx, tx, metadata, failure.ID, owner, reason, lastError, now)
 	})
 	switch {
@@ -396,6 +406,23 @@ func (r consumerRun) giveUpOpen(ctx context.Context, tx pgx.Tx, metadata *jetstr
 		return fmt.Errorf("intake record %d was no open failure to give up", id)
 	}
 	return r.recordGiveUp(ctx, tx, metadata, given, owner, now, lastError)
+}
+
+// dropAtGiveUp drops, at its give-up, a failed event that no Legion issue owns. Its open failure is
+// deleted, so no record is kept and nobody is told, and the dropped warning names the give-up's
+// reason. The message is terminated as a given-up one is: its stream position is recorded, and the
+// give-up of a Dispatch issue event still has the daemon read the issue from Dispatch, since the lost
+// event can be the one that brings its issue into a Legion tree.
+func (r consumerRun) dropAtGiveUp(ctx context.Context, tx pgx.Tx, message jetstream.Msg, metadata *jetstream.MsgMetadata,
+	failing record.IntakeMessage, reason record.IntakeGiveUpReason, why string) error {
+	if err := r.position(metadata, false).record(ctx, tx); err != nil {
+		return err
+	}
+	if err := r.dropFailedEvent(ctx, tx, message, metadata, failing, true, why, "reason", string(reason)); err != nil {
+		return err
+	}
+	wakeOnGiveUps(ctx, r.spec, []record.IntakeFailure{{IntakeMessage: failing}})
+	return nil
 }
 
 func (r consumerRun) noteFailed(message jetstream.Msg, decoded decodedMessage, step string, err error) {
@@ -465,7 +492,7 @@ func logGiveUp(logger *slog.Logger, given record.IntakeFailure, delivered uint64
 		"project", given.Project, "consumer", given.Consumer, "subject", storetext.Text(given.Subject), "stream_seq", given.StreamSeq,
 		"stored_at", given.StoredAt.Format(time.RFC3339Nano), "event_id", given.EventID, "delivered", delivered,
 		"first_failed_at", given.FirstFailedAt.Format(time.RFC3339Nano), "reason", string(given.GiveUpReason), "record", given.ID,
-		"record_kept", !given.Dropped, "error", given.LastError,
+		"error", given.LastError,
 	}, attributes...)...)
 	storetext.LogWhole(logger, giveUpErrorInFull, whole, "record", given.ID, "consumer", given.Consumer, "stream_seq", given.StreamSeq)
 }
