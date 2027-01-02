@@ -1,9 +1,11 @@
 package launcher
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -18,10 +20,35 @@ const (
 	besideSettled = time.Minute
 	besideLongest = 30 * time.Second
 	besideLeaves  = 5 * time.Second
+	besideDir     = "beside"
 )
 
+// EnvoyProgram is Envoy's own program in the worker image. Beside an agent it delivers the agent's messages.
+const EnvoyProgram = "/opt/legion/bin/envoy-agent"
+
+// BesideSocket is the socket on which Envoy's program beside an agent answers that agent, in the role's state home.
+func BesideSocket(stateHome string) string {
+	return filepath.Join(stateHome, filepath.Dir(agentJournalDir), besideDir, "envoy.sock")
+}
+
+func (m *manager) envoyProgram() string { return cmp.Or(m.cfg.EnvoyProgram, EnvoyProgram) }
+
+func (m *manager) runsEnvoyProgram() bool {
+	return isProgram(m.envoyProgram()) && m.clientsSocket() != ""
+}
+
+func (m *manager) hasEnvoyCommand() bool {
+	commands := filepath.Dir(m.envoyProgram())
+	return m.runsEnvoyProgram() && isProgram(filepath.Join(commands, "envoy")) && isProgram(filepath.Join(commands, "dispatch"))
+}
+
+func isProgram(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
+}
+
 func besideStateOf(settings agentrun.Settings) string {
-	return filepath.Join(filepath.Dir(settings.Journal), "beside")
+	return filepath.Join(filepath.Dir(settings.Journal), besideDir)
 }
 
 func (m *manager) besideEnvironment(env []string, settings agentrun.Settings) []string {

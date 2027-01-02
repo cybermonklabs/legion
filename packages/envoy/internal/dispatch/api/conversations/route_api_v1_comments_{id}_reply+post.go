@@ -5,7 +5,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -29,7 +28,9 @@ const deliveryCallbackDescription = "The comment and message delivery callbacks 
 	"Dispatch checks the listener before the callback transaction when the reply names a different session. " +
 	"An unanswered lookup returns 503 ENVOY_UNAVAILABLE. " +
 	"An unauthorized session, including a role holder that is not live, receives 403 REPLY_FORBIDDEN. " +
-	"A repeated reply returns the first stored reply. A message callback with follow_up can instead post under that first reply."
+	"An answer to a direct post goes to its conversation alone: one that names mentions stores nothing and is 400, " +
+	"MENTION_INPUT at a comment callback and MESSAGE_INPUT at a message callback. " +
+	"A repeated reply returns the first stored reply, marked duplicate. With follow_up=true a callback can instead post under that first reply."
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
@@ -37,7 +38,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Caller:  routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.ReplyForbidden},
 	Sight:   routing.SightPath,
 	Description: "Reply to a comment delivery or report a delivery error. A failed read of the mention is 500. A reply names one block of comment {id} in reply_to_block. " +
-		core.CommentQuoteDescription() + "\n\n" + deliveryCallbackDescription,
+		core.CommentQuoteDescription() + " " + definitionAnswerDescription + "\n\n" + deliveryCallbackDescription,
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).replyComment(arg0, arg1)
 	},
@@ -50,10 +51,11 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Delegation: routing.DelegationCommentReply,
 	ID:         &routing.IDRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: conversationkit.CommentWriteResponse{}, Request: commentReplyInput{},
-		Also: []routing.StatusBody{
-			{Status: http.StatusOK, Body: model.Comment{}},
+		Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Request: CommentReplyInput{}, Params: messageReplyQuery{},
+		Also: []core.RouteAnswer{
+			{Status: http.StatusOK, Body: core.CommentReplyRead{}},
 			{Status: http.StatusOK, Body: model.CommentDelivery{}},
+			{Status: http.StatusAccepted, Body: definitionAnswerRead{}},
 		},
 	},
 })

@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const somebodyElse = "person:hopper@example.com"
@@ -182,12 +182,11 @@ func TestAFullStoreRefusesInTheOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := rolestoretest.Configs()[native.RoleMailboxStream]
-	info, err := js.StreamInfo(native.RoleMailboxStream)
+	info, err := js.StreamInfo(topology.RoleMailStreamOf(reviewer.Project, reviewer.Name).Name())
 	if err != nil {
 		t.Fatal(err)
 	}
-	config = info.Config
+	config := info.Config
 	config.MaxMsgs = 2
 	if _, err := js.UpdateStream(&config); err != nil {
 		t.Fatal(err)

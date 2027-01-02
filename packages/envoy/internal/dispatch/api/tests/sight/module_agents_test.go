@@ -4,6 +4,10 @@ package sight_test
 
 import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 
+var _ = apitest.AppendRows(&sendsARow, "sendsARow", apitest.Itself, []string{
+	"GET /api/v2/agents/{session_id}/check-ins",
+})
+
 var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{
 	"GET /api/v2/agents",
 	"GET /api/v2/agents/pods",

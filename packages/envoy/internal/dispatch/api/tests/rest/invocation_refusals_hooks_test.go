@@ -53,11 +53,11 @@ type unansweredStops struct {
 	err error
 }
 
-func (s *unansweredStops) Interrupt(send, reply context.Context, session, turn string) (agentstream.Frame, error) {
+func (s *unansweredStops) Interrupt(send, reply context.Context, session, turn, writer string) (agentstream.Frame, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
-	return s.Memory.Interrupt(send, reply, session, turn)
+	return s.Memory.Interrupt(send, reply, session, turn, writer)
 }
 
 func stepsNamed(t *testing.T, response *httptest.ResponseRecorder) map[string]string {
@@ -319,7 +319,7 @@ func TestAStepRefusedAfterItWroteOutsideTheDatabaseIsNamed(t *testing.T) {
 	apitest.SeedExec(t, database, "lose the events of withdrawals", `
 		create function lose_event() returns trigger language plpgsql as 'begin return null; end';
 		create trigger lose_withdrawals before insert on events for each row
-			when (new.type = 'message.withdrawn') execute function lose_event()`)
+			when (new.type = 'comment.withdrawn') execute function lose_event()`)
 	send := invocationSender(t, handler, "refused-after-it-wrote")
 
 	for _, step := range []struct {

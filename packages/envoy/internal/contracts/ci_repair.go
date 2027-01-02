@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 )
@@ -15,16 +14,16 @@ const GithubCheckRun = "check_run"
 
 const GithubCheckSuite = "check_suite"
 
-var dispatchCIEvents = []string{GithubWorkflowJob, GithubWorkflowRun, GithubCheckRun, GithubCheckSuite, GithubStatusKind}
-
 // DispatchCIFilterSubjects are the filter subjects of Dispatch's durable dispatch-ci on the
 // notification stream (bus.DispatchCIDurableConfig): its CI deliveries, receipts, and repair answers.
 // Each call returns a fresh slice.
 func DispatchCIFilterSubjects() []string {
 	prefix := GithubTopicPrefix + "*.*." + GithubCIKind + "."
-	filters := make([]string, 0, len(dispatchCIEvents)+2)
-	for _, event := range dispatchCIEvents {
-		filters = append(filters, prefix+event+".>")
+	filters := make([]string, 0, len(githubCICopyKinds)+2)
+	for _, kind := range githubCICopyKinds {
+		if kind.Recorded {
+			filters = append(filters, prefix+kind.Event+".>")
+		}
 	}
 	return append(filters, prefix+GithubCIRepair, GitHubCIReceiptFilter)
 }
@@ -32,7 +31,8 @@ func DispatchCIFilterSubjects() []string {
 // CILaneKind reports whether an answer on the CI lane can be of this kind: a CI event that Dispatch
 // reads, or the cover of a lane start.
 func CILaneKind(kind string) bool {
-	return kind == GithubLaneStartCoverKind || slices.Contains(dispatchCIEvents, kind)
+	copied, _ := githubCICopyOf(kind)
+	return kind == GithubLaneStartCoverKind || copied.Recorded
 }
 
 const CIRepairSource = "dispatch-repair"
