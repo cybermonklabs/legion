@@ -403,6 +403,11 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 	}
 
 	path := "/artifacts/" + issue.PrimaryArtifactID + "/spec-form"
+	short := "/artifacts/" + issue.PrimaryArtifactID[:8] + "/spec-form"
+	whole := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v2"+path, nil, "alice")
+	if response := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v2"+short, nil, "alice"); response.Code != http.StatusOK || response.Body.String() != whole.Body.String() {
+		t.Errorf("GET /api/v2%s: status=%d body=%s, want the answer of the whole id, %s", short, response.Code, response.Body.String(), whole.Body.String())
+	}
 	for _, query := range []string{"", "?version=1"} {
 		v1 := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v1"+path+query, nil, "alice")
 		v2 := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v2"+path+query, nil, "alice")
@@ -427,10 +432,11 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 		status int
 		code   string
 	}{
-		{path + "?version=0", http.StatusBadRequest, "INVALID_QUERY"},
-		{path + "?version=one", http.StatusBadRequest, "INVALID_QUERY"},
-		{path + "?version=2147483648", http.StatusBadRequest, "INVALID_QUERY"},
+		{path + "?version=0", http.StatusBadRequest, "INVALID_INPUT"},
+		{path + "?version=one", http.StatusBadRequest, "INVALID_INPUT"},
+		{path + "?version=2147483648", http.StatusBadRequest, "INVALID_INPUT"},
 		{path + "?number=1", http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
+		{"/artifacts/f0f0f0f0/spec-form", http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
 		{path + "?version=99", http.StatusNotFound, "VERSION_NOT_FOUND"},
 		{"/artifacts/00000000-0000-0000-0000-00000000c0de/spec-form", http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
 		{"/artifacts/" + file + "/spec-form", http.StatusBadRequest, "INVALID_INPUT"},
