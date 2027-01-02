@@ -2382,10 +2382,10 @@ async function heldSends(
     const startedAt = Date.now()
     let saved = 0
     for (const [index, id] of HELD_SENDS.slice(0, sends).entries()) {
-      const raw = personSendFrame({
+      const raw = personPostFrame({
         session: sessionId,
         eventId: `held-${index}`,
-        messageId: id,
+        postId: id,
         body: `held words ${index}`,
       })
       void delivery.enqueue({ subject, raw }, openDelivery).then(() => {
@@ -2569,10 +2569,10 @@ test("two Sends that wait for the records are reported as 2 while an earlier Sen
       each: () => clock.advance(1),
     })
     for (const [index, id] of HELD_SENDS.slice(0, 2).entries()) {
-      const raw = personSendFrame({
+      const raw = personPostFrame({
         session: sessionId,
         eventId: `later-${index}`,
-        messageId: id,
+        postId: id,
         body: `later words ${index}`,
       })
       void delivery.enqueue({ subject, raw }, openDelivery).catch(() => undefined)
