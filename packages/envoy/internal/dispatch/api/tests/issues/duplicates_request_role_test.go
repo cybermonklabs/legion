@@ -3,6 +3,7 @@
 package issues_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -25,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -95,8 +95,11 @@ func nearCopyReadsOnRequests(t *testing.T, served *api.ServerForTest, login stri
 			if candidate := graphkit.DuplicateGateResultNudgeForTest(answer); candidate != nil {
 				nudge = candidate.Key
 			}
-			routing.WriteJSON(w, http.StatusOK, fmt.Sprintf("not_made=%q stage=%q refusals=%v nudge=%q", answer.NotMade, answer.ReadStage,
-				nearCopyKeys(graphkit.DuplicateGateResultRefusalsForTest(answer)), nudge))
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(fmt.Sprintf("not_made=%q stage=%q refusals=%v nudge=%q", answer.NotMade, answer.ReadStage,
+				nearCopyKeys(graphkit.DuplicateGateResultRefusalsForTest(answer)), nudge)); err != nil {
+				t.Errorf("answer %s's read of the near copies under %s: %v", login, route, err)
+			}
 		}
 	})
 	answers := map[string]string{}
