@@ -364,7 +364,11 @@ counts only where Dispatch's worker finds the conflict too. At a staging's end,
 and before a landing merges, the worker merges that member's head on the target
 branch's commit and pushes nothing. A conflict makes the member leave as
 `not_mergeable`. A clean merge stands for `MERGEABLE`, with the checks at the
-head in place of the checks of GitHub's test merge. The window gives no
+head in place of the checks of GitHub's test merge, and for nothing more: the
+member's other facts decide first, as they decide for a `MERGEABLE` member. A
+failed required check makes it leave for that check, and a fact not read, such
+as head checks that a new check event cleared, keeps it as that fact not read,
+so a landing waits for the next step. The window gives no
 admission to a pull request whose conflict result keeps it out. After a clean
 merge, the member's window verdict at its head then stands for the admission,
 where that conflict result is the only reason that the window gave none: Free,
