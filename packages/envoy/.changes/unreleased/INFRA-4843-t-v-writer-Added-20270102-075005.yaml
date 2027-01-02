@@ -4,12 +4,12 @@ body: |-
   heads of each repository in `DISPATCH_VERIFICATION_REPOS`. An input that can change a decision
   (check states, check results and their retractions and supersessions, the Verification document,
   its versions, check blocks, reviews and retirement, issue and project settings, step records, task
-  runs, attempts, failure rounds, merge inclusions, reports and launches, blocker links, CI
-  attesters, the design gate, head rows, issue links, fork facts and stacked bases) marks its issue
-  owed in `verification_owed`; a change of which pull requests decide at a head marks every open
-  pull request there. The writer decides
-  each open pull request of an owed issue twice, and stores and posts nothing where the two reads
-  differ. It stores each changed decision in `verification_decisions` with its revision, and posts
+  runs, attempts, failure rounds, merge inclusions, reports, their handoffs and launches, blocker
+  links, CI attesters, the design gate, head rows, issue links, fork facts and stacked bases) marks
+  its issue owed in `verification_owed`; a change of which pull requests decide at a head marks
+  every open pull request there. The writer decides each open pull request of an owed issue twice,
+  and stores and posts nothing where the two reads differ. It stores each changed decision in
+  `verification_decisions` with its revision, and posts
   one run for each head through the named check publisher. A head passes only where every pull
   request that decides there passes; where a pull request of the repository is open at a head,
   forks there decide nothing. A run whose conclusion, title, summary and revision are unchanged is

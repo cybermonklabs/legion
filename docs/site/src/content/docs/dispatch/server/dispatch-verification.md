@@ -88,6 +88,7 @@ A change of an issue's repository, parent or project marks the issue and each is
 A change of a project's default repository, gated steps or visibility marks each issue of the project that owns an open pull request.
 An issue's check-state serials and check-scope marks mark the issue only while it holds a set of check states, because a decision reads them only through its sets.
 A task attempt, failure round, merge inclusion or blocker link marks the issue of its task workflow, and so does each report, launch or slot column that a decision reads.
+A change of a handoff's body or version marks the issue of each report that names it.
 A change of an issue's role holders, steps or plan also marks each issue whose check holds a CI result that the issue recorded.
 Its log lines start `dispatch: verification:`, such as `dispatch: verification: decided` and `dispatch: verification: posted the check run`, which is logged once for each pull request of each post and names the `repository`, the pull request (`pr`), the `head`, the GitHub check run's id (`check_run_id`), its `conclusion` and the decision `revision`; the publisher logs its own lines under `dispatch: check publisher:`.
 
