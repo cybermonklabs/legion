@@ -25,6 +25,12 @@ on:
       - scripts/e2e/lib/run-verdict.sh
       - scripts/e2e/lib/transcript.sh
   workflow_dispatch:
+    inputs:
+      scenario:
+        description: Installed Kubernetes proof to run
+        type: choice
+        options: [hub-file-restart, retrospective-checkout]
+        default: hub-file-restart
 
 concurrency:
   group: hub-file-restart-kind-${{ github.event.pull_request.number || github.run_id }}
@@ -36,7 +42,7 @@ permissions:
 jobs:
   hub-file-restart-kind:
     name: a hub's file with accounts reaches a server only by a restart
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && (github.event_name != 'workflow_dispatch' || inputs.scenario == 'hub-file-restart') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 80
     cache-mode: read
@@ -65,3 +71,100 @@ jobs:
         with:
           name: hub-file-restart-kind
           path: ${{ runner.temp }}/evidence
+
+  retrospective-checkout:
+    name: Installed retrospective checkout
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.scenario == 'retrospective-checkout' &&
+      github.repository == 'cybermonklabs/legion' &&
+      (github.ref == 'refs/heads/fix/infra-3570-checkout-proof-b185cf43' || github.ref == 'refs/heads/fix/infra-3570-checkout-proof-b185cf43-diag' ||
+        github.ref == 'refs/heads/fix/infra-3570-checkout-proof-b185cf43-diag2' || github.ref == 'refs/heads/fix/infra-3570-checkout-proof-b185cf43-diag3' ||
+        github.ref == 'refs/heads/fix/infra-3570-checkout-proof-b185cf43-diag4' || github.ref == 'refs/heads/fix/infra-3570-checkout-proof-b185cf43-diag5')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    cache-mode: none
+    permissions:
+      contents: read
+      actions: read
+    env:
+      CANDIDATE: b185cf43e430d9727e53b03c73cadcc69327d5ee
+      WORKER_RUN: '53255120669'
+      WORKER_ARTIFACT: '18450000380'
+      WORKER_MANIFEST: sha256:5d8749c8ae1bd4d98f8333ecf3c6e4eacd79de850e2c50fbb8caffe234753fce
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check the tested source and publisher
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ $GITHUB_REPOSITORY == cybermonklabs/legion ]]
+          [[ $GITHUB_REF == refs/heads/fix/infra-3570-checkout-proof-b185cf43 || $GITHUB_REF == refs/heads/fix/infra-3570-checkout-proof-b185cf43-diag ||
+            $GITHUB_REF == refs/heads/fix/infra-3570-checkout-proof-b185cf43-diag2 || $GITHUB_REF == refs/heads/fix/infra-3570-checkout-proof-b185cf43-diag3 ||
+            $GITHUB_REF == refs/heads/fix/infra-3570-checkout-proof-b185cf43-diag4 || $GITHUB_REF == refs/heads/fix/infra-3570-checkout-proof-b185cf43-diag5 ]]
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" && $(git show -s --format=%P "$GITHUB_SHA") == "$CANDIDATE" ]]
+          changed=$(git diff --no-ext-diff --no-renames --name-only "$CANDIDATE" "$GITHUB_SHA" --)
+          expected=$(printf '%s\n' \
+            .github/workflows/hub-file-restart-kind.yaml \
+            scripts/e2e/retro-checkout-kind.sh \
+            scripts/e2e/testdata/retro-checkout/acp-observer.cjs \
+            scripts/e2e/testdata/retro-checkout/command.go.txt \
+            scripts/e2e/testdata/retro-checkout/mounted.go.txt)
+          [[ $changed == "$expected" ]]
+          commits=$(gh api "repos/$GITHUB_REPOSITORY/compare/$CANDIDATE...$GITHUB_SHA")
+          jq -e --arg source "$CANDIDATE" --arg workflow "$GITHUB_SHA" '
+            .base_commit.sha == $source and .base_commit.commit.verification.verified and
+            (.commits | length == 1 and .[0].sha == $workflow and .[0].commit.verification.verified)' <<<"$commits" >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$WORKER_RUN" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" '
+              .head_repository.full_name == $repo and .head_branch == "main" and
+              .event == "workflow_dispatch" and .path == ".github/workflows/release.yaml" and .run_attempt == 1' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$WORKER_RUN/attempts/1/jobs?per_page=100" |
+            jq -e '[.jobs[] | select(.name == "worker_image_test" and .conclusion == "success")] | length == 1' >/dev/null
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$WORKER_ARTIFACT" |
+            jq -e --arg run "$WORKER_RUN" --arg artifact "$WORKER_ARTIFACT" '
+              (.id | tostring) == $artifact and (.workflow_run.id | tostring) == $run and
+              .name == "worker-oci" and .expired == false' >/dev/null
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ env.WORKER_ARTIFACT }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/worker
+          github-token: ${{ github.token }}
+          run-id: ${{ env.WORKER_RUN }}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.work
+          cache: false
+      - name: Gate on common bootstrap, then check worker checkout
+        id: checkout_bootstrap
+        shell: bash
+        run: |
+          result="$RUNNER_TEMP/retrospective-checkout-worker.txt"
+          status=0
+          bash scripts/e2e/retro-checkout-kind.sh "$CANDIDATE" "$RUNNER_TEMP/worker/worker.oci.tar" \
+            "$WORKER_MANIFEST" "$WORKER_RUN" worker "$result" || status=$?
+          if (( status == 0 )) && [[ $(grep -Fxc 'PHASE worker bootstrap-ready' "$result" 2>/dev/null || true) == 1 ]]; then
+            printf 'ready=true\n' >> "$GITHUB_OUTPUT"
+          fi
+          exit "$status"
+      - name: Check command checkout on a fresh Kind cluster
+        if: ${{ !cancelled() && steps.checkout_bootstrap.outputs.ready == 'true' }}
+        shell: bash
+        run: |
+          bash scripts/e2e/retro-checkout-kind.sh "$CANDIDATE" "$RUNNER_TEMP/worker/worker.oci.tar" \
+            "$WORKER_MANIFEST" "$WORKER_RUN" command "$RUNNER_TEMP/retrospective-checkout-command.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: retrospective-checkout-worker
+          path: ${{ runner.temp }}/retrospective-checkout-worker.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.checkout_bootstrap.outputs.ready == 'true'
+        with:
+          name: retrospective-checkout-command
+          path: ${{ runner.temp }}/retrospective-checkout-command.txt
