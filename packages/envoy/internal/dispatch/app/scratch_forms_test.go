@@ -13,6 +13,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchhandlers"
@@ -195,6 +198,16 @@ func TestTheScratchFormsProveThemselves(t *testing.T) {
 		answer, err = apptest.Call(t.Context(), scratchops.AddSwatch, client, address, scratchops.AddSwatchInput{Project: "ACME", Body: scratchops.NewSwatch{Name: "dusk"}, File: file})
 		if want := (scratchops.Swatch{Name: "dusk", FileName: file.Name, ContentType: file.ContentType, Content: file.Content, By: "alice"}); err != nil || !reflect.DeepEqual(answer.Output.Body, want) {
 			t.Errorf("the called operation answered the upload of a file with %+v, %v, want %+v", answer.Output, err, want)
+		}
+		sent := scratchops.NewDecal{
+			Name: "dusk", MadeAt: new(time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)), Batch: new(uuid.MustParse("5f0c8a52-7d0e-4b55-9f0b-6a3c1d2e4f60")), Digest: []byte("dusk"),
+		}
+		decal, err := apptest.Call(t.Context(), scratchops.AddDecal, client, address, scratchops.AddDecalInput{Project: "ACME", Body: sent, File: file})
+		if want := (scratchops.Decal{
+			Swatch: scratchops.Swatch{Name: "dusk", FileName: file.Name, ContentType: file.ContentType, Content: file.Content, By: "alice"},
+			MadeAt: sent.MadeAt, Batch: sent.Batch, Digest: sent.Digest, Members: []string{"batch", "digest", "finish", "made_at", "name"},
+		}); err != nil || !reflect.DeepEqual(decal.Output.Body, want) {
+			t.Errorf("the called operation that Huma reads answered the upload of a file with %+v, %v, want %+v", decal.Output, err, want)
 		}
 	})
 

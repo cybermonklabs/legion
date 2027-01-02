@@ -648,6 +648,11 @@ func (shape inputShape) readByHuma(facts OperationFacts) error {
 	case facts.Body.Arms != nil:
 		return errors.New("its body is one of several types: give the input's Body one type with a Schema of its own, a oneOf, and an UnmarshalJSON")
 	}
+	if facts.Body.Kind == BodyUpload {
+		if err := formFault(facts.Body); err != nil {
+			return err
+		}
+	}
 	for _, parameter := range slices.Concat(shape.path, shape.keys, shape.headers) {
 		typ := parameter.field.Type
 		if typ.Kind() == reflect.Pointer || typ == querySortType() || reflect.PointerTo(typ).Implements(queryFilterPartsType()) {
