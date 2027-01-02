@@ -60,6 +60,8 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
   await session.capture("before-the-loss");
   const before = { handled: await rowsWith(session, id, handled), onTheTopic: await rowsWith(session, id, onTheTopic), command: command?.ran(ranBefore!) ?? null, records: (await session.records(id)).length, list: (await stores.list()) ?? null };
   if (before.handled !== 1 || before.onTheTopic !== 1 || before.records === 0 || before.list?.includes(issue) !== true || (before.command ?? 1) !== 1) throw new Refusal(`The session did not work before the loss: ${JSON.stringify(before)}`);
+  // A session that really starts for the first time has lost nothing.
+  const untrueAtTheFirstStart = (await told(session, id)).concat(await owedLines(session, id)).filter((line) => LIST_LOST.test(line) || timesIn([line]) > 0);
   const recordBefore = new Set((await session.records(id)).map(({ id: row }) => String(row)));
   await session.stopInOrder();
   await relay.publish(id, unread);
@@ -140,7 +142,7 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
   const found = {
     lost, before, namedBefore, namedAtTheStart, listAtTheStart, placesAtTheStart, comesAgain, shownAfterMs, counts, commands, signs,
     ofTheOldRecord: recordAfter.filter(({ id: row }) => recordBefore.has(String(row))).length,
-    recordLost: timesIn(said), stillOwed: timesIn(owed), isRecordLossRead: next.requests(ONLY_THE_GAP) > readBefore.onlyTheGap, isOtherSignRead: next.requests(OTHER_SIGN) > readBefore.otherSign, waitingCommand, atTheStart,
+    recordLost: timesIn(said), stillOwed: timesIn(owed), isRecordLossRead: next.requests(ONLY_THE_GAP) > readBefore.onlyTheGap, isOtherSignRead: next.requests(OTHER_SIGN) > readBefore.otherSign, waitingCommand, untrueAtTheFirstStart, atTheStart,
     losses: lossesIn(A_LOSS, said, owed), outages: lossesIn(ANY_LOSS, said).filter((line) => !A_LOSS.test(line)), said,
     frames: relayFrames(next, [id], Object.values(all)),
   };
@@ -153,6 +155,7 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
   assert.deepEqual([counts.fresh!.rows, counts.fresh!.read > 0, counts.later!.rows, counts.later!.read > 0, counts.later!.saysRepeat], [1, true, 1, true, 0], "A message that was sent after the loss does not show once, or the agent did not read it, or a new one is called a repeat");
   assert.deepEqual([found.recordLost, found.stillOwed, found.isRecordLossRead, found.isOtherSignRead], [1, 0, true, false], `The agent reads ${found.recordLost} times that its record was lost, and once is right, without the words for a conversation that was put back`);
   assert.deepEqual([atTheStart.recordLost, atTheStart.stillOwed], [1, 0], `Before the program starts once more, the agent has read ${atTheStart.recordLost} times that its record was lost`);
+  assert.deepEqual(untrueAtTheFirstStart, [], "A session that starts for the first time reads that its list or its record was lost");
   assert.equal(atTheStart.saysListLost, !atTheStart.isStillFollowed, `The session ${atTheStart.isStillFollowed ? "still follows" : "no longer follows"} its topic, and the agent ${atTheStart.saysListLost ? "reads" : "does not read"} that its list was lost`);
   assert(!said.concat(owed).some((line) => PUT_BACK.test(line)), "The agent reads that its conversation was put back, and it was not");
   if (commands !== null) {

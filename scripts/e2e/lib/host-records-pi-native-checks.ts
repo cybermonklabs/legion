@@ -7,6 +7,7 @@ import { quietCardsOnNative } from "./host-records-native-quiet";
 import { goesBackOnTheRelay } from "./host-records-native-back-on-the-relay";
 import { clearsAfterASecondProgram, clearsTwice, deletesOnNative, goesBackToTheLeft, type WayBack } from "./host-records-native-death";
 import { losesMailboxes, neverSeesAProject } from "./host-records-native-loss";
+import { losesItsRecord } from "./host-records-native-lost-record";
 import { clearsInPlace, printsWithUnreadMail, wakesOnce } from "./host-records-native-wake";
 import { savedOnTheRelay } from "./host-records-native-saved";
 import { losesAProject, movesThereAndBack, stopsOnNative, writesToARoleOnTheRelay } from "./host-records-native-moves";
@@ -218,6 +219,13 @@ async function savesItsLog(session: NativeSession, run: (session: NativeSession)
 export const piClearsAfterASecondProgram = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), clearsAfterASecondProgram);
 export const piGoesBackOnTheRelay = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), goesBackOnTheRelay);
 export const piGoesBackToTheLeft = (how: WayBack, isAnswered = false) => (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => goesBackToTheLeft(session, how, isAnswered));
+export const piLosesItsRecord = (scenarios: PiScenarios, dir: string): Promise<void> => {
+  const session = piNative(scenarios, dir);
+  return losesItsRecord(session, () => {
+    session.host.emptyRoot();
+    return session;
+  });
+};
 export const piGapsOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => gapsOnNative(piNative(scenarios, dir), () => piNative(scenarios, join(dir, "another-new-session")));
 export const piEndsWithUnreadMail = (scenarios: PiScenarios, dir: string): Promise<void> => endsUnreadOnNative(piNative(scenarios, dir));
 export const piOriginOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => originOnNative(piNative(scenarios, dir));
