@@ -96,6 +96,8 @@ type databaseServer struct {
 	SynchronousCommit string    `json:"synchronous_commit"`
 	SystemIdentifier  string    `json:"system_identifier"`
 	Address           string    `json:"address"`
+	// WALSinceRedo is what PostgreSQL would read again after a crash at this moment; nil in recovery.
+	WALSinceRedo *int64 `json:"wal_since_redo_bytes"`
 }
 
 func readDatabaseServer(ctx context.Context, cfg *pgx.ConnConfig) (databaseServer, error) {
@@ -105,8 +107,9 @@ func readDatabaseServer(ctx context.Context, cfg *pgx.ConnConfig) (databaseServe
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	var s databaseServer
-	err = conn.QueryRow(ctx, `select pg_postmaster_start_time(), pg_is_in_recovery(), current_database(), current_setting('synchronous_commit'), system_identifier::text, host(inet_server_addr())
-		from pg_control_system()`).Scan(&s.Started, &s.InRecovery, &s.Database, &s.SynchronousCommit, &s.SystemIdentifier, &s.Address)
+	err = conn.QueryRow(ctx, `select pg_postmaster_start_time(), pg_is_in_recovery(), current_database(), current_setting('synchronous_commit'), system_identifier::text, host(inet_server_addr()),
+		case when not pg_is_in_recovery() then pg_wal_lsn_diff(pg_current_wal_lsn(), redo_lsn)::bigint end
+		from pg_control_system(), pg_control_checkpoint()`).Scan(&s.Started, &s.InRecovery, &s.Database, &s.SynchronousCommit, &s.SystemIdentifier, &s.Address, &s.WALSinceRedo)
 	s.Read, s.Started = time.Now().UTC(), s.Started.UTC()
 	return s, err
 }
