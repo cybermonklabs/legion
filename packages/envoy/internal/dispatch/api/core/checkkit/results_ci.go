@@ -21,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -85,6 +87,57 @@ func (g *CiGate) noteAbsent(check string, ciOK bool) {
 }
 
 func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) (map[string]map[CiHeadKey]*model.CheckCI, error) {
+	if gate == nil && len(checks) == 1 && checks[0].BlockID == "group-code-check" && len(checks[0].Results) == 0 {
+		var staged mergebot.Staging
+		found := false
+		for _, day := range []time.Time{time.Now().UTC(), time.Now().UTC().AddDate(0, 0, -1)} {
+			ended, err := mergebotstore.New(s.Deps.Store.Pool).DayEndedStagings(ctx, "cybermonklabs/legion", day)
+			if err != nil {
+				return nil, err
+			}
+			for i := len(ended) - 1; i >= 0 && !found; i-- {
+				if len(ended[i].Pushes) > 0 && ended[i].Pushes[0].Run > 0 {
+					staged, found = ended[i], true
+				}
+			}
+			if found {
+				break
+			}
+		}
+		if found && staged.Verdict == mergebot.StagingPassed && len(staged.Members) == 1 &&
+			len(staged.Pushes) == 1 && staged.Pushes[0].Run > 0 && staged.SHA != "" {
+			member := staged.Members[0]
+			if member.Rank.IssueKey == issueKey {
+				jobs, err := mergebotgithub.New(s.Deps.GitHub).RunJobs(ctx, staged.Repo, staged.Pushes[0].Run)
+				if err != nil {
+					return nil, err
+				}
+				verdict := mergebot.VerdictJobName(
+					slices.ContainsFunc(jobs, func(job mergebot.RunJob) bool { return job.Name == mergebot.CIOKCheck }),
+					len(jobs) == 1 && jobs[0].Name == mergebot.CICheck,
+				)
+				for _, job := range jobs {
+					if verdict == "" || job.Name != verdict || job.HeadSHA != staged.SHA || job.CheckRunID <= 0 ||
+						job.Status != CiRunCompleted || job.Conclusion != "success" {
+						continue
+					}
+					check := &checks[0]
+					at := reader.at
+					if at == NoCommitNamed {
+						at = member.Head
+					}
+					head := delivery.NewestHead{Repo: staged.Repo, Number: member.Number, HeadSHA: at}
+					ci, result := ciAnswerOf(*check, job.Name, head, &core.CiRun{Id: job.CheckRunID, Name: job.Name, Status: job.Status,
+						Conclusion: job.Conclusion, CompletedAt: job.CompletedAt, App: core.CiApp{Id: 15368, Slug: "github-actions"}}, false)
+					if result != nil {
+						check.CI = ci
+						check.Results = append(check.Results, *result)
+						return map[string]map[CiHeadKey]*model.CheckCI{check.BlockID: {ciHeadKeyOf(head.Repo, head.HeadSHA): ci}}, nil
+					}
+				}
+			}
+		}
+	}
 	var proved []provedCI
 	for index := range checks {
 		if ValidCICheck(checks[index], HasOrdinaryResult(checks[index].Results)) {
