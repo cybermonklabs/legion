@@ -539,7 +539,7 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 			attempt.Current = true
 			current[task.ID] = len(input.Attempts)
 		}
-		if (run.PublishedCompletion || run.QueuedCompletion) && run.Kind == "step" &&
+		if !historical && (run.PublishedCompletion || run.QueuedCompletion) && run.Kind == "step" &&
 			(!task.matchesStepRole(run) || run.BlockID != "" && selectedWork(run.Task, run.BlockID) == "") {
 			run.Record.Result = ""
 			run.CompletionRefusal = "selected-step-identity"
@@ -645,6 +645,8 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 				source.importResultGap(row.run.Task, row.run.Place, row.run.Role, attempt.ID, cmp.Or(row.run.CompletionRefusal, "no-exact-terminal-report"))
 			case attempt.Decision == string(report.TaskStale):
 				source.importResultGap(row.run.Task, row.run.Place, row.run.Role, attempt.ID, "pass-not-standing")
+			case attempt.Decision == string(report.TaskWaiting) && row.run.CountedWorkStep() && attempt.Report.Verdict == "":
+				source.importResultGap(row.run.Task, row.run.Place, row.run.Role, attempt.ID, "handoff-without-terminal-result")
 			}
 		}
 	}
@@ -1016,6 +1018,32 @@ func (s legacyTaskWorkflow) originalMerge(run store.LegacyTaskRun) *legacyPullRe
 }
 
 func (s legacyTaskWorkflow) stopDeliveredResultGaps(issue string, generation int64, steps []legacyTaskDefinition, input *dispatch.TaskWorkflowImport, rows []importedTaskRun) error {
+	type resultGap struct {
+		task, role, run, reason string
+		place                   int
+	}
+	var gaps map[string]resultGap
+	var delivered map[string]bool
+	var stale []int
+	stop := func(step legacyTaskDefinition, index int, reason string) {
+		run := ""
+		if index >= 0 {
+			attempt := &input.Attempts[index]
+			attempt.Current, attempt.Result = false, false
+			run = attempt.ID
+		}
+		if !slices.Contains(input.Stopped, step.ID) {
+			input.Stopped = append(input.Stopped, step.ID)
+		}
+		if gaps == nil {
+			gaps = make(map[string]resultGap)
+		}
+		gaps[step.ID] = resultGap{task: step.LegacyTask, place: step.Place, role: step.Role, run: run, reason: reason}
+	}
+	refuse := func(step legacyTaskDefinition) error {
+		return fmt.Errorf("%w: delivered task %s of %s has conflicting evidence for step %d (%s)",
+			store.ErrRetainedTaskInput, step.LegacyTask, issue, step.Place, step.Role)
+	}
 	for _, task := range s.Tasks {
 		if task.Generation != generation || task.State == "stopped" {
 			continue
@@ -1040,40 +1068,17 @@ func (s legacyTaskWorkflow) stopDeliveredResultGaps(issue string, generation int
 		if !merged {
 			continue
 		}
-		var gaps map[string]bool
-		var stale []legacyTaskDefinition
-		stop := func(step legacyTaskDefinition, index int, reason string) {
-			run := ""
-			if index >= 0 {
-				attempt := &input.Attempts[index]
-				attempt.Current, attempt.Result = false, false
-				run = attempt.ID
-			}
-			if !slices.Contains(input.Stopped, step.ID) {
-				input.Stopped = append(input.Stopped, step.ID)
-			}
-			if gaps == nil {
-				gaps = make(map[string]bool)
-			}
-			gaps[step.ID] = true
-			if s.importResultGap != nil {
-				s.importResultGap(task.Task, step.Place, step.Role, run, reason)
-			}
+		if delivered == nil {
+			delivered = make(map[string]bool)
 		}
-		attemptIndex := func(step legacyTaskDefinition) int {
-			return slices.IndexFunc(input.Attempts, func(a dispatch.TaskImportAttempt) bool {
-				return a.Task == step.ID && (a.Current || a.Result)
-			})
-		}
-		refuse := func(step legacyTaskDefinition) error {
-			return fmt.Errorf("%w: delivered task %s of %s has conflicting evidence for step %d (%s)",
-				store.ErrRetainedTaskInput, task.Task, issue, step.Place, step.Role)
-		}
+		delivered[task.Task] = true
 		for _, step := range steps {
 			if step.Generation != generation || step.LegacyTask != task.Task || step.Stopped || !task.PastStep(step.Place) {
 				continue
 			}
-			i := attemptIndex(step)
+			i := slices.IndexFunc(input.Attempts, func(a dispatch.TaskImportAttempt) bool {
+				return a.Task == step.ID && (a.Current || a.Result)
+			})
 			if i < 0 {
 				stop(step, i, "no-exact-terminal-report")
 				continue
@@ -1086,11 +1091,11 @@ func (s legacyTaskWorkflow) stopDeliveredResultGaps(issue string, generation int
 				return refuse(step)
 			}
 			if a.Report != nil && a.Decision == string(report.TaskStale) {
-				stale = append(stale, step)
+				stale = append(stale, i)
 				continue
 			}
 			switch run.CompletionRefusal {
-			case "", "stopped-step":
+			case "", store.LegacyImportStoppedStep:
 				if a.Decision == "" || a.Decision == string(report.TaskWaiting) && run.CountedWorkStep() {
 					stop(step, i, cmp.Or(run.CompletionRefusal, "no-exact-terminal-report"))
 					continue
@@ -1098,18 +1103,41 @@ func (s legacyTaskWorkflow) stopDeliveredResultGaps(issue string, generation int
 			}
 			return refuse(step)
 		}
-		for len(stale) > 0 {
-			before := len(stale)
-			stale = slices.DeleteFunc(stale, func(step legacyTaskDefinition) bool {
-				missing := func(id string) bool { return gaps[id] }
-				if !slices.ContainsFunc(step.Needs, missing) && !slices.ContainsFunc(step.Attests, missing) {
-					return false
-				}
-				stop(step, attemptIndex(step), "pass-not-standing")
-				return true
-			})
-			if len(stale) == before {
-				return refuse(stale[0])
+	}
+	missing := func(id string) bool { _, found := gaps[id]; return found }
+	for len(stale) > 0 {
+		before := len(stale)
+		stale = slices.DeleteFunc(stale, func(i int) bool {
+			step := rows[i].task
+			if !slices.ContainsFunc(step.Needs, missing) && !slices.ContainsFunc(step.Attests, missing) {
+				return false
+			}
+			stop(step, i, "pass-not-standing")
+			return true
+		})
+		if len(stale) == before {
+			return refuse(rows[stale[0]].task)
+		}
+	}
+	if len(gaps) == 0 {
+		return nil
+	}
+	for _, step := range steps {
+		if step.Generation != generation || delivered[step.LegacyTask] || slices.Contains(input.Stopped, step.ID) ||
+			slices.Contains(input.CompletedWithoutCommit, step.ID) {
+			continue
+		}
+		for _, required := range [2][]string{step.Needs, step.Attests} {
+			if i := slices.IndexFunc(required, missing); i >= 0 {
+				return fmt.Errorf("%w: undelivered task %s needs historical step %s with no standing result in %s",
+					store.ErrRetainedTaskInput, step.ID, required[i], issue)
+			}
+		}
+	}
+	if s.importResultGap != nil {
+		for _, id := range input.Stopped {
+			if gap, found := gaps[id]; found {
+				s.importResultGap(gap.task, gap.place, gap.role, gap.run, gap.reason)
 			}
 		}
 	}

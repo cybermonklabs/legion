@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -733,17 +734,107 @@ func TestImportRejectsDeliveredResultsWithStaleTransitiveInputsInEitherTaskOrder
 	}
 }
 
+func TestImportKeepsDeliveredDependentsOfMissingResultsInEitherTaskOrder(t *testing.T) {
+	t.Parallel()
+	const issue, repo = "LEGION-72", "example/work"
+	const headA, headB = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+	stage := store.TaskWorkflowImportStage{ID: "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab", Generation: 1,
+		Tasks: json.RawMessage(`[
+			{"id":"a","role":"implementer","generation":1,"legacy_task":"a","legacy_place":1,"merges":true},
+			{"id":"b","role":"implementer","generation":1,"legacy_task":"b","legacy_place":1,"merges":true,"needs":["a"]}
+		]`)}
+	for _, order := range []string{"forward", "reverse"} {
+		for _, variant := range []string{"missing prerequisite", "exact prerequisite", "undelivered prerequisite", "undelivered dependent"} {
+			t.Run(order+"/"+variant, func(t *testing.T) {
+				t.Parallel()
+				at := time.Unix(600, 0).UTC()
+				a := store.LegacyTaskRun{Task: "a", Generation: 1, Kind: "step", Place: 1, Starts: 1,
+					Role: "implementer", Claim: "builder-a", State: "ended", StartedAt: &at, EndCommit: headA}
+				b := a
+				b.Task, b.Claim, b.StartedAt, b.EndCommit = "b", "builder-b", new(at.Add(time.Minute)), headB
+				passed := func(run store.LegacyTaskRun) report.StepRecord {
+					return report.StepRecord{ID: run.ID(issue), Issue: issue, Task: run.Task, Generation: run.Generation,
+						Kind: run.Kind, Step: run.Place, Role: run.Role, Agent: run.Claim, Session: run.Task + "-writer",
+						StartedAt: run.StartedAt, EndedAt: new(run.StartedAt.Add(time.Second)), Result: "passed", EndCommit: new(run.EndCommit)}
+				}
+				source := legacyTaskWorkflow{
+					LegacyTaskSource: store.LegacyTaskSource{
+						Runs: []store.LegacyTaskRun{a, b},
+						Tasks: []store.LegacyTaskState{
+							{Task: "a", Generation: 1, State: "done", PassedHead: headA, Branch: "work-a"},
+							{Task: "b", Generation: 1, State: "done", PassedHead: headB, Branch: "work-b"},
+						},
+					},
+					PullRequests: []legacyPullRequest{
+						{Repo: repo, Generation: 1, Number: 1, Branch: "work-a", HeadSHA: headA, State: "merged", MergeSHA: "3333333333333333333333333333333333333333"},
+						{Repo: repo, Generation: 1, Number: 2, Branch: "work-b", HeadSHA: headB, State: "merged", MergeSHA: "4444444444444444444444444444444444444444"},
+					},
+				}
+				source.Issue.Repo = repo
+				steps := []report.StepRecord{passed(b)}
+				switch variant {
+				case "exact prerequisite":
+					steps = append(steps, passed(a))
+				case "undelivered prerequisite":
+					source.PullRequests[0].State, source.PullRequests[0].MergeSHA = "open", ""
+				case "undelivered dependent":
+					source.PullRequests[1].State, source.PullRequests[1].MergeSHA = "open", ""
+				}
+				if order == "reverse" {
+					slices.Reverse(source.Runs)
+					slices.Reverse(source.Tasks)
+					slices.Reverse(source.PullRequests)
+				}
+				input, err := convertTaskWorkflowReadingSteps(issue, stage, stage.ID, source, nil,
+					func() ([]report.StepRecord, error) { return steps, nil }, nil)
+				if variant == "undelivered prerequisite" {
+					if !errors.Is(err, store.ErrRetainedTaskInput) {
+						t.Fatalf("an undelivered prerequisite was excused: %v", err)
+					}
+					return
+				}
+				if variant == "undelivered dependent" {
+					if !errors.Is(err, store.ErrRetainedTaskInput) || !strings.Contains(err.Error(), `undelivered task b needs historical step a`) {
+						t.Fatalf("the import would seal an unfinished dependent behind a historical gap: %v", err)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := findImportAttempt(input.Attempts, b.ID(issue))
+				if got == nil || got.Report == nil || got.Report.Session != "b-writer" || got.Report.Commit != headB {
+					t.Fatalf("the dependent lost its exact report: %+v", got)
+				}
+				if variant == "exact prerequisite" {
+					if !got.Current || got.Decision != string(report.TaskPass) ||
+						!slices.Equal(got.Inputs, []dispatch.WorkflowInput{{Attempt: a.ID(issue)}}) {
+						t.Fatalf("the original prerequisite or the dependent no longer stands: %+v", got)
+					}
+					return
+				}
+				if got.Current || got.Result || got.Decision != string(report.TaskStale) ||
+					!slices.Contains(input.Stopped, "a") || !slices.Contains(input.Stopped, "b") ||
+					len(input.CompletedWithoutCommit) != 0 {
+					t.Fatalf("gaps must retain history without reviving work or serving a result: %+v", input)
+				}
+			})
+		}
+	}
+}
+
 func TestImportDoesNotRestartDeliveredStepsWithoutResults(t *testing.T) {
 	t.Parallel()
 	const issue, repo = "LEGION-72", "example/work"
 	const head, mergedHead, merge = "e322e40000000000000000000000000000000000", "e322e40000000000000000000000000000000001", "e322e40000000000000000000000000000000002"
 	for _, tc := range []struct {
-		name, task, role, agent string
-		generation              int64
-		place                   int
-		stopped, advanced, open bool
+		name, task, role, agent          string
+		generation                       int64
+		place                            int
+		stopped, pending, advanced, open bool
 	}{
 		{name: "stopped acceptance of the delivered default", task: "default", role: "acceptance", agent: "owner", generation: 7, place: 4, stopped: true},
+		{name: "queued stop cannot become a pass from a completed phase row", task: "default", role: "acceptance", agent: "owner", generation: 7, place: 4, stopped: true, pending: true},
 		{name: "older authored task has no acceptance record", task: "t1", role: "acceptance", agent: "owner", generation: 2, place: 4},
 		{name: "older default has no tester record", task: "default", role: "tester", generation: 2, place: 3},
 		{name: "older default missing reviewer after own merge advanced", task: "default", role: "reviewer", generation: 3, place: 4, advanced: true},
@@ -781,12 +872,26 @@ func TestImportDoesNotRestartDeliveredStepsWithoutResults(t *testing.T) {
 					Claim: "owner-claim", Role: "architect", State: "ended", StartedAt: &at, EndCommit: head,
 				}
 				runID = run.ID(issue)
+				run.Record.ID = runID
 				source.Runs = []store.LegacyTaskRun{run}
 				steps = []report.StepRecord{{
 					ID: runID, Issue: issue, Task: tc.task, Generation: tc.generation, Kind: "step",
 					Step: tc.place, Role: "acceptance", Agent: run.Claim, Session: "stopped-owner",
 					StartedAt: &at, EndedAt: new(at.Add(time.Second)), Result: "stopped", EndCommit: new(head),
 				}}
+				if tc.pending {
+					source.Phases = []store.LegacyTaskPhaseReport{{Task: run.Task, Place: run.Place, Role: run.Role,
+						Claim: run.Claim, Session: steps[0].Session, Commit: head, CompletedAt: steps[0].EndedAt}}
+					outbox, err := json.Marshal([]map[string]any{{"kind": "step_record", "issue": issue, "payload": map[string]any{
+						"id": runID, "task": run.Task, "generation": run.Generation, "kind": run.Kind,
+						"step": run.Place, "role": steps[0].Role, "agent": run.Claim, "session": steps[0].Session,
+						"started_at": at, "ended_at": steps[0].EndedAt, "result": "stopped", "endCommit": head,
+					}}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					source.Outbox, steps = outbox, nil
+				}
 			}
 			var gaps []string
 			source.importResultGap = func(task string, place int, role, run, reason string) {
@@ -905,6 +1010,52 @@ func TestImportKeepsExactUnmergedHandoffWithoutGivingItAPass(t *testing.T) {
 			}
 			if len(attempt.Launches) != 1 || !attempt.Launches[0].Retired || len(got.Plan.Tasks) != 1 {
 				t.Fatalf("the unmerged report created work rather than retaining its launch: %+v", got)
+			}
+		})
+	}
+}
+
+func TestImportKeepsTheRecordedBindingOfAnUnmergedLegacyResult(t *testing.T) {
+	t.Parallel()
+	const issue, head = "LEGION-73", "d522e40000000000000000000000000000000000"
+	const session, handoff = "original-writer", "cd7e6d35-1dcb-445d-be79-92ab71953de7"
+	stage := store.TaskWorkflowImportStage{ID: "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab", Generation: 1,
+		Tasks: json.RawMessage(`[{"id":"default","role":"implementer","generation":1,"legacy_task":"default","legacy_place":1}]`)}
+	at := time.Unix(600, 0).UTC()
+	run := store.LegacyTaskRun{Task: "default", Generation: 1, Kind: "step", Place: 1, Starts: 5, Entry: 3,
+		Role: "implementer", Claim: "writer-claim", State: "ended", StartedAt: &at, EndCommit: head}
+	id := run.ID(issue)
+	step := report.StepRecord{ID: id, Issue: issue, Task: run.Task, Generation: 1, Kind: run.Kind, Step: run.Place,
+		Role: run.Role, Agent: run.Claim, Session: session, StartedAt: &at, EndedAt: new(at.Add(time.Second)),
+		Result: "passed", EndCommit: new(head), Report: new(handoff)}
+	for _, name := range []string{"with a given binding", "without a given binding"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			worker := store.LegacyTaskClaim{Token: run.Claim, Session: session, Generation: 2, Role: run.Role,
+				ServingGeneration: run.Generation, ServedEntry: run.Entry}
+			var bindings []store.LegacyTaskBinding
+			const bindingID = "a583dc74-5650-4b9d-8dbf-ac33a64464d3"
+			if name == "with a given binding" {
+				bindings = []store.LegacyTaskBinding{{Run: id, Claim: run.Claim, Session: session,
+					Number: 7, ID: bindingID, Given: true, Retired: true}}
+			}
+			source := legacyTaskWorkflow{LegacyTaskSource: store.LegacyTaskSource{
+				Runs: []store.LegacyTaskRun{run}, Claims: []store.LegacyTaskClaim{worker},
+				Tasks: []store.LegacyTaskState{{Task: run.Task, Generation: run.Generation, State: "running", RunningKind: "merge"}},
+			}}
+			input, err := convertTaskWorkflowReadingSteps(issue, stage, stage.ID, source, bindings,
+				func() ([]report.StepRecord, error) { return []report.StepRecord{step}, nil }, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := findImportAttempt(input.Attempts, id)
+			if got == nil || got.Report == nil || got.Report.Session != session || got.Report.HandoffID != handoff ||
+				got.Report.Commit != head || got.Report.PullRequest != nil ||
+				len(got.Launches) != 1 || got.Launches[0].Number != got.Report.Launch || !got.Launches[0].Retired {
+				t.Fatalf("the original result did not keep its own launch and unmerged report: %+v", got)
+			}
+			if len(bindings) != 0 && (got.Report.Launch != bindings[0].Number || got.Launches[0].BindingID != bindingID) {
+				t.Fatalf("the exact old binding was replaced: %+v", got.Launches)
 			}
 		})
 	}

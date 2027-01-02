@@ -29,6 +29,8 @@ var ErrLegacyTaskReportUnproven = errors.New("the archived receipt of this launc
 var ErrLegacyTaskReportNotCurrent = errors.New("the claim no longer serves the imported launch")
 var ErrTaskWorkflowImportSourceChanged = errors.New("the retained task workflow changed before the import was sealed")
 
+const LegacyImportStoppedStep = "stopped-step"
+
 type InvalidLegacyTaskReport struct {
 	Refusal *report.Refusal
 }
@@ -492,7 +494,16 @@ func (s LegacyTaskSource) withEndedReports(generation int64, ended map[string]le
 			}
 			continue
 		}
-		if result := *write.Result; result != "passed" && (result != "failed" || run.Role != "tester" && !earlierWork) {
+		result := *write.Result
+		if result == "stopped" {
+			if write.ReturnedTo == nil && write.Report == nil && write.matchesRunIdentity(*run) &&
+				(write.EndCommit == nil || commitid.Valid(run.EndCommit) && *write.EndCommit == run.EndCommit) &&
+				write.matchesRetainedPull(*run, workRename) {
+				run.CompletionRefusal = LegacyImportStoppedStep
+			}
+			continue
+		}
+		if result != "passed" && (result != "failed" || run.Role != "tester" && !earlierWork) {
 			continue
 		}
 		commitlessPlanner := run.Kind == "step" && run.Role == "planner" && write.Role == "planner" &&
@@ -859,7 +870,7 @@ func publishedPassRefusal(issue string, run LegacyTaskRun, step report.StepRecor
 		run.Record.EndedAt != nil && !sameLegacyTime(run.Record.EndedAt, step.EndedAt)):
 		return "end-time"
 	case step.Result == "stopped" && step.ReturnedTo == nil && step.EndedAt != nil && step.Report == nil:
-		return "stopped-step"
+		return LegacyImportStoppedStep
 	case step.Result != "" && step.Result != "passed" || step.ReturnedTo != nil:
 		return "result"
 	case step.Session != "" && run.Record.Session != "" && run.Record.Session != step.Session:
