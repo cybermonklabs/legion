@@ -1249,13 +1249,17 @@ The six share one module, which pins their dependency versions, and one image; t
   The reads of an issue's references and the counts of backlinks rest on that: they list and count each row of `comment_block_refs`, `message_block_refs` and `ask_block_refs` without a look-up of its block, so a writer that left such a row would have it shown.
   The rule does not cover `block_refs`, the links of a document's blocks.
 
-- With `DISPATCH_RECIPIENTS_AT_COMMIT=on` a write commits each event's static recipients and its mark in the event's transaction, so that the outbox and a keyed replay choose no recipient from later routing state.
+- A write commits each event's static recipients and its mark in the event's transaction, so that the outbox and a keyed replay choose no recipient from later routing state.
+  It reads them while it holds the lock of the event's owner, so its read of the sessions that wrote a document visits each different list of sessions once, by an index, and not each of the document's versions (`recipients.DocumentCreditsSQL`).
+  Until the catalog reads that index valid it reads every version, since the same walk without the index reads the versions again for each list.
+  Under the row policies it reads every version too, because Postgres takes no index there by a function that is not leakproof, such as this index's.
   An edit also records, under a negative `place`, a session that left the thread, or that only a document credits on a claimed issue, where an earlier mention of its comment has not reached that session.
   A mention of a role counts for a session from the first attempt that names that session.
   The outbox decides that copy by every attempt of the mention: it holds the edit while one can still reach the session, sends it where none did, and sends nothing where one did.
   A pending attempt of a role that names no session yet can reach the role's holder alone, or any session while the holder cannot be read.
   An edit with no mark follows the same rule.
-  It is off by default: an outbox of a build that does not know the mark can hold the publisher hold during a roll, and would send a marked event by its own lookups.
+  `events.NewBroker` records them, so no writer can forget to, and `DISPATCH_RECIPIENTS_AT_COMMIT=off` has the server, and each command that writes events, leave them to the outbox's lookups.
+  The write reads an issue's route in SQL, where a route that does not parse names nobody, so the trigger `issues_route_parses` refuses to store one.
   A role recipient stays a role until delivery resolves its holder.
   The answers view reads recorded session recipients and pending mention or message intents from their commit; a role adds no session item until an attempt reaches its holder.
   An event with no mark keeps the lookup path, whose record names each session that a copy reached, and every process with the role `api` catches up the older publisher's recorded session destinations before serving and throughout its life.
@@ -2921,6 +2925,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A feed names no strategic priority, whoever gets it: for a change of one, or of those that an issue serves, it names the issues of its project that the change touches, and in the project of the changed issue that issue alone.
   It names the 20 with the lowest numbers and says how many more there are, and the controller reads the priorities from Dispatch.
   The trigger runs at commit so that every event and row of the write is in place, and as the owner so that a feed reaches a project the writer cannot read.
+  A feed records its recipient, the project's controller role, exactly where the event that caused it recorded its own (`event_recipients_written`): the database cannot see the server's setting, and the cause's mark tells what its writer did.
   A second trigger takes the rows of the projects a feed may number when the event is appended, in key order, so the feed's commit does not wait, under the advisory lock of `priority_members`, for a project row that a create holds.
   A write that changes no priority, a description or owner edit of a priority, a title or rank write that keeps the value, and the copies a priority write leaves on the issues below it give no feed of their own.
   No writer can hand the broker an event that a trigger stored, so the process that committed the write looks its feeds up after the commit, in the background, to count them among its committed events.

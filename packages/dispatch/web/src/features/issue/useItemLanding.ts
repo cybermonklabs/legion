@@ -16,10 +16,10 @@ export type ItemRoute = Extract<IssueRoute, { id: string }>;
 
 export type ItemLanding =
   | { kind: "pending" }
-  | { kind: "redirect"; to: string; owner?: string }
+  | { kind: "redirect"; id: string; to: string; owner?: string }
   | { kind: "rewrite"; to: string }
   | { kind: "ambiguous"; candidates: readonly IDCandidate[] }
-  | { kind: "turn" }
+  | { kind: "turn"; id: string }
   | { kind: "missing" }
   | { kind: "unavailable"; retry: () => Promise<unknown>; retrying: boolean };
 
@@ -103,6 +103,7 @@ export function useItemLanding(
     return item.issue_key === null
       ? { kind: "missing" }
       : {
+          id: item.id,
           kind: "redirect",
           owner: item.issue_key,
           to: buildIssuePath({ ...route, key: item.issue_key }),
@@ -110,11 +111,11 @@ export function useItemLanding(
   }
 
   if (inDocument === undefined) {
-    return { kind: "turn" };
+    return { id: item.id, kind: "turn" };
   }
   if (issue === undefined) {
     return { kind: "pending" };
   }
   const to = documentAddress(inDocument, issue.artifacts);
-  return to === undefined ? { kind: "turn" } : { kind: "redirect", to };
+  return to === undefined ? { id: item.id, kind: "turn" } : { id: item.id, kind: "redirect", to };
 }

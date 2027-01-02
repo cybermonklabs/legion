@@ -49,7 +49,6 @@ func roleAddressee(name string) apitest.AtCommitAddressee {
 
 func newAtCommitWorld(t *testing.T, options testserver.TestServerOptions) *testserver.AtCommitWorld {
 	t.Helper()
-	options.RecipientsAtCommit = true
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, options)
 	w := &testserver.AtCommitWorld{Handler: handler, Database: database, Deps: deps, Served: served}
 	w.Must(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "INV", "name": "Inventory"}, "alice")
@@ -203,11 +202,14 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 		},
 		"project controller controller.feed": func(t *testing.T) testserver.AtCommitCase {
 			w := newAtCommitWorld(t, testserver.TestServerOptions{})
-			event := w.BrokerAppend(t, model.Event{
-				ProjectKey: new("INV"), Type: model.ControllerFeedEventType, Actor: model.ControllerFeedActor,
-				Payload: model.ControllerFeedEventPayload{Project: "INV", Text: "Created INV-1: Where the copies go"},
-			})
-			return w.Of(event, map[apitest.AtCommitAddressee]string{roleAddressee("legion-inv-controller"): "controller"})
+			if _, err := w.Database.Pool.Exec(context.Background(), `
+				insert into project_controllers (project_key, session, written_at, publication_revision, published_session)
+				values ('INV', null, now(), 1, null)`); err != nil {
+				t.Fatalf("publish INV's controller record: %v", err)
+			}
+			since := w.Since(t)
+			w.Issue(t)
+			return w.Single(t, model.ControllerFeedEventType, since, map[apitest.AtCommitAddressee]string{roleAddressee("legion-inv-controller"): "controller"})
 		},
 		"assigned sessions check_in.changed": func(t *testing.T) testserver.AtCommitCase {
 			w := newAtCommitWorld(t, testserver.TestServerOptions{})
@@ -231,18 +233,6 @@ func atCommitDrivers() map[string]func(t *testing.T) testserver.AtCommitCase {
 		"an edit on a claimed issue's spec adds a mention of a session only the spec credits": atCommitCreditMentioned(true),
 		"an edit after a failed mention of a session that left the thread":                    atCommitEditAfterMention(apitest.AtCommitRefused, "failed"),
 		"an edit after a mention that reached a session that left the thread":                 atCommitEditAfterMention(apitest.AtCommitDelivered, "sent"),
-		"an issue whose route does not parse": func(t *testing.T) testserver.AtCommitCase {
-			w := newAtCommitWorld(t, testserver.TestServerOptions{})
-			key, _ := w.Issue(t)
-			if _, err := w.Database.Pool.Exec(context.Background(), `update issues set route = 'garbage' where key = $1`, key); err != nil {
-				t.Fatalf("set %s's route to garbage: %v", key, err)
-			}
-			since := w.Since(t)
-			w.Comment(t, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Where does this go?"}, "alice")
-			written := w.Single(t, "comment.created", since, map[apitest.AtCommitAddressee]string{})
-			written.ByDesign = "the lookup path refuses a route that does not parse, where the write records no route row"
-			return written
-		},
 		"a route change between the commit and the publish": func(t *testing.T) testserver.AtCommitCase {
 			w := newAtCommitWorld(t, testserver.TestServerOptions{})
 			key, _ := w.Issue(t)

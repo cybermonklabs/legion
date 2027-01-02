@@ -610,6 +610,7 @@ test.each([
     comments: movedThreads([thread(message("message-1", { body: "Agent message" }))]),
   });
   const client = quoteViewerClient();
+  client.setQueryData(userStateQuery().queryKey, { "CORE-1": issueState() });
   const oldDraft = "Draft intended for the agent";
   const quote = "> Change the audit order\n>\n> [Source document](dispatch://CORE-1/spec)\n\n";
   const quotedDraft = pending ? quote + quote : quote;
@@ -1605,6 +1606,7 @@ test("showing a hidden Conversation after losing handoff access reads only the n
     const ask = id === near.id ? near : far;
     return { ask, ...ask.thread };
   });
+  const getMyState = spyOn(api, "getMyState").mockResolvedValue({ "CORE-1": issueState() });
   const client = newQueryClient();
   setPageHidden(true);
   const view = render(tab({ "CORE-1": issueState() }, true, client));
@@ -1643,6 +1645,7 @@ test("showing a hidden Conversation after losing handoff access reads only the n
     view.unmount();
     client.clear();
     setPageHidden(false);
+    getMyState.mockRestore();
     getAsk.mockRestore();
     stub.restore();
     viewport.restore();
