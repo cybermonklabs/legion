@@ -814,26 +814,29 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 // and an ALTER ... SET SCHEMA public. A CREATE INDEX on a table named with no schema refuses with both
 // reasons too, and a statement in another form that gives such a name in public, a CREATE TABLE in
 // public, with the second: on a database where the previous daemon has not run yet, such as a fresh
-// one, the name is free, so the statement succeeds, and the daemon then runs without its index. The
-// controls pass: a hash index of a new name, and one of the name of an index that the previous daemon
-// builds on a temporary table that the migration creates, a table of a new name, one of a name that the
-// source only drops, one of a name that only a test file of the source creates, one of a name that only
-// a Go file under testdata creates, or only a Go file whose own name starts with _ or with a dot, which
-// the go tool ignores, one of the name that the rename takes away, one of the name of an index whose
-// renamed table no string moves to public, one of a name that a string creates in another schema, as a
-// temporary table or as an index on one, and one of a name in a string that does not parse, which the
-// check cannot read. So does a file that the go tool ignores and that is not Go: one under testdata, or
-// under a directory whose name starts with _ or with a dot. A table whose named PRIMARY KEY, UNIQUE or
-// EXCLUDE constraint, or whose identity column's SEQUENCE NAME, takes such a name refuses too, with
-// both reasons where the table names no schema and with the second in public, also where an ALTER TABLE
-// adds the constraint, and so does the name of the index of a PRIMARY KEY that a string creates, also
-// on a table that the string then moves to public. A table in public of such a name whose UNIQUE
-// constraint takes another gives both names in its reason, in order. Their controls pass: a PRIMARY KEY
-// of a new name, a UNIQUE constraint of a new name on a table in public of such a name, whose reason
-// gives that name alone, one of a temporary table, and one of a temporary table that a string creates.
-// A previous daemon with no Go source, with only a test file, or with only a Go file under testdata,
-// fails the check, which then cannot read these names. A case says whether the previous release has the
-// Go source, and the error that check fails with, if any.
+// one, the name is free, so the statement succeeds, and the daemon then runs without its index. So does
+// a hash index of such a name on a table of public after the migration drops or renames a temporary
+// table of the same name, which PostgreSQL then no longer finds first; the control is the temporary
+// table and the index with no DROP or rename. The controls pass: a hash index of a new name, and one of
+// the name of an index that the
+// previous daemon builds on a temporary table that the migration creates, a table of a new name, one of
+// a name that the source only drops, one of a name that only a test file of the source creates, one of
+// a name that only a Go file under testdata creates, or only a Go file whose own name starts with _ or
+// with a dot, which the go tool ignores, one of the name that the rename takes away, one of the name of
+// an index whose renamed table no string moves to public, one of a name that a string creates in
+// another schema, as a temporary table or as an index on one, and one of a name in a string that does
+// not parse, which the check cannot read. So does a file that the go tool ignores and that is not Go:
+// one under testdata, or under a directory whose name starts with _ or with a dot. A table whose named
+// PRIMARY KEY, UNIQUE or EXCLUDE constraint, or whose identity column's SEQUENCE NAME, takes such a
+// name refuses too, with both reasons where the table names no schema and with the second in public,
+// also where an ALTER TABLE adds the constraint, and so does the name of the index of a PRIMARY KEY
+// that a string creates, also on a table that the string then moves to public. A table in public of
+// such a name whose UNIQUE constraint takes another gives both names in its reason, in order. Their
+// controls pass: a PRIMARY KEY of a new name, a UNIQUE constraint of a new name on a table in public of
+// such a name, whose reason gives that name alone, one of a temporary table, and one of a temporary
+// table that a string creates. A previous daemon with no Go source, with only a test file, or with only
+// a Go file under testdata, fails the check, which then cannot read these names. A case says whether
+// the previous release has the Go source, and the error that check fails with, if any.
 func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
 	const source = "package store\n\n" +
@@ -869,6 +872,11 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const inPublic = "create table public.claims_architect (id integer);"
 	const hashIndex = "create index claims_architect on claims using hash (token);"
 	const scratchIndex = "create temp table claims_scratch (token text);\ncreate index claims_architect on claims_scratch using hash (token);"
+	const droppedIndex = "create index claims_architect on claims_dropped using hash (id);"
+	const dropped = "create temp table claims_dropped (id integer);\ndrop table claims_dropped;\n" + droppedIndex
+	const renamedAway = "create temp table claims_dropped (id integer);\nalter table claims_dropped rename to claims_dropped_old;\n" + droppedIndex
+	const keptScratch = "create temp table claims_dropped (id integer);\n" + droppedIndex
+	droppedTable := map[string]string{previous: "create table claims (token text primary key);\ncreate table claims_dropped (id integer);\n"}
 	const split = "create table claims_split_token (id integer);"
 	const keyed = "create table t (id integer constraint claims_architect primary key);"
 	const keyedInPublic = "create table public.t (id integer constraint claims_architect primary key);"
@@ -919,6 +927,11 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 		{"a hash index of the name of an index that the previous daemon builds", hashIndex, true, []refusal{{"INDEX", hashIndex, createsRunTimeName("claims_architect")}}, "", nil},
 		{"control: a hash index of a new name", "create index claims_other on claims using hash (token);", true, nil, "", nil},
 		{"control: a hash index of the name of an index that the previous daemon builds, on a temporary table", scratchIndex, true, nil, "", nil},
+		{"a hash index of the name of an index that the previous daemon builds, on a table in public after a DROP of a temporary table of its name", dropped, true,
+			[]refusal{{"INDEX", droppedIndex, createsRunTimeName("claims_architect")}}, "", droppedTable},
+		{"a hash index of the name of an index that the previous daemon builds, on a table in public after a rename of a temporary table of its name", renamedAway, true,
+			[]refusal{{"INDEX", droppedIndex, createsRunTimeName("claims_architect")}}, "", droppedTable},
+		{"control: a hash index of the name of an index that the previous daemon builds, on a temporary table of the name of a table in public", keptScratch, true, nil, "", droppedTable},
 		{"a table whose PRIMARY KEY takes the name of an index that the previous daemon builds", keyed, true, []refusal{{"CREATE", keyed, createsRunTimeName("claims_architect")}}, "", nil},
 		{"control: a table whose PRIMARY KEY has a name that the previous daemon does not use", "create table t (id integer constraint t_key primary key);", true, nil, "", nil},
 		{"a table in public whose PRIMARY KEY takes the name of an index that the previous daemon builds", keyedInPublic, true,
