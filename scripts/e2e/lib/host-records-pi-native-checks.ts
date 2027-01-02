@@ -8,6 +8,7 @@ import { goesBackOnTheRelay } from "./host-records-native-back-on-the-relay";
 import { clearsAfterASecondProgram, clearsTwice, deletesOnNative, goesBackToTheLeft, type WayBack } from "./host-records-native-death";
 import { losesMailboxes, neverSeesAProject } from "./host-records-native-loss";
 import { losesItsRecord } from "./host-records-native-lost-record";
+import { keepsItsOrder } from "./host-records-native-server-stops";
 import { clearsInPlace, printsWithUnreadMail, wakesOnce } from "./host-records-native-wake";
 import { savedOnTheRelay } from "./host-records-native-saved";
 import { losesAProject, movesThereAndBack, stopsOnNative, writesToARoleOnTheRelay } from "./host-records-native-moves";
@@ -239,6 +240,7 @@ export const piQuietCards = (then: "goes-on" | "dies" | "clears") => (scenarios:
 export const piWorksAtTheStoreLoss = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => losesMailboxes(session, "works"));
 export const piIsStoppedAtTheStoreLoss = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => losesMailboxes(session, "is stopped"));
 export const piNeverSeesAProject = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), neverSeesAProject);
+export const piKeepsItsOrder = (path: "native" | "relay", store: "mailboxes" | "log") => (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => keepsItsOrder(session, path, store));
 export const piClearsTwice = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), clearsTwice);
 export const piWakesOnce = (onRelay: boolean) => (scenarios: PiScenarios, dir: string): Promise<void> => wakesOnce(piNative(scenarios, dir, UNHURRIED), { hold: (words) => void scenarios.model.hold(words), release: (words) => void scenarios.model.release(words) }, onRelay);
 
