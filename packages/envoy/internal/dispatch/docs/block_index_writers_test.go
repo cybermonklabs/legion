@@ -71,7 +71,7 @@ func writeDocumentThroughTheRequestPathAs(t *testing.T, service *Service, databa
 	`, artifactID, stored.Markdown); err != nil {
 		t.Fatalf("write version 1 of %s: %v", slug, err)
 	}
-	_, write, err := service.IndexDocumentReferences(joined, artifactID, 1, stored.Markdown)
+	_, indexed, err := service.IndexDocumentReferences(joined, artifactID, 1, stored.Markdown)
 	if err != nil {
 		t.Fatalf("index the references of %s: %v", slug, err)
 	}
@@ -86,7 +86,7 @@ func writeDocumentThroughTheRequestPathAs(t *testing.T, service *Service, databa
 	if err := causeInWritePhase(joined, tx, documentNode, event); err != nil {
 		t.Fatalf("append what the document's node write stated: %v", err)
 	}
-	if err := causeInWritePhase(joined, tx, write, event); err != nil {
+	if err := causeInWritePhase(joined, tx, indexed, event); err != nil {
 		t.Fatalf("append what the write's block index stated: %v", err)
 	}
 	if err := write(joined, tx, func(b *store.WriteBatch) error {
