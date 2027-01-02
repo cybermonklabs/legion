@@ -5063,7 +5063,8 @@ function installDelivery(
   const heldBy = (sessionID: string): HeldMessages =>
     heldMessagesOf({
       sessionID,
-      dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => sessionID),
+      dispatch: async (timeoutMs) =>
+        hostSessionID() === sessionID ? timedDispatchClient(timeoutMs, () => sessionID) : undefined,
       log: (message, detail) => logger.warn(message, detail),
       startTimer: (run, delayMs) => plainTimers.setTimeout(run, delayMs),
     });

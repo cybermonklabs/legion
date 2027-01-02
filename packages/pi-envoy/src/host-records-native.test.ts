@@ -646,7 +646,7 @@ describe("mail on the native path", () => {
     })
   );
 
-  test.each([{ end: "stops" }, { end: "is left" }])(
+  test.each([{ end: "stops" }, { end: "is left" }, { end: "moves to a new id with no notice" }])(
     "a session that $end while a person's message waits for the record leaves Dispatch's 1",
     async ({ end }) =>
       await inRow(async () => {
@@ -684,7 +684,14 @@ describe("mail on the native path", () => {
         await passes(HELD_REPORT_GAP_MS);
 
         if (end === "stops") await host.shutDown();
-        else await host.switchTo(new ConfirmedJournal([], NEXT_SESSION), "resume");
+        else if (end === "is left") {
+          await host.switchTo(new ConfirmedJournal([], NEXT_SESSION), "resume");
+        } else {
+          host.moveTo(new ConfirmedJournal([], NEXT_SESSION));
+          await passes(HELD_REPORT_GAP_MS);
+          await settle();
+          await host.beat();
+        }
         await passes(HELD_REPORT_DEADLINE_MS);
         await settle();
         expect(counts).toEqual([0, 1]);
