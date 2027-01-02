@@ -204,7 +204,7 @@ func (b *batch) nodeAddress(key nodeKey) string {
 	switch {
 	case key.kind == graphstore.KindIssue:
 		return "dispatch://" + b.issue
-	case key.kind == graphstore.KindAsk || key.kind == graphstore.KindComment || key.kind == graphstore.KindMessage:
+	case key.kind == graphstore.KindAsk || key.kind == graphstore.KindComment:
 		return PostAddress(b.issue, key.kind, key.id)
 	}
 	return Address(key.kind, key.id)
@@ -217,11 +217,8 @@ func (b *batch) makeInPlace(ctx context.Context, op NodeOperation, words string,
 			Op: OpCreate, Kind: op.Kind, Text: words, Under: under, After: op.Node, Serves: op.Serves, InformedBy: op.InformedBy, Fields: op.Fields,
 		})
 	}
-	switch {
-	case parent.kind == graphstore.KindConstraint:
+	if parent.kind == graphstore.KindConstraint {
 		return nodeKey{}, refuse(apicode.UnderInput, "%s stands under the constraint %s, and %s cannot stand under a constraint", op.Node, under, article(op.Kind))
-	case parent.kind == graphstore.KindMessage && op.Kind == graphstore.KindComment:
-		return nodeKey{}, refuse(apicode.UnderInput, "%s stands under the message %s, and a comment cannot stand under a message", op.Node, under)
 	}
 	var id string
 	var err error
