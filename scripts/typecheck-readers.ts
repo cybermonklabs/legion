@@ -1012,6 +1012,7 @@ export function typeChecks(root: string): TypeCheck[] {
 }
 
 const DIAG_T0 = performance.now();
+process.stderr.write(`DIAG script module loaded at ${new Date().toISOString()}, ${(DIAG_T0 / 1000).toFixed(3)}s after the process began\n`);
 function diag(text: string): void {
   process.stderr.write(`DIAG +${((performance.now() - DIAG_T0) / 1000).toFixed(3)}s ${text}\n`);
 }
