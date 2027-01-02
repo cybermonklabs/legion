@@ -158,6 +158,9 @@ func TestTheSnippetsReadRefusesABadRequestBeforeGitHubIsAsked(t *testing.T) {
 			if code, text := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_REPOSITORY" || text != want {
 				t.Errorf("answered %d %s, want 400 INVALID_REPOSITORY %s", response.Code, response.Body.String(), want)
 			}
+			if cache := response.Header().Get("Cache-Control"); cache != "private, no-store" {
+				t.Errorf("answered Cache-Control %q, want private, no-store, as the route's description says", cache)
+			}
 			unsigned := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/snippets?"+query, nil, "")
 			if code, _ := testserver.RefusalOf(t, unsigned); unsigned.Code != http.StatusUnauthorized || code != "NO_IDENTITY" {
 				t.Errorf("without a sign-in it answered %d %s, want 401 NO_IDENTITY", unsigned.Code, unsigned.Body.String())
@@ -166,6 +169,10 @@ func TestTheSnippetsReadRefusesABadRequestBeforeGitHubIsAsked(t *testing.T) {
 				t.Errorf("without a sign-in it answered Cache-Control %q, want none, as the route's description says", cache)
 			}
 		})
+	}
+	older := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/repositories/acme%20x/widgets/snippet?"+lines, nil, "alice")
+	if code, _ := testserver.RefusalOf(t, older); older.Code != http.StatusBadRequest || code != "INVALID_REPOSITORY" || older.Header().Get("Cache-Control") != "private, no-store" {
+		t.Errorf("the older address answered %d %s with Cache-Control %q, want 400 INVALID_REPOSITORY with private, no-store", older.Code, older.Body.String(), older.Header().Get("Cache-Control"))
 	}
 	if asked := rig.Github.Since(sent); len(asked) != 0 {
 		t.Errorf("the refused reads asked GitHub %s, want nothing", strings.Join(asked, ", "))

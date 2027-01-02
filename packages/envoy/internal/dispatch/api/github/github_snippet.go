@@ -129,6 +129,7 @@ func gitHubSnippetRefusals() []apicode.Refusal {
 }
 
 func (s *Server) getRepositorySnippet(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	owner, name, err := reponame.Path(r.PathValue("owner"), r.PathValue("repo"))
 	if err != nil {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidRepository, "%v", err))
@@ -138,6 +139,7 @@ func (s *Server) getRepositorySnippet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getSnippets(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	query := core.V2Query[snippetsQuery](r)
 	owner, name, err := reponame.Key(query.Repo)
 	if err != nil {
@@ -148,7 +150,6 @@ func (s *Server) getSnippets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getGitHubSnippet(w http.ResponseWriter, r *http.Request, repository string, query gitHubSnippetQuery) {
-	w.Header().Set("Cache-Control", "private, no-store")
 	caller, human, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
