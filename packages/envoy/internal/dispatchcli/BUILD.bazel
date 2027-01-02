@@ -25,14 +25,21 @@ go_test(
     name = "dispatchcli_test",
     srcs = [
         "actor_test.go",
+        "exec_test.go",
+        "files_test.go",
+        "identity_test.go",
         "main_test.go",
         "migration_test.go",
+        "state_test.go",
     ],
     embed = [":dispatchcli"],
     deps = [
+        "//packages/envoy/agentsession",
         "//packages/envoy/clikit",
+        "//packages/envoy/dispatchclient",
         "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/dispatchwire/tools",
+        "//packages/envoy/launcherwire",
         "@com_github_spf13_cobra//:cobra",
     ],
 )
