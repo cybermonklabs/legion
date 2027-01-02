@@ -29,8 +29,10 @@ function refuse(message: string): never {
 
 const [portArg, upstreamArg, logFile, ...rest] = Bun.argv.slice(2);
 if (portArg === undefined || upstreamArg === undefined || logFile === undefined) refuse(USAGE);
-if (rest.length !== 0 &&
-    (rest.length !== 3 || !["--plans", "--writes", "--forward-merge"].includes(rest[0] ?? "")))
+if (
+  rest.length !== 0 &&
+  (rest.length !== 3 || !["--plans", "--writes", "--forward-merge"].includes(rest[0] ?? ""))
+)
   refuse(USAGE);
 const upstream = upstreamArg.replace(/\/+$/, "");
 if (!URL.canParse(upstream)) refuse(`the upstream ${upstreamArg} is no URL; ${USAGE}`);
@@ -58,9 +60,10 @@ async function writeLog(tokenFile: string, file: string) {
 
 const writes = rest[0] === "--writes" ? await writeLog(rest[1] ?? "", rest[2] ?? "") : undefined;
 
-const classification = rest[0] === "--forward-merge"
-  ? ClassificationFixture.parse(JSON.parse(await readFile(rest[1] ?? "", "utf8")))
-  : undefined;
+const classification =
+  rest[0] === "--forward-merge"
+    ? ClassificationFixture.parse(JSON.parse(await readFile(rest[1] ?? "", "utf8")))
+    : undefined;
 const classificationLog = rest[0] === "--forward-merge" ? rest[2] : undefined;
 if (classification !== undefined && classificationLog !== undefined)
   await writeFile(classificationLog, "", { mode: 0o600, flag: "wx" });
@@ -372,15 +375,18 @@ const server = Bun.serve({
         ? undefined
         : await request.arrayBuffer();
     const recorded = request.method === "GET" ? plans?.(url) : undefined;
-    const classified = request.method === "GET" && classification !== undefined &&
-        matchesClassification(url, classification.range)
-      ? classification.reply
-      : undefined;
+    const classified =
+      request.method === "GET" &&
+      classification !== undefined &&
+      matchesClassification(url, classification.range)
+        ? classification.reply
+        : undefined;
     const response =
-      classified !== undefined ? Response.json(classified.body, { status: classified.status }) :
-      recorded === undefined
-        ? await forward(request, url, body)
-        : new Response(recorded, { headers: { "Content-Type": "application/json" } });
+      classified !== undefined
+        ? Response.json(classified.body, { status: classified.status })
+        : recorded === undefined
+          ? await forward(request, url, body)
+          : new Response(recorded, { headers: { "Content-Type": "application/json" } });
     const line: DispatchProxyLine = {
       at: new Date().toISOString(),
       method: request.method,

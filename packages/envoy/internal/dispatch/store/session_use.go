@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // MaxSessionIDBytes is the longest session id that agent_sessions records, the longest address of a
@@ -14,13 +17,11 @@ const MaxSessionIDBytes = 1024
 
 // SessionLockNamespace is the class of a session's first-use lock, apart from OwnerLockNamespace, so that no session
 // shares a lock with a room.
-const SessionLockNamespace int32 = 0x53455353
+const SessionLockNamespace = advisorystore.SessionFirstUseNamespace
 
 // ErrSessionClosed refuses a use of a session that its credential only names (dispatch_session_closed_to): the session's newest
 // sign-in is another person's, or somebody else has used the session and one of the two is a limited member.
 var ErrSessionClosed = errors.New("somebody else has used the session")
-
-const firstUseLock = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 
 const LimitLockWaitSQL = `select set_config('lock_timeout', ceil(extract(epoch from current_setting('transaction_timeout')::interval) * 800)::text, true)
 	where current_setting('lock_timeout')::interval not between interval '1 ms' and current_setting('transaction_timeout')::interval * 0.8`
@@ -31,16 +32,22 @@ const limitSessionUse = `
 	` + LimitLockWaitSQL
 
 func lockFirstUse(ctx context.Context, tx pgx.Tx, session string) error {
-	return ExecLockWait(ctx, tx, firstUseLock, SessionLockNamespace, session)
+	_, err := advisorystore.LockSessionFirstUse(session).Exec(ctx, tx)
+	return err
 }
 
 func tryLockFirstUses(ctx context.Context, tx pgx.Tx, sessions []string) (bool, error) {
-	var held bool
-	if err := tx.QueryRow(ctx, `select coalesce(bool_and(pg_try_advisory_xact_lock($1, hashtext(named.session))), true)
-		from (select distinct unnest($2::text[]) as session) named`, SessionLockNamespace, sessions).Scan(&held); err != nil {
+	lock := advisorystore.TrySessionFirstUses()
+	try, _ := lock.Fragment()
+	rows, err := lock.Embed(`select named.session from (select distinct unnest($1::text[]) as session offset 0) named where `+try, sessions).Query(ctx, tx)
+	var granted []string
+	if err == nil {
+		granted, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	if err != nil {
 		return false, fmt.Errorf("try the first-use locks of %d sessions: %w", len(sessions), err)
 	}
-	return held, nil
+	return len(granted) == len(slices.Compact(slices.Sorted(slices.Values(sessions)))), nil
 }
 
 // SessionUse is one use of an agent session: a credential proved the session, or named it as the writer of a request.
