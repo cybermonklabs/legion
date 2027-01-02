@@ -109,8 +109,14 @@ export const cutHostsSql = `SELECT host, state, loads, top_batch AS batch, at, b
     GROUP BY host
   ) ORDER BY host, state`;
 
+// Without FINAL. The sort key (host, batch, session_id, raw_file) narrows a read only by host, so
+// FINAL would merge every reset row of the part's hosts, whatever its sessions, and its memory grows
+// with the table: on a local table of 15 million resets it passed a 1.5 GB limit (ClickHouse 241).
+// The table has no version column, so FINAL only keeps the last row written for a key; without it,
+// any row of a key that is not a usage reset refuses the session. That refuses at least as often,
+// also when a batch wrote a full reset and then a usage reset of the same file, which FINAL hides.
 const resetPart = `SELECT toString(host) AS host, session_id AS sessionId, 'reset' AS reason
-    FROM transcripts.resets FINAL
+    FROM transcripts.resets
     WHERE (host, session_id) IN ${pairs} AND ifNull(scope, '') != 'usage'
       AND (host, batch) NOT IN ${committed}`;
 

@@ -198,7 +198,8 @@ bun_test(
 )
 
 # Its check fails the run when a case skips, when a store test file runs no case, or when a case
-# asserts nothing: each store test skips without a ClickHouse URL.
+# asserts nothing: each store test skips without a ClickHouse URL, and each `clickhouse local`
+# test skips without the binary in ACTIVITY_CLICKHOUSE_LOCAL, which the clickhouse_local tool gives.
 bun_test(
     name = "bun_test_clickhouse",
     size = "small",
@@ -211,6 +212,7 @@ bun_test(
     },
     services = ["clickhouse"],
     tags = ["resources:memory:1500"],
+    tools = ["clickhouse_local"],
 )
 
 # The test fails when the server's release is not the one its target names.

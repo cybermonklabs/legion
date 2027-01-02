@@ -4,7 +4,14 @@ import {
   observationUtcCoverageSource,
   projectKeySchema,
 } from "../../shared/contract";
-import { cutGuard, type OpenLoadWait, openLoadWait, refuseCut } from "./cut-guard";
+import {
+  cutGuard,
+  cutGuardStatements,
+  cutHostsSql,
+  type OpenLoadWait,
+  openLoadWait,
+  refuseCut,
+} from "./cut-guard";
 import {
   experimentPodHost,
   experimentSourceDefinition,
@@ -17,6 +24,7 @@ import {
   createReader,
   defaultExecutionSeconds,
   isRecoveryReadFailure,
+  nameStatements,
   type Params,
   partsWithinFieldLimit,
   StoreResponseError,
@@ -36,6 +44,12 @@ import type {
   Sources,
   TranscriptRecord,
 } from "./types";
+
+// A failed read's operator line names its statement by these names, never by its text.
+nameStatements(Object.entries(queries));
+nameStatements(
+  cutGuardStatements.map((sql) => [sql === cutHostsSql ? "cutHosts" : "cutSessions", sql] as const)
+);
 
 const text = z.string();
 const key = text.min(1);
@@ -60,6 +74,34 @@ const issue = z
     ...row,
     ancestors: hasSnapshot ? ancestors : null,
     order: { newest: newestEvent, snapshot: hasSnapshot ? snapshotEvent : null },
+  }));
+const issueParent = z
+  .object({
+    key,
+    parent: key.nullable(),
+    parentKnown: z.boolean(),
+    event: key,
+    owner: issueKeySchema,
+    knownParent: key.nullable(),
+    knownEvent: key.nullable(),
+    knownOwner: issueKeySchema.nullable(),
+  })
+  .refine(({ parent, parentKnown }) => parentKnown || parent === null, {
+    message: "An issue with an unknown parent names none.",
+  })
+  .refine(
+    ({ parentKnown, knownParent, knownEvent, knownOwner }) =>
+      knownOwner === null
+        ? !parentKnown && knownEvent === null && knownParent === null
+        : knownEvent !== null,
+    { message: "An issue whose parent a snapshot says names that snapshot." }
+  )
+  .transform(({ knownParent, knownEvent, knownOwner, ...row }) => ({
+    ...row,
+    known:
+      knownOwner === null || knownEvent === null
+        ? null
+        : { parent: knownParent, event: knownEvent, owner: knownOwner },
   }));
 const membership = session
   .extend({
@@ -603,6 +645,15 @@ export function createSources(
         signal
       );
     },
+    issueParents(cut, signal) {
+      const params = parameters(cut);
+      return read(
+        queries.issueParents,
+        { ...params, ...since(cut, params.observedAt) },
+        decoder("issue parent", issueParent),
+        signal
+      );
+    },
     claims(cut, signal) {
       const params = parameters(cut);
       return read(
@@ -840,7 +891,7 @@ export function createSources(
       // tried again. Sessions whose smallest part still fails are named after the last part, so
       // the writer keeps their last certified work.
       const unread: SessionKey[] = [];
-      let lastCode = 0;
+      let last: StoreResponseError | undefined;
       // The rows of one part, or null when the store stopped it at its time or memory limit.
       const readPart = async (sql: string, params: Params) => {
         try {
@@ -849,7 +900,7 @@ export function createSources(
           signal.throwIfAborted();
           const code = cause instanceof StoreResponseError ? cause.clickHouseCode : undefined;
           if (code !== 159 && code !== 241) throw cause;
-          lastCode = code;
+          last = cause as StoreResponseError;
           return null;
         }
       };
@@ -906,7 +957,7 @@ export function createSources(
         for (let start = 0; start < keys.length; start += revisionRangeSessions)
           yield* readRange(start, Math.min(start + revisionRangeSessions, keys.length));
       }
-      if (unread.length > 0) throw new UnreadSessionsError(unread, lastCode);
+      if (unread.length > 0) throw new UnreadSessionsError(unread, last?.clickHouseCode ?? 0, last);
     },
     async revisionChanges(cut, since, signal) {
       const { previous } = cut;
