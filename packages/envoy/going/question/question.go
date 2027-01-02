@@ -122,6 +122,11 @@ const (
 	FrameReply   = "reply"
 )
 
+// LeftOut starts the label of a step that tells the person what a run's plan leaves out of the request,
+// such as "Left out: “ask the reviewer to check the wording”. Say so if you want it too." The page shows
+// such a step in the open, and the next turn of the conversation reads it back.
+const LeftOut = "Left out: "
+
 // StepData is a step frame: one read or one computation, as it happens. A read shows one frame
 // with State StepRunning when it starts (StartedStep), and one with State StepDone and the same
 // Step and Call when it ends (EndedStep). A read held until the judgment that keeps it shows only its end. The end of a
