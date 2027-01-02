@@ -412,7 +412,8 @@ func (v *proof) leads(o *object, what []byte, r ref, at uint64) (to uint64, know
 		}
 		return 0, true, nil
 	case kind == toCallARM && size == 4:
-		return here + uint64(int64(int32(binary.LittleEndian.Uint32(code)<<6))>>4) - add, false, nil
+		to = here + uint64(int64(int32(binary.LittleEndian.Uint32(code)<<6))>>4) - add
+		return to, loose && to == v.l.nothing, nil
 	case (kind == toAddressARM || kind >= toNearARM && kind <= toNearARMLast) && size == 8:
 		page, rest := binary.LittleEndian.Uint32(code), binary.LittleEndian.Uint32(code[4:])
 		far := int64(int32((page>>5&0x7ffff<<2|page>>29&3)<<11)) >> 11

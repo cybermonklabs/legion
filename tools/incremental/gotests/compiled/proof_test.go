@@ -190,13 +190,12 @@ func TestEachSymbolIsAsTheCompilerListsItAndAsTheProgramHasIt(t *testing.T) {
 			// Of each way in which something is wrong a few.
 			many := map[string]int{}
 			for _, one := range w.Wrong {
-				way := one[strings.LastIndex(one, ": ")+1:]
-				if many[way]++; many[way] <= 6 {
+				if many[way(one)]++; many[way(one)] <= 6 {
 					t.Error(one)
 				}
 			}
 			for way, n := range many {
-				t.Errorf("%d times:%s", n, way)
+				t.Errorf("%d times: %s", n, way)
 			}
 		})
 	}

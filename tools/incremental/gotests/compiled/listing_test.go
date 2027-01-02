@@ -58,7 +58,7 @@ const firstForDebugger, lastForDebugger = 12, 21
 // toNames are the names of the kinds of places by their number (cmd/internal/objabi, RelocType), for these two processors.
 var toNames = map[uint16]string{1: "R_ADDR", 3: "R_ADDRARM64", 5: "R_ADDROFF", 6: "R_SIZE", 7: "R_CALL", 9: "R_CALLARM64", 10: "R_CALLIND", 14: "R_PCREL", 15: "R_TLS_LE",
 	21: "R_USEFIELD", 22: "R_USETYPE", 23: "R_USEIFACE", 24: "R_USEIFACEMETHOD", 25: "R_USENAMEDMETHOD", 26: "R_METHODOFF", 27: "R_KEEP", 29: "R_GOTPCREL",
-	32: "R_ARM64_TLS_LE", 36: "R_ARM64_PCREL", 37: "R_ARM64_PCREL_LDST8", 38: "R_ARM64_PCREL_LDST16", 39: "R_ARM64_PCREL_LDST32", 40: "R_ARM64_PCREL_LDST64"}
+	32: "R_ARM64_TLS_LE", 36: "R_ARM64_PCREL", 37: "R_ARM64_PCREL_LDST8", 38: "R_ARM64_PCREL_LDST16", 39: "R_ARM64_PCREL_LDST32", 40: "R_ARM64_PCREL_LDST64", 102: "R_INITORDER"}
 
 func toName(kind uint16) string {
 	if name, is := toNames[kind]; is {
@@ -70,10 +70,11 @@ func toName(kind uint16) string {
 // unhashed is a name without the mark that the compiler has in it for a function whose code it puts in place of calls (cmd/internal/obj, TrimInlineHash).
 func unhashed(name string) string {
 	a, b, is := strings.Cut(name, "#")
-	if !is || len(b) < 12 || b[11] != '#' {
+	const long = 12
+	if !is || len(b) <= long || b[long] != '#' {
 		return name
 	}
-	return a + b[12:]
+	return a + b[long+1:]
 }
 
 // listing reads what the go command showed of a build, and gives each symbol with its package.
@@ -208,7 +209,7 @@ func (w *whole) compare(p *Program, from io.Reader) error {
 	compiled := map[string]bool{}
 	err := listing(from, func(pkg string, s *listed) {
 		ks, is := files[pkg]
-		if !is {
+		if !is || strings.HasPrefix(s.kind, "SDWARF") {
 			return
 		}
 		of := waiting[pkg]
@@ -332,6 +333,13 @@ func (p *Program) uncovered() (names []string) {
 	slices.Sort(names)
 	return names
 }
+
+// way is a line of Wrong without what is special to one symbol.
+func way(wrong string) string {
+	return special.ReplaceAllString(wrong, "...")
+}
+
+var special = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|\d+|(of|has) \S+`)
 
 func (w *whole) String() string {
 	return fmt.Sprintf("%d symbols of %d packages are in the listing as in their files, %d functions among them and %d without a name, and %d lines of theirs; "+
