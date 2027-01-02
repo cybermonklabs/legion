@@ -1,7 +1,6 @@
 package docs
 
 import (
-	"context"
 	"errors"
 	"fmt"
 )
@@ -27,7 +26,7 @@ type settleOutcome struct {
 }
 
 func (s *Service) settleRoom(room string, generation uint64) {
-	s.followUpSettlement(room, s.settleRoomWithin(context.Background(), room, generation, false))
+	s.followUpSettlement(room, s.settleRoomWithin(s.settling, room, generation, false))
 }
 
 func (s *Service) followUpSettlement(room string, outcome settleOutcome) {
