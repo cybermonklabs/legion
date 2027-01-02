@@ -212,14 +212,20 @@ export function createService(settings, deps = {}) {
   // ---- preparation: token phase inside the request, the rest in the background ----
 
   // kind: the ref kind of the request ("default", "branch", "pr", "commit"). A preparation that only default-branch
-  // requests asked for is a catch-up build: a newer head replaces it in the queue. askedAt: the last time any request
-  // asked for the commit, which orders the explicit queue and drops an entry nobody asks for any more (pump).
+  // requests asked for is a catch-up build: a newer head replaces it in the queue. preparingDefault: a default-ref
+  // request asked for the commit, whether it was told preparing or answered from an ancestor inside the bound, so while
+  // the commit is the default branch's head its build takes the next free slot (nextBuild). askedAt: the last time any
+  // request asked for the commit, which orders the explicit queue and drops an entry nobody asks for any more (pump).
   function prepare(info, commit, token, kind) {
     const key = `${info.repositoryId}/${commit}`;
     const previous = preps.get(key);
     if (previous && previous.state !== "failed") {
       if (kind !== "default") previous.explicit = true;
       previous.askedAt = now();
+      if (kind === "default" && !previous.preparingDefault) {
+        previous.preparingDefault = true;
+        if (previous.state === "queued") pump();
+      }
       return previous.fetched;
     }
     if (
@@ -241,6 +247,7 @@ export function createService(settings, deps = {}) {
       state: "fetching",
       failures: previous?.failures ?? 0,
       explicit: kind !== "default",
+      preparingDefault: kind === "default",
     };
     preps.set(key, prep);
     prep.fetched = trees
@@ -433,8 +440,8 @@ export function createService(settings, deps = {}) {
   const canStartDefault = (prep) =>
     currentDefault(prep.info.repositoryId) === prep.commit &&
     !defaultRunning(prep.info.repositoryId);
-  // The first class a free slot goes to: the default branch's head of a repository whose default-ref request was told
-  // preparing for it (asked for explicitly too or not), where a default build can start.
+  // The first class a free slot goes to: the default branch's head of a repository once a default-ref request asked for
+  // it (told preparing or answered from an ancestor; asked for explicitly too or not), where a default build can start.
   const defaultFirst = (prep) => Boolean(prep.preparingDefault) && canStartDefault(prep);
 
   // The queued explicit builds (a pull request, a branch, a commit) in start order: the one asked for most recently
@@ -448,7 +455,8 @@ export function createService(settings, deps = {}) {
 
   // The next build a free slot goes to, with whether it is a default build: the first class (defaultFirst); else the
   // explicit build asked for most recently; else another queued catch-up build. A default build only where its
-  // repository runs none (defaultRunning).
+  // repository runs none (defaultRunning). The last step finds none today: only a default-ref request makes a catch-up
+  // build (prepare; a head poll makes none), so each one that can start is in the first class.
   function nextBuild() {
     const waited = queue.find(defaultFirst);
     if (waited) return { prep: waited, asDefault: true };
@@ -942,11 +950,6 @@ export function createService(settings, deps = {}) {
         }
         if (!commit) {
           const prep = preps.get(`${id}/${requested}`);
-          // The default branch has no answer until its head is built: that build takes the next free slot (nextBuild).
-          if (prep && checked.refKind === "default" && !prep.preparingDefault) {
-            prep.preparingDefault = true;
-            pump();
-          }
           log({
             event: "query",
             repositoryId: id,
@@ -1349,10 +1352,10 @@ export function createService(settings, deps = {}) {
         running: [...builds.values()].filter((b) => mine(b.prep)).length,
         max: settings.maxBuilds,
         queued: queued.length,
-        // Each queue in start order, the classes of nextBuild: defaultFirst (the default branch's head whose
-        // default request was told preparing, asked for explicitly too or not, where a default build can start), then
-        // explicit (the one asked for most recently, lastAskedAt, first), then default (the other catch-up builds,
-        // each when its repository runs no default build).
+        // Each queue in start order, the classes of nextBuild: defaultFirst (the default branch's head that a default
+        // request asked for, asked for explicitly too or not, where a default build can start), then explicit (the one
+        // asked for most recently, lastAskedAt, first), then default (the other catch-up builds, each when its
+        // repository runs no default build).
         queues: {
           defaultFirst: queued.filter(defaultFirst).map(queueEntry),
           explicit: explicitQueue()
