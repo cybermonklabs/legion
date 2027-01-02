@@ -718,6 +718,9 @@ func TestBeginReturnsEveryTrackedInstanceAfterTheRegistryPrunedIt(t *testing.T) 
 	t.Parallel()
 	pool := store.OpenLatestMigratedTestStore(t).Pool
 	shared := store.OpenTestStore(t).Pool
+	if _, err := shared.Exec(t.Context(), `update public.qualified_need_activation set fence = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'`); err != nil {
+		t.Fatal(err)
+	}
 	readSchema := func(pool *store.Pool) string {
 		text, err := dbcompare.Dump(t.Context(), pool.Config().ConnString(), "--schema-only", "--strict-names",
 			"--table=public.server_process*", "--table=public.qualified_need_*", "--table=public.workflow_nodes")
