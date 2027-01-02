@@ -663,7 +663,7 @@ In every other state it refuses to start.
 
 On a deployment whose service login is `NOCREATEROLE`, a database administrator creates `dispatch_app`, `dispatch_open` and `dispatch_row_limited` and grants the first two to the service login (`WITH SET TRUE, INHERIT FALSE`) before the migrations run.
 Dump the database with `pg_dump --enable-row-security` as a login that does not own the tables: `pg_dump` switches row security off by default, and PostgreSQL then refuses such a login every table that has it.
-A dump login that inherits `dispatch_reader` or `dispatch_row_limited` also needs the role `dispatch_dump_reader`, or its dump lacks rows of three tables without an error while a project is private or is being made private ([the roles of a database](../../../infra/docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own)).
+A dump login that inherits `dispatch_reader` or `dispatch_row_limited` also needs the role `dispatch_dump_reader`, or its dump fails while the rules of the read login are on ([the roles of a database](../../../infra/docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own)).
 Row security on `issues` is enabled without `FORCE`, and a second policy gives every login but `dispatch_app` each row that it had, so that a server of the build before keeps working during a roll.
 `dispatch_request_role()` also reads `session_user`, because a function that runs as its owner sees neither `current_user` nor the `role` setting of a connection that logged in as `dispatch_app`.
 
@@ -683,8 +683,7 @@ Without the inner `select`, the planner also runs the function while it plans, a
 `dispatch_viewer_projects()` also answers the mark `*` to an open viewer whose list names every project, so that this viewer reads the rows that are for readers of every project: compare the list with a row's projects, and never count it or show it.
 `dispatch_viewer_parties()` names a party for each entry, so such a viewer also has `conversation:project:*`, which no row holds.
 Never let `dispatch_privacy_active()` ask the row security switch: the server's own access checks ask it too, and they alone hide a private project while the switch is off.
-Open it to no login but one that inherits `dispatch_dump_reader`: a deployment can refuse a read login that may run a function of the tables' owner.
-So the policy `dispatch_read_logins_evidence`, which hides the evidence of a run from `dispatch_reader` and `dispatch_row_limited` while a project is private, asks the function's two tables itself, with the rights of the login that reads: a rule that hides a private project from one of these roles would also end that limit.
+Open it to no login but one that inherits `dispatch_dump_reader`: a deployment can refuse a read login that may run another function of the tables' owner than the two of [What the read login reads](#what-the-read-login-reads).
 
 Each table that requests use also has the policy `dispatch_open_role`, which admits `dispatch_open` to every row.
 PostgreSQL drops a condition that is always true before it plans, so a request that works as `dispatch_open` keeps every index that the tables' owner has.
@@ -790,6 +789,47 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
 - A policy reads the reader's projects in a subquery that names no column of the row: PostgreSQL then hashes the list once, and it can copy the policy of a partitioned table onto a partition (`seesProject`, `seesProjects`).
 - A batch of the key fill carries conditions that are always true, because PostgreSQL expects half a percent of the table for a range of blocks and would read the sources whole at each batch (`fillRows`).
 - No migration names a table of `RowSecurityClasses` that only marks a fill that has ended, because another migration can drop it first.
+
+### What the read login reads
+
+The read login is a login that inherits `dispatch_reader` or `dispatch_row_limited`.
+Its rules are on while the row security switch is on, a person is limited, or a project is private or being made private: `select dispatch_read_rules_on()` says whether they are.
+While they are off, it reads every row.
+Each table has one of three rules, as the policy `dispatch_read_login`, and a view has the rules of the tables that it reads:
+
+- **Judged by its keys.** While the rules are on, the login reads a row whose keys are complete and public, and only if everything else that the row names is public too: an issue, a project, an agent, or the post that its words are from ([`row_security_read_login_rows.go`](row_security_read_login_rows.go)). It reads no row that belongs to one person, and none that the key fill still owes its keys.
+- **Refused while the rules are on** (`readRulesOn` in [`row_security_read_login_tables.go`](row_security_read_login_tables.go)): the server's own work, the command bar, and each table that has no active class yet.
+- **Refused while a project is private or being made private** (`readClosedOn`; `select dispatch_read_closed_on()`): tables in which no row belongs to a person or a session.
+
+A refusal is the error 42501 with the name of the table, and a statement that joins such a table fails whole.
+An empty answer would be wrong without a word: a count of 0 reads as "this queue is empty".
+A table that is judged by its keys gives no such sign, so ask `dispatch_read_rules_on()` beside a count that has to be complete.
+
+A table that holds nothing of a project, a person or an agent (`RowSecurityNone`) has no rule.
+A login that inherits `dispatch_dump_reader` reads every row in every state.
+
+The two functions that say whether the rules are on run as the tables' owner, because the login does not see a private project.
+They take no argument and answer one Boolean, and an error inside them counts as yes.
+Everything else that a rule asks runs with the rights of the login.
+Write no rule that names a second table itself: the migration that makes the rule would lock that table too, while it stops the reads of a busy one.
+
+PostgreSQL asks `dispatch_read_rules_planned()` and `dispatch_reads_table_planned()` while it plans a statement, which is why they are declared immutable though their answer can change.
+Without them each statement would read the key columns of every row, also while the rules are off, and a count of a table could not read an index alone.
+Each rule asks a stable function again when the statement runs, so a plan from before the rules were on shows no hidden row.
+Until PostgreSQL makes that plan anew, its session reads no row of a table that is judged by its keys.
+So run this as the tables' owner after you turn row security on or a project turns private, which makes every session plan anew:
+
+```sql
+ALTER FUNCTION public.dispatch_read_rules_planned() COST 100;
+```
+
+100 is the cost that the function has already: PostgreSQL throws away each plan that asked a function when anything of the function is written.
+A cursor shows the rows of the moment that opened it, as PostgreSQL keeps them for every cursor.
+
+A migration that makes a table, or changes the class of one, also gives it the rule: `TestEachTableHasTheReadLoginsRuleOfItsClass` prints the statements.
+A table without a policy for requests gets the policy `dispatch_every_row` beside it, which shows every row to every role, since PostgreSQL shows no row of a table with row security that no permissive policy opens.
+The migration that gives such a table a policy for requests drops `dispatch_every_row`.
+A table that gets keys leaves `readLoginTables` in the same change.
 
 ## Columns that repeat a fact of the graph
 
@@ -1003,6 +1043,9 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 
    No migration makes those checks yet, so it refuses always.
    If the command ends before it says since when row security is on, run it again: it finishes what the first run left.
+
+   From then on the read login reads public rows alone, and some tables not at all ([What the read login reads](#what-the-read-login-reads)).
+   The statement there makes its open sessions plan anew; without it they can read nothing until they do.
 
 4. Before the first limited person, read the status until Dispatch finds nothing open.
    An older transaction that it names has to end first.

@@ -14,15 +14,25 @@ type unjudgedRelation struct {
 	RootProtected bool
 }
 
-// unjudgedRelationsSQL names each relation on which RequestRole has a right and whose own row security is off, with the
+// everyRowPolicy shows every row of a table to every role. A table that only the read login's policy judges has it, because
+// PostgreSQL shows no row of a table with row security to a role that no permissive policy names. The migration that gives
+// the table a policy for requests drops it.
+const everyRowPolicy = "dispatch_every_row"
+
+// judgesRequests is true for a table of the alias whose row security can hide a row from a request.
+func judgesRequests(table string) string {
+	return "(" + table + ".relrowsecurity and not exists (select from pg_catalog.pg_policy every where every.polrelid = " + table + ".oid and every.polname = '" + everyRowPolicy + "'))"
+}
+
+// unjudgedRelationsSQL names each relation on which RequestRole has a right and whose rows no policy judges, with the
 // table that it is a partition of. PostgreSQL shows a request no row of a table with row security and no policy.
-const unjudgedRelationsSQL = `select c.relname::text, coalesce(root.relname::text, ''),
+var unjudgedRelationsSQL = `select c.relname::text, coalesce(root.relname::text, ''),
 		c.relkind = 'v' and coalesce((select option_value::boolean from pg_catalog.pg_options_to_table(c.reloptions) where option_name = 'security_invoker'), false),
-		coalesce(root.relrowsecurity, false)
+		coalesce(` + judgesRequests("root") + `, false)
 	from pg_catalog.pg_class c
 	left join pg_catalog.pg_inherits held on held.inhrelid = c.oid and c.relispartition
 	left join pg_catalog.pg_class root on root.oid = held.inhparent
-	where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm', 'f') and not c.relrowsecurity
+	where c.relnamespace = 'public'::regnamespace and c.relkind in ('r', 'p', 'v', 'm', 'f') and not ` + judgesRequests("c") + `
 		and (has_any_column_privilege('` + RequestRole + `', c.oid, 'select, insert, update') or has_table_privilege('` + RequestRole + `', c.oid, 'delete'))
 	order by c.relname collate "C"`
 

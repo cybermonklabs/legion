@@ -123,7 +123,7 @@ func queueRows(t *testing.T, tx pgx.Tx) string {
 func closeQueueTables(t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	for _, table := range queueTables {
-		queueExec(t, tx, "alter table "+table+" enable row level security")
+		queueExec(t, tx, withoutAPolicy(table))
 	}
 }
 

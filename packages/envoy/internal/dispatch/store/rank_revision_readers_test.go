@@ -43,8 +43,8 @@ func openRankReaderStore(t *testing.T) *Store {
 			('PRIV-1', 'PRIV', 1, 'Hidden', '{"kind":"user","id":"alice"}', 'c');
 		insert into delivery_rank_issue_revisions (issue_key, revision) values ('PUB-1', 41), ('PRIV-1', 97), ('GONE-1', 89);
 		insert into delivery_rank_project_revisions (project_key, revision) values ('PUB', 43), ('PRIV', 99), ('GONE', 91);
-		alter table delivery_rank_issue_revisions enable row level security;
-		alter table delivery_rank_project_revisions enable row level security`)
+		`+withoutAPolicy("delivery_rank_issue_revisions")+`;
+		`+withoutAPolicy("delivery_rank_project_revisions"))
 	return database
 }
 

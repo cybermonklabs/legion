@@ -128,7 +128,7 @@ func deliveryRankRows(t *testing.T, tx pgx.Tx) string {
 func closeDeliveryRankTables(t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	for _, table := range deliveryRankTables {
-		deliveryRankExec(t, tx, "alter table "+table+" enable row level security")
+		deliveryRankExec(t, tx, withoutAPolicy(table))
 	}
 }
 
@@ -226,7 +226,7 @@ func TestAnOrderIsCountedAtTheCommitWhoeverStagedIt(t *testing.T) {
 	database := openTestStore(t)
 	seedDeliveryRankRows(t, database)
 	stage := func(tx pgx.Tx) error {
-		deliveryRankExec(t, tx, "alter table delivery_rank_project_revisions enable row level security")
+		deliveryRankExec(t, tx, withoutAPolicy("delivery_rank_project_revisions"))
 		asOutsiderOfThePrivateProject(t, tx)
 		deliveryRankExec(t, tx, "insert into delivery_rank_order_wakes (project_key) values ('PRIV')")
 		_, err := tx.Exec(t.Context(), "set constraints all immediate")

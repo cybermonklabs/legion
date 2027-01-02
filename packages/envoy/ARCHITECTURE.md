@@ -2216,7 +2216,10 @@ The six share one module, which pins their dependency versions, and one image; t
   Without the second part, a statement that still runs as the tables' owner stays unseen.
 
 - Each table of content has a policy for `dispatch_app` too, rendered from its class in `RowSecurityClasses` (`store/row_security_policies.go`), and every other database login keeps its access, as on `issues`.
-  A read-only login is the exception while a project is private: it then reads the rows that quote other items as the evidence of a run only if it may dump the database (`goingEvidenceConditions`).
+  The read login is the exception: while the row security switch is on, a person is limited, or a project is private or being made private, it reads public rows alone (`store/row_security_read_login.go`).
+  A table whose rows it cannot judge then refuses it, because a count of 0 would say that the table is empty.
+  Two owner-run functions tell it which of these states holds, each with one Boolean.
+  A login that dumps the database reads every row in every state (the store's README, "What the read login reads").
   A table whose policy admits `dispatch_app` to no row gives that role no right either, so a request that names it fails instead of reading nothing.
   A table that a handler still uses in a request, and that no request may use in the end, says so in its class (`ClosedLater`).
   The row security switch refuses while a request may read or write such a table, or any other whose rows no policy judges (`tablesLeftOpen` in `store/closed_tables.go`).

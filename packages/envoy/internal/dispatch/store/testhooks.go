@@ -60,7 +60,10 @@ func RowSecurityClosingSQLForTest(names ...string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		fmt.Fprintf(&closing, "drop policy if exists %s on %s;\n%s", openRolePolicy.Name, pgx.Identifier{"public", name}.Sanitize(), policies)
+		for _, held := range []string{openRolePolicy.Name, everyRowPolicy} {
+			fmt.Fprintf(&closing, "drop policy if exists %s on %s;\n", held, pgx.Identifier{"public", name}.Sanitize())
+		}
+		closing.WriteString(policies)
 	}
 	return closing.String(), nil
 }

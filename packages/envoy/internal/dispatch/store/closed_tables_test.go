@@ -34,6 +34,7 @@ func closeTheLaterTables(t *testing.T, database *Store, only ...string) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		changeRow(t, database, `drop policy if exists `+everyRowPolicy+` on public.`+pgx.Identifier{name}.Sanitize())
 		changeRow(t, database, policy)
 	}
 	changeRow(t, database, `select public.dispatch_equal_request_roles()`)

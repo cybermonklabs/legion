@@ -740,25 +740,26 @@ Pass `--enable-row-security`.
 While every project is public, the policies admit every row to such a login.
 A dump by the tables' owner needs no option.
 
-A login that inherits `dispatch_row_limited` alone and may not read `projects` and `project_privacy_preparations` gets `permission denied` on `going_request_sources`, `going_request_posts` and `going_events`, also while every project is public, because the policy of these three tables reads both.
-So give such a login `SELECT` on the two.
-
-While a project is private or is being made private, a dump login that inherits `dispatch_reader` or `dispatch_row_limited` also needs the role `dispatch_dump_reader`.
-Without it the dump lacks every row of `going_request_sources` and `going_request_posts` and each row of `going_events` whose `name` is `item`, and `pg_dump` still ends with exit code 0.
-No migration and no bootstrap makes the role, so a database administrator makes it and gives it to the dump login before anyone starts to make a project private:
+While the rules of the read login are on ([what the read login reads](../../internal/dispatch/store/README.md#what-the-read-login-reads)), a dump login that inherits `dispatch_reader` or `dispatch_row_limited` also needs the role `dispatch_dump_reader`.
+Without it `pg_dump` fails with `the read login may not read <table> now`.
+No migration and no bootstrap makes the role, so a database administrator makes it and gives it to the dump login before anyone turns row security on, limits a person or starts to make a project private:
 
 ```sql
 CREATE ROLE dispatch_dump_reader NOLOGIN;
 GRANT dispatch_dump_reader TO <dump login> WITH INHERIT TRUE;
 ```
 
-The migration `20261229080403_role_for_build_step_two` lets `dispatch_dump_reader` run `dispatch_privacy_active()`, which answers whether a project is private or is being made private.
-Only that function answers a login that sets `row_security = off`, since `projects` and `project_privacy_preparations` have row security too.
-Where the role is made after that migration ran, the owner of the tables gives it the right:
+Every read by a login that inherits `dispatch_reader` or `dispatch_row_limited` asks two functions whether those rules are on, and fails with `permission denied for function dispatch_read_rules_on` where the login may not run them.
+The migration `20270102034500_read_login_functions` gives the right to `dispatch_reader` and `dispatch_dump_reader`, where they are there.
+Where one of these roles is made later, or a login inherits `dispatch_row_limited` alone, the owner of the tables gives the right.
+`dispatch_dump_reader` also needs a third function, which answers whether a project is private or is being made private:
 
 ```sql
+GRANT EXECUTE ON FUNCTION public.dispatch_read_rules_on(), public.dispatch_read_closed_on() TO <role>;
 GRANT EXECUTE ON FUNCTION public.dispatch_privacy_active() TO dispatch_dump_reader;
 ```
+
+A read login that inherits `dispatch_row_limited` alone also needs `SELECT` on `projects`, `agent_sessions`, `comments` and `messages`, which the rules of other tables read with its rights.
 
 A dump login that inherits neither of the two roles needs no `dispatch_dump_reader` for its rows.
 
