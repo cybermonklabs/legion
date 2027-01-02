@@ -161,6 +161,10 @@ func TestIssuesRunsAnswersEachRunOnce(t *testing.T) {
 		}
 		return &write
 	}
+	withoutStart := func(write *StepWrite) *StepWrite {
+		write.StartedAt = nil
+		return write
+	}
 	passed := func(launch, pull int) *seededReport {
 		return &seededReport{launch: launch, decision: report.TaskPass, pull: pull, accepted: new(minute(9))}
 	}
@@ -200,6 +204,12 @@ func TestIssuesRunsAnswersEachRunOnce(t *testing.T) {
 		{name: "imported with an end and no pull request", imported: true, node: node("tester", 1, new(minute(5)), ResultPassed, 0),
 			attempt: &seededAttempt{launches: []seededLaunch{{session: "one", pull: 7}}},
 			want:    "step tester #1 of 2, 1 to 5, result passed, sessions one, team LEG, pulls 7, plan 4f1c 3"},
+		{name: "imported with an end and no start", imported: true, node: withoutStart(node("tester", 1, new(minute(5)), ResultPassed, 7)),
+			attempt: &seededAttempt{launches: []seededLaunch{{session: "one"}}},
+			want:    "step tester #1 of 2, - to 5, result passed, sessions one, team LEG, pull 7, plan 4f1c 3"},
+		{name: "imported without a start or an end", imported: true, node: withoutStart(node("tester", 1, nil, "", 7)),
+			attempt: &seededAttempt{launches: []seededLaunch{{session: "one"}}},
+			want:    "step tester #1 of 2, 1 to -, sessions one, team LEG, pull 7, plan 4f1c 3"},
 		{name: "imported and still running", imported: true, node: node("tester", 1, nil, "", 7),
 			attempt: &seededAttempt{launches: []seededLaunch{{session: "one", pull: 8}}},
 			want:    "step tester #1 of 2, 1 to -, sessions one, team LEG, pulls 8, pull 7, plan 4f1c 3"},

@@ -133,8 +133,11 @@ func OverNodes(nodes, attempts []StepRead) (runs, native []StepRead) {
 // attempt ends the run, and a node with an end of its own always holds. The end of the attempt then
 // takes the place of the node's open end with its result, and each fact that the attempt names takes
 // the place of the node's: the commits, the report, the rating, and the agent, the session, the type,
-// the model and the pull request of the start that ended the run. The attempt alone names the starts
-// of the run, their pull requests and the document of its plan, and a start time that the node lacks.
+// the model and the pull request of the start that ended the run. The attempt names the starts of the
+// run, their pull requests and the document of its plan; a start of the node's session takes a type
+// and a pull request that it lacks from the node. A node without an end takes a start time that it
+// lacks from the attempt. A node with an end stays without one, because an import that knows no start
+// time gives the attempt the time of the import.
 func OverNode(node, attempt StepRead) StepRead {
 	node.Starts = slices.Clone(attempt.Starts)
 	for i := range node.Starts {
@@ -143,8 +146,11 @@ func OverNode(node, attempt StepRead) StepRead {
 		}
 	}
 	node.TeamProject, node.PullRequests, node.Document = attempt.TeamProject, attempt.PullRequests, attempt.Document
+	if node.Ended() {
+		return node
+	}
 	node.StartedAt = cmp.Or(node.StartedAt, attempt.StartedAt)
-	if node.Ended() || !attempt.Ended() {
+	if !attempt.Ended() {
 		return node
 	}
 	node.EndedAt, node.Result, node.Returned = attempt.EndedAt, attempt.Result, attempt.Returned

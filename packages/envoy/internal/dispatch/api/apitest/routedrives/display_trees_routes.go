@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -282,7 +282,7 @@ var pieceFields = map[reflect.Type]apitest.PieceField{
 	}},
 	reflect.TypeOf(displaymodel.ItemBlock{}):                  {Field: "Text", Of: func(map[string]any) bool { return true }},
 	reflect.TypeOf(displaymodel.ReferenceTargetPin{}):         {Field: "Text", Of: func(map[string]any) bool { return true }},
-	reflect.TypeOf(issues.DecisionReadingForTest{}):           {Field: "Text", Of: func(map[string]any) bool { return true }},
+	reflect.TypeOf(nodes.DecisionReadingForTest{}):            {Field: "Text", Of: func(map[string]any) bool { return true }},
 	reflect.TypeOf(conversations.CommentBodyBlockV2ForTest{}): {Field: "Text", Of: func(map[string]any) bool { return true }},
 	reflect.TypeOf(model.ReplyBlock{}): {Field: "Text", Of: func(holder map[string]any) bool {
 		return refs.ItemBodyBlock(refs.ReplyBlockOwner(apitest.MemberString(holder, "node")))

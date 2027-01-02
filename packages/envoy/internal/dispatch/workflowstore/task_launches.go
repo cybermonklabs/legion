@@ -237,6 +237,9 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 		stored.AgentKey != "" && launch.AgentKey != "" && stored.AgentKey != launch.AgentKey {
 		return report.Confirmation{}, false, ErrTaskStale
 	}
+	if launch.RequireWorkerKey && stored.Session != "" && stored.WorkerKey == nil {
+		return report.Confirmation{}, ErrTaskStale
+	}
 	if stored.WorkerKey != nil && launch.WorkerKey != nil && *stored.WorkerKey != *launch.WorkerKey {
 		return report.Confirmation{}, false, ErrTaskStale
 	}

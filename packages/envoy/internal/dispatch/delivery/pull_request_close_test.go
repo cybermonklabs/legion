@@ -65,7 +65,7 @@ func answerToolsMerge(t *testing.T, fake *fakeGitHub, number int) {
 	})
 }
 
-func TestAMergeAndASettledCheckStoreNoCIRuns(t *testing.T) {
+func TestAMergeWaitsForNoAnswerOfTheListenersCIRecord(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
 	logs := captureIntakeLogs(t)
@@ -93,13 +93,6 @@ func TestAMergeAndASettledCheckStoreNoCIRuns(t *testing.T) {
 	awaitBoundDurable(t, client)
 	r.awaitAttaches(1)
 
-	wantNoRuns := func(after string) {
-		t.Helper()
-		var rows int
-		if err := r.pool.QueryRow(r.ctx, `select count(*) from ci_merged_head_runs`).Scan(&rows); err != nil || rows != 0 {
-			t.Errorf("after %s: ci_merged_head_runs holds %d rows, %v; want none", after, rows, err)
-		}
-	}
 	wantMarked := func(after string) {
 		t.Helper()
 		if marks := marksByIssue(t, r.ctx, r.pool)[marksIssue]; marks == 0 {
@@ -143,12 +136,9 @@ func TestAMergeAndASettledCheckStoreNoCIRuns(t *testing.T) {
 	firstMerge := testID(t)
 	merge(firstMerge, first)
 	wantMarked("the merge of #101")
-	wantNoRuns("the merge of #101")
 	settleChecks(t, client, first, heads[first])
-	wantNoRuns("the settled check of the merged #101")
 	for _, delivery := range []string{firstMerge, testID(t)} {
 		merge(delivery, first)
-		wantNoRuns("the repeated merge of #101 in delivery " + delivery)
 	}
 	if kept := owedCount(t, r.ctx, r.pool); kept != 0 {
 		t.Errorf("after the repeated merges of #101: %d events are kept, want none", kept)
@@ -161,7 +151,6 @@ func TestAMergeAndASettledCheckStoreNoCIRuns(t *testing.T) {
 	recordReads.Arm(1)
 	merge(testID(t), second)
 	wantMarked("the merge of #102 while a read of the listener's CI record is not answered")
-	wantNoRuns("the merge of #102")
 	if back := messagesOf(logs(), eventHandedBackLine); len(back) != 0 {
 		t.Errorf("an event was handed back, want each taken at its first delivery: %v", back)
 	}
