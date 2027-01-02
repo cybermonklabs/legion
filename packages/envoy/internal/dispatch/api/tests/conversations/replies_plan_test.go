@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -252,12 +254,32 @@ func TestAPersonsDirectRootsAreReadThroughTheirIndex(t *testing.T) {
 			if err := database.Pool.QueryRow(ctx, "explain (format json) "+read.sql, read.args...).Scan(&planJSON); err != nil {
 				t.Fatalf("explain: %v", err)
 			}
-			if !apitest.PlanReadsIndex(t, explaintest.OnePlan(t, planJSON), "comments_direct_roots") {
-				t.Fatalf("plan does not read comments_direct_roots:\n%s", planJSON)
+			if !slices.ContainsFunc(explaintest.Nodes(t, explaintest.OnePlan(t, planJSON)), func(node explaintest.Node) bool {
+				return node.FunctionName == "dispatch_direct_message_keys"
+			}) {
+				t.Fatalf("plan does not take the roots from dispatch_direct_message_keys:\n%s", planJSON)
 			}
 			t.Logf("the plan of %s:\n%s", read.name, planJSON)
 		})
 	}
+	roots := func(ctx context.Context, pool *store.Pool) []string {
+		t.Helper()
+		var found []string
+		for _, state := range []string{
+			inboxsql.MyAgentInboxRoots + ` select array(select root_id::text from roots order by root_id)`,
+			inboxsql.MyAgentUnreadRoots("") + ` select array(select root_id::text from roots order by root_id)`,
+			`with` + core.UnreadDirectRepliesCTEForTest + ` select array(select root_id::text from unread_direct_replies order by root_id)`,
+		} {
+			if err := pool.QueryRow(ctx, state, person...).Scan(&found); err != nil {
+				t.Fatalf("read the roots of the person: %v", err)
+			}
+			if len(found) != 20 {
+				t.Errorf("the person has %d roots, want the 20 conversations they began", len(found))
+			}
+		}
+		return found
+	}
+	storetest.RequireSameReadByIndex(t, database, store.Viewer{Person: "person-7", Open: true}, roots)
 }
 
 func planSortKeys(t *testing.T, planJSON json.RawMessage) []string {

@@ -13,13 +13,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func eventsSource(ctx context.Context) (from, filter string) {
 	if cut, atCut := asof.CutFrom(ctx); atCut {
 		return asof.AskEventsAtCut("$1::text[]", cut.Literal()), `true`
 	}
-	return `events e`, `e.payload->>'id' = any($1::text[])`
+	return store.EventsFound(`e`, `$1::text[]`, `dispatch_ask_event_keys`), `true`
 }
 
 // EditsStatementUnchecked selects each rewording of the asks whose ids $1 holds (text[]), the oldest of an
@@ -125,7 +126,7 @@ func QueueAnswersUnchecked(ctx context.Context, b *pgx.Batch, ids []string) func
 		statement = `
 		with answer_events as materialized (
 			select e.id, e.type, e.payload, e.actor
-			from events e
+			from ` + from + `
 			where e.type = 'ask.answered' and ` + filter + `
 		)
 		` + rows.AnswerEvents(columns, `answer_events e`, `true`)

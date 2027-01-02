@@ -74,6 +74,7 @@ go_test(
         "follow_caused_test.go",
         "follower_row_mark_test.go",
         "followers_lock_steps_test.go",
+        "history_test.go",
         "lock_test.go",
         "main_test.go",
         "node_answer_test.go",

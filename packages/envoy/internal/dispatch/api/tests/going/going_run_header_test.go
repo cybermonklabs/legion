@@ -337,7 +337,7 @@ func TestTheReferencesReadAnswersARunToThePersonWhoseRunItWas(t *testing.T) {
 		t.Fatalf("before the removal the node artifact/%s is %s and states the changed_by_run %+v, want it live and stating one, to the earlier run %s",
 			removed.RefKey, state, held, earlier.ID)
 	}
-	removal := apitest.RequestForRun(t, handler, http.MethodDelete, "/api/v1/artifacts/"+removed.ID, nil, alice, run.ID)
+	removal := apitest.RequestForRun(t, handler, http.MethodDelete, "/api/v2/artifacts/"+removed.ID, nil, alice, run.ID)
 	if removal.Code != http.StatusNoContent {
 		t.Fatalf("remove the document %s under run %s's header: status=%d body=%s, want 204", removed.ID, run.ID, removal.Code, removal.Body.String())
 	}
