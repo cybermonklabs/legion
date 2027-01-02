@@ -458,6 +458,9 @@ func catalogFitReply(t *testing.T, c checker.Command, model selection.Model, fam
 	case slices.Equal(c.Args, []string{"lake", "build"}):
 		requireFile(filepath.Join(c.Dir, "lean-toolchain"))
 		file(t, c.Dir, filepath.Join(".lake", "build", "bin", model.Lean.Exe), "#!/bin/sh\n")
+		if model.Lean.Cgo {
+			file(t, c.Dir, filepath.Join(".lake", "build", "cgo", "include", "lean.h"), "")
+		}
 		return checker.Output{Text: "Build completed successfully.\n"}
 	case c.Args[0] == "bash" && c.SplitStderr:
 		requireFile(c.Args[1])
@@ -473,6 +476,9 @@ func catalogFitReply(t *testing.T, c checker.Command, model selection.Model, fam
 		case "list":
 			return checker.Output{Text: goPackage + "\n"}
 		case "env":
+			if slices.Equal(c.Args[2:], []string{"CGO_ENABLED"}) {
+				return checker.Output{Text: "1\n"}
+			}
 			return checker.Output{Text: cache + "\n"}
 		case "test":
 			if i := slices.Index(c.Args, "-run"); i >= 0 && slices.Contains(c.Args, "-json") {
