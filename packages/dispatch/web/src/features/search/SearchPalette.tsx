@@ -647,6 +647,7 @@ export function SearchPalette({
 }): ReactNode {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const pendingAction = useRef<(() => void) | null>(null);
+  const toSide = useRef(false);
   useEffect(() => {
     if (openedAt !== undefined) {
       return;
@@ -668,6 +669,7 @@ export function SearchPalette({
       onClose={onClose}
       padded={false}
       placement="under-bar"
+      restoreFocusTo={() => (toSide.current ? null : undefined)}
       width="2xl"
     >
       <PaletteContents
@@ -678,6 +680,7 @@ export function SearchPalette({
         }}
         onClose={onClose}
         openedAt={openedAt}
+        toSide={toSide}
       />
     </AppDialog>
   );
@@ -689,12 +692,14 @@ function PaletteContents({
   onAction,
   onClose,
   openedAt,
+  toSide,
 }: {
   early: EarlyWords;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   onAction: (run: () => void) => void;
   onClose: () => void;
   openedAt: Opening;
+  toSide: RefObject<boolean>;
 }): ReactNode {
   const [query, setQuery] = useState(early.text);
   const [active, setActive] = useState<{
@@ -711,6 +716,10 @@ function PaletteContents({
   const whoAmI = useQuery(whoAmIQuery());
   const [recents] = useState(() => readRecents(whoAmI.data?.login).slice(0, RECENTS_SHOWN));
   const { actions } = openedAt;
+  const closeToSide = () => {
+    toSide.current = true;
+    onClose();
+  };
   const runView = useRunView();
   useEffect(() => {
     void loadRunView().catch(() => undefined);
@@ -803,7 +812,7 @@ function PaletteContents({
     onPlan: (id) => {
       if (login === undefined) return;
       keepAtSide({ draft: "", earlier: [], id, login, place: scope.place, typed: "" });
-      onClose();
+      closeToSide();
     },
     place: scope.place,
     project: scope.targets.project,
@@ -1062,13 +1071,13 @@ function PaletteContents({
       place: scope.place,
       words,
     });
-    onClose();
+    closeToSide();
   };
   const keepAtTheSide = () => {
     const given = changeBar.handOff?.();
     if (given === undefined) return false;
     keepAtSide(given);
-    onClose();
+    closeToSide();
     return true;
   };
   const reportOpened = (row: PaletteRow) => {
