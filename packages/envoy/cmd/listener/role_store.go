@@ -31,8 +31,6 @@ type unansweredStore struct {
 	send  conditionedStore
 }
 
-// storeTerms is the condition that a write carries. Where no note says which group its role belongs to, beside is the
-// cutoff of the other group: the server compares one cutoff alone, so this one is read after the write.
 type storeTerms struct {
 	on     bus.LastOn
 	beside string
@@ -149,8 +147,6 @@ type conditionedStore func(ctx context.Context, on *bus.LastOn) (bus.StoredAck, 
 
 type namedStore func(ctx context.Context, on *bus.LastOn, msgID string) (bus.StoredAck, error)
 
-// storeAnew stores a message that the log may hold from before a move: one that is done by the place reaches nobody
-// any more, so it is no duplicate of this one.
 func (s *roleSides) storeAnew(ctx context.Context, role, msgID string, send namedStore) (bus.StoredAck, error) {
 	for as, next := msgID, ""; ; as = next {
 		ack, settled, err := s.storeOnce(ctx, role, as, func(ctx context.Context, on *bus.LastOn) (bus.StoredAck, error) { return send(ctx, on, as) })
@@ -191,7 +187,6 @@ func (s *roleSides) store(ctx context.Context, role, msgID string, send conditio
 	return ack, err
 }
 
-// storeOnce answers settled where the log holds the message from an earlier try of this listener.
 func (s *roleSides) storeOnce(ctx context.Context, role, msgID string, send conditionedStore) (ack bus.StoredAck, settled bool, err error) {
 	if s == nil || role == "" {
 		ack, err = send(ctx, nil)
@@ -210,10 +205,13 @@ func (s *roleSides) storeOnce(ctx context.Context, role, msgID string, send cond
 			if !inAStop(err) {
 				return bus.StoredAck{}, false, err
 			}
+			ends := s.keeps()
 			select {
 			case <-changed:
+				ends()
 				continue
 			case <-ctx.Done():
+				ends()
 				return bus.StoredAck{}, false, err
 			}
 		}

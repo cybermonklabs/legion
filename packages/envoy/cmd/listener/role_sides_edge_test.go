@@ -160,6 +160,28 @@ func lastInLogOf(t *testing.T, conn *natsgo.Conn, sequence uint64) string {
 	return stored.Subject + ": " + string(stored.Data)
 }
 
+func awaitRoleCopyFor(t *testing.T, conn *natsgo.Conn, session string) {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := js.SubscribeSync(contracts.LegacyAgentSubject(session), natsgo.OrderedConsumer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = stored.Unsubscribe() }()
+	for {
+		msg, err := stored.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("wait for the listener to store a role's mail for %s: %v", session, err)
+		}
+		if msg.Header.Get(bus.RoleCopyHeader) != "" {
+			return
+		}
+	}
+}
+
 func sidesSend(t *testing.T, session, role, key string) native.RoleSendRequest {
 	t.Helper()
 	name, err := contracts.RoleClaimOf(role)
@@ -431,6 +453,7 @@ func TestAnEdgeListenerProcessPassesCallsOnAndTakesNoneOfTheRoleService(t *testi
 		t.Errorf("the hub lists the edge listener as %q, want one connection that says role-keys=yes", names)
 	}
 
+	awaitRoleCopyFor(t, hub.admin, sidesHolder)
 	rolestoretest.Serve(t, hub.admin, onListener(sidesSmall), movingFrom(roles.GroupService))
 	testwait.Until(t, "the edge listener to read that the group moves", func() (string, bool) {
 		_, text := callListener(t, edge.port, http.MethodGet, "/metrics", "")

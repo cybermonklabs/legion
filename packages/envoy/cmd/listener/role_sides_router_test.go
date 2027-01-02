@@ -289,9 +289,14 @@ func TestAFailedFirstLookLeavesNoGroupStoppedOnAHubWithoutARoleService(t *testin
 	stopped("once the hub has answered that it has no role service", 0)
 }
 
+func claimStream(replicas int) natsgo.StreamConfig {
+	return natsgo.StreamConfig{Name: roleClaimStream, Subjects: []string{"$KV." + bus.RoleClaimBucket + ".>"}, AllowDirect: true, Replicas: replicas}
+}
+
 func TestAListenerFarFromAHubWithoutARoleServiceServesEveryRole(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.StartConfig(t, "", []string{"-js"}, true)
+	testnats.CreateStreamOn(t, testnats.Connect(t, url), claimStream(1))
 	client, err := bus.Connect([]string{testnats.StartProxy(t, url, testnats.ProxyLatency(400*time.Millisecond)).URL()})
 	if err != nil {
 		t.Fatal(err)

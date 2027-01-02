@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -77,6 +78,22 @@ func (r *sidesRig) movesToTheService(t *testing.T, held bool) {
 	if held {
 		r.claimsDirectly(t, sidesHolder, sidesRole)
 	}
+}
+
+func (r *sidesRig) carriesTheHolder(t *testing.T, session string) {
+	t.Helper()
+	role, err := rolelease.ParseRole(sidesRole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := rolelease.EncodeLease(rolelease.Lease{
+		Role: role, Epoch: r.claimAtListener(t, sidesRole).BoundEpoch + 1,
+		Holder: &rolelease.Holder{Session: session, Process: "epoch-1", ClaimedAt: time.Now()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rolestoretest.Put(t, r.admin, bus.RoleLeasesBucket, role.Key(), lease)
 }
 
 func (r *sidesRig) awaitKeptCall(t *testing.T) {
@@ -232,17 +249,29 @@ func TestACallInAStopIsDoneOnWhicheverSideServesAfterIt(t *testing.T) {
 		for _, act := range []struct {
 			name   string
 			status int
+			holder string
 			do     func(rig *sidesRig, t *testing.T, token string) *httptest.ResponseRecorder
-			done   func(rig *sidesRig, t *testing.T) (atListener, atService bool)
+			done   func(rig *sidesRig, t *testing.T, answer string) (atListener, atService bool)
 		}{
-			{"a claim", http.StatusOK, func(rig *sidesRig, t *testing.T, token string) *httptest.ResponseRecorder {
+			{"a claim", http.StatusOK, "", func(rig *sidesRig, t *testing.T, token string) *httptest.ResponseRecorder {
 				return rig.claimRole(t, token, "/v1/roles/set", map[string]any{"session_id": sidesHolder, "role": sidesRole})
-			}, func(rig *sidesRig, t *testing.T) (bool, bool) {
+			}, func(rig *sidesRig, t *testing.T, _ string) (bool, bool) {
 				return rig.claimAtListener(t, sidesRole).HolderSessionID == sidesHolder, rig.storedHolder(t, sidesRole).session == sidesHolder
 			}},
-			{"a send", http.StatusAccepted, func(rig *sidesRig, t *testing.T, token string) *httptest.ResponseRecorder {
+			{"a release", http.StatusOK, sidesHolder, func(rig *sidesRig, t *testing.T, token string) *httptest.ResponseRecorder {
+				return rig.release(t, token, sidesHolder, "epoch-1", sidesRole)
+			}, func(rig *sidesRig, t *testing.T, _ string) (bool, bool) {
+				lease := rig.storedHolder(t, sidesRole)
+				return rig.claimAtListener(t, sidesRole).HolderSessionID == "", lease.epoch != 0 && lease.session == ""
+			}},
+			{"a lookup", http.StatusOK, sidesOther, func(rig *sidesRig, t *testing.T, token string) *httptest.ResponseRecorder {
+				return rig.call(t, http.MethodGet, token, "/v1/roles/"+sidesRole, "")
+			}, func(_ *sidesRig, _ *testing.T, answer string) (bool, bool) {
+				return strings.Contains(answer, fmt.Sprintf(`"holder":%q`, sidesHolder)), strings.Contains(answer, fmt.Sprintf(`"holder":%q`, sidesOther))
+			}},
+			{"a send", http.StatusAccepted, "", func(rig *sidesRig, t *testing.T, token string) *httptest.ResponseRecorder {
 				return rig.publish(t, token, sidesHolder, sidesRole, "in-a-stop")
-			}, func(rig *sidesRig, t *testing.T) (bool, bool) {
+			}, func(rig *sidesRig, t *testing.T, _ string) (bool, bool) {
 				kept := 0
 				for subject, count := range rig.storedByTheListener(t) {
 					if strings.HasPrefix(subject, keptMessages) && !strings.HasPrefix(subject, keptCutoffs) {
@@ -256,18 +285,27 @@ func TestACallInAStopIsDoneOnWhicheverSideServesAfterIt(t *testing.T) {
 				t.Parallel()
 				rig := newSidesRig(t, onListener(sidesSmall), onListener())
 				token := rig.register(t, sidesHolder, "epoch-1", "INFRA")
+				if act.holder != "" {
+					rig.register(t, sidesOther, "epoch-1", "INFRA")
+					rig.takes(t, token, sidesHolder, sidesRole)
+					rig.awaitHandoverIdle(t, sidesRole)
+				}
 				rig.callsWait.Store(true)
 				rig.readsTheMove(t)
 				answered := make(chan *httptest.ResponseRecorder, 1)
 				go func() { answered <- act.do(rig, t, token) }()
 				rig.awaitKeptCall(t)
 				if after.Side == roles.GroupService {
+					if act.holder != "" {
+						rig.carriesTheHolder(t, act.holder)
+					}
 					rig.moves(t, after)
 				} else {
 					rolestoretest.Serve(t, rig.admin, onListener(sidesSmall), after)
 				}
-				requireStatus(t, testwait.Receive(t, "the call to end", answered), act.status, act.name+" that came in the stop")
-				atListener, atService := act.done(rig, t)
+				answer := testwait.Receive(t, "the call to end", answered)
+				requireStatus(t, answer, act.status, act.name+" that came in the stop")
+				atListener, atService := act.done(rig, t, answer.Body.String())
 				if serves := after.Side == roles.GroupService; atListener == serves || atService != serves {
 					t.Errorf("%s is done at the listener: %t, at the service: %t, and %s serves the role", act.name, atListener, atService, after.Side)
 				}
@@ -380,8 +418,11 @@ func TestACutoffWithoutARecordOfAnyGroupStopsTheListener(t *testing.T) {
 			t.Parallel()
 			rig := newRouterRig(t, none, none)
 			cutoffs := map[string]string{}
+			var asking sync.Mutex
 			var asked []string
 			rig.last = func(_ context.Context, _, subject string) (bus.StreamValue, error) {
+				asking.Lock()
+				defer asking.Unlock()
 				asked = append(asked, subject)
 				return bus.StreamValue{Data: []byte(cutoffs[subject])}, nil
 			}

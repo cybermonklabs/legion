@@ -47,8 +47,6 @@ func (r *sidesRig) awaitWayBack(t *testing.T) {
 	})
 }
 
-// newCameBackRig has a group that went to the role service and came back, a live holder, and one message that the
-// mover put into the role's default lane. The lane is held until the test calls gives.
 func newCameBackRig(t *testing.T) (rig *cameBackRig, gives func()) {
 	t.Helper()
 	rig = &cameBackRig{sidesRig: newSidesRig(t, onListener(sidesSmall), onListener())}
@@ -147,6 +145,65 @@ func TestAfterAWayBackANewerMessageOfARoleComesAfterTheOlderOnesThatWait(t *test
 	}
 }
 
+func TestAfterAWayBackAMessageThatTheLogHoldsFromBeforeTheMoveIsStoredForItsHolderAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		first func(t *testing.T, rig *sidesRig, sender string) contracts.Envelope
+		again func(t *testing.T, rig *sidesRig, sender string, first contracts.Envelope)
+	}{
+		{"the mover brings it back into the role's lane", func(t *testing.T, rig *sidesRig, _ string) contracts.Envelope {
+			return rig.keepAtListener(t, "away")
+		}, func(t *testing.T, rig *sidesRig, _ string, first contracts.Envelope) {
+			if _, err := rig.deps.delivery.keepPublish(testwait.Context(t), bus.KeptRoleSubject(sidesRole), first, "the mover's copy of "+first.EventID, bus.Keep{}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"its sender sends it again", func(t *testing.T, rig *sidesRig, sender string) contracts.Envelope {
+			requireStatus(t, rig.publish(t, sender, sidesOther, sidesRole, "away"), http.StatusOK, "the send before the move")
+			return rig.storedFor(t, sidesHolder)[0]
+		}, func(t *testing.T, rig *sidesRig, sender string, _ contracts.Envelope) {
+			requireStatus(t, rig.publish(t, sender, sidesOther, sidesRole, "away"), http.StatusOK, "the send after the way back")
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSidesRig(t, onListener(sidesSmall), onListener())
+			holder, sender := rig.register(t, sidesHolder, "epoch-1", "INFRA"), rig.register(t, sidesOther, "epoch-1", "INFRA")
+			rig.takes(t, holder, sidesHolder, sidesRole)
+			rig.awaitHandoverIdle(t, sidesRole)
+			gives := func() {
+				sweepOnce(testwait.Context(t), *rig.deps.delivery)
+				rig.awaitHandoverIdle(t, sidesRole)
+			}
+			first := row.first(t, rig, sender)
+			gives()
+			if got := rig.storedFor(t, sidesHolder); len(got) != 1 || got[0].EventID != first.EventID {
+				t.Fatalf("UNKNOWN: before the move the holder gets %+v, want %s alone", got, first.EventID)
+			}
+			rig.moves(t, onService())
+			place := rig.lastInLog(t)
+			rig.comesBack(t, place)
+			row.again(t, rig, sender, first)
+			gives()
+			if got := rig.storedFor(t, sidesHolder); len(got) != 2 || got[1].EventID != first.EventID {
+				t.Errorf("after the way back the holder gets %+v, want %s once more", got, first.EventID)
+			}
+			last, err := rig.harness.client.JS().GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(sidesHolder))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if last.Sequence <= place {
+				t.Errorf("the holder's newest message lies at %d, where the place says that it is done up to %d", last.Sequence, place)
+			}
+			gives()
+			if got := rig.storedFor(t, sidesHolder); len(got) != 2 {
+				t.Errorf("a second walk gives the holder %+v, want the two copies from before it", got)
+			}
+		})
+	}
+}
+
 func TestAfterAWayBackAnEdgeListenerHoldsASendForTheOlderMessageAndSendsBeforeItsTimeEnds(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -169,8 +226,10 @@ func TestAfterAWayBackAnEdgeListenerHoldsASendForTheOlderMessageAndSendsBeforeIt
 			edge := rig.edgeBeside(t, "INFRA")
 			edge.awaitWayBack(t)
 			answered := make(chan *httptest.ResponseRecorder, 1)
+			started := edge.harness.sessionClock.Now()
 			go func() { answered <- edge.publish(t, rig.sender, sidesOther, sidesRole, "newer") }()
-			testwait.Idle(t, 5*publishRetryPause, "several looks of the edge listener at the older message")
+			edge.harness.sessionClock.AwaitArmedAt(t, "the edge send's delivery window", started.Add(publishDeliveryWindow))
+			testwait.Span(t, 5*publishRetryPause, "the edge retries its older-message read at publishRetryPause while the lane stays held")
 			rig.requireHolderGets(t, 0)
 			row.ends(t, rig, edge, gives)
 			requireStatus(t, testwait.Receive(t, "the edge listener to answer the send", answered), http.StatusOK, "the newer send at the edge listener")
