@@ -29,6 +29,8 @@ The launcher of the agent program sends each saved report to Dispatch itself; th
 In `lost-answer`, the three cases whose names begin with `killed`, and `replaced`, Dispatch must count one report of the attempt, with the words, the commit and the pull request that the agent saved, and its receipt must not change afterwards.
 Two minutes later no agent may have started again for work that Dispatch has a report of.
 The plan has one task for the implementer, so a second attempt is an agent that started again too.
+When the architect keeps the default plan, the implementer of that plan does the work.
+When the plan of the architect replaces that implementer after the run has read its work, the run shows nothing and exits 2.
 
 |Case|What happens after the agent saved its report|What must hold as well|
 |---|---|---|
@@ -42,7 +44,7 @@ The plan has one task for the implementer, so a second attempt is an agent that 
 In the `killed` cases, `refused` and `replaced`, a report that leaves the disk of its pod without an answer is lost, and the case does not hold.
 With `--control unsaved`, `killed` and `killed-daemon-down` show that the script sees this.
 When the agent program is dead, the run deletes the saved report from the disk (`do ISSUE lose-saved`), as if the agent had sent it without saving it first.
-Then nobody can send it, and the run passes only when the judge says so.
+Then nobody can send it, and the run passes only when the judge says so, and when the run saw that the agent program was dead and, in `killed-daemon-down`, that the daemon was down.
 
 In `refused` the first summary of the agent holds an ask block, which a report cannot hold: Dispatch refuses it with 400 `DECISION_BLOCK_IN_BODY` at every send.
 A pull request that does not exist does not do for this case: Dispatch keeps such a report pending (503 `RUN_REPORT_PULL_IDENTITY_UNAVAILABLE`) and does not refuse it.
@@ -50,6 +52,7 @@ A pull request that does not exist does not do for this case: Dispatch keeps suc
 **Who sends.**
 Every case also judges each request with a report or a declared wait that reached Dispatch or the fault (`read ISSUE sent`): its sender, its launch and the run of the agent whose login it has.
 Only the pod of the issue may send one.
+A wait that names no attempt is one for an ask of the issue, such as the architect makes: its sender is judged, and its launch is not.
 Only the run that saved it may send it: two runs with one saved request, or one run with the requests of two launches, are a fault.
 The pass-through does not see a send that goes past it, so each run also needs at least one report among the requests, and exits 2 without one.
 

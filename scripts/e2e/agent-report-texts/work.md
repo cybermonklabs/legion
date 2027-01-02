@@ -2,7 +2,7 @@
 
 This issue checks how Legion carries a report. The work is small on purpose.
 
-Plan exactly one task, for an implementer, with `agent="implementer"`. Do not split it, and add no other task.
+Plan exactly one task, for an implementer, with `agent="one"`. Do not split it, and add no other task.
 
 The implementer:
 
