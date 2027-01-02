@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/dispatchops/credentialrequests",
         "//packages/envoy/dispatchops/grants",
         "//packages/envoy/dispatchops/me",
+        "//packages/envoy/dispatchops/pushsubscriptions",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/invocations",
         "//packages/envoy/internal/dispatch/app/humaconfig",

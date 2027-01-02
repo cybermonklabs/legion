@@ -60,6 +60,7 @@ var modules = []Module{
 	{Name: "credential-requests", Build: credentialRequests},
 	{Name: "grants", Build: grants},
 	{Name: "me", Build: meModule, Served: []string{"GET /me"}},
+	{Name: "push-subscriptions", Build: pushSubscriptions, Served: []string{"POST /me/push-subscriptions", "DELETE /me/push-subscriptions/{id}"}},
 }
 
 func rowsOf(bindings func(core.Deps) []core.Route) func(core.Deps) Built {

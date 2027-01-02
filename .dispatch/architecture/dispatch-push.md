@@ -11,6 +11,7 @@ depends_on:
   weborigin: build
 paths:
   - packages/envoy/internal/dispatch/push
+  - packages/envoy/dispatchops/pushsubscriptions
   - packages/envoy/internal/dispatch/push/pushstore
   - packages/envoy/internal/dispatch/push/webpush
   - packages/envoy/internal/dispatch/push/webpush/webpushtest

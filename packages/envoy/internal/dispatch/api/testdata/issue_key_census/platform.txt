@@ -1,7 +1,7 @@
-platform.postPushSubscriptionBody device_label none
-platform.postPushSubscriptionBody endpoint none
-platform.postPushSubscriptionBody keys.auth none
-platform.postPushSubscriptionBody keys.p256dh none
+pushsubscriptions.PostPushSubscriptionBody device_label none
+pushsubscriptions.PostPushSubscriptionBody endpoint none
+pushsubscriptions.PostPushSubscriptionBody keys.auth none
+pushsubscriptions.PostPushSubscriptionBody keys.p256dh none
 platform.slowWriteInput delay_ms none
 platform.slowWriteInput method none
 platform.slowWriteInput path none

@@ -5,14 +5,15 @@ import (
 	"crypto/ecdh"
 	"crypto/sha256"
 	"encoding/base64"
-	"fmt"
 	"net/http"
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/dispatchops/pushsubscriptions"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -31,21 +32,6 @@ func (s *Server) getPush(w http.ResponseWriter, _ *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, pushPublicKeyAnswer{PublicKey: key})
 }
 
-type pushSubscriptionKeys struct {
-	P256dh string `json:"p256dh" required:"true"`
-	Auth   string `json:"auth" required:"true"`
-}
-
-type postPushSubscriptionBody struct {
-	Endpoint    string               `json:"endpoint" required:"true"`
-	Keys        pushSubscriptionKeys `json:"keys" required:"true"`
-	DeviceLabel string               `json:"device_label"`
-}
-
-type pushSubscriptionRegistration struct {
-	ID string `json:"id"`
-}
-
 var pushBase64 = base64.RawURLEncoding.Strict()
 
 func decodePushValue(value string, into []byte) bool {
@@ -56,78 +42,65 @@ func decodePushValue(value string, into []byte) bool {
 	return err == nil && n == len(into)
 }
 
-func (s *Server) postPushSubscription(w http.ResponseWriter, r *http.Request) {
+func (s *Server) postPushSubscription(ctx context.Context, callers routing.Callers, sent http.Header, body pushsubscriptions.PostPushSubscriptionBody) (pushsubscriptions.PushSubscriptionRegistration, error) {
+	none := pushsubscriptions.PushSubscriptionRegistration{}
 	if s.Deps.PushPublicKey == "" {
-		core.WriteError(w, r, apicode.PushOff, "push notifications are off on this deployment")
-		return
+		return none, apicode.Refuse(apicode.PushOff, "push notifications are off on this deployment")
 	}
-	origin := r.Header.Get("Origin")
+	origin := sent.Get("Origin")
 	if origin == "" {
-		core.WriteError(w, r, apicode.OriginRefused, "a push subscription requires the request's Origin")
-		return
+		return none, apicode.Refuse(apicode.OriginRefused, "a push subscription requires the request's Origin")
 	}
-	body := core.V2Body[postPushSubscriptionBody](r)
 	if body.Endpoint == "" {
-		core.WriteError(w, r, apicode.InvalidBody, "endpoint is required")
-		return
+		return none, apicode.Refuse(apicode.InvalidBody, "endpoint is required")
 	}
 	if len(body.Endpoint) > 2048 {
-		core.WriteError(w, r, apicode.InvalidBody, "endpoint may contain at most 2048 bytes")
-		return
+		return none, apicode.Refuse(apicode.InvalidBody, "endpoint may contain at most 2048 bytes")
 	}
 	if err := pushstore.AllowedEndpoint(body.Endpoint, s.Deps.PushEndpointOrigins); err != nil {
-		core.WriteError(w, r, apicode.PushEndpointRefused, err.Error())
-		return
+		return none, apicode.Refuse(apicode.PushEndpointRefused, "%s", err.Error())
 	}
 	if utf8.RuneCountInString(body.DeviceLabel) > contracts.PushDeviceLabelMaxRunes {
-		core.WriteError(w, r, apicode.InvalidBody, fmt.Sprintf("device_label may contain at most %d characters", contracts.PushDeviceLabelMaxRunes))
-		return
+		return none, apicode.Refuse(apicode.InvalidBody, "device_label may contain at most %d characters", contracts.PushDeviceLabelMaxRunes)
 	}
 	var p256dh [65]byte
 	if !decodePushValue(body.Keys.P256dh, p256dh[:]) {
-		core.WriteError(w, r, apicode.InvalidBody, "keys.p256dh must encode 65 bytes in base64url without padding")
-		return
+		return none, apicode.Refuse(apicode.InvalidBody, "keys.p256dh must encode 65 bytes in base64url without padding")
 	}
 	if _, err := ecdh.P256().NewPublicKey(p256dh[:]); err != nil {
-		core.WriteError(w, r, apicode.InvalidBody, "keys.p256dh must be an uncompressed P-256 public key")
-		return
+		return none, apicode.Refuse(apicode.InvalidBody, "keys.p256dh must be an uncompressed P-256 public key")
 	}
 	var auth [16]byte
 	if !decodePushValue(body.Keys.Auth, auth[:]) {
-		core.WriteError(w, r, apicode.InvalidBody, "keys.auth must encode 16 bytes in base64url without padding")
-		return
+		return none, apicode.Refuse(apicode.InvalidBody, "keys.auth must encode 16 bytes in base64url without padding")
 	}
 	pool, err := s.ReadyPool()
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
-	actor, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return
+	caller, _, err := callers.Admitted()
+	if err != nil {
+		return none, err
 	}
-	ctx := r.Context()
+	actor := caller.(model.Actor)
 	stop := core.AuthTimeOf(ctx).Span()
 	generation, found, err := peoplestore.NewPgSessionStore(pool).CurrentSessionGeneration(ctx, actor.ID)
 	stop()
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
-	if !s.currentBrowserSession(r, actor.ID, generation, found) {
-		core.WriteError(w, r, apicode.NoIdentity, "unauthorized")
-		return
+	if !s.currentBrowserSession(&http.Request{Header: sent}, actor.ID, generation, found) {
+		return none, apicode.Refuse(apicode.NoIdentity, "unauthorized")
 	}
 	err = pushstore.Put(ctx, pool, pushstore.Subscription{
 		Endpoint: body.Endpoint, Login: actor.ID, P256dh: body.Keys.P256dh, Auth: body.Keys.Auth,
 		Origin: origin, DeviceLabel: body.DeviceLabel, SessionGeneration: generation,
 	}, s.Deps.PushCanonicalOrigin, s.Deps.PushFormerOrigins, pushWaitingIDs)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return none, err
 	}
 	digest := sha256.Sum256([]byte(body.Endpoint))
-	routing.WriteJSON(w, http.StatusOK, pushSubscriptionRegistration{ID: pushBase64.EncodeToString(digest[:])})
+	return pushsubscriptions.PushSubscriptionRegistration{ID: pushBase64.EncodeToString(digest[:])}, nil
 }
 
 func (s *Server) currentBrowserSession(r *http.Request, login string, generation int64, found bool) bool {
@@ -149,36 +122,27 @@ func pushWaitingIDs(ctx context.Context, q store.Queryer, login string, now time
 	return ids, nil
 }
 
-func (s *Server) deletePushSubscription(w http.ResponseWriter, r *http.Request) {
-	actor, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return
+func (s *Server) deletePushSubscription(ctx context.Context, callers routing.Callers, id string) error {
+	caller, _, err := callers.Admitted()
+	if err != nil {
+		return err
 	}
-	id := r.PathValue("id")
+	missing := apicode.Refuse(apicode.PushSubscriptionNotFound, "no push subscription with this id")
 	var digest [sha256.Size]byte
 	if !decodePushValue(id, digest[:]) {
-		core.WriteError(w, r, apicode.PushSubscriptionNotFound, "no push subscription with this id")
-		return
+		return missing
 	}
-	ctx := r.Context()
 	tx, err := s.Begin(ctx)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return err
 	}
 	defer tx.Rollback(ctx)
-	removed, err := pushstore.DeleteByID(ctx, tx, actor.ID, digest[:])
+	removed, err := pushstore.DeleteByID(ctx, tx, caller.(model.Actor).ID, digest[:])
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return err
 	}
 	if !removed {
-		core.WriteError(w, r, apicode.PushSubscriptionNotFound, "no push subscription with this id")
-		return
+		return missing
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	return tx.Commit(ctx)
 }

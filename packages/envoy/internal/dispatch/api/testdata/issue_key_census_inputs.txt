@@ -4,6 +4,7 @@
 # part when one of these packages changes.
 packages/envoy/dispatchops/credentialrequests
 packages/envoy/dispatchops/me
+packages/envoy/dispatchops/pushsubscriptions
 packages/envoy/dispatchwire/documents
 packages/envoy/dispatchwire/issues
 packages/envoy/dispatchwire/legion

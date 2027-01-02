@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "github.go",
         "ownerrule.go",
+        "push.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule",
     visibility = ["//packages/envoy:__subpackages__"],
