@@ -2,8 +2,12 @@ export const CONTROL_FACE = "h-9 md:h-7";
 
 export const CONTROL_SQUARE = "size-9 md:size-7";
 
-export const CONTROL_TARGET =
-  "relative any-pointer-coarse:before:absolute any-pointer-coarse:before:top-1/2 any-pointer-coarse:before:left-1/2 any-pointer-coarse:before:size-full any-pointer-coarse:before:min-h-[min(44px,2.75rem)] any-pointer-coarse:before:min-w-[min(44px,2.75rem)] any-pointer-coarse:before:-translate-1/2";
+const TOUCH_ROOM =
+  "any-pointer-coarse:before:absolute any-pointer-coarse:before:top-1/2 any-pointer-coarse:before:left-1/2 any-pointer-coarse:before:size-full any-pointer-coarse:before:min-h-[min(44px,2.75rem)] any-pointer-coarse:before:min-w-[min(44px,2.75rem)] any-pointer-coarse:before:-translate-1/2";
+
+export const CONTROL_TARGET = `relative ${TOUCH_ROOM}`;
+
+export const TOUCH_TARGET = `any-pointer-coarse:relative ${TOUCH_ROOM}`;
 
 export const JOINED_TARGET =
   "any-pointer-coarse:relative any-pointer-coarse:min-w-11 any-pointer-coarse:before:absolute any-pointer-coarse:before:inset-x-0 any-pointer-coarse:before:top-1/2 any-pointer-coarse:before:h-full any-pointer-coarse:before:min-h-[min(44px,2.75rem)] any-pointer-coarse:before:-translate-y-1/2";
