@@ -773,6 +773,7 @@ exit "$(cat "$call/exit")"
         readonly preload?: string
         readonly native?: NativeSettings
         readonly entry?: string
+        readonly source?: "resume" | "startup"
       } = {},
     ): Promise<void> => {
       const privateQueue = launch.env?.["LEGION_CODEX_QUEUE_REMOTE"] !== undefined
@@ -780,7 +781,7 @@ exit "$(cat "$call/exit")"
       if (privateQueue) rmSync(childFile, { force: true })
       else {
         codexPid = process.pid
-        await record(transcript)
+        await record(transcript, false, launch.source)
       }
       const before = registrations.length
       firstRegistration = before

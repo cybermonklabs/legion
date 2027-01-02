@@ -73,6 +73,49 @@ test.each([
   expect(await run.postToolUse()).toContain("messages that it handled was lost")
 })
 
+test.each([
+  { what: "a first start", source: "startup", isKilled: false, knewList: false, isLost: false },
+  {
+    what: "a first start that is killed before the answer",
+    source: "startup",
+    isKilled: true,
+    knewList: false,
+    isLost: false,
+  },
+  {
+    what: "a resumed thread without a record",
+    source: "resume",
+    isKilled: false,
+    knewList: false,
+    isLost: true,
+  },
+  {
+    what: "a start whose list Envoy knew",
+    source: "startup",
+    isKilled: false,
+    knewList: true,
+    isLost: true,
+  },
+] as const)("$what in a pod says that the list was lost: $isLost", async (row) => {
+  const { source, knewList, isLost } = row
+  const run = open(THREAD, { podSession: POD_SESSION, signsIn: true })
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal, { native: NATIVE, source })
+  await run.native.call("saveNews", POD_SESSION, { listWasAsked: true, knewList })
+  if (row.isKilled) {
+    await run.kill()
+    await run.start(journal, { native: NATIVE, source: "resume" })
+  }
+  const answer = await run.native.call("wholeList", POD_SESSION)
+  expect(answer).toEqual(isLost ? "not-known" : [])
+  expect(run.waiting()).toBe(0)
+  if (!isLost) return
+  await run.native.call("saveNews", POD_SESSION, { followsGone: true })
+  await run.until("the line to reach Codex", () => run.waiting() > 0)
+  journal.append(turnStarted)
+  expect(await run.postToolUse()).toContain("Its list was lost.")
+})
+
 test("a fork whose source showed a message with its marks hears of no lost record", async () => {
   const run = open(LAST, { signsIn: true })
   const source = run.rollout({ thread: THREAD, made: 1 })

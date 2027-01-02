@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  On Envoy's native path, the very first start of a Codex session in a pod no longer tells the agent
+  that its list of topics was lost. The line still comes after a real loss, and for a resumed thread
+  whose record is gone.
+time: 2027-01-02T11:30:00Z
+custom:
+  Issue: INFRA-8612
