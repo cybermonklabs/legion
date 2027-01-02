@@ -1,0 +1,8 @@
+test(dispatch): a slow database write no longer fails the test of the stop a Serve failure began (INFRA-7364)
+
+The test counted the latest exit from the Serve failure alone. Where the
+database took seconds to commit the rename that the stop waits for, the stop
+ended late and the test failed, though Dispatch exited at once. The latest
+exit now counts from the end of the stop where that comes later, and the
+stop may go on for at most 3 s after the rename's answer. The test of the
+signalled stop takes the same form where standard error is read.

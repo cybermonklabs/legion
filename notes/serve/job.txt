@@ -1,0 +1,25 @@
+cd packages/envoy || exit 1; mkdir -p /work/out; bad=0; echo "HEAD $(git rev-parse HEAD)"; D=cmd/dispatch; F=$D/log_exit_hooks_test.go; T=/work/tmp
+SERVE='^TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld$' SIGNAL='^TestASignalledStopExitsByItsBudgetWithStandardErrorHeld$' BOTH='^(TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld|TestASignalledStopExitsByItsBudgetWithStandardErrorHeld)$'
+show() { grep -ahE '_test\.go:[0-9]+: (after its|the rename was|Dispatch|dispatch)' $1 | cut -c1-330 | head -n 40; grep -ahE '^ *--- |^(FAIL|ok|PASS|panic)' $1 | head -n 40; }
+run() { local name=$1 want=$2 bin=$3 tests=$4; shift 4; (cd $D && timeout 600 $bin -test.v -test.timeout 9m -test.run "$tests" "$@") >/work/out/$name.log 2>&1 && got=green || got=red; echo "RUN $name $got, want $want"; [ "$got" = "$want" ] || { bad=1; echo "BAD: $name"; }; show /work/out/$name.log; }
+broken() { local name=$1 file=$2 from=$3; shift 3; sed -i "$from" $file; git diff -U0 -- $file | grep -E '^[-+][^-+]' || { bad=1; echo "BAD: $name changed nothing"; }; "$@"; git checkout -q -- $file; }
+loaded() { local name=$1 want=$2 bin=$3 pids=() burn=() i ok=green; for i in $(seq 12); do (while :; do :; done) & burn+=($!); done
+  for i in 1 2 3; do (cd $D && timeout 900 $bin -test.v -test.timeout 14m -test.count=2 -test.run "$BOTH" >/work/out/$name-$i.log 2>&1) & pids+=($!); done
+  for i in "${pids[@]}"; do wait $i || ok=red; done; kill "${burn[@]}"; wait "${burn[@]}" 2>/dev/null; echo "LOADED $name $ok, want $want"; [ "$want" = any ] || [ "$ok" = "$want" ] || { bad=1; echo "BAD: $name"; }; for i in 1 2 3; do show /work/out/$name-$i.log; done; }
+go vet -tags testhooks ./$D >/work/out/vet.log 2>&1 && echo "VET green" || { bad=1; echo "BAD: vet"; tail -n 20 /work/out/vet.log | cut -c1-300; }
+slower() { sed -i 's/stopTakes: 3 \* time.Second/stopTakes: 7500 * time.Millisecond/; s/stopTakes: time.Second/stopTakes: 4500 * time.Millisecond/; s/held: 500 \* time.Millisecond/held: 5600 * time.Millisecond/' $F; git diff -U0 -- $F | grep -cE '^\+.*(7500|4500|5600)'; }
+build() { go test -c -tags testhooks -o $T/$1 ./$D || { bad=1; echo "BAD: build of $1"; }; }
+build new; slower; build new-slow; git checkout -q -- $F
+if git fetch -q --depth=1 origin e79a98642b4a7e6fa049f7fb53955073df079c52 && git checkout -q FETCH_HEAD -- $F; then build old; slower; build old-slow; git checkout -q HEAD -- $F; else bad=1; echo "BAD: no main"; fi
+git status --short | head -5
+run new green $T/new "$BOTH"
+run late-stop-old red $T/old-slow "$BOTH"
+run late-stop-new green $T/new-slow "$BOTH"
+broken from-the-stop $D/main.go '/^func (state \*startupState) exit/,/^}/ s/state.lines.StopLog()/state.lines = eventline.StopWindow{}; state.lines.StopLog()/' eval 'run from-the-stop red $T/new "$SERVE"; run from-the-late-stop red $T/new-slow "$SERVE"'
+broken no-kill $D/main.go '/^func (state \*startupState) killAfter/,/^}/ s/return arrived.Add(state.grace)/return time.Time{}/' run no-kill red $T/new "$SERVE"
+broken longer-stop $D/startup_http.go 's/^\t\tslog.Error("dispatch: serve", "error", err)$/\t\ttime.Sleep(3500 * time.Millisecond)\n&/' run longer-stop red $T/new "$SERVE"
+broken waits-to-the-end eventline/stop.go '/) StopLog() {/,/^}/ s/stopUntil(ended)/stopUntil(ended)\n\t<-ended/' run waits-to-the-end red $T/new "$SIGNAL"
+git status --short | head -5
+loaded loaded-new green $T/new
+loaded loaded-old any $T/old
+echo "ONCE done, bad=$bad"; exit $bad
