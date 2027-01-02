@@ -2704,6 +2704,24 @@
     {
       "from": "STORE",
       "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.CREATE.KV_envoy_transfers",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
+      "subject": "$JS.API.STREAM.UPDATE.KV_envoy_transfers",
+      "answers": "one"
+    },
+    {
+      "from": "STORE",
+      "to": "TOPOLOGY",
       "subject": "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
       "answers": "one"
     },
