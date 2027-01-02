@@ -271,20 +271,24 @@ func (r *Runtime) endRescue(ctx context.Context, records SleepRecords, owner Own
 	return ended, done, nil
 }
 
-// recordAnswer writes what a lifecycle answer said of the owner's actor into its record: the UID of its activation,
-// empty once the actor is suspended or crashed, and the names of its volumes. Agent Substrate names an actor's volumes
-// at its first resume and keeps them until its delete, so an answer that names none keeps the volumes the record
-// holds. The owner reads them from its record, never from Agent Substrate. A record that holds them already is not
-// written.
+// recordAnswer writes what a lifecycle answer said of the owner's actor into its record (Answer): the UID of its
+// activation, empty once the actor is suspended or crashed, the names of its volumes, and the WorkerPool of its worker.
+// Agent Substrate names an actor's volumes at its first resume and keeps them until its delete, so an answer that
+// names none keeps the volumes the record holds; an answer that names no worker, as a suspend's, keeps the pool of the
+// last worker the actor ran on. The owner reads them from its record, never from Agent Substrate. A record that holds
+// them already is not written.
 func (r *Runtime) recordAnswer(ctx context.Context, owner Owner, actor substrate.Actor) (Owner, error) {
-	volumes := actor.Volumes
-	if len(volumes) == 0 {
-		volumes = owner.Volumes
+	answer := Answer{Activation: actor.ActivationUID, Volumes: actor.Volumes, WorkerPool: actor.WorkerPool}
+	if len(answer.Volumes) == 0 {
+		answer.Volumes = owner.Volumes
 	}
-	if owner.Activation == actor.ActivationUID && slices.Equal(owner.Volumes, volumes) {
+	if answer.WorkerPool == "" {
+		answer.WorkerPool = owner.WorkerPool
+	}
+	if owner.Activation == answer.Activation && slices.Equal(owner.Volumes, answer.Volumes) && owner.WorkerPool == answer.WorkerPool {
 		return owner, nil
 	}
-	recorded, err := r.owners.RecordActor(ctx, owner.UID, owner.Revision, actor.ActivationUID, volumes)
+	recorded, err := r.owners.RecordActor(ctx, owner.UID, owner.Revision, answer)
 	if err != nil {
 		return owner, fmt.Errorf("record what Agent Substrate answered of actor %s (uid %s): %w", owner.Name, owner.UID, err)
 	}

@@ -26,6 +26,9 @@ const (
 	actorsRoutesKey  = actorsKey + ".token_routes"
 	actorsEgressKey  = actorsKey + ".egress"
 	actorsOpsKey     = actorsKey + ".operators"
+	// The rescue placement of one worker class, and one of its tolerations.
+	actorsPlacementsKey  = actorsOpsKey + ".rescue_placements.<CLASS>"
+	actorsTolerationsKey = actorsPlacementsKey + ".tolerations[]"
 
 	// ModelGatewayAudience is the audience of the actor token the model gateway takes, one string
 	// on both stacks.
@@ -70,7 +73,8 @@ type Actors struct {
 // and a rescue's claim writer and copy. ClaimWriter is the claim writer's HTTPS origin, trusted by
 // ClaimWriterCAFile (the system's roots when empty); ClaimTokenFile is the daemon's own token for
 // the writer's audience, a projected service account token. RescueImage is the copy pod's image,
-// pinned by digest, and RescueWorkerPool the microVM node pool the pod runs on.
+// pinned by digest. RescuePlacements are the rescue placements of the worker classes, by class: a
+// rescue pod runs where the class of the worker pool its actor last ran on says.
 type ActorOperators struct {
 	Kubeconfig        string
 	Context           string
@@ -78,7 +82,24 @@ type ActorOperators struct {
 	ClaimWriterCAFile string
 	ClaimTokenFile    string
 	RescueImage       string
-	RescueWorkerPool  string
+	RescuePlacements  map[string]RescuePlacement
+}
+
+// RescuePlacement is where a rescue pod of one worker class runs: exactly the node selector and
+// the tolerations of the class's worker nodes, which are the nodes that attach the work volume of
+// an actor that ran there.
+type RescuePlacement struct {
+	NodeSelector map[string]string
+	Tolerations  []RescueToleration
+}
+
+// RescueToleration is one toleration of a rescue pod, of a taint of the class's worker nodes: its
+// operator is Equal.
+type RescueToleration struct {
+	Key      string
+	Operator string
+	Value    string
+	Effect   string
 }
 
 // LauncherAudience is the audience of the actor token a launcher says hello with: `https://` and
@@ -226,10 +247,7 @@ func readActors(value *yaml.Node) (*Actors, error) {
 	return block, nil
 }
 
-var (
-	rescueImageShape = regexp.MustCompile(`^[^[:space:]@]+@sha256:[0-9a-f]{64}$`)
-	rescuePoolShape  = regexp.MustCompile(`^(substrate|stg)-mvm-(4|8|16)g$`)
-)
+var rescueImageShape = regexp.MustCompile(`^[^[:space:]@]+@sha256:[0-9a-f]{64}$`)
 
 func readActorOperators(value *yaml.Node) (*ActorOperators, error) {
 	if value.Kind != yaml.MappingNode {
@@ -272,14 +290,125 @@ func readActorOperators(value *yaml.Node) (*ActorOperators, error) {
 	if !rescueImageShape.MatchString(block.RescueImage) {
 		return nil, fmt.Errorf("%s is %q, which is not pinned by digest (`@sha256:…`)", key, block.RescueImage)
 	}
-	key = actorsOpsKey + ".rescue_worker_pool"
-	if block.RescueWorkerPool, err = requiredString(fields["rescue_worker_pool"], key, ": a rescue pod mounts an actor's work volume only on Agent Substrate's microVM pools"); err != nil {
+	if block.RescuePlacements, err = readRescuePlacements(fields["rescue_placements"]); err != nil {
 		return nil, err
 	}
-	if !rescuePoolShape.MatchString(block.RescueWorkerPool) {
-		return nil, fmt.Errorf("%s is %q, which is none of the pools the share's admission lets a rescue pod name (%s)", key, block.RescueWorkerPool, rescuePoolShape)
-	}
 	return block, nil
+}
+
+// rescueTaintEffects are the effects a toleration of a rescue pod may name: each effect of a taint.
+var rescueTaintEffects = []string{"NoSchedule", "PreferNoSchedule", "NoExecute"}
+
+func readRescuePlacements(value *yaml.Node) (map[string]RescuePlacement, error) {
+	key := actorsOpsKey + ".rescue_placements"
+	switch {
+	case value == nil:
+		return nil, errors.New(key + " is required: a rescue pod runs only on a worker node of the class its actor last ran on, which attaches the actor's work volume")
+	case value.Kind != yaml.MappingNode:
+		return nil, fmt.Errorf("%s must be a mapping of worker class to its node_selector and tolerations", key)
+	case len(value.Content) == 0:
+		return nil, errors.New(key + " names no worker class: a rescue pod runs only on a worker node of the class its actor last ran on")
+	}
+	placements := make(map[string]RescuePlacement, len(value.Content)/2)
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		class, entry := value.Content[i].Value, value.Content[i+1]
+		field := key + "." + class
+		if len(validation.IsDNS1123Label(class)) != 0 {
+			return nil, fmt.Errorf("%s names the worker class %q, which is not a DNS label: a worker pool of the class is named the class, or the class and `-`", key, class)
+		}
+		if _, taken := placements[class]; taken {
+			return nil, fmt.Errorf("%s names %s twice", key, class)
+		}
+		if entry.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("%s must be a mapping with node_selector and tolerations", field)
+		}
+		fields, err := describedMembers(entry, field, actorsPlacementsKey)
+		if err != nil {
+			return nil, err
+		}
+		var placement RescuePlacement
+		if placement.NodeSelector, err = readRescueNodeSelector(fields["node_selector"], field+".node_selector"); err != nil {
+			return nil, err
+		}
+		if placement.Tolerations, err = readRescueTolerations(fields["tolerations"], field+".tolerations"); err != nil {
+			return nil, err
+		}
+		placements[class] = placement
+	}
+	return placements, nil
+}
+
+func readRescueNodeSelector(value *yaml.Node, key string) (map[string]string, error) {
+	switch {
+	case value == nil:
+		return nil, errors.New(key + " is required: a rescue pod carries exactly the node selector of its worker class")
+	case value.Kind != yaml.MappingNode:
+		return nil, fmt.Errorf("%s must be a mapping of node label to its value", key)
+	case len(value.Content) == 0:
+		return nil, errors.New(key + " names no node label: a rescue pod carries exactly the node selector of its worker class")
+	}
+	selector := make(map[string]string, len(value.Content)/2)
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		label, node := value.Content[i].Value, value.Content[i+1]
+		if len(validation.IsQualifiedName(label)) != 0 {
+			return nil, fmt.Errorf("%s names %q, which is not a node label key", key, label)
+		}
+		if _, taken := selector[label]; taken {
+			return nil, fmt.Errorf("%s names %s twice", key, label)
+		}
+		labelValue, err := requiredString(node, key+"."+label, ": a node selector matches a label's value")
+		if err != nil {
+			return nil, err
+		}
+		if len(validation.IsValidLabelValue(labelValue)) != 0 {
+			return nil, fmt.Errorf("%s.%s is %q, which is not a label value", key, label, labelValue)
+		}
+		selector[label] = labelValue
+	}
+	return selector, nil
+}
+
+func readRescueTolerations(value *yaml.Node, key string) ([]RescueToleration, error) {
+	switch {
+	case value == nil:
+		return nil, errors.New(key + " is required: a rescue pod carries exactly the tolerations of its worker class's taints")
+	case value.Kind != yaml.SequenceNode:
+		return nil, fmt.Errorf("%s must be an array of tolerations, each a mapping with key, operator, value and effect", key)
+	case len(value.Content) == 0:
+		return nil, errors.New(key + " names no toleration: a rescue pod carries exactly the tolerations of its worker class's taints")
+	}
+	tolerations := make([]RescueToleration, 0, len(value.Content))
+	for index, entry := range value.Content {
+		field := fmt.Sprintf("%s[%d]", key, index)
+		if entry.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("%s must be a mapping with key, operator, value and effect", field)
+		}
+		fields, err := describedMembers(entry, field, actorsTolerationsKey)
+		if err != nil {
+			return nil, err
+		}
+		var toleration RescueToleration
+		for _, part := range []struct {
+			name   string
+			target *string
+		}{{"key", &toleration.Key}, {"operator", &toleration.Operator}, {"value", &toleration.Value}, {"effect", &toleration.Effect}} {
+			if *part.target, err = requiredString(fields[part.name], field+"."+part.name, ": a rescue pod tolerates exactly the taint it names"); err != nil {
+				return nil, err
+			}
+		}
+		switch {
+		case len(validation.IsQualifiedName(toleration.Key)) != 0:
+			return nil, fmt.Errorf("%s.key is %q, which is not a taint key", field, toleration.Key)
+		case toleration.Operator != "Equal":
+			return nil, fmt.Errorf("%s.operator is %q, not Equal: a rescue pod tolerates exactly the taint's key and value", field, toleration.Operator)
+		case len(validation.IsValidLabelValue(toleration.Value)) != 0:
+			return nil, fmt.Errorf("%s.value is %q, which is not a taint value", field, toleration.Value)
+		case !slices.Contains(rescueTaintEffects, toleration.Effect):
+			return nil, fmt.Errorf("%s.effect is %q, which is none of the taint effects %s", field, toleration.Effect, strings.Join(rescueTaintEffects, ", "))
+		}
+		tolerations = append(tolerations, toleration)
+	}
+	return tolerations, nil
 }
 
 func readActorTokenIssuers(value *yaml.Node) ([]ActorTokenIssuer, error) {

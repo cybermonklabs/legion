@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	authn "k8s.io/api/authentication/v1"
 	authz "k8s.io/api/authorization/v1"
+	corev1 "k8s.io/api/core/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
@@ -131,8 +133,9 @@ current-context: ops
 
 // The daemon reads the actors block's operators into the operator route, which it serves beside the
 // worker stream over its actor runtime, and into the runtime's rescue: the claim writer's client with
-// the daemon's token file and the block's roots, and the copy. A daemon whose block names no
-// operators, or that serves no worker stream, serves no route and rescues nothing.
+// the daemon's token file and the block's roots, the copy, and the rescue placement of each worker
+// class the block names. A daemon whose block names no operators, or that serves no worker stream,
+// serves no route and rescues nothing.
 func TestTheDaemonServesTheOperatorRouteFromItsActorsBlock(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -149,9 +152,12 @@ func TestTheDaemonServesTheOperatorRouteFromItsActorsBlock(t *testing.T) {
 		block := testActorsBlock()
 		block.Operators = &config.ActorOperators{
 			Kubeconfig: kubeconfig, Context: "ops", ClaimWriter: writer.URL, ClaimWriterCAFile: caFile,
-			ClaimTokenFile:   "/var/run/secrets/actor-claim-writer/token",
-			RescueImage:      "us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-			RescueWorkerPool: "substrate-mvm-8g",
+			ClaimTokenFile: "/var/run/secrets/actor-claim-writer/token",
+			RescueImage:    "us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			RescuePlacements: map[string]config.RescuePlacement{"mvm-8g": {
+				NodeSelector: map[string]string{"ate.theorem.dev/worker-class": "mvm-8g"},
+				Tolerations:  []config.RescueToleration{{Key: "ate.dev/sandboxClass", Operator: "Equal", Value: "microvm", Effect: "NoSchedule"}},
+			}},
 		}
 		if edit != nil {
 			edit(block.Operators)
@@ -179,6 +185,12 @@ func TestTheDaemonServesTheOperatorRouteFromItsActorsBlock(t *testing.T) {
 	ops := reads.operators
 	if ops == nil || ops.caller == nil || ops.rescue == nil || ops.rescue.Copy == nil || ops.rescue.RemovePod == nil {
 		t.Fatalf("operators = %+v, want the route's admission and a rescue's claims, copy and pod removal", ops)
+	}
+	wantPlacement := actorrequests.Placement{NodeSelector: map[string]string{"ate.theorem.dev/worker-class": "mvm-8g"},
+		Tolerations: []corev1.Toleration{{Key: "ate.dev/sandboxClass", Operator: corev1.TolerationOpEqual, Value: "microvm", Effect: corev1.TaintEffectNoSchedule}}}
+	if class, placement, err := ops.rescue.Placements.For("mvm-8g-default"); err != nil || class != "mvm-8g" ||
+		!reflect.DeepEqual(placement, wantPlacement) {
+		t.Fatalf("the rescue's placement of the pool mvm-8g-default = %q, %+v, %v; want the class mvm-8g and %+v", class, placement, err, wantPlacement)
 	}
 	claims, ok := ops.rescue.Claims.(actorrequests.ClaimClient)
 	if !ok || claims.Origin != writer.URL || claims.TokenFile != "/var/run/secrets/actor-claim-writer/token" || claims.HTTP == nil {
@@ -226,6 +238,11 @@ func TestTheDaemonServesTheOperatorRouteFromItsActorsBlock(t *testing.T) {
 		"a kubeconfig that is missing":  {func(o *config.ActorOperators) { o.Kubeconfig = filepath.Join(dir, "absent") }, "runtime.actors.operators.kubeconfig"},
 		"a CA file with no certificate": {func(o *config.ActorOperators) { o.ClaimWriterCAFile = kubeconfig }, "claim_writer_ca_file " + kubeconfig + " holds no PEM certificate"},
 		"a copy image by tag":           {func(o *config.ActorOperators) { o.RescueImage = "us-docker.pkg.dev/theorem/rescue/tar:v1" }, "is not pinned by digest"},
+		"no rescue placement":           {func(o *config.ActorOperators) { o.RescuePlacements = nil }, "rescue_placements names no worker class"},
+		"a toleration by Exists": {func(o *config.ActorOperators) {
+			o.RescuePlacements = map[string]config.RescuePlacement{"mvm-8g": {NodeSelector: map[string]string{"ate.theorem.dev/worker-class": "mvm-8g"},
+				Tolerations: []config.RescueToleration{{Key: "ate.dev/sandboxClass", Operator: "Exists", Effect: "NoSchedule"}}}}
+		}, "rescue_placements.mvm-8g: the rescue placement's toleration"},
 	} {
 		if _, err := readActors(withOps(tc.edit)); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: readActors = %v, want an error naming %q", name, err, tc.want)
@@ -326,15 +343,18 @@ func TestTheActorOwnerStoreRefusesAsTheActorRuntimeReads(t *testing.T) {
 	if err != nil || bound.UID != "uid-1" || bound.RequestID != first.RequestID {
 		t.Fatalf("Bind = %+v, %v; want uid-1 and the reservation's request ID %s", bound, err, first.RequestID)
 	}
-	if _, err := owners.RecordActor(ctx, "uid-1", bound.Revision-1, "activation-1", []string{"volume-1"}); !errors.Is(err, actors.ErrOwnerChanged) {
+	answer := actors.Answer{Activation: "activation-1", Volumes: []string{"volume-1"}, WorkerPool: "mvm-8g-a"}
+	if _, err := owners.RecordActor(ctx, "uid-1", bound.Revision-1, answer); !errors.Is(err, actors.ErrOwnerChanged) {
 		t.Fatalf("RecordActor at a stale revision = %v, want ErrOwnerChanged", err)
 	}
-	answered, err := owners.RecordActor(ctx, "uid-1", bound.Revision, "activation-1", []string{"volume-1"})
-	if err != nil || answered.Activation != "activation-1" || !slices.Equal(answered.Volumes, []string{"volume-1"}) || answered.Revision == bound.Revision {
-		t.Fatalf("RecordActor = %+v, %v; want activation-1 and [volume-1] at a new revision", answered, err)
+	answered, err := owners.RecordActor(ctx, "uid-1", bound.Revision, answer)
+	if err != nil || answered.Activation != "activation-1" || !slices.Equal(answered.Volumes, []string{"volume-1"}) || answered.WorkerPool != "mvm-8g-a" ||
+		answered.Revision == bound.Revision {
+		t.Fatalf("RecordActor = %+v, %v; want activation-1, [volume-1] and the worker pool mvm-8g-a at a new revision", answered, err)
 	}
-	if read, ok, err := owners.ByUID(ctx, "uid-1"); err != nil || !ok || read.Activation != "activation-1" || !slices.Equal(read.Volumes, []string{"volume-1"}) {
-		t.Fatalf("ByUID after RecordActor = %+v, %t, %v; want the recorded activation and volumes", read, ok, err)
+	if read, ok, err := owners.ByUID(ctx, "uid-1"); err != nil || !ok || read.Activation != "activation-1" || !slices.Equal(read.Volumes, []string{"volume-1"}) ||
+		read.WorkerPool != "mvm-8g-a" {
+		t.Fatalf("ByUID after RecordActor = %+v, %t, %v; want the recorded activation, volumes and worker pool", read, ok, err)
 	}
 	bound = answered
 	if _, err := owners.Bind(ctx, atespace, first.Name, "uid-other"); !errors.Is(err, actors.ErrUIDBound) {
@@ -433,7 +453,7 @@ func TestTheActorOwnerStoreRecordsTransitionsAndKeepsWhatAgentSubstrateAnswered(
 	running := bind(actors.OwnerIssue, "TEST-2", "test-2-aaaaaaaa", "uid-2")
 	controller := bind(actors.OwnerController, testpg.Project, "controller-aaaaaaaa", "uid-c")
 
-	issue, err = owners.RecordActor(ctx, issue.UID, issue.Revision, "activation-1", []string{"volume-1"})
+	issue, err = owners.RecordActor(ctx, issue.UID, issue.Revision, actors.Answer{Activation: "activation-1", Volumes: []string{"volume-1"}})
 	if err != nil {
 		t.Fatal(err)
 	}

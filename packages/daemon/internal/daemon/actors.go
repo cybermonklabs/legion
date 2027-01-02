@@ -274,11 +274,11 @@ func (a actorOwners) MarkDeleted(ctx context.Context, uid string, reason actors.
 	return ownerOf(closed), nil
 }
 
-// RecordActor writes what a lifecycle response said of the actor into its record, at revision: its activation and
-// the names of its volumes.
-func (a actorOwners) RecordActor(ctx context.Context, uid string, revision int64, activation string, volumes []string) (actors.Owner, error) {
+// RecordActor writes what the record is to hold of the actor's lifecycle responses, at revision: its activation, the
+// names of its volumes and the WorkerPool of its last worker.
+func (a actorOwners) RecordActor(ctx context.Context, uid string, revision int64, answer actors.Answer) (actors.Owner, error) {
 	changed, err := a.st.ChangeActorOwner(ctx, a.project, uid, revision, func(state store.ActorOwnerState) (store.ActorOwnerState, error) {
-		state.ActivationUID, state.Volumes = activation, slices.Clone(volumes)
+		state.ActivationUID, state.Volumes, state.WorkerPool = answer.Activation, slices.Clone(answer.Volumes), answer.WorkerPool
 		return state, nil
 	})
 	if err != nil {
@@ -302,7 +302,7 @@ func ownerOf(o store.ActorOwner) actors.Owner {
 	}
 	return actors.Owner{
 		Atespace: o.Atespace, Name: o.Name, UID: o.UID, RequestID: o.CreateRequestID, Kind: actors.OwnerKind(o.Kind), Key: o.Key,
-		Template: o.Template, Activation: o.ActivationUID, Volumes: slices.Clone(o.Volumes),
+		Template: o.Template, Activation: o.ActivationUID, Volumes: slices.Clone(o.Volumes), WorkerPool: o.WorkerPool,
 		DeleteReason: reason, Revision: o.Revision, CreatedAt: o.CreatedAt,
 	}
 }

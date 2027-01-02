@@ -317,6 +317,7 @@ func toActor(a *ateapi.Actor) (Actor, error) {
 		Template:      t.GetName(),
 		State:         State(st.GetState()),
 		ActivationUID: st.GetWorkerAssignment().GetActorActivationUid(),
+		WorkerPool:    st.GetWorkerAssignment().GetWorkerPool(),
 	}
 	for _, v := range st.GetExternalVolumes() {
 		if name := v.GetExternalVolume().GetName(); name != "" {

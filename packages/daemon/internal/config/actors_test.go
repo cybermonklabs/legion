@@ -295,6 +295,11 @@ func TestTheActorsRuntimeRefusesAWorkerStopTimeoutTheShimsStopDoesNotFit(t *test
 	}
 }
 
+// rescuePlacementsBlock is the rescue_placements block of actorsOperators.
+func rescuePlacementsBlock() string {
+	return actorsOperators[strings.Index(actorsOperators, "      rescue_placements:\n"):]
+}
+
 const actorsOperators = `    operators:
       kubeconfig: /etc/legion/ops/kubeconfig
       context: agent-infra
@@ -302,11 +307,24 @@ const actorsOperators = `    operators:
       claim_writer_ca_file: /etc/legion/ops/claims-ca.pem
       claim_token_file: /var/run/secrets/actor-claim-writer/token
       rescue_image: us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-      rescue_worker_pool: substrate-mvm-8g
+      rescue_placements:
+        shared-microvm:
+          node_selector:
+            cloud.google.com/compute-class: shared-microvm
+          tolerations:
+            - {key: cloud.google.com/compute-class, operator: Equal, value: shared-microvm, effect: NoSchedule}
+            - {key: sandbox.gke.io/runtime, operator: Equal, value: microvm, effect: NoSchedule}
+        mvm-8g:
+          node_selector: {ate.theorem.dev/worker-class: mvm-8g}
+          tolerations:
+            - key: ate.dev/sandboxClass
+              operator: Equal
+              value: microvm
+              effect: NoSchedule
 `
 
-// The optional operators block sets up the operator route and a rescue's claim writer and copy;
-// a block without it serves no route.
+// The optional operators block sets up the operator route and a rescue's claim writer and copy,
+// with the rescue placement of each worker class; a block without it serves no route.
 func TestTheActorsBlockReadsTheOperatorRoute(t *testing.T) {
 	t.Parallel()
 	withOps := func(old, new string) string {
@@ -331,9 +349,21 @@ func TestTheActorsBlockReadsTheOperatorRoute(t *testing.T) {
 	want := &ActorOperators{
 		Kubeconfig: "/etc/legion/ops/kubeconfig", Context: "agent-infra",
 		ClaimWriter: "https://claims.agent-infra.internal", ClaimWriterCAFile: "/etc/legion/ops/claims-ca.pem",
-		ClaimTokenFile:   "/var/run/secrets/actor-claim-writer/token",
-		RescueImage:      "us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-		RescueWorkerPool: "substrate-mvm-8g",
+		ClaimTokenFile: "/var/run/secrets/actor-claim-writer/token",
+		RescueImage:    "us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		RescuePlacements: map[string]RescuePlacement{
+			"shared-microvm": {
+				NodeSelector: map[string]string{"cloud.google.com/compute-class": "shared-microvm"},
+				Tolerations: []RescueToleration{
+					{Key: "cloud.google.com/compute-class", Operator: "Equal", Value: "shared-microvm", Effect: "NoSchedule"},
+					{Key: "sandbox.gke.io/runtime", Operator: "Equal", Value: "microvm", Effect: "NoSchedule"},
+				},
+			},
+			"mvm-8g": {
+				NodeSelector: map[string]string{"ate.theorem.dev/worker-class": "mvm-8g"},
+				Tolerations:  []RescueToleration{{Key: "ate.dev/sandboxClass", Operator: "Equal", Value: "microvm", Effect: "NoSchedule"}},
+			},
+		},
 	}
 	if got := cfg.Runtime.Actors.Operators; !reflect.DeepEqual(got, want) {
 		t.Fatalf("Operators = %+v, want %+v", got, want)
@@ -351,7 +381,23 @@ func TestTheActorsBlockReadsTheOperatorRoute(t *testing.T) {
 		{"no claim token file", "      claim_token_file: /var/run/secrets/actor-claim-writer/token\n", "", "runtime.actors.operators.claim_token_file is required"},
 		{"a rescue image by tag", "tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "tar:v1", "which is not pinned by digest"},
 		{"no rescue image", "      rescue_image: us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n", "", "runtime.actors.operators.rescue_image is required"},
-		{"a pool the admission refuses", "substrate-mvm-8g", "default-pool", "rescue_worker_pool is \"default-pool\", which is none of the pools"},
+		{"no rescue placements", rescuePlacementsBlock(), "", "runtime.actors.operators.rescue_placements is required"},
+		{"rescue placements that name no class", rescuePlacementsBlock(), "      rescue_placements: {}\n", "rescue_placements names no worker class"},
+		{"a class that is no DNS label", "        mvm-8g:\n", "        MVM_8g:\n", "names the worker class \"MVM_8g\", which is not a DNS label"},
+		{"a class with no node selector", "          node_selector: {ate.theorem.dev/worker-class: mvm-8g}\n", "", "rescue_placements.mvm-8g.node_selector is required"},
+		{"an empty node selector", "{ate.theorem.dev/worker-class: mvm-8g}", "{}", "rescue_placements.mvm-8g.node_selector names no node label"},
+		{"a node selector with a bad label key", "{ate.theorem.dev/worker-class: mvm-8g}", "{\"worker class\": mvm-8g}", "names \"worker class\", which is not a node label key"},
+		{"a node selector with a bad label value", "{ate.theorem.dev/worker-class: mvm-8g}", "{ate.theorem.dev/worker-class: \"mvm 8g\"}", "is \"mvm 8g\", which is not a label value"},
+		{"a class with no toleration", "          tolerations:\n            - key: ate.dev/sandboxClass\n              operator: Equal\n              value: microvm\n              effect: NoSchedule\n",
+			"          tolerations: []\n", "rescue_placements.mvm-8g.tolerations names no toleration"},
+		{"a toleration by Exists", "              operator: Equal\n", "              operator: Exists\n", "rescue_placements.mvm-8g.tolerations[0].operator is \"Exists\", not Equal"},
+		{"a toleration with no value", "              value: microvm\n", "", "rescue_placements.mvm-8g.tolerations[0].value is required"},
+		{"a toleration with no effect", "              effect: NoSchedule\n", "", "rescue_placements.mvm-8g.tolerations[0].effect is required"},
+		{"a toleration with an unknown effect", "              effect: NoSchedule\n", "              effect: NoRun\n", "tolerations[0].effect is \"NoRun\", which is none of the taint effects"},
+		{"a toleration with an unknown key", "              effect: NoSchedule\n", "              effect: NoSchedule\n              toleration_seconds: 30\n",
+			"unknown key runtime.actors.operators.rescue_placements.mvm-8g.tolerations[0].toleration_seconds"},
+		{"a class with an unknown key", "          node_selector: {ate.theorem.dev/worker-class: mvm-8g}\n",
+			"          node_selector: {ate.theorem.dev/worker-class: mvm-8g}\n          affinity: {}\n", "unknown key runtime.actors.operators.rescue_placements.mvm-8g.affinity"},
 		{"an operators block that is no mapping", actorsOperators, "    operators: [claim_writer]\n", "runtime.actors.operators must be a mapping"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
