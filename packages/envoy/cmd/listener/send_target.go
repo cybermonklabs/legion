@@ -149,7 +149,7 @@ func (t sendTarget) verdict(address, payload string) forwardVerdict {
 func (t *sendTarget) judgeEntry(ctx context.Context, logger *logging.Logger, probe relayProber) (probed bool) {
 	heard, err := relayUnprobed, error(nil)
 	if probed = t.entry.Delivery == session.DeliveryConsumer; probed {
-		heard, err = probe(ctx)
+		heard, err = probe(bus.WithoutReplyWait(ctx))
 	}
 	if heard == relayFailed {
 		logger.Warn("listener connection probe did not complete; the session counts as connected",
