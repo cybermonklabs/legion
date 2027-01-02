@@ -18,8 +18,8 @@ const repairIssueInputs = `
 		where m.source = any($1) and m.source = 'issue_text' and m.key = i.key)
 	  and case when q.id is not null then q.content_hash is distinct from s.hash
 	       when e.embedded_hash = s.hash then false
-	       when e.id is not null then true
-	       else s.body ~ ` + somethingToEmbedPattern + ` end`
+	       when s.body ~ ` + somethingToEmbedPattern + ` then true
+	       else e.content_hash <> s.hash or e.embedded_hash is not null end`
 
 var repairIssueText = `cross join lateral (
 	select body, ` + contentHash("body") + ` as hash

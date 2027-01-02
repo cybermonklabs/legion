@@ -415,6 +415,8 @@ func TestTheBlockStatesAreOfTheCurrentTextOfEachWindow(t *testing.T) {
 		{suffix: "differs", covers: []string{"differs"}, stored: "Stored text", vector: "Stored text",
 			queued: "Queued text", queuedCovers: []string{"differs", "added"}},
 		{suffix: "first", queued: "A first text", queuedCovers: []string{"first"}},
+		{suffix: "blank", covers: []string{"blank"}, stored: "  "},
+		{suffix: "filled", covers: []string{"filled"}, stored: " ", queued: "Text in place of a blank"},
 	}
 	for _, schema := range windowSchemas {
 		t.Run(schema.name, func(t *testing.T) {
@@ -428,7 +430,9 @@ func TestTheBlockStatesAreOfTheCurrentTextOfEachWindow(t *testing.T) {
 					if w.stored != "" {
 						execFixture(t, tx, "store the window "+w.suffix, `
 							insert into embeddings (kind, id, text_snapshot, content_hash, covers, embedded_hash, model, embedding)
-							values ($1, $2, $3::text, `+windowHash("$3::text")+`, $4, `+windowHash("$5::text")+`, 'test-model', `+storedVector+`)`,
+							select $1, $2, $3::text, `+windowHash("$3::text")+`, $4, case when v.has then `+windowHash("$5::text")+` end,
+							       case when v.has then 'test-model' end, case when v.has then `+storedVector+` end
+							  from (select $5::text <> '' as has) v`,
 							DocumentWindowKind, id, w.stored, w.covers, w.vector)
 					}
 					if w.queued != "" {
@@ -443,11 +447,11 @@ func TestTheBlockStatesAreOfTheCurrentTextOfEachWindow(t *testing.T) {
 				}
 				return nil
 			})
-			want := map[string]string{"stored": embedded, "unsettled": embedded, "waiting": pending, "shared": pending}
+			want := map[string]string{"stored": embedded, "unsettled": embedded, "waiting": pending, "shared": pending, "blank": embedded}
 			if schema.dropped {
-				want["differs"], want["added"], want["first"] = pending, pending, pending
+				want["differs"], want["added"], want["first"], want["filled"] = pending, pending, pending, pending
 			} else {
-				want["differs"] = embedded
+				want["differs"], want["filled"] = embedded, embedded
 			}
 			got, err := BlockEmbeddingStates(ctx, database.Pool, DocumentWindowKind, owner)
 			if err != nil {

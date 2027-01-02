@@ -1242,16 +1242,18 @@ const WindowKinds = `('document_block', 'comment_block', 'message_block', 'ask_p
 
 // blockEmbeddingStatesStatement is the read BlockEmbeddingStates sends, and
 // QueueBlockEmbeddingStates queues, of the windows of kind $1 under owner key $2: each block a
-// window covers, and whether every window covering it holds a vector of its current text. While the
-// kept triggers stand, embeddings holds each window's current text, and an embedder of the release
-// before leaves the queue row of a window it stored, so the queue is read only once they do not.
+// window covers, and whether every window covering it is stored: with the vector of its current text,
+// or as a blank text, which has none. While the kept triggers stand, embeddings holds each window's
+// current text, and an embedder of the release before leaves the queue row of a window it stored, so
+// the queue is read only once they do not.
 const blockEmbeddingStatesStatement = `
 		select covered.block_id, bool_and(w.current)
 		from (
 			select coalesce(q.covers, e.covers) as covers,
-			       e.embedded_hash is not distinct from coalesce(q.content_hash, e.content_hash) as current
+			       coalesce(e.embedded_hash = coalesce(q.content_hash, e.content_hash),
+			                q.id is null and e.text_snapshot !~ '[^[:space:]]') as current
 			from (
-				select id, covers, content_hash, embedded_hash from embeddings
+				select id, covers, content_hash, embedded_hash, text_snapshot from embeddings
 				where kind = $1 and kind in ` + WindowKinds + ` and split_part(id, '#', 1) = $2
 			) e full join (
 				select id, covers, content_hash from public.embedding_queue_windows($1, $2)
