@@ -2,6 +2,7 @@ package mergebot_test
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -48,7 +50,35 @@ func startIssueTeller(t *testing.T, r *stagingRig) {
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
-	r.b.Teller = delivery.NewMergeBotTeller(core.Deps{Store: database, Docs: documents, Events: broker})
+	r.comments = &pullRequestComments{byPull: map[string][]githubapp.IssueComment{}}
+	r.b.Teller = delivery.NewMergeBotTeller(core.Deps{Store: database, Docs: documents, Events: broker}).WithPullRequestComments(r.comments)
+}
+
+type pullRequestComments struct {
+	mu     sync.Mutex
+	byPull map[string][]githubapp.IssueComment
+}
+
+func (f *pullRequestComments) ListPullRequestComments(_ context.Context, repo string, number int) ([]githubapp.IssueComment, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.byPull[fmt.Sprintf("%s#%d", repo, number)]), nil
+}
+
+func (f *pullRequestComments) CreatePullRequestComment(_ context.Context, repo string, number int, body string) (githubapp.IssueComment, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := fmt.Sprintf("%s#%d", repo, number)
+	id := int64(1000 + len(f.byPull[key]))
+	comment := githubapp.IssueComment{ID: id, Body: body, HTMLURL: fmt.Sprintf("https://github.com/%s/pull/%d#issuecomment-%d", repo, number, id)}
+	f.byPull[key] = append(f.byPull[key], comment)
+	return comment, nil
+}
+
+func (f *pullRequestComments) on(repo string, number int) []githubapp.IssueComment {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.byPull[fmt.Sprintf("%s#%d", repo, number)])
 }
 
 func issueCommentBodies(t *testing.T, r *stagingRig) []string {
@@ -455,13 +485,27 @@ func TestMergeBotTellsTheIssueAgainForANewGroup(t *testing.T) {
 	}
 }
 
-func TestMergeBotTellsTheIssueNothingForAPullRequestWithNoIssue(t *testing.T) {
+func TestMergeBotTellsAPullRequestWithNoIssueOnThePullRequest(t *testing.T) {
 	t.Parallel()
 	r := issueTellingRig(t, "")
 	r.step(t)
-	var n int
-	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_tells where comment_id is null`).Scan(&n); err != nil || n != 1 {
-		t.Fatalf("unlinked tell rows = %d: %v", n, err)
+	posted := r.comments.on(stagingRepo, 2)
+	if len(posted) != 1 {
+		t.Fatalf("comments on #2 = %+v; want one; logs %s", posted, r.logs.String())
+	}
+	staging := r.first(t)
+	for _, text := range []string{
+		"#2 at bbbbbbbbbbbb left merge bot staging " + staging.ID.String() + " on acme/widgets.",
+		"Reason: the failed test reads a file that this pull request changes.",
+		fmt.Sprintf("<!-- merge-bot-tell %s #2 %s -->", staging.ID, strings.Repeat("b", 40)),
+	} {
+		if !strings.Contains(posted[0].Body, text) {
+			t.Errorf("the comment on #2 does not hold %q:\n%s", text, posted[0].Body)
+		}
+	}
+	var commentID string
+	if err := r.p.QueryRow(t.Context(), `select coalesce(comment_id,'') from merge_bot_tells where number=2`).Scan(&commentID); err != nil || commentID != posted[0].HTMLURL {
+		t.Fatalf("the tell of #2 recorded the comment %q, %v; want %q", commentID, err, posted[0].HTMLURL)
 	}
 	if bodies := issueCommentBodies(t, r); len(bodies) != 0 {
 		t.Fatalf("unexpected comments %q", bodies)
