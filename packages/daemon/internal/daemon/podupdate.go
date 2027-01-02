@@ -754,6 +754,18 @@ func (s *supervision) unsentReports(ctx context.Context, issue, pod string) stri
 	}
 	snapshots := make(map[string]dispatch.WorkflowSnapshot)
 	for _, refused := range held.AuthorityRefusals {
+		known, superseded, err := s.supervisor.store.TaskReportSender(ctx, refused)
+		if err != nil {
+			s.log.Warn("the pod update cannot read the launch of a saved report", "issue", issue, "pod", pod, "report", refused.Key, "error", err)
+			continue
+		}
+		if !known {
+			continue
+		}
+		if superseded {
+			held.Count--
+			continue
+		}
 		if s.plan.reportWorkflows != nil {
 			snapshot, read := snapshots[refused.Issue]
 			if !read {
@@ -767,16 +779,7 @@ func (s *supervision) unsentReports(ctx context.Context, issue, pod string) stri
 			}
 			if retiredReportLaunch(snapshot, refused) {
 				held.Count--
-				continue
 			}
-		}
-		superseded, err := s.supervisor.store.TaskReportSenderSuperseded(ctx, refused)
-		if err != nil {
-			s.log.Warn("the pod update cannot read the launch of a saved report", "issue", issue, "pod", pod, "report", refused.Key, "error", err)
-			continue
-		}
-		if superseded {
-			held.Count--
 		}
 	}
 	return held.Keeps(pod)
@@ -788,7 +791,7 @@ func retiredReportLaunch(snapshot dispatch.WorkflowSnapshot, refused runtime.Rep
 	}
 	attempt, found := taskAttemptOf(snapshot, refused.Attempt)
 	return found && slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
-		return launch.Retired && launch.Number == refused.Launch && launch.BindingID == refused.BindingID && launch.Agent == string(refused.Claim)
+		return launch.Retired && launch.Number == refused.Launch && launch.BindingID == refused.BindingID
 	})
 }
 
