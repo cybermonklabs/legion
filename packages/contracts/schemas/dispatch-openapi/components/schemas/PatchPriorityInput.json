@@ -8,9 +8,11 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "The session that writes, for a caller with a bearer token."
     },
     "description": {
+      "description": "Markdown of any length.",
       "type": [
         "null",
         "string"
@@ -24,7 +26,8 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "What the edit started from. The write goes ahead only where the priority still holds it, and is 409 PRIORITY_CHANGED, with the values of now, where it does not. Each value is compared with the stored one exactly, and a title is stored without the space around it, so send the title as you read it. The compare and the write are one step, so no other write comes between them. Without it, the write goes over whatever is stored."
     },
     "owner": {
       "type": [
@@ -40,9 +43,13 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "The new place in the order, by one live neighbour or both."
     },
     "title": {
+      "description": "Counted in UTF-16 units, as an issue's title is, without the space around it.",
+      "maxLength": 1000,
+      "minLength": 1,
       "type": [
         "null",
         "string"

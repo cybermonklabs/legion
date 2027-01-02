@@ -1,0 +1,15 @@
+kind: Removed
+body: |-
+  The merge window no longer has a limit for a pull request whose CI still runs: the setting
+  `DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS` and the `gcp:Dispatch` input
+  `mergeWindowRunningHolderLimits` are gone. A pull request of higher delivery rank whose CI runs
+  holds nobody, as where the setting was unset, and the check run of a pull request that would add a
+  conflict to it names the conflict as information. Take the input out of a stack that sets it
+  before the stack takes this version.
+
+  The merge window's reconcile pass no longer reads the branch rules, so it goes on to the heads of
+  the pull requests where GitHub refuses that read. Before, the refused read ended the pass's read of
+  the repository.
+time: 2027-01-02T03:30:00Z
+custom:
+  Issue: INFRA-10510

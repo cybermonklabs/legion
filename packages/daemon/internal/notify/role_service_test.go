@@ -34,7 +34,7 @@ func TestASendReachesTheRoleServiceWhole(t *testing.T) {
 			t.Fatalf("the send = %+v, %v; want %+v", got, err, want)
 		}
 	}
-	want := rolestandin.Send{Topic: testerTopic, Message: "first line", Payload: `{"n":1,"text":"\u003cb\u003e \u0026 \u2028"}`, Key: "legion-outbox:1:2"}
+	want := rolestandin.Send{Topic: testerTopic, Message: "first line", Payload: `{"n":1,"text":"\u003cb\u003e \u0026 \u2028"}`, Key: "legion-outbox:1:2", Session: "legion-daemon:DEMO"}
 	if got := service.Sends(); !slices.Equal(got, []rolestandin.Send{want, want}) {
 		t.Fatalf("the service got %+v, want twice %+v", got, want)
 	}

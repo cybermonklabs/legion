@@ -695,7 +695,7 @@ test("a Codex call that failed while the live socket was down says failed once t
     const read = page.waitForResponse((response) => {
       const url = new URL(response.url());
       return (
-        url.pathname === `/api/v1/agents/${id}/stream/history` &&
+        url.pathname === `/api/v2/agents/${id}/stream/history` &&
         url.searchParams.get("before") === gapCursor
       );
     });

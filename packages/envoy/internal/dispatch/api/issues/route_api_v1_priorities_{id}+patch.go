@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/priorities"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -24,6 +25,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	WriteClass:  routing.ScopeDeployment,
 	ID:          &routing.IDRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: displaymodel.Priority{}, Request: patchPriorityInput{},
+		Status: http.StatusOK, Response: displaymodel.Priority{}, Request: priorities.PatchPriorityInput{},
 	},
 })

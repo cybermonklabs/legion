@@ -472,7 +472,7 @@ func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testi
 	var worker sync.WaitGroup
 	defer worker.Wait()
 	defer stop()
-	worker.Go(func() { runEventStore(running, cfg, database, wake) })
+	worker.Go(func() { runEventStore(running, cfg, database, wake, nil) })
 	waiting := func() string {
 		t.Helper()
 		answer, err := eventStore.Client(telemetrytest.Admin).Query(ctx, "SELECT count() FROM system.processes WHERE query LIKE 'CREATE TABLE IF NOT EXISTS events.legion_schema_versions%' FORMAT TabSeparatedRaw")

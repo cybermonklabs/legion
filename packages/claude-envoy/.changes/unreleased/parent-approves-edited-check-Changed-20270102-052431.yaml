@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `dispatch parent-approve --help` says that the parent architect can approve an edited child check
+  that is still as strong, and no longer says that a person must decide when Dispatch cannot tell.
+time: 2027-01-02T05:24:31Z
+custom:
+    Issue: parent-approves-edited-check

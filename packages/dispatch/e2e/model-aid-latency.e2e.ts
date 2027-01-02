@@ -52,6 +52,7 @@ const OWN_MODEL = Boolean(process.env.DISPATCH_REWRITE_DEFINE_MODEL_KIND);
 const STAND_IN_GAP_MS = 1_000;
 
 const PIECE_MS = 150;
+const SIDE_REPLY_PIECE_MS = 1;
 
 const BARS: Record<"define" | "rewrite", Bars> = {
   define: { firstWordMs: 5_000, wholeMs: 20_000 },
@@ -132,17 +133,28 @@ async function pressRewrite(page: Page, hand: Hand, instructions?: string): Prom
 async function measureRewrite(
   page: Page,
   seeded: Seeded,
-  instructions?: string
+  variant: "live" | "unresponsive" | "with instructions"
 ): Promise<Measured> {
+  const instructions = variant === "with instructions" ? INSTRUCTIONS : undefined;
   if (!OWN_MODEL) {
     const answer = await keptRewrite(seeded.askId);
-    await setModelRules([
+    const replies = [
       rewriteRule(instructions === undefined ? answer : withKept(answer), {
         chunkMs: PIECE_MS,
         delayMs: STAND_IN_DELAY_MS,
         ...(instructions === undefined ? {} : { contains: instructed(instructions) }),
       }),
-    ]);
+    ];
+    if (variant === "live") {
+      replies.unshift(
+        rewriteRule(answer, {
+          chunkMs: SIDE_REPLY_PIECE_MS,
+          contains: SIDE_ANSWER,
+          delayMs: STAND_IN_DELAY_MS,
+        })
+      );
+    }
+    await setModelRules(replies);
     await forgetModelRequests();
   }
   const hand = await openSurface(page, "reading pane", seeded);
@@ -151,7 +163,7 @@ async function measureRewrite(
 }
 
 async function pressRewriteLive(page: Page, answered: Set<string>): Promise<Measured> {
-  const measured = await measureRewrite(page, await seedRecord());
+  const measured = await measureRewrite(page, await seedRecord(), "live");
   const unanswered = async () =>
     (await framesTo(TESTER.session_id))
       .filter((frame) => frame.actor.kind === "system" && !answered.has(frame.id))
@@ -254,7 +266,7 @@ test("Rewrite with an unresponsive asking session shows its rewrite at the model
   await setSessionState(TESTER.session_id, "unresponsive");
   expectMet(
     await measureRow(testInfo, "rewrite, unresponsive session", "rewrite", PRESSES, async () =>
-      measureRewrite(page, await seedRecord())
+      measureRewrite(page, await seedRecord(), "unresponsive")
     )
   );
 });
@@ -268,7 +280,7 @@ test("Rewrite with instructions shows its rewrite at the model's speed", async (
   await setSessionState(TESTER.session_id, "unresponsive");
   expectMet(
     await measureRow(testInfo, "rewrite with instructions", "rewrite", PRESSES, async () =>
-      measureRewrite(page, await seedRecord(), INSTRUCTIONS)
+      measureRewrite(page, await seedRecord(), "with instructions")
     )
   );
 });

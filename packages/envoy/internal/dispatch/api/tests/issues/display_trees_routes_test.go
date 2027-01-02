@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/checkinreport"
 	deliverymodel "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -138,7 +139,7 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.AskEditPrevious{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "an ask's recorded rewordings", Only: nil},
 	{Row: displaymodel.RewriteWordingRead{}, Field: "Body", Form: apitest.TreeSibling, Mode: nil, Reads: "an ask rewrite's original question", Only: nil},
 	{Row: askroutes.OpenAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/asks/open", Only: nil},
-	{Row: displaymodel.MyAnswerItem{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "the caller's answer history, the item that the rows of /api/v1 and /api/v2 embed", Only: nil},
+	{Row: displaymodel.MyAnswerAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "the caller's answer history, the row of /api/v1 and each item of /api/v2, answer or reply", Only: nil},
 	{Row: displaymodel.SessionAnswerWithTrees{}, Field: "Text", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the session answers reads", Only: nil},
 	{Row: displaymodel.SessionAnswerWithTrees{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "the session answers reads", Only: nil},
 	{Row: model.SessionAnswerAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "the session answers reads", Only: nil},
@@ -228,6 +229,7 @@ const (
 	plainFixedWord    = "it is one word of a fixed set"
 	plainProgramWords = "a program writes it: a label, a cause, a description or a line about a CI run"
 	plainUndrawn      = "no page draws it as Markdown"
+	plainReportPart   = "it is a part of a check-in report's comment, read back out of its text, and the comment's body has the tree"
 )
 
 var plainTextFields = []plainTextField{
@@ -339,6 +341,18 @@ var plainTextFields = []plainTextField{
 	{issues.CheckInView{}, "Prompt", plainUndrawn},
 	{issues.CheckInReminderView{}, "Text", plainUndrawn},
 	{apicheckins.SessionCheckInViewForTest{}, "Prompt", plainUndrawn},
+	{apicheckins.CheckInReportFormViewForTest{}, "Title", plainIssueTitle},
+	{apicheckins.CheckInReportFormViewForTest{}, "Person", "it is a person's name in the people list, or a login"},
+	{apicheckins.CheckInReportFormTaskForTest{}, "Name", "it is the first line of a task's text, which the form writes as plain text"},
+	{apicheckins.CheckInFormQuestionForTest{}, "Text", "it is a person's comment on one line, which the form gives the agent as plain text; the comment's own read carries its tree"},
+	{checkinreport.Report{}, "Overall", plainReportPart},
+	{checkinreport.Report{}, "Finished", plainReportPart},
+	{checkinreport.Report{}, "Doing", plainReportPart},
+	{checkinreport.Report{}, "FromYou", plainReportPart},
+	{checkinreport.Blocked{}, "What", plainReportPart},
+	{checkinreport.Blocked{}, "Cause", plainReportPart},
+	{checkinreport.TaskLine{}, "Task", plainReportPart},
+	{checkinreport.TaskLine{}, "Line", plainReportPart},
 }
 
 func TestATitleThatIsPlainTextHasNoTreeBesideIt(t *testing.T) {
@@ -557,6 +571,9 @@ func walkStoredTexts(row reflect.Type, steps []string, index map[reflect.Type]ma
 		}
 		walkStoredTexts(field.Type, at, index, walking, found)
 	}
+	for _, arm := range api.ItemUnionArmsForTest(row) {
+		walkStoredTexts(arm, steps, index, walking, found)
+	}
 }
 
 func storedTextPathsOf(route core.ApiRouteForTest, index map[reflect.Type]map[string]apitest.StoredTextField) []apitest.StoredTextPath {
@@ -638,10 +655,10 @@ var storedTextReads = map[string]storedTextRead{
 
 // TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader walks every GET route of the
 // table, and the two reads served over POST, for the paths at which a stored text of the registry
-// stands in the Go type the route answers. It walks a route of two addresses at the public one. For
-// each such path, on each variant of the read: the emitted document of that version declares the tree
-// beside it, a request carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSONWithout
-// makes of exactly the text beside it, and a request without the header is answered no tree at all.
+// stands in the Go type the route answers, including each arm of an item union. It walks a route of
+// two addresses at the public one. For each such path, on each variant of the read, that version's
+// emitted document declares the tree beside it. A request carrying `Dispatch-Trees: 1` receives the
+// tree pmdoc.DisplayJSONWithout makes from that text. A request without the header receives no tree.
 // A route that answers a past time is read there too, in a form it serves then.
 //
 // It fails naming a route and a path that no variant's answer holds as a non-empty text, and an
