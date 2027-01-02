@@ -32,6 +32,7 @@ import { ModRequestLateError } from "../src/mod-link"
 import { nativeDial } from "../src/native-dial"
 import { NO_CONNECTION } from "../src/native-stream"
 import { noInterest, recordingClient, settled } from "./channel-session-harness"
+import { storedRow } from "./claude-stored-rows"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
 import {
@@ -1882,6 +1883,46 @@ test.each(["the native path", "the relay"])(
     expect(await saved(SESSION)).toEqual([])
   },
 )
+
+test.each([
+  { says: "says nothing of that", handledBefore: {}, notes: 1 },
+  { says: "says so", handledBefore: { handled_elsewhere: "yes" }, notes: 0 },
+] as const)("a card that Claude Code keeps back and that another session has handled since gets $notes lines of its own where it $says", async ({
+  handledBefore,
+  notes,
+}) => {
+  const machine = await new Machine().create()
+  const raw = agentMail("card-1")
+  const killed = await startNative({ machine })
+  killed.process.harness("took it and lost its row")
+  void killed.envoy.library.give("m-1", raw, { mail: handledBefore })
+  await until("Claude Code to get it", () => killed.process.writtenFor.length > 0)
+  expect(await killed.process.entered()).toBe("written")
+  await killed.process.kill()
+  await killed.process.writeLostRow()
+  const [text = ""] = await machine.texts()
+  const row = { sessionId: SESSION, uuid: "kept-back", text }
+  const line = (kind: "card" | "held"): string =>
+    `${JSON.stringify(storedRow("2.1.358", kind, row))}\n`
+  await writeFile(machine.transcript(SESSION), line("held"))
+  const lines = async (words: string): Promise<number> =>
+    (await readFile(machine.transcript(SESSION), "utf8"))
+      .split("\n")
+      .filter((written) => written.includes(words)).length
+
+  const { envoy, process } = await startNative({ machine })
+  const mail = { handled_elsewhere: "yes" } as const
+  const word = envoy.library.give("m-1", raw, { mail })
+  const note = "Another session has handled message card-1 from "
+  if (notes > 0) await until("the note", async () => (await lines(note)) > 0)
+  await process.endTurn()
+  process.startTurn()
+  await appendFile(machine.transcript(SESSION), line("card"))
+  expect(await word).toBe("handled")
+  expect(await envoy.library.give("m-1", raw, { mail })).toBe("handled-before")
+  expect(await lines(note)).toBe(notes)
+  expect(await lines(wordsOf("card-1"))).toBe(2)
+})
 
 test("the cards that the relay saved as a debt show first at a start on the native path", async () => {
   const machine = await new Machine().create()

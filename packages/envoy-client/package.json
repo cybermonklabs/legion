@@ -234,6 +234,11 @@
       "bun": "./src/host/session-mail-news.ts",
       "default": "./dist/host/session-mail-news.js"
     },
+    "./host/session-mail-words": {
+      "types": "./src/host/session-mail-words.ts",
+      "bun": "./src/host/session-mail-words.ts",
+      "default": "./dist/host/session-mail-words.js"
+    },
     "./host/session-outage": {
       "types": "./src/host/session-outage.ts",
       "bun": "./src/host/session-outage.ts",
