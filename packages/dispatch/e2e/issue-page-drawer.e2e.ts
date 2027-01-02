@@ -177,6 +177,18 @@ async function openThreadWithDraft(page: Page, scene: ConversationScene): Promis
   await expect(field).toHaveValue(DRAFT);
 }
 
+async function lateComments(page: Page): Promise<string[]> {
+  const held: string[] = [];
+  await page.route(/\/api\/v1\/(issues|artifacts)\/[^/]+\/comments/, async (route) => {
+    if (route.request().method() === "GET") {
+      held.push(new URL(route.request().url()).pathname);
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+    }
+    await route.fallback();
+  });
+  return held;
+}
+
 async function expectKept(page: Page, comment: string, after: string): Promise<void> {
   await expect(replyField(page), `${after}: the reply box is gone`).toHaveCount(1);
   await expect(replyField(page), `${after}: the unsent draft is gone`).toHaveValue(DRAFT);
@@ -238,10 +250,12 @@ test(`${ROWS.conversation} at 1440 px and across 1280, 1024, 768, 767, 761 and 7
 // SLOW(>=2s): one seeded spec thread, a draft, then the width crosses 1023 and back.
 test(`${ROWS.conversation}: at 1024 px an unsent draft survives 1023 px`, async ({ page }) => {
   const scene = await seedConversation();
+  const held = await lateComments(page);
   await page.setViewportSize(viewportAt(1024));
   await gotoIssue(page, scene.path);
   await expect(drawer(page), "the thread's address did not open the drawer").toBeVisible();
   await openThreadWithDraft(page, scene);
+  expect(held.length, "no comments read was held").toBeGreaterThan(0);
   for (const width of [1023, 1024]) {
     await resizeTo(page, viewportAt(width));
     await openAgain(page);
