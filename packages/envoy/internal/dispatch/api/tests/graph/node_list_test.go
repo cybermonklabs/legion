@@ -99,6 +99,8 @@ func TestANodeListIsAskedForInExactlyOneWay(t *testing.T) {
 		{"an empty ref", "ref=", "ref"},
 		{"more addresses than one request takes", strings.Repeat(refs+"&", 200) + refs, "ref"},
 		{"an on that names no node", "on=not+an+address", "on"},
+		{"an empty on", "on=", "on"},
+		{"an on that names a person", "on=" + url.QueryEscape("dispatch://person/alice"), "on"},
 	} {
 		answer := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/nodes?"+asked.query, nil, "alice")
 		refusal := apitest.DecodeBody[struct {

@@ -10,11 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var (
@@ -89,9 +91,12 @@ func (read reading) ofIssue(ctx context.Context) (ops.NodeList, error) {
 }
 
 func (read reading) onNode(ctx context.Context) (ops.NodeList, error) {
+	if _, err := graphkit.ParseRequestRef(read.in.On, text.Origins{}); err != nil {
+		return ops.NodeList{}, misread(onNode, err)
+	}
 	ids, named, err := graph.LensesOn(ctx, read.StoreOf(ctx).Pool, read.who, read.in.On)
 	if err != nil {
-		return ops.NodeList{}, misread(onNode, err)
+		return ops.NodeList{}, err
 	}
 	list, err := read.listed(ctx, targetsOf(graphstore.KindLens, ids))
 	if err != nil || named == "" {
