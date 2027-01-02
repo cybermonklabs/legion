@@ -101,7 +101,11 @@ func newPrivateFixture(t *testing.T) *store.Store {
 	database := newFixture(t)
 	seed(t, database,
 		`insert into projects (key, name, default_assignee) values ('MORE', 'More', 'alice')`,
-		`insert into agent_sessions (id, project_key) values ('shut-session', 'SHUT'), ('more-session', 'MORE'), ('unplaced-session', null)`)
+		`insert into agent_sessions (id, project_key) values ('shut-session', 'SHUT'), ('more-session', 'MORE'), ('unplaced-session', null)`,
+		`insert into agent_sessions (id, project_key, target_project_keys) values
+			('listed-session', 'MORE', '{MORE,SHUT}'), ('listed-open-session', 'MORE', '{MORE,OPEN}'), ('listed-gone-session', 'MORE', '{GONE,MORE}'), ('placed-session', 'MORE', '{MORE}'), ('reached-session', null, '{}')`,
+		`insert into session_projects (session_id, project_key) values ('placed-session', 'SHUT')`,
+		`insert into session_reached_projects (session_id, project_key) values ('reached-session', 'SHUT')`)
 	return database
 }
 
@@ -456,6 +460,31 @@ func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 			name: "an issue that a session of a visible project moved", eventType: "issue.updated",
 			stored: `{"key":"OPEN-2","status":"todo"}`,
 			actor:  `{"kind":"session","id":"more-session"}`,
+		},
+		{
+			name: "an issue that a session with a login for a hidden project too moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"listed-session"}`, hiddenActor: dispatch,
+		},
+		{
+			name: "an issue that a session with logins for visible projects moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"listed-open-session"}`,
+		},
+		{
+			name: "an issue that a session with a login for a project that is gone moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"listed-gone-session"}`,
+		},
+		{
+			name: "an issue that a session placed in a hidden project too moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"placed-session"}`, hiddenActor: dispatch,
+		},
+		{
+			name: "an issue that a session that reached a hidden project moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"reached-session"}`, hiddenActor: dispatch,
 		},
 		{
 			name: "an issue that a session of no project moved", eventType: "issue.updated",
