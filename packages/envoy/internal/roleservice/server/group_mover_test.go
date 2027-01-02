@@ -91,7 +91,6 @@ func (m *groupMover) moves(t *testing.T, goal roles.GroupSide) {
 
 func (m *groupMover) writesNote(t *testing.T) {
 	t.Helper()
-	defer func() { t.Logf("note %d says %s at %s", m.note.Number, m.note.Side, time.Now().Format("05.000")) }()
 	m.note.Number++
 	for _, bucket := range groupStores {
 		rolestoretest.PutGroup(t, m.p.admin, bucket, bus.RoleGroupRest, m.note)
@@ -126,6 +125,10 @@ func (m *groupMover) cutsOff(t *testing.T, side roles.GroupSide) []rolelease.Pla
 	return places
 }
 
+// listenerLooks is how long a listener waits at the most before it reads the note again while no move is open. A look
+// for a call shows it the note of a move and does not shorten that pause.
+const listenerLooks = 2 * time.Second
+
 // awaitNote returns once each listener goes by the newest note, and so reads the next one at its short pace.
 func (m *groupMover) awaitNote(t *testing.T) {
 	t.Helper()
@@ -136,6 +139,8 @@ func (m *groupMover) awaitNote(t *testing.T) {
 			return metrics, strings.Contains(metrics, series)
 		})
 	}
+	seen := time.Now()
+	testwait.Eventually(t, "each listener to end the long pause that it was in", func() bool { return time.Since(seen) >= listenerLooks })
 }
 
 // awaitEveryCallToWait returns once no call is inside the role service, whose own writes do not hold to the cutoffs here.

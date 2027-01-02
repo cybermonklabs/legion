@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-const sendPace = 100 * time.Millisecond
+const sendPace = 250 * time.Millisecond
 
 func TestEachRoleMessageReachesItsHolderOnceWhileItsGroupMovesThereAndBack(t *testing.T) {
 	t.Parallel()
