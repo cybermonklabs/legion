@@ -3,7 +3,10 @@
 package issues
 
 import (
+	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -106,7 +109,9 @@ type StateTargetForTest = stateTarget
 
 func StateTargetKindForTest(v *stateTarget) string { return v.kind }
 
-var WriteNodeStateForTest = writeNodeState
+func WriteNodeStateForTest(ctx context.Context, tx pgx.Tx, write nodeStateWrite) (graphstore.Node, string, error) {
+	return writeNodeState(ctx, tx, graphstore.Writing(ctx, tx), write)
+}
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.

@@ -26,6 +26,7 @@ var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[st
 	"POST /api/v2/issues/{key}/risks":                     answer410,
 	"PUT /api/v2/issues/{key}/nodes/{id}/state":           answer410,
 	"POST /api/v2/issues/{key}/nodes/{id}/pointers":       answer410,
+	"POST /api/v2/issues/{key}/node-operations":           answer410,
 })
 
 var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
@@ -60,6 +61,9 @@ var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
 	"PUT /api/v2/issues/{key}/nodes/{id}/state": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
 		return "/api/v2/issues/" + f.issue + apitest.NodePath(s.ref, "state")
 	}, fixed(map[string]any{"state": graphstore.StateOvertaken})),
+	"POST /api/v2/issues/{key}/node-operations": sentAt(issueDocument, issueTarget("v2", "/node-operations"), func(_ *deletedFixture, s deletedSubject) any {
+		return map[string]any{"ops": []map[string]any{{"op": "state", "node": s.ref, "state": graphstore.StateOvertaken}}}
+	}),
 	"POST /api/v2/issues/{key}/nodes/{id}/pointers": sentAt(issueDocument, func(f *deletedFixture, s deletedSubject) string {
 		return "/api/v2/issues/" + f.issue + apitest.NodePath(s.lens, "pointers")
 	}, fixed(map[string]any{"kind": graphstore.TupleHasKind, "action": issuekit.PointerRetargetForTest, "from": graphstore.LensKindPreMortem, "to": "trade-off"})),

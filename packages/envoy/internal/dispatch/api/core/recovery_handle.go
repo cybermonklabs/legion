@@ -46,7 +46,7 @@ func (route RecoverableWrite[T]) On(s *Server) RecoveryRoute {
 	}
 	keyed.Replay = func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte) {
 		if held.Recovery == nil || route.KeepsAnswer && stored != nil {
-			s.ReplayStoredAnswer(w, r, KeyedRoute{}, held, false)
+			s.ReplayStoredAnswer(w, r, keyedByMounted(r), held, false)
 			return
 		}
 		point, err := handle.decode(held.Recovery)
