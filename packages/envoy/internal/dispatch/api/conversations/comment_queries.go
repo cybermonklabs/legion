@@ -176,17 +176,21 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		return err
 	})
 	queueCommentThreadReplies(&first, id, &comments)
-	if opts.movedTo != nil {
-		refs.QueueItemMovedTo(&first, who, graphstore.KindComment, id, opts.movedTo)
-	}
-	var blockRead *queuedItemBlocks
-	var blockReader model.Actor
-	if opts.includeBlocks {
+	var graphReader model.Actor
+	if opts.includeBlocks || opts.movedTo != nil {
 		var err error
-		if blockReader, err = s.GraphReader(ctx, who); err != nil {
+		if graphReader, err = s.GraphReader(ctx, who); err != nil {
 			return conversationkit.CommentRead{}, nil, err
 		}
 	}
+	if opts.movedTo != nil {
+		queueMovedTo, err := refs.ItemMovedToRead(graphReader)
+		if err != nil {
+			return conversationkit.CommentRead{}, nil, err
+		}
+		queueMovedTo(&first, graphstore.KindComment, id, opts.movedTo)
+	}
+	var blockRead *queuedItemBlocks
 	var applySides func()
 	var applyCut func() map[string]bool
 	reply := asof.ElementsOf("/replies")
@@ -209,7 +213,7 @@ func (s *Server) readCommentThread(ctx context.Context, who model.Actor, id stri
 			return reply(index - 1)
 		}, opts.trees)
 		if opts.includeBlocks {
-			if blockRead, err = s.queueItemBlocks(ctx, &second, asPostOwner(blockReader, comments[0].DirectSessionID), refs.ItemComment, id); err != nil {
+			if blockRead, err = s.queueItemBlocks(ctx, &second, asPostOwner(graphReader, comments[0].DirectSessionID), refs.ItemComment, id); err != nil {
 				return err
 			}
 		}

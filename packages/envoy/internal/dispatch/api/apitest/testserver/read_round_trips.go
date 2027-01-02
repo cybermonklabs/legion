@@ -97,8 +97,12 @@ func RoundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 	kind := refs.ItemComment
 	refs.QueueBlockEmbeddingStates(&batch, kind.WindowKind(), kind.WindowOwnerKey(apitest.MissingReadID), nil)
 	add("refs.BlockEmbeddingStatesQuery", batch.QueuedQueries[batch.Len()-1].SQL)
-	refs.QueueItemMovedTo(&batch, model.Actor{}, graphstore.KindComment, apitest.MissingReadID, new(string))
-	add("refs.QueueItemMovedTo", batch.QueuedQueries[batch.Len()-1].SQL)
+	queueMovedTo, err := refs.ItemMovedToRead(model.ServerReader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queueMovedTo(&batch, graphstore.KindComment, apitest.MissingReadID, new(string))
+	add("refs.ItemMovedToRead", batch.QueuedQueries[batch.Len()-1].SQL)
 	ctxs := []context.Context{t.Context()}
 	if !cut.Time().IsZero() {
 		ctxs = append(ctxs, asof.WithCut(t.Context(), cut))

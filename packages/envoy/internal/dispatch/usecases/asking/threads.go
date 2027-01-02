@@ -40,9 +40,9 @@ type Showing struct {
 	Beside func(b *store.ReadBatch, answer *asks.Answer)
 	// Threads asks for what followed each ask, and Answers for every answer that it was given.
 	Threads, Answers bool
-	// MovedTo asks for the address of the item that each ask became where its kind changed and its
-	// reader may see that item (refs.QueueItemMovedTo).
-	MovedTo bool
+	// MovedTo queues the read of the address of the item that each ask became where its kind changed
+	// and its reader may see that item (refs.ItemMovedToRead). It may be nil.
+	MovedTo refs.ItemMovedToQueue
 	// AskAt and ThreadAt are the JSON pointers of each ask and of its thread in the answer, by the
 	// number of the ask, for a read at a past time: what no record gives then is left out there, with
 	// its trees where Trees is set.
@@ -113,10 +113,10 @@ func (a *Asks) show(ctx context.Context, reads *asks.Reads, reader asks.Reader, 
 		if show.AskAt != nil {
 			leaveOut = reads.QueueLeaveOut(ctx, b, ids, show.Trees)
 		}
-		if show.MovedTo {
+		if show.MovedTo != nil {
 			movedIDs, moved = ids, make([]string, len(ids))
 			for index, id := range ids {
-				refs.QueueItemMovedTo(b, reader.Who, graphstore.KindAsk, id, &moved[index])
+				show.MovedTo(b, graphstore.KindAsk, id, &moved[index])
 			}
 		}
 		if show.Beside != nil {

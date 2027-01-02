@@ -4,7 +4,7 @@ body: |-
   change of an item's kind writes from the old item to the new one. `GET /api/v2/asks/{id}`,
   `GET /api/v2/comments/{id}` and the ask and comment nodes of the references reads answer
   `moved_to`, the `dispatch://` address of the last item of the chain, where the caller may see
-  that item. The conversation tree leaves out an item that moved and the rows still under it,
+  that item and read its project. The conversation tree leaves out an item that moved and the rows still under it,
   and a `responds_to` or an `informed_by` that names a moved item names the last item. The graph
   census resolves these links and follows the same steps as the reads. A new SQL function,
   `item_moved_to(kind, id)`, follows the newest link out of each item, at most 8 links, and

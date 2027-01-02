@@ -70,7 +70,7 @@ var (
 	readDocumentStage      = apitest.ReadStage{"artifactByIDStatement", "sightArtifactNowStatement"}
 	readCommentStage       = apitest.ReadStage{"commentRowQuery", "commentThreadRepliesQuery"}
 	readCommentBlocksStage = apitest.ReadStage{"itemBlockRowsQuery", "refs.loadCommentNodes", "refs.BlockEmbeddingStatesQuery"}
-	movedStage             = apitest.ReadStage{"refs.QueueItemMovedTo"}
+	movedStage             = apitest.ReadStage{"refs.ItemMovedToRead"}
 	commentAbsenceStage    = apitest.ReadStage{"asof.CommentAnchorsOrphanedNotGivenStatement", "asof.CommentAnchorBlocksNotGivenStatement", "asof.CommentBodiesNotGivenStatement"}
 )
 

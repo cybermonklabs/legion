@@ -28,12 +28,12 @@ func mainC38ec898Registry(t *testing.T) map[string]nodeKind {
 		entry.load = func(read *nodeRead, kind string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error {
 			statement := mainC38ec898Statement(frozen, read.who, kind, byRefKey, ids)
 			statement.sql = withMainsScopes(t, statement.sql, kind, read.scopes)
-			statement = withMainsAccess(t, statement, read.who, kind, byRefKey)
+			statement, viewer := withMainsAccess(t, statement, read.who, kind, byRefKey)
 			if kind == graphstore.KindAsk || kind == graphstore.KindComment {
-				statement.sql = withMainsMovedTo(statement.sql, kind)
+				statement.sql = withMainsMovedTo(statement.sql, kind, viewer)
 			}
 			if kind == "artifact" && byRefKey {
-				issues := withMainsAccess(t, recordedStatement{frozen.Issue, []any{ids, VisibilityArg(read.who)}}, read.who, "issue", false)
+				issues, _ := withMainsAccess(t, recordedStatement{frozen.Issue, []any{ids, VisibilityArg(read.who)}}, read.who, "issue", false)
 				statement.sql = withMainsRetiredIssues(t, statement.sql, issues.sql)
 			}
 			from := len(read.loads)
@@ -51,8 +51,8 @@ func mainC38ec898Registry(t *testing.T) map[string]nodeKind {
 	return registry
 }
 
-func withMainsMovedTo(sql, kind string) string {
-	return `select mains.*, coalesce(` + ItemMovedToSQL(`'`+kind+`'`, "mains.moved_from_id", "$2") + `, '') from (` + sql + `) mains (moved_from_id)`
+func withMainsMovedTo(sql, kind string, viewer func() string) string {
+	return `select mains.*, coalesce(` + ItemMovedToSQL(`'`+kind+`'`, "mains.moved_from_id", "$2", viewer) + `, '') from (` + sql + `) mains (moved_from_id)`
 }
 
 func withMainsRetiredIssues(t *testing.T, documents, issues string) string {
@@ -94,7 +94,7 @@ func withMainsScopes(t *testing.T, sql, kind string, scopes nodeScopes) string {
 	return scoped.String() + parts[len(columns)]
 }
 
-func withMainsAccess(t *testing.T, statement recordedStatement, who model.Actor, kind string, byRefKey bool) recordedStatement {
+func withMainsAccess(t *testing.T, statement recordedStatement, who model.Actor, kind string, byRefKey bool) (recordedStatement, func() string) {
 	t.Helper()
 	args := slices.Clone(statement.args)
 	viewer, err := readerArgument(binder(&args), who)
@@ -102,7 +102,7 @@ func withMainsAccess(t *testing.T, statement recordedStatement, who model.Actor,
 		t.Fatalf("read the viewer of %q: %v", who.ID, err)
 	}
 	if viewer == nil {
-		return statement
+		return statement, nil
 	}
 	switch kind {
 	case "issue":
@@ -121,7 +121,7 @@ func withMainsAccess(t *testing.T, statement recordedStatement, who model.Actor,
 	default:
 		statement.sql += heldAccessFor(viewer, kind, map[string]string{"ask": "k", "comment": "c"}[kind]+".id::text", false)
 	}
-	return recordedStatement{statement.sql, args}
+	return recordedStatement{statement.sql, args}, viewer
 }
 
 func mainsArtifactsByUUID(sql string) string {

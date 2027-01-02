@@ -247,7 +247,16 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 		return
 	}
 	show := include.showing()
-	show.MovedTo = true
+	movedReader := caller.Actor
+	viewer, err := h.Kit.Viewer(r.Context(), movedReader)
+	if err == nil {
+		movedReader.Viewer = &viewer
+		show.MovedTo, err = refs.ItemMovedToRead(movedReader)
+	}
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
+		return
+	}
 	found, err := h.one(r.Context(), include.reader(caller.Actor), r.PathValue("id"), show)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
