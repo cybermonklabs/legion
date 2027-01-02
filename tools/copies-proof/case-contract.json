@@ -1,0 +1,43 @@
+{
+  "plan_sha256": "9090cf29c78a50e1555c91da8831d96d04c783d6aa29ab6249ff3bc0dbe3e2ef",
+  "red_base": "efef8b33019eb9f86f20fc1b36ce28284772ec38",
+  "t1_row_count": 7,
+  "jj_version": "jj 0.48.0-sami.20261222-110855-05b1cbef8b0ddf7bbbe64211e4a135ba1769f84e",
+  "routes": ["issue", "working-copy", "native-task"],
+  "matrix": ["describe", "rebase", "parent-rewritten", "merge-describe", "merge-rebase", "merge-parent-rewritten", "abandoned", "merge-abandoned", "only-abandoned", "git-commit", "immutable", "forgotten"],
+  "extra": ["same-tree-own-push", "readable-sibling-same-tree", "readable-sibling-different-tree", "race-before-join", "race-after-join", "kill-before-edit", "kill-after-edit", "kill-after-join", "kill-after-restore", "kill-after-import", "gone-plain", "gone-kept-merge", "gone-later-merge-same-head", "gone-later-merge-present", "gone-later-merge-pruned", "kill-after-update-stale", "kill-after-head-restore", "kill-after-recovery-status", "repair-error-launches", "unopenable-reports-mismatch"],
+  "portable_extra": ["retained-clone-provenance", "pruned-issue-keeps-revision", "pruned-task-keeps-revision", "missing-object-retry", "replacement-live", "replacement-api", "reviewer-package-workspace", "reviewer-package-launcher", "reviewer-package-legion"],
+  "green_extra": ["gone-later-merge-large-clone", "streamed-merge-inventory", "merge-commit-detail-overflow", "pending-join-operation-collected",
+                  "issue-launch-edit", "issue-launch-integrate", "issue-launch-update-ref", "issue-launch-unreadable-checkout",
+                  "issue-files-plain", "issue-files-immutable", "issue-files-forgotten", "issue-files-resolved-merge",
+                  "issue-maintenance-edit", "issue-maintenance-refusal", "issue-refetch-after-repair-refusal",
+                  "checkpoint-plain-update-stale", "checkpoint-plain-update-ref", "checkpoint-plain-status",
+                  "checkpoint-merge-update-stale", "checkpoint-merge-update-ref", "checkpoint-join-integrate",
+                  "checkpoint-killed-then-git", "checkpoint-resume-collected", "checkpoint-resume-join"],
+  "controls": {
+    "omit-edit": {"case": "native-task/rebase", "assertion": "working copy is stale|recorded revision"},
+    "update-stale-only": {"case": "native-task/parent-rewritten", "assertion": "on.disk.*(?:bytes|edit)|(?:bytes|edit).*on.disk"},
+    "restore-deleted": {"case": "native-task/parent-rewritten", "assertion": "deleted.*(?:present|resurrect|snapshot)|unexpected path"},
+    "omit-restore": {"case": "readable-sibling-different-tree", "assertion": "the shared bookmark before recovery Git import"},
+    "unanchored-restore": {"case": "race-after-join", "assertion": "other role.*(?:reachab|lost|undo|missing)|concurrent commit"},
+    "omit-merge-search": {"case": "gone-later-merge-present", "assertion": "recovered parents|second parent.*(?:missing|lost|want)"},
+    "old-merge-scan-limit": {"case": "gone-later-merge-large-clone", "assertion": "recovered parents|second parent.*(?:missing|lost|want)"},
+    "buffer-merge-inventory": {"case": "streamed-merge-inventory", "assertion": "recovered parents"},
+    "ignore-commit-detail-overflow": {"case": "merge-commit-detail-overflow", "assertion": "the provision did not report the exceeded stdout limit"},
+    "omit-collected-pending-join-recovery": {"case": "pending-join-operation-collected", "assertion": "(?s)provision the expired copy:.*?\\bop integrate\\b.*?No operation ID matching|the recovered working copy still has a checkpoint"},
+    "omit-issue-repair-fallback": {"cases": ["issue-launch-edit", "issue-launch-integrate", "issue-launch-update-ref"], "assertion": "(?s)opening the issue after a repair failure.*?injected issue working-copy repair refusal"},
+    "omit-clone-update-after-issue-reopen": {"case": "issue-maintenance-edit", "assertion": "main@origin after the refused edit|repository-local (?:gc\\.auto|maintenance\\.auto)"},
+    "allow-issue-reopen-after-migration-error": {"case": "issue-maintenance-refusal", "assertion": "(?s)provision after the migration refusal.*?want ErrAgentMaintenanceMigration"},
+    "omit-post-repair-clone-refetch": {"case": "issue-refetch-after-repair-refusal", "assertion": "the issue did not reopen after the repair refusal and missing object"},
+    "omit-checkpoint-position-guard": {
+      "cases": ["checkpoint-plain-update-stale", "checkpoint-plain-update-ref", "checkpoint-plain-status",
+                "checkpoint-merge-update-stale", "checkpoint-merge-update-ref", "checkpoint-join-integrate", "checkpoint-killed-then-git"],
+      "assertion": "the next launch moved|the role's bookmark points to|the role's next commit would have parent",
+      "assertions": {
+        "checkpoint-join-integrate": "the role's bookmark points to",
+        "checkpoint-killed-then-git": "the next launch moved the role's Git HEAD|the role's next commit would have parent"
+      }
+    },
+    "dispatch-binding": {"case": "replacement-api", "assertion": "bind the replacement: status=409|reject the predecessor.s old checkout"}
+  }
+}

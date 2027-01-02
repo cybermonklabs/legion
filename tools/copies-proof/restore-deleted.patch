@@ -1,0 +1,24 @@
+diff --git a/packages/daemon/internal/workspace/recover_stale.go b/packages/daemon/internal/workspace/recover_stale.go
+--- a/packages/daemon/internal/workspace/recover_stale.go
++++ b/packages/daemon/internal/workspace/recover_stale.go
+@@ -3,6 +3,8 @@
+ import (
+ 	"context"
+ 	"fmt"
++	"os"
++	"path/filepath"
+ 	"regexp"
+ 	"strings"
+ 
+@@ -99,6 +101,11 @@
+ 	if err := copy.keepTree(before, steps); err != nil {
+ 		return err
+ 	}
++	if result, err := RunCheckedIn(ctx, run, ws, []string{"jj", "--ignore-working-copy", "file", "show", "-r", byCommitID(before), "deleted.txt"}); err == nil {
++		if err := os.WriteFile(filepath.Join(ws.Dir, "deleted.txt"), []byte(result.Stdout), 0o644); err != nil {
++			return err
++		}
++	}
+ 	return copy.keepMerge(recorded)
+ }
+ 

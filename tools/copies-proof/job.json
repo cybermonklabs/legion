@@ -1,0 +1,1478 @@
+{
+  "phase": "green",
+  "runner": "issue-pvc",
+  "plan_sha256": "9090cf29c78a50e1555c91da8831d96d04c783d6aa29ab6249ff3bc0dbe3e2ef",
+  "base": "fc7ce2e8848ef278563e51e755f7dc606aea7f3d",
+  "subject_tree": "b9cdac6b89a6f50baabc93d047078540ba9d4359",
+  "t1_baseline": {
+    "file": "t1-baseline.json",
+    "sha256": "6c79936e9138b681d414f20003cbbcf183932a7e1ea109c4e9f4fcd3ace627f4"
+  },
+  "fixture_overlay": {
+    "file": "green-fixtures.patch",
+    "sha256": "63b434f477c1a11d89e0f17eae801613a325558f6c80fbfaaae0bcde0c63d28b",
+    "test_only": true
+  },
+  "arms": [
+    {
+      "id": "untouched",
+      "tree": "b9cdac6b89a6f50baabc93d047078540ba9d4359",
+      "test_tree": "8357fb436cacc3fe3484d8be95219bd50bae0dd3",
+      "groups": [
+        {
+          "id": "retained-copies",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestStaleCopyKeepsItsFiles$/^(issue|native-task|working-copy)$/^(abandoned|describe|forgotten|git-commit|immutable|merge-abandoned|merge-describe|merge-parent-rewritten|merge-rebase|only-abandoned|parent-rewritten|rebase)$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "issue/describe",
+              "test": "TestStaleCopyKeepsItsFiles/issue/describe",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "issue/rebase",
+              "test": "TestStaleCopyKeepsItsFiles/issue/rebase",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "issue/parent-rewritten",
+              "test": "TestStaleCopyKeepsItsFiles/issue/parent-rewritten",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "issue/merge-describe",
+              "test": "TestStaleCopyKeepsItsFiles/issue/merge-describe",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "issue/merge-rebase",
+              "test": "TestStaleCopyKeepsItsFiles/issue/merge-rebase",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "issue/merge-parent-rewritten",
+              "test": "TestStaleCopyKeepsItsFiles/issue/merge-parent-rewritten",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "issue/abandoned",
+              "test": "TestStaleCopyKeepsItsFiles/issue/abandoned",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "issue/merge-abandoned",
+              "test": "TestStaleCopyKeepsItsFiles/issue/merge-abandoned",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "issue/only-abandoned",
+              "test": "TestStaleCopyKeepsItsFiles/issue/only-abandoned",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "issue/git-commit",
+              "test": "TestStaleCopyKeepsItsFiles/issue/git-commit",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "issue/immutable",
+              "test": "TestStaleCopyKeepsItsFiles/issue/immutable",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "issue/forgotten",
+              "test": "TestStaleCopyKeepsItsFiles/issue/forgotten",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "working-copy/describe",
+              "test": "TestStaleCopyKeepsItsFiles/working-copy/describe",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "working-copy/rebase",
+              "test": "TestStaleCopyKeepsItsFiles/working-copy/rebase",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "working-copy/parent-rewritten",
+              "test": "TestStaleCopyKeepsItsFiles/working-copy/parent-rewritten",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "working-copy/merge-describe",
+              "test": "TestStaleCopyKeepsItsFiles/working-copy/merge-describe",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "working-copy/merge-rebase",
+              "test": "TestStaleCopyKeepsItsFiles/working-copy/merge-rebase",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "working-copy/merge-parent-rewritten",
+              "test": "TestStaleCopyKeepsItsFiles/working-copy/merge-parent-rewritten",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "working-copy/abandoned",
+              "test": "TestStaleCopyKeepsItsFiles/working-copy/abandoned",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "working-copy/merge-abandoned",
+              "test": "TestStaleCopyKeepsItsFiles/working-copy/merge-abandoned",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "working-copy/only-abandoned",
+              "test": "TestStaleCopyKeepsItsFiles/working-copy/only-abandoned",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "working-copy/git-commit",
+              "test": "TestStaleCopyKeepsItsFiles/working-copy/git-commit",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "working-copy/immutable",
+              "test": "TestStaleCopyKeepsItsFiles/working-copy/immutable",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "working-copy/forgotten",
+              "test": "TestStaleCopyKeepsItsFiles/working-copy/forgotten",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "native-task/describe",
+              "test": "TestStaleCopyKeepsItsFiles/native-task/describe",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "native-task/rebase",
+              "test": "TestStaleCopyKeepsItsFiles/native-task/rebase",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "native-task/parent-rewritten",
+              "test": "TestStaleCopyKeepsItsFiles/native-task/parent-rewritten",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "native-task/merge-describe",
+              "test": "TestStaleCopyKeepsItsFiles/native-task/merge-describe",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "native-task/merge-rebase",
+              "test": "TestStaleCopyKeepsItsFiles/native-task/merge-rebase",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "native-task/merge-parent-rewritten",
+              "test": "TestStaleCopyKeepsItsFiles/native-task/merge-parent-rewritten",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "native-task/abandoned",
+              "test": "TestStaleCopyKeepsItsFiles/native-task/abandoned",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "native-task/merge-abandoned",
+              "test": "TestStaleCopyKeepsItsFiles/native-task/merge-abandoned",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "native-task/only-abandoned",
+              "test": "TestStaleCopyKeepsItsFiles/native-task/only-abandoned",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "native-task/git-commit",
+              "test": "TestStaleCopyKeepsItsFiles/native-task/git-commit",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "native-task/immutable",
+              "test": "TestStaleCopyKeepsItsFiles/native-task/immutable",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "native-task/forgotten",
+              "test": "TestStaleCopyKeepsItsFiles/native-task/forgotten",
+              "assertion": "recorded revision|on-disk edit bytes for|deleted path is present|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            }
+          ]
+        },
+        {
+          "id": "readable-operations",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestCopiesProofReadableOperations$/^(kill-after-edit|kill-after-import|kill-after-join|kill-after-restore|kill-before-edit|race-after-join|race-before-join|readable-sibling-different-tree|readable-sibling-same-tree)$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "readable-sibling-same-tree",
+              "test": "TestCopiesProofReadableOperations/readable-sibling-same-tree",
+              "assertion": "reopened revision|the shared bookmark points at|the deleted bookmark|concurrent bookmark points at",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "readable-sibling-different-tree",
+              "test": "TestCopiesProofReadableOperations/readable-sibling-different-tree",
+              "assertion": "reopened revision|the shared bookmark points at|the deleted bookmark|concurrent bookmark points at",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "race-before-join",
+              "test": "TestCopiesProofReadableOperations/race-before-join",
+              "assertion": "reopened revision|the shared bookmark points at|the deleted bookmark|concurrent bookmark points at",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "race-after-join",
+              "test": "TestCopiesProofReadableOperations/race-after-join",
+              "assertion": "reopened revision|the shared bookmark points at|the deleted bookmark|concurrent bookmark points at",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "kill-before-edit",
+              "test": "TestCopiesProofReadableOperations/kill-before-edit",
+              "assertion": "reopened revision|the shared bookmark points at|the deleted bookmark|concurrent bookmark points at",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "kill-after-edit",
+              "test": "TestCopiesProofReadableOperations/kill-after-edit",
+              "assertion": "reopened revision|the shared bookmark points at|the deleted bookmark|concurrent bookmark points at",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "kill-after-join",
+              "test": "TestCopiesProofReadableOperations/kill-after-join",
+              "assertion": "reopened revision|the shared bookmark points at|the deleted bookmark|concurrent bookmark points at",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "kill-after-restore",
+              "test": "TestCopiesProofReadableOperations/kill-after-restore",
+              "assertion": "reopened revision|the shared bookmark points at|the deleted bookmark|concurrent bookmark points at",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "kill-after-import",
+              "test": "TestCopiesProofReadableOperations/kill-after-import",
+              "assertion": "reopened revision|the shared bookmark points at|the deleted bookmark|concurrent bookmark points at",
+              "expect": "pass",
+              "state_evidence": true
+            }
+          ]
+        },
+        {
+          "id": "own-push",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestCopiesProofOwnPushDoesNotSnapshot$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "same-tree-own-push",
+              "test": "TestCopiesProofOwnPushDoesNotSnapshot",
+              "assertion": "opening after the role.s own push wrote operation",
+              "expect": "pass",
+              "state_evidence": true
+            }
+          ]
+        },
+        {
+          "id": "collected-merges",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestCopiesProofLaterCollectedMerge$/^(after_importing_HEAD|after_restoring_HEAD|large_clone|merge_kept_at_launch|object_present|object_pruned|older_keep_ref_shares_the_first_parent)$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "gone-later-merge-present",
+              "test": "TestCopiesProofLaterCollectedMerge/object_present",
+              "assertion": "recovered parents|changed the bytes, inode, or mode",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "gone-later-merge-pruned",
+              "test": "TestCopiesProofLaterCollectedMerge/object_pruned",
+              "assertion": "recovered parents|changed the bytes, inode, or mode",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "gone-later-merge-large-clone",
+              "test": "TestCopiesProofLaterCollectedMerge/large_clone",
+              "assertion": "recovered parents|changed the bytes, inode, or mode",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "gone-later-merge-same-head",
+              "test": "TestCopiesProofLaterCollectedMerge/older_keep_ref_shares_the_first_parent",
+              "assertion": "recovered parents|changed the bytes, inode, or mode",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "gone-kept-merge",
+              "test": "TestCopiesProofLaterCollectedMerge/merge_kept_at_launch",
+              "assertion": "recovered parents|changed the bytes, inode, or mode",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "kill-after-head-restore",
+              "test": "TestCopiesProofLaterCollectedMerge/after_restoring_HEAD",
+              "assertion": "recovered parents|changed the bytes, inode, or mode",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "kill-after-recovery-status",
+              "test": "TestCopiesProofLaterCollectedMerge/after_importing_HEAD",
+              "assertion": "recovered parents|changed the bytes, inode, or mode",
+              "expect": "pass",
+              "state_evidence": true
+            }
+          ]
+        },
+        {
+          "id": "collected-plain",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestCopiesProofCollectedPlain$/^(after_native_update|no_cut)$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "gone-plain",
+              "test": "TestCopiesProofCollectedPlain/no_cut",
+              "assertion": "pending join remains|next jj status",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "kill-after-update-stale",
+              "test": "TestCopiesProofCollectedPlain/after_native_update",
+              "assertion": "pending join remains|next jj status",
+              "expect": "pass",
+              "state_evidence": true
+            }
+          ]
+        },
+        {
+          "id": "streamed-inventory",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestProvisionRecoversCollectedMerges$/^(a_later_merge_in_a_large_object_inventory|the_commit_details_exceed_the_stdout_limit)$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "streamed-merge-inventory",
+              "test": "TestProvisionRecoversCollectedMerges/a_later_merge_in_a_large_object_inventory",
+              "assertion": "recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "merge-commit-detail-overflow",
+              "test": "TestProvisionRecoversCollectedMerges/the_commit_details_exceed_the_stdout_limit",
+              "assertion": "the provision did not report the exceeded stdout limit|recovered parents",
+              "expect": "pass",
+              "state_evidence": true
+            }
+          ]
+        },
+        {
+          "id": "pending-join",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestProvisionRecoversAnExpiredWorkingCopyOperation$/^(after_saving_the_join)$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "pending-join-operation-collected",
+              "test": "TestProvisionRecoversAnExpiredWorkingCopyOperation/after_saving_the_join",
+              "assertion": "provision the expired copy|the recovered working copy still has a checkpoint",
+              "expect": "pass",
+              "state_evidence": true
+            }
+          ]
+        },
+        {
+          "id": "issue-repair-failures",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestIssueProvisionDistinguishesRepairFromCheckoutFailure$/^(edit|integrate|unreadable_checkout|update-ref)$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "issue-launch-edit",
+              "test": "TestIssueProvisionDistinguishesRepairFromCheckoutFailure/edit",
+              "assertion": "opening the issue after a repair failure|issue worker did not read the retained edit",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "issue-launch-integrate",
+              "test": "TestIssueProvisionDistinguishesRepairFromCheckoutFailure/integrate",
+              "assertion": "opening the issue after a repair failure|issue worker did not read the retained edit",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "issue-launch-update-ref",
+              "test": "TestIssueProvisionDistinguishesRepairFromCheckoutFailure/update-ref",
+              "assertion": "opening the issue after a repair failure|issue worker did not read the retained edit",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "issue-launch-unreadable-checkout",
+              "test": "TestIssueProvisionDistinguishesRepairFromCheckoutFailure/unreadable_checkout",
+              "assertion": "want a checkout mismatch",
+              "expect": "pass",
+              "state_evidence": true
+            }
+          ]
+        },
+        {
+          "id": "issue-retained-files",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestStaleIssueCopyKeepsItsFiles$/^(forgotten|immutable|plain|resolved_merge)$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "issue-files-plain",
+              "test": "TestStaleIssueCopyKeepsItsFiles/plain",
+              "assertion": "reopening the stale copy|the launch changed the bytes, inode, or mode|the next snapshot",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "issue-files-immutable",
+              "test": "TestStaleIssueCopyKeepsItsFiles/immutable",
+              "assertion": "reopening the stale copy|the launch changed the bytes, inode, or mode|the next snapshot",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "issue-files-forgotten",
+              "test": "TestStaleIssueCopyKeepsItsFiles/forgotten",
+              "assertion": "reopening the stale copy|the launch changed the bytes, inode, or mode|the next snapshot",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "issue-files-resolved-merge",
+              "test": "TestStaleIssueCopyKeepsItsFiles/resolved_merge",
+              "assertion": "reopening the stale copy|the launch changed the bytes, inode, or mode|the next snapshot",
+              "expect": "pass",
+              "state_evidence": true
+            }
+          ]
+        },
+        {
+          "id": "issue-maintenance",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestIssueProvisionRecordsMaintenanceDecisionBeforeCloneConfiguration$/^(migration_decision|working-copy_edit)$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "issue-maintenance-edit",
+              "test": "TestIssueProvisionRecordsMaintenanceDecisionBeforeCloneConfiguration/working-copy_edit",
+              "assertion": "main@origin after the refused edit|repository-local (?:gc\\.auto|maintenance\\.auto)",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "issue-maintenance-refusal",
+              "test": "TestIssueProvisionRecordsMaintenanceDecisionBeforeCloneConfiguration/migration_decision",
+              "assertion": "(?s)provision after the migration refusal.*?want ErrAgentMaintenanceMigration",
+              "expect": "pass",
+              "state_evidence": true
+            }
+          ]
+        },
+        {
+          "id": "issue-post-repair-refetch",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestIssueProvisionRefetchesMissingObjectsAfterARepairRefusal$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "issue-refetch-after-repair-refusal",
+              "test": "TestIssueProvisionRefetchesMissingObjectsAfterARepairRefusal",
+              "assertion": "the issue did not reopen after the repair refusal and missing object|ordinary and whole-history fetches",
+              "expect": "pass",
+              "state_evidence": true
+            }
+          ]
+        },
+        {
+          "id": "checkpoint-refusals",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestIssueProvisionKeepsWorkAfterRefusedRecovery$/^(join|merge|plain)$/^(integrate|status|update-ref|update-stale)$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "checkpoint-plain-update-stale",
+              "test": "TestIssueProvisionKeepsWorkAfterRefusedRecovery/plain/update-stale",
+              "assertion": "the next launch moved|the role's bookmark points to",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "checkpoint-plain-update-ref",
+              "test": "TestIssueProvisionKeepsWorkAfterRefusedRecovery/plain/update-ref",
+              "assertion": "the next launch moved|the role's bookmark points to",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "checkpoint-plain-status",
+              "test": "TestIssueProvisionKeepsWorkAfterRefusedRecovery/plain/status",
+              "assertion": "the next launch moved|the role's bookmark points to",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "checkpoint-merge-update-stale",
+              "test": "TestIssueProvisionKeepsWorkAfterRefusedRecovery/merge/update-stale",
+              "assertion": "the next launch moved|the role's bookmark points to",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "checkpoint-merge-update-ref",
+              "test": "TestIssueProvisionKeepsWorkAfterRefusedRecovery/merge/update-ref",
+              "assertion": "the next launch moved|the role's bookmark points to",
+              "expect": "pass",
+              "state_evidence": true
+            },
+            {
+              "id": "checkpoint-join-integrate",
+              "test": "TestIssueProvisionKeepsWorkAfterRefusedRecovery/join/integrate",
+              "assertion": "the next launch moved|the role's bookmark points to",
+              "expect": "pass",
+              "state_evidence": true
+            }
+          ]
+        },
+        {
+          "id": "checkpoint-git",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestIssueProvisionDropsKilledRecoveryAfterAGitCommit$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "checkpoint-killed-then-git",
+              "test": "TestIssueProvisionDropsKilledRecoveryAfterAGitCommit",
+              "assertion": "the next launch moved the role's Git HEAD|the role's next commit would have parent",
+              "expect": "pass",
+              "state_evidence": true
+            }
+          ]
+        },
+        {
+          "id": "checkpoint-collected-resume",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestProvisionRecoversAnExpiredWorkingCopyOperation$/^(after_native_update)$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "checkpoint-resume-collected",
+              "test": "TestProvisionRecoversAnExpiredWorkingCopyOperation/after_native_update",
+              "assertion": "provision the expired copy|the recovered parent is|the recovered working copy still has a checkpoint",
+              "expect": "pass",
+              "state_evidence": true
+            }
+          ]
+        },
+        {
+          "id": "checkpoint-join-resume",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestProvisionResumesJoiningAReadableAbandonedOperation$/^(integrate)$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "checkpoint-resume-join",
+              "test": "TestProvisionResumesJoiningAReadableAbandonedOperation/integrate",
+              "assertion": "reopen after integrate|the shared bookmark|the reopened revision",
+              "expect": "pass",
+              "state_evidence": true
+            }
+          ]
+        },
+        {
+          "id": "metadata-refusal-launch",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestNativeTaskLaunchUsesSeparateWorkingCopies$/^(metadata-refusal)$",
+            "./internal/daemon"
+          ],
+          "cases": [
+            {
+              "id": "repair-error-launches",
+              "test": "TestNativeTaskLaunchUsesSeparateWorkingCopies/metadata-refusal",
+              "assertion": "metadata edit refusal left backend start|the metadata refusal was never exercised|the running worker did not read",
+              "expect": "pass",
+              "state_evidence": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "omit-edit",
+      "patch": {
+        "file": "omit-edit.patch",
+        "sha256": "4afb218041a63af563d26cd1a4ee975a0c397ee4cb6b1eb41e1fee218517cafd"
+      },
+      "fault": "Omit the metadata edit and the immutable fallback.",
+      "tree": "bd405f509b58983212f298374223caa2640ae2ac",
+      "test_tree": "40b6b667111569db3ef9ab206d483112008bc08f",
+      "groups": [
+        {
+          "id": "retained-copies",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestStaleCopyKeepsItsFiles$/^native-task$/^rebase$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "native-task/rebase",
+              "test": "TestStaleCopyKeepsItsFiles/native-task/rebase",
+              "assertion": "working copy is stale|recorded revision",
+              "expect": "fail",
+              "state_evidence": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "update-stale-only",
+      "patch": {
+        "file": "update-stale-only.patch",
+        "sha256": "790919c755016ffc2b2c09cc76d0cf7e31afb4a3d30322d963666c7226fac578"
+      },
+      "fault": "Replace the metadata edit with native update-stale.",
+      "tree": "9aceeceb44afd9a151c6f8b7400e3d2e20a838b8",
+      "test_tree": "ff93ec0cf56f356683750c8513c3ee1713bac3fd",
+      "groups": [
+        {
+          "id": "retained-copies",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestStaleCopyKeepsItsFiles$/^native-task$/^parent-rewritten$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "native-task/parent-rewritten",
+              "test": "TestStaleCopyKeepsItsFiles/native-task/parent-rewritten",
+              "assertion": "on.disk.*(?:bytes|edit)|(?:bytes|edit).*on.disk",
+              "expect": "fail",
+              "state_evidence": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "restore-deleted",
+      "patch": {
+        "file": "restore-deleted.patch",
+        "sha256": "f1424c0915a9140d18c1a4d5d9d9ca9b96394b69f6da2c71c9b0d13c239c6110"
+      },
+      "fault": "Write the recorded deleted file back after the repair.",
+      "tree": "d3919f300e99010ab45935e539dd92cb9c38a129",
+      "test_tree": "d2ff0ea9155d1ea534ed2327740c347b3299b858",
+      "groups": [
+        {
+          "id": "retained-copies",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestStaleCopyKeepsItsFiles$/^(issue|native-task|working-copy)$/^parent-rewritten$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "issue/parent-rewritten",
+              "test": "TestStaleCopyKeepsItsFiles/issue/parent-rewritten",
+              "assertion": "deleted.*(?:present|resurrect|snapshot)|unexpected path",
+              "expect": "fail",
+              "state_evidence": true
+            },
+            {
+              "id": "working-copy/parent-rewritten",
+              "test": "TestStaleCopyKeepsItsFiles/working-copy/parent-rewritten",
+              "assertion": "deleted.*(?:present|resurrect|snapshot)|unexpected path",
+              "expect": "fail",
+              "state_evidence": true
+            },
+            {
+              "id": "native-task/parent-rewritten",
+              "test": "TestStaleCopyKeepsItsFiles/native-task/parent-rewritten",
+              "assertion": "deleted.*(?:present|resurrect|snapshot)|unexpected path",
+              "expect": "fail",
+              "state_evidence": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "omit-restore",
+      "patch": {
+        "file": "omit-restore.patch",
+        "sha256": "409f4fabb96d15e7492f70d4b7206de4d77683a97aa762b624278a51cd7b3e6c"
+      },
+      "fault": "Join and import without restoring the shared operation.",
+      "tree": "080847370ceeacaa245771f2c425ed9fdea39c80",
+      "test_tree": "22baa02f5874d45769d7e8519064ae7de6c46715",
+      "groups": [
+        {
+          "id": "readable-operations",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestCopiesProofReadableOperations$/^readable-sibling-different-tree$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "readable-sibling-different-tree",
+              "test": "TestCopiesProofReadableOperations/readable-sibling-different-tree",
+              "assertion": "the shared bookmark before recovery Git import",
+              "expect": "fail",
+              "state_evidence": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "unanchored-restore",
+      "patch": {
+        "file": "unanchored-restore.patch",
+        "sha256": "30c62c27645c50625314e388ef1cb983f4ee6a12509c027b2f75a17e471856b0"
+      },
+      "fault": "Restore from the current operation instead of anchoring at the join.",
+      "tree": "151afa89fc61c10493fdbcd66e7e4ac981f7f254",
+      "test_tree": "1bbc48b751601569c5af676cad54a05bd96158a8",
+      "groups": [
+        {
+          "id": "readable-operations",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestCopiesProofReadableOperations$/^race-after-join$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "race-after-join",
+              "test": "TestCopiesProofReadableOperations/race-after-join",
+              "assertion": "other role.*(?:reachab|lost|undo|missing)|concurrent commit",
+              "expect": "fail",
+              "state_evidence": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "omit-merge-search",
+      "patch": {
+        "file": "omit-merge-search.patch",
+        "sha256": "27b34ff9b7796d79160aea7486780f975e078d783d734e693a739d716643f641"
+      },
+      "fault": "Skip the collected-merge object search after the keep-ref lookup.",
+      "tree": "963c9316b021d8fb4e030af82c57525b319a6623",
+      "test_tree": "78ff15b16db3eb83285bd0933a59b3356d3b5480",
+      "groups": [
+        {
+          "id": "collected-merges",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestCopiesProofLaterCollectedMerge$/^object_present$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "gone-later-merge-present",
+              "test": "TestCopiesProofLaterCollectedMerge/object_present",
+              "assertion": "recovered parents|second parent.*(?:missing|lost|want)",
+              "expect": "fail",
+              "state_evidence": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "old-merge-scan-limit",
+      "patch": {
+        "file": "old-merge-scan-limit.patch",
+        "sha256": "49b744a48f05c3990de91c8af23ce4455a9d72d630a0e1df8d3e5bccfec2a959"
+      },
+      "fault": "Refuse the search when the clone contains more than 500000 objects.",
+      "tree": "ccdd769de702b47a3b7ed34efab3d483efb4d36b",
+      "test_tree": "2616da7cc084c715429ea5153ad8c9b715822b01",
+      "groups": [
+        {
+          "id": "collected-merges",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestCopiesProofLaterCollectedMerge$/^large_clone$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "gone-later-merge-large-clone",
+              "test": "TestCopiesProofLaterCollectedMerge/large_clone",
+              "assertion": "recovered parents|second parent.*(?:missing|lost|want)",
+              "expect": "fail",
+              "state_evidence": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "buffer-merge-inventory",
+      "patch": {
+        "file": "buffer-merge-inventory.patch",
+        "sha256": "3282e33e24f7049c1ad7f4eeedc2c485540e58f5c2fd9a428bffe14c5bd63c01"
+      },
+      "fault": "Buffer the inventory under the former 40,000,000-byte limit.",
+      "tree": "0a7a3d4e451a9b6565f31d070b41c1845469620d",
+      "test_tree": "1a305ac63b4b6165149f12f72c53238041bebaf4",
+      "groups": [
+        {
+          "id": "streamed-inventory",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestProvisionRecoversCollectedMerges$/^a_later_merge_in_a_large_object_inventory$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "streamed-merge-inventory",
+              "test": "TestProvisionRecoversCollectedMerges/a_later_merge_in_a_large_object_inventory",
+              "assertion": "recovered parents",
+              "expect": "fail",
+              "state_evidence": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ignore-commit-detail-overflow",
+      "patch": {
+        "file": "ignore-commit-detail-overflow.patch",
+        "sha256": "3385f53ce9b19fd3fbdee34586e0292bef3b185d8f7395ea7ffe95e33f25a0b3"
+      },
+      "fault": "Discard the commit-detail read error while keeping the scan and fallback.",
+      "tree": "f6eeb81199b1420385e2b99fe3f6d881080e491f",
+      "test_tree": "65eedf01de563e6abf39a906e998523318cee1cf",
+      "groups": [
+        {
+          "id": "streamed-inventory",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestProvisionRecoversCollectedMerges$/^the_commit_details_exceed_the_stdout_limit$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "merge-commit-detail-overflow",
+              "test": "TestProvisionRecoversCollectedMerges/the_commit_details_exceed_the_stdout_limit",
+              "assertion": "the provision did not report the exceeded stdout limit",
+              "expect": "fail",
+              "state_evidence": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "omit-collected-pending-join-recovery",
+      "patch": {
+        "file": "omit-collected-pending-join-recovery.patch",
+        "sha256": "247c866cc356081e7cfb304b737097cc001ed299a54a5bef5907403c580afdd3"
+      },
+      "fault": "Return the join error when the pending operation has been collected.",
+      "tree": "3e8d159ce1e8a2857f37323dfbf515603663f75b",
+      "test_tree": "67794bab2f62cd0592b3b87b34c7a25e56532566",
+      "groups": [
+        {
+          "id": "pending-join",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestProvisionRecoversAnExpiredWorkingCopyOperation$/^after_saving_the_join$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "pending-join-operation-collected",
+              "test": "TestProvisionRecoversAnExpiredWorkingCopyOperation/after_saving_the_join",
+              "assertion": "(?s)provision the expired copy:.*?\\bop integrate\\b.*?No operation ID matching|the recovered working copy still has a checkpoint",
+              "expect": "fail",
+              "state_evidence": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "omit-issue-repair-fallback",
+      "patch": {
+        "file": "omit-issue-repair-fallback.patch",
+        "sha256": "ee18386612e822d153fd90b06a22a5c3cafd88af0bd6491d322423bd30eaf432"
+      },
+      "fault": "Return the issue repair error before the existing checkout can reopen.",
+      "tree": "50cfc9299441ab5bfdd0925a4dc8e503dd1d69d8",
+      "test_tree": "c07f6bc340c097c2ba06fa8419edf1de098a8021",
+      "groups": [
+        {
+          "id": "issue-repair-failures",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestIssueProvisionDistinguishesRepairFromCheckoutFailure$/^(edit|integrate|update-ref)$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "issue-launch-edit",
+              "test": "TestIssueProvisionDistinguishesRepairFromCheckoutFailure/edit",
+              "assertion": "(?s)opening the issue after a repair failure.*?injected issue working-copy repair refusal",
+              "expect": "fail",
+              "state_evidence": true
+            },
+            {
+              "id": "issue-launch-integrate",
+              "test": "TestIssueProvisionDistinguishesRepairFromCheckoutFailure/integrate",
+              "assertion": "(?s)opening the issue after a repair failure.*?injected issue working-copy repair refusal",
+              "expect": "fail",
+              "state_evidence": true
+            },
+            {
+              "id": "issue-launch-update-ref",
+              "test": "TestIssueProvisionDistinguishesRepairFromCheckoutFailure/update-ref",
+              "assertion": "(?s)opening the issue after a repair failure.*?injected issue working-copy repair refusal",
+              "expect": "fail",
+              "state_evidence": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "omit-clone-update-after-issue-reopen",
+      "patch": {
+        "file": "omit-clone-update-after-issue-reopen.patch",
+        "sha256": "94c9f6a276a7a35c6dff5bd00a61899866fe13d127129c267059b57f4d818eef"
+      },
+      "fault": "Reopen the issue copy without running the ordinary clone update.",
+      "tree": "70b984e71494510f295d2b136272eec92b2fae6c",
+      "test_tree": "57f91d8e8b400abb0535b52e4262bf6a306b03a7",
+      "groups": [
+        {
+          "id": "issue-maintenance",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestIssueProvisionRecordsMaintenanceDecisionBeforeCloneConfiguration$/^working-copy_edit$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "issue-maintenance-edit",
+              "test": "TestIssueProvisionRecordsMaintenanceDecisionBeforeCloneConfiguration/working-copy_edit",
+              "assertion": "main@origin after the refused edit|repository-local (?:gc\\.auto|maintenance\\.auto)",
+              "expect": "fail",
+              "state_evidence": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "allow-issue-reopen-after-migration-error",
+      "patch": {
+        "file": "allow-issue-reopen-after-migration-error.patch",
+        "sha256": "bf7070fccc5b0097c68d86778391341a17cfd2224ef97233a44e49f6af855f69"
+      },
+      "fault": "Let the issue reopen after a failed maintenance decision.",
+      "tree": "90fb2abb554b59c7296da917b3182789288754ae",
+      "test_tree": "b1451cfebcbbcbabf53de48b6b1a84cebdc2c116",
+      "groups": [
+        {
+          "id": "issue-maintenance",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestIssueProvisionRecordsMaintenanceDecisionBeforeCloneConfiguration$/^migration_decision$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "issue-maintenance-refusal",
+              "test": "TestIssueProvisionRecordsMaintenanceDecisionBeforeCloneConfiguration/migration_decision",
+              "assertion": "(?s)provision after the migration refusal.*?want ErrAgentMaintenanceMigration",
+              "expect": "fail",
+              "state_evidence": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "omit-post-repair-clone-refetch",
+      "patch": {
+        "file": "omit-post-repair-clone-refetch.patch",
+        "sha256": "f1a9d6b527ef7eeca46360ea9033a033f8812ec3566084b0799ec46571025d3f"
+      },
+      "fault": "Return the ordinary clone update error without its missing-object retry.",
+      "tree": "693bd10486dfd1ec8b865bb3bd42f8bdee11bbb3",
+      "test_tree": "aab3a48b60706f7d8dce90643d025bc680a3879e",
+      "groups": [
+        {
+          "id": "issue-post-repair-refetch",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestIssueProvisionRefetchesMissingObjectsAfterARepairRefusal$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "issue-refetch-after-repair-refusal",
+              "test": "TestIssueProvisionRefetchesMissingObjectsAfterARepairRefusal",
+              "assertion": "the issue did not reopen after the repair refusal and missing object",
+              "expect": "fail",
+              "state_evidence": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "omit-checkpoint-position-guard",
+      "patch": {
+        "file": "omit-checkpoint-position-guard.patch",
+        "sha256": "8f34633fae9c1cee9f849e32f9358cb607c3da13d4ccec46c2053c85a97117b3"
+      },
+      "fault": "Resume a saved checkpoint without checking the checkout operation and Git HEAD.",
+      "tree": "4a41a32070a61a327ccc814ef240927394692321",
+      "test_tree": "e534ecbc40f99bcd26825c5d1cc49e6414931b8c",
+      "groups": [
+        {
+          "id": "checkpoint-refusals",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestIssueProvisionKeepsWorkAfterRefusedRecovery$/^(join|merge|plain)$/^(integrate|status|update-ref|update-stale)$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "checkpoint-plain-update-stale",
+              "test": "TestIssueProvisionKeepsWorkAfterRefusedRecovery/plain/update-stale",
+              "assertion": "the next launch moved|the role's bookmark points to|the role's next commit would have parent",
+              "expect": "fail",
+              "state_evidence": true
+            },
+            {
+              "id": "checkpoint-plain-update-ref",
+              "test": "TestIssueProvisionKeepsWorkAfterRefusedRecovery/plain/update-ref",
+              "assertion": "the next launch moved|the role's bookmark points to|the role's next commit would have parent",
+              "expect": "fail",
+              "state_evidence": true
+            },
+            {
+              "id": "checkpoint-plain-status",
+              "test": "TestIssueProvisionKeepsWorkAfterRefusedRecovery/plain/status",
+              "assertion": "the next launch moved|the role's bookmark points to|the role's next commit would have parent",
+              "expect": "fail",
+              "state_evidence": true
+            },
+            {
+              "id": "checkpoint-merge-update-stale",
+              "test": "TestIssueProvisionKeepsWorkAfterRefusedRecovery/merge/update-stale",
+              "assertion": "the next launch moved|the role's bookmark points to|the role's next commit would have parent",
+              "expect": "fail",
+              "state_evidence": true
+            },
+            {
+              "id": "checkpoint-merge-update-ref",
+              "test": "TestIssueProvisionKeepsWorkAfterRefusedRecovery/merge/update-ref",
+              "assertion": "the next launch moved|the role's bookmark points to|the role's next commit would have parent",
+              "expect": "fail",
+              "state_evidence": true
+            },
+            {
+              "id": "checkpoint-join-integrate",
+              "test": "TestIssueProvisionKeepsWorkAfterRefusedRecovery/join/integrate",
+              "assertion": "the role's bookmark points to",
+              "expect": "fail",
+              "state_evidence": true
+            }
+          ]
+        },
+        {
+          "id": "checkpoint-git",
+          "argv": [
+            "go",
+            "-C",
+            "packages/daemon",
+            "test",
+            "-json",
+            "-count=1",
+            "-timeout=20m",
+            "-run",
+            "^TestIssueProvisionDropsKilledRecoveryAfterAGitCommit$",
+            "./internal/workspace"
+          ],
+          "cases": [
+            {
+              "id": "checkpoint-killed-then-git",
+              "test": "TestIssueProvisionDropsKilledRecoveryAfterAGitCommit",
+              "assertion": "the next launch moved the role's Git HEAD|the role's next commit would have parent",
+              "expect": "fail",
+              "state_evidence": true
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "worker_image": "ghcr.io/cybermonklabs/legion-worker@sha256:5d8749c8ae1bd4d98f8333ecf3c6e4eacd79de850e2c50fbb8caffe234753fce"
+}

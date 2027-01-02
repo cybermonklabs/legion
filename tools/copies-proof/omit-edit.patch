@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/workspace/recover_stale.go b/packages/daemon/internal/workspace/recover_stale.go
+--- a/packages/daemon/internal/workspace/recover_stale.go
++++ b/packages/daemon/internal/workspace/recover_stale.go
+@@ -121,12 +121,7 @@
+ 			return err
+ 		}
+ 	}
+-	steps.Begin("keep-revision")
+-	_, err = copy.read("edit", before)
+-	if err != nil && immutableWorkspaceCommit.MatchString(err.Error()) {
+-		_, err = copy.read("new", before)
+-	}
+-	return err
++	return nil
+ }
+ 
+ func (copy staleWorkspace) read(args ...string) (string, error) {

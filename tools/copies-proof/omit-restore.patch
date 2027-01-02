@@ -1,0 +1,24 @@
+diff --git a/packages/daemon/internal/workspace/recover_checkpoint.go b/packages/daemon/internal/workspace/recover_checkpoint.go
+--- a/packages/daemon/internal/workspace/recover_checkpoint.go
++++ b/packages/daemon/internal/workspace/recover_checkpoint.go
+@@ -100,20 +100,6 @@
+ 	if len(fields) != 3 || !operationIDPattern.MatchString(fields[0]) || !operationIDPattern.MatchString(fields[1]) || !operationIDPattern.MatchString(fields[2]) {
+ 		return fmt.Errorf("read the join of workspace %s: jj did not name both operation parents", copy.ws.Dir)
+ 	}
+-	join, other := fields[0], fields[1]
+-	if other == recorded {
+-		other = fields[2]
+-	}
+-	restoreTemplate := fmt.Sprintf(`if(description.first_line() == %q && parents.filter(|p| p.id().short(128) == %q).len() == 1, id)`, "restore to operation "+other, join)
+-	restored, err := copy.read("op", "log", "--no-graph", "-T", restoreTemplate)
+-	if err != nil {
+-		return err
+-	}
+-	if restored == "" {
+-		if _, err := copy.read("--at-op", join, "op", "restore", other); err != nil {
+-			return err
+-		}
+-	}
+ 	if _, err := copy.read("git", "import", "--config=git.abandon-unreachable-commits=false"); err != nil {
+ 		return err
+ 	}

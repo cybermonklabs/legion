@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/workspace/recover_checkpoint.go b/packages/daemon/internal/workspace/recover_checkpoint.go
+--- a/packages/daemon/internal/workspace/recover_checkpoint.go
++++ b/packages/daemon/internal/workspace/recover_checkpoint.go
+@@ -110,7 +110,7 @@
+ 		return err
+ 	}
+ 	if restored == "" {
+-		if _, err := copy.read("--at-op", join, "op", "restore", other); err != nil {
++		if _, err := copy.read("op", "restore", other); err != nil {
+ 			return err
+ 		}
+ 	}

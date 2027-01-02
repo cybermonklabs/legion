@@ -1,0 +1,17 @@
+diff --git a/packages/daemon/internal/workspace/recover_stale.go b/packages/daemon/internal/workspace/recover_stale.go
+--- a/packages/daemon/internal/workspace/recover_stale.go
++++ b/packages/daemon/internal/workspace/recover_stale.go
+@@ -121,11 +121,8 @@
+ 			return err
+ 		}
+ 	}
+-	steps.Begin("keep-revision")
+-	_, err = copy.read("edit", before)
+-	if err != nil && immutableWorkspaceCommit.MatchString(err.Error()) {
+-		_, err = copy.read("new", before)
+-	}
++	steps.Begin("update-stale")
++	_, err = RunCheckedIn(copy.ctx, copy.run, copy.ws, []string{"jj", "workspace", "update-stale"})
+ 	return err
+ }
+ 

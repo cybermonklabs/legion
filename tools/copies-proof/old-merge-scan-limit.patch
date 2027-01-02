@@ -1,0 +1,29 @@
+diff --git a/packages/daemon/internal/workspace/recover_merge_scan.go b/packages/daemon/internal/workspace/recover_merge_scan.go
+--- a/packages/daemon/internal/workspace/recover_merge_scan.go
++++ b/packages/daemon/internal/workspace/recover_merge_scan.go
+@@ -27,6 +27,25 @@
+ )
+ 
+ func (copy staleWorkspace) findCollectedMerge(recorded, head string) (string, error) {
++	counts, err := copy.cloneGit("count-objects", "-v")
++	if err != nil {
++		return "", err
++	}
++	objects := 0
++	for _, line := range strings.Split(counts, "\n") {
++		parts := strings.Fields(line)
++		if len(parts) != 2 || (parts[0] != "count:" && parts[0] != "in-pack:") {
++			continue
++		}
++		var n int
++		if _, err := fmt.Sscan(parts[1], &n); err != nil {
++			return "", err
++		}
++		objects += n
++	}
++	if objects > 500_000 {
++		return "", fmt.Errorf("Git listed more than 500000 objects")
++	}
+ 	debug, err := copy.read("debug", "working-copy")
+ 	if err != nil {
+ 		return "", err
