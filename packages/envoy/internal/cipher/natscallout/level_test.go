@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslevel"
 )
 
@@ -47,6 +48,21 @@ func TestLoginLevelRecordOffersALevelWithItsSettings(t *testing.T) {
 			require.Equal(t, row.label, label)
 		})
 	}
+}
+
+func TestThisBuildKeepsTheBucketsRuleWithoutASetting(t *testing.T) {
+	t.Parallel()
+	levels := answerableLevels()
+	newest := levels[len(levels)-1]
+	require.Equal(t, natslevel.Newest(), newest.level, "this build keeps each deny and rule of the newest record")
+	require.Empty(t, newest.rules, "no setting turns the newest level on")
+	offered := OfferedLevels(Settings{})
+	require.Equal(t, natslevel.Newest(), offered[len(offered)-1])
+
+	first, ok := natslevel.FirstRule(natslevel.RuleBucketsReleasedOnly)
+	require.True(t, ok)
+	unkept := answerable(natslevel.Records(), natslevel.Record{Denies: natsgrant.LevelDenies(natsgrant.LevelExample())}, nil)
+	require.Equal(t, first-1, unkept[len(unkept)-1].level, "a build that does not keep %s answers below level %d", natslevel.RuleBucketsReleasedOnly, first)
 }
 
 func TestLoginLevelRecordLabel(t *testing.T) {

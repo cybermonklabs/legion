@@ -206,6 +206,17 @@ func TestFirstLevels(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestTheBucketsRuleHoldsFromLevelNine(t *testing.T) {
+	level, ok := FirstRule(RuleBucketsReleasedOnly)
+	require.True(t, ok, "no record holds %s", RuleBucketsReleasedOnly)
+	require.Equal(t, 9, level)
+	loaded := Records()
+	require.Greater(t, len(loaded), 8)
+	require.Empty(t, loaded[7].Rules)
+	require.Equal(t, loaded[7].Denies, loaded[8].Denies, "level 9 adds a rule and changes no deny of level 8")
+	require.Equal(t, []Rule{{Name: RuleBucketsReleasedOnly}}, loaded[8].Rules, "no kind or user is exempt from the rule")
+}
+
 func TestFirstLevelOfASubjectThatSeveralDeniesCover(t *testing.T) {
 	wide, narrow, other := deny("mail.>", "Held", "Writer"), deny("mail.barrier", "Held"), deny("other.>")
 	for _, row := range []struct {

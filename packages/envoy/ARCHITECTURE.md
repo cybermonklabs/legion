@@ -3206,8 +3206,9 @@ The six share one module, which pins their dependency versions, and one image; t
   Only a caller that has seen that no other server runs may use `FindStoredReadersOnRunning`, which takes such a cluster, since JetStream still counts a server that has gone.
   Its error counts the readers of each store and names no reader and no subject, since both can hold the name of a project or a session.
 
-- `natslevel` names the login levels of a clustered hub and holds their records, one file for each level above 0: a list of subjects, with the grants that are exempt from each.
+- `natslevel` names the login levels of a clustered hub and holds their records, one file for each level above 0: a list of subjects, with the grants that are exempt from each, and a list of sign-in rules.
   No client that signs in at that level can publish on a subject of the list, except one with an exempt grant.
+  From level 9 the rule `buckets-released-only` (`natslevel.RuleBucketsReleasedOnly`) says that the auth service lets the `buckets` Job in only while the writer hold's row reads `released`, so the Job gets no stream create during a hold.
   The hub's render, the auth service and `natsgrant` take a level's names from it, and it imports the standard library alone, because a record that stood in the package that it judges could change with it.
 
 - The [infrastructure component](infra/ARCHITECTURE.md#nats-authorization) owns the hub's authorization assembly and the checks on static users.
@@ -4835,7 +4836,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - A level's record on `main` never changes, because a hub that runs the level relies on what the record says.
   A test compares each record with the pull request's base (`natslevel/records_base_test.go`).
-  A new deny or a new exemption is a new level, and an auth service offers a level only while its code still holds each deny of that level's record.
+  A new deny, a new exemption or a new rule is a new level, and an auth service offers a level only while its code still holds each deny and each rule of that level's record.
 
 - The listener derives key-based message identities and delivery-record keys through `bus.MsgIDKey`.
   For a publisher-owned key and for the daemon's `legion-` family, the base is the dedupe key itself, followed by a content digest for a daemon outbox key; for every other key it is `envoy.caller.` followed by the key, a prefix no publisher writes.

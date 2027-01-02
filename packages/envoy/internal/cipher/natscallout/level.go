@@ -15,13 +15,15 @@ type loginRule struct {
 
 var loginRules []loginRule
 
+var keptRules = []natslevel.Rule{{Name: natslevel.RuleBucketsReleasedOnly}}
+
 type answerableLevel struct {
 	level int
 	rules []loginRule
 }
 
 func answerableLevels() []answerableLevel {
-	return answerable(natslevel.Records(), natslevel.Record{Denies: natsgrant.LevelDenies(natsgrant.LevelExample())}, loginRules)
+	return answerable(natslevel.Records(), natslevel.Record{Denies: natsgrant.LevelDenies(natsgrant.LevelExample()), Rules: keptRules}, loginRules)
 }
 
 func answerable(records []natslevel.Record, code natslevel.Record, rules []loginRule) []answerableLevel {
