@@ -104,7 +104,8 @@ func TestAnAnswerAboutAnEndedSessionIsWithheldFromAPersonWhoLostItsProject(t *te
 // recorded itself, and the listener's list of projects counts for nothing. The rows a run reads and
 // the sources of its answer take that one rule, so a run hides a session from its person exactly
 // where the agent routes hide it. For a full member they hide the session in a private project he
-// does not see; a restricted member reads no agent route, so they hide both sessions from him.
+// does not see; a restricted member sees somebody else's agent by its id, its kind and its person
+// alone and reads no agent route, so they hide both sessions from him.
 func TestARunJudgesASessionByTheRuleOfTheAgentRoutes(t *testing.T) {
 	t.Parallel()
 	const listed, placed = "ses-listed-vault", "ses-placed-vault"
@@ -135,7 +136,7 @@ func TestARunJudgesASessionByTheRuleOfTheAgentRoutes(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if want := session == placed; outOfSight != want {
+				if want := session == placed || kind == "restricted"; outOfSight != want {
 					t.Fatalf("control: Dispatch places %s out of bob's sight: %t, want %t", session, outOfSight, want)
 				}
 				path := "/api/v2/agents/" + session + "/artifacts"
