@@ -99,7 +99,7 @@ async function proxied(
 
 async function setup(): Promise<void> {
   const project = await described(
-    await box("POST", "/api/v1/projects", { key: "APV", name: "Approve check" })
+    await box("POST", "/api/v2/projects", { key: "APV", name: "Approve check" })
   );
   if (project.status !== 201 && project.status !== 200)
     fail(`the project: ${JSON.stringify(project)}`);

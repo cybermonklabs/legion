@@ -43,7 +43,7 @@ agent_request() {
     "$@"
 }
 
-project="$(request -X POST "${dispatch_url}/api/v1/projects" \
+project="$(request -X POST "${dispatch_url}/api/v2/projects" \
   -d "{\"key\":\"${project_key}\",\"name\":\"Dispatch API E2E\"}")"
 [[ "$project" == *"\"key\":\"${project_key}\""* ]] || {
   printf 'project response did not contain %s: %s\n' "$project_key" "$project" >&2
