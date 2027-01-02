@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -244,20 +245,21 @@ func NotedSession(session string, credential *model.Credential) string {
 	return session
 }
 
-const sessionRecordsLimit = 4096
+const sessionRecordsLimit = 32768
 
 type SessionRecord struct {
 	session string
+	name    string
 	Person  string           `json:"-" dispatch:"private"`
 	Use     store.SessionUse `json:"-" dispatch:"private"`
 }
 
 type SessionRecords struct {
-	Mu        sync.Mutex               `json:"-" dispatch:"private"`
-	Order     list.List                `json:"-" dispatch:"private"`
-	Items     map[string]*list.Element `json:"-" dispatch:"private"`
-	Forgotten uint64                   `json:"-" dispatch:"private"`
-	missed    map[missedRecord]int
+	Mu     sync.Mutex               `json:"-" dispatch:"private"`
+	Order  list.List                `json:"-" dispatch:"private"`
+	Items  map[string]*list.Element `json:"-" dispatch:"private"`
+	named  map[string]*list.Element
+	missed map[missedRecord]int
 }
 
 func (records *SessionRecords) Remember(session string) *SessionRecord {
@@ -266,24 +268,65 @@ func (records *SessionRecords) Remember(session string) *SessionRecord {
 		return element.Value.(*SessionRecord)
 	}
 	if records.Items == nil {
-		records.Items = make(map[string]*list.Element)
+		records.Items, records.named = make(map[string]*list.Element), make(map[string]*list.Element)
 	}
-	record := &SessionRecord{session: session}
-	records.Items[session] = records.Order.PushFront(record)
+	record := &SessionRecord{session: session, name: events.SessionAccessName(session)}
+	element := records.Order.PushFront(record)
+	records.Items[session] = element
+	if record.name != "" {
+		records.named[record.name] = element
+	}
 	if records.Order.Len() > sessionRecordsLimit {
-		oldest := records.Order.Back()
-		records.Order.Remove(oldest)
-		delete(records.Items, oldest.Value.(*SessionRecord).session)
+		records.drop(records.Order.Back())
 	}
 	return record
 }
 
+func (records *SessionRecords) drop(element *list.Element) {
+	record := records.Order.Remove(element).(*SessionRecord)
+	delete(records.Items, record.session)
+	delete(records.named, record.name)
+}
+
+// Write runs write, which settles in the database what this process may then remember of session, and lets remember keep it.
+// A process that forgets the session while write runs does not remember it: what another process wrote can stand in front of it.
+func (records *SessionRecords) Write(session string, write func() (settled bool, err error), remember func(*SessionRecord)) error {
+	records.Mu.Lock()
+	record := records.Remember(session)
+	records.Mu.Unlock()
+	settled, err := write()
+	if err != nil || !settled {
+		return err
+	}
+	records.Mu.Lock()
+	defer records.Mu.Unlock()
+	if element, held := records.Items[session]; held && element.Value.(*SessionRecord) == record {
+		remember(record)
+	}
+	return nil
+}
+
+// Forget forgets every session.
 func (records *SessionRecords) Forget() {
 	records.Mu.Lock()
 	defer records.Mu.Unlock()
 	records.Order.Init()
 	clear(records.Items)
-	records.Forgotten++
+	clear(records.named)
+}
+
+// ForgetNamed forgets the session that a message on events.SessionAccessChannel names, and every session where the message names
+// none.
+func (records *SessionRecords) ForgetNamed(name string) {
+	if name == "" {
+		records.Forget()
+		return
+	}
+	records.Mu.Lock()
+	defer records.Mu.Unlock()
+	if element, held := records.named[name]; held {
+		records.drop(element)
+	}
 }
 
 func ProofStoreFault(ctx context.Context, err error) string {

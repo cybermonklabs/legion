@@ -34,29 +34,28 @@ const (
 )
 
 var entries = map[string]entry{
-	"delivery_changes":                {},
-	"dispatch_access_changed":         {},
-	"dispatch_backlink_marks":         {},
-	"dispatch_block_schema":           {},
-	"dispatch_broker_revocations":     {},
-	"dispatch_build_announced":        {},
-	"dispatch_ci_serving":             {},
-	"dispatch_delivery_intents":       {},
-	"dispatch_delivery_settings":      {},
-	"dispatch_deploy_fan_out":         {},
-	"dispatch_edit_notices":           {},
-	"dispatch_embeddings":             {},
-	"dispatch_excerpts_owed":          {},
-	"dispatch_github_authority":       {},
-	"dispatch_legion_settings":        {},
-	"dispatch_merge_group_cancel":     {},
-	"dispatch_merge_window":           {},
-	"dispatch_merge_window_refresh":   {},
-	"dispatch_rank_orders":            {},
-	"dispatch_server_processes":       {},
-	"dispatch_session_access_changed": {},
-	"dispatch_task_progress_owed":     {},
-	"dispatch_upkeep":                 {},
+	"delivery_changes":              {},
+	"dispatch_access_changed":       {},
+	"dispatch_backlink_marks":       {},
+	"dispatch_block_schema":         {},
+	"dispatch_broker_revocations":   {},
+	"dispatch_build_announced":      {},
+	"dispatch_ci_serving":           {},
+	"dispatch_delivery_intents":     {},
+	"dispatch_delivery_settings":    {},
+	"dispatch_deploy_fan_out":       {},
+	"dispatch_edit_notices":         {},
+	"dispatch_embeddings":           {},
+	"dispatch_excerpts_owed":        {},
+	"dispatch_github_authority":     {},
+	"dispatch_legion_settings":      {},
+	"dispatch_merge_group_cancel":   {},
+	"dispatch_merge_window":         {},
+	"dispatch_merge_window_refresh": {},
+	"dispatch_rank_orders":          {},
+	"dispatch_server_processes":     {},
+	"dispatch_task_progress_owed":   {},
+	"dispatch_upkeep":               {},
 
 	"delivery_freshness": {
 		sends: []string{"json_build_object( 'last_event_at', new.last_event_at, 'last_reconcile_at', new.last_reconcile_at, 'last_error', case when new.last_error is not null then 'The last delivery reconcile failed.' end)::text"},
@@ -99,6 +98,10 @@ var entries = map[string]entry{
 		sends: []string{"id::text"}, form: `[0-9]*`,
 		why: "the number of a new legion_reads row, from one counter for all projects; nothing for a changed setting",
 	},
+	"dispatch_session_access_changed": {
+		sends: []string{hashOfARandomID("new.id", `^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`), hashOfARandomID("{$1}", "{randomSessionID}")}, form: `(?:[0-9a-f]{64})?`,
+		why: "a hash of an agent session's id where that is a UUID, which nobody guesses; nothing for an id that somebody chose, which can hold a project's key",
+	},
 	"dispatch_workflow_runs": {
 		sends: []string{"{strconv.FormatInt(written.newest, 10)}"}, form: rowNumber,
 		why: "the number of a new workflow_tuples row, from one counter for all projects",
@@ -113,6 +116,10 @@ var entries = map[string]entry{
 	"dispatch_server_deregistered": {sends: []string{"{r.ID}"}, form: randomID, why: "only a test build sends it"},
 	"dispatch_test_hook_acks":      {sends: []string{"{string(payload)}"}, form: anything, why: "only a test build sends it"},
 	"dispatch_test_hooks":          {sends: []string{"{part}"}, form: anything, why: "only a test build sends it"},
+}
+
+func hashOfARandomID(id, pattern string) string {
+	return "case when " + id + " ~ '" + pattern + "' then encode(sha256(convert_to(" + id + ", 'UTF8')), 'hex') else '' end"
 }
 
 // unsent holds the channels that a constant names and nothing in the server notifies, with the reason.
