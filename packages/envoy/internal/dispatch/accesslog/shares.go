@@ -110,7 +110,7 @@ func NewShares(registry *metrics.Registry, clk clock.Clock) *Shares {
 }
 
 func (s *Shares) charge(kind chargeKind, id string, spent time.Duration) {
-	if s == nil {
+	if s == nil || kind == chargeSession {
 		return
 	}
 	s.seconds[kind].Add(spent)
