@@ -309,7 +309,7 @@ The daemon logs each refusal once, so a launch with no new line carries the same
 | --- | --- |
 | `pid <n> is running and its control endpoint <path> does not answer (…)` | Check the cause in parentheses and the daemon's supervisor. `legion stop` signals no process when the endpoint does not answer. |
 | `control identity mismatch: want …, got …` | The socket answered with another daemon's identity. Check the registry and the state directory before stopping either daemon. |
-| `pid <n> belongs to a daemon of the previous release` | Stop that daemon through its supervisor once; this release does not signal the PID in its registry entry. |
+| `cannot check whether pid <n> is this daemon, because the registry holds no start time for it` | Stop that daemon through its supervisor. `legion stop`, `legion restart` and `legion status` signal no process whose registry entry holds no start time, and keep the entry. |
 
 When `legion stop`, SIGTERM, a rollout or a node drain stops the daemon, it logs `legion daemon stopping`, with
 `deciding` naming each claim whose decision is in flight and its event. It cuts short every

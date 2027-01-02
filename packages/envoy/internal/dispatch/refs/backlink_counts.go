@@ -313,16 +313,10 @@ func rowNamesNoNode(column string) string { return column + ` is null` }
 // release before this one deletes a row and appends no retraction, so the tuple outlives the row,
 // and only the row can say the edge still stands; that build may also write the row again with
 // no node, which its table's arm then answers alone. graph_edges' tuple arm makes the same join
-// (migrations 20261109215947 and 20261125163553). An ask holds a follower row per session, so the
-// follower row that carries a followed_by is the one of the session the tuple reaches.
+// (migration 20261109215947).
 func projectionCarries(table, fromKind, alias string) string {
-	session := ""
-	// kept for one release: asks-arms
-	if table == "ask_followers" {
-		session = ` and projected.session_id = ` + alias + `.to_id`
-	}
 	return `exists (select 1 from ` + table + ` projected
-		where projected.node_kind = '` + fromKind + `' and projected.node_address = ` + alias + `.from_id` + session + `)`
+		where projected.node_kind = '` + fromKind + `' and projected.node_address = ` + alias + `.from_id)`
 }
 
 // blockRefCarries is projectionCarries for a link, whose projection row is the block_refs row of
@@ -664,21 +658,12 @@ var backlinkArms = map[string][]backlinkArm{
 	// The view addresses an artifact by artifacts.ref_key, so each arm starts at artifacts
 	// through the unique artifacts_ref_key_key and joins the table that points at it.
 	"artifact": {
-		// asks_anchor_artifact, on the same coalesce the join makes; the store states the same
-		// fact as an ask's anchored_to, answered while the ask's row carries its node. It goes
-		// with graph_edges' arm over asks, and the store's reading of an ask's anchored_to then
-		// joins no asks row, as the view's tuple arm does then.
-		// kept for one release: asks-arms
-		{kind: "anchored_to", from: `artifacts a join asks k on coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = a.id`, alias: "k", toID: `a.ref_key`,
-			fromKind: "ask", fromID: `k.id::text`, projected: `k.node_kind`, projectedIn: "asks"},
+		{kind: graphstore.TupleAnchoredTo, storedFrom: []string{graphstore.KindAsk}},
+		{kind: graphstore.TupleOwnedBy, storedFrom: []string{graphstore.KindAsk}},
 		// comments_anchor_artifact, on the same cast the join makes; the store states the same
 		// fact as a comment's anchored_to, answered while the comment's row carries its node.
 		{kind: "anchored_to", from: `artifacts a join comments c on (c.anchor->>'artifact_id')::uuid = a.id`, alias: "c", toID: `a.ref_key`,
 			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, projectedIn: "comments"},
-		// asks_artifact_id, and the ask's owned_by in the store, which go as an ask's anchored_to does.
-		// kept for one release: asks-arms
-		{kind: "owned_by", from: `artifacts a join asks k on k.artifact_id = a.id`, alias: "k", toID: `a.ref_key`,
-			fromKind: "ask", fromID: `k.id::text`, projected: `k.node_kind`, projectedIn: "asks"},
 		// comments_artifact_created, and the comment's owned_by in the store.
 		{kind: "owned_by", from: `artifacts a join comments c on c.artifact_id = a.id`, alias: "c", toID: `a.ref_key`,
 			fromKind: graphstore.KindComment, fromID: `c.id::text`, projected: `c.node_kind`, projectedIn: "comments"},
@@ -726,13 +711,7 @@ var backlinkArms = map[string][]backlinkArm{
 			fromKind: "issue", fromID: `m.issue_key`},
 	},
 	"session": {
-		// ask_followers_session_id (migration 20261101182419), which exists for this arm; the
-		// store states the same fact as an ask's followed_by, answered while the follower row of
-		// that ask and that session carries the ask's node (projectionCarries' session test). It
-		// goes as the artifact's arms over asks do.
-		// kept for one release: asks-arms
-		{kind: "followed_by", from: `ask_followers f`, alias: "f", toID: `f.session_id`,
-			fromKind: "ask", fromID: `f.ask_id::text`, projected: `f.node_kind`, projectedIn: "ask_followers"},
+		{kind: graphstore.TupleFollowedBy, storedFrom: []string{graphstore.KindAsk}},
 		// graph_tuples_as_of_in: what a session wrote of the kinds the view answers its
 		// authored_by from.
 		authoredByReasoning,

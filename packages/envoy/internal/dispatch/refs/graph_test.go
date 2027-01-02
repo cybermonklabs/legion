@@ -1234,7 +1234,6 @@ var edgesFixtureTables = []copyTable{
 	{name: "issue_component_members", columns: []string{"issue_key", "project_key", "component_id"}},
 	{name: "artifacts", columns: []string{"id", "issue_key", "project_key", "slug", "name", "kind", "ref_key", "created_by", "created_at"}},
 	{name: "asks", columns: []string{"id", "issue_key", "artifact_id", "anchor", "author", "question", "created_at"}},
-	{name: "ask_followers", columns: []string{"ask_id", "session_id", "since"}},
 	{name: "comments", columns: []string{"id", "issue_key", "artifact_id", "anchor", "author", "body", "reply_to", "answers", "ask_id", "replies_to_block", "created_at"}},
 	{name: "messages", columns: []string{"id", "issue_key", "author", "body", "in_reply_to", "replies_to_block", "created_at"}},
 	{name: "document_blocks", columns: []string{"artifact_id", "block_id", "node_id", "type", "text_sha256", "excerpt", "changed_version", "changed_at", "created_at"}},
@@ -1447,6 +1446,11 @@ func (w *edgesFixtureWriter) shapedTie(document edgesDocument, blockID string, t
 	return ask, at
 }
 
+func (w *edgesFixtureWriter) askRelation(ask, kind string, to Target, at time.Time) {
+	w.storeNode(graphstore.KindAsk, ask, graphstore.KindAsk, graphstore.StateLive)
+	w.storeTuple(graphstore.KindAsk, ask, kind, to, at, true)
+}
+
 // itemBlockRef writes a mention from block blockID of an item, and answers its source node id
 // and its time.
 func (w *edgesFixtureWriter) itemBlockRef(kind ItemKind, itemID, blockID string, to Target) (string, time.Time) {
@@ -1511,7 +1515,7 @@ func (w *edgesFixtureWriter) outsideGraph() {
 		attached := w.at()
 		w.add("issue_components", key, "explicit", attached, attached)
 		w.add("issue_component_members", key, "OUT", component)
-		w.add("ask_followers", asks[index], "session-"+strconv.Itoa(index), w.at())
+		w.askRelation(asks[index], graphstore.TupleFollowedBy, Target{Kind: graphstore.KindSession, ID: "session-" + strconv.Itoa(index)}, w.at())
 	}
 	target := func(index int) Target {
 		other := (index*7 + 3) % n
@@ -1763,6 +1767,9 @@ func (w *edgesFixtureWriter) subjectDocument() (edgesSubject, edgesSubject) {
 		{kind: ItemComment, edge: "owned_by", row: edgesItem{artifact: new(document.id)}},
 	} {
 		id, at := w.item(item.kind, item.row)
+		if item.kind == ItemAsk {
+			w.askRelation(id, item.edge, subject.node, at)
+		}
 		subject.listed = append(subject.listed, edgeAt(item.edge, string(item.kind), id, "", at))
 		whole.listed = append(whole.listed, edgeAt(item.edge, string(item.kind), id, "", at))
 	}

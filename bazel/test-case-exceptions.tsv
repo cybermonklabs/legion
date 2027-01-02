@@ -5798,8 +5798,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/record:record_test	go	["TestWaitingBreaksReturnedAgeTiesByOwedRowThenKey"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestWaitingIncludesOnlySlotlessHandedOverTodoRootsAndOrphansInKeyOrder"]	300	-
 //packages/daemon/internal/record:record_test	go	["TestWaitingLinePartAndKeyOnEveryEntry"]	300	-
-//packages/daemon/internal/registry:registry_test	go	["TestAliveIsFalseForAPidAnotherProcessReused"]	300	-
-//packages/daemon/internal/registry:registry_test	go	["TestAliveIsFalseForAProcessWhosePathMerelyContainsLegion"]	300	-
 //packages/daemon/internal/registry:registry_test	go	["TestAliveIsFalseForAReapedPid"]	300	-
 //packages/daemon/internal/registry:registry_test	go	["TestAliveIsTrueForARunningLegion"]	300	-
 //packages/daemon/internal/registry:registry_test	go	["TestClaimAdmitsOneLegionPerTeamUnderContention"]	300	-
@@ -17717,7 +17715,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheAdapterReportsEachUpdateAsStoredOrNot"]	300	-
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheAppendGateClosesARoomWhoseRecordAlreadyReadsItsIssueClosed"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_7","go",["TestTheAppendGateClosesARoomWhoseRecordAlreadyReadsItsIssueClosed"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheAppendGatesCloseStandsOverASocketAdmittedWhileItRan"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_8","go",["TestTheAppendGatesCloseStandsOverASocketAdmittedWhileItRan"]]
-//packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheAsksArmsAnswerEachRowOnce"]	300	-
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_24","go",["TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheBackfillsStaleMarkLeavesARetiredDocumentUnmarked"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_8","go",["TestTheBackfillsStaleMarkLeavesARetiredDocumentUnmarked"]]
 //packages/envoy/internal/dispatch/docs:docs_test	go	["TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent"]	300	["//packages/envoy/internal/dispatch/docs:docs_test_shard_12","go",["TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent"]]

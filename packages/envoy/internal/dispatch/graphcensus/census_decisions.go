@@ -114,22 +114,16 @@ func tieProjection(kind, note string, holders ...string) projection {
 
 const edgeSuffix = "_edge"
 
-func edgeProjection(name, kind, note, unmarked, pastBound string, holders ...string) projection {
+func edgeProjection(name, kind, note, aside, pastBound string, holders ...string) projection {
 	return projection{
 		name: name, nodeKind: strings.Join(holders, ", "), table: "graph_edges", note: note, emptyAgrees: true,
-		rows:      graphEdgesOut(kind, unmarked, holders...),
+		rows:      graphEdgesOut(kind, aside, holders...),
 		tuples:    heldTuples(`t.kind = '`+kind+`'`, holders...),
 		pastBound: pastBound,
 	}
 }
 
-const (
-	askRowUnmarked      = `exists (select 1 from asks k where k.id::text = n.id and k.node_kind is null)`
-	followerRowUnmarked = `exists (select 1 from ask_followers f
-		where f.ask_id::text = n.id and f.session_id = edge.to_id and f.node_kind is null)`
-)
-
-func graphEdgesOut(kind, unmarked string, holders ...string) string {
+func graphEdgesOut(kind, aside string, holders ...string) string {
 	read := `
 		select 'graph_edges ' || n.kind || ':' || n.id, n.kind, n.id, edge.kind, edge.to_kind, edge.to_id
 		from graph_nodes n
@@ -140,9 +134,9 @@ func graphEdgesOut(kind, unmarked string, holders ...string) string {
 			offset 0
 		) edge
 		where ` + kindIn("n.kind", holders) + ` and n.state <> '` + graphstore.StateGone + `'`
-	if unmarked != "" {
+	if aside != "" {
 		read += `
-		  and not ` + unmarked
+		  and not ` + aside
 	}
 	return read
 }

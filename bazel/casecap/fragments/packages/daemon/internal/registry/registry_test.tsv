@@ -1,5 +1,3 @@
-["TestAliveIsFalseForAPidAnotherProcessReused"]	300
-["TestAliveIsFalseForAProcessWhosePathMerelyContainsLegion"]	300
 ["TestAliveIsFalseForAReapedPid"]	300
 ["TestAliveIsTrueForARunningLegion"]	300
 ["TestClaimAdmitsOneLegionPerTeamUnderContention"]	300

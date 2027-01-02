@@ -432,12 +432,11 @@ func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int6
 
 // IssuesOfSignals answers the keys of the issues that payloads of RunsChannel stand for. A number is
 // the seq of a tuple and stands for the issue that the tuple's node is part of, or for none where no
-// such tuple is. A server of an older build sends the issue's key, which stands for itself.
+// such tuple is.
 func IssuesOfSignals(ctx context.Context, q store.Queryer, payloads []string) ([]string, error) {
-	// kept for one release: keyed-notifications
-	tuples, issues := pglisten.Numbers(payloads)
+	tuples := pglisten.Numbers(payloads)
 	if len(tuples) == 0 {
-		return issues, nil
+		return nil, nil
 	}
 	rows, err := q.Query(ctx, `
 		select distinct part.to_id
@@ -447,9 +446,9 @@ func IssuesOfSignals(ctx context.Context, q store.Queryer, payloads []string) ([
 	if err != nil {
 		return nil, fmt.Errorf("read the issues of the signalled runs: %w", err)
 	}
-	read, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("read the issues of the signalled runs: %w", err)
 	}
-	return append(issues, read...), nil
+	return issues, nil
 }
