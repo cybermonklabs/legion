@@ -118,7 +118,6 @@ func TestLegionCIRollupStaysWhenBrowserChecksSettle(t *testing.T) {
 }
 
 func TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch(t *testing.T) {
-	apitest.DispatchCLI(t)
 	t.Parallel()
 	const repo = "acme/widgets"
 	handler, database := testserver.ResultsGitHub(t, map[string]bool{repo: true}, func(string, string) string { return "diverged" })

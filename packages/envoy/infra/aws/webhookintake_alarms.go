@@ -94,24 +94,17 @@ func newIntakeAlarms(ctx *pulumi.Context, name string, args *WebhookIntakeArgs, 
 	}
 
 	namespace := "Envoy/WebhookIntake/" + name
-	for _, alert := range core.IntakeListenerLogAlerts() {
-		alarmName := name + "-" + alert.Name
-		if err := newMetricFilter(ctx, rendering.MetricFilter{
-			LogicalName: alarmName + "-count", MetricName: alert.Metric, MetricNamespace: namespace,
-			Pattern: fmt.Sprintf(`{ $.msg = %q }`, alert.Message),
-		}, args.ListenerLogGroupName, child); err != nil {
-			return err
-		}
-		destination := args.WarningTopicArn
-		if alert.Page {
-			destination = pager
-		}
-		alarm := intakeAlarm(alert.Summary, 1, 1, "GreaterThanOrEqualToThreshold", destination, tags)
-		alarm.Namespace, alarm.MetricName = pulumi.String(namespace), pulumi.String(alert.Metric)
-		alarm.Period, alarm.Statistic = pulumi.Int(60), pulumi.String("Sum")
-		if _, err := cloudwatch.NewMetricAlarm(ctx, alarmName, alarm, child...); err != nil {
-			return err
-		}
+	if err := newMetricFilter(ctx, rendering.MetricFilter{
+		LogicalName: name + "-hour-failure-count", MetricName: "DeliveryFailingForAnHour", MetricNamespace: namespace,
+		Pattern: fmt.Sprintf(`{ $.msg = %q }`, core.IntakeFailureWarning),
+	}, args.ListenerLogGroupName, child); err != nil {
+		return err
+	}
+	warning := intakeAlarm("A webhook delivery has been failing for an hour.", 1, 1, "GreaterThanOrEqualToThreshold", args.WarningTopicArn, tags)
+	warning.Namespace, warning.MetricName = pulumi.String(namespace), pulumi.String("DeliveryFailingForAnHour")
+	warning.Period, warning.Statistic = pulumi.Int(60), pulumi.String("Sum")
+	if _, err := cloudwatch.NewMetricAlarm(ctx, name+"-hour-failure", warning, child...); err != nil {
+		return err
 	}
 	return newIntakeCrashAlarm(ctx, name, namespace, args.ClusterArn, args.ListenerServiceName, pager, tags, child)
 }

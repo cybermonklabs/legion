@@ -120,6 +120,7 @@ type config struct {
 	Sandbox   string              `json:"sandbox_mode"`
 	Profiles  bool                `json:"allow_login_shell"`
 	Updates   bool                `json:"check_for_update_on_startup"`
+	Unwarned  bool                `json:"suppress_unstable_features_warning"`
 	Features  features            `json:"features"`
 	Tools     tools               `json:"tools"`
 }
@@ -173,10 +174,12 @@ type enabled struct {
 // each tool without a question, and the model has no tool that asks a person. Codex runs no command in a login
 // shell: Debian's /etc/profile sets PATH again, and the shell then finds none of the role's own commands. Codex runs
 // the second version of its subagents with each model: with the first one, it gives the model only the first result
-// of a subagent (jobs). The adapter keeps no log of its own, which would hold the environment of each tool server.
+// of a subagent (jobs). Codex does not warn of the features that are on here: the adapter writes a warning as words of the
+// agent, so after each new start a person would read it as the end of the agent's last answer. The adapter keeps no log of
+// its own, which would hold the environment of each tool server.
 func (c *Codex) Command() agentrun.Command {
 	chosen := config{RoleText: c.settings.RoleText, Model: c.settings.Model, Effort: c.settings.Effort, Approval: "never", Sandbox: "danger-full-access",
-		Features: features{CodeMode: true, Subagents: subagents{Enabled: true, WaitForAgent: true}}}
+		Unwarned: true, Features: features{CodeMode: true, Subagents: subagents{Enabled: true, WaitForAgent: true}}}
 	if gateway := c.settings.Gateway; gateway != (Gateway{}) {
 		chosen.Provider = "legion"
 		chosen.Providers = map[string]provider{chosen.Provider: {Name: "Legion Responses gateway", URL: gateway.URL, Protocol: "responses",

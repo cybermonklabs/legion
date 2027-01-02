@@ -559,7 +559,7 @@ func readInboxReadThreads(
 		}
 	}
 	if scope.wantsAgentThreads() {
-		args := append(unreadDirectRepliesArgs(actor.ID), mark, scope.credential)
+		args := append(core.UnreadDirectRepliesArgs(actor.ID, nil), mark, scope.credential)
 		if err := readInboxAgentRows(ctx, tx, &read, agentThreads, args); err != nil {
 			return read, err
 		}

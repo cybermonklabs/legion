@@ -23,16 +23,17 @@ func (w *window) ask(i, x, q int, ranks []int) (byRank, ok bool) {
 	if !w.pairs(i, x, q) || !w.peer[q] {
 		return false, false
 	}
-	byRank = !w.inFlight(i) && (w.mayLendRank(q) || w.queueUnread(q)) && w.countsAgainstRun(q, ranks)
+	byRank = !w.inFlight(i) && (w.mayLendRank(q) || w.runningHolder(q) || w.queueUnread(q)) && w.countsAgainstRun(q, ranks)
 	return byRank, byRank || w.inFlight(q) || w.memberDraftUnread(q)
 }
 
 // mayBeAsked is whether a run may ask about a conflict with pull request q at all: q holds
-// (holder), may hold on a fact not read (holderUnread), or is in a merge group (inFlight). None of
-// the three reads the run or the layer that asks, so refreshRanks reads them once for each window,
-// into peer, and ask and completionIndex read peer for each run and layer.
+// (holder), holds by its running checks (runningHolder), may hold on a fact not read
+// (holderUnread), or is in a merge group (inFlight). None of the four reads the run or the layer
+// that asks, so refreshRanks reads them once for each window, into peer, and ask and
+// completionIndex read peer for each run and layer.
 func (w *window) mayBeAsked(q int) bool {
-	return w.holder(q) || w.holderUnread(q) || w.inFlight(q)
+	return w.holder(q) || w.runningHolder(q) || w.holderUnread(q) || w.inFlight(q)
 }
 
 func (w *window) questions(i int) []question {

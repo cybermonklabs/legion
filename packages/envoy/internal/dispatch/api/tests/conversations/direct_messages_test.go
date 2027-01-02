@@ -318,8 +318,8 @@ func TestAgentRepliesToADirectMessageAreUnreadForItsSenderUntilRead(t *testing.T
 }
 
 // Three things turn this red and nothing else does: the read-mark write's model.CanonicalLogin
-// (writeUserAgentStateIn), the canonical/raw split of the marks that agentStatesQuery reads, and the
-// arguments that read builds (agentStates). It never calls the conversation window, so it is not
+// (state.go:307), direct_marks' deliberate canonical/raw split, and the arguments the shared read
+// path builds (unreadDirectRepliesArgs). It never calls the conversation window, so it is not
 // window coverage; deleting it as redundant would take all three guards away with every other
 // test still green.
 //
@@ -528,7 +528,7 @@ func TestTheWindowReturnsEveryUnreadConversationBesideTheFiftyMostActive(t *test
 	}
 }
 
-// The count (agentStatesQuery) and the window read one definition of an unread reply, so
+// The count and the window read one definition of an unread reply (unreadDirectRepliesCTE), so
 // for every session the count equals the number of unread replies the window shows. The login is
 // mixed-case on purpose: with a login whose raw and canonical forms are the same, a call site
 // passing the raw one would pass this test while the window read zero roots.

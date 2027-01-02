@@ -123,6 +123,7 @@ func newMailHub(t *testing.T, log, mail *hub) *mailHub {
 func (h *mailHub) staysOn(i int) {
 	h.t.Helper()
 	if h.log == h.hub {
+		h.store.AwaitBucket(h.t, native.PresenceBucket)
 		h.hub = hubOf(h.t, h.store, h.members[i])
 		h.log = h.hub
 	} else {

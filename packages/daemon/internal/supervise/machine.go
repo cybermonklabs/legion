@@ -2251,7 +2251,7 @@ func (m *Machine) unlock() {
 	if m.rereadOwed == "" {
 		m.publish()
 		if r := m.claimedPodRegistration(); r != nil && r.wakeTask &&
-			(m.claim.State == StateReady || m.claim.State == StateIdle || m.claim.State == StateWorking) && m.TaskWorkerKey(m.claim) != "" {
+			(m.claim.State == StateReady || m.claim.State == StateIdle) && m.TaskWorkerKey(m.claim) != "" {
 			r.wakeTask = false
 			tellKeyReady = m.deps.TaskWorkerKeyReady
 		}

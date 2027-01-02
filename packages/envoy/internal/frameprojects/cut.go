@@ -28,8 +28,7 @@ type Reader struct {
 	KeepsUnsourced    bool
 
 	seesListed      func(session string) bool
-	readsDeliveryOf func(target, session, state string) bool
-	ownsAgent       func(session string) bool
+	readsDeliveryOf func(target, session string) bool
 }
 
 func (r Reader) seesUnplaced() bool { return r.SeesUnplaced != nil && r.SeesUnplaced() }
@@ -42,25 +41,23 @@ func (r Reader) Is(session string) bool {
 func (r Reader) seesSession(id string) bool { return r.Is(id) || r.seesUnplaced() }
 
 func (r Reader) knowsSession(id string) bool {
-	return r.Is(id) || r.seesListed != nil && r.seesListed(id) && (r.ownsAgent == nil || r.ownsAgent(id))
+	return r.Is(id) || r.seesListed != nil && r.seesListed(id)
 }
 
 // HideSessions takes out of the payload of an event what it says of a session that seesSession refuses, for a reader of Dispatch's
 // event lists or of a page's live socket, and reports whether that changed it. It takes what Cut takes for a session that reads the
 // event from the listener, with these differences: a hidden session is blank where Cut leaves the member out, a list of sessions keeps
-// those that seesSession takes, a delivery keeps the ids of its session and its envelope and loses its title and its errors alone, also
-// where ownsAgent refuses its session. One to a role that names no session loses its title, which can be that of any session that holds
-// the role. One that readsDelivery (access.ReadsDelivery, access.ReadsMessageDelivery) refuses reads as KeptForRole, and a failed one of
-// a comment to an agent that ownsAgent refuses as FailedToNobody. The authors of the event are not its to judge.
+// those that seesSession takes, a delivery keeps the ids of its session and its envelope and loses its title and its errors alone. One
+// to a role that names no session loses its title, which can be that of any session that holds the role. One that readsDelivery
+// (access.ReadsDelivery) refuses reads as KeptForRole. The authors of the event are not its to judge.
 func HideSessions(
-	kind string, payload map[string]json.RawMessage, sees, seesSession, ownsAgent func(string) bool, readsDelivery func(target, session, state string) bool,
+	kind string, payload map[string]json.RawMessage, sees, seesSession func(string) bool, readsDelivery func(target, session string) bool,
 ) (bool, error) {
 	reader := Reader{Sees: sees, seesListed: seesSession, readsDeliveryOf: readsDelivery}
 	sessionsHidden, err := reader.hideSessions(kind, payload)
 	if err != nil {
 		return false, err
 	}
-	reader.ownsAgent = ownsAgent
 	deliveriesHidden, err := reader.hideDeliveries(kind, payload)
 	return sessionsHidden || deliveriesHidden, err
 }
@@ -455,8 +452,7 @@ func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) 
 		if kind == "comment.delivery" {
 			none = `null`
 		}
-		failed := r.failedToNobody(payload, kind, target)
-		return r.hideDelivery(payload, target, none) || failed, nil
+		return r.hideDelivery(payload, target, none), nil
 	case !strings.HasPrefix(kind, "comment.") && !strings.HasPrefix(kind, "suggestion.") && !strings.HasPrefix(kind, "message."):
 		return false, nil
 	}
@@ -484,11 +480,10 @@ func (r Reader) hideDeliveries(kind string, payload map[string]json.RawMessage) 
 		none = `""`
 	}
 	hide := func(delivery map[string]json.RawMessage, target, none string) bool {
-		if !r.readsDelivery(target, roleframe.JSONText(delivery["session_id"]), roleframe.JSONText(delivery["state"])) {
+		if !r.readsDelivery(target, roleframe.JSONText(delivery["session_id"])) {
 			return KeptForRole(delivery, none)
 		}
-		failed := r.failedToNobody(delivery, kind, target)
-		return r.hideDelivery(delivery, target, none) || failed
+		return r.hideDelivery(delivery, target, none)
 	}
 	deliveriesHidden, err := r.hideEach(payload, "deliveries", func(delivery map[string]json.RawMessage, target string) bool {
 		return hide(delivery, target, none)
@@ -538,12 +533,12 @@ func (r Reader) hideEach(payload map[string]json.RawMessage, field string, hide 
 	return changed, nil
 }
 
-// readsDelivery says that the reader may read what became of a delivery to target that reached session, and is in state. For a reader
-// of Dispatch that is access.ReadsDelivery, and the listener judges by the same rule. An edge listener knows nothing of its reader's projects
+// readsDelivery says that the reader may read what became of a delivery to target that reached session. For a reader of Dispatch
+// that is access.ReadsDelivery, and the listener judges by the same rule. An edge listener knows nothing of its reader's projects
 // beyond those that a frame names, so it gives each (SeesResult is nil there).
-func (r Reader) readsDelivery(target, session, state string) bool {
+func (r Reader) readsDelivery(target, session string) bool {
 	if r.readsDeliveryOf != nil {
-		return r.readsDeliveryOf(target, session, state)
+		return r.readsDeliveryOf(target, session)
 	}
 	role, routed := strings.CutPrefix(target, "role:")
 	return !routed || r.SeesResult == nil || session != "" && r.Is(session) ||
@@ -554,8 +549,7 @@ func (r Reader) readsDelivery(target, session, state string) bool {
 var writtenOfDelivery = []string{"comment_id", "message_id", "target", "attempt", "delivery", "created_at", "requested_by", "body"}
 
 // KeptForRole gives a delivery to a role, or a mention of one, the form of one that Dispatch keeps for whoever holds the role next,
-// whatever became of it, so that it doesn't tell whether anybody holds the role. A message to an agent that isn't the reader's own takes the
-// same form, so that it doesn't tell whether there is such an agent. none is the session_id of one that reached nobody:
+// whatever became of it, so that it doesn't tell whether anybody holds the role. none is the session_id of one that reached nobody:
 // `""` for a delivery of a message, and `null` for one of a comment, which has no accepted_at and no accepted_as until a session takes
 // it. A member that it doesn't know is left out. It reports whether that changed delivery.
 func KeptForRole(delivery map[string]json.RawMessage, none string) bool {
@@ -578,30 +572,6 @@ func KeptForRole(delivery map[string]json.RawMessage, none string) bool {
 			delete(delivery, member)
 		}
 		changed = true
-	}
-	return changed
-}
-
-func (r Reader) failedToNobody(delivery map[string]json.RawMessage, kind, target string) bool {
-	agent, direct := strings.CutPrefix(target, "session:")
-	return direct && r.ownsAgent != nil && !r.ownsAgent(agent) && !strings.HasPrefix(kind, "message.") && FailedToNobody(delivery)
-}
-
-// FailedToNobody gives a failed attempt to tell an agent of a comment the form of one to an id that nobody has, so that it doesn't tell
-// whether there is such an agent. It leaves an attempt that did not fail as it is, and reports whether it changed delivery.
-func FailedToNobody(delivery map[string]json.RawMessage) bool {
-	if roleframe.JSONText(delivery["state"]) != "failed" {
-		return false
-	}
-	_, changed := delivery["first_tried_at"]
-	delete(delivery, "first_tried_at")
-	for member, nobodys := range map[string]string{
-		"session_id": `null`, "envelope_id": `null`, "duplicate": `false`, "reply_id": `null`, "resolve_error": `null`,
-		"error": hiddenDeliveryErrorJSON, "title": `""`,
-	} {
-		if raw, held := delivery[member]; held && string(raw) != nobodys {
-			delivery[member], changed = json.RawMessage(nobodys), true
-		}
 	}
 	return changed
 }

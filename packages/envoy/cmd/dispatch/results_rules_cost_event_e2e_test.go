@@ -517,7 +517,6 @@ var costStatementsEvent = map[string]int{
 // webhooks are stored.
 func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 	t.Parallel()
-	e2eDispatchCLI(t)
 	head := &costBuildEvent{}
 	t.Run("the server runs on a database of its own with the fixture, behind the leases "+strings.Join(rulesBackgroundLeasesEvent, ", "), head.run)
 

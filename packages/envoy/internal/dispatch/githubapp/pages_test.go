@@ -198,6 +198,21 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			})
 			return items, err
 		}},
+		{"cancellation workflow runs", repoPath + "/actions/workflows/ci.yaml/runs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
+			app := c.app
+			app.ID = 42
+			cancel, err := NewCancelClient(&app, c.base)
+			if err != nil {
+				return 0, err
+			}
+			var items int
+			err = cancel.ReadListPages(ctx, "acme", "widgets", repoPath+"/actions/workflows/ci.yaml/runs?event=merge_group", 10, nil, func(body []byte, _ int) (bool, error) {
+				count, _, err := actions(body)
+				items += count
+				return false, err
+			})
+			return items, err
+		}},
 		{"run jobs", runPath + "/jobs", `{"items":[1],"total_count":2}`, `{"items":[2],"total_count":2}`, func(c *Client) (int, error) {
 			return countActionsItems(func(decode ActionsPageDecode) error {
 				return c.ListWorkflowRunJobs(ctx, "acme", "widgets", 7, 40, nil, decode)
@@ -267,9 +282,17 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case repoPath + "/installation", "/app/installations/7":
+					if row.name == "cancellation workflow runs" {
+						_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"read","contents":"read","metadata":"read"}}`)
+						return
+					}
 					_, _ = fmt.Fprint(w, `{"id":7,"permissions":{"actions":"read","metadata":"read"}}`)
 				case "/app/installations/7/access_tokens":
 					w.WriteHeader(http.StatusCreated)
+					if row.name == "cancellation workflow runs" {
+						_, _ = fmt.Fprintf(w, `{"token":"test-installation-token","expires_at":%q,"permissions":{"actions":"read","contents":"read","metadata":"read"},"repository_selection":"selected","repositories":[{"id":11,"full_name":"acme/widgets"}]}`, now.Add(time.Hour).Format(time.RFC3339))
+						return
+					}
 					_, _ = fmt.Fprintf(w, `{"token":"test-installation-token","expires_at":%q}`, now.Add(time.Hour).Format(time.RFC3339))
 				case row.path:
 					q := r.URL.Query()
@@ -291,18 +314,21 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 							w.Header().Set("Link", fmt.Sprintf(`<%s?page=7>; rel="last"`, githubtest.URL(r, row.path)))
 						case row.name == "check runs":
 							q.Set("page", "7")
-							q.Set("filter", "latest")
 							w.Header().Set("Link", fmt.Sprintf(`<%s?%s>; rel="next"`, githubtest.URL(r, "/repositories/123/commits/c0ffee/check-runs"), q.Encode()))
+						case row.name == "cancellation workflow runs":
+							q.Set("page", "2")
+							w.Header().Set("Link", fmt.Sprintf(`<%s?%s>; rel="next"`, githubtest.URL(r, "/repositories/11/actions/workflows/ci.yaml/runs"), q.Encode()))
 						default:
 							githubtest.LinkNextPage(w, r, 7)
 						}
 						_, _ = fmt.Fprint(w, row.first)
 					case 2:
-						if cursor && q.Get("cursor") != "v1_7+next" || !cursor && q.Get("page") != "7" {
-							t.Errorf("second request query = %s, want the page or cursor from Link", r.URL.RawQuery)
+						nextPage := "7"
+						if row.name == "cancellation workflow runs" {
+							nextPage = "2"
 						}
-						if row.name == "check runs" && q.Get("filter") != "all" {
-							t.Errorf("second request query = %s, want the listing's own filter, not the Link's", r.URL.RawQuery)
+						if cursor && q.Get("cursor") != "v1_7+next" || !cursor && q.Get("page") != nextPage {
+							t.Errorf("second request query = %s, want the page or cursor from Link", r.URL.RawQuery)
 						}
 						if backward {
 							w.Header().Set("Link", fmt.Sprintf(`<%[1]s?page=3>; rel="prev", <%[1]s?page=1>; rel="first"`, githubtest.URL(r, row.path)))
@@ -332,29 +358,6 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			}
 			if got := calls.Load(); err != nil || items != wantItems || got != wantCalls {
 				t.Fatalf("listing returned %d items after %d pages: %v; want %d items from %d pages", items, got, err, wantItems, wantCalls)
-			}
-		})
-	}
-}
-
-func TestCheckRunAnnotationsRefusesALinkThatSkipsOrRepeatsAPage(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct{ name, page, refusal string }{
-		{"a repeated page", "1", "the Link after page 1 names page 1"},
-		{"a skipped page", "3", "the Link after page 1 names page 3"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			var calls atomic.Int32
-			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-				if calls.Add(1) == 1 {
-					w.Header().Set("Link", fmt.Sprintf(`<%s?page=%s>; rel="next"`, githubtest.URL(r, r.URL.Path), row.page))
-				}
-				_, _ = fmt.Fprint(w, `[{"annotation_level":"failure","message":"one"}]`)
-			}})
-			annotations, err := pageTestClient(t, base).CheckRunAnnotations(t.Context(), "test-installation-token", "acme", "widgets", 7)
-			if err == nil || !strings.Contains(err.Error(), row.refusal) || annotations != nil || calls.Load() != 1 {
-				t.Fatalf("annotations %v, %v after %d requests; want an error naming %q after one", annotations, err, calls.Load(), row.refusal)
 			}
 		})
 	}

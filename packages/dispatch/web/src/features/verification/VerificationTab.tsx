@@ -6,18 +6,21 @@ import {
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts/check-results-words";
-import { Button, ChipText, type ChipTextProps } from "@legion/design/ui";
+import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { checkHistoryQuery, standingResultsQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
+import { pillClassName, pillShapeClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
   card,
   dangerText,
+  surfaceMutedBg,
   textMutedOnSurface,
+  textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
@@ -39,10 +42,10 @@ const PASS_STANDS_LABELS: Record<CheckBlock["pass_stands"]["answer"], string> = 
   yes: "A pass stands",
 };
 
-const PASS_STANDS_TONES: Record<CheckBlock["pass_stands"]["answer"], ChipTextProps["tone"]> = {
-  no: "refused",
-  unknown: "label",
-  yes: "success",
+const PASS_STANDS_TEXT: Record<CheckBlock["pass_stands"]["answer"], string> = {
+  no: dangerText,
+  unknown: textMutedOnSurfaceMuted,
+  yes: successText,
 };
 
 const REASON_WORDS: Record<
@@ -185,17 +188,16 @@ function Result({
   return (
     <li className="space-y-2" data-testid="verification-result">
       <div className={`flex flex-wrap items-center gap-x-2 gap-y-1 text-sm ${textMutedOnSurface}`}>
-        <ChipText
-          label={result.verdict === "pass" ? "Pass" : "Fail"}
-          marks={{ "data-testid": "verification-result-verdict" }}
-          tone={result.verdict === "pass" ? "success" : "refused"}
-        />
+        <span
+          className={`${pillShapeClassName} ${surfaceMutedBg} ${result.verdict === "pass" ? successText : dangerText}`}
+          data-testid="verification-result-verdict"
+        >
+          {result.verdict === "pass" ? "Pass" : "Fail"}
+        </span>
         {retracted === undefined ? null : (
-          <ChipText
-            label="Retracted"
-            marks={{ "data-testid": "verification-result-retracted" }}
-            tone="label"
-          />
+          <span className={pillClassName("label")} data-testid="verification-result-retracted">
+            Retracted
+          </span>
         )}
         <span data-testid="verification-result-role">{resultRoleWords(result)}</span>
         <span aria-hidden="true">·</span>
@@ -319,6 +321,7 @@ function Check({
 }): ReactNode {
   const stands = check.pass_stands.answer;
   const label = PASS_STANDS_LABELS[stands];
+  const tone = PASS_STANDS_TEXT[stands];
   const from = passFromWords(check.pass_stands);
   return (
     <li
@@ -328,11 +331,12 @@ function Check({
     >
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span className="inline-flex flex-wrap items-baseline gap-x-2">
-          <ChipText
-            label={label}
-            marks={{ "data-testid": "verification-check-pass-stands" }}
-            tone={PASS_STANDS_TONES[stands]}
-          />
+          <span
+            className={`${pillShapeClassName} ${surfaceMutedBg} ${tone}`}
+            data-testid="verification-check-pass-stands"
+          >
+            {label}
+          </span>
           {from === "" ? null : (
             <span
               className={`text-sm ${textMutedOnSurface}`}

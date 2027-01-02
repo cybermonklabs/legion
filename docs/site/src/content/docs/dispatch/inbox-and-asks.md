@@ -184,7 +184,7 @@ every label you pick, compared without regard to case, as the project List and B
 ([Labels](/legion/dispatch/issues-and-projects/#labels)). A row with no issue, such as a
 conversation with an agent, carries no label. Beside each label, the count is the rows that
 carry it and every label already picked. The address holds each pick as its own `label=`.
-[Done](#done) has the field too, with no counts.
+[Done](#done) has no Labels field yet, and a `label=` in its address hides nothing there.
 
 When the Inbox page's bar is at least 640 px wide, the values you pick appear as chips after **Filter · N**, and a **+N more** chip holds any that do not fit.
 Use **Clear filters**, the × beside **Filter** on the wide bar, to remove all six field filters and any agent narrowing at once.
@@ -439,9 +439,6 @@ In Done, **Filter** has one more field, **Answered by**: **An agent, through you
 Either choice leaves out the dismissed threads and the asks you only replied on.
 It is in the address as `?answered_by=agent` or `?answered_by=you`.
 **Assignee** reads an answered ask as yours, so the default **you** keeps every one; with only other people picked, it keeps the answered asks that wait on one of them now.
-**Labels** keeps the answered asks and the dismissed threads whose issue carries every label you pick, also those on pages Done has not read yet, because Done reads its pages again under the labels.
-It lists the labels of the rows Done has read, with no count beside them, because Done has not read every page.
-Dispatch servers that send no labels with Done's rows get no `label=`: Done then has no **Labels** field, and a `label=` in its address hides nothing.
 
 Done reads its rows a page at a time; **Show more** at the end of the list reads the next page.
 When a filter or the search leaves nothing in what Done has loaded while a page is still to read, Done reads `Nothing matches in what is loaded`, with **Show more** under it.
@@ -772,7 +769,9 @@ Each row shows the session as Dispatch shows every agent: its name, which opens 
 its [running mark](/legion/dispatch/agents/#how-dispatch-shows-an-agent). A session that reads
 `unresponsive` — past its registration window, inside the gone horizon — still receives: the answer
 is stored for it and arrives when it answers again, so do not unfollow it as ended. The list
-updates as sessions follow and leave.
+updates as sessions follow and leave. It leaves out a session that you may not see, such as an agent
+that works in a private project that is hidden from you; the answer and replies still reach that
+session.
 
 ## Opening the Inbox as a drawer
 

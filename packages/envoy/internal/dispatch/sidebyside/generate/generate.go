@@ -179,7 +179,12 @@ func (g *generator) headers() {
 	before := len(g.variants)
 	stale := `"` + strings.Repeat("0", 64) + `"`
 	if tag := g.answered.Header.Get("Etag"); tag != "" && g.reads() {
-		g.add(sidebyside.KindHeader, "If-None-Match, matching", withHeader("If-None-Match", tag))
+		const matching = "If-None-Match, matching"
+		if g.of.NoMatchReason == "" {
+			g.add(sidebyside.KindHeader, matching, withHeader("If-None-Match", tag))
+		} else {
+			g.cannot(sidebyside.KindHeader, matching, g.of.NoMatchReason)
+		}
 		g.add(sidebyside.KindHeader, "If-None-Match, stale", withHeader("If-None-Match", stale))
 	}
 	if g.valid.Header.Get("If-Match") != "" {

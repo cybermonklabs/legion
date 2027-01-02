@@ -1,4 +1,6 @@
 import type { CheckBlock } from "@legion/contracts";
+import { isCheck, isStatement, type TreeNode } from "../issue-tree";
+import type { CheckState, StatementState } from "../page-words";
 import {
   checkStanding,
   namedCommit,
@@ -7,9 +9,7 @@ import {
   standsAtBasis,
   stateAtCommit,
   statementState,
-} from "../../../lib/check-state";
-import { isCheck, isStatement, type TreeNode } from "../issue-tree";
-import type { CheckState, StatementState } from "../page-words";
+} from "../statement-rules";
 
 export const STATEMENT_STATES: readonly StatementState[] = ["met", "not_met", "unknown"];
 

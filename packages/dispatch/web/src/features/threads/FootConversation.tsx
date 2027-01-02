@@ -1,5 +1,5 @@
 import type { Actor, DisplayTree } from "@legion/contracts";
-import { DisclosureButton, Icon } from "@legion/design/ui";
+import { DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -147,6 +147,20 @@ function useFootOpen(
   return [choice === undefined ? state : { ...state, decided: true, open: choice }, choose];
 }
 
+function Chevron({ up }: { up: boolean }): ReactNode {
+  return (
+    <svg aria-hidden="true" className="size-3.5" fill="none" viewBox="0 0 16 16">
+      <path
+        d={up ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4"}
+        stroke="currentColor"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        strokeWidth="1.5"
+      />
+    </svg>
+  );
+}
+
 export function FootConversation({
   children,
   count,
@@ -248,7 +262,7 @@ export function FootConversation({
                   <span className="sr-only">, {repliesWords(count)}</span>
                 </>
               )}
-              <Icon name={open ? "chevron-down" : "chevron-up"} />
+              <Chevron up={!open} />
             </span>
           </DisclosureButton>
         </div>

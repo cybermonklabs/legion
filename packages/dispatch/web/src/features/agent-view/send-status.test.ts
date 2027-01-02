@@ -86,7 +86,6 @@ const ordinary = stored("ordinary", "Done: it is at /dash.", {
 });
 
 const watchedListed: SendStatusContext = {
-  answered: false,
   listed: true,
   now: NOW,
   reportsSaved: false,
@@ -358,15 +357,6 @@ test.each([
   }
 );
 
-test("a Send that its session answered before a Retry offers no second send once the session is not listed", () => {
-  const first = attempt({ ...accepted, reply_id: ordinary.id });
-  const again = attempt({ ...accepted, attempt: 2 });
-  const closed = { ...again, reply_id: moved.id };
-  for (const latest of [again, closed]) {
-    expect(line([first, latest], { ...ended, answered: true })).toEqual({});
-  }
-});
-
 const WAITS = "The agent has not read this yet. It waits until the agent can take it.";
 const reports = { reportsSaved: true } as const;
 
@@ -477,26 +467,6 @@ test("a Send that also went to a role keeps this session's own line, and a later
   expect(line([attempt({ session_id: null, state: "queued" }), later], ended)).toEqual({
     sendStatus: QUEUED,
   });
-});
-
-test("a Send to this session and its role gets the line of the newest attempt, wherever the page's copy lists it", () => {
-  const byRole = attempt({
-    attempt: 2,
-    created_at: new Date(Date.parse(SENT) + 1_000).toISOString(),
-    state: "queued",
-    target: "role:reviewer",
-  });
-  expect(line([byRole, attempt(accepted)], ended)).toEqual({ sendStatus: QUEUED });
-  const reached = attempt({ target: "role:reviewer" });
-  const kept = { ...byRole, session_id: null };
-  expect(line([reached, kept, attempt(accepted)], ended)).toEqual({ sendStatus: KEPT });
-});
-
-test("a post that waits for another session alone gets no line here", () => {
-  const elsewhere = { session_id: null, target: "session:reviewer-session" };
-  expect(line([attempt({ ...elsewhere, state: "queued" })], ended)).toEqual({});
-  const pending = attempt({ session_id: null, state: "pending", target: "role:reviewer" });
-  expect(line([pending], WAITED)).toEqual({});
 });
 
 const after = (ms: number) => ({ now: Date.parse(SENT) + ms });

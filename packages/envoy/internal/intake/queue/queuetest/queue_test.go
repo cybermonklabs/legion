@@ -231,55 +231,6 @@ func TestPubSubDoesNotPublishAfterItsDeadline(t *testing.T) {
 	}
 }
 
-func TestPubSubPublishPreservesStatusAndStorageOutcome(t *testing.T) {
-	const providerText = "private provider text from a publish error"
-	for _, tc := range []struct {
-		code     codes.Code
-		definite bool
-	}{
-		{codes.PermissionDenied, true},
-		{codes.Unauthenticated, true},
-		{codes.InvalidArgument, true},
-		{codes.NotFound, true},
-		{codes.FailedPrecondition, true},
-		{codes.Unavailable, false},
-	} {
-		t.Run(tc.code.String(), func(t *testing.T) {
-			fixture := NewPubSub(t, func(_ context.Context, operation, _ string) error {
-				if operation == "Publish" {
-					return status.Error(tc.code, providerText)
-				}
-				return nil
-			})
-			writer, _ := fixture.Queue(t, "work")
-			err := writer.Put(t.Context(), delivery.Message{Data: []byte("work")})
-			if err == nil {
-				t.Fatal("Put succeeded despite the provider error")
-			}
-			if got := status.Code(err); got != tc.code {
-				t.Errorf("Put status = %v, want %v", got, tc.code)
-			}
-			if got := queue.DefinitelyNotStored(err); got != tc.definite {
-				t.Errorf("DefinitelyNotStored = %t, want %t", got, tc.definite)
-			}
-			var unconfirmed *queue.UnconfirmedPubSubPublish
-			if got := errors.As(err, &unconfirmed); got != !tc.definite {
-				t.Fatalf("unconfirmed publish = %t, want %t", got, !tc.definite)
-			}
-			if tc.definite {
-				if strings.Contains(err.Error(), providerText) {
-					t.Error("definite publish refusal exposed provider text")
-				}
-				if !strings.Contains(err.Error(), tc.code.String()) {
-					t.Errorf("definite publish refusal = %q, want status %v in the error text", err, tc.code)
-				}
-			} else if unconfirmed.GRPCStatus != tc.code.String() {
-				t.Errorf("unconfirmed publish diagnostic status = %q, want %v", unconfirmed.GRPCStatus, tc.code)
-			}
-		})
-	}
-}
-
 func TestSQSSizeCountsBase64AndAttributesAtTheWireLimit(t *testing.T) {
 	fixture := NewSQS(t, nil, nil)
 	writer, _ := fixture.Queue(t, "work")

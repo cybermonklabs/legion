@@ -352,11 +352,6 @@ func newAppClient(t *testing.T, spec githubtest.Spec, options ...githubapp.Optio
 	return client
 }
 
-func noGitHubRequests(t *testing.T) *githubapp.Client {
-	t.Helper()
-	return newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) { githubtest.Unexpected(t, w, r) }})
-}
-
 func mustEncode(t *testing.T, w http.ResponseWriter, v any) {
 	t.Helper()
 	if err := json.NewEncoder(w).Encode(v); err != nil {

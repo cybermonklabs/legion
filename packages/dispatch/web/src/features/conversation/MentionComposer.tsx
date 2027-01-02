@@ -47,7 +47,7 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { resetTextareaHistory } from "../../hooks/textarea-history";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
-import { FOOT_COMPOSER_ROOM, useFootInset } from "../../hooks/useFootInset";
+import { useFootInset } from "../../hooks/useFootInset";
 import type { HeldPress } from "../../hooks/useHeldThroughPress";
 import { useSettled } from "../../hooks/useSettled";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
@@ -342,7 +342,6 @@ export interface OutlineAnswers {
       readonly after: string;
       readonly before: OneOrMany;
       readonly instead: ComposerWords["delivery"]["unsupported"]["instead"];
-      readonly thread: string;
     };
   };
   readonly elsewhere: ElsewhereWords;
@@ -1009,8 +1008,7 @@ export function MentionComposer({
   useFootInset(
     frame === undefined ? formRef : frameRef,
     composerFootInsetActive(dormant, docked, frame !== undefined),
-    "page",
-    frame === undefined ? undefined : FOOT_COMPOSER_ROOM
+    "page"
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: the name's hash is its identity; the key array itself is rebuilt by some hosts on every render, so with `mutationKey` among the dependencies the composer would register again on every render of such a host; `keepDraft` calls through a ref (useKeptDrafts), so the one registered stays current
   useEffect(() => {
@@ -1333,7 +1331,6 @@ export function MentionComposer({
       deafOutlineMessage={outlineDeafMessage(deaf, unsupportedOptions, answers?.delivery.deaf)}
       failedTone={failedTone}
       hasOutlineAnswers={answers !== undefined}
-      inThread={replyTo !== null && owner.kind !== "session"}
       mutedTone={mutedTone}
       outboundMode={outboundMode}
       plainMode={threadMode ?? plainMode}

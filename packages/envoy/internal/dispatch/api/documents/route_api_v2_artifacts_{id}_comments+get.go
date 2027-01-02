@@ -14,7 +14,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/artifacts/{id}/comments"),
 		Description: "List a project document's comments, every comment and reply, oldest first, each as the issue " +
-			"comment list answers it. limit 1 to 200 (default 50) and offset. The answer " +
+			"comment list answers it. limit 1 to 5000 (default 50) and offset. The answer " +
 			"carries an ETag, which moves for every write the list shows, a delivery attempt that appends no event " +
 			"included, and for every page; If-None-Match answers 304. An issue's document is 400 ARTIFACT_LINKED, its " +
 			"comments being its issue's, and a file of an agent's conversation 400 ARTIFACT_AGENT_OWNED; 404 " +
@@ -22,6 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).listArtifactCommentsV2,
 		Resource: "comments", Kind: routing.KindCollection, Key: "{id}",
 		Query:    artifactCommentsV2Query{},
+		List:     core.CommentPageBounds,
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.ShapedComment]{}},
 		IDs:      documentkit.V2DocumentIDs(),
 		Refusals: core.ListRefusals(core.ProjectDocumentRefusals()...),

@@ -1507,23 +1507,6 @@ test.each([
   }
 );
 
-test("a reply in a direct conversation promises no card to an agent that does not take its mode", async () => {
-  const user = userEvent.setup();
-  const { view } = renderComposer({
-    agents: [{ ...planner, capabilities: ["aside"] }],
-    owner: { kind: "session", sessionId: "A" },
-    replyTo: { ...steerThread, thread: { delivery: "btw", target: "session:A" } },
-  });
-  try {
-    await user.click(screen.getByLabelText("Comment"));
-    await user.paste("Thread reply");
-    const notice = await screen.findByText(/^Planner does not advertise BTW/);
-    expect(notice).toHaveTextContent(/to send it as an Aside instead\.$/);
-  } finally {
-    view.unmount();
-  }
-});
-
 const everyMode = ["aside", "btw", "steer"];
 
 test.each<{
@@ -1539,7 +1522,7 @@ test.each<{
     mode: "btw",
     name: "says before the Send that the agent does not take the thread's mode",
     notices: [
-      "Worker does not advertise BTW, so sending it records a failed attempt. Prefix with /aside to send it as an Aside instead. An agent that wrote in this thread still gets the text, as an ordinary card.",
+      "Worker does not advertise BTW, so sending it records a failed attempt. Prefix with /aside to send it as an Aside instead.",
     ],
     party: everyMode,
     sent: "btw",
@@ -1548,9 +1531,7 @@ test.each<{
     added: ["aside"],
     mode: "btw",
     name: "suggests no mode that the thread's own agent does not take",
-    notices: [
-      "Worker does not advertise BTW, so sending it records a failed attempt. An agent that wrote in this thread still gets the text, as an ordinary card.",
-    ],
+    notices: ["Worker does not advertise BTW, so sending it records a failed attempt."],
     party: ["btw"],
     sent: "btw",
   },
@@ -1578,7 +1559,7 @@ test.each<{
     name: "goes in the mode that the thread's agent takes, whatever the added one takes",
     notices: [
       "Sending as Aside: Planner does not advertise Send.",
-      "Worker does not advertise Aside, so sending it records a failed attempt. An agent that wrote in this thread still gets the text, as an ordinary card.",
+      "Worker does not advertise Aside, so sending it records a failed attempt.",
     ],
     party: ["aside"],
     sent: "aside",
@@ -1588,7 +1569,7 @@ test.each<{
     mode: "steer",
     name: "keeps the thread's mode where only the added agent is listed",
     notices: [
-      "Worker does not advertise Send, so sending it records a failed attempt. Prefix with /aside to send it as an Aside instead. An agent that wrote in this thread still gets the text, as an ordinary card.",
+      "Worker does not advertise Send, so sending it records a failed attempt. Prefix with /aside to send it as an Aside instead.",
     ],
     party: undefined,
     sent: "steer",
@@ -2307,8 +2288,6 @@ test.each([
     expect(chips.map((chip) => chip.getAttribute("data-palette"))).toEqual(
       chips.map(() => palette)
     );
-    const red = chips.filter((chip) => chip.classList.contains("text-badge-danger-ink"));
-    expect(red.map((chip) => chip.textContent)).toEqual(["Blocking"]);
   } finally {
     view.unmount();
   }

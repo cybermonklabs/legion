@@ -41,7 +41,7 @@ func (p movedWindowsProcess) settle(t *testing.T) {
 			}
 			embedded += batch
 		}
-		moved := reconcileMovedPosts(t, p.service).WindowsOwed
+		moved := reconcileMovedPosts(t, p.service)
 		index := reconcileBlockIndex(t, p.service, "")
 		if embedded == 0 && moved == 0 && index.Windows == 0 && index.ItemBlocks == 0 && index.Items == 0 {
 			return
@@ -141,20 +141,18 @@ func TestAMovedPostIsWindowedAsAnyCommentIs(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 //
-// TestNewTextGoesBeforeTheOldPostsWindows holds the pace of the old posts and what a text written
-// now waits for. Over 300 copied posts of two windows each, with an edit 24 seconds old in the queue
-// and no embedding made, the first tick marks 160 posts and writes their windows, the second 96 and
-// the third none, and each asks for the next tick 2 seconds later. A comment and an issue written
-// then have their vectors once the queue has made six batches of 96 texts. The ticks and the queue
-// then window every old post, the cursor ends at null, and the tick asks for no quick look again.
+// TestNewTextGoesBeforeTheOldPostsWindows holds that the text written now waits behind one group of
+// old posts at most. Over more copied posts than one call of the embedder takes, the ticks run three
+// times while no embedding is made; a comment and an issue written then have their window and row
+// within the next tick, and the queue's next batch embeds both. The ticks and the queue then window
+// every old post and stop.
 //
 // It runs on the schema of this release and on the one after the older queue's columns are dropped
 // (kepttriggers.DropSQL).
 //
-// Production change that fails it: a tick that waits for an empty queue, marks one group alone,
-// leaves the windows to the block-index tick or asks for the next look half a minute later while
-// posts are left; old posts marked however many texts wait; a cursor that stays at the last post; or
-// asking a dropped column whether text waits.
+// Production change that fails it: marking the next group while the last one waits (movedWindowsNext
+// without its tests of the queue and of the owed comments), every old post at once, or asking a
+// dropped column whether text waits.
 func TestNewTextGoesBeforeTheOldPostsWindows(t *testing.T) {
 	t.Parallel()
 	for _, schema := range []struct {
@@ -178,23 +176,21 @@ func newTextGoesBeforeTheOldPostsWindows(t *testing.T, reshape func(*testing.T, 
 	ctx := context.Background()
 	database := openMovedPostsBase(t)
 	process := newMovedWindowsProcess(t, database)
-	const old = 300
+	old := process.embedding.Embedder.Limits().MaxBatchTexts + 8
 	for n := range old {
-		writeBaseMessage(t, database, movedID(n+1), twoSections)
+		writeBaseMessage(t, database, movedID(n+1), fmt.Sprintf("Old post %d.", n))
 		indexBaseMessage(t, database, movedID(n+1), false)
 	}
-	movedExec(t, database.Pool, `update messages set created_at = now() - interval '1 day'`)
 	migrateMovedPosts(t, database)
 	queueCommittedTexts(t, database)
 	reshape(t, database)
-	if tag, err := database.Pool.Exec(ctx, `update embedding_queue set pending_since = now() - interval '24 seconds'`); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("age the edit in the queue: %d texts wait (%v), want one", tag.RowsAffected(), err)
+	if owed := reconcileMovedPosts(t, process.service); owed != 0 {
+		t.Errorf("a tick marked %d old posts while issue %s waits for its vector, want none", owed, movedIssue)
 	}
-	for look, want := range []MovedPostsTick{{160, blockIndexStep}, {96, blockIndexStep}, {0, blockIndexStep}} {
-		if tick := reconcileMovedPosts(t, process.service); tick != want {
-			t.Errorf("with an edit in the queue and no embedding made, tick %d marked %d old posts and asks for the next after %s, want %d and %s",
-				look+1, tick.WindowsOwed, tick.Wait, want.WindowsOwed, want.Wait)
-		}
+	embedPendingBatch(t, process.embedding)
+	for range 3 {
+		reconcileMovedPosts(t, process.service)
+		reconcileBlockIndex(t, process.service, "")
 	}
 
 	var comment string
@@ -207,16 +203,14 @@ func newTextGoesBeforeTheOldPostsWindows(t *testing.T, reshape func(*testing.T, 
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('MOVED-2', 'MOVED', 2, 'A new issue', '{"kind":"user","id":"bob"}', 'U0002')`)
 	reconcileBlockIndex(t, process.service, "")
-	for range 6 {
-		embedPendingBatch(t, process.embedding)
-	}
-	process.requireWindows(t, "one block-index tick and six batches after the write", "comment", comment, "A new comment.", "b1")
+	embedPendingBatch(t, process.embedding)
+	process.requireWindows(t, "one tick and one batch after the write", "comment", comment, "A new comment.", "b1")
 	var embedded bool
 	if err := database.Pool.QueryRow(ctx, `select embedding is not null from embeddings where kind = 'issue' and id = 'MOVED-2'`).Scan(&embedded); err != nil {
 		t.Fatalf("read the new issue's embedding: %v", err)
 	}
 	if !embedded {
-		t.Error("six batches leave the new issue without a vector, behind the old posts")
+		t.Error("the queue's next batch leaves the new issue without a vector, behind the old posts")
 	}
 
 	process.settle(t)
@@ -230,95 +224,6 @@ func newTextGoesBeforeTheOldPostsWindows(t *testing.T, reshape func(*testing.T, 
 	}
 	if windowed != old || !reached {
 		t.Errorf("the ticks windowed %d of %d old posts and ended %t, want every one", windowed, old, reached)
-	}
-	if tick, want := reconcileMovedPosts(t, process.service), (MovedPostsTick{0, BlockIndexReconcileInterval}); tick != want {
-		t.Errorf("once every old post is reached a tick marks %d and asks for the next after %s, want %d and %s",
-			tick.WindowsOwed, tick.Wait, want.WindowsOwed, want.Wait)
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-//
-// TestOldPostsWaitWhileATextHasWaitedForOverAMinute holds that no old post is marked while a newly
-// written text of any kind has waited for its vector for over a minute, also one that a failed call
-// put off to a later attempt, and that the next look then comes half a minute later. It holds that
-// none of these holds the old posts back: a text that has waited for a minute, one that failed for
-// good, and an old post's own text, however long it waits; an edit of an old post is newly written.
-// It holds too that no old post is marked while 480 comments wait for their windows.
-//
-// Production change that fails it: marking whatever waits, asking when a text is tried next
-// (next_attempt_at) in place of since when it waits (pending_since), counting a dead text or an old
-// post's, leaving a kind out, or not counting the comments that wait for their windows.
-func TestOldPostsWaitWhileATextHasWaitedForOverAMinute(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := openMovedPostsBase(t)
-	for _, post := range []string{movedID(1), movedID(2)} {
-		writeBaseMessage(t, database, post, "An old post.")
-		indexBaseMessage(t, database, post, false)
-	}
-	movedExec(t, database.Pool, `update messages set created_at = now() - interval '1 day'`)
-	migrateMovedPosts(t, database)
-	movedExec(t, database.Pool, `update comments set body = 'Edited.', edited_at = now() where id = $1`, movedID(2))
-	embedPendingBatch(t, embedqueue.DevDepsForTest(database))
-	movedExec(t, database.Pool, `update comment_block_state set windows_owed_at = null`)
-
-	look := func(t *testing.T, want int, wait time.Duration, setUp string, args ...any) {
-		t.Helper()
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the look: %v", err)
-		}
-		defer func() { _ = tx.Rollback(ctx) }()
-		movedExec(t, tx, setUp, args...)
-		group, err := oweMovedWindowsOf(ctx, tx)
-		if err != nil {
-			t.Fatalf("mark the old posts: %v", err)
-		}
-		if len(group.marked) != want || group.wait != wait {
-			t.Errorf("the look marked %d old posts and asks for the next after %s, want %d and %s", len(group.marked), group.wait, want, wait)
-		}
-	}
-	const queueText = `
-		insert into embedding_queue (kind, id, text_snapshot, content_hash, pending_since, next_attempt_at, dead)
-		values ($1, $2, 'A text.', 'a hash', now() - $3::interval, now() + $4::interval, $5)`
-	waiting := map[string]string{
-		"issue": "MOVED-9", "document_block": movedID(99) + "#b1", "comment_block": "comment/" + movedID(99) + "#b1",
-		"message_block": "message/" + movedID(99) + "#b1", "ask_part": "ask/" + movedID(99) + "#question",
-	}
-	for _, text := range []struct {
-		name        string
-		waited, due time.Duration
-		dead        bool
-		marked      int
-	}{
-		{"has waited for a minute", time.Minute, -time.Minute, false, 2},
-		{"has waited for 61 seconds", 61 * time.Second, -61 * time.Second, false, 0},
-		{"has waited for 61 seconds and is tried again in a minute", 61 * time.Second, time.Minute, false, 0},
-		{"failed for good an hour ago", time.Hour, -time.Hour, true, 2},
-	} {
-		for kind, id := range waiting {
-			t.Run(kind+" "+text.name, func(t *testing.T) {
-				look(t, text.marked, BlockIndexReconcileInterval, queueText, kind, id, text.waited, text.due, text.dead)
-			})
-		}
-	}
-	t.Run("an old post's text has waited for an hour", func(t *testing.T) {
-		look(t, 2, BlockIndexReconcileInterval, queueText, "comment_block", "comment/"+movedID(1)+"#b1", time.Hour, -time.Hour, false)
-	})
-	t.Run("an old post's new text has waited for 61 seconds", func(t *testing.T) {
-		look(t, 0, BlockIndexReconcileInterval, queueText, "comment_block", "comment/"+movedID(2)+"#b1", 61*time.Second, -61*time.Second, false)
-	})
-	for waits, marked := range map[int]int{479: 2, 480: 0} {
-		t.Run(fmt.Sprintf("%d comments wait for their windows", waits), func(t *testing.T) {
-			wait := BlockIndexReconcileInterval
-			if marked == 0 {
-				wait = blockIndexStep
-			}
-			look(t, marked, wait, `
-				insert into comments (issue_key, author, body)
-				select 'MOVED-1', '{"kind":"user","id":"bob"}', 'A comment.' from generate_series(1, $1::int)`, waits)
-		})
 	}
 }
 
@@ -548,8 +453,8 @@ func TestTheMovedWindowsTickLetsGoOfAnOwnerWhileAnotherIsHeld(t *testing.T) {
 	}
 	marked := make(chan tick, 1)
 	go func() {
-		group, err := process.service.oweMovedWindows(ctx)
-		marked <- tick{len(group.marked), err}
+		owed, err := process.service.oweMovedWindows(ctx)
+		marked <- tick{owed, err}
 	}()
 	storetest.WaitForLockWaiters(t, holder, 1)
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {

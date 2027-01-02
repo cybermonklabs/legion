@@ -88,11 +88,6 @@ func backendAtAnAdvisoryLock(t *testing.T, database *Store, name string) uint32 
 // does not end the backend's wait within the test. The control is pgx's dial for the cancel, which the test refused.
 func TestAWriteWhoseCancelIsLostHoldsNoLockOnceItsConnectionCloses(t *testing.T) {
 	t.Parallel()
-	if wakes, err := epollWakesOnPeerCloseAlone(); err != nil {
-		t.Fatalf("probe whether an EPOLLRDHUP-only wait wakes when the peer closes: %v", err)
-	} else if !wakes {
-		t.Skip("this kernel does not wake an EPOLLRDHUP-only wait (gVisor); run with --class build-nosandbox-spot or --bazel")
-	}
 	database, issues := openTestStore(t), turnIssues(2)
 	free, stuck := issues[0], issues[1]
 	var refuse atomic.Bool

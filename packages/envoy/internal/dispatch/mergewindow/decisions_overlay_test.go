@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -1003,7 +1004,7 @@ func TestALowerLayersUnreadAnswerLeavesARunningUpperLayerRunning(t *testing.T) {
 				pull(2, issueAt("ACME", 10), layerOf(5, "b3")),
 				pull(3, issueAt("ACME", 30), layerOf(5, "main")),
 			)
-			running := mergewindow.BotTake{Running: true}
+			running := mergewindow.BotTake{Running: true, Checks: []string{"before_merge"}}
 			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 2: running, 3: row.take}}
 			a := answerOf(s.BaseSHA, []conflicts.Question{
 				{Head: headOf(1), Protected: headOf(2)},
@@ -1133,7 +1134,7 @@ func TestALayerInFlightAddsNoWaitToTheLayersAboveIt(t *testing.T) {
 	s.Bot = &mergewindow.BotFacts{InFlight: []mergewindow.HeadRef{{Number: 2, Head: headOf(2)}}, Takes: map[int]mergewindow.BotTake{
 		1: {Take: true},
 		3: {Unread: "the Dispatch results of #3's issue", ResultsUnread: true},
-		4: {Running: true},
+		4: {Running: true, Checks: []string{"before_merge"}},
 	}}
 	a := answerOf(s.BaseSHA, []conflicts.Question{
 		{Head: headOf(1), Protected: headOf(3)},
@@ -1274,9 +1275,17 @@ func TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders(t *testing.
 //     read only at older heads. That is more facts than the replay tries, so the line keeps the
 //     possible holders of the window's judgement: #4 to #7, which may rank above #1, and not #3,
 //     which can at best tie with it. The control is #3 with an issue.
-//   - #2 conflicts with #1, its own issue is unread, and its required check runs or failed at its
-//     head, with the merge bot off and where the bot gives the answer it gives for a rank not read
-//     (WouldTake). It holds nothing whatever its issue ranks, so #1 is free and names nobody.
+//   - #2 conflicts with #1, its own issue is unread, and its required check runs at its head
+//     under a running-holder limit, so it holds lower work while the check runs, with the merge
+//     bot off and where the bot gives the answer it gives for a rank not read (WouldTake). Where
+//     its issue ranks above #1's, it holds #1, so #1 is not judged, and its title and line name
+//     #2's issue once, as the one fact that decides it, though both the rank and the bot's answer
+//     wait on it. The control is #2 whose check failed, which holds nothing, so #1 is free.
+//   - #3 conflicts with #1, the lower layer of a stack whose upper layer #2 ranks first and whose
+//     checks were read only at an older head. #1's required check runs under a running-holder
+//     limit. Where the merge bot lets #1 hold while it runs (BotTake.Running), a read of #2's
+//     checks can make #2 lend #1 its rank, so #3 is not judged and its line names #1. The control
+//     is a bot that does not take #1, where #3 is free.
 func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testing.T) {
 	t.Parallel()
 	type named struct {
@@ -1507,22 +1516,29 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 			}
 		}
 	})
-	t.Run("a pull request whose required check keeps it from ready and whose issue is unread", func(t *testing.T) {
+	t.Run("a pull request that holds lower work while its check runs, its issue unread", func(t *testing.T) {
 		t.Parallel()
+		const issue = "the Dispatch issue of #2"
 		for _, row := range []struct {
-			name              string
-			state, conclusion string
-			bot               bool
+			name       string
+			conclusion string
+			bot        bool
+			want       mergewindow.VerdictKind
 		}{
-			{"its check runs", "IN_PROGRESS", "", false},
-			{"its check failed", "COMPLETED", "FAILURE", false},
-			{"its check runs and the merge bot has not read its rank", "IN_PROGRESS", "", true},
-			{"its check failed and the merge bot has not read its rank", "COMPLETED", "FAILURE", true},
+			{"its check runs", "", false, mergewindow.NotJudged},
+			{"its check failed", "FAILURE", false, mergewindow.Free},
+			{"its check runs and the merge bot has not read its rank", "", true, mergewindow.NotJudged},
+			{"its check failed and the merge bot has not read its rank", "FAILURE", true, mergewindow.Free},
 		} {
-			s := window(pull(1, issueAt("ACME", 30)), pull(2, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #2", LinkUnread: true}, func(p *mergewindow.PullRequest) {
+			s := window(pull(1, issueAt("ACME", 30)), pull(2, mergewindow.DeliveryRank{Unread: issue, LinkUnread: true}, func(p *mergewindow.PullRequest) {
 				run := &p.GitHubReadiness.HeadChecks.Contexts[0]
-				run.State, run.Conclusion = row.state, row.conclusion
+				run.State, run.Conclusion = "IN_PROGRESS", ""
+				if row.conclusion != "" {
+					run.State, run.Conclusion = "COMPLETED", row.conclusion
+				}
+				p.RequiredCheckStart = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 			}))
+			s.RunningHolderLimit = 90 * time.Minute
 			if row.bot {
 				take := (mergebot.View{Bot: &mergebot.Bot{}}).WouldTake(t.Context(), s, s.PullRequests[1], s.BaseSHA)
 				if take.Take || take.Running || take.Unread == "" {
@@ -1531,8 +1547,46 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 				s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 2: take}}
 			}
 			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(1), headOf(2)})).Heads, 1)
-			if v.Kind != mergewindow.Free || len(v.Asked) != 0 || slices.Contains(possibleHolders(v.Line), 2) {
-				t.Fatalf("%s: #1 = kind %v, title %q, line %q, names %v; want it free, naming nobody", row.name, v.Kind, h.Title, v.Line, v.Asked)
+			asked := false
+			for _, n := range v.Asked {
+				asked = asked || n == 2
+			}
+			named := slices.Contains(possibleHolders(v.Line), 2)
+			if v.Kind != row.want || asked != (row.want == mergewindow.NotJudged) || named != asked {
+				t.Fatalf("%s: #1 = kind %v, title %q, line %q, names %v; want kind %v, and #2 named %t",
+					row.name, v.Kind, h.Title, v.Line, v.Asked, row.want, row.want == mergewindow.NotJudged)
+			}
+			if row.want == mergewindow.NotJudged && (!slices.Equal(v.Unread, []string{issue}) || len(v.Asked) != 1) {
+				t.Fatalf("%s: #1 is not judged on %q, naming %v; want it not judged on %q alone, which both #2's rank and the merge bot's answer wait on",
+					row.name, v.Unread, v.Asked, issue)
+			}
+		}
+	})
+	t.Run("a running holder that an upper layer's unread checks would lend a rank", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			name string
+			take mergewindow.BotTake
+			want mergewindow.VerdictKind
+		}{
+			{"the merge bot lets it hold while its check runs", mergewindow.BotTake{Running: true}, mergewindow.NotJudged},
+			{"the merge bot does not take it", mergewindow.BotTake{}, mergewindow.Free},
+		} {
+			s := window(
+				pull(1, issueAt("ACME", 30), layerOf(5, "main"), func(p *mergewindow.PullRequest) {
+					p.GitHubReadiness.HeadChecks.Contexts[0].State, p.GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
+					p.RequiredCheckStart = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+				}),
+				pull(2, issueAt("ACME", 10), layerOf(5, "b1"), checksReadAtOlderHead),
+				pull(3, issueAt("ACME", 20)),
+			)
+			s.RunningHolderLimit = 90 * time.Minute
+			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: row.take, 3: {Take: true}}}
+			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(3), headOf(1)})).Heads, 3)
+			named := slices.Contains(possibleHolders(v.Line), 1)
+			if v.Kind != row.want || named != (row.want == mergewindow.NotJudged) {
+				t.Fatalf("%s: #3 = kind %v, title %q, line %q, names %v; want kind %v, and the line naming #1 %t",
+					row.name, v.Kind, h.Title, v.Line, v.Asked, row.want, row.want == mergewindow.NotJudged)
 			}
 		}
 	})

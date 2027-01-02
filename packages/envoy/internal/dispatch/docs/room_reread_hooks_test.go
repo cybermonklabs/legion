@@ -294,7 +294,7 @@ func TestARetiredDocumentSettlesInTheRoomItsSettlementLoads(t *testing.T) {
 		t.Fatalf("close the room: %v", err)
 	}
 	rig.taskA.afterSettleWarm = func(string) { awaitRereadWork("the work that the load gave it") }
-	if err := rig.taskA.settleOwedNow(testwait.Context(t), rig.artifactID, &settlementWait{left: issueSettleBudget}); err != nil {
+	if err := rig.taskA.settleOwedNow(testwait.Context(t), rig.artifactID, rig.clock.Now().Add(issueSettleBudget)); err != nil {
 		t.Fatalf("settle the retired document: %v", err)
 	}
 	requireNoPendingSettlement(t, rig.taskA, rig.artifactID, "after the settlement of the retired document")

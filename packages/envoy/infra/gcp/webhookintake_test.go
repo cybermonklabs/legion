@@ -11,7 +11,6 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/internal/intakelogs"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/intake/receiver"
 )
@@ -316,13 +315,10 @@ func TestWebhookIntakeConstructScopesListenerAlarms(t *testing.T) {
 
 	restarts := m.Named(t, webhookIntakeTestAlertPolicy, "example-listener-restarts")
 	warning := m.Named(t, webhookIntakeTestAlertPolicy, "example-failure-warning")
-	failed := m.Named(t, webhookIntakeTestAlertPolicy, "example-failed-queue-write")
-	require.Equal(t, "Webhook intake delivery failing for an hour", warning.Inputs["displayName"].StringValue())
-	require.Equal(t, "The webhook listener could not write a delivery to the failed queue.", failed.Inputs["displayName"].StringValue())
 	restartConditions := restarts.Inputs["conditions"].ArrayValue()
-	warningCondition := webhookIntakeRoutedCondition(t, warning, "WARNING", "warningNotificationChannels")
-	failedCondition := webhookIntakeRoutedCondition(t, failed, "CRITICAL", "pageNotificationChannels")
+	warningConditions := warning.Inputs["conditions"].ArrayValue()
 	require.Len(t, restartConditions, 1)
+	require.Len(t, warningConditions, 1)
 	restart := restartConditions[0].ObjectValue()["conditionThreshold"].ObjectValue()
 	alignments := restart["aggregations"].ArrayValue()
 	require.Len(t, alignments, 1)
@@ -334,21 +330,7 @@ func TestWebhookIntakeConstructScopesListenerAlarms(t *testing.T) {
 	require.False(t, float64(12-10) > threshold, "two restarts within the hour stay quiet")
 	require.True(t, float64(13-10) > threshold, "the third restart pages")
 	restartFilter := restart["filter"].StringValue()
-	warningFilter := warningCondition["conditionMatchedLog"].ObjectValue()["filter"].StringValue()
-	failedFilter := failedCondition["conditionMatchedLog"].ObjectValue()["filter"].StringValue()
-	inputs := webhookIntakeTestInputs()
-	scope := rigLogRow(inputs, inputs["listenerContainer"].AsString(), "stderr")
-	warningLog, failedLog := intakelogs.Reader(t)
-	warningRow := intakeRowWith(scope, "jsonPayload.msg", warningLog["msg"])
-	failedRow := intakeRowWith(scope, "jsonPayload.msg", failedLog["msg"])
-	matchesWarning, matchesFailed := intakeLogPredicate(t, warningFilter), intakeLogPredicate(t, failedFilter)
-	require.True(t, matchesWarning(warningRow))
-	require.False(t, matchesWarning(failedRow))
-	require.True(t, matchesFailed(failedRow), "a refused failed-queue write must page")
-	require.False(t, matchesFailed(warningRow), "an hour warning must stay off the pager")
-	for field, foreign := range rigForeignScope {
-		require.False(t, matchesFailed(intakeRowWith(failedRow, field, foreign)), "failed write from foreign %s", field)
-	}
+	warningFilter := warningConditions[0].ObjectValue()["conditionMatchedLog"].ObjectValue()["filter"].StringValue()
 	for _, filter := range []string{restartFilter, warningFilter} {
 		terms := strings.Split(filter, " AND ")
 		require.Contains(t, terms, `resource.type = "k8s_container"`)
@@ -481,7 +463,6 @@ func TestWebhookIntakeConstructUsesReceiverAccountAndPageLabels(t *testing.T) {
 			"listener restarts":            "pageNotificationChannels",
 			"backlog metric absence":       "pageNotificationChannels",
 			"delivery failing for an hour": "warningNotificationChannels",
-			"failed queue write":           "pageNotificationChannels",
 			"failed native backlog":        "failedNotificationChannels",
 			"ci native backlog":            "pageNotificationChannels",
 			"other native backlog":         "pageNotificationChannels",
@@ -552,9 +533,6 @@ func webhookIntakeWatchedSignal(t *testing.T, m *pulumitest.Mocks, alarm pulumit
 		matches := intakeLogPredicate(t, condition["conditionMatchedLog"].ObjectValue()["filter"].StringValue())
 		if matches(intakeRowWith(listener, "jsonPayload.msg", "intake delivery failing for an hour")) {
 			return "delivery failing for an hour"
-		}
-		if matches(intakeRowWith(listener, "jsonPayload.msg", "intake failed queue write failed")) {
-			return "failed queue write"
 		}
 	case condition["conditionPrometheusQueryLanguage"].IsObject():
 		query := condition["conditionPrometheusQueryLanguage"].ObjectValue()["query"].StringValue()

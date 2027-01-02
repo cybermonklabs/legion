@@ -87,6 +87,7 @@ func (q *pubSubQueue) Close() error {
 // UnconfirmedPubSubPublish reports that a Pub/Sub attempt returned without proof of storage.
 type UnconfirmedPubSubPublish struct {
 	cause      error
+	Diagnostic error
 	GRPCStatus string
 }
 
@@ -123,9 +124,9 @@ func (q *pubSubQueue) Put(ctx context.Context, m delivery.Message) error {
 		outcome, hasStatus := status.FromError(err)
 		switch outcome.Code() {
 		case codes.PermissionDenied, codes.Unauthenticated, codes.InvalidArgument, codes.NotFound, codes.FailedPrecondition:
-			return fmt.Errorf("%w: %w", errNotStored, status.Error(outcome.Code(), "publish Pub/Sub message"))
+			return fmt.Errorf("%w: publish Pub/Sub message: %w", errNotStored, err)
 		}
-		failure := &UnconfirmedPubSubPublish{cause: ctx.Err()}
+		failure := &UnconfirmedPubSubPublish{cause: ctx.Err(), Diagnostic: err}
 		if failure.cause == nil {
 			failure.cause = fmt.Errorf("publish Pub/Sub message: %w", err)
 		}
@@ -136,7 +137,8 @@ func (q *pubSubQueue) Put(ctx context.Context, m delivery.Message) error {
 	}
 	ids := resp.GetMessageIds()
 	if len(ids) != 1 || ids[0] == "" {
-		return &UnconfirmedPubSubPublish{cause: errors.New("Pub/Sub publish response did not confirm the message")}
+		err := errors.New("Pub/Sub publish response did not confirm the message")
+		return &UnconfirmedPubSubPublish{cause: err, Diagnostic: err}
 	}
 	logPubSub(ctx, pubSubLogger(ctx), "intake Pub/Sub published", slog.String("topic", q.topic),
 		slog.String("message_id", ids[0]), slog.String("delivery_id", delivery.LogID(m.Attributes[delivery.AttrID])))

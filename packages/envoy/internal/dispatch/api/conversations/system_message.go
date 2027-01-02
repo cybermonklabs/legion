@@ -50,7 +50,7 @@ func (s *Server) writeSystemComment(ctx context.Context, actor model.Actor, mess
 	defer func() { _ = tx.Rollback(ctx) }()
 	_, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
-	created, stored, err := conversationkit.Of(s.Server).QueueIssueNote(ctx, tx, ledger, message.ID, core.IssueOwner(message.IssueKey), actor, message.Body)
+	created, stored, err := conversationkit.Of(s.Server).QueueIssueCommentAs(ctx, tx, ledger, message.ID, core.IssueOwner(message.IssueKey), actor, message.Body)
 	if err != nil {
 		return err
 	}

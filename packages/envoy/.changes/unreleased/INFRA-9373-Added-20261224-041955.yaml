@@ -5,9 +5,10 @@ body: |-
   blocks by the comment's address with their text, and takes a quote of them, from the start of the
   roll. If that fails, the step fails and its next run goes on from the posts left.
   Release 1's moved posts' tick, under the lease `moved-posts`, marks the copied posts of issues
-  owed their embedding windows, so a post written before the release takes its windows and vectors as
-  any comment does, over the hours after it. A tick that marked any logs `dispatch: moved posts` with
-  `windows_owed=`.
+  owed their embedding windows, 32 at a time and only while no embedding waits, so a post written
+  before the release takes its windows and vectors as any comment does, over the hours after it, and
+  an issue, document or comment written since never waits behind them. A tick that marked any logs
+  `dispatch: moved posts` with `windows_owed=`.
 time: 2026-12-24T04:19:55Z
 custom:
   Issue: INFRA-9373

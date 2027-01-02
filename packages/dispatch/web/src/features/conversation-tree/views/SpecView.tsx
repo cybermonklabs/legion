@@ -3,7 +3,6 @@ import type { CSSProperties, ReactNode } from "react";
 import { occurrenceKeys } from "../../../lib/occurrence-keys";
 import { chosenWords, firstLineIn, type TreeRow } from "../assemble";
 import { furtherSources, specGroups, stands } from "./tree-views";
-import { CheckCount } from "./VerificationParts";
 import {
   COLUMNS_WIDE_FIRST,
   Empty,
@@ -13,6 +12,7 @@ import {
   SaidWords,
   STRUCK,
   useView,
+  WaitLine,
   Words,
 } from "./view-parts";
 import { VIEW_WORDS } from "./view-words";
@@ -68,7 +68,7 @@ function Requirement({ id }: { readonly id: string }): ReactNode {
   return (
     <Item data-view-requirement={id} row={row}>
       <Words row={row} tone="text-page-ink" />
-      <CheckCount row={row} />
+      <WaitLine row={row} />
       {further.length === 0 ? null : (
         <div className="mt-1 flex flex-col gap-1">
           {further.map((source) => (
@@ -81,7 +81,7 @@ function Requirement({ id }: { readonly id: string }): ReactNode {
 }
 
 const BESIDE =
-  "flex min-w-0 flex-col gap-3 pb-4 @min-[960px]/view:col-start-2 @min-[960px]/view:row-start-[span_var(--source-lines)] @min-[960px]/view:pt-4";
+  "flex min-w-0 flex-col gap-3 pb-4 pl-6 @min-[960px]/view:col-start-2 @min-[960px]/view:row-start-[span_var(--source-lines)] @min-[960px]/view:pt-4 @min-[960px]/view:pl-0";
 
 export function SpecView(): ReactNode {
   const { tree } = useView();

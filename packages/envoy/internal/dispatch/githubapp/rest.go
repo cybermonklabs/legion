@@ -203,7 +203,8 @@ var installationPermitSpan = InstallationPermitSpan
 // asked of it before a read is the budget of the installation the read's sends go on, also where
 // the entry is stale: a token for an installation GitHub no longer has fails its mint, which
 // forgets the entry, or is refused at its send, which forgets nothing here. A mint of a token
-// scoped to the repository that GitHub refuses forgets the entry too (mintScoped). A repository
+// scoped to the repository that GitHub refuses forgets the entry too (mintScoped); the merge-group
+// cancel App's forget at a refused send is its own client's (CancelClient.refused). A repository
 // reader holds none, as its token source names each token's installation only once asked.
 func (c *Client) KnownInstallation(owner, repo string) (int64, bool) {
 	if c == nil || c.key == nil || c.repositoryTokens != nil {

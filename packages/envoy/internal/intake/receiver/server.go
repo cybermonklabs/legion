@@ -142,9 +142,6 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	handler := s.handler
 	s.mu.RUnlock()
 	if handler == nil {
-		if r.URL.Path == slackWebhookPath {
-			w.Header().Set("Retry-After", "1")
-		}
 		http.Error(w, "opening intake queues", http.StatusServiceUnavailable)
 		return
 	}

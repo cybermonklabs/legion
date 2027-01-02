@@ -1,6 +1,7 @@
-import type { Artifact, Ask, DispatchEvent } from "@legion/contracts";
+import type { Ask, DispatchEvent } from "@legion/contracts";
 import { Button, Tab, TabList, Tabs } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
+import type { ShownArtifact } from "../../api/read-shapes";
 import { armHeldClick } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -92,7 +93,7 @@ export interface MarginSheetModel {
     foldedAskCount: number;
     threads: Thread[];
     viewerLogin: string;
-    visibleArtifact: Artifact | undefined;
+    visibleArtifact: ShownArtifact | undefined;
   };
   placement: {
     blockPlacements: ReadonlyMap<string, MarkPlacement>;
@@ -527,7 +528,8 @@ export function MarginSheet({
             <ThreadCard
               actionFailure={actionFailures.get(phoneThread.key)}
               artifactSlug={visibleArtifact.slug}
-              className="min-h-full pb-[var(--foot-composer-room,8rem)]"
+              // biome-ignore lint/plugin: a spacing value outside the scale; the shared design's migration replaces it
+              className="min-h-full pb-32"
               composerClassName={`fixed inset-x-0 bottom-0 z-10 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
               expanded
               hovered={selection.hoveredMarkId === phoneThread.anchor?.mark_id}

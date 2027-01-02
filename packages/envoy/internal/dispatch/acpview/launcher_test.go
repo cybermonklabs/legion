@@ -245,6 +245,13 @@ func (l *launcher) load(updates ...string) {
 	}
 }
 
+func (l *launcher) loadTimed(updates ...string) {
+	l.t.Helper()
+	for _, update := range updates {
+		l.loadAt(l.start-1_000_000+int64(len(l.lines)), update)
+	}
+}
+
 func (l *launcher) loadAt(at int64, update string) {
 	l.t.Helper()
 	l.mu.Lock()
@@ -450,11 +457,6 @@ type shownFrame struct {
 			Bytes    int    `json:"bytes"`
 			Cursor   string `json:"cursor"`
 		} `json:"images"`
-		Jobs []struct {
-			ID         string `json:"jobId"`
-			Status     string `json:"status"`
-			DurationMs int64  `json:"durationMs"`
-		} `json:"backgroundJobs"`
 		Parts []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
@@ -571,9 +573,6 @@ func (s *screen) text() string {
 		}
 		for _, image := range m.Images {
 			fmt.Fprintf(&out, "  picture %s %d\n", image.MimeType, image.Bytes)
-		}
-		for _, job := range m.Jobs {
-			fmt.Fprintf(&out, "  job %s %s %dms\n", job.ID, job.Status, job.DurationMs)
 		}
 	}
 	ids := make([]string, 0, len(s.results))

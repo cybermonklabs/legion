@@ -366,7 +366,6 @@ go_library(
         "module_posts.go",
         "module_search.go",
         "move_resolvers.go",
-        "moved_posts_inbox.go",
         "multipart.go",
         "named_person_restricted.go",
         "native_review_outcomes.go",

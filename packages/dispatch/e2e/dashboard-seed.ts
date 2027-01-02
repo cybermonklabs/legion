@@ -5,7 +5,7 @@ import {
   type LegionClaimState,
   type LegionPhase,
 } from "@legion/contracts/legion-api";
-import { checkStanding } from "../web/src/lib/check-state";
+import { checkStanding } from "../web/src/features/issue-page/statement-rules";
 import {
   answerAsk,
   baseUrl,

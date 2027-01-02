@@ -47,14 +47,8 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 		"no-record", "written-used-private", "written-reached-private", longest, tooLong,
 		"tied", "tied-reached-private", "tied-used-private",
 		"used-public", "used-nowhere", "placed-private", "used-private", "gone", "mixed-gone", "reached-public"}
-	alone := ` select id from unnest($1::text[]) as roster(id) where `
-	scalar, content := alone+SessionClause("id", "$2"), alone+SessionContentClause("id", "$2")
-	askedOf := map[string]string{
-		"every agent":      `select unnest($1::text[])`,
-		"every other one":  `select id from unnest($1::text[]) with ordinality as named(id, n) where n % 2 = 0`,
-		"none":             `select null::text`,
-		"agents and nulls": `select unnest($1::text[] || null::text)`,
-	}
+	scalar := `select id from unnest($1::text[]) as roster(id) where ` + SessionClause("id", "$2")
+	content := `select id from unnest($1::text[]) as roster(id) where ` + SessionContentClause("id", "$2")
 	rowsOf := func(t *testing.T, statement string, viewer model.Viewer) []string {
 		t.Helper()
 		rows, err := database.Pool.Query(ctx, statement, ids, VisibilityArgument(viewer))
@@ -97,12 +91,6 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 						}
 						if got := slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return !seen[id] }); !slices.Equal(slices.Sorted(slices.Values(got)), want) {
 							t.Errorf("a request under the row policies gets %v, scalar returned %v", got, want)
-						}
-						judged := rowsOf(t, alone+PartyClause("array['session:' || id]", "$2"), viewer)
-						for asked, sessions := range askedOf {
-							if got := rowsOf(t, `with `+AskedSessions(sessions, "$2")+alone+SessionClauseAmongAsked("id", "$2"), viewer); !slices.Equal(got, judged) {
-								t.Errorf("a statement that asks about %s passes %v, and PartyClause passes %v", asked, got, judged)
-							}
 						}
 						if got := rowsOf(t, content, viewer); open && !slices.Equal(got, want) {
 							t.Errorf("the content rule returned %v, scalar returned %v", got, want)
@@ -150,14 +138,10 @@ func TestARosterIsReadThroughTheIndexOfEachTable(t *testing.T) {
 	viewer := viewerArg(t, model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}})
 	keys := explaintest.NewIndexKeys(database.Pool)
 	const seqScanOff = "set local enable_seqscan = off"
-	plans := map[string]json.RawMessage{}
-	for name, statement := range map[string]string{
-		"roster_sessions": RosterSessionsSQL,
-		"asked_sessions":  `with ` + AskedSessions(`select named.id from unnest($1::text[]) named(id)`, "$2") + ` select id from visible_session`,
-	} {
-		plans["a fresh plan of "+name] = explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement, []string{seqScanOff}, []string{"no-record-one", "no-record-two"}, viewer)
-		plans["a reused plan of "+name] = explaintest.AnalyzedGenericPlan(t, ctx, database.Pool, name, statement,
-			[]string{"text[]", "jsonb"}, []string{"'{no-record-one,no-record-two}'", "'" + string(viewer) + "'"}, seqScanOff)
+	plans := map[string]json.RawMessage{
+		"a fresh plan": explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, RosterSessionsSQL, []string{seqScanOff}, []string{"no-record-one", "no-record-two"}, viewer),
+		"a reused plan": explaintest.AnalyzedGenericPlan(t, ctx, database.Pool, "roster_sessions", RosterSessionsSQL,
+			[]string{"text[]", "jsonb"}, []string{"'{no-record-one,no-record-two}'", "'" + string(viewer) + "'"}, seqScanOff),
 	}
 	for name, plan := range plans {
 		for _, index := range []string{"session_projects_session_bytes", "agent_sessions_id_bytes", "session_reached_projects_session_bytes", "session_owners_pair"} {

@@ -463,8 +463,9 @@ func TestATurnThatOhMyPiStartsItself(t *testing.T) {
 }
 
 // Without the first flag, Oh My Pi holds back each turn it starts itself until the next prompt. Without the second, it
-// does not say that a call to another agent runs, so the launcher takes its time for that of a call of the model.
-func TestOhMyPiIsAskedForItsOwnTurnsAndForItsCallsToOtherAgents(t *testing.T) {
+// does not say that a call to another agent runs, so the launcher takes its time for that of a call of the model. Without
+// the capability of subagents, nobody can read what a subagent said and did.
+func TestOhMyPiIsAskedForItsOwnTurnsItsCallsToOtherAgentsAndItsSubagents(t *testing.T) {
 	t.Parallel()
 	sent, err := json.Marshal(prepare(t).Capabilities())
 	if err != nil {
@@ -477,9 +478,10 @@ func TestOhMyPiIsAskedForItsOwnTurnsAndForItsCallsToOtherAgents(t *testing.T) {
 				AgentMessageCalls bool `json:"agentMessageCalls"`
 			} `json:"omp"`
 		} `json:"_meta"`
+		Subagents *struct{} `json:"subagents"`
 	}
-	if err := json.Unmarshal(sent, &asked); err != nil || !asked.Meta.Omp.AgentTurns || !asked.Meta.Omp.AgentMessageCalls {
-		t.Errorf("the capabilities %s do not ask for the turns that Oh My Pi starts itself and for its calls to other agents: %v", sent, err)
+	if err := json.Unmarshal(sent, &asked); err != nil || !asked.Meta.Omp.AgentTurns || !asked.Meta.Omp.AgentMessageCalls || asked.Subagents == nil {
+		t.Errorf("the capabilities %s do not ask for the turns that Oh My Pi starts itself, its calls to other agents and its subagents: %v", sent, err)
 	}
 }
 
@@ -1106,6 +1108,57 @@ func TestTheGateCountsAJobOfOhMyPi(t *testing.T) {
 	}
 	lists(agentrun.Admission{Closed: true, JobsRunning: true}, map[string]any{"id": "sleep-1", "type": "bash", "label": "sleep 300", "startedAt": 1767142800000})
 	lists(agentrun.Admission{Closed: true})
+}
+
+// TestASubagentChangesNothingOfItsAgent lets a subagent speak, use tokens and call a tool in its own conversation, first
+// beside an idle agent and then during a turn. It begins no turn, is no input, and is no job beside the one that Oh My
+// Pi lists. The turn ends with the model and the cost of the agent's own rows.
+func TestASubagentChangesNothingOfItsAgent(t *testing.T) {
+	t.Parallel()
+	program, keep := inTheDatabase(t, nil)
+	keep(question, good)
+	agent := &agentruntest.Agent{ConfigDir: t.TempDir()}
+	agent.Put(conversation, "an old message")
+	runs, _ := launch(t, program, agent)
+	orders := testwait.Receive(t, "the orders of the agent", runs.orders)
+	if got, want := orders.CloseAdmission(), (agentrun.Admission{Closed: true}); got != want {
+		t.Fatalf("the close was answered %+v, want %+v", got, want)
+	}
+	works := func() {
+		agent.Send(map[string]any{"sessionUpdate": "subagent_update", "sessionId": "Reader", "title": "Read the file", "state": map[string]any{"state": "running"}})
+		for _, update := range []map[string]any{
+			{"sessionUpdate": "agent_message_chunk", "messageId": "k1", "content": map[string]any{"type": "text", "text": "I read."}},
+			{"sessionUpdate": "usage_update", "used": 900, "size": 1000, "cost": map[string]any{"amount": 99, "currency": "USD"}},
+			{"sessionUpdate": "tool_call", "toolCallId": "k2", "title": "sleep 300", "kind": "execute", "status": "in_progress"},
+		} {
+			agent.SendFrom("Reader", update)
+		}
+	}
+	lists := func(want agentrun.Admission, jobs ...map[string]any) {
+		t.Helper()
+		agent.Notify("_omp/jobs", map[string]any{"sessionId": conversation, "jobs": append([]map[string]any{}, jobs...)})
+		testwait.Until(t, fmt.Sprintf("the gate to say %+v after a list of %d jobs", want, len(jobs)), func() (agentrun.Admission, bool) {
+			got := orders.AdmissionStatus()
+			return got, got == want
+		})
+	}
+
+	works()
+	lists(agentrun.Admission{Closed: true, JobsRunning: true}, map[string]any{"id": "Reader", "type": "task", "label": "Read the file", "startedAt": 1767142800000})
+	if jobs := program.Background(); len(jobs) != 1 {
+		t.Errorf("the agent has the jobs %+v, want the one that Oh My Pi lists", jobs)
+	}
+
+	const turn = "b2f1b0e2-6d0a-4a1e-9c7a-0a2d9d3e4f5b"
+	agent.Notify("_omp/turn/start", map[string]any{"sessionId": conversation, "turnId": turn, "cause": "agent", "detail": "async-result"})
+	works()
+	keep(better)
+	agent.Notify("_omp/turn/end", map[string]any{"sessionId": conversation, "turnId": turn, "moreWorkOwed": false, "stopReason": acp.StopReasonEndTurn})
+	if end := testwait.Receive(t, "the end of the turn", runs.ended); end.Reason != launcherwire.EndReasonCompleted || end.Model != "openai/gpt-5.4-nano" || end.CostUSD != 0.25 {
+		t.Errorf("the turn ended as %+v, want it completed with the model and the cost of the agent's own rows", end)
+	}
+	works()
+	lists(agentrun.Admission{Closed: true, InputSinceClose: true})
 }
 
 func TestClientsGetNoPlanMode(t *testing.T) {

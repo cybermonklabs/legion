@@ -620,9 +620,7 @@ function endlessPage(url: URL): Response {
     );
   }
   const offset = Number(url.searchParams.get("offset"));
-  const rows = url.pathname.endsWith("/me/threads")
-    ? [{ dismissed_at: "2026-10-12T00:00:00Z", thread_id: `row ${url.searchParams.get("before")}` }]
-    : [{ id: `row ${offset}` }];
+  const rows = [{ id: `row ${offset}` }];
   return Response.json({ items: rows, limit: 1, next_cursor: "more", offset, rows, total: 1_000 });
 }
 

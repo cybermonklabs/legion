@@ -237,10 +237,6 @@ a {
   --color-surface-hover: var(--app-surface-hover);
 }
 
-[data-list-row] [data-chip]:not([data-palette]) {
-  --color-surface-hover: var(--app-surface-hover);
-}
-
 @media (hover: hover) {
   [data-list-row]:hover {
     --color-surface-hover: var(--color-surface-muted-strong);

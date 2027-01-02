@@ -101,7 +101,7 @@ func runtimeResultsStepsAfterFirstGroup(output, head string) int {
 		return 0
 	}
 	reads := 0
-	for _, line := range linesSaying(after, runtimeGateCountLine) {
+	for _, line := range groupCancelLines(after, runtimeGateCountLine) {
 		if line["head"] == head {
 			reads++
 		}
@@ -120,7 +120,6 @@ func runtimeResultsStepsAfterFirstGroup(output, head string) int {
 // work, Dispatch lists check runs at GitHub or reads the record more often than counted, or a
 // changed record leaves the warmed answer unjudged.
 func TestMergeBotResultsReadsRuntime(t *testing.T) {
-	e2eDispatchCLI(t)
 	t.Parallel()
 	t.Run("records", runtimeResultsReads)
 	t.Run("warm-record", runtimeResultsWarmRecord)
@@ -182,7 +181,7 @@ func runtimeResultsReads(t *testing.T) {
 	listed, branchListed := h.listingsAt(issueHeads), h.listingsAt(branchHeads)
 	gateLines := func(log string) []map[string]string {
 		var lines []map[string]string
-		for _, line := range linesSaying(log, runtimeGateCountLine) {
+		for _, line := range groupCancelLines(log, runtimeGateCountLine) {
 			if line["issue"] == fmt.Sprintf("ACME-%d", gateIssue) {
 				lines = append(lines, line)
 			}
@@ -232,7 +231,7 @@ func runtimeResultsReads(t *testing.T) {
 		}
 		return 0
 	}
-	undecided := linesSaying(output, runtimeListenerUndecidedLine)
+	undecided := groupCancelLines(output, runtimeListenerUndecidedLine)
 	unlogged := map[int]string{}
 	for _, number := range []int{gateGap, gateOverflow, gateBranchGap, gateBranchOverflow} {
 		fact, missing := "settlement not verified", []string{fmt.Sprintf("[%d]", suiteOf(number))}
@@ -348,7 +347,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 	windowLeaseFinished := logLine("dispatch duty: leased pass ran", "lease", "merge-window")
 	planAt := func(output, head string) map[string]string {
 		var last map[string]string
-		for _, line := range linesSaying(output, planMessage) {
+		for _, line := range groupCancelLines(output, planMessage) {
 			if line["head"] == head {
 				last = line
 			}
@@ -401,7 +400,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		return count
 	}
 	passLines := func() []map[string]string {
-		return linesSaying(h.process.Output.String(), passMessage)
+		return groupCancelLines(h.process.Output.String(), passMessage)
 	}
 	botRecordsPasses := func(what string, lines int) int64 {
 		t.Helper()
@@ -499,7 +498,7 @@ func runtimeResultsWarmRecord(t *testing.T) {
 		fmt.Sprintf("judgement %d -> %d; lower=%v", before, after, planAt(h.process.Output.String(), lower)))
 
 	heads := map[int]string{1: head, 2: lower, 3: head}
-	gateCounts := func(output string) []map[string]string { return linesSaying(output, runtimeGateCountLine) }
+	gateCounts := func(output string) []map[string]string { return groupCancelLines(output, runtimeGateCountLine) }
 	var requests, logged map[string]int
 	var crossed bool
 	for range runtimeQuietCounts {
@@ -594,7 +593,7 @@ func runtimeResultsEventReads(t *testing.T) {
 		}
 		return 0
 	}
-	undecided := linesSaying(output, runtimeUndecidedLine)
+	undecided := groupCancelLines(output, runtimeUndecidedLine)
 	unlogged := map[int]string{}
 	for _, number := range []int{gateGap, gateBranchGap} {
 		gap := fmt.Sprintf("the record holds no workflow run of check suite %d, a GitHub Actions suite", suiteOf(number))
@@ -800,7 +799,6 @@ func runtimeCheckResultsFallbacks(h *mergeBotRuntime, numbers ...int) {
 }
 
 func TestMergeBotResultsApplyEachCheckToItsBranchRuntime(t *testing.T) {
-	e2eDispatchCLI(t)
 	t.Parallel()
 	requireResultsRuntime(t, "results-branches", "")
 	const pulls = 12
@@ -1155,32 +1153,4 @@ func runtimeResultsSubjects(t *testing.T, report string, ids []string) (subjects
 		slices.Sort(subjects[id])
 	}
 	return subjects, headings
-}
-
-func linesSaying(output, msg string) []map[string]string {
-	var lines []map[string]string
-	for _, line := range dispatchlog.ServerLines(output) {
-		if line.Message != msg {
-			continue
-		}
-		fields := map[string]string{"level": line.Level}
-		for name, value := range line.Attrs {
-			switch value := value.(type) {
-			case map[string]any:
-				for key := range value {
-					fields[name+"."+key], _ = dispatchlog.Line{Attrs: value}.Field(key)
-				}
-			case []any:
-				items := make([]string, len(value))
-				for i, item := range value {
-					items[i], _ = dispatchlog.Line{Attrs: map[string]any{"item": item}}.Field("item")
-				}
-				fields[name] = "[" + strings.Join(items, " ") + "]"
-			default:
-				fields[name], _ = line.Field(name)
-			}
-		}
-		lines = append(lines, fields)
-	}
-	return lines
 }

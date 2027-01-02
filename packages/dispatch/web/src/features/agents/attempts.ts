@@ -25,6 +25,25 @@ export function withdrawnFromSession(
   return false;
 }
 
+export function latestAttempt(
+  source: AgentComment,
+  sessionId: string
+): CommentDelivery | undefined {
+  const attempts = source.deliveries ?? [];
+  const targets = new Set(
+    attempts
+      .filter((tried) => tried.session_id === sessionId || tried.target === `session:${sessionId}`)
+      .map((tried) => tried.target)
+  );
+  return attempts
+    .filter(
+      (tried) =>
+        tried.session_id === sessionId ||
+        ((tried.session_id ?? "") === "" && (targets.size === 0 || targets.has(tried.target)))
+    )
+    .at(-1);
+}
+
 export function failedSend(source: AgentComment, latest: CommentDelivery): string | undefined {
   if (latest.state !== "failed" || latest.withdrawn_at != null) return undefined;
   const accepted = latest.accepted_as === "user_turn";

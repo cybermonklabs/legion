@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "labelfold",
@@ -8,12 +8,4 @@ go_library(
         "//dispatch:__subpackages__",
         "//packages/envoy:__subpackages__",
     ],
-)
-
-go_test(
-    name = "labelfold_test",
-    size = "small",
-    timeout = "short",
-    srcs = ["labelfold_test.go"],
-    embed = [":labelfold"],
 )

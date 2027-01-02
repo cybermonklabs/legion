@@ -17,7 +17,6 @@ import (
 )
 
 func TestCheckInReminderRestartsWriteAdvice(t *testing.T) {
-	apitest.DispatchCLI(t)
 	t.Parallel()
 	const session, other = apitest.AnswersSession, apitest.AnswersOther
 	const stopAdvice = "Stop posting here until a human replies or your next check-in reminder comes. Then post what you held back."

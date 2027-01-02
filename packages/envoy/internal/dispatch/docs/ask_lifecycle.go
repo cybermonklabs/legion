@@ -527,18 +527,18 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 	if err != nil {
 		return err
 	}
-	wait := s.settlementWaitUnder(ctx)
+	deadline := s.clock.Now().Add(s.issueSettleBudget)
 	var failures []error
 	for room := s.nextOwingRoom(ctx, issueKey, rooms, ""); room != ""; room = s.nextOwingRoom(ctx, issueKey, rooms, room) {
 		var err error
-		for attempt := 1; attempt <= issueSettleAttempts && (attempt == 1 || s.clock.Now().Before(wait.triesUntil)); attempt++ {
+		for attempt := 1; attempt <= issueSettleAttempts && (attempt == 1 || s.clock.Now().Before(deadline)); attempt++ {
 			if attempt > 1 && (ctx.Err() != nil || s.stopping.Load()) {
 				break
 			}
-			if err = s.settleOwedNow(ctx, room, wait); err == nil || attempt == issueSettleAttempts || errors.Is(err, store.ErrFenceRefused) {
+			if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts || errors.Is(err, store.ErrFenceRefused) {
 				break
 			}
-			_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, wait.triesUntil.Sub(s.clock.Now())))
+			_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
 		}
 		if err != nil {
 			s.log().Warn("dispatch: settle a document of an issue", "issue", issueKey, "room", room, "error", LoggedError(err))
@@ -558,7 +558,7 @@ func (s *Service) SettleDocument(ctx context.Context, artifactID string) error {
 	if ledgerFrom(ctx).inTransaction() {
 		return errSettleJoined
 	}
-	err := s.settleOwedNow(ctx, artifactID, s.settlementWaitUnder(ctx))
+	err := s.settleOwedNow(ctx, artifactID, s.clock.Now().Add(s.issueSettleBudget))
 	if err == nil {
 		return nil
 	}
@@ -585,12 +585,11 @@ func (s *Service) appendingRooms(rooms []string) []string {
 	return slices.DeleteFunc(slices.Clone(rooms), func(room string) bool { return !s.hasDurableAppend(room) })
 }
 
-func (s *Service) settleOwedNow(ctx context.Context, room string, wait *settlementWait) error {
-	waiting, waited := s.limitWait(ctx, wait)
-	err := s.waitForDurableAppends(waiting, room)
-	waited()
+func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.Time) error {
+	waitCtx, cancel := s.clock.WithDeadline(ctx, deadline)
+	err := s.waitForDurableAppends(waitCtx, room)
+	cancel()
 	if err != nil {
-		s.scheduleSettle(room)
 		return fmt.Errorf("wait for the room's appends to become durable: %w", err)
 	}
 	owes, err := settlementPending(ctx, s.store.Pool, room)
@@ -605,9 +604,9 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, wait *settleme
 	generation := state.roomGeneration
 	state.settling++
 	s.unlockState(room, state)
-	outcome := s.settleRoomWithin(withSettlementWait(ctx, wait), room, generation, false)
-	if outcome.next == settleStopped || outcome.next == settleLater {
-		s.scheduleSettle(room)
+	outcome := s.settleRoomWithin(withSettlementNow(ctx), room, generation, false)
+	if outcome.next == settleStopped {
+		s.followUpSettlement(room, outcome)
 	}
 	state.mu.Lock()
 	state.settling--

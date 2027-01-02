@@ -46,9 +46,8 @@ func movedTarget(toID string) string {
 				select coalesce(probe.node_id, case when moved.kind = 'block' then moved.id end) as node_id,
 				       case when moved.kind = 'ask' then moved.id end as ask_id,
 				       case when moved.kind = 'ask' then (
-				           select asked_in.ref_key from asks moved_ask
-				           join artifacts asked_in on asked_in.id = moved_ask.block_artifact_id
-				           where moved_ask.id = moved.id::uuid) end as ask_document
+				           select asked_in.ref_key from ` + store.RowByKey(`asks`, `moved_ask`, `id`, `moved.id::uuid`) + `
+				           join artifacts asked_in on asked_in.id = moved_ask.block_artifact_id) end as ask_document
 				from (select (select d.node_id from document_blocks d where d.node_id = ` + toID + ` limit 1) as node_id) probe
 				left join lateral (
 					select reach.kind, reach.id from moved_to_reach(` + toID + `) reach where probe.node_id is null offset 0
@@ -62,9 +61,8 @@ var itemBlockHeld = func() string {
 		arms = append(arms, `select '`+string(item)+`', b.`+tables.item+`::text from `+tables.blocks+` b
 				where r.to_kind = '`+item.BlockKind()+`' and b.node_id = r.to_id and `+itemBlockCurrent)
 	}
-	arms = append(arms, `select 'comment', b.comment_id::text from comment_blocks b
-				where r.to_kind = '`+ItemMessage.BlockKind()+`' and b.node_id = `+commentBlockSpelling(`r.to_id`)+`
-				and `+itemBlockCurrent)
+	arms = append(arms, `select 'comment', b.comment_id::text from `+store.RowByKey(`comment_blocks`, `b`, `node_id`, commentBlockSpelling(`r.to_id`))+`
+				where r.to_kind = '`+ItemMessage.BlockKind()+`' and `+itemBlockCurrent)
 	return `left join lateral (
 				` + strings.Join(arms, `
 				union all
@@ -393,7 +391,7 @@ func linksIn(viewer func() string, created, kinds string) string {
 					group by l.from_kind, l.from_id, l.kind
 				) l (from_kind, from_id, kind, via, created_at)
 				left join lateral (
-					select a.ref_key from artifacts a where l.from_kind = 'artifact' and a.id::text = l.from_id` + documentAccess("a", viewer) + ` limit 1
+					select a.ref_key from ` + store.RowByKey(`artifacts`, `a`, `id`, store.CanonicalUUID(`l.from_id`)) + ` where l.from_kind = 'artifact'` + documentAccess("a", viewer) + ` limit 1
 				) src on true
 			) r (node_kind, node_id, kind, via, created_at)
 			where r.node_id is not null` + readable + `
@@ -410,8 +408,12 @@ func ownBlock(at linkParameters, kindExpr, idExpr string) string {
 			) and ` + unhiddenKind(BlockNodeKind, idExpr, at.seen)}
 	arm := func(kind string, item ItemKind, node string) {
 		tables, _ := item.tables()
+		block := tables.blocks + ` b`
+		if kind == ItemMessage.BlockKind() {
+			block = store.RowByKey(tables.blocks, `b`, `node_id`, node)
+		}
 		arms = append(arms, `when '`+kind+`' then exists (
-				select 1 from `+tables.blocks+` b
+				select 1 from `+block+`
 				cross join lateral (select x.id, x.issue_key from `+tables.items+` x where x.id = b.`+tables.item+` offset 0) x
 				where b.node_id = `+node+` and `+itemBlockCurrent+` and x.issue_key = `+at.issue+` and `+unhiddenKind(string(item), `x.id::text`, at.seen)+`
 				offset 0

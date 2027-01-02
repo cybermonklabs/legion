@@ -604,7 +604,6 @@ func costReads(requests []costRequest) []string {
 
 func TestResultsRulesCostNoRequestAndOneStatement(t *testing.T) {
 	t.Parallel()
-	e2eDispatchCLI(t)
 	head := &costBuild{}
 	t.Run("the server runs on a database of its own with the fixture, behind the leases "+strings.Join(rulesBackgroundLeases, ", "), head.run)
 

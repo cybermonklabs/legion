@@ -25,7 +25,6 @@ import type {
 import { render, renderHook, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { movedThreads } from "../../__tests__/comment-fixture";
-import { checkStanding } from "../../lib/check-state";
 import { storedReading } from "../decision-card/stored-reading";
 import { askResolutionBadge } from "../refs/actor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -49,7 +48,7 @@ import { filterSignals, presetView } from "./presets";
 import { nameOf, namesOf, nodeLineOf, projectedNames, publishingNames } from "./projection-fixture";
 import { knownIssueKeys, rowReferences, rowReferenceWords } from "./row-references";
 import { SENTENCE_TABLE } from "./sentence-table";
-import { blockNodeId, nodeIdOf } from "./statement-rules";
+import { blockNodeId, checkStanding, nodeIdOf } from "./statement-rules";
 import { targetNaming, treeContext } from "./target-naming";
 import { treeRows } from "./tree-fold";
 import { decisionBehind, nodesInOrder } from "./tree-keys";

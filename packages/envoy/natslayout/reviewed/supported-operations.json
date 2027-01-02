@@ -1807,42 +1807,6 @@
     "crosses": true
   },
   {
-    "kind": "dispatch-listener",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.INFO.KV_envoy_presence",
-    "crosses": true
-  },
-  {
-    "kind": "dispatch-listener",
-    "operation": "request",
-    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
-    "crosses": true
-  },
-  {
-    "kind": "dispatch-listener",
-    "operation": "request",
-    "subject": "$JS.API.DIRECT.GET.KV_envoy_presence",
-    "crosses": true
-  },
-  {
-    "kind": "dispatch-listener",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.session-lists.notifications.envoy.list.s1",
-    "crosses": true
-  },
-  {
-    "kind": "dispatch-listener",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.session-lists",
-    "crosses": true
-  },
-  {
-    "kind": "dispatch-listener",
-    "operation": "request",
-    "subject": "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.session-lists",
-    "crosses": true
-  },
-  {
     "kind": "edge-listener",
     "operation": "stored-publish",
     "subject": "notifications.agent.p1.s1",

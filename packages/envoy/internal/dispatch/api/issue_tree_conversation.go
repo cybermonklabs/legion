@@ -118,7 +118,7 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 	return answer, nil
 }
 
-var newestFailedMentionsSQL = `
+const newestFailedMentionsSQL = `
 	select newest.* from (
 		select distinct on (comment_id, target) ` + inboxsql.CommentDeliveryColumns + `
 		from comment_deliveries
@@ -126,7 +126,6 @@ var newestFailedMentionsSQL = `
 		order by comment_id, target, attempt desc
 	) newest
 	where state = '` + model.DeliveryStateFailed + `'
-	  and ` + access.ReceiptClause("queues_unknown_session", "target", "session_id", "state", "$2") + `
 	  and not exists (
 		select 1 from comments answer
 		where (answer.answers = newest.comment_id::uuid or answer.reply_to = newest.comment_id::uuid)
@@ -145,11 +144,11 @@ func addFailedMentions(ctx context.Context, tx pgx.Tx, nodes []displaymodel.Issu
 	if len(comments) == 0 {
 		return nil
 	}
-	viewer, _ := core.ViewerFrom(ctx)
-	rows, err := tx.Query(ctx, newestFailedMentionsSQL, comments, access.VisibilityArgument(viewer))
+	rows, err := tx.Query(ctx, newestFailedMentionsSQL, comments)
 	if err != nil {
 		return err
 	}
+	viewer, _ := core.ViewerFrom(ctx)
 	failed := map[string][]model.CommentDelivery{}
 	for rows.Next() {
 		attempt, err := conversationkit.ScanCommentDelivery(rows)
@@ -157,7 +156,9 @@ func addFailedMentions(ctx context.Context, tx pgx.Tx, nodes []displaymodel.Issu
 			rows.Close()
 			return err
 		}
-		failed[attempt.CommentID] = append(failed[attempt.CommentID], attempt)
+		if access.ReadsDelivery(viewer, attempt.Target, core.Deref(attempt.SessionID)) {
+			failed[attempt.CommentID] = append(failed[attempt.CommentID], attempt)
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {

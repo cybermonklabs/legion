@@ -616,6 +616,7 @@ export function AskThread({
   const fold = (
     <EarlierReplies
       count={folded.length}
+      framed={framed}
       onToggle={() => setShowAllReplies(!showAll)}
       open={showAll}
     >

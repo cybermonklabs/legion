@@ -182,6 +182,7 @@ _NATIVE_HUB = [
 ]
 
 _NATIVE_HUB_LIVE = [
+    "src/__tests__/native-own-sends-hub.test.ts",
     "src/__tests__/native-roles-hub.test.ts",
     "src/host/transport-path-hub.test.ts",
 ]
@@ -1060,6 +1061,7 @@ filegroup(
         "src/dispatch-retired-commands.ts",
         "src/errors.ts",
         "src/go-space.ts",
+        "src/runner-log.ts",
         "src/shell-quote.ts",
         "src/zod-schema-api.ts",
     ],

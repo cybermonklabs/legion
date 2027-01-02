@@ -610,7 +610,7 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			return fail("wait for its new pod", err)
 		}
 		s = running
-		if err := r.bindLauncherSecrets(bounded, s, l.roles, string(pod.UID)); err != nil {
+		if err := r.bindLauncherSecrets(bounded, s, l.roles, l.launcherSecrets, string(pod.UID)); err != nil {
 			return fail("bind its role launchers to the new pod", err)
 		}
 	}
@@ -2274,6 +2274,8 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 		return err
 	}
 	launching := l.slot()
+	l.launcherSecrets = make(map[claim.Role]*corev1.Secret, len(l.roles))
+	absent := false
 	for _, role := range l.roles {
 		token, err := launcherToken()
 		if err != nil {
@@ -2304,11 +2306,12 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 		if role != claim.RoleController {
 			meta.Annotations[builtAppAnnotation] = written.App
 		}
-		if err := r.upsertSecret(ctx, corev1.Secret{
+		l.launcherSecrets[role], absent, err = r.putSecret(ctx, corev1.Secret{
 			ObjectMeta: meta,
 			Type:       corev1.SecretTypeOpaque,
 			Data:       data,
-		}); err != nil {
+		}, absent)
+		if err != nil {
 			return err
 		}
 		if bundle.Default == "" {
@@ -2403,22 +2406,33 @@ func (r *Runtime) secretMeta(s *sandbox, l launch, name string) metav1.ObjectMet
 }
 
 func (r *Runtime) upsertSecret(ctx context.Context, want corev1.Secret) error {
-	err := r.writeSecret(ctx, want)
-	if fault.Kubernetes(fault.KubeSecretUpsert, err).RecognizedTransient() {
-		err = r.writeSecret(ctx, want)
-	}
+	_, _, err := r.putSecret(ctx, want, false)
 	return err
 }
 
-func (r *Runtime) writeSecret(ctx context.Context, want corev1.Secret) error {
+func (r *Runtime) putSecret(ctx context.Context, want corev1.Secret, expectAbsent bool) (stored *corev1.Secret, wasAbsent bool, err error) {
+	if expectAbsent {
+		stored, err = r.kube.CoreV1().Secrets(r.namespace).Create(ctx, &want, metav1.CreateOptions{})
+		if !fault.Kubernetes(fault.KubeSecretUpsert, err).RecognizedTransient() {
+			return stored, err == nil, err
+		}
+	}
+	stored, wasAbsent, err = r.writeSecret(ctx, want)
+	if fault.Kubernetes(fault.KubeSecretUpsert, err).RecognizedTransient() {
+		stored, wasAbsent, err = r.writeSecret(ctx, want)
+	}
+	return stored, wasAbsent, err
+}
+
+func (r *Runtime) writeSecret(ctx context.Context, want corev1.Secret) (stored *corev1.Secret, wasAbsent bool, err error) {
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
 	existing, err := secrets.Get(ctx, want.Name, metav1.GetOptions{})
 	switch {
 	case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
-		_, err = secrets.Create(ctx, &want, metav1.CreateOptions{})
-		return err
+		stored, err = secrets.Create(ctx, &want, metav1.CreateOptions{})
+		return stored, err == nil, err
 	case err != nil:
-		return err
+		return nil, false, err
 	case ownedBySandbox(existing.OwnerReferences, want.OwnerReferences[0].UID):
 		existing.Labels, existing.OwnerReferences, existing.Data, existing.StringData = want.Labels, want.OwnerReferences, want.Data, nil
 		if existing.Annotations == nil {
@@ -2427,16 +2441,16 @@ func (r *Runtime) writeSecret(ctx context.Context, want corev1.Secret) error {
 		for key, value := range want.Annotations {
 			existing.Annotations[key] = value
 		}
-		_, err = secrets.Update(ctx, existing, metav1.UpdateOptions{})
-		return err
+		stored, err = secrets.Update(ctx, existing, metav1.UpdateOptions{})
+		return stored, false, err
 	default:
 		uid := existing.UID
 		if err := secrets.Delete(ctx, want.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil &&
 			fault.Kubernetes(fault.KubeSecretDelete, err).Class != fault.Gone {
-			return err
+			return nil, false, err
 		}
-		_, err = secrets.Create(ctx, &want, metav1.CreateOptions{})
-		return err
+		stored, err = secrets.Create(ctx, &want, metav1.CreateOptions{})
+		return stored, false, err
 	}
 }
 

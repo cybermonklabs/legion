@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -38,21 +37,15 @@ var sightUnshown = []sightLeftOut{
 }
 
 type sightGets struct {
-	full     *sightFull
-	hidden   []string
-	routes   map[string]core.ApiRouteForTest
-	single   *http.ServeMux
-	own      map[string]bool
-	needed   map[sightLeftOut]bool
-	compared map[string]map[string]bool
-	telling  map[string]bool
-	lacks    map[string]*sightLack
-	inside   *sightInside
-}
-
-type sightFull struct {
-	words []string
-	last  *sightWhole
+	words, hidden []string
+	routes        map[string]core.ApiRouteForTest
+	single        *http.ServeMux
+	own           map[string]bool
+	needed        map[sightLeftOut]bool
+	compared      map[string]map[string]bool
+	telling       map[string]bool
+	lacks         map[string]*sightLack
+	last          *sightWhole
 }
 
 type sightWhole struct {
@@ -78,7 +71,7 @@ func newSightGets(words, hidden []string, routes map[string]core.ApiRouteForTest
 	for _, name := range names {
 		single.Handle(name, http.NotFoundHandler())
 	}
-	return &sightGets{full: &sightFull{words: words}, hidden: hidden, routes: routes, single: single, own: map[string]bool{}, needed: map[sightLeftOut]bool{},
+	return &sightGets{words: words, hidden: hidden, routes: routes, single: single, own: map[string]bool{}, needed: map[sightLeftOut]bool{},
 		compared: map[string]map[string]bool{}, telling: map[string]bool{}, lacks: map[string]*sightLack{}}
 }
 
@@ -188,17 +181,17 @@ func sightHolds(text, word string) bool {
 	return strings.Contains(text, word) && apitest.WithoutEcho(text, word) != text
 }
 
-func (f *sightFull) read(call apitest.SightCall, body string) *sightWhole {
-	if f.last != nil && f.last.body == body && slices.Equal(f.last.sent, call.Sent) {
-		return f.last
+func (g *sightGets) readWhole(call apitest.SightCall, body string) *sightWhole {
+	if g.last != nil && g.last.body == body && slices.Equal(g.last.sent, call.Sent) {
+		return g.last
 	}
 	text := apitest.SightText(body)
-	present := slices.DeleteFunc(slices.Clone(f.words), func(word string) bool { return !sightHolds(text, word) })
-	f.last = &sightWhole{body: body, sent: call.Sent, present: present, within: map[string][]string{}}
+	present := slices.DeleteFunc(slices.Clone(g.words), func(word string) bool { return !sightHolds(text, word) })
+	g.last = &sightWhole{body: body, sent: call.Sent, present: present, within: map[string][]string{}}
 	if len(present) > 0 {
-		f.last.held, f.last.answer = sightHeld(present, call, body), sightDecoded(body)
+		g.last.held, g.last.answer = sightHeld(present, call, body), sightDecoded(body)
 	}
-	return f.last
+	return g.last
 }
 
 func (w *sightWhole) wordsIn(value string) []string {
@@ -211,7 +204,7 @@ func (w *sightWhole) wordsIn(value string) []string {
 }
 
 func (g *sightGets) missing(call apitest.SightCall, body, got string, seesHidden bool) (held bool, lacks map[string][]string) {
-	whole := g.full.read(call, body)
+	whole := g.readWhole(call, body)
 	if len(whole.present) == 0 {
 		return false, nil
 	}
@@ -244,7 +237,7 @@ func (g *sightGets) missing(call apitest.SightCall, body, got string, seesHidden
 	walk = func(path string, value any) (tells bool) {
 		switch value := value.(type) {
 		case map[string]any:
-			for name, inner := range g.inside.pastOthers(value) {
+			for name, inner := range value {
 				if walk(path+"{}", name) {
 					row(path+"{}", name)
 					tells = true
@@ -253,7 +246,7 @@ func (g *sightGets) missing(call apitest.SightCall, body, got string, seesHidden
 			}
 		case []any:
 			for _, inner := range value {
-				if !seesHidden && g.ofHidden(inner) || g.inside.ofAnother(call.Target, inner) || !walk(path+"[]", inner) {
+				if !seesHidden && g.ofHidden(inner) || !walk(path+"[]", inner) {
 					continue
 				}
 				row(path+"[]", inner)
@@ -273,7 +266,7 @@ func (g *sightGets) missing(call apitest.SightCall, body, got string, seesHidden
 		}
 		return tells
 	}
-	walk("", g.inside.pastUnseen(whole.answer))
+	walk("", whole.answer)
 	return held, lacks
 }
 
@@ -377,23 +370,11 @@ func (g *sightGets) mayRefuse(route core.ApiRouteForTest, reader sightCaller, ta
 		return reader.agent != nil && (core.CallerKindFactsOwnSessionOfForTest(core.CallerKindFactsOfForTest(route.Caller.Kind)) || strings.Contains(query, "session"))
 	case response.Code == http.StatusForbidden && code == apicode.OAuthScopeRequired.V1Name():
 		return reader.refusedElsewhere
-	case response.Code == http.StatusForbidden && code == apicode.SessionScope.V1Name():
-		return g.inside.anothers(target)
-	case response.Code == http.StatusConflict && code == apicode.AgentHistoryNoAnswer.V1Name():
-		return reader.limited && g.inside.anothers(target)
 	}
 	return false
 }
 
-func (g *sightGets) unanswered(reader sightCaller, target string, response *httptest.ResponseRecorder) bool {
-	answer, _ := sightDecoded(response.Body.String()).(map[string]any)
-	return reader.limited && g.inside.anothers(target) && answer["supported"] == false
-}
-
 func (g *sightGets) mayLack(route, field string, reader sightCaller) bool {
-	if g.inside != nil {
-		return false
-	}
 	for _, one := range sightUnshown {
 		if one.route == route && strings.HasPrefix(field, one.field) && (reader.limited || !one.limitedOnly) {
 			g.needed[one] = true
@@ -401,14 +382,6 @@ func (g *sightGets) mayLack(route, field string, reader sightCaller) bool {
 		}
 	}
 	return false
-}
-
-func (g *sightGets) closedPart(route core.ApiRouteForTest, reader sightCaller, field string) bool {
-	part := field[:strings.IndexAny(field+"[", ".[{")]
-	return part != "" && g.inside != nil && reader.limited && slices.ContainsFunc(slices.Collect(maps.Values(g.routes)), func(other core.ApiRouteForTest) bool {
-		return other.Method == http.MethodGet && other.Resource == part && path.Dir(other.Pattern) == path.Dir(route.Pattern) &&
-			core.ApiRoutePolicyForTest(other).FullMembersOnly
-	})
 }
 
 func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call apitest.SightCall, member, response *httptest.ResponseRecorder) {
@@ -420,8 +393,7 @@ func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call a
 	if !taken(member) || reader.who == sightLimitedUnseeingReader {
 		return
 	}
-	seesHidden := g.inside == nil && reader.seesHidden()
-	if !seesHidden && slices.ContainsFunc(g.hidden, func(name string) bool { return strings.Contains(call.Target, name) }) {
+	if !reader.seesHidden() && slices.ContainsFunc(g.hidden, func(name string) bool { return strings.Contains(call.Target, name) }) {
 		return
 	}
 	whole, got := member.Body.String(), ""
@@ -431,17 +403,17 @@ func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call a
 	if strings.HasSuffix(route.Pattern, "/reference-reads") {
 		whole, got = g.pastClosedReads(reader, whole, got)
 	}
-	held, lacks := g.missing(call, whole, got, seesHidden)
+	held, lacks := g.missing(call, whole, got, reader.seesHidden())
 	g.telling[name] = g.telling[name] || held
 	if g.compared[name] == nil {
 		g.compared[name] = map[string]bool{}
 	}
 	g.compared[name][reader.who] = true
-	if len(lacks) == 0 || !taken(response) && g.mayRefuse(route, reader, call.Target, response) || g.unanswered(reader, call.Target, response) {
+	if len(lacks) == 0 || !taken(response) && g.mayRefuse(route, reader, call.Target, response) {
 		return
 	}
 	maps.DeleteFunc(lacks, func(_ string, fields []string) bool {
-		return taken(response) && !slices.ContainsFunc(fields, func(field string) bool { return !g.mayLack(name, field, reader) && !g.closedPart(route, reader, field) })
+		return taken(response) && !slices.ContainsFunc(fields, func(field string) bool { return !g.mayLack(name, field, reader) })
 	})
 	if len(lacks) == 0 {
 		return

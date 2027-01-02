@@ -77,6 +77,22 @@ func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4(
 	runIssueKeyCensusPart(t, issueKeyPathCases, 4)
 }
 
+func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart5(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyPathCases, 5)
+}
+
+func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart6(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyPathCases, 6)
+}
+
+func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart7(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyPathCases, 7)
+}
+
+func TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart8(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyPathCases, 8)
+}
+
 func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart1(t *testing.T) {
 	runIssueKeyCensusPart(t, issueKeyBodyCases, 1)
 }
@@ -91,6 +107,22 @@ func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart3(
 
 func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4(t *testing.T) {
 	runIssueKeyCensusPart(t, issueKeyBodyCases, 4)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart5(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyBodyCases, 5)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart6(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyBodyCases, 6)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart7(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyBodyCases, 7)
+}
+
+func TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart8(t *testing.T) {
+	runIssueKeyCensusPart(t, issueKeyBodyCases, 8)
 }
 
 func TestAPlanlessWorkflowImportRefusesADifferentPlanIssue(t *testing.T) {
@@ -185,7 +217,7 @@ func TestTheIssueKeyCensusPartsHoldEveryRow(t *testing.T) {
 	}
 }
 
-const issueKeyCensusParts = 4
+const issueKeyCensusParts = 8
 
 type issueKeyCase struct {
 	name string

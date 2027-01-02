@@ -85,11 +85,20 @@ genrule(
     cmd = "cp $(execpath :contributions_generated)/packages/dispatch/e2e/review.generated.ts $@",
 )
 
+_WEB_GENERATED_MODULES = [
+    "web/src/contributions/ids.generated.ts",
+    "web/src/drafts.generated.ts",
+    "web/src/writes.generated.ts",
+]
+
 genrule(
     name = "web_generated",
     srcs = [":contributions_generated"],
-    outs = ["web/src/writes.generated.ts"],
-    cmd = "cp $(execpath :contributions_generated)/packages/dispatch/web/src/writes.generated.ts $@",
+    outs = _WEB_GENERATED_MODULES,
+    cmd = " && ".join([
+        "cp $(execpath :contributions_generated)/packages/dispatch/%s $(RULEDIR)/%s" % (module, module)
+        for module in _WEB_GENERATED_MODULES
+    ]),
 )
 
 _WEB_TEST_PATTERNS = [
@@ -488,7 +497,6 @@ bun_test(
 _FAKE_TESTS = [
     "e2e/fake/contract.test.ts",
     "e2e/fake/dev-proxy.test.ts",
-    "e2e/fake/done.test.ts",
     "e2e/fake/endpoint.test.ts",
     "e2e/fake/hidden.test.ts",
     "e2e/fake/issues.test.ts",
@@ -590,6 +598,19 @@ bun_test(
         "e2e/teardown-errors.ts",
     ],
     bun_args = ["e2e/cross-build-driver.test.ts"],
+    data = [_CONTRIBUTIONS_PRELOAD],
+    script = "test:harness",
+    tools = ["node"],
+)
+
+bun_test(
+    name = "process_exit_test",
+    size = "small",
+    srcs = [
+        "e2e/process-exit.test.ts",
+        "e2e/process-exit.ts",
+    ],
+    bun_args = ["e2e/process-exit.test.ts"],
     data = [_CONTRIBUTIONS_PRELOAD],
     script = "test:harness",
     tools = ["node"],

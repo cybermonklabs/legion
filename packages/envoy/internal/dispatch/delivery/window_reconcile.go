@@ -431,6 +431,16 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {
 		return whole, err
 	}
+	// The pass records no rules on this row: each decision reads the rules GitHub applies to the
+	// default branch (mergewindow.Evaluator.ReadBranchRules) and records them there. The pass reads
+	// them only for its first check reads, whose required_check_started_at needs the required
+	// checks and their Apps at the moment of the read (withWindowCheckRules, windowCheckRulesOf).
+	stage = "branch rules"
+	rules, err := r.readRules(ctx, repo, queue.branch)
+	if err != nil {
+		return whole, err
+	}
+	ctx = withWindowCheckRules(ctx, windowCheckRules{repo: full, required: rules.Required, apps: rules.Checks.CheckApps})
 	keep := func(err error) error {
 		if moved {
 			return err
@@ -483,6 +493,14 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	}
 	if _, err := duty.ExecFenced(ctx, r.pool, `
 		delete from pull_request_event_window_checks c
+		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
+			and not exists (select 1 from pull_request_heads h
+				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
+		full, queue.started, windowReplayHorizon); err != nil {
+		return whole, err
+	}
+	if _, err := r.pool.Exec(ctx, `
+		delete from pull_request_window_check_first_reads c
 		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
 			and not exists (select 1 from pull_request_heads h
 				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,

@@ -1,4 +1,4 @@
-import type { Actor, AgentStateRow, CommentDelivery, MessageDeliveryMode } from "@legion/contracts";
+import type { AgentStateRow, CommentDelivery, MessageDeliveryMode } from "@legion/contracts";
 import {
   DELIVERY_ATTEMPT_STATES,
   DELIVERY_CAPABILITIES,
@@ -129,34 +129,14 @@ export function plainDelivery(capabilities: readonly (readonly string[])[]): Mes
   return taking.length > 0 && !everyone("steer") && everyone("aside") ? "aside" : "steer";
 }
 
-function wentToSession(attempt: CommentDelivery, sessionId: string): boolean {
-  return (attempt.session_id ?? "") === ""
-    ? attempt.target === `session:${sessionId}`
-    : attempt.session_id === sessionId;
-}
-
-/**
- * The attempts of a post that a page about one session shows, the newest last: those that went to
- * the session by its own address or its role's, and those kept for a role that reached it. Where
- * none went to it, those kept for any role, unless the session wrote the post.
- */
+/** The attempts that went to a session by its own address or its role's, the newest last. */
 export function attemptsToSession(
-  post: DeliveredPost & { readonly author: Actor },
+  deliveries: readonly CommentDelivery[] | null | undefined,
   sessionId: string
 ): readonly CommentDelivery[] {
-  const attempts = post.deliveries ?? [];
-  const reachedBy = new Set(
-    attempts.filter((attempt) => wentToSession(attempt, sessionId)).map((attempt) => attempt.target)
-  );
-  const keptHere = (attempt: CommentDelivery) =>
-    reachedBy.size === 0
-      ? post.author.id !== sessionId && attempt.state !== "pending"
-      : reachedBy.has(attempt.target);
-  return attempts
+  return (deliveries ?? [])
     .filter(
-      (attempt) =>
-        wentToSession(attempt, sessionId) ||
-        (keptForRole(attempt.target, attempt.session_id) && keptHere(attempt))
+      (attempt) => attempt.session_id === sessionId || attempt.target === `session:${sessionId}`
     )
     .sort((one, other) => compareTimestamps(one.created_at, other.created_at));
 }
@@ -174,10 +154,11 @@ export function newestDelivery(
   const sessionId = sessionOfAddress(target);
   let last: CommentDelivery | undefined;
   for (const { deliveries } of posts) {
-    for (const attempt of deliveries ?? []) {
-      const went =
-        sessionId === undefined ? attempt.target === target : wentToSession(attempt, sessionId);
-      if (!went) continue;
+    const attempts =
+      sessionId === undefined
+        ? (deliveries ?? []).filter((attempt) => attempt.target === target)
+        : attemptsToSession(deliveries, sessionId);
+    for (const attempt of attempts) {
       if (last === undefined || compareTimestamps(attempt.created_at, last.created_at) >= 0) {
         last = attempt;
       }

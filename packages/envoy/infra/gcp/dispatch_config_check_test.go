@@ -101,6 +101,7 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.ProjectOwnerFallback = "owner@example.com"
 			a.PprofPort = pulumi.IntRef(6060)
 			a.MergeWindowImage = dispatchMergeWindowImage
+			setMergeGroupCancel(a)
 			a.SignInWorkspaceDomains = dispatchWorkspaceDomains
 		}), nil},
 		{"adopted network", dispatchArgsWith(func(a *gcp.DispatchArgs) {
@@ -124,13 +125,14 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			a.MergeWindowImage = dispatchMergeWindowImage
 			a.MergeWindowRepos = []string{"owner-a/repo-a"}
 			a.MergeWindowQueueCaps = map[string]int{"owner-a/repo-a": 6}
+			a.MergeWindowRunningHolderLimits = map[string]string{"owner-a/repo-a": "90m"}
 			a.MergeBotModes = map[string]string{"owner-a/repo-a": "print"}
 			a.MergeBotGroupSizes = map[string]int{"owner-a/repo-a": 4}
 			a.MergeBotStacks = []string{"owner-a/repo-a"}
 			a.MergeBotProfiles = map[string]string{"owner-a/repo-a": "OWNER_A_BOT"}
 			a.MergeWindowCIGateRepos = []string{"owner-a/repo-a"}
 		}), []string{
-			"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "DISPATCH_MERGE_BOT_MODES",
+			"DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_MERGE_WINDOW_QUEUE_CAPS", "DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS", "DISPATCH_MERGE_BOT_MODES",
 			"DISPATCH_MERGE_BOT_GROUP_SIZES", "DISPATCH_MERGE_BOT_STACKS", "DISPATCH_MERGE_BOT_PROFILES", "DISPATCH_MERGE_WINDOW_CI_GATE",
 		}},
 		{"merge bot broker", dispatchArgsWith(func(a *gcp.DispatchArgs) {
@@ -175,6 +177,12 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 			return connectionBudgetArgs(2, false, budget)
 		}, []string{"DISPATCH_CONNECTION_BUDGET", "DISPATCH_CONNECTION_PROCESSES"}},
 		{"role entries with every pool size", dispatchRoleArgsWithEveryPoolSize, append([]string{"DISPATCH_ROLES"}, dispatchPoolSettingNames()...)},
+		{"sign-in frontend with a named client secret", signInFrontendArgs, []string{"DISPATCH_SIGNIN_GROUP", "DISPATCH_SIGNIN_ISSUER", "DISPATCH_SERVED_ORIGINS"}},
+		{"sign-in frontend with an inline client secret", signInFrontendArgsWith(func(a *gcp.DispatchArgs) {
+			a.SignInFrontend.ClientSecretName, a.SignInFrontend.ClientSecretKey = "", ""
+			a.SignInFrontend.ClientSecret = pulumi.String(signInFrontendInlineSecret)
+			a.SignInFrontend.Replicas = pulumi.IntRef(2)
+		}), []string{"DISPATCH_SIGNIN_GROUP"}},
 		{"Azure answerer of the legacy chat branch", dispatchArgsWith(func(a *gcp.DispatchArgs) {
 			setAzureSignIn(a)
 			a.AzureChatEndpoint = pulumi.String("https://example.services.ai.azure.com/models")

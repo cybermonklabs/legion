@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The copy of a direct post for its agent goes by the projects that Dispatch stored with the post: that of
-  its writer, or of the agent it goes to where the writer has none, and those of the posts that it quotes.
-  That is the rule direct messages had before they became comments.
-time: 2027-01-02T08:00:00Z
-custom:
-  Issue: INFRA-9373

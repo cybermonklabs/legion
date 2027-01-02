@@ -12,6 +12,7 @@ import { claudeRecordReplay, claudeRecordStateWriter } from "../src/claude-recor
 const temporary = temporaryDirectories("claude-record-positions-")
 const sessionId = "33333333-3333-4333-8333-333333333333"
 const binding = { sessionId, journalId: sessionId }
+const NO_ASKS = () => undefined
 let runtime: ClaudeRecordRuntime | undefined
 afterEach(async () => {
   await runtime?.close()
@@ -54,7 +55,7 @@ test("relay positions that wait behind a save share the next one, which holds th
     },
   })
   runtime = active
-  const writer = claudeRecordStateWriter(active, { ledger: [] })
+  const writer = claudeRecordStateWriter(active, { ledger: [] }, NO_ASKS)
 
   const first = writer.consumer(at(1))
   await until("the first position to be in its save", () => saves.length === 1)
@@ -95,7 +96,7 @@ test("the end of a role topic is still known after a restart, also when the foll
   }
   const first = open()
   runtime = first
-  const writer = claudeRecordStateWriter(first, { ledger: [] })
+  const writer = claudeRecordStateWriter(first, { ledger: [] }, NO_ASKS)
   await writer.consumer(position)
   await writer.ledger({ ledger: [], state: { topics: ["notifications.team.deploys"] } })
   await first.close()
@@ -108,7 +109,7 @@ test("the end of a role topic is still known after a restart, also when the foll
     resume: { stream_id: "stream-1", seq: 9 },
     follows: { "notifications.team.deploys": 20 },
   }
-  await claudeRecordStateWriter(restarted, { ledger: [] }).consumer(drained)
+  await claudeRecordStateWriter(restarted, { ledger: [] }, NO_ASKS).consumer(drained)
   expect(claudeRecordReplay(await restarted.read()).consumer).toEqual(drained)
 })
 
@@ -122,7 +123,7 @@ test("a follow that another process of the session saved survives the next save,
       records: createClaudeHostRecords({ binding, configDir, transcriptPath }),
       now: () => now,
     })
-    const writer = claudeRecordStateWriter(active, { ledger: [] })
+    const writer = claudeRecordStateWriter(active, { ledger: [] }, NO_ASKS)
     return { active, writer, follow: (state: LedgerState) => writer.ledger({ ledger: [], state }) }
   }
   const server = processAt(10)
@@ -164,7 +165,7 @@ async function terminals(followed: readonly string[], names: readonly string[] =
       records: createClaudeHostRecords({ binding, configDir, transcriptPath }),
     })
     opened.push(active)
-    const writer = claudeRecordStateWriter(active, claudeRecordReplay(await active.read()))
+    const writer = claudeRecordStateWriter(active, claudeRecordReplay(await active.read()), NO_ASKS)
     return {
       follow: (
         topics: readonly string[],

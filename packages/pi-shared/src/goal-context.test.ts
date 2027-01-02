@@ -365,6 +365,26 @@ test("the remaining task lines give way before the requirement headlines do", as
   );
 });
 
+test("for an agent that the launcher runs, each part left out names the dispatch command that reads it, not the legion tool", async () => {
+  const legionTool = /legion[`]* tool|read_goal_context|with part "/;
+  const omitted =
+    /^(?:… rest: )?\d+ (task lines|requirement headlines|unlinked requirements) left out: (.*)$/gm;
+  const commands = new Map<string, string>();
+  for (const { input } of [fixture(), fixture({ requirementCount: 120 })]) {
+    expect(await textOf(input)).toMatch(legionTool);
+    const text = await textOf({ ...input, byCommand: true });
+    expect(text).not.toMatch(legionTool);
+    expect(text).toMatch(/^Plan: \S+@v\d+$/m);
+    for (const [, part, words] of text.matchAll(omitted)) commands.set(part ?? "", words ?? "");
+  }
+  expect(Object.fromEntries(commands)).toEqual({
+    "task lines": "read each issue's tasks with `dispatch steps --issue <issue>`",
+    "requirement headlines": "read them in the spec above with `dispatch doc-read --ref <spec>`",
+    "unlinked requirements":
+      "compare the spec's requirements with the `serves` of each task in the plans above, which `dispatch doc-read --ref <plan>` prints",
+  });
+});
+
 test("a failed Dispatch read fails the goal context, and a child does not read Dispatch", async () => {
   const { input, docs, calls } = fixture();
   expect(await readGoalContext({ ...input, root: CHILD })).toEqual({ kind: "closed" });

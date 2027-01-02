@@ -8,9 +8,15 @@ import type {
   RequirementCoverage,
 } from "@legion/contracts";
 import { primarySpec } from "../../api/issue-cache";
-import { checkStanding, namedCommit, stateAtCommit, statementState } from "../../lib/check-state";
 import { issueStatuses } from "../../lib/issue-status";
-import { blockNodeId, nodeIdOf } from "../issue-page/statement-rules";
+import {
+  blockNodeId,
+  checkStanding,
+  namedCommit,
+  nodeIdOf,
+  stateAtCommit,
+  statementState,
+} from "../issue-page/statement-rules";
 import { readersTurn } from "./useWaitingItems";
 
 export interface Tile<Entry> {

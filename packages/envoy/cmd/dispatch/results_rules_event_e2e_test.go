@@ -64,10 +64,10 @@ type rulesServerEvent struct {
 
 func startRulesServerEvent(t *testing.T) *rulesServerEvent {
 	t.Helper()
-	bun, cli := e2eDispatchCLI(t)
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatalf("%s names no Postgres server: these tests run envoy-dispatch on a database of their own there", storetest.DatabaseURLEnv)
 	}
+	bun, cli := e2eDispatchCLI(t)
 	github := newRulesGitHubEvent(t)
 	github.counter = githubtest.NewCounter(t, githubtest.Spec{Record: github.record, Handle: github.serve})
 	githubURL := github.counter.URL()

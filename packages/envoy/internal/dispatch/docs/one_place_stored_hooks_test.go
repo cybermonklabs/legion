@@ -37,35 +37,6 @@ func TestTheFirstEditsOfTwoPagesSettleAStoredDocumentOnce(t *testing.T) {
 	}
 }
 
-func TestTheFirstEditOfAStoredDocumentWaitsForNoOtherDocumentsSettlement(t *testing.T) {
-	t.Parallel()
-	stored, url := serveStored(t, storeTwoPlaces(t, newOnePlaceService(t)))
-	others := oweSettlements(t, stored.service, fourAtATime+1)[1:]
-	gate := gateSettlements(t, stored.service)
-	gated := stored.service.afterSettleRead
-	stored.service.afterSettleRead = func(room string) {
-		if room != stored.artifactID {
-			gated(room)
-		}
-	}
-	for _, other := range others {
-		armSettlement(stored.service, other)
-	}
-	gate.awaitRunning(t, fourAtATime)
-	page := connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
-	editOnPage(t, page, changeWords(4, "Tail.", "Tail, typed."))
-	if err := page.AwaitText(t, peerMarkdown, "A blue sky.\n\nIntro.\n\nA blue sky.\n\nOther.\n\nTail, typed.\n"); err != nil {
-		t.Fatalf("the page: %v", err)
-	}
-	testwait.Until(t, "the comment to stand in its paragraph while four settlements run", func() (string, bool) {
-		drawn := drawPlaces(liveTree(t, stored.service, stored.artifactID), stored.anchors[0].mark, stored.anchors[0].id)
-		return drawn, drawn == "A blue sky. | Intro. | A [blue] sky. | Other. | Tail, typed."
-	})
-	gate.requireFourAtMost(t)
-	gate.open()
-	awaitSettled(t, stored.service, "the four others", others...)
-}
-
 func TestAPagesFirstEditLandsWhereTheItemLimitRefusesTheSettlementBeforeIt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

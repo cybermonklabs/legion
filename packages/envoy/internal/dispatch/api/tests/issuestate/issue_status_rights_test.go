@@ -877,7 +877,6 @@ func TestStatusChangeRefusesAControllerCredentialFromAnotherProject(t *testing.T
 }
 
 func TestIssueUpdateClosesAsThePersonalTokenOwnersSession(t *testing.T) {
-	apitest.DispatchCLI(t)
 	t.Parallel()
 	rig := testserver.ChildStatusRig(t)
 	server := httptest.NewServer(rig.Handler)

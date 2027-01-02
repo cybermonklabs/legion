@@ -24,21 +24,16 @@ import (
 // TestWhoReadsTheProjectsOfARoleHearsWhatBecameOfAPostToIt plants on a visible issue one event of each kind that tells what became of a
 // delivery, for a role of the hidden project, of a project that nobody made, of the visible project and of none, and for an agent. An
 // outsider and an agent on another project get those of the first two neither from the log nor from an open socket, and a row that tells
-// nothing stands in their place in the issue's own lists. A limited member, in the lists and on a socket, gets what became of a
-// message to an agent only once its newest sign-in is theirs. Of one to an agent that works in a project of theirs, and in none that is
-// hidden, they get at any time that it arrived. The agent's title stands in neither as long as the agent isn't theirs. Controls: a member on the hidden project's
+// nothing stands in their place in the issue's own lists, which a limited member reads too. Controls: a member on the hidden project's
 // list and an agent of theirs on it get all but those of the project that nobody made, the agent that the deliveries reached gets each,
 // and so does everyone once the project is public. Nor does a comment that mentions the hidden project's role tell the outsider which
 // session its delivery reached; it tells that session.
 func TestWhoReadsTheProjectsOfARoleHearsWhatBecameOfAPostToIt(t *testing.T) {
 	t.Parallel()
 	f := routedrives.NewSightFixture(t)
-	const reached, working, workingInHidden, title = "session-in-seen-0001", "session-working-0001", "session-working-0002", "The title of who got it"
+	const reached = "session-in-seen-0001"
 	apitest.SeedExec(t, f.Rig.Database, "place the visible agent", `insert into session_projects (session_id, project_key) values ($1, $2)`, reached, f.Seen.Key)
-	apitest.SeedExec(t, f.Rig.Database, "an agent with a login for SEEN, and one with a login for HIDDEN too", `
-		insert into agent_sessions (id, person, target_project_keys) values ($1, 'alice', array[$3::text]), ($2, 'alice', array[$3::text, $4::text])`,
-		working, workingInHidden, f.Seen.Key, f.Hidden.Key)
-	const everyone, own, full, members, nobody = 0, 1, 2, 3, 4
+	const everyone, members, nobody = 0, 1, 2
 	type receipt struct {
 		plantedEvent
 		target string
@@ -46,36 +41,15 @@ func TestWhoReadsTheProjectsOfARoleHearsWhatBecameOfAPostToIt(t *testing.T) {
 	}
 	var receipts []receipt
 	for _, kind := range []string{"comment.delivery", "comment.accepted", "comment.withdrawn", "message.delivery", "message.accepted", "message.withdrawn"} {
-		ofComment := strings.HasPrefix(kind, "comment.")
-		add := func(target, session, state string, message bool, heard int) {
-			post := uuid.NewString()
-			if ofComment {
-				apitest.SeedExec(t, f.Rig.Database, "a comment on the visible issue", `insert into comments (id, issue_key, author, body) values ($1, $2, '{"kind":"user","id":"alice"}', 'A note')`, post, f.Seen.Issue)
-				apitest.SeedExec(t, f.Rig.Database, "its attempt", `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, queues_unknown_session) values ($1, $2, 1, 'btw', $3, $4, $5)`,
-					post, target, session, state, message)
-			}
-			payload := map[string]any{"message_id": post, "comment_id": post, "target": target, "session_id": session}
-			if strings.HasSuffix(kind, ".delivery") {
-				payload["state"], payload["title"] = state, title
-			}
-			receipts = append(receipts, receipt{plantedEvent{name: fmt.Sprintf("%s (%s, a message: %t) of a post to %s", kind, state, message, target), issue: f.Seen.Issue, kind: kind, payload: payload}, target, heard})
-		}
 		for _, row := range []struct {
 			target string
 			heard  int
 		}{
-			{"role:" + roleOfHidden, members}, {"role:" + roleOfNoProject, nobody}, {"role:legion-seen-tester", everyone}, {"role:" + roleHeld, everyone},
+			{"role:" + roleOfHidden, members}, {"role:" + roleOfNoProject, nobody}, {"role:legion-seen-tester", everyone}, {"role:" + roleHeld, everyone}, {"session:" + reached, everyone},
 		} {
-			add(row.target, reached, "sent", !ofComment, row.heard)
-		}
-		if ofComment {
-			add("session:"+reached, reached, "sent", false, everyone)
-		}
-		add("session:"+reached, reached, "sent", true, own)
-		add("session:"+working, working, "sent", true, everyone)
-		add("session:"+workingInHidden, workingInHidden, "sent", true, full)
-		if strings.HasSuffix(kind, ".delivery") {
-			add("session:"+working, working, "failed", true, own)
+			receipts = append(receipts, receipt{plantedEvent{name: kind + " of a post to " + row.target, issue: f.Seen.Issue, kind: kind, payload: map[string]any{
+				"message_id": uuid.NewString(), "comment_id": uuid.NewString(), "target": row.target, "session_id": reached, "state": "sent",
+			}}, row.target, row.heard})
 		}
 	}
 	planted := make([]plantedEvent, len(receipts))
@@ -96,13 +70,6 @@ func TestWhoReadsTheProjectsOfARoleHearsWhatBecameOfAPostToIt(t *testing.T) {
 	server := httptest.NewServer(f.Rig.Handler)
 	testcleanup.Add(t, server.Close)
 
-	signedIn := map[any]bool{}
-	requireTitle := func(where string, reader eventReader, event receipt, row string) {
-		t.Helper()
-		if want := event.payload["title"] != nil && signedIn[event.payload["session_id"]]; reader.name == apitest.SightRestricted && strings.Contains(row, title) != want {
-			t.Errorf("%s as %s gives the %s as %s, with the agent's title: %t, want %t", where, reader.name, event.name, row, !want, want)
-		}
-	}
 	inLog := func(reader eventReader, hears int) {
 		t.Helper()
 		for _, path := range []string{fmt.Sprintf("/api/v1/events/log?after=%d", after), fmt.Sprintf("/api/v2/events?after=%d", after)} {
@@ -133,7 +100,6 @@ func TestWhoReadsTheProjectsOfARoleHearsWhatBecameOfAPostToIt(t *testing.T) {
 				_, told := heard[event.id]
 				if want := event.heard <= hears; want {
 					count++
-					requireTitle(path, reader, event, rows[event.id])
 					if row.Type != event.kind || row.Payload["target"] != event.target || !told {
 						t.Errorf("%s as %s gives the %s as %s, and without the withheld ones: %t, want it as it is", path, reader.name, event.name, rows[event.id], told)
 					}
@@ -160,9 +126,7 @@ func TestWhoReadsTheProjectsOfARoleHearsWhatBecameOfAPostToIt(t *testing.T) {
 			if event.heard > hears {
 				continue
 			}
-			row := socket.next(t, namingEvent{plantedEvent: event.plantedEvent})
-			requireTitle("the socket", reader, event, row)
-			if !strings.Contains(row, event.target) {
+			if row := socket.next(t, namingEvent{plantedEvent: event.plantedEvent}); !strings.Contains(row, event.target) {
 				t.Errorf("%s gives the %s without its target: %s", socket.reader, event.name, row)
 			}
 		}
@@ -174,16 +138,10 @@ func TestWhoReadsTheProjectsOfARoleHearsWhatBecameOfAPostToIt(t *testing.T) {
 		onSocket(reader, hears)
 	}
 	outsider := personReader(t, apitest.SightOutsider)
-	require(outsider, full)
-	require(agentReader(t, f, f.Seen.Key), full)
-	require(tokenReader(t, f, apitest.LiveNamedToken, f.Seen.Key), full)
-	limited := personReader(t, apitest.SightRestricted)
-	inList(limited, everyone)
-	onSocket(limited, everyone)
-	apitest.SeedExec(t, f.Rig.Database, "the limited member signs two agents in", `insert into session_owners (session_id, login) values ($1, $2), ($3, $2)`, reached, apitest.SightRestricted, working)
-	signedIn[reached], signedIn[working] = true, true
-	inList(limited, own)
-	onSocket(limited, own)
+	require(outsider, everyone)
+	require(agentReader(t, f, f.Seen.Key), everyone)
+	require(tokenReader(t, f, apitest.LiveNamedToken, f.Seen.Key), everyone)
+	inList(personReader(t, apitest.SightRestricted), everyone)
 	require(personReader(t, apitest.SightControl), members)
 	require(agentReader(t, f, f.Hidden.Key), members)
 	require(sessionReader(t, f, reached, f.Seen.Key), nobody)

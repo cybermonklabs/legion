@@ -97,23 +97,14 @@ func webhookIntakeServiceAlarms(ctx *pulumi.Context, name string, args *WebhookI
 		return err
 	}
 
-	for _, alert := range core.IntakeListenerLogAlerts() {
-		severity, destinations := "CRITICAL", channels.page
-		if !alert.Page {
-			severity, destinations = "WARNING", channels.warning
-		}
-		match := monitoring.AlertPolicyConditionArgs{ConditionMatchedLog: &monitoring.AlertPolicyConditionConditionMatchedLogArgs{
-			Filter: pulumi.String(listener + fmt.Sprintf(` AND jsonPayload.msg = %q`, alert.Message)),
-		}}
-		strategy := &monitoring.AlertPolicyAlertStrategyArgs{
+	warningFilter := pulumi.String(listener + fmt.Sprintf(` AND jsonPayload.msg = %q`, core.IntakeFailureWarning))
+	return webhookIntakeAlarm(ctx, name+"-failure-warning", args, "Webhook intake delivery failing for an hour", "WARNING", channels.warning,
+		monitoring.AlertPolicyConditionArgs{ConditionMatchedLog: &monitoring.AlertPolicyConditionConditionMatchedLogArgs{
+			Filter: warningFilter,
+		}}, &monitoring.AlertPolicyAlertStrategyArgs{
 			AutoClose:             pulumi.String("1800s"),
 			NotificationRateLimit: &monitoring.AlertPolicyAlertStrategyNotificationRateLimitArgs{Period: pulumi.String("300s")},
-		}
-		if err := webhookIntakeAlarm(ctx, name+"-"+alert.GoogleName, args, alert.GoogleTitle, severity, destinations, match, strategy, child); err != nil {
-			return err
-		}
-	}
-	return nil
+		}, child)
 }
 
 func webhookIntakePrometheusCondition(query pulumi.StringInput, duration string) monitoring.AlertPolicyConditionArgs {

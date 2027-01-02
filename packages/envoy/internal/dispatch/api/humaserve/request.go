@@ -9,11 +9,13 @@ import (
 	"context"
 	"mime"
 	"net/http"
+	"net/url"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -28,6 +30,9 @@ func NewRequest(server *core.Server, r *http.Request, own ...OwnWriter) *routing
 		Callers: callersOf(server, r), ErrorWriter: writers.write,
 		DropAnswer: func() { core.DropKeyedAnswer(r.Context()) },
 		LeaveOut:   func(members ...string) { asof.LeaveOut(r.Context(), members...) },
+		OpenPage: func(own func(url.Values) bool, order keyset.Order, limit int) (*keyset.Page, error) {
+			return core.OpenPage(r, own, order, limit)
+		},
 	}
 	value.Refused = func(refusal *routing.Problem) { note(value.Writer(), r, refusal) }
 	value.Problem = func(ctx context.Context, operation string, err error) *routing.Problem {
@@ -40,7 +45,7 @@ func NewRequest(server *core.Server, r *http.Request, own ...OwnWriter) *routing
 	if !ok {
 		return value
 	}
-	value.Query, value.Values, value.File = decoded.Query, decoded.Values, decoded.File
+	value.Query, value.Values, value.Page, value.File = decoded.Query, decoded.Values, decoded.Page, decoded.File
 	if decoded.BodyRead {
 		value.Body, value.Members, value.Raw = decoded.Body, decoded.Members, decoded.Raw
 		value.MediaType, _, _ = mime.ParseMediaType(r.Header.Get("Content-Type"))

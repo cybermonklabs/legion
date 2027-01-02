@@ -213,7 +213,7 @@ func shutdownStateOf(t *testing.T, router interruptRouter) *startupState {
 	state := &startupState{
 		server: &http.Server{Handler: router.handler}, documentService: router.documents, database: router.database,
 		background: router.background, appCtx: router.appCtx, runner: jobRunner{roles: roles.All},
-		waitFill: none, waitKeepWarm: none, waitMergeReads: none, waitMergeBot: none, waitPush: none, stopCount: none,
+		waitFill: none, waitKeepWarm: none, waitCancel: none, waitMergeReads: none, waitMergeBot: none, waitPush: none, stopCount: none,
 		stopping: stopProgress{clock: clock.Real()},
 	}
 	t.Cleanup(state.stopping.end)

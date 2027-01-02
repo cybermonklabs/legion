@@ -844,6 +844,7 @@
 //packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2	medium	moderate	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_3	medium	moderate	-	//packages/envoy/internal/dispatch/docs:docs_test_shard_58
 //packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_4	medium	moderate	-	//packages/envoy/internal/dispatch/docs:docs_test_shard_59
+//packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	medium	short	-
 //packages/envoy/internal/dispatch/mergewindow/conflicts:conflicts_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergewindow/mergewindowtest:mergewindowtest_test	medium	short	-
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_check_states_test	medium	short	60

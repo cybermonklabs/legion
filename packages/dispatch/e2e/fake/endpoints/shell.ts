@@ -1,7 +1,6 @@
 import type { AuthenticatedUser } from "@legion/contracts";
 import type { Result } from "../../../web/src/api/paths";
 import { answers, type Endpoint, getEndpoint, singleQuery, UnmodelledQuery } from "../endpoint";
-import { doneEndpoints } from "./done";
 import { pinnedIssues } from "./issues";
 import { myInbox, myReplies } from "./threads";
 
@@ -18,7 +17,6 @@ export const shellEndpoints: readonly Endpoint[] = [
   },
   myInbox,
   myReplies,
-  ...doneEndpoints,
   getEndpoint(
     "/api/v1/credential-requests",
     (world, ask) => {

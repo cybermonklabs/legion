@@ -117,7 +117,7 @@ The auth service needs these settings:
 | `BROKER_EXCHANGE_ACCOUNTS` | An entry for the pod's account |
 | `BROKER_TRUSTED_PROXY_HEADER` | The header of `-auth-proxy-header`, such as `X-Forwarded-For`. No proxy may stand between the driver and the auth service then, since a proxy writes its own entry |
 | `BROKER_SERVICE_LOGINS` | An entry for the registrar's account |
-| `BROKER_NATS_URLS` | The servers of `-servers`, also where these have `accountLayout: native`. Beside servers without that layout, they stand in `BROKER_NATIVE_NATS_URLS` instead |
+| `BROKER_NATS_URLS` | The servers of `-servers`. Where these have `accountLayout: native`, they stand in `BROKER_NATIVE_NATS_URLS` instead, which the auth service takes only beside `BROKER_NATS_URLS` |
 | `BROKER_POD_REGISTRARS` | `<registrar's account>=<pod's account>` |
 | `BROKER_NATS_SESSION_PROFILES` | `legacy,native` |
 | `BROKER_NATS_NEW_SESSION_PATH` | `native` |

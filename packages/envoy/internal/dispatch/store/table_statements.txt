@@ -113,7 +113,7 @@ comment_list_marks duty | for each comment of an issue or a document, the number
 comment_mentions link | the sessions and roles that a comment names
 comment_parties_cursor duty | how far the walk is that gives older direct comments in the graph the two sides of their conversation | until no build writes one without them, then INFRA-187 deletes it | nearest key_fills: it serves the filling of projects alone
 comment_send_request_keys link | the repeat key with which a direct comment was sent | until comments has the column, then INFRA-10507 deletes it | into comments | replaces message_send_request_keys
-comment_thread_follows link | the choice of a session to follow a comment thread or to leave it; a session that only wrote in the thread has no row | until graph_tuples holds its rows, then INFRA-10505 deletes it | into graph_tuples
+comment_thread_follows link | the choice of a session to follow a comment thread or to leave it; a session that only wrote in the thread has no row | until no release that writes it can run, then INFRA-10505 deletes it | into graph_tuples
 comment_watermarks duty | a number for each issue or document that rises with each change of its comments, so that a page can ask whether its list is current
 comments text | the comments: what was written, where it stands and what it answers
 commit_holds observation | whether a merge contains a commit
@@ -288,9 +288,9 @@ merge_bot_target_report_chunks observation | the parts of the report that the bu
 merge_bot_tells event | that the merge bot told an issue why its pull request left a test commit, or why the test gave no decision
 merge_bot_tree_checks judgement | whether the files of a commit were tested already, so that its checks may pass without a new run | until no running release reads it, then INFRA-10507 deletes it
 merge_bot_tree_claims duty | when the merge bot last looked for tested files, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
-merge_group_cancel_calls event | the last call to GitHub that cancels a run of a merge group, one for each run, and its answer | until no running release names the table, then INFRA-10510 deletes it
-merge_group_cancel_events observation | the reports of GitHub that decide whether a run of a merge group is cancelled | until no running release names the table, then INFRA-10510 deletes it
-merge_group_cancel_runs observation | the workflow runs of a merge group that may have to be cancelled | until no running release names the table, then INFRA-10510 deletes it
+merge_group_cancel_calls event | the last call to GitHub that cancels a run of a merge group, one for each run, and its answer
+merge_group_cancel_events observation | the reports of GitHub that decide whether a run of a merge group is cancelled
+merge_group_cancel_runs observation | the workflow runs of a merge group that may have to be cancelled | until ci_workflow_runs holds its rows, then INFRA-10510 deletes it | into ci_workflow_runs
 merge_window_base_force_pushes observation | when each base branch was last replaced, made or deleted, or may have been, so that older file lists no longer count
 merge_window_base_moves_owed duty | the branches whose move could not be stored when GitHub reported it, so that older file lists still have to be marked as out of date
 merge_window_decision_inputs judgement | for each repository, a digest of the facts on which the merge window's last decisions rest, with their number and time
@@ -358,7 +358,7 @@ pull_request_link_reads duty | the pull requests that have to be read at GitHub 
 pull_request_moves_owed duty | the pull requests that may be stored under the wrong repository
 pull_request_reviews observation | the newest review of each reviewer on a pull request at GitHub
 pull_request_texts observation | the title, body and commit messages of a pull request, and the issue keys found in them and in its branch name | until its values are compared with pull_request_heads, then INFRA-10022 deletes it | into pull_request_heads
-pull_request_window_check_first_reads observation | when Dispatch first saw each check of a pull request's commit, and when the first required one started; nothing reads or writes it | until no running release names the table, then INFRA-10510 deletes it
+pull_request_window_check_first_reads observation | when Dispatch first saw each check of a pull request's commit, and when the first required one started | until pull_request_event_window_checks holds its rows, then INFRA-10510 deletes it | into pull_request_event_window_checks
 pull_request_window_checks observation | how the checks of a pull request's commit stand, as Envoy's listener reported it | until every reader uses pull_request_event_window_checks, then INFRA-10510 deletes it | into pull_request_event_window_checks
 pull_request_window_facts observation | what GitHub says of a pull request that decides whether it may merge
 pull_request_window_files observation | the files that a pull request changes

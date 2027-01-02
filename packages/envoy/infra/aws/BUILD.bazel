@@ -184,7 +184,6 @@ go_test(
         "//packages/envoy/infra/buckets",
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/eventstore",
-        "//packages/envoy/infra/internal/intakelogs",
         "//packages/envoy/infra/internal/pulumitest",
         "//packages/envoy/infra/nats",
         "//packages/envoy/infra/render",

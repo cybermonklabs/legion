@@ -9,7 +9,6 @@ import { answerRowId } from "../assemble";
 import type { ConversationNode } from "../conversation-wire";
 import { rowIdOf } from "../row-id";
 import { answered, KEY, READER, treeNode } from "../tree-fixtures";
-import { TREE_WORDS } from "../tree-words";
 import {
   drawView,
   LONG_REQUIREMENT,
@@ -539,33 +538,25 @@ test("a further source whose words link to a row of the tree reads that row's wo
   }
 });
 
-test("a proposed requirement says it waits at the end of its count line, with or without a check: for the reader who may settle it, and as Proposed for every other reader, in the waiting colour; an accepted one says neither", () => {
-  const unchecked = viewNodes().filter((node) => node.id !== VIEW_IDS.c1);
-  for (const [maySettle, said] of [
-    [true, TREE_WORDS.waits],
-    [false, "Proposed"],
-  ] as const) {
-    for (const [nodes, count] of [
-      [viewNodes(), 1],
-      [unchecked, 0],
-    ] as const) {
-      const view = drawView("spec", { maySettle, nodes: [...nodes] });
-      try {
-        const statement = view.part("data-view-requirement", VIEW_ROWS.r1);
-        const marks = statement.querySelectorAll("[data-view-waits]");
-        expect(marks).toHaveLength(1);
-        const line = marks[0]?.closest("[data-view-check-count]");
-        expect(line?.getAttribute("data-view-check-count")).toBe(String(count));
-        expect(line?.textContent?.startsWith(VIEW_WORDS.checkCount(count))).toBe(true);
-        expect(line?.textContent?.endsWith(` · ${said}`)).toBe(true);
-        expect(marks[0]?.querySelector(".text-page-waiting-text")).not.toBeNull();
-        expect(
-          view.part("data-view-requirement", VIEW_ROWS.r2).querySelector("[data-view-waits]")
-        ).toBeNull();
-      } finally {
-        view.unmount();
-      }
-    }
+test("a waiting requirement is marked as waiting and an accepted one is not", () => {
+  const view = drawView("spec");
+  try {
+    const waiting = view.part("data-view-requirement", VIEW_ROWS.r1);
+    expect(waiting.querySelector("[data-view-waits]")?.textContent).toBe(VIEW_WORDS.waits);
+    expect(
+      view.part("data-view-requirement", VIEW_ROWS.r2).querySelector("[data-view-waits]")
+    ).toBeNull();
+  } finally {
+    view.unmount();
+  }
+  const reader = drawView("spec", { maySettle: false, nodes: viewNodes() });
+  try {
+    expect(
+      reader.part("data-view-requirement", VIEW_ROWS.r1).querySelector("[data-view-waits]")
+        ?.textContent
+    ).toBe(VIEW_WORDS.proposed);
+  } finally {
+    reader.unmount();
   }
 });
 

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/githubrateevents"
+	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/redact"
 )
@@ -31,12 +33,30 @@ func (startup *startupState) startGitHubLoops() func() {
 	appCtx, mergeWindow, attributor, broker := startup.appCtx, startup.mergeWindow, startup.attributor, startup.broker
 	leases, wakes, runner := startup.leases, startup.wakes, &startup.runner
 	gitHubReadsWake, windowRefreshWake := wakes.gitHubReads, wakes.windowRefresh
-	mergeWindowWakes := wakes.mergeWindow
+	mergeWindowWakes, mergeGroupCancelWake := wakes.mergeWindow, wakes.mergeGroupCancel
+	var mergeGroupCancel *githubapp.CancelClient
+	if runner.allows(jobMergeGroupCancel) {
+		client, err := boot.mergeGroupCancelClient(ratelimit.New(database.Pool), gitHubCalls, startup.gitHubConditional)
+		if err != nil {
+			slog.Error("dispatch: build the merge-group cancel App client", "error", err)
+			startup.exitBoot()
+		}
+		mergeGroupCancel = client
+	}
+	shownCancels := make([]string, len(boot.MergeGroupCancels))
+	for i, entry := range boot.MergeGroupCancels {
+		shownCancels[i] = entry.Repo + "/" + entry.Workflow
+	}
+
+	var cancelApp int64
+	if mergeGroupCancel != nil {
+		cancelApp = boot.CancelApp.ID
+	}
 	var primaryApp int64
 	if appCfg != nil {
 		primaryApp = appCfg.ID
 	}
-	rateScopes := newGitHubRateScopes(primaryApp)
+	rateScopes := newGitHubRateScopes(primaryApp, cancelApp)
 	gitHubCalls.OnInstallation(rateScopes.see)
 
 	var (
@@ -172,6 +192,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			return evaluator.LeasedPass(ctx, leases.jobs[jobMergeWindow], pass)
 		}
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
+			"running_holder_limits", boot.MergeWindowRunningHolderLimits,
 			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes,
 			"ci_gate", boot.MergeWindowCIGate, "worker", redact.URL(boot.MergeWindowWorkerURL))
 		if bot.BuildTester != nil && natsClient != nil {
@@ -186,6 +207,18 @@ func (startup *startupState) startGitHubLoops() func() {
 		slog.Info("dispatch: merge window off: its reconcile and its evaluator need the GitHub App private key", "repositories", boot.MergeWindowRepos)
 	}
 
+	var cancelStopped <-chan struct{}
+	switch {
+	case mergeGroupCancel != nil && appCtx.GitHub() == nil:
+		slog.Info("dispatch: merge group cancel off: the delivery intake that records its events needs the GitHub App private key", "entries", shownCancels)
+	case mergeGroupCancel != nil:
+		slog.Info("dispatch: merge group cancel on", "entries", shownCancels, "app_id", boot.CancelApp.ID,
+			"commit", buildCommit, "build", buildversion.String())
+		cancelStopped = runner.startTrackedJob(jobMergeGroupCancel, func() {
+			(&mergecancel.Worker{DB: database.Pool, GitHub: mergeGroupCancel, Entries: boot.MergeGroupCancels, Wake: mergeGroupCancelWake}).Run(ctx)
+		})
+	}
+	startup.waitCancel = func() { waitForJob(cancelStopped) }
 	startup.waitMergeReads = func() { waitForJob(mergeReadsStopped) }
 
 	appCtx.Architecture().GitHubReads = recordGitHubRead
@@ -228,6 +261,13 @@ func (startup *startupState) startGitHubLoops() func() {
 	startup.gitHubReadCopy = gitHubReadCopy
 	startup.sweeper = sweeper
 	return stopCIPolling
+}
+
+func (boot *bootConfig) mergeGroupCancelClient(limits githubapp.Limits, counted *githubrate.Counter, conditional *githubapp.ConditionalReads) (*githubapp.CancelClient, error) {
+	if len(boot.MergeGroupCancels) == 0 {
+		return nil, nil
+	}
+	return githubapp.NewCancelClient(boot.CancelApp, boot.GitHubAPIBase, githubapp.WithLimits(limits), githubapp.WithRateCounter(counted), githubapp.WithConditionalReads(conditional))
 }
 
 func mergeBotRepositories(modes mergebot.Modes, window []string) []string {

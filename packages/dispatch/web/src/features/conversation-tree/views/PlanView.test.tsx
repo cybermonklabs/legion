@@ -5,7 +5,6 @@ import userEvent from "@testing-library/user-event";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { stepRecord } from "../../steps/step-record-fixture";
 import { type StepTaskRows, stepTaskRows } from "../../steps/steps-model";
-import { TREE_WORDS } from "../tree-words";
 import {
   type DrawnView,
   drawView,
@@ -94,24 +93,6 @@ test("a requirement that no step serves says so, and one with a step does not", 
     }
   } finally {
     view.unmount();
-  }
-});
-
-test("a proposed requirement in the plan says it waits: for the reader who may settle it, and as Proposed for every other reader; an accepted one says neither", () => {
-  for (const [maySettle, said] of [
-    [true, TREE_WORDS.waits],
-    [false, "Proposed"],
-  ] as const) {
-    const view = drawView("plan", { maySettle, steps: PLAN });
-    try {
-      const mark = (id: string) =>
-        view.part("data-view-requirement", id).querySelector("[data-view-waits]");
-      expect(mark(VIEW_ROWS.r1)?.textContent).toBe(said);
-      expect(mark(VIEW_ROWS.r1)?.querySelector(".text-page-waiting-text")).not.toBeNull();
-      expect(mark(VIEW_ROWS.r2)).toBeNull();
-    } finally {
-      view.unmount();
-    }
   }
 });
 

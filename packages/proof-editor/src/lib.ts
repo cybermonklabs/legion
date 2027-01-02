@@ -145,6 +145,7 @@ import {
 import { firstTextTimingPlugin } from "./first-text-timing";
 import { saveInputBeforeTeardown } from "./flush-input";
 import { foldAnchor, openSourceAround, scrollAnchorIntoView } from "./fold-anchor";
+import { footnoteHandlers } from "./footnote-writer";
 import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
 import { lineFeedText } from "./line-feeds";
@@ -158,6 +159,7 @@ import {
   blockSchemaPlugins,
   codeBlockSchemaExt,
   configureDispatchLinks,
+  coveredCellsWrittenSchema,
   dispatchMarkPlugins,
   frontmatterSchema,
   linkedImagePastePlugin,
@@ -201,6 +203,7 @@ import {
 } from "./reference-picker";
 import type { EditorReferences } from "./reference-titles";
 import { applyParseRemarkPlugins } from "./remark-plugins";
+import { rootHandlers } from "./root-writer";
 import { type ScrollerLabels, scrollerNamesPlugin } from "./scroller-names";
 import {
   connectWithLocalUndo,
@@ -222,6 +225,7 @@ import { type TableFrameOptions, tableFramesPlugin } from "./table-frames";
 import { tableMenuPlugin } from "./table-menu";
 import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 import { revealTableRowsAt, shownTableAnchor } from "./table-rows";
+import { tableHandlers } from "./table-writer";
 import { taskFormCommentPlugin } from "./task-form-comment-plugin";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { transfersPlugin } from "./transfers";
@@ -622,6 +626,7 @@ async function theConstruction(
     .use(transfersPlugin)
     .use(blockIdPlugins)
     .use(sublistOnMarkerLineSchema)
+    .use(coveredCellsWrittenSchema)
     .use(liveTableCellSchemas)
     .use(noneInHeaderCells)
     .use(history)
@@ -709,6 +714,9 @@ async function theConstruction(
           dispatchMark: dispatchMarkHandler,
           ...hardBreakHandlers,
           ...autolinkHandlers,
+          ...footnoteHandlers,
+          ...rootHandlers,
+          ...tableHandlers,
         },
         join: [...(prev.join ?? []), nonInterruptingSublistJoin],
       }));

@@ -174,10 +174,10 @@ function reporting(session: string, hold = 30_000, publishWait?: TaskReportWaitP
           },
         })
       ),
-    replay: () =>
+    replay: (launched: NodeJS.ProcessEnv = {}) =>
       replayPendingTaskReports({
         session,
-        env,
+        env: { ...env, ...launched },
         dispatch,
         tellAgent,
         sleep,
@@ -704,6 +704,29 @@ test("a restart sends a saved report through the same sender: the call answers a
     expect.stringContaining(UNCONFIRMED),
     expect.stringContaining(UNCONFIRMED),
   ]);
+});
+
+test("a refusal of a report that an earlier process saved tells an agent that the launcher runs to send it with dispatch report", async () => {
+  const told = async (launched: NodeJS.ProcessEnv) => {
+    const session = reporting(`ses_refused_at_replay_${Object.keys(launched).length}`);
+    session.answers(otherUnavailable);
+    await expect(session.report()).rejects.toThrow("Dispatch did not confirm the task report");
+    session.answers(refused);
+    await session.replay(launched);
+    await until("the agent to be told", () => session.told.length > 0);
+    expect(session.told).toHaveLength(1);
+    return session.told[0] ?? "";
+  };
+  const legionTool = /legion[`]* tool|handoff_complete|task_report/;
+  const plugin = await told({});
+  expect(plugin).toContain("RUN_REPORT_CONFLICT: the run ended");
+  expect(plugin).toContain("call handoff_complete again with the same task_report.");
+  const launcher = await told({ ENVOY_LAUNCHER_SOCKET: "/run/envoy/launcher.sock" });
+  expect(launcher).toContain("RUN_REPORT_CONFLICT: the run ended");
+  expect(launcher).toContain(
+    "correct what Dispatch names and send the report again with `dispatch report`, as the end of your task's text says."
+  );
+  expect(launcher).not.toMatch(legionTool);
 });
 
 test("only the work whose report waits for Dispatch counts as reported", async () => {

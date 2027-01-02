@@ -602,6 +602,12 @@ func TestTheHeadersAnAnswerVariesOnAreSent(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the headers sent are %v, want %v", got, want)
 	}
+	of.NoMatchReason = "its tag changes each second"
+	requests, unmade := Variants(of, valid, answered)
+	if slices.ContainsFunc(requests, func(v Variant) bool { return v.Detail == "If-None-Match, matching" }) ||
+		!slices.Contains(unmade, sidebyside.Unmade{Kind: sidebyside.KindHeader, Detail: "If-None-Match, matching", Reason: of.NoMatchReason}) {
+		t.Errorf("a read whose tag changes each second is sent that tag, or names %+v, want the reason that it is not", unmade)
+	}
 	stream := sidebyside.Answer{Status: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream; charset=utf-8"}}}
 	if got := names(made(t, Declared{Pattern: "/api/v2/runs"}, Template{Method: http.MethodGet, Target: "/api/v2/runs"}, stream, sidebyside.KindHeader)); !slices.Equal(got, []string{"Last-Event-ID: 1"}) {
 		t.Errorf("a stream is sent the headers %q, want Last-Event-ID", got)

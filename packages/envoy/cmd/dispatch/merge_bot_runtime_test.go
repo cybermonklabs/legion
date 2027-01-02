@@ -491,7 +491,6 @@ func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded 
 
 func runtimeGroup(t *testing.T) {
 	t.Run("three-members", func(t *testing.T) {
-		e2eDispatchCLI(t)
 		if !runtimeSelect(t, "group", "three-members") {
 			t.Skipf("control %s plants no fault in this case", *mergeBotRuntimeControl)
 		}
@@ -718,7 +717,6 @@ func runtimeCaseControls(sub, scenario string) []string {
 }
 
 func runtimeTell(t *testing.T) {
-	e2eDispatchCLI(t)
 	h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "tell", Failure: "one"})
 	s := h.awaitStaging("leaving staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 	commentLink := regexp.MustCompile(`dispatch://ACME-1/comment/[0-9a-f-]+`)

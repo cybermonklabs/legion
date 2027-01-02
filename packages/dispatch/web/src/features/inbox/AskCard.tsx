@@ -230,7 +230,7 @@ export const AskCard = memo(function AskCard({
           controls={referencesPanelId}
           count={referencedByCount}
           expanded={referencesOpen}
-          look={head === undefined ? "app" : "quiet"}
+          look={head === undefined ? "link" : "quiet"}
           onToggle={() => setReferencesOpen((open) => !open)}
         />
         {referencesOpen ? (

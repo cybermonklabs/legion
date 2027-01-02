@@ -3,13 +3,16 @@ import { ownRepoLabel, repoLabelKey } from "@legion/contracts/own-repo-label";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { projectLabelsQuery } from "../../api/queries";
-import { labelKey } from "../../components/list/label-match";
 import { EditorLabels, type LabelChipShape } from "../../components/list/labels";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
 
 const maxLabelLength = 40;
 const maxLabels = 20;
+
+function labelKey(label: string): string {
+  return label.toLowerCase();
+}
 
 function uniqueLabels(labels: readonly string[]): string[] {
   const result: string[] = [];

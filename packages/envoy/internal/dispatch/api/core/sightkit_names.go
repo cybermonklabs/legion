@@ -515,6 +515,10 @@ func ReadTaskPlanHolder(ctx context.Context, q store.Queryer, issue string) (sig
 	return sightkit.ReadTaskPlanHolder(ctx, q, issue)
 }
 
+func ReadTaskTeamOfArchitect(ctx context.Context, q store.Queryer, session string, project string) (sightkit.TaskTeam, error) {
+	return sightkit.ReadTaskTeamOfArchitect(ctx, q, session, project)
+}
+
 func ReadTaskSpecCitations(ctx context.Context, q store.Queryer, document workflowstore.PlanDocument) (map[string][]text.Ref, error) {
 	return sightkit.ReadTaskSpecCitations(ctx, q, document)
 }

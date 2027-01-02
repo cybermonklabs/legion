@@ -1,7 +1,8 @@
-import { ChipText, DisclosureButton } from "@legion/design/ui";
+import { DisclosureButton } from "@legion/design/ui";
 import { type ReactNode, useId } from "react";
 import { Link } from "react-router-dom";
 
+import { LabelPill } from "../../../components/Pill";
 import { TruncatedText } from "../../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../../theme/classes";
 import { linkHoverText, linkText, textSecondaryOnCanvas } from "../../../theme/shell-classes";
@@ -50,10 +51,9 @@ export function MachineHeading({
                 {matching === undefined ? "" : ` · ${matching} matching`}
               </span>
               {needsYou === 0 ? null : (
-                <ChipText
-                  label={`${needsYou} ${needsYou === 1 ? "needs" : "need"} you`}
-                  tone="label"
-                />
+                <LabelPill>
+                  {needsYou} {needsYou === 1 ? "needs" : "need"} you
+                </LabelPill>
               )}
             </span>
           </DisclosureButton>

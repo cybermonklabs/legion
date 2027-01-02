@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -43,6 +44,7 @@ var dispatchGitHubCallers = []string{
 	delivery.IntakeCaller,
 	mergewindow.GitHubCaller,
 	mergebot.GitHubCaller,
+	mergecancel.GitHubCaller,
 	rateReadingCaller,
 	mergeStateCaller,
 	ciCompareCaller,
@@ -63,8 +65,8 @@ func newGitHubRatePublications(met *metrics.Registry) *metrics.Counter {
 const githubRateSeenWindow = 7 * 24 * time.Hour
 
 type githubRateScopes struct {
-	app int64
-	now func() time.Time
+	apps []int64
+	now  func() time.Time
 
 	mu            sync.Mutex
 	installations []githubrateevents.Scope
@@ -76,8 +78,14 @@ type seenInstallation struct {
 	at    time.Time
 }
 
-func newGitHubRateScopes(app int64) *githubRateScopes {
-	return &githubRateScopes{app: app, now: time.Now, seen: map[int64]seenInstallation{}}
+func newGitHubRateScopes(apps ...int64) *githubRateScopes {
+	held := []int64{}
+	for _, app := range apps {
+		if app > 0 && !slices.Contains(held, app) {
+			held = append(held, app)
+		}
+	}
+	return &githubRateScopes{apps: held, now: time.Now, seen: map[int64]seenInstallation{}}
 }
 
 func (s *githubRateScopes) listed(installations []githubapp.Installation, app int64) {
@@ -124,8 +132,8 @@ func (s *githubRateScopes) scopes() []githubrateevents.Scope {
 	s.mu.Unlock()
 	slices.SortFunc(seen, func(a, b githubrateevents.Scope) int { return cmp.Compare(a.InstallationID, b.InstallationID) })
 	scopes = append(scopes, seen...)
-	if s.app > 0 {
-		scopes = append(scopes, githubrateevents.AppScope(s.app))
+	for _, app := range s.apps {
+		scopes = append(scopes, githubrateevents.AppScope(app))
 	}
 	return append(scopes, githubrateevents.NoneScope(githubrateevents.ProgramDispatch))
 }

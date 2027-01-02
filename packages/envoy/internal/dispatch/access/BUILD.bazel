@@ -48,7 +48,6 @@ go_library(
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/principal",
         "//packages/envoy/listenerwire/native",
-        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

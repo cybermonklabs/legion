@@ -77,6 +77,7 @@ go_library(
         "sign.go",
         "slice.go",
         "starting.go",
+        "steps.go",
         "stood.go",
         "stretch.go",
         "tail.go",

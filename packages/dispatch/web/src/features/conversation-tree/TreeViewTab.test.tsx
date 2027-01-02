@@ -4,7 +4,6 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { api } from "../../api/client";
-import { standingResultsQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import * as assemble from "./assemble";
@@ -42,11 +41,6 @@ test("a hidden view draws nothing when the tree changes, the tree is assembled o
     });
   const nodes = viewNodes();
   seed(nodes);
-  client.setQueryData(standingResultsQuery(KEY, true).queryKey, {
-    checks: [],
-    issue: KEY,
-    verification_artifact_id: "",
-  });
   const counts = {
     assembled: spyOn(assemble, "assembleTree"),
     decisions: spyOn(views, "decisionEntries"),
@@ -157,11 +151,6 @@ function drawSpec(nodes: readonly ConversationNode[] | undefined): FailingTree {
     defaultOptions: {
       queries: { retry: false, retryDelay: 0, staleTime: Number.POSITIVE_INFINITY },
     },
-  });
-  client.setQueryData(standingResultsQuery(KEY, true).queryKey, {
-    checks: [],
-    issue: KEY,
-    verification_artifact_id: "",
   });
   if (nodes !== undefined) {
     client.setQueryData(conversationTreeKey(KEY), {

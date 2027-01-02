@@ -1,18 +1,22 @@
 package delivery
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -124,6 +129,7 @@ const (
 	replayMergedPR    = 42
 	replayQueuedPR    = 43
 	replayOwedPR      = 44
+	replayCancelAppID = 4242
 )
 
 // replayJobStarted and replayJobDone are when attempt 1 of the replay test's final runs started
@@ -206,6 +212,48 @@ func replayCostGitHub(t *testing.T, completed func() bool) *fakeGitHub {
 	return fake
 }
 
+// cancelScopedMint answers the merge-group cancel App's mint as GitHub does: a token for the one
+// repository the mint names, holding the permissions it asked for and metadata: read
+// (githubapp's mintScoped refuses any other answer). Every other request goes to next. The
+// delivery fake's mint answers no permission and no repository, so without this the cancel's
+// pass would end at its mint and read nothing, and the fresh merge group's control could not see
+// the cancel's reads.
+func cancelScopedMint(t *testing.T, next http.HandlerFunc) http.HandlerFunc {
+	var mints atomic.Int32
+	return func(w http.ResponseWriter, r *http.Request) {
+		rest, prefixed := strings.CutPrefix(r.URL.Path, "/app/installations/")
+		installation, suffixed := strings.CutSuffix(rest, "/access_tokens")
+		if r.Method != http.MethodPost || !prefixed || !suffixed {
+			next(w, r)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read a mint's body: %v", err)
+		}
+		var mint struct {
+			Repositories []string          `json:"repositories"`
+			Permissions  map[string]string `json:"permissions"`
+		}
+		if json.Unmarshal(body, &mint) != nil || len(mint.Repositories) != 1 || len(mint.Permissions) == 0 {
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			next(w, r)
+			return
+		}
+		granted := map[string]string{"metadata": "read"}
+		for name, access := range mint.Permissions {
+			granted[name] = access
+		}
+		w.WriteHeader(http.StatusCreated)
+		mustEncode(t, w, map[string]any{
+			"token":      fmt.Sprintf("ghs_fake_%s_cancel%d", installation, mints.Add(1)),
+			"expires_at": time.Now().Add(time.Hour).UTC(), "permissions": granted,
+			"repository_selection": "selected",
+			"repositories":         []map[string]any{{"id": 11, "full_name": "acme/" + mint.Repositories[0]}},
+		})
+	}
+}
+
 func replayCostPEM(t *testing.T) string {
 	t.Helper()
 	key, err := fixtureAppKey()
@@ -238,6 +286,7 @@ func replayPayload(t *testing.T, fields map[string]string) string {
 func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
+	logs := captureIntakeLogs(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	seedProjectRepository(t, ctx, pool, deliveryProject, "Delivery", deliveryRepo)
 	started := replayJobStarted
@@ -268,7 +317,7 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 	var completed sync.Map
 	fake := replayCostGitHub(t, func() bool { _, done := completed.Load("runs"); return done })
 	requests := &replayRequests{}
-	server := githubtest.Serve(t, githubtest.Spec{Record: requests.record, Handle: fake.mux.ServeHTTP})
+	server := githubtest.Serve(t, githubtest.Spec{Record: requests.record, Handle: cancelScopedMint(t, fake.mux.ServeHTTP)})
 	pemText := replayCostPEM(t)
 	marking := githubapp.WithHTTPClient(&http.Client{Transport: callerMarking{base: server.Client().Transport}})
 	newClient := func() *githubapp.Client {
@@ -277,6 +326,20 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 			t.Fatalf("new GitHub client: %v", err)
 		}
 		return client
+	}
+	cancelClient, err := githubapp.NewCancelClient(&auth.AppConfig{ID: replayCancelAppID, ClientID: "Iv1.replaycostcancel", PEM: pemText}, server.URL, marking)
+	if err != nil {
+		t.Fatalf("new cancel client: %v", err)
+	}
+	worker := &cancel.Worker{DB: pool, GitHub: cancelClient, Entries: cancelTestEntries, Log: slog.New(slog.DiscardHandler)}
+	cancelPass := func(what string) {
+		t.Helper()
+		passing, stop := context.WithTimeout(ctx, time.Minute)
+		defer stop()
+		worker.Pass(passing)
+		if passing.Err() != nil {
+			t.Fatalf("the merge-group cancel's pass %s outlasted its minute, so its requests may not all be counted", what)
+		}
 	}
 
 	natsURL := testnats.URL(t)
@@ -297,6 +360,7 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 			Attributor:  NewAttributor(),
 			WindowRepos: []string{deliveryRepo},
 			WindowCI:    windowLegacyRead(func() (cirecord.State, bool, error) { return cirecord.State{}, false, nil }),
+			Cancels:     cancelTestEntries,
 		})
 		if err != nil {
 			cancelRun()
@@ -381,6 +445,20 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 		publish(envelope)
 	}
 	settle("before the take-over")
+	for range 2 {
+		now := time.Now()
+		claimed, ok, err := cancel.Claim(ctx, pool, "replay-cost-test", now, now.Add(time.Minute), now.Add(time.Minute))
+		if err != nil || !ok {
+			t.Fatalf("claim a merge group event to decide it: %t, %v", ok, err)
+		}
+		outcome := cancel.OutcomeHandedOff
+		if claimed.Action == cancel.ChecksRequested {
+			outcome = cancel.OutcomeKept
+		}
+		if err := cancel.Decide(ctx, pool, claimed.ID, claimed.Owner, now, outcome); err != nil {
+			t.Fatalf("decide merge group event %d %s: %v", claimed.ID, outcome, err)
+		}
+	}
 	original := requests.between(before, requests.mark())
 	for _, call := range []struct{ what, method, path string }{
 		{"the merged pull request", http.MethodGet, "/repos/acme/widgets/pulls/42"},
@@ -552,6 +630,16 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 	replayStart := requests.mark()
 	stopReplay := hold("after the take-over", newClient())
 	settle("after the take-over")
+	recorded := 0
+	for _, record := range logs() {
+		if record["msg"] == "dispatch delivery: recorded a merge group event for the merge-group cancel" && record["delivery_guid"] == "replay-asked" {
+			recorded++
+		}
+	}
+	if recorded < 2 {
+		t.Fatalf("control: the merge group event replay-asked was handled %d time(s), want its original delivery and its replay, or the delivery durable's holder after the take-over never replayed the old envelopes", recorded)
+	}
+	cancelPass("after the replay")
 	replayed := requests.between(replayStart, requests.mark())
 	last := streamLastSeq(t, publisher)
 	if info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchDeliveryDurable); err != nil || info.AckFloor.Stream < last {
@@ -625,5 +713,18 @@ func TestATakeOverReplayOfHandledWorkAsksGitHubOnlyForMainsJobListings(t *testin
 			len(replayed), strings.Join(faults, "; "), byCallerAndCredential(replayed), byCallerAndCredential(original), strings.Join(lines, "\n"))
 	}
 
+	freshStart := requests.mark()
+	fresh := mergeGroupFields(deliveryRepo, "destroyed", "h9")
+	fresh["reason"] = "dequeued"
+	publish(*mergeGroupEnvelope(t, "replay-fresh", fresh))
+	awaitAcknowledged(t, publisher)
+	cancelPass("of a fresh merge group")
+	freshRequests := requests.between(freshStart, requests.mark())
+	refPath := fmt.Sprintf("/repos/%s/git/ref/heads/", deliveryRepo)
+	if !slices.ContainsFunc(freshRequests, func(r replayRequest) bool {
+		return r.caller == cancel.GitHubCaller && r.method == http.MethodGet && strings.HasPrefix(r.path, refPath)
+	}) {
+		t.Fatalf("control: the cancel's pass of a fresh destroyed merge group made no %s request for the group's branch (GET %s…): %v", cancel.GitHubCaller, refPath, freshRequests)
+	}
 	stopReplay()
 }

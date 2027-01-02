@@ -167,9 +167,6 @@ beforeEach(() => {
         }),
       });
     }),
-    http.get("/api/v1/issues/:key/results", () =>
-      Response.json({ checks: [], issue: KEY, verification_artifact_id: "" })
-    ),
     http.get("/api/v2/issues/:key/tree", async () => {
       treeReads += 1;
       const answer = await tree();
@@ -664,7 +661,7 @@ test("an address that names a step scrolls to its runs once the written plan is 
   const into = spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (
     this: Element
   ) {
-    if (this.matches('[data-testid="plan-runs"]')) {
+    if (this.querySelector(":scope > div > button[aria-expanded]") !== null) {
       landed.push(this.closest("[hidden]") === null);
     }
   });

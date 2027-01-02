@@ -105,23 +105,19 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		{"the-document-rooms", []string{"dispatch.rooms.doc-1.relay"}, true, false},
 		{"the-live-view-of-agents", []string{"agentstream.ses_a.control"}, true, false},
 		{"dispatchs-readers", slices.Concat(
-			reader("ENVOY_NOTIFICATIONS", "delivery-events", "CREATE", "DELETE"),
-			reader("ENVOY_NOTIFICATIONS", "delivery-jobs", "DELETE"),
-			reader("ENVOY_NOTIFICATIONS", "legion-state-events", "DELETE"),
-			reader("ENVOY_NOTIFICATIONS", "dispatch-ci", "CREATE", "MSG.NEXT"),
-			reader("ENVOY_NOTIFICATIONS", "dispatch-ci-notifications", "CREATE", "MSG.NEXT"),
+			reader("ENVOY_NOTIFICATIONS", "delivery-events", "INFO", "CREATE", "DELETE"),
+			reader("ENVOY_NOTIFICATIONS", "delivery-jobs", "INFO", "DELETE"),
+			reader("ENVOY_NOTIFICATIONS", "legion-state-events", "INFO", "DELETE"),
+			reader("ENVOY_NOTIFICATIONS", "dispatch-ci", "INFO", "CREATE", "MSG.NEXT"),
+			reader("ENVOY_NOTIFICATIONS", "dispatch-ci-notifications", "INFO", "CREATE", "MSG.NEXT"),
 			reader("ENVOY_CI_COPIES", "dispatch-ci", "INFO", "MSG.NEXT"), calls("ENVOY_CI_COPIES", "INFO"),
 			reader("ENVOY_CI_RECEIPTS", "dispatch-ci-receipts", "INFO", "MSG.NEXT"), calls("ENVOY_CI_RECEIPTS", "INFO"),
+			[]string{"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications"},
 		), true, false},
-		{"the-merge-bots-reader", reader("ENVOY_NOTIFICATIONS", "merge-bot-runner-events", "CREATE", "MSG.NEXT"), true, false},
+		{"the-merge-bots-reader", reader("ENVOY_NOTIFICATIONS", "merge-bot-runner-events", "INFO", "CREATE", "MSG.NEXT"), true, false},
 		{"the-webhook-redelivery-sweep", append(calls("KV_envoy_webhook_redelivery", "INFO", "CREATE", "UPDATE"), keys("envoy_webhook_redelivery")...), true, false},
-		{"the-reads-of-presence", append(calls("KV_envoy_presence", "INFO", "MSG.GET"), "$JS.API.DIRECT.GET.KV_envoy_presence"), true, true},
-		{"the-state-of-dispatchs-readers", []string{
-			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-events", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-jobs",
-			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-state-events", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-ci",
-			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.dispatch-ci-notifications", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
-			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications",
-		}, true, true},
+		{"the-reads-of-presence", calls("KV_envoy_presence", "INFO", "MSG.GET"), true, true},
+		{"the-direct-read-of-presence", []string{"$JS.API.DIRECT.GET.KV_envoy_presence"}, true, false},
 		{"the-records-of-ci-and-merges", slices.Concat(keys("envoy_ci_state"), keys("envoy_merge_state")), true, false},
 		{"the-spent-proofs", keys("envoy_dpop_proofs"), true, false},
 		{"the-refusal-history", append(calls("KV_envoy_refusals", "INFO", "CREATE", "UPDATE"), "$KV.envoy_refusals.refusal.listener-example-dispatch.digest.ses_a"), true, false},
@@ -134,27 +130,12 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		}, false, true},
 		{"who-serves-a-role", roleGroupReads, false, true},
 		{"whether-the-role-service-has-its-stores", roleStoreLooks, false, true},
-		{"a-reader-of-the-session-lists", []string{
-			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.l1.notifications.envoy.list.>", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.l1",
-			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.l1",
-		}, false, true},
-		{"the-reader-of-a-session-or-of-a-ci-wait-turned-onto-the-session-lists", []string{
-			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-ses_a.notifications.envoy.list.>", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.s-ses_a",
-			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.s-ses_a",
-			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ci-wait-a.notifications.envoy.list.>", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ci-wait-a",
-			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ci-wait-a",
-		}, false, true},
 
 		{"the-hold-barriers", []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, false, false},
 		{"the-resume-lane", []string{"notifications.envoy.resume.ses_a"}, false, false},
 		{"a-sessions-presence", []string{"$KV.envoy_presence.ses_a.p1"}, false, false},
 		{"an-answer-to-a-hand-over", []string{natsgrant.RoleServiceInbox + ".reply"}, false, false},
-		{"the-acknowledgement-and-the-end-of-a-sessions-reader-and-its-create-on-other-subjects", append(
-			reader("ENVOY_NOTIFICATIONS", "s-ses_a", "CREATE", "DELETE"), "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-ses_a.notifications.agent.ses_a",
-		), false, false},
-		{"a-reader-of-other-subjects-than-the-session-lists", []string{
-			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.l1.notifications.agent.>", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.l1.notifications.envoy.>",
-		}, false, false},
+		{"a-sessions-reader", reader("ENVOY_NOTIFICATIONS", "s-ses_a", "INFO", "CREATE", "DELETE", "MSG.NEXT"), false, false},
 	} {
 		t.Run("publish/"+row.name, func(t *testing.T) {
 			for _, subject := range row.subjects {

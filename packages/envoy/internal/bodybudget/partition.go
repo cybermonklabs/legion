@@ -31,14 +31,6 @@ func (p *Partition) Stats() (held, peak int64) {
 	return p.held, p.most
 }
 
-// AdmissionError reports a failed reservation of partition space.
-type AdmissionError struct {
-	cause error
-}
-
-func (e *AdmissionError) Error() string { return e.cause.Error() }
-func (e *AdmissionError) Unwrap() error { return e.cause }
-
 func (p *Partition) Read(ctx context.Context, body io.Reader, declared, limit int64, wait time.Duration) ([]byte, func(), error) {
 	read := &partitionRead{partition: p, wait: wait}
 	handed := false
@@ -141,7 +133,7 @@ func (r *partitionRead) charge(ctx context.Context, n int64) error {
 		room := p.room
 		p.mu.Unlock()
 		if err := waitForRoom(ctx, room, &r.wait); err != nil {
-			return &AdmissionError{cause: err}
+			return err
 		}
 	}
 }

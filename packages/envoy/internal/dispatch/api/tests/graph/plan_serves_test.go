@@ -299,7 +299,6 @@ func TestEachRouteThatWritesAPlanSetsChangesAndRemovesARequirementATaskServes(t 
 // changing and removing the requirement each serves. A requirement no node holds is refused, and
 // the command says so.
 func TestTheDispatchCommandWritesAPlanTaskThatServesARequirement(t *testing.T) {
-	apitest.DispatchCLI(t)
 	t.Parallel()
 	rig := newNodeOperationsRig(t)
 	issue, first, second := rig.issueWithTwoRequirements("Keep the log, through the command")

@@ -752,11 +752,9 @@ func TestAFailedDeliverysReasonIsJudgedByNoStatementWhileNothingIsPrivate(t *tes
 		w.plantOnComment(t, w.Seen.Comment)
 		w.plantOnRoleMessage(t, w.Seen.Message)
 		paths = []string{"/api/v2/comments/" + w.Seen.Comment, "/api/v2/messages/" + w.Seen.Message}
-		onComment := reasonsOnComment(false)
-		onComment[0] = reasonLine("session:"+apitest.SightHiddenSession, nil, "failed", reasonShown(false), nil)
-		for index, reasons := range [][]string{onComment, reasonsOnRoleMessage(false)} {
+		for index, reasons := range []reasonsOf{reasonsOnComment, reasonsOnRoleMessage} {
 			requireReasons(t, "GET "+paths[index]+" by a restricted member while nothing is private",
-				w.send(t, w.restricted, http.MethodGet, paths[index], nil, ""), reasons)
+				w.send(t, w.restricted, http.MethodGet, paths[index], nil, ""), reasons(false))
 		}
 		for _, path := range paths {
 			if more := added(path); len(more) != 0 || !strings.Contains(reads[path], reasonTitle) {

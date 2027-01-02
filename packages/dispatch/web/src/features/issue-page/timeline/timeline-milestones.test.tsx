@@ -515,6 +515,9 @@ test("on an open issue, an opened milestone offers a due-day box named for it: E
     expect(sent).toEqual([]);
     await user.keyboard("{Enter}");
     await waitFor(() => expect(sent).toHaveLength(1));
+    expect(writesOf(client as QueryClient).rows()).toMatchObject([
+      { label: `Due day of First part on ${TIMELINE_KEY}` },
+    ]);
     expect(sent[0]).toEqual({
       body: { milestones: { m1: { due_date: "2026-12-10" } } },
       method: "PATCH",

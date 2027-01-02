@@ -866,7 +866,7 @@ func (s *Service) settleLastPeer(_ context.Context, room string) {
 		s.unlockState(room, state)
 		return
 	}
-	s.settleAdmittedLocked(withSettlementLoad(s.settling), room, state)
+	s.settleAdmittedLocked(withSettlementLoad(context.Background()), room, state)
 }
 
 func (s *Service) settleAdmittedLocked(ctx context.Context, room string, state *roomState) {

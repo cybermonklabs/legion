@@ -96,7 +96,6 @@ const (
 // result, with one ci job. mergebot's TestJudgeRunReadsTheStagingGates reads each CI shape as green
 // and red, and the results read takes nothing from a merge group's CI for a check without ci_check.
 func TestMergeGroupCIAndDispatchResultsAreIndependent(t *testing.T) {
-	e2eDispatchCLI(t)
 	t.Parallel()
 	requireGroupProofDatabase(t)
 	for _, row := range []struct {

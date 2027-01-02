@@ -120,7 +120,6 @@ type cliFoldPatch struct {
 
 func newIssueFoldCLI(t *testing.T) *issueFoldCLI {
 	t.Helper()
-	apitest.DispatchCLI(t)
 	fixture := &issueFoldCLI{home: t.TempDir()}
 	fixture.server = httptest.NewUnstartedServer(http.HandlerFunc(fixture.Serve))
 	t.Cleanup(fixture.server.Close)

@@ -76,7 +76,6 @@ func (s *contextBoundLoads) LoadForEdit(ctx context.Context, room string, client
 func TestAnEditDuringTheSettleDelayStartsTheDelayAgain(t *testing.T) {
 	t.Parallel()
 	service, artifactID, fake := newFakeSettleService(t)
-	service.settlementLimits.unsettled = 2 * service.settle
 	seedServiceText(t, service, artifactID, "Before.\n")
 	settleCurrentGeneration(t, service, artifactID)
 

@@ -1,9 +1,0 @@
-kind: Changed
-body: |-
-  `GET /api/v2/me/marks` reads the marks of messages and agents a page at a time too, as it reads the others.
-  Its count of unread replies, and that of `GET /api/v1/me/agents/state`, now reads the replies later than the
-  person's mark on an agent. Before, both read every conversation that the person ever had with an agent. The
-  answers, their order and their `total` stay the same.
-time: 2027-01-01T06:55:00Z
-custom:
-  Issue: INFRA-7293

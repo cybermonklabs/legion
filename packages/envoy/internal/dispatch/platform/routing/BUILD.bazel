@@ -15,6 +15,8 @@ go_library(
         "doc.go",
         "events.go",
         "input.go",
+        "input_decoder.go",
+        "input_huma.go",
         "list_page.go",
         "mount.go",
         "mount_nohooks.go",

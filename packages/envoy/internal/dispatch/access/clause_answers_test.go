@@ -87,8 +87,6 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"DeliveryClause over a missing target":                    DeliveryClause("null::text", "null::text", "$1"),
 		"DeliveryClause over a role of a hidden project":          DeliveryClause("'role:legion-other-tester'::text", "null::text", "$1"),
 		"DeliveryClause over a role of no project":                DeliveryClause("'role:reviewer'::text", "''::text", "$1"),
-		"ReceiptClause over no type and no target":                ReceiptClause("null::boolean", "null::text", "null::text", "null::text", "$1"),
-		"ReceiptClause over a message to an agent of nobody":      ReceiptClause("true", "'session:ses_nobody'::text", "''::text", "null::text", "$1"),
 		"DirectEventClause over a post of no node":                DirectEventClause("'comment.created'", "'00000000-0000-4000-8000-000000000001'", "$1"),
 		"DirectEventClause over a type that nobody knows":         DirectEventClause("'comment.unheard'", "'00000000-0000-4000-8000-000000000001'", "$1"),
 		"DirectEventClause over no type and no post":              DirectEventClause("null::text", "null::text", "$1"),
