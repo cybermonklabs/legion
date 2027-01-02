@@ -1,11 +1,11 @@
 import type {
   ArtifactWithTrees,
   GraphReferences,
-  HandoffBodies,
   PlanRecordInput,
   PlanTaskInput,
   StepExperimentInput,
 } from "@legion/contracts";
+import type { HandoffList } from "@legion/contracts/dispatch-api-v2";
 import { expect, type Locator, type Page, type Request, type Response } from "@playwright/test";
 
 import { routeUrl } from "../web/src/api/paths";
@@ -239,6 +239,14 @@ export function handoffFieldsOf(page: Page, id: string): Locator {
   return historyPanel(page).locator(`[data-handoff-line="${id}"] ~ span [data-handoff-field]`);
 }
 
+export function readsHandoffTexts(url: URL, key: string): boolean {
+  return (
+    url.pathname === "/api/v2/handoffs" &&
+    url.searchParams.get("issue") === key &&
+    url.searchParams.get("include") === "body"
+  );
+}
+
 export interface HeldBodiesRead {
   readonly answeredAt: () => number | undefined;
   readonly ids: readonly string[];
@@ -259,9 +267,8 @@ export async function holdBodiesReads(
   const gates: (() => void)[] = [];
   const waiting: (() => void)[] = [];
   let passing = false;
-  const path = `/api/v1/issues/${key}/handoffs/bodies`;
   await page.route(
-    (url) => url.pathname === path,
+    (url) => readsHandoffTexts(url, key),
     async (route) => {
       const gate = Promise.withResolvers<void>();
       const answered = Promise.withResolvers<void>();
@@ -284,7 +291,7 @@ export async function holdBodiesReads(
       const response = await route.fetch();
       await route.fulfill({ response });
       answeredAt = Date.now();
-      const answer: HandoffBodies = await response.json();
+      const answer: HandoffList = await response.json();
       left = answer.left ?? [];
       answered.resolve();
     }

@@ -322,7 +322,20 @@ function layoutEndpoints(given: LayoutInput, issueKey: string): Endpoint[] {
       path: `${issuePath}/events`,
       queries: ["after", "limit", "order"],
     },
-    fixedRead(`${issuePath}/handoffs`, [] satisfies Result<"/api/v1/issues/{key}/handoffs", "get">),
+    {
+      answer: (_world, ask) => {
+        if (!matchesQuery(ask, { issue: issueKey, limit: "200" })) {
+          throw new UnmodelledQuery("expected the first page of the issue's handoffs");
+        }
+        return answers({ items: [], next: null, total: 0 } satisfies Result<
+          "/api/v2/handoffs",
+          "get"
+        >);
+      },
+      method: "GET",
+      path: "/api/v2/handoffs",
+      queries: ["issue", "limit"],
+    },
     fixedRead(`${issuePath}/messages`, [] satisfies Result<"/api/v1/issues/{key}/messages", "get">),
     {
       answer: (world, ask) => {

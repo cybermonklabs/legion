@@ -996,6 +996,17 @@ test("the Threads tab's reads answer an issue with no events, messages or handof
     body: { code, error },
     status: 400,
   });
+  const handoffMissing = (id: string) => ({
+    body: {
+      code: "HANDOFF_NOT_FOUND",
+      detail: `handoff ${id} not found`,
+      error: `handoff ${id} not found`,
+      status: 404,
+      title: "Not Found",
+      type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#handoff_not_found",
+    },
+    status: 404,
+  });
   const events = "/api/v1/issues/CORE-12/events";
   const messages = "/api/v1/issues/CORE-12/messages";
 
@@ -1063,15 +1074,12 @@ test("the Threads tab's reads answer an issue with no events, messages or handof
     `{${ask}}`,
     `urn:uuid:${ask}`,
   ]) {
-    expect(await get(`/api/v1/handoffs/${encodeURIComponent(spelled)}`)).toEqual({
-      body: { code: "HANDOFF_NOT_FOUND", error: `handoff ${ask} not found` },
-      status: 404,
-    });
+    expect(await get(`/api/v2/handoffs/${encodeURIComponent(spelled)}`)).toEqual(
+      handoffMissing(ask)
+    );
   }
   for (const id of ["not-a-uuid", "not_a_uuid", "7430fab"]) {
-    expect(await get(`/api/v1/handoffs/${id}`)).toEqual(
-      invalid("handoff id must be a full uuid", "HANDOFF_ID_INPUT")
-    );
+    expect(await get(`/api/v2/handoffs/${id}`)).toEqual(handoffMissing(id));
   }
   for (const path of [
     `${events}?ids=1`,
@@ -1254,8 +1262,8 @@ test("the Dashboard and Spec tab reads answer each issue of the shell that has a
       body: [],
       status: 200,
     });
-    expect(await call(running, "GET", `/api/v1/issues/${key}/handoffs`)).toEqual({
-      body: [],
+    expect(await call(running, "GET", `/api/v2/handoffs?issue=${key}&limit=200`)).toEqual({
+      body: { items: [], next: null, total: 0 },
       status: 200,
     });
     expect(
@@ -1311,7 +1319,8 @@ test("the Dashboard and Spec tab reads leave unanswered what the world does not 
     `/api/v2/artifacts/${unknown}?include=blocks`,
     `/api/v2/artifacts/${spec}?include=text`,
     `/api/v1/me/documents/${unknown}/read`,
-    "/api/v1/issues/CORE-9/handoffs",
+    "/api/v2/handoffs?issue=CORE-9&limit=200",
+    "/api/v2/handoffs?issue=CORE-1",
     "/api/v1/issues/CORE-9/results?results=standing&comparisons=none",
     "/api/v1/issues/CORE-1/results",
     "/api/v1/projects/INFRA/architecture-sources",
@@ -1335,7 +1344,7 @@ test("the Dashboard and Spec tab reads leave unanswered what the world does not 
   });
   const seen = await report(running);
   expect(seen.offContract).toEqual([]);
-  expect(seen.unanswered.length).toBe(13);
+  expect(seen.unanswered.length).toBe(14);
 });
 
 test("the Spec tab's reads refuse as Dispatch refuses a version and a view", async () => {

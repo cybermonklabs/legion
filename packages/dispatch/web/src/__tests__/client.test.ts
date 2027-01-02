@@ -3176,7 +3176,7 @@ test("a states read refused for another reason rejects with that refusal, reads 
   ]);
 });
 
-test("API client lists an issue's handoffs and reads one handoff by id", async () => {
+test("API client lists an issue's handoffs in one request and reads one handoff by id", async () => {
   const summary = {
     author: { id: "session-1", kind: "session" as const },
     created_at: "2026-10-26T00:00:00Z",
@@ -3187,8 +3187,8 @@ test("API client lists an issue's handoffs and reads one handoff by id", async (
   };
   const handoff = { ...summary, body: '{"proof":["a"]}' };
   const stub = stubFetch((request) =>
-    request.path === "/api/v1/issues/CORE-1/handoffs"
-      ? Response.json([summary])
+    request.path === "/api/v2/handoffs?issue=CORE-1&limit=200"
+      ? Response.json({ items: [summary], next: null, total: 1 })
       : Response.json(handoff)
   );
   const api = createApiClient(stub.fetch);
@@ -3196,9 +3196,107 @@ test("API client lists an issue's handoffs and reads one handoff by id", async (
   expect(await api.listHandoffs("CORE-1")).toEqual([summary]);
   expect(await api.getHandoff("handoff/1")).toEqual(handoff);
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
-    ["GET", "/api/v1/issues/CORE-1/handoffs"],
-    ["GET", "/api/v1/handoffs/handoff%2F1"],
+    ["GET", "/api/v2/handoffs?issue=CORE-1&limit=200"],
+    ["GET", "/api/v2/handoffs/handoff%2F1"],
   ]);
+});
+
+const firstHandoffs = "/api/v2/handoffs?issue=CORE-1&limit=200";
+
+function handoffsBehind(place: string): string {
+  return `/api/v2/handoffs?issue=CORE-1&limit=200&page_token=${place}`;
+}
+
+function handoffRows(from: number, count: number): { id: string }[] {
+  return Array.from({ length: count }, (_, index) => ({ id: `handoff-${from + index}` }));
+}
+
+test("an issue's handoffs are read to the last page by the address that each page names", async () => {
+  const next = handoffsBehind("behind%2Bthis");
+  const stub = stubFetch(({ path }) =>
+    Response.json(
+      path === next
+        ? { items: handoffRows(200, 1), next: null, total: 201 }
+        : { items: handoffRows(0, 200), next, total: 201 }
+    )
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect((await api.listHandoffs("CORE-1")) as unknown).toEqual(handoffRows(0, 201));
+  expect(stub.requests.map(({ path }) => path)).toEqual([firstHandoffs, next]);
+});
+
+test.each([
+  ["whose next page is the page just read", () => firstHandoffs, 200, 1],
+  ["whose pages never end", (read: number) => handoffsBehind(`${read}`), 200, 3],
+  ["whose pages hold nothing and name another", (read: number) => handoffsBehind(`${read}`), 0, 1],
+] as const)(
+  "a list of handoffs %s is refused, and is not read on",
+  async (_list, nextOf, rows, reads) => {
+    const stub = stubFetch(() => {
+      const read = stub.requests.length;
+      if (read > 9) throw new Error("the list is read on without end");
+      return Response.json({
+        items: handoffRows(200 * read, rows),
+        next: nextOf(read),
+        total: 400 + 200 * read,
+      });
+    });
+    const api = createApiClient(stub.fetch);
+
+    await expect(api.listHandoffs("CORE-1")).rejects.toThrow("Dispatch returned an invalid list.");
+    expect(stub.requests).toHaveLength(reads);
+  }
+);
+
+test("a page of an issue's handoffs that cannot be read fails the whole list", async () => {
+  const next = handoffsBehind("second");
+  const stub = stubFetch(({ path }) =>
+    path === next
+      ? Response.json({ code: "INTERNAL", error: "the second page is down" }, { status: 500 })
+      : Response.json({ items: handoffRows(0, 200), next, total: 201 })
+  );
+  const api = createApiClient(stub.fetch);
+
+  await expect(api.listHandoffs("CORE-1")).rejects.toMatchObject({ status: 500 });
+  expect(stub.requests.map(({ path }) => path)).toEqual([firstHandoffs, next]);
+});
+
+test("the texts of an issue's handoffs are asked for in the caller's order, each given by its id, beside the ids left for later", async () => {
+  const field_trees = { "/summary": { type: "doc" } };
+  const stub = stubFetch(() =>
+    Response.json({
+      items: [
+        { id: "newest", version: 3 },
+        { body: "{}", field_trees, id: "first-asked", version: 1 },
+      ],
+      left: ["newest"],
+      next: null,
+      total: 2,
+    })
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.getHandoffBodies("CORE-1", ["first-asked", "newest", "unknown"])).toEqual({
+    bodies: [{ body: "{}", field_trees, id: "first-asked" }],
+    left: ["newest"],
+  });
+  expect(
+    stub.requests.map(({ init, path }) => [path, new Headers(init?.headers).get("Dispatch-Trees")])
+  ).toEqual([
+    ["/api/v2/handoffs?ids=first-asked%2Cnewest%2Cunknown&include=body&issue=CORE-1", "1"],
+  ]);
+});
+
+test("texts that all fit leave no id for later", async () => {
+  const stub = stubFetch(() =>
+    Response.json({ items: [{ body: "{}", id: "handoff-1" }], next: null, total: 1 })
+  );
+
+  expect(await createApiClient(stub.fetch).getHandoffBodies("CORE-1", ["handoff-1"])).toEqual({
+    bodies: [{ body: "{}", id: "handoff-1" }],
+    left: [],
+  });
 });
 
 test("API client keeps only small idempotent /me/ writes alive during navigation", async () => {

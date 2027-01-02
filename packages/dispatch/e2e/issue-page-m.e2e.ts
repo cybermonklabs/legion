@@ -184,6 +184,7 @@ import {
   primarySpec,
   putPlan,
   putStepExperiment,
+  readsHandoffTexts,
   referencesTo,
   rowFacts,
   runValuesUnread,
@@ -6915,9 +6916,10 @@ test("the history is the one timeline: each run holds the handoff it reported @p
     const handoffReads: string[] = [];
     const bodiesReads: string[] = [];
     page.on("request", (request) => {
-      const path = new URL(request.url()).pathname;
-      if (/^\/api\/v1\/handoffs\/[0-9a-f-]{36}$/u.test(path)) handoffReads.push(path);
-      if (path === `/api/v1/issues/${seeded.key}/handoffs/bodies`) bodiesReads.push(path);
+      const url = new URL(request.url());
+      if (/^\/api\/v2\/handoffs\/[0-9a-f-]{36}$/u.test(url.pathname))
+        handoffReads.push(url.pathname);
+      if (readsHandoffTexts(url, seeded.key)) bodiesReads.push(url.pathname);
     });
     await gotoIssue(page, `/issues/${seeded.key}/activity`);
     const history = historyPanel(page);

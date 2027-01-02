@@ -13,6 +13,8 @@ import type {
   CreateArtifactInput,
   DispatchEvent,
   DuplicateCandidate,
+  HandoffBodies,
+  HandoffSummary,
   IDCandidate,
   IssueAskRow,
   IssueAskThreadRow,
@@ -83,7 +85,12 @@ import type {
   CommentBodyV2,
   MeInbox,
 } from "@legion/contracts/dispatch-api-v2";
-import { everyRow, type ListPage } from "@legion/contracts/whole-list";
+import {
+  everyRow,
+  type ListPage,
+  WHOLE_LIST_PAGE,
+  WholeListUnread,
+} from "@legion/contracts/whole-list";
 import {
   type BrowserRequestTiming,
   type InboxPressRoute,
@@ -1174,6 +1181,31 @@ function everyListRow<Row>(
 ): Promise<Row[]> {
   const same = sameRead();
   return everyRow((page) => same(() => readPage(page)), keyOf, LIST_KEPT_CHANGING);
+}
+
+interface NextPage<Row> extends ListPage<Row> {
+  readonly items: readonly Row[];
+  readonly next: string | null;
+}
+
+async function everyRowByNext<Row>(
+  first: string,
+  readPage: (address: string) => Promise<NextPage<Row>>
+): Promise<Row[]> {
+  const same = sameRead();
+  const rows: Row[] = [];
+  let listed: number | undefined;
+  let address = first;
+  for (;;) {
+    const { items, next, total } = await same(() => readPage(address));
+    listed ??= total;
+    rows.push(...items);
+    if (next === null) return rows;
+    if (next === address || items.length === 0 || rows.length >= listed) {
+      throw new WholeListUnread("Dispatch returned an invalid list.");
+    }
+    address = next;
+  }
 }
 
 const COUNTED_AHEAD_BYTES = 1024 * 1024;
@@ -2369,8 +2401,11 @@ export class DispatchApiClient {
     return answer;
   }
 
-  listHandoffs(key: string) {
-    return this.read("/api/v1/issues/{key}/handoffs", { key });
+  listHandoffs(key: string): Promise<HandoffSummary[]> {
+    return everyRowByNext(
+      routeUrl("/api/v2/handoffs", {}, { issue: key, limit: WHOLE_LIST_PAGE }),
+      (address) => this.json<Json200<Op<"/api/v2/handoffs", "get">>>(address)
+    );
   }
 
   listSteps(key: string) {
@@ -2398,11 +2433,21 @@ export class DispatchApiClient {
   }
 
   getHandoff(id: string) {
-    return this.read("/api/v1/handoffs/{id}", { id });
+    return this.read("/api/v2/handoffs/{id}", { id });
   }
 
-  getHandoffBodies(key: string, ids: readonly string[]) {
-    return this.read("/api/v1/issues/{key}/handoffs/bodies", { key }, { ids: [...ids].join(",") });
+  async getHandoffBodies(key: string, ids: readonly string[]): Promise<HandoffBodies> {
+    const { items, left = [] } = await this.read(
+      "/api/v2/handoffs",
+      {},
+      { ids: [ids.join(",")], include: ["body"], issue: key }
+    );
+    return {
+      bodies: items.flatMap(({ body, field_trees, id }) =>
+        body === undefined ? [] : [{ body, field_trees, id }]
+      ),
+      left,
+    };
   }
 
   listArtifacts(key: string, query?: Query<"/api/v1/issues/{key}/artifacts", "get">) {
