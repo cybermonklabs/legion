@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
@@ -18,8 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 )
@@ -51,29 +55,34 @@ func (cut EventCut) text(field string) (value string) {
 }
 
 // EventNames is what the reader of a page of events may see of the agents that the events name beside their authors, of the check
-// results, of the messages of direct conversations that they answer, and of the cited items whose project the events do not tell. Attempts
-// holds the attempt of each run of a step, counted among the runs that the reader sees. The zero value shows none, and gives each run the
-// attempt 1.
+// results, of the messages of direct conversations that they answer, of the cited items whose project the events do not tell, and of
+// the requirements that the checks of their node.changed events serve. Attempts holds the attempt of each run of a step, counted among
+// the runs that the reader sees. Served holds the address of each such requirement that the reader sees: one that no node of the store
+// holds, one reserved for its author, and one of an issue that the reader does not read are not in it. The zero value shows none, and
+// gives each run the attempt 1.
 type EventNames struct {
 	SeesSession func(session string) bool
 	Results     map[string]string
 	Answered    map[string]bool
 	Cited       map[string]bool
 	Attempts    map[string]int
+	Served      map[string]bool
 }
 
 func (names EventNames) seesSession(session string) bool {
 	return names.SeesSession != nil && names.SeesSession(session)
 }
 
-// ReadablePosts reads what viewer may see of the results, messages, cited items and runs that the events of cuts name. q is the
-// server's pool, or the request pool under viewer.
+// ReadablePosts reads what viewer may see of the results, messages, cited items, runs and served requirements that the events of cuts
+// name. q is the server's pool, or the request pool under viewer.
 func (s *Server) ReadablePosts(ctx context.Context, q Queryer, viewer model.Viewer, cuts []EventCut) (EventNames, error) {
 	results, unread := s.readableResultRoles(ctx, q, viewer, cuts)
 	answered, unasked := s.readableAnsweredMessages(ctx, q, viewer, cuts)
 	cited, unplaced := s.readableCitedItems(ctx, q, viewer, cuts)
 	attempts, uncounted := attemptsSeen(ctx, q, viewer, cuts)
-	return EventNames{Results: results, Answered: answered, Cited: cited, Attempts: attempts}, errors.Join(unread, unasked, unplaced, uncounted)
+	served, unserved := s.readableServedRequirements(ctx, q, viewer, cuts)
+	return EventNames{Results: results, Answered: answered, Cited: cited, Attempts: attempts, Served: served},
+		errors.Join(unread, unasked, unplaced, uncounted, unserved)
 }
 
 func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []EventCut) error {
@@ -140,10 +149,14 @@ func (cut EventCut) apply(viewer model.Viewer, seesEveryProject func() bool, nam
 	if err != nil {
 		return err
 	}
+	servesHidden, err := cut.hideServes(names.Served)
+	if err != nil {
+		return err
+	}
 	answeredHidden, reasonHidden := cut.hideAnswered(names.Answered), cut.hideReason(names.seesSession)
 	recounted := cut.recountAttempt(names.Attempts, seesEveryProject)
 	prioritiesHidden := !viewer.Open && hidePriorities(kind, cut.payload)
-	if answeredHidden || reasonHidden || recounted || resultsHidden || sessionsHidden || prioritiesHidden {
+	if answeredHidden || reasonHidden || recounted || resultsHidden || sessionsHidden || prioritiesHidden || servesHidden {
 		if shown, err = contracts.EncodeInStoredOrder(cut.stored, cut.payload); err != nil {
 			return err
 		}
@@ -207,6 +220,57 @@ func (cut EventCut) hideResults(sees func(project string) bool, results map[stri
 		hidden = named && !sees(project)
 	}
 	return hidden && contracts.HideDispatchResult(cut.payload), nil
+}
+
+type servingNode struct {
+	Serves []string `json:"serves"`
+}
+
+func (cut EventCut) servingNodes() ([]servingNode, error) {
+	raw := cut.payload["nodes"]
+	if cut.event.Type != model.NodeChangedEventType || raw == nil {
+		return nil, nil
+	}
+	var nodes []servingNode
+	if err := json.Unmarshal(raw, &nodes); err != nil {
+		return nil, fmt.Errorf("decode the nodes of event %d: %w", cut.event.ID, err)
+	}
+	return nodes, nil
+}
+
+func (cut EventCut) hideServes(served map[string]bool) (bool, error) {
+	nodes, err := cut.servingNodes()
+	if err != nil || !slices.ContainsFunc(nodes, func(node servingNode) bool {
+		return slices.ContainsFunc(node.Serves, func(address string) bool { return !served[address] })
+	}) {
+		return false, err
+	}
+	var stored []json.RawMessage
+	if err := json.Unmarshal(cut.payload["nodes"], &stored); err != nil {
+		return false, fmt.Errorf("decode the nodes of event %d: %w", cut.event.ID, err)
+	}
+	shown := append(make([]byte, 0, len(cut.payload["nodes"])), '[')
+	for index, node := range stored {
+		kept := slices.DeleteFunc(slices.Clone(nodes[index].Serves), func(address string) bool { return !served[address] })
+		if len(kept) != len(nodes[index].Serves) {
+			var members map[string]json.RawMessage
+			if err := json.Unmarshal(node, &members); err != nil {
+				return false, fmt.Errorf("decode a node of event %d: %w", cut.event.ID, err)
+			}
+			if members["serves"], err = json.Marshal(kept); err != nil {
+				return false, err
+			}
+			if node, err = contracts.EncodeInStoredOrder(node, members); err != nil {
+				return false, err
+			}
+		}
+		if index > 0 {
+			shown = append(shown, ',')
+		}
+		shown = append(shown, node...)
+	}
+	cut.payload["nodes"] = append(shown, ']')
+	return true, nil
 }
 
 // DirectConversationEvent reports whether event is of a direct conversation: a message event of no issue, or a comment event of no
@@ -335,6 +399,49 @@ func (s *Server) readableCitedItems(ctx context.Context, q Queryer, viewer model
 		return nil, fmt.Errorf("read the items that the events cite: %w", err)
 	}
 	return readable, nil
+}
+
+var servedRequirementsSQL = sync.OnceValue(func() string {
+	return `select q.id from graph_nodes q
+		where q.kind = '` + graphstore.KindRequirement + `' and q.id = any($1::text[]) and ` + refs.VisibleRow("q", "$2") + `
+		  and exists (
+			select 1 from issues i
+			where i.key = (
+				select o.to_id from graph_tuples o
+				where o.from_kind = q.kind and o.from_id = q.id and o.kind = '` + graphstore.TupleOfIssue + `'
+				  and o.to_kind = '` + graphstore.KindIssue + `' and o.asserted
+				order by o.seq desc limit 1)
+			  and ` + refs.VisibleKind(graphstore.KindIssue, "i.key", "$2") + ` and ` + access.ProjectClause("i.project_key", "$3") + `)`
+})
+
+func (s *Server) readableServedRequirements(ctx context.Context, q Queryer, viewer model.Viewer, cuts []EventCut) (map[string]bool, error) {
+	prefix := conversationnodes.Address(graphstore.KindRequirement, "")
+	var ids []string
+	for _, cut := range cuts {
+		nodes, err := cut.servingNodes()
+		if err != nil {
+			return nil, err
+		}
+		for _, node := range nodes {
+			for _, address := range node.Serves {
+				if id, requirement := strings.CutPrefix(address, prefix); requirement {
+					ids = append(ids, id)
+				}
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	readable, err := s.readableIDs(ctx, q, servedRequirementsSQL(), ids, nil, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read the requirements that the events' checks serve: %w", err)
+	}
+	served := make(map[string]bool, len(readable))
+	for id := range readable {
+		served[prefix+id] = true
+	}
+	return served, nil
 }
 
 func (s *Server) readableIDs(ctx context.Context, q Queryer, query string, arguments ...any) (map[string]bool, error) {

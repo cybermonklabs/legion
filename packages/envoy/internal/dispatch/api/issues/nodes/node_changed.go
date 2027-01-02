@@ -25,7 +25,7 @@ type nodeSnapshot struct {
 	state, text, underKind, underID, place, revision string
 	author                                           model.Actor
 	fields                                           map[string]string
-	serves, informedBy                               []string
+	serves, issueServes, informedBy                  []string
 	siblings                                         []graphstore.Sibling
 }
 
@@ -52,11 +52,7 @@ var nodeSnapshotSQL = `
 	                 where t.from_kind = key.kind and t.from_id = key.id and t.kind = any($3::text[])
 	                   and t.to_kind = '` + graphstore.KindValue + `'
 	                 order by t.kind, t.seq desc) f where f.asserted), '{}'::jsonb),
-	       coalesce((select array_agg(s.to_id order by s.to_id) from (
-	                 select distinct on (t.to_id) t.to_id, t.asserted from graph_tuples t
-	                 where t.from_kind = key.kind and t.from_id = key.id and t.kind = '` + graphstore.TupleServes + `'
-	                   and t.to_kind = '` + graphstore.KindRequirement + `'
-	                 order by t.to_id, t.seq desc) s where s.asserted), '{}'::text[]),
+	       served.every, served.own,
 	       coalesce((select array_agg(i.source order by i.source) from (
 	                 select distinct on (t.to_kind, t.to_id) t.to_kind || '/' || t.to_id as source, t.asserted from graph_tuples t
 	                 where t.from_kind = key.kind and t.from_id = key.id and t.kind = '` + graphstore.TupleInformedBy + `'
@@ -80,10 +76,25 @@ var nodeSnapshotSQL = `
 		order by placed.seq desc
 		limit 1
 	) place on true
+	left join lateral (
+		select coalesce(array_agg(s.to_id order by s.to_id), '{}'::text[]) as every,
+		       coalesce(array_agg(s.to_id order by s.to_id) filter (where s.issue = $4::text), '{}'::text[]) as own
+		from (
+			select distinct on (t.to_id) t.to_id, t.asserted,
+			       (select o.to_id from graph_tuples o
+			        where o.from_kind = t.to_kind and o.from_id = t.to_id and o.kind = '` + graphstore.TupleOfIssue + `'
+			          and o.to_kind = '` + graphstore.KindIssue + `' and o.asserted
+			        order by o.seq desc limit 1) as issue
+			from graph_tuples t
+			where t.from_kind = key.kind and t.from_id = key.id and t.kind = '` + graphstore.TupleServes + `'
+			  and t.to_kind = '` + graphstore.KindRequirement + `'
+			order by t.to_id, t.seq desc) s
+		where s.asserted
+	) served on true
 	where node.id is not null or post.author is not null
 	order by key.position`
 
-func readNodeSnapshots(ctx context.Context, q store.Queryer, keys []conversationKey) (map[conversationKey]nodeSnapshot, error) {
+func readNodeSnapshots(ctx context.Context, q store.Queryer, issue string, keys []conversationKey) (map[conversationKey]nodeSnapshot, error) {
 	read := make(map[conversationKey]nodeSnapshot, len(keys))
 	if len(keys) == 0 {
 		return read, nil
@@ -92,7 +103,7 @@ func readNodeSnapshots(ctx context.Context, q store.Queryer, keys []conversation
 	for index, key := range keys {
 		kinds[index], ids[index] = key.kind, key.id
 	}
-	rows, err := q.Query(ctx, nodeSnapshotSQL, kinds, ids, append(conversationnodes.FieldNames(), graphstore.AttributeOf))
+	rows, err := q.Query(ctx, nodeSnapshotSQL, kinds, ids, append(conversationnodes.FieldNames(), graphstore.AttributeOf), issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the nodes a write changed: %w", err)
 	}
@@ -102,7 +113,7 @@ func readNodeSnapshots(ctx context.Context, q store.Queryer, keys []conversation
 		var node nodeSnapshot
 		var author, fields []byte
 		if err := rows.Scan(&key.kind, &key.id, &node.state, &author, &node.text, &node.underKind, &node.underID, &node.place,
-			&fields, &node.serves, &node.informedBy, &node.revision); err != nil {
+			&fields, &node.serves, &node.issueServes, &node.informedBy, &node.revision); err != nil {
 			return nil, fmt.Errorf("read a node a write changed: %w", err)
 		}
 		if err := json.Unmarshal(author, &node.author); err != nil {
@@ -129,7 +140,7 @@ func (s *Server) ApplyNodeOperations(ctx context.Context, tx pgx.Tx, writer mode
 			named = append(named, conversationKey{kind, id})
 		}
 	}
-	before, err := readNodeSnapshots(ctx, tx, named)
+	before, err := readNodeSnapshots(ctx, tx, issue, named)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -199,7 +210,7 @@ func siblingPlaces(siblings []graphstore.Sibling) map[conversationKey]string {
 
 func (s *Server) queueNodeStateChanged(ctx context.Context, tx pgx.Tx, writer model.Actor, issue, kind, id, previous string) ([]model.Event, error) {
 	key := conversationKey{kind: kind, id: id}
-	held, err := readNodeSnapshots(ctx, tx, []conversationKey{key})
+	held, err := readNodeSnapshots(ctx, tx, issue, []conversationKey{key})
 	if err != nil {
 		return nil, err
 	}
@@ -212,7 +223,7 @@ func (s *Server) queueNodeStateChanged(ctx context.Context, tx pgx.Tx, writer mo
 }
 
 func (s *Server) queueNodeChanged(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, keys []conversationKey, snapshots map[conversationKey]nodeSnapshot) ([]model.Event, error) {
-	after, err := readNodeSnapshots(ctx, tx, keys)
+	after, err := readNodeSnapshots(ctx, tx, issue, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -331,8 +342,8 @@ func changedFields(was, now nodeSnapshot) (map[string]string, []string) {
 	if slices.Equal(was.serves, now.serves) {
 		return fields, nil
 	}
-	serves := make([]string, len(now.serves))
-	for index, id := range now.serves {
+	serves := make([]string, len(now.issueServes))
+	for index, id := range now.issueServes {
 		serves[index] = conversationnodes.Address(graphstore.KindRequirement, id)
 	}
 	return fields, serves

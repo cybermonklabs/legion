@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A `node.changed` names in `nodes[].serves` only the requirements of its own issue that the check
+  serves, and no requirement of an issue above, whose readers the readers of the issue need not
+  be. Where a write changes what a check serves and none of what it now serves is of the issue,
+  `serves` is `[]`; before, a write that left a check serving nothing stored no `serves`. The lists
+  of events (`GET /api/v1/issues/{key}/events`, `GET /api/v2/issues/{key}/events` and the other event
+  reads) cut from `serves` each requirement the reader may not see: one no node holds, one reserved
+  for its author, and one of an issue the reader does not read.
+time: 2027-01-02T14:30:00.000000Z
+custom:
+  Issue: INFRA-4066

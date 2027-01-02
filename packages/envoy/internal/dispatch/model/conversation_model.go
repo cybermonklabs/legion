@@ -39,7 +39,11 @@ type NodeChangedEventPayload struct {
 // node it stands under, its state before the write (null for a node the write created) and after
 // it, what the write did to it, and its author, who wrote the node first. Fields holds the fields
 // of a check that the write changed, and at every change of a supersession of an answer its of,
-// since Under names the ask alone. The session that wrote it is the author's own
+// since Under names the ask alone. Serves is present only where the write changed what a check
+// serves, and then names, in stored order, only the requirements of the event's own issue that the
+// check serves: empty where each requirement it serves is of an issue above, whose readers the
+// event's readers need not be, and a requirement of the issue that a reader may not see is cut from
+// that reader's read. The session that wrote it is the author's own
 // (Actor.ActingSession) and has no member of its own: the listener's cut hides a session only where
 // the author names it. An ask or a comment is named for a move alone (MovesPost), with the words
 // its own read shows, the state its graph node holds, and the issue itself as what it stands under
@@ -57,7 +61,7 @@ type ChangedNode struct {
 	Author      Actor             `json:"author"`
 	Fields      map[string]string `json:"fields,omitempty"`
 	FieldsCut   bool              `json:"fields_cut,omitempty"`
-	Serves      []string          `json:"serves,omitempty"`
+	Serves      []string          `json:"serves,omitzero"`
 }
 
 // MovesPost reports whether n is an ask or a comment a write moved, the one act a write does to a
