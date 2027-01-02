@@ -27,7 +27,7 @@ const serverLogTestRun = "i0001-7"
 
 var serverLogTestStart = time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
 
-var searchExtractLine = regexp.MustCompile(`^time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?Z level=INFO msg="dispatch: request" extract=request/1 run=i[0-9]{4}-[0-9]{1,6} start=[0-9]{10} seq=[0-9]{1,12} (method=GET route=(/api/v1/projects/[{]key[}]/related|/api/v1/search|/api/v2/search-results|/api/v1/search/results)|method=POST route=(/api/v1/projects/[{]key[}]/related|/api/v2/projects/[{]key[}]/related-searches)) status=[1-5][0-9]{2} elapsed_ms=[0-9]{1,9}( search_degraded=(""|embedder_unavailable|meaning_timeout|indexes_building|meaning_partial))?( search_meaning_partial=(graph_missing|graph_cold|reach_failed|graph_held|filter_budget))?( search_shape=(none|keyword(-degraded|-busy)?|meaning-(every|scoped|joined|as-of|as-of-scoped)([+]vectors)?))?( search_fallback=(keyword|keyword-cancelled))?$`)
+var searchExtractLine = regexp.MustCompile(`^time=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,9})?Z level=INFO msg="dispatch: request" extract=request/1 run=i[0-9]{4,5}-[0-9]{1,6} start=[0-9]{10} seq=[0-9]{1,12} (method=GET route=(/api/v1/projects/[{]key[}]/related|/api/v1/search|/api/v2/search-results|/api/v1/search/results)|method=POST route=(/api/v1/projects/[{]key[}]/related|/api/v2/projects/[{]key[}]/related-searches)) status=[1-5][0-9]{2} elapsed_ms=[0-9]{1,9}( search_degraded=(""|embedder_unavailable|meaning_timeout|indexes_building|meaning_partial))?( search_meaning_partial=(graph_missing|graph_cold|reach_failed|graph_held|filter_budget))?( search_shape=(none|keyword(-degraded|-busy)?|meaning-(every|scoped|joined|as-of|as-of-scoped)([+]vectors)?))?( search_fallback=(keyword|keyword-cancelled))?$`)
 
 var serverLogPlanted = []string{"example-document-name", "example-login", "Example Title Of A Page", "zyxgloop", "example-branch"}
 
@@ -143,6 +143,19 @@ func TestServerLogPrintsOneBuiltLineForEachSearchAnswerAndKeepsEveryLine(t *test
 	o.dir = dir
 	if kept, err := readServerLogOf(t, o); err != nil || kept != input.String() {
 		t.Errorf("the log holds %d bytes (%v), want the server's %d unchanged", len(kept), err, input.Len())
+	}
+}
+
+func TestServerLogTakesTheRunOfAnIssueOfFourOrFiveDigits(t *testing.T) {
+	t.Parallel()
+	for run, want := range map[string]string{
+		"i0001-7": "name the server's command", "i10253-11": "name the server's command",
+		"i425-1": "does not have the form", "i102530-1": "does not have the form",
+	} {
+		err := runServerLog([]string{"-dir", t.TempDir(), "-limit-bytes", "1073741824", "-run", run})
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("-run %s with no command: %v, want %q", run, err, want)
+		}
 	}
 }
 

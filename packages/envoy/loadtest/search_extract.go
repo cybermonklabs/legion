@@ -18,7 +18,7 @@ const (
 	searchExtractField  = "extract"
 )
 
-var serverLogRunForm = regexp.MustCompile(`^i[0-9]{4}-[0-9]{1,6}$`)
+var serverLogRunForm = regexp.MustCompile(`^i[0-9]{4,5}-[0-9]{1,6}$`)
 
 var searchExtractValues = map[string][]string{
 	searchDegradedField:       {"embedder_unavailable", "meaning_timeout", "indexes_building", searchDegradedMeaningPartial},
