@@ -24,9 +24,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"unavailable when its listener did not answer, the rest still answered). 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listIssueCollaboratorsV2,
 		Resource: "collaborators", Kind: routing.KindCollection,
-		Query:       issueCollaboratorsV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: issueCollaboratorsV2{}},
-		Refusals:    core.ListRefusals(documentkit.IssueMissingRefusal),
-		RefusalForm: routing.RefusalProblem,
+		Query:    issueCollaboratorsV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: issueCollaboratorsV2{}},
+		Refusals: core.ListRefusals(documentkit.IssueMissingRefusal),
 	}
 })

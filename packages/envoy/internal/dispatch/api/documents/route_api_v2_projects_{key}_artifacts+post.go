@@ -27,6 +27,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		WritesContent: true,
 		Refusals: DocumentUploadRefusals(core.StaleContentRefusals(core.ProjectMissingRefusal, documentkit.DocumentPreconditionRefusal, documentkit.RevisionMissingRefusal,
 			core.DocumentDeletedRefusal, core.AnsweredAskKeptRefusal, core.OwnerBusyRefusal)...),
-		RefusalForm: routing.RefusalProblem,
 	}
 })
