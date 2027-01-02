@@ -7,6 +7,7 @@ import {
   DATABASE_VARIABLE,
   readComments,
   readDirectPosts,
+  readEvents,
 } from "./older-plugin-cases/dispatch-records.ts";
 import { grouped } from "./older-plugin-cases/grouped.ts";
 import { type Report, renderReport, windowReport } from "./older-plugin-cases/report.ts";
@@ -129,7 +130,8 @@ export async function countWindow(
 export async function count(
   options: Options,
   connect: () => SQL,
-  source: TranscriptSource
+  source: TranscriptSource,
+  pause: () => Promise<void> = () => Bun.sleep(1000)
 ): Promise<Report> {
   const lists = sessionLists(
     await readLists(options.attached),
@@ -138,8 +140,10 @@ export async function count(
   );
   const before = countBefore(await readFile(options.before, "utf8"), options.releaseAt);
   const { after: window } = options;
-  const comments = await readComments(connect, window);
-  const posts = await readDirectPosts(connect, window);
+  const until = max(options.countedAt, window.to);
+  const events = await readEvents(connect, window.from, until, pause);
+  const comments = await readComments(connect, window, events);
+  const posts = await readDirectPosts(connect, window, events);
   return {
     releaseAt: options.releaseAt,
     countedAt: options.countedAt,

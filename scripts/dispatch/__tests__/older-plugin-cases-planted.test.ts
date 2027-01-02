@@ -16,6 +16,7 @@ import {
   type CommentRecord,
   DATABASE_VARIABLE,
   readComments,
+  readEvents,
 } from "../older-plugin-cases/dispatch-records.ts";
 
 const SCRIPT = join(import.meta.dir, "..", "older-plugin-cases.ts");
@@ -40,7 +41,8 @@ gate.describe("the count over planted posts", () => {
     const sql = connect();
     try {
       await sql.begin(plant);
-      read = await readComments(connect, HOURS);
+      const events = await readEvents(connect, HOURS.from, HOURS.to, async () => {});
+      read = await readComments(connect, HOURS, events);
     } finally {
       await sql.close();
     }
@@ -95,6 +97,7 @@ gate.describe("the count over planted posts", () => {
       [
         ...[process.execPath, SCRIPT, "--release-at", RELEASE_AT, "--day", DAY_AFTER],
         ...["--sessions-attached", lists, "--before", COUNT_BEFORE],
+        ...["--counted-at", "2026-12-29T01:00:00.000Z"],
       ],
       {
         env: {
