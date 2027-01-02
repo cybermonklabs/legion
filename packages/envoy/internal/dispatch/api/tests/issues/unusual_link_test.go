@@ -137,7 +137,7 @@ func TestTheStoredLinksAreRewrittenOnceNoOlderServerServes(t *testing.T) {
 		apitest.SeedExec(t, database, "link "+row[1], `insert into issue_external_links (issue_key, url, kind) values ($1, $2, $3)`, row[0], row[1], row[2])
 		before[row[0]+" "+row[1]] = model.ExternalLink{URL: row[1], Kind: row[2]}
 	}
-	older, err := processes.Register(t.Context(), database.Pool, processes.Instance{Commit: "older", SigningKeys: []string{"the key of an older build"}, SchemaVersion: 25}, nil)
+	older, err := processes.Register(t.Context(), database.Pool, processes.Instance{SchemaVersion: 25, Commit: "older", SigningKeys: []string{"the key of an older build"}}, nil)
 	if err != nil {
 		t.Fatalf("register a server of an older build: %v", err)
 	}

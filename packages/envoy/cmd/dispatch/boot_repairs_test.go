@@ -73,7 +73,7 @@ func requireBootRepairWaits(t *testing.T, retry, first time.Duration) {
 func TestTheRepairOfLinksIsTriedAgainUntilNoOlderServerServes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	older, err := processes.Register(t.Context(), database.Pool, processes.Instance{Commit: "older", SigningKeys: []string{"the key of an older build"}, SchemaVersion: 25}, nil)
+	older, err := processes.Register(t.Context(), database.Pool, processes.Instance{SchemaVersion: 25, Commit: "older", SigningKeys: []string{"the key of an older build"}}, nil)
 	if err != nil {
 		t.Fatalf("register a server of an older build: %v", err)
 	}
