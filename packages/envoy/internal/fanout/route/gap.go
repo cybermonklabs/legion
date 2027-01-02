@@ -26,7 +26,7 @@ func Gap(session string, judge ListEntry, gap native.FanoutGap, logID string) (C
 }
 
 func droppedProjects(prev, next *ListEntry) []string {
-	if prev == nil || prev.Rights == nil || next.Rights == nil {
+	if prev.Rights == nil || next.Rights == nil {
 		return nil
 	}
 	kept := next.Rights.Projects()

@@ -279,8 +279,8 @@ groups:
           owner: fanout
           summary: For 2 minutes one of fan-out's 8 slices has reported no value, so nobody knows whether its sessions get their mail.
       - alert: envoy_fanout_lag
-        expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1m])) > 172800
-        for: 0s
+        expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1m])) > 169200
+        for: 1h
         annotations:
           owner: fanout
           summary: A slice of fan-out owes mail that is 48 hours old, and mail ends after 72 hours.

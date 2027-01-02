@@ -425,7 +425,10 @@ func (s *State) applyEntry(listed string, m Message) (Verdict, error) {
 	if prev != nil && prev.WriteID != e.WriteID && e.WriteBefore != prev.WriteID && !told {
 		reason = native.FanoutGapListChainBroken
 	}
-	dropped := droppedProjects(prev, &e)
+	var dropped []string
+	if prev != nil && !ended(prev, m.StoredAt) {
+		dropped = droppedProjects(prev, &e)
+	}
 	if reason == "" && len(dropped) == 0 {
 		return verdict, nil
 	}
@@ -480,11 +483,13 @@ func (s *State) inForce(id string, at int64) *ListEntry {
 	if ss == nil || ss.current == nil {
 		return nil
 	}
-	if e := ss.current; e.StoredAt != 0 && at-e.StoredAt >= entryLife {
+	if ended(ss.current, at) {
 		return nil
 	}
 	return ss.current
 }
+
+func ended(e *ListEntry, at int64) bool { return e.StoredAt != 0 && at-e.StoredAt >= entryLife }
 
 type pendingEntries []*ListEntry
 

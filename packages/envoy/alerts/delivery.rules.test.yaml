@@ -6777,14 +6777,15 @@ tests:
               owner: fanout
               summary: For 2 minutes one of fan-out's 8 slices has reported no value, so nobody knows whether its sessions get their mail.
 
-  # The oldest owed mail of slice 5 gets 48 hours old at 1m, and the alert fires at the next evaluation.
+  # The oldest owed mail of slice 5 is more than 47 hours old from 1m30s on, and the alert fires an hour later, when it is
+  # 48 hours old.
   - name: 'envoy_fanout_lag: mail has been owed for 48 hours'
     interval: 30s
     input_series:
       - series: 'envoy_fanout_partition_lag_seconds{partition="5",pod="example-fanout-0",instance="10.0.0.41:8080"}'
-        values: '172740+30x10'
+        values: '169140+30x140'
       - series: 'envoy_fanout_partition_lag_seconds{partition="0",pod="example-fanout-1",instance="10.0.0.42:8080"}'
-        values: '0x10'
+        values: '0x140'
     promql_expr_test:
       - expr: 'max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1m]))'
         eval_time: 1m
@@ -6792,9 +6793,16 @@ tests:
           - labels: '{partition="0"}'
             value: 0
           - labels: '{partition="5"}'
-            value: 172800
+            value: 169200
       - expr: 'max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1m]))'
         eval_time: 1m30s
+        exp_samples:
+          - labels: '{partition="0"}'
+            value: 0
+          - labels: '{partition="5"}'
+            value: 169230
+      - expr: 'max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1m]))'
+        eval_time: 61m30s
         exp_samples:
           - labels: '{partition="0"}'
             value: 0
@@ -6802,22 +6810,40 @@ tests:
             value: 172830
     alert_rule_test:
       - {eval_time: 0s, alertname: envoy_fanout_lag, exp_alerts: []}
-      - {eval_time: 30s, alertname: envoy_fanout_lag, exp_alerts: []}
-      - {eval_time: 1m, alertname: envoy_fanout_lag, exp_alerts: []}
-      - eval_time: 1m30s
+      - {eval_time: 1m30s, alertname: envoy_fanout_lag, exp_alerts: []}
+      - {eval_time: 61m, alertname: envoy_fanout_lag, exp_alerts: []}
+      - eval_time: 61m30s
         alertname: envoy_fanout_lag
         exp_alerts:
           - exp_labels: {partition: "5"}
             exp_annotations:
               owner: fanout
               summary: A slice of fan-out owes mail that is 48 hours old, and mail ends after 72 hours.
-      - eval_time: 5m
+      - eval_time: 70m
         alertname: envoy_fanout_lag
         exp_alerts:
           - exp_labels: {partition: "5"}
             exp_annotations:
               owner: fanout
               summary: A slice of fan-out owes mail that is 48 hours old, and mail ends after 72 hours.
+
+  # A session comes back to mail that is 50 hours old, and has it after half an hour.
+  - name: 'envoy_fanout_lag: old mail of a session that has just come back'
+    interval: 30s
+    input_series:
+      - series: 'envoy_fanout_partition_lag_seconds{partition="5",pod="example-fanout-0",instance="10.0.0.41:8080"}'
+        values: '180000+30x59 0x100'
+    promql_expr_test:
+      - expr: 'max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1m]))'
+        eval_time: 29m30s
+        exp_samples:
+          - labels: '{partition="5"}'
+            value: 181770
+    alert_rule_test:
+      - {eval_time: 0s, alertname: envoy_fanout_lag, exp_alerts: []}
+      - {eval_time: 29m30s, alertname: envoy_fanout_lag, exp_alerts: []}
+      - {eval_time: 60m, alertname: envoy_fanout_lag, exp_alerts: []}
+      - {eval_time: 75m, alertname: envoy_fanout_lag, exp_alerts: []}
 
   # Slice 6 has never reported.
   - name: 'envoy_fanout_lag_unreported: one slice does not report'

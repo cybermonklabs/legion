@@ -1,8 +1,8 @@
 diff --git a/packages/envoy/internal/fanout/oldlog/pass.go b/packages/envoy/internal/fanout/oldlog/pass.go
 --- a/packages/envoy/internal/fanout/oldlog/pass.go
 +++ b/packages/envoy/internal/fanout/oldlog/pass.go
-@@ -77,6 +77,9 @@
- 	var from uint64
+@@ -80,6 +80,9 @@
+ 	var prepaid bool
  	for _, s := range p.waiting() {
  		if from != 0 && (s.from < from || s.from > from+p.cfg.JoinDistance) {
 +			p.mu.Lock()
@@ -10,4 +10,4 @@ diff --git a/packages/envoy/internal/fanout/oldlog/pass.go b/packages/envoy/inte
 +			p.mu.Unlock()
  			continue
  		}
- 		if p.board(ctx, routes, s) && from == 0 {
+ 		paid := s.prepaid

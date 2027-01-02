@@ -523,11 +523,11 @@ rules:
     owner: fanout
     summary: A slice of fan-out owes mail that is 48 hours old, and mail ends after 72 hours.
     expr: max by (partition) (last_over_time(envoy_fanout_partition_lag_seconds[1m])) > ${seconds}
-    for: 0s
+    for: 1h
     params:
       seconds:
-        value: 172800
-        reason: Mail ends after 72 hours, so at 48 hours a day is left to put right what holds it. The value counts the sessions whose copies wait, which the value of late copies leaves out.
+        value: 169200
+        reason: Mail ends after 72 hours, so at 48 hours a day is left to put right what holds it. Mail that waits grows older by a second each second, so 47 hours and the hour of the rule make the 48. The mail of a session that comes back after days can be older than that at once, and the hour leaves it out, since it is copied within minutes. The value counts the sessions whose copies wait, which the value of late copies leaves out.
 
   - name: envoy_fanout_lag_unreported
     owner: fanout
