@@ -119,7 +119,7 @@ func seedSpecRows(t *testing.T, rig *testserver.SpecResultsRig, seed func(ctx co
 func TestAV2ResultWriteStoresWhatTheV1WriteStores(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewSpecResultsRig(t)
-	apitest.Stored201(t, rig.Post(t, apitest.SpecResultsProject, rig.Token(nil), apitest.PassOf(apitest.ProbeCheck)))
+	apitest.Stored201(t, rig.Serve(rig.Caller.Presenting(t, http.MethodPost, "/api/v1/projects/"+apitest.SpecResultsProject+"/results", rig.Token(nil), apitest.PassOf(apitest.ProbeCheck))))
 	body := apitest.PassOf(apitest.ProbeCheck)
 	body["zz_undeclared"] = "a member the route does not declare"
 	written := postV2Result(t, rig, apitest.SpecResultsProject, rig.Token(nil), body)
