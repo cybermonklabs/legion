@@ -78,6 +78,8 @@ const MessageRefusedNotice NoticeKind = "message-refused"
 // ConversationsUnsavedNotice tells the controller that the conversations of many agents are not saved.
 const ConversationsUnsavedNotice NoticeKind = "conversations-unsaved"
 
+const InfrastructureFailuresNotice NoticeKind = "infrastructure-failure-run"
+
 func validNoticeKind(kind NoticeKind) bool {
 	return slices.Contains(validNoticeKinds, kind)
 }

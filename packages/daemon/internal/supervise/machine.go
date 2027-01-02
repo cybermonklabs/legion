@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	worksession "github.com/sjawhar/legion/daemon/internal/core/workflow/session"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -134,6 +135,8 @@ type Claim struct {
 	LastDeathAt                  time.Time
 	LastStartFailure             string
 	LastStartFailureAt           time.Time
+	InfrastructureFailure        *InfrastructureFailure `json:"-"`
+	InfrastructureChanged        bool                   `json:"-"`
 	LastReady                    time.Time
 	BootTokenHash                []byte
 	CapabilityHash               []byte
@@ -1485,10 +1488,14 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 		starting = context.WithoutCancel(starting)
 	}
 	podFailed := errors.Is(err, runtime.ErrPodFailed)
-	if podFailed || launchWaitsForHeldPod(err) {
+	infrastructure := m.infrastructureFailure(starting, fault.LaunchWorker, CauseLaunchRefused, err)
+	if infrastructure == nil && (podFailed || launchWaitsForHeldPod(err)) {
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	}
-	held := podFailed || errors.Is(err, ErrLaunchWaits) || preparationRefused || errors.Is(err, runtime.ErrTaskPodHeld) ||
+	if infrastructure != nil && infrastructure.Class == fault.Permanent {
+		return errors.Join(err, m.persistEndedClaim(starting, StateFailed, m.claim.InfrastructureFailure.Cause, m.claim.LastStartFailure))
+	}
+	held := infrastructure != nil || podFailed || errors.Is(err, ErrLaunchWaits) || preparationRefused || errors.Is(err, runtime.ErrTaskPodHeld) ||
 		errors.Is(err, runtime.ErrAwaitingPodRound) || errors.Is(err, runtime.ErrReportsWait) || errors.Is(err, runtime.ErrProcessStartStopped)
 	if held {
 		ctx = starting
@@ -2999,6 +3006,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return m.persist(starting)
 		}
 		if errors.Is(err, ErrLaunchWaits) {
+			m.infrastructureFailure(starting, fault.LaunchWorker, CauseLaunchRefused, err)
 			err = errors.Join(err, m.stopPrevious(starting))
 			delay := m.deps.Timeouts.Probe
 			if errors.Is(err, ErrReviewPullRequestWaits) {
@@ -3021,6 +3029,10 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		if errors.As(err, &tooLarge) {
 			return m.promptRefused(ctx, starting, err)
 		}
+		infrastructure := m.infrastructureFailure(starting, fault.LaunchWorker, CauseLaunchRefused, err)
+		if infrastructure != nil && infrastructure.Class == fault.Permanent {
+			return errors.Join(err, m.persistEndedClaim(starting, StateFailed, m.claim.InfrastructureFailure.Cause, m.claim.LastStartFailure))
+		}
 		if errors.Is(err, runtime.ErrPodFailed) {
 			m.recordStartFailure(starting, err)
 			m.stopLetGo(starting, "the next try of its issue's pod")
@@ -3029,6 +3041,11 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.logFarSideError(ctx, slog.LevelWarn, podFailedLine, err, "generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
 			m.relaunchAtProbe(l)
 			return m.persist(starting)
+		}
+		if infrastructure != nil {
+			m.credentialSince = time.Time{}
+			m.relaunchAfter(l, fault.Backoff(m.claim.InfrastructureFailure.Retry))
+			return errors.Join(err, m.persist(starting))
 		}
 		if !errors.Is(err, wait.ErrWaiting) {
 			m.recordStartFailure(starting, err)
@@ -4097,6 +4114,9 @@ func (m *Machine) persistEndedClaim(ctx context.Context, state ClaimState, cause
 	m.claim.BootRelaunchOwed = false
 	m.claim.ArchitectExitStep = ""
 	m.claim.FailureCause, m.claim.FailedAt = cause, m.deps.Clock.Now()
+	if f := m.claim.InfrastructureFailure; m.claim.InfrastructureChanged && f != nil && f.Class == fault.Permanent.String() {
+		m.claim.FailedAt = m.claim.InfrastructureFailure.At
+	}
 	m.claim.PendingCause = ""
 	m.claim.endSignOffMark()
 	m.log.Error("supervise: claim "+string(state), "cause", string(cause), "why", why,
@@ -4120,14 +4140,14 @@ func (m *Machine) logFarSideError(ctx context.Context, level slog.Level, msg str
 func (m *Machine) release(ctx context.Context) error {
 	defer m.stoppingProcess()()
 	if err := m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: m.claim.Locator}); err != nil {
-		return fmt.Errorf("release %s: %w", m.claim.Token, err)
+		return fmt.Errorf("release %s: %w", m.claim.Token, m.stopInfrastructureFailure(ctx, err))
 	}
 	return nil
 }
 
 func (m *Machine) stopProcess(ctx context.Context, cause string) error {
 	if err := m.deps.Runtime.Stop(ctx, *m.claim.Locator); err != nil {
-		return err
+		return m.stopInfrastructureFailure(ctx, err)
 	}
 	m.awaitRecord(m.letGo(ctx, cause))
 	return nil
@@ -4582,6 +4602,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 		return err
 	}
 	if err == nil {
+		m.claim.InfrastructureChanged = false
 		m.confirmWork(c.WorkAdvance)
 		m.rowWritten(c.State)
 	}
@@ -4662,6 +4683,7 @@ func (m *Machine) putClaimAndPending(ctx context.Context) error {
 	}
 	m.publishAnswered(err)
 	if err == nil {
+		m.claim.InfrastructureChanged = false
 		m.wroteCarried()
 		m.settleOwedWrite(ctx, "PutClaimAndDelivery")
 	}

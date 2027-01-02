@@ -544,6 +544,11 @@
       "name": "pod_update_room",
       "sha256": "f4f69ee5dfc6370fa4e15fa2680591466a6eabad5edfbe5f48c1d90219162928",
       "effect": "adds"
+    },
+    {
+      "name": "project_infrastructure_failures",
+      "sha256": "d03d05e50fa36046ac20d7d7b23f51b48ddf2cdf4a24b198df52978dd5781091",
+      "effect": "adds"
     }
   ],
   "maps": {

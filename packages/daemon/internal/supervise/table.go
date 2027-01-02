@@ -1913,10 +1913,15 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 			m.endCauseFailedStart(endNeverReady(never))
 		}
 		if err != nil {
-			m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
+			if m.claim.State != StateFailed {
+				m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
+			}
 			return fmt.Errorf("retire %s, whose agent %s: %w", m.claim.Token, never, err)
 		}
 		o := m.endOutcome(runtime.OutcomeNeverRegistered, "the registration deadline")
+		if m.registrationInfrastructureFailure(ctx, o, never) {
+			return m.queueEndedTaskProcess(ctx)
+		}
 		m.log.Warn("supervise: the agent "+never+"; its task process ended",
 			"generation", m.claim.Generation, "incarnation", m.claim.ProcessEnded.Incarnation)
 		return m.finishTaskLaunchFailure(ctx, o)
@@ -1928,11 +1933,17 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 		}
 		incarnation := m.claim.Locator.Incarnation
 		o := m.endOutcome(runtime.OutcomeNeverRegistered, "the registration deadline")
+		infrastructure := m.registrationInfrastructureFailure(ctx, o, never)
+		if infrastructure {
+			o = runtime.OutcomePodFailed
+		}
 		m.endCauseFailedStart(endNeverReady(never))
 		fails := m.relaunchSpends(o)
 		if !fails {
 			if err := m.stopProcess(ctx, endNeverReady(never)); err != nil {
-				m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
+				if m.claim.State != StateFailed {
+					m.arm(TimerRegistration, m.deps.Timeouts.Probe, "")
+				}
 				return fmt.Errorf("retire %s, whose agent %s: stop: %w", m.claim.Token, never, err)
 			}
 		}
@@ -2126,6 +2137,7 @@ func ready(m *Machine, ctx context.Context, _ Event) error {
 	m.claim.State = StateReady
 	m.lostCause = ""
 	m.claim.LastReady = m.deps.Clock.Now()
+	m.claim.InfrastructureFailure, m.claim.InfrastructureChanged = nil, true
 	if a := &m.claim.Abandoned; m.claim.Role == claim.RoleController && a.Tells() && !a.ReadyNamed {
 		a.ReadyNamed = true
 		m.log.Info(freshSessionReadyLine, "oldSession", a.Session, "newSession", m.claim.Session, "reason", a.Why)

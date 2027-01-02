@@ -723,36 +723,55 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 }
 
 type ClaimView struct {
-	Session              string `json:"session"`
-	State                string `json:"state"`
-	InTurn               *bool  `json:"inTurn,omitempty"`
-	stored               supervise.ClaimState
-	Locator              *runtime.Locator       `json:"locator,omitempty"`
-	Capabilities         *CapabilityReportView  `json:"capabilities,omitempty"`
-	ServingGeneration    uint64                 `json:"servingGeneration,omitempty"`
-	PluginContract       int                    `json:"pluginContract"`
-	UpdateRound          string                 `json:"updateRound,omitempty"`
-	UpdateHead           string                 `json:"updateHead,omitempty"`
-	UpdateReasons        string                 `json:"updateReasons,omitempty"`
-	UpdateState          UpdateState            `json:"updateState,omitempty"`
-	LastTurnStart        *time.Time             `json:"lastTurnStart,omitempty"`
-	LastTurnEnd          *time.Time             `json:"lastTurnEnd,omitempty"`
-	LastDeathCause       string                 `json:"lastDeathCause,omitempty"`
-	LastDeathAt          *time.Time             `json:"lastDeathAt,omitempty"`
-	LastStartFailure     string                 `json:"lastStartFailure,omitempty"`
-	LastStartFailureAt   *time.Time             `json:"lastStartFailureAt,omitempty"`
-	LastReady            *time.Time             `json:"lastReady,omitempty"`
-	ProviderErrorRun     int                    `json:"providerErrorRun,omitempty"`
-	PendingTask          *PendingTaskView       `json:"pendingTask,omitempty"`
-	Step                 *StepView              `json:"step,omitempty"`
-	Wake                 *WakeView              `json:"wake,omitempty"`
-	Failure              *ClaimFailureView      `json:"failure,omitempty"`
-	PendingCause         supervise.FailureCause `json:"pendingCause,omitempty"`
-	LeakCheckCause       string                 `json:"leakCheckCause,omitempty"`
-	LaunchProfile        string                 `json:"launchProfile,omitempty"`
-	RegistrationDeadline *time.Time             `json:"registrationDeadline,omitempty"`
-	LaunchFailures       *int                   `json:"launchFailures,omitempty"`
-	LaunchFailureLimit   int                    `json:"launchFailureLimit,omitempty"`
+	Session               string `json:"session"`
+	State                 string `json:"state"`
+	InTurn                *bool  `json:"inTurn,omitempty"`
+	stored                supervise.ClaimState
+	Locator               *runtime.Locator           `json:"locator,omitempty"`
+	Capabilities          *CapabilityReportView      `json:"capabilities,omitempty"`
+	ServingGeneration     uint64                     `json:"servingGeneration,omitempty"`
+	PluginContract        int                        `json:"pluginContract"`
+	UpdateRound           string                     `json:"updateRound,omitempty"`
+	UpdateHead            string                     `json:"updateHead,omitempty"`
+	UpdateReasons         string                     `json:"updateReasons,omitempty"`
+	UpdateState           UpdateState                `json:"updateState,omitempty"`
+	LastTurnStart         *time.Time                 `json:"lastTurnStart,omitempty"`
+	LastTurnEnd           *time.Time                 `json:"lastTurnEnd,omitempty"`
+	LastDeathCause        string                     `json:"lastDeathCause,omitempty"`
+	LastDeathAt           *time.Time                 `json:"lastDeathAt,omitempty"`
+	LastStartFailure      string                     `json:"lastStartFailure,omitempty"`
+	LastStartFailureAt    *time.Time                 `json:"lastStartFailureAt,omitempty"`
+	InfrastructureFailure *InfrastructureFailureView `json:"infrastructureFailure,omitempty"`
+	LastReady             *time.Time                 `json:"lastReady,omitempty"`
+	ProviderErrorRun      int                        `json:"providerErrorRun,omitempty"`
+	PendingTask           *PendingTaskView           `json:"pendingTask,omitempty"`
+	Step                  *StepView                  `json:"step,omitempty"`
+	Wake                  *WakeView                  `json:"wake,omitempty"`
+	Failure               *ClaimFailureView          `json:"failure,omitempty"`
+	PendingCause          supervise.FailureCause     `json:"pendingCause,omitempty"`
+	LeakCheckCause        string                     `json:"leakCheckCause,omitempty"`
+	LaunchProfile         string                     `json:"launchProfile,omitempty"`
+	RegistrationDeadline  *time.Time                 `json:"registrationDeadline,omitempty"`
+	LaunchFailures        *int                       `json:"launchFailures,omitempty"`
+	LaunchFailureLimit    int                        `json:"launchFailureLimit,omitempty"`
+}
+
+type InfrastructureFailureView struct {
+	Stage    string    `json:"stage"`
+	Boundary string    `json:"boundary"`
+	Class    string    `json:"class"`
+	Code     string    `json:"code"`
+	Cause    string    `json:"cause"`
+	Detail   string    `json:"detail"`
+	At       time.Time `json:"at"`
+}
+
+func infrastructureFailureViewOf(f *supervise.InfrastructureFailure) *InfrastructureFailureView {
+	if f == nil {
+		return nil
+	}
+	return &InfrastructureFailureView{Stage: string(f.Stage), Boundary: string(f.Boundary),
+		Class: f.Class, Code: f.Code, Cause: string(f.Cause), Detail: f.Detail, At: f.At}
 }
 
 type ClaimFailureView struct {
@@ -795,30 +814,31 @@ func PendingTaskViewOf(d *supervise.Delivery) *PendingTaskView {
 
 func ClaimViewOf(c supervise.Claim) ClaimView {
 	return ClaimView{
-		Session:            c.Session,
-		State:              string(ClaimWordOf(c.State)),
-		InTurn:             new(InTurn(c.State)),
-		stored:             c.State,
-		Locator:            c.Locator,
-		ServingGeneration:  c.ServingGeneration,
-		PluginContract:     c.PluginContract,
-		UpdateRound:        c.UpdateRound,
-		UpdateHead:         c.UpdateHead,
-		UpdateReasons:      c.UpdateReasons,
-		ProviderErrorRun:   c.ProviderErrorRun,
-		LaunchProfile:      c.LaunchProfile,
-		PendingTask:        PendingTaskViewOf(c.Pending),
-		Step:               StepViewOf(c.Step),
-		LastTurnStart:      instant(c.LastTurnStart),
-		LastTurnEnd:        instant(c.LastTurnEnd),
-		LastReady:          instant(c.LastReady),
-		LastDeathCause:     c.LastDeathCause,
-		LastDeathAt:        instant(c.LastDeathAt),
-		LastStartFailure:   c.LastStartFailure,
-		LastStartFailureAt: instant(c.LastStartFailureAt),
-		Failure:            FailureViewOf(c),
-		PendingCause:       c.PendingCause,
-		LeakCheckCause:     c.LeakCheckCause,
+		Session:               c.Session,
+		State:                 string(ClaimWordOf(c.State)),
+		InTurn:                new(InTurn(c.State)),
+		stored:                c.State,
+		Locator:               c.Locator,
+		ServingGeneration:     c.ServingGeneration,
+		PluginContract:        c.PluginContract,
+		UpdateRound:           c.UpdateRound,
+		UpdateHead:            c.UpdateHead,
+		UpdateReasons:         c.UpdateReasons,
+		ProviderErrorRun:      c.ProviderErrorRun,
+		LaunchProfile:         c.LaunchProfile,
+		PendingTask:           PendingTaskViewOf(c.Pending),
+		Step:                  StepViewOf(c.Step),
+		LastTurnStart:         instant(c.LastTurnStart),
+		LastTurnEnd:           instant(c.LastTurnEnd),
+		LastReady:             instant(c.LastReady),
+		LastDeathCause:        c.LastDeathCause,
+		LastDeathAt:           instant(c.LastDeathAt),
+		LastStartFailure:      c.LastStartFailure,
+		LastStartFailureAt:    instant(c.LastStartFailureAt),
+		InfrastructureFailure: infrastructureFailureViewOf(c.InfrastructureFailure),
+		Failure:               FailureViewOf(c),
+		PendingCause:          c.PendingCause,
+		LeakCheckCause:        c.LeakCheckCause,
 	}
 }
 

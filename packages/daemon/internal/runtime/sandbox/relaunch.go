@@ -1311,7 +1311,8 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 			block := r.schedulingBlock(view.pod)
 			if block.kind == schedulingCapacity {
 				if block.waitingForRoom(r.now(), r.bootTimeout) {
-					return false, clusterRoomWait(block.roomDetail(view.pod))
+					return false, &fault.Error{Boundary: fault.KubernetesBoundary, Op: fault.LaunchWorker, Class: fault.Transient,
+						Code: "Unschedulable", Err: clusterRoomWait(block.roomDetail(view.pod))}
 				}
 				waitingToSchedule = true
 				return false, nil
@@ -1334,7 +1335,8 @@ func (r *Runtime) awaitRoleLauncher(ctx context.Context, loc runtime.Locator, s 
 			if fetching != "" && unserved != "" {
 				fetching += "; the wait gave the pod no more time once that cache " + unserved
 			}
-			return false, fmt.Errorf("timed out after %s waiting for %s%s", deadline.Sub(began), what, fetching)
+			return false, &fault.Error{Boundary: fault.WorkerRuntimeBoundary, Op: fault.RegisterWorker, Class: fault.Transient, Code: "RegistrationTimeout",
+				Err: fmt.Errorf("timed out after %s waiting for %s%s", deadline.Sub(began), what, fetching)}
 		}
 		if provisioning(r.sinceGuestBoot(view.pod)) {
 			if first.IsZero() {

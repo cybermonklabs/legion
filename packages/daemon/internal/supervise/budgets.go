@@ -55,6 +55,7 @@ type FailureCause string
 
 const (
 	CauseLaunchRefused          FailureCause = "launch_refused"
+	CauseStopRefused            FailureCause = "stop_refused"
 	CauseDied                   FailureCause = "died"
 	CauseNeverRegistered        FailureCause = "never_registered"
 	CauseStalePlugin            FailureCause = "stale_plugin"

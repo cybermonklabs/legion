@@ -162,7 +162,7 @@ func (m *Machine) makeStop(ctx context.Context, s processStop) error {
 		err = m.deps.Runtime.Stop(ctx, *s.loc)
 	}
 	if err != nil {
-		return err
+		return m.stopInfrastructureFailure(ctx, err)
 	}
 	if s.session != "" {
 		m.sessionGoneOf(ctx, s.session, s.sessionFile)

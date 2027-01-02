@@ -249,6 +249,7 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	ProductionCheckHeldNotice:      ClassWake,
 	MergeUnreadNotice:              ClassWake,
 	ConversationsUnsavedNotice:     ClassWake,
+	InfrastructureFailuresNotice:   ClassWake,
 	"held":                         ClassEscalation,
 	ArchitectEscalationNotice:      ClassEscalation,
 	ClaimWriteRefusedNotice:        ClassAlert,

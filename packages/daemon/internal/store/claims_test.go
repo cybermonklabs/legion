@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -1075,6 +1076,84 @@ func TestClaimCauseTimesSurviveAReload(t *testing.T) {
 		t.Fatalf("leave a start failure's time beside no start failure: %v", err)
 	}
 	want(onlyClaim(t, store), "holding a time beside no start failure", at(21), time.Time{})
+}
+
+func TestProjectInfrastructureNoticeFollowsTheSixthConsecutiveFailure(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	a := tmuxClaim("legion-LEGION-209-implementer")
+	b := tmuxClaim("legion-LEGION-209-tester")
+	b.Role = claim.RoleTester
+	for _, c := range []*supervise.Claim{&a, &b} {
+		c.State, c.Budgets = supervise.StateQueued, supervise.Budgets{}
+	}
+	put := func(c supervise.Claim) {
+		t.Helper()
+		if _, err := st.PutClaim(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantNotices := func(want int) {
+		t.Helper()
+		var got int
+		err := st.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,
+			"LEGION", record.OutboxKindControllerNotice, record.InfrastructureFailuresNotice).Scan(&got)
+		if err != nil || got != want {
+			t.Fatalf("project controller notices: got %d, %v; want %d", got, err, want)
+		}
+	}
+	put(a)
+	put(b)
+	var failures int
+	fail := func(c *supervise.Claim) {
+		t.Helper()
+		failures++
+		f := &supervise.InfrastructureFailure{
+			ID: at(failures).String(), Stage: fault.LaunchWorker, Boundary: fault.KubernetesBoundary,
+			Class: "transient", Code: "ServiceUnavailable", Cause: supervise.CauseLaunchRefused, Detail: "the API server is not ready",
+			At: at(failures),
+		}
+		c.InfrastructureFailure, c.InfrastructureChanged = f, true
+		put(*c)
+		put(*c)
+		got, err := st.LiveClaims(ctx, "legion")
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(got, func(row supervise.Claim) bool { return row.Token == c.Token })
+		if i < 0 || !reflect.DeepEqual(got[i].InfrastructureFailure, f) || got[i].Budgets != (supervise.Budgets{}) {
+			t.Fatalf("failure %d of %s does not read back under its own claim with no retry charged: %+v", failures, c.Token, got)
+		}
+	}
+	for i := range 7 {
+		c := &a
+		if i%2 != 0 {
+			c = &b
+		}
+		fail(c)
+		wantNotices(i / 5)
+	}
+	b.InfrastructureChanged, b.InfrastructureFailure = false, nil
+	b.State = supervise.StateRegistered
+	put(b)
+	b.State, b.LastReady, b.InfrastructureChanged = supervise.StateReady, at(8), true
+	put(b)
+	b.State = supervise.StateQueued
+	for range 2 {
+		fail(&b)
+		wantNotices(1)
+	}
+	for i := range 4 {
+		fail(&a)
+		wantNotices(1 + i/3)
+	}
+	var reason string
+	err := st.Pool().QueryRow(ctx, `select payload->>'reason' from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3 order by id limit 1`,
+		"LEGION", record.OutboxKindControllerNotice, record.InfrastructureFailuresNotice).Scan(&reason)
+	if err != nil || !strings.Contains(reason, "kubernetes, transient, ServiceUnavailable, launch_refused") {
+		t.Fatalf("the controller's first notice = %q, %v; want the recorded Kubernetes failure", reason, err)
+	}
 }
 
 func TestAStartFailureTimeBeforeTheReadyIsReadAsNone(t *testing.T) {
