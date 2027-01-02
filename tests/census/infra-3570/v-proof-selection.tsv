@@ -37,3 +37,5 @@ e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts
 e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts/e2e/lib:driver_junit_test	driver_junit_test.DriverReportTest.test_refuses_an_empty_case_list	-	control	17	tests/census/infra-3570/faults/v-proof-selection/17.patch
 e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts/e2e/lib:driver_junit_test	driver_junit_test.DriverReportTest.test_does_not_publish_an_apparently_successful_partial_report	-	control_case	18	-
 e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//scripts/e2e/lib:driver_junit_test	driver_junit_test.DriverReportTest.test_keeps_the_original_failure_when_the_last_child_left_no_xml	-	control_case	19	-
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//bazel/go:wrapper_test	wrapper_test	-	treatment	-	-
+e5679809ddbe710aa48d568195aaf29792a8d3c00665d09fe5c750d3d31c64bd	bazel	//bazel/go:wrapper_test	wrapper_test	-	control	18	tests/census/infra-3570/faults/v-proof-selection/18.patch

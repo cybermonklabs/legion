@@ -1,5 +1,5 @@
 Fault: A child architect's repeated failure also sends the controller a copy of its parent's remedy obligation.
-Expect: issue_local_failures_test.go:118: the child's failure queued [0-9]+ notices, want one for its parent
+Expect: the child's failure queued [0-9]+ notices, want one for its parent
 diff --git a/packages/daemon/internal/daemon/workflow_supervision.go b/packages/daemon/internal/daemon/workflow_supervision.go
 index 72a58eec558..db9cb0d9739 100644
 --- a/packages/daemon/internal/daemon/workflow_supervision.go
