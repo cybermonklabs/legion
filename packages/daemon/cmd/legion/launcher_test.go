@@ -305,7 +305,6 @@ func TestTheLaunchersCommandLineForRoleInitIsOneRoleInitReads(t *testing.T) {
 				Argv: []string{"legion", "worker-shim", "--connect", "tcp://127.0.0.1:1", "--", "omp"},
 			}
 			if microVM {
-				written.RoleCover.AdminDir = "/vws/run/admin"
 				written.DSNFile, written.DSNFD = "/var/run/legion/session-store/dsn", 4
 			}
 			argv, err := launcher.RoleInitArgv(written)

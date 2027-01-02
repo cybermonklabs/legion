@@ -1725,29 +1725,6 @@ func TestTheSweepWorksTheWorkspaceItIsToldOverItsWorkingDirectory(t *testing.T) 
 	}
 }
 
-//nolint:paralleltest // useVirtualPaths replaces the package-wide virtualRoot, virtualStateDir, and vwsAdminDir until cleanup.
-func TestTheSweepWorksAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing.T) {
-	c := newLockClone(t)
-	useVirtualPaths(t, filepath.Join(t.TempDir(), "vws", "workspaces"), c.root)
-	link := linkFallback(t, c.dir, c.dir)
-	log := &lockedBuffer{}
-	s := newGitLockSweep((&roleLog{stdout: log, stderr: log}).linef, procgroup.NoReaper, RoleCover{}, link, gitLockConfig{})
-	if s.ws.Dir != c.dir || s.ws.Clone != c.clone {
-		t.Fatalf("a launcher told the fallback's link %s sweeps %+v, want the checkout %s and its clone %s; log:\n%s", link, s.ws, c.dir, c.clone, log.String())
-	}
-
-	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
-	if err := os.Symlink(c.dir, elsewhere); err != nil {
-		t.Fatal(err)
-	}
-	linkFallback(t, c.dir, elsewhere)
-	control := &lockedBuffer{}
-	refused := newGitLockSweep((&roleLog{stdout: control, stderr: control}).linef, procgroup.NoReaper, RoleCover{}, link, gitLockConfig{})
-	if refused.ws.Dir != "" || !strings.Contains(control.String(), link+" is a symlink") {
-		t.Fatalf("the control, %s linked to %s, sweeps %+v; log:\n%s", link, elsewhere, refused.ws, control.String())
-	}
-}
-
 var unusablePointers = []struct {
 	name  string
 	plant func(t *testing.T, c *lockClone, pointer string) (says string, unstick func())

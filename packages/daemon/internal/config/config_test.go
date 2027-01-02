@@ -185,24 +185,6 @@ func TestRelativeStateDirResolvesAgainstTheConfigsDirectory(t *testing.T) {
 	}
 }
 
-func TestAStateDirWhoseWorkspacesAreUnderTheVirtualRootIsRefused(t *testing.T) {
-	load := func(dir string) (Config, error) {
-		return Load(writeConfigFile(t, strings.Replace(minimalFile, "state_dir: /var/lib/legion", "state_dir: "+dir, 1)), noEnv)
-	}
-	for _, dir := range []string{"/vws", "/vws/workspaces/acme", "/tmp/../vws", "/vws//workspaces/../workspaces/x"} {
-		cleaned := filepath.Clean(dir)
-		want := "state_dir " + cleaned + " lays its workspaces out at " + filepath.Join(cleaned, "workspaces") + ", under /vws/workspaces, where every workspace is read as a virtual-mode pod's"
-		if _, err := load(dir); err == nil || err.Error() != want {
-			t.Errorf("state_dir %s: Load = %v, want %q", dir, err, want)
-		}
-	}
-	for _, dir := range []string{"/vws/legion", "/vws/state/legion", "/vwsx", "/vws/workspacesx"} {
-		if cfg, err := load(dir); err != nil || cfg.StateDir != dir {
-			t.Errorf("state_dir %s lays out nothing under /vws/workspaces: Load = %q, %v; want it loaded", dir, cfg.StateDir, err)
-		}
-	}
-}
-
 func defaultsFor(port int) Config {
 	return Config{
 		Project:                                 "DEMO",
@@ -1381,7 +1363,6 @@ func TestAFileWhoseYAMLDoesNotParsePrintsNoneOfIt(t *testing.T) {
 		"Load":              func(path string) error { _, err := Load(path, noEnv); return err },
 		"LoadForValidation": func(path string) error { _, err := LoadForValidation(path, noEnv); return err },
 		"LoadController":    func(path string) error { _, err := LoadController(path, ""); return err },
-		"ReadPodFile":       func(path string) error { _, err := ReadPodFile(path); return err },
 	}
 	for name, load := range loaders {
 		t.Run(name, func(t *testing.T) {
@@ -2498,7 +2479,6 @@ func TestLoadReadsCapabilityDecisions(t *testing.T) {
     secrets: "dispatch://LEGION-205 enrolls pods later"
     model-fallback: one model route, nothing to fall back to
     resource-limits: "one tree per node; the pool's floor sizes it"
-    pool-capacity: "the pool is sized for the trees; the probe waits for room"
 `), noEnv)
 		if err != nil {
 			t.Fatalf("Load: %v", err)
@@ -2507,7 +2487,6 @@ func TestLoadReadsCapabilityDecisions(t *testing.T) {
 			capabilities.Secrets:        "dispatch://LEGION-205 enrolls pods later",
 			capabilities.ModelFallback:  "one model route, nothing to fall back to",
 			capabilities.ResourceLimits: "one tree per node; the pool's floor sizes it",
-			capabilities.PoolCapacity:   "the pool is sized for the trees; the probe waits for room",
 		}
 		if !reflect.DeepEqual(cfg.Capabilities.Decided, want) {
 			t.Errorf("Capabilities.Decided = %#v, want %#v", cfg.Capabilities.Decided, want)
@@ -2525,8 +2504,8 @@ func TestLoadReadsCapabilityDecisions(t *testing.T) {
 		}
 	})
 	for _, tc := range []struct{ name, line, want string }{
-		{"a name that is no deployment capability", `capabilities: {decided: {nonsense: "because"}}`, "unknown key capabilities.decided.nonsense: a decision may name secrets, model-fallback, resource-limits, pool-capacity or repository-cache-room"},
-		{"an image row, which no decision covers", `capabilities: {decided: {browser: "no Chromium"}}`, "unknown key capabilities.decided.browser: a decision may name secrets, model-fallback, resource-limits, pool-capacity or repository-cache-room"},
+		{"a name that is no deployment capability", `capabilities: {decided: {nonsense: "because"}}`, "unknown key capabilities.decided.nonsense: a decision may name secrets, model-fallback or resource-limits"},
+		{"an image row, which no decision covers", `capabilities: {decided: {browser: "no Chromium"}}`, "unknown key capabilities.decided.browser: a decision may name secrets, model-fallback or resource-limits"},
 		{"a blank reason", `capabilities: {decided: {secrets: "  "}}`, "capabilities.decided.secrets must not be empty"},
 		{"a null reason", `capabilities: {decided: {secrets: }}`, "capabilities.decided.secrets must not be empty"},
 		{"a reason that is not a string", `capabilities: {decided: {secrets: [a, b]}}`, "capabilities.decided.secrets must be a string"},
@@ -2591,8 +2570,6 @@ func TestAFileYAMLCannotDecodeIsRefusedQuotingNothingOfIt(t *testing.T) {
 			func(path string) string { return "parse " + path + ": the YAML does not parse" }},
 		"controller.yaml": {func(path string) error { _, err := LoadController(path, ""); return err },
 			func(string) string { return "Invalid controller configuration: the YAML does not parse" }},
-		"a pod file": {func(path string) error { _, err := ReadPodFile(path); return err },
-			func(path string) string { return "parse " + path + ": the YAML does not parse" }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := writeConfigFile(t, "postgres_dsn: *"+credential+"\n")

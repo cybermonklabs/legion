@@ -1562,3 +1562,13 @@ func pluginHarness(t *testing.T, contract int) *harness {
 	h.start(c)
 	return h
 }
+
+// wantRound fails the test unless the claim is in round want, and returns the claim.
+func (h *harness) wantRound(want string) Claim {
+	h.t.Helper()
+	c := h.claim()
+	if c.UpdateRound != want {
+		h.t.Fatalf("UpdateRound = %q, want %q", c.UpdateRound, want)
+	}
+	return c
+}

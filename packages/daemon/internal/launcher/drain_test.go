@@ -119,7 +119,7 @@ func TestTheActorLauncherReportsSIGTERMAsADrainAndKeepsItsRoles(t *testing.T) {
 // connection nothing, and the test fails there.
 func TestAKeptDrainGoesOutOnEachActorConnectionUntilTheDaemonHasIt(t *testing.T) {
 	t.Parallel()
-	link := &poolLink{actor: true}
+	link := &poolLink{}
 	kept, sent, err := link.sendDrain(shimwire.LauncherDrainSIGTERM)
 	if sent || err != nil || kept.ID == "" {
 		t.Fatalf("a drain with no connection open: %+v, sent %t, %v; want a notice with an id, kept", kept, sent, err)
@@ -178,7 +178,7 @@ func TestAKeptDrainIsSentOnlyInTheActivationItsSIGTERMCameIn(t *testing.T) {
 	t.Parallel()
 	var activation atomic.Value
 	activation.Store("act-a")
-	link := &poolLink{actor: true, activation: func() (string, error) { return activation.Load().(string), nil }}
+	link := &poolLink{activation: func() (string, error) { return activation.Load().(string), nil }}
 	kept, sent, err := link.sendDrain(shimwire.LauncherDrainSIGTERM)
 	if sent || err != nil || kept.ActivationUID != "act-a" {
 		t.Fatalf("a drain with no connection open in activation act-a: %+v, sent %t, %v; want a kept notice naming act-a", kept, sent, err)
@@ -216,7 +216,7 @@ func TestAKeptDrainIsSentOnlyInTheActivationItsSIGTERMCameIn(t *testing.T) {
 		t.Fatalf("a SIGTERM in activation act-c while the notice of act-b is kept: %+v, sent %t, %v; want a new kept notice naming act-c", last, sent, err)
 	}
 
-	unread := &poolLink{actor: true, activation: func() (string, error) { return "act-a", nil }}
+	unread := &poolLink{activation: func() (string, error) { return "act-a", nil }}
 	held, _, err := unread.sendDrain(shimwire.LauncherDrainSIGTERM)
 	if err != nil || held.ActivationUID != "act-a" {
 		t.Fatalf("a drain in activation act-a: %+v, %v; want a notice naming act-a", held, err)
@@ -234,7 +234,7 @@ func TestAKeptDrainIsSentOnlyInTheActivationItsSIGTERMCameIn(t *testing.T) {
 // counts them. The control: a link that keeps the count of the SIGTERM sends 0, and the test fails.
 func TestAKeptDrainCountsTheTurnsWhenItIsSent(t *testing.T) {
 	t.Parallel()
-	link := &poolLink{actor: true}
+	link := &poolLink{}
 	var turns atomic.Int64
 	link.countTurns(func() int { return int(turns.Load()) })
 	if kept, sent, err := link.sendDrain(shimwire.LauncherDrainSIGTERM); sent || err != nil || kept.ActiveTurns != 0 {
@@ -278,7 +278,7 @@ func TestTheDrainCountsTheRolesWhoseTurnRunsAndLeavesThemRunning(t *testing.T) {
 	shimRun.child = &child{generation: 4, shimRun: true}
 	idle := &manager{role: "tester", cfg: Config{StopGrace: grace}}
 	var written lockedBuffer
-	link := &poolLink{actor: true}
+	link := &poolLink{}
 	link.attach(shimwire.NewWriter(&written), nil, true)
 	d := &drainer{link: link, logf: t.Logf}
 	d.setManagers([]*manager{turning, between, shimRun, idle})

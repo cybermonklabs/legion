@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
 type colorRunner struct {
@@ -356,9 +357,29 @@ func TestAgentMaintenanceMigrationCommitsBothEditsTogether(t *testing.T) {
 	checkLocalMaintenance(t, dir, "maintenance.auto", "false\n")
 }
 
+// issueRig provisions an issue's workspace in the pod form, from a checkout of a local remote.
+type issueRig struct {
+	t       *testing.T
+	run     *recordingRunner
+	request Request
+}
+
+func newIssueRig(t *testing.T) *issueRig {
+	t.Helper()
+	return &issueRig{t: t, run: newLocalRunner(t), request: Request{
+		StateDir: filepath.Join(t.TempDir(), "legion"),
+		Repo:     ghrepo.MustParse("acme/widgets"), Issue: "WIDGETS-42", DefaultBranch: "main",
+		CredentialHelper: GitHubCredentialHelper, Log: func(line string) { t.Logf("provisioning logged: %s", line) },
+	}}
+}
+
+func (r *issueRig) checkoutSource() Source {
+	return ForIssuePod(staticToken(testInstallationToken), r.t.TempDir(), "", "", newTestClock(), 0, nil, r.request.Log)
+}
+
 func TestIssueProvisionWithAnInterruptedCreationRecord(t *testing.T) {
 	t.Parallel()
-	rig := newVirtualRig(t)
+	rig := newIssueRig(t)
 	request := rig.request
 	request.Source = rig.checkoutSource()
 	working, err := Provision(t.Context(), rig.run, request)
@@ -406,7 +427,7 @@ func TestIssueProvisionUsesRetainedCloneProvenanceForADefaultOnlyRefspec(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newVirtualRig(t)
+			rig := newIssueRig(t)
 			request := rig.request
 			request.Source = rig.checkoutSource()
 			initial := request
@@ -485,7 +506,7 @@ func TestIssueProvisionClassifiesAPartialLegacyRefspecByItsCheckout(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newVirtualRig(t)
+			rig := newIssueRig(t)
 			request := rig.request
 			request.Source = rig.checkoutSource()
 			working, err := Provision(t.Context(), rig.run, request)
@@ -567,7 +588,7 @@ func makeCreationRecordUnreadable(t *testing.T, workspaceDir string) func() {
 
 func TestIssueProvisionDefersWithAnUnclassifiedSymlinkedGitConfig(t *testing.T) {
 	t.Parallel()
-	rig := newVirtualRig(t)
+	rig := newIssueRig(t)
 	request := rig.request
 	request.Source = rig.checkoutSource()
 	working, err := Provision(t.Context(), rig.run, request)

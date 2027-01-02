@@ -59,8 +59,8 @@ func (s *microVMStage) storeToken() error {
 	if err != nil {
 		return err
 	}
-	process, err := s.startShimInPod("a", 1, append([]string{stageSelf}, reentry(s.t, "TestMicroVMRoleAgentHelper")...),
-		[]string{microVMAgentEnv + "=" + string(body)}, "")
+	process, err := s.startShim("a", 1, append([]string{stageSelf}, reentry(s.t, "TestMicroVMRoleAgentHelper")...),
+		[]string{microVMAgentEnv + "=" + string(body)})
 	if err != nil {
 		return err
 	}

@@ -27,13 +27,7 @@ const (
 	roleInitOwnTemporariesEnv = "LEGION_ROLE_INIT_TEST_OWN_TEMPORARIES"
 	roleInitSetsEnv           = "LEGION_ROLE_INIT_TEST_SETS"
 	roleInitLeftoversEnv      = "LEGION_ROLE_INIT_TEST_LEFTOVERS"
-	roleInitVirtualEnv        = "LEGION_ROLE_INIT_TEST_VIRTUAL"
 )
-
-type roleInitVirtualPaths struct {
-	Root     string `json:"root"`
-	Unmasked bool   `json:"unmasked"`
-}
 
 var coverRoleInitTemporaries func(RoleCover) error
 
@@ -212,17 +206,6 @@ func TestRoleInitHelper(t *testing.T) {
 			os.Exit(2)
 		}
 		roleDrainBound = bound
-	}
-	if spelled := os.Getenv(roleInitVirtualEnv); spelled != "" {
-		var paths roleInitVirtualPaths
-		if err := json.Unmarshal([]byte(spelled), &paths); err != nil {
-			fmt.Fprintf(os.Stderr, "role-init: the virtual pod's paths %q: %v\n", spelled, err)
-			os.Exit(2)
-		}
-		virtualRoot = paths.Root
-		if paths.Unmasked {
-			coverAdminDir = func(string) error { return nil }
-		}
 	}
 	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer cancel()

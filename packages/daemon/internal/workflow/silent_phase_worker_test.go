@@ -119,7 +119,7 @@ func TestAnUnpromptedPhaseWorkerIsAWorkerUpBetweenTurnsHoldingNoTaskOfItsPhase(t
 		{
 			name: "an update round is open on the claim",
 			change: func(s *silentRun) {
-				s.run.Claim.UpdateRound = supervise.PodRound("7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11")
+				s.run.Claim.UpdateRound = supervise.PluginRoundPrefix + "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11"
 			},
 		},
 		{

@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -18,7 +17,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const watchmanHelperEnv = "LEGION_LAUNCHER_WATCHMAN"
@@ -369,34 +367,6 @@ func TestALauncherServesNoWatchmanWhereThePodHasNoIssueWorkspace(t *testing.T) {
 				t.Errorf("serveWatchman = %q, log %q; want no socket and a line holding %q", sock, log.String(), tc.says)
 			}
 		})
-	}
-}
-
-func TestALauncherServesNoWatchmanForAVirtualWorkspace(t *testing.T) {
-	// Not parallel: it writes virtualRoot and virtualStateDir and sets PATH for the process.
-	useContainerInit(t, true)
-	root := namespaceScratch(t, "")
-	home := filepath.Join(root, "home")
-	if err := os.MkdirAll(home, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	f := newReadFixture(t, root, home)
-	if _, err := workspace.WorkspaceOf(f.ws); err != nil {
-		t.Fatalf("control: the fixture's checkout %s is no issue workspace (%v), so a launcher would stop before watchman without the virtual check", f.ws, err)
-	}
-	useVirtualPaths(t, filepath.Dir(filepath.Dir(filepath.Dir(f.ws))), filepath.Join(root, "state"))
-	t.Setenv("PATH", t.TempDir())
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	log := &lockedBuffer{}
-	sock, done := serveWatchman(ctx, launcherFor(t, Config{RolesDir: t.TempDir(), Workspace: f.ws, WatchmanDir: t.TempDir()}), &roleLog{stdout: log, stderr: log}, &pidGuard{})
-	select {
-	case <-done:
-	default:
-		t.Fatalf("a launcher that serves no watchman left its loop running")
-	}
-	if want := "launcher: watchman: off reason=the workspace " + strconv.Quote(f.ws) + " is a virtual workspace"; sock != "" || !strings.Contains(log.String(), want) {
-		t.Errorf("serveWatchman = %q, log %q; want no socket and a line holding %q", sock, log.String(), want)
 	}
 }
 

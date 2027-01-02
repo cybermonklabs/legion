@@ -125,7 +125,7 @@ func TestACatchUpRetriedAfterAMaybeStoredPublishSendsItsFirstBytesAgain(t *testi
 		t.Fatalf("listener did not take the notice, but the worker lane holds %+v", got)
 	}
 	d.write(t, "retry the catch-up", func(ctx context.Context, tx pgx.Tx) error {
-		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, failed.Error(), nil)
+		return d.records.RetryOutbox(ctx, tx, leased.ID, leased.LeaseToken, d.now, failed.Error())
 	})
 	d.putSpecGate(t, "artifact-spec", 8)
 	leased, queued = leaseCatchUp(t, d.pool, d.records, "LEGION-1", d.now)

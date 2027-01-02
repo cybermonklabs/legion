@@ -54,11 +54,10 @@ func TestAGraceZeroSweepReapsOrphansWhoseActivityIsALaterSecondThanTheSweepBegan
 	windowsSecond, panesSecond := began.Truncate(time.Second).Add(time.Second), began.Truncate(time.Second).Add(2*time.Second)
 	moment := began
 	r := &Runtime{
-		socket:    socket,
-		now:       func() time.Time { return moment },
-		log:       slog.New(slog.DiscardHandler),
-		tracked:   map[string]*trackedProcess{},
-		displaced: map[claim.Token]runtime.Locator{},
+		socket:  socket,
+		now:     func() time.Time { return moment },
+		log:     slog.New(slog.DiscardHandler),
+		tracked: map[string]*trackedProcess{},
 	}
 	r.track(runtime.Locator{
 		Runtime: runtime.RuntimeTmux, Claim: "legion-omp-legion-1-architect", Incarnation: "4242:1",

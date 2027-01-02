@@ -78,7 +78,7 @@ func TestARowKeepsItsFirstPublishUntilItIsGone(t *testing.T) {
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.RetryOutbox(ctx, tx, id, run.LeaseToken, now, "the listener answered 503", nil))
+		must(t, records.RetryOutbox(ctx, tx, id, run.LeaseToken, now, "the listener answered 503"))
 	})
 	again := claim(now)
 	if again.FirstPublish == nil || *again.FirstPublish != first {
@@ -87,7 +87,7 @@ func TestARowKeepsItsFirstPublishUntilItIsGone(t *testing.T) {
 
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.NoteOutboxRefusal(ctx, tx, id, again.LeaseToken, false))
-		must(t, records.RetryOutbox(ctx, tx, id, again.LeaseToken, now, "the listener refused the publish", nil))
+		must(t, records.RetryOutbox(ctx, tx, id, again.LeaseToken, now, "the listener refused the publish"))
 	})
 	counted := claim(now)
 	if counted.FirstPublish != nil || counted.Refusals != 1 {

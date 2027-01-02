@@ -416,8 +416,6 @@ func runMicroVMStage(t *testing.T, plan microVMPlan) error {
 		return s.state()
 	case "dumpable":
 		return s.dumpable()
-	case "admin":
-		return s.admin()
 	case "store-token":
 		return s.storeToken()
 	case "full-volume":
@@ -740,8 +738,6 @@ func TestMicroVMRoleAgentHelper(t *testing.T) {
 		err = leaveRoleState(plan, say)
 	case "dumpable":
 		err = standAsAgentOfItsCommand(t, plan, say)
-	case "admin":
-		err = reachVWSSockets(plan, say)
 	case "store-token":
 		readStoreToken(plan, say)
 	default:

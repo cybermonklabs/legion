@@ -1,7 +1,6 @@
 package config
 
 import (
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -9,9 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 )
 
 type fakeToken struct {
@@ -116,10 +113,8 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 		return strings.Replace(minimalFile, "  DEMO: {}\n", "  DEMO: {"+entry+"}\n", 1)
 	}
 	hooks := func(hooks string) string { return minimalFile + "hooks: [" + hooks + "]\n" }
-	pod := func(lines string) string { return kubernetesFile + "    pod:\n" + lines }
 	asName := ghrepo.IsName
 	asOwner := func(token string) bool { return repositoryShape.MatchString(token + "/a") }
-	asPool := func(token string) bool { return workloadPool.MatchString(token + ".svc.id.goog") }
 	for place, takes := range map[string]func(string) bool{"a repository's name": asName, "an owner": asOwner} {
 		if !slices.ContainsFunc(fakeTokens(), func(token fakeToken) bool {
 			return token.mixed && takes(token.text) && !holdsFakeRun(token.text) && holdsFakeRun(strings.ToLower(token.text))
@@ -127,43 +122,12 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 			t.Fatalf("no token of mixed case whose token's run shows only in lower case fits %s, so no row tries one there", place)
 		}
 	}
-	writerAudience := func(pool, provider string) string {
-		return "//iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/" + pool + "/providers/" + provider
-	}
-	asWriterID := func(token string) bool { return ompsessions.ValidWriterAudience(writerAudience(token, token)) }
-	writerAudienceBeside := func(writer, brokerAudience string) string {
-		return withSessionStore("    session_store: cloudsql-iam\n" +
-			"    session_database: {instance: example-project:us-central1:example-instance, name: legion_sessions, user: legion-sessions@example-project.iam," +
-			" impersonate_service_account: legion-sessions@example-project.iam.gserviceaccount.com, writer_audience: \"" + writer + "\"}\n" +
-			"    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
-			"      audience: \"" + brokerAudience + "\"\n")
-	}
 	asExperimentName := experimentNamePattern.MatchString
-	asDNSName := func(token string) bool { return serviceAccountName("", token) == nil }
-	asLogin := func(token string) bool {
-		_, ok := ompsessions.ServiceAccountLogin(token + "@example-project.iam.gserviceaccount.com")
-		return ok
-	}
-	asScheme := func(token string) bool {
-		parsed, err := url.Parse(token + "://127.0.0.1:13370")
-		return err == nil && parsed.Scheme == strings.ToLower(token)
-	}
 	upper := strings.ToUpper
 	asVariable := func(token string) bool { return providerVarName.MatchString("AGENT_SECRETS_" + upper(token)) }
-	asIssue := func(token string) bool { return claim.IsIssueKey(upper(token) + "-7") }
-	sessionLogin := func(account string) string {
-		return withSessionStore("    session_store: cloudsql-iam\n" +
-			"    session_database: {instance: example-project:us-central1:example-instance, name: legion_sessions, user: legion-sessions@example-project.iam," +
-			" impersonate_service_account: " + account + "@example-project.iam.gserviceaccount.com}\n")
-	}
-	routeVolume := func(name, path string) string {
-		return pod("      volumes: [{name: " + name + ", config_map: {name: overlays, items: [{key: a, path: " + path + "}]}}]\n" +
-			"      volume_mounts: [{volume: " + name + ", mount_path: /etc/legion-route}]\n")
-	}
 	for _, token := range fakeTokens() {
 		for name, reader := range map[string]struct {
 			body, place string
-			kubernetes  bool
 			mixedOnly   bool
 			takes       func(token string) bool
 		}{
@@ -224,52 +188,6 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 				place: "leak_check.manifest_sha256 must be "},
 			"dispatch_url's scheme": {body: strings.Replace(minimalFile, "dispatch_url: http://127.0.0.1:8080", "dispatch_url: "+token.text+"://127.0.0.1:8080", 1),
 				place: "dispatch_url"},
-			"runtime.tmux.take_over": {body: minimalFile + "runtime: {tmux: {take_over: " + token.text + "}}\n",
-				place: "runtime.tmux.take_over at line 18 "},
-			"the repository cache's bucket": {body: kubernetesFile + "    repository_cache: {bucket: " + token.text + ", service_account: legion-cache}\n",
-				place: "runtime.kubernetes.repository_cache.bucket must be ", kubernetes: true, mixedOnly: true},
-			"a pod's service_account": {body: kubernetesFile + "    pod: {service_account: " + token.text + "}\n",
-				place: "runtime.kubernetes.pod.service_account is no ", kubernetes: true, mixedOnly: true},
-			"a claim's name": {body: pod("      volumes: [{name: share, persistent_volume_claim: {name: " + token.text + "}}]\n"),
-				place: "runtime.kubernetes.pod.volumes[0].persistent_volume_claim.name is no ", kubernetes: true, mixedOnly: true},
-			"a canary issue": {body: kubernetesFile + "    sandbox: {canary_issues: [" + token.text + "], microvm: {compute_class: example-microvm}}\n",
-				place: "runtime.kubernetes.sandbox.canary_issues entry 1 ", kubernetes: true},
-			"a metadata workload pool": {body: kubernetesFile + "    sandbox:\n      microvm:\n" + metadataLines(token.text, testIdentityProvider),
-				place: "runtime.kubernetes.sandbox.microvm.metadata.workload_pool must be ", kubernetes: true},
-			"a broker audience that is the metadata's workload pool": {body: kubernetesFile + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
-				"      audience: " + token.text + ".svc.id.goog\n    sandbox:\n      type: microvm\n      microvm:\n        compute_class: example-microvm\n" +
-				metadataLines(token.text+".svc.id.goog", testIdentityProvider),
-				place: "runtime.kubernetes.agent_secrets.audience must differ from runtime.kubernetes.sandbox.microvm.metadata.workload_pool (the two are one value)", kubernetes: true, takes: asPool},
-			"agent_secrets.url": {body: kubernetesFile + "    agent_secrets:\n      url: http://" + token.text + "\n" + agentSecretsTokenFile,
-				place: "runtime.kubernetes.agent_secrets.url must ", kubernetes: true},
-			"agent_secrets' audience twice": {body: kubernetesFile + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
-				"      audience: " + token.text + "\n      exchange_audience: " + token.text + "\n",
-				place: "runtime.kubernetes.agent_secrets.exchange_audience must differ from runtime.kubernetes.agent_secrets.audience (the two are one value)", kubernetes: true},
-			"agent_secrets' audience twice, of a Workload Identity pool's form": {body: kubernetesFile + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
-				"      audience: " + token.text + ".svc.id.goog\n      exchange_audience: " + token.text + ".svc.id.goog\n",
-				place: "runtime.kubernetes.agent_secrets.exchange_audience must differ from runtime.kubernetes.agent_secrets.audience (the two are one value)", kubernetes: true},
-			"agent_secrets' audience twice, a writer audience whose pool id is the token": {body: kubernetesFile + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
-				"      audience: \"" + writerAudience(token.text, "example-cluster") + "\"\n      exchange_audience: \"" + writerAudience(token.text, "example-cluster") + "\"\n",
-				place: "runtime.kubernetes.agent_secrets.exchange_audience must differ from runtime.kubernetes.agent_secrets.audience (the two are one value)", kubernetes: true, takes: asWriterID},
-			"agent_secrets' audience twice, a writer audience whose provider id is the token": {body: kubernetesFile + "    agent_secrets:\n      url: https://secrets.internal.example\n" + agentSecretsTokenFile +
-				"      audience: \"" + writerAudience("legion-session-writer", token.text) + "\"\n      exchange_audience: \"" + writerAudience("legion-session-writer", token.text) + "\"\n",
-				place: "runtime.kubernetes.agent_secrets.exchange_audience must differ from runtime.kubernetes.agent_secrets.audience (the two are one value)", kubernetes: true, takes: asWriterID},
-			"a writer audience the broker's audience carries too": {body: writerAudienceBeside(writerAudience(token.text, token.text), writerAudience(token.text, token.text)),
-				place: "runtime.kubernetes.session_database.writer_audience must differ from runtime.kubernetes.agent_secrets.audience (the two are one value)", kubernetes: true, takes: asWriterID},
-			"a writer audience whose https: form the broker's audience carries": {body: writerAudienceBeside(writerAudience(token.text, token.text), "https:"+writerAudience(token.text, token.text)),
-				place: "runtime.kubernetes.session_database.writer_audience must differ from runtime.kubernetes.agent_secrets.audience (its https: form)", kubernetes: true, takes: asWriterID},
-			"an NFS export's path": {body: pod("      volumes: [{name: nas, nfs: {server: 10.0.0.2, path: " + token.text + "}}]\n"),
-				place: "runtime.kubernetes.pod.volumes[0].nfs.path must be ", kubernetes: true},
-			"a mount's path": {body: pod("      volumes: [{name: creds, secret: {name: a}}]\n      volume_mounts: [{volume: creds, mount_path: " + token.text + "}]\n"),
-				place: "runtime.kubernetes.pod.volume_mounts[0].mount_path must be ", kubernetes: true},
-			"a mount's volume": {body: pod("      volumes: [{name: creds, secret: {name: a}}]\n      volume_mounts: [{volume: " + token.text + ", mount_path: /etc/x}]\n"),
-				place: "runtime.kubernetes.pod.volume_mounts[0].volume names no volume ", kubernetes: true},
-			"a volume's name twice": {body: pod("      volumes: [{name: " + token.text + ", secret: {name: a}}, {name: " + token.text + ", secret: {name: b}}]\n"),
-				place: "runtime.kubernetes.pod.volumes[1].name is the name runtime.kubernetes.pod.volumes[0] carries too", kubernetes: true},
-			"a volume's default_mode": {body: pod("      volumes: [{name: creds, secret: {name: a, default_mode: " + token.text + "}}]\n"),
-				place: "runtime.kubernetes.pod.volumes[0].secret.default_mode must be ", kubernetes: true},
-			"a node selector's label twice": {body: kubernetesFile + "    scheduling: {node_selector: {" + token.text + ": a, " + token.text + ": b}}\n",
-				place: "runtime.kubernetes.scheduling.node_selector names the label at line ", kubernetes: true},
 			"an experiment's name twice": {body: experimentsFile("{"+token.text+": {variants: [{name: only}]}, "+token.text+": {variants: [{name: other}]}}", ""),
 				place: "projects.DEMO.experiments[1] names the experiment projects.DEMO.experiments[0] names", takes: asExperimentName},
 			"a refusal of an experiment the token names": {body: experimentsFile("{"+token.text+": {mode: bogus, variants: [{name: only}]}}", ""),
@@ -286,8 +204,6 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 				place: "projects.DEMO.experiments.alpha.variants[1] names no plan", takes: asExperimentName},
 			"experiments.memory's variants, one the token names": {body: experimentsFile("{memory: {variants: [{name: memory}, {name: "+token.text+"}]}}", ""),
 				place: "projects.DEMO.experiments.memory names the variants memory, variants[1]: ", takes: asExperimentName},
-			"the overlays of a variant the token names": {body: kubernetesExperimentsFile("{alpha: {variants: [{name: "+token.text+", config_files: [/etc/nowhere/x.yml]}]}}", ""),
-				place: "projects.LEGSMOKE.experiments.alpha.variants[0].config_files entry /etc/nowhere/x.yml is under no ", kubernetes: true, takes: asExperimentName},
 			"an AGENT_SECRETS_ provider variable": {body: minimalFile + "provider_keys: {AGENT_SECRETS_" + upper(token.text) + ": A_KEY}\n",
 				place: "provider_keys names the variable of entry 1: an AGENT_SECRETS_* variable", takes: asVariable},
 			"a provider variable twice": {body: minimalFile + "provider_keys: {" + upper(token.text) + ": A_KEY, " + upper(token.text) + ": B_KEY}\n",
@@ -298,51 +214,18 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 				place: "provider_keys value for the variable of entry 1 names a file by a path that is not absolute", takes: asVariable},
 			"a provider variable whose key is no name": {body: minimalFile + "provider_keys: {" + upper(token.text) + ": 'a b'}\n",
 				place: "provider_keys value for the variable of entry 1 (the key that holds it) must be ", takes: asVariable},
-			"a provider variable's file under kubernetes": {body: kubernetesFile + "provider_keys: {" + upper(token.text) + ": 'file:/etc/key'}\n",
-				place: "provider_keys entry 1 names a file, which only runtime tmux reads", kubernetes: true, takes: asVariable},
-			"a canary issue twice": {body: kubernetesFile + "    sandbox: {canary_issues: [" + upper(token.text) + "-7, " + upper(token.text) + "-7], microvm: {compute_class: example-microvm}}\n",
-				place: "runtime.kubernetes.sandbox.canary_issues entry 2 names the issue entry 1 names", kubernetes: true, takes: asIssue},
-			"the cache's account, the pods' too": {body: kubernetesFile + "    pod: {service_account: " + token.text + "}\n    repository_cache: {bucket: legion-cache-packs, service_account: " + token.text + "}\n",
-				place: "runtime.kubernetes.repository_cache.service_account must differ from runtime.kubernetes.pod.service_account", kubernetes: true, takes: asDNSName},
-			"the cache's account, the controller's too": {body: kubernetesFile + "    pod: {service_account: legion-pods, controller_service_account: " + token.text + "}\n    repository_cache: {bucket: legion-cache-packs, service_account: " + token.text + "}\n",
-				place: "runtime.kubernetes.repository_cache.service_account must differ from runtime.kubernetes.pod.controller_service_account", kubernetes: true, takes: asDNSName},
-			"a claim two volumes name": {body: pod("      volumes: [{name: a, persistent_volume_claim: {name: " + token.text + "}}, {name: b, persistent_volume_claim: {name: " + token.text + "}}]\n"),
-				place: "runtime.kubernetes.pod.volumes[1].persistent_volume_claim.name is the claim of runtime.kubernetes.pod.volumes[0] too", kubernetes: true, takes: asDNSName},
-			"a mount's path twice": {body: pod("      volumes: [{name: creds, secret: {name: a}}]\n      volume_mounts: [{volume: creds, mount_path: /" + token.text + "}, {volume: creds, mount_path: /" + token.text + "}]\n"),
-				place: "runtime.kubernetes.pod.volume_mounts[1].mount_path is also runtime.kubernetes.pod.volume_mounts[0]'s", kubernetes: true},
-			"a session user beside an account the token names": {body: sessionLogin(token.text),
-				place: "runtime.kubernetes.session_database.user must be Cloud SQL's IAM login for the service account impersonate_service_account names", kubernetes: true, takes: asLogin},
-			"a loopback daemon_url whose scheme is the token": {body: kubernetesWith("daemon_url: http://10.0.0.5:13370", "daemon_url: "+token.text+"://127.0.0.1:13370"),
-				place: "daemon_url names a loopback host", kubernetes: true, takes: asScheme},
-			"a host beside a character that is not ASCII": {body: kubernetesWith("envoy_url: http://envoy-listener.internal.example:9020", "envoy_url: \"http://\u017f"+token.text+":9020\""),
-				place: "envoy_url host must be an IP address or an ASCII DNS name; it holds a character that is not ASCII", kubernetes: true},
-			"a pod's spend attributes": {body: pod("      env: {OTEL_RESOURCE_ATTRIBUTES: \"acme.project=legion," + token.text + "\"}\n"),
-				place: "runtime.kubernetes.pod.env sets OTEL_RESOURCE_ATTRIBUTES to " + spendAttributesRule + ": its member 2 ", kubernetes: true},
 			"a pane's spend attributes": {body: minimalFile + "runtime: {tmux: {pane_env: {OTEL_RESOURCE_ATTRIBUTES: \"acme.project=legion," + token.text + "\"}}}\n",
 				place: "runtime.tmux.pane_env names OTEL_RESOURCE_ATTRIBUTES with " + spendAttributesRule + ": its member 2 "},
 			"an overlay twice": {body: minimalFile + "role_config_files: {implementer: [/" + token.text + ", /" + token.text + "]}\n",
 				place: "role_config_files.implementer entry 2 names the path entry 1 names"},
 			"an overlay every role names": {body: minimalFile + "runtime: {tmux: {pi_config_files: [/" + token.text + "]}}\nrole_config_files: {implementer: [/" + token.text + "]}\n",
 				place: "role_config_files.implementer entry 1 is already every role's overlay (runtime.tmux.pi_config_files)"},
-			"an overlay under no mount": {body: kubernetesFile + "role_config_files: {implementer: [/" + token.text + "]}\n",
-				place: "role_config_files.implementer entry 1 is under no runtime.kubernetes.pod.volume_mounts mount_path", kubernetes: true},
-			"an overlay among no item of a volume the token names": {body: routeVolume(token.text, token.text) + "role_config_files: {implementer: [/etc/legion-route/fallback.yml]}\n",
-				place: "role_config_files.implementer entry /etc/legion-route/fallback.yml is not among the items volume runtime.kubernetes.pod.volumes[0] projects at /etc/legion-route (item 1)", kubernetes: true},
-			"an overlay at the mount of a volume the token names": {body: routeVolume(token.text, "overlay.yml") + "role_config_files: {implementer: [/etc/legion-route]}\n",
-				place: "role_config_files.implementer entry /etc/legion-route is the mount_path of volume runtime.kubernetes.pod.volumes[0], which mounts as a directory", kubernetes: true},
-			"an overlay the token names among no item": {body: pod("      volumes: [{name: route, config_map: {name: overlays, items: [{key: a, path: overlay.yml}]}}]\n"+
-				"      volume_mounts: [{volume: route, mount_path: /"+token.text+"}]\n") + "role_config_files: {implementer: [/" + token.text + "/fallback.yml]}\n",
-				place: "role_config_files.implementer entry 1 is not among the items volume route projects (overlay.yml): add an item for it", kubernetes: true},
 		} {
 			if reader.mixedOnly && !token.mixed || reader.takes != nil && !reader.takes(token.text) {
 				continue
 			}
 			t.Run(name+"/"+token.shape, func(t *testing.T) {
-				load := Load
-				if reader.kubernetes {
-					load = LoadForValidation
-				}
-				_, err := load(writeConfigFile(t, reader.body), noEnv)
+				_, err := Load(writeConfigFile(t, reader.body), noEnv)
 				if err == nil {
 					t.Fatalf("the load took the token, want it refused")
 				}
@@ -386,21 +269,13 @@ func TestATokenWhereAWordANameOrAPathGoesIsNeverPrinted(t *testing.T) {
 	}
 	for name, reader := range map[string]struct {
 		body, place, value string
-		kubernetes         bool
 	}{
-		"a reservation's request over its limit, of many digits": {
-			body:  kubernetesFile + "    resources: {issue: {memory: \"1" + strings.Repeat("0", 10) + "\", memory_request: \"2" + strings.Repeat("0", 10) + "\"}}\n",
-			place: "runtime.kubernetes.resources.issue.memory_request exceeds memory", value: "2" + strings.Repeat("0", 10), kubernetes: true},
 		"a variant's weight below 1, of many digits": {
 			body:  experimentsFile("{alpha: {variants: [{name: only, weight: -1234"+"5678}]}}", ""),
 			place: "projects.DEMO.experiments.alpha.variants.only.weight must be a whole number above zero: ", value: "1234" + "5678"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			load := Load
-			if reader.kubernetes {
-				load = LoadForValidation
-			}
-			_, err := load(writeConfigFile(t, reader.body), noEnv)
+			_, err := Load(writeConfigFile(t, reader.body), noEnv)
 			if err == nil {
 				t.Fatalf("the load took the value, want it refused")
 			}
@@ -416,7 +291,6 @@ func TestADigitFreeAccessKeyIdWhereAProviderVariableGoesIsNeverPrinted(t *testin
 	const pasted = "AKIA" + "QWERTYUIOPASDFGH"
 	for name, reader := range map[string]struct {
 		body, place string
-		kubernetes  bool
 	}{
 		"an AGENT_SECRETS_ provider variable": {body: minimalFile + "provider_keys: {AGENT_SECRETS_" + pasted + ": A_KEY}\n",
 			place: "provider_keys names the variable of entry 1: an AGENT_SECRETS_* variable"},
@@ -428,15 +302,9 @@ func TestADigitFreeAccessKeyIdWhereAProviderVariableGoesIsNeverPrinted(t *testin
 			place: "provider_keys value for the variable of entry 1 names a file by a path that is not absolute"},
 		"a provider variable whose key is no name": {body: minimalFile + "provider_keys: {" + pasted + ": 'a b'}\n",
 			place: "provider_keys value for the variable of entry 1 (the key that holds it) must be "},
-		"a provider variable's file under kubernetes": {body: kubernetesFile + "provider_keys: {" + pasted + ": 'file:/etc/key'}\n",
-			place: "provider_keys entry 1 names a file, which only runtime tmux reads", kubernetes: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			load := Load
-			if reader.kubernetes {
-				load = LoadForValidation
-			}
-			_, err := load(writeConfigFile(t, reader.body), noEnv)
+			_, err := Load(writeConfigFile(t, reader.body), noEnv)
 			if err == nil {
 				t.Fatalf("the load took the file, want it refused")
 			}

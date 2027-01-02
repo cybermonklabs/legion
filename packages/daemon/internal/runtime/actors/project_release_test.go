@@ -45,8 +45,7 @@ func (g *rig) requireSuspendedKept(owner Owner, what string) {
 	}
 }
 
-// The project release reads an actor runtime's pods through runtime.ProjectPods, as it reads the
-// Agent Sandbox runtime's: it lists each issue actor and the controller's from the owner records
+// The project release reads an actor runtime's pods through runtime.ProjectPods: it lists each issue actor and the controller's from the owner records
 // (ProjectSandboxes, and the same again as ProjectSandboxesFromAPI), suspends each issue's actor once
 // its authorize allows and its settle hooks pass (SuspendIssue), and releases the controller's
 // (ReleaseProjectController). An actor keeps its volume through the release: it is suspended, not
@@ -86,17 +85,16 @@ func TestAProjectReleaseSuspendsEachActorAndKeepsItsVolume(t *testing.T) {
 		t.Fatalf("a refused suspend left the record holding %+v, want it running", sleep)
 	}
 
-	authorized, read := 0, runtime.ActUncertain
+	authorized, settled := 0, 0
 	err := pods.SuspendIssue(g.ctx, testIssue, testTree, func(context.Context) (bool, error) {
 		authorized++
 		return true, nil
-	}, func(ctx context.Context, act runtime.ActRead) error {
-		var err error
-		read, err = act(ctx, runtime.PodAct("a-pod-of-the-issue"))
-		return err
+	}, func(context.Context) error {
+		settled++
+		return nil
 	})
-	if err != nil || authorized != 1 || read != runtime.ActNotMade {
-		t.Fatalf("the release's suspend = %v, authorized %d times, a recorded act read %d; want nil, once, ActNotMade", err, authorized, read)
+	if err != nil || authorized != 1 || settled != 1 {
+		t.Fatalf("the release's suspend = %v, authorized %d times, settled %d times; want nil, once, once", err, authorized, settled)
 	}
 	g.requireSuspendedKept(issue, "the release's suspend of the issue's actor")
 	if _, err := os.Stat(paths.Volume); err != nil {

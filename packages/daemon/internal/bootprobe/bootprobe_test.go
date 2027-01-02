@@ -285,8 +285,8 @@ func TestOKLineCarriesTheMarksAndTheContract(t *testing.T) {
 
 func TestOKLineEscapesControlCharactersInThePath(t *testing.T) {
 	const path = "/opt/omp (wrapper)\r\nmore\t\x1b"
-	got := OKLine(path, 3, SessionStorageSkipped, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp 18.18.6", OmpFlagTaken, OmpFlagTaken, VwsdRunnableMark)
-	const want = `probe-image: OK ("/opt/omp (wrapper)\r\nmore\t\x1b") session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp_18.18.6 omp-session-id=taken omp-resume-in-cwd=taken vwsd=runnable daemon-api-version=3`
+	got := OKLine(path, 3, SessionStorageSkipped, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp 18.18.6", OmpFlagTaken, OmpFlagTaken)
+	const want = `probe-image: OK ("/opt/omp (wrapper)\r\nmore\t\x1b") session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp_18.18.6 omp-session-id=taken omp-resume-in-cwd=taken daemon-api-version=3`
 	if got != want {
 		t.Fatalf("OKLine = %q, want one record %q", got, want)
 	}
@@ -294,10 +294,15 @@ func TestOKLineEscapesControlCharactersInThePath(t *testing.T) {
 	expected := Result{
 		OmpPath: path, Contract: 3, SessionStorage: "skipped", ExtensionsDiscovered: true,
 		AgentModels: "resolved", Capabilities: "checked", ModelFallback: "off", OmpVersion: "omp_18.18.6",
-		SessionID: "taken", ResumeInCWD: "taken", VwsdRunnable: true, NATSUser: "UDAEMONSUSERPUBLICKEY",
+		SessionID: "taken", ResumeInCWD: "taken", NATSUser: "UDAEMONSUSERPUBLICKEY",
 	}
 	if err != nil || result != expected {
 		t.Fatalf("ParseResult = %+v, %v, want %+v", result, err, expected)
+	}
+	// An older image marked its workspace daemon before the contract; the mark is read and ignored.
+	older := strings.Replace(got, " daemon-api-version=3", " vwsd=runnable daemon-api-version=3", 1)
+	if result, err := ParseResult("probe-image: nats-nkey-user=UDAEMONSUSERPUBLICKEY\n" + older + "\n"); err != nil || result != expected {
+		t.Fatalf("ParseResult of an older image's line = %+v, %v, want %+v", result, err, expected)
 	}
 }
 

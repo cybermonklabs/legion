@@ -218,7 +218,7 @@ func TestProbeImageRefusesAnImageWithoutTheModuleItsAgentsPreload(t *testing.T) 
 	}
 	for _, module := range []string{held, filepath.Join(dir, "missing.ts")} {
 		var stdout, stderr bytes.Buffer
-		cmd := newProbeImageCommand(&stdout, &stderr, "", module)
+		cmd := newProbeImageCommand(&stdout, &stderr, module)
 		cmd.SilenceErrors, cmd.SilenceUsage = true, true
 		code := clicmd.Execute(t.Context(), cmd, []string{"--plugin-root", dir, "--envoy-plugin-root", dir, "--role-namespaces", notADirectory})
 		if named := strings.Contains(stderr.String(), module); code != 1 || named == (module == held) {

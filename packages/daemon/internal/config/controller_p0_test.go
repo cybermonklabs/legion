@@ -2,11 +2,12 @@ package config
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
 func TestControllerP0IsOffUnlessTheFileTurnsItOn(t *testing.T) {
-	broker := kubernetesWith(dispatchTokenLine, brokerOn) + exchangeAudienceBlock
+	broker := strings.Replace(actorsBase, dispatchTokenLine, brokerOn, 1)
 	for name, tc := range map[string]struct {
 		body    string
 		on      bool

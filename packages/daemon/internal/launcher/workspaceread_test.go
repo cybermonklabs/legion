@@ -33,15 +33,13 @@ func init() {
 }
 
 type workspaceReadHelperPlan struct {
-	Cover           RoleCover `json:"cover"`
-	MicroVM         bool      `json:"microVM,omitempty"`
-	Dir             string    `json:"dir"`
-	Issue           string    `json:"issue"`
-	BudgetMs        int64     `json:"budgetMs"`
-	MergedHeads     []string  `json:"mergedHeads,omitempty"`
-	SystemRoot      string    `json:"systemRoot"`
-	VirtualRoot     string    `json:"virtualRoot"`
-	VirtualStateDir string    `json:"virtualStateDir"`
+	Cover       RoleCover `json:"cover"`
+	MicroVM     bool      `json:"microVM,omitempty"`
+	Dir         string    `json:"dir"`
+	Issue       string    `json:"issue"`
+	BudgetMs    int64     `json:"budgetMs"`
+	MergedHeads []string  `json:"mergedHeads,omitempty"`
+	SystemRoot  string    `json:"systemRoot"`
 }
 
 func useContainedWorkspaceRead(t *testing.T) string {
@@ -53,7 +51,7 @@ func useContainedWorkspaceRead(t *testing.T) string {
 	tmp := namespaceScratch(t, "")
 	previous := workspaceReadLaunch
 	workspaceReadLaunch = func(cover RoleCover, microVM bool, dir, issue string, budget time.Duration, mergedHeads []string) ([]string, []string, error) {
-		body, err := json.Marshal(workspaceReadHelperPlan{Cover: cover, MicroVM: microVM, Dir: dir, Issue: issue, BudgetMs: budget.Milliseconds(), MergedHeads: mergedHeads, SystemRoot: cover.systemRoot, VirtualRoot: virtualRoot, VirtualStateDir: virtualStateDir})
+		body, err := json.Marshal(workspaceReadHelperPlan{Cover: cover, MicroVM: microVM, Dir: dir, Issue: issue, BudgetMs: budget.Milliseconds(), MergedHeads: mergedHeads, SystemRoot: cover.systemRoot})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -74,7 +72,6 @@ func TestWorkspaceReadHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "workspace-read: what this read was given:", err)
 		os.Exit(2)
 	}
-	virtualRoot, virtualStateDir = plan.VirtualRoot, plan.VirtualStateDir
 	plan.Cover.systemRoot = plan.SystemRoot
 	if err := WorkspaceRead(plan.Cover, plan.MicroVM, plan.Dir, plan.Issue, time.Duration(plan.BudgetMs)*time.Millisecond, plan.MergedHeads, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -287,124 +284,6 @@ func TestTheLauncherReadsTheWorkspaceItRunsIn(t *testing.T) {
 		t.Fatalf("the read of a workspace whose .jj/repo names another repository = %+v, want it refused by the workspace guards", refused)
 	}
 	ran()
-}
-
-//nolint:paralleltest // it writes the package variables workspaceReadLaunch, virtualRoot, virtualStateDir and vwsAdminDir.
-func TestTheLauncherReadsAFallbackPodsCheckoutThroughItsWorkspaceLink(t *testing.T) {
-	requireRoleNamespaces(t)
-	useContainedWorkspaceRead(t)
-	root := namespaceScratch(t, "")
-	home := filepath.Join(root, "home")
-	if err := os.MkdirAll(home, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	f := newReadFixture(t, root, home)
-	useVirtualPaths(t, filepath.Join(root, "vws", "workspaces"), filepath.Join(root, "state"))
-	link := linkFallback(t, f.ws, f.ws)
-	rel, err := filepath.Rel(virtualStateDir, f.clone)
-	if err != nil || !filepath.IsLocal(rel) {
-		t.Fatalf("the fixture's clone %s is not under %s: %v", f.clone, virtualStateDir, err)
-	}
-	derived := filepath.Join(filepath.Dir(virtualRoot), rel)
-	if err := os.MkdirAll(filepath.Dir(derived), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(f.clone, derived); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(f.ws, "work.txt"), []byte("work\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	conn := newFleetOf(t, Config{Workspace: link}, "tester").role("tester")
-	read := func(id string) shimwire.WorkspaceWorkResult {
-		t.Helper()
-		got, ok := conn.answer(shimwire.WorkspaceWork{ID: id, Issue: "LEGION-208", TimeoutMs: 120_000}).(shimwire.WorkspaceWorkResult)
-		if !ok || got.ID != id {
-			t.Fatalf("the launcher answered %#v, want the result of %s", got, id)
-		}
-		return got
-	}
-	if got := read("fallback"); !got.OK || !got.Changed || got.Count != 1 {
-		t.Fatalf("the read through the fallback's link %s = %+v, want the checkout's changed working copy counted", link, got)
-	}
-
-	elsewhere := filepath.Join(root, "elsewhere")
-	if err := os.Symlink(f.ws, elsewhere); err != nil {
-		t.Fatal(err)
-	}
-	other := filepath.Join(filepath.Dir(f.ws), "legion-209")
-	for _, target := range []string{elsewhere, other} {
-		linkFallback(t, f.ws, target)
-		if got := read("linked-to-" + filepath.Base(target)); got.OK || !strings.Contains(got.Error, link+" is a symlink") {
-			t.Errorf("the read through %s linked to %s = %+v, want it refused by the workspace guards as a link", link, target, got)
-		}
-	}
-}
-
-//nolint:paralleltest // it writes the package variables virtualRoot, virtualStateDir and vwsAdminDir.
-func TestAFallbackReadPreservesEditsAndPrivateRevsets(t *testing.T) {
-	root := namespaceScratch(t, "")
-	home := filepath.Join(root, "home")
-	if err := os.MkdirAll(home, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	f := newReadFixture(t, root, home)
-	useVirtualPaths(t, filepath.Join(root, "vws", "workspaces"), filepath.Join(root, "state"))
-	link := linkFallback(t, f.ws, f.ws)
-	rel, err := filepath.Rel(virtualStateDir, f.clone)
-	if err != nil || !filepath.IsLocal(rel) {
-		t.Fatalf("clone layout: %s, %v", rel, err)
-	}
-	derived := filepath.Join(filepath.Dir(virtualRoot), rel)
-	if err := os.MkdirAll(filepath.Dir(derived), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(f.clone, derived); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(f.ws, "edit.txt"), []byte("unrecorded fallback work\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := guardRead(link); err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
-		t.Fatalf("unadapted guard control: %v, want the virtual link refused as a symlink", err)
-	}
-	readHome := t.TempDir()
-	var files []string
-	start := func(cmd *exec.Cmd) (func(), error) {
-		if i := slices.Index(cmd.Args, "--config-file"); i >= 0 {
-			path := cmd.Args[i+1]
-			info, err := os.Stat(path)
-			if err != nil {
-				return nil, err
-			}
-			if filepath.Dir(path) != readHome || !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
-				return nil, fmt.Errorf("unsafe revset file %s: %v", path, info.Mode())
-			}
-			files = append(files, path)
-		}
-		return procgroup.NoReaper(cmd)
-	}
-	_, changed, work, err := readWith(t.Context(), start, link, "LEGION-208", readHome, time.Minute, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	head := f.run.Run(f.ws, "jj", "log", "-R", f.ws, "--ignore-working-copy", "-r", "@", "--no-graph", "-T", "commit_id")
-	if !changed || len(work) != 1 || work[0] != head {
-		t.Fatalf("fallback release: changed=%t work=%v, want the fallback edit %s", changed, work, head)
-	}
-	if len(files) == 0 {
-		t.Fatal("no private revsets exercised")
-	}
-	for _, path := range files {
-		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("revset file remains: %s (%v)", path, err)
-		}
-	}
-	other := filepath.Join(filepath.Dir(f.ws), "legion-209")
-	linkFallback(t, f.ws, other)
-	if _, _, _, err := readWith(t.Context(), start, link, "LEGION-208", readHome, time.Minute, nil); err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
-		t.Fatalf("foreign fallback target: %v, want the link refused as a symlink", err)
-	}
 }
 
 func TestTheLaunchersWorkspaceReadReachesNoLauncherToken(t *testing.T) {
