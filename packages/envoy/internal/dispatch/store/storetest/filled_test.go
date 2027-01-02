@@ -310,6 +310,84 @@ func TestATemplateMadeBesideTheTestsThatNoTestAsksForIsNeverMade(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // making its template (`create database … strategy file_copy`) forces a checkpoint on the server's one checkpointer. The package's parallel template tests wait on each, so it runs in the serial phase, before them.
+func TestABuiltMadeOutsideTheCaseCapIsMadeOnceInsideTheWaitOfEachTestThatAsks(t *testing.T) {
+	eagerTestServer(t)
+	waits := &framedWaits{began: make(chan struct{})}
+	b := &besideTemplates{limit: time.Minute, wait: waits.wait}
+	started, release := make(chan struct{}), make(chan struct{})
+	var releasing sync.Once
+	free := func() { releasing.Do(func() { close(release) }) }
+	t.Cleanup(free)
+	var builds atomic.Int64
+	var framedAtStart []string
+	built := Built{Key: filledKey(t), From: Template1, Build: func(ctx context.Context, databaseURL string) error {
+		builds.Add(1)
+		framedAtStart = waits.names()
+		close(started)
+		<-release
+		return execOnBuild(ctx, databaseURL, "create table made_outside_the_case_cap (n integer)")
+	}}
+	end, bounded := testwait.MainGiveUpAt()
+	made := make(chan error, 2)
+	ask := func() {
+		_, err := b.makeBuiltFramed(t, built, end, bounded)
+		made <- err
+	}
+	go ask()
+	if _, met := testwait.Within(started, eagerMeeting); !met {
+		t.Fatalf("the first test that asked did not start to make the template")
+	}
+	if !slices.Equal(framedAtStart, []string{t.Name()}) {
+		t.Errorf("the Build began inside the framed waits of %q, want inside the first asker's alone, %q", framedAtStart, t.Name())
+	}
+	go ask()
+	testwait.Eventually(t, "the second test that asked waits in a framed wait while the first makes the template", func() bool {
+		return len(waits.names()) == 2
+	})
+	answered := 0
+	select {
+	case err := <-made:
+		answered++
+		t.Errorf("a test that asked went on before the template was made, with the error %v", err)
+	default:
+	}
+	free()
+	for ; answered < 2; answered++ {
+		if err := <-made; err != nil {
+			t.Errorf("a test that asked for the template: %v", err)
+		}
+	}
+	if got := builds.Load(); got != 1 {
+		t.Errorf("the Build ran %d times for the two tests that asked, want 1", got)
+	}
+	clone := OpenBuiltBeside(t, built)
+	var table bool
+	if err := clone.Pool.QueryRow(t.Context(), "select to_regclass('made_outside_the_case_cap') is not null").Scan(&table); err != nil || !table {
+		t.Errorf("the clone holds the Build's table: %t, %v; want it", table, err)
+	}
+}
+
+//nolint:paralleltest // making its template (`create database … strategy file_copy`) forces a checkpoint on the server's one checkpointer. The package's parallel template tests wait on each, so it runs in the serial phase, before them.
+func TestABuiltMadeOutsideTheCaseCapPastItsLimitFailsItsAskerInItsOwnName(t *testing.T) {
+	eagerTestServer(t)
+	b := &besideTemplates{limit: 200 * time.Millisecond, wait: func(_ *testing.T, wait func()) { wait() }}
+	release := make(chan struct{})
+	time.AfterFunc(time.Second, func() { close(release) })
+	built := Built{Key: filledKey(t), From: Template1, Build: func(context.Context, string) error {
+		<-release
+		return nil
+	}}
+	end, bounded := testwait.MainGiveUpAt()
+	const want = ", past 200ms, the limit of a template made outside the case cap"
+	if _, err := b.makeBuiltFramed(t, built, end, bounded); err == nil || !strings.HasPrefix(err.Error(), "made or waited for in ") || !strings.HasSuffix(err.Error(), want) {
+		t.Errorf("a make that ran a second answered the error %v, want its time and %q", err, want)
+	}
+	if _, err := b.makeBuiltFramed(t, built, end, bounded); err != nil {
+		t.Errorf("a later test that asked once the template was made: %v; want its clone, since only the asker that waited past the limit fails", err)
+	}
+}
+
 //nolint:paralleltest // making its templates (`create database … strategy file_copy`) forces a checkpoint on the server's one checkpointer for each. The package's parallel template tests wait on each, so it runs in the serial phase, before them.
 func TestAFillsSessionThatNoPoolClosedHasAMomentToEnd(t *testing.T) {
 	eagerTestServer(t)
