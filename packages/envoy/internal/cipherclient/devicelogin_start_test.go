@@ -34,7 +34,6 @@ func TestBrokerDeviceLoginKeepsOnlyApprovedScopes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			clk := &brokerDeviceTestClock{now: time.Now()}
 			var starts, polls atomic.Int32
-			var origin string
 			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.Method != http.MethodPost || r.ParseForm() != nil || r.Form.Get("client_id") != "agent-secrets-helper" {
@@ -45,7 +44,8 @@ func TestBrokerDeviceLoginKeepsOnlyApprovedScopes(t *testing.T) {
 				switch r.URL.Path {
 				case "/v1/oauth/device_authorization":
 					starts.Add(1)
-					claims, err := record.VerifyRequestObject(r.Form.Get("request"), origin, time.Minute, clk.Now())
+					origin := "http://" + r.Host
+					claims, err := record.VerifyRequestObject(r.Form.Get("request"), origin, time.Minute, time.Now())
 					if err != nil || len(claims.Details) != 1 {
 						t.Errorf("invalid signed device authorization request: %v", err)
 						w.WriteHeader(http.StatusBadRequest)
@@ -72,7 +72,7 @@ func TestBrokerDeviceLoginKeepsOnlyApprovedScopes(t *testing.T) {
 						return
 					}
 					answer := map[string]any{
-						"credential_id": "login-fixture", "credential_expires_at": clk.Now().Add(time.Hour).Format(time.RFC3339Nano),
+						"credential_id": "login-fixture", "credential_expires_at": time.Now().Add(time.Hour).Format(time.RFC3339Nano),
 						"refresh_token": "fixture-private-refresh", "access_token": "fixture-private-access", "expires_in": 120,
 						"token_type": "DPoP", "scope": tc.responseScope,
 					}
@@ -86,7 +86,7 @@ func TestBrokerDeviceLoginKeepsOnlyApprovedScopes(t *testing.T) {
 				}
 			}))
 			t.Cleanup(broker.Close)
-			origin = broker.URL
+			origin := broker.URL
 			path := filepath.Join(t.TempDir(), "device-login.json")
 			started, err := StartBrokerDeviceLogin(t.Context(), BrokerDeviceLoginOptions{
 				Broker: cipheraddr.New(origin), Path: path, Person: "ada@example.test", Host: "fixture-host", Scopes: tc.requested,

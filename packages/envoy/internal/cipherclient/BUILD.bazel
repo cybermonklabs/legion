@@ -9,6 +9,7 @@ go_library(
         "detect.go",
         "device.go",
         "devicelogin.go",
+        "devicelogin_grant.go",
         "devicelogin_start.go",
         "deviceloginfile.go",
         "deviceloginfile_other.go",

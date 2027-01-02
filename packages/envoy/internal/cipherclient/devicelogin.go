@@ -354,19 +354,9 @@ func (d *DeviceLoginIdentity) readDeviceLoginRefresh(response *http.Response, lo
 	if decoded != nil || fields == nil {
 		return deviceLoginRecord{}, errors.New(failed + ": the answer is not a JSON token")
 	}
-	credential := deviceLoginString(fields["credential_id"])
-	expires, dateErr := parseDeviceLoginDate(deviceLoginString(fields["credential_expires_at"]))
-	refresh := deviceLoginString(fields["refresh_token"])
-	access := deviceLoginString(fields["access_token"])
-	var expiry json.Number
-	_ = json.Unmarshal(fields["expires_in"], &expiry)
-	seconds, expiryErr := expiry.Float64()
-	seconds = min(seconds, 3600)
-	if credential == "" || dateErr != nil || refresh == "" || access == "" || expiryErr != nil || !(seconds > 0) || !strings.EqualFold(deviceLoginString(fields["token_type"]), "DPoP") {
-		return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered the device login without a credential_id, an RFC 3339 credential_expires_at, a refresh_token, a positive expires_in or a DPoP-bound token", shown)
-	}
-	if strings.ContainsFunc(credential, func(r rune) bool { return unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) }) {
-		return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered a credential_id holding a control or format character, which this machine does not print", shown)
+	next, err := decodeDeviceLoginToken(fields, login, shown, time.Now())
+	if err != nil {
+		return deviceLoginRecord{}, err
 	}
 	var scopes []string
 	scope := deviceLoginString(fields["scope"])
@@ -387,15 +377,33 @@ func (d *DeviceLoginIdentity) readDeviceLoginRefresh(response *http.Response, lo
 			return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered the refresh under the scope dispatch, so this is a Dispatch sign-in, with dispatch_scopes that are not distinct scopes a sign-in may hold, and %s names none its person approved. The sign-in stays live; revoke it in Dispatch's Machine logins page, then log in again with: %s --scope <the scopes to approve>", shown, deviceLoginFileNamed, deviceLoginCommand)
 		}
 	}
+	next.dispatchScopes = scopes
+	return next, nil
+}
+
+func decodeDeviceLoginToken(fields map[string]json.RawMessage, previous deviceLoginRecord, shown string, now time.Time) (deviceLoginRecord, error) {
+	credential := deviceLoginString(fields[oauthwire.ExtraCredentialID])
+	expires, dateErr := parseDeviceLoginDate(deviceLoginString(fields[oauthwire.ExtraCredentialExpiresAt]))
+	refresh := deviceLoginString(fields["refresh_token"])
+	access := deviceLoginString(fields["access_token"])
+	var expiry json.Number
+	_ = json.Unmarshal(fields["expires_in"], &expiry)
+	seconds, expiryErr := expiry.Float64()
+	seconds = min(seconds, 3600)
+	if credential == "" || dateErr != nil || refresh == "" || access == "" || expiryErr != nil || !(seconds > 0) || !strings.EqualFold(deviceLoginString(fields["token_type"]), "DPoP") {
+		return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered the device login without a credential_id, an RFC 3339 credential_expires_at, a refresh_token, a positive expires_in or a DPoP-bound token", shown)
+	}
+	if strings.ContainsFunc(credential, func(r rune) bool { return unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) }) {
+		return deviceLoginRecord{}, fmt.Errorf("the secrets broker at %s answered a credential_id holding a control or format character, which this machine does not print", shown)
+	}
 	return deviceLoginRecord{
-		key:               login.key,
+		key:               previous.key,
 		credentialID:      credential,
 		refreshToken:      refresh,
 		expiresAt:         expires,
-		broker:            login.broker,
+		broker:            previous.broker,
 		accessToken:       access,
-		accessExpiresAt:   time.Now().Truncate(time.Millisecond).Add(time.Duration(seconds*1000) * time.Millisecond),
+		accessExpiresAt:   now.Truncate(time.Millisecond).Add(time.Duration(seconds*1000) * time.Millisecond),
 		accessLifeSeconds: seconds,
-		dispatchScopes:    scopes,
 	}, nil
 }
