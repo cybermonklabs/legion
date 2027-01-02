@@ -75,6 +75,13 @@ func meTourSteps() []TourStep {
 		}
 	}
 	thread := func(t *testing.T, tour *RouteTour) string { return tour.Comment(t, tour.Issue(t)) }
+	unreadThread := func(t *testing.T, tour *RouteTour) string {
+		issue := tour.Issue(t)
+		root := tour.Comment(t, issue)
+		apitest.OutsidePerson("bob").Must(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+			map[string]any{"body": "A toured reply.", "reply_to": root}, http.StatusCreated)
+		return root
+	}
 	ask := func(t *testing.T, tour *RouteTour) string { return tour.Ask(t, tour.Issue(t)) }
 	answer := func(t *testing.T, tour *RouteTour) string {
 		asked := apitest.CreateAnswerListAsk(t, tour.Handler, tour.Issue(t).Key, "Which way does the tour go?")
@@ -203,27 +210,31 @@ func meTourSteps() []TourStep {
 		{
 			Method: http.MethodPatch, Pattern: "/me/marks", Name: "one type of thread read", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				thread(t, tour)
+				unreadThread(t, tour)
 				return TourRequest{Query: url.Values{"type": {"comment"}}, Body: map[string]any{"set": map[string]any{"read_through": now()}}, As: alice}
 			},
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/me/marks", Name: "the narrowing read", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				thread(t, tour)
+				unreadThread(t, tour)
 				return TourRequest{Body: map[string]any{"filter": map[string]any{"kind": []string{"reply"}}, "set": map[string]any{"read_through": now()}}, As: alice}
 			},
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/me/marks", Name: "the narrowing dismissed", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				thread(t, tour)
+				unreadThread(t, tour)
 				return TourRequest{Body: map[string]any{"set": map[string]any{"dismissed_through": now()}}, As: alice}
 			},
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/me/marks", Name: "the narrowing put back", Status: http.StatusOK,
-			Setup: func(*testing.T, *RouteTour) TourRequest {
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				root := unreadThread(t, tour)
+				dismissed := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/me/marks/thread/"+root,
+					map[string]any{"dismissed": true, "version": tour.ThreadVersion(t, root)}, "alice")
+				apitest.WantStatus(t, "dismiss the thread", dismissed, http.StatusOK)
 				return TourRequest{Body: map[string]any{"filter": map[string]any{}, "set": map[string]any{"dismissed": false}}, As: alice}
 			},
 		},
