@@ -10,3 +10,4 @@
 - Fault 5, stamps: the control runs TestANarrowedBodySaysSo both on api_test_shard_8 (unstamped) and on api_merge_order_test (release-order stamp), whose -test.run now names the test (packages/daemon/internal/api/BUILD.bazel). On the build cluster at 17362dfaae2c the stamped target passed without the patch and failed with 5.patch at both narrowing log assertions (28 lines, want 29).
 - Fault 6: the proof is the job's own rule that a row whose named case is missing or skipped fails. No row.
 - The ordering script has a Bazel target (//scripts:daemon_contract_order_test); its treatment row now uses it in place of runner none.
+- Fault 5 on the stamped target: build cluster runs at 17362dfaae2c (passed) and at a throwaway ref with 5.patch applied (failed at the narrowing log assertion, 28 lines, want 29); the probe branch is deleted.
