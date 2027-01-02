@@ -635,9 +635,7 @@ test.each([
     );
     const page = renderPage("/projects/CORE/access", undefined, coreAccess.owner);
     try {
-      await userEvent
-        .setup()
-        .click(await screen.findByRole("switch", { name: "Private project" }));
+      await userEvent.setup().click(await screen.findByRole("switch", { name: "Private project" }));
       expect(await shows()).toBeInTheDocument();
       expect(keys).toHaveLength(answers.length);
       expect(new Set(keys).size).toBe(underKeys);

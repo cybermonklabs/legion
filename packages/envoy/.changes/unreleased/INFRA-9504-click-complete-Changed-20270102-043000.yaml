@@ -8,7 +8,8 @@ body: |-
   setting `DISPATCH_PRIVATE_SWITCH_CONFIRMED_BY` or `DISPATCH_PRIVACY_STORES` names the store
   `session-databases` and the project's Legion daemon has signed in, the answer also waits up to 20
   seconds for that store to confirm the switch. Without it the project is private and the answer is
-  `409 PRIVATE_STORE_BEHIND`. A store in `DISPATCH_PRIVACY_STORES` can confirm the
+  `409 PRIVATE_STORE_BEHIND`, or `409 PRIVATE_LIST_AND_STORE_BEHIND` where NATS does not confirm the
+  list of private projects either. A store in `DISPATCH_PRIVACY_STORES` can confirm the
   newest switch to private after it is made, and no longer only while it is prepared. A Dispatch that
   connects to NATS as a static user starts while `DISPATCH_PRIVATE_SWITCH` names a project, and
   refuses each switch to private with `409 PRIVATE_SWITCH_UNAVAILABLE`.

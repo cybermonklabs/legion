@@ -1,7 +1,7 @@
 {
   "properties": {
     "add_daemon_person": {
-      "description": "With visibility private alone: the email of the person for whom the project's Legion daemon signs in, as 409 DAEMON_PERSON_NOT_LISTED names them. The same write then adds them to the list. It adds nobody else, and nobody who sees the private project already.",
+      "description": "With visibility private alone: the email of the person for whom the project's Legion daemon signs in, as 409 DAEMON_PERSON_NOT_LISTED names them. The same write then adds them to the list. It adds nobody else, nobody who sees the private project already, and nobody at all where the project is private already.",
       "type": "string"
     },
     "owner": {
