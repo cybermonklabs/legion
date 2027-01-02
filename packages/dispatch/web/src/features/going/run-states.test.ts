@@ -117,7 +117,7 @@ test("a Stop says what the run did before it, offers Continue, and never repeats
   expect(
     endWords(
       "stopped_person",
-      "SCOPE_MISSING: the agent token this run acts with does not hold the scope p0; give the token that scope, or continue the run with a credential that holds it",
+      "SCOPE_MISSING: the agent token this run acts with does not hold the scope p0; give the token that scope, or Continue with your sign-in to go on",
       "fast",
       "Made 1 of 3 changes"
     )
