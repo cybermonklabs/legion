@@ -1689,8 +1689,8 @@ Changing any of the seven replaces the app's pods. `clusterOnly` refuses each of
 runs no Dispatch.
 
 Set `meaningVectorArms` to `true` only once the `meaning_vectors` fill is done and the graphs are
-built and recorded warm. Until its graph is warm, a project's document or comment slice of more
-than 10,000 copies is left out of searches, whose answers are marked
+built and recorded warm. Until the graph of a large project's issues, asks or messages is warm, a
+search that runs out of its time for walks of such graphs leaves them out, and its answer is marked
 `degraded: "meaning_partial"`.
 
 ### Web search
