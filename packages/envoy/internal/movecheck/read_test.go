@@ -78,6 +78,7 @@ func TestTheServersAreAskedForEverythingThatCounts(t *testing.T) {
 	logServer, own := start(t, "log-1", true), start(t, "own-1", false)
 	program := connect(t, logServer, "program", "envoy-listener old role-rules=1 role-keys=yes")
 	makeStore(t, program, "envoy_known_sessions")
+	makeStore(t, program, "envoy_private_projects")
 	makeStore(t, program, "envoy_role_leases")
 	stack := movecheck.Stack{
 		Log:    []movecheck.Server{{Name: "log-1", Address: addressOf(logServer)}},
@@ -88,6 +89,7 @@ func TestTheServersAreAskedForEverythingThatCounts(t *testing.T) {
 	found := movecheck.Read(testwait.Context(t), stack)
 	require.NoError(t, found.ConnectionsErr)
 	require.Equal(t, movecheck.Store{Name: movecheck.SessionStore, State: movecheck.StoreReady}, found.Sessions)
+	require.Equal(t, movecheck.Store{Name: movecheck.PrivateStore, State: movecheck.StoreReady}, found.Private)
 	require.Equal(t, []movecheck.Store{
 		{Name: "KV_envoy_role_leases", State: movecheck.StoreReady},
 		{Name: "KV_envoy_role_succession", State: movecheck.StoreAbsent},
@@ -114,7 +116,9 @@ func TestTheServersAreAskedForEverythingThatCounts(t *testing.T) {
 func TestAServerThatDoesNotAnswerIsNamed(t *testing.T) {
 	t.Parallel()
 	logServer := start(t, "log-1", true)
-	makeStore(t, connect(t, logServer, "program", "envoy-listener one role-rules=2 role-keys=yes"), "envoy_known_sessions")
+	program := connect(t, logServer, "program", "envoy-listener one role-rules=2 role-keys=yes")
+	makeStore(t, program, "envoy_known_sessions")
+	makeStore(t, program, "envoy_private_projects")
 	gone, err := net.Listen("tcp", net.JoinHostPort(testport.LoopbackIP().String(), "0"))
 	require.NoError(t, err)
 	require.NoError(t, gone.Close())

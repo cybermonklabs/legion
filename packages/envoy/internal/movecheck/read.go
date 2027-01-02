@@ -40,12 +40,12 @@ func Read(ctx context.Context, stack Stack) Found {
 		found.Connections, found.ConnectionsErr = natscensus.ReadConnections(ctx, stack.System, natscensus.Options{Servers: names, Wait: answerWait})
 	})
 	asks.Go(func() {
-		names := []string{SessionStore}
+		names := []string{SessionStore, PrivateStore}
 		if len(stack.Own) > 0 {
 			names = append(names, ownStores()...)
 		}
 		stores := AskStores(ctx, stack.Stores, names)
-		found.Sessions, found.Strays = stores[0], stores[1:]
+		found.Sessions, found.Private, found.Strays = stores[0], stores[1], stores[2:]
 	})
 	asks.Wait()
 	return found

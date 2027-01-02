@@ -5,6 +5,7 @@ PROGRAM = [
     "TestTheBuiltCommandGoesOnAfterEachLostConnection",
     "TestTheBuiltCommandMovesAGroupThereAndBack",
     "TestTheBuiltCommandNamesALeaderThatSaysNothing",
+    "TestTheBuiltCommandNamesAStoreThatIsMissing",
     "TestTheBuiltCommandSignsInAgainAfterARefusedToken",
 ]
 

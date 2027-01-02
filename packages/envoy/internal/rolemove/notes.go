@@ -377,6 +377,9 @@ func (m *mover) noteAnswered(w NoteWrite, r WriteResult) (verdict, Decision) {
 			m.stands(w.Record)
 		}
 		return planGoesOn, Decision{}
+	case isFirst && m.Wants != nil && r.Failure == FailureNoRight:
+		bucket := [2]string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket}[w.Store]
+		return tryEnds, m.ends(EndBlocked, fmt.Sprintf("this login may not write the group's record into the store %s. The auth service has no entry of the kind role-move for it, or is an older release (%s)", bucket, r.Cause))
 	case isFirst && m.Wants != nil && r.State == WriteRefused:
 		return tryEnds, m.ends(EndSuperseded, "another writer was first: "+r.Cause)
 	case isFirst && m.Wants != nil:

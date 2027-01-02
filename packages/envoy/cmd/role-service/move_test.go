@@ -62,6 +62,7 @@ func onStack(t *testing.T, test func(t *testing.T, r *moveRig)) {
 			Builds:      []movecheck.Build{{Server: movecheck.Server{Name: "log-1"}, Said: "log-1", Build: build}},
 			Connections: []natscensus.Connection{{Server: "log-1", ClientName: "envoy-listener one role-rules=2 role-keys=yes"}},
 			Sessions:    movecheck.Store{Name: movecheck.SessionStore, State: movecheck.StoreReady},
+			Private:     movecheck.Store{Name: movecheck.PrivateStore, State: movecheck.StoreReady},
 		}}
 		r.world.Fate = func(rolemove.Action) rolemovetest.Fate { r.writes.Add(1); return rolemovetest.Arrives }
 		r.reading, r.listener, r.notes = func(int) {}, r.world.Listener, r.world.Notes

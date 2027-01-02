@@ -1005,3 +1005,21 @@ func TestTheStatusOfAMove(t *testing.T) {
 		t.Errorf("with a message that cannot be read: %+v", got)
 	}
 }
+
+// TestTheStatusCountsNoHolderOnceTheNewSideServes looks while the mover waits for its last look: the leaving side has released
+// its holder by then, and the new side has it.
+func TestTheStatusCountsNoHolderOnceTheNewSideServes(t *testing.T) {
+	t.Parallel()
+	for _, from := range []rolelease.Side{rolelease.SideListener, rolelease.SideService} {
+		s, goal := served(t, from, 2), roles.GroupSide(other(from))
+		r := s.start(other(from))
+		s.until(r, writes(rolemove.ActionCopy))
+		if got := s.status(); got.Stores[0].Side == goal || got.Holders != 1 {
+			t.Errorf("from the %s, before the opening: %+v", from, got)
+		}
+		s.until(r, func(d rolemove.Decision) bool { return d.State.Step == rolemove.StepLook })
+		if got := s.status(); got.Goal != goal || got.StartedAt.IsZero() || got.Holders != 0 || got.Messages != 0 || got.Difference != "" {
+			t.Errorf("from the %s, after the opening: %+v", from, got)
+		}
+	}
+}

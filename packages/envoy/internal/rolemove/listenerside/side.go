@@ -54,22 +54,37 @@ type Side struct {
 var _ rolemove.Side = (*Side)(nil)
 
 // New is the listeners' side over the connection of listeners, which signs in with the rights of the mover. It asks the
-// servers for the store of the registrations and nothing else. The caller closes the client, and the side itself has
-// nothing to close. Without a name for Dispatch, a reading that finds an unread message of Dispatch's is an error.
-func New(ctx context.Context, listeners *bus.Client, options rolemove.SideOptions) (*Side, error) {
+// servers for nothing: the store of the registrations is opened by the first reading that needs it, so that a reading can say
+// that it is missing. The caller closes the client, and the side itself has nothing to close. Without a name for Dispatch, a
+// reading that finds an unread message of Dispatch's is an error.
+func New(_ context.Context, listeners *bus.Client, options rolemove.SideOptions) (*Side, error) {
 	conn := listeners.Connection()
 	js, err := bus.JetStreamOn(conn)
 	if err != nil {
 		return nil, fmt.Errorf("listenerside: %w", err)
 	}
-	sessions, err := bus.OpenKeyValue(ctx, conn, js, bus.KnownSessionBucket)
-	if err != nil {
-		return nil, fmt.Errorf("listenerside: open the registrations of the sessions: %w", err)
+	var opening sync.Mutex
+	var opened *bus.KeyValue
+	sessions := func(ctx context.Context) (bus.KeyValue, error) {
+		opening.Lock()
+		defer opening.Unlock()
+		if opened == nil {
+			store, err := bus.OpenKeyValue(ctx, conn, js, bus.KnownSessionBucket)
+			if err != nil {
+				return bus.KeyValue{}, fmt.Errorf("open the registrations of the sessions: %w", err)
+			}
+			opened = &store
+		}
+		return *opened, nil
 	}
 	return newSide(listeners, func(ctx context.Context, message *nats.Msg) (*nats.Msg, error) {
 		return bus.RequestConfirmedMsgOnConn(ctx, listeners.Connection(), message)
 	}, func(ctx context.Context, sessionID string) (session.KnownSession, error) {
-		return session.ReadKnownSession(ctx, sessions, sessionID)
+		store, err := sessions(ctx)
+		if err != nil {
+			return session.KnownSession{}, err
+		}
+		return session.ReadKnownSession(ctx, store, sessionID)
 	}, options)
 }
 
@@ -172,7 +187,7 @@ func (s *Side) read(ctx context.Context, request rolemove.ReadRequest) (read rol
 	}
 	for _, m := range owed {
 		if fromDispatch(m.mail) && s.dispatch == "" {
-			return read, fmt.Errorf("message %d on %s is from Dispatch, and the options say that this stack has none", m.seq, m.subject)
+			return read, fmt.Errorf("message %d on %s is from Dispatch, and ENVOY_DISPATCH_IDENTITY says that this stack has none. Correct that setting", m.seq, m.subject)
 		}
 		read.Messages = append(read.Messages, s.message(m))
 		read.Positions[numberOf(m.role)].Read++

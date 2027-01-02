@@ -33,6 +33,7 @@ func ready() movecheck.Found {
 			connected("log-2", "envoy-relay-sockets"), connected("log-1", ""), connected("log-1", "another program"),
 		},
 		Sessions: movecheck.Store{Name: movecheck.SessionStore, State: movecheck.StoreReady},
+		Private:  movecheck.Store{Name: movecheck.PrivateStore, State: movecheck.StoreReady},
 	}
 	for _, name := range []string{"log-1", "log-2", "own-1"} {
 		found.Builds = append(found.Builds, movecheck.Build{Server: movecheck.Server{Name: name, Address: name + ".example:4222"}, Said: name, Build: repaired})
@@ -65,6 +66,9 @@ func TestEachThingInTheWayIsNamed(t *testing.T) {
 	}
 	known := func(state movecheck.StoreState) func(*movecheck.Found) {
 		return func(f *movecheck.Found) { f.Sessions.State, f.Sessions.Cause = state, "timeout" }
+	}
+	private := func(state movecheck.StoreState) func(*movecheck.Found) {
+		return func(f *movecheck.Found) { f.Private.State, f.Private.Cause = state, "timeout" }
 	}
 	for name, test := range map[string]struct {
 		change  func(*movecheck.Found)
@@ -100,6 +104,10 @@ func TestEachThingInTheWayIsNamed(t *testing.T) {
 		"a store of the known sessions without a leader": {known(movecheck.StoreLeaderless), []string{movecheck.SessionStore}, false},
 		"known sessions that nobody may ask for":         {known(movecheck.StoreForbidden), []string{"$JS.API.STREAM.INFO." + movecheck.SessionStore}, false},
 		"known sessions without an answer":               {known(movecheck.StoreUnknown), []string{movecheck.SessionStore, "timeout"}, false},
+		"no list of the private projects":                {private(movecheck.StoreAbsent), []string{movecheck.PrivateStore}, true},
+		"a list of them without a leader":                {private(movecheck.StoreLeaderless), []string{movecheck.PrivateStore}, true},
+		"a list of them that nobody may ask for":         {private(movecheck.StoreForbidden), []string{"$JS.API.STREAM.INFO." + movecheck.PrivateStore}, true},
+		"a list of them without an answer":               {private(movecheck.StoreUnknown), []string{movecheck.PrivateStore, "timeout"}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -128,8 +136,11 @@ func TestNoAnswerAndARefusalHaveWordsOfTheirOwn(t *testing.T) {
 		found := ready()
 		found.Sessions.State = state
 		said[strings.Join(movecheck.Obstacles(found), "\n")] = true
+		found = ready()
+		found.Private.State = state
+		said[strings.Join(movecheck.Obstacles(found), "\n")] = true
 	}
-	require.Len(t, said, len(states))
+	require.Len(t, said, 2*len(states))
 }
 
 func TestOnlyAMissingAnswerIsSilence(t *testing.T) {
@@ -139,9 +150,11 @@ func TestOnlyAMissingAnswerIsSilence(t *testing.T) {
 		"a list of connections without one server's answer": func(f *movecheck.Found) {
 			f.Connections, f.ConnectionsErr = nil, fmt.Errorf("log-2: %w", natscensus.ErrServerSilent)
 		},
-		"a store of the role service without an answer": func(f *movecheck.Found) { f.Strays[1].State = movecheck.StoreUnknown },
-		"the store of the sessions without an answer":   func(f *movecheck.Found) { f.Sessions.State = movecheck.StoreUnknown },
-		"the store of the sessions without a leader":    func(f *movecheck.Found) { f.Sessions.State = movecheck.StoreLeaderless },
+		"a store of the role service without an answer":      func(f *movecheck.Found) { f.Strays[1].State = movecheck.StoreUnknown },
+		"the store of the sessions without an answer":        func(f *movecheck.Found) { f.Sessions.State = movecheck.StoreUnknown },
+		"the store of the sessions without a leader":         func(f *movecheck.Found) { f.Sessions.State = movecheck.StoreLeaderless },
+		"the list of the private projects without an answer": func(f *movecheck.Found) { f.Private.State = movecheck.StoreUnknown },
+		"the list of the private projects without a leader":  func(f *movecheck.Found) { f.Private.State = movecheck.StoreLeaderless },
 	}
 	real := map[string]func(*movecheck.Found){
 		"a build that nobody knows": func(f *movecheck.Found) { f.Builds[0].Build.GitCommit = "" },
@@ -156,6 +169,8 @@ func TestOnlyAMissingAnswerIsSilence(t *testing.T) {
 		"a store that nobody may ask for":          func(f *movecheck.Found) { f.Strays[0].State = movecheck.StoreForbidden },
 		"no store of the sessions":                 func(f *movecheck.Found) { f.Sessions.State = movecheck.StoreAbsent },
 		"a store of the sessions behind a refusal": func(f *movecheck.Found) { f.Sessions.State = movecheck.StoreForbidden },
+		"no list of the private projects":          func(f *movecheck.Found) { f.Private.State = movecheck.StoreAbsent },
+		"a list of them behind a refusal":          func(f *movecheck.Found) { f.Private.State = movecheck.StoreForbidden },
 	}
 	for name, change := range silent {
 		found := ready()
@@ -179,9 +194,9 @@ func TestEverythingInTheWayIsNamedAtOnce(t *testing.T) {
 	found.Builds[0].Build.GitCommit, found.Builds[2].Err = "", errors.New("connection refused")
 	found.Connections = append(found.Connections, connected("log-1", "envoy-listener old"), connected("log-2", "envoy-listener older"))
 	found.Strays[0].State, found.Strays[2].State = movecheck.StoreReady, movecheck.StoreUnknown
-	found.Sessions.State = movecheck.StoreAbsent
-	require.Len(t, movecheck.Obstacles(found), 7)
-	require.Len(t, movecheck.Doubts(found), 4)
+	found.Sessions.State, found.Private.State = movecheck.StoreAbsent, movecheck.StoreAbsent
+	require.Len(t, movecheck.Obstacles(found), 8)
+	require.Len(t, movecheck.Doubts(found), 5)
 }
 
 func TestTwoConnectionsOfOneListenerAreNamedOnce(t *testing.T) {
