@@ -232,7 +232,7 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/agents/{session_id}/comments",
 			Path:      map[string]string{"session_id": "session"},
-			Relations: []string{"answers", "replies_to"},
+			Relations: []string{"replies_to"},
 			Members:   directPostMembers,
 		},
 	},
