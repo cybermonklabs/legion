@@ -240,7 +240,9 @@ func TestHandoffsAnswersTheSameInEachStateOfRowSecurity(t *testing.T) {
 	storetest.HideFromRequests(t, rig.Database, "handoffs", `issue_key = '`+public+`'`)
 	requireListed("a member, with the handoffs hidden from the role of requests", full[0].send(path(public)))
 	storetest.HideFromRequests(t, rig.Database, "issues", `key = '`+public+`'`)
-	apitest.RequireRefused(t, full[0].send(path(public)), http.StatusNotFound, "ISSUE_NOT_FOUND")
+	for _, query := range []string{"", "&phase=Plan"} {
+		apitest.RequireRefused(t, full[0].send(path(public)+query), http.StatusNotFound, "ISSUE_NOT_FOUND")
+	}
 }
 
 func TestHandoffsLeavesOutTheTextsPastItsBoundAndNamesThem(t *testing.T) {
@@ -335,6 +337,7 @@ func TestHandoffsRefusesWhatItDoesNotRead(t *testing.T) {
 		{"", "INVALID_INPUT", http.StatusBadRequest, []string{"issue"}},
 		{"ids=" + uuid.NewString(), "INVALID_INPUT", http.StatusBadRequest, []string{"issue"}},
 		{"issue=LIST-999", "ISSUE_NOT_FOUND", http.StatusNotFound, []string{"LIST-999"}},
+		{"issue=LIST-999&phase=Plan", "ISSUE_NOT_FOUND", http.StatusNotFound, []string{"LIST-999"}},
 		{"issue=" + issue + "&phase=Plan", "INVALID_INPUT", http.StatusBadRequest, []string{"phase"}},
 		{"issue=" + issue + "&limit=201", "INVALID_INPUT", http.StatusBadRequest, []string{"limit", "200"}},
 		{"issue=" + issue + "&limit=-1", "INVALID_INPUT", http.StatusBadRequest, []string{"limit"}},
