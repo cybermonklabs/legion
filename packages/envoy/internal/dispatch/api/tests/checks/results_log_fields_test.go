@@ -89,7 +89,7 @@ func TestAFailedReadOfAResultsReadLogsItsFieldsAndNotItsText(t *testing.T) {
 			failGitHub(commitPullsRoute, http.StatusInternalServerError)},
 		{"the stored pull request heads of the result's commit", failedReadBeforeMerge,
 			"dispatch: read the stored pull request heads of a commit",
-			plantFailedRead("pull_request_heads", "bool_or(not attribution_complete and issue_key is distinct from $3::text)")},
+			withUnattributedHead(plantFailedRead("pull_request_heads", "bool_or(not h.attribution_complete and h.issue_key is distinct from asked.issue_key)"))},
 		{"the store of the pull requests GitHub named", failedReadBeforeMerge,
 			"dispatch: store the pull requests GitHub named for a result's commit", plantFailedHeadStore},
 		{"the merges of the check's issue", failedReadDefaultBranch,
@@ -220,6 +220,15 @@ func withMergedHead(base, merge string, plant failedReadPlant) failedReadPlant {
 		} else {
 			apitest.WriteKnownMergeOnBase(t, rig.database, failedReadRepo, 43, apitest.NewHeadCommit, rig.issue, base, merge)
 		}
+		return plant(t, rig)
+	}
+}
+
+// withUnattributedHead stores a head at the result's commit, because the planted function of a joined table runs for a matching
+// row alone.
+func withUnattributedHead(plant failedReadPlant) failedReadPlant {
+	return func(t *testing.T, rig failedReadRig) planted {
+		storeUnattributedHead(t, rig.database, 44, apitest.HeadCommit)
 		return plant(t, rig)
 	}
 }

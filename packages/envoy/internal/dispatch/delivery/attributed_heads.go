@@ -324,36 +324,66 @@ var newestPullRequestHeadAnsweredRead = "with recursive " + answeredHeadsRelatio
 // answers is the caller's request's, as HeadsAttributedTo takes them: a head an earlier
 // read-through of a read-only caller's request learned holds that read off GitHub, as the row a
 // writer's read-through stored holds the writer's off. Of them it lays only the answers of the
-// pull requests that can change its answer (headStoredAtAnswers), so a learn that reads many
+// pull requests that can change its answer (headsStoredAtAnswers), so a learn that reads many
 // commits through lays each commit's few pull requests and not every head learned before it. Each
 // call still unnests, sorts and aggregates every answer of the request to pick those
-// (answered_heads and answer_places in answeredHeadsRelation), so one learn of N commits costs N
-// times the request's answers.
+// (answered_heads and answer_places in answeredHeadsRelation), so a caller that asks about many
+// commits asks once for all of them (HeadsStoredAt).
 func HeadStoredAt(ctx context.Context, q store.Queryer, repoFull, sha, issueKey string, answers HeadAnswers) (stored, unattributed bool, err error) {
-	q = headsOwner{q}
-	var row pgx.Row
-	if answers.empty() {
-		row = q.QueryRow(ctx, headStoredAtWriterRead, repoFull, sha, issueKey)
-	} else {
-		row = q.QueryRow(ctx, headStoredAtAnsweredRead, append([]any{repoFull, sha, issueKey}, answers.args()...)...)
-	}
-	if err = row.Scan(&stored, &unattributed); err != nil {
+	heads, err := HeadsStoredAt(ctx, q, []CommitOfIssue{{Repo: repoFull, SHA: sha, IssueKey: issueKey}}, answers)
+	if err != nil {
 		return false, false, fmt.Errorf("read the stored pull request heads of %s at %s: %w", repoFull, sha, err)
 	}
-	return stored, unattributed, nil
+	return heads[0].Stored, heads[0].Unattributed, nil
 }
 
-const headStoredAtQuery = `
-	select count(*) > 0,
-		coalesce(bool_or(not attribution_complete and issue_key is distinct from $3::text), false)
-	from pull_request_heads
-	where lower(repo) = lower($1) and head_sha = $2 and state in ('open', 'merged')`
+// CommitOfIssue is a commit of a repository, read for an issue.
+type CommitOfIssue struct{ Repo, SHA, IssueKey string }
 
-const headStoredAtWriterRead = storedHeadsWith + headStoredAtQuery
+// StoredHead is what HeadStoredAt answers about one commit.
+type StoredHead struct{ Stored, Unattributed bool }
 
-var headStoredAtAnsweredRead = "with recursive " + answeredHeadsRelation(4, headStoredAtAnswers) + "\n" + headStoredAtQuery
+// HeadsStoredAt answers HeadStoredAt for each of commits, in their order, by one statement.
+func HeadsStoredAt(ctx context.Context, q store.Queryer, commits []CommitOfIssue, answers HeadAnswers) ([]StoredHead, error) {
+	if len(commits) == 0 {
+		return nil, nil
+	}
+	repos, shas, issues := make([]string, len(commits)), make([]string, len(commits)), make([]string, len(commits))
+	for index, commit := range commits {
+		repos[index], shas[index], issues[index] = commit.Repo, commit.SHA, commit.IssueKey
+	}
+	statement, args := headsStoredAtWriterRead, []any{repos, shas, issues}
+	if !answers.empty() {
+		statement, args = headsStoredAtAnsweredRead, append(args, answers.args()...)
+	}
+	rows, err := headsOwner{q}.Query(ctx, statement, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read the stored pull request heads at %d commits: %w", len(commits), err)
+	}
+	heads, err := pgx.CollectRows(rows, pgx.RowToStructByPos[StoredHead])
+	if err == nil && len(heads) != len(commits) {
+		err = fmt.Errorf("the read answered %d of them", len(heads))
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the stored pull request heads at %d commits: %w", len(commits), err)
+	}
+	return heads, nil
+}
 
-const headStoredAtAnswers = `lower(answer.repo) = lower($1) and answer.head_sha = $2
-	or (lower(answer.repo), answer.number) in (` + headsStoredAtCommit + `)`
+const headsStoredAtQuery = `
+	select count(h.repo) > 0,
+		coalesce(bool_or(not h.attribution_complete and h.issue_key is distinct from asked.issue_key), false)
+	from unnest($1::text[], $2::text[], $3::text[]) with ordinality as asked (repo, sha, issue_key, place)
+	left join pull_request_heads h on lower(h.repo) = lower(asked.repo) and h.head_sha = asked.sha and h.state in ('open', 'merged')
+	group by asked.place
+	order by asked.place`
 
-const headsStoredAtCommit = `select lower(repo), number from public.pull_request_heads where lower(repo) = lower($1) and head_sha = $2`
+const headsStoredAtWriterRead = storedHeadsWith + headsStoredAtQuery
+
+var headsStoredAtAnsweredRead = "with recursive " + answeredHeadsRelation(4, headsStoredAtAnswers) + "\n" + headsStoredAtQuery
+
+const headsStoredAtAnswers = `(lower(answer.repo), answer.head_sha) in (select lower(asked.repo), asked.sha from unnest($1::text[], $2::text[]) as asked (repo, sha))
+	or (lower(answer.repo), answer.number) in (` + headsStoredAtCommits + `)`
+
+const headsStoredAtCommits = `select lower(h.repo), h.number from unnest($1::text[], $2::text[]) as asked (repo, sha)
+	join public.pull_request_heads h on lower(h.repo) = lower(asked.repo) and h.head_sha = asked.sha`
