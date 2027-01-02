@@ -302,9 +302,7 @@ func (w *TaskWorkflow) RetryTask(ctx context.Context, tx pgx.Tx, key, project st
 	fix := ""
 	if len(ci) > 0 {
 		fix = ci[0].Check
-	} else if len(retry.Findings) == 0 || slices.ContainsFunc(round.Members, func(id string) bool {
-		return !w.roundMemberSettled(*round, w.Attempt(id))
-	}) {
+	} else if len(retry.Findings) == 0 {
 		return report.TaskGrant{}, fmt.Errorf("%w: the confirmed checks have not settled a failure for this attempt", ErrTaskStale)
 	}
 	if err := authorize(source, *task); err != nil {
