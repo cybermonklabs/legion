@@ -42,7 +42,10 @@ export interface MailHarnessHost {
 export type MailHarness = (host: MailHarnessHost) => SessionMailHarness
 
 export interface MailHarnessWays
-  extends Pick<SessionMailHarness, "carryOut" | "knowsHandOver" | "mayHaveSeen" | "stopWords"> {
+  extends Pick<
+    SessionMailHarness,
+    "carryOut" | "isUnread" | "knowsHandOver" | "mayHaveSeen" | "stopWords"
+  > {
   readonly card: (
     message: HostMessage,
     text: () => Promise<string>,
@@ -59,7 +62,7 @@ export { isCommandBody as isCommand }
 
 export function createMailHarness(
   host: MailHarnessHost,
-  { card, carryOut, knowsHandOver, line, mayHaveSeen, stopWords }: MailHarnessWays,
+  { card, carryOut, isUnread, knowsHandOver, line, mayHaveSeen, stopWords }: MailHarnessWays,
 ): SessionMailHarness {
   const { dispatch, runtime } = host
   const { sessionId } = runtime.binding
@@ -133,6 +136,7 @@ export function createMailHarness(
       ),
     post: (delivery, result, client) => host.reply(delivery, result, sessionId, client),
     knowsHandOver,
+    ...(isUnread === undefined ? {} : { isUnread }),
     mayHaveSeen,
     stillHandling: (identity) => runtime.stillHandling(identity),
   }
