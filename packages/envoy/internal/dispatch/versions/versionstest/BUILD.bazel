@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "versionstest",
-    srcs = ["versionstest.go"],
+    srcs = [
+        "documents.go",
+        "versionstest.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/versions/versionstest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

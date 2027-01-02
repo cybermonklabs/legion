@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/dispatch/versions/versionstest"
 )
 
 const repackMarker = "zanzibar"
@@ -472,13 +473,9 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 		t.Parallel()
 		sectioned := storetest.Open(t)
 		document := seedDocument(t, sectioned, "FLD", "FLD-1", 1, "sections")
-		var knots strings.Builder
-		for i := range 300 {
-			fmt.Fprintf(&knots, "knot%d ", i)
-		}
 		texts := distinctTexts("sections", 101)
 		for i := range texts {
-			texts[i] += knots.String()
+			texts[i] += versionstest.ManyWords()
 		}
 		writeVersions(t, sectioned, document, texts)
 		storetest.MakeVersionWords(t, sectioned)
