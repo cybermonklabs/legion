@@ -1,10 +1,10 @@
+import type { Agent, MessageDeliveryMode } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ComponentProps, type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { artifactRowQuery } from "../../api/queries";
-import type { Agent, AgentComment, AgentCommentRow, MessageDeliveryMode } from "../../api/types";
+import type { AgentComment, AgentCommentRow } from "../../api/read-shapes";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { Timestamp } from "../../components/list/age";
 import {

@@ -2,6 +2,7 @@ import { afterEach, beforeAll, expect, setSystemTime, spyOn, test } from "bun:te
 import type {
   Agent,
   ArtifactWithTrees,
+  CommentRead,
   DispatchEvent,
   DocumentReferenceSummary,
   GraphReferences,
@@ -30,7 +31,6 @@ import { artifactAtAddress } from "../../api/issue-cache";
 import { whoAmIQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
-import type { CommentRead } from "../../api/types";
 import { artifact as artifactFixture } from "../issue-page/decisions-filter/decisions-fixtures";
 import { appClient, refocus } from "../issue-page/window-focus-fixture";
 import { anchoredAsk, comment as commentFixture } from "../margin/margin-fixture";

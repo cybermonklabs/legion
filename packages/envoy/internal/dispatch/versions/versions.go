@@ -462,6 +462,7 @@ type InsertParams struct {
 	With          string
 	Columns       string
 	Values        string
+	Returning     string
 	Args          []any
 	Markdown      string
 	SchemaVersion int
@@ -469,7 +470,10 @@ type InsertParams struct {
 	TaskRunStarts map[string]int
 }
 
-const insertedVersion = "inserted_version"
+const (
+	insertedVersion     = "inserted_version"
+	insertedVersionForm = "inserted_version_form"
+)
 
 func Insert(p InsertParams) (string, []any, error) {
 	if err := CheckSchemaVersion(p.SchemaVersion); err != nil {
@@ -496,8 +500,17 @@ func Insert(p InsertParams) (string, []any, error) {
 	statement.WriteString(", markdown)\nvalues (")
 	statement.WriteString(p.Values)
 	statement.WriteString(markdown)
-	statement.WriteString(")\nreturning id\n)\n")
-	statement.WriteString("insert into public.artifact_version_forms (version_id, schema_version, task_run_starts, schema_digest)\nselect id, " +
-		schemaVersion + ", " + taskRunStarts + "::jsonb, " + schemaDigest + " from " + insertedVersion)
+	form := "insert into public.artifact_version_forms (version_id, schema_version, task_run_starts, schema_digest)\nselect id, " +
+		schemaVersion + ", " + taskRunStarts + "::jsonb, " + schemaDigest + " from " + insertedVersion
+	if p.Returning == "" {
+		statement.WriteString(")\nreturning id\n)\n")
+		statement.WriteString(form)
+		return statement.String(), args, nil
+	}
+	statement.WriteString(")\nreturning *\n), " + insertedVersionForm + " as (\n")
+	statement.WriteString(form)
+	statement.WriteString("\n)\nselect ")
+	statement.WriteString(p.Returning)
+	statement.WriteString(" from " + insertedVersion)
 	return statement.String(), args, nil
 }

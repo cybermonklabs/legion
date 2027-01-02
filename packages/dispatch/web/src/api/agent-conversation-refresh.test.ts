@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
+import type { DispatchEvent } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
-
 import { eventRefreshTargets } from "./event-refresh";
 import { agentCommentsQuery } from "./queries";
 import { refreshQueries } from "./query-refresh";
-import type { DispatchEvent } from "./types";
 
 const ROOT = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 const REPLY = "b1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";

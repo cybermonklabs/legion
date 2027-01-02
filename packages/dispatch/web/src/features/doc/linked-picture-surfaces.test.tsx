@@ -1,13 +1,12 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import type { IssueReferenceSummary } from "@legion/contracts";
 import { EditorState, EditorView } from "@legion/proof-editor/testing";
 import { cleanup, waitFor } from "@testing-library/react";
 import type { Window as HappyDOMWindow } from "happy-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { pictureDocument } from "../../__tests__/document-rows";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
-import type { IssueReferenceSummary } from "../../api/types";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";

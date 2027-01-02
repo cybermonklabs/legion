@@ -158,8 +158,8 @@ func TestDismissTakesWhatTheFiltersMatchThroughTheMark(t *testing.T) {
 
 // A later write by somebody else brings a dismissed thread back, unread, and the person's own reply
 // does not: a reply sent from the Dismissed view leaves the thread there. That is
-// user_threads_record's one assignment (migration 20261105093501) for a Reply thread, and the
-// trigger of 20261105093507 for an Agent thread, whose own cases are the test below this one.
+// user_threads_record's one assignment for a Reply thread, and the trigger
+// user_agent_thread_dismissed_clear for an Agent thread, whose own cases are the test below this one.
 func TestDismissEndsWhenSomebodyElseWritesAgain(t *testing.T) {
 	t.Parallel()
 	seed := testserver.SeedInboxRead(t)

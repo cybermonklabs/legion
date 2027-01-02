@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "@legion/contracts";
 import {
   CancelledError,
   QueryClient,
@@ -44,7 +45,6 @@ import {
   userStateQuery,
 } from "../api/queries";
 import { ownQuery, refreshQueries } from "../api/query-refresh";
-import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
 import { knownSessionQuery } from "../features/refs/known-sessions";
@@ -56,6 +56,7 @@ import {
 } from "../features/refs/reference-queries";
 import { askQuery, commentQuery } from "../features/refs/reference-target";
 import { replyRow } from "../features/threads/replies-fixture";
+import { asInboxAnswers } from "./network";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -422,7 +423,9 @@ test("an ask handed to the viewer can enter an Inbox that did not list it", asyn
         viewer
       )
     );
-    await waitFor(() => expect(observer.getCurrentResult().data).toEqual([entered]));
+    await waitFor(() =>
+      expect(observer.getCurrentResult().data).toEqual(asInboxAnswers([entered]))
+    );
     expect(read).toHaveBeenCalledTimes(1);
   } finally {
     stop();

@@ -1,5 +1,14 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
-import type { DispatchWritingBox } from "@legion/contracts";
+import type {
+  Agent,
+  AgentStateRow,
+  AskRead,
+  Comment,
+  DispatchWritingBox,
+  InboxRow,
+  IssueCollaborators,
+  IssueReferenceSummary,
+} from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import type { CommentBodyBlockV2, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 import { SegmentedControl } from "@legion/design/ui";
@@ -55,15 +64,6 @@ import {
   requestTimeoutMessage,
 } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
-import type {
-  Agent,
-  AgentStateRow,
-  AskRead,
-  Comment,
-  InboxRow,
-  IssueCollaborators,
-  IssueReferenceSummary,
-} from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import * as panelParts from "../../components/panel-parts-loader";
 import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";

@@ -1214,42 +1214,6 @@
   {
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/list-pane/ListPane.tsx",
-    "to": "packages/dispatch/web/src/features/ask-body/ask-writes.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/ListPane.tsx",
-    "to": "packages/dispatch/web/src/features/inbox/dismissed-window.tsx",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/ListPane.tsx",
-    "to": "packages/dispatch/web/src/features/inbox/inbox-open-timing.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/ListPane.tsx",
-    "to": "packages/dispatch/web/src/features/inbox/inbox-route.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/ListPane.tsx",
-    "to": "packages/dispatch/web/src/features/inbox/inbox-row.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/ListPane.tsx",
-    "to": "packages/dispatch/web/src/features/inbox/useInboxDismiss.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/ListPane.tsx",
     "to": "packages/dispatch/web/src/features/shell/ViewportAnchor.tsx",
     "owner": "INFRA-7732"
   },
@@ -1370,12 +1334,6 @@
   {
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/list-pane/hold-rows.ts",
-    "to": "packages/dispatch/web/src/features/inbox/inbox-route.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/hold-rows.ts",
     "to": "packages/dispatch/web/src/features/inbox/inbox-search.ts",
     "owner": "INFRA-7732"
   },
@@ -1389,42 +1347,6 @@
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/list-pane/keep-start.ts",
     "to": "packages/dispatch/web/src/features/inbox/answer-changes.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/own-send-landing.ts",
-    "to": "packages/dispatch/web/src/features/conversation/held-sends.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/own-send-landing.ts",
-    "to": "packages/dispatch/web/src/features/inbox/ask-writes.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/own-send-landing.ts",
-    "to": "packages/dispatch/web/src/features/inbox/inbox-row.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/own-send-landing.ts",
-    "to": "packages/dispatch/web/src/features/inbox/list-row.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/own-send-landing.ts",
-    "to": "packages/dispatch/web/src/features/inbox/outstanding-answers.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/own-send-landing.ts",
-    "to": "packages/dispatch/web/src/features/inbox/send-form-landing.ts",
     "owner": "INFRA-7732"
   },
   {
@@ -1514,12 +1436,6 @@
   {
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/list-pane/useInboxHandOff.ts",
-    "to": "packages/dispatch/web/src/features/inbox/useInboxDismiss.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/useInboxHandOff.ts",
     "to": "packages/dispatch/web/src/features/shell/roving.ts",
     "owner": "INFRA-7732"
   },
@@ -1533,18 +1449,6 @@
     "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/components/list-pane/useInboxLayout.ts",
     "to": "packages/dispatch/web/src/features/shell/useDialog.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/useListFocus.ts",
-    "to": "packages/dispatch/web/src/features/inbox/dismissed-window.tsx",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/list-pane/useListFocus.ts",
-    "to": "packages/dispatch/web/src/features/inbox/inbox-row.ts",
     "owner": "INFRA-7732"
   },
   {
@@ -1827,30 +1731,6 @@
     "rule": "shared-ui-reads-no-data",
     "from": "packages/dispatch/web/src/components/focus-place.ts",
     "to": "packages/dispatch/web/src/features/writes/keyed-write.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-ui-reads-no-data",
-    "from": "packages/dispatch/web/src/components/list-pane/ListPane.tsx",
-    "to": "@tanstack/react-query",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-ui-reads-no-data",
-    "from": "packages/dispatch/web/src/components/list-pane/own-send-landing.ts",
-    "to": "packages/dispatch/web/src/api/read-bound.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-ui-reads-no-data",
-    "from": "packages/dispatch/web/src/components/list-pane/useListFocus.ts",
-    "to": "@tanstack/react-query",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-ui-reads-no-data",
-    "from": "packages/dispatch/web/src/components/list-pane/useListFocus.ts",
-    "to": "packages/dispatch/web/src/api/queries.ts",
     "owner": "INFRA-7732"
   },
   {

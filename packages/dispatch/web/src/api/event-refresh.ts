@@ -54,8 +54,7 @@ import {
   userStateQuery,
 } from "./queries";
 import { answeredNotFound, type RefreshCheck, type RefreshTarget } from "./query-refresh";
-import type { ShownArtifact } from "./read-shapes";
-import type { AgentCommentRow } from "./types";
+import type { AgentCommentRow, ShownArtifact } from "./read-shapes";
 import { isViewer } from "./write-events";
 
 const projectsKey = projectsQuery().queryKey;
@@ -989,7 +988,8 @@ function issueWriteTargets(
       moved("closed_at") ||
       priorityMoved ||
       moved("assignee") ||
-      moved("parent"))
+      moved("parent") ||
+      moved("labels"))
   ) {
     targets.push(inboxThreadRowsOf(key));
   }
@@ -1003,7 +1003,8 @@ function issueWriteTargets(
       moved("status") ||
       priorityMoved ||
       moved("assignee") ||
-      moved("parent")
+      moved("parent") ||
+      moved("labels")
     ) {
       targets.push(inboxRowsOf(key));
     }
