@@ -12,8 +12,7 @@ type Patch struct {
 
 // AccessAnswer is who may see one project, as the secrets broker reads it: the project's owner and
 // visibility, the person's member kind, whether that person sees the project at a browser, and the
-// project's Slack channels. It names no repositories: GitHub events carry no project, so no reader
-// needs a project's repositories.
+// project's Slack channels. It names no repositories.
 type AccessAnswer struct {
 	Project                string     `json:"project"`
 	Visibility             string     `json:"visibility" enum:"public,private"`
