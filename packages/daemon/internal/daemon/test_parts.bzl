@@ -189,6 +189,7 @@ _READBACK_INTAKE = {
     "daemon_readback_lagging_notice_unacked_test": "TestReadbackALaggingNoticeStaysUnacknowledgedUntilItsEventTakesEffect",
     "daemon_readback_lagging_notice_frees_work_test": "TestReadbackARetryingNoticeHoldsNoLaterUnrelatedAdmission",
     "daemon_readback_lagging_notice_restart_test": "TestReadbackARestartDuringTheRetryLosesNoNotice",
+    "daemon_readback_many_retrying_notices_test": "TestReadbackAThousandRetryingNoticesLeaveRoomForLaterWork",
 }
 
 _READBACK_CLOSE_RANK = {

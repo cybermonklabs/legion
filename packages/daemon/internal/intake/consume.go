@@ -214,6 +214,9 @@ func (c *Consumers) openLanes(ctx context.Context, dispatch jetstream.ConsumerCo
 			}
 			config := jetstream.ConsumerConfig{Durable: row.Name, FilterSubject: row.Filter,
 				AckPolicy: jetstream.AckExplicitPolicy, AckWait: c.spec.AckWait}
+			if row.Dispatch {
+				config.MaxAckPending = dispatchMaxAckPending
+			}
 			switch {
 			case split:
 				before := rows[slices.IndexFunc(rows, func(other natsgrant.DaemonConsumer) bool { return other.Name == row.StartsAfter })]
@@ -380,8 +383,11 @@ func dispatchConsumerConfig(spec ConsumerSpec, projects []string) jetstream.Cons
 		FilterSubjects: filters,
 		AckPolicy:      jetstream.AckExplicitPolicy,
 		AckWait:        spec.AckWait,
+		MaxAckPending:  dispatchMaxAckPending,
 	}
 }
+
+const dispatchMaxAckPending = -1
 
 func (c *Consumers) SetRankProjects(ctx context.Context, projects []string) error {
 	for _, project := range projects {
@@ -466,6 +472,7 @@ func consumerHolds(stored, written jetstream.ConsumerConfig) bool {
 	return stored.Durable == written.Durable && stored.FilterSubject == written.FilterSubject &&
 		slices.Equal(slices.Sorted(slices.Values(consumerFilters(stored))), slices.Sorted(slices.Values(consumerFilters(written)))) &&
 		stored.AckPolicy == written.AckPolicy && stored.AckWait == written.AckWait &&
+		(written.MaxAckPending == 0 || stored.MaxAckPending == written.MaxAckPending) &&
 		stored.DeliverPolicy == written.DeliverPolicy && stored.OptStartSeq == written.OptStartSeq &&
 		sameTime(stored.OptStartTime, written.OptStartTime)
 }

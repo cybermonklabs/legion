@@ -129,5 +129,8 @@
   ],
   "//packages/daemon/internal/daemon:daemon_readback_stored_type_test": [
     "TestReadbackAppliesTheStoredTypeOfTheNamedEventAndEachEventOnItsOwnNotice"
+  ],
+  "//packages/daemon/internal/daemon:daemon_readback_many_retrying_notices_test": [
+    "TestReadbackAThousandRetryingNoticesLeaveRoomForLaterWork"
   ]
 }
