@@ -10,3 +10,5 @@ export function keptByWords<Row>(
     rows.flatMap((row) => (wordsOf(row).toLowerCase().includes(wanted) ? [keyOf(row)] : []))
   );
 }
+
+export const CHILD_PLANS_UNREADABLE = "Could not load the child plans.";

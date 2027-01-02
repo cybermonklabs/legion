@@ -53,7 +53,6 @@ import {
   editComment,
   followAsk,
   getIssue,
-  getIssueCoverage,
   getIssueEvents,
   getMyState,
   handAskOn,
@@ -75,7 +74,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { coveredPresses, pressFaults, wordsUnder } from "./design-audits";
-import { documentEditor, holdFirstRequest } from "./editor";
+import { holdFirstRequest } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { tabWalk } from "./focus";
 import {
@@ -113,12 +112,10 @@ import {
   blockNode,
   DESKTOP,
   expectOpeningLanded,
-  focusRow,
   focusThePage,
   nodeRow,
   PHONE,
   tree,
-  unfoldEveryBranch,
 } from "./issue-page-g";
 import {
   detailsRow,
@@ -130,7 +127,7 @@ import {
   pinsList,
   showAllName,
 } from "./issue-page-h";
-import { focusedNodeId, focusInside } from "./issue-page-i";
+import { focusInside } from "./issue-page-i";
 import { planBody } from "./issue-page-k";
 import { composer } from "./issue-page-l";
 import {
@@ -162,7 +159,6 @@ import {
   newestHistoryEntry,
   olderPageAnswered,
   openWholeHistory,
-  primarySpec,
   putPlan,
   putStepExperiment,
   referencesTo,
@@ -172,6 +168,7 @@ import {
   stepRun,
   stepTask,
   taskRuns,
+  treeRow,
   watchStepsReads,
 } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
@@ -198,6 +195,7 @@ import {
 } from "./test";
 import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad } from "./traffic";
 import { ask as placedAsk } from "./tree-arrivals";
+import { focusedTreeRow, focusTreeRow } from "./tree-row-focus";
 import { operate } from "./tree-store";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -881,7 +879,11 @@ test("a mention that could not be delivered reads as not delivered in the focuse
   const issue = await createIssue({ project: "CORE", title: "Mention of a missing session" });
   const comment = await createComment(
     issue.key,
-    { body: "Look at this, @session:ghost.", mentions: [{ target: "session:ghost" }] },
+    {
+      body: "Look at this, @session:ghost.",
+      mentions: [{ target: "session:ghost" }],
+      under: `dispatch://${issue.key}`,
+    },
     { login: "alice" }
   );
   await expect
@@ -968,6 +970,12 @@ for (const [name, write] of [
       },
       { login: "alice" }
     );
+    await operate(issue.key, {
+      kind: "requirement",
+      op: "create",
+      text: "The fox is red.",
+      under: `dispatch://${issue.key}/comment/${comment.id}`,
+    });
     await expect
       .poll(async () =>
         (await listComments(issue.key)).flatMap((one) =>
@@ -3169,12 +3177,12 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
         if (!isReadMarkRead(url, seeded.key)) read.push(url.pathname);
       });
       const settling = await watchLoad(page);
+      const first = `comment/${seeded.first}`;
       await expectNothingLater(page, settling, async () => {
         await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-        await expect(tree(page)).toBeVisible();
+        await expect(treeRow(page, first)).toBeVisible();
       });
-      await unfoldEveryBranch(page);
-      await focusRow(page, seeded.first);
+      await focusTreeRow(page, first);
       await expectNothingLater(page, settling, () => expect(marginShell(page)).toBeHidden());
       for (const path of [
         `/api/v1/issues/${seeded.key}/events`,
@@ -3225,9 +3233,9 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
         collaboratorsRead
       );
 
-      await focusRow(page, seeded.first);
+      await focusTreeRow(page, first);
       await page.keyboard.press("j");
-      await expect.poll(() => focusedNodeId(page)).toBe(seeded.second);
+      await expect.poll(() => focusedTreeRow(page)).toBe(`comment/${seeded.second}`);
       await expect(facts, "the facts did not follow the focus to the next node").toHaveAttribute(
         "data-focused-node",
         seeded.second
@@ -4585,12 +4593,14 @@ test("what references the focused row opens from its facts, and each row leads t
     browser,
     async () => {
       await createProject({ key: "CORE", name: "Core" });
-      const issue = await createIssue({
-        project: "CORE",
-        spec: ":::requirement{#r-cited}\nThe history is drawn in Details.\n:::\n",
-        title: "What references a statement",
+      const issue = await createIssue({ project: "CORE", title: "What references a statement" });
+      const post = await createComment(issue.key, { body: "Where the history is drawn." });
+      const { address: reference } = await operate(issue.key, {
+        kind: "requirement",
+        op: "create",
+        text: "The history is drawn in Details.",
+        under: `dispatch://${issue.key}/comment/${post.id}`,
       });
-      const reference = `dispatch://${issue.key}/spec#b-r-cited`;
       const comment = await createComment(
         issue.key,
         { body: `Bob checks ${reference} against the page.` },
@@ -4601,13 +4611,17 @@ test("what references the focused row opens from its facts, and each row leads t
         { body: longCitingLines(reference).join("\n\n") },
         { login: "bob" }
       );
-      const spec = await primarySpec(issue.key);
+      await expect
+        .poll(
+          async () => ((await referencesTo(reference)).edges ?? []).length,
+          `the two comments never came to cite ${reference}`
+        )
+        .toBe(2);
       return {
         comment: comment.id,
         key: issue.key,
         reference,
-        specSlug: spec.slug,
-        statement: blockNode(spec.slug, "r-cited"),
+        statement: reference.replace("dispatch://", ""),
       };
     },
     async (page, seeded) => {
@@ -4623,7 +4637,7 @@ test("what references the focused row opens from its facts, and each row leads t
       });
 
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expect(tree(page)).toBeVisible();
+      await expect(treeRow(page, seeded.statement)).toBeVisible();
       await expectOpeningLanded(page);
       await focusThePage(page);
       await openDetails(page);
@@ -4658,7 +4672,7 @@ test("what references the focused row opens from its facts, and each row leads t
       expectWordsWhole(drawn, "the long comment's row");
       await expect(rows.getByRole("button"), "a row draws a control that cuts it").toHaveCount(0);
       for (const text of await rows.allTextContents()) {
-        for (const name of ["dispatch://", seeded.specSlug, "spec block", "#b-"]) {
+        for (const name of ["dispatch://", seeded.statement, "#b-"]) {
           expect(
             text,
             `a row of what references the statement names it by "${name}"`
@@ -4666,11 +4680,11 @@ test("what references the focused row opens from its facts, and each row leads t
         }
       }
 
-      await focusRow(page, seeded.statement);
+      await focusTreeRow(page, seeded.statement);
       await page.keyboard.press("j");
-      await expect.poll(() => focusedNodeId(page)).not.toBe(seeded.statement);
+      await expect.poll(() => focusedTreeRow(page)).not.toBe(seeded.statement);
       await page.keyboard.press("k");
-      await expect.poll(() => focusedNodeId(page)).toBe(seeded.statement);
+      await expect.poll(() => focusedTreeRow(page)).toBe(seeded.statement);
       await expect(control, "the list stayed open when the focus moved").toHaveAttribute(
         "aria-expanded",
         "false"
@@ -4679,7 +4693,7 @@ test("what references the focused row opens from its facts, and each row leads t
       await control.click();
       await short.getByRole("link").click();
       await page.mouse.move(0, 0);
-      await expect.poll(() => focusedNodeId(page)).toBe(seeded.comment);
+      await expect.poll(() => focusedTreeRow(page)).toBe(`comment/${seeded.comment}`);
 
       await page.route("**/api/v1/references?**", (route) =>
         new URL(route.request().url()).searchParams.get("to") === seeded.reference
@@ -4717,26 +4731,35 @@ test("at 1440 px Tab from a row passes through the box at the foot into its fact
       await createProject({ key: "CORE", name: "Core" });
       const issue = await createIssue({
         project: "CORE",
-        spec: ":::requirement{#r-tabbed}\nThe history is drawn in Details.\n:::\n",
         title: "Tab to what references a statement",
+      });
+      const post = await createComment(issue.key, { body: "Where the history is drawn." });
+      const { address } = await operate(issue.key, {
+        kind: "requirement",
+        op: "create",
+        text: "The history is drawn in Details.",
+        under: `dispatch://${issue.key}/comment/${post.id}`,
       });
       await createComment(
         issue.key,
-        { body: `Bob checks dispatch://${issue.key}/spec#b-r-tabbed against the page.` },
+        { body: `Bob checks ${address} against the page.` },
         { login: "bob" }
       );
-      const spec = await primarySpec(issue.key);
-      return { key: issue.key, statement: blockNode(spec.slug, "r-tabbed") };
+      await expect
+        .poll(
+          async () => ((await referencesTo(address)).edges ?? []).length,
+          `the comment never came to cite ${address}`
+        )
+        .toBe(1);
+      const statement = address.replace("dispatch://", "");
+      return { key: issue.key, node: statement.split("/")[1] ?? statement, statement };
     },
     async (page, seeded) => {
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expect(tree(page)).toBeVisible();
-      await expectOpeningLanded(page);
-      const facts = await focusedRowFacts(page, seeded.statement);
-      await focusRow(page, seeded.statement);
+      const facts = await rowFacts(page, seeded.key, seeded.statement);
+      await focusTreeRow(page, seeded.statement);
       await expect(facts, "the facts are not the statement's on its row").toHaveAttribute(
         "data-focused-node",
-        seeded.statement
+        seeded.node
       );
       const control = facts.getByRole("button", {
         exact: true,
@@ -4751,7 +4774,7 @@ test("at 1440 px Tab from a row passes through the box at the foot into its fact
       await expect(
         facts,
         "the facts in Details went back to the issue's as the focus went into the box at the page's foot"
-      ).toHaveAttribute("data-focused-node", seeded.statement);
+      ).toHaveAttribute("data-focused-node", seeded.node);
       await walk(
         control,
         `Tab from the box at the page's foot did not reach ${NODE_REFERENCES_WORDS.what_references} in the statement's facts in Details`
@@ -4759,7 +4782,7 @@ test("at 1440 px Tab from a row passes through the box at the foot into its fact
       await expect(
         facts,
         "the facts in Details are not the statement's once Tab reached them"
-      ).toHaveAttribute("data-focused-node", seeded.statement);
+      ).toHaveAttribute("data-focused-node", seeded.node);
       await expect(control).toHaveAttribute("aria-expanded", "false");
       await page.keyboard.press("Enter");
       await expect(
@@ -4862,7 +4885,7 @@ const LONG_OPENER_TASK_LINES = [
   "Read the history from the event log one page of two hundred events at a time, newest first.",
 ] as const;
 
-// SLOW(>=2s): a spec of 41 statements and a plan of two tasks written, the plan's index waited for,
+// SLOW(>=2s): thirteen statements and a plan of two tasks written, and the plan's index waited for.
 test("what references the focused row names a task whose block opens with long attributes by the task's first line", async ({
   browser,
 }) => {
@@ -4870,27 +4893,37 @@ test("what references the focused row names a task whose block opens with long a
     browser,
     async () => {
       await createProject({ key: "CORE", name: "Core" });
-      const pads = Array.from({ length: 40 }, (_, index) => `r-p${String(index).padStart(2, "0")}`);
       const issue = await createIssue({
         project: "CORE",
-        spec: [
-          ":::requirement{#r-served}\nThe history is drawn in Details.\n:::\n",
-          ...pads.map((id) => `:::requirement{#${id}}\nStatement ${id}.\n:::\n`),
-        ].join("\n"),
         title: "Two tasks with long openings serve a statement",
       });
-      const address = (id: string) => `dispatch://${issue.key}/spec#b-${id}`;
+      const post = await createComment(issue.key, { body: "Where the history is drawn." });
+      const written: string[] = [];
+      for (const text of [
+        "The history is drawn in Details.",
+        ...Array.from({ length: 12 }, (_, index) => `Statement ${index}.`),
+      ]) {
+        const { address } = await operate(issue.key, {
+          kind: "requirement",
+          op: "create",
+          text,
+          under: `dispatch://${issue.key}/comment/${post.id}`,
+        });
+        written.push(address);
+      }
+      const [statement, ...pads] = written;
+      if (statement === undefined) throw new Error("the statement was never written");
       const opener = (task: string, atLeast: number): string => {
-        const serves = [address("r-served")];
+        const serves = [statement];
         const line = () => `:::plan_task{#${task} serves="${serves.join(" ")}"}`;
-        for (const id of pads) {
+        for (const pad of pads) {
           if (line().length >= atLeast) break;
-          serves.push(address(id));
+          serves.push(pad);
         }
         return line();
       };
       const long = opener("t-long", 520);
-      const cut = opener("t-cut", 420);
+      const cut = opener("t-cut", 390);
       expect(
         long.length,
         "the first task's opening line is no longer than the excerpt"
@@ -4903,7 +4936,6 @@ test("what references the focused row names a task whose block opens with long a
         cut.length + 1 + LONG_OPENER_TASK_LINES[1].length,
         "the excerpt's cut does not fall inside the second task's first sentence"
       ).toBeGreaterThan(480);
-      const statement = address("r-served");
       await createIssueArtifact(issue.key, {
         content:
           `How ${issue.key} is built.\n\n` +
@@ -4914,20 +4946,15 @@ test("what references the focused row names a task whose block opens with long a
       await expect
         .poll(
           async () =>
-            (await getIssueCoverage(issue.key)).requirements?.find(
-              (row) => row.block_id === "r-served"
-            )?.plan_tasks,
+            ((await referencesTo(statement)).edges ?? []).filter((edge) => edge.kind === "serves")
+              .length,
           `the plan's two tasks never came to serve ${statement}`
         )
         .toBe(2);
-      const spec = await primarySpec(issue.key);
-      return { key: issue.key, statement: blockNode(spec.slug, "r-served") };
+      return { key: issue.key, statement: statement.replace("dispatch://", "") };
     },
     async (page, seeded) => {
-      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-      await expect(tree(page)).toBeVisible();
-      await expectOpeningLanded(page);
-      const facts = await focusedRowFacts(page, seeded.statement);
+      const facts = await rowFacts(page, seeded.key, seeded.statement);
       const references = facts.locator("[data-node-references]");
       await references
         .getByRole("button", { exact: true, name: NODE_REFERENCES_WORDS.what_references })
@@ -4952,8 +4979,9 @@ test("what references the focused row names a task whose block opens with long a
 });
 
 const QUOTING_CODE_NEXT_LINE = "read the log one page at a time";
+const QUOTING_CODE_SPAN = "make history";
 
-// SLOW(>=2s): a statement, a plan of one task and a note whose code quotes it written, the note's
+// SLOW(>=2s): a statement, a plan of one task, a note whose code quotes it and a comment written
 test("what references the focused row names a code block that quotes it by the first line of its code, as code", async ({
   browser,
 }) => {
@@ -4992,6 +5020,7 @@ test("what references the focused row names a code block that quotes it by the f
           `the note's code block never came to reference ${task}`
         )
         .toBe(true);
+      await createComment(issue.key, { body: `Run \`${QUOTING_CODE_SPAN}\` before the history.` });
       return {
         key: issue.key,
         line: `open ${task}`,
@@ -4999,11 +5028,12 @@ test("what references the focused row names a code block that quotes it by the f
       };
     },
     async (page, seeded) => {
-      await gotoIssue(page, `/issues/${seeded.key}/artifacts/${seeded.task.split("#")[0]}`);
-      const spanned = documentEditor(page).locator("code").first();
-      await expect(spanned, "the plan document draws no code span of the task's words").toHaveCount(
-        1
-      );
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      const spanned = page
+        .getByTestId("main-content")
+        .locator("code", { hasText: QUOTING_CODE_SPAN })
+        .first();
+      await expect(spanned, "the comment draws no code span").toBeVisible();
       const span = await spanned.evaluate((node) => {
         const style = getComputedStyle(node);
         return { family: style.fontFamily, weight: style.fontWeight };
@@ -5122,15 +5152,14 @@ test("the facts of a focused ask hold its edit history, its recipients and its c
       page.on("response", threadRead);
 
       const shut = await watchLoad(page);
+      const row = treeRow(page, `ask/${seeded.ask}`);
       await expectNothingLater(page, shut, async () => {
         await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-        await expect(tree(page)).toBeVisible();
+        await expect(row, "the question is not a row of the Conversation tree").toBeVisible();
       });
-      const row = nodeRow(page, seeded.ask).first();
-      await expect(row, "the question is not a row of the outline").toBeVisible();
       await row.focus();
       await expect(row, "the question's row did not take the focus").toBeFocused();
-      await expect.poll(() => focusedNodeId(page)).toBe(seeded.ask);
+      await expect.poll(() => focusedTreeRow(page)).toBe(`ask/${seeded.ask}`);
       await expectNothingLater(page, shut, () => expect(marginShell(page)).toBeHidden());
       expect(askReads, "the facts read the question with Details shut").toEqual([]);
       page.off("response", threadRead);
@@ -5213,7 +5242,11 @@ test("the note of a copy from a question's asker covers no words, with a mouse, 
       },
     },
   };
-  const ask = await createAsk(issue.key, { question: "Which store holds the drafts?" }, asker);
+  const ask = await createAsk(
+    issue.key,
+    { question: "Which store holds the drafts?", under: `dispatch://${issue.key}` },
+    asker
+  );
   for (const [hasTouch, width, font] of [
     [false, DESKTOP.width, 16],
     [true, 390, 16],
@@ -5275,7 +5308,11 @@ test("on a wide touch screen the press areas of a question's copy handles cover 
       origin: { ...factsAsker.actor.origin, tmux: "nightly-release-pipeline-on-the-shared:2.1" },
     },
   };
-  const ask = await createAsk(issue.key, { question: "Which store holds the drafts?" }, asker);
+  const ask = await createAsk(
+    issue.key,
+    { question: "Which store holds the drafts?", under: `dispatch://${issue.key}` },
+    asker
+  );
   const alice = await asUser(browser, "alice", { hasTouch: true });
   try {
     await withIssuePage(alice, "alice");
@@ -5336,11 +5373,17 @@ async function seedLongLists() {
   const issue = await createIssue({
     components: { ids: MANY_COMPONENTS, mode: "explicit" },
     project: "CORE",
-    spec: ":::requirement{#r-cited}\nEvery list draws 20 entries at a time.\n:::\n",
     title: "An issue whose lists run past 20",
   });
+  const post = await createComment(issue.key, { body: "What the lists draw." });
+  const { address: statement } = await operate(issue.key, {
+    kind: "requirement",
+    op: "create",
+    text: "Every list draws 20 entries at a time.",
+    under: `dispatch://${issue.key}/comment/${post.id}`,
+  });
   await Promise.all(
-    Array.from({ length: LONG_LIST - 1 }, (_, index) =>
+    Array.from({ length: LONG_LIST }, (_, index) =>
       createIssueArtifact(issue.key, {
         content: `Notes ${index + 1}.\n`,
         name: `notes-${String(index + 1).padStart(2, "0")}.md`,
@@ -5361,7 +5404,7 @@ async function seedLongLists() {
     Array.from({ length: LONG_LIST }, (_, index) =>
       createComment(
         issue.key,
-        { body: `Citing comment ${index + 1} reads dispatch://${issue.key}/spec#b-r-cited.` },
+        { body: `Citing comment ${index + 1} reads ${statement}.` },
         { login: "bob" }
       )
     )
@@ -5380,8 +5423,13 @@ async function seedLongLists() {
       )
     )
   );
-  const spec = await primarySpec(issue.key);
-  return { key: issue.key, statement: blockNode(spec.slug, "r-cited") };
+  await expect
+    .poll(
+      async () => ((await referencesTo(statement)).edges ?? []).length,
+      `the ${LONG_LIST} citing comments never came to cite ${statement}`
+    )
+    .toBe(LONG_LIST);
+  return { key: issue.key, statement: statement.replace("dispatch://", "") };
 }
 
 async function showEveryEntry(
