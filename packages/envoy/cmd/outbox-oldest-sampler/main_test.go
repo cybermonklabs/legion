@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -114,12 +113,9 @@ func TestSamplerInstallsTheSameExecutableIntoTheRunnerVolume(t *testing.T) {
 func TestSamplerProvesTheCapturedProductSettings(t *testing.T) {
 	t.Parallel()
 	commit := strings.Repeat("a", 40)
-	for _, row := range []struct {
-		name, environment string
-		live, horizon     int64
-	}{
-		{"unset", `{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null,"ENVOY_MACHINE_ID":"dispatch-1"}`, int64(5 * time.Minute), int64(time.Hour)},
-		{"overrides", `{"ENVOY_SESSION_LIVE_WINDOW":"30m","ENVOY_SESSION_GONE_HORIZON":"3h","ENVOY_MACHINE_ID":"dispatch-1"}`, int64(30 * time.Minute), int64(3 * time.Hour)},
+	for _, row := range []struct{ name, environment string }{
+		{"the machine id alone", `{"ENVOY_MACHINE_ID":"dispatch-1"}`},
+		{"with values the sampler does not read", `{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":"3h","ENVOY_MACHINE_ID":"dispatch-1"}`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -137,16 +133,11 @@ func TestSamplerProvesTheCapturedProductSettings(t *testing.T) {
 				Commit             string             `json:"commit"`
 				ProductCommit      string             `json:"product_commit"`
 				ProductEnvironment map[string]*string `json:"product_environment"`
-				EffectiveWindows   struct {
-					Live    int64 `json:"live_ns"`
-					Horizon int64 `json:"horizon_ns"`
-				} `json:"effective_windows"`
 			}
 			if err := json.Unmarshal(stdout.Bytes(), &proof); err != nil {
 				t.Fatal(err)
 			}
-			if proof.Schema != 1 || proof.API != "outbox.OldestOwed" || proof.Commit != commit || proof.ProductCommit != commit ||
-				proof.EffectiveWindows.Live != row.live || proof.EffectiveWindows.Horizon != row.horizon {
+			if proof.Schema != 1 || proof.API != "outbox.OldestOwed" || proof.Commit != commit || proof.ProductCommit != commit {
 				t.Fatalf("configuration proof = %s", stdout.Bytes())
 			}
 			raw, err := json.Marshal(proof.ProductEnvironment)
@@ -173,13 +164,11 @@ func TestSamplerRefusesUnprovedOrInvalidProductSettingsBeforeCredentials(t *test
 	}
 	for _, row := range []struct{ body, refusal string }{
 		{`{}`, "product commit"},
-		{`{"product_commit":"` + strings.Repeat("b", 40) + `","product_environment":{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null,"ENVOY_MACHINE_ID":"dispatch-1"}}`, "product commit"},
-		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null}`), "no captured value for ENVOY_SESSION_GONE_HORIZON"},
-		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":"","ENVOY_SESSION_GONE_HORIZON":null,"ENVOY_MACHINE_ID":"dispatch-1"}`), "duration for ENVOY_SESSION_LIVE_WINDOW"},
-		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":"bad","ENVOY_SESSION_GONE_HORIZON":null,"ENVOY_MACHINE_ID":"dispatch-1"}`), "duration for ENVOY_SESSION_LIVE_WINDOW"},
-		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":"0s","ENVOY_MACHINE_ID":"dispatch-1"}`), "duration for ENVOY_SESSION_GONE_HORIZON"},
-		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null}`), "no captured value for ENVOY_MACHINE_ID"},
-		{captured(`{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null,"ENVOY_MACHINE_ID":"dispatch.1"}`), "invalid ENVOY_MACHINE_ID"},
+		{`{"product_commit":"` + strings.Repeat("b", 40) + `","product_environment":{"ENVOY_MACHINE_ID":"dispatch-1"}}`, "product commit"},
+		{captured(`{}`), "no captured value for ENVOY_MACHINE_ID"},
+		{captured(`{"ENVOY_MACHINE_ID":null}`), "no captured value for ENVOY_MACHINE_ID"},
+		{captured(`{"ENVOY_MACHINE_ID":""}`), "invalid ENVOY_MACHINE_ID"},
+		{captured(`{"ENVOY_MACHINE_ID":"dispatch.1"}`), "invalid ENVOY_MACHINE_ID"},
 	} {
 		path := filepath.Join(t.TempDir(), "outbox-sampler.json")
 		if err := os.WriteFile(path, []byte(row.body), 0o600); err != nil {

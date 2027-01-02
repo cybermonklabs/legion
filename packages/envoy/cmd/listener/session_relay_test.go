@@ -1202,7 +1202,7 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 	routes, token := listenerForDispatch(t, relay.deps, relay.mux)
 	var sent listenerwire.SendRequest
 	if err := json.Unmarshal([]byte(loadDispatchFrames(t).Requests[send].Body), &sent); err != nil || sent.DirectSend == nil {
-		t.Fatalf("%s's %q names no direct Send (%v)", dispatchFramesFile, send, err)
+		t.Fatalf("%s's %q names no direct Send (%v)", dispatchRequestsFile, send, err)
 	}
 	messageID := sent.DirectSend.MessageID
 

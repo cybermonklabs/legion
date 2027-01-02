@@ -46,6 +46,7 @@ const (
 	// mention still being sent to that session (sendState waiting): long enough for the relay that
 	// holds the send to settle it, short enough that the copy follows a failed send promptly.
 	mentionPendingDelay = 2 * time.Second
+	controllerWait      = 30 * time.Second
 	// recordTimeout bounds the write of a batch's or a pass's outcome (recordBatch,
 	// recordExpiredCopies), which a stopping process still makes after its context has ended: one
 	// statement, and before a batch's the read of the roles its mention receipts' sessions claimed
@@ -1029,6 +1030,10 @@ func (d Deps) waitForHolders(result outcome, item pendingEvent, holds []*roleFor
 	}
 	d.log().Info("dispatch outbox: event waits for its role's holder", "event_id", item.event.ID,
 		"holder", strings.Join(holders, ","), "holder_state", strings.Join(states, ","), "error", cause)
+	if item.event.Type == model.ControllerFeedEventType && retry.Delay(item.attempts+1) > controllerWait {
+		result.state, result.attempts, result.delay, result.failure = backedOff, item.attempts, new(controllerWait), cause.Error()
+		return result
+	}
 	return d.backOffAttempt(result, item, cause)
 }
 

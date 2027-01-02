@@ -996,7 +996,9 @@ and the event is retried - so it is counted
 here rather than with the failures above. An event whose every failure is such a hold logs its
 back-off at INFO (`dispatch outbox: event waits for its role's holder`). An expired copy held in these states is
 counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
-holder`). An event that reaches the dead-letter threshold logs at ERROR however it was held.
+holder`). An event that reaches the dead-letter threshold logs at ERROR however it was held. A controller-feed
+event never does while it waits for a live controller: the outbox asks for one at least every 30 seconds, with no
+further attempt counted.
 
 A comment's mention waits until every earlier event of its issue or document that its recipient may
 take first has been published, so the recipient takes them in order. The recipient is the mentioned session,

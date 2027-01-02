@@ -9,9 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
-
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/envoybus/roleservicetest"
@@ -19,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -32,27 +28,12 @@ func execAll(t *testing.T, database *store.Store, statements ...string) {
 	}
 }
 
-func startNATSWithPlanner(t *testing.T, holder string, stamp time.Time) (url string, epoch uint64) {
+func startNATSWithPlanner(t *testing.T, holder string) (url string, epoch uint64) {
 	t.Helper()
 	_, url = testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	roleservicetest.Start(t, roleservicetest.At(url), roleservicetest.ByService)
 	epoch = roleservicetest.NewSession(t, roleservicetest.At(url), holder, "process-1", "TT").Take(t, "legion-tt-planner")
-	client, err := envoybustest.Connect([]string{url})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(client.Close)
-	entry, err := json.Marshal(roleresolution.SessionEntry{
-		SessionID: holder, MachineID: "test", SelfSubscribed: true, Capabilities: []string{"steer"}, UpdatedAt: stamp.UnixMilli(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	bucket := envoybustest.OpenTestBucket(t, client, natsgo.KeyValueConfig{Bucket: envoybustest.SessionBucket, Storage: natsgo.MemoryStorage})
-	if _, err := bucket.Put(holder, entry); err != nil {
-		t.Fatal(err)
-	}
 	return url, epoch
 }
 
@@ -106,7 +87,7 @@ func (r reading) copiesOf(kind string) int {
 	return copies
 }
 
-func TestSamplerAppliesCapturedWindowsToTheActualRead(t *testing.T) {
+func TestSamplerReadsARolesHolderWithTheCapturedMachineID(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	execAll(t, database,
@@ -117,28 +98,17 @@ func TestSamplerAppliesCapturedWindowsToTheActualRead(t *testing.T) {
 		 values ('TT-1', 1, 'child.status', '{"kind":"session","id":"ses_writer"}', '{"key":"TT-child","status":"done"}', true)`,
 		`update issues set last_seq = 1 where key = 'TT-1'`,
 	)
-	url, _ := startNATSWithPlanner(t, "ses_writer", time.Now().Add(-10*time.Minute))
-	for _, row := range []struct {
-		name, live string
-		roleCopies int
-	}{
-		{"captured override", `"30m"`, 0},
-		{"captured unset", "null", 1},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			got := firstOwedReading(t, database, url, `{"ENVOY_SESSION_LIVE_WINDOW":`+row.live+`,"ENVOY_SESSION_GONE_HORIZON":null,"ENVOY_MACHINE_ID":"dispatch-1"}`)
-			if got.Error != nil || got.copiesOf("role_forward") != row.roleCopies || got.ReadDuration == nil || got.ReadDuration.Postgres <= 0 {
-				t.Fatalf("sampler's actual reading = %+v, want %d role copies with SQL timing", got, row.roleCopies)
-			}
-		})
+	url, _ := startNATSWithPlanner(t, "ses_writer")
+	got := firstOwedReading(t, database, url, `{"ENVOY_MACHINE_ID":"dispatch-1"}`)
+	if got.Error != nil || got.copiesOf("role_forward") != 1 || got.ReadDuration == nil || got.ReadDuration.Postgres <= 0 {
+		t.Fatalf("sampler's actual reading = %+v, want one role copy with SQL timing", got)
 	}
 }
 
 func TestSamplerCountsNoCopyBesideAMentionThatWaitsForItsSessionsRole(t *testing.T) {
 	t.Parallel()
 	const comment = "00000000-0000-0000-0000-000000000001"
-	url, epoch := startNATSWithPlanner(t, "ses_reader", time.Now())
+	url, epoch := startNATSWithPlanner(t, "ses_reader")
 	database := storetest.Open(t)
 	execAll(t, database,
 		`insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice')`,
@@ -155,7 +125,7 @@ func TestSamplerCountsNoCopyBesideAMentionThatWaitsForItsSessionsRole(t *testing
 		 select 'comment', '`+comment+`', 'role:legion-tt-planner', 1, id, 'issue:TT-1', 1, 'legion-tt-planner', 'mention', 'steer', '`+comment+`:role:legion-tt-planner:steer', 'queued', now(), 'ses_reader', `+strconv.FormatUint(epoch, 10)+` from events`,
 		`update issues set last_seq = 1 where key = 'TT-1'`,
 	)
-	got := firstOwedReading(t, database, url, `{"ENVOY_SESSION_LIVE_WINDOW":null,"ENVOY_SESSION_GONE_HORIZON":null,"ENVOY_MACHINE_ID":"dispatch-1"}`)
+	got := firstOwedReading(t, database, url, `{"ENVOY_MACHINE_ID":"dispatch-1"}`)
 	if got.Error != nil || got.copiesOf("owner_topic") != 1 || got.copiesOf("session") != 0 {
 		t.Fatalf("sampler's actual reading = %+v, want the owner's topic and no copy for the session", got)
 	}

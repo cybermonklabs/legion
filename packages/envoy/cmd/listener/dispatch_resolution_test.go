@@ -32,7 +32,7 @@ func sendText(t *testing.T, name string) string {
 		Message string `json:"message"`
 	}
 	if err := json.Unmarshal([]byte(loadDispatchFrames(t).Requests[name].Body), &body); err != nil || body.Message == "" {
-		t.Fatalf("%s's %q names no message (%v)", dispatchFramesFile, name, err)
+		t.Fatalf("%s's %q names no message (%v)", dispatchRequestsFile, name, err)
 	}
 	return body.Message
 }

@@ -205,12 +205,12 @@ func dispatchsRequest(t *testing.T, name, target, role, text, authorize string) 
 			t.Fatalf("decode %s's body of %q: %v", dispatchRequestsFile, name, err)
 		}
 		if fields["target_session"] != dispatchRequestTarget {
-			t.Fatalf("%s's %q is for %v, want %s", dispatchFramesFile, name, fields["target_session"], dispatchRequestTarget)
+			t.Fatalf("%s's %q is for %v, want %s", dispatchRequestsFile, name, fields["target_session"], dispatchRequestTarget)
 		}
 		fields["target_session"] = target
 		if role != "" {
 			if fields["role"] != dispatchRequestRole {
-				t.Fatalf("%s's %q is for role %v, want %s", dispatchFramesFile, name, fields["role"], dispatchRequestRole)
+				t.Fatalf("%s's %q is for role %v, want %s", dispatchRequestsFile, name, fields["role"], dispatchRequestRole)
 			}
 			fields["role"] = role
 		}

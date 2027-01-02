@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -369,7 +370,7 @@ func TestAFeedCopyCausedByTheControllerReachesIt(t *testing.T) {
 	}
 }
 
-func TestAFeedCopyReachesAControllerAfterFourPassesOfVacancy(t *testing.T) {
+func TestAFeedCopyReachesAControllerWithinTheWaitHoweverLongTheVacancyWas(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	rig := newRoleRig(t)
@@ -379,12 +380,16 @@ func TestAFeedCopyReachesAControllerAfterFourPassesOfVacancy(t *testing.T) {
 	outbox := holding(t, rig.deps())
 	outbox.scan(ctx, unfenced{})
 
-	for range 4 {
+	for range 12 {
 		dueNow(t, rig.database, event.ID)
 		outbox.scan(ctx, unfenced{})
 	}
 	if _, _, destinations := eventState(t, rig.database, event.ID); len(destinations) != 0 || publishedAt(t, rig.database, event.ID) != nil {
-		t.Errorf("four passes without a holder: destinations %v; want an unpublished feed", destinations)
+		t.Errorf("twelve passes without a holder: destinations %v; want an unpublished feed", destinations)
+	}
+	var wait time.Duration
+	if err := rig.database.Pool.QueryRow(ctx, `select next_attempt_at - now() from event_delivery where id = $1`, event.ID).Scan(&wait); err != nil || wait <= 0 || wait > controllerWait {
+		t.Errorf("the feed's next try is %v away (%v), want one within %v", wait, err, controllerWait)
 	}
 
 	rig.roster.claim(feedRole, feedHolder)

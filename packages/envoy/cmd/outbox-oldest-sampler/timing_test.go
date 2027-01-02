@@ -9,43 +9,36 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/roleresolution"
 )
 
-type delayedSamplerHolder struct {
-	roleresolution.Windows
-	fail bool
-}
+type delayedSamplerHolder struct{ fail bool }
 
-func (h delayedSamplerHolder) RoleClaim(ctx context.Context, _ string) (roleresolution.RoleClaim, error) {
+func (delayedSamplerHolder) Holder(ctx context.Context, _ string) (envoy.RoleHolder, error) {
 	select {
 	case <-time.After(5 * time.Millisecond):
-		return roleresolution.RoleClaim{HolderSessionID: "ses_writer"}, nil
+		return envoy.RoleHolder{SessionID: "ses_writer"}, nil
 	case <-ctx.Done():
-		return roleresolution.RoleClaim{}, ctx.Err()
+		return envoy.RoleHolder{}, ctx.Err()
 	}
 }
 
-func (h delayedSamplerHolder) Holder(ctx context.Context, _ string) (roleresolution.SessionEntry, error) {
+func (h delayedSamplerHolder) Session(ctx context.Context, id string) (envoy.Session, error) {
 	if h.fail {
 		<-ctx.Done()
-		return roleresolution.SessionEntry{}, ctx.Err()
+		return envoy.Session{}, ctx.Err()
 	}
 	select {
 	case <-time.After(5 * time.Millisecond):
-		return roleresolution.SessionEntry{UpdatedAt: time.Now().UnixMilli(), SelfSubscribed: true}, nil
+		return envoy.Session{SessionID: id, State: envoy.StateLive}, nil
 	case <-ctx.Done():
-		return roleresolution.SessionEntry{}, ctx.Err()
+		return envoy.Session{}, ctx.Err()
 	}
-}
-
-func (delayedSamplerHolder) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
-	return roleresolution.SessionEntry{}
 }
 
 func TestSamplerMeasuresTheAuthoritativeReadIncludingUnavailable(t *testing.T) {

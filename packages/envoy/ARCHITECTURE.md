@@ -2894,7 +2894,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The event log (`GET /api/v1/events/log`, `GET /api/v2/events`) and the events view of `GET /ws/live` leave out every copy, for every reader; a replay sends none and counts none toward its bounds.
   A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
   Each project's feeds use an outbox owner key apart from its ordinary events, so a vacancy cannot hold up those events.
-  A new claim wakes that project's pending feeds; the outbox's ordinary retries still run if the claim wake is missed.
+  While no live session holds the controller role, the outbox asks again at least every 30 seconds and counts no further attempt, so a new controller gets the pending feeds within that time.
   An unread takeover copy that the listener reports expired waits in Dispatch under its takeover key, not a second expiring keep.
 
 - Dispatch interprets the daemon's queued notices at a dedicated authenticated route, using the same source-party recognizer that the public `dispatchbody` package exposes to the daemon for acceptance.
