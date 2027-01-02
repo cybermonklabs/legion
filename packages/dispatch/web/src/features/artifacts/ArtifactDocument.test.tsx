@@ -20,6 +20,7 @@ import {
 } from "../../__tests__/proof-document";
 import { ApiError, api } from "../../api/client";
 import { DocumentRuntime } from "../doc/runtime";
+import { ItemMatchList } from "../issue/ItemMatchList";
 import { Margin } from "../margin/Margin";
 import { MarginProvider } from "../margin/margin-context";
 import { issue, SelectedItemLabel, specArtifact } from "../margin/margin-fixture";
@@ -156,9 +157,9 @@ function Page({ document, owner }: { document: Artifact; owner: MarginOwner }): 
       commentId={item?.kind === "comment" ? item.id : undefined}
       isClosed={false}
       onVersionChange={() => {}}
-      owner={owner}
       showDiff={false}
       version={undefined}
+      {...(owner.kind === "issue" ? { ItemMatches: ItemMatchList, owner } : { owner })}
     />
   );
 }

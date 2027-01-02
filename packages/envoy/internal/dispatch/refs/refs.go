@@ -201,27 +201,16 @@ func refTargets(found []text.Ref) ([]string, []string) {
 	return kinds, ids
 }
 
-func Stamp(ctx context.Context, tx pgx.Tx, fromKind, fromID string, eventID int64) error {
-	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) { queueStamp(b, fromKind, fromID, &eventID) })
-		return nil
-	})
-}
-
 func QueueStamp(b *store.WriteBatch, fromKind, fromID string) {
-	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) { queueStamp(b, fromKind, fromID, nil) })
+	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) { queueStamp(b, fromKind, fromID, store.LatestEventID) })
 }
 
-func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
-	event, args := store.LatestEventID, []any{fromKind, fromID}
-	if eventID != nil {
-		event, args = "$3", append(args, *eventID)
-	}
+func queueStamp(b *store.WriteBatch, fromKind, fromID, event string) {
 	restore := func() {}
 	if fromKind == graphstore.KindArtifact {
 		restore = b.QueueStatementTimeout(textLinksStampStatementTimeout)
 	}
-	b.Queue("stamp the links of a text", stampTextLinksStatement(event), args...)
+	b.Queue("stamp the links of a text", stampTextLinksStatement(event), fromKind, fromID)
 	restore()
 }
 
@@ -287,7 +276,7 @@ func countedChanges(ctx context.Context, q store.Queryer, changed []Target) (mod
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	messages, err := resolveItemIssues(ctx, q, ItemMessage, lookups["message"])
+	messages, err := resolveItemIssues(ctx, q, ItemComment, lookups["message"])
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}

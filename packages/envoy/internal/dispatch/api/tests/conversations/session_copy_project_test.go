@@ -126,7 +126,7 @@ func TestEachAttemptGoesOutUnderItsOwnKeyWithItsProjectAndItsSmallCopy(t *testin
 			return attempts[attempt-1].State
 		}},
 		{name: "a message", retryMode: "aside", keys: func(id string) [2]string {
-			return [2]string{id + ":steer", id + ":aside"}
+			return [2]string{id + ":session:s1:steer", id + ":session:s1:steer:2"}
 		}, post: func(t *testing.T, handler http.Handler, issue string) (string, string) {
 			id := requireCreatedMessage(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/messages", map[string]any{
 				"body": long, "target": "session:s1", "delivery": "steer",
@@ -256,12 +256,12 @@ func TestAQueuedMessageIsStoredWhereTheSwitchPlacesIt(t *testing.T) {
 				if len(stored) != 2 {
 					t.Fatalf("the queue holds %+v, want one copy of each attempt", stored)
 				}
-				for index, mode := range []string{"steer", "aside"} {
+				for index, sent := range []string{"steer", "steer:2"} {
 					held := stored[index]
 					if held.Subject != subject || held.Envelope.Topic != topic {
 						t.Errorf("attempt %d's copy is on %s with topic %s, want %s with topic %s", index+1, held.Subject, held.Envelope.Topic, subject, topic)
 					}
-					if want := contracts.AgentSendDedupeKey("ghost", message.ID+":"+mode) + ":" + agent; held.MsgID != want {
+					if want := contracts.AgentSendDedupeKey("ghost", message.ID+":session:ghost:"+sent) + ":" + agent; held.MsgID != want {
 						t.Errorf("attempt %d's message id is %q, want %q, the one of its agent subject", index+1, held.MsgID, want)
 					}
 				}

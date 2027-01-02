@@ -34,7 +34,7 @@ type textLinksComparePlace struct {
 	After []string `json:"after,omitempty"`
 }
 
-// Compare compares the next rows after place: what text_links has with what the five old tables, the facts and the
+// Compare compares the next rows after place: what text_links has with what the four old tables, the facts and the
 // events say. It states again what a row of text_links holds and does not call text_links_follow, whose mistakes it
 // has to find.
 //
@@ -87,7 +87,7 @@ func (c *TextLinks) Compare(ctx context.Context, tx pgx.Tx, place json.RawMessag
 // Equal says whether both places hold the same links of one text, under the lock that a save of it
 // takes. Where it cannot hold the text now, it says no.
 func (c *TextLinks) Equal(ctx context.Context, tx pgx.Tx, item store.OpenTableCopyItem) (bool, error) {
-	_, held, err := holdLinkedText(ctx, tx, item)
+	_, held, err := c.holdText(ctx, tx, item)
 	if err != nil || !held {
 		return false, err
 	}
@@ -257,7 +257,7 @@ func compareWholeTexts(ofText string) string {
 	return `
 	with part as materialized (
 		select r.from_kind, r.from_id, ` + graphstore.StoredLinkKindSQL(`r.to_kind`) + ` as to_kind, r.to_kind as old_kind, r.to_id, r.created_at, r.source_seq,
-			r.from_kind in ('artifact', 'ask', 'comment', 'message') and r.from_id` + isTextID + ` as known,
+			r.from_kind in ('artifact', 'ask', 'comment') and r.from_id` + isTextID + ` as known,
 			row_number() over (order by r.from_kind, r.from_id, r.to_kind, r.to_id) as place
 		from refs r
 		where (r.from_kind, r.from_id, r.to_kind, r.to_id) > (($3::text[])[1], ($3::text[])[2], ($3::text[])[3], ($3::text[])[4])` + ofText + `
@@ -276,7 +276,7 @@ func compareWholeTexts(ofText string) string {
 	)` + comparedLines(`p.from_kind, p.from_id, p.old_kind, p.to_id`, `
 		select 'links' as name, count(*) from due
 		union all
-		select 'unknown_text', count(*) from part where not known`)
+		select 'unknown_text', count(*) from part where not known and from_kind <> 'message'`)
 }
 
 func (s textLinkSource) compareLeft(ofText string) string {

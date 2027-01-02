@@ -41,9 +41,15 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 		}},
 		{"a comment's citation of a part added, edited and removed", func(w *keptWorld) {
 			m, part := w.ids.message, "ask/"+w.ids.ask+"#p1"
+			before := w.liveOfEach(w.ids.ask)
 			w.change(marks, func() {
 				w.write(keptLinks(`('comment', $1, 'b1', 'mentions', 'ask_block', $2)`), m, part)
 			})
+			for i, count := range w.liveOfEach(w.ids.ask) {
+				if count != before[i]+1 {
+					w.t.Fatalf("after a moved post cites a part of the ask, %+v counts %d, want %d: its citation counted once", w.readers[i], count, before[i]+1)
+				}
+			}
 			w.change(marks, func() {
 				w.write(`update text_links set to_id = 'ask/' || $2 || '#p9' where from_id = $1::uuid and to_id = $3`, m, w.ids.ask, part)
 			})
@@ -143,7 +149,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				w.truncateAndCopy("text_links", "to_id <> "+store.QuoteLiteral(w.ids.other))
 			})
 			w.change(keptChecks{noStorageCheck: true, noPendingCheck: true}, func() {
-				w.write(`truncate messages cascade`)
+				w.write(`truncate ask_blocks cascade`)
 			})
 		}},
 		{"the database's backends ended after a write no worker counted", func(w *keptWorld) {
@@ -224,7 +230,7 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 			w.settle()
 			w.change(pending, func() {
 				w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-					values ('block', 'KEPT/doc#b5', 'paragraph', 'project', 'live', '{}', now(), '{}', 0)`)
+					values ('block', 'KEPT/doc#b5', 'paragraph', 'project', 'gone', '{}', now(), '{}', 0)`)
 			})
 			w.change(pending, func() { w.replica(`delete from graph_nodes where kind = 'block' and id = 'KEPT/doc#b5'`) })
 			w.change(pending, func() {

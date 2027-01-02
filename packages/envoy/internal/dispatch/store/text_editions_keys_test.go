@@ -40,9 +40,9 @@ func TestAnEditionThatIsCopiedBeforeItsTextHasKeysTakesThemInTheKeyFill(t *testi
 
 func TestTheKeysOfTheEditionsAreAnUnfinishedStepOfTheKeyFill(t *testing.T) {
 	t.Parallel()
-	before := migrationBefore(t, 20270101220101)
+	before := migrationBefore(t, 20270102062101)
 	database := openMigratedTestStore(t, before)
-	migrateAbove(t, database, before, 20270101220101)
+	migrateAbove(t, database, before, 20270102062101)
 	if open := countRowSecurityRows(t, database, "key_fills", "t.table_name = 'text_editions' and t.started_at is null and t.done_at is null"); open != 1 {
 		t.Errorf("key_fills holds %d unfinished rows of text_editions, want 1", open)
 	}

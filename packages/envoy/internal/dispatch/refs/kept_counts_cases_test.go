@@ -524,7 +524,7 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 			}
 		}
 	}
-	markedAlone := []string{"comment_blocks", "message_blocks"}
+	markedAlone := []string{"comment_blocks"}
 	marked := slices.DeleteFunc(slices.Clone(keptCountedRelations), func(relation string) bool {
 		return slices.Contains(markedAlone, relation)
 	})
@@ -546,7 +546,7 @@ func TestTheKeptAskCountMarksEveryRelationItReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	var want []string
-	for _, relation := range keptCountedRelations {
+	for _, relation := range slices.Concat(keptCountedRelations, oldLinkTables, []string{"message_blocks"}) {
 		for _, event := range keptCountEvents {
 			want = append(want, relation+" backlink_mark_"+relation+"_"+event)
 		}
@@ -770,7 +770,8 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 		{"a citing node's kind or id changed under links that name its old key", func(w *keptWorld) {
 			p := w.ids.private
 			w.replica(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-				values ('block', 'KEPT/doc#b1', 'paragraph', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0)`)
+				values ('block', 'KEPT/doc#b1', 'paragraph', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0);
+				update graph_nodes set state = 'gone' where kind = 'block' and id = 'KEPT/doc#b2'`)
 			w.settle()
 			type key struct{ kind, id string }
 			for _, move := range []struct{ from, to key }{

@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestThePreviousReleaseWritesLinksWhileThisBuildCopiesThem: the previous release writes documents, comments and
-// messages. Then text_links is empty, as it is before the fill, and the previous release goes on writing beside the
+// TestThePreviousReleaseWritesLinksWhileThisBuildCopiesThem: the previous release writes documents and
+// comments. Then text_links is empty, as it is before the fill, and the previous release goes on writing beside the
 // fill of this build. At last a server of this build writes the same kinds of text in turn with it. At the end both
 // places hold the same links.
 func TestThePreviousReleaseWritesLinksWhileThisBuildCopiesThem(t *testing.T) {

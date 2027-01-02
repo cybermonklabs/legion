@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The acts that the daemon makes as the pane's own Unix user are `legion pane-host <op>` in place of
+  `legion worker-shim host <op>`, and the launcher of a tmux pane is `legion pane-host launcher` in place of
+  `legion worker-shim launcher`. `legion worker-shim` is the worker shim alone. An operator whose config sets
+  `runtime.tmux.pane_user` adds `<legion> pane-host *` to the sudo rule beside `<legion> worker-shim *` before the
+  daemon of this release starts: without it the daemon does not boot, and `legion config check` says the same.
+  Such an operator also stops the daemon before replacing the `legion` file in place, or restarts it at once: a
+  daemon of the previous release that still runs calls `worker-shim host` on the new file, which refuses it.
+  A project with no `pane_user` changes nothing.
+time: 2027-01-02T03:54:00Z
+custom:
+  Issue: INFRA-8609

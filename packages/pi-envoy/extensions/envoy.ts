@@ -256,6 +256,7 @@ import {
   followNatsCredential,
   keepNatsCredential,
 } from "@legion/envoy-client/nats-credential";
+import { logNatsOutages } from "@legion/envoy-client/nats-outage";
 import {
   type RegistrationLane,
   type RegistrationSend,
@@ -278,6 +279,11 @@ import {
   sessionDispatchSettings,
   sessionSettings,
 } from "@legion/envoy-client/session-settings";
+import {
+  createCommandScope,
+  SHELL_COMMAND_LIMIT_MS as DEFAULT_SHELL_COMMAND_LIMIT_MS,
+  type RunningShellCommand,
+} from "@legion/envoy-client/shell-host";
 import { postSlackReply } from "@legion/envoy-client/slack-post";
 import { openAskAge, sanitizeAskQuestionHead } from "@legion/envoy-client/stale-asks";
 import {
@@ -532,6 +538,15 @@ import {
 import { hostJob } from "../src/omp-job-ends";
 import { ompToolDescriber, readToolStartsAhead } from "../src/omp-tool-kinds";
 import { opensAsk } from "../src/opens-ask";
+import { createPiShellAdapter } from "../src/pi-shell-adapter";
+import {
+  PROGRAM_SOCKET_VAR,
+  type ProgramBeside,
+  programBesideAt,
+  registryBeside,
+  subscribeNoticeBeside,
+  unsubscribeBeside,
+} from "../src/program-beside";
 import { createEntryRuntime, noticeDetails } from "../src/record-runtime";
 import { registrationProofStore } from "../src/registration-proof";
 import {
@@ -613,14 +628,9 @@ import {
 import { createTranscriptSources } from "../src/transcript-sources";
 import { TypedPictures } from "../src/typed-pictures";
 import {
-  runShellCommand,
-  shellCommandBusyReport,
   shellCommandMessage,
   shellCommandMovedReport,
-  shellCommandReport,
   shellCommandShutdownReport,
-  shellCommandStoppedReport,
-  shellCommandWithheldReport,
 } from "../src/typed-shell";
 import {
   type CardDelivery,
@@ -1359,6 +1369,7 @@ interface EnvoyExtensionSetup {
   readonly envoy: SessionSettings["envoy"];
   readonly dispatchConfigFor: (session: BrokerSessionName) => Promise<ActiveDispatchConfig>;
   readonly inbound: boolean;
+  readonly program: ProgramBeside | undefined;
   readonly startNotice: string;
   readonly askNudge: SessionSwitchSetting;
   readonly admission: AdmissionGate;
@@ -1476,6 +1487,8 @@ function askNudgeSettingFor(): SessionSwitchSetting | Promise<SessionSwitchSetti
   return configFile === null ? { enabled: true, error: null } : askNudgeSetting(configFile.path);
 }
 
+const processCommands = new Map<string, RunningShellCommand>();
+
 export default async function envoyExtension(
   hostApi: PiApi,
   nativePath: NativeBuild = releasedNative
@@ -1510,6 +1523,10 @@ export default async function envoyExtension(
   const { envoy } = atStart;
   const dispatchConfigFor = (session: BrokerSessionName) => dispatchConfigForSession(session);
   const inbound = envoy.enabled && !("off" in envoy.inbound);
+  const program =
+    envoy.enabled && "off" in envoy.inbound && envoy.inbound.chosen === true
+      ? programBesideAt(process.env[PROGRAM_SOCKET_VAR] ?? "")
+      : undefined;
   const startNotice = atStart.notice ?? "";
   const askNudgeRead = askNudgeSettingFor();
   const askNudge = askNudgeRead instanceof Promise ? await askNudgeRead : askNudgeRead;
@@ -1523,6 +1540,7 @@ export default async function envoyExtension(
     envoy,
     dispatchConfigFor,
     inbound,
+    program,
     startNotice,
     askNudge,
     admission: new AdmissionGate((error) =>
@@ -1684,6 +1702,7 @@ export default async function envoyExtension(
   );
   const roleClaimBridgePart = installRoleClaimBridge(
     {
+      ...setup,
       ...markLegionManagedPart,
       ...inboundDialPart,
       ...deliveryPart,
@@ -1816,7 +1835,7 @@ function installAskNudgeSettings(scope: EnvoyExtensionSetup) {
 type AskNudgeSettingsPart = ReturnType<typeof installAskNudgeSettings>;
 
 function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionState) {
-  const { logger, envoy } = scope;
+  const { logger, envoy, program } = scope;
   const serverClock = new ServerClock(() => Date.now());
   const active = envoy.enabled
     ? {
@@ -1846,7 +1865,9 @@ function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionStat
   const inbound = active?.settings.inbound;
   const brokerServers = nativeWayServers(inbound);
   const lacksRelay = (): boolean => brokerServers !== undefined && vars.way?.relay === undefined;
+  const beside = program && registryBeside(program, () => vars.sessionID);
   const sessionRegistry = (): SessionRegistry => {
+    if (beside !== undefined) return beside;
     if (!lacksRelay()) return requireEnvoy().client;
     const native = nativeOf(vars);
     if (native === undefined) throw withoutPath(vars);
@@ -2342,18 +2363,20 @@ function installInboundDial(
       follow: async (followMs) => {
         if (broker !== undefined) await followNatsCredential(nats, broker, followMs);
       },
-      keep: () =>
-        broker === undefined
-          ? () => undefined
-          : keepNatsCredential(
-              nats,
-              broker,
-              (text) => {
-                logger.warn(`envoy: ${text}`);
-                notify(vars.activeSessionContext, `envoy: ${text}`, "warning");
-              },
-              (text) => logger.warn(`envoy: ${text}`)
-            ),
+      keep: () => {
+        const log = (text: string): void => logger.warn(`envoy: ${text}`);
+        const stopOutages = logNatsOutages(nats, { session: () => vars.sessionID, log });
+        if (broker === undefined) return stopOutages;
+        const warn = (text: string): void => {
+          log(text);
+          notify(vars.activeSessionContext, `envoy: ${text}`, "warning");
+        };
+        const stopKeeper = keepNatsCredential(nats, broker, warn, log);
+        return () => {
+          stopOutages();
+          stopKeeper();
+        };
+      },
     });
   };
 
@@ -2948,17 +2971,10 @@ function installPersonTurns(
     }
   };
 
-  const SHELL_COMMAND_LIMIT_MS = Number(process.env.ENVOY_SHELL_COMMAND_LIMIT_MS ?? "") || 120_000;
+  const SHELL_COMMAND_LIMIT_MS =
+    Number(process.env.ENVOY_SHELL_COMMAND_LIMIT_MS ?? "") || DEFAULT_SHELL_COMMAND_LIMIT_MS;
 
-  const runningShellCommands = new Map<
-    string,
-    {
-      readonly command: string;
-      readonly finished: Promise<void>;
-      readonly stopStart: () => void;
-      stop: () => void;
-    }
-  >();
+  const shellScope = createCommandScope(processCommands);
 
   const sendCommandOutcome = async (
     delivery: DispatchDelivery,
@@ -3153,14 +3169,6 @@ function installPersonTurns(
     const { session, identity, records, messageID, line, command, closed, hasMoved, start } = turn;
     const before = closed();
     if (before !== undefined) return { report: before, outcome: "not_sent" };
-    const running = runningShellCommands.get(session);
-    if (running !== undefined) {
-      return { report: shellCommandBusyReport(line, running.command), outcome: "refused" };
-    }
-    const cwd = vars.sessionDirectory || process.cwd();
-    const finished = Promise.withResolvers<void>();
-    let started = false;
-    let stopped = false;
     let isLate = false;
     const wait = { since: Date.now(), waitedMs: 0 };
     const startAfterMove = async (error: unknown): Promise<void> => {
@@ -3170,78 +3178,71 @@ function installPersonTurns(
       await records.save("command-state", { identity, command: line, state: "started" });
       isLate = isStartLate(records.hold, wait);
     };
-    const claim = {
-      command,
-      finished: finished.promise,
-      stopStart: () => {
-        stopped = true;
+    const adapter = createPiShellAdapter(
+      {
+        sessionId: () => session,
+        isShuttingDown: () => vars.shuttingDown,
+        isSessionOpen: () => sessionOpen(session),
+        isSessionCurrent: () => closed() === undefined && !isLate,
+        workingDirectory: () => vars.sessionDirectory || process.cwd(),
       },
-      stop: () => {},
-    };
-    runningShellCommands.set(session, claim);
-    try {
-      await start(line)
-        .catch(startAfterMove)
-        .catch((error: unknown) => {
-          if (closed() === undefined || error instanceof StartRefusedError) throw error;
-        });
-      const notStarted = stopped ? shellCommandStoppedReport(line) : undefined;
-      const late = closed() ?? notStarted ?? (isLate ? COMMAND_LATE_REPLY : undefined);
-      if (late !== undefined) return { report: late, outcome: "not_sent" };
-      const result = await runShellCommand(command, {
-        cwd,
-        limitMs: SHELL_COMMAND_LIMIT_MS,
-        started: (stop) => {
-          started = true;
-          claim.stop = stop;
+      {
+        beforeExecute: async () => {
+          await start(line)
+            .catch(startAfterMove)
+            .catch((error: unknown) => {
+              if (closed() === undefined || error instanceof StartRefusedError) throw error;
+            });
         },
-      });
-      const handed = sessionOpen(session);
-      const printed = shellCommandReport(line, result);
-      const report = handed ? printed : shellCommandWithheldReport(printed);
-      if (session !== "") {
-        agentStreamOf(session).record(
-          agentStreamFramesSubject(session),
-          {
-            content: [{ text: report, type: "text" }],
-            role: "user",
-            tag: messageID,
-            timestamp: Date.now(),
-          },
-          false,
-          messageID,
-          undefined,
-          false
-        );
-      }
-      if (handed) {
-        try {
-          void pi.sendMessage(
+        onReport: (sid, report, mid) => {
+          if (sid !== "") {
+            agentStreamOf(sid).record(
+              agentStreamFramesSubject(sid),
+              {
+                content: [{ text: report, type: "text" }],
+                role: "user",
+                tag: mid,
+                timestamp: Date.now(),
+              },
+              false,
+              mid,
+              undefined,
+              false
+            );
+          }
+        },
+        warn: (message) => logger.warn(message),
+        onContextInject: async (_sid, report, mid) => {
+          await pi.sendMessage(
             {
               content: shellCommandMessage(report),
               customType: "envoy-message",
               details: {
                 ...LOCAL_ENVOY_NOTICE,
-                ...({ dispatchMessageId: messageID } satisfies DispatchMessageCardDetails),
+                ...({ dispatchMessageId: mid } satisfies DispatchMessageCardDetails),
               },
               display: true,
             },
             { deliverAs: "nextTurn", triggerTurn: false }
           );
-        } catch (error) {
-          logger.warn("envoy: the agent did not take a copy of a shell command report", {
-            error: messageFor(error),
-            messageID,
-          });
-        }
+        },
       }
-      return started
-        ? { report, outcome: "ran" }
-        : { report, outcome: "refused", failure: "the shell did not start" };
-    } finally {
-      if (runningShellCommands.get(session) === claim) runningShellCommands.delete(session);
-      finished.resolve();
+    );
+    const result = await shellScope.executeCommand(adapter, session, command, line, {
+      limitMs: SHELL_COMMAND_LIMIT_MS,
+      messageId: messageID,
+    });
+    if (result.refusal === "busy") return { report: result.report, outcome: "refused" };
+    if (result.refusal !== undefined) {
+      const late = isLate && result.refusal === "stale";
+      return {
+        report: closed() ?? (late ? COMMAND_LATE_REPLY : result.report),
+        outcome: "not_sent",
+      };
     }
+    return result.started
+      ? { report: result.report, outcome: "ran" }
+      : { report: result.report, outcome: "refused", failure: "the shell did not start" };
   };
 
   const answerShellCommand = async (
@@ -3272,7 +3273,7 @@ function installPersonTurns(
   ): Promise<HandledOutcome | undefined> => {
     const session = owner.sessionID;
     while (resumed === true && relayOpen(owner)) {
-      const running = runningShellCommands.get(session);
+      const running = shellScope.getRunning(session);
       if (running === undefined) break;
       await running.finished;
       if (inputWithdrawn({ input })) return undefined;
@@ -3745,7 +3746,8 @@ function installPersonTurns(
   return {
     btwEvents,
     noteBtw,
-    runningShellCommands,
+    shellScope,
+    stopRunningShellCommands: () => shellScope.stopAll(),
     answers,
     answerKey,
     answerOnce,
@@ -5058,6 +5060,13 @@ function installDelivery(
     checkControllerRequest,
   } = scope;
   const heldMessagesOf = heldMessagesOfSessions();
+  const heldBy = (sessionID: string): HeldMessages =>
+    heldMessagesOf({
+      sessionID,
+      dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => sessionID),
+      log: (message, detail) => logger.warn(message, detail),
+      startTimer: (run, delayMs) => plainTimers.setTimeout(run, delayMs),
+    });
   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
     later.hostSessionID(...args);
   const sessionOpen: EnvoyExtensionLater["sessionOpen"] = (...args) => later.sessionOpen(...args);
@@ -6912,12 +6921,7 @@ function installDelivery(
       waitingHandoffs: new Map(),
       pendingInputs: new Map(),
       heldInputs: new Map(),
-      held: heldMessagesOf({
-        sessionID: id,
-        dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => id),
-        log: (message, detail) => logger.warn(message, detail),
-        startTimer: (run, delayMs) => plainTimers.setTimeout(run, delayMs),
-      }),
+      held: vars.way?.sessionID === id ? vars.way.held : heldBy(id),
       works: new WeakSet(),
       subscription: undefined,
       subagentDirect: undefined,
@@ -6999,7 +7003,7 @@ function installDelivery(
     const owner = vars.relay;
     if (owner === undefined) return;
     vars.relay = undefined;
-    void owner.held.end();
+    if (owner.held !== vars.way?.held) void owner.held.end();
     if (vars.shuttingDown) vars.stoppedRelay = owner;
     for (const [claim, onReturn] of owner.waitingHandoffs) {
       onReturn?.();
@@ -7136,6 +7140,7 @@ function installDelivery(
     tellUntold,
     subscribeRelay,
     closeRelay,
+    heldBy,
     takeDeliveryAnswer,
   };
 }
@@ -7364,7 +7369,7 @@ function installAgentStream(
     settleWritten,
     unwritten,
     tellUntold,
-    runningShellCommands,
+    shellScope,
     answers,
     answerKey,
     within,
@@ -8376,7 +8381,7 @@ function installAgentStream(
     const abortTurn = (): void => {
       const pending = abort.call(context);
       unwritten.unreadStopped(session);
-      runningShellCommands.get(session)?.stopStart();
+      shellScope.getRunning(session)?.stopStart();
       void pending
         ?.catch((error: unknown) => {
           stop.failure = abortFailure(error);
@@ -8883,6 +8888,7 @@ function installRegistration(
     pi,
     logger,
     notify,
+    program,
     active,
     sessionRegistry,
     lacksRelay,
@@ -8920,7 +8926,9 @@ function installRegistration(
     later.inTopicTurns(...args);
   const sessionRole = goTrimSpace(process.env.ENVOY_SESSION_ROLE ?? "") || undefined;
   const sessionRoleSession = process.env.ENVOY_SESSION_ROLE_SESSION?.trim() || undefined;
-  const roleTopics = readRoleTopics(process.env[ROLE_TOPICS_VAR]);
+  const roleTopics = readRoleTopics(
+    program === undefined ? process.env[ROLE_TOPICS_VAR] : undefined
+  );
   if (roleTopics.error !== undefined) logger.warn(`envoy: ${roleTopics.error}`);
   const roleTopicFollows = createRoleTopicFollows({
     roleTopics,
@@ -9135,6 +9143,13 @@ function installRegistration(
     return answer;
   };
 
+  const registeredByProgram = (): Promise<RegistrationAnswer> => {
+    const { sessionID } = vars;
+    return registrationState.registering({ sessionID, topics: [] }, () =>
+      sessionRegistry().getInterest(sessionID)
+    );
+  };
+
   const tellFollows = (relay: Relay, warnings: SubscribeResult["warnings"]): void => {
     if (vars.relay !== relay) return;
     const { lines } = wishesOnRelay(relay.untoldFollows, () => false, warnings);
@@ -9149,6 +9164,7 @@ function installRegistration(
     relayMissing?: string
   ): Promise<RegistrationAnswer> => {
     if (vars.shuttingDown) return Promise.reject(new RegistrationStoppingError());
+    if (program !== undefined) return registeredByProgram();
     const native = nativeOf(vars);
     if (native !== undefined) return registerNative(native, sent);
     if (lacksRelay()) return Promise.reject(withoutPath(vars));
@@ -9636,6 +9652,7 @@ function installSessionWays(
     tellUntold,
     keepTypedCommands,
     closeRelay,
+    heldBy,
     enterAgentStream,
     takeNativeOrders,
     nativeRemovals,
@@ -9852,6 +9869,7 @@ function installSessionWays(
       sessionId: sessionID,
       process: registrationState.clientInstanceID,
       records,
+      held: heldBy(sessionID),
       openedView: view,
       capabilities: {
         durableRecords: true,
@@ -9954,6 +9972,7 @@ function installSessionWays(
     const { way, nativeMail } = vars;
     if (way === undefined) return;
     if (way.relay !== undefined) endRelay();
+    void way.held.end();
     vars.way = undefined;
     vars.nativeMail = undefined;
     const isLeft = way.sessionID !== host;
@@ -11390,7 +11409,8 @@ function installReconcile(
 type ReconcilePart = ReturnType<typeof installReconcile>;
 
 function installRoleClaimBridge(
-  scope: MarkLegionManagedPart &
+  scope: EnvoyExtensionSetup &
+    MarkLegionManagedPart &
     InboundDialPart &
     DeliveryPart &
     HostSessionPart &
@@ -11401,6 +11421,8 @@ function installRoleClaimBridge(
   vars: EnvoyExtensionState
 ) {
   const {
+    logger,
+    program,
     markLegionManagedSession,
     noteLegionRole,
     requireInbound,
@@ -11438,7 +11460,7 @@ function installRoleClaimBridge(
       throw new Error(`Envoy has no active session for Legion role claim: ${targetSessionID}`);
     }
     markLegionManagedSession(targetSessionID);
-    requireInbound();
+    if (program === undefined) requireInbound();
     requireSessionRoleFor(targetSessionID, role);
     noteLegionRole(targetSessionID, role);
     if (registrationState.establishedFor() !== targetSessionID) {
@@ -11488,7 +11510,7 @@ function installRoleClaimBridge(
         `Envoy has no active session for Legion notice subscription: ${targetSessionID}`
       );
     }
-    requireInbound();
+    if (program === undefined) requireInbound();
     if (registrationState.establishedFor() !== targetSessionID) {
       try {
         await establishForBridge(context);
@@ -11510,7 +11532,13 @@ function installRoleClaimBridge(
     const endsBefore = registrationState.roleEndCount();
     const followedHere = followNew(topic);
     try {
-      await registerSession();
+      if (program === undefined) await registerSession();
+      else {
+        const fault = await subscribeNoticeBeside(program, topic);
+        if (fault !== undefined) {
+          logger.warn("envoy: a notice topic waits for its registration", { topic, error: fault });
+        }
+      }
     } catch (error) {
       if (registrationState.roleEndCount() === endsBefore) {
         for (const subject of followedHere) dropFollow(subject);
@@ -12052,11 +12080,14 @@ function stopRuntimeSubscription(scope: { readonly vars: EnvoyExtensionState }):
 }
 
 function stopShellCommands(
-  scope: Pick<PersonTurnsPart, "returnedShells" | "cancelReturnedShell" | "runningShellCommands">
-): void {
-  const { returnedShells, cancelReturnedShell, runningShellCommands } = scope;
+  scope: Pick<
+    PersonTurnsPart,
+    "returnedShells" | "cancelReturnedShell" | "stopRunningShellCommands"
+  >
+): Promise<void> {
+  const { returnedShells, cancelReturnedShell, stopRunningShellCommands } = scope;
   for (const key of returnedShells.keys()) cancelReturnedShell(key);
-  for (const running of runningShellCommands.values()) running.stop();
+  return stopRunningShellCommands();
 }
 
 function moveClaimInstanceFirst(
@@ -12073,7 +12104,7 @@ function moveClaimInstanceFirst(
 
 function dispatchRepliesSettled(
   scope: Pick<DispatchTurnsAndAsksPart, "acceptingDispatchAttempts" | "movedSendReplies"> &
-    Pick<PersonTurnsPart, "movedBtwReplies" | "returnedCommandReplies">
+    Pick<PersonTurnsPart, "movedBtwReplies" | "returnedCommandReplies" | "answers">
 ): Promise<PromiseSettledResult<unknown>[]> {
   const { acceptingDispatchAttempts, movedSendReplies, movedBtwReplies, returnedCommandReplies } =
     scope;
@@ -12082,6 +12113,7 @@ function dispatchRepliesSettled(
       ...movedSendReplies,
       ...movedBtwReplies.values(),
       ...returnedCommandReplies,
+      ...scope.answers.values(),
     ])
   );
 }
@@ -12159,7 +12191,8 @@ function installSessionLifecycle(
     restoreLocalSessionState,
     bindDispatchSession,
     cardWake,
-    runningShellCommands,
+    answers,
+    stopRunningShellCommands,
     returnedCommandReplies,
     returnedShells,
     cancelReturnedShell,
@@ -12524,10 +12557,10 @@ function installSessionLifecycle(
     settleAgentStreamTurn();
     tmuxPlaces.shutDown();
     cardWake.cancel();
-    stopShellCommands({
+    const shells = stopShellCommands({
       returnedShells,
       cancelReturnedShell,
-      runningShellCommands,
+      stopRunningShellCommands,
     });
     moveClaimInstanceFirst({ publishedInterface, claimInstance });
     vars.recordedSessionKey = recordEnvoySession({
@@ -12557,6 +12590,7 @@ function installSessionLifecycle(
         warn: (message, context) => scrubbedHostLogger.warn(message, context),
       });
       const replies = dispatchRepliesSettled({
+        answers,
         acceptingDispatchAttempts,
         movedSendReplies,
         movedBtwReplies,
@@ -12567,10 +12601,10 @@ function installSessionLifecycle(
           error: messageFor(error),
         })
       );
-      const heldEnded = vars.stoppedRelay?.held.end();
+      const heldEnded = (vars.way ?? vars.stoppedRelay)?.held.end();
       await Promise.all([
         deregistered,
-        Promise.race([Promise.all([replies, closed, heldEnded]), deadline.promise]),
+        Promise.race([Promise.all([shells, replies, closed, heldEnded]), deadline.promise]),
         saved,
       ]);
     } finally {
@@ -13291,7 +13325,9 @@ function installEnvoyToolExecute(
 ) {
   const {
     logger,
+    program,
     requireEnvoy,
+    requireInbound,
     sessionRegistry,
     inbox,
     followed,
@@ -13337,6 +13373,8 @@ function installEnvoyToolExecute(
     });
     if (refusal !== undefined) throw new LoggableError(refusal);
   };
+  const programFor = async (context: SessionContext): Promise<ProgramBeside | undefined> =>
+    (await isSubagent(context)) ? undefined : program;
   later.execute = execute;
   async function execute(
     operation: EnvoyToolOperation,
@@ -13357,10 +13395,18 @@ function installEnvoyToolExecute(
       }
       switch (operation) {
         case EnvoyToolOperation.subscribe: {
-          refuseFollow("envoy_subscribe");
+          const beside = program && (await programFor(context));
+          if (beside === undefined || vars.shuttingDown) refuseFollow("envoy_subscribe");
           const saves = new FollowSaves(signal);
           const { named, refusals } = refusingEmptyTopics(namedTopicsFor(parameters) ?? []);
           const requested = expandSubscriptionTopics(named);
+          if (beside !== undefined) {
+            const answer = await beside.subscribe(requested, signal);
+            return subscribedTopics(
+              { ...answer, warnings: [...refusals, ...answer.warnings] },
+              saves
+            );
+          }
           if (vars.sessionID === "" && (await isSubagent(context))) {
             vars.parentTopicRelay ??= resolveSubagentTopicRelay(
               context.sessionManager.getSessionFile(),
@@ -13498,6 +13544,16 @@ function installEnvoyToolExecute(
             );
             return unsubscribedTopics({ removed, kept: [] }, saves);
           }
+          const beside = program && (await programFor(context));
+          if (beside !== undefined) {
+            const notices = registrationState.pluginRoleSubjects();
+            const answer = await unsubscribeBeside(beside, named, notices, signal);
+            const held = registrationState.heldRole();
+            return unsubscribedTopics(answer, saves, {
+              inbox: legacyAgentSubject(vars.sessionID),
+              lastsFor: held === undefined ? "holds its role" : `holds role ${held}`,
+            });
+          }
           const asked = topicTurns.askToUnfollow();
           const native = nativeOf(vars);
           if (native !== undefined) await native.registry.sync();
@@ -13618,6 +13674,18 @@ function installEnvoyToolExecute(
               interests: topics.map((topic) => ({ topic, source: "live" })),
             });
           }
+          const beside = program && (await programFor(context));
+          if (beside !== undefined) {
+            const { session, topics, ...row } = await beside.session(signal);
+            return toolSuccess(
+              JSON.stringify(
+                { session_id: session, ...row, topics: topics.map(({ topic }) => topic) },
+                null,
+                2
+              ),
+              { interests: topics }
+            );
+          }
           await nativeOf(vars)?.registry.sync();
           const listed = vars.sessionID;
           const registry = await sessionRegistry().getInterest(listed);
@@ -13652,7 +13720,8 @@ function installEnvoyToolExecute(
           );
         }
         case EnvoyToolOperation.inbox: {
-          const deliveries = inbox.deliveries();
+          const beside = program && (await programFor(context));
+          const deliveries = beside === undefined ? inbox.deliveries() : await beside.inbox(signal);
           return toolSuccess(JSON.stringify(deliveries, null, 2), { count: deliveries.length });
         }
         case EnvoyToolOperation.send: {
@@ -13715,6 +13784,8 @@ function installEnvoyToolExecute(
         case EnvoyToolOperation.setRole: {
           const role = stringFor(parameters, "role");
           refuseClaimWhileStopping(role);
+          const beside = program && (await programFor(context));
+          if (program !== undefined && beside === undefined) requireInbound();
           const target = vars.sessionID;
           let claimAdopted = false;
           const moved = await registrationState.roleMoves.run(
@@ -13730,6 +13801,11 @@ function installEnvoyToolExecute(
                 throw new Error(
                   `This session holds role ${held}, and ${bound.join(", ")} lasts only while it does; envoy_role_set does not move it to ${role}`
                 );
+              }
+              if (beside !== undefined) {
+                const taken = await beside.takeRole(role, signal);
+                await handle.claimRole(role);
+                return { released: taken.released, warnings: taken.warnings, following: [] };
               }
               const claimed = await claimNotedRole(handle, target, role);
               return { ...claimed, following: roleTopicFollows.subjects() };

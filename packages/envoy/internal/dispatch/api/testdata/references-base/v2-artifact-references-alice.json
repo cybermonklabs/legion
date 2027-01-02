@@ -1,7 +1,7 @@
 {
   "items": [
     {
-      "kind": "message",
+      "kind": "comment",
       "id": "<uuid-7>",
       "issue_key": "ACME-3",
       "project": "ACME",

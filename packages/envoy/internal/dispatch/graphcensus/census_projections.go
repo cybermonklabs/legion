@@ -15,7 +15,8 @@ var projections = []projection{{
 	table:    "comments",
 	note: "one node per row; the digest is the row's created_at and author, the artifacts its anchor and its" +
 		" artifact_id name and the author graphstore.AuthorOf reads off it, against the node's made_at and" +
-		" made_by and the anchored_to, owned_by and authored_by tuples it states now",
+		" made_by and the anchored_to, owned_by and authored_by tuples it states now; a moved post's row that" +
+		" names no node is counted apart (moved_rows)",
 	rows: `
 		select 'comment ' || c.id::text, c.node_kind, c.node_address,
 		       md5(c.created_at::text || '|' || c.author::text || '|' || ` + statedLinks(
@@ -24,7 +25,10 @@ var projections = []projection{{
 		authoredLink("c.author"),
 	) + `)
 		from comments c` + refs.CommentStoreJoins + `
-		where ` + refs.CommentInTheStore,
+		where ` + refs.CommentInTheStore + ` and not ` + movedClass,
+	moved: `
+		select count(*) from comments c` + refs.CommentStoreJoins + `
+		where ` + refs.CommentInTheStore + ` and ` + movedClass,
 	nodes: `
 		select n.id, md5(n.made_at::text || '|' || n.made_by::text || '|' || ` + currentLinks(graphstore.KindComment,
 		kindIn("t.kind", commentLinkKinds)) + `)
@@ -123,7 +127,7 @@ var projections = []projection{{
 	name:     graphstore.KindPerson,
 	nodeKind: graphstore.KindPerson,
 	table: "comments.author, going_requests.author, asks.author, asks.answer, graph_tuples.decided_by," +
-		" graph_tuples.kept_by, events.payload, graph_nodes.made_by",
+		" agreements.login, events.actor, events.payload, graph_nodes.made_by",
 	note: "no table projects a person, so the row side is the people the projected tables name as authors," +
 		" the owner of each session the server proved that wrote one, the person each ask's answer names and each" +
 		" answer the store took ever named, who wrote each decision and reading and their proved owners, each" +
@@ -138,8 +142,8 @@ var projections = []projection{{
 }, {
 	name:     graphstore.KindSession,
 	nodeKind: graphstore.KindSession,
-	table: "comments.author, going_requests.author, comment_deliveries, message_deliveries, comment_fallback_copies," +
-		" asks.author, ask_followers, graph_tuples.decided_by, events.payload, graph_nodes.made_by",
+	table: "comments.author, going_requests.author, comment_deliveries, comment_fallback_copies, asks.author," +
+		" ask_followers, graph_tuples.decided_by, events.payload, graph_nodes.made_by",
 	note: "no table projects a session, so the row side is the sessions those tables name as authors, as reached," +
 		" as askers, as followers and as who wrote a decision or a reading, the author of each run, the author of" +
 		" each lens, finding, risk and constraint, and of each run whose row is gone, that states its" +
@@ -157,7 +161,7 @@ var projections = []projection{{
 }, {
 	name:     graphstore.KindRole,
 	nodeKind: graphstore.KindRole,
-	table:    "comment_deliveries.target, messages.target, issues.route, events.payload",
+	table:    "comment_deliveries.target, issues.route, events.payload",
 	note: "no table projects a role, so the row side is the roles those tables address now and every role" +
 		" an issue event's route, a message event's target, a new comment's mention or an answer's text ever named",
 	rows: `
@@ -170,7 +174,7 @@ var projections = []projection{{
 }, {
 	name:     graphstore.KindPage,
 	nodeKind: graphstore.KindPage,
-	table:    "comment_deliveries.target, messages.target, issues.route, events.payload",
+	table:    "comment_deliveries.target, issues.route, events.payload",
 	note: "a role's page, whose id is its role's: the row side is the pages of the roles those tables address" +
 		" now and the event log ever named, and a session's own page is no part of this census",
 	rows: `
@@ -289,8 +293,7 @@ var projections = []projection{{
 		"graph_ties' followed_by: the row side is every followed_by edge graph_ties answers out of an ask node"+
 			" not gone, read node by node, as the triple of that node, followed_by and its session, against every"+
 			" followed_by an ask node not gone states now, an edge graph_ties answers from an unmarked row aside",
-		followerRowUnmarked, `
-		select count(*) from ask_followers f where octet_length(f.session_id) > `+addressBound, graphstore.KindAsk),
+		followerRowUnmarked, followerPastBound, graphstore.KindAsk),
 	edgeProjection("ask_parent"+edgeSuffix, graphstore.TupleOwnedBy,
 		"graph_ties' half of an ask's placement, its owned_by: the row side is every owned_by edge graph_ties"+
 			" answers out of an ask node not gone, read node by node, as the triple of that node, owned_by and the"+

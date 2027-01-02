@@ -40,7 +40,8 @@ type releasePassEnv struct {
 }
 
 const (
-	movedPostWritersReleasePass = iota
+	movedPostsCopyReleasePass = iota
+	movedPostWritersReleasePass
 	workflowStepOrderReleasePass
 	workflowTaskAttemptKeysReleasePass
 	personNodesReleasePass
@@ -51,6 +52,12 @@ const (
 )
 
 var releasePasses = [...]releasePass{
+	movedPostsCopyReleasePass: {
+		Name: readiness.PassMovedPostsCopy,
+		Run: func(ctx context.Context, env releasePassEnv) error {
+			return copyMovedPosts(ctx, env.Database)
+		},
+	},
 	movedPostWritersReleasePass: {
 		Name: readiness.PassMovedPostWritersCopy,
 		Run: func(ctx context.Context, env releasePassEnv) error {

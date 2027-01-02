@@ -469,6 +469,11 @@ func backlinkExclusionCases(toKind string) [][]string {
 	return cases
 }
 
+var releaseOneView = `(select g.kind, g.from_kind, g.from_id,
+		case g.to_kind when 'message' then 'comment' when 'message_block' then 'comment_block' else g.to_kind end as to_kind,
+		case g.to_kind when 'message_block' then 'comment/' || substr(g.to_id, 9) else g.to_id end as to_id
+	from graph_edges g where g.from_kind not in ('message', 'message_block'))`
+
 func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 	t.Parallel()
 	fixture := newBacklinkFixture(t)
@@ -502,7 +507,18 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 				if err != nil {
 					t.Fatalf("count %s backlinks excluding %v: %v", toKind, exclusions, err)
 				}
-				want := refstest.ViewBacklinkCounts(t, pool, "graph_edges", toKind, ids, nodeKinds, exclusions)
+				viewKind, _ := MovedPostTarget(toKind, "")
+				viewIDs := make([]string, len(ids))
+				for index, id := range ids {
+					_, viewIDs[index] = MovedPostTarget(toKind, id)
+				}
+				want := map[string]int{}
+				for id, count := range refstest.ViewBacklinkCounts(t, pool, releaseOneView, viewKind, viewIDs, nodeKinds, exclusions) {
+					if toKind == ItemMessage.BlockKind() {
+						id = string(ItemMessage) + strings.TrimPrefix(id, string(ItemComment))
+					}
+					want[id] = count
+				}
 				if !maps.Equal(counts, want) {
 					t.Errorf("%s backlink counts excluding %v = %v; the view says %v", toKind, exclusions, counts, want)
 				}
@@ -701,7 +717,6 @@ var graphViewArms = []graphViewArm{
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment"},
 	{table: "comments", fromKind: "comment", kind: "answers", toKind: "comment"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask"},
-	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message"},
 	{table: "ask_followers", fromKind: "ask", kind: "followed_by", toKind: "session"},
 	{table: "components", fromKind: "component", kind: "part_of", toKind: "component"},
 	{table: "component_depends", fromKind: "component", kind: "depends_on", toKind: "component"},
@@ -711,11 +726,9 @@ var graphViewArms = []graphViewArm{
 	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
 	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
 	{table: "comment_blocks", fromKind: "comment_block", kind: "part_of", toKind: "comment"},
-	{table: "message_blocks", fromKind: "message_block", kind: "part_of", toKind: "message"},
 	{table: "ask_blocks", fromKind: "ask_block", kind: "part_of", toKind: "ask"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment_block"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask_block"},
-	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message_block"},
 }
 
 func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
@@ -776,10 +789,10 @@ func armTexts(arms []graphViewArm) []string {
 	return texts
 }
 
-// graph_ties holds each edge of graph_edges that no text states, and no other. A change of one view
-// that the other does not follow fails here: an arm of its own, or a kind or a source of a fact,
-// since each node of the fixture also states a fact of every kind, one that stands and one that is
-// taken back.
+// graph_ties holds each edge of graph_edges that starts at no message and that no text states, and no
+// other. A change of one view that the other does not follow fails here: an arm of its own, or a kind
+// or a source of a fact, since each node of the fixture also states a fact of every kind, one that
+// stands and one that is taken back.
 func TestTheTiesAreTheEdgesThatNoTextStates(t *testing.T) {
 	t.Parallel()
 	fixture := newBacklinkFixture(t)
@@ -792,11 +805,11 @@ func TestTheTiesAreTheEdgesThatNoTextStates(t *testing.T) {
 			t.Fatalf("read the definition of %s: %v", view, err)
 		}
 		arms[view] = armTexts(slices.DeleteFunc(parseGraphViewArms(t, definition), func(arm graphViewArm) bool {
-			return slices.Contains(oldLinkTables, arm.table)
+			return slices.Contains(oldLinkTables, arm.table) || arm.table == "messages" || arm.table == "message_blocks"
 		}))
 	}
 	if !slices.Equal(arms["graph_edges"], arms["graph_ties"]) {
-		t.Errorf("graph_edges without the arms of links has the arms\n  %s\nand graph_ties\n  %s",
+		t.Errorf("graph_edges without the arms of links and of messages has the arms\n  %s\nand graph_ties\n  %s",
 			strings.Join(arms["graph_edges"], "\n  "), strings.Join(arms["graph_ties"], "\n  "))
 	}
 
@@ -811,16 +824,26 @@ func TestTheTiesAreTheEdgesThatNoTextStates(t *testing.T) {
 		order by target.asserted desc`, slices.Compact(stated)); err != nil {
 		t.Fatalf("state a fact of each kind out of each node: %v", err)
 	}
+	if _, err := pool.Exec(ctx, `
+		insert into block_refs (artifact_id, block_id, from_node, node_kind, node_address, to_kind, to_id, kind, created_version)
+		select document.id, split_part(node.id, '#', 2), node.id, node.kind, node.id, 'issue', 'CORE-2', '`+graphstore.TupleDecidedBy+`', 1
+		from graph_nodes node join artifacts document on document.ref_key = split_part(node.id, '#', 1)
+		where node.kind = '`+BlockNodeKind+`'`); err != nil {
+		t.Fatalf("write the row that graph_edges answers a decision's person with: %v", err)
+	}
 	ofTexts := slices.DeleteFunc(slices.Clone(pmdoc.LinkKinds()), func(kind string) bool { return kind == graphstore.TupleDecidedBy })
 	rows, err := pool.Query(ctx, `
 		with edges as (
 			select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq, dependency_kind from graph_edges
-			where not (from_kind in ('artifact', 'ask', 'comment', 'message', 'block', 'ask_block', 'comment_block', 'message_block', 'future')
+			where from_kind not in ('message', 'message_block')
+				and not (from_kind in ('artifact', 'ask', 'comment', 'block', 'ask_block', 'comment_block', 'future')
 				and (kind = 'mentions' or kind = any($1::text[])))
+		), ties as (
+			select * from graph_ties where from_kind not in ('message', 'message_block')
 		)
-		select 'graph_edges', unshared.* from (select * from edges except all select * from graph_ties) unshared
+		select 'graph_edges', unshared.* from (select * from edges except all select * from ties) unshared
 		union all
-		select 'graph_ties', unshared.* from (select * from graph_ties except all select * from edges) unshared
+		select 'graph_ties', unshared.* from (select * from ties except all select * from edges) unshared
 		union all
 		select 'both', kind, '', from_kind, to_kind, '', null, count(*), null from graph_ties group by kind, from_kind, to_kind`, ofTexts)
 	if err != nil {

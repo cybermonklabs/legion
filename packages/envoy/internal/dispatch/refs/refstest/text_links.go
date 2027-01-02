@@ -9,15 +9,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// TextLinksFromTheOldTables states in text_links every link that refs and the block tables hold.
+// TextLinksFromTheOldTables states in text_links every link that refs and the block tables hold of a document, a
+// question or a comment.
 var TextLinksFromTheOldTables = `
 	with block_link as materialized (
 		select 'artifact' as from_kind, artifact_id as from_id, block_id, kind, to_kind, to_id, created_at, created_version, source_seq, node_kind, node_address
 		from block_refs where kind <> 'decided_by'
 		union all
 		select 'comment', comment_id, block_id, kind, to_kind, to_id, created_at, null, source_seq, null, null from comment_block_refs
-		union all
-		select 'message', message_id, block_id, kind, to_kind, to_id, created_at, null, source_seq, null, null from message_block_refs
 		union all
 		select 'ask', ask_id, block_id, kind, to_kind, to_id, created_at, null, source_seq, null, null from ask_block_refs
 	)
@@ -34,7 +33,7 @@ var TextLinksFromTheOldTables = `
 	select f.from_kind, f.from_id::uuid, '', 'mentions', ` + graphstore.StoredLinkKindSQL("f.to_kind") + `, f.to_id, f.created_at, null, f.source_seq, null
 	from refs f
 	left join block_link b on b.from_kind = f.from_kind and b.from_id = f.from_id::uuid and b.to_kind = f.to_kind and b.to_id = f.to_id
-	where b.from_id is null`
+	where b.from_id is null and f.from_kind in ('artifact', 'ask', 'comment')`
 
 // CopyTextLinks makes text_links hold exactly the links a fixture wrote to refs and the block
 // tables, those of a large text or a slow commit included, which the follow leaves to its job.

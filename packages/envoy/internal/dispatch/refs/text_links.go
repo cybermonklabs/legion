@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // LinkedTo is the condition that a row alias of text_links leads to the node of toKind and toID. The
@@ -25,10 +26,10 @@ func LinkedTo(alias, toKind, toID string) string {
 // row outlives the turn of its block into a decision, whose links are then the decision's. A block whose
 // address is too long for a node is a decision where the index of the blocks says so.
 func DecidesNow(address string) string {
-	return `(exists (select 1 from (select node.supertag, node.state from graph_nodes node where node.kind = '` + BlockNodeKind + `' and node.id = ` + address + ` offset 0) decision
+	return `(exists (select 1 from (select node.supertag, node.state from ` + store.RowByKey(`graph_nodes`, `node`, `id`, address) + ` where node.kind = '` + BlockNodeKind + `' offset 0) decision
 		where decision.supertag = '` + DecisionSupertag + `' and decision.state <> '` + graphstore.StateGone + `')
-		or octet_length(` + address + `) > ` + strconv.Itoa(MaxBlockNodeBytes) + ` and exists (select 1 from document_blocks decision
-			where decision.node_id = ` + address + ` and decision.type = '` + DecisionSupertag + `'))`
+		or octet_length(` + address + `) > ` + strconv.Itoa(MaxBlockNodeBytes) + ` and exists (select 1 from ` + store.RowByKey(`document_blocks`, `decision`, `node_id`, address) + `
+			where decision.type = '` + DecisionSupertag + `'))`
 }
 
 var (
@@ -43,7 +44,7 @@ func linkSourcesWith(ask string) string {
 			cross join lateral (select
 				case when l.block_id <> '' then case l.from_kind when 'artifact' then doc.ref_key else l.from_kind || '/' || l.from_id end || '#' || l.block_id end,
 				` + ask + `
-			) block (address, ask)`
+			offset 0) block (address, ask)`
 }
 
 const (
