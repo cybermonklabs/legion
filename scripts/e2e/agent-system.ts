@@ -179,6 +179,7 @@ async function start() {
     model: values.model,
     daemon: `http://${daemonOwn}:13370`,
     stream: `http://${daemonOwn}:13371`,
+    hub: `nats://${natsName}:${ports.nats}`,
   });
   const settings = {
     processes,
@@ -295,7 +296,7 @@ async function start() {
       name: values["model-name"],
       tokenCommand: process.env.MODEL_TOKEN_COMMAND,
     },
-    addresses: { ...doors, daemonOwn, host: doorsHost, nats: `nats://${natsName}:${ports.nats}` },
+    addresses: { ...doors, daemonOwn, host: doorsHost, nats: doors.hub },
     image,
     github,
   });
