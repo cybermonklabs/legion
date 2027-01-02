@@ -29,8 +29,8 @@ type Asks struct {
 	Questions refs.QuestionSources
 	Events    *events.Broker
 	Origins   text.Origins
-	Texts  *doctext.Texts
-	Server Server
+	Texts     *doctext.Texts
+	Server    Server
 }
 
 // Server is what the use cases take from the web server: the bound of its transactions, what
@@ -178,7 +178,7 @@ func (a *Asks) withoutDocuments(
 	defer tx.Rollback(ctx)
 	writes := writequeue.New(tx, writequeue.Hooks{})
 	defer writes.Discard()
-	if err := write(tx, writes, asks.NewUnsent(writes, a.Origins)); err != nil {
+	if err := write(tx, writes, asks.NewUnsent(writes, a.Origins, a.Texts)); err != nil {
 		return time.Time{}, err
 	}
 	if err := writes.CommitReading(ctx, back); err != nil {
