@@ -16,9 +16,9 @@ import (
 
 var machineEntryImports = []string{"github.com/sjawhar/envoy/cipherclient", "github.com/sjawhar/envoy/internal/cipherclient"}
 
-var machineEntryCallers = []string{
-	"packages/envoy/cipherclient: MachineIdentity calls MachineIdentity",
-	"packages/envoy/cipherclient: MachineKey calls MachineKey",
+var machineEntryAllowed = []string{
+	"packages/envoy/cipherclient: MachineIdentity references MachineIdentity",
+	"packages/envoy/cipherclient: MachineKey references MachineKey",
 }
 
 func TestOnlyTheListedCallersTakeADeviceLoginThroughMachineIdentityOrMachineKey(t *testing.T) {
@@ -50,7 +50,7 @@ func TestOnlyTheListedCallersTakeADeviceLoginThroughMachineIdentityOrMachineKey(
 			if err != nil {
 				return err
 			}
-			found = append(found, machineEntryCalls(filepath.ToSlash(rel), file)...)
+			found = append(found, machineEntryReferences(filepath.ToSlash(rel), file)...)
 			return nil
 		}); err != nil {
 			t.Fatalf("walk %s: %v", tree, err)
@@ -59,20 +59,20 @@ func TestOnlyTheListedCallersTakeADeviceLoginThroughMachineIdentityOrMachineKey(
 	if files == 0 {
 		t.Fatal("UNKNOWN: the census read no Go file")
 	}
-	for _, want := range machineEntryCallers {
+	for _, want := range machineEntryAllowed {
 		if !slices.Contains(found, want) {
-			t.Errorf("UNKNOWN: the census of %d files did not see %q, so it cannot be trusted to see another caller", files, want)
+			t.Errorf("UNKNOWN: the census of %d files did not see %q, so it cannot be trusted to see another reference", files, want)
 		}
 	}
-	for _, call := range found {
-		if !slices.Contains(machineEntryCallers, call) {
-			t.Errorf("%s: a program that proves its trades with a key of its own calls OwnKeyIdentity or OwnKeyMachineKey, which refuse a device login by name", call)
+	for _, reference := range found {
+		if !slices.Contains(machineEntryAllowed, reference) {
+			t.Errorf("%s: a program that proves its trades with a key of its own calls OwnKeyIdentity or OwnKeyMachineKey, which refuse a device login by name", reference)
 		}
 	}
-	t.Logf("read %d Go files; %d calls of MachineIdentity or MachineKey outside this package", files, len(found))
+	t.Logf("read %d Go files; %d references to MachineIdentity or MachineKey outside this package", files, len(found))
 }
 
-func machineEntryCalls(dir string, file *ast.File) []string {
+func machineEntryReferences(dir string, file *ast.File) []string {
 	names := map[string]bool{}
 	for _, spec := range file.Imports {
 		path, err := strconv.Unquote(spec.Path.Value)
@@ -88,26 +88,22 @@ func machineEntryCalls(dir string, file *ast.File) []string {
 	if len(names) == 0 {
 		return nil
 	}
-	var calls []string
+	var references []string
 	for _, decl := range file.Decls {
 		caller := "a package-level value"
 		if fn, ok := decl.(*ast.FuncDecl); ok {
 			caller = fn.Name.Name
 		}
 		ast.Inspect(decl, func(node ast.Node) bool {
-			call, ok := node.(*ast.CallExpr)
-			if !ok {
-				return true
-			}
-			selector, ok := call.Fun.(*ast.SelectorExpr)
+			selector, ok := node.(*ast.SelectorExpr)
 			if !ok {
 				return true
 			}
 			if pkg, ok := selector.X.(*ast.Ident); ok && names[pkg.Name] && slices.Contains([]string{"MachineIdentity", "MachineKey"}, selector.Sel.Name) {
-				calls = append(calls, dir+": "+caller+" calls "+selector.Sel.Name)
+				references = append(references, dir+": "+caller+" references "+selector.Sel.Name)
 			}
 			return true
 		})
 	}
-	return calls
+	return references
 }
