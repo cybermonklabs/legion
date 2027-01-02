@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  When Oh My Pi cannot save a conversation, the architect of the issue now hears 100 seconds after the first write
+  that the sessions database refused. Before, the count began only when Oh My Pi reported the refusal, which could
+  be 50 seconds later: its database client first tries for at least 30 seconds to reach the server. This needs
+  release 8 of Oh My Pi 19.9.0-sami, which names the time of the write. With release 6 or 7 nothing changes.
+time: 2027-01-02T12:10:00Z
+custom:
+  Issue: INFRA-8609
