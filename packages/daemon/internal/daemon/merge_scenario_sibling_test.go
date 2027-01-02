@@ -151,7 +151,7 @@ func TestTheMergeScenarioLeavesTheSiblingItsMergeContainsToTheArchitect(t *testi
 	merger := s.mergerOf(work, head, pull)
 	retro := s.retroOf(work, head, pull)
 	merge, _ := s.protectedMerge(merger, head, pull)
-	retro.submit(t, s.client, report.Facts{Summary: "Reviewed how the delivery went.", Rating: new(4), RatingReason: new("The delivery went as planned."), Commit: head, Body: "{}"})
+	retro.submit(t, s.client, report.Facts{Summary: "Reviewed how the delivery went.", Rating: new(4), RatingReason: new("The delivery went as planned.")})
 	retro.worker.endTurn()
 
 	if !s.r.ancestor(siblingHead, merge) {
