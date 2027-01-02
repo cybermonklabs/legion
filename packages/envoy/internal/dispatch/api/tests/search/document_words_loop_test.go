@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const (
@@ -140,7 +141,7 @@ func TestADocumentWithoutItsNewestVersionHoldsUpNoOther(t *testing.T) {
 	r := startVersionWords(t, func(r versionWordsRun) {
 		lost := r.upload("lost.md", "# Lost\n\nThe marlinspike lies aft.\n")
 		r.seedDocuments(t, 3)
-		pastTheTriggers(t, r.database, `delete from artifact_versions where artifact_id = '`+lost+`'`)
+		storetest.PastTheTriggers(t, r.database, "delete the newest version", `delete from artifact_versions where artifact_id = '`+lost+`'`)
 	}, search.VersionWordsLoopForTest)
 	apitest.RestAfter(t, r.Run, 1, "the builder's rest beside a document whose newest version is gone")
 	r.requireCount(t, documentsWithoutRows, 1, "the documents without rows beside the one whose newest version is gone")
