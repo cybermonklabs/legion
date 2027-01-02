@@ -29,6 +29,19 @@ func (s *Server) ProjectOfProject(ctx context.Context, q core.Queryer, path core
 	return core.ScanProjectKey(q.QueryRow(ctx, `select key, visibility = 'private' from public.projects where key = $1`, path.PathValue("key")))
 }
 
+// ProjectOfKey is the Project hook of an operation whose path names a project by its key. It reads the
+// database of the server that server answers.
+func ProjectOfKey(server func() *core.Server) func(context.Context, routing.PathValues) (string, bool, error) {
+	return func(ctx context.Context, path routing.PathValues) (string, bool, error) {
+		running := server()
+		pool, err := running.ReadyPool()
+		if err != nil {
+			return "", false, err
+		}
+		return Of(running).ProjectOfProject(ctx, pool, path)
+	}
+}
+
 func (s *Server) ProjectOfArtifact(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
 	return artifactProject(ctx, q, path.PathValue("id"))
 }

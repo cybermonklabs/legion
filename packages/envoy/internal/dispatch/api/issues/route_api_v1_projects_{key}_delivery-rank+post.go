@@ -21,6 +21,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	GoingExempt:    GoingWriteReadAsPost,
 	Successor:      core.SuccessorIs(http.MethodPost, "/projects/{key}/delivery-rank"),
 	WriteClass:     routing.ScopeProject,
+	Kind:           routing.KindComputation,
 	ProjectOf:      routing.ProjectPathProject,
 	DelegationRead: true,
 	Shape: core.RouteShape{Status: http.StatusOK, Response: issues.DeliveryRankDecision{}, Request: issues.DeliveryRankRequest{},

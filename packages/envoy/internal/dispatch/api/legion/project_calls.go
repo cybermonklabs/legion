@@ -46,7 +46,7 @@ func ProjectCallOperations(server func() *core.Server) []routing.Binding {
 				return nil, err
 			}
 			return &projectcalls.ControllerAnswer{Body: stored}, nil
-		}, routing.Hooks{}),
+		}, routing.Hooks{Project: requestkit.ProjectOfKey(server)}),
 		routing.Bind(projectcalls.RaiseFence, func(ctx context.Context, in *projectcalls.FenceInput) (*projectcalls.FenceAnswer, error) {
 			caller, err := core.OperationCallerOf(ctx)
 			if err != nil {
@@ -57,14 +57,14 @@ func ProjectCallOperations(server func() *core.Server) []routing.Binding {
 				return nil, err
 			}
 			return &projectcalls.FenceAnswer{Body: fence}, nil
-		}, routing.Hooks{}),
+		}, routing.Hooks{Project: requestkit.ProjectOfKey(server)}),
 		routing.Bind(projectcalls.RecordOutage, func(ctx context.Context, in *projectcalls.OutageInput) (*projectcalls.OutageAnswer, error) {
 			record, err := Of(server()).recordOutage(ctx, in.Key, in.Body, core.OperationWriter)
 			if err != nil {
 				return nil, err
 			}
 			return &projectcalls.OutageAnswer{Body: record}, nil
-		}, routing.Hooks{Recovery: routing.Recover(func(_ context.Context, _ *routing.Request, point core.OutageRecovery) (*projectcalls.OutageAnswer, error) {
+		}, routing.Hooks{Project: requestkit.ProjectOfKey(server), Recovery: routing.Recover(func(_ context.Context, _ *routing.Request, point core.OutageRecovery) (*projectcalls.OutageAnswer, error) {
 			return &projectcalls.OutageAnswer{Body: point.Answer}, nil
 		}, routing.ReplaysLost)}),
 	}

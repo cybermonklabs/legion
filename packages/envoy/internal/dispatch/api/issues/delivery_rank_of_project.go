@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -36,7 +37,7 @@ func DeliveryRankOperations(server func() *core.Server) []routing.Binding {
 				return nil, err
 			}
 			return &rankops.Answer{Body: answer}, nil
-		}, routing.Hooks{}),
+		}, routing.Hooks{Project: requestkit.ProjectOfKey(server)}),
 	}
 }
 

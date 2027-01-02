@@ -31,6 +31,7 @@ type RouteDecl struct {
 	TestHook TestHookMark
 
 	WriteClass routing.WriteScope
+	Kind       routing.ResourceKind
 
 	WritesContent bool
 
