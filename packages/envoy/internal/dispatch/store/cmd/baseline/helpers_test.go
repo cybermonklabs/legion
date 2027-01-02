@@ -410,9 +410,41 @@ if [ "$tool" = pg_dump ]; then
     done
 fi
 start=$(/bin/date +%s%N)
-"$original" "$@"
-status=$?
-end=$(/bin/date +%s%N)
+if [ "$tool" = psql ]; then
+    trace=$(mktemp "${BASELINE_TRACE_LOG}.restore.XXXXXX") || exit 1
+    { printf '%s\n' '\timing on'; cat; } | LC_ALL=C "$original" --echo-queries "$@" > "$trace"
+    status=$?
+    end=$(/bin/date +%s%N)
+    if ! LC_ALL=C awk -v start="$start" '/^Time: [0-9]+\.[0-9]+ ms([[:space:]]|$)/ {
+    if (group == "") exit 2
+    count[group]++
+    total[group] += $2
+    group = ""
+    next
+}
+group == "alter_table" && /^[[:space:]]*ADD CONSTRAINT / { group = "constraint" }
+group != "" || /^[[:space:]]*($|--|\\)/ { next }
+/^CREATE (UNIQUE )?INDEX / { group = "index"; next }
+/^CREATE (FOREIGN |UNLOGGED )?TABLE / { group = "table"; next }
+/^ALTER TABLE .*ADD CONSTRAINT / { group = "constraint"; next }
+/^ALTER TABLE / { group = "alter_table"; next }
+/^CREATE (OR REPLACE )?FUNCTION / { group = "function"; next }
+/^CREATE (CONSTRAINT )?TRIGGER / { group = "trigger"; next }
+/^(GRANT|REVOKE) / { group = "rights"; next }
+/^(SET|SELECT) / { group = "session"; next }
+{ group = "other" }
+END {
+    if (group != "" || length(count) == 0) exit 2
+    for (kind in count) printf "BASELINE_RESTORE %s %s %d %.3f\n", start, kind, count[kind], total[kind]
+}' "$trace" >> "$BASELINE_TRACE_LOG"; then
+        printf 'BASELINE_RESTORE_INCOMPLETE %s\n' "$start" >> "$BASELINE_TRACE_LOG"
+    fi
+    rm -f "$trace"
+else
+    "$original" "$@"
+    status=$?
+    end=$(/bin/date +%s%N)
+fi
 printf 'BASELINE_CLIENT %s %s %s %s %s\n' "$tool" "$phase" "$start" "$end" "$status" >> "$BASELINE_TRACE_LOG"
 exit "$status"
 `), 0700); err != nil {
