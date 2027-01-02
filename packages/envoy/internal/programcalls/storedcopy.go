@@ -58,8 +58,6 @@ type mayBeOwnUnread struct{ error }
 
 func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnacknowledged} }
 
-// onceTaken repeats publish, under one message id, while the stream is full or still works on an earlier
-// publish under that id.
 func (f *Front) onceTaken(ctx context.Context, publish func() (bus.StoredAck, error)) (bus.StoredAck, error) {
 	var waited error
 	ownSend := false
@@ -101,8 +99,6 @@ func (f *Front) onceTaken(ctx context.Context, publish func() (bus.StoredAck, er
 	}
 }
 
-// store publishes item, and says whether the log already held a message under its id. Then it answers with
-// what the sender may read of that one.
 func (c *call) store(ctx context.Context, rec *record, sender requestSender, item *contracts.Envelope,
 	publish func() (bus.StoredAck, error), copyAt func(seq uint64) (contracts.Envelope, error)) (duplicate bool, err error) {
 	ack, err := c.onceTaken(ctx, publish)
@@ -128,8 +124,6 @@ func (c *call) answerStored(ctx context.Context, rec *record, sender requestSend
 	return duplicate
 }
 
-// requestSender is who a request proves that it comes from, for the question whether a stored message is that
-// sender's own.
 type requestSender struct {
 	item          contracts.Envelope
 	tokenSession  string
@@ -175,8 +169,6 @@ func sameSend(item, held contracts.Envelope) bool {
 		held.Urgency == item.Urgency && held.ExpectsReply == item.ExpectsReply
 }
 
-// ofStored is what the sender of asked may read of held, which the log holds under the same id. Another
-// sender's text never comes back: that sender hears at most that the key is taken.
 func (c *call) ofStored(ctx context.Context, sender requestSender, held, asked contracts.Envelope) contracts.Envelope {
 	own := sender.sent(held)
 	switch {
@@ -229,8 +221,6 @@ func (c *call) copyOn(ctx context.Context, subject, dedupeKey string, seq uint64
 	return decodeCopy(stored, dedupeKey)
 }
 
-// keyedCopy reads the copy for session at seq. Dispatch stores a copy for a session on a form of its own,
-// under the same ids, so a repeat can find either.
 func (c *call) keyedCopy(ctx context.Context, session, dedupeKey string, seq uint64) (contracts.Envelope, error) {
 	if seq == 0 {
 		return contracts.Envelope{}, fmt.Errorf("%w: the stream's duplicate verdict on a copy for session %s named no number", errStoredCopyUnread, session)
@@ -266,8 +256,6 @@ type keyedRepeat struct {
 	unread error
 }
 
-// repeatOf finds the message that the log already holds under the id of a keyed send, or nil. It asks before
-// the send is judged, so that a repeat gets the answer of its first try although the session ended since.
 func (c *call) repeatOf(ctx context.Context, item contracts.Envelope, session, msgID string) (*keyedRepeat, error) {
 	lane := bus.ExceptionTopicPrefix + item.Topic
 	if c.client.UndeployedRefusal(ctx, lane) != nil {

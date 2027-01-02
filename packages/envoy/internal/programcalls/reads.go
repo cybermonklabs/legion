@@ -198,7 +198,6 @@ func (c *call) stoppedSession(held presence.SessionPresence, last *listEntry, la
 	}, nil
 }
 
-// rolesShown is the roles of each session, and nil for Dispatch, which asks the role service itself.
 func (c *call) rolesShown(ctx context.Context) (map[string][]string, error) {
 	if c.isDispatch(c.caller) {
 		return nil, nil
@@ -294,8 +293,6 @@ func selected(query listenerwire.SessionsQuery, info listenerwire.SessionInfo) b
 	return !slices.Contains(query.ExcludeIDs, info.SessionID)
 }
 
-// withoutHidden leaves out each session that the caller may not see. One whose list cannot be understood is
-// left out too, so that one bad list does not end each answer.
 func (c *call) withoutHidden(rows []listenerwire.SessionInfo, lists map[string]store.SessionList) ([]listenerwire.SessionInfo, error) {
 	var failed error
 	shown := slices.DeleteFunc(rows, func(info listenerwire.SessionInfo) bool {

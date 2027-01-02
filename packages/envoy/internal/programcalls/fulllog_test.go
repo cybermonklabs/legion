@@ -38,7 +38,6 @@ var messageCalls = map[string]askedCall{
 	"a publish":    {publishRoute, fields{"source": "agent", "source_session": "ses_a", "topic": widgets, "message": "hello"}},
 }
 
-// limitedLog is a hub whose log has limits, and a listener on it with a clock that only the test moves.
 type limitedLog struct {
 	*hub
 	now   *clocktest.Fake
@@ -76,7 +75,6 @@ func (l *limitedLog) takesAll() {
 	l.limits(func(*nats.StreamConfig, nats.StreamState) {})
 }
 
-// asks sends call, whose body takes bodyTakes to arrive.
 func (l *limitedLog) asks(ctx context.Context, call askedCall, bodyTakes time.Duration) <-chan answer {
 	l.t.Helper()
 	encoded, err := json.Marshal(call.body)
@@ -100,7 +98,6 @@ func (l *limitedLog) refusedAt(after time.Duration) {
 	l.now.AwaitArmedAt(l.t, "the pause after a refused try", l.began.Add(after+fullPause))
 }
 
-// staysFull moves the clock from one time after the start to another, and each try between the two is refused.
 func (l *limitedLog) staysFull(from, to time.Duration) {
 	l.t.Helper()
 	for ; from < to; from += fullPause {

@@ -28,7 +28,6 @@ const (
 
 var publisherLanes = []string{listenerLanePrefix, bus.DispatchTopicPrefix, contracts.GithubTopicPrefix, contracts.CITopicPrefix, native.ProgramTopicPrefix}
 
-// publication has in lane the role that its topic names, and nothing there for a topic of no role.
 type publication struct {
 	*call
 	rec     *record
@@ -282,9 +281,6 @@ func (p *publication) toTopic(ctx context.Context, sender requestSender) (listen
 
 type recipientCounts struct{ all, connected *int }
 
-// recipients counts the other sessions whose lists name the topic, and how many of them run. A count that
-// cannot be made now is left out, and none waits for another, so that they all cost the publish one second at
-// most. The lane of a controller's notices reaches only who holds that role.
 func (p *publication) recipients(ctx context.Context) (counts recipientCounts) {
 	ctx, cancel := clock.WithShownTimeout(p.clock, ctx, sessionReadTimeout)
 	defer cancel()

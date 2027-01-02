@@ -37,7 +37,6 @@ func (behindFollowers) Lists(context.Context) (map[string]store.SessionList, err
 
 func (behindFollowers) AnyUndecoded() bool { return false }
 
-// slowFollowers says at its first two reads that the lists are still being read.
 type slowFollowers struct {
 	Followers
 	reads atomic.Int32
