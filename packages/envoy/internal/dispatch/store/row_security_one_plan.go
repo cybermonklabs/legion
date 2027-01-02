@@ -195,7 +195,7 @@ func stampTables(functions []string) []string {
 	return tables
 }
 
-func onePlanTables(classes RowSecurityList) []string {
+func tablesOfOnePlan(classes RowSecurityList) []string {
 	tables := stampTables(onePlanFunctions)
 	for name := range droppedAfterLeaving {
 		if _, found := classes[name]; found {
@@ -206,7 +206,7 @@ func onePlanTables(classes RowSecurityList) []string {
 }
 
 func markOnePlan(classes RowSecurityList, marked bool) {
-	for _, name := range onePlanTables(classes) {
+	for _, name := range tablesOfOnePlan(classes) {
 		table := classes[name]
 		table.onePlan = marked
 		classes[name] = table
@@ -216,7 +216,7 @@ func markOnePlan(classes RowSecurityList, marked bool) {
 const olderThanPrimaryKeyRead = "check_result_supersessions"
 
 func markPrimaryKeyRead(classes RowSecurityList) {
-	for _, name := range onePlanTables(classes) {
+	for _, name := range tablesOfOnePlan(classes) {
 		table := classes[name]
 		table.primaryKeyRead = name != olderThanPrimaryKeyRead
 		classes[name] = table

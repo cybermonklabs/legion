@@ -2187,7 +2187,7 @@ This version does none of the work that they finish, and reads what that work wr
    Where a later release before this one already runs on every server, keep it, and go on once the three queries answer so.
 
 6. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
-   No server of a release before `legion-envoy-v102.3.0` may run beside this version: stop each one first, or run that release on every server before this version.
+   No server of a release before `RELEASE_WITHOUT_THE_TABLE` may run beside this version: stop each one first, or run that release on every server before this version.
 
 This version reads how far the delivery of an event is from `event_delivery_state` alone, and copies nothing there from older events.
 Where that copy has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing.
