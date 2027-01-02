@@ -2648,7 +2648,7 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 	type logRow struct {
 		ID        int64           `json:"id"`
 		Type      string          `json:"type"`
-		Issue     string          `json:"issue_key"`
+		IssueKey  *string         `json:"issue_key"`
 		CreatedAt time.Time       `json:"created_at"`
 		Payload   json.RawMessage `json:"payload"`
 	}
@@ -2678,22 +2678,37 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 					t.Fatal("the authenticated event log returned unordered IDs")
 				}
 				after = row.ID
-				if row.Issue != issue {
+				var rowIssue string
+				switch row.Type {
+				case "plan.recorded", "step.recorded":
+					var record struct {
+						Issue string `json:"issue"`
+					}
+					if err := json.Unmarshal(row.Payload, &record); err != nil {
+						t.Fatal(err)
+					}
+					if row.IssueKey != nil && *row.IssueKey != record.Issue {
+						t.Fatalf("event %d has conflicting issue identities", row.ID)
+					}
+					rowIssue = record.Issue
+				case report.Event, report.TaskChangedEvent:
+					if row.IssueKey != nil {
+						rowIssue = *row.IssueKey
+					}
+				}
+				if rowIssue != issue {
 					continue
 				}
-				switch row.Type {
-				case "plan.recorded":
+				if row.Type == "plan.recorded" {
 					var event suppliedPlanLogEvent
 					if err := json.Unmarshal(item, &event); err != nil {
 						t.Fatal(err)
 					}
-					if event.Payload.Issue == issue && event.Payload.ID == planID {
+					if event.Payload.ID == planID {
 						read.event = event
 					}
-					read.rows = append(read.rows, row)
-				case "step.recorded", report.Event, report.TaskChangedEvent:
-					read.rows = append(read.rows, row)
 				}
+				read.rows = append(read.rows, row)
 			}
 			if len(page.Items) < pageSize {
 				return read
