@@ -127,7 +127,7 @@ func refusalPrints(text string) bool {
 		for _, value := range slots[1:] {
 			names := strings.Split(value, orSession)
 			if slices.ContainsFunc(names, valueHoldsToken) {
-				return (len(names) > 1 || plainNames.MatchString(value)) && plainWords(text)
+				return (len(names) > 1 || plainNames().MatchString(value)) && plainWords(text)
 			}
 		}
 		return true
@@ -135,12 +135,12 @@ func refusalPrints(text string) bool {
 	return plainWords(text)
 }
 
-var plainNames = regexp.MustCompile(`^[a-z0-9/_-]+(?:,[a-z0-9/_-]+)+$`)
+var plainNames = lazyRegexp(`^[a-z0-9/_-]+(?:,[a-z0-9/_-]+)+$`)
 
-var uuidOrIPv4Host = regexp.MustCompile(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|^https?://[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?::[0-9]{1,5})?`)
+var uuidOrIPv4Host = lazyRegexp(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|^https?://[0-9]{1,3}(?:\.[0-9]{1,3}){3}(?::[0-9]{1,5})?`)
 
 func valueHoldsToken(value string) bool {
-	rest, digits := uuidOrIPv4Host.ReplaceAllString(value, ""), 0
+	rest, digits := uuidOrIPv4Host().ReplaceAllString(value, ""), 0
 	for _, r := range rest {
 		if unicode.IsNumber(r) {
 			digits++

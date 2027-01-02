@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"unicode"
 	"unicode/utf8"
@@ -351,17 +352,21 @@ const AnswerLimit = 1 << 20
 const descriptionNotPrinted = "(description not printed: it may hold a credential)"
 
 var (
-	errorCode      = regexp.MustCompile(`^[A-Za-z_]{1,64}$`)
-	plainWord      = regexp.MustCompile("^[\\p{L}\\p{N}.,;!()'\"`*>\\[\\]—_-]+:?$")
-	authorization  = regexp.MustCompile(`(?i)^[^\pL]*(?:bearer|basic|authorization[^\pL]*:)[^\pL]*$`)
-	serviceAccount = regexp.MustCompile(`^system:serviceaccount:[a-z0-9.-]{1,63}:[a-z0-9.-]{1,63}('s)?[.,;)]*$`)
-	mailbox        = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,32}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+('s)?[.,;)]*$`)
+	errorCode      = lazyRegexp(`^[A-Za-z_]{1,64}$`)
+	plainWord      = lazyRegexp("^[\\p{L}\\p{N}.,;!()'\"`*>\\[\\]—_-]+:?$")
+	authorization  = lazyRegexp(`(?i)^[^\pL]*(?:bearer|basic|authorization[^\pL]*:)[^\pL]*$`)
+	serviceAccount = lazyRegexp(`^system:serviceaccount:[a-z0-9.-]{1,63}:[a-z0-9.-]{1,63}('s)?[.,;)]*$`)
+	mailbox        = lazyRegexp(`^[A-Za-z0-9._+-]{1,32}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+('s)?[.,;)]*$`)
 )
+
+func lazyRegexp(expr string) func() *regexp.Regexp {
+	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(expr) })
+}
 
 // Code returns the error code of a server's answer, or "" where it is not of a code's form: at most
 // 64 letters and underscores.
 func Code(code string) string {
-	if errorCode.MatchString(code) {
+	if errorCode().MatchString(code) {
 		return code
 	}
 	return ""
@@ -387,16 +392,16 @@ func plainWords(text string) bool {
 		}
 		switch {
 		case word == "":
-		case plainWord.MatchString(word):
-			if tokenSized(word) || authorization.MatchString(word) {
+		case plainWord().MatchString(word):
+			if tokenSized(word) || authorization().MatchString(word) {
 				return false
 			}
-		case clean(word) || serviceAccount.MatchString(word):
+		case clean(word) || serviceAccount().MatchString(word):
 			if valueHoldsToken(word) {
 				return false
 			}
 			addressed = true
-		case mailbox.MatchString(word):
+		case mailbox().MatchString(word):
 			mailed = true
 		default:
 			return false
