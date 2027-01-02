@@ -302,6 +302,55 @@ func TestASeededSpecPointsIntoItsParentsSpec(t *testing.T) {
 	})
 }
 
+// A check points only at blocks that its writer may read. A target that they may not read is refused as a block that
+// no document holds, also where its type is wrong or its issue stands above their own, and a pointer at it that the
+// document holds already stays while they edit beside it.
+func TestACheckPointsOnlyAtBlocksThatItsWriterMayRead(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	apitest.CreateReferenceAPIProject(t, handler, "OPEN")
+	apitest.CreateReferenceAPIProject(t, handler, "HIDE")
+	const spec = ":::requirement{#r1}\nA requirement.\n:::\n\n:::callout{#k1 kind=\"note\" title=\"\"}\nA callout.\n:::\n"
+	above := apitest.CreateSpecIssue(t, handler, "HIDE", spec)
+	apart := apitest.RequireCreatedIssue(t, apitest.CreateIssueRequest(t, handler, map[string]any{
+		"project": "HIDE", "title": "Rainfall gauge calibration", "spec": spec, "force": true,
+	}))
+	issue := apitest.CreateChildIssue(t, handler, "OPEN", above.Key, "# Scope\n")
+	requirementAbove := "dispatch://" + above.Key + "/spec#b-r1"
+	standing := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "standing.md",
+		apitest.CheckServing("c1", requirementAbove)).Artifact.ID
+
+	requireTargetsHidden := func(writer string) {
+		t.Helper()
+		var missing string
+		for _, target := range []string{
+			"dispatch://" + issue.Key + "/spec#b-absent",
+			"dispatch://" + apart.Key + "/spec#b-r1",
+			"dispatch://" + apart.Key + "/spec#b-k1",
+			requirementAbove,
+		} {
+			response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts",
+				map[string]any{"name": "checks.md", "content": apitest.CheckServing("c1", target)}, writer)
+			apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_MARKDOWN", `"serves"`, target, "which no document holds")
+			answer := strings.ReplaceAll(response.Body.String(), target, "<target>")
+			if missing == "" {
+				missing = answer
+			} else if answer != missing {
+				t.Errorf("%s's check serving %s is answered %s, want the answer for a block that does not exist, %s", writer, target, answer, missing)
+			}
+		}
+		apitest.WantStatus(t, writer+"'s note beside the check that serves "+requirementAbove,
+			apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+standing+"/edits", map[string]any{
+				"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "A note by " + writer + "."}},
+			}, writer), http.StatusOK)
+	}
+
+	testserver.SeedMember(t, database, deps, apitest.AccessRestricted, "restricted", "OPEN")
+	requireTargetsHidden(apitest.AccessRestricted)
+	testserver.MakeProjectPrivate(t, database, deps, "HIDE")
+	requireTargetsHidden("bob")
+}
+
 func testABrowserWritePointingAtAMissingBlockIsSavedAndUnresolved(t *testing.T) {
 	settles := clocktest.New(time.Now())
 	documents, handler, database := browserDocumentServiceOn(t, settles)
