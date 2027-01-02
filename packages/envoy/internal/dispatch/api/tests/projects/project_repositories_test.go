@@ -36,6 +36,10 @@ func projectRepositoriesServer(t *testing.T, issuer *apitest.ServiceTokenIssuer,
 	return testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t), ProjectRepositoryReaders: subjects})
 }
 
+func repositoriesAddresses(project string) []string {
+	return []string{"/api/v2/access/projects/" + project + "/repositories", core.InternalPrefix + "/projects/" + project + "/repositories"}
+}
+
 func seedPrivateProjectIssues(t *testing.T, handler http.Handler, database *store.Store) {
 	t.Helper()
 	apitest.CreateTestProject(t, handler, "PRIV", "OPEN")
@@ -63,10 +67,11 @@ func TestTheProjectRepositoriesAreWhatItsIssuesResolveToForAListedReader(t *test
 		{"PRIV", `{"project":"PRIV","repositories":["acme/gadgets","acme/widgets","other/thing"]}`},
 		{"EMPTY", `{"project":"EMPTY","repositories":[]}`},
 	} {
-		target := "/api/v2/access/projects/" + read.project + "/repositories"
-		response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, target, nil, token)
-		if response.Code != http.StatusOK || response.Body.String() != read.body+"\n" {
-			t.Errorf("GET %s answered %d %q, want 200 %q", target, response.Code, response.Body.String(), read.body)
+		for _, target := range repositoriesAddresses(read.project) {
+			response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, target, nil, token)
+			if response.Code != http.StatusOK || response.Body.String() != read.body+"\n" {
+				t.Errorf("GET %s answered %d %q, want 200 %q", target, response.Code, response.Body.String(), read.body)
+			}
 		}
 	}
 	const v1 = "/api/v1/access/projects/PRIV/repositories"
@@ -83,10 +88,19 @@ func TestTheProjectRepositoriesRefuseEveryCallerButAListedReader(t *testing.T) {
 	unlisted := projectRepositoriesServer(t, issuer)
 	seedPrivateProjectIssues(t, rig.Handler, rig.Database)
 	seedPrivateProjectIssues(t, unlisted.Handler, unlisted.Database)
-	const target = "/api/v2/access/projects/PRIV/repositories"
+	apitest.SeedExec(t, rig.Database, "a full member and a restricted one", `
+		insert into people (email, member_kind) values ('bystander@example.org', 'full'), ('restricted@example.org', 'restricted')`)
+	for _, target := range repositoriesAddresses("PRIV") {
+		t.Run(target, func(t *testing.T) { refusesEveryCallerButAListedReader(t, issuer, rig, unlisted, target) })
+	}
+}
+
+func refusesEveryCallerButAListedReader(t *testing.T, issuer *apitest.ServiceTokenIssuer, rig, unlisted *testserver.BrokerTokenRig, target string) {
+	t.Helper()
 	broker := func(answer func(jkt string) ciphertoken.Introspection, token string) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder {
 			caller := testserver.NewBrokerCaller(t)
+			token += strings.ReplaceAll(target, "/", "-")
 			rig.Broker.Says(token, answer(caller.Jkt))
 			return rig.Serve(caller.Presenting(t, http.MethodGet, target, token, nil))
 		}
@@ -116,6 +130,20 @@ func TestTheProjectRepositoriesRefuseEveryCallerButAListedReader(t *testing.T) {
 			name: "a person signed in at a browser",
 			call: func() *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, "alice")
+			},
+			status: http.StatusForbidden, code: apicode.ProjectRepositoryReaderRequired,
+		},
+		{
+			name: "a person who does not see the project",
+			call: func() *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, "bystander@example.org")
+			},
+			status: http.StatusForbidden, code: apicode.ProjectRepositoryReaderRequired,
+		},
+		{
+			name: "a restricted member",
+			call: func() *httptest.ResponseRecorder {
+				return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, "restricted@example.org")
 			},
 			status: http.StatusForbidden, code: apicode.ProjectRepositoryReaderRequired,
 		},
@@ -189,10 +217,11 @@ func TestTheProjectRepositoriesOfAProjectDispatchDoesNotHoldAreNotFound(t *testi
 	seedPrivateProjectIssues(t, rig.Handler, rig.Database)
 	token := issuer.MintAs(t, apitest.ProjectRepositoryReader)
 	for _, project := range []string{"GONE", "priv"} {
-		target := "/api/v2/access/projects/" + project + "/repositories"
-		response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, target, nil, token)
-		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusNotFound || code != apicode.ProjectNotFound.Name() {
-			t.Errorf("GET %s answered %d %s, want 404 PROJECT_NOT_FOUND", target, response.Code, response.Body.String())
+		for _, target := range repositoriesAddresses(project) {
+			response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, target, nil, token)
+			if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusNotFound || code != apicode.ProjectNotFound.Name() {
+				t.Errorf("GET %s answered %d %s, want 404 PROJECT_NOT_FOUND", target, response.Code, response.Body.String())
+			}
 		}
 	}
 }
@@ -260,13 +289,14 @@ func TestTheProjectRepositoriesOfAProjectWithAChainTooDeepAreARefusal(t *testing
 	apitest.SeedExec(t, rig.Database, "an issue naming a repository", `
 		insert into issues (key, project_key, number, title, status, repo, created_by, rank)
 		values ('DEEP-100', 'DEEP', 100, 'Names a repository', 'todo', 'acme/gadgets', '{"kind":"user","id":"alice"}', 'Z')`)
-	target := "/api/v2/access/projects/DEEP/repositories"
-	response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, target, nil, issuer.MintAs(t, apitest.ProjectRepositoryReader))
-	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusInternalServerError || code != apicode.InternalError.Name() {
-		t.Fatalf("GET %s answered %d %s, want 500 INTERNAL_ERROR", target, response.Code, response.Body.String())
-	}
-	if body := response.Body.String(); strings.Contains(body, "acme/gadgets") || strings.Contains(body, "repositories") {
-		t.Errorf("the refusal %s carries a list", body)
+	for _, target := range repositoriesAddresses("DEEP") {
+		response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, target, nil, issuer.MintAs(t, apitest.ProjectRepositoryReader))
+		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusInternalServerError || code != apicode.InternalError.Name() {
+			t.Fatalf("GET %s answered %d %s, want 500 INTERNAL_ERROR", target, response.Code, response.Body.String())
+		}
+		if body := response.Body.String(); strings.Contains(body, "acme/gadgets") || strings.Contains(body, "repositories") {
+			t.Errorf("the refusal %s of GET %s carries a list", body, target)
+		}
 	}
 }
 
