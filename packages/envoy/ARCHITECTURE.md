@@ -5037,13 +5037,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A run that misses its fault fails, and one whose fault changes nothing of what happens is skipped.
 
 - `publish` stores the daemon's state lane, worker lane and agent-input family in the notification stream, over the daemon's own connection and grant.
-<<<<<<< 9973397b8d10472b9598fd6728dd03ab67201f53
   The login that the auth service gives a daemon holds the two lanes and not the agent-input family.
-  A publication id ends in a nonce that the daemon stores in its outbox row before the first publish, so a duplicate answer is always the row's own earlier publish.
-=======
   A publication id ends in a nonce that the daemon stores in its outbox row before the first publish, so a duplicate answer counts as the row's own earlier publish.
   A publish that the stream refuses still reaches a core subscriber of its lane, so a program with the hosts' shared NATS login (`natsgrant.Host`), which may publish to both lanes itself, can take the id before the retry.
->>>>>>> f3e9b19615dd051b0a3a0e0674a9a20d16ab6657
   A row that is sent again is stored once within the stream's duplicate window, which is as long as the stream keeps a message.
   A `Refused` answer never clears and an `Outage` can: a caller drops a row only on a refusal, so an answer that could be either, such as a lost acknowledgement, is an outage.
   The first publisher on a connection owns its error handler, because the server refuses a subject outside the grant only through that handler, and the error names a subject, not a publish.
