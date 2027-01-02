@@ -1785,6 +1785,13 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 	apitest.SeedSession(t, database, "ses_access_live", corpus.PublicProject)
 	changedCursor := corpus.ChangedAfter
 	(&changedAfterFixture{t: t, database: database}).change(named...)
+	planned := map[string]bool{}
+	for index, key := range slices.Sorted(maps.Keys(issues)) {
+		if key != named[0] && (index%2 == 0 || slices.Contains(named, key)) {
+			planned[key] = true
+		}
+	}
+	seedPlansOf(t, database, slices.Collect(maps.Keys(planned)))
 
 	issues = apitest.LoadStoredIssues(t, database)
 
@@ -1927,6 +1934,7 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 	isPinned := func(c accessCred, m apitest.StoredIssueMeta) bool {
 		return (c.login == corpus.Member || c.login == corpus.Outsider) && isNamed(m)
 	}
+	isPlanned := func(m apitest.StoredIssueMeta) bool { return planned[m.Key] }
 
 	inventory := []textRow{
 		{
@@ -2014,6 +2022,18 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			},
 		},
 	}
+	inventory = append(inventory,
+		textRow{
+			name: "planned_paged", target: "/api/v2/issues?planned_or_rated=true", everyCred: true,
+			expected: func(c accessCred) []apitest.StoredIssueMeta { return filterOracle(c, isPlanned) },
+		},
+		textRow{
+			name: "planned_routes", target: "/api/v2/issues?planned_or_rated=true&route_status=live",
+			expected: func(c accessCred) []apitest.StoredIssueMeta {
+				return filterOracle(c, func(m apitest.StoredIssueMeta) bool { return isPlanned(m) && isLiveRoute(m) })
+			},
+		},
+	)
 	for _, row := range slices.Clone(inventory) {
 		if set, paged := strings.CutSuffix(row.name, "_paged"); paged {
 			inventory = append(inventory, textRow{name: set + "_count", target: row.target, pinned: row.pinned, pastEnd: true, expected: row.expected})
@@ -2275,6 +2295,18 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 			}
 		}
 	}
+	for _, routes := range []bool{false, true} {
+		target := "/api/v2/issues?planned_or_rated=true&continuation=true&limit=1"
+		if routes {
+			target = apitest.WithQuery(target, "route_status=live")
+		}
+		inventory = append(inventory, textRow{
+			name: keyStatementName("planned", false, true, true, routes), target: target, keysAlone: true,
+			expected: func(c accessCred) []apitest.StoredIssueMeta {
+				return filterOracle(c, func(m apitest.StoredIssueMeta) bool { return isPlanned(m) && (!routes || isLiveRoute(m)) })
+			},
+		})
+	}
 	inventory = append(inventory, textRow{
 		name: "route_status_continued", target: "/api/v2/issues?continuation=true&limit=1&route_status=live", continued: true,
 		expected: func(c accessCred) []apitest.StoredIssueMeta { return filterOracle(c, isLiveRoute) },
@@ -2329,6 +2361,37 @@ func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int
 				},
 			})
 		}
+	}
+
+	for _, beside := range []struct {
+		query  string
+		pinned bool
+		keep   func(accessCred, apitest.StoredIssueMeta) bool
+	}{
+		{namedKeys, false, func(_ accessCred, m apitest.StoredIssueMeta) bool { return isNamed(m) }},
+		{"ancestor=" + corpus.Root, false, func(c accessCred, m apitest.StoredIssueMeta) bool { return underRoot[c.seesPB][m.Key] }},
+		{"ancestor=" + corpus.PublicProject + "-999999", false, func(accessCred, apitest.StoredIssueMeta) bool { return false }},
+		{"pinned=true", true, isPinned},
+		{"ancestor=" + corpus.Root + "&pinned=true&" + namedKeys, true, func(c accessCred, m apitest.StoredIssueMeta) bool {
+			return underRoot[c.seesPB][m.Key] && isPinned(c, m)
+		}},
+		{"project=" + corpus.PrivateProject + "&" + storedFilters, false, func(c accessCred, m apitest.StoredIssueMeta) bool {
+			return m.Project == corpus.PrivateProject && isStored(c, m)
+		}},
+		{storedFilters + "&own=true&open=true", false, func(c accessCred, m apitest.StoredIssueMeta) bool {
+			return m.ClosedAt == nil && keepsPriority(c, m) && keepsAdvances(c, m, true)
+		}},
+	} {
+		target := "/api/v2/issues?planned_or_rated=true&" + beside.query
+		expected := func(c accessCred) []apitest.StoredIssueMeta {
+			return filterOracle(c, func(m apitest.StoredIssueMeta) bool { return isPlanned(m) && beside.keep(c, m) })
+		}
+		inventory = append(inventory,
+			textRow{name: "planned_paged", target: target, pinned: beside.pinned, expected: expected},
+			textRow{
+				name: keyStatementName("planned", false, true, true, false), target: apitest.WithQuery(target, "continuation=true&limit=1"),
+				pinned: beside.pinned, keysAlone: true, expected: expected,
+			})
 	}
 
 	// filterStatements is one statement for each form of the priority and advances rules that no row

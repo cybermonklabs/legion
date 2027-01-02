@@ -74,6 +74,7 @@ func readBehindAPlace(t *testing.T, reader func(issuelistseed.Corpus) string, or
 	apitest.SeedSession(t, database, "ses_pages_live", corpus.PublicProject)
 
 	issues := apitest.LoadStoredIssues(t, database)
+	seedPlansOf(t, database, slices.Collect(maps.Keys(issues)))
 	named := url.Values{}
 	for _, project := range []string{corpus.PublicProject, corpus.PrivateProject} {
 		found := 0
@@ -100,6 +101,7 @@ func readBehindAPlace(t *testing.T, reader func(issuelistseed.Corpus) string, or
 	for _, set := range []string{keys, under, under + "&" + keys} {
 		targets = append(targets, set, set+"&pinned=true", set+"&route_status=live")
 	}
+	targets = append(targets, "planned_or_rated=true", "planned_or_rated=true&route_status=live", "planned_or_rated=true&pinned=true&"+under+"&"+keys)
 	for _, drops := range []bool{false, true} {
 		(*api.ServerPrioritySideForTest(rig.Served)) = core.PrioritySideKeepForTest
 		if drops {
@@ -236,6 +238,7 @@ func TestAnIssueListsPageTokenFitsItsOwnQueryAlone(t *testing.T) {
 	for target, want := range map[string]apicode.Code{
 		strings.Replace(next, "parent=PAGE-1", "parent=PAGE-5", 1): apicode.PageTokenFilters,
 		next + "&status=todo":                                                      apicode.PageTokenFilters,
+		next + "&planned_or_rated=true":                                            apicode.PageTokenFilters,
 		next + "&continuation=true":                                                apicode.PageTokenFilters,
 		strings.Replace(next, "sort=created", "sort=-created", 1):                  apicode.PageTokenFilters,
 		strings.Replace(next, "sort=created", "sort=rank", 1):                      apicode.PageTokenFilters,
