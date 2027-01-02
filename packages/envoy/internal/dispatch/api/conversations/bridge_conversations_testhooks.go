@@ -195,4 +195,7 @@ var StoppingRolesBackoffForTest = stoppingRolesBackoff
 
 const StoreUnconfirmedTextForTest = storeUnconfirmedText
 
-var WriteWithdrawalsForTest = (*Server).writeWithdrawals
+func WriteWithdrawalsForTest(ctx context.Context, s *Server, actor model.Actor, sessionID, turnID string, ids []string, pressedAt time.Time) error {
+	_, _, _, err := s.writeWithdrawals(ctx, actor, sessionID, turnID, ids, pressedAt, stopRoles{targets: []string{}}, false)
+	return err
+}
