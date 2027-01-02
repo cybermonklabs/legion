@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `BROKER_NATS_SESSION_PROFILES=native` ends the old mail path for the whole stack. The first copy
+  of the auth service that starts with it stores that the old path has ended, and every copy judges by
+  that from then on. A start is refused while a session is left on the old path, and logs each such
+  session with the person or service behind it, its last connection and what its program can run. Set
+  the value only once every copy of the auth service, and every copy that gives out tokens, runs this
+  release or a later one: an older copy does not start with it.
+  `envoy-admin session end <session> --reason <text>` ends a session that is left on the old path and
+  that nobody moves. `envoy-admin old-path resume` takes the end of the old path back.
+  A session that had gone back from the native path keeps the old one after 33 days without a
+  connection, also where new sessions get the native path: only a move gives it the native path again.
+time: 2027-01-02T04:15:00Z
+custom:
+    Issue: INFRA-9590

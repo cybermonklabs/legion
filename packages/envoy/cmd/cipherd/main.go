@@ -463,6 +463,7 @@ func main() {
 	fatal(err)
 	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
 	paths.store.PoolReadsByKey = pathPool != login.Pool
+	fatal(paths.endOldPath(ctx, thisStart(), slog.Default()))
 	paths.log()
 	watchPathPool(registry, pathPool, login.Pool)
 	provider, err := oauth.New(oauth.Config{

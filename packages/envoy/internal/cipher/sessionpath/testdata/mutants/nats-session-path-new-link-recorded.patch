@@ -5,7 +5,7 @@
 # must fail: TestANewLinkChangesNothingButTheLink/on-native-without-a-row
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -163,7 +163,7 @@
+@@ -159,7 +159,7 @@
  			return verdict{refused: &ChangeRefused{Code: code, Why: why, Changed: stands}, ends: r.Transfer != "" && endsTheMove(code, transfer.here)}, nil
  		}
  		if r.From == FromAny {
@@ -14,8 +14,8 @@
  		}
  		changed, err := s.record(ctx, tx, r, next)
  		return verdict{changed: changed, stores: true}, err
-@@ -405,6 +405,11 @@
- 	return false, nil
+@@ -452,6 +452,11 @@
+ 	return true, s.setPath(ctx, tx, r.Session, path, link, now)
  }
  
 +func (s Store) recordLink(ctx context.Context, tx pgx.Tx, r ChangeRequest, c Change) error {

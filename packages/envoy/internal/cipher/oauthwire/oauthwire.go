@@ -600,8 +600,9 @@ type Introspection struct {
 	// the session's connection with. They are in no answer over HTTP.
 	Records TokenRecords `json:"-"`
 	// StoredPath is the mail path of the token's session as it is stored now, not as the token was
-	// told: legacy, native, none for a session without one, or unknown where it cannot be read and
-	// while a restore of the sessions' paths is not finished. Only an introspection that asks for
+	// told: legacy, native, ended where the old path has ended for the session and it has no new one, none
+	// for a session without one, or unknown where it cannot be read and while a restore of the sessions'
+	// paths is not finished. Only an introspection that asks for
 	// it (FormPath) is answered it, and StoredPathPlace, PathProblem, PathInstall and ListDiffers
 	// beside it.
 	StoredPath string `json:"envoy_stored_path,omitempty"`
@@ -613,7 +614,8 @@ type Introspection struct {
 	// unknown. It is absent where one can be, and from a broker that does not say.
 	OnlyPath string `json:"envoy_only_path,omitempty"`
 	// PathProblem is why the hub gives the session's program no mail with this token now:
-	// program_too_old, not_moved, try_again or another_list, and absent where it names no reason.
+	// program_too_old, not_moved, try_again, another_list or old_path_ended, and absent where it names no
+	// reason.
 	PathProblem string `json:"envoy_path_problem,omitempty"`
 	// PathInstall is one line with the versions of the programs that can run native, as the stack's
 	// operator wrote it, beside the problem program_too_old alone.

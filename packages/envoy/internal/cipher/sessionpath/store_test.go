@@ -608,8 +608,8 @@ func TestALegacyPathLapsesAfter33DaysAndANativeOneNever(t *testing.T) {
 		stored(t, s, "example-session", "legacy")
 		away(t, s, "example-session", "34 days")
 		stored(t, s, "example-session", StoredNone)
-		if told := tell(t, s, opened, TokenRequest{Session: "example-session", Holder: owner, Programs: both}); told != (Told{Path: Native}) {
-			t.Fatalf("Tell = %+v, want the path of a new session, native", told)
+		if told := tell(t, s, opened, TokenRequest{Session: "example-session", Holder: owner, Programs: both}); told != (Told{Path: Legacy}) {
+			t.Fatalf("Tell = %+v, want legacy, since a move alone gives a moved-back session native", told)
 		}
 	})
 }
