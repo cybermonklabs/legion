@@ -227,6 +227,8 @@ func (MilestoneInput) TransformSchema(_ huma.Registry, schema *huma.Schema) *hum
 }
 
 // IssueChangeAnswer is the issue after a change of it, and how it closed where the change asked for that.
+func (IssueChangeAnswer) AnswersIssue() bool { return false }
+
 type IssueChangeAnswer struct {
 	issuekit.IssueChange `dispatch:"private"`
 	Close                *IssueCloseState `json:"close,omitempty"`

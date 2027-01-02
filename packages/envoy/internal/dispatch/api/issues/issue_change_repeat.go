@@ -64,7 +64,7 @@ func (s *Server) keyedIssueChange(request *routing.Request) (routing.KeyedRule, 
 	switch write, err := chosenWrite(body, request.Members); {
 	case err != nil:
 		return routing.KeyedRule{}, false
-	case write == closesIssue:
+	case write == closesIssue || write == setsIssueState:
 		return routing.KeyedRule{Unkeyed: true}, true
 	case write == setsIssueState:
 		rule.Recovery = routing.Recover(s.recoverIssueState, routing.ReplaysEach)
@@ -75,7 +75,7 @@ func (s *Server) keyedIssueChange(request *routing.Request) (routing.KeyedRule, 
 	case write == writesIssueFields && body.CheckAdmission:
 		rule.Recovery = routing.Recover(s.recoverIssueAdmission, routing.ReplaysEach)
 	default:
-		selected = body.DesignGates != nil
+		rule.Resumes = true
 	}
 	if body.DesignGates != nil {
 		rule.ReadsRow = s.mayRepeatDesignGates

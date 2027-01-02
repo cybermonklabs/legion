@@ -45,7 +45,6 @@ func (s *Server) closePart(ctx context.Context, key string, body any) *issueClos
 		slog.WarnContext(ctx, "dispatch: leave the close out of the answer of a write that stands", "route", core.RouteName(ctx), "issue", key, "error", err)
 		return nil
 	}
-	core.LeaveOutOfKept(ctx, closeMember)
 	return &state
 }
 
