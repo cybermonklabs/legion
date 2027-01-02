@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/commitid"
@@ -702,6 +703,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 				return nil
 			}
 		}
+		taskClaimsOut.Store(m.claim.Issue, m.claim.Token)
 		return deliver(ctx, conn)
 	}
 	reviews, err := m.reviewsRecordedHead(ctx)
@@ -782,6 +784,9 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		return nil
 	}
 	if m.asksRoot(*p) {
+		if other, out := taskClaimsOut.Load(m.claim.Issue); out && other != m.claim.Token {
+			return nil
+		}
 		m.askFirst = false
 		hears, err := m.rootHears(ctx, *p)
 		if err != nil {
@@ -826,6 +831,8 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	}
 	return deliver(ctx, conn)
 }
+
+var taskClaimsOut sync.Map
 
 var (
 	sendHoldUnanswered = storeFailureLines{
