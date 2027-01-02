@@ -6139,14 +6139,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The service can have a process wait five seconds at most before its next request, since an end is to be cut within ten.
   A list with a gap after the stored position lets no session in until the process has read the whole list from its first entry and what follows on it, and a further reply has confirmed that.
   That stop is stored, so it outlives a restart.
-  A reply that also has ends of an unknown kind has the known ones applied and is such a stop, and neither the position nor the time of the last confirmation moves.
+  A reply that also has ends of an unknown kind has the known ones applied and is no stop, but neither the position nor the time of the last confirmation moves.
+  So sessions get in until ten minutes after that time, and a release that knows the kind goes on from the position.
   Each request names the five kinds that the login supports (`signinlist.Kinds`): `token`, `credential`, `signin`, `person` and `service`.
   The end of a registration or of a binding comes as the ends of its sign-ins and credentials until the login supports those two kinds.
   A token names its registration by other parts than the service and no binding, so an end of either would be stored, confirmed and find no connection.
   The end of a person is stored under the address in lower case, as a connection's label has it, since the service writes the name with its capitals.
   A list that has gone back, contradicts itself or has begun another history is in doubt, and no reply ends that stop.
   Only an operator does, who has looked at the service and runs `envoy-broker clear-signin-doubt`.
-  A gap or an unknown kind does not take the place of that stop.
+  A gap does not take the place of that stop, and an unknown kind ends no stop.
   The command deletes the stored position, and a list without one lets nobody in until it is read whole and confirmed.
   `signin_list_seen` keeps each position that the service has signed and that is not applied yet, from a gap, an unknown kind or the first page of the whole list.
   It is stored before anything else of its reply, so a list that the service restored to an older backup is found also where the login had applied none of the lost entries, and after a restart.

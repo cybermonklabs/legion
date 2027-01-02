@@ -33,7 +33,7 @@ const (
 	// maxSource leaves room for a history and an entry of signinends.MaxPlaceID each in an index of PostgreSQL.
 	maxSource = 512
 
-	unknownKindMessage = "broker: the sign-in service has ended records of a kind that this release does not know, so their NATS connections stay, and no session gets in until a release that knows the kind has read the whole list"
+	unknownKindMessage = "broker: the sign-in service has ended records of a kind that this release does not know, so their NATS connections stay, and ten minutes after the last confirmation no session gets in until a release that knows the kind runs"
 	brokenMessage      = "broker: the sign-in service's list of ends does not go on from where it was applied, so no session gets in until the whole list is read and confirmed"
 	doubtedMessage     = "broker: the sign-in service's list of ends has gone back, contradicts itself or has begun another history, so no session gets in and new ends can stay without effect until somebody has looked at the service and runs envoy-broker " + ClearDoubtCommand
 )

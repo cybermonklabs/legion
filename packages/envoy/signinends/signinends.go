@@ -44,7 +44,9 @@ type Step string
 // before at its number. It goes over before anything else of its reply, and is stored beside the applied position and
 // each other Seen: it moves neither that position nor the time of the last confirmation. So a list that has lost or
 // replaced entries is found also where the caller had applied none of them, and after a restart of it. Two stored
-// entries of one number are a stop as that of a Doubted, and a Start with them says Doubted.
+// entries of one number are a stop as that of a Doubted, and a Start with them says Doubted. A reply that contradicts
+// one of them leaves only its entry of another ID. Where nothing is applied it can leave its own position too, since a
+// Doubted has nothing to stop there, and the doubt has to last when the service names the former entries again.
 //
 // Current follows on the applied position: its Ends, Position and Signed are stored with Start.Asked, and from then
 // on the list counts as read at that time. It ends the stop of a CaughtUp, and is void during each other one. The
@@ -71,7 +73,8 @@ type Step string
 // is void where a Doubted is stored.
 //
 // Unknown brings the ends of a reply that also had Reply.Unknown ends of kinds that the caller does not know.
-// Its Ends are stored with a stop as that of a Broken, and neither a position nor a time.
+// Its Ends are stored, and neither a position nor a time. It is no stop and ends none: the list counts until its last
+// confirmation is too old, and a caller that knows the kinds goes on from its position.
 const (
 	Seen     Step = "seen"
 	Current  Step = "current"
@@ -161,16 +164,6 @@ type flaw struct {
 	why         string
 	doubt, rest bool
 	other       Position
-}
-
-// worst prefers a fault after which no end counts, and then the first one.
-func worst(faults ...*flaw) *flaw {
-	for _, fault := range faults {
-		if fault != nil && !fault.rest {
-			return fault
-		}
-	}
-	return cmp.Or(faults...)
 }
 
 func unstored(format string, args ...any) *flaw {
@@ -299,8 +292,11 @@ func (t *turn) changed(history string, entries []Entry) *flaw {
 // highest position can be another entry at the number of after, and no client takes that one.
 func (t *turn) changes(ctx context.Context, after Position, applies bool) (Changes, *flaw, error) {
 	highest := t.highest
-	if highest.Number == after.Number {
+	switch {
+	case highest.Number == after.Number:
 		highest = after
+	case highest.EntryID == after.EntryID:
+		return Changes{}, doubt("entry %d has the ID of entry %d", highest.Number, after.Number), nil
 	}
 	changes, err := t.client.Changes(ctx, after, highest)
 	var restart *RestartError
@@ -315,6 +311,9 @@ func (t *turn) changes(ctx context.Context, after Position, applies bool) (Chang
 		return Changes{Wait: unsupported.Wait}, nil, t.unknown(ctx, after.History, nil, nil, unsupported)
 	case err != nil:
 		return Changes{}, nil, fmt.Errorf("signinends: ask for the changes of the list: %w", err)
+	}
+	if fault := t.changed(after.History, changes.Entries); fault != nil {
+		return changes, fault, nil
 	}
 	fault := t.follows(after, changes)
 	if fault == nil && applies {
@@ -339,10 +338,14 @@ func (t *turn) follows(after Position, changes Changes) *flaw {
 		return fault
 	}
 	_, unstorable := storable(changes.Entries)
-	return worst(t.against(changes.Position), t.changed(after.History, changes.Entries), unstorable)
+	return cmp.Or(t.against(changes.Position), unstorable)
 }
 
+// refused keeps the position of a conflict only where nothing is applied, since no stop can be stored there.
 func (t *turn) refused(ctx context.Context, restart *RestartError) (*flaw, error) {
+	if restart.Reason != signinclient.ReasonGap && t.start.Position != (Position{}) {
+		return cmp.Or(t.against(restart.Latest), doubt("%v", restart)), nil
+	}
 	fault, err := t.see(ctx, restart.Latest)
 	if restart.Reason == signinclient.ReasonGap {
 		return cmp.Or(fault, gap("%v", restart)), err
@@ -361,6 +364,10 @@ func short(last, at Position) *flaw {
 }
 
 func (t *turn) unknown(ctx context.Context, history string, before []Entry, earlier *flaw, unsupported *UnsupportedKindError) error {
+	history = cmp.Or(history, clean(unsupported.Latest.History))
+	if fault := t.changed(history, unsupported.Known); fault != nil {
+		return t.fail(ctx, fault)
+	}
 	var seen *flaw
 	if latest := unsupported.Latest; latest != (Position{}) {
 		var err error
@@ -368,10 +375,9 @@ func (t *turn) unknown(ctx context.Context, history string, before []Entry, earl
 			return err
 		}
 	}
-	history = cmp.Or(history, clean(unsupported.Latest.History))
 	known, unstorable := storable(unsupported.Known)
 	ends := slices.Concat(before, known)
-	fault := worst(seen, t.changed(history, unsupported.Known), earlier, unstorable)
+	fault := cmp.Or(seen, earlier, unstorable)
 	if fault != nil && !fault.rest {
 		return t.fail(ctx, fault)
 	}
@@ -482,6 +488,9 @@ func (t *turn) whole(ctx context.Context) (Position, error) {
 		case err != nil:
 			return Position{}, fmt.Errorf("signinends: ask for the whole list: %w", err)
 		}
+		if fault := t.changed(page.Position.History, page.Entries); fault != nil {
+			return Position{}, t.fail(ctx, fault)
+		}
 		if from == (Cursor{}) {
 			fault, err := t.see(ctx, page.Position)
 			if err != nil {
@@ -492,7 +501,7 @@ func (t *turn) whole(ctx context.Context) (Position, error) {
 			}
 			at, last.History = page.Position, page.Position.History
 		}
-		if fault := cmp.Or(follow(&last, ids, at, page), t.changed(at.History, page.Entries)); fault != nil {
+		if fault := follow(&last, ids, at, page); fault != nil {
 			return Position{}, t.fail(ctx, fault)
 		}
 		kept, fault := storable(page.Entries)

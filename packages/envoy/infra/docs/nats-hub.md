@@ -938,13 +938,16 @@ The list does not count for one of these reasons, and the log says which:
 | Why | How it ends |
 | --- | --- |
 | No broker has read the list yet, so `signin_list_positions` has no row of the source | once a broker has read the whole list and the service has confirmed it |
-| No confirmation for ten minutes | with the next confirmation |
+| No confirmation for ten minutes, also because the list has an end of a kind that this release does not know | with the next confirmation, which for such a kind needs a release that knows it |
 | Entries are missing after the place that was applied last, or the service cannot go on from it | by itself: a broker reads the whole list, and the confirmation after that lets sessions in |
-| An end of a kind that this release does not know, which the service writes only by a fault of its own | in the same way, once a release that knows the kind runs |
 | The list is at a lower number than the service had signed before, has another entry at a number that it had signed, or has begun another history | only by somebody who looks at the service |
 | A signed reply contradicts itself, has one entry ID two times, or has what no database can store: an ID that is empty or has a zero byte, a record's ID of more than 2,048 bytes, or the ID of an entry or of the history of more than 1,024 bytes. No end of that reply is applied, but where its only fault is an entry with such a long ID, each other end is | only by somebody who looks at the service |
 
-For the last two, no good reply, no new history, no restart and no other broker ends the stop.
+The service writes an end of an unknown kind only by a fault of its own, and such an end is no stop by itself.
+The broker applies the other ends of that reply, logs and counts the unknown ones at once, and keeps the time of the last confirmation.
+A release that knows the kind goes on from the place that was applied last.
+
+For the last two reasons, no good reply, no new history, no restart and no other broker ends the stop.
 Until then the broker applies no new end of a list that has gone back, has another entry at a number that the service had signed, or has begun another history.
 An end is for good, and the command takes none back, so an end of such a list would stay also where the list was wrong.
 No session gets in meanwhile, but a service signs in without a confirmation, so one whose account the sign-in service ends during the stop still gets in.
@@ -977,7 +980,7 @@ Three series tell how the list is read:
   Alert on each: the log says why, and whether somebody has to look at the service.
 
 - `broker_nats_signin_list_unknown_ends_total` counts ends of a kind that this release does not know.
-  Alert on each: their connections stay, and no session gets in until a release that knows the kind has read the whole list.
+  Alert on each: their connections stay, and ten minutes after the last confirmation no session gets in until a release that knows the kind runs.
 
 ### The login's own database
 

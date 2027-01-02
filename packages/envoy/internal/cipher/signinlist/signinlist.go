@@ -156,7 +156,7 @@ func (s Store) move(ctx context.Context, tx pgx.Tx, reply signinends.Reply) erro
 				on conflict (source) do nothing`
 			args = append([]any{s.Source, reply.Start.Asked}, to...)
 		}
-	case signinends.Broken, signinends.Unknown, signinends.Doubted:
+	case signinends.Broken, signinends.Doubted:
 		why := reply.Why
 		if reply.Step == signinends.Doubted {
 			why = inDoubt + why
@@ -164,7 +164,7 @@ func (s Store) move(ctx context.Context, tx pgx.Tx, reply signinends.Reply) erro
 		statement = `update ` + s.positions() + ` set stopped_at = coalesce(stopped_at, clock_timestamp()),
 			stopped_why = case when starts_with(stopped_why, $7) then stopped_why else $6 end` + follows
 		args = append(from, why, inDoubt)
-	case signinends.Whole, signinends.Seen:
+	case signinends.Whole, signinends.Seen, signinends.Unknown:
 		statement = `select from ` + s.positions() + follows + ` for no key update`
 		args = from
 	default:

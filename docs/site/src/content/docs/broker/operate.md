@@ -5657,7 +5657,8 @@ the broker.
   them in without it, and each cut then also ends good ones.
 - **A sign-in service's list that does not count**, where the broker reads one: alert when `time() - max(broker_nats_signin_list_confirmed_timestamp_seconds)` is above a minute.
   What the service has ended since can stay connected, and ten minutes after the last confirmation no session gets in.
-  Alert on any increase of `broker_nats_signin_list_breaks_total` and of `broker_nats_signin_list_unknown_ends_total` too, since no session gets in from then on.
+  Alert on any increase of `broker_nats_signin_list_breaks_total` too, since no session gets in from then on.
+  Alert on any increase of `broker_nats_signin_list_unknown_ends_total` as well, since no session gets in from ten minutes after the last confirmation.
   The ERROR line of the same moment says whether the stop ends by itself, needs a release that knows the kind, or needs somebody to look at the service ([Running a subcommand](#running-a-subcommand)).
 - **A hub that refuses the auth service:** `broker_nats_callout_login_refused`, 1 while the hub refuses
   each login level that the pod's auth service offers, or its key. That pod answers no NATS client.
