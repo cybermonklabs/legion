@@ -155,10 +155,28 @@ async function seedCopyPlaces() {
   return { ...asks, closed, open };
 }
 
+const heldNames = new Set<() => void>();
+
+function letNamesCome(): void {
+  for (const release of heldNames) release();
+}
+
 async function alicePage(browser: Browser, options: BrowserContextOptions = {}) {
   const alice = await asUser(browser, "alice", options);
   const page = await alice.newPage();
   await page.clock.setFixedTime(Date.now() + 59 * 60_000);
+  await page.route(
+    (url) => url.pathname === "/api/v1/agents/states",
+    async (route) => {
+      const held = Promise.withResolvers<void>();
+      heldNames.add(held.resolve);
+      const timer = setTimeout(held.resolve, 4_000);
+      await held.promise;
+      clearTimeout(timer);
+      heldNames.delete(held.resolve);
+      await route.continue().catch(() => undefined);
+    }
+  );
   return { alice, page };
 }
 
@@ -638,9 +656,19 @@ async function failCopies(page: Page): Promise<void> {
 
 const FAILED_COPY = '[data-copy-status="failed"]';
 
+async function namesAnswer(header: Locator, drawn: Drawn, what: string): Promise<void> {
+  if (drawn === PERSON_CARD) return;
+  const name = header.locator("[data-agent-name]").first();
+  const was = (await name.textContent()) ?? "";
+  letNamesCome();
+  await expect(name, `CONTROL ${what}`).toContainText(planner.title);
+  console.log(`CONTROL ${what}: measured with "${was}"`);
+}
+
 async function holdsFailedCopy(header: Locator, drawn: Drawn, what: string): Promise<void> {
   const widths = [NARROWEST, WIDEST] as const;
   const before = await holdsAt(header, drawn, widths, `${what}, before its copy`);
+  await namesAnswer(header, drawn, what);
   await header.locator("[data-copy-ref] button").first().click();
   const words = header.locator(FAILED_COPY);
   await expect(words).toContainText("Copy failed");
@@ -898,6 +926,7 @@ async function holdsCopied(header: Locator, drawn: Drawn, what: string): Promise
     return [host, ...(await holdsAt(header, drawn, widths, `${what}, ${when}`))];
   };
   const before = await read("before its copy");
+  await namesAnswer(header, drawn, what);
   await header.locator("[data-copy-ref] button").first().click();
   const status = header.locator('[data-copy-status="copied"]');
   await expect(status).toHaveText("Copied");
