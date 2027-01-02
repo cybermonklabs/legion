@@ -296,6 +296,47 @@ function withoutOpenTypedBlocks(
   return unwrap(slice.content, 1, true, true);
 }
 
+const SPACES_AT_A_LINES_ENDS = /^[ \t]+|[ \t]+$/gm;
+
+function lettersOf(node: ProseMirrorNode): string {
+  if (node.type.name === "hardbreak") return "\n";
+  const isCode = node.marks.some((mark) => mark.type.spec.code);
+  return node.isText && !isCode ? String(node.text) : "x".repeat(node.nodeSize);
+}
+
+function lettersIn(content: Fragment): string {
+  return content.content.map(lettersOf).join("");
+}
+
+function withoutSpacesAtLineEnds(content: Fragment): Fragment {
+  let kept = Fragment.empty;
+  let from = 0;
+  for (const { index, 0: spaces } of lettersIn(content).matchAll(SPACES_AT_A_LINES_ENDS)) {
+    kept = kept.append(content.cut(from, index));
+    from = index + spaces.length;
+  }
+  return kept.append(content.cut(from));
+}
+
+function withoutSpacesAroundWords(content: Fragment): Fragment {
+  const nodes: ProseMirrorNode[] = [];
+  content.forEach((node) => {
+    const within = node.isTextblock ? withoutSpacesAtLineEnds : withoutSpacesAroundWords;
+    nodes.push(node.isLeaf || node.type.spec.code ? node : node.copy(within(node.content)));
+  });
+  return Fragment.from(nodes);
+}
+
+function spacesAtTheEnds(slice: Slice, content: Fragment): readonly [string, string] {
+  const first = content.firstChild;
+  let last = content.lastChild;
+  while (last !== null && !last.isTextblock) last = last.lastChild;
+  const endsInWords = slice.openEnd > 0 && last !== null && !last.type.spec.code;
+  const before = first?.type.name === "paragraph" ? lettersIn(first.content) : "";
+  const behind = endsInWords ? lettersIn(last.content) : "";
+  return [before.slice(0, before.search(/[^ \t]|$/)), behind.slice(behind.search(/[ \t]*$/))];
+}
+
 export function copiedText(
   slice: Slice,
   schema: Schema,
@@ -311,7 +352,11 @@ export function copiedText(
   });
   if (isOneRun(content) && !typed) return words;
   const unmarked = withoutMarks(content, [...marksIn(content).values()].flat());
-  if (typed) return serialize(schema.topNodeType.create(null, unmarked));
-  const doc = schema.topNodeType.createAndFill(undefined, unmarked);
-  return doc === null ? words : serialize(doc);
+  const trimmed = withoutSpacesAroundWords(unmarked);
+  const doc = typed
+    ? schema.topNodeType.create(null, trimmed)
+    : schema.topNodeType.createAndFill(undefined, trimmed);
+  if (doc === null) return words;
+  const [before, behind] = spacesAtTheEnds(slice, content);
+  return `${before}${serialize(doc).replace(/\n?$/, `${behind}$&`)}`;
 }
