@@ -125,7 +125,7 @@ func newEnvoyLoginSettings(args *EnvoyLoginArgs) (envoyLoginSettings, error) {
 	if err != nil {
 		return envoyLoginSettings{}, err
 	}
-	if err := core.CheckEnvoyLoginSettings(slices.Sorted(maps.Keys(args.Settings))); err != nil {
+	if err := workload.CheckSettings(slices.Sorted(maps.Keys(args.Settings))); err != nil {
 		return envoyLoginSettings{}, err
 	}
 	if args.NatsUrls == nil {

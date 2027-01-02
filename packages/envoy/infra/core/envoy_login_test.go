@@ -53,6 +53,12 @@ func loginOnAWS() core.EnvoyLoginConfig {
 	return c
 }
 
+func loginWithCipherOnAWS() core.EnvoyLoginConfig {
+	c := loginWithCipher()
+	c.HubTokens, c.DatabaseURL = loginOnAWS().HubTokens, loginAWSAddress
+	return c
+}
+
 func loginSettings(more map[string]string) map[string]string {
 	settings := map[string]string{
 		"BROKER_NATS_LEGION_PROJECTS":      "EXAMPLE",
@@ -94,6 +100,14 @@ func loginSetups() []loginSetup {
 		{name: "without Cipher", config: loginWithoutCipher()},
 		{name: "without Cipher and with the database's id", config: known},
 		{name: "without Cipher on AWS", config: loginOnAWS()},
+		{
+			name: "with Cipher, and the roles of AWS sign in too", config: loginWithCipher(),
+			settings: map[string]string{"BROKER_AWS_OIDC_ISSUER": loginAWSIssuer, "BROKER_NATS_AWS_AUDIENCE": "example-nats-on-aws"},
+		},
+		{
+			name: "without Cipher on AWS, and the accounts of a cluster sign in too", config: loginOnAWS(),
+			settings: map[string]string{"BROKER_K8S_OIDC_ISSUER": "https://cluster.example.invalid", "BROKER_NATS_K8S_AUDIENCE": "example-nats"},
+		},
 	}
 }
 
@@ -139,6 +153,8 @@ func TestEachLoginSetupGivesItsSettings(t *testing.T) {
 		slices.Concat(cluster, signIn, []string{withoutCut}),
 		slices.Concat(cluster, signIn, []string{withoutCut, "ENVOY_LOGIN_DATABASE_ID=" + loginDatabaseID}),
 		slices.Concat(aws, signIn, []string{withoutCut}),
+		slices.Concat(cluster, cipher, []string{withoutCut, "BROKER_AWS_OIDC_ISSUER=" + loginAWSIssuer, "BROKER_NATS_AWS_AUDIENCE=example-nats-on-aws"}),
+		slices.Concat(aws, signIn, []string{withoutCut, "BROKER_K8S_OIDC_ISSUER=https://cluster.example.invalid", "BROKER_NATS_K8S_AUDIENCE=example-nats"}),
 	} {
 		setup := setups[i]
 		t.Run(setup.name, func(t *testing.T) {
@@ -229,31 +245,41 @@ func TestOnlyASetupWithoutCipherMakesItsTables(t *testing.T) {
 
 func TestALoginSetupCanGiveEverySettingOfTheProgram(t *testing.T) {
 	t.Parallel()
-	written := map[string]bool{}
-	for _, setup := range loginSetups() {
-		w, err := setup.config.Workload()
-		require.NoError(t, err)
-		env, err := w.Env([]string{loginHubURL}, []string{loginNativeURL}, loginSettings(nil), loginFiles())
-		require.NoError(t, err)
-		for _, setting := range env {
-			written[setting.Name] = true
-		}
-	}
-	for name := range loginSettings(nil) {
-		delete(written, name)
-	}
 	names := settingnames.All()
 	require.IsIncreasing(t, names)
-	for _, name := range names {
-		if name == "BROKER_NATS_LOGIN_URL" {
-			continue
-		}
-		given := slices.Collect(maps.Keys(loginSettings(map[string]string{name: ""})))
-		taken := core.CheckEnvoyLoginSettings(given) == nil
-		require.NotEqual(t, written[name], taken, "%s is written by the component (%t) or taken in settings (%t), and never both", name, written[name], taken)
-		delete(written, name)
+	for platform, setups := range map[string][]core.EnvoyLoginConfig{
+		"Kubernetes": {loginWithCipher(), loginWithoutCipher()},
+		"AWS":        {loginWithCipherOnAWS(), loginOnAWS()},
+	} {
+		t.Run(platform, func(t *testing.T) {
+			t.Parallel()
+			written := map[string]bool{}
+			for _, config := range setups {
+				w, err := config.Workload()
+				require.NoError(t, err)
+				env, err := w.Env([]string{loginHubURL}, []string{loginNativeURL}, loginSettings(nil), loginFiles())
+				require.NoError(t, err)
+				for _, setting := range env {
+					written[setting.Name] = true
+				}
+			}
+			for name := range loginSettings(nil) {
+				delete(written, name)
+			}
+			w, err := setups[0].Workload()
+			require.NoError(t, err)
+			for _, name := range names {
+				if name == "BROKER_NATS_LOGIN_URL" {
+					continue
+				}
+				given := slices.Collect(maps.Keys(loginSettings(map[string]string{name: ""})))
+				taken := w.CheckSettings(given) == nil
+				require.NotEqual(t, written[name], taken, "%s is written by the component (%t) or taken in settings (%t), and never both", name, written[name], taken)
+				delete(written, name)
+			}
+			require.Empty(t, written, "the component writes no setting that the program does not read")
+		})
 	}
-	require.Empty(t, written, "the component writes no setting that the program does not read")
 }
 
 func TestALoginSetupRefusesAWrongInputByItsName(t *testing.T) {
@@ -324,8 +350,7 @@ func TestALoginSetupRefusesAWrongSettingByItsName(t *testing.T) {
 	}{
 		{"one that the program does not know", loginSettings(map[string]string{"BROKER_DATABASE_URL": "example"}), "settings.BROKER_DATABASE_URL is no setting of envoy-login"},
 		{"one that an input gives", loginSettings(map[string]string{"BROKER_NATS_URLS": loginHubURL}), "settings.BROKER_NATS_URLS: the component writes this setting from natsUrls"},
-		{"the audience of another platform", loginSettings(map[string]string{"BROKER_NATS_AWS_AUDIENCE": "example"}), "settings.BROKER_NATS_AWS_AUDIENCE: the component writes this setting from natsAudience, and only on AWS"},
-		{"the issuer of another platform", loginSettings(map[string]string{"BROKER_AWS_OIDC_ISSUER": loginAWSIssuer}), "settings.BROKER_AWS_OIDC_ISSUER: the component writes this setting from awsOidcIssuer, and only on AWS"},
+		{"the audience of its own platform", loginSettings(map[string]string{"BROKER_NATS_K8S_AUDIENCE": "example"}), "settings.BROKER_NATS_K8S_AUDIENCE: the component writes this setting from natsAudience"},
 		{"one that no input gives", loginSettings(map[string]string{"ENVOY_LOGIN_MODE": "judge"}), "settings.ENVOY_LOGIN_MODE: the component writes this setting itself"},
 		{"Cipher's address of the program", loginSettings(map[string]string{"BROKER_NATS_LOGIN_URL": "http://example.invalid"}), "settings.BROKER_NATS_LOGIN_URL is a setting of Cipher's"},
 		{"a file that the component does not mount", loginSettings(map[string]string{"BROKER_NATS_PROGRAM_RECORDS_FILE": "/etc/example/records.json"}), "settings.BROKER_NATS_PROGRAM_RECORDS_FILE names a file that the component cannot mount"},
