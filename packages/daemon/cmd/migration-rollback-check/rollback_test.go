@@ -597,7 +597,7 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 				packageLines("frame", "FAIL") + traceSummary("12") + packageLines("", noStatement) + packageLines("frame", "FAIL\t"+record+"\t119.873s"),
 			good + packageLines("", "testdb: migrated template legion_record_test in 830ms", "rollback replay applied candidate migrations: 2", "testdb: connected to legion_record_test_fedcba9876543210") +
 				packageLines("frame", "FAIL") + traceSummary("16") + packageLines("", noStatement) + packageLines("frame", "FAIL\t"+record+"\t69.087s"),
-			"", "not covered: fails on the untouched v41.11.9 schema",
+			"", "\n2 previous daemon tests, subtests or package outputs fail the same way on both schemas, so the replay does not cover them: " + record + "/TestExistingFailure, " + record + " package\n",
 		},
 		{"the display text of an empty package diagnostic against no package line", base, good + packageLines("", "no direct diagnostic (see any failing subtests)"), "package failure changed", ""},
 		{"one blank package line against no package line", base, good + packageLines("", ""), "package failure changed", ""},
