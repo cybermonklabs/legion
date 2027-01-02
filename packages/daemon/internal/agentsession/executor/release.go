@@ -564,10 +564,7 @@ func (e *Executor) finishDrain(session uuid.UUID, gen *generation) error {
 	default:
 		e.markDraining(session, gen)
 		if err := e.answerIdle(session, reporter, gen, drain); err != nil {
-			if errors.Is(err, errGenerationBusy) || !reaperGone(gen) {
-				return err
-			}
-			return e.loseDrained(session, gen, err)
+			return err
 		}
 	}
 	e.retireReaper(session, gen, true)
