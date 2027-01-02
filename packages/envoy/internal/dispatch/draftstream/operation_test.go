@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package draftstream_test
 
 import (

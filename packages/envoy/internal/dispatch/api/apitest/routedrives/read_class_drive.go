@@ -3,7 +3,6 @@
 package routedrives
 
 import (
-	"cmp"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -319,7 +318,7 @@ func (w *DriveWorld) requireCloseState(t *testing.T, what string, answer *httpte
 func (w *DriveWorld) driveReadTarget(t *testing.T, name, row, path string, drive apitest.RowDrive, tally *apitest.DriveTally, checkAnswer func(*testing.T, string, *httptest.ResponseRecorder)) {
 	t.Helper()
 	target := w.Fill(t, path)
-	pattern := strings.TrimPrefix(cmp.Or(drive.Address, name), http.MethodGet+" ")
+	pattern := strings.TrimPrefix(name, http.MethodGet+" ")
 	if !apitest.SendsItsRow(w.Rows, pattern, target) {
 		t.Fatalf("the filled target %s is no request of %s", target, name)
 	}

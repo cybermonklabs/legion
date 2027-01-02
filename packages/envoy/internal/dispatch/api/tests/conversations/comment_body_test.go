@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -498,7 +499,7 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 				comment.ID, saved).Scan(&editedAt); err != nil {
 				t.Fatalf("write the saved body: %v", err)
 			}
-			if _, err := refs.IndexItem(ctx, save, refs.ItemComment, comment.ID, saved, apitest.TestOrigins, editedAt, nil, nil); err != nil {
+			if _, err := refsindex.IndexItem(ctx, save, refs.ItemComment, comment.ID, saved, apitest.TestOrigins, editedAt, nil, nil); err != nil {
 				t.Fatalf("index the saved body: %v", err)
 			}
 

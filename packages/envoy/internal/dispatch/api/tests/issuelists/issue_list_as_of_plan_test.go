@@ -62,7 +62,7 @@ func TestNoListingTextAtACutReadsMoreThanMains(t *testing.T) {
 	handler, database, settle := issuestest.NewIssueAtCutServer(t)
 	const project, other = "AOLR", "AOLQ"
 	cut, _ := writeListingPlanWorld(t, handler, database, settle, project, other, 1500)
-	byRank := issuelist.Terms(issuelist.Keys{Sort: issuelist.SortRank})
+	byRank := issuelist.RankOrder
 	mainUnpaged := mainListingAtCut(lists.IssueListProjectFilterForTest, issues.IssueListOrderForTest, false)
 	texts := []struct {
 		name, text, main string

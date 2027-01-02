@@ -35,3 +35,8 @@ func DropViewerFilter(t testing.TB) {
 // SetExpectedDefinitions gives a store check the expected definitions of a test in place of
 // storecheck_definitions.tsv's (storecheck_test.go).
 func SetExpectedDefinitions(check *StoreCheck, expected map[string]string) { check.expected = expected }
+
+// CheckStatements are every statement the store check sends (storecheck_test.go).
+var CheckStatements = []string{checkServerStatement, readRecordedStatement, checkDuplicatesStatement, checkTablesStatement, checkUserStatement,
+	checkGrantsStatement, checkKeeperStatement, checkReplicasStatement, checkChangesStatement, checkDDLStatement,
+	checkRewriteStatement, checkRewritePartsStatement, heldVisibilitiesStatement}

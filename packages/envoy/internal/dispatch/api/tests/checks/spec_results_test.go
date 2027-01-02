@@ -872,7 +872,14 @@ func TestOnlyAResultsTokenWritesTheRoute(t *testing.T) {
 	rig.RefusedWith(t, rig.Post(t, apitest.SpecResultsProject, session, apitest.PassOf(apitest.ProbeCheck)), http.StatusForbidden, "RESULTS_SCOPE_REQUIRED")
 	rig.RefusedWith(t, rig.AsPerson(t, http.MethodPost, testserver.SpecCheckResultsPath(apitest.SpecResultsProject), apitest.PassOf(apitest.ProbeCheck)), http.StatusForbidden, "RESULTS_SCOPE_REQUIRED")
 
-	write := testserver.ServedRow(t, rig.Served, http.MethodPost, "/projects/{key}/spec-check-results").Handler
+	routes := testserver.ServedRoutes(rig.Served)
+	at := slices.IndexFunc(routes, func(route core.ApiRouteForTest) bool {
+		return route.Method == http.MethodPost && route.Pattern == testserver.SpecCheckResultsPath("{key}")
+	})
+	if at < 0 {
+		t.Fatalf("the server serves no POST %s", testserver.SpecCheckResultsPath("{key}"))
+	}
+	write := routes[at].Handler
 	for name, caller := range map[string]core.ResolvedCallerForTest{
 		"the shared token":     *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Credential: core.ScopelessCredentialForTest}}),
 		"no credential at all": *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "session", ID: "s-1"}}),

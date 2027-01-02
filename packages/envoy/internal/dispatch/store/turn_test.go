@@ -826,24 +826,6 @@ func TestAWriterOutsideTheQueueAndWritersInItAllFinish(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
-func TestABatchThatNamesItsOwnersWaitsForThemInMemory(t *testing.T) {
-	t.Parallel()
-	database, issues := openTestStore(t), turnIssues(2)
-	process := newTurnProcess(t, database, "turn-batch", defaultTurnLimits)
-	holder := process.granted(process.start(turnRequestContext(t), "the holder", lockEach(issues[1])), "the holder")
-	writer := process.start(turnRequestContext(t), "the writer", func(ctx context.Context, tx pgx.Tx) error {
-		return RunWrite(ctx, tx, func(batch *WriteBatch) error {
-			QueueLockOwners(batch, "record", issues...)
-			QueueLockOwner(batch, issues[0])
-			return nil
-		})
-	})
-	process.awaitCounts("the writer behind the holder", turnCounts{inMemory: 1, working: 1})
-	requireTurnCommit(t, holder)
-	requireTurnCommit(t, process.granted(writer, "the writer"))
-	process.requireNobodyLeft()
-}
-
 func TestAWriterThatNeedsABusyRowHoldsNothingBetweenItsTries(t *testing.T) {
 	t.Parallel()
 	const row = `select id from turn_rows where id = 1 for update`

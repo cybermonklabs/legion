@@ -59,24 +59,6 @@ func followsNoCase(status int) bool {
 		status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
 }
 
-func refusalsAt(route core.ApiRouteForTest) []apicode.Refusal {
-	refusals := slices.Clone(route.Refusals)
-	for _, entry := range route.Entries {
-		for _, refusal := range entry.Route.Refusals {
-			if !slices.Contains(refusals, refusal) {
-				refusals = append(refusals, refusal)
-			}
-		}
-	}
-	return refusals
-}
-
-func listedForACase(route core.ApiRouteForTest, refusal apicode.Refusal, line string, listed map[string][]string) bool {
-	return slices.ContainsFunc(route.Entries, func(entry core.CaseEntry) bool {
-		return slices.Contains(entry.Route.Refusals, refusal) && slices.Contains(listed[apptest.RouteName(entry.Route)], line)
-	})
-}
-
 func refusalFaults(cases, layers []apicode.Refusal, beside []string, listed map[string][]string, routes []core.ApiRouteForTest) []string {
 	codeOf, conditionOf := map[apicode.Condition]string{}, map[string]apicode.Condition{}
 	for _, held := range cases {
@@ -118,7 +100,7 @@ func refusalFaults(cases, layers []apicode.Refusal, beside []string, listed map[
 		name := apptest.RouteName(route)
 		lines, hasFile := listed[name]
 		var unlisted, met []string
-		for _, refusal := range refusalsAt(route) {
+		for _, refusal := range route.Refusals {
 			if code := refusal.Code.Name(); !slices.Contains(answered[refusal.Condition], code) {
 				answered[refusal.Condition] = append(answered[refusal.Condition], code)
 			}
@@ -128,7 +110,7 @@ func refusalFaults(cases, layers []apicode.Refusal, beside []string, listed map[
 			}
 			if line := fmt.Sprintf("%s %s", refusal.Code.Name(), refusal.Condition); slices.Contains(lines, line) {
 				met = append(met, line)
-			} else if !listedForACase(route, refusal, line, listed) {
+			} else {
 				unlisted = append(unlisted, line+" ("+reason+")")
 			}
 		}
@@ -178,19 +160,14 @@ func refusalFaults(cases, layers []apicode.Refusal, beside []string, listed map[
 // refusals: its code and its condition. A new route gets none. A file whose route is no longer served
 // is no fault, so a pull request that takes a route away leaves the list alone. An address under
 // /api/internal is left out: where its row has a public address too, the refusals are judged there,
-// and a call for our own programs alone promises no other client anything. An address with cases is
-// judged with the refusals of each case too, since its row need not repeat them. A refusal of a case
-// passes where the file of the case's own route names it, also where the row repeats it.
+// and a call for our own programs alone promises no other client anything.
 func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 	t.Parallel()
 	for _, fault := range refusalFaults(apicode.SharedRefusals(), sharedLayerRefusals, refusalLines(t, v2CodesBesideFile), listedRefusalFaults(t), apptest.Table(false)) {
 		t.Error(fault)
 	}
 
-	const (
-		scratch   = "GET%20%2Fapi%2Fv2%2Fscratch"
-		caseRoute = "GET /api/v2/scratch-asks"
-	)
+	const scratch = "GET%20%2Fapi%2Fv2%2Fscratch"
 	cases := []apicode.Refusal{
 		{Condition: apicode.AskMissing, Code: apicode.AskNotFound},
 		{Condition: apicode.ThingMissing, Code: apicode.NotFound},
@@ -199,7 +176,6 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 		name     string
 		pattern  string
 		refusals []apicode.Refusal
-		ofACase  []apicode.Refusal
 		layers   []apicode.Refusal
 		beside   []string
 		listed   map[string][]string
@@ -214,41 +190,6 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 			refusals: []apicode.Refusal{{Condition: apicode.MergeBotUnconfigured, Code: apicode.AskNotFound}},
 			want: []string{"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: " +
 				`ASK_NOT_FOUND merge bot unconfigured (the one condition of this code is "ask missing")` + followTheCases + scratch},
-		},
-		{
-			name:     "a refusal that only a case of the address declares fails, and names the address",
-			refusals: []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.AskNotFound}},
-			ofACase:  []apicode.Refusal{{Condition: apicode.MergeBotUnconfigured, Code: apicode.AskNotFound}},
-			want: []string{"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: " +
-				`ASK_NOT_FOUND merge bot unconfigured (the one condition of this code is "ask missing")` + followTheCases + scratch},
-		},
-		{
-			name:     "a refusal of a case that the file of the case's own route names passes, also where the row repeats it",
-			refusals: []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.NotFound}},
-			ofACase:  []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.NotFound}},
-			listed:   map[string][]string{caseRoute: {"NOT_FOUND ask missing"}},
-		},
-		{
-			name:     "a refusal of the address that none of its cases declares fails, also where a case's file names it",
-			refusals: []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.NotFound}},
-			ofACase:  []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.AskNotFound}},
-			listed:   map[string][]string{caseRoute: {"NOT_FOUND ask missing"}},
-			want: []string{
-				"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: " +
-					"NOT_FOUND ask missing (the one code of this condition is ASK_NOT_FOUND)" + followTheCases + scratch,
-			},
-		},
-		{
-			name:    "a refusal of a case beside the ones that its file names fails",
-			ofACase: []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.NotFound}, {Condition: apicode.MergeBotUnconfigured, Code: apicode.AskNotFound}},
-			listed:  map[string][]string{caseRoute: {"NOT_FOUND ask missing"}},
-			want: []string{"GET /api/v2/scratch has refusals of its own for the cases that many routes meet: " +
-				`ASK_NOT_FOUND merge bot unconfigured (the one condition of this code is "ask missing")` + followTheCases + scratch},
-		},
-		{
-			name:    "a line that a case no longer needs is no fault of the address",
-			ofACase: []apicode.Refusal{{Condition: apicode.AskMissing, Code: apicode.AskNotFound}},
-			listed:  map[string][]string{caseRoute: {"NOT_FOUND ask missing"}},
 		},
 		{
 			name:     "a second code for a case's condition fails",
@@ -383,9 +324,6 @@ func TestEachRefusalOfAV2RouteFollowsTheCases(t *testing.T) {
 		t.Run(control.name, func(t *testing.T) {
 			t.Parallel()
 			route := core.ApiRouteForTest{Method: http.MethodGet, Pattern: cmp.Or(control.pattern, "/api/v2/scratch"), Version: core.ApiV2ForTest, Refusals: control.refusals}
-			if control.ofACase != nil {
-				route.Entries = []core.CaseEntry{{Name: "ask", Route: core.ApiRouteForTest{Method: http.MethodGet, Pattern: "/api/v2/scratch-asks", Refusals: control.ofACase}}}
-			}
 			if faults := refusalFaults(cases, control.layers, control.beside, control.listed, []core.ApiRouteForTest{route}); !slices.Equal(faults, control.want) {
 				t.Errorf("faults %q, want %q", faults, control.want)
 			}

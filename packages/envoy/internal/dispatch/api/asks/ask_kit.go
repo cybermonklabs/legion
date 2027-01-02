@@ -225,7 +225,7 @@ func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {
 		return err
 	}
 	opening := asks.New{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID, Author: writer}
-	if _, err := askroutes.NewAskOf(input, true); err != nil {
+	if _, err := askroutes.NewAskOf(input); err != nil {
 		return err
 	}
 	if input.AskedOf != nil {

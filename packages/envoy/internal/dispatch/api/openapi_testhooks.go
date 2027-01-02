@@ -14,11 +14,38 @@ import (
 
 const openAPIHookRefusalLayer = "the test hooks (SLOW_WRITE_CUT_OFF)"
 
+const testHookExtension = "x-test-hook"
+
+// operationDocumentPath is the document that states route: a test hook is in the hooks' own document
+// alone, at each version of the API that serves it.
+func operationDocumentPath(route core.ApiRoute) string {
+	if route.TestHook.Marked() {
+		return OpenAPITestHooksDocumentPath
+	}
+	return publishedDocumentPath(route)
+}
+
+func documentRoutes(file OpenAPIFile, composed []core.Route) []core.ApiRoute {
+	if file.Path == OpenAPITestHooksDocumentPath {
+		return openAPIHookRoutes(composed)
+	}
+	return publishedDocumentRoutes(file, composed)
+}
+
+func stateTestHook(route core.ApiRoute, extensions map[string]any) {
+	if route.TestHook.Marked() {
+		extensions[testHookExtension] = true
+	}
+}
+
 func openAPIHookRoutes(composed []core.Route) []core.ApiRoute {
 	deps := EveryRouteDeps()
 	deps.Routes = composed
 	return slices.DeleteFunc(tableRowsAmong(deps), func(route core.ApiRoute) bool { return !route.TestHook.Marked() })
 }
+
+// OpenAPITestHooksDocumentPath is the ignored aggregate output for the test hooks, which this build alone renders.
+const OpenAPITestHooksDocumentPath = "packages/contracts/schemas/dispatch-openapi-test-hooks.json"
 
 func withOpenAPIHooks(files []OpenAPIFile, composed []core.Route) ([]OpenAPIFile, error) {
 	emitter, spec, err := emitOpenAPIDocument(core.ApiV2, openAPIHookRoutes(composed), openAPIHooksInfo(), apicode.HookCodes())
@@ -33,7 +60,10 @@ func withOpenAPIHooks(files []OpenAPIFile, composed []core.Route) ([]OpenAPIFile
 	if err != nil {
 		return nil, fmt.Errorf("write the test hooks' document: %w", err)
 	}
-	return append(files, OpenAPIFile{Path: OpenAPITestHooksDocumentPath, Bytes: rendered}), nil
+	return append(files, OpenAPIFile{
+		Path: OpenAPITestHooksDocumentPath, Bytes: rendered,
+		WrittenBy: "`go run -tags testhooks ./cmd/dispatch openapi` in packages/envoy",
+	}), nil
 }
 
 func openAPIHooksInfo() openapi31.Info {

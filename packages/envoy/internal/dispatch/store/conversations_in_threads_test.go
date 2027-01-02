@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,6 +15,15 @@ const (
 	conversationsVersion     = 20270102112002
 	conversationsLastVersion = 20270102112005
 )
+
+func queryOne[T any](t *testing.T, ctx context.Context, database *store.Store, what, sql string, args ...any) T {
+	t.Helper()
+	var value T
+	if err := database.Pool.QueryRow(ctx, sql, args...).Scan(&value); err != nil {
+		t.Fatalf("read %s: %v", what, err)
+	}
+	return value
+}
 
 func writeConversation(t *testing.T, database *store.Store, statement string, args ...any) {
 	t.Helper()
