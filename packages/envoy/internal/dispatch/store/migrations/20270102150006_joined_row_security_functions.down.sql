@@ -18,4 +18,4 @@ drop function public.merge_window_stack_lending_row_security_stamp();
 drop function public.issue_resolved_row_security_stamp();
 drop function public.graph_tuples_row_security_stamp();
 drop function public.graph_nodes_row_security_stamp();
-delete from public.schema_migrations where version = 20270102100006;
+delete from public.schema_migrations where version = 20270102150006;

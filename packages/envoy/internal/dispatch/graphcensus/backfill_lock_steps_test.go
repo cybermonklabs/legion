@@ -354,7 +354,7 @@ func holdWrite(t *testing.T, database *store.Store, hold *lockstep.Hold, nodes [
 }
 
 const (
-	graphSourceLockMigration = 20270102100004
+	graphSourceLockMigration = 20270102150004
 
 	sourceLockRole     = "source-lock-role"
 	sourceLockAuthor   = "ses_source_lock_author"

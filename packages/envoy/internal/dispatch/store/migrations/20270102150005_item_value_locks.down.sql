@@ -7,4 +7,4 @@ drop trigger components_value_lock on public.components;
 drop function public.components_value_lock();
 drop trigger projects_value_lock on public.projects;
 drop function public.projects_value_lock();
-delete from public.schema_migrations where version = 20270102100005;
+delete from public.schema_migrations where version = 20270102150005;
