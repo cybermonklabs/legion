@@ -1163,6 +1163,7 @@ var writerFamilyRows = []struct {
 	{"notifications.envoy.mailbox.role.*.*.*", "ENVOY_ROLE_MAILBOXES", []string{"ROLE"}},
 	{"notifications.envoy.kept.daemon.>", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 	{"notifications.envoy.kept.expired.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS", "ROLE"}},
+	{"notifications.envoy.holder.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS", "ROLE"}},
 	{"notifications.envoy.notice.>", "ENVOY_NOTIFICATIONS", []string{"CLIENTS"}},
 	{"notifications.envoy.notice.*.*", "ENVOY_NOTIFICATIONS", []string{"ROLE"}},
 }
@@ -1243,6 +1244,7 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 		"$JS.API.STREAM.INFO.ENVOY_ROLE_MAILBOXES":       "ENVOY_ROLE_MAILBOXES",
 		"$JS.API.STREAM.MSG.GET.ENVOY_ROLE_MAILBOXES":    "ENVOY_ROLE_MAILBOXES",
 		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS":        "ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS":     "ENVOY_NOTIFICATIONS",
 		"$JS.API.CONSUMER.CREATE.KV_envoy_role_leases.>": "KV_envoy_role_leases",
 		"$JS.API.CONSUMER.DELETE.KV_envoy_role_leases.>": "KV_envoy_role_leases",
 		"$JS.FC.KV_envoy_role_leases.>":                  "KV_envoy_role_leases",
@@ -1258,6 +1260,7 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 		"notifications.legion.wake":                      "ENVOY_NOTIFICATIONS",
 		"notifications.legion.*.wake":                    "ENVOY_NOTIFICATIONS",
 		"private.*.notifications.legion.wake":            "ENVOY_NOTIFICATIONS",
+		"notifications.envoy.holder.>":                   "ENVOY_NOTIFICATIONS",
 	}
 	for _, stream := range []string{"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_groups", "KV_envoy_role_groups_copy"} {
 		want["$JS.API.STREAM.PURGE."+stream] = stream

@@ -30,6 +30,8 @@ func TestEachRowOfTheFamilyTableTakesItsSubjects(t *testing.T) {
 		{"notifications.envoy.kept.role.INFRA.legion-infra-tester", "envoy_kept"},
 		{"notifications.envoy.resume.ses_a", "envoy_resume"},
 		{"notifications.envoy.takeover.legion-infra-tester.ses_a.1", "envoy_takeover"},
+		{"notifications.envoy.holder.legion-infra-tester", "envoy_holder"},
+		{"notifications.envoy.holder.INFRA.lead-reviewer", "envoy_holder"},
 		{"private.INFRA.notifications.dispatch.issue.INFRA-12.comment.created", "dispatch"},
 		{"private.INFRA.notifications.agent.INFRA.ses_a", "agent"},
 	} {

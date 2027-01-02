@@ -129,6 +129,7 @@ func protectedFamilies() []protectedFamily {
 		family(bus.UnseenSessionSubject, "Dispatch", "static:dispatch", "static:dispatch-stg"),
 		sessionListenerWritten(bus.SessionResumeSubjectPrefix+">", edge...),
 		listenerWritten(bus.TakeoverSubjectPrefix + ">"),
+		listenerWritten(bus.HolderFenceSubjectPrefix+">", append([]string{writerRoleStorage}, edge...)...),
 		listenerWritten(bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">", edge...),
 		listenerWritten(bus.ExceptionTopicPrefix + bus.NotificationTopicPrefix + "team.>"),
 		listenerWritten(bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+">", edge...),

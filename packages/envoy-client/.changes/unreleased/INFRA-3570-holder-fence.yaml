@@ -1,0 +1,4 @@
+kind: Fixed
+body: "`notifications.envoy.holder.>` is a private stream subject: no session follows the role holder markers."
+custom:
+  Issue: INFRA-3570

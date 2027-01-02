@@ -283,6 +283,22 @@
   },
   {
     "sessionID": "ses_a",
+    "topic": "notifications.envoy.holder.reviewer",
+    "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "notifications.envoy.holder.ACME.reviewer",
+    "want": true,
+    "roles": ["reviewer"]
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "notifications.envoy.holder.>",
+    "want": true
+  },
+  {
+    "sessionID": "ses_a",
     "topic": "notifications.envoy.list.ses_a",
     "want": true
   },

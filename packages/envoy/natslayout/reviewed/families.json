@@ -171,6 +171,14 @@
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },
   {
+    "pattern": "notifications.envoy.holder.>",
+    "writers": ["listener", "webhook-listener", "dispatch-listener", "edge-listener", "role-storage"],
+    "except": [],
+    "class": "may-join",
+    "writer_accounts": { "first-hold": ["CLIENTS", "ROLE"], "containment": ["CLIENTS", "ROLE"] },
+    "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
+  },
+  {
     "pattern": "notifications.envoy.exceptions.notifications.agent.>",
     "writers": ["listener", "webhook-listener", "dispatch-listener", "edge-listener"],
     "except": [],

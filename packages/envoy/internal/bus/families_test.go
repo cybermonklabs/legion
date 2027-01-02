@@ -82,6 +82,7 @@ func TestEveryStoredSubjectPatternHasAFamily(t *testing.T) {
 		{"envoy_resume", bus.SessionResumeSubjectPrefix},
 		{"envoy_takeover", bus.TakeoverSubjectPrefix},
 		{"envoy_direct_send", bus.DirectSendReceiptPrefix},
+		{"envoy_holder", bus.HolderFenceSubjectPrefix},
 		{"envoy_github_rate", contracts.GithubRateTopicPrefix},
 	} {
 		if got := eventline.SubjectFamily(row.constant + "x"); got != row.family {

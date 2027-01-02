@@ -12,8 +12,9 @@ import (
 )
 
 // HolderFenceSubjectPrefix precedes the role of each holder marker. A writer that changes who holds a
-// role stores a marker on HolderFenceSubject before it changes the holder, so a copy published under
-// the fence of the subject's last sequence is refused once the holder has moved.
+// role stores a marker on HolderFenceSubject before it changes the holder, each marker under the
+// sequence of the one before it, so a copy published under the fence of the subject's last sequence
+// is refused once the holder has moved.
 const HolderFenceSubjectPrefix = NotificationTopicPrefix + "envoy.holder."
 
 // HolderFenceSubject is the marker subject of role.
@@ -22,22 +23,29 @@ func HolderFenceSubject(role string) string {
 }
 
 // HolderMove is the body of a holder marker: the role, the session that held it, the session that
-// takes it, empty for a release, and the time of the write in Unix milliseconds.
+// takes it, empty for a release, the time of the write, and the time after which the writer sends no
+// write of the holder any more, each in Unix milliseconds. A reader that finds another holder than
+// Next once GiveUpAt has passed may settle the role with a marker of its own.
 type HolderMove struct {
 	Role     string `json:"role"`
 	Previous string `json:"previous,omitempty"`
 	Next     string `json:"next,omitempty"`
 	MovedAt  int64  `json:"moved_at"`
+	GiveUpAt int64  `json:"give_up_at"`
 }
 
 // ErrHolderMoved is the refusal of a publish whose fence names a marker sequence that is no longer
 // the last one of the role: the role's holder changed after the publisher read the fence.
 var ErrHolderMoved = errors.New("bus: the role's holder moved after the fence was read")
 
-// HolderFence is the marker subject of a role and the sequence of its last marker, 0 for none.
+// HolderFence is the marker subject of a role, the sequence of its last marker, 0 for none, and the
+// session that marker names as the next holder, empty for none or for a release, with the marker's
+// GiveUpAt.
 type HolderFence struct {
 	Subject  string
 	Sequence uint64
+	Next     string
+	GiveUpAt int64
 }
 
 func (f HolderFence) set(header nats.Header) nats.Header {
@@ -59,21 +67,29 @@ func holderMoved(err error) error {
 	return err
 }
 
-// WriteHolderMarker stores move on the marker subject of its role. It answers an error while the
-// stream has not acknowledged the marker, and the caller then leaves the holder as it is.
-func (c *Client) WriteHolderMarker(ctx context.Context, move HolderMove) error {
+// WriteHolderMarker stores move on the marker subject of its role while after is the subject's last
+// sequence, 0 for a subject with no marker, and answers the marker's sequence. Where another marker
+// came after after, it answers an error wrapping ErrHolderMoved and stores nothing. Any error leaves
+// the caller to keep the holder as it is.
+func (c *Client) WriteHolderMarker(ctx context.Context, move HolderMove, after uint64) (uint64, error) {
 	data, err := json.Marshal(move)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if _, err := c.publishStoredRaw(ctx, HolderFenceSubject(move.Role), data, nil); err != nil {
-		return fmt.Errorf("bus: write the holder marker of role %s: %w", move.Role, err)
+	subject := HolderFenceSubject(move.Role)
+	ack, err := c.publishStoredRaw(ctx, subject, data, expectLastSubjectSequence(after))
+	if err != nil {
+		if after == 0 {
+			err = ExpectedEmptyRefusal(Stream, subject, err)
+		}
+		return 0, fmt.Errorf("bus: write the holder marker of role %s after sequence %d: %w", move.Role, after, holderMoved(err))
 	}
-	return nil
+	return ack.Sequence, nil
 }
 
-// ReadHolderFence reads the last marker sequence of role from the stream's leader, 0 where the
-// role has no marker.
+// ReadHolderFence reads the last marker of role from the stream's leader: its sequence, the next
+// holder it names and its GiveUpAt, a fence of sequence 0 where the role has no marker. A marker
+// whose body is no HolderMove answers an error.
 func (c *Client) ReadHolderFence(ctx context.Context, role string) (HolderFence, error) {
 	subject := HolderFenceSubject(role)
 	stored, err := c.LastStoredMessage(ctx, subject)
@@ -83,5 +99,9 @@ func (c *Client) ReadHolderFence(ctx context.Context, role string) (HolderFence,
 	case err != nil:
 		return HolderFence{}, fmt.Errorf("bus: read the holder marker of role %s: %w", role, err)
 	}
-	return HolderFence{Subject: subject, Sequence: stored.Sequence}, nil
+	var move HolderMove
+	if err := json.Unmarshal(stored.Data, &move); err != nil {
+		return HolderFence{}, fmt.Errorf("bus: read the holder marker of role %s at sequence %d: %w", role, stored.Sequence, err)
+	}
+	return HolderFence{Subject: subject, Sequence: stored.Sequence, Next: move.Next, GiveUpAt: move.GiveUpAt}, nil
 }

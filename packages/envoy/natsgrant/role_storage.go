@@ -16,13 +16,15 @@ const RoleStorageInbox = ReplyRoot + ".role-storage.service.roleleases"
 
 // RoleStorage is the grant of the role service's storage identity, on which its engine keeps the
 // leases, the succession, the outcomes and the role mailboxes, reads what other programs record, and
-// stores its notices and wakes. It may write the groups' records in both of their buckets and delete any
-// key there, since the right to purge a stream names no key. The role service does neither yet: the
-// rights are for the release that fills a lost bucket. The identity takes no call: those come on the
-// role service's other sign-in.
+// stores its notices, its wakes and the holder markers of the roles it moves. It may write the groups'
+// records in both of their buckets and delete any key there, since the right to purge a stream names no
+// key. The role service does neither yet: the rights are for the release that fills a lost bucket. The
+// identity takes no call: those come on the role service's other sign-in.
 //
 // It names every stream, and every read is one that the stream's leader answers. It names nothing of
-// fan-out's state bucket: a stored-message get there would also read the key of the wakes.
+// fan-out's state bucket: a stored-message get there would also read the key of the wakes. The
+// stored-message get on the notification stream reads a role's last holder marker; the right names no
+// subject, so it reads any message of that stream.
 //
 // The one consumer is the watch on the leases. Role mail is the prefix without the hold's barrier,
 // which the held operator alone stores. The last two entries reach no stream: the push to a session,
@@ -45,6 +47,7 @@ func RoleStorage() Permissions {
 		jsAPI+"STREAM.MSG.GET."+native.RoleMailboxStream,
 		jsAPI+"STREAM.PURGE."+native.RoleMailboxStream,
 		jsAPI+"STREAM.INFO."+bus.Stream,
+		jsAPI+"STREAM.MSG.GET."+bus.Stream,
 		jsAPI+"CONSUMER.CREATE."+leases+".>",
 		jsAPI+"CONSUMER.DELETE."+leases+".>",
 		jsFlow+leases+".>",
@@ -59,6 +62,7 @@ func RoleStorage() Permissions {
 		bus.KeptExpiredSubjectPrefix+"*.*",
 		bus.KeptDaemonPrefix+"*.*",
 		bus.KeptDaemonPrefix+"*.*.*",
+		bus.HolderFenceSubjectPrefix+">",
 		bus.LegionWakeTopic,
 		contracts.LegionWakeSubject("*"),
 		bus.PrivateLegionWakeSubjects(),
