@@ -123,8 +123,10 @@ func dispatchIssueArgs(reading DispatchReading) ([]any, error) {
 // staged before the clear no longer reads as newer than it (the migration of the recovery mirror).
 // The blockers of a current reading ($17), which only a controller tick makes, also replace other
 // blockers of the same sequence: a project that turns private or public changes the blockers that
-// Dispatch shows of an issue and raises no sequence of it. An event or a listing can be older than
-// the tick's reading of the same sequence and reach the copy after it, so neither replaces them.
+// Dispatch shows of an issue and raises no sequence of it. A tick's reading older than dispatch_seq
+// does not, since ForgetDispatchIssue can set blockers_seq below the sequence of the reading that gave
+// the blockers. An event or a listing can be older than the tick's reading of the same sequence and
+// reach the copy after it, so neither replaces them.
 const putDispatchIssueSQL = `insert into dispatch_issues as held (key, project, dispatch_seq,
 			status, status_seq, parent, parent_seq, blockers, blockers_seq, blockers_cleared_seq,
 			labels, labels_seq, rank, rank_seq, applied_seq, cancelled_close_seq)
@@ -143,7 +145,7 @@ const putDispatchIssueSQL = `insert into dispatch_issues as held (key, project, 
 			parent = case when $7 and (held.parent_seq = 0 or held.parent_seq < $3) then excluded.parent else held.parent end,
 			parent_seq = case when $7 and (held.parent_seq = 0 or held.parent_seq < $3) then $3 else held.parent_seq end,
 			blockers = case when $15 and held.blockers_seq <= $3 then '{}'
-				when $9 and (held.blockers_seq = 0 or held.blockers_seq < $3 or ($17 and held.blockers_seq = $3)) then excluded.blockers
+				when $9 and (held.blockers_seq = 0 or held.blockers_seq < $3 or ($17 and held.blockers_seq = $3 and held.dispatch_seq <= $3)) then excluded.blockers
 				else held.blockers end,
 			blockers_seq = case when $15 and held.blockers_seq <= $3 then 0
 				when $9 and (held.blockers_seq = 0 or held.blockers_seq < $3) then $3 else held.blockers_seq end,
@@ -157,7 +159,7 @@ const putDispatchIssueSQL = `insert into dispatch_issues as held (key, project, 
 		where ($5 and (held.status_seq = 0 or held.status_seq < $3))
 			or ($7 and (held.parent_seq = 0 or held.parent_seq < $3))
 			or ($9 and (held.blockers_seq = 0 or held.blockers_seq < $3))
-			or ($17 and $9 and held.blockers_seq = $3 and held.blockers <> excluded.blockers)
+			or ($17 and $9 and held.blockers_seq = $3 and held.dispatch_seq <= $3 and held.blockers <> excluded.blockers)
 			or ($15 and held.blockers_seq <= $3 and (held.blockers_seq > 0 or held.blockers_cleared_seq < $3))
 			or ($11 and (held.labels_seq = 0 or held.labels_seq < $3))
 			or ($13 and (held.rank_seq = 0 or held.rank_seq < $3))
@@ -254,8 +256,8 @@ func (s *Postgres) ForgetDispatchIssue(ctx context.Context, tx pgx.Tx, project, 
 		return err
 	}
 	if err := write(`update step_starts set declared_wait = jsonb_set(declared_wait, '{waitingOn}',
-			to_jsonb(regexp_replace(declared_wait->>'waitingOn', '(?<![[:alnum:]])' || $2::text || '(?![[:alnum:]])', $3::text, 'gi')))
-		where declared_wait->>'waitingOn' ~* ('(?<![[:alnum:]])' || $2::text || '(?![[:alnum:]])') and not (declared_wait ? 'endedAt')
+			to_jsonb(regexp_replace(declared_wait->>'waitingOn', '(?<![[:alnum:]])' || $2::text || '(?![0-9])', $3::text, 'gi')))
+		where declared_wait->>'waitingOn' ~* ('(?<![[:alnum:]])' || $2::text || '(?![0-9])') and not (declared_wait ? 'endedAt')
 		and issue in (select key from issues where project = $1)`, HiddenIssueWords); err != nil {
 		return err
 	}

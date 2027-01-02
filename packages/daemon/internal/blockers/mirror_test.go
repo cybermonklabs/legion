@@ -238,6 +238,30 @@ func TestOnlyTheTurnsReReadTakesOtherBlockersAtTheSequenceTheCopyHolds(t *testin
 	}
 }
 
+func TestAnOlderReReadOfTheTurnKeepsTheBlockersOfALaterReading(t *testing.T) {
+	pool := migratedPool(t)
+	records := record.NewStore()
+	mirror := NewMirror(records, testProject)
+	const waiting, hidden, added = "LEGION-923", "OTHER-1", "LEGION-924"
+	ctx := context.Background()
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: waiting, Project: testProject, Seq: 5,
+			Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string{hidden, added})}); err != nil {
+			t.Fatalf("write the reading at 5 that adds %s: %v", added, err)
+		}
+		if err := records.ForgetDispatchIssue(ctx, tx, testProject, hidden); err != nil {
+			t.Fatalf("forget %s: %v", hidden, err)
+		}
+		if _, err := mirror.Apply(ctx, tx, intake.ControllerTick{Observed: []intake.IssueStatus{
+			{Key: waiting, Project: testProject, Status: "todo", Seq: 4, Blockers: []string{hidden}}}}); err != nil {
+			t.Fatalf("apply the turn that read %s at 4: %v", waiting, err)
+		}
+	})
+	if row := copiedRow(t, pool, waiting); !slices.Equal(row.Blockers, []string{added}) {
+		t.Fatalf("after the turn's older re-read the copy holds %s waiting on %q, want %s alone", waiting, row.Blockers, added)
+	}
+}
+
 func TestMirrorWritesEveryRowAControllerTickObserved(t *testing.T) {
 	pool := migratedPool(t)
 	records := record.NewStore()
