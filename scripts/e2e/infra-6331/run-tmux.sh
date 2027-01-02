@@ -25,7 +25,7 @@ for name in "${names[@]}"; do
   else
     args="--control $name"
   fi
-  submit_job "$HEAD" "tmux-$name" "$res" "bash /work/drivers/job-tmux.sh tmux-$name $args" \
+  submit_job "$HEAD" "tmux-$name" "$res" "bash /work/tmp/drivers/job-tmux.sh tmux-$name $args" \
     --omp --mem "${INFRA6331_TMUX_MEM:-16Gi}" --deadline 14400 --expect-secs 9000 &
   sleep 2
 done

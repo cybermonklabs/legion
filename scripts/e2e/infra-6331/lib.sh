@@ -20,11 +20,12 @@ require_remote_test() {
   [ -x "$rt" ] || die "no legion-remote-test at $rt; set LEGION_REMOTE_TEST"
 }
 
-# payload prints a shell prefix that unpacks this directory to /work/drivers in the Job.
+# payload prints a shell prefix that unpacks this directory to /work/tmp/drivers in the Job (/work itself is not writable
+# by the Job's user; /work/tmp is its TMPDIR).
 payload() {
   local b64
   b64=$(tar -C "$drivers_dir" -czf - --exclude='*.tar.gz' --exclude='results' . | base64 -w0)
-  printf 'mkdir -p /work/drivers /work/out && printf %%s %q | base64 -d | tar -xzf - -C /work/drivers' "$b64"
+  printf 'mkdir -p /work/tmp/drivers /work/out && printf %%s %q | base64 -d | tar -xzf - -C /work/tmp/drivers' "$b64"
 }
 
 # submit_job <ref> <name> <results dir> <job command> [extra legion-remote-test options...]

@@ -8,8 +8,8 @@ out=/work/out/prompts-$which
 mkdir -p "$out"
 git rev-parse HEAD >"$out/commit.txt"
 case $which in
-  head) tests=(TestInfra6331OneFile TestInfra6331StalledWorkControls TestInfra6331StalledWork); src=/work/drivers/prompts ;;
-  398b70c6) tests=(TestInfra6331OneFileAt398b70c6); src=/work/drivers/prompts-398b70c6 ;;
+  head) tests=(TestInfra6331OneFile TestInfra6331StalledWorkControls TestInfra6331StalledWork); src=/work/tmp/drivers/prompts ;;
+  398b70c6) tests=(TestInfra6331OneFileAt398b70c6); src=/work/tmp/drivers/prompts-398b70c6 ;;
   *) echo "unknown: $which" >&2; exit 2 ;;
 esac
 cp "$src"/*_test.go packages/daemon/internal/prompts/
