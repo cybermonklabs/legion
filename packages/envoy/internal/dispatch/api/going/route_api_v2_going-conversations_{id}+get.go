@@ -11,7 +11,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/going-conversations/{id}", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOwnForAPI,
+		Sight: core.SightOwnForAPI, OnRequestPool: true,
 		Description: "Read the caller's conversation, whose ID is the ID of its first run: its summary as the list shows it, " +
 			"and its newest 50 turns, the oldest first. Each turn is a run with its context, the notes of its steps, " +
 			"the frames it sent (replies, blocks and its end, as GET /api/v2/going-runs/{id}/events streams them), its " +

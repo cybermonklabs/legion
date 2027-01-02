@@ -606,19 +606,14 @@ func TestAPlanRefusedToItsReaderListsItsConversationWithoutItsCounts(t *testing.
 	}
 }
 
-// TestAConversationKeepsAnEarlierTurnWhosePlaceItsPersonLost begins a conversation in the private project and goes on with it
-// in the public one, and then the member leaves the private project. The newest run is still the member's to read, so the two
-// conversation routes show the conversation with the first turn's place withheld, on a server with a request pool and row
-// security on. The same two routes with every statement in the role of requests lose the conversation, because the policy of
-// going_runs hides the first run from a reader who does not see its place. So the routes read runs as the tables' owner, and
-// wait in testdata/owner-pool-routes until their reads of runs take owner rules.
-func TestAConversationKeepsAnEarlierTurnWhosePlaceItsPersonLost(t *testing.T) {
+// TestAConversationIsLostOnBothPoolsOnceAnEarlierTurnLosesItsPlace begins a conversation in the private project and goes on
+// with it in the public one, and then the member leaves the private project. The two conversation routes run on the request
+// pool, so they answer the same on a server that reads as the tables' owner and with every statement in the role of requests
+// and row security on: before the member leaves, both give the conversation with its first place; after, both lose it, as a
+// conversation that used something its person can no longer open.
+func TestAConversationIsLostOnBothPoolsOnceAnEarlierTurnLosesItsPlace(t *testing.T) {
 	t.Parallel()
-	var roles atomic.Pointer[storetest.RequestRoles]
-	roles.Store(&storetest.RequestRoles{})
-	w := newGoingWorld(t, testserver.TestServerOptions{
-		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, api.RegisterForTest),
-	})
+	w := newGoingWorld(t, testserver.TestServerOptions{})
 	w.rig.MakePrivate(t)
 	first := w.start(t, w.member, map[string]string{"project": apitest.PrivateTestProject}, "")
 	w.answer(t, first)
@@ -630,50 +625,43 @@ func TestAConversationKeepsAnEarlierTurnWhosePlaceItsPersonLost(t *testing.T) {
 		Project string `json:"project"`
 	}
 	type conversation struct {
-		ID            string `json:"id"`
-		Context       *place `json:"context"`
-		LatestContext *place `json:"latest_context"`
-		Turns         []struct {
-			Context *place `json:"context"`
-		} `json:"turns"`
+		ID      string `json:"id"`
+		Context *place `json:"context"`
 	}
-	projectOf := func(at *place) string {
-		if at == nil {
-			return ""
-		}
-		return at.Project
-	}
-	read := func(handler http.Handler) (*conversation, *httptest.ResponseRecorder) {
+	read := func(handler http.Handler) (string, int) {
 		t.Helper()
 		res := w.member.send(t, handler, http.MethodGet, apitest.GoingConversations, nil)
 		apitest.RequireTaken(t, "the member lists the conversations", res, http.StatusOK)
-		var listed *conversation
+		listed := "not listed"
 		for _, item := range apitest.DecodeBody[struct{ Items []conversation }](t, res).Items {
-			if item.ID == first {
-				listed = &item
+			if item.ID == first && item.Context != nil {
+				listed = "listed in " + item.Context.Project
+			} else if item.ID == first {
+				listed = "listed with no place"
 			}
 		}
-		return listed, w.member.send(t, handler, http.MethodGet, apitest.GoingConversations+"/"+first, nil)
+		return listed, w.member.send(t, handler, http.MethodGet, apitest.GoingConversations+"/"+first, nil).Code
 	}
-	if listed, _ := read(w.rig.Handler); listed == nil || projectOf(listed.Context) != apitest.PrivateTestProject {
-		t.Fatalf("control: while the member sees the private project the list gives the conversation as %+v, want it with its place in %s", listed, apitest.PrivateTestProject)
+	requests := testserver.RoutesOnRequests(t, w.rig.Database, w.rig.Served, "GET "+apitest.GoingConversations, "GET "+apitest.GoingConversations+"/{id}")
+	for _, pool := range []struct {
+		name    string
+		handler http.Handler
+	}{{"the tables' owner", w.rig.Handler}, {"the role of requests", requests}} {
+		if listed, code := read(pool.handler); listed != "listed in "+apitest.PrivateTestProject || code != http.StatusOK {
+			t.Fatalf("control: as %s, while the member sees the private project the conversation is %s and reads %d, want listed in %s and 200",
+				pool.name, listed, code, apitest.PrivateTestProject)
+		}
 	}
 	w.takeTheMemberOff(t)
 	storetest.TurnRowSecurityOn(t, w.rig.Database)
-
-	listed, one := read(w.rig.Handler)
-	if listed == nil || listed.Context != nil || projectOf(listed.LatestContext) != apitest.BrokerTestProject {
-		t.Errorf("once the member left the private project the list gives the conversation as %+v, want it with the first turn's place withheld and the newest turn's in %s",
-			listed, apitest.BrokerTestProject)
+	ownerListed, ownerCode := read(w.rig.Handler)
+	requestListed, requestCode := read(requests)
+	if ownerListed != "not listed" || ownerCode != http.StatusNotFound {
+		t.Errorf("as the tables' owner, once the member left the private project the conversation is %s and reads %d, want it lost: not listed and 404",
+			ownerListed, ownerCode)
 	}
-	apitest.RequireTaken(t, "the member reads the conversation", one, http.StatusOK)
-	if got := apitest.DecodeBody[conversation](t, one); got.Context != nil || len(got.Turns) != 2 || got.Turns[0].Context != nil || projectOf(got.Turns[1].Context) != apitest.BrokerTestProject {
-		t.Errorf("once the member left the private project the conversation reads %s, want both turns with the first turn's place withheld", one.Body)
-	}
-
-	requests := testserver.RoutesOnRequests(t, w.rig.Database, w.rig.Served, "GET "+apitest.GoingConversations, "GET "+apitest.GoingConversations+"/{id}")
-	if listed, one := read(requests); listed != nil || one.Code != http.StatusNotFound {
-		t.Errorf("the conversation routes with every statement in the role of requests list it as %+v and read it as %d %s, want it lost: "+
-			"the policy of going_runs hides the first run", listed, one.Code, one.Body)
+	if requestListed != ownerListed || requestCode != ownerCode {
+		t.Errorf("in the role of requests the conversation is %s and reads %d, where as the tables' owner it is %s and reads %d",
+			requestListed, requestCode, ownerListed, ownerCode)
 	}
 }

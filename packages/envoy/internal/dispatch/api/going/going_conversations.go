@@ -83,7 +83,7 @@ func (s *Server) listGoingConversations(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := core.V2Query[goingConversationsQuery](r)
-	listed, total, err := goingrun.ConversationsOf(r.Context(), s.Deps.Store.Pool, caller,
+	listed, total, err := goingrun.ConversationsOf(r.Context(), s.StoreOf(r.Context()).Pool, caller,
 		query.State == "waiting", query.Limit, query.Offset)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -114,7 +114,7 @@ func (s *Server) getGoingConversation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	conversation, turns, err := goingrun.ConversationOf(ctx, s.Deps.Store.Pool, id, caller)
+	conversation, turns, err := goingrun.ConversationOf(ctx, s.StoreOf(ctx).Pool, id, caller)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
