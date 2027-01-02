@@ -51,10 +51,10 @@ if [[ $command == query ]]; then
       {
         [[ -z ${STUB_FETCH_FAILS:-} ]] ||
           echo '{"id":{"unconfiguredLabel":{"label":"//external:gone"}},"aborted":{"reason":"LOADING_FAILURE"}}'
-        echo '{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"ANALYSIS_FAILURE","code":7}}}'
+        echo "{\"id\":{\"buildFinished\":{}},\"finished\":{\"exitCode\":{\"name\":\"ANALYSIS_FAILURE\",\"code\":${STUB_QUERY_STATUS:-7}}}}"
         echo '{"id":{"progress":{"opaqueCount":1}},"lastMessage":true}'
       } > "$events"
-      exit 7
+      exit "${STUB_QUERY_STATUS:-7}"
     fi
   done
   [[ $format != label ]] || exit 0
@@ -91,8 +91,9 @@ repair() {
 }
 
 printf '# base\n' > "$root/bazel/query-input.py"
-mkdir "$root/broken"
+mkdir -p "$root/broken" "$root/.github/scripts"
 printf 'go_test(\n    name = "b",\n    tools = ["go"],\n    tools = ["go"],\n)\n' > "$root/broken/BUILD.bazel"
+printf 'ci_comparison_force_stop() { return 1; }\n' > "$root/.github/scripts/ci-comparison.sh"
 cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -136,12 +137,12 @@ commit older-reader "use the older graph reader"
 repair repaired -- broken/BUILD.bazel bazel/bazel_patterns.py
 commit older-reader-repair "repair the package and update the graph reader"
 
-git -C "$root" reset -q --hard older-reader
+git -C "$root" reset -q --hard broken-base
 mkdir -p "$root/healthy"
 echo 'sh_test(name = "steady", srcs = ["run.sh"])' > "$root/healthy/BUILD.bazel"
 echo '{"file":"healthy/BUILD.bazel","message":"//healthy:steady has an existing finding"}' > "$root/finding"
 commit healthy-finding "plant an existing finding in a healthy package"
-repair repaired -- broken/BUILD.bazel bazel/bazel_patterns.py
+repair repaired -- broken/BUILD.bazel bazel/query-input.py
 cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
 : > "$LEGION_INVENTORY_FINDINGS"
@@ -157,7 +158,7 @@ git -C "$root" reset -q --hard healthy-finding
 touch "$root/healthy/fixture_test.py"
 printf '%s\n' "$missing" "$wrapper" > "$root/finding"
 commit missing-holder "record a file whose base holder is unreadable"
-repair repaired -- broken/BUILD.bazel bazel/bazel_patterns.py
+repair repaired -- broken/BUILD.bazel bazel/query-input.py
 commit missing-holder-repair "repair the base without restoring the holder"
 
 git -C "$root" reset -q --hard missing-holder
@@ -169,7 +170,7 @@ printf 'test:ci --test_timeout=60,300,900,3600\n' > "$root/.bazelrc"
 printf 'jobs:\n  ci:\n    steps:\n      - run: bazel test --config=ci --test_timeout=60,300,900,3600 //...\n' \
   > "$root/.github/workflows/ci.yaml"
 commit deadline "record a deadline that the observed rule exceeds"
-repair repaired -- broken/BUILD.bazel bazel/bazel_patterns.py
+repair repaired -- broken/BUILD.bazel bazel/query-input.py
 cat > "$root/bazel/test-inventory.sh" <<'INVENTORY'
 #!/usr/bin/env bash
 : > "$LEGION_INVENTORY_FINDINGS"
@@ -180,7 +181,7 @@ commit deadline-repair "repair only the unloaded package and update its checker"
 git -C "$root" reset -q --hard deadline
 sed -i 's/61 s/62 s/g' "$root/finding"
 commit claim "report a deadline different from the observed declaration"
-repair deadline-repair -- broken/BUILD.bazel bazel/bazel_patterns.py bazel/test-inventory.sh
+repair deadline-repair -- broken/BUILD.bazel bazel/query-input.py bazel/test-inventory.sh
 commit claim-repair "repair the base without changing the declared deadline"
 
 git -C "$root" reset -q --hard deadline
@@ -188,8 +189,19 @@ printf '%s\n' '{"file":"","message":"//healthy:steady: the transitive inputs lac
 printf '%s\n' '{"file":"healthy/BUILD.bazel","message":"//healthy:steady: its input //broken:b has a fault"}' >> "$root/finding"
 printf '%s\n' '{"file":"healthy/BUILD.bazel","message":"//healthy:steady: the transitive inputs lack a test tool (attached)"}' >> "$root/finding"
 commit unread "plant findings whose evidence may be incomplete"
-repair deadline-repair -- broken/BUILD.bazel bazel/bazel_patterns.py bazel/test-inventory.sh
+repair deadline-repair -- broken/BUILD.bazel bazel/query-input.py bazel/test-inventory.sh
 commit unread-repair "repair the base without inventing absent evidence"
+
+git -C "$root" reset -q --hard deadline-repair
+for module in bazel_patterns size_ratchet; do
+  {
+    printf '%s\n' 'import os' 'with open(os.environ.get("CANDIDATE_MODULE_LOG", os.devnull), "a") as read_log:' \
+      '    read_log.write(__file__ + "\n")'
+    cat "$root/bazel/$module.py"
+  } > "$work/$module.py"
+  mv "$work/$module.py" "$root/bazel/$module.py"
+done
+commit candidate-module "record each read of the candidate's graph modules"
 
 sha() { git -C "$root" rev-parse --verify "$1^{commit}"; }
 
@@ -213,6 +225,7 @@ start_check() {
 
 start_check repair broken-base repaired
 start_check fetch broken-base repaired STUB_FETCH_FAILS=yes
+start_check other-failure broken-base repaired STUB_QUERY_STATUS=36
 start_check fault broken-base fault
 start_check older-reader older-reader older-reader-repair
 start_check healthy healthy-finding healthy-repair
@@ -221,6 +234,8 @@ start_check missing-holder missing-holder missing-holder-repair
 start_check deadline deadline deadline-repair
 start_check claim claim claim-repair
 start_check unread unread unread-repair
+: > "$work/candidate-module.modules"
+start_check candidate-module deadline candidate-module CANDIDATE_MODULE_LOG="$work/candidate-module.modules"
 wait
 
 load() {
@@ -246,16 +261,24 @@ check "it says that the graph is unread" "$(contains "$output" '^::error::.*UNKN
 check "no inventory runs" "$(is "$rules" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
+load other-failure "the same base, whose query fails with a status other than that of a package that does not load"
+check "the check fails" "$(is "$status" 1)"
+check "it says that the graph is unread" "$(contains "$output" '^::error::.*UNKNOWN')"
+check "no probe of the base's packages runs" \
+  "$(is "$(grep -c $'^base-tree\tquery\t' "$work/other-failure.commands" || true)" 1)"
+check "no inventory runs" "$(is "$rules" "")"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
 load fault "the base does not load, and the base's checker finds a fault in the candidate"
 check "the trusted candidate run's finding is new" \
   "$(contains "$output" "^::error::.*$(sha broken-base).*a fault")"
 check "the check fails" "$(is "$status" 1)"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
-load older-reader "the broken base's graph reader predates the recovery command"
-check "the repair works against the older reader" "$(is "$status" 0)"
-check "the old candidate replay does not receive a fabricated base rule" \
-  "$(is "$rules" $'base-tree\t1\ncandidate\tlive query\nhead-tree\tmissing rule')"
+load older-reader "the broken base's checker predates the recovery command"
+check "the check fails" "$(is "$status" 1)"
+check "it says that the graph is unread" "$(contains "$output" '^::error::.*UNKNOWN')"
+check "the candidate's newer reader does not recover the base" "$(is "$rules" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
 load healthy "the recovered base checker still reports a healthy package's existing finding"
@@ -303,6 +326,14 @@ check "the check retains the graph-dependent finding attached to BUILD" \
   "$(contains "$output" "${finding}test tool (attached)")"
 check "the provable deadline finding still matches" \
   "$(is "$(contains "$output" '^::error::.*its deadline of 61 s')" false)"
+[[ $FAIL == 0 ]] || printf '%s\n' "$output"
+
+load candidate-module "the candidate changes the graph modules that the recovery and the comparison run"
+check "the trusted comparison still retains the observed deadline finding" "$(is "$status" 0)"
+check "both trusted invocations completed with the same finding" \
+  "$(is "$(grep -c '^::group::Test inventory on .* using the base checker, exit 1,' <<< "$output" || true)" 2)"
+check "neither replay nor the recovery reads the candidate's modules" \
+  "$(is "$(<"$work/candidate-module.modules")" "")"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 
 summary "check-inventory.sh on a base that does not load"

@@ -82,7 +82,7 @@ checker_paths() {
 }
 
 inventory_findings() {
-  python3 -I - "$@" "$scratch" "$PWD" "$bazel" <<'PY'
+  python3 -I - "$@" "$scratch" "$PWD" "$bazel" "$scratch/checker-tree" <<'PY'
 from contextlib import redirect_stdout
 from io import StringIO
 import json
@@ -91,7 +91,7 @@ import runpy
 import sys
 from pathlib import Path
 
-status, records, name, scratch, checkout, bazel = sys.argv[1:]
+status, records, name, scratch, checkout, bazel, checker_tree = sys.argv[1:]
 
 
 def unique_fields(pairs):
@@ -121,7 +121,7 @@ def normalize(value):
 
 
 def observed_deadline_findings(rule, reader):
-    sys.path.insert(0, str(Path(checkout, "bazel")))
+    sys.path.insert(0, str(Path(checker_tree, "bazel")))
     from size_ratchet import check_deadlines, limits, timeout_caps, workflow_timeout_pins
 
     base_tree = Path(scratch, "base-tree")
@@ -174,7 +174,7 @@ try:
         raise ValueError("exit 0 with error findings")
     comparison = Path(scratch, "comparison.rules")
     if name == "base-checker-base" and Path(scratch, "unloaded").is_file():
-        reader = runpy.run_path(str(Path(checkout, "bazel/bazel_patterns.py")))["RuleGraph"]
+        reader = runpy.run_path(str(Path(checker_tree, "bazel/bazel_patterns.py")))["RuleGraph"]
         with comparison.open() as rules:
             findings = comparable_findings(findings, reader(rules), reader)
     normalized = {json.dumps({key: normalize(value) for key, value in record.items()}, sort_keys=True)
@@ -219,16 +219,25 @@ capture_graph() {
 import runpy
 import sys
 
-reader = runpy.run_path(sys.argv[1])["RuleGraph"]
-if not reader.load(sys.argv[2]).tests() and not sys.argv[3]:
+reader = runpy.run_path(sys.argv[1])
+try:
+    graph = reader["RuleGraph"].load(sys.argv[2])
+except reader.get("QueryFailed", ()) as error:
+    print(error, file=sys.stderr)
+    raise SystemExit(7 if getattr(error, "status", None) == 7 else 1)
+if not graph.tests() and not sys.argv[3]:
     raise SystemExit("the rule graph contains no runnable tests")
 PY
 }
 
 capture_base_graph() {
-  local recovery_helper=$PWD/bazel/bazel_patterns.py
-  capture_graph "$base_tree" "$graph_for_base" && return
-  (cd "$base_tree" && python3 -I "$recovery_helper" empty-unloaded "$head_tree") > "$scratch/unloaded" || return
+  local status=0
+  capture_graph "$base_tree" "$graph_for_base" || status=$?
+  ((status == 7)) || return "$status"
+  mkdir -p "$checker_tree/.github/scripts"
+  git show "$checker:.github/scripts/ci-comparison.sh" > "$checker_tree/.github/scripts/ci-comparison.sh" || return
+  (cd "$base_tree" && python3 -I "$checker_tree/bazel/bazel_patterns.py" empty-unloaded "$head_tree") > "$scratch/unloaded" || return
+  [[ -s $scratch/unloaded ]] || return
   capture_graph "$base_tree" "$graph_for_base" emptied || return
   jq -Rc '{type: "UNLOADED", package: .}' "$scratch/unloaded" >> "$graph_for_base"
 }
@@ -404,6 +413,9 @@ SH
   mapfile -d '' -t replayed_paths < "$scratch/checkers"
   git --literal-pathspecs ls-tree -tz "$checker" -- "${replayed_paths[@]}" > "$scratch/checker-entries" ||
     unknown "could not list the checker paths of $checker"
+  checker_tree=$scratch/checker-tree
+  mkdir "$checker_tree"
+  replace_checkers "$checker_tree"
   if [[ $graph_compatible == true ]] && candidate_index_is_plain; then
     if candidate_is_head; then
       graph_rule=candidate_matches_head
@@ -457,38 +469,8 @@ fi
 new_findings=
 if [[ $replay == true ]]; then
   replay_base=()
-  base_replay=()
   if grep -qF -- '--base-rules)' "$scratch/base-inventory"; then
-    base_replay=(--base-rules "$graph_for_base")
-    replay_base=("${base_replay[@]}")
-    if [[ -s $scratch/unloaded ]]; then
-      replay_graph=$scratch/replay-comparison.rules
-      python3 -I - "$scratch/base-graph-reader.py" "$PWD/bazel" "$graph_for_base" "$base_tree" \
-        > "$replay_graph" <<'PY' || unknown "could not prepare the comparison graph for replay"
-import runpy
-import sys
-from pathlib import Path
-
-base_reader, tools, base, base_tree = sys.argv[1:]
-if hasattr(runpy.run_path(base_reader)["RuleGraph"](()), "unloaded"):
-    sys.stdout.write(Path(base).read_text())
-else:
-    sys.path.insert(0, tools)
-    from bazel_patterns import RuleGraph
-
-    graph = RuleGraph.load(base)
-    for rule in graph.rules.values():
-        print(rule.line)
-    ledger = Path(base_tree, "bazel/test-size-exceptions.tsv")
-    if ledger.is_file():
-        from size_ratchet import allowance_rule_lines, read_exceptions
-
-        rows = read_exceptions(ledger.read_bytes(), ledger)
-        for rule in allowance_rule_lines(rows, graph.unloaded):
-            print(rule)
-PY
-      replay_base=(--base-rules "$replay_graph")
-    fi
+    replay_base=(--base-rules "$graph_for_base")
   fi
   run_inventory "$head_tree" 'the candidate tree using the base checker' base-checker-tree "$scratch" \
     --rules "$graph_for_head" "${replay_base[@]}" > "$scratch/base-checker-tree.output" 2>&1 &
@@ -501,7 +483,7 @@ PY
       "$base" "$(paste -sd ' ' "$scratch/unloaded")"
   fi
   BAZEL=$base_bazel run_inventory "$base_tree" 'the comparison tree using the base checker' base-checker-base "$scratch" \
-    --rules "$graph_for_base" "${base_replay[@]}" > "$scratch/base-checker-base.output" 2>&1 &
+    --rules "$graph_for_base" "${replay_base[@]}" > "$scratch/base-checker-base.output" 2>&1 &
   replay_pids+=("$!")
   replay_failed=0
   finish_jobs || replay_failed=1
