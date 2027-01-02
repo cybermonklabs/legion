@@ -52,3 +52,14 @@ The initial loss and subsequent refused launch use distinct measured times. The 
 ## Additional lost Backlog move
 
 `TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet/a_person's_backlog` compares a missed Backlog event to a delivered one and checks there is no write. `TestEachWakeReadsWhatItsLossOwes/the_give-up_and_gap` checks the affected issue row and stop proof, zero listings and no unrelated history read. Those cases exercise the approved current-facts recovery in place of the old single read and generic repair log. v-engine-replay at version 165
+
+## Run evidence
+
+`inventory.tsv` holds one row for each pair of an original path and a current case: 612 rows for the 53 original roots and their 283 archived descendant paths, and one row for each supplement.
+A kept path names itself, and a replaced path names each current case of its census row.
+The rows also name the current subtests of successor tests that a root maps to, and the two subtests of `TestAReviewerReceivesItsTaskAndMessageWhilePodReplacementIsPaced` from the migration diff.
+The three comparison roots are not in it.
+`scripts/e2e/evidence-inventory.py` matches each row to a passing case in the build-service runs of one named commit, as `scripts/e2e/docs/evidence-inventory.md` says.
+It refuses every run whose record or build events name another commit before it reads a test result, and reports a cached target or a second Bazel attempt.
+Faults 2, 3 and 42 each remove one required case from the fixture run, and fault 43 moves that run to `617db7a92a6e`: the complete-run test fails on that case or on the commit.
+Faults 44–47 make the checker accept an absent case, another commit, a cached result or a second attempt: the test of that refusal fails.

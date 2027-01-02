@@ -1,14 +1,16 @@
-Fault: Remove both Go events for TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest while leaving the expected selection intact.
-Expect: ^required case TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest: absent
-diff --git a/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log b/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
---- a/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
-+++ b/tests/census/infra-3570/faults/v-child-fixtures/observed/step-1.log
-@@ -104,8 +104,6 @@
- {"Action":"pass","Test":"TestAStaleIssueTheCatchUpMadeLevelIsNotOwedAgain"}
- {"Action":"run","Test":"TestAStartQueuedBeforeAStopTakesNoWorkAfterTheResume"}
- {"Action":"pass","Test":"TestAStartQueuedBeforeAStopTakesNoWorkAfterTheResume"}
--{"Action":"run","Test":"TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest"}
--{"Action":"pass","Test":"TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest"}
- {"Action":"run","Test":"TestAnArchitectStopsTheSelectedDispatchTaskBeforeLaunch"}
- {"Action":"pass","Test":"TestAnArchitectStopsTheSelectedDispatchTaskBeforeLaunch"}
- {"Action":"run","Test":"TestAnOlderPriorityEventDeliveredAgainLeavesTheNewerPriority"}
+Fault: A run omits the waiting-child supplement TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest: its test report has no event for it while every other inventory case passes at the named revision.
+Expect: s1\.1 TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest is MISSING in \S+, not PASS
+diff --git a/scripts/e2e/testdata/evidence-inventory/run/artifacts/ordinary/testlogs/packages/daemon/internal/daemon/daemon_test_shard_1/test.xml b/scripts/e2e/testdata/evidence-inventory/run/artifacts/ordinary/testlogs/packages/daemon/internal/daemon/daemon_test_shard_1/test.xml
+index ab56a78eba0c..37334f3c47a8 100644
+--- a/scripts/e2e/testdata/evidence-inventory/run/artifacts/ordinary/testlogs/packages/daemon/internal/daemon/daemon_test_shard_1/test.xml
++++ b/scripts/e2e/testdata/evidence-inventory/run/artifacts/ordinary/testlogs/packages/daemon/internal/daemon/daemon_test_shard_1/test.xml
+@@ -15,9 +15,6 @@
+     <testcase classname="daemon" name="TestARetainedEventKeepsTheSessionFenceOfItsActor/a_retained_event,_applied_from_the_record" time="0.120"></testcase>
+     <testcase classname="daemon" name="TestARetainedEventKeepsTheSessionFenceOfItsActor/a_retained_event,_prepared_by_the_daemon" time="0.120"></testcase>
+   </testsuite>
+-  <testsuite errors="0" failures="0" skipped="0" tests="1" time="1.000" name="github.com/sjawhar/legion/daemon/internal/daemon.TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest" timestamp="2027-01-02T12:00:00.000Z">
+-    <testcase classname="daemon" name="TestAWaitingChildArchitectStartRunsAfterReadmissionWithoutARefRequest" time="0.410"></testcase>
+-  </testsuite>
+   <testsuite errors="0" failures="0" skipped="0" tests="1" time="1.000" name="github.com/sjawhar/legion/daemon/internal/daemon.TestPauseHoldsAcrossRestart" timestamp="2027-01-02T12:00:00.000Z">
+     <testcase classname="daemon" name="TestPauseHoldsAcrossRestart" time="0.410"></testcase>
+   </testsuite>
