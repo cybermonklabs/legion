@@ -1245,7 +1245,7 @@ A write of an approved Going row that waited 10 seconds for other writes of its 
 `REQUEST_BODIES_BUSY` is a write whose large body found no room beside the others, or whose body stopped arriving.
 A series appears at the first refusal.
 
-Four series show how writes wait for their turn on an issue, a document or a project, labelled `writer`: `request` for a request that has committed nothing yet, `committed` for one that has, and `server` for the server's own writes.
+Four series show how writes wait for their turn on an issue, a document or a project, labelled `writer`: `request` for a request that has committed nothing yet, `committed` for one that has, and `server` for the server's own writes and a person's Inbox marks, which are not refused with `EDIT_QUEUE_FULL` and count in no queue's limit.
 `envoy_dispatch_owner_turn_wait_seconds` is a histogram of the time from a write's start to its turn, without the time in which an edit loads its document, also labelled `outcome`: `granted`, `expired` for a wait past its limit, `full` for too many waiting, or `failed`.
 No request has a limit, in time or in number, but the write of an approved Going row, so `full` stays at 0 and `expired` counts such rows alone.
 `envoy_dispatch_owner_turn_held_seconds` is a histogram of the time that a write kept its turn, and `envoy_dispatch_owner_turn_longest_wait_seconds` is the longest wait since the server started.
@@ -1813,7 +1813,7 @@ The recipients' catch-up runs in `api`, once before the process serves and then 
 A process counts each pool and listener once if any of its roles opens it.
 The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 A server divides its shared pool into a request pool and a system pool.
-The request pool runs callers' statements: today, what an open page shows in its events and in its live views of Legion, to every full member while a project is private, and to a limited member at any time.
+The request pool runs callers' statements: what an open page shows in its events and in its live views of Legion, to every full member while a project is private, and to a limited member at any time; a project's labels; an agent's stream history; the list of past searches; and the search coverage report, which reads its counts there as the tables' owner.
 It has four connections in a process whose roles include `api` or `rooms`, fewer in a shared pool of less than seven, and two in any other process.
 The system pool has the rest, at least three, and runs every other statement, those of the searches too.
 Once row security is on or a person is limited, the statements of the request pool run in the database role of requests, which the row policies hold.
@@ -1999,7 +1999,7 @@ It is a new-table migration: the release before it neither reads nor writes the 
 **Before this version first runs on a database of an older release, a restored backup included, run the older releases that the database still needs.**
 A database that a release before `legion-envoy-v79.6.0` created takes the steps below that start at "To upgrade an existing database", in their order.
 Step 5 of them runs `legion-envoy-v91.0.0`, and step 6 runs `legion-envoy-v102.0.0`.
-Any other database that `legion-envoy-v102.0.0` or a later release does not serve yet takes those steps without steps 3 and 4, and so does one that `legion-envoy-v102.0.0` serves while a query of step 5 or step 6 still shows work.
+Any other database that `legion-envoy-v102.0.0` or a later release does not serve yet takes those steps without steps 3 and 4, and so does one that `legion-envoy-v102.0.0` or a later release before this one serves while a query of step 5 or step 6 still shows work.
 An empty database needs no older release.
 
 `legion-envoy-v79.6.0` finishes one-time work that this version does not do.
@@ -2171,6 +2171,10 @@ This version does none of the work that they finish, and reads what that work wr
    A read of a plan's task identities can also answer `409` with the code `DOC_SCHEMA`, and then Legion cannot register that plan.
 
 5. Run `legion-envoy-v91.0.0` on every server until search upkeep is active, the database owes no index build, and the delivery state of the older events is copied.
+
+   Skip this step where `select exists (select from schema_migrations where version = 20270101230812)` answers true.
+   That migration dropped columns without which `legion-envoy-v91.0.0` writes no event, and the migration before it made sure that no text waits in the tables of the older search upkeep alone.
+   Where somebody has since restored single tables into that database, and text waits in them, run `legion-envoy-v91.0.0` on the database that the rows came from until `select activated_at from search_upkeep_state` answers a time there, and restore from it again.
 
    A server of that release whose roles include `worker` does all three.
    Go on once `/healthz` of every server names a commit that begins with `9e0815693078`, `select activated_at from search_upkeep_state` answers a time, `select seeded from event_delivery_rollout` answers true, and this query answers no row:

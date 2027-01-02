@@ -58,23 +58,20 @@
 --   * Issues by status are the earlier read's shares scaled to 17,646, with the open issues in
 --     flight at production's 1,756: done 12,897, in_progress 1,287, backlog 1,167, todo 989,
 --     triage 491, icebox 346, needs_review 265, testing 155, retro 49.
---   * Each issue's row is written twice: once as it stands but for its search vector and its
---     newest-event pair, and once with both, as this release's append writes the pair
---     (20261125143901) and as 20261105145242's re-index writes the vector. The second write
---     leaves the first row version dead, as a deployment's updates do, which gives the table pages
---     near production's for its rows (3,512 heap pages for 17,646 rows there; the end of this
---     comment says what it reaches).
---   * search carries production's bytes: 13,283 of the issues hold a vector of about 6.5 KB, 20
---     hold one of about 156 KB and the rest one of a few hundred bytes, which is 13,303 rows out
---     of line, the earlier read's share of 11,913 of 15,802 at an average of 6,317 bytes and
---     162,532 at most. The bulk of each vector is a spec's half (weight C) as issue_search_vector
---     joins it to the key and the title the row's trigger wrote (weight A); it is built as a
---     vector of its own rather than parsed from a text of 240 MB, from lexemes drawn by md5,
---     which no two of one vector share, so nothing of it compresses and the toaster stores it as
---     production stores a spec's.
+--   * Each issue's row is written twice: once as it stands but for its wide column and its
+--     newest-event pair, and once with both. The second write leaves the first row version dead,
+--     as a deployment's updates do, which gives the table pages near production's for its rows
+--     (3,512 heap pages for 17,646 rows there; the end of this comment says what it reaches).
+--   * corpus_words is a column of this corpus alone. No column of issues is wide enough to leave
+--     its row, and a read that takes the TOAST of every issue must cost what it would with such a
+--     column. 13,283 of the issues hold a vector of about 6.5 KB in it, 20 hold one of about 156
+--     KB and the rest one of a few hundred bytes, which is 13,303 rows out of line. The bulk of
+--     each vector is as issue_search_vector writes a spec (weight C), beside the key and the title
+--     (weight A); it is built as a vector of its own rather than parsed from a text of 240 MB,
+--     from lexemes drawn by md5, which no two of one vector share, so nothing of it compresses.
 --   * created_by, claimed_by, title, rank and title_lexemes carry production's widths (271, 286,
---     118, 45 and 172 bytes by pg_stats; here 275, 292, 106, 41 and 135), which with the search
---     pointer make the heap row.
+--     118, 45 and 172 bytes by pg_stats; here 275, 292, 106, 41 and 135), which with the pointer
+--     of corpus_words make the heap row.
 --   * The open pairs of an issue and a priority by status are the earlier read's answer scaled
 --     to these counts: in_progress 1,388, todo 952, backlog 811, triage 297, icebox 282,
 --     needs_review 278, testing 152 and retro 57 (4,217). 590 of them are claimed by a session,
@@ -110,6 +107,9 @@
 --     by an index here, and the read's statements take the same plan over them.
 --   * route and repo are null on every issue, where production holds them on some (pg_stats
 --     avg_width 38 and 27).
+
+-- PostgreSQL alters no table that has deferred triggers waiting, so this comes before the first row.
+alter table issues add column corpus_words tsvector;
 
 create temp table corpus_counts as
 select now() as written_at, 14 as priorities, 6 as gone,
@@ -329,7 +329,7 @@ join corpus_projects pr on p.place >= pr.start and p.place < pr.start + pr.writt
 create index corpus_placed_id on corpus_placed (id);
 
 -- Every issue before its row is written: its key, its parent's, its life, the count of its
--- events, whether it is claimed or asked, and how wide its search vector is. Each issue takes its
+-- events, whether it is claimed or asked, and how wide its corpus_words is. Each issue takes its
 -- place in a draw by the md5 of its key, and an issue in backlog or icebox the seq of its move
 -- there by the next eight hex digits of that md5, from 2 to its count. A finished issue lives 9
 -- hours, and the ones drawn to have closed in the last 7 days closed from 1 hour to 6 days 1 hour
@@ -422,7 +422,7 @@ create index corpus_issues_key on corpus_issues (key);
 -- The issues, made by alice through an agent token as every seeded row is (seededWriter's actor
 -- widened to production's, pg_stats avg_width 271). Each row's board key is its number and the
 -- md5 of it, which is production's width for a rank, and its last_seq is the seq of its newest
--- event, below; a claimed issue is held by a session since its last change. The search vector and
+-- event, below; a claimed issue is held by a session since its last change. corpus_words and
 -- the newest-event pair are left for the second write of each row, at the end of this file.
 create temp view corpus_issue_rows as
 select i.key, i.project, i.number, i.title, i.status,
@@ -729,9 +729,8 @@ join issues stored on stored.key = i.key
 where i.asked
 order by i.updated_at, i.key;
 
--- The spec half of each issue's search vector, one for each width the corpus writes. Production's
--- vector carries the issue's primary document (20261105145242's issue_search_vector), which is
--- what makes it kilobytes wide; here each width is a vector of its own, built from lexemes drawn
+-- The spec half of each issue's corpus_words, one for each width the corpus writes. Each width is
+-- a vector of its own, built from lexemes drawn
 -- by md5 so that no two lexemes of one vector share a prefix and nothing of it compresses, with
 -- the positions that give the table production's bytes: about 6.5 KB for the vector 11,871
 -- issues hold, 156 KB for the 20 widest, and a few hundred bytes for the rest, which stay in
@@ -745,14 +744,14 @@ select v.class, (
 )::tsvector as spec
 from (values ('small', 6, 5), ('big', 48, 58), ('huge', 7800, 2)) as v(class, lexemes, positions);
 
--- The second write of every issue this file wrote: its search vector, the key and the title at
--- weight A as the row's trigger wrote them (0057, 20261105145242) joined to the spec's half at
--- weight C, and its newest-event pair, the created_at and the seq of its event of last_seq, as
--- this release's append writes them (20261125143901, events/broker.go's QueueAppendWithLogins).
+-- The second write of every issue this file wrote: its corpus_words, the key and the title at
+-- weight A joined to the spec's half at weight C, and its newest-event pair, the created_at and
+-- the seq of its event of last_seq, as the append writes them (events/broker.go's
+-- QueueAppendWithLogins).
 -- It leaves the first version of each row dead, which is what gives issues production's pages for
 -- its rows, and it leaves 20261125144002's fill the caller's own issues alone to write.
 update issues i
-set search = i.search || setweight(v.spec, 'C'),
+set corpus_words = issue_search_vector(i.key, i.title, null) || setweight(v.spec, 'C'),
     last_event_at = e.created_at,
     last_event_at_seq = e.seq
 from corpus_issues c

@@ -135,3 +135,14 @@ func TestRemoveNestedRemovesAReadOnlyOutputTree(t *testing.T) {
 		t.Fatalf("removeNested of a directory that is gone: %v", err)
 	}
 }
+
+func TestTheFoldersThatAMergeMovesAreFormatted(t *testing.T) {
+	t.Parallel()
+	m := manifest.Manifest{Kind: manifest.ModuleMerge, Sources: []string{"old"}, Moves: map[string]string{"old/internal/lib": "internal/lib", "old/gone": "gone"}}
+	before := []gitx.Entry{{Path: "old/BUILD.bazel"}, {Path: "old/internal/lib/BUILD.bazel"}, {Path: "old/internal/lib/sub/BUILD.bazel"}}
+	after := []gitx.Entry{{Path: "gone/BUILD.bazel"}, {Path: "internal/lib/BUILD.bazel"}, {Path: "internal/lib/lib.go"}, {Path: "internal/lib/sub/BUILD.bazel"}, {Path: "old/BUILD.bazel"}}
+	want := []movedPackage{{dir: "internal/lib", old: "old/internal/lib"}, {dir: "internal/lib/sub", old: "old/internal/lib/sub"}}
+	if got := movedPackages(m, before, after); !slices.Equal(got, want) {
+		t.Errorf("the packages to format are %v; want %v", got, want)
+	}
+}

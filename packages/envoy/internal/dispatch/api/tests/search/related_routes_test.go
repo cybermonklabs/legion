@@ -81,7 +81,6 @@ func TestRelatedSuggestionPreservesANowPrivatePlanBinding(t *testing.T) {
 		":::plan_task{#assemble role=\"implementer\" needs=\""+privateRef+" "+publicRef+"\" issue=\"dispatch://"+producer+"\"}\n"+
 			"Record the orrery "+publicProse+"\n:::\n")
 	testserver.SettleServed(t, rig.Served)
-	testserver.RefreshTermStats(t, rig.Database, apitest.BrokerTestProject)
 
 	producerPath := "/api/v1/issues/" + producer
 	path := "/api/v2/projects/" + apitest.BrokerTestProject + "/related-searches"

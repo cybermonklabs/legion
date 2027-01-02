@@ -134,6 +134,9 @@ func TestAnEmptyDatabaseLosesTheOlderUpkeepAndStartsActive(t *testing.T) {
 			t.Errorf("%q stand, and search_upkeep_enqueues stands: %t", standing, tableExists(t, store, "search_upkeep_enqueues"))
 		}
 		requireSwitchText(t, store.Pool, "the state of search upkeep", emptyAndActive, upkeepStateOfAnEmptyDatabase)
+		requireSwitchText(t, store.Pool, "the key fills of the tables that are gone", "embedding_issue_sources done, search_coverage_issues done",
+			`select coalesce(string_agg(table_name || case when started_at is null or done_at is null then ' owed' else ' done' end, ', ' order by table_name), 'none')
+			from key_fills where table_name in ('search_coverage_issues', 'embedding_issue_sources')`)
 	}
 	t.Run("a new one", func(t *testing.T) {
 		t.Parallel()
@@ -261,6 +264,35 @@ func TestADatabaseWithoutTheOlderUpkeepLosesOnlyTheRecordOfEnqueuedTexts(t *test
 	requireSwitchText(t, store.Pool, "the state, the switch, the key fills and the marks", before, kept)
 }
 
+func TestTheDownFilesOfSearchUpkeepRefuseOnceItWasActivated(t *testing.T) {
+	t.Parallel()
+	store := openTestStore(t)
+	conn, err := pgx.ConnectConfig(t.Context(), store.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	before := catalogList(t, t.Context(), store, contractCatalog)
+	for _, name := range []string{
+		"20261230225000_embedding_window_restore.down.sql",
+		"20261230225100_search_upkeep_switched.down.sql",
+		"20261230232000_search_upkeep_switch_functions.down.sql",
+	} {
+		text, err := migrationFiles.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = runDownFile(t.Context(), conn, name, string(text))
+		if !ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "search upkeep has been activated on this database") {
+			t.Errorf("%s: %v, want its refusal", name, err)
+		}
+		if after := catalogList(t, t.Context(), store, contractCatalog); !slices.Equal(after, before) {
+			t.Errorf("%s changed the schema it refused to change", name)
+		}
+		requireSwitchText(t, store.Pool, "the record of the activation after "+name, "true", `select public.search_upkeep_has_switched()::text`)
+	}
+}
+
 func TestTheFilesOfTheOlderUpkeepApplyAfterEveryOtherMigration(t *testing.T) {
 	t.Parallel()
 	migrations := shippedMigrations(t)
@@ -297,6 +329,9 @@ func TestTheFilesOfTheOlderUpkeepApplyAfterEveryOtherMigration(t *testing.T) {
 			}
 			if standing := olderUpkeepStanding(t, store); len(standing) != 0 {
 				t.Errorf("%q stand, want none", standing)
+			}
+			if !filled {
+				requireSwitchText(t, store.Pool, "the state of search upkeep", emptyAndActive, upkeepStateOfAnEmptyDatabase)
 			}
 			got := catalogList(t, t.Context(), store, catalog)
 			compareCatalogLists(t, catalogDifference(want, got), nil)

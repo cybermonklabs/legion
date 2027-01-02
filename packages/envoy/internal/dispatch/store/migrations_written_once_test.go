@@ -77,6 +77,11 @@ const firstOfRequestRoles = "20261225163000"
 
 // writtenAgain names what a later migration writes again, with the reason why its first form stands until then.
 var writtenAgain = map[string]string{
+	"function issues_search":                                         "the first one also writes the column search, which a release below the rollback floor still reads, and the later one stands in the file that drops that column",
+	"trigger asks_search_items_queue on asks":                        "the first one names the column search, and PostgreSQL drops no column that a trigger names",
+	"trigger comments_search_items_queue on comments":                "the first one names the column search, and PostgreSQL drops no column that a trigger names",
+	"trigger issues_search_items_queue on issues":                    "the first one names the column search, and PostgreSQL drops no column that a trigger names",
+	"trigger messages_search_items_queue on messages":                "the first one names the column search, and PostgreSQL drops no column that a trigger names",
 	"function asks_row_security_propagate":                           "the first one passes a question's keys on to answer_agreements, and the later one stands in the file that renames that table to agreements",
 	"function artifact_versions_search":                              "in the release that made it every save makes the words of its version, and the later one leaves them to builders, which make the same words",
 	"function document_version_words_may_wait":                       "the first one also reads every version after the two-hundredth that waits, and no row keeps what it answered",
@@ -94,6 +99,7 @@ var writtenAgain = map[string]string{
 	"function issue_filings_row_security_stamp":                      "the release that made it stores a name that is no issue without a mark, and a later one marks it",
 	"function check_results_row_security_propagate":                  "the first one knows check_result_supersessions without its key columns, and would refuse every change of a result's keys if it wrote them",
 	"function check_states_owe_merge_basis":                          "the first one owes no issue whose stored task inputs all attest, and each mark that it gives the later one gives too",
+	"function user_agent_comment_thread_dismissed_clear":             "the first one does the same while no message is mirrored, and the later one stands before the bridge mirrors any",
 	"function dispatch_viewer_parties":                               "the first one gives fewer names of a reader, and no row keeps what it answered",
 	"function dispatch_viewer_projects":                              "the first one gives a reader no mark for the rows of every project, and a row keeps only whether the list holds the project of its writer's session, which the mark never is",
 	"function messages_row_security_stamp":                           "the first one names fewer readers of a message to an agent that its writer may not see, and nobody writes one before a project is private or a person is limited",
@@ -224,6 +230,10 @@ var writesOverOlderForms = []string{
 	"20261229080701_delivery_relationships.up.sql",
 	"20261230050800_ci_status_gap_proof.up.sql",
 	"20261230123000_ci_repair_gap_reads.up.sql",
+	"20261230200014_comments_search_owned.up.sql",
+	"20261230200021_owed_records_mirroring_guard.up.sql",
+	"20261230200022_thread_records_mirroring_guard.up.sql",
+	"20261230200104_message_bridge.up.sql",
 	"20261230225000_embedding_window_restore.up.sql",
 	"20261230232000_search_upkeep_switch_functions.up.sql",
 	"20261230233511_merge_window_current_lists_owed_moves.up.sql",

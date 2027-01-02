@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -43,6 +44,13 @@ func requireEveryKindCovered(t *testing.T, report model.SearchCoverage) int64 {
 	return total
 }
 
+func seedCoverageCorpus(t *testing.T, handler http.Handler, database *store.Store) searchCorpus {
+	t.Helper()
+	corpus := seedSearchCorpus(t, handler)
+	corpus.messageID = baseIssueMessage(t, database, corpus.issueKey, "alice", "Compass calibration logged.")
+	return corpus
+}
+
 func requireCoverageIdentity(t *testing.T, report model.SearchCoverage, identity, place, name string) {
 	t.Helper()
 	if report.Identity == nil || *report.Identity != identity || report.Place == nil || *report.Place != place || report.Model == nil || *report.Model != name {
@@ -55,8 +63,8 @@ func requireCoverageIdentity(t *testing.T, report model.SearchCoverage, identity
 func TestSearchCoverageCountsItemsWithNoRowAsLacking(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{}
-	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
-	seedSearchCorpus(t, handler)
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
+	seedCoverageCorpus(t, handler, database)
 	testserver.WindowOwedOwners(t, deps)
 
 	report := apitest.SearchCoverageResponse(t, handler)
@@ -75,14 +83,11 @@ func TestSearchCoverageCountsItemsWithNoRowAsLacking(t *testing.T) {
 	}
 }
 
-// Once the queue drains, every item is current and nothing lacks, so no kind has an oldest
-// lacking age. A dead row is then counted failed, not lacking; a row embedded at an older text, or
-// by another identity, is lacking.
 func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	t.Parallel()
 	embedder := &apitest.FakeEmbedder{}
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
-	corpus := seedSearchCorpus(t, handler)
+	corpus := seedCoverageCorpus(t, handler, database)
 	testserver.WindowOwedOwners(t, deps)
 	apitest.ProcessAllPending(t, database, embedder)
 
@@ -110,7 +115,7 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 		args     []any
 	}{
 		{"dead-letter the comment's newer text", revisedText, []any{"comment/" + corpus.commentID, "comment_block", true}},
-		{"leave the message's vector at an older text", revisedText, []any{"message/" + corpus.messageID, "message_block", false}},
+		{"leave the older build's vector of the message at an older text", revisedText, []any{"message/" + corpus.messageID, "message_block", false}},
 		{"give the ask's parts another identity's vector", "update embeddings set model = 'azure:other.example/embed-v-4-0' where kind = 'ask_part' and split_part(id, '#', 1) = $1", []any{"ask/" + corpus.askID}},
 	} {
 		if tag, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil || tag.RowsAffected() != 1 {
@@ -119,8 +124,8 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 	}
 
 	report := apitest.SearchCoverageResponse(t, handler)
-	if counts := report.Kinds.CommentBlock; counts.Failed != 1 || counts.Current != 0 || counts.Lacking != 0 || counts.OldestLackingSeconds != nil {
-		t.Errorf("comment_block = %+v, want the dead row failed, not lacking", counts)
+	if counts := report.Kinds.CommentBlock; counts.Failed != 1 || counts.Lacking != 0 || counts.Current != drained.Kinds.CommentBlock.Items-1 || counts.OldestLackingSeconds != nil {
+		t.Errorf("comment_block = %+v, want the dead row failed, not lacking, and every other comment's window current", counts)
 	}
 	for kind, counts := range map[string]model.SearchCoverageCounts{"message_block": report.Kinds.MessageBlock, "ask_part": report.Kinds.AskPart} {
 		if counts.Lacking != 1 || counts.Current != 0 || counts.Failed != 0 || counts.OldestLackingSeconds == nil {
@@ -137,8 +142,8 @@ func TestSearchCoverageCountsCurrentFailedAndLackingRows(t *testing.T) {
 // embedded.
 func TestSearchCoverageWithNoEmbedderNamesNoIdentity(t *testing.T) {
 	t.Parallel()
-	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	seedSearchCorpus(t, handler)
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	seedCoverageCorpus(t, handler, database)
 	testserver.WindowOwedOwners(t, deps)
 
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/search-coverage", nil, "alice")

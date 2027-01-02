@@ -400,14 +400,12 @@ func planCoverage(ctx context.Context, tx pgx.Tx) error {
 // With an empty identity no item counts as current. It reads as the tables' owner, so a route that calls it declares
 // store.OwnerReadsSearchCoverage.
 func Coverage(ctx context.Context, database *store.Store, identity string) (model.SearchCoverage, error) {
-	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := database.Pool.BeginSet(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly},
+		store.StatementTimeoutSetting(coverageStatementTimeout))
 	if err != nil {
-		return model.SearchCoverage{}, fmt.Errorf("search coverage: %w", err)
+		return model.SearchCoverage{}, coverageFailed(ctx, err)
 	}
 	defer store.RollbackDetached(ctx, tx)
-	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(coverageStatementTimeout)); err != nil {
-		return model.SearchCoverage{}, fmt.Errorf("search coverage: bound the statement: %w", err)
-	}
 	var report model.SearchCoverage
 	if err := store.AsOwner(ctx, tx, store.OwnerReadsSearchCoverage, func(tx pgx.Tx) error {
 		var err error

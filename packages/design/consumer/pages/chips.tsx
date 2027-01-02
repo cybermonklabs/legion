@@ -164,6 +164,8 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
       <div className="flex w-48 flex-col items-start gap-6" data-row="narrow">
         <Chip label="Owner" onClick={onPress} size="page" value={{ value: LONG_NAME }} wrap />
         <Chip label={LONG_NAME} onClick={onPress} size="page" title={LONG_NAME} />
+        <Chip label={LONG_NAME} onClick={onPress} selected={false} size="page" wrap />
+        <Chip label="Failing" onClick={onPress} selected={false} size="page" wrap />
       </div>
     </section>
   );

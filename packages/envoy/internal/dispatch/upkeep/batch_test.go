@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -329,6 +330,33 @@ func TestWritesCommittingOutOfIdOrderAreEachAppliedOnce(t *testing.T) {
 	requireAudits(t, f, writeB, writeA)
 	requireQueue(t, f, a.Key, currentText(t, f, a.Key))
 	requireQueue(t, f, b.Key, currentText(t, f, b.Key))
+	requireItemState(t, f, nil)
+	requireHeadCounts(t, f)
+	requireNoMarkLeft(t, f)
+}
+
+func TestATitleThatWaitsForAnOpenDocumentVersionIsAppliedWithIt(t *testing.T) {
+	f := openFixture(t)
+	f.api(t)
+	w, _ := f.worker(t)
+	issue := f.create(t, "The first title", "The first text.")
+	drain(t, w, f)
+	first := currentText(t, f, issue.Key)
+	version := begin(t, f, pgx.ReadCommitted)
+	exec(t, version, `insert into artifact_versions (artifact_id, number, markdown, authors)
+		select artifact_id, max(number) + 1, 'The later text.', '[]' from artifact_versions where artifact_id = $1 group by artifact_id`, issue.PrimaryArtifactID)
+	answer := f.asyncRequest(t, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"title": "The later title"})
+	storetest.WaitForLockWaiters(t, version, 1)
+	drain(t, w, f)
+	requireQueue(t, f, issue.Key, first)
+	must(t, version.Commit(t.Context()))
+	answered(t, testwait.Receive(t, "the title to be stored once the version has committed", answer), http.StatusOK)
+	drain(t, w, f)
+	late := currentText(t, f, issue.Key)
+	if !strings.Contains(late, "The later title") || !strings.Contains(late, "The later text.") {
+		t.Fatalf("the issue's text is %q, want both writes in it", late)
+	}
+	requireQueue(t, f, issue.Key, late)
 	requireItemState(t, f, nil)
 	requireHeadCounts(t, f)
 	requireNoMarkLeft(t, f)

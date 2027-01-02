@@ -81,7 +81,7 @@ Where the upgrade steps of [the upgrade guide](../../../docs/site/src/content/do
    Then stop it with `docker compose -p envoy-dispatch -f compose/dispatch.compose.yml stop dispatch`, set `ENVOY_IMAGE_TAG=79.6.0` in `compose/.env`, and take step 4 again.
 
 6. If you started `legion-envoy-v79.6.0`, wait until its work is done, as step 4 of the guide's upgrade steps says.
-   Then stop it with the command of step 5, set `ENVOY_IMAGE_TAG=100.0.0` in `compose/.env`, and take step 4 again.
+   Then stop it with the command of step 5, set `ENVOY_IMAGE_TAG=91.0.0` in `compose/.env`, and take step 4 again.
 
 7. If you started `legion-envoy-v91.0.0`, wait until its work is done, as step 5 of the guide's upgrade steps says.
    Then stop it with the command of step 5, set `ENVOY_IMAGE_TAG=102.0.0` in `compose/.env`, and take step 4 again.

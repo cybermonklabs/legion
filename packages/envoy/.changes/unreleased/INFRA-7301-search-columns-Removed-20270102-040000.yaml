@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  A save of an issue, a comment, an ask or a message in Dispatch no longer makes search words for a column that no search reads. Search reads `search_items`, which its worker fills after the save.
+  The migrations drop the column `search` of `issues`, `comments`, `asks` and `messages`, with its indexes, its triggers and the functions that read it or filled it. Each waits at most one second for its table and rewrites no row. The space of the indexes is free at once, and that of the columns as their rows are written again.
+  Servers of the release before keep working beside the new schema and after a rollback: where such a server still refreshes the older word counts, it logs once that an input is gone and leaves the counts as they are.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-7301

@@ -1,7 +1,7 @@
 kind: Removed
 body: |-
   Dispatch no longer holds the code of the older search upkeep. The migrations take its triggers, functions, tables, columns and indexes off a new database and leave search upkeep active there, so a new database answers exact search coverage before its first `worker` process runs.
-  A database with content must have lost those objects before: run `legion-envoy-v102.0.0` on it until its log says `dispatch: retired the older search upkeep`. Where one of them still stands, as in a copy restored from an earlier dump, the migrations refuse before they change anything and name that release. Steps 5 and 6 under "Migrations" in the guide Running Dispatch say what to do where that release refuses too.
+  A database with content must have lost those objects before: run `legion-envoy-v102.0.0` on it until both queries of step 6 under "Migrations" in the guide Running Dispatch answer true. Where one of them still stands, as in a copy restored from an earlier dump, the migrations refuse before they change anything and name that release. Where that release refuses too, take step 5 there first.
   The table `search_upkeep_enqueues`, which no server read or wrote, goes too.
 time: 2027-01-01T22:00:00Z
 custom:

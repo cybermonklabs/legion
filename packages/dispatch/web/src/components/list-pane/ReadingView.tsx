@@ -4,8 +4,8 @@ import { ROW_SELECTOR } from "../../features/inbox/inbox-row";
 import { askOptionForKey } from "../../features/inbox/option-digits";
 import { ROW_SNOOZE_SELECTOR } from "../../features/inbox/SnoozeControl";
 import { COPY_REF_SELECTOR } from "../../features/refs/CopyRefButton";
-import { closestMatching } from "../../features/shell/roving";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { closestMatching } from "../../lib/roving";
 import { focusLost } from "../focus-place";
 
 export const PANE_SCROLLER_SELECTOR = '[data-testid="inbox-pane-scroller"]';

@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
-
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -41,11 +41,11 @@ func searchColumnKeywordLegs(rank func(searchColumn string) string) string {
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
-   where ` + match + ` and ` + searchkit.SearchProjectScopeOfOwnedReadableForTest(searchkit.SearchOneProjectForTest, "coalesce(i.project_key, p.key)", "a.session_id") +
+   where ` + match + ` and ` + core.SearchCommentOwnedForTest("c") + ` and ` + searchkit.SearchProjectScopeOfOwnedReadableForTest(searchkit.SearchOneProjectForTest, "coalesce(i.project_key, p.key)", "a.session_id") +
 			searchkit.SearchRowFiltersForTest("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", searchkit.SearchSinceForTest)
 	}
 	projectStatus := refs.ViewerHidesProjectsSQL(searchkit.SearchViewerForTest) + " and " + refs.StatusCommentAuthorSQL("c.author")
-	comment := commentLeg("comments c", "c.search", "c.search @@ q.tsq and not ("+projectStatus+")") +
+	comment := commentLeg("comments c", apitest.CommentSearchVector, apitest.CommentSearchVector+" @@ q.tsq and not ("+projectStatus+")") +
 		"\n  union all" + commentLeg(`(select c.*, `+
 		searchkit.SearchStatusCommentVectorSQLForTest(refs.StatusCommentProjectedSQL("c.body", searchkit.SearchViewerForTest))+` as visible_search
                    from comments c where `+projectStatus+` offset 0) c`,
@@ -55,22 +55,14 @@ func searchColumnKeywordLegs(rank func(searchColumn string) string) string {
          coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `), k.id::text, ` + searchkit.AskBlockNodeSQLForTest + `,
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name, coalesce(i.updated_at, k.created_at),
-         false, ` + rank("k.search") + `
+         false, ` + rank(apitest.AskSearchVector) + `
     from asks k
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key, q
-   where k.search @@ q.tsq and ` + searchkit.SearchProjectScopeOfOwnedReadableForTest(searchkit.SearchOneProjectForTest, "coalesce(i.project_key, p.key)", "a.session_id") +
+   where ` + apitest.AskSearchVector + ` @@ q.tsq and ` + searchkit.SearchProjectScopeOfOwnedReadableForTest(searchkit.SearchOneProjectForTest, "coalesce(i.project_key, p.key)", "a.session_id") +
 		searchkit.SearchRowFiltersForTest("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", searchkit.SearchSinceForTest)
-	message := `
-  select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         false, ` + rank("m.search") + `
-    from messages m join issues i on i.key = m.issue_key, q
-   where m.search @@ q.tsq and ` + searchkit.SearchProjectScopeOfReadableForTest(searchkit.SearchOneProjectForTest, "i.project_key") +
-		searchkit.SearchRowFiltersForTest("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", searchkit.SearchSinceForTest)
-	return strings.Join([]string{issue, "\n" + searchColumnDocumentKeywordLeg(rank), comment, ask, message}, "\n  union all")
+	return strings.Join([]string{issue, "\n" + searchColumnDocumentKeywordLeg(rank), comment, ask}, "\n  union all")
 }
 
 func searchColumnDocumentKeywordLeg(rank func(searchColumn string) string) string {

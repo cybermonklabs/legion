@@ -230,7 +230,7 @@ func assertSeedWritesEverySearchableKind(t *testing.T, database *store.Store) {
 	}); err != nil {
 		t.Fatalf("read seeded coverage counts: %v", err)
 	}
-	for _, kind := range []string{"issue", "document_block", "comment_block", "message_block", "ask_part"} {
+	for _, kind := range []string{"issue", "document_block", "comment_block", "ask_part"} {
 		if seeded[kind] == 0 {
 			t.Errorf("the fixture wrote no searchable %s rows", kind)
 		}
@@ -240,9 +240,13 @@ func assertSeedWritesEverySearchableKind(t *testing.T, database *store.Store) {
 func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 	t.Helper()
 	taken := map[string]map[string]bool{}
+	var kinds []string
 	for _, windowed := range windowedKinds {
 		count := windowed.count(run.plan)
-		taken[windowed.kind] = make(map[string]bool, count)
+		if taken[windowed.kind] == nil {
+			taken[windowed.kind] = make(map[string]bool, count)
+			kinds = append(kinds, windowed.kind)
+		}
 		for index := range count {
 			taken[windowed.kind][windowed.owner(run.plan, index)] = index%2 == 0
 		}
@@ -292,8 +296,7 @@ func assertWindowVectors(t *testing.T, database *store.Store, run *seedRun) {
 	if len(wrong) > 0 {
 		t.Errorf("%d owners' windows break the rule, the first few: %v", len(wrong), wrong[:min(5, len(wrong))])
 	}
-	for _, windowed := range windowedKinds {
-		kind := windowed.kind
+	for _, kind := range kinds {
 		counted := tallies[kind]
 		if counted == nil || counted.embedded == 0 {
 			t.Errorf("no %s window holds a vector, so meaning search's %s arm reads nothing on a seeded database", kind, kind)
@@ -791,7 +794,7 @@ var checksums = []struct {
 	{"projects", `key, name, default_repo, next_number, created_at, last_seq`},
 	{"issues", `key, project_key, number, title, status, parent_key, created_at, updated_at,
 		closed_at, rank, repo, priority, last_seq, tasks_done, tasks_total, tasks_version,
-		md5(search::text), title_lexemes::text`},
+		title_lexemes::text`},
 	{"issue_links", `issue_key, kind, target_key, created_at`},
 	{"issue_components", `issue_key, mode, reason, created_at, updated_at`},
 	{"issue_component_members", `issue_key, project_key, component_id`},
@@ -807,8 +810,7 @@ var checksums = []struct {
 	{"document_block_versions", `artifact_id::text, version`},
 	{"document_indexed_versions", `artifact_id::text, version`},
 	{"asks", `id::text, issue_key, artifact_id::text, md5(question), options::text, state, answer::text,
-		resolution::text, anchor::text, created_at, block_id, block_artifact_id::text, written_version,
-		md5(search::text)`},
+		resolution::text, anchor::text, created_at, block_id, block_artifact_id::text, written_version`},
 	{"ask_followers", `ask_id::text, session_id, since`},
 	{"ask_blocks", `ask_id::text, block_id, node_id, position, type, text_sha256, md5(excerpt),
 		made_at, made_by::text, changed_revision, changed_at, removed_at`},
@@ -816,26 +818,21 @@ var checksums = []struct {
 	{"ask_block_state", `ask_id::text, revision, next_block, body_sha256, owed_at`},
 	{"ask_block_refs", `ask_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
 	{"comments", `id::text, issue_key, artifact_id::text, md5(body), anchor::text, reply_to::text, answers::text, resolved,
-		created_at, ask_id::text, replies_to_block, edited_at, written_version, md5(search::text)`},
+		created_at, ask_id::text, replies_to_block, edited_at, written_version`},
 	{"comment_blocks", `comment_id::text, block_id, node_id, position, type, text_sha256, md5(excerpt),
 		made_at, changed_revision, changed_at, removed_at`},
 	{"comment_block_texts", `comment_id::text, block_id, revision, md5(text)`},
 	{"comment_block_state", `comment_id::text, revision, next_block, body_sha256, owed_at`},
-	{"messages", `id::text, issue_key, md5(body), created_at, in_reply_to::text, replies_to_block, md5(search::text)`},
-	{"message_blocks", `message_id::text, block_id, node_id, position, type, text_sha256, md5(excerpt),
-		made_at, changed_at, removed_at`},
-	{"message_block_state", `message_id::text, body_sha256, owed_at`},
 	{"refs", `from_kind, from_id, to_kind, to_id, kind, created_at, excerpt_block_id, md5(excerpt_text), excerpt_version`},
 	{"reference_excerpt_freshness", `artifact_id::text, version`},
 	{"block_refs", `artifact_id::text, block_id, from_node, to_kind, to_id, kind, created_at, created_version`},
 	{"comment_block_refs", `comment_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
-	{"message_block_refs", `message_id::text, block_id, from_node, to_kind, to_id, kind, created_at`},
 	{"event_delivery", `id, issue_key, artifact_id::text, project_key, seq, type, actor::text, payload::text,
 		notify, published_at, created_at, published_destinations::text`},
 	{"event_recipients", `event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at`},
 	{"embeddings", `kind, id, content_hash, embedded_hash, model, embedded_at, md5(embedding::text)`},
-	{"search_term_stats", `project_key, lexeme, ndoc`},
-	{"search_term_totals", `project_key, items`},
+	{"search_word_counts", `project_key, word, items`},
+	{"search_word_projects", `project_key, items`},
 	{"search_items", `kind, id, project_key, issue_key, author::text, written_at, node_kind, node_id, name,
 		md5(text), md5(search::text)`},
 	{"legion_settings", `project, state_url, created_by::text, updated_at`},
@@ -970,7 +967,6 @@ func assertKeywordFillReadsTheLog(t *testing.T, database *store.Store) {
 		       count(*) filter (where not case v.kind
 		         when 'issue' then exists (select 1 from issues i where i.key = v.id)
 		         when 'comment' then exists (select 1 from comments c where c.id::text = v.id)
-		         when 'message' then exists (select 1 from messages m where m.id::text = v.id and m.issue_key is not null)
 		         when 'ask' then exists (select 1 from asks k where k.id::text = v.id)
 		         else false end),
 		       (select count(*) from (select v.id from search_text_versions v where v.kind = 'issue'
@@ -1258,7 +1254,8 @@ func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, ru
 		t.Fatalf("count the deliveries by type: %v", err)
 	}
 	t.Logf("person events delivered to a session, by type: %v", delivered)
-	for _, eventType := range deliveryTypes {
+	for _, turn := range deliveryTurns {
+		eventType := turn.eventType
 		if delivered[eventType] == 0 {
 			t.Errorf("no person's %s event names a session among its destinations", eventType)
 		}
@@ -1288,7 +1285,7 @@ func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, ru
 			t.Errorf("the seed holds no %s session for the answers read", subject.name)
 			continue
 		}
-		items, err := sessionanswers.List(ctx, database.Pool, *model.ServerViewer, subject.subject.Session, subjects.Since, false)
+		items, err := sessionanswers.List(ctx, database.Pool, *model.ServerViewer, subject.subject.Session, subjects.Since, false, false)
 		if err != nil {
 			t.Fatalf("list the answers of the %s session %s: %v", subject.name, subject.subject.Session, err)
 		}
@@ -1305,7 +1302,7 @@ func assertAnswersReadFindsTheDeliveries(t *testing.T, database *store.Store, ru
 		}
 	}
 	for _, kind := range []string{model.SessionAnswerKindAnswer, model.SessionAnswerKindComment,
-		model.SessionAnswerKindMessage, model.SessionAnswerKindDeclined} {
+		model.SessionAnswerKindDeclined} {
 		if kinds[kind] == 0 {
 			t.Errorf("the answers read lists no %s item for any of the three sessions", kind)
 		}
@@ -1668,6 +1665,8 @@ var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (comments|document_blocks|bloc
 
 var armOfAFinding = regexp.MustCompile(`'lens_block'::text AS from_kind`)
 
+var armOfAMessage = regexp.MustCompile(`\bFROM (messages|message_blocks|message_block_refs)\b`)
+
 func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -1679,6 +1678,12 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	pairs := map[[2]string]bool{}
 	for index, arm := range arms {
 		rows := armRows(t, database, index, arm)
+		if armOfAMessage.MatchString(arm) {
+			if rows > 0 {
+				t.Errorf("arm %d of graph_edges answers %d rows of a message, and the seed writes none:\n%s", index+1, rows, arm)
+			}
+			continue
+		}
 		switch {
 		case rows > 0:
 		case armEmptyHere.MatchString(arm):
@@ -1720,8 +1725,8 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 			t.Errorf("graph_edges holds no %s edge to a %s", pair[0], pair[1])
 		}
 	}
-	for _, kind := range []string{"issue", "artifact", "ask", "comment", "message", "component",
-		"session", "block", "ask_block", "comment_block", "message_block"} {
+	for _, kind := range []string{"issue", "artifact", "ask", "comment", "component",
+		"session", "block", "ask_block", "comment_block"} {
 		if counted[[2]string{"mentions", kind}] == 0 {
 			t.Errorf("no mention names a %s, so the backlink count of that kind reads nothing", kind)
 		}

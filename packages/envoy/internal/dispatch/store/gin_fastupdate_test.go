@@ -47,31 +47,8 @@ func TestNoGINIndexOfATableThatTheKeyFillWritesQueuesItsEntries(t *testing.T) {
 	if queueing := queueingGINIndexes(t, database, tables); len(queueing) != 0 {
 		t.Errorf("the GIN indexes %v queue their entries, want fastupdate = off on each", queueing)
 	}
-	changeRow(t, database, `alter index comments_search set (fastupdate = on)`)
-	if queueing := queueingGINIndexes(t, database, tables); !slices.Contains(queueing, "comments_search") {
-		t.Errorf("with fastupdate = on for comments_search the indexes that queue are %v, so the reading above decides nothing", queueing)
-	}
-}
-
-func TestASavedCommentLeavesNoWordsInAQueue(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedContentProjects(t, database)
-	changeRow(t, database, `alter table comments set (autovacuum_enabled = false)`)
-	queued := func() (pages int64) {
-		t.Helper()
-		changeRow(t, database, `insert into comments (issue_key, author, body)
-			select 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'The astrolabe measures altitude ' || n from generate_series(1, 20) n`)
-		if err := database.Pool.QueryRow(t.Context(), `select gin_clean_pending_list('comments_search')`).Scan(&pages); err != nil {
-			t.Fatalf("empty the queue of comments_search: %v", err)
-		}
-		return pages
-	}
-	if pages := queued(); pages != 0 {
-		t.Errorf("saved comments left %d pages in the queue of comments_search, want none", pages)
-	}
-	changeRow(t, database, `alter index comments_search set (fastupdate = on)`)
-	if pages := queued(); pages == 0 {
-		t.Error("with fastupdate = on saved comments leave nothing in the queue either, so the reading above decides nothing")
+	changeRow(t, database, `alter index document_search_vector set (fastupdate = on)`)
+	if queueing := queueingGINIndexes(t, database, tables); !slices.Contains(queueing, "document_search_vector") {
+		t.Errorf("with fastupdate = on for document_search_vector the indexes that queue are %v, so the reading above decides nothing", queueing)
 	}
 }

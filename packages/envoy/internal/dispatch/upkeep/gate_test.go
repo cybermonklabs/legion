@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -98,25 +99,66 @@ func TestSearchUpkeepGate(t *testing.T) {
 		}
 		requireHeadCounts(t, f)
 	})
-	t.Run("an offline reset during an activation stops it, and the next one goes through", func(t *testing.T) {
+	const offlineReset = `update search_upkeep_state set holder = null, ages_filled_at = null where id`
+	waiting := func(t *testing.T, f *fixture, w *upkeep.TestWorker, meanwhile func()) error {
+		t.Helper()
+		f.clearActivation(t)
+		var output logtest.Buffer
+		w.Logger = slog.New(slog.NewTextHandler(&output, nil))
+		writer := begin(t, f, pgx.ReadCommitted)
+		exec(t, writer, `select pg_current_xact_id()`)
+		activation := async(func() error { return w.Activate(t.Context()) })
+		testwait.Next(t, "the activation to log its wait", output.Stream(), func(line string) bool {
+			return strings.Contains(line, "activation waits for")
+		})
+		meanwhile()
+		must(t, writer.Commit(t.Context()))
+		return testwait.Receive(t, "the activation to stop", activation)
+	}
+	activates := func(t *testing.T, f *fixture, w *upkeep.TestWorker) {
+		t.Helper()
+		gate(t, f, false)
+		must(t, w.Activate(t.Context()))
+		gate(t, f, true)
+		drain(t, w, f)
+		requireHeadCounts(t, f)
+	}
+	t.Run("an offline reset while an activation waits for open transactions stops it, and the next one goes through", func(t *testing.T) {
+		f := openFixture(t)
+		f.api(t)
+		f.create(t, "A pending issue", "")
+		w, _ := f.worker(t)
+		err := waiting(t, f, w, func() { exec(t, f.Pool, offlineReset) })
+		if !errors.Is(err, upkeep.ErrGateChanged) {
+			t.Fatalf("activation beside a reset of its state: %v, want %v", err, upkeep.ErrGateChanged)
+		}
+		activates(t, f, w)
+	})
+	t.Run("a hold that is lost while an activation waits for open transactions stops it, and the successor's goes through", func(t *testing.T) {
+		f := openFixture(t)
+		f.api(t)
+		f.create(t, "A pending issue", "")
+		w, hold := f.worker(t)
+		err := waiting(t, f, w, func() { must(t, hold.Release(t.Context())) })
+		if !errors.Is(err, duty.ErrHoldLost) {
+			t.Fatalf("activation after its hold was lost: %v, want %v", err, duty.ErrHoldLost)
+		}
+		w, _ = f.worker(t)
+		activates(t, f, w)
+	})
+	t.Run("an offline reset while an activation counts stops it, and the next one goes through", func(t *testing.T) {
 		f := openFixture(t)
 		f.api(t)
 		f.create(t, "A pending issue", "")
 		f.clearActivation(t)
 		w, _ := f.worker(t)
 		w.BeforeActivationFill(func(context.Context, pgx.Tx) error {
-			exec(t, f.Pool, `update search_upkeep_state set holder = null, ages_filled_at = null where id`)
+			exec(t, f.Pool, offlineReset)
 			return nil
 		})
-		if err := w.Activate(t.Context()); err == nil {
-			t.Fatal("the activation went on beside a reset of its state")
-		}
-		gate(t, f, false)
+		sqlState(t, w.Activate(t.Context()), pgerrcode.SerializationFailure)
 		w.BeforeActivationFill(nil)
-		must(t, w.Activate(t.Context()))
-		gate(t, f, true)
-		drain(t, w, f)
-		requireHeadCounts(t, f)
+		activates(t, f, w)
 	})
 	t.Run("a worker without its hold activates nothing, and its successor does", func(t *testing.T) {
 		f := openFixture(t)

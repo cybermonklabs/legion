@@ -7,6 +7,7 @@ Use an empty, disposable database for the seed: it writes fixed keys, so it refu
 Do not start a server to migrate the measurement database: its text tree fill can end on the empty database and pass over the seeded rows.
 For comparisons across commits, migrate with the build being measured and pass `--no-migrate` to the seed, which needs the schema of `legion-envoy-v88.0.0` or a later release and refuses an older one.
 Keep the profile, the scale and the seed's build the same for before-and-after measurements: the fixed random seed and base time make the generated corpus comparable.
+A post of an issue thread is an issue comment, a root or a reply in its root's thread, so the seed writes no message.
 The seed's Legion counts follow production's for each issue that Legion worked, so that the largest project's admission page at `--scale 1` is at least as large as production INFRA's was.
 
 ```sh
@@ -24,7 +25,7 @@ With it, the seed also pauses the fill of the meaning vectors, which would other
 One full run of the default profile at `--scale 1` took about 80 minutes and left a database of about 14 GB, so size the disk before you start.
 No full run of the larger `expert-press` profile was measured, so allow more time and disk for it.
 The seed attaches the meaning-vector partitions after it creates the projects and before it writes vectors, so that the seeded rows need no attach-time repairs; an attach that fails is only logged.
-The seed disables `statement_timeout` on its connections, after their settings expand, because it loads a database it alone writes and its statements grow with `--scale`; the term statistics and the keyword fill still set bounds of their own.
+The seed disables `statement_timeout` on its connections, after their settings expand, because it loads a database it alone writes and its statements grow with `--scale`; the keyword fill still sets bounds of its own.
 `--application-name` optionally selects the root PostgreSQL application name after the executable expands the supplied DSN, service and inherited environment.
 The name option leaves the DSN and opaque `options` unchanged; later intentionally named connections, including the seed's vacuum connection, keep their own names.
 Omit the flag to preserve the supplied root name; `--application-name=` explicitly clears it.
@@ -37,9 +38,7 @@ A server may run with an embedder on a database seeded with `--embedder-identity
 The text tree fill stores no tree for the seeded texts, because the seed dates its rows in 2025 and the fill takes only texts created in the last 30 days.
 So the first read of a seeded text also parses it: before you time a read, make the same read once untimed.
 An ask needs an `ask.opened`, `ask.answered`, `ask.resolved` or `ask.edited` event beside its row, or most reads of it fail.
-The seed builds `search_term_stats` before measurements so a related-terms measurement does not pay for a first-use full build.
 It finishes with `vacuum (analyze)`: `ANALYZE` alone collects statistics but does not mark heap pages all-visible, so an index-only scan can still need heap reads.
-Choose the term-statistics build from the schema catalogue, not by catching a failed build: a missing column and a genuine build failure need different actions.
 
 The seeded year is fixed, not relative to the run.
 Read `answerswindow.StartQuery` from the seeded database and bind its answer as `since`; `now()` less the window length measures the wrong year.
@@ -87,6 +86,8 @@ Check the response bodies of the same requests, except the four Inbox reads and 
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
 go test $(packages/envoy/scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestExpertPressAnswerBytesMatchBaseline$' ./packages/envoy/internal/dispatch/api
 ```
+
+To refresh the baseline after a change that moves an answer on purpose, run the check from `packages/envoy/internal/dispatch/api` with `-args -expert-press-update <head>`: it rewrites in `testdata/expert_press_baseline.json` only the cases whose bytes differ, recording `<head>` for each, and its diff is what to read before keeping it.
 
 For the negative control, add `-args -expert-press-drop-claimant`.
 The browser ask read must fail the byte comparison because the control removes its `claimant` field.

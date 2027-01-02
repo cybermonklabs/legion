@@ -160,6 +160,7 @@ type workflowRuntime struct {
 	followOwed                                              map[string]bool
 	followReadingEvery                                      bool
 	followReading                                           map[string]bool
+	followFresh                                             freshWork
 	recoveringMu                                            sync.Mutex
 	recovering                                              map[string]bool
 	silenced                                                map[string]map[string]bool
@@ -176,6 +177,7 @@ type workflowRuntime struct {
 	issueReconcileMu                                        sync.Mutex
 	issueReconcileOwed                                      issueReconcileOwed
 	issueReconcileReading                                   issueReconcileOwed
+	issueReconcileFresh                                     freshWork
 	issueRepairs                                            atomic.Uint64
 	rereadWake, recoverWake, heldWake, liveWake, followWake chan struct{}
 	heldMu                                                  sync.Mutex

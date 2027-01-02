@@ -342,7 +342,7 @@ func TestSearchFindsWhatAQuerysOperatorsAdmit(t *testing.T) {
 	matches := func(q, body string) bool {
 		t.Helper()
 		var matches bool
-		if err := database.Pool.QueryRow(t.Context(), "select search @@ websearch_to_tsquery('english', $2) from comments where id = $1::uuid", comments[body], q).Scan(&matches); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), "select "+apitest.CommentSearchVector+" @@ websearch_to_tsquery('english', $2) from comments c where c.id = $1::uuid", comments[body], q).Scan(&matches); err != nil {
 			t.Fatal(err)
 		}
 		return matches

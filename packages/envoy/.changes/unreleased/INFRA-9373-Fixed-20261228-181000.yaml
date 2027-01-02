@@ -1,9 +1,5 @@
 kind: Fixed
 body: |-
-  On a message its agent already has, the web app's buttons for the other delivery modes read "Send
-  again as BTW" and "Send again", and no longer "Use BTW instead" and "Use Send instead", since a press
-  sends the message a second time. A message that a Stop withdrew keeps the "instead" labels.
-
   On the new issue page, the Dashboard view uses the issue the page has already read, where it sent a
   second request for a shorter form of it.
 time: 2026-12-28T18:10:00Z

@@ -120,7 +120,7 @@ func (s *splicer) rerender(old int) bool {
 	}
 	s.r.spanBudget += s.charge(old)
 	written := asWritten(node)
-	return s.render(touchedBlock{node: node, written: written, labels: FootnoteDefinitionLabels(written)}, old)
+	return s.render(touchedBlock{node: node, written: written, labels: definitionLabels(written)}, old)
 }
 
 func (s *splicer) render(block touchedBlock, old int) bool {

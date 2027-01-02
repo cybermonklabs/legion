@@ -146,8 +146,8 @@ func TestTheIndexCheckAnswersEachControlAsItIsNamed(t *testing.T) {
 	report := sent.judge(t, nil)
 
 	lost := map[string]struct{ table, column string }{
-		"2": {"graph_tuples", "from_id"}, "4": {"issues", "search"}, "5": {"issues", "search"}, "6": {"issues", "key"},
-		"10": {"issues", "search"}, "11": {"issues", "key"}, "13": {"issues", "key"},
+		"2": {"graph_tuples", "from_id"}, "4": {"document_search", "search"}, "5": {"document_search", "search"}, "6": {"issues", "key"},
+		"10": {"search_text_versions", "search"}, "11": {"issues", "key"}, "13": {"issues", "key"},
 	}
 	answers := map[string]int{}
 	for at, sql := range controls {
@@ -166,7 +166,7 @@ func TestTheIndexCheckAnswersEachControlAsItIsNamed(t *testing.T) {
 			t.Errorf("control %q: skipped is %t", at, skipped)
 		}
 		if answer == "CLOSED" {
-			if len(faults) != 1 || !faults[0].Closed || faults[0].Table != "search_items" {
+			if len(faults) != 1 || !faults[0].Closed || faults[0].Table != closedControlTable {
 				t.Errorf("control %q: the check answered %v, want the use of a table of the server alone", at, faults)
 			}
 			continue
@@ -557,18 +557,19 @@ func TestTheIndexCheckJudgesWholeReadsAndNeverPassesAnEmptyTable(t *testing.T) {
 
 const (
 	ownerRunControls = `
+		create index arch_title_words on public.issues using gin (to_tsvector('simple', title));
 		create function public.arch_good(q text) returns setof text language plpgsql stable security definer
 			set search_path = pg_catalog, public, pg_temp as $$ begin
-			return query select i.key from public.issues i where i.search @@ plainto_tsquery('english', q); end $$;
+			return query select i.key from public.issues i where to_tsvector('simple', i.title) @@ plainto_tsquery('simple', q); end $$;
 		create function public.arch_sql(q text) returns setof text language sql stable security definer
 			set search_path = pg_catalog, public, pg_temp as $$
-			select i.key from public.issues i where i.search @@ plainto_tsquery('english', q) $$;
+			select i.key from public.issues i where to_tsvector('simple', i.title) @@ plainto_tsquery('simple', q) $$;
 		create function public.arch_bad(q text) returns setof text language plpgsql stable security definer
 			set search_path = pg_catalog, public, pg_temp as $$ begin
 			return query select i.key from public.issues i where to_tsvector('english', i.title) @@ plainto_tsquery('english', q); end $$;
 		create function public.arch_dynamic(q text) returns setof text language plpgsql stable security definer
 			set search_path = pg_catalog, public, pg_temp as $$ begin
-			return query execute 'select i.key from public.issues i where i.search @@ plainto_tsquery(''english'', $1)' using q; end $$;
+			return query execute 'select i.key from public.issues i where to_tsvector(''simple'', i.title) @@ plainto_tsquery(''simple'', $1)' using q; end $$;
 		create function public.arch_raises(q text) returns setof text language plpgsql stable security definer
 			set search_path = pg_catalog, public, pg_temp as $$ begin raise exception 'no %', q; end $$;
 		create function public."Arch_Mixed"(q text) returns setof text language plpgsql stable security definer
@@ -633,7 +634,7 @@ func TestTheIndexCheckExecutesTheFunctionsThatRunAsTheirOwner(t *testing.T) {
 	t.Parallel()
 	sent := sentOwnerRunControls(t)
 
-	report := sent.judge(t, []string{issuesToSearch, ownerRunControls})
+	report := sent.judge(t, []string{ownerRunControls, issuesToSearch})
 
 	faults := report.faults
 	for _, function := range []string{"arch_good", "arch_sql"} {
@@ -1041,7 +1042,12 @@ func TestAListedOwnerFunctionFailsProcessEndOnAFullReadArgumentAndDefersOnlyAppr
 	}
 
 	proofs["probe_words"] = OwnerFunctionProof{
-		Rows:  catalogueSearched,
+		Rows: []string{catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages,
+			`insert into public.search_items (kind, id, project_key, subject_project, author, written_at, node_kind, node_id, text, search)
+			select item.kind, item.id, 'CAT', 'CAT', jsonb_build_object('kind', item.author_kind, 'id', item.author), now(), item.kind, item.id, 'catalogueword', 'catalogueword'
+			from (values ('issue', 'CAT-1', 'user', 'a'), ('document', '` + catalogueArtifactID + `', 'user', 'a'),
+				('comment', '` + catalogueStatusCommentID + `', 'system', 'parent-status-rule'), ('ask', '` + catalogueAskID + `', 'session', 'cat-session'),
+				('message', '` + catalogueMessageID + `', 'user', 'a')) item(kind, id, author_kind, author) on conflict do nothing`},
 		Calls: ownerCalls(`select * from public.probe_words('catalogueword')`),
 	}
 
@@ -1361,7 +1367,9 @@ func TestIsTestSenderClassifiesByFileAndTestPackage(t *testing.T) {
 
 func TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders(t *testing.T) {
 	t.Parallel()
-	requirePolicyOn(t, Open(t).Pool, "search_items")
+	pool := Open(t).Pool
+	requirePolicyOn(t, pool, closedControlTable)
+	requireJudgedProcesses(t, pool)
 	for _, child := range []struct {
 		name, mode, wantSummary, wantTestsAlone string
 		exits                                   int
@@ -1436,7 +1444,7 @@ func TestAProcessSkipsStatementsSentByTestsAloneAndJudgesServerSenders(t *testin
 					t.Errorf("the child reported faults %q for a tests-alone closed read, want none", named)
 				}
 			} else {
-				for _, want := range []string{"CLOSED:", "search_items", "store.SendRequestStatementForTest (testhooks.go:"} {
+				for _, want := range []string{"CLOSED:", closedControlTable, "store.SendRequestStatementForTest (testhooks.go:"} {
 					if !strings.Contains(named, want) {
 						t.Errorf("the child named faults %q, want %q", named, want)
 					}
@@ -1564,7 +1572,7 @@ func TestPromotingATestStatementToAProductionSenderKeepsProductionPlaceAndArgume
 		}
 	}
 
-	report := sent.judge(t, []string{issuesToSearch, ownerRunControls})
+	report := sent.judge(t, []string{ownerRunControls, issuesToSearch})
 	if got := faultsOf(report.faults, "arch_good"); len(got) != 0 {
 		t.Errorf("arch_good answered %v, want no fault: production argument %q must not be lost or poisoned by the earlier test call", got, searchedWord)
 	}
