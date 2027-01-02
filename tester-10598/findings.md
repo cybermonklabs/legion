@@ -82,3 +82,11 @@ Command, in `packages/envoy` with `DISPATCH_TEST_DATABASE_URL` set: `go test -co
 - **To see it:** put `time.Sleep(20 * time.Millisecond)` between that `c.mu.Unlock()` and `continue`, and run the test alone. Red 3 of 3 times, with the message of the big job. Without the sleep: green 3 of 3 times.
 - The log of the PostgreSQL server agrees: one cancel in each green run, none in a red one, and none in the red run of the big job (`20270102T112629Z-530bf23b35ef-3e53`).
 - A possible repair, in the test: move the clock on by the time between two looks until the step is at the gate.
+
+## 11. Two ways to write an argument type lose the line on a declared `REVOKE` in silence (requirement 2)
+
+Functions `f()` and `g(a integer[])`, or `g(a integer)`; a `REVOKE` on both, from `PUBLIC` and a role, in `dumpedBlocks`; a later file drops `f`. The cut must print `are left: public.g`. With `g(_int4)` and with `g(late.id%type)` in the `REVOKE`, it prints no line, exits 0, and the baseline is proven. `isLeft` in `left.go` compares the written type with the name in `pg_type`: it knows an array only as `int4[]`, and it does not resolve `%type`.
+
+No migration of `main` has such a statement, and the spec's exceptions do not hold it. Nine other ways print the line: `varchar(10)`, `timestamp with time zone`, an enum with its schema, `VARIADIC`, aliases such as `int8`, `decimal(5,2)` and `varbit`, `IN` and `INOUT` with names, `OUT`, a row type and its array, `integer[][]`, `pg_catalog."char"`, no argument list, and `ON ROUTINE`.
+
+Command: `TestZZArgumentForms` in `zz_forms2_test.go`, in the pod at `2d2b74b946` on PostgreSQL 18.7.
