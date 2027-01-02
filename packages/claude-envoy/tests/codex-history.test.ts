@@ -164,7 +164,7 @@ function jsonBytes(value: unknown): number {
 
 const MAX_PAGES = 10
 
-function viewer(startedAt?: number) {
+function viewer(startedAt?: number, now = NOW) {
   const nats = new FakeNats()
   const warnings: string[] = []
   const warn = (text: string): void => {
@@ -173,7 +173,7 @@ function viewer(startedAt?: number) {
   const stream = startCodexAgentStream({
     transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
     connection: nats,
-    now: () => NOW,
+    now: () => now,
     sessionId: SESSION,
     warn,
     ...(startedAt === undefined ? {} : { startedAt }),
@@ -875,6 +875,66 @@ describe("a Codex command that runs on in the background", () => {
       }
     }
     expect(read).toEqual(expected)
+  })
+
+  test("reads incomplete at the end of the session it runs in, with that time, then the end Codex records after it; a move to another session and back ends nothing", async () => {
+    const STOPPED = ANSWERED + 30_000
+    const shownAt = (frames: readonly AgentStreamFrame[]): Cell => {
+      const last = results(frames)
+        .sort((left, right) => left.seq - right.seq)
+        .at(-1)
+      if (last === undefined) return ["none"]
+      const { endedAt, status } = last.result
+      return status === "in_progress" ? [status] : [status, endedAt]
+    }
+    const restarted = async (path: string, inbox: string): Promise<Cell> => {
+      const again = viewer(NOW)
+      try {
+        await again.follow(path, inbox)
+        await again.watch()
+        return shownAt(await walk(again))
+      } finally {
+        await again.stop()
+      }
+    }
+    const read: Record<string, Cell[]> = {}
+    for (const end of ["stop", "move and back"] as const) {
+      const directory = directories()
+      const path = join(directory, "rollout.jsonl")
+      const inbox = join(directory, "inbox")
+      await writeFile(path, rollout(started))
+      const cells: Cell[] = []
+      const host = viewer(NOW, STOPPED)
+      try {
+        await host.watch()
+        await host.follow(path, inbox)
+        cells.push(shownAt(host.frames()))
+        if (end === "move and back") {
+          host.stream.rebind(MOVED)
+          cells.push(shownAt(host.frames()))
+          host.stream.rebind(SESSION)
+          await host.follow(path, inbox)
+          await host.watch()
+          cells.push(shownAt(await walk(host)))
+          await appendFile(path, rollout([ended(4)]))
+          await host.read()
+          cells.push(shownAt(await walk(host)))
+        }
+      } finally {
+        await host.stop()
+      }
+      if (end === "stop") {
+        cells.push(shownAt(host.frames()))
+        cells.push(await restarted(path, inbox))
+        await appendFile(path, rollout([ended(4)]))
+        cells.push(await restarted(path, inbox))
+      }
+      read[end] = cells
+    }
+    expect(read).toEqual({
+      "move and back": [["in_progress"], ["in_progress"], ["in_progress"], ["failed", ENDED]],
+      stop: [["in_progress"], ["incomplete", STOPPED], ["in_progress"], ["failed", ENDED]],
+    })
   })
 
   test("a command that prints the words of a running process, and a write to a running process, read done at their result", async () => {
