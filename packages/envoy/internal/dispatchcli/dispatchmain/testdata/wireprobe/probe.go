@@ -48,3 +48,12 @@ func readPage[T any](ctx context.Context, x dispatchcli.Exec) ([]T, error) {
 	_, err := x.Step(ctx, "page", dispatchcli.StepInput{}, &page)
 	return page.Items, err
 }
+
+func Upload(ctx context.Context, x dispatchcli.Exec) error {
+	form := dispatchcli.Multipart{Files: []dispatchcli.FormFile{{Field: "file", Name: "a.png", ContentType: "image/png"}}}
+	if _, err := x.Step(ctx, "upload", dispatchcli.StepInput{Body: &form}, nil); err != nil {
+		return err
+	}
+	_, err := x.Step(ctx, "upload", dispatchcli.StepInput{Body: form}, nil)
+	return err
+}

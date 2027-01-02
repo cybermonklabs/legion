@@ -89,6 +89,7 @@ go_library(
         "parent_status_rule.go",
         "plan_dependencies.go",
         "plan_document.go",
+        "plan_document_tasks.go",
         "plan_task_brief.go",
         "plans.go",
         "policy_names.go",

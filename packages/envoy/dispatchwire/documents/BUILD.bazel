@@ -3,11 +3,15 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "documents",
     srcs = [
+        "artifact_edits.go",
         "artifact_lookup.go",
+        "artifact_writes.go",
         "documents.go",
+        "picture_upload.go",
         "read.go",
         "resolve.go",
         "schema_limits.go",
+        "spec_form.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/documents",
     visibility = ["//visibility:public"],

@@ -828,7 +828,7 @@ test("a waiter with a short trade budget leaves a heartbeating holder's lock alo
   const waiter = Bun.spawn([process.execPath, "-e", WAITER], {
     env: {
       ...process.env,
-      AGENT_SECRETS_TRADE_ATTEMPT_MS: "2000",
+      AGENT_SECRETS_TRADE_ATTEMPT_MS: "1000",
       LOGIN_PATH: path,
       LOGIN_LOCK_MODULE: join(import.meta.dir, "..", "device-login.ts"),
       TRADE_ATTEMPT_MODULE: join(import.meta.dir, "..", "token-client.ts"),
@@ -840,7 +840,7 @@ test("a waiter with a short trade budget leaves a heartbeating holder's lock alo
   const watchdog = setTimeout(() => {
     watchdogFired = true;
     waiter.kill();
-  }, 10_000);
+  }, 4_000);
   let said = "";
   try {
     said = await new Response(waiter.stdout).text();
@@ -853,4 +853,4 @@ test("a waiter with a short trade budget leaves a heartbeating holder's lock alo
   expect(watchdogFired).toBe(false);
   expect(said.trim()).toBe("LockHeldError");
   expect(stillHeld).toBe(true);
-}, 20_000);
+});

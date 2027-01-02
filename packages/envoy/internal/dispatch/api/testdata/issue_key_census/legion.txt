@@ -130,6 +130,7 @@ core.PlanRecordInput tasks[].role none
 core.PlanRecordInput tasks[].steps[] none
 core.PlanRecordInput tasks[].type none
 core.PlanRecordInput tasks[].workspace none
+core.PlanRecordInput tasks_from_document none
 core.PlanRecordInput transfers[].binding none
 core.PlanRecordInput transfers[].task none
 core.PlanRecordInput version none

@@ -676,7 +676,7 @@ Wildcard interests stay accepted, one for the records of every project such as `
 The relay judges each outgoing frame against `envoy_private_projects` and the session's replicated registration entry, including the envelope on its own agent subject.
 For mail alone, a session registered with a broker token has a known scope only while its project check counts, and `packages/envoy/ARCHITECTURE.md`, "Invariants", says how long that is.
 Without such a check its private messages wait unacknowledged, while messages known to be public continue.
-A session registered without a broker token has a known empty scope, so its private messages are dropped; one whose scope nothing recorded has an unknown one, and they wait.
+A session registered without a broker token has a known empty scope, so its private messages are dropped; one whose scope nothing recorded, such as a session registered without a token while the listener could not read its known-session record, has an unknown one, and they wait.
 Cipher supplies the oldest original Dispatch asking time among all of the token's issued projects, refused ones included; cached answers, heartbeats and role renewals do not advance it.
 The entry keeps the projects the token names and, in `refused_projects`, those among them that Dispatch refused at that check: their messages are dropped while the check counts, and later ones wait for the next check.
 More than 1,024 waiting messages fill that window and hold all later mail until registration supplies a fresh check or the entry expires.
@@ -685,6 +685,7 @@ A private project's message on a role that the session may keep is dropped once,
 Whether a list, a send or a role check shows a session goes by the projects that session's token named, refused ones included, and its caller is judged by the projects Dispatch still allows the caller's token; neither reads a check time.
 An unbound caller cannot refresh a hidden role claimant; a successful claim's answer omits private topics the caller cannot name and topics it cannot judge.
 Registration continuity is checked before a refused private-topic registration changes stored topics, roles, consumer filters or recorded scope.
+A registration without a broker token over a known-session record that names a private project is answered 403 and changes nothing, whether or not it names a topic (`unboundRecordAuthority`).
 While the known-session store is unavailable, a registration that would remove stored private scope is answered 503 with `Retry-After: 1`, and so is one with a broker token that the session's own entry does not name; other registrations keep the store warning.
 That refusal writes nothing to the session's entry, so it ends when the store opens or, where the store never does, the session bucket's TTL (default two hours) after the entry's `updated_at`, which a repair of the session's consumer does not move either; the session is then admitted with the warning, as a new one is.
 While the store is unavailable, a registration whose token states a move of the session needs the session's entry to name its key, not only its person: without that it is answered 503 `known_record_unreadable` and changes nothing (`errMoveUnjudged`, `cmd/listener/mail_authorization.go`).
@@ -2826,6 +2827,7 @@ A cause marked fault-only is one no listener process makes without a fault: a te
 - `registration_not_proven` (`subscribeHandler`): a caller that presents neither the current key nor the current proof of the session's registration, nor a token of the person it names (`errRegistrationContinuity`), answered 403.
   The current key is the one that the session's known-session record holds, and the person is the one whose principal recorded it (`session.Admission.RegistrationKey`); a registration of the principal that the record names, and that recorded the key itself, is not asked for a proof.
   At a listener that is not an edge, a registration of any caller but Dispatch that carries no broker token is refused so too where the session's stored entry was written with one (`unboundRegistrationAuthority`), whatever the known-session record says, while the known-session store answers.
+  It is refused so too where the session's known-session record names a private project (`unboundRecordAuthority`), or with 503 `private_projects_unknown` where that record names a project and the listener holds no list of private projects.
   Where no known-session record names the session's key, a registration of any caller that carries no broker token is refused so too where the session's stored entry, still within its lifetime, names another key, or was written with a broker token of another person and names no key (`entryRule`), also while the known-session store is away.
 
 - `registration_move_refused` (`subscribeHandler`): a registration whose broker token names a registration to replace (`prior_registration`) may not replace it, answered 403.
@@ -2979,7 +2981,7 @@ The measurement reads the lines with the query files of "The measurement's numbe
 ### The form of a line
 
 Every line goes through `internal/logging`'s `NewCloudHandler`: one JSON object a line, at INFO, in the form Cloud Logging reads, whatever handler the program writes its other logs with.
-The listener, the intake receiver and the daemon write their other logs with `level` and `msg`, so the lines do not go through the handlers of those logs.
+The listener, the intake receiver, the role service and the daemon write their other logs with `level` and `msg`, so the lines do not go through the handlers of those logs.
 Each kind of line has one event name and a fixed set of keys, held by one Go type whose constructors build only the states its keys allow, and a test pins each set.
 
 Every line, a mark among them, carries these keys:
@@ -2989,8 +2991,8 @@ Every line, a mark among them, carries these keys:
 | `time` | the time at which the program made the line, in RFC 3339 with nanoseconds, UTC |
 | `severity` | `INFO` |
 | `message`, `event` | the event name |
-| `program` | `listener`, `dispatch`, `intake-receiver` or `daemon` |
-| `replica` | the replica the program names itself by: the listener's instance (`listenerInstance`), Dispatch's and the receiver's host name, the daemon's project |
+| `program` | `listener`, `dispatch`, `intake-receiver`, `role-service` or `daemon` |
+| `replica` | the replica the program names itself by: the listener's instance (`listenerInstance`), the host name of Dispatch, the receiver and the role service, the daemon's project |
 | `lifetime_id` | the id of the process's lifetime, 32 lower-case hexadecimal digits, made when the program starts its `Log`, so a container restart that keeps the replica's name gives a new id |
 | `lifetime_start` | when that lifetime started, in RFC 3339, UTC, to the second |
 | `line` | the line's number in its lifetime's line sequence |
@@ -3044,7 +3046,7 @@ The listener writes no mark and counts no delivery outcome before that warm-up r
 | `envoy.delivery`, one message | listener | `stream_seq`, `subject_family`, `recipient_kind` (`session` or `role`), `recipient` (the session id or the role's name), `outcome` (`sent`, `received`, `done`, `nak`, `redelivered`, `refused`, `expired`, `dead_letter` or `gap`), `delivery_count`; `reason` (`kept_hour`, `stream_removed` or `session_gone`) only where `outcome` is `expired` |
 | `envoy.delivery`, many messages | listener | `messages` in place of `stream_seq`; `recipient_kind` `session`, `recipient` the session id, `outcome`, and `reason` where `expired`; no `subject_family` and no `delivery_count` |
 | `envoy.durable_ack` | listener, Dispatch, daemon | `durable` (the durable's logical name), `stream_seq` (the sequence in the durable's own stream), `subject_family`, `outcome` (`ack`, `nak` or `give_up`), `delivery_count` |
-| `envoy.mark` | all four | `last_line`; the listener's also `roles_held` |
+| `envoy.mark` | all five | `last_line`; the listener's also `roles_held` |
 | `envoy.webhook` | listener, intake receiver | `route` (`github` or `slack`), `webhook_event`, `action`, `hook`, `result` (`stored`, `duplicate`, `refused` or `ignored`), `body_bytes`; `observation` (`new`, `change` or `redelivery`) only for a check run the listener records |
 | `envoy.deregistration` | listener | `result` (`deleted`, `kept_another_instance`, `kept_later_registration`, `kept_lost_race`, `refused` or `unavailable`), `caller` (`daemon_clean_stop` or `session`), `caller_gone` (`true` where the caller had gone before the answer) |
 | `envoy.session_start` | listener | `session`, `how` (`registered`) |
@@ -3236,7 +3238,7 @@ Each site in the listener, Dispatch, the role service or the daemon that handles
 It writes it through `eventline.APIError`, which takes the caller's name, the API family and the answer, or through `eventline.APIErrorCode`, with the code the caller decoded from a raw request's answer.
 `family` is the request's subject after `$JS.API.` up to its stream or consumer name (`CONSUMER.INFO`, `STREAM.MSG.GET`), `code` the error code (10014 for a missing consumer) and `caller` the function that handled the answer, as `census -jsapi` names it ("The tools that check the lines", below).
 A request helper or a wrapper of the bus whose own body handles an answer, rather than handing it to its caller, writes that answer's line in the body, under the body's name: `refusalReads.AddConsumer`'s consumer read before its create, `KeyValue.tooLarge`'s read of the bucket's limit and `KeyValue.StreamGone`'s reads.
-A raw request whose subject the census cannot read writes its line in its own function too: `KeyValue.subjectsPageAt`, `leaderInfo`, `storedValue`, `streamInfo`, the mailboxes' `Store.send` and, for an answer of a server that does not lead the stream, `LeaderAsks.Request`.
+A raw request whose subject the census cannot read writes its line in its own function too: `KeyValue.subjectsPageAt`, `leaderInfo`, `storedValue`, `streamInfo`, the mailboxes' `stream.send` and, for an answer of a server that does not lead the stream, `LeaderAsks.Request`.
 `Client.Subscribe` in the bus reads a push consumer itself where the caller gives no address, and writes the line of that read as `CONSUMER.INFO` (`deliveryAddress`).
 After its read finds the consumer, `refusalReads.AddConsumer` calls nats.go's `AddConsumer`, which reads the consumer again and, where that read finds no consumer or no stream, sends the create and returns the create's answer.
 The error does not say which of the two requests it answers, so `refusalReads.AddConsumer` makes that call on a copy of its JetStream context, built again with the options the bus built it with and a trace of the requests the copy sends: it leaves an answer that follows a create to its caller's `CONSUMER.CREATE` line, and writes any other as `CONSUMER.INFO`.

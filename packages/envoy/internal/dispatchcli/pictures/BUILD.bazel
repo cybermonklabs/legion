@@ -1,0 +1,31 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "pictures",
+    srcs = ["pictures.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli/pictures",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire/documents",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/internal/dispatchcli",
+        "@com_github_spf13_pflag//:pflag",
+    ],
+)
+
+go_test(
+    name = "pictures_test",
+    srcs = ["pictures_test.go"],
+    embed = [":pictures"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchcli/cmdtest",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)

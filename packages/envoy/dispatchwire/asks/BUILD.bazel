@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "asks",
+    srcs = [
+        "asks.go",
+        "list.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/dispatchwire/asks",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/posts",
+    ],
+)

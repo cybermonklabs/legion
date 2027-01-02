@@ -99,7 +99,7 @@ func walkTwinServerOptions(t testing.TB, database *store.Store, tracer pgx.Query
 	t.Helper()
 	options := hiddenRowsServerOptions(t, database)
 	options.Embedder, options.Tracer = walkTwinEmbedder{}, tracer
-	options.MeaningVectorArms = true
+	options.MeaningVectorArms = core.MeaningVectorArmsAll
 	options.MeaningVectorExactWindows = 1
 	return options
 }
@@ -170,9 +170,7 @@ func buildWalkTwinGraphs(t testing.TB, database *store.Store, projects ...string
 		t.Fatalf("make the projects' meaning_vectors partitions: %v", err)
 	}
 	apitest.MarkMeaningVectorsFillDone(t, database)
-	if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
-		t.Fatalf("build the partitions' graphs: %v", err)
-	}
+	buildAwaitedGraphs(t, database)
 	for _, project := range projects {
 		for _, kind := range store.MeaningGraphKinds {
 			var valid bool

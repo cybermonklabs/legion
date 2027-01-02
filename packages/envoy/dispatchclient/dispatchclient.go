@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/tools"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // Doer sends one HTTP exchange with the caller's credential attached, and never sends it again by
@@ -52,7 +53,9 @@ type Invocation struct {
 // a dispatchwire value encoded as JSON, or nil. Key is the Idempotency-Key of a write and
 // Invocation adds its invocation headers. Keyless writes send neither and get one attempt.
 // RetryTokenNotChecked lets a keyed write repeat a token check refusal at the server's Retry-After
-// or after one second if it supplies no usable wait.
+// or after one second if it supplies no usable wait. RetryDeadlineMargin is the end of the call's
+// deadline in which no retry starts: a wait that would end inside it, or a timer that wakes inside
+// it, returns the last answer instead.
 type Request struct {
 	Route                tools.Route
 	Path                 map[string]string
@@ -62,7 +65,17 @@ type Request struct {
 	Keyless              bool
 	Invocation           *Invocation
 	RetryTokenNotChecked bool
+	RetryDeadlineMargin  time.Duration
 }
+
+// ResultRecordBound is the one bound of `dispatch result record --project`, the command that a CI
+// job runs to record a spec check's result: each call that the command makes ends within it.
+const ResultRecordBound = contracts.SpecCheckResultBound
+
+// ResultRecordReserve is the end of ResultRecordBound in which `dispatch result record --project`
+// starts no retry, its RetryDeadlineMargin: two waits of the server's token check of 5 seconds
+// each, one wait of its proof spend of 2 seconds and a margin of 2 seconds.
+const ResultRecordReserve = 14 * time.Second
 
 // Answer is the server's answer to one request: its status, its headers and its body as sent.
 type Answer struct {

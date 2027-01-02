@@ -3,10 +3,14 @@
 package problem
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/url"
+	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -49,21 +53,66 @@ type Step struct {
 	Key     string  `json:"key"`
 }
 
-// Problem is a single RFC 9457 error. Supply text that is safe to print in public logs.
+// Problem is a single RFC 9457 error. Supply text that is safe to print in public logs. Members
+// holds extension members beyond the fixed ones, such as the candidates of a server's refusal:
+// the JSON form writes them after the fixed members, in name order, and never one whose name a
+// fixed member has, whether that member is written or left out. The text form leaves them out.
 type Problem struct {
-	Type           string   `json:"type"`
-	Title          string   `json:"title"`
-	Detail         string   `json:"detail"`
-	Status         int      `json:"status,omitempty"`
-	Code           string   `json:"code"`
-	Applied        Applied  `json:"applied,omitempty"`
-	Retryable      *bool    `json:"retryable,omitempty"`
-	IdempotencyKey string   `json:"idempotency_key,omitempty"`
-	InvocationID   string   `json:"invocation_id,omitempty"`
-	RequestID      string   `json:"request_id,omitempty"`
-	Hint           string   `json:"hint,omitempty"`
-	Problems       []string `json:"problems,omitempty"`
-	Steps          []Step   `json:"steps,omitempty"`
+	Type           string                     `json:"type"`
+	Title          string                     `json:"title"`
+	Detail         string                     `json:"detail"`
+	Status         int                        `json:"status,omitempty"`
+	Code           string                     `json:"code"`
+	Applied        Applied                    `json:"applied,omitempty"`
+	Retryable      *bool                      `json:"retryable,omitempty"`
+	IdempotencyKey string                     `json:"idempotency_key,omitempty"`
+	InvocationID   string                     `json:"invocation_id,omitempty"`
+	RequestID      string                     `json:"request_id,omitempty"`
+	Hint           string                     `json:"hint,omitempty"`
+	Problems       []string                   `json:"problems,omitempty"`
+	Steps          []Step                     `json:"steps,omitempty"`
+	Members        map[string]json.RawMessage `json:"-"`
+}
+
+var fixedMembers = func() map[string]bool {
+	names := map[string]bool{}
+	t := reflect.TypeFor[Problem]()
+	for i := range t.NumField() {
+		if name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ","); name != "" && name != "-" {
+			names[name] = true
+		}
+	}
+	return names
+}()
+
+// MarshalJSON writes the fixed members of the problem, then each member of Members in name order
+// whose name no fixed member has. A member that is not JSON is an error.
+func (p Problem) MarshalJSON() ([]byte, error) {
+	type fixed Problem
+	data, err := json.Marshal(fixed(p))
+	if err != nil || len(p.Members) == 0 {
+		return data, err
+	}
+	object := bytes.NewBuffer(slices.Clip(data[:len(data)-1]))
+	for _, name := range slices.Sorted(maps.Keys(p.Members)) {
+		if fixedMembers[name] {
+			continue
+		}
+		value := p.Members[name]
+		if !json.Valid(value) {
+			return nil, fmt.Errorf("problem member %q is not JSON", name)
+		}
+		key, err := json.Marshal(name)
+		if err != nil {
+			return nil, err
+		}
+		object.WriteByte(',')
+		object.Write(key)
+		object.WriteByte(':')
+		object.Write(value)
+	}
+	object.WriteByte('}')
+	return object.Bytes(), nil
 }
 
 // Complete is problem with the members that every printed problem has: the code FAILED when it

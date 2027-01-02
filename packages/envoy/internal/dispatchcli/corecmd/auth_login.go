@@ -1,7 +1,10 @@
 package corecmd
 
 import (
+	"strings"
+
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
@@ -13,7 +16,7 @@ func addAuthLogin(r dispatchcli.Registrar) {
 			Kind:        clikit.Interactive,
 			Source:      "local",
 			Right:       clikit.NoRight,
-			Description: "Ask the secrets broker for a device login. With --scope, ask for a Dispatch sign-in with the named scopes.",
+			Description: "Ask the secrets broker for a Dispatch sign-in through a device login. It asks for the scope person unless --scope names other sign-in scopes, and holds exactly the scopes that the person approves.",
 			Input:       "Use --device and give the approver's email with --person or AGENT_SECRETS_PERSON. AGENT_SECRETS_URL selects the broker.",
 			Output:      "The verification instructions go to stderr while the command waits. On approval the command saves the login and prints its credential identifier, expiration and approved scopes.",
 			Fields:      []string{"credential_id", "expires_at", "scopes", "/scopes/-"},
@@ -33,7 +36,7 @@ func newAuthLoginCommand() *cobra.Command {
 	flags := cmd.Flags()
 	flags.Bool("device", false, "Use the broker's device authorization flow")
 	flags.String("person", "", "Email address of the person who approves the sign-in")
-	flags.String("scope", "", "Comma-separated Dispatch scopes, or none for a sign-in with no scopes")
+	flags.String("scope", "person", "Comma-separated Dispatch sign-in scopes, from "+strings.Join(contracts.DispatchSignInScopes, ", ")+", or none for a sign-in with no scopes")
 	flags.String("reason", "", "Reason for requesting the sign-in")
 	return cmd
 }

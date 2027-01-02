@@ -23,6 +23,8 @@ go_test(
     name = "migrationcmd_test",
     srcs = [
         "add_test.go",
+        "go_pairs_data_test.go",
+        "go_pairs_test.go",
         "hidden_leaves_test.go",
         "plan_lines_test.go",
         "retired_test.go",
