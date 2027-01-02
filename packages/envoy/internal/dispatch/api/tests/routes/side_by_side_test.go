@@ -340,7 +340,7 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 	var options testserver.TestServerOptions
 	if of.Writes {
 		world.Listener = testserver.NewTourEnvoy(t)
-		fakes.Envoy = world.Listener.Envoy
+		fakes.Envoy = world.Listener
 		options = callerfixture.CallerWritesOptions(t, setting, fakes, database, of.AppKey)
 	} else {
 		fakes.Envoy = callerfixture.CallerReadsListener(t)

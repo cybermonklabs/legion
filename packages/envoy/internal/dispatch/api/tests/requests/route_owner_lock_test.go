@@ -341,7 +341,7 @@ func readyDocumentEdit(t *testing.T, base *ownerLockServer) apitest.LockedItemWr
 
 func readyMentionRetry(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
-	return testserver.MentionRetryWrite(t, testserver.RouteFixture{}, apitest.ItemRowSessionListener(t, "steer").URL,
+	return testserver.MentionRetryWrite(t, testserver.RouteFixture{}, apitest.ItemRowSessionListener(t, "steer"),
 		"The session this mention names is sent it twice.",
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusCreated || apitest.DecodeBody[apitest.CommentDeliveryRead](t, answer).Attempt != 2 {
@@ -359,7 +359,7 @@ func readyMentionRetry(t *testing.T, base *ownerLockServer) apitest.LockedItemWr
 
 func readyMessageRetry(t *testing.T, base *ownerLockServer) apitest.LockedItemWrite {
 	t.Helper()
-	return testserver.MessageRetryWrite(t, testserver.RouteFixture{}, apitest.ItemRowSessionListener(t, "btw").URL, "Did this ship?",
+	return testserver.MessageRetryWrite(t, testserver.RouteFixture{}, apitest.ItemRowSessionListener(t, "btw"), "Did this ship?",
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
 			if answer.Code != http.StatusCreated || apitest.DecodeBody[model.MessageDelivery](t, answer).Attempt != 2 {
 				t.Fatalf("retry the message once the lock was released: status=%d body=%s, want 201 and attempt 2",

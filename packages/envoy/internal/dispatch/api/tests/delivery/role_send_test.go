@@ -81,7 +81,6 @@ type holderReads struct {
 	fail error
 }
 
-// holderRead is what a read of the role's holder answers: nobody holds it where session is empty.
 type holderRead struct {
 	session string
 	modes   []string

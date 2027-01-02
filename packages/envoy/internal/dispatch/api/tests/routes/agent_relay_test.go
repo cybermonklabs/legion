@@ -37,8 +37,7 @@ func TestTheServerDialsASessionOverTheRelayOnlyWhenItAnswersACP(t *testing.T) {
 			var mu sync.Mutex
 			var dialed []string
 			deps, err := api.NewDeps(testserver.WithDocumentService(t, api.DepsInput{
-				Envoy:           listener,
-				EnvoyDirectory:  listener.Directory(nil),
+				EnvoyDirectory:  listener.Directory(nil, nil),
 				AgentsDepsInput: access.AgentsDepsInput{AgentStream: agentstream.NewMemory()},
 				AgentRelay: func(_ context.Context, sessionID string) (io.ReadWriteCloser, error) {
 					mu.Lock()
@@ -78,8 +77,7 @@ func TestAViewHearsThatNobodyAnswersWhileTheListenerHangs(t *testing.T) {
 	})
 	fake := clocktest.New(time.Now())
 	deps, err := api.NewDeps(testserver.WithDocumentService(t, api.DepsInput{
-		Envoy:           listener,
-		EnvoyDirectory:  listener.Directory(fake),
+		EnvoyDirectory:  listener.Directory(fake, nil),
 		Clock:           fake,
 		AgentsDepsInput: access.AgentsDepsInput{AgentStream: agentstream.NewMemory()},
 		AgentRelay: func(context.Context, string) (io.ReadWriteCloser, error) {

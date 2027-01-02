@@ -290,7 +290,6 @@ func (b *busEnvoy) takeRole(
 	})
 }
 
-// forward stores what the role's holder gets on the holder's own subject, as a listener does.
 func (b *busEnvoy) forward(body, answer []byte) error {
 	sent, err := native.DecodeRoleSendAnswer(answer)
 	if err != nil || sent.Outcome != native.RoleSendOutcomeDelivered && sent.Outcome != native.RoleSendOutcomeStored {

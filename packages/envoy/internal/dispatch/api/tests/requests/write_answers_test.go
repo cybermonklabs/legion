@@ -24,7 +24,7 @@ type writeAnswersFixture struct {
 
 func newWriteAnswersFixture(t *testing.T) writeAnswersFixture {
 	t.Helper()
-	handler, database := testserver.NewTargetedMessageHandler(t, envoytest.New(t).URL)
+	handler, database := testserver.NewTargetedMessageHandler(t, envoytest.New(t))
 	return writeAnswersFixture{handler: handler, database: database}
 }
 

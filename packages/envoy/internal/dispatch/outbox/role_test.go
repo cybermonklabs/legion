@@ -35,8 +35,6 @@ import (
 // roleHolder is the session heldRoles names as every role's holder.
 const roleHolder = "role-holder"
 
-// heldRoles is a role service and a list of sessions for a test publisher with no NATS: roleHolder holds
-// every role and is live, so a role route is forwarded to it with a Request that the test publisher answers.
 type heldRoles struct{}
 
 func (heldRoles) Holder(context.Context, string) (envoy.RoleHolder, error) {
@@ -64,16 +62,12 @@ func withHeldRoles(deps Deps) Deps {
 
 var errRolesUnreachable = errors.New("the role service does not answer")
 
-// unreadableRoleHolders fails every read of a role's holder, so the role destination it decides stays
-// pending with nothing sent.
 type unreadableRoleHolders struct{}
 
 func (unreadableRoleHolders) Holder(context.Context, string) (envoy.RoleHolder, error) {
 	return envoy.RoleHolder{}, errRolesUnreachable
 }
 
-// roleRig is a real NATS server whose stream captures agent subjects, the outbox's client on it,
-// who holds each role, and a migrated database.
 type roleRig struct {
 	url      string
 	client   *envoybustest.Client
@@ -127,8 +121,6 @@ func crossDeadline(fake *clocktest.Fake, deadline time.Time, before func()) {
 // roleRigNow dates and judges registrations on the same fixed clock.
 func roleRigNow() time.Time { return fixtureTime }
 
-// newRoleRigOn is a roleRig on the server at url, with client as the outbox's client and conn as
-// the test's own connection.
 func newRoleRigOn(t *testing.T, url string, client *envoybustest.Client, conn *natsgo.Conn) *roleRig {
 	t.Helper()
 	return &roleRig{url: url, client: client, conn: conn, roster: newRoster(),

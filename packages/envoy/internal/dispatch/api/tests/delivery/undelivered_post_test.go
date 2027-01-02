@@ -33,8 +33,6 @@ const (
 	receiptTimeout = "The listener didn't answer within the send window; the message may already have been delivered."
 )
 
-// postRig relays posts to a role that nobody holds, so the role service stores each one. It runs during before
-// it answers.
 type postRig struct {
 	handler  http.Handler
 	database *store.Store
