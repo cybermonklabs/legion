@@ -1088,7 +1088,9 @@ test("rebuild run refuses a merge-stacked bundle without its base record before 
   };
   const refused = path.join(dir, "refused");
   const run = runStagedCase(staged(stackedPull), refused, {}, launch, { checkout });
-  await expect(run).rejects.toThrow("merge-stacked needs the recorded pull request of another issue");
+  await expect(run).rejects.toThrow(
+    "merge-stacked needs the recorded pull request of another issue"
+  );
   expect(launched).toEqual([]);
   await expect(stat(refused)).rejects.toThrow();
   await runStagedCase(
@@ -4256,7 +4258,7 @@ test("rebuild answers a planning case's document edit and approval request", asy
   expect(runs[3]?.stdout).toContain("Spec approval: awaiting, waiting on human");
   const writes = await writeRows(run);
   expect(writes.map(({ method, path, answered }) => [method, path, answered])).toEqual([
-    ["POST", "/api/v1/artifacts/art-21/edits", true],
+    ["POST", "/api/v2/artifacts/art-21/edits", true],
     ["POST", "/api/v1/artifacts/art-21/approval-requests", true],
   ]);
 });
