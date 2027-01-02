@@ -88,3 +88,42 @@ func TestOnlyAnotherWritersChangeSendsARowBack(t *testing.T) {
 		t.Error("a write of an earlier plan, which the person saw, passed as this plan's own")
 	}
 }
+
+// TestOnlyARowThatClosesOrReopensAnIssueUnderItExcusesMoreStops: an earlier row that moves an issue
+// under the row's issue to or from done changes which issues a stop reaches; another status does not.
+func TestOnlyARowThatClosesOrReopensAnIssueUnderItExcusesMoreStops(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		before, after string
+		excused       bool
+	}{{"todo", "done", true}, {"done", "todo", true}, {"todo", "in_progress", false}, {"todo", "backlog", false}} {
+		child := callRow(t, 0, `{"method":"PATCH","path":"/api/v2/issues/DEMO-2","body":{"status":"`+tc.after+`"}}`)
+		child.Observation = Observation{Item: "DEMO-2", Issue: "DEMO-2", Before: json.RawMessage(`{"status":"` + tc.before + `"}`), After: json.RawMessage(`{"status":"` + tc.after + `"}`)}
+		parent := callRow(t, 1, `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"status":"backlog"}}`)
+		parent.Class = goingtools.Field
+		parent.Observation = Observation{Item: "DEMO-1", Issue: "DEMO-1", Before: json.RawMessage(`{"status":"todo"}`), After: json.RawMessage(`{"status":"backlog"}`),
+			Also: "Also stops 1 open issue under it."}
+		now := parent.Observation
+		now.Also, now.Under = "Also stops 2 open issues under it.", []string{"DEMO-2", "DEMO-3"}
+		if got := movedAlso(parent, now, Plan{Number: 1, Rows: []Row{child, parent}}, []Landing{{Plan: 1, Row: 0}}); got != tc.excused {
+			t.Errorf("after DEMO-2 went from %s to %s, a second stopped issue under DEMO-1 is excused: %v, want %v", tc.before, tc.after, got, tc.excused)
+		}
+	}
+}
+
+// TestARowThatLeavesTheParentAloneExcusesNoMoreStops: an earlier row whose Before names a parent
+// under the row's issue, and which writes no parent, moves no issue into or out of it.
+func TestARowThatLeavesTheParentAloneExcusesNoMoreStops(t *testing.T) {
+	t.Parallel()
+	other := callRow(t, 0, `{"method":"PATCH","path":"/api/v2/issues/DEMO-4","body":{"status":"in_progress"}}`)
+	other.Observation = Observation{Item: "DEMO-4", Issue: "DEMO-4", Before: json.RawMessage(`{"status":"todo","parent":"DEMO-1"}`), After: json.RawMessage(`{"status":"in_progress"}`)}
+	parent := callRow(t, 1, `{"method":"PATCH","path":"/api/v2/issues/DEMO-1","body":{"status":"backlog"}}`)
+	parent.Class = goingtools.Field
+	parent.Observation = Observation{Item: "DEMO-1", Issue: "DEMO-1", Before: json.RawMessage(`{"status":"todo"}`), After: json.RawMessage(`{"status":"backlog"}`),
+		Also: "Also stops 1 open issue under it."}
+	now := parent.Observation
+	now.Also, now.Under = "Also stops 2 open issues under it.", []string{"DEMO-2", "DEMO-3", "DEMO-4"}
+	if movedAlso(parent, now, Plan{Number: 1, Rows: []Row{other, parent}}, []Landing{{Plan: 1, Row: 0}}) {
+		t.Error("a row that leaves DEMO-4 under DEMO-1 excuses a second stopped issue under DEMO-1")
+	}
+}
