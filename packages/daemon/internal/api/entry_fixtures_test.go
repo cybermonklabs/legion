@@ -802,11 +802,13 @@ func requestRecordsOfBuild(t *testing.T) []requestShape {
 func servedRecordsAt(contract int, served map[shapeKey]answerShape, walked map[string][]string, answers []Answer, fields []EnumeratedField) contractRecords {
 	at := contractRecords{Contract: contract, Records: []contractShape{}, Answers: answers, EnumeratedFields: fields,
 		Requests: requestShapesAt(walked, AcceptedByName(), contract)}
-	for _, record := range shapeRecords(served, EnumeratedFields()) {
-		if record.Contract == contract {
-			at.Records = append(at.Records, record)
+	atContract := map[shapeKey]answerShape{}
+	for key, shape := range served {
+		if key.contract == contract {
+			atContract[key] = shape
 		}
 	}
+	at.Records = append(at.Records, shapeRecords(atContract, EnumeratedFields())...)
 	return at
 }
 

@@ -42,6 +42,17 @@ func TestEveryEntryRegeneratesItsCommittedFixture(t *testing.T) {
 		t.Fatalf("the sweep writes each entry's fixture from the committed fixtures, and %d are missing: %s. Write them with `go test ./internal/api -update`", len(missing), strings.Join(missing, "; "))
 	}
 	served, walked, base := servedShapes(t), walkedRequests(t), lastNumberedRecords(t)
+	// One pass of the writer writes every entry's fixture, where one pass for each entry composed
+	// every entry each time. It writes each entry from the fixtures it wrote before that entry.
+	// While those equal the committed fixtures, that is what -update-entry=<id> writes from, so the
+	// first entry that differs is what -update-entry writes for it. The entries after it are
+	// written from it.
+	into := t.TempDir()
+	every := func(NumberedEntry, bool) bool { return true }
+	if err := writeEntryFixtures(t, packageEntryFixtures, into, entries, registeredEntries, base, served, walked, nil, every); err != nil {
+		t.Fatalf("writing every entry's fixture again fails: %v. Each entry is written from the fixtures written before it, so an earlier entry's fixture "+
+			"can differ from its committed one: -update-entry=<id> for the entries before the one named shows which", err)
+	}
 	var ran, compared atomic.Int64
 	t.Cleanup(func() {
 		got, want := compared.Load(), ran.Load()
@@ -62,33 +73,36 @@ func TestEveryEntryRegeneratesItsCommittedFixture(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read %s: %v", path, err)
 			}
-			t.Parallel()
-			into := t.TempDir()
-			writes := entryFixtureWrites(false, strconv.Itoa(entry.ID))
-			if err := writeEntryFixtures(t, packageEntryFixtures, into, entries, registeredEntries, base, served, walked, nil, writes); err != nil {
-				t.Fatalf("-update-entry=%d fails: %v", entry.ID, err)
-			}
 			wrote := entryFixturePath(into, entry)
-			written, err := os.ReadDir(into)
-			if err != nil {
-				t.Fatalf("read %s: %v", into, err)
-			}
-			if len(written) != 1 || written[0].Name() != filepath.Base(wrote) {
-				names := make([]string, len(written))
-				for i, file := range written {
-					names[i] = file.Name()
-				}
-				t.Fatalf("-update-entry=%d wrote %v, want %s alone", entry.ID, names, filepath.Base(wrote))
-			}
 			got, err := os.ReadFile(wrote)
 			if err != nil {
 				t.Fatalf("read %s: %v", wrote, err)
 			}
 			compared.Add(1)
 			if !bytes.Equal(got, want) {
-				t.Errorf("-update-entry=%d writes\n%s\nand the committed %s is\n%s", entry.ID, got, path, want)
+				t.Errorf("the writer writes\n%s\nfor entry %d, and the committed %s is\n%s\nEach entry is written from the fixtures written before it: "+
+					"the first entry that differs shows what -update-entry=<id> writes for it", got, entry.ID, path, want)
 			}
 		})
+	}
+	// The pass selects every entry, which no command does. So the oldest entry, whose look-ahead
+	// reads every later fixture, is also written with the selection of -update-entry=<id>, which
+	// must write it alone and as committed.
+	oldest := entries[0]
+	alone := t.TempDir()
+	if err := writeEntryFixtures(t, packageEntryFixtures, alone, entries, registeredEntries, base, served, walked, nil, entryFixtureWrites(false, strconv.Itoa(oldest.ID))); err != nil {
+		t.Fatalf("-update-entry=%d fails: %v", oldest.ID, err)
+	}
+	wrote := entryFixturePath(alone, oldest)
+	if written, err := os.ReadDir(alone); err != nil || len(written) != 1 || written[0].Name() != filepath.Base(wrote) {
+		t.Fatalf("-update-entry=%d wrote %v (%v), want %s alone", oldest.ID, written, err, filepath.Base(wrote))
+	}
+	got, err := os.ReadFile(wrote)
+	if err != nil {
+		t.Fatalf("read %s: %v", wrote, err)
+	}
+	if want, err := os.ReadFile(entryFixturePath(packageEntryFixtures, oldest)); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("-update-entry=%d writes\n%s\nand the committed fixture is\n%s (%v)", oldest.ID, got, want, err)
 	}
 }
 
