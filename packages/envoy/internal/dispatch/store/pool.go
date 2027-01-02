@@ -642,7 +642,7 @@ func (p *Pool) query(ctx context.Context, sql string, args []any) (pgx.Rows, err
 	if _, err := admittedClass(sql, args); err != nil {
 		return nil, err
 	}
-	sql, args = AttemptFrom(ctx).bareStatement(sql, args)
+	sql, args = AttemptFrom(ctx).bareStatement(ctx, sql, args)
 	rows, err := p.conn.Query(ctx, sql, args...)
 	if err != nil {
 		return nil, err
@@ -703,7 +703,7 @@ func (p *Pool) queryRow(ctx context.Context, sql string, args []any) pgx.Row {
 	if _, err := admittedClass(sql, args); err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
-	sql, args = AttemptFrom(ctx).bareStatement(sql, args)
+	sql, args = AttemptFrom(ctx).bareStatement(ctx, sql, args)
 	return p.conn.QueryRow(ctx, sql, args...)
 }
 
@@ -715,7 +715,7 @@ func (p *Pool) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comman
 	if _, err := admittedClass(sql, args); err != nil {
 		return pgconn.CommandTag{}, err
 	}
-	sql, args = AttemptFrom(ctx).bareStatement(sql, args)
+	sql, args = AttemptFrom(ctx).bareStatement(ctx, sql, args)
 	return p.conn.Exec(ctx, sql, args...)
 }
 
@@ -767,6 +767,7 @@ func (p *Pool) CopyFrom(
 	}
 	defer conn.Release()
 	attempt := AttemptFrom(ctx)
+	turnRequestOf(ctx).noteCommit()
 	attempt.RecordDurable("a copy on the pool itself wrote")
 	count, err := conn.CopyFrom(ctx, table, columns, source)
 	attempt.refused(err, AtStatement)
@@ -783,7 +784,7 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 	if err := refuseBareBatch(batch); err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
-	return p.conn.SendBatch(ctx, AttemptFrom(ctx).bareBatch(batch))
+	return p.conn.SendBatch(ctx, AttemptFrom(ctx).bareBatch(ctx, batch))
 }
 
 // QueueExec queues sql with args into b; its error, wrapped in what as a statement sent alone

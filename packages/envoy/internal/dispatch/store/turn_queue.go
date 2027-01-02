@@ -3,6 +3,7 @@ package store
 import (
 	"cmp"
 	"context"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -31,7 +32,8 @@ const (
 
 // TurnLimits bounds the writers of a process that wait for their turn (Pool.BeginInTurn). Wait is how
 // long one request waits in all, over each of its transactions, before its first commit that holds a
-// write, and Requests is how many requests wait for one owner. Release is how long a write waits in
+// write, and Requests is how many requests wait for one owner; one that loads a document first, or
+// waits for a document that another loads or checks, counts for none yet. Release is how long a write waits in
 // all before it holds up no write of something free (Pool.BeginInTurn). Zero is no limit for each of
 // the three. Places is how many writers, for all locks together, wait at a lock in Postgres, each with
 // a connection: eight, or one less than the pool has. The others are of a step of the server
@@ -50,7 +52,7 @@ type TurnLimits struct {
 }
 
 var defaultTurnLimits = TurnLimits{
-	Release: 10 * time.Second, Places: 8, GiveWay: 5 * time.Second, Round: 10 * time.Second, Partial: 5 * time.Second, Hold: 5 * time.Second,
+	Release: 10 * time.Second, Requests: 32, Places: 8, GiveWay: 5 * time.Second, Round: 10 * time.Second, Partial: 5 * time.Second, Hold: 5 * time.Second,
 }
 
 func turnLimitsOf(connections int32) TurnLimits {
@@ -373,8 +375,9 @@ func (q *turnQueue) end(t *turn) {
 }
 
 // keepPlace takes the claims from a turn that has not ended and leaves it in line, so that a writer
-// that came later still waits for it. It counts as no waiting request.
-func (q *turnQueue) keepPlace(t *turn) bool {
+// that came later still waits for it. It counts as a waiting request only if it is that of a call
+// (WithTurnCall), whose next write takes the count over (takeOver).
+func (q *turnQueue) keepPlace(t *turn, ofCall bool) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if t.ended {
@@ -385,10 +388,19 @@ func (q *turnQueue) keepPlace(t *turn) bool {
 	t.state, t.kept = turnWaiting, true
 	t.leavesPause()
 	clear(t.claims)
-	clear(t.waits)
+	if !ofCall {
+		clear(t.waits)
+	}
 	t.found, t.stands = nil, turnLock{}
 	q.wakeAll()
 	return true
+}
+
+func (q *turnQueue) takeOver(t, place *turn) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	maps.Copy(t.waits, place.waits)
+	clear(place.waits)
 }
 
 func (q *turnQueue) noteWork(t *turn) {
@@ -451,11 +463,15 @@ func (q *turnQueue) admit(t *turn) (full turnLock, admitted bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	limited := q.limits.Requests > 0 && t.request.limited()
+	var order *turnOrder
+	if limited {
+		order = q.order()
+	}
 	for _, lock := range t.order {
 		if t.waits[lock] {
 			continue
 		}
-		if limited && lock.ofOwner() && q.requestsFor(lock) >= q.limits.Requests {
+		if limited && lock.ofOwner() && !order.standsAside(t, lock) && order.requestsFor(lock) >= q.limits.Requests {
 			return lock, false
 		}
 		t.waits[lock] = true
@@ -463,10 +479,10 @@ func (q *turnQueue) admit(t *turn) (full turnLock, admitted bool) {
 	return turnLock{}, true
 }
 
-func (q *turnQueue) requestsFor(lock turnLock) int {
+func (o *turnOrder) requestsFor(lock turnLock) int {
 	waiting := 0
-	for _, t := range q.byLock[lock] {
-		if t.waits[lock] && t.state != turnWorking && t.request.limited() {
+	for _, t := range o.queue.byLock[lock] {
+		if t.waits[lock] && t.state != turnWorking && t.request.limited() && !o.standsAside(t, lock) {
 			waiting++
 		}
 	}

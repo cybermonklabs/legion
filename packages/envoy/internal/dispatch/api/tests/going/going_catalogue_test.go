@@ -416,7 +416,7 @@ func TestGoingIssueUpdateKeepsTheCloseRefusal(t *testing.T) {
 			if err := json.Unmarshal(answer.Body, &got); err != nil {
 				t.Fatalf("the answer %d %s: %v", answer.Status, answer.Body, err)
 			}
-			if busy != 0 || answer.Cut || answer.Status != refusal.code.Status() || got != refused || code != refusal.code {
+			if !reflect.ValueOf(busy).IsZero() || answer.Cut || answer.Status != refusal.code.Status() || got != refused || code != refusal.code {
 				t.Fatalf("the answer is %d %+v with code %s (cut %v, wait %v), want %d %+v with code %s, whole with no wait",
 					answer.Status, got, code.Name(), answer.Cut, busy, refusal.code.Status(), refused, refusal.code.Name())
 			}

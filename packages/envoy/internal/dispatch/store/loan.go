@@ -167,7 +167,7 @@ func (c *JudgedConn) Query(ctx context.Context, sql string, args ...any) (pgx.Ro
 	}
 	defer sent()
 	attempt := AttemptFrom(ctx)
-	sql, args = attempt.bareStatement(sql, args)
+	sql, args = attempt.bareStatement(ctx, sql, args)
 	rows, err := c.conn.Query(ctx, sql, args...)
 	if err != nil {
 		attempt.refused(err, AtStatement)
@@ -183,7 +183,7 @@ func (c *JudgedConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.
 	}
 	defer sent()
 	attempt := AttemptFrom(ctx)
-	sql, args = attempt.bareStatement(sql, args)
+	sql, args = attempt.bareStatement(ctx, sql, args)
 	return attempt.row(c.conn.QueryRow(ctx, sql, args...))
 }
 
@@ -194,7 +194,7 @@ func (c *JudgedConn) Exec(ctx context.Context, sql string, args ...any) (pgconn.
 	}
 	defer sent()
 	attempt := AttemptFrom(ctx)
-	sql, args = attempt.bareStatement(sql, args)
+	sql, args = attempt.bareStatement(ctx, sql, args)
 	tag, err := c.conn.Exec(ctx, sql, args...)
 	attempt.refused(err, AtStatement)
 	return tag, err

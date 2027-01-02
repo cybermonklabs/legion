@@ -26,7 +26,7 @@ func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.Bat
 	if err := refuseBareBatch(batch); err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
-	return p.conn.SendBatchInOneTrip(ctx, AttemptFrom(ctx).bareBatch(batch))
+	return p.conn.SendBatchInOneTrip(ctx, AttemptFrom(ctx).bareBatch(ctx, batch))
 }
 
 func (c baseConn) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {

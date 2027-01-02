@@ -38,7 +38,7 @@ func (l *placeLine) tries(w *turn, documents ...string) bool {
 func (l *placeLine) overtaken(w *turn, documents ...string) *turn {
 	l.Helper()
 	l.requireTurn("the overtaken attempt", w, true, documents...)
-	if !l.queue.keepPlace(w) {
+	if !l.queue.keepPlace(w, false) {
 		l.Fatal("the overtaken attempt keeps no place")
 	}
 	return w

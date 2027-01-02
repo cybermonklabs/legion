@@ -254,7 +254,8 @@ func (w *changeWork) carryOut(ctx context.Context) (string, error) {
 }
 
 func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest) *apirefusal.AgentRefusal {
-	ctx = store.WithTurnClock(ctx)
+	ctx, end := store.WithTurnCall(ctx)
+	defer end()
 	started, final := w.a.S.Clock().Now(), false
 	backoff := retry.Backoff{Base: changeRetryPause, Cap: changeLongestPause}
 	for attempt := 1; ; attempt++ {
@@ -263,7 +264,11 @@ func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest) *
 		case refusal == nil || !passingRefusal(refusal) || final:
 			return refusal
 		case w.a.S.Clock().Now().Sub(started) < w.a.rowTime:
-			if w.a.S.Clock().Sleep(ctx, backoff.Ceiling(attempt)) != nil {
+			pause := goingRetry{pause: backoff.Ceiling(attempt)}
+			if store.KeepsTurnPlace(ctx) {
+				pause.pause = 0
+			}
+			if pause.wait(ctx, w.a.S.Clock()) != nil {
 				return refusal
 			}
 		default:

@@ -247,22 +247,24 @@ func CommitHadNoAnswer(err error) bool {
 	return err != nil && !CommitStoredNothing(err) && !errors.Is(err, pgx.ErrTxCommitRollback) && !errors.Is(err, pgx.ErrTxClosed)
 }
 
-func (a *Attempt) bareStatement(sql string, args []any) (string, []any) {
+func (a *Attempt) bareStatement(ctx context.Context, sql string, args []any) (string, []any) {
+	if writesRows(statementClasses.of(sql).class) {
+		turnRequestOf(ctx).noteCommit()
+		a.RecordDurable("a statement on the pool itself wrote")
+	}
 	if a == nil {
 		return sql, args
-	}
-	if writesRows(statementClasses.of(sql).class) {
-		a.RecordDurable("a statement on the pool itself wrote")
 	}
 	return a.conflict.faulted(sql, args)
 }
 
-func (a *Attempt) bareBatch(batch *pgx.Batch) *pgx.Batch {
+func (a *Attempt) bareBatch(ctx context.Context, batch *pgx.Batch) *pgx.Batch {
+	if slices.ContainsFunc(batch.QueuedQueries, func(item *pgx.QueuedQuery) bool { return writesRows(statementClasses.of(item.SQL).class) }) {
+		turnRequestOf(ctx).noteCommit()
+		a.RecordDurable("a batch on the pool itself wrote")
+	}
 	if a == nil {
 		return batch
-	}
-	if slices.ContainsFunc(batch.QueuedQueries, func(item *pgx.QueuedQuery) bool { return writesRows(statementClasses.of(item.SQL).class) }) {
-		a.RecordDurable("a batch on the pool itself wrote")
 	}
 	return a.conflict.faultedBatch(batch)
 }

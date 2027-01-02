@@ -268,7 +268,7 @@ func (s *transactionState) commit(ctx context.Context, wrote bool) error {
 func (s *transactionState) commitAnswered(err error, wrote bool) {
 	s.attempt.refused(err, AtCommit)
 	noAnswer := CommitHadNoAnswer(err)
-	if wrote && s.turnRequest != nil && (err == nil || noAnswer) {
+	if wrote && (err == nil || noAnswer) {
 		s.turnRequest.noteCommit()
 	}
 	switch {

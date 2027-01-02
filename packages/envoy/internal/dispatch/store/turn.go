@@ -169,8 +169,8 @@ func WithTurnWait(ctx context.Context, limit time.Duration) context.Context {
 }
 
 // WithTurnRequest marks ctx as one request's, whose waits for its turn can have a limit until a
-// transaction that a Pool opened under ctx commits with a write in its record (Pool.BeginInTurn). A
-// write under a context without the mark waits without a limit, and so does one under
+// transaction that a Pool opened under ctx commits with a write in its record (Pool.BeginInTurn), or
+// until a statement that a Pool runs on its own under ctx writes. A write under a context without the mark waits without a limit, and so does one under
 // AsideFromRequest, whose commit is no part of the request's own change.
 func WithTurnRequest(ctx context.Context) context.Context {
 	ownWait, _ := ctx.Value(turnWaitKey{}).(time.Duration)
@@ -219,6 +219,9 @@ func (r *turnRequest) keptNumber(next func() uint64) uint64 {
 }
 
 func (r *turnRequest) noteCommit() {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.committed = true
@@ -323,25 +326,34 @@ type turnWriter struct {
 	firstHeld time.Time
 	onLine    accesslog.Edit
 	asked     map[turnLock]time.Time
+	outwaited bool
 }
 
 func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 	var kept uint64
-	if place := w.repeat.placeIn(w.queue); place != nil {
+	place := w.repeat.placeIn(w.queue)
+	if place != nil {
 		kept, w.committed = place.turn.number, place.committed
-	} else if w.committed, err = beforeWrite(ctx); err != nil {
-		return nil, err
+	}
+	if place == nil || place.ofCall {
+		if w.committed, err = beforeWrite(ctx); err != nil {
+			return nil, err
+		}
 	}
 	w.started = time.Now()
 	if w.step != nil {
 		w.turn = w.joinStep(ctx)
 	} else {
 		w.turn = w.queue.join(w.request, kept, w.load)
+		if place != nil {
+			w.queue.takeOver(w.turn, place.turn)
+		}
 	}
 	granted := false
 	defer func() {
 		took := time.Since(w.started)
 		if !granted {
+			w.outwaited = turnOutcome(granted, err) == turnExpired
 			w.end(false)
 		}
 		if w.request != nil {
@@ -360,7 +372,7 @@ func (w *turnWriter) begin(ctx context.Context) (_ pgx.Tx, err error) {
 		tx, elsewhere, err := w.try(ctx, inLine, busy)
 		if err == nil {
 			granted = true
-			w.repeat.leavePlace()
+			w.repeat.leavePlaces()
 			return tx, nil
 		}
 		if !errors.Is(err, errTurnBusy) {
@@ -462,7 +474,7 @@ func (w *turnWriter) releaseInTime() (stop func()) {
 	}
 	release := func() {
 		w.queue.age(w.turn)
-		w.repeat.leavePlace()
+		w.repeat.leavePlaces()
 	}
 	if left <= 0 {
 		release()
