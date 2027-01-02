@@ -2199,6 +2199,7 @@ This version does none of the work that they finish, and reads what that work wr
 8. Upgrade to this version, or start the auto-deployer's service again, which does it for you.
    This version drops the table `comment_thread_follows`.
    Beside it a process of a release before `RELEASE_WITHOUT_THE_TABLE` fails each follow and leave of a comment's thread, or its key fill stops.
+   Where a row of that table has no link and Dispatch cannot tell whose command it was, the migration `20270102035540_comment_thread_follows_last_links` fails with `rows of comment_thread_follows that have no link and cannot get one: <count>` and changes nothing: take the steps of [A follow without its link](#a-follow-without-its-link).
 
 This version goes back to `RELEASE_WITHOUT_THE_TABLE` with no step, and to nothing older: that needs the backup from before the upgrade.
 
@@ -2744,6 +2745,47 @@ the [default migration lock timeout](/legion/dispatch/reference/limits/). The ch
 the table takes and narrows nothing, so the earlier release serves beside this one while it
 rolls: that release writes no value, since its create's row holds the column's default, null, and
 reads the two values it knows, which the check still takes.
+
+### A follow without its link
+
+Dispatch keeps who follows a comment's thread, and who left it, as links.
+The table `comment_thread_follows` held the same before, and `RELEASE_WITHOUT_THE_TABLE` neither reads nor writes it.
+No command of Dispatch leaves a row there without its link: only a row that something else wrote, such as a restore of that table alone, can be so.
+
+The upgrade gives such a row its link from the event of its command.
+Where it finds no such event, or that event has a link of another time already, the migration `20270102035540_comment_thread_follows_last_links` stops and changes nothing.
+`RELEASE_WITHOUT_THE_TABLE` goes on, and who gets a reply stays as it is.
+Keep that release running, and take these steps:
+
+1. List the rows without their link:
+
+   ```sql
+   SELECT stored.comment_id, stored.session_id, stored.since, stored.follows,
+          (SELECT link.asserted FROM graph_tuples link
+            WHERE link.from_kind = 'comment' AND link.from_id = stored.comment_id::text AND link.kind = 'followed_by'
+              AND link.to_kind = 'session' AND link.to_id = stored.session_id
+            ORDER BY link.seq DESC LIMIT 1) AS follows_now
+     FROM comment_thread_follows stored
+    WHERE NOT EXISTS (SELECT FROM graph_tuples link
+            WHERE link.from_kind = 'comment' AND link.from_id = stored.comment_id::text AND link.kind = 'followed_by'
+              AND link.to_kind = 'session' AND link.to_id = stored.session_id
+              AND (link.at > stored.since OR link.at = stored.since AND link.asserted = stored.follows));
+   ```
+
+   `follows` is what the row says.
+   `follows_now` is what Dispatch goes by: empty where it holds no follow and no leave of that session.
+
+2. For each row that is right and differs from `follows_now`, give its command again: `PUT /api/v2/comments/<comment_id>/followers/<session_id>` where `follows` is true, and `DELETE` on the same path where it is false.
+
+3. Delete the rows that the list of step 1 still shows, one statement for each:
+
+   ```sql
+   DELETE FROM comment_thread_follows WHERE comment_id = '<comment_id>' AND session_id = '<session_id>';
+   ```
+
+   This changes nothing of who gets a reply.
+
+4. Start the new version again.
 
 ### Moving the search fills to `worker`
 
