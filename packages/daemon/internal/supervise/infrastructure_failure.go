@@ -28,6 +28,7 @@ type InfrastructureFailure struct {
 
 type infrastructureStop struct {
 	Locator     runtime.Locator `json:"locator"`
+	Generation  uint64          `json:"generation,omitempty"`
 	Release     bool            `json:"release,omitempty"`
 	Session     string          `json:"session,omitempty"`
 	SessionFile string          `json:"sessionFile,omitempty"`

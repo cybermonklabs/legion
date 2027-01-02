@@ -52,6 +52,7 @@ func (a afterRecord) emptyButFailures() bool {
 
 type processStop struct {
 	loc                  *runtime.Locator
+	generation           uint64
 	release              bool
 	made                 bool
 	session, sessionFile string
@@ -150,7 +151,8 @@ func (m *Machine) stopRecorded(ctx context.Context, s processStop) {
 	}
 	if s.loc != nil {
 		m.stopUnconfirmed = true
-		debt := &infrastructureStop{Locator: *s.loc, Release: s.release, Session: s.session, SessionFile: s.sessionFile}
+		debt := &infrastructureStop{Locator: *s.loc, Generation: m.stopScope(s).Generation,
+			Release: s.release, Session: s.session, SessionFile: s.sessionFile}
 		err = m.recordStopFailure(ctx, err, debt, true)
 	} else {
 		err = m.stopInfrastructureFailure(ctx, err)

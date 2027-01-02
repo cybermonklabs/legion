@@ -72,10 +72,7 @@ func (m *Machine) stopExactScope(ctx context.Context, st executionScopeStore, ac
 		}
 		return m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token})
 	}
-	scope := m.recordedExecutionScope(action.loc)
-	if action.scope != nil {
-		scope = *action.scope
-	}
+	scope := m.stopScope(action)
 	if err := st.RequestExecutionScopeStop(ctx, scope); err != nil {
 		return err
 	}
@@ -87,25 +84,24 @@ func (m *Machine) stopExactScope(ctx context.Context, st executionScopeStore, ac
 	if !found || stored.Locator == nil || stored.Locator.Incarnation != action.loc.Incarnation {
 		return unconfirmedScopeStop(scope)
 	}
-	releaseNeeded := action.release && stored.Locator.Sandbox != nil
 	if stored.EndedAt.IsZero() {
 		kind, err := m.readScopeEnd(ctx, stored)
 		if err != nil {
 			return err
 		}
 		if kind == "" {
-			kind, err = m.askExactScopeStop(ctx, stored, action.release)
+			kind, err = m.askExactScopeStop(ctx, stored)
 			if err != nil {
 				return err
 			}
 			if kind == "" {
 				return unconfirmedScopeStop(stored)
 			}
-			releaseNeeded = false
 		}
 		if err := m.storeScopeEnd(ctx, st, stored, kind); err != nil {
 			return err
 		}
+		stored.EndKind = kind
 	}
 	scopes, err := st.UnresolvedClaimScopes(ctx, stored.Claim)
 	if err != nil {
@@ -118,26 +114,67 @@ func (m *Machine) stopExactScope(ctx context.Context, st executionScopeStore, ac
 			break
 		}
 	}
-	if releaseNeeded && !m.claim.UnresolvedExecutionScopes {
-		return m.deps.Runtime.Release(ctx, runtime.Known{Claim: stored.Claim, Locator: stored.Locator, Generation: stored.Generation})
+	if action.release {
+		for _, scope := range scopes {
+			if scope.StopRequestedAt.IsZero() {
+				if err := st.RequestExecutionScopeStop(ctx, scope); err != nil {
+					return err
+				}
+			}
+		}
+		if len(scopes) != 0 {
+			m.claim.ExecutionStopOwed = true
+			m.armInfrastructureStop()
+			return unconfirmedScopeStop(scopes[0])
+		}
+		if stored.EndKind != runtime.ScopePodLost {
+			return m.deps.Runtime.Release(ctx, runtime.Known{Claim: stored.Claim, Locator: stored.Locator, Generation: stored.Generation})
+		}
 	}
 	return nil
 }
 
-func (m *Machine) askExactScopeStop(ctx context.Context, scope runtime.ExecutionScope, release bool) (runtime.ExecutionScopeEndKind, error) {
-	if scope.Locator.Tmux != nil {
-		if stopper, ok := m.deps.Runtime.(runtime.TaskScopeStopper); ok {
-			if err := stopper.StopTaskScope(ctx, *scope.Locator, scope.Generation); err != nil {
-				return "", err
-			}
-			return runtime.ScopeLocalEnded, nil
-		}
+func (m *Machine) stopScope(action processStop) runtime.ExecutionScope {
+	if action.scope != nil {
+		return *action.scope
 	}
-	if release {
-		if err := m.deps.Runtime.Release(ctx, runtime.Known{Claim: scope.Claim, Locator: scope.Locator, Generation: scope.Generation}); err != nil {
+	scope := m.recordedExecutionScope(action.loc)
+	if action.generation != 0 {
+		scope.Generation = action.generation
+	}
+	return scope
+}
+
+func (m *Machine) stopAction(ctx context.Context, action processStop) error {
+	err := m.makeStop(ctx, action)
+	if err == nil {
+		return nil
+	}
+	if action.loc == nil || m.scopeStore() == nil {
+		return m.stopInfrastructureFailure(ctx, err)
+	}
+	m.stopUnconfirmed = true
+	return m.recordStopFailure(ctx, err, &infrastructureStop{
+		Locator: *action.loc, Generation: m.stopScope(action).Generation,
+		Release: action.release, Session: action.session, SessionFile: action.sessionFile,
+	}, true)
+}
+
+func (m *Machine) askExactScopeStop(ctx context.Context, scope runtime.ExecutionScope) (runtime.ExecutionScopeEndKind, error) {
+	if stopper, ok := m.deps.Runtime.(runtime.TaskScopeStopper); ok {
+		if err := stopper.StopTaskScope(ctx, *scope.Locator, scope.Generation); err != nil {
 			return "", err
 		}
-	} else if err := m.deps.Runtime.Stop(ctx, *scope.Locator); err != nil {
+		if scope.Locator.Tmux != nil {
+			return runtime.ScopeLocalEnded, nil
+		}
+		kind, err := m.readScopeEnd(ctx, scope)
+		if err == nil && kind != "" {
+			return kind, nil
+		}
+		return runtime.ScopeEnded, nil
+	}
+	if err := m.deps.Runtime.Stop(ctx, *scope.Locator); err != nil {
 		return "", err
 	}
 	return m.readScopeEnd(ctx, scope)
@@ -148,7 +185,7 @@ func unconfirmedScopeStop(scope runtime.ExecutionScope) error {
 		Code: "ScopeEndUnconfirmed", Err: fmt.Errorf("the runtime has not proved the end of claim %s generation %d", scope.Claim, scope.Generation)}
 }
 
-func (m *Machine) scopeAllowsStart(ctx context.Context) error {
+func (m *Machine) scopeAllowsStart(ctx context.Context, reserved bool) error {
 	st := m.scopeStore()
 	if st == nil {
 		return nil
@@ -158,8 +195,7 @@ func (m *Machine) scopeAllowsStart(ctx context.Context) error {
 		return err
 	}
 	for _, scope := range scopes {
-		current := scope.Generation == m.claim.Generation
-		if current && scope.StopRequestedAt.IsZero() && m.claim.ProcessEndedAt().IsZero() {
+		if reserved && scope.Generation == m.claim.Generation && scope.Locator == nil && scope.StopRequestedAt.IsZero() {
 			continue
 		}
 		kind, err := m.readScopeEnd(ctx, scope)
@@ -203,6 +239,11 @@ func (m *Machine) settleObservedExecutionScope(ctx context.Context, observed run
 		if err := m.storeScopeEnd(ctx, st, scope, kind); err != nil {
 			return err
 		}
+		if failure := m.claim.InfrastructureFailure; failure != nil && failure.PendingStop != nil &&
+			failure.PendingStop.Release && failure.PendingStop.Locator.Incarnation == scope.Locator.Incarnation {
+			m.armInfrastructureStop()
+			return nil
+		}
 		return m.settleInfrastructureStop(ctx, *scope.Locator)
 	}
 	return nil
@@ -222,17 +263,31 @@ func (m *Machine) retryStoredExecutionStops(ctx context.Context, st executionSco
 		if scope.Locator == nil || scope.StopRequestedAt.IsZero() {
 			continue
 		}
-		stop := &infrastructureStop{Locator: *scope.Locator}
-		if failure != nil && failure.PendingStop != nil && failure.PendingStop.Locator.Incarnation == scope.Locator.Incarnation {
-			stop = failure.PendingStop
+		action := processStop{loc: scope.Locator, scope: &scope}
+		if failure != nil && failure.PendingStop != nil && !failure.PendingStop.Release &&
+			failure.PendingStop.Locator.Incarnation == scope.Locator.Incarnation {
+			action.session, action.sessionFile = failure.PendingStop.Session, failure.PendingStop.SessionFile
 		}
-		action := processStop{loc: scope.Locator, scope: &scope, release: stop.Release, session: stop.Session, sessionFile: stop.SessionFile}
-		if err := m.makeStop(ctx, action); err != nil {
-			return m.recordStopFailure(ctx, err, stop, true)
-		}
-		if err := m.settleInfrastructureStop(ctx, *scope.Locator); err != nil {
+		if err := m.stopAction(ctx, action); err != nil {
 			return err
 		}
+		if failure == nil || failure.PendingStop == nil || !failure.PendingStop.Release {
+			if err := m.settleInfrastructureStop(ctx, *scope.Locator); err != nil {
+				return err
+			}
+		}
+	}
+	if failure = m.claim.InfrastructureFailure; failure != nil && failure.PendingStop != nil {
+		stop := failure.PendingStop
+		if stop.Locator.Validate() != nil {
+			return nil
+		}
+		action := processStop{loc: &stop.Locator, generation: stop.Generation, release: stop.Release,
+			session: stop.Session, sessionFile: stop.SessionFile}
+		if err := m.stopAction(ctx, action); err != nil {
+			return err
+		}
+		return m.settleInfrastructureStop(ctx, stop.Locator)
 	}
 	return nil
 }

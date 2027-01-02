@@ -1412,7 +1412,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 	if m.deps.BeforeProcessStart != nil {
 		m.deps.BeforeProcessStart(starting, m.claim)
 	}
-	if err := m.checkProcessStart(starting); err != nil {
+	if err := m.checkProcessStart(starting, false); err != nil {
 		return err
 	}
 	charged := m.claim.Budgets.LaunchFailures != 0
@@ -1663,8 +1663,8 @@ func (m *Machine) EndIncompatibleTaskSession(ctx context.Context, expected Claim
 }
 
 func (m *Machine) stopAndProbeTaskProcess(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
-	if err := m.makeStop(ctx, processStop{loc: &loc}); err != nil {
-		return runtime.Observation{}, m.stopInfrastructureFailure(ctx, err)
+	if err := m.stopAction(ctx, processStop{loc: &loc}); err != nil {
+		return runtime.Observation{}, err
 	}
 	if m.scopeStore() != nil {
 		m.claim.UncertainStreak = 0
@@ -3893,7 +3893,7 @@ func (m *Machine) issueProcessStart(ctx context.Context) error {
 }
 
 func (m *Machine) prepareProcessStart(ctx context.Context, spec *runtime.SpawnSpec) error {
-	if err := m.checkProcessStart(ctx); err != nil {
+	if err := m.checkProcessStart(ctx, true); err != nil {
 		return err
 	}
 	issueArchitect := !spec.TaskScope && spec.Role == claim.RoleArchitect
@@ -3913,8 +3913,8 @@ func (m *Machine) prepareProcessStart(ctx context.Context, spec *runtime.SpawnSp
 	return prepareTaskProcess(ctx, *spec)
 }
 
-func (m *Machine) checkProcessStart(ctx context.Context) error {
-	if err := m.scopeAllowsStart(ctx); err != nil {
+func (m *Machine) checkProcessStart(ctx context.Context, reserved bool) error {
+	if err := m.scopeAllowsStart(ctx, reserved); err != nil {
 		return err
 	}
 	if m.deps.CheckProcessStart != nil {
@@ -3936,12 +3936,13 @@ func (m *Machine) stopPrevious(ctx context.Context) error {
 	}
 	action := processStop{loc: previous}
 	if owed != nil {
+		action.generation = owed.Generation
 		action.release, action.session, action.sessionFile = owed.Release, owed.Session, owed.SessionFile
 	}
 	if err := m.makeStop(ctx, action); err != nil {
 		m.stopUnconfirmed = true
 		if owed == nil {
-			owed = &infrastructureStop{Locator: *previous}
+			owed = &infrastructureStop{Locator: *previous, Generation: m.stopScope(action).Generation}
 		}
 		return fmt.Errorf("stop the process %s let go before its relaunch: %w", previous.Incarnation, m.recordStopFailure(ctx, err, owed, false))
 	}
@@ -4297,15 +4298,15 @@ func (m *Machine) release(ctx context.Context) error {
 	if checked, err := m.checkUnlocatedTmuxTaskScope(ctx); checked || err != nil {
 		return err
 	}
-	if err := m.makeStop(ctx, processStop{loc: m.claim.Locator, release: true}); err != nil {
-		return fmt.Errorf("release %s: %w", m.claim.Token, m.stopInfrastructureFailure(ctx, err))
+	if err := m.stopAction(ctx, processStop{loc: m.claim.Locator, release: true}); err != nil {
+		return fmt.Errorf("release %s: %w", m.claim.Token, err)
 	}
 	return nil
 }
 
 func (m *Machine) stopProcess(ctx context.Context, cause string) error {
-	if err := m.makeStop(ctx, processStop{loc: m.claim.Locator}); err != nil {
-		return m.stopInfrastructureFailure(ctx, err)
+	if err := m.stopAction(ctx, processStop{loc: m.claim.Locator}); err != nil {
+		return err
 	}
 	m.awaitRecord(m.letGo(ctx, cause))
 	return nil
