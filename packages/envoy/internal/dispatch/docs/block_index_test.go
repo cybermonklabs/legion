@@ -129,7 +129,7 @@ func indexOwed(t *testing.T, service *Service) (tick BlockIndexTick, items int) 
 		t.Fatalf("forms pass: %v", err)
 	}
 	tick = reconcileBlockIndex(t, service, "")
-	return tick, forms.Texts + tick.ItemBlocks + tick.Texts
+	return tick, forms.Texts + tick.Texts
 }
 
 func holderOf(t *testing.T, service *Service, artifactID, reference string) string {
@@ -827,13 +827,13 @@ func TestOlderItemTextCitingABlockIsReindexed(t *testing.T) {
 	for _, item := range []struct {
 		kind, id string
 		at       time.Time
-	}{{"comment", comment, commentAt}, {"message", message, messageAt}} {
+	}{{"comment", comment, commentAt}, {"comment", message, messageAt}} {
 		got := refsFrom(t, database, item.kind, item.id)
 		if len(got) != 1 || got[0].ToKind != "block" || got[0].ToID != "CORE-1/spec#ship_it" || !got[0].CreatedAt.Equal(item.at) || got[0].SourceSeq != nil {
 			t.Fatalf("refs from the %s = %#v, want one edge to block CORE-1/spec#ship_it created at %s by no event", item.kind, got, item.at)
 		}
 	}
-	commentRefs, messageRefs := refsFrom(t, database, "comment", comment), refsFrom(t, database, "message", message)
+	commentRefs, messageRefs := refsFrom(t, database, "comment", comment), refsFrom(t, database, "comment", message)
 
 	if again := reconcileBlockIndex(t, service, ""); again.Items != 0 || again.OwedItems != 0 {
 		t.Fatalf("second tick = %#v, want nothing owed", again)
@@ -841,8 +841,8 @@ func TestOlderItemTextCitingABlockIsReindexed(t *testing.T) {
 	if got := refsFrom(t, database, "comment", comment); !reflect.DeepEqual(got, commentRefs) {
 		t.Fatalf("the second tick changed the comment's refs: %#v -> %#v", commentRefs, got)
 	}
-	if got := refsFrom(t, database, "message", message); !reflect.DeepEqual(got, messageRefs) {
-		t.Fatalf("the second tick changed the message's refs: %#v -> %#v", messageRefs, got)
+	if got := refsFrom(t, database, "comment", message); !reflect.DeepEqual(got, messageRefs) {
+		t.Fatalf("the second tick changed the refs of the message's comment: %#v -> %#v", messageRefs, got)
 	}
 }
 
@@ -1017,7 +1017,7 @@ func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 		values ('CORE-1', '{"kind":"user","id":"alice"}', E'Alpha.\n\nBeta.\n\nGamma.', $1)
 		returning id::text`, editedFirstAt)
 
-	if tick, items := indexOwed(t, service); items != 4 || tick.OwedItemBlocks != 0 || tick.Items != 0 {
+	if tick, items := indexOwed(t, service); items != 4 || tick.Items != 0 {
 		t.Fatalf("first tick = %#v, want the four items' blocks indexed and none owed", tick)
 	}
 	blocks := itemBlocksOf(t, database, "comment", comment)
@@ -1032,28 +1032,33 @@ func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 	if got := refsFrom(t, database, "comment", comment); len(got) != 1 || got[0].ToID != "CORE-2" || !got[0].CreatedAt.Equal(commentAt) || got[0].SourceSeq != nil {
 		t.Fatalf("refs from the comment = %#v, want one edge to CORE-2 at %s by no event", got, commentAt)
 	}
-	blocks = itemBlocksOf(t, database, "message", message)
+	blocks = itemBlocksOf(t, database, "comment", message)
 	if len(blocks) != 1 {
-		t.Fatalf("message blocks = %#v, want one", blocks)
+		t.Fatalf("blocks of the issue message's comment = %#v, want one", blocks)
 	}
-	checkItemBlock(t, "message", blocks, "b1", 0, 0, messageAt, messageAt)
-	if links := itemBlockRefsOf(t, database, "message", message); len(links) != 1 || !links["b1 issue CORE-2"].Equal(messageAt) {
-		t.Fatalf("message block links = %#v, want b1's link to CORE-2 at %s", links, messageAt)
+	checkItemBlock(t, "the issue message's comment", blocks, "b1", 0, 1, messageAt, messageAt)
+	if links := itemBlockRefsOf(t, database, "comment", message); len(links) != 1 || !links["b1 issue CORE-2"].Equal(messageAt) {
+		t.Fatalf("block links of the issue message's comment = %#v, want b1's link to CORE-2 at %s", links, messageAt)
 	}
-	if got := refsFrom(t, database, "message", message); len(got) != 1 || got[0].ToID != "CORE-2" || !got[0].CreatedAt.Equal(messageAt) {
-		t.Fatalf("refs from the message = %#v, want one edge to CORE-2 at %s", got, messageAt)
+	if got := refsFrom(t, database, "comment", message); len(got) != 1 || got[0].ToID != "CORE-2" || !got[0].CreatedAt.Equal(messageAt) {
+		t.Fatalf("refs from the issue message's comment = %#v, want one edge to CORE-2 at %s", got, messageAt)
 	}
-	blocks = itemBlocksOf(t, database, "message", direct)
+	blocks = itemBlocksOf(t, database, "comment", direct)
 	if len(blocks) != 2 {
-		t.Fatalf("direct message blocks = %#v, want two", blocks)
+		t.Fatalf("blocks of the direct message's comment = %#v, want two", blocks)
 	}
-	checkItemBlock(t, "direct message", blocks, "b1", 0, 0, directAt, directAt)
-	checkItemBlock(t, "direct message", blocks, "b2", 1, 0, directAt, directAt)
-	if links := itemBlockRefsOf(t, database, "message", direct); len(links) != 0 {
-		t.Fatalf("direct message block links = %#v, want none", links)
+	checkItemBlock(t, "the direct message's comment", blocks, "b1", 0, 1, directAt, directAt)
+	checkItemBlock(t, "the direct message's comment", blocks, "b2", 1, 1, directAt, directAt)
+	if links := itemBlockRefsOf(t, database, "comment", direct); len(links) != 1 || !links["b2 issue CORE-2"].Equal(directAt) {
+		t.Fatalf("block links of the direct message's comment = %#v, want b2's link to CORE-2 at %s", links, directAt)
 	}
-	if got := refsFrom(t, database, "message", direct); len(got) != 0 {
-		t.Fatalf("refs from the direct message = %#v, want none", got)
+	if got := refsFrom(t, database, "comment", direct); len(got) != 1 || got[0].ToID != "CORE-2" || !got[0].CreatedAt.Equal(directAt) {
+		t.Fatalf("refs from the direct message's comment = %#v, want one edge to CORE-2 at %s", got, directAt)
+	}
+	for _, id := range []string{message, direct} {
+		if indexed := itemBlocksOf(t, database, "message", id); len(indexed) != 0 {
+			t.Fatalf("the tick indexed the message %s itself: %#v, want its comment alone", id, indexed)
+		}
 	}
 	blocks = itemBlocksOf(t, database, "comment", edited)
 	if len(blocks) != 3 {
@@ -1069,7 +1074,7 @@ func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 	`, edited, editedAt); err != nil {
 		t.Fatalf("edit the comment: %v", err)
 	}
-	if tick, items := indexOwed(t, service); items != 1 || tick.OwedItemBlocks != 0 {
+	if tick, items := indexOwed(t, service); items != 1 {
 		t.Fatalf("tick after the edit = %#v, want the edited comment's blocks indexed and none owed", tick)
 	}
 	blocks = itemBlocksOf(t, database, "comment", edited)
@@ -1097,7 +1102,7 @@ func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 		t.Fatalf("refs from the edited comment = %#v, want one edge to CORE-2 at %s", got, editedAt)
 	}
 
-	if again, items := indexOwed(t, service); items != 0 || again.OwedItemBlocks != 0 {
+	if again, items := indexOwed(t, service); items != 0 {
 		t.Fatalf("third tick = %#v, want nothing owed", again)
 	}
 }
@@ -1125,7 +1130,7 @@ func TestTheBlockIndexReindexesItemsRebuildRefsOwed(t *testing.T) {
 	if report.ItemsOwed != 1 {
 		t.Fatalf("rebuild report = %#v, want the one comment owed", report)
 	}
-	if tick, items := indexOwed(t, service); items != 1 || tick.OwedItemBlocks != 0 {
+	if tick, items := indexOwed(t, service); items != 1 {
 		t.Fatalf("tick after rebuild-refs = %#v, want the comment indexed and none owed", tick)
 	}
 	if after := itemBlocksOf(t, database, "comment", comment); !reflect.DeepEqual(after, before) {
@@ -1220,21 +1225,20 @@ func TestAnItemWrittenBeforeThisChangeGetsWindowsFromOnePass(t *testing.T) {
 		t.Fatalf("first tick = %#v, want the document and the three items indexed", tick)
 	}
 	owners := map[string]string{
-		refs.DocumentWindowKind: document,
-		"comment_block":         "comment/" + comment,
-		"message_block":         "message/" + message,
-		"ask_part":              "ask/" + ask,
+		document:             refs.DocumentWindowKind,
+		"comment/" + comment: "comment_block",
+		"comment/" + message: "comment_block",
+		"ask/" + ask:         "ask_part",
 	}
-	for kind, owner := range owners {
+	for owner, kind := range owners {
 		if windows := windowsOf(t, database, kind, owner); len(windows) == 0 {
 			t.Fatalf("%s %s holds no window after the tick that indexed its blocks", kind, owner)
 		}
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		delete from embeddings where kind in ('document_block', 'comment_block', 'message_block', 'ask_part');
+		delete from embeddings where kind in ('document_block', 'comment_block', 'ask_part');
 		update document_block_versions set windows_owed_at = now();
 		update comment_block_state set windows_owed_at = now();
-		update message_block_state set windows_owed_at = now();
 		update ask_block_state set windows_owed_at = now();
 	`); err != nil {
 		t.Fatalf("delete the windows: %v", err)
@@ -1242,15 +1246,15 @@ func TestAnItemWrittenBeforeThisChangeGetsWindowsFromOnePass(t *testing.T) {
 
 	tick := reconcileBlockIndex(t, service, "")
 	if tick.Windows != 4 {
-		t.Fatalf("the window arm gave windows to %d owners (%#v), want the document, the comment, the message and the ask", tick.Windows, tick)
+		t.Fatalf("the window arm gave windows to %d owners (%#v), want the document, the comment, the message's comment and the ask", tick.Windows, tick)
 	}
 	windows := map[string]map[string][]string{}
-	for kind, owner := range owners {
-		windows[kind] = windowsOf(t, database, kind, owner)
-		if len(windows[kind]) == 0 {
+	for owner, kind := range owners {
+		windows[owner] = windowsOf(t, database, kind, owner)
+		if len(windows[owner]) == 0 {
 			t.Errorf("%s %s holds no window after one drift pass", kind, owner)
 		}
-		for id, covers := range windows[kind] {
+		for id, covers := range windows[owner] {
 			if len(covers) == 0 {
 				t.Errorf("window %s covers no block", id)
 			}
@@ -1259,9 +1263,9 @@ func TestAnItemWrittenBeforeThisChangeGetsWindowsFromOnePass(t *testing.T) {
 	if next := reconcileBlockIndex(t, service, ""); next.Windows != 0 {
 		t.Fatalf("the next tick windowed %d owners (%#v), want none left", next.Windows, next)
 	}
-	for kind, owner := range owners {
-		if got := windowsOf(t, database, kind, owner); !reflect.DeepEqual(got, windows[kind]) {
-			t.Errorf("the windows of %s %s moved: %v -> %v", kind, owner, windows[kind], got)
+	for owner, kind := range owners {
+		if got := windowsOf(t, database, kind, owner); !reflect.DeepEqual(got, windows[owner]) {
+			t.Errorf("the windows of %s %s moved: %v -> %v", kind, owner, windows[owner], got)
 		}
 	}
 }

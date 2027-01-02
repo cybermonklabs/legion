@@ -225,7 +225,7 @@ func TestTextEditionsFollowSavesBesideChangesOfTheirKeys(t *testing.T) {
 	r.indexOwed()
 	r.again()
 	r.requireEqual("after saves beside changes of their keys")
-	if strays := r.read(`select distinct e.project_key || ', not ' || a.project_key from text_editions e, artifacts a where a.id = $1 and e.project_key <> a.project_key`, r.document); len(strays) > 0 {
+	if strays := r.read(`select distinct coalesce(e.project_key, 'none') || ', not ' || a.project_key from text_editions e, artifacts a where a.id = $1 and e.project_key is distinct from a.project_key`, r.document); len(strays) > 0 {
 		t.Errorf("rows of text_editions have the project %q of their document", strays)
 	}
 }

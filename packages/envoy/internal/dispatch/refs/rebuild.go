@@ -25,7 +25,6 @@ type Rebuild struct {
 	Documents  int
 	Asks       int
 	Comments   int
-	Messages   int
 	Orphans    int
 	Edges      int
 	BlocksOwed int
@@ -46,7 +45,6 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 		{"artifact", rebuildArtifactSources, &report.Documents},
 		{"ask", `select id::text from asks order by id`, &report.Asks},
 		{"comment", `select id::text from comments order by id`, &report.Comments},
-		{"message", `select id::text from messages where issue_key is not null order by id`, &report.Messages},
 	}
 	for _, source := range sources {
 		ids, err := loadSourceIDs(ctx, pool, source.query)
@@ -81,9 +79,6 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 			)
 			insert into refs_forms_owed (kind, id) select 'comment', id from comments
 			on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at`},
-		{"message", `
-			insert into message_block_state (message_id, owed_at, windows_owed_at) select id, now(), now() from messages
-			on conflict (message_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at`},
 		{"ask", `
 			with windows as (
 				insert into refs_forms_owed (kind, id) select 'ask_windows', id from asks
@@ -131,7 +126,7 @@ const goneSourceOwed = `
 			union all
 			select 1 from comments c where o.kind in ('comment', 'comment_windows') and c.id = o.id
 			union all
-			select 1 from messages m where o.kind = 'message' and m.issue_key is not null and m.id = o.id
+			select 1 from comments c where o.kind = 'message' and c.issue_key is not null and c.id = o.id
 		)
 	`
 
@@ -141,12 +136,6 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback(ctx)
-	if err := store.ExecLockWait(ctx, tx, `
-		select 1 from messages m
-		where m.issue_key is null and exists (select from refs r where r.from_kind = 'message' and r.from_id = m.id::text)
-		order by m.id for key share`); err != nil {
-		return 0, fmt.Errorf("hold the direct messages that lose their references: %w", err)
-	}
 	orphans, err := tx.Exec(ctx, `
 		delete from refs r
 		where not exists (
@@ -156,7 +145,7 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 			union all
 			select 1 from comments c where r.from_kind = 'comment' and c.id::text = r.from_id
 			union all
-			select 1 from messages m where r.from_kind = 'message' and m.issue_key is not null and m.id::text = r.from_id
+			select 1 from comments c where r.from_kind = 'message' and c.issue_key is not null and c.id::text = r.from_id
 		)
 	`)
 	if err != nil {
@@ -268,8 +257,6 @@ func sourceRead(kind, id string) (string, error) {
 			from asks a where a.id = $1::uuid`, nil
 	case "comment":
 		return `select body, author, coalesce(edited_at, created_at) from comments where id = $1::uuid`, nil
-	case "message":
-		return `select body, author, coalesce(edited_at, created_at) from messages where id = $1::uuid and issue_key is not null`, nil
 	}
 	return "", fmt.Errorf("read the text of %s %s: not a reference source", kind, id)
 }
@@ -297,7 +284,7 @@ func readSourceUnderOwner(ctx context.Context, tx pgx.Tx, kind, id, read string,
 	}
 	if owner != nil {
 		err = store.LockOwnerAndRead(ctx, tx, *owner, read, []any{id}, dest...)
-	} else if err = holdDirectItem(ctx, tx, ItemKind(kind), id); err == nil {
+	} else if err = LockCommentOwners(ctx, tx, []string{id}); err == nil {
 		err = tx.QueryRow(ctx, read, id).Scan(dest...)
 	}
 	switch {
@@ -307,14 +294,6 @@ func readSourceUnderOwner(ctx context.Context, tx pgx.Tx, kind, id, read string,
 		return false, fmt.Errorf("read %s %s under its owner: %w", kind, id, err)
 	}
 	return true, nil
-}
-
-func holdDirectItem(ctx context.Context, tx pgx.Tx, kind ItemKind, id string) error {
-	tables, err := kind.tables()
-	if err != nil {
-		return err
-	}
-	return store.ExecLockWait(ctx, tx, `select 1 from `+tables.items+` where id = $1::uuid for key share`, id)
 }
 
 func sourceOwner(ctx context.Context, q store.Queryer, kind, id string) (*store.Owner, bool, error) {
@@ -327,7 +306,7 @@ func sourceOwner(ctx context.Context, q store.Queryer, kind, id string) (*store.
 	case "comment":
 		query = `select issue_key, artifact_id::text from comments where id = $1::uuid`
 	case "message":
-		query = `select issue_key, null::text from messages where id = $1::uuid`
+		query = `select issue_key, null::text from comments where id = $1::uuid`
 	default:
 		return nil, false, fmt.Errorf("read the owner of %s %s: not a reference source", kind, id)
 	}
@@ -418,15 +397,15 @@ type Owed struct {
 
 func (owed Owed) reindexable() bool {
 	switch ItemKind(owed.Kind) {
-	case ItemComment, ItemAsk, ItemMessage:
+	case ItemComment, ItemAsk:
 		return true
 	}
 	return false
 }
 
-// owedAnIndex leaves out the marks of refs_forms_owed for the windows of comments and questions
-// (ItemsOwedWindows). No other queue has such a row.
-const owedAnIndex = `o.kind not in ('comment_windows', 'ask_windows')`
+// owedAnIndex leaves out the marks of refs_forms_owed for the windows of comments and questions, and the rows of a
+// message, which only the release before drains.
+const owedAnIndex = `o.kind not in ('comment_windows', 'ask_windows', 'message')`
 
 func (queue OwedQueue) listQuery() string {
 	return `
@@ -448,6 +427,8 @@ func (queue OwedQueue) Table() string {
 	return queue.table
 }
 
+// Count leaves out a message's row, as the lists do: only the release before drains one, and a pass
+// that counted it would never find its queue empty.
 func (queue OwedQueue) Count(ctx context.Context, q store.Queryer) (int, error) {
 	var owed int
 	if err := q.QueryRow(ctx, `select count(*) from `+queue.table+` o where `+owedAnIndex).Scan(&owed); err != nil {
@@ -582,7 +563,7 @@ func planReindex(ctx context.Context, tx pgx.Tx, kind, id, body string, origins 
 	resolve := NewReader(ctx, tx, writer, kind, id, origins)
 	located := resolve.Mentions(body)
 	switch itemKind := ItemKind(kind); itemKind {
-	case ItemComment, ItemMessage:
+	case ItemComment:
 		index, err := ReadItemIndex(ctx, tx, itemKind, id)
 		if err != nil {
 			return reindexPlan{}, fmt.Errorf("index the blocks of %s %s: %w", kind, id, err)

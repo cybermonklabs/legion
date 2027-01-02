@@ -102,7 +102,7 @@ func passesToMadeLater(name string, classes RowSecurityList) (string, error) {
 	return sql.String(), nil
 }
 
-const textEditionsKeysHead = `-- 20270101220101_text_editions_keys.up.sql: a row of text_editions takes every key of its comment or its question. A
+const textEditionsKeysHead = `-- 20270102062101_text_editions_keys.up.sql: a row of text_editions takes every key of its comment or its question. A
 -- comment of a conversation with an agent has no project, and its owner and its parties say who may read its old words.
 -- Each of the two has one function that passes its keys on, and this replaces both by ones that also pass them to
 -- text_editions. It locks no table that stood before.
@@ -117,7 +117,7 @@ const textEditionsKeysDownHead = `-- Puts back the functions that pass the keys 
 -- release asks for it.
 `
 
-const textEditionsKeysDownTail = "delete from public.key_fills where table_name = 'text_editions';\ndelete from public.schema_migrations where version = 20270101220101;\n"
+const textEditionsKeysDownTail = "delete from public.key_fills where table_name = 'text_editions';\ndelete from public.schema_migrations where version = 20270102062101;\n"
 
 // RowSecurityTextEditionsSQL gives text_editions its stamp, and has comments and asks pass their keys on to it.
 func RowSecurityTextEditionsSQL() (string, error) {

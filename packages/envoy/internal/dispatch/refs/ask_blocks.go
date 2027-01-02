@@ -508,9 +508,10 @@ type AskIDs struct {
 // and the identity hash of its own text (AskParts, which salts an answer's with its answerer),
 // never by its place among the parts. Each stored part stands for one of them, so an ask
 // holding one option twice gives its two parts' ids in order, as the index gave them
-// (itemblocks.Align). An option or an answer no stored part stands for - the index is behind the
-// ask's row, or the options are an event payload's and the ask has moved past them - carries no
-// id rather than another part's; the revision the ask's parts have reached is still its own. An
+// (itemblocks.Align). An option or an answer no stored part stands for - the options are an event
+// payload's, say, and the ask has moved past them - carries no id rather than another part's. While
+// the index is behind the ask's row, no part stands for any of them (AskPartRowsStatement); the
+// revision the ask's parts have reached is still its own. An
 // ask with no state row, which no build with the part index has written, carries no id and
 // revision 0, so a read of an ask never depends on the index being current.
 func QueueAskPartRows(b *pgx.Batch, askIDs []string) func(model.Ask) AskIDs {

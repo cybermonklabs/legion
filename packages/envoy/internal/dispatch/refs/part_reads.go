@@ -55,23 +55,11 @@ func lastPartSQL(tables itemTables, node string) string {
 		) behind on true)`
 }
 
-// standingHolderSQL is one row with the item that holds the part that node names now. Messages keep their parts in
-// message_blocks.
-func standingHolderSQL(tables itemTables, node string) string {
-	if tables.revisions() {
-		return standingPartSQL(tables, node)
-	}
-	return `(select b.` + tables.item + ` as item from ` + tables.blocks + ` b where b.node_id = ` + node + ` and ` + itemBlockCurrent + `)`
-}
-
-// everHolderSQL is standingHolderSQL also for a part that its item holds no more.
+// everHolderSQL is one row with the item that holds, or held, the part that node names.
 func everHolderSQL(tables itemTables, node string) string {
-	if tables.revisions() {
-		return `(select named.item from ` + namedPartSQL(tables.kind, node) + ` named
-			where exists (select from text_editions source_block
-				where source_block.` + tables.item + ` = named.item and array_position(source_block.part_ids, named.part) is not null))`
-	}
-	return `(select source_block.` + tables.item + ` as item from ` + tables.blocks + ` source_block where source_block.node_id = ` + node + `)`
+	return `(select named.item from ` + namedPartSQL(tables.kind, node) + ` named
+		where exists (select from text_editions source_block
+			where source_block.` + tables.item + ` = named.item and array_position(source_block.part_ids, named.part) is not null))`
 }
 
 // presentEditionSQL is the number of the present edition of the item, and 0 for one that no index has read.

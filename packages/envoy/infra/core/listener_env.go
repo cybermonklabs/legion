@@ -179,7 +179,7 @@ func CheckSenderLimit(prefix string, perMinute, burst *int) (int, int, error) {
 			return 0, 0, InputErrorf(burstInput, "%s %d is below 1; leave it unset for a burst of the rate", burstInput, *burst)
 		}
 		if perMinute == nil {
-			return 0, 0, InputErrorf(burstInput, "%s is given without %s, and the listener refuses a burst with no rate when it boots",
+			return 0, 0, InputErrorf(burstInput, "%s is given without %s, and the service refuses a burst with no rate when it starts",
 				burstInput, rateInput)
 		}
 		size = *burst

@@ -94,6 +94,7 @@ _GENERATED_SQL = [
 _DELIVERY_COLUMNS = [
     "TestAChangedEventKeepsItsDeliveryAndRefreshesItsSchedule",
     "TestAControllerFeedEventHasItsStateAndItsPlaceInTheQueue",
+    "TestAnEditBesideAnOpenSettlementPutsNoSentEventBackInTheQueue",
     "TestTheColumnDropRefusesADatabaseWhoseOlderSearchWorkWaits",
     "TestTheColumnDropRefusesAHeldReaderWithoutPartialChange",
     "TestTheEventLogHoldsNoDeliveryColumn",
@@ -443,6 +444,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/textversions:__pkg__",
         "//packages/envoy/internal/dispatch/versions:__pkg__",
         "//packages/envoy/internal/pgmigrate:__pkg__",
+        "//scripts/dispatch:__pkg__",
     ],
 )
 
@@ -477,6 +479,12 @@ go_control_test(
     driver = "//scripts:e2e/issue-create-receiver.sh",
     library = ":store",
     patch = "//scripts:e2e/testdata/issue-create-receiver-backfill.patch",
+)
+
+# keep
+exports_files(
+    ["testdata/dropped_schema.sql"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 # keep

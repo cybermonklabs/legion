@@ -34,7 +34,16 @@ func readIndexBefore(ctx context.Context, tx store.Queryer, kind ItemKind, itemI
 	if err != nil {
 		return ItemIndex{}, err
 	}
-	if index.stored, index.excerpts, err = scanStoredItemBlocks(rows, tables.kind, itemID); err != nil {
+	index.excerpts = map[string]string{}
+	var block itemblocks.Stored
+	var excerpt string
+	if _, err := pgx.ForEachRow(rows, []any{&block.ID, &block.Type, &block.Hash, &block.Position, &excerpt}, func() error {
+		index.stored = append(index.stored, block)
+		if block.Position >= 0 {
+			index.excerpts[block.ID] = excerpt
+		}
+		return nil
+	}); err != nil {
 		return ItemIndex{}, err
 	}
 	index.held, index.refs, index.refsRead, err = heldItemBlockLinks(ctx, tx, tables.kind, tables, itemID)
@@ -98,4 +107,16 @@ func (i ItemIndexing) makersBefore() []*string {
 func tombstoneBefore(b *store.WriteBatch, tables itemTables, itemID string) {
 	b.Queue("", `update `+tables.blocks+` set excerpt = '' where `+tables.item+` = $1::uuid and excerpt <> ''`, itemID)
 	b.Queue("", `update `+tables.texts+` set text = null where `+tables.item+` = $1::uuid and text is not null`, itemID)
+}
+
+// itemBlockColumns is rows as the parallel arrays an unnest reads.
+func itemBlockColumns(rows []itemBlockRow) (ids []string, positions []int32, types, sums, excerpts []string) {
+	for _, row := range rows {
+		ids = append(ids, row.id)
+		positions = append(positions, int32(row.position))
+		types = append(types, row.nodeType)
+		sums = append(sums, row.sum)
+		excerpts = append(excerpts, row.excerpt)
+	}
+	return ids, positions, types, sums, excerpts
 }

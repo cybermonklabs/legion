@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { thePageLeftItThere } from "../doc/readers-place";
+import { thePageLeftItThere } from "../../lib/readers-place";
 import { isInMarginView, scrollMarginTo } from "./useCardHold";
 
 const MARGIN_TOP = 80;

@@ -74,10 +74,10 @@ func TestLegionOutageWritesAreUpkept(t *testing.T) {
 					tick, err := f.documents.ReconcileBlockIndex(t.Context(), cursors, nil)
 					must(t, err)
 					cursors = tick.Cursor
-					if !tick.Full && tick.OwedDocuments == 0 && tick.OwedItems == 0 && tick.OwedItemBlocks == 0 && tick.OwedTexts == 0 {
+					if !tick.Full && tick.OwedDocuments == 0 && tick.OwedItems == 0 && tick.OwedTexts == 0 {
 						break
 					}
-					if !tick.Full && tick.Documents+tick.Items+tick.ItemBlocks+tick.Texts+tick.Windows+tick.Marked == 0 {
+					if !tick.Full && tick.Documents+tick.Items+tick.Texts+tick.Windows+tick.Marked == 0 {
 						t.Fatalf("the outage's block index stopped with unpaid work: %+v", tick)
 					}
 				}

@@ -114,9 +114,8 @@ func TestAReplyQuoteOnAnItemThatOwesItsIndexIsCheckedOnItsWholeText(t *testing.T
 	targeted := apitest.CreateIssueMessage(t, handler, issue, map[string]any{
 		"body": farParagraph, "target": "session:" + quoteSession, "delivery": "btw",
 	}, "alice").ID
-	oweMessageIndex(t, database, targeted)
+	apitest.OweItemIndex(t, database, refs.ItemComment, targeted)
 
-	const messageState = `select body_sha256, owed_at is null from message_block_state where message_id = $1`
 	for _, row := range []struct {
 		name, path, state, item string
 		input                   map[string]any
@@ -125,11 +124,11 @@ func TestAReplyQuoteOnAnItemThatOwesItsIndexIsCheckedOnItsWholeText(t *testing.T
 		{"a comment an older build wrote, on POST /api/v2/issues/{key}/comments", "/api/v2/issues/" + issue + "/comments",
 			commentIndexed, olderComment, map[string]any{"reply_to": olderComment, "reply_to_block": "b1"}, false},
 		{"a message an older build wrote, on POST /api/v2/issues/{key}/messages", "/api/v2/issues/" + issue + "/messages",
-			messageState, olderMessage, map[string]any{"in_reply_to": olderMessage, "in_reply_to_block": "b1"}, false},
+			commentIndexed, olderMessage, map[string]any{"in_reply_to": olderMessage, "in_reply_to_block": "b1"}, false},
 		{"a comment owed its index, on POST /api/v2/comments/{id}/replies", "/api/v2/comments/" + mentioned + "/replies",
 			commentIndexed, mentioned, map[string]any{"reply_to_block": "b1"}, true},
 		{"a message owed its index, on POST /api/v2/messages/{id}/replies", "/api/v2/messages/" + targeted + "/replies",
-			messageState, targeted, map[string]any{"in_reply_to_block": "b1"}, true},
+			commentIndexed, targeted, map[string]any{"in_reply_to_block": "b1"}, true},
 	} {
 		input := row.input
 		input["body"], input["quote"] = "On the far word.", "zarquonfar"

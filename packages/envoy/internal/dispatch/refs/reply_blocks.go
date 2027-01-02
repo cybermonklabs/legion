@@ -2,9 +2,9 @@ package refs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -17,37 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// IndexItemIfOwed indexes comment, message or ask itemID in the caller's transaction when its
-// blocks are owed: its state row is missing (no index has read it),
-// owed (marked by a write without an index, or by rebuild-refs), or indexed from another text
-// than the stored one. It indexes as ReindexOwed does: the blocks and the mentions each
-// holds, and for a comment or an issue message its own refs, at the time its text was written,
-// after the blocks, so their settle of the forms queue comes after both deletes
-// (Replacement.SettlingForms); a direct message writes no mention, and an ask's repair reconciles
-// its question's refs after its parts, settling the forms queue there (planAskIfOwed). The
-// block-index reconciliation drains owed items through it (IndexOwedItemBlocks); a reply that
-// names a block of an owed item plans the same index (PlanItemIfOwed) and writes it before its
-// own writes, so the block it names is one the item holds now. The caller holds the item's
-// owner, the reconciliation included, and a reply holds the message row it answers; the index
-// takes the state row after them. It reports whether the item was owed and so indexed. It is
-// PlanItemIfOwed and ItemRepair.Write back to back, the repair's statements run at once as a
-// batch of their own; a transaction that decides before it writes plans the repair and queues it
-// in its write phase, reading the blocks it leaves from the plan (ItemRepair.Block).
-func IndexItemIfOwed(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID string, origins text.Origins) (bool, error) {
-	repair, err := PlanItemIfOwed(ctx, tx, kind, itemID, origins)
-	if err != nil {
-		return false, err
-	}
-	if !repair.Owed() {
-		return false, nil
-	}
-	if err := repair.Write(ctx, tx); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-// ItemRepair is the index an item is owed (IndexItemIfOwed), planned against what its block
+// ItemRepair is the index an item is owed, planned against what its block
 // index holds (PlanItemIfOwed) and written by Queue, which puts its statements on a write
 // phase's batch. A repair of an item that owes none writes nothing and holds no plan: its
 // blocks stand as the index stored them (CurrentItemBlock).
@@ -60,8 +30,8 @@ type ItemRepair struct {
 	refs     Replacement
 }
 
-// PlanItemIfOwed plans the index comment, message or ask itemID is owed, read and planned from
-// its stored text as IndexItemIfOwed indexes it, its short ids resolved for the author its row
+// PlanItemIfOwed plans the index comment or ask itemID is owed, read and planned from
+// its stored text as ReindexOwed indexes it, its short ids resolved for the author its row
 // records (NewReader); an item that owes none plans nothing.
 func PlanItemIfOwed(ctx context.Context, q store.Queryer, kind ItemKind, itemID string, origins text.Origins) (ItemRepair, error) {
 	var query string
@@ -75,12 +45,6 @@ func PlanItemIfOwed(ctx context.Context, q store.Queryer, kind ItemKind, itemID 
 			       e.comment_id is not null, exists (select from refs_forms_owed o where o.kind = 'comment' and o.id = c.id), e.text_sha256, c.author
 			from comments c left join text_editions e on e.comment_id = c.id and e.words_in = 'item'
 			where c.id = $1::uuid`
-	case ItemMessage:
-		query = `
-			select m.body, coalesce(m.edited_at, m.created_at), m.issue_key is not null,
-			       s.message_id is not null, s.owed_at is not null, s.body_sha256, m.author
-			from messages m left join message_block_state s on s.message_id = m.id
-			where m.id = $1::uuid`
 	default:
 		return ItemRepair{}, fmt.Errorf("index the blocks of %s %s: not an item kind", kind, itemID)
 	}
@@ -185,26 +149,18 @@ func CurrentItemBlock(ctx context.Context, q store.Queryer, who model.Actor, kin
 	if err != nil {
 		return "", "", false, err
 	}
-	if tables.revisions() {
-		nodeID = kind.WindowOwnerKey(itemID) + "#" + blockID
-		var said, whole *string
-		var place int
-		err = q.QueryRow(ctx, `
-			select b.place, said.words, case when said.words is null then `+wholeBodySQL(kind, "t")+` end
-			from `+standingPartSQL(tables, "$1::text")+` b
-			join `+tables.items+` t on t.id = b.item
-			cross join lateral (select `+partSaidSQL(kind, "t")+` as words offset 0) said
-			where `+notDeletedSQL(kind, "t")+` and `+VisibleKind(string(kind), "b.item::text", "$2")+`
-		`, nodeID, VisibilityArg(who)).Scan(&place, &said, &whole)
-		words, _ := partWords(said, whole, place)
-		excerpt = BlockExcerpt(words, origins)
-	} else {
-		err = q.QueryRow(ctx, `
-			select b.node_id, b.excerpt from `+tables.blocks+` b
-			where b.`+tables.item+` = $1::uuid and b.block_id = $2 and b.position is not null
-			  and `+VisibleKind(string(kind), "b."+tables.item+"::text", "$3")+`
-		`, itemID, blockID, VisibilityArg(who)).Scan(&nodeID, &excerpt)
-	}
+	nodeID = kind.WindowOwnerKey(itemID) + "#" + blockID
+	var said, whole *string
+	var place int
+	err = q.QueryRow(ctx, `
+		select b.place, said.words, case when said.words is null then `+wholeBodySQL(kind, "t")+` end
+		from `+standingPartSQL(tables, "$1::text")+` b
+		join `+tables.items+` t on t.id = b.item
+		cross join lateral (select `+partSaidSQL(kind, "t")+` as words offset 0) said
+		where `+notDeletedSQL(kind, "t")+` and `+VisibleKind(string(kind), "b.item::text", "$2")+`
+	`, nodeID, VisibilityArg(who)).Scan(&place, &said, &whole)
+	words, _ := partWords(said, whole, place)
+	excerpt = BlockExcerpt(words, origins)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", "", false, nil
 	}
@@ -226,17 +182,14 @@ func ItemBlockRef(kind ItemKind, issueKey *string, project, slug, itemID, blockI
 // ReplyBlocks reads the block each of the replies replyIDs names in replies_to_block, keyed by
 // reply id, in one query; a reply that names no block has no entry. kind is the kind of item the
 // block belongs to, which names the table its blocks are in and the column keying them
-// (itemTables); the replies are read from the table of the kind that answers such a block
-// (repliesFrom): a comment's and an ask's replies are comments, a message's are messages. A
-// block belongs to an item in its reply's own thread, so its reference is addressed under the
-// reply's owner (as itemBlockParent addresses the reply's parent); a message is owned by its
-// issue alone, so a message reply needs neither project nor slug, and a direct message's block
-// has no reference. Text is the block's excerpt: the stored one of a message's block, and for
-// another the one BlockExcerpt cuts under origins, the server's. A removed block reads the last text it held. A block of a comment or a message carries the post's
-// EditedAt, read from the item row the block belongs to, so a read of the reply alone says its
-// parent was edited. A block of a post its author deleted reads removed with no text, since the
-// delete clears every excerpt (TombstoneItem), and carries the post's delete mark, read from the
-// same row.
+// (itemTables); a reply is a comment, to a comment's block and to an ask's part alike, and a
+// message's replies and blocks are those of the comment with the same id. A block belongs to an
+// item in its reply's own thread, so its reference is addressed under the reply's owner (as
+// itemBlockParent addresses the reply's parent). Text is the excerpt that BlockExcerpt cuts under
+// origins, the server's. A removed block reads the last text it held. A block of a comment carries
+// the post's EditedAt, read from the item row the block belongs to, so a read of the reply alone
+// says its parent was edited. A block of a post its author deleted reads removed with no text
+// (notDeletedSQL), and carries the post's delete mark, read from the same row.
 //
 // Quote and Occurrence are the words of the block the reply quotes, as its row stores them
 // (replies_to_quote, replies_to_occurrence), and are left out of the block of a post its author
@@ -251,6 +204,9 @@ func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind Ite
 	if len(replyIDs) == 0 {
 		return map[string]*model.ReplyBlock{}, nil
 	}
+	if kind == ItemMessage {
+		kind = ItemComment
+	}
 	query, err := ReplyBlocksStatement(kind)
 	if err != nil {
 		return nil, err
@@ -263,43 +219,25 @@ func ReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, kind Ite
 	return scanReplyBlocks(rows, kind, seesStatusProject, origins)
 }
 
-// MessageReplyBlocks is ReplyBlocks for messages, for the reader of credential (access.CredentialArgument): a reply to a
-// message that this reader may not read gets no block. A nil credential is the server's own read, which holds back none.
-func MessageReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, credential []byte, replyIDs []string) (map[string]*model.ReplyBlock, error) {
-	if credential == nil || len(replyIDs) == 0 {
-		return ReplyBlocks(ctx, q, who, ItemMessage, replyIDs, nil, text.Origins{})
-	}
-	blocks, err := ReplyBlocksStatement(ItemMessage)
+// DirectReplyBlocks is ReplyBlocks for the posts of direct conversations, for the reader of visibility (access.VisibilityArgument): a
+// reply to a post that this reader may not read gets no block.
+func DirectReplyBlocks(ctx context.Context, q store.Queryer, who model.Actor, visibility []byte, replyIDs []string, origins text.Origins) (map[string]*model.ReplyBlock, error) {
+	query, err := directReplyBlocksStatement()
 	if err != nil {
 		return nil, err
 	}
-	const visibility = `(select arg from quoted_visibility)`
-	rows, err := q.Query(ctx, `with quoted_visibility as materialized (select `+access.ResolveArgumentSQL("$3")+` as arg)
-		select named.*, quoted_visibility.arg from quoted_visibility left join (`+blocks+`
-		  and (`+access.EveryRowSeen(visibility)+` or `+access.MessageClause("post", visibility)+`)) named on true`, replyIDs, VisibilityArg(who), credential)
+	rows, err := q.Query(ctx, query, replyIDs, VisibilityArg(who), visibility)
 	if err != nil {
-		return nil, fmt.Errorf("read the blocks message replies name: %w", err)
+		return nil, fmt.Errorf("read the blocks direct replies name: %w", err)
 	}
 	defer rows.Close()
-	named := make(map[string]*model.ReplyBlock)
-	var reader []byte
-	for rows.Next() {
-		if rows.RawValues()[0] == nil {
-			if err := rows.Scan(append(make([]any, len(rows.FieldDescriptions())-1), &reader)...); err != nil {
-				return nil, fmt.Errorf("scan the reader of the blocks that message replies name: %w", err)
-			}
-			continue
-		}
-		replyID, block, err := ScanReplyBlock(rows, ItemMessage, nil, text.Origins{}, &reader)
-		if err != nil {
-			return nil, err
-		}
-		named[replyID] = block
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the blocks message replies name: %w", err)
-	}
-	return named, access.KeepArgument(ctx, reader)
+	return scanReplyBlocks(rows, ItemComment, nil, origins)
+}
+
+func directReplyBlocksStatement() (string, error) {
+	blocks, err := ReplyBlocksStatement(ItemComment)
+	return blocks + `
+		  and ` + access.PostClause("post", "$3"), err
 }
 
 func scanReplyBlocks(rows pgx.Rows, kind ItemKind, seesStatusProject func(string) bool, origins text.Origins) (map[string]*model.ReplyBlock, error) {
@@ -326,55 +264,42 @@ func ReplyBlocksStatement(kind ItemKind) (string, error) {
 		return "", fmt.Errorf("read reply blocks of %s: not an item kind", kind)
 	}
 	kind = tables.kind
-	replies, _ := repliesFrom(kind).tables()
 	owner, joins := `coalesce(a.project_key, ''), coalesce(a.slug, '')`, `
 			left join lateral (
 				select a.project_key, a.slug from artifacts a
 				where r.issue_key is null and r.artifact_id is not null and a.id = r.artifact_id limit 1
 			) a on true`
-	if repliesFrom(kind) == ItemMessage {
-		owner, joins = `'', ''`, ``
-	}
 	statusBody := "null::text"
 	if kind == ItemComment {
 		statusBody = `case when post.author->>'kind' = 'system' and post.author->>'id' = ` +
 			store.QuoteLiteral(contracts.DispatchStatusCommentActor) + ` then post.body end`
 	}
-	block, words, item := tables.blocks+` b on b.node_id = r.replies_to_block`, `b.block_id, 0 as place, b.excerpt as words, null::text, b.position is null`, `b.`+tables.item
-	if tables.revisions() {
-		block, item = `lateral `+lastPartSQL(tables, "r.replies_to_block")+` b on true`, `b.item`
-		words = `b.part, b.place, said.words, case when said.words is null and b.gone is null and ` + notDeletedSQL(kind, "post") + ` then ` + wholeBodySQL(kind, "post") + ` end, b.gone is not null`
-		joins = `
-		cross join lateral (select case when ` + notDeletedSQL(kind, "post") + ` then ` + partSaidSQL(kind, "post") + ` end as words offset 0) said` + joins
-	}
 	return `
-		select r.id::text, r.replies_to_block, ` + words + `, ` + item + `::text,
+		select r.id::text, r.replies_to_block, b.part, b.place, said.words,
+		       case when said.words is null and b.gone is null and ` + notDeletedSQL(kind, "post") + ` then ` + wholeBodySQL(kind, "post") + ` end, b.gone is not null, b.item::text,
 		       r.issue_key, ` + owner + `, r.replies_to_quote, r.replies_to_occurrence, ` + statusBody + `, ` + kind.postMarkColumns("post") + `
-		from ` + replies.items + ` r
-		join ` + block + `
-		cross join lateral (select one.* from ` + tables.items + ` one where one.id = ` + item + ` offset 0) post` + joins + `
+		from comments r
+		join lateral ` + lastPartSQL(tables, "r.replies_to_block") + ` b on true
+		cross join lateral (select one.* from ` + tables.items + ` one where one.id = b.item offset 0) post
+		cross join lateral (select case when ` + notDeletedSQL(kind, "post") + ` then ` + partSaidSQL(kind, "post") + ` end as words offset 0) said` + joins + `
 		where r.id = any($1::uuid[]) and r.replies_to_block is not null
-		  and ` + VisibleKind(string(kind), item+"::text", "$2"), nil
+		  and ` + VisibleKind(string(kind), "b.item::text", "$2"), nil
 }
 
-// ScanReplyBlock reads one row of ReplyBlocksStatement(kind): the reply's id and the block it names, and into extra the columns
-// after them.
-func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) bool, origins text.Origins, extra ...any) (string, *model.ReplyBlock, error) {
+// ScanReplyBlock reads one row of ReplyBlocksStatement(kind): the reply's id and the block it names.
+func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) bool, origins text.Origins) (string, *model.ReplyBlock, error) {
 	var replyID, itemID, project, slug string
 	var issueKey, quote, generatedBody, said, whole *string
 	var place int
 	var occurrence *int
 	var marks postMarks
 	block := model.ReplyBlock{}
-	if err := row.Scan(slices.Concat([]any{&replyID, &block.Node, &block.BlockID, &place, &said, &whole, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence, &generatedBody}, marks.targets(), extra)...); err != nil {
+	if err := row.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &place, &said, &whole, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence, &generatedBody}, marks.targets()...)...); err != nil {
 		return "", nil, fmt.Errorf("scan the block a %s reply names: %w", kind, err)
 	}
-	if kind != ItemMessage {
-		words, _ := partWords(said, whole, place)
-		block.Text = BlockExcerpt(words, origins)
-	} else if said != nil {
-		block.Text = *said
-	}
+	words, _ := partWords(said, whole, place)
+	block.Text = BlockExcerpt(words, origins)
+	stored := quote != nil
 	var err error
 	if block.DeletedAt, block.DeletedBy, err = marks.deleted(); err != nil {
 		return "", nil, fmt.Errorf("the %s block %s: %w", kind, block.Node, err)
@@ -387,6 +312,7 @@ func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) b
 	if block.DeletedAt == nil {
 		block.Quote, block.Occurrence = quote, occurrence
 	}
+	block.QuoteWithheld = stored && block.Quote == nil
 	block.EditedAt = marks.editedAt
 	block.Ref = BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), block.BlockID)
 	return replyID, &block, nil
@@ -405,6 +331,20 @@ func QueueReplyBlocks(b *pgx.Batch, who model.Actor, kind ItemKind, replyIDs []s
 	b.Queue(query, replyIDs, VisibilityArg(who)).Query(func(rows pgx.Rows) error {
 		var err error
 		*blocks, err = scanReplyBlocks(rows, kind, seesStatusProject, origins)
+		return err
+	})
+	return nil
+}
+
+// QueueDirectReplyBlocks queues what DirectReplyBlocks reads in b, as QueueReplyBlocks queues what ReplyBlocks reads.
+func QueueDirectReplyBlocks(b *pgx.Batch, who model.Actor, visibility []byte, replyIDs []string, origins text.Origins, blocks *map[string]*model.ReplyBlock) error {
+	query, err := directReplyBlocksStatement()
+	if err != nil {
+		return err
+	}
+	b.Queue(query, replyIDs, VisibilityArg(who), json.RawMessage(visibility)).Query(func(rows pgx.Rows) error {
+		var err error
+		*blocks, err = scanReplyBlocks(rows, ItemComment, nil, origins)
 		return err
 	})
 	return nil

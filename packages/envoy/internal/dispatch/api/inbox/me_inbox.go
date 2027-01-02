@@ -437,7 +437,8 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow, origins text.Or
 	}
 	sides := make(map[string]conversationkit.CommentSideRows)
 	for _, record := range row.ReplySides {
-		if err := addCommentSideRow(record, commentSideKindColumn, commentSideFields, sides); err != nil {
+		fields := record.FieldCount()
+		if err := addCommentSideRow(record, fields-1, fields, sides); err != nil {
 			return asking.Thread{}, err
 		}
 	}
@@ -494,11 +495,6 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow, origins text.Or
 	}
 	return parts, nil
 }
-
-const (
-	commentSideKindColumn = 12
-	commentSideFields     = 13
-)
 
 func (s *Server) decodeInboxThreads(ctx context.Context, rows []inbox.ThreadRow, checkInNow time.Time) ([]displaymodel.MyReplyRow, []*meInboxPriorityRank, error) {
 	threads := make([]displaymodel.MyReplyRow, len(rows))

@@ -483,3 +483,8 @@ func (s *Service) ReconcileRefsForms(ctx context.Context, queue refs.OwedQueue, 
 	tick, _, err := s.reconcileRefsForms(ctx, queue, after, liveAhead, 0, clock.Real())
 	return tick, err
 }
+
+// ReconcileOwedItems makes one pass over the comments and the questions that are owed an index.
+func (s *Service) ReconcileOwedItems(ctx context.Context) (RefsFormsTick, error) {
+	return s.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, newFormsLiveAhead())
+}

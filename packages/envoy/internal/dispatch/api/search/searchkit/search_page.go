@@ -30,7 +30,7 @@ var (
 	windowItemUUID  = store.CanonicalUUID("split_part(split_part(e.id, '#', 1), '/', 2)")
 )
 
-var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask/message -> table and text
+var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/document/comment/ask -> table and text
   -- column); the two must stay in sync. issue reuses r.issue_title, already carried from the
   -- same issues row by kinds, rather than re-reading it. ask reads the text its search vector is
   -- built from (asks_search: the question, then ask_search_suffix's option labels and
@@ -46,7 +46,6 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
         (select f.text from file_text f where f.artifact_id = r.artifact_id and f.state = 'text'))
       when 'comment' then (select ` + refs.StatusCommentBodySQL("c.body", "c.author", searchViewer) + ` from comments c where c.id = r.id::uuid)
       when 'ask' then (select k.found_text from ` + askrows.Judged(askrows.ID, askrows.FoundText) + ` k where k.id = r.id::uuid)
-      when 'message' then (select m.body from messages m where m.id = r.id::uuid)
     end as text
   offset 0) txt on true
 `
@@ -121,9 +120,8 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 }
 
 func searchSnippetLaterals(texts string, seen int) string {
-	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
-		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
-		true, searchParam(seen))
+	visibleBlock := `case when r.kind = 'document' then ` + refs.VisibleKindGated(refs.BlockNodeKind, `ar.ref_key || '#' || covered.block_id`, searchParam(seen)) +
+		` else ` + refs.VisibleEndGated(searchItemBlockKinds, `r.kind || '_block'`, `r.kind || '/' || r.id || '#' || covered.block_id`, true, searchParam(seen)) + ` end`
 	return fmt.Sprintf(`%[1]s  -- The window is selected beside the headline as well, so the scan has the very text
   -- ts_headline read and can set the headline back into it (pmdoc.SearchSnippet).
   left join lateral (
@@ -154,9 +152,7 @@ func searchSnippetLaterals(texts string, seen int) string {
   offset 0) asked on true
   -- The block of r.covers that matched, if the row carries a window. A document's block texts are
   -- kept per version, the latest being the current text, and a comment's and an ask's stand in
-  -- their present edition. A message records no revisions, so its block is ranked on the excerpt
-  -- its row holds, the block's head as refs.BlockExcerpt cuts it, which an edit of the message
-  -- rewrites with the block it changed.
+  -- their present edition.
   left join lateral (
     select covered.block_id
       from unnest(r.covers) with ordinality as covered(block_id, ord)
@@ -169,8 +165,6 @@ func searchSnippetLaterals(texts string, seen int) string {
                                              standing.part_to[at.place] - standing.part_from[at.place])
                                  from (select array_position(standing.part_ids, covered.block_id) as place) at)
           when 'ask' then asked.words[array_position(asked.part_ids, covered.block_id)]
-          when 'message' then (select x.excerpt from message_blocks x
-                                 where x.message_id = r.id::uuid and x.block_id = covered.block_id)
         end as text
       ) block
      where %[2]s
@@ -289,10 +283,10 @@ func searchPresentOrder(a string) string {
 }
 
 var (
-	SearchRowNodeKinds = []string{"issue", "artifact", string(refs.ItemAsk), string(refs.ItemComment), string(refs.ItemMessage)}
+	SearchRowNodeKinds = []string{"issue", "artifact", string(refs.ItemAsk), string(refs.ItemComment)}
 
-	SearchRowKinds   = refs.KindsOf(SearchRowNodeKinds...)
-	searchBlockKinds = refs.KindsOf(refs.BlockNodeKind, refs.ItemAsk.BlockKind(), refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind())
+	SearchRowKinds       = refs.KindsOf(SearchRowNodeKinds...)
+	searchItemBlockKinds = refs.KindsOf(refs.ItemAsk.BlockKind(), refs.ItemComment.BlockKind())
 )
 
 func searchQueryBody(keywordLegs, fused, exclude string, seen int) string {
@@ -300,7 +294,7 @@ func searchQueryBody(keywordLegs, fused, exclude string, seen int) string {
 }
 
 func searchQueryBodyReading(keywordLegs, fused, exclude, texts, shown string, seen int) string {
-	return searchKindsCTE(keywordLegs, exclude, seen) + `ranked as (
+	return searchKindsCTE(keywordLegs, exclude, shown, seen) + `ranked as (
   select *, row_number() over (partition by kind order by own desc, r desc, updated_at desc, id) as pos,
          count(*) over (partition by kind) as matches
     from kinds

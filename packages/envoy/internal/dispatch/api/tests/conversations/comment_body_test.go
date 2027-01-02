@@ -197,10 +197,7 @@ func TestCommentBodyPutAtAStaleETagIsRefusedAndChangesNothing(t *testing.T) {
 
 func indexOwedComment(t *testing.T, database *store.Store, id string) {
 	t.Helper()
-	if indexed, err := refs.IndexOwedItemBlocks(context.Background(), database.Pool.Begin,
-		refs.OwedItemBlock{Kind: refs.ItemComment, ID: id}, apitest.TestOrigins); err != nil || !indexed {
-		t.Fatalf("the reconciliation indexed comment %s = %v (%v), want it indexed", id, indexed, err)
-	}
+	apitest.IndexAsOwed(t, database, refs.ItemComment, id)
 }
 
 // rewordUnindexed stores body as the comment's words, keeps those before it, and leaves the index owed.
@@ -522,7 +519,7 @@ func TestCommentBodyReadPairsTheBodyWithItsOwnRevisionWhileASaveCommits(t *testi
 				if err := database.Pool.QueryRow(ctx, `
 					select count(*) from pg_stat_activity
 					where datname = current_database() and `+lockwaittest.Waiting+` and query = $1
-				`, conversations.ItemBlockRowsQueriesForTest[refs.ItemComment]).Scan(&waiting); err != nil {
+				`, conversations.ItemBlockRowsQueryForTest).Scan(&waiting); err != nil {
 					t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
 				}
 				return waiting, waiting > 0

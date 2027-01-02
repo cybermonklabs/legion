@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { act, render } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
 
-import * as readersScroll from "../doc/readers-scroll";
+import * as readersScroll from "../../lib/readers-scroll";
 import { useListUnderField } from "./list-under-field";
 
 const LINE = 20;

@@ -12,13 +12,13 @@ import (
 // WordsRevisionSQL is the SQL expression of the revision of the words of the comment or the ask
 // whose uuid the expression item gives, as text: the count of its indexed revisions (IndexItem),
 // which each write of its words raises in its own transaction, and 0 where no index has counted
-// it. It is null for a message, which counts none.
+// it. It is null for the name message, whose form of a comment carries none.
 //
 // Words that no edition holds yet, as after a save that the triggers left to the copy's job, count as the next
 // revision. An edit made over the words before them is refused then, and one made over them is not.
 func WordsRevisionSQL(kind ItemKind, item string) string {
 	tables, err := kind.tables()
-	if err != nil || !tables.revisions() {
+	if err != nil {
 		return `null::text`
 	}
 	held := `text_edition_words(present) is not null`

@@ -33,7 +33,7 @@ type referenceKey struct {
 	ToID     string `json:"to_id"`
 }
 
-// Compare compares the next batch of texts after place: what text_links has of them with what the five
+// Compare compares the next batch of texts after place: what text_links has of them with what the four
 // old tables, the facts and the events say. One statement reads both, so a save that runs beside it
 // makes no difference. It states again what a row of text_links holds and does not call
 // text_links_follow, whose mistakes it has to find. After the last text it counts the rows of refs that

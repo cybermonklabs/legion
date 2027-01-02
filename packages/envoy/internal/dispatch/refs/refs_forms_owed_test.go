@@ -471,8 +471,9 @@ func TestABareDeleteFromEachBlockTableLeavesItsOwnerOwed(t *testing.T) {
 		if _, err := tx.Exec(ctx, `delete from `+owner.table+` where `+owner.column+` = $1::uuid`, owner.id); err != nil {
 			t.Fatalf("delete the %s's edges from %s as an older build's re-index does: %v", owner.kind, owner.table, err)
 		}
-		if owed := formsOwed(t, tx); !slices.Equal(owed, []string{owner.kind + " " + owner.id}) {
-			t.Fatalf("after a bare delete from %s the queue holds %v, want the %s owed", owner.table, owed, owner.kind)
+		want := []string{owner.kind + " " + owner.id}
+		if owed := formsOwed(t, tx); !slices.Equal(owed, want) {
+			t.Fatalf("after a bare delete from %s the queue holds %v, want %v owed", owner.table, owed, want)
 		}
 		settleFormsQueue(t, tx)
 	}
@@ -531,13 +532,13 @@ func TestThisBuildsAskWritesSettleAfterTheirParts(t *testing.T) {
 	for _, statement := range []string{
 		`delete from refs where from_kind = 'ask' and from_id = $1`,
 		`delete from ask_block_refs where ask_id = $1::uuid`,
-		`update ask_block_state set owed_at = now() where ask_id = $1::uuid`,
+		`insert into refs_forms_owed (kind, id) values ('ask', $1::uuid) on conflict do nothing`,
 	} {
 		if _, err := tx.Exec(ctx, statement, ask.ID); err != nil {
 			t.Fatalf("leave the ask as an older build's re-index does: %v", err)
 		}
 	}
-	if indexed, err := IndexOwedItemBlocks(ctx, tx.Begin, OwedItemBlock{Kind: ItemAsk, ID: ask.ID}, testOrigins); err != nil || !indexed {
+	if indexed, err := reindexFormsOwed(ctx, tx, ItemAsk, ask.ID); err != nil || !indexed {
 		t.Fatalf("block-index the owed ask = %v (%v), want it indexed", indexed, err)
 	}
 	if edges := edgesFrom(t, tx, "ask", ask.ID); !slices.Equal(edges, []string{"issue CORE-2"}) {
@@ -753,7 +754,7 @@ func TestRebuildRefsLeavesEachSourceOwedUntilThisBuildsBlockIndex(t *testing.T) 
 		t.Fatalf("the bootstrap decisions queue holds %v after rebuild-refs, want the comment alone, as the live one does", owed)
 	}
 
-	if indexed, err := IndexOwedItemBlocks(ctx, database.Pool.Begin, OwedItemBlock{Kind: ItemComment, ID: comment}, testOrigins); err != nil || !indexed {
+	if indexed, err := reindexFormsOwed(ctx, database.Pool, ItemComment, comment); err != nil || !indexed {
 		t.Fatalf("block-index the comment = %v (%v), want it indexed", indexed, err)
 	}
 	if edges := blockEdgesOf(t, database.Pool, "comment_block_refs", "comment_id", comment); len(edges) != 1 {
@@ -807,4 +808,15 @@ func TestRebuildRefsKeepsTheScopesItOwesUntilEveryItemIsMarked(t *testing.T) {
 	if got := scopes(); got != 0 {
 		t.Fatalf("%d scopes are owed after a whole rebuild, want none", got)
 	}
+}
+
+func reindexFormsOwed(ctx context.Context, q interface {
+	store.Queryer
+	Begin(ctx context.Context) (pgx.Tx, error)
+}, kind ItemKind, id string) (bool, error) {
+	source := Owed{Queue: RefsFormsOwed, Kind: string(kind), ID: id}
+	if err := q.QueryRow(ctx, `select enqueued_at from refs_forms_owed where kind = $1 and id = $2::uuid`, source.Kind, id).Scan(&source.EnqueuedAt); err != nil {
+		return false, err
+	}
+	return ReindexOwed(ctx, q.Begin, source, testOrigins)
 }
