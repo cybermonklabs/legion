@@ -492,7 +492,7 @@ func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged, filters string
     join public.artifacts changed on changed.id = d.artifact_id
     join projects p on p.key = changed.project_key
     cross join lateral (select n.number, n.created_at, ` + versions.SearchOf("n") + ` as search from artifact_versions n
-                         where n.artifact_id = changed.id and (n.number, n.created_at) <= (2147483647, 'infinity') and ` + versions.IsDocument("n") + `
+                         where n.artifact_id = changed.id and ` + searchAsOfByNumberAndTime("n") + ` and ` + versions.IsDocument("n") + `
                          order by n.number desc limit 1) v
     cross join lateral (select x.* from artifacts x where x.id = changed.id and v.search @@ q.tsq offset 0) a` + issueOfChanged + `
    where changed.kind = 'doc' and ` + asof.DocumentMayStand("changed", cut) + `
@@ -508,6 +508,10 @@ func searchAsOfDocumentsThen(cut, columns, issue, issueOfChanged, filters string
    where v.search @@ q.tsq` + filters
 }
 
+func searchAsOfByNumberAndTime(version string) string {
+	return "(" + version + ".number, " + version + ".created_at) <= (2147483647, 'infinity')"
+}
+
 var searchAsOfReadableVersionsWithoutWords = `
       select n.artifact_id, n.number, n.created_at, n.markdown
         from unnest(array(select x.id from artifact_versions x where x.search is null and x.mime is null)) as waiting (id)
@@ -516,7 +520,7 @@ var searchAsOfReadableVersionsWithoutWords = `
         join projects p on p.key = a.project_key
        where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
          and n.number = (select l.number from artifact_versions l
-                          where l.artifact_id = n.artifact_id and ` + versions.IsDocument("l") + `
+                          where l.artifact_id = n.artifact_id and ` + searchAsOfByNumberAndTime("l") + ` and ` + versions.IsDocument("l") + `
                           order by l.number desc limit 1)
          and ` + searchOneProject.ofReadable("p.key")
 
@@ -525,7 +529,7 @@ var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a 
   -- the keyword table, which its arm matched.
   left join lateral (
     select case r.kind
-      when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
+      when 'document' then (select ` + versions.TextOf("v") + ` from artifact_versions v where v.artifact_id = r.artifact_id and ` + searchAsOfByNumberAndTime("v") + ` order by v.number desc limit 1)
       when 'ask' then (select k.found_text from ` + askrows.Judged(askrows.ID, askrows.FoundText) + ` k where k.id = r.id::uuid)
       when 'comment' then (select ` + refs.StatusCommentBodySQL("tv.body", searchStatusStoredAuthorSQL("tv.id"), searchViewer) + `
         from text_versions tv where tv.kind = 'comment' and tv.id = r.id)
