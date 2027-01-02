@@ -851,6 +851,7 @@ type SpawnSpec struct {
 
 	AgentProgram string
 	ProgramFile  *ProgramFile
+	CutTurn      bool
 
 	CodexFreshGeneration uint64
 	CodexHomeGeneration  uint64
