@@ -3,7 +3,6 @@ package issues
 import (
 	"encoding/json"
 	"net/http"
-	"slices"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/dispatchwire/report"
