@@ -140,24 +140,9 @@ func report(w io.Writer, tracer *Tracer) bool {
 		fmt.Fprintln(w, "sqlcheck: no statement was sent under a tree scope, so this binary's tests checked none")
 		return false
 	}
-	if slices.ContainsFunc(refused, func(read Read) bool { return errors.Is(read.Err, errNoParser) }) {
-		fmt.Fprintf(w, "sqlcheck: %d statements were sent under a tree scope, and none of them was checked: %v\n", scoped, errNoParser)
-		return true
-	}
-	var reads, unclassed []Read
-	for _, read := range refused {
-		if read.Err != nil {
-			unclassed = append(unclassed, read)
-		} else {
-			reads = append(reads, read)
-		}
-	}
 	fmt.Fprintf(w, "sqlcheck: %d statements sent under a tree scope; %d of them the daemon's reads of tree state across the project, or not classed\n", scoped, len(refused))
-	for _, read := range reads {
+	for _, read := range refused {
 		fmt.Fprintf(w, "sqlcheck: sent under a tree scope without treelock.ProjectRead's refusal: %s\n", read)
-	}
-	for _, read := range unclassed {
-		fmt.Fprintf(w, "sqlcheck: sent under a tree scope and not checked: %s\n", read)
 	}
 	return len(refused) > 0
 }
