@@ -3,6 +3,7 @@
 package search_test
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"math/rand/v2"
@@ -424,57 +425,84 @@ func TestTheWordPairsBringEachTextThatASearchMatches(t *testing.T) {
 	}
 }
 
-// TestAPhraseSearchAtACutReadsTheIndexOfItsWordPairsForRareWords: PostgreSQL expects each word to stand in a text
-// whatever its other words are, so it expects about one text to hold three rare words. Many can, and where it plans with
-// that number it computes the word pairs of every one of them in place of reading the index.
+// TestAPhraseSearchAtACutAsksNoIndexForItsKindsOrItsTime: the kinds of a search and its time let most of the texts
+// through. In a large table PostgreSQL still asks an index for them, to open fewer of the rows that the word pairs found,
+// and then reads that index from end to end.
 //
-// Here each twentieth comment holds the three words apart. The control gives PostgreSQL the same words as a value that it
-// knows while it plans, and the plan then leaves the index out.
-func TestAPhraseSearchAtACutReadsTheIndexOfItsWordPairsForRareWords(t *testing.T) {
+// A small table does not bring that plan. So each search is planned here without the indexes of the words and with a scan
+// of the table as the last resort: PostgreSQL then takes any index that can serve the kinds or the time. In each control
+// one of the two stands as a plain comparison, and an index serves it.
+func TestAPhraseSearchAtACutAsksNoIndexForItsKindsOrItsTime(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.StatementCounter{}
-	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements}, "PLAN", "Survey the canal locks", "The lock keeper's log.")
-	together := w.Comment(t, "The copper lantern whistle.")
+	w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements}, "PLAN", "Mend the copper lantern whistle", "The lock keeper's log.")
+	w.Comment(t, "The copper lantern whistle.")
 	cut := w.Cut(t)
 	w.Fill(t, cut)
-	const textsOfAKind = 1000
-	apitest.SeedExec(t, w.database, "comments and issues beside the one that holds the phrase", `
-		insert into public.search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
-		select made.kind, made.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, made.body, v.body_from, to_tsvector('english', made.body)
-		  from public.search_text_versions v
-		 cross join lateral (
-		   select 'comment' as kind, gen_random_uuid()::text as id,
-		          'drift ' || n || case when n % 20 = 0 then ' copper mast lantern sail whistle' else ' mast sail' end as body
-		     from generate_series(1, $2::int) n
-		    union all
-		   select 'issue', v.project_key || '-' || (1000 + n), 'drift ' || n from generate_series(1, $2::int) n) made
-		 where v.kind = 'comment' and v.id = $1`, together, textsOfAKind)
-	if err := testdb.ExecSetupMaintenance(t.Context(), w.database.Pool, "analyze public.search_text_versions"); err != nil {
-		t.Fatalf("analyze the keyword table: %v", err)
+
+	const noScan = "set local enable_seqscan = off"
+	readsTexts := func(sent explaintest.Statement, settings ...string) string {
+		t.Helper()
+		plan := searchPlanAtTheCut(t, w.database, sent, append([]string{searchkit.SearchWordsMemory, noScan}, settings...), "analyze, timing off")
+		nodes := explaintest.Nodes(t, plan)
+		byPairs := slices.DeleteFunc(slices.Clone(nodes), func(node explaintest.Node) bool {
+			return node.Relation != "search_text_versions" || !strings.Contains(node.Filter+node.RecheckCond, "word_pairs(")
+		})
+		if len(byPairs) != 1 {
+			t.Fatalf("%d steps of the plan ask the word pairs of a text, want 1: %v", len(byPairs), nodes)
+		}
+		if byPairs[0].Type == "Bitmap Heap Scan" {
+			var indexes []string
+			for _, node := range nodes {
+				if node.Type == "Bitmap Index Scan" && strings.HasPrefix(node.Index, "search_text_versions_") {
+					indexes = append(indexes, node.Index)
+				}
+			}
+			return strings.Join(slices.Compact(slices.Sorted(slices.Values(indexes))), " ")
+		}
+		return cmp.Or(byPairs[0].Index, byPairs[0].Type)
+	}
+	const withoutWords = "drop index public.search_text_versions_search"
+	const withoutPairs = "drop index public.search_text_versions_word_pairs"
+	onTheRow := map[string]*regexp.Regexp{
+		"time":  regexp.MustCompile(`\((v\.started_at <= '[^']+'::timestamptz)\) is true`),
+		"kinds": regexp.MustCompile(`\((v\.kind in \([^)]*\))\) is true`),
 	}
 
-	unknownWords := regexp.MustCompile(`\(select (\(\$[0-9]+::text\[\]\)\[[0-9]+\]::tsquery)\)`)
 	const phrase = `"copper lantern whistle"`
-	for name, query := range map[string]url.Values{"by keywords alone": apitest.Keywords(phrase), "by meaning": meaning(phrase)} {
-		sent := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut), cut.String(),
-			"statements that ask the word pairs",
-			func(sql string) bool { return strings.Contains(sql, "word_pairs(v.match_search") },
-			func(response displaymodel.SearchResponse) string {
-				if answer := (searchAnswer{SearchResponse: response}); answer.hit("comment", together) == nil {
-					return "does not find the comment " + together
+	for how, query := range map[string]url.Values{"by keywords alone": apitest.Keywords(phrase), "by meaning": meaning(phrase)} {
+		for _, search := range []struct {
+			kind, found string
+			controls    []string
+		}{{"", "comment", []string{"time"}}, {"comment", "comment", []string{"time"}}, {"issue", "issue", []string{"time", "kinds"}}} {
+			query := maps.Clone(query)
+			if search.kind != "" {
+				query.Set("kind", search.kind)
+			}
+			name := fmt.Sprintf("the search %s for the kind %q", how, search.kind)
+			sent := searchStatementSent(t, statements, w.handler, testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut), cut.String(),
+				"statements that ask the word pairs",
+				func(sql string) bool { return strings.Contains(sql, "word_pairs(v.match_search") },
+				func(response displaymodel.SearchResponse) string {
+					if !slices.ContainsFunc(response.Results, func(hit displaymodel.SearchResult) bool { return hit.Kind == search.found }) {
+						return "finds no " + search.found
+					}
+					return ""
+				})
+			if read := readsTexts(sent, withoutWords); read != "search_text_versions_word_pairs" {
+				t.Errorf("%s finds its texts by %s where the index of the words is gone, want the index of the word pairs", name, read)
+			}
+			if read := readsTexts(sent, withoutWords, withoutPairs); read != "Seq Scan" {
+				t.Errorf("%s: %s serves its kinds or its time", name, read)
+			}
+			for _, control := range search.controls {
+				plain := explaintest.Statement{SQL: onTheRow[control].ReplaceAllString(sent.SQL, "$1"), Args: sent.Args}
+				if plain.SQL == sent.SQL {
+					t.Errorf("%s does not test its %s on the row:\n%s", name, control, sent.SQL)
+				} else if read := readsTexts(plain, withoutWords, withoutPairs); read == "Seq Scan" {
+					t.Errorf("the control: %s, with its %s as a plain comparison, asks no index either, so these plans do not show one", name, control)
 				}
-				return ""
-			})
-		readsPairs := func(sql string) bool {
-			t.Helper()
-			plan := searchPlanAtTheCut(t, w.database, explaintest.Statement{SQL: sql, Args: sent.Args}, []string{searchkit.SearchWordsMemory}, "analyze, timing off")
-			return slices.ContainsFunc(explaintest.Nodes(t, plan), func(node explaintest.Node) bool { return node.Index == "search_text_versions_word_pairs" })
-		}
-		if !readsPairs(sent.SQL) {
-			t.Errorf("the search for %s at a cut %s does not read the index of the word pairs", phrase, name)
-		}
-		if readsPairs(unknownWords.ReplaceAllString(sent.SQL, "$1")) {
-			t.Errorf("the control: %s, with the words known while PostgreSQL plans, the search for %s reads the index too, so these texts do not show the difference", name, phrase)
+			}
 		}
 	}
 }

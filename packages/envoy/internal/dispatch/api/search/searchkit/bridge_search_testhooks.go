@@ -221,7 +221,7 @@ func SearchAsOfQueryByPairsForTest(versions store.TextVersions, ranksFirst bool,
 // argument at param. It answers false where the search does not use the pairs.
 func SearchWordPairsForTest(query string, param int) (condition string, arguments []any, paired bool) {
 	pairs := searchWordPairsOf(query)
-	return pairs.condition(param), pairs.addedTo(nil), pairs != nil
+	return pairs.texts(store.TextVersions{}, 0, param).holdWords, pairs.addedTo(nil), pairs != nil
 }
 
 func SearchAsOfMeaningQueryForTest(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {

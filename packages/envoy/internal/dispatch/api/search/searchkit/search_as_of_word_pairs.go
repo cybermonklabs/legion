@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -99,20 +100,32 @@ func searchWordPairsOf(query string) searchWordPairs {
 	return sides
 }
 
-func (pairs searchWordPairs) condition(param int) string {
+type searchTextsByWords struct{ declared, from, holdWords, ofKinds string }
+
+func (pairs searchWordPairs) texts(versions store.TextVersions, kinds SearchKinds, param int) searchTextsByWords {
+	ofKinds := kinds.versionsOn("v.kind")
 	if pairs == nil {
-		return "v.match_search @@ " + searchAsOfQueryWords
+		return searchTextsByWords{from: "text_versions", holdWords: "v.match_search @@ " + searchAsOfQueryWords, ofKinds: ofKinds}
 	}
-	const held = "word_pairs(v.match_search, v.kind) @> "
+	const from, held = "text_versions_by_pairs", "word_pairs(v.match_search, v.kind) @> "
+	issues := ""
+	if kinds&(1<<searchIssueKind) == 0 {
+		issues = " or " + held + "'{-1}'::integer[]"
+	}
 	texts := searchParam(param) + "::text[]"
 	sides := make([]string, len(pairs))
 	for index, side := range pairs {
-		sides[index] = fmt.Sprintf("v.match_search @@ (select (%s)[%d]::tsquery)", texts, 2*index+1)
+		sides[index] = fmt.Sprintf("v.match_search @@ (%s)[%d]::tsquery", texts, 2*index+1)
 		if side.phrases != "" {
-			sides[index] += fmt.Sprintf(" and (%[1]sword_pairs((%[2]s)[%[3]d]::tsvector, 'comment') or %[1]s'{-1}'::integer[])", held, texts, 2*index+2)
+			sides[index] += fmt.Sprintf(" and (%sword_pairs((%s)[%d]::tsvector, 'comment')%s)", held, texts, 2*index+2, issues)
 		}
 	}
-	return "(" + strings.Join(sides, "\n              or ") + ")"
+	return searchTextsByWords{
+		declared:  from + " as not materialized " + versions.SQLWithStartTestedOnTheRow() + ",\n",
+		from:      from,
+		holdWords: "(" + strings.Join(sides, "\n              or ") + ")",
+		ofKinds:   "(" + ofKinds + ") is true",
+	}
 }
 
 func (pairs searchWordPairs) addedTo(arguments []any) []any {

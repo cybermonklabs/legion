@@ -128,7 +128,23 @@ func (p TextVersionParts) Whole() string {
 // a request carried. Its tables are named with their schema, so a common table expression of the
 // statement that joins it cannot stand in for them.
 func (v TextVersions) SQL() string {
-	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
+	return v.startedBy("v.started_at <= " + v.cutSQL())
+}
+
+// SQLWithStartTestedOnTheRow answers the rows of SQL, and no index of search_text_versions serves
+// its test of started_at. That test passes most of the table. PostgreSQL still asks
+// search_text_versions_item_start for it, and reads that index from end to end, where it means to
+// save the rows that another index found. It is for a reader whose own index finds the rows.
+func (v TextVersions) SQLWithStartTestedOnTheRow() string {
+	return v.startedBy("(v.started_at <= " + v.cutSQL() + ") is true")
+}
+
+func (v TextVersions) cutSQL() string {
+	return "'" + textVersionsTime(v.Cut) + "'::timestamptz"
+}
+
+func (v TextVersions) startedBy(started string) string {
+	cut := v.cutSQL()
 	whole := TextVersionPartsOf("v.search", `(select `+versions.SearchOf("a")+` from public.artifact_versions a
                                             where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version)`).Whole()
 	replaced, holds := " and v.spec_version is not null and v.ended_at < 'infinity'", "v.ended_at > "+cut
@@ -154,7 +170,7 @@ func (v TextVersions) SQL() string {
         end as deleted_at,
         v.search as match_search
    from public.search_text_versions v
-  where v.started_at <= ` + cut + `
+  where ` + started + `
     and ` + holds + `)`
 }
 

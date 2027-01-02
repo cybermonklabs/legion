@@ -24,7 +24,7 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 	if ranksFirst {
 		posts = searchAsOfRankedTexts(searchAsOfLiteral(versions), seen, "$7", kinds.candidateKinds()) + ",\n" + searchAsOfKeptTexts
 	}
-	return searchAsOfMatchedTexts(versions, ranksFirst, kinds, pairs.condition(seen+searchParamsFromSeen)) + posts + searchAsOfIssues(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds())
+	return searchAsOfMatchedTexts(versions, ranksFirst, kinds, pairs, seen+searchParamsFromSeen) + posts + searchAsOfIssues(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds())
 }
 
 func searchAsOfMeaningTexts(versions store.TextVersions, ranksFirst bool, kinds SearchKinds, pairs searchWordPairs) string {
@@ -34,16 +34,15 @@ func searchAsOfMeaningTexts(versions store.TextVersions, ranksFirst bool, kinds 
 	return "text_versions as not materialized " + versions.SQL() + ",\n" + searchAsOfWordsHeld + searchAsOfKeptTexts + searchAsOfIssues(searchAsOfLiteral(versions), true, kinds.candidateKinds())
 }
 
-func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds SearchKinds, holdsWords string) string {
+func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds SearchKinds, pairs searchWordPairs, pairsParam int) string {
 	columns := "v.kind, v.id, "
 	if ranksFirst {
 		columns = "v.kind, v.id, v.issue_key, v.project_key, "
 	}
-	wanted := " and " + kinds.versionsOn("v.kind")
+	projection, ordinary, projected, ofProject := "", "", "", ""
 	if ranksFirst {
-		wanted += SearchAsOfTextsOfProject
+		ofProject = SearchAsOfTextsOfProject
 	}
-	projection, ordinary, projected := "", "", ""
 	if kinds&(1<<searchCommentKind) == 0 {
 		projection = searchAsOfProjectedStatusComments(searchAsOfLiteral(versions))
 		ordinary = " and (v.kind <> 'comment' or v.id not in (select id from status_comment_versions))"
@@ -51,17 +50,18 @@ func searchAsOfMatchedTexts(versions store.TextVersions, ranksFirst bool, kinds 
     from status_comment_versions v, q where v.search @@ q.tsq`
 	}
 	matched := "select " + columns + searchKeywordRank("v.search") + " as r"
-	return "text_versions as not materialized " + versions.SQL() + ",\n" + projection +
+	byWords := pairs.texts(versions, kinds, pairsParam)
+	return "text_versions as not materialized " + versions.SQL() + ",\n" + byWords.declared + projection +
 		"text_matched as materialized (\n" +
 		"  " + matched + "\n" +
-		"    from (select " + columns + "v.search from text_versions v, q\n" +
-		"           where " + searchAsOfQueryTree + " <> 'T' and " + holdsWords + wanted + ordinary + "\n" +
+		"    from (select " + columns + "v.search from " + byWords.from + " v, q\n" +
+		"           where " + searchAsOfQueryTree + " <> 'T' and " + byWords.holdWords + " and " + byWords.ofKinds + ofProject + ordinary + "\n" +
 		"          offset 0) v, q\n" +
 		"   where v.search @@ q.tsq\n" +
 		"  union all\n" +
 		"  " + matched + "\n" +
 		"    from (select " + columns + "v.search from text_versions v, q\n" +
-		"           where " + searchAsOfQueryTree + " = 'T'" + wanted + ordinary + "\n" +
+		"           where " + searchAsOfQueryTree + " = 'T' and " + kinds.versionsOn("v.kind") + ofProject + ordinary + "\n" +
 		"          offset 0) v, q\n" +
 		"   where v.search @@ q.tsq" + projected + "\n" +
 		"),\n"
@@ -203,7 +203,7 @@ func searchAsOfWordsQuery(versions store.TextVersions, kinds SearchKinds, pairs 
 		documents = `(select coalesce(json_agg(d), '[]') from document_matched d where d.id::text in (select w.id from text_kept w where w.kind = 'document'))`
 	}
 	cut, seen := searchAsOfLiteral(versions), searchWordsSeenParam
-	return searchQOpener(5, true) + searchAsOfMatchedTexts(versions, true, kinds, pairs.condition(searchWordsPairsParam)) +
+	return searchQOpener(5, true) + searchAsOfMatchedTexts(versions, true, kinds, pairs, searchWordsPairsParam) +
 		searchAsOfRankedTexts(cut, seen, searchWordsDepthParam, kinds.candidateKinds()) + ",\n" + searchAsOfTiedTexts(cut, seen, searchWordsDepthParam) + `
 select (select coalesce(json_agg(w), '[]') from text_kept w),
        (select coalesce(json_agg(b), '[]') from text_bounds b where b.r is not null),
