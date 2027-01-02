@@ -8,9 +8,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -200,6 +202,14 @@ func TestAFirstTryLeftByAnEarlierReleasesDropHoldsTheKeyUntilTheNextPass(t *test
 	p.holdsKey(t, "after the next pass", false)
 }
 
+// underServerBounds gives the waits of db the lengths that they have in a server, for a test that
+// measures one of them. The function that it answers gives them the test's own end back.
+func underServerBounds(db *Store) (patient func()) {
+	deadline := db.locking.Deadline
+	db.locking.Deadline = clock.Deadline{}
+	return func() { db.locking.Deadline = deadline }
+}
+
 func TestAFirstTryThatGetsNoConnectionDoesNotCallItsProjectBusy(t *testing.T) {
 	t.Parallel()
 	p, free := partitionAwaitingItsGraph(t)
@@ -212,6 +222,7 @@ func TestAFirstTryThatGetsNoConnectionDoesNotCallItsProjectBusy(t *testing.T) {
 		}
 		defer held.Release()
 	}
+	defer underServerBounds(p.db)()
 	recorded, err := p.db.recordMeaningGraphFirstTry(t.Context(), p.key, p.partition, p.graph(MeaningGraphKinds[0]))
 	if recorded || !errors.Is(err, errFirstTryNoConnection) {
 		t.Fatalf("the first try beside a full pool = %t, %v, want %v", recorded, err, errFirstTryNoConnection)
@@ -315,6 +326,18 @@ func TestAFirstTryBesideAnOpenDetachGoesWithTheNextPass(t *testing.T) {
 	p.holdsKey(t, "after the drop", false)
 }
 
+// boundFirstTries ends each wait of p's first tries after the time that it has in a server, counted
+// from the moment when the try has its connection. A machine that stands still then ends no try of
+// another project, and no pass for want of a connection.
+func (p partitionedProject) boundFirstTries() (unbound func()) {
+	p.db.beforeFirstTry = func(project string, end context.CancelCauseFunc) {
+		if project == p.key {
+			time.AfterFunc(meaningGraphFirstTryWait, func() { end(ErrStepWaited) })
+		}
+	}
+	return func() { p.db.beforeFirstTry = nil }
+}
+
 // TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded: a pass builds no graph whose first try it could
 // not record, and goes on to the others: to another project's while a write holds the project's owner
 // lock, and to the other kinds of one partition where the row of one kind alone is refused. The next
@@ -355,7 +378,9 @@ func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
 			t.Fatal(err)
 		}
 		endStatementSnapshot(t, tx)
+		unbound := p.boundFirstTries()
 		requireBuilt(t, p.db, "the pass beside a write of "+p.key, graphsOf("meaning_vectors_p_labl"))
+		unbound()
 		p.requireNoFirstTries(t)
 		if err := tx.Rollback(t.Context()); err != nil {
 			t.Fatal(err)
@@ -380,6 +405,7 @@ func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
 		free()
 		holder, release := p.holdInTurn(t)
 		endStatementSnapshot(t, holder)
+		unbound := p.boundFirstTries()
 		passed := startPass(t, p.db)
 		waiting := testwait.Until(t, "the pass to wait for the project in memory, or to end", func() (int, bool) {
 			waiting := p.db.Pool.WritersInMemoryForTest()
@@ -389,6 +415,7 @@ func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
 			t.Errorf("%d steps wait in memory for the project, want the first try", waiting)
 		}
 		got := testwait.Receive(t, "the pass beside a write of this process", passed)
+		unbound()
 		requireGraphs(t, "the pass beside a write of this process", got.built, got.err, graphsOf("meaning_vectors_p_labl"))
 		p.requireNoFirstTries(t)
 		release()
