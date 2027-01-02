@@ -18,7 +18,7 @@ func (s *Server) patchIssueClaim(w http.ResponseWriter, r *http.Request, body Pa
 		return
 	}
 	if claim != nil {
-		s.claimIssueAs(w, r, ClaimIssueInput{Actor: body.Actor, Force: claim.Force}, claimChangeAnswer)
+		s.claimIssueAs(w, r, ClaimIssueInput{Actor: body.Actor}, claimChangeAnswer)
 		return
 	}
 	actor, human, ok := s.AdmittedCaller(w, r)
@@ -33,7 +33,7 @@ func issueClaimOf(sent json.RawMessage) (*IssueClaimInput, error) {
 		return nil, nil
 	}
 	claim := new(IssueClaimInput)
-	if err := json.Unmarshal(sent, claim); err != nil || len(core.UndeclaredMembers(claim, sent)) != 0 {
+	if err := json.Unmarshal(sent, claim); err != nil {
 		return nil, core.InputErrorf("claim", apicode.InvalidInput, "claim is an object that holds force at most, or null to release the issue")
 	}
 	return claim, nil
@@ -44,5 +44,5 @@ func claimChangeAnswer(applied claimApplied) any {
 	if applied.legionManagedStatus == nil {
 		return answer
 	}
-	return displaymodel.WithRawAdvice(answer, displaymodel.ClaimAdvice{LegionManagedStatus: *applied.legionManagedStatus})
+	return displaymodel.WithRawAdvice(answer, displaymodel.ClaimAdvice{LegionManagedStatus: !*applied.legionManagedStatus})
 }

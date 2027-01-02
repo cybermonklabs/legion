@@ -37,7 +37,7 @@ var (
 		setsIssueState:    append([]string{"state", "reason", "expected_sequence", "actor"}, issueStatusOptions...),
 		closesIssue:       {"state", "request_id", "expected_revision", closeReasonMember},
 		marksIssueStatus:  {"status", "write_id", "expected_sequence", "actor"},
-		changesIssueClaim: {"claim", "actor"},
+		changesIssueClaim: {"claim", "actor", "title", "expected_sequence"},
 	}
 
 	namesOfIssueWrite = map[issueWrite]string{
