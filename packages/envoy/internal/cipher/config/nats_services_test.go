@@ -635,13 +635,13 @@ func TestAnAWSRoleIsAnAccountOfTheHubAlone(t *testing.T) {
 	}
 }
 
-func TestOnlyFanoutAndTheReadServiceTakeTheRoleOfTheirTasks(t *testing.T) {
+func TestOnlyServicesWithATaskRoleOfTheirOwnTakeOne(t *testing.T) {
 	const role = "arn:aws:iam::111122223333:role/example-service"
 	settings := withRoles(t)
 	for entry, taken := range map[string]bool{
-		"fanout/-/*": true, "fanout-answer/-/*": true, "catchup-store/-/*": true, "catchup-answer/-/*": true,
+		"fanout/-/*": true, "fanout-answer/-/*": true, "catchup-store/-/*": true, "catchup-answer/-/*": true, "connection-cut/-/*": true,
 		"capture-read/-/*": false, "audit-read/-/*": false, "audit-drill/-/*": false, "audit-drill-control/-/*": false,
-		"connection-cut/-/*": false, "session-watch/-/*": false, "proof-frontier/-/EXAMPLE": false,
+		"session-watch/-/*": false, "proof-frontier/-/EXAMPLE": false,
 	} {
 		services, err := ParseNATSServices(entry+"="+role, settings)
 		if !taken {

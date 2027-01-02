@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/nats"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 const (
@@ -31,6 +32,11 @@ const (
 
 	envoyLoginMaximumPercent = 200
 	envoyLoginLevelMinutes   = 5
+	envoyLoginCutMinutes     = 10
+
+	envoyLoginServices          = "BROKER_NATS_SERVICES"
+	envoyLoginServerNames       = "BROKER_NATS_SERVER_NAMES"
+	envoyLoginNativeServerNames = "BROKER_NATIVE_NATS_SERVER_NAMES"
 )
 
 //go:embed envoylogin_seeds.sh
@@ -40,10 +46,9 @@ var envoyLoginSeedsScript string
 var envoyLoginLevelScript string
 
 var (
-	kmsKeyArnShape       = regexp.MustCompile(`^arn:aws(?:-[a-z0-9-]+)?:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$`)
-	rdsResourceIDShape   = regexp.MustCompile(`^(?:cluster|db)-[A-Z0-9]+$`)
-	envoyLoginCutServers = []string{"BROKER_NATS_SERVER_NAMES", "BROKER_NATIVE_NATS_SERVER_NAMES"}
-	envoyLoginDatabase   = url.Values{"sslmode": {"verify-full"}, "sslrootcert": {brokerRDSCABundle}}
+	kmsKeyArnShape     = regexp.MustCompile(`^arn:aws(?:-[a-z0-9-]+)?:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Za-z0-9-]+$`)
+	rdsResourceIDShape = regexp.MustCompile(`^(?:cluster|db)-[A-Z0-9]+$`)
+	envoyLoginDatabase = url.Values{"sslmode": {"verify-full"}, "sslrootcert": {brokerRDSCABundle}}
 )
 
 // EnvoyLoginArgs are the inputs of aws:EnvoyLogin. NativeNatsUrls is empty where the hub has one set of servers.
@@ -53,7 +58,9 @@ var (
 // that of AuthCallout's issuer and XkeySeedSecretArn that of its xkey. SecretKmsKeyArns are the keys of your
 // own that encrypt these three secrets. Settings are the program's settings that no other input gives, each by
 // its name. ProgramRecords is the text of the program records, which the program needs where
-// BROKER_NATS_SERVICES has an entry for Dispatch. Cpu and Memory are in the units of an ECS task.
+// BROKER_NATS_SERVICES has an entry for Dispatch. With BROKER_NATS_SERVER_NAMES in Settings, the program
+// ends connections at the hub whose right has ended, and the component lists the program's task role for
+// that. Cpu and Memory are in the units of an ECS task.
 //
 // DatabaseUrl is the address of the login's database on Amazon RDS, without a password, and DatabaseResourceId
 // the resource id of its cluster or instance. DatabaseId is the id that the program gives the database.
@@ -145,10 +152,8 @@ func (args EnvoyLoginArgs) service() (hubService, error) {
 			return hubService{}, core.InputErrorf("settings", "settings.%s has no value", name)
 		}
 	}
-	for _, name := range envoyLoginCutServers {
-		if slices.Contains(names, name) {
-			return hubService{}, core.InputErrorf("settings", "settings.%s is for the cut of connections, which the login cannot make as an AWS role: leave it out", name)
-		}
+	if slices.Contains(names, envoyLoginNativeServerNames) && (!args.cuts() || args.NativeNatsUrls == nil) {
+		return hubService{}, core.InputErrorf("settings", "settings.%s needs nativeNatsUrls and settings.%s too: the login does not start with it alone", envoyLoginNativeServerNames, envoyLoginServerNames)
 	}
 	if err := workload.CheckSettings(names); err != nil {
 		return hubService{}, err
@@ -170,7 +175,7 @@ func (args EnvoyLoginArgs) service() (hubService, error) {
 		}
 	}
 	return hubService{
-		what: "The hub's login", container: envoyLoginContainer, program: workload.Command[0],
+		what: "The hub's login", warning: workload.CutWarning(names, args.NativeNatsUrls != nil), container: envoyLoginContainer, program: workload.Command[0],
 		image: args.Image, audience: args.NatsAudience, cpu: workload.CPU, memory: workload.Memory,
 		tasks: workload.Replicas, healthPort: workload.HealthPort, routesPort: workload.RoutesPort,
 		settleSeconds: workload.SettleSeconds, stopSeconds: workload.GraceSeconds,
@@ -179,7 +184,7 @@ func (args EnvoyLoginArgs) service() (hubService, error) {
 		moreTokens:           []hubServiceToken{{"signInService.audience", envoyLoginSignInToken, envoyLoginSignInDir, args.SignInService.Audience}},
 		volumes:              []string{envoyLoginSeeds},
 		routesTargetGroupArn: args.RoutesTargetGroupArn,
-		parts:                args.parts, policies: args.policies, alarms: envoyLoginAlarms,
+		parts:                args.parts, policies: args.policies, alarms: args.alarms,
 		clusterArn: args.ClusterArn, securityGroupId: args.SecurityGroupId, subnetIds: args.SubnetIds,
 		alarmTopicArn: args.AlarmTopicArn, boundary: args.PermissionsBoundaryArn,
 		region: args.Region, iamPath: args.IamPath, namePrefix: args.NamePrefix, baseTags: args.BaseTags, logRetentionDays: args.LogRetentionDays,
@@ -198,8 +203,28 @@ func (args EnvoyLoginArgs) seedArns() pulumi.StringArrayOutput {
 		}).(pulumi.StringArrayOutput)
 }
 
-func (args EnvoyLoginArgs) parts(physical string, region pulumi.StringOutput) pulumi.Output {
-	return pulumi.All(stringsOrNone(args.NatsUrls), stringsOrNone(args.NativeNatsUrls), pulumi.StringMap(args.Settings).ToStringMapOutput(),
+func (args EnvoyLoginArgs) cuts() bool { return args.Settings[envoyLoginServerNames] != nil }
+
+func (args EnvoyLoginArgs) settings(taskRoleArn pulumi.StringOutput) pulumi.StringMapOutput {
+	given := pulumi.StringMap(args.Settings).ToStringMapOutput().ApplyT(func(settings map[string]string) (map[string]string, error) {
+		cuts := func(entry string) bool { return strings.HasPrefix(entry, natsgrant.KindConnectionCut+"/") }
+		if slices.ContainsFunc(strings.Fields(settings[envoyLoginServices]), cuts) {
+			return nil, core.InputErrorf("settings", "settings.%s has a %s entry: the component writes that entry for its own task role where settings.%s is given", envoyLoginServices, natsgrant.KindConnectionCut, envoyLoginServerNames)
+		}
+		return settings, nil
+	}).(pulumi.StringMapOutput)
+	if !args.cuts() {
+		return given
+	}
+	return pulumi.All(given, taskRoleArn).ApplyT(func(v []any) map[string]string {
+		settings := maps.Clone(v[0].(map[string]string))
+		settings[envoyLoginServices] = strings.TrimSpace(settings[envoyLoginServices] + " " + natsgrant.KindConnectionCut + "/-/*=" + v[1].(string))
+		return settings
+	}).(pulumi.StringMapOutput)
+}
+
+func (args EnvoyLoginArgs) parts(physical string, region, taskRoleArn pulumi.StringOutput) pulumi.Output {
+	return pulumi.All(stringsOrNone(args.NatsUrls), stringsOrNone(args.NativeNatsUrls), args.settings(taskRoleArn),
 		args.DatabaseUrl, args.seedArns(), region).ApplyT(func(v []any) (hubServiceParts, error) {
 		settings, databaseURL, seedArns, awsRegion := v[2].(map[string]string), v[3].(string), v[4].([]string), environment("AWS_REGION", v[5].(string))
 		if _, err := envoyLoginDatabaseUser(databaseURL); err != nil {
@@ -279,8 +304,8 @@ func (args EnvoyLoginArgs) policies(ctx *pulumi.Context, region pulumi.StringOut
 	}
 }
 
-func envoyLoginAlarms(physical string, logGroup pulumi.StringOutput) []hubServiceAlarm {
-	return []hubServiceAlarm{{"-login-level", &cloudwatch.MetricAlarmArgs{
+func (args EnvoyLoginArgs) alarms(physical string, logGroup pulumi.StringOutput) []hubServiceAlarm {
+	alarms := []hubServiceAlarm{{"-login-level", &cloudwatch.MetricAlarmArgs{
 		Name: pulumi.String(physical + "-login-level"),
 		AlarmDescription: pulumi.Sprintf("No task of the hub's login has answered sign-ins at the hub for %d minutes, so nothing new can sign in there by token. "+
 			"The metric is the login level of the program, -1 while it answers at none. Read the newest lines of %s.", envoyLoginLevelMinutes, logGroup),
@@ -289,6 +314,18 @@ func envoyLoginAlarms(physical string, logGroup pulumi.StringOutput) []hubServic
 		EvaluationPeriods: pulumi.Int(envoyLoginLevelMinutes), DatapointsToAlarm: pulumi.Int(envoyLoginLevelMinutes),
 		Threshold: pulumi.Float64(0), ComparisonOperator: pulumi.String("LessThanThreshold"), TreatMissingData: pulumi.String("breaching"),
 	}}}
+	if !args.cuts() {
+		return alarms
+	}
+	return append(alarms, hubServiceAlarm{"-cut-overdue", &cloudwatch.MetricAlarmArgs{
+		Name: pulumi.String(physical + "-cut-overdue"),
+		AlarmDescription: pulumi.Sprintf("The hub's login could not tell that the connections of an ended right are gone, so an ended session or service may still receive messages. "+
+			"The metric is the rise of broker_nats_cut_overdue_total in the last %d minutes. Look in %s for the line that names the servers.", envoyLoginCutMinutes, logGroup),
+		Namespace: pulumi.String("EnvoyLogin"), MetricName: pulumi.String("CutsOverdue"), Dimensions: pulumi.StringMap{"Service": pulumi.String(physical)},
+		Statistic: pulumi.String("Maximum"), Period: pulumi.Int(60),
+		EvaluationPeriods: pulumi.Int(envoyLoginCutMinutes), DatapointsToAlarm: pulumi.Int(1),
+		Threshold: pulumi.Float64(0), ComparisonOperator: pulumi.String("GreaterThanThreshold"), TreatMissingData: pulumi.String("notBreaching"),
+	}})
 }
 
 func envoyLoginDatabaseUser(address string) (string, error) {

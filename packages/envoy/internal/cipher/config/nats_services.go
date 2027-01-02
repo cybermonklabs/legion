@@ -75,11 +75,11 @@ func NATSServiceKinds() []NATSServiceKind { return slices.Sorted(maps.Keys(natsS
 // says what the entry must name. The kinds here need an account that belongs to one program.
 func (kind NATSServiceKind) CheckAccount(account identity.Kind) error {
 	switch kind {
-	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl, NATSConnectionCut, NATSSessionWatch:
+	case NATSProofFrontier, NATSCaptureRead, NATSAuditRead, NATSAuditDrill, NATSAuditDrillControl, NATSSessionWatch:
 		if !boot.IsPodKind(account) {
 			return errors.New("must name a Kubernetes ServiceAccount")
 		}
-	case NATSCatchupStore, NATSCatchupAnswer, NATSFanout, NATSFanoutAnswer:
+	case NATSCatchupStore, NATSCatchupAnswer, NATSFanout, NATSFanoutAnswer, NATSConnectionCut:
 		if !boot.IsPodKind(account) && !boot.IsTaskRoleKind(account) {
 			return errors.New("must name a Kubernetes ServiceAccount or the AWS role of its tasks")
 		}

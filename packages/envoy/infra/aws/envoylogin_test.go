@@ -1,7 +1,9 @@
 package aws_test
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -12,11 +14,19 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
+	p "github.com/pulumi/pulumi-go-provider"
+	"github.com/pulumi/pulumi-go-provider/integration/fake"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	pulumirpc "github.com/pulumi/pulumi/sdk/v3/proto/go"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/emptypb"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
 	"github.com/sjawhar/envoy/infra/internal/logintest"
@@ -150,6 +160,82 @@ func TestTheLoginGetsTheSettingsOfItsInputs(t *testing.T) {
 					require.True(t, mounted[path.Dir(value)], "%s names %s, where no volume is mounted", name, value)
 				}
 			}
+		})
+	}
+}
+
+func TestTheLoginCutsConnectionsAsItsOwnTaskRole(t *testing.T) {
+	const names, daemon = "example-nats,example-nats-1,example-nats-2", "daemon/-/*=arn:aws:iam::000000000000:role/example-daemon"
+	environment := func(settings map[string]string) (map[string]string, string) {
+		m, resp, err := construct(t, loginType, "login", inputs(t, loginArgsWith(settings), fromUpstream), false)
+		require.NoError(t, err)
+		var containers []listenerTaskContainer
+		require.NoError(t, json.Unmarshal([]byte(childrenOf(t, m)["login-task"].Inputs["containerDefinitions"].StringValue()), &containers))
+		return containers[0].env(t), resp.State.Get("taskRoleArn").AsString()
+	}
+	for what, given := range map[string]string{"beside another entry": daemon, "alone": ""} {
+		t.Run(what, func(t *testing.T) {
+			settings := map[string]string{}
+			if given != "" {
+				settings["BROKER_NATS_SERVICES"] = given
+			}
+			want, _ := environment(settings)
+			settings["BROKER_NATS_SERVER_NAMES"] = names
+			got, role := environment(settings)
+			delete(want, "ENVOY_LOGIN_WITHOUT_CUT")
+			want["BROKER_NATS_SERVER_NAMES"] = names
+			want["BROKER_NATS_SERVICES"] = strings.TrimSpace(given + " connection-cut/-/*=" + role)
+			require.Equal(t, want, got)
+
+			const arn = "arn:aws:iam::000000000000:role/envoy/trial-login-task-role"
+			got["BROKER_NATS_SERVICES"] = strings.Replace(got["BROKER_NATS_SERVICES"], role, arn, 1)
+			require.NoError(t, loginRefusal(t, got))
+		})
+	}
+}
+
+type warnedEngine struct {
+	pulumitest.Engine
+	mu       sync.Mutex
+	warnings []string
+}
+
+func (e *warnedEngine) Log(_ context.Context, request *pulumirpc.LogRequest) (*emptypb.Empty, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if request.GetSeverity() == pulumirpc.LogSeverity_WARNING {
+		e.warnings = append(e.warnings, request.GetMessage())
+	}
+	return &emptypb.Empty{}, nil
+}
+
+func TestThePreviewWarnsOfAListOfServersWithoutItsNames(t *testing.T) {
+	const first, second = "BROKER_NATS_SERVER_NAMES", "BROKER_NATIVE_NATS_SERVER_NAMES"
+	for what, row := range map[string]struct {
+		native   bool
+		settings map[string]string
+		want     string
+	}{
+		"no names":                     {false, nil, first},
+		"the names of the one list":    {false, map[string]string{first: "example-nats"}, ""},
+		"no names for the second list": {true, map[string]string{first: "example-nats"}, second},
+		"the names of both lists":      {true, map[string]string{first: "example-nats", second: "example-mailboxes"}, ""},
+	} {
+		t.Run(what, func(t *testing.T) {
+			args := loginArgsWith(row.settings)
+			if row.native {
+				args.NativeNatsUrls = pulumi.ToStringArray([]string{"nats://example-mailboxes.internal.example:4222"})
+			}
+			engine := &warnedEngine{Engine: pulumitest.NewEngine()}
+			_, err := pulumitest.ConstructOn(t, engine, fake.NewResourceMonitorServer(newMocks()), loginType, "login",
+				inputs(t, args, unknownFromUpstream), true, map[tokens.Package]p.ProviderReference{"aws": {Urn: resource.URN(providerURN), ID: "example-aws-id"}})
+			require.NoError(t, err)
+			if row.want == "" {
+				require.Empty(t, engine.warnings)
+				return
+			}
+			require.Len(t, engine.warnings, 1)
+			require.Contains(t, engine.warnings[0], "settings."+row.want+" is not given")
 		})
 	}
 }
@@ -333,6 +419,46 @@ func TestTheLoginRingsWhereNoTaskAnswersTheHub(t *testing.T) {
 	require.Empty(t, published("# nothing yet\n"), "a task that has not measured its level counts as missing")
 }
 
+func TestTheLoginRingsWhereAnEndedConnectionStays(t *testing.T) {
+	_, children := loginContainers(t, loginArgs())
+	require.NotContains(t, children, "login-cut-overdue", "a login that cuts nothing")
+
+	containers, children := loginContainers(t, loginArgsWith(map[string]string{"BROKER_NATS_SERVER_NAMES": "example-nats"}))
+	alarm := inputsOf(t, children, "login-cut-overdue")
+	require.Equal(t, "GreaterThanThreshold", alarm["comparisonOperator"])
+	require.InDelta(t, 0, alarm["threshold"], 0)
+	require.InDelta(t, 1, alarm["datapointsToAlarm"], 0, "one minute with a rise is enough")
+	require.Equal(t, "notBreaching", alarm["treatMissingData"], "the alarm of the level tells when no task answers")
+	require.Equal(t, inputsOf(t, children, "login-login-level")["alarmActions"], alarm["alarmActions"])
+
+	const level = "broker_nats_callout_login_level 2\n"
+	silent, stays := "broker_nats_cut_overdue_total{reason=\"server_silent\"} ", "broker_nats_cut_overdue_total{reason=\"connection_stays\"} "
+	rounds := []string{level + silent + "0\n" + stays + "0\n", level + silent + "1\n" + stays + "2\n", "# nothing\n", level + silent + "1\n" + stays + "2\n", level + silent + "2\n" + stays + "2\n"}
+	var asked atomic.Int32
+	program := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, rounds[asked.Add(1)-1])
+	}))
+	defer program.Close()
+	dir, script := t.TempDir(), containers["login-level"]
+	sleep := fmt.Sprintf("#!/bin/sh\necho >> %[1]s/rounds\n[ $(wc -l < %[1]s/rounds) -lt %[2]d ] || kill -TERM \"$PPID\"\n", dir, len(rounds))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "sleep"), []byte(sleep), 0o700))
+	cmd := exec.CommandContext(t.Context(), script.EntryPoint[0], script.EntryPoint[1:]...)
+	cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "LOGIN_METRICS_URL=" + program.URL, "LOGIN_SERVICE=" + script.env(t)["LOGIN_SERVICE"]}
+	out, err := cmd.Output()
+	require.NoError(t, err)
+	var rises []float64
+	for text := range strings.Lines(string(out)) {
+		var line map[string]any
+		require.NoError(t, json.Unmarshal([]byte(text), &line), text)
+		rises = append(rises, line[alarm["metricName"].(string)].(float64))
+		measured := line["_aws"].(map[string]any)["CloudWatchMetrics"].([]any)[0].(map[string]any)
+		require.Equal(t, alarm["namespace"], measured["Namespace"])
+		require.Contains(t, measured["Metrics"], map[string]any{"Name": alarm["metricName"]})
+		require.Equal(t, map[string]any{"Service": line["Service"]}, alarm["dimensions"])
+	}
+	require.Equal(t, []float64{0, 3, 0, 1}, rises, "each rise counts once, also over a round without an answer")
+}
+
 func TestTheLoginNamesThePortOfItsRoutesAndOpensNone(t *testing.T) {
 	m, resp, err := construct(t, loginType, "login", inputs(t, loginArgs(), fromUpstream), false)
 	require.NoError(t, err)
@@ -386,8 +512,9 @@ func TestTheLoginRefusesAnInputItCannotRunWith(t *testing.T) {
 		"every user":                          {set("databaseUrl", strings.Replace(loginDatabase, "envoy_login@", "*@", 1)), "databaseUrl names no user"},
 		"a secret by its name":                {set("issuerSeedSecretArn", "example/login/issuer"), "issuerSeedSecretArn must be the full"},
 		"a key by its alias":                  {func(i in) { i["secretKmsKeyArns"] = property.New([]property.Value{property.New("alias/example")}) }, "secretKmsKeyArns must hold"},
-		"a server to cut":                     {setting("BROKER_NATS_SERVER_NAMES", "example-nats-0"), "settings.BROKER_NATS_SERVER_NAMES is for the cut"},
-		"a native server to cut":              {setting("BROKER_NATIVE_NATS_SERVER_NAMES", "example-nats-0"), "settings.BROKER_NATIVE_NATS_SERVER_NAMES is for the cut"},
+		"no server to cut at":                 {setting("BROKER_NATS_SERVER_NAMES", " "), "settings.BROKER_NATS_SERVER_NAMES is empty"},
+		"only native servers to cut at":       {setting("BROKER_NATIVE_NATS_SERVER_NAMES", "example-mailboxes"), "settings.BROKER_NATIVE_NATS_SERVER_NAMES needs nativeNatsUrls and settings.BROKER_NATS_SERVER_NAMES too"},
+		"another account for the cut":         {setting("BROKER_NATS_SERVICES", "connection-cut/-/*=arn:aws:iam::000000000000:role/example-other"), "settings.BROKER_NATS_SERVICES has a connection-cut entry"},
 		"an unknown setting":                  {setting("EXAMPLE_SETTING", "x"), "settings.EXAMPLE_SETTING is no setting"},
 		"a setting of the component":          {setting("ENVOY_LOGIN_MODE", "judge"), "settings.ENVOY_LOGIN_MODE: the component writes this setting itself"},
 		"the file of the records":             {setting("BROKER_NATS_PROGRAM_RECORDS_FILE", "/etc/example.json"), "settings.BROKER_NATS_PROGRAM_RECORDS_FILE: the component writes this setting from programRecords"},
@@ -410,6 +537,8 @@ func TestTheLoginRefusesAnInputItCannotRunWith(t *testing.T) {
 }
 
 func TestTheLoginRendersBeforeItsInputsAreKnown(t *testing.T) {
-	_, _, err := construct(t, loginType, "login", inputs(t, loginArgs(), unknownFromUpstream), true)
-	require.NoError(t, err)
+	for _, settings := range []map[string]string{nil, {"BROKER_NATS_SERVER_NAMES": "example-nats"}} {
+		_, _, err := construct(t, loginType, "login", inputs(t, loginArgsWith(settings), unknownFromUpstream), true)
+		require.NoError(t, err)
+	}
 }

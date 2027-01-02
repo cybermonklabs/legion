@@ -41,7 +41,8 @@ type hubService struct {
 	maximumPercent int
 	moreTokens     []hubServiceToken
 	volumes        []string
-	parts          func(physical string, region pulumi.StringOutput) pulumi.Output
+	parts          func(physical string, region, taskRoleArn pulumi.StringOutput) pulumi.Output
+	warning        string
 	policies       func(ctx *pulumi.Context, region pulumi.StringOutput, invoke pulumi.InvokeOption) []hubServicePolicy
 	alarms         func(physical string, logGroup pulumi.StringOutput) []hubServiceAlarm
 
@@ -140,6 +141,11 @@ func newHubService[A any](ctx *pulumi.Context, typ, name string, comp pulumi.Com
 	if err := ctx.RegisterComponentResource(typ, name, comp, opts...); err != nil {
 		return none, err
 	}
+	if s.warning != "" {
+		if err := ctx.Log.Warn(s.warning, &pulumi.LogArgs{Resource: comp}); err != nil {
+			return none, err
+		}
+	}
 	return s.run(ctx, name, comp)
 }
 
@@ -192,7 +198,7 @@ func (s hubService) run(ctx *pulumi.Context, name string, comp pulumi.Resource) 
 
 	taskArgs := fargateTask{
 		family: physical, cpu: s.cpu, memory: s.memory, executionRoleArn: execution.Arn, taskRoleArn: taskRole.Arn, tags: tags,
-		containerDefinitions: pulumi.All(s.partsOf(physical, region), logs.Name, region).ApplyT(func(v []any) string {
+		containerDefinitions: pulumi.All(s.partsOf(physical, region, taskRole.Arn), logs.Name, region).ApplyT(func(v []any) string {
 			return s.containers(v[0].(hubServiceParts), v[1].(string), v[2].(string))
 		}).(pulumi.StringOutput),
 	}.args()
@@ -265,9 +271,9 @@ func checkProgramRecords(text string) error {
 	return nil
 }
 
-func (s hubService) partsOf(physical string, region pulumi.StringOutput) pulumi.Output {
+func (s hubService) partsOf(physical string, region, taskRoleArn pulumi.StringOutput) pulumi.Output {
 	if s.parts != nil {
-		return s.parts(physical, region)
+		return s.parts(physical, region, taskRoleArn)
 	}
 	return s.natsUrls.ToStringArrayOutput().ApplyT(func(natsURLs []string) (hubServiceParts, error) {
 		if len(natsURLs) == 0 {
