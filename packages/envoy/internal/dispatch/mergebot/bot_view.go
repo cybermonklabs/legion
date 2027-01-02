@@ -285,7 +285,7 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 		}
 		mergeable := pr
 		mergeable.GitHubReadiness = &answered
-		if take := v.WouldTake(ctx, s, mergeable, base); !take.Take && !take.Running && take.Unread == "" {
+		if take := v.WouldTake(ctx, s, mergeable, base); take.Declines() {
 			return take
 		}
 		return takeOf(r, pr)

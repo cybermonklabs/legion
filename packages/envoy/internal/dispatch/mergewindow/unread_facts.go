@@ -3,6 +3,7 @@ package mergewindow
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -110,6 +111,10 @@ func (f *facts) merge(g facts) {
 	}
 }
 
+func (f facts) clone() facts {
+	return facts{names: slices.Clone(f.names), notes: maps.Clone(f.notes), kinds: f.kinds}
+}
+
 func (w *window) unreadFact(q int) (string, string) {
 	p := w.prs[q]
 	queue, cause := fmt.Sprintf("the queue of #%d", p.Number), p.UnreadCauses[UnreadQueue]
@@ -127,7 +132,7 @@ func (w *window) unreadFact(q int) (string, string) {
 	case unread && w.readiness[q].Unread != "":
 		return w.readiness[q].Unread, w.readiness[q].Cause
 	case w.botUnread(q) != "":
-		return w.botUnread(q), ""
+		return w.botUnread(q), w.takes[q].cause
 	case unread || !QueuePlaceUnread(p):
 		return fmt.Sprintf("the stack of #%d", p.Number), p.UnreadCauses[UnreadStack]
 	}
@@ -149,7 +154,7 @@ func UnreadRankFact(p PullRequest) string {
 // reads keeps its held label until their bound (boundPeerReads). A draft whose state is not read
 // now waits on its state read (unreadLayer), as the same pull request's unread state does where it
 // is no draft.
-func (w *window) addPeerUnread(f *facts, q question) string {
+func (w *window) addPeerUnread(f *facts, q question) (string, []string) {
 	fact, cause := w.unreadFact(q.q)
 	p := w.prs[q.q]
 	peer := false
@@ -166,7 +171,32 @@ func (w *window) addPeerUnread(f *facts, q question) string {
 		}
 	}
 	f.addRead(fact, cause, p.Number, peer)
-	return fact
+	beside := w.alsoUnread(q.q, fact)
+	for _, also := range beside {
+		f.add(also.fact, also.cause, p.Number)
+	}
+	return w.splitLower(q.q, fact, beside)
+}
+
+func (w *window) addUnreadFact(f *facts, q, pull int) (string, []string) {
+	fact, cause := w.unreadFact(q)
+	f.add(fact, cause, pull)
+	beside := w.alsoUnread(q, fact)
+	for _, also := range beside {
+		f.add(also.fact, also.cause, pull)
+	}
+	return w.splitLower(q, fact, beside)
+}
+
+func (w *window) splitLower(q int, fact string, beside []lowerRead) (string, []string) {
+	var names []string
+	for _, also := range beside {
+		names = append(names, also.fact)
+	}
+	if w.takes != nil && slices.ContainsFunc(w.takes[q].lower, func(lower lowerRead) bool { return lower.fact == fact }) {
+		return "", append([]string{fact}, names...)
+	}
+	return fact, names
 }
 
 func recordAsked(asked map[string]int, number int, facts ...string) map[string]int {
@@ -194,6 +224,28 @@ func mergeAsked(into, from map[string]int) map[string]int {
 		}
 	}
 	return into
+}
+
+func (w *window) mergeOwnAsked(into, from map[string]int) map[string]int {
+	for fact, number := range from {
+		if into == nil {
+			into = map[string]int{}
+		}
+		if held, ok := into[fact]; !ok || held != number && w.ownsFact(number, fact) && !w.ownsFact(held, fact) {
+			into[fact] = number
+		}
+	}
+	return into
+}
+
+func (w *window) ownsFact(number int, fact string) bool {
+	q := w.byNumber(number)
+	if q < 0 {
+		return false
+	}
+	at, placed := w.placed[q]
+	return fact == queueFactName(number) || fact == w.unreadLayer[q].Unread || fact == w.readiness[q].Unread ||
+		placed && fact == at.Unread || w.s.Bot != nil && fact == w.s.Bot.Takes[number].Unread
 }
 
 func (w *window) canDeferPeerRead(i int) bool {

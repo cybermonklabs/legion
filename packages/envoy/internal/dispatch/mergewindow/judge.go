@@ -78,6 +78,11 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 		unread.add(w.unreadLayer[i].Unread, w.unreadLayer[i].Cause, p.Number)
 	}
 	var mayHold map[string]int
+	type besideReads struct {
+		number int
+		facts  []string
+	}
+	var beside []besideReads
 	var holders []Holder
 	baseConflict := false
 	unanswered := false
@@ -120,10 +125,12 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 				runUnread = true
 				unread.add(fmt.Sprintf("the stack of #%d, not up to date", x.Number), "", x.Number)
 			} else if w.holderUnread(q.q) && !holds {
-				fact, cause := w.unreadFact(q.q)
-				unread.add(fact, cause, other.Number)
+				fact, also := w.addUnreadFact(&unread, q.q, other.Number)
 				if mayLand {
 					mayHold = recordAsked(mayHold, other.Number, fact)
+					if len(also) > 0 {
+						beside = append(beside, besideReads{other.Number, also})
+					}
 				}
 				unanswered = true
 			} else {
@@ -153,12 +160,18 @@ func (w *window) judgeRun(i int, a Answers, baseConflicts map[landingChange]bool
 				}
 			}
 			if w.holderUnread(q.q) {
-				fact := w.addPeerUnread(&unread, q)
+				fact, also := w.addPeerUnread(&unread, q)
 				if mayLand {
 					mayHold = recordAsked(mayHold, other.Number, fact)
+					if len(also) > 0 {
+						beside = append(beside, besideReads{other.Number, also})
+					}
 				}
 			}
 		}
+	}
+	for _, b := range beside {
+		mayHold = recordAsked(mayHold, b.number, b.facts...)
 	}
 	baseSettled := baseConflict && !subjectUnread && !runUnread && !(w.s.BotHeadChecks && QueuePlaceUnread(p))
 	switch {

@@ -3,6 +3,7 @@ package mergewindow
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 )
@@ -106,7 +107,7 @@ type window struct {
 	staleLandings map[landingChange]bool
 	running       []runningHold
 	replayed      int
-	factReads     int
+	placed        map[int]Readiness
 	// peer is, of each pull request, whether a run may ask about a conflict with it (mayBeAsked),
 	// read by refreshRanks once the window's facts are set.
 	peer          []bool
@@ -440,7 +441,7 @@ func (w *window) botLeavesOut(i int) bool {
 		return false
 	}
 	take, answered := w.botTake(i)
-	return BotRefuses(w.prs[i]) != "" || answered && !take.Take && !take.Running && take.Unread == ""
+	return BotRefuses(w.prs[i]) != "" || answered && take.Declines()
 }
 
 func (w *window) botTake(i int) (BotTake, bool) {
@@ -453,30 +454,65 @@ func (w *window) botTake(i int) (BotTake, bool) {
 type botAnswer struct {
 	BotTake
 	answered bool
+	cause    string
+	lower    []lowerRead
+}
+
+type lowerRead struct {
+	fact, cause string
 }
 
 func (w *window) readBotTake(i int) botAnswer {
 	if w.botExcludes(i) {
 		return botAnswer{answered: true}
 	}
-	lowerUnread, lowerNumber := "", 0
-	for layer := range w.reach[i] {
+	lower, refused := w.lowerReads(i)
+	if refused {
+		return botAnswer{answered: true}
+	}
+	take, answered := w.s.Bot.Takes[w.prs[i].Number]
+	switch {
+	case len(lower) == 0:
+	case take.Take || take.Running && w.running[i].ok:
+		return botAnswer{BotTake: BotTake{Unread: lower[0].fact}, answered: true, cause: lower[0].cause, lower: lower}
+	case take.Unread != "" || !answered:
+		return botAnswer{BotTake: take, answered: answered, cause: w.answerCause(i, take.Unread), lower: lower}
+	}
+	return botAnswer{BotTake: take, answered: answered, cause: w.answerCause(i, take.Unread)}
+}
+
+func (w *window) lowerReads(i int) ([]lowerRead, bool) {
+	if len(w.reach[i]) <= 1 {
+		return nil, false
+	}
+	var lower []lowerRead
+	for _, layer := range slices.Sorted(maps.Keys(w.reach[i])) {
 		if layer == i {
 			continue
 		}
-		unread, wait := w.lowerTake(layer)
+		unread, cause, wait := w.lowerTake(layer)
 		if wait == lowerRefused {
-			return botAnswer{answered: true}
+			return nil, true
 		}
-		if n := w.prs[layer].Number; unread != "" && (lowerUnread == "" || n < lowerNumber) {
-			lowerUnread, lowerNumber = unread, n
+		if unread != "" && !slices.ContainsFunc(lower, func(r lowerRead) bool { return r.fact == unread }) {
+			lower = append(lower, lowerRead{unread, cause})
 		}
 	}
-	take, answered := w.s.Bot.Takes[w.prs[i].Number]
-	if lowerUnread != "" && (take.Take || take.Running) {
-		return botAnswer{BotTake: BotTake{Unread: lowerUnread}, answered: true}
+	return lower, false
+}
+
+func (w *window) alsoUnread(q int, fact string) []lowerRead {
+	if w.takes == nil || fact == "" || w.flying[q] {
+		return nil
 	}
-	return botAnswer{BotTake: take, answered: answered}
+	if fact == queueFactName(w.prs[q].Number) {
+		if w.queueAlone(q) {
+			return nil
+		}
+	} else if fact != w.botUnread(q) && fact != w.readiness[q].Unread && fact != w.unreadLayer[q].Unread {
+		return nil
+	}
+	return slices.DeleteFunc(slices.Clone(w.takes[q].lower), func(lower lowerRead) bool { return lower.fact == fact })
 }
 
 type lowerWait int
@@ -489,30 +525,36 @@ const (
 	lowerFacts
 )
 
-func (w *window) lowerTake(k int) (string, lowerWait) {
+func (w *window) lowerTake(k int) (string, string, lowerWait) {
 	p := &w.prs[k]
 	if w.queued(k) || w.flying[k] {
-		return "", lowerNoWait
+		return "", "", lowerNoWait
 	}
 	take, answered := w.s.Bot.Takes[p.Number]
-	if w.botExcludes(k) || BotRefuses(*p) != "" || answered && !take.Take && !take.Running && take.Unread == "" {
+	if w.botExcludes(k) || BotRefuses(*p) != "" || answered && take.Declines() {
 		if w.queueUnread(k) {
-			return queueFactName(p.Number), lowerQueue
+			return queueFactName(p.Number), p.UnreadCauses[UnreadQueue], lowerQueue
 		}
-		return "", lowerRefused
+		return "", "", lowerRefused
 	}
 	layer := w.unreadLayer[k]
-	if layer.Fact == UnreadQueue && !queuePlaceUnread(p) {
-		q := *p
-		_, layer = w.readLayer(&q, WindowReadiness(q, w.bases[q.BaseRef], w.s.Producer, w.s.Admission))
+	if at, read := w.placed[k]; read {
+		layer = at
 	}
 	switch {
 	case answered && take.Unread != "":
-		return take.Unread, lowerAnswer
+		return take.Unread, w.answerCause(k, take.Unread), lowerAnswer
 	case answered || w.running[k].ok || layer.Unread == "":
-		return "", lowerNoWait
+		return "", "", lowerNoWait
 	}
-	return layer.Unread, lowerFacts
+	return layer.Unread, layer.Cause, lowerFacts
+}
+
+func (w *window) answerCause(i int, fact string) string {
+	if p := &w.prs[i]; fact == queueFactName(p.Number) {
+		return p.UnreadCauses[UnreadQueue]
+	}
+	return ""
 }
 
 func (w *window) botExcludes(i int) bool {

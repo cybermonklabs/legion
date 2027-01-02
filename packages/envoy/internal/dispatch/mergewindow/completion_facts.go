@@ -156,7 +156,7 @@ func (c *factCollector) addPR(i int) {
 
 func (c *factCollector) addFacts(i int, rank bool) {
 	w, p := c.w, &c.w.prs[i]
-	w.factReads++
+	w.countFactRead()
 	if w.strictQueueUnread[i] {
 		c.addQueue(i)
 	}
@@ -192,18 +192,18 @@ func (c *factCollector) addFacts(i int, rank bool) {
 		}
 	}
 	if offer != "" {
-		c.add(replayKey{kind: replayOffer, name: offer}, "", i)
+		c.add(replayKey{kind: replayOffer, name: offer}, w.answerCause(i, offer), i)
 	}
-	if take, _ := w.botTake(i); take.Unread == "" && offer == "" {
+	if take, _ := w.botTake(i); take.Unread == "" && offer == "" || w.queueAlone(i) {
 		return
 	}
 	for _, k := range slices.Sorted(maps.Keys(w.reach[i])) {
 		if k == i {
 			continue
 		}
-		switch fact, wait := w.lowerTake(k); wait {
+		switch fact, cause, wait := w.lowerTake(k); wait {
 		case lowerAnswer:
-			c.add(replayKey{kind: replayOffer, name: fact}, "", k)
+			c.add(replayKey{kind: replayOffer, name: fact}, cause, k)
 		case lowerQueue:
 			c.addQueue(k)
 		case lowerFacts:

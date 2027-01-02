@@ -27,13 +27,14 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 	var copiedQueue, copiedOffers, copiedAnswers, copiedReads bool
 	var replayedReadiness map[int]bool
 	var byHeadRef map[string]int
-	var entered []int
+	var entered, placedAt []int
 	for k, fact := range facts {
 		if fact.key.kind != replayQueue && (fact.key.kind != replayEntry || values[k] == 0) {
 			continue
 		}
 		for _, i := range fact.members {
 			p := pr(i)
+			placedAt = append(placedAt, i)
 			p.Queued = values[k] != 0
 			p.QueueHead = ""
 			p.Unread = slices.DeleteFunc(slices.Clone(p.Unread), func(s string) bool { return s == UnreadQueue })
@@ -147,6 +148,17 @@ func (w *window) world(facts []replayFact, values []int, ranks []DeliveryRank, r
 			v.s.Queue, copiedQueue = slices.Clone(v.s.Queue), true
 		}
 		v.s.Queue = append(v.s.Queue, QueueEntry{Number: v.prs[i].Number, Head: v.prs[i].Head})
+	}
+	copiedPlaced := false
+	for _, i := range placedAt {
+		if v.unreadLayer[i].Fact != UnreadQueue || v.queued(i) {
+			continue
+		}
+		if !copiedPlaced {
+			v.placed, copiedPlaced = map[int]Readiness{}, true
+		}
+		p := v.prs[i]
+		_, v.placed[i] = v.readLayer(&p, WindowReadiness(p, v.bases[p.BaseRef], v.s.Producer, v.s.Admission))
 	}
 	v.refreshRanks()
 	return &v, a
