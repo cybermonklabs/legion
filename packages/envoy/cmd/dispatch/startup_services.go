@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -79,7 +80,7 @@ func (startup *startupState) prepareServices() {
 	broker := newBroker(boot.RecipientsByLookup)
 	startup.stopCount = broker.Count(startup.met, database.Pool)
 	broker.TimeDeliveries(events.NewLiveDelivery(startup.met, clock.Real()))
-	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
+	documentService, documentOrigins := newDocumentService(boot, serverURL, startup.codec, docs.Deps{
 		Store:       database,
 		Events:      broker,
 		Identity:    requestIdentity,
@@ -257,7 +258,8 @@ func (startup *startupState) configureRuntime() {
 	startup.shares = shares
 }
 
-func newDocumentService(boot bootConfig, serverURL string, built docs.Deps) (*docs.Service, text.Origins) {
+func newDocumentService(boot bootConfig, serverURL string, codec doctext.Codec, built docs.Deps) (*docs.Service, text.Origins) {
+	built.Text = codec
 	deps := documentDeps(boot, serverURL, built)
 	return docs.New(deps), deps.Origins
 }
