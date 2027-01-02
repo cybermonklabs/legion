@@ -507,12 +507,12 @@ type PreparedAsk =
 // compares the question with the answered ones. Its refusal, any 4xx but 408 and 429
 // (createDryRunRefused), ends the command before anything is uploaded or written. --force asks for
 // no comparison, so a forced ask sends no dry run. Its pictures, like those of an ask whose dry
-// run the command could not read (a 408, 429 or 5xx, or no answer in the comparison's time), are
-// checked only by their uploads and the create: such an ask is created unread, as INFRA-10401
-// creates any ask that it could not compare, and a refusal of the create names the pictures it
-// stored. An ask with pictures goes only to a server whose ask edit takes the dry run
-// (keepsAttachments). An older server, one whose create takes no dry run, gets the question it
-// stores checked here.
+// run the command could not read (such as a 408, 429 or 5xx, a lost connection, or no answer in
+// the comparison's time), are checked only by their uploads and the create: such an ask is created
+// unread, as INFRA-10401 creates any ask that it could not compare, and a refusal of the create
+// names the pictures it stored. An ask with pictures goes only to a server whose ask edit takes the
+// dry run (keepsAttachments). An older server, one whose create takes no dry run, gets the
+// question it stores checked here.
 async function prepareAsk(
   client: DispatchClient,
   targets: Pick<DocumentTargets, "documentOwner" | "resolveDocument">,

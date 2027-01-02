@@ -2939,10 +2939,10 @@ describe("the dispatch CLI", () => {
   });
 
   // The comparison in the create's dry run has its own time (INFRA-10401), which the dry run's
-  // deadline holds beside the time of any other dry run. The create's dry run answers here once
-  // six seconds have passed, past DRY_RUN_DEADLINE_MS: each deadline of that length or less has
-  // then ended, and the dry run still reads the answer.
+  // deadline holds beside the time of any other dry run. The create's dry run answers here as that
+  // time ends: each shorter deadline has then ended, and the dry run still reads the answer.
   test("ask's --dry-run waits the comparison's own time for the create's dry run", async () => {
+    const allowed = DRY_RUN_DEADLINE_MS + ASK_COMPARISON_WAIT_MS;
     const deadlines: { readonly ms: number; readonly end: AbortController }[] = [];
     const timeouts = spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
       const end = new AbortController();
@@ -2952,7 +2952,7 @@ describe("the dispatch CLI", () => {
     // A signal aborts its fetch at once, before this answer leaves.
     createDryRunAnswer = ({ comparison }) => {
       for (const { ms, end } of deadlines) {
-        if (ms <= 6_000) end.abort(new DOMException("The operation timed out.", "TimeoutError"));
+        if (ms < allowed) end.abort(new DOMException("The operation timed out.", "TimeoutError"));
       }
       return Response.json({ id: comparison, outcome: "passed" });
     };
@@ -2960,7 +2960,7 @@ describe("the dispatch CLI", () => {
       const dry = await run([...askOnIssue, "--question", "May I push?", "--dry-run"], omp);
       expect(dry.code, dry.stdout + dry.stderr).toBe(0);
       expect(dry.stderr).not.toContain("warning");
-      expect(deadlines.map(({ ms }) => ms)).toContain(DRY_RUN_DEADLINE_MS + ASK_COMPARISON_WAIT_MS);
+      expect(deadlines.map(({ ms }) => ms)).toContain(allowed);
       expect(dryRuns).toContainEqual(
         expect.objectContaining({ method: "POST", path: "/api/v2/issues/DSP-1/asks?dry_run=true" })
       );
