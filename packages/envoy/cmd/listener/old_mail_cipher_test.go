@@ -832,6 +832,14 @@ func (r *cipherMailRig) startWithoutToken(t *testing.T, sessionID string, topics
 	return r.services(t)["open loopback"](http.MethodPost, subscribeRoute, consumerRegistration(sessionID, "epoch-1", topics...))
 }
 
+func (r *cipherMailRig) requireNoClaimWithoutToken(t *testing.T, sessionID, when string) {
+	t.Helper()
+	claim := fmt.Sprintf(`{"session_id":%q,"role":"legion-infra-infra-3-tester"}`, sessionID)
+	if answer := r.services(t)["open loopback"](http.MethodPost, "/v1/roles/set", claim); answer.Code == http.StatusOK {
+		t.Errorf("%s's claim of a public role without a token %s is answered 200 %s, want a refusal", sessionID, when, answer.Body)
+	}
+}
+
 func (r *cipherMailRig) stopWithToken(t *testing.T, sessionID, token string) {
 	t.Helper()
 	r.stopAgents(t, func(_, path string) *httptest.ResponseRecorder {
@@ -988,6 +996,7 @@ func TestAStartWithoutATokenLosesNothingWhileTheRecordCannotBeRead(t *testing.T)
 			if strings.Contains(answer.Body.String(), privEvent) || strings.Contains(answer.Body.String(), privRole) {
 				t.Errorf("the start without a token is told of the private topic or role: %s", answer.Body)
 			}
+			r.requireNoClaimWithoutToken(t, id, "while no record can be read")
 			requireMailWaits(t, acks, id, seq, "after its start without a token")
 			if again {
 				requireStatus(t, r.startWithoutToken(t, id), http.StatusOK, "the next registration without a token while no record can be read")
@@ -998,6 +1007,7 @@ func TestAStartWithoutATokenLosesNothingWhileTheRecordCannotBeRead(t *testing.T)
 			requireMarkerFirst(t, id+" after its start without a token", stand, public)
 
 			open()
+			r.requireNoClaimWithoutToken(t, id, "once its record can be read")
 			requireMailWaits(t, acks, id, seq, "once its record can be read")
 			if again {
 				requireStatus(t, r.startWithoutToken(t, id), http.StatusForbidden, "a registration without a token once the record can be read")
