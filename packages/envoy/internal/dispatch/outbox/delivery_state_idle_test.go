@@ -25,15 +25,7 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedIssue(t, database, "T-1", nil)
-	history := appendEvent(t, database, events.NewBroker(), model.Event{
-		IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{Kind: "system", ID: "idle-fixture"},
-		Payload: model.IssueEventPayload{},
-	})
-	historyBox := holding(t, Deps{Store: database})
-	if held, _, err := recordBatch(t.Context(), historyBox.deps, []outcome{{id: history.ID, state: published}}, historyBox.instance, graphWrite{}); err != nil || !held {
-		t.Fatalf("complete the idle counter's nonempty setup: held=%t %v", held, err)
-	}
-	lapseHold(t, database, historyBox.instance)
+	settleIdleHistory(t, database)
 	other := storetest.SecondProcess(t, database)
 	_ = deliveryWriteRead(t, database)
 	_ = deliveryWriteRead(t, other)
@@ -179,6 +171,19 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 		t.Fatalf("publication %s preceded the database due time %s", published, due)
 	}
 	deliveryWriteAssertEvents(t, database, backedOriginal, []model.Event{backedOff})
+}
+
+func settleIdleHistory(t *testing.T, database *store.Store) {
+	t.Helper()
+	history := appendEvent(t, database, events.NewBroker(), model.Event{
+		IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{Kind: "system", ID: "idle-fixture"},
+		Payload: model.IssueEventPayload{},
+	})
+	historyBox := holding(t, Deps{Store: database})
+	if held, _, err := recordBatch(t.Context(), historyBox.deps, []outcome{{id: history.ID, state: published}}, historyBox.instance, graphWrite{}); err != nil || !held {
+		t.Fatalf("complete the idle counter's nonempty setup: held=%t %v", held, err)
+	}
+	lapseHold(t, database, historyBox.instance)
 }
 
 func stateOnlyDeliveryChanges(before, after deliveryWriteSnapshot) int64 {

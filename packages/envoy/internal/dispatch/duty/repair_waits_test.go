@@ -21,7 +21,6 @@ import (
 //nolint:paralleltest // its rows fix duty.JitterN (fixJitter), the package variable every jittered wait reads.
 func TestTheReconcileRunsAtMostTheStatedPassesInAnyHour(t *testing.T) {
 	const interval, run = delivery.ReconcileInterval, 3 * time.Hour
-	bound := int(time.Hour/duty.LeasePeriod(interval)) + 1
 	for _, tc := range []struct {
 		name         string
 		draw         func(n time.Duration) time.Duration
@@ -32,7 +31,7 @@ func TestTheReconcileRunsAtMostTheStatedPassesInAnyHour(t *testing.T) {
 		{
 			name: "largest_draws",
 			draw: func(n time.Duration) time.Duration { return n - 1 },
-			want: bound,
+			want: 14,
 			why:  "passes start at least duty.LeasePeriod apart, so an hour holds the bound the guide states",
 		},
 		{
@@ -44,13 +43,13 @@ func TestTheReconcileRunsAtMostTheStatedPassesInAnyHour(t *testing.T) {
 				return n - 1
 			},
 			restartAfter: 10,
-			want:         bound + 1,
+			want:         15,
 			why:          "a loop started right after a pass, with a first draw of 0, starts its first pass at once",
 		},
 		{
 			name: "control_every_draw_0",
 			draw: func(time.Duration) time.Duration { return 0 },
-			want: int(time.Hour / interval),
+			want: 12,
 			why:  "each pass waits a whole interval after the one before",
 		},
 	} {

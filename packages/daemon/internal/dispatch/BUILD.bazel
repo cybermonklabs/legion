@@ -140,7 +140,6 @@ go_test_part(
         anchored(_API_DOCUMENT),
     ],
     data = [
-        "testdata/call-routes.json",
         "//packages/contracts:api_documents",
         "//packages/daemon:go_files_tree",
         "//packages/envoy/dispatchwire:go_files",

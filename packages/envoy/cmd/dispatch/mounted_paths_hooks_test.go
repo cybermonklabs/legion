@@ -16,20 +16,17 @@ func TestTheProcessMountsNoAPIAddress(t *testing.T) {
 	t.Parallel()
 	mux := &routing.RecordingMux{}
 	mountDispatchHandlers(mux, http.NotFoundHandler(), metrics.New(), nil, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, issuers{}, nil)
-	var patterns []string
-	for _, mount := range mux.Mounts {
-		patterns = append(patterns, mount.Pattern)
+	if faults := routing.CompareMounts(mux.Mounts, routing.All(), routing.ProcessMux); len(faults) != 0 {
+		t.Errorf("process mount faults: %q", faults)
 	}
 	for _, row := range routing.All() {
-		if row.Mux == routing.ProcessMux {
-			patterns = append(patterns, row.Pattern)
+		if row.Mux != routing.ProcessMux {
+			continue
 		}
-	}
-	for _, pattern := range patterns {
-		_, address, _ := strings.Cut(pattern, "/")
+		_, address, _ := strings.Cut(row.Pattern, "/")
 		first, _, _ := strings.Cut(address, "/")
 		if first == "api" || strings.HasPrefix(first, "{") && first != "{$}" {
-			t.Errorf("the process serves %q beside the Dispatch router, where the lists of API routes do not see it: mount it on the router", pattern)
+			t.Errorf("the process serves %q beside the Dispatch router, where the lists of API routes do not see it: mount it on the router", row.Pattern)
 		}
 	}
 }

@@ -411,18 +411,25 @@ func restReading(t testing.TB, outbox *Outbox) func(what string) {
 
 func requireNoScanWhileIdle(t *testing.T, database *store.Store) {
 	t.Helper()
+	settleIdleHistory(t, database)
+	_ = deliveryWriteRead(t, database)
 	testwait.Bubble(t, func(t testing.TB) {
+		process := storetest.SecondProcess(t, database)
 		outbox := New(Deps{
-			Store: storetest.SecondProcess(t, database), Publisher: &replacedConnection{replaced: make(chan struct{})}, Broker: events.NewBroker(), Listen: dialSilentListen,
+			Store: process, Publisher: &replacedConnection{replaced: make(chan struct{})}, Broker: events.NewBroker(), Listen: dialSilentListen,
 		})
 		atRest := restReading(t, outbox)
 		t.Cleanup(runOn(t, outbox))
 		waitFor(t, "the outbox taking the publisher hold", outbox.Publishing)
 		atRest("the outbox resting after the hold's first scan and the LISTEN connection's catch-up")
 		idleFrom := outbox.claims.Load()
+		before := deliveryWriteRead(t, process)
 		testwait.Idle(t, 2*time.Minute, "every periodic timer of the outbox, its hold, its pool and its LISTEN connection; the connection of its client never changes")
 		if claims := outbox.claims.Load() - idleFrom; claims != 0 {
 			t.Fatalf("an idle outbox ran %d claims in two minutes, want 0", claims)
+		}
+		if writes := stateOnlyDeliveryChanges(before, deliveryWriteRead(t, process)); writes != 0 {
+			t.Fatalf("an idle outbox wrote %d delivery rows in two minutes, want 0", writes)
 		}
 		outbox.signal()
 		waitFor(t, "a wake to claim", func() bool { return outbox.claims.Load() != idleFrom })
