@@ -75,7 +75,7 @@ export function confineKey(
 ): void {
   if (event.defaultPrevented || PASSING_KEYS[event.key] === true) return;
   const editable = editableHolding(host, event.target);
-  if (editable === null) return;
+  if (editable === null || controlInText(editable, event.target)) return;
   const block = blockIn(editable, blockId);
   const selected = block === null ? null : selectionIn(block);
   if (block === null || selected === null) {
@@ -326,6 +326,10 @@ function drawnBlock(
   const editable = host.querySelector<HTMLElement>('[contenteditable="true"]');
   const block = editable === null ? null : blockIn(editable, blockId);
   return editable === null || block === null ? null : { editable, block };
+}
+
+function controlInText(editable: HTMLElement, target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && target !== editable && !target.isContentEditable;
 }
 
 function editableHolding(host: HTMLElement, target: EventTarget | null): HTMLElement | null {
