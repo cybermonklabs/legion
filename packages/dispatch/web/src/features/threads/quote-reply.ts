@@ -126,12 +126,29 @@ export interface QuoteTarget {
 }
 
 const targets = new WeakMap<Element, QuoteTarget | null>();
+const quotable = new WeakSet<Element>();
+const watchers = new Set<() => void>();
+
+export function watchQuoteTargets(watch: () => void): () => void {
+  watchers.add(watch);
+  return () => {
+    watchers.delete(watch);
+  };
+}
+
+function setTarget(element: Element, target: QuoteTarget | null): void {
+  targets.set(element, target);
+  if (quotable.has(element) === (target !== null)) return;
+  if (target === null) quotable.delete(element);
+  else quotable.add(element);
+  for (const watch of watchers) watch();
+}
 
 export function useQuoteTarget(ref: RefObject<Element | null>, target: QuoteTarget | null): void {
   useLayoutEffect(() => {
     const element = ref.current;
     if (element === null) return undefined;
-    targets.set(element, target);
+    setTarget(element, target);
     return () => {
       if (targets.get(element) === target) targets.delete(element);
     };
@@ -145,13 +162,13 @@ export function useQuoteTargetRef(target: QuoteTarget | null): QuoteRef {
   const current = useRef(target);
   current.current = target;
   useLayoutEffect(() => {
-    for (const element of elements.current) targets.set(element, target);
+    for (const element of elements.current) setTarget(element, target);
   });
   return useCallback((element: Element | null) => {
     const held = elements.current;
     if (element !== null) {
       held.add(element);
-      targets.set(element, current.current);
+      setTarget(element, current.current);
     }
     return () => {
       if (element === null) return;

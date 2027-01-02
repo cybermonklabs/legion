@@ -64,6 +64,7 @@ import { AskAssignWritesProvider } from "./AssignToMe";
 import { answeredAsk, thread as askRead, firstAnswer, openAsk } from "./ask-card-fixture";
 import { AnsweredCard } from "./DonePane";
 import { answerEntry, dismissedAskThread, answeredAsk as doneAnswered } from "./done-fixture";
+import { selectWordsOf } from "./inbox-fixture";
 import { renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
@@ -1964,12 +1965,12 @@ interface HeldCommentRead {
   readonly resolve: (read: CommentRead) => void;
 }
 
-function commentReadHeld(): HeldCommentRead {
+function commentReadHeld(row: Partial<MyReplyThreadRow> = {}): HeldCommentRead {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
   const held = Promise.withResolvers<CommentRead>();
   restores.push(spyOn(api, "getComment").mockReturnValueOnce(held.promise));
   renderCard(
-    commentRow({ root_author: { id: "alice", kind: "user" } }),
+    commentRow({ root_author: { id: "alice", kind: "user" }, ...row }),
     new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
   );
   return held;
@@ -1998,6 +1999,31 @@ test("a comment thread whose read is out draws its reply box from its row, holds
   expect(document.activeElement).toBe(box);
   expect(box.value).toBe("half a reply");
   expect(within(thread).queryByText("Send waits until the thread loads.")).toBeNull();
+});
+
+test("words selected in a comment thread whose read is out offer Quote reply once the read is there", async () => {
+  const words = "The retry budget is too small.";
+  const held = commentReadHeld({ subject: words });
+  render(<SelectedWordsBar />);
+  const thread = await screen.findByTestId("inbox-thread-comment");
+  const drawn = within(thread).getByText(words);
+  act(() => {
+    selectWordsOf(drawn);
+    document.dispatchEvent(new Event("selectionchange"));
+  });
+  await act(() => Bun.sleep(20));
+  const bar = () => document.querySelector("[data-selection-bar]");
+  expect(bar(), "the thread takes no quote before its read").toBeNull();
+  await act(async () =>
+    held.resolve({
+      comment: comment("comment-1", words),
+      replies: [comment("comment-2", "Agreed.", { reply_to: "comment-1" })],
+    } as unknown as CommentRead)
+  );
+  expect(await within(thread).findByText("Agreed.")).toBeVisible();
+  await act(() => Bun.sleep(20));
+  expect(bar(), "the thread takes a quote now").not.toBeNull();
+  window.getSelection()?.removeAllRanges();
 });
 
 for (const status of [403, 404]) {

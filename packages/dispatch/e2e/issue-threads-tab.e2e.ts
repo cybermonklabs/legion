@@ -38,7 +38,7 @@ import { expectReadable } from "./contrast";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
 import { readsBlocks } from "./document-reads";
-import { threadCard } from "./editor";
+import { holdFirstRequest, threadCard } from "./editor";
 import {
   control,
   controlRow,
@@ -786,7 +786,8 @@ test("Show more of the Threads tab is the page's shared control, its last page g
     await expect
       .soft(more, "Show more is the control the page's other lists show")
       .toHaveAttribute("data-design-inline", "show-more");
-    const firstNew = row(page, nth(newest, 20));
+    const opened = nth(newest, 20);
+    const firstNew = row(page, opened);
     for (const by of ["key", "pointer"] as const) {
       await page.goto(threadsAt(key));
       await expect(rows).toHaveCount(20);
@@ -801,10 +802,16 @@ test("Show more of the Threads tab is the page's shared control, its last page g
       await expect.soft(firstNew, `${by}: the first new row has the focus`).toBeFocused();
     }
 
+    const read = await holdFirstRequest(
+      page,
+      ({ pathname }) => pathname === `/api/v1/comments/${opened}`
+    );
     await firstNew.click();
     const words = "caught up after the restart";
     await expect(pane(page).getByText(`Mirror 1 ${words}.`)).toBeVisible();
+    const thread = await read.held;
     await selectWords(pane(page).locator(".dispatch-markdown").first(), words);
+    await thread.continue();
     await page.locator('[data-selection-bar] [data-selection-action="Quote reply"]').click();
     await expect(pane(page).getByRole("textbox", { name: /^Reply/ })).toHaveValue(
       new RegExp(`^> ${words}\\n`)

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Words selected in a thread that is still loading offer Quote reply as soon as the thread is
+  loaded. Before, the bar stayed away until the reader selected the words again.
+time: 2027-01-02T13:00:00Z
+custom:
+  Issue: quote-reply-after-load

@@ -17,6 +17,7 @@ import {
   quotableSelection,
   quoteSelection,
   useQuoteTarget,
+  watchQuoteTargets,
 } from "./quote-reply";
 import { useSelectionKeysInModals } from "./selection-keys-in-modals";
 
@@ -143,6 +144,9 @@ export function SelectedWordsBar(): ReactNode {
       pointerDown = false;
       schedule();
     };
+    const unwatch = watchQuoteTargets(() => {
+      if (window.getSelection()?.isCollapsed === false) schedule();
+    });
     redraws.add(read);
     document.addEventListener("selectionchange", schedule);
     document.addEventListener("pointerdown", down, true);
@@ -153,6 +157,7 @@ export function SelectedWordsBar(): ReactNode {
     window.addEventListener("resize", schedule);
     return () => {
       window.clearTimeout(timer);
+      unwatch();
       redraws.delete(read);
       document.removeEventListener("selectionchange", schedule);
       document.removeEventListener("pointerdown", down, true);
