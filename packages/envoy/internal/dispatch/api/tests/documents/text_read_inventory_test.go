@@ -709,14 +709,6 @@ var scopedOwnTexts = map[string]string{
 		"the web app reads the plain selected labels, not these trees",
 }
 
-func endedRoutes() map[string]bool {
-	ended := map[string]bool{}
-	for _, route := range apptest.Table(false) {
-		ended[route.Method+" "+route.Pattern] = route.HasEnded()
-	}
-	return ended
-}
-
 func requireScopedTreeCoverage(t *testing.T, reads []scopedRead) {
 	t.Helper()
 	documents := map[core.ApiVersionForTest]*answertreetest.Document{}
@@ -729,9 +721,9 @@ func requireScopedTreeCoverage(t *testing.T, reads []scopedRead) {
 	}
 	cases := map[answertreetest.Case]bool{}
 	answers := map[string][]answertreetest.Object{}
-	walked, ended := map[string]bool{}, endedRoutes()
+	walked := map[string]bool{}
 	for _, read := range reads {
-		if ended[read.key()] {
+		if apitest.HasEnded(read.key()) {
 			continue
 		}
 		answer := read.key() + " " + strconv.Itoa(read.wantStatus())

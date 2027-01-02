@@ -631,7 +631,6 @@ func TestAnInsertThatDoesNotFitIsRefusedAsBeforeWhileItsPointersDocumentIsOwed(t
 // of one.
 func TestEachRouteThatWritesADocumentNamesTheOwedBlockIndex(t *testing.T) {
 	t.Parallel()
-	ended := endedRoutes()
 	_, v1 := testserver.ReadOpenAPI(t, core.ApiV1ForTest)
 	for path, promised := range map[string]bool{
 		"/api/v1/artifacts/{id}/edits":                  true,
@@ -643,7 +642,7 @@ func TestEachRouteThatWritesADocumentNamesTheOwedBlockIndex(t *testing.T) {
 		"/api/v1/projects/{key}/artifacts":              false,
 		"/api/v1/projects/{key}/artifacts/{slug}/edits": false,
 	} {
-		if ended["POST "+path] {
+		if apitest.HasEnded("POST " + path) {
 			continue
 		}
 		operation, described := v1.Paths[path]["post"]
@@ -665,7 +664,7 @@ func TestEachRouteThatWritesADocumentNamesTheOwedBlockIndex(t *testing.T) {
 		{"post", "/api/v2/issues/{key}/artifacts", true},
 		{"post", "/api/v2/projects/{key}/artifacts", false},
 	} {
-		if ended[strings.ToUpper(route.method)+" "+route.path] {
+		if apitest.HasEnded(strings.ToUpper(route.method) + " " + route.path) {
 			continue
 		}
 		operation, described := v2.Paths[route.path][route.method]

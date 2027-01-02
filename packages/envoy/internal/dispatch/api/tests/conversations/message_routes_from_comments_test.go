@@ -176,6 +176,9 @@ func (rig *messageRouteRig) requireHeld(t *testing.T, version core.ApiVersionFor
 		t.Fatalf("%s %s: status=%d body=%s, want a 2xx", method, pattern, response.Code, response.Body.String())
 	}
 	answer := decodedAnswer(t, method+" "+pattern, response)
+	if apitest.HasEnded(method + " " + pattern) {
+		return answer
+	}
 	held := httptest.NewRecorder()
 	held.Code = response.Code
 	maps.Copy(held.Header(), response.Header())

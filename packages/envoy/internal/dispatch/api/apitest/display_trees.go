@@ -107,8 +107,13 @@ func SameShape(t *testing.T, tree json.RawMessage) json.RawMessage {
 	return encoded
 }
 
+// RequireTreeInAnswerSchema holds document to a display tree at treePath of the answer of GET pattern. No
+// document describes a route that has ended.
 func RequireTreeInAnswerSchema(t *testing.T, document map[string]any, pattern, treePath string) {
 	t.Helper()
+	if HasEnded(http.MethodGet + " " + pattern) {
+		return
+	}
 	schema := openAPIAnswerSchema(t, document, pattern)
 	for _, step := range strings.Split(treePath, ".") {
 		child := openAPISchemaChild(document, schema, step)
