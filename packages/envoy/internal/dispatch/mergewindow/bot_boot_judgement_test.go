@@ -105,6 +105,41 @@ func TestBotReplicaReceivesTheInputAnotherReplicaAlreadyJudged(t *testing.T) {
 	}
 }
 
+// The evaluation a pass gives the merge bot names a database time before the pass read the
+// snapshot it judged (InputReadAt), so the bot can tell that the facts were read after a time of
+// its own, such as the end of a staging run. The judgement's stamp (PassAt) cannot tell that: it
+// comes after the pass's questions, which can take minutes. The control: the read starts before
+// that stamp.
+func TestBotEvaluationNamesATimeBeforeItsSnapshotRead(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	h := newPair(t).h
+	load := h.Evaluator.Load
+	var reads []time.Time
+	h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+		if repo == mergewindowtest.Repo {
+			var at time.Time
+			if err := h.Store.Pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&at); err != nil {
+				t.Error(err)
+			}
+			reads = append(reads, at)
+		}
+		return load(ctx, repo, now)
+	}
+	var got []mergewindow.Evaluation
+	h.Evaluator.WantsJudgement = func(repo string) bool { return repo == mergewindowtest.Repo }
+	h.Evaluator.OnEvaluation = func(_ context.Context, _ string, _ mergewindow.Snapshot, evaluation mergewindow.Evaluation) {
+		got = append(got, evaluation)
+	}
+	h.Pass()
+	if len(got) != 1 || len(reads) == 0 || got[0].PassAt.IsZero() || !reads[0].Before(got[0].PassAt) {
+		t.Fatalf("control: the pass gave %d evaluations, read the window %d times (first %v), and stamped %+v; want one evaluation stamped after the read", len(got), len(reads), reads, got)
+	}
+	if at := got[0].InputReadAt; at.IsZero() || at.After(reads[0]) {
+		t.Fatalf("the evaluation names %v, want a time no later than the window's read at %v", at, reads[0])
+	}
+}
+
 func TestPrintBotBootJudgementRespectsRefusedCheckMintBackoff(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
