@@ -14,11 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	"github.com/sjawhar/envoy/clock"
 
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"

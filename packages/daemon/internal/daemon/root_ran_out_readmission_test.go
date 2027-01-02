@@ -3,14 +3,49 @@ package daemon
 import (
 	"context"
 	"maps"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+// hourInSlotRelease passes the hour of the failed launches on the daemon's clock at the query with which an admission
+// pass deletes the root's slot, once armed, so the hour passes while that pass runs. A pass that read the daemon's
+// clock as it began and again as it ended would count that hour as its work (newRanOutRoot).
+type hourInSlotRelease struct {
+	clock  *hourClock
+	armed  atomic.Pointer[slotReleaseArm]
+	passed atomic.Bool
+}
+
+type slotReleaseArm struct {
+	key   string
+	until time.Time
+}
+
+func (h *hourInSlotRelease) arm(key string, until time.Time) {
+	h.armed.Store(&slotReleaseArm{key: key, until: until})
+}
+
+func (h *hourInSlotRelease) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	arm := h.armed.Load()
+	if arm == nil || !strings.HasPrefix(data.SQL, "delete from slots where issue = $1") || len(data.Args) == 0 || data.Args[0] != arm.key {
+		return ctx
+	}
+	if h.armed.CompareAndSwap(arm, nil) && h.clock.passBeyond(arm.until) {
+		h.passed.Store(true)
+	}
+	return ctx
+}
+
+func (*hourInSlotRelease) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // move drives Dispatch's issue.updated of a person moving the root to status at the root's next sequence, as
 // handOver drives the person's hand-over. The board keeps the root's history from the hand-over at sequence 2 on,
@@ -62,41 +97,39 @@ func (o *ranOutRoot) readClaim(t *testing.T) supervise.Claim {
 
 // A re-admission brings a ran-out root architect back once. A start that carries a re-admission the claim took
 // already is no new act of a person: it launches nothing, and the root's assignee is asked no further question.
+//
+// A re-admission brings the architect back on a new budget, and INFRA-3570's hourly hold then holds its launch at the
+// limit: the claim does not fail again. So the ran-out claim that took a re-admission is one a release before the
+// hourly hold stored: it took the re-admission at sequence 99 and then ran out again (newRanOutRoot's took).
 func TestAStartThatCarriesAReadmissionTheRanOutClaimTookLaunchesNothing(t *testing.T) {
 	t.Parallel()
-	o := newRanOutRoot(t)
+	o := newRanOutRoot(t, 99)
 	readmitted := func(issue record.Issue) record.SuperviseRequest {
 		return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleArchitect,
 			Generation: issue.GenerationOf("start", claim.RoleArchitect), Readmission: &record.Readmission{Issue: issue.Key, Seq: 99}}
 	}
-	o.queue(t, readmitted)
-	if !testwait.Holds(60*time.Second, 100*time.Millisecond, func() bool {
-		o.passTheHour(t, 100*time.Millisecond)
-		held := o.readClaim(t)
-		return held.State == supervise.StateFailed && held.Generation > o.ended.Generation && held.Readmissions.Took(supervise.Readmission{Issue: o.key, Seq: 99})
-	}) {
-		held := o.readClaim(t)
-		t.Fatalf("premise: after %s's re-admission start at sequence 99 its architect was launched %d times in all and its claim is %s at generation %d (ended at %d, re-admissions %v); "+
-			"want it launched again, failed again at a later generation, with the re-admission taken", o.key, o.launches.Load(), held.State, held.Generation,
-			o.ended.Generation, held.Readmissions)
-	}
-	o.passTheHour(t, 3*time.Second)
 	again, launched, asked := o.readClaim(t), o.launches.Load(), len(ranOutQuestionsTo(o.questions))
-	if !rootArchitectRanOut(again) || launched <= 3 {
-		t.Fatalf("premise: after %s's re-admission its architect was launched %d times in all and its claim is %s (%q); want more than 3 launches and the claim failed with a budget spent",
-			o.key, launched, again.State, again.Failure)
+	if !rootArchitectRanOut(again) || !again.Readmissions.Took(supervise.Readmission{Issue: o.key, Seq: 99}) {
+		t.Fatalf("premise: %s's architect is %s (%q) with re-admissions %v; want it failed with a budget spent and the re-admission at "+
+			"sequence 99 taken", o.key, again.State, again.Failure, again.Readmissions)
 	}
 
 	o.queue(t, readmitted)
+	// The start must finish before the claim is read: a start that launched the claim again would leave it
+	// launching, and a read before the start ran would find the claim as it was.
+	testwait.Eventually(t, "the start that carries "+o.key+"'s taken re-admission to finish", func() bool {
+		o.passTheHour(t, 100*time.Millisecond)
+		return o.rows(t, "op", "start") == 0
+	})
 	o.passTheHour(t, 5*time.Second)
 	held := o.readClaim(t)
 	if got := o.launches.Load(); got != launched || held.State != supervise.StateFailed || held.Generation != again.Generation {
-		t.Errorf("a second start that carries %s's re-admission at sequence 99, which the claim took, launched its architect %d more times "+
+		t.Errorf("a start that carries %s's re-admission at sequence 99, which the claim took, launched its architect %d more times "+
 			"and left its claim %s at generation %d; want no launch and the claim failed at generation %d", o.key, got-launched,
 			held.State, held.Generation, again.Generation)
 	}
 	if now := len(ranOutQuestionsTo(o.questions)); now != asked {
-		t.Errorf("a second start that carries %s's taken re-admission left Dispatch with %d questions about its ended claim, want the %d it held before",
+		t.Errorf("a start that carries %s's taken re-admission left Dispatch with %d questions about its ended claim, want the %d it held before",
 			o.key, now, asked)
 	}
 }
@@ -104,15 +137,19 @@ func TestAStartThatCarriesAReadmissionTheRanOutClaimTookLaunchesNothing(t *testi
 // The question names a move of the root back to todo after a park as a way the architect starts again. The person
 // parks the ran-out root in backlog, which starts nothing, and moves it back to todo: admission queues the root again
 // and starts its architect with the re-admission (admission's LineQueuedRoot, then StartPromotedArchitect), which
-// launches it on a new budget.
+// launches it on a new budget. The hour of the failed launches passes inside the admission pass that releases the
+// root's slot at the park.
 func TestARanOutRootMovedToBacklogAndBackToTodoLaunchesItsArchitect(t *testing.T) {
 	t.Parallel()
 	o := newRanOutRoot(t)
+	o.hourInRelease.arm(o.key, o.firstRefusal.Add(launchFailureHour))
 	o.move(t, "backlog")
 	testwait.Eventually(t, o.key+" to be parked", func() bool {
 		issue := readIssue(t, o.r.d.storePool(), o.key)
 		return issue != nil && issue.DispatchStatus == "backlog"
 	})
+	testwait.Eventually(t, "the hour of the failed launches to pass inside the admission pass that releases "+o.key+"'s slot",
+		o.hourInRelease.passed.Load)
 	o.passTheHour(t, 3*time.Second)
 	if got := o.launches.Load(); got != 3 {
 		t.Fatalf("the park of %s in backlog launched its ran-out architect %d times in all, want the 3 that ended its claim", o.key, got)

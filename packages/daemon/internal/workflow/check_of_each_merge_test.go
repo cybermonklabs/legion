@@ -54,15 +54,8 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 				if rows := checkWakeRows(t, rig.pool, waitRoot); len(rows) != 0 {
 					t.Fatalf("check_wake rows = %+v, want none: nothing rechecks the hold", rows)
 				}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 				if got := rig.controllerNotices(waitRoot, string(record.ProductionCheckHeldNotice)); got != 0 {
 					t.Fatalf("%s controller notices = %d, want none: the controller gets no notice of a held production check", record.ProductionCheckHeldNotice, got)
-=======
-				notices := outboxStrings(t, rig.pool, `select payload->>'kind' from outbox
-					where issue = $1 and kind = 'notice' and payload->>'kind' = 'production-check-held'`, waitRoot)
-				if len(notices) != 1 {
-					t.Fatalf("production-check-held architect notices = %v, want one", notices)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 				}
 				unchanged(t, rig, second)
 			}},

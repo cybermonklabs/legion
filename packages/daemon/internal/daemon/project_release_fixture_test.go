@@ -150,8 +150,6 @@ func (s *releaseRecord) ForgetPodReplacement(_ context.Context, _, issue, operat
 	return nil
 }
 
-// releasePods answers both workspace reads an earlier release made, the shim's (ReadUnpushed) and the
-// launcher's (PodWorkspaceWork), and records each call, so a test sees a release that reads a workspace.
 type releasePods struct {
 	sandboxes      []runtime.ProjectSandbox
 	storeListFails int
@@ -201,23 +199,6 @@ func (p *releasePods) readAct(_ context.Context, act runtime.RecordedAct) (runti
 	return runtime.ActUncertain, nil
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-var (
-	_ runtime.PodWorkspaceReader = (*releasePods)(nil)
-	_ interface {
-		ReadUnpushed(context.Context, runtime.UnpushedRead, claim.Token) (runtime.UnpushedWork, error)
-	} = (*releasePods)(nil)
-)
-
-func (p *releasePods) PodWorkspaceWork(_ context.Context, issue string, _ []string) (runtime.WorkspaceWork, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.launcherReads = append(p.launcherReads, issue)
-	return runtime.WorkspaceWork{}, errors.New("no launcher of the test's pods that reads a workspace is connected")
-}
-
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 func (p *releasePods) ProjectSandboxes(context.Context) ([]runtime.ProjectSandbox, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -241,17 +222,6 @@ func (p *releasePods) ProjectSandboxesFromAPI(context.Context) ([]runtime.Projec
 	return p.sandboxes, nil
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-func (p *releasePods) ReadUnpushed(_ context.Context, read runtime.UnpushedRead, token claim.Token) (runtime.UnpushedWork, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.reads = append(p.reads, read)
-	p.readClaims = append(p.readClaims, token)
-	return runtime.UnpushedWork{}, errors.New("the test's pods read no workspace")
-}
-
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 func (p *releasePods) DeleteProjectSandbox(_ context.Context, name string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()

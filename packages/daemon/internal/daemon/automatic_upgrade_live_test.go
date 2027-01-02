@@ -51,15 +51,9 @@ const (
 
 var upgradeControls = map[string]string{
 	"controller-minute": "part1-the-controller-agrees-the-upgrade-minute",
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	"replace-unsafe":    "the-task-stays-in-its-pod-on-the-first-image",
 	"discard-task":      "the-task-resumes-in-its-session-with-its-unpushed-work",
 	"discard-work":      "the-task-resumes-in-its-session-with-its-unpushed-work",
-=======
-	"replace-unsafe":    "part1-the-task-stays-in-its-pod-on-the-first-image",
-	"discard-task":      "part2-the-task-resumes-in-its-session-with-its-work",
-	"discard-work":      "part2-the-task-resumes-in-its-session-with-its-work",
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 const upgradeStand = 3 * time.Minute
@@ -82,7 +76,6 @@ func TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive(t *testing.T) {
 	if r.control == "controller-minute" {
 		r.step(upgradeControls["controller-minute"], r.awaitControllerMinute)
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	r.step("the-daemon-and-worker-image-upgrade-drains-the-pod", r.upgrade)
 	switch r.control {
 	case "replace-unsafe":
@@ -94,17 +87,6 @@ func TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive(t *testing.T) {
 		r.step("the-task-resumes-in-its-session-with-its-unpushed-work", r.resume)
 	}
 	r.step("the-task-stays-in-its-pod-on-the-first-image", r.stands)
-=======
-	r.step("part1-the-daemon-and-worker-image-upgrade-drains-the-pod", r.upgrade)
-	if r.control == "replace-unsafe" {
-		r.step("control-deletes-the-original-pod", r.deleteOriginalPod)
-	}
-	r.step("part1-the-task-stays-in-its-pod-on-the-first-image", r.stands)
-	r.step("part2-the-role-pushes-its-work", r.pushBeforeRound)
-	r.step("part2-the-plan-names-a-slot-the-pod-was-built-without", r.planSlot)
-	r.step("part2-the-round-replaces-the-pod", r.roundReplaces)
-	r.step("part2-the-task-resumes-in-its-session-with-its-work", r.resumedAfterRound)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	r.step("no-controller-took-a-turn", r.noController)
 	if r.control != "" {
 		r.step("control-"+r.control+"-failed-where-it-must", func(s *upgradeStep) {
@@ -146,7 +128,6 @@ type upgradeRun struct {
 	d                                     *daemon
 	boots                                 int
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	work1       string
 	commit1Call string
 	session     string
@@ -157,16 +138,6 @@ type upgradeRun struct {
 	generation  uint64
 	pod1        upgradePod
 	report      upgradeReport
-=======
-	work1        string
-	commit1Call  string
-	session      string
-	generation   uint64
-	pod1, pod2   upgradePod
-	replacedMark int
-	round1       upgradeRound
-	report       upgradeReport
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 type upgradeReport struct {
@@ -198,10 +169,7 @@ type upgradeSnapshot struct {
 	Pods   []upgradePod      `json:"pods"`
 	Round  upgradeRound      `json:"round"`
 	Ask    *record.RootAsk   `json:"ask"`
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	Task   record.NoticeStep `json:"task"`
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	Issue  map[string]any    `json:"issue"`
 	Origin map[string]string `json:"origin"`
 }
@@ -214,10 +182,6 @@ type upgradePod struct {
 	Deleting   bool      `json:"deleting"`
 	Images     []string  `json:"images"`
 	Containers []string  `json:"containers"`
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
-	spec       corev1.PodSpec
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 type upgradeRound struct {
@@ -607,18 +571,6 @@ func (r *upgradeRun) upgrade(s *upgradeStep) {
 		r.pod1.UID, r.images[0], r.images[1])
 }
 
-func (r *upgradeRun) deleteOriginalPod(s *upgradeStep) {
-	zero := int64(0)
-	err := r.kube.CoreV1().Pods(roleProfileNamespace).Delete(context.Background(), r.pod1.Name, metav1.DeleteOptions{GracePeriodSeconds: &zero})
-	if err != nil {
-		s.fail("delete the original pod %s: %v", r.pod1.Name, err)
-	}
-	s.await(time.Minute, "the control's deletion of the original pod", func() (bool, string) {
-		pods := r.livePods(s)
-		return !slices.ContainsFunc(pods, func(p upgradePod) bool { return p.UID == r.pod1.UID }), fmt.Sprintf("%+v", pods)
-	})
-}
-
 func (r *upgradeRun) stands(s *upgradeStep) {
 	began := time.Now()
 	if !testwait.Holds(upgradeStand+upgradeTick, upgradeTick, func() bool {
@@ -710,20 +662,6 @@ func (r *upgradeRun) taskKept(s *upgradeStep) {
 	}
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
-func (r *upgradeRun) planSlot(s *upgradeStep) {
-	agent := r.nameSecondImplementer(s)
-	read := s.await(5*time.Minute, "the update round that opens while the second implementer's start waits for the pod", func() (bool, string) {
-		round := r.round()
-		return round.Round == "pod:"+r.pod1.UID && round.OpenedAt != nil, fmt.Sprintf("%+v", round)
-	})
-	r.round1 = r.round()
-	r.report.Rounds = append(r.report.Rounds, r.round1)
-	s.note("the plan names %s, and the daemon opened the round %s: %s", agent, r.round1.Round, read)
-}
-
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 func (r *upgradeRun) taskTitle() string { return "automatic upgrade proof: " + r.issue }
 
 func (r *upgradeRun) upgradePlan() planmodel.Plan {
@@ -744,7 +682,6 @@ func (r *upgradeRun) replaceDrainingPod(s *upgradeStep) {
 	s.note("the control deleted the draining pod %s", uid)
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func (r *upgradeRun) discardSession(s *upgradeStep) {
 	if !r.model.let(r.heldRequest, nil) {
 		s.fail("the original model request %d was no longer open", r.heldRequest)
@@ -782,17 +719,6 @@ func (r *upgradeRun) resume(s *upgradeStep) {
 			if output, ok := req.results[verifyCall]; ok {
 				result = req
 				return true, output
-=======
-func (r *upgradeRun) pushBeforeRound(s *upgradeStep) {
-	r.model.enqueue(upgradeAction{kind: "push", holdTurn: true, holdEnd: true})
-	r.deliver(s, "Automatic upgrade proof: push your work before the update round.")
-	var push *upgradeRequest
-	s.await(8*time.Minute, "the implementer's turn that pushes work 1", func() (bool, string) {
-		for _, req := range r.model.since(0, "implementer") {
-			if req.opensTurn() && strings.HasPrefix(req.toolUse, "upgrade_push_") && r.model.holding() == req.seq {
-				push = req
-				return true, req.file
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			}
 		}
 		return false, r.claimLine()
@@ -800,7 +726,6 @@ func (r *upgradeRun) pushBeforeRound(s *upgradeStep) {
 	if !result.carries(r.commit1Call) {
 		s.fail("the implementer's request %s carries none of its earlier work in session %s", result.file, r.session)
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	r.report.Work["afterUpgrade"] = out
 	switch upgradeAncestry(out, r.work1) {
 	case r.work1:
@@ -816,65 +741,6 @@ func (r *upgradeRun) pushBeforeRound(s *upgradeStep) {
 	pods := r.livePods(s)
 	if len(pods) != 1 || pods[0].UID != r.pod1.UID {
 		s.fail("the resumed task runs in %+v, want the original issue pod %s", pods, r.pod1.UID)
-=======
-	s.note("the implementer pushed work 1 to origin's %s at request #%d", branch, push.seq)
-}
-
-func (r *upgradeRun) roundReplaces(s *upgradeStep) {
-	var replacement upgradePod
-	discarded := false
-	s.await(15*time.Minute, "the opened round to replace the pod", func() (bool, string) {
-		pods := r.livePods(s)
-		gone := !slices.ContainsFunc(pods, func(p upgradePod) bool { return p.UID == r.pod1.UID })
-		if gone && r.control == "discard-work" && !discarded {
-			r.origin.setBranch(claim.IssueBranch(r.issue), r.origin.head(r.origin.branch))
-			discarded = true
-			s.note("control discard-work: origin's %s is set back to %s, discarding work 1", claim.IssueBranch(r.issue), r.origin.branch)
-		}
-		for _, p := range pods {
-			if p.UID != r.pod1.UID {
-				replacement = p
-			}
-		}
-		return gone && replacement.UID != "", fmt.Sprintf("round %+v, pods %+v", r.round(), pods)
-	})
-	r.replacedMark = r.model.last()
-	r.pod2 = replacement
-	agent := claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)
-	spec, _ := json.Marshal(r.pod2.spec)
-	if !strings.Contains(string(spec), string(agent)) {
-		s.fail("the pod %s that replaced %s is built without the slot %s", r.pod2.UID, r.pod1.UID, agent)
-	}
-	if !slices.Contains(r.pod2.Images, r.images[1]) || slices.Contains(r.pod2.Images, r.images[0]) {
-		s.fail("the pod %s that replaced %s runs %v, where %s alone is wanted", r.pod2.UID, r.pod1.UID, r.pod2.Images, r.images[1])
-	}
-	r.snapshot(s, "the-round-replaces-the-pod")
-	s.note("the round %s replaced the pod %s by %s, which is built with the slot %s from %s",
-		r.round1.Round, r.pod1.UID, r.pod2.UID, agent, r.images[1])
-	r.model.enqueue(upgradeAction{kind: "verify", held: []string{r.work1}})
-}
-
-func (r *upgradeRun) resumedAfterRound(s *upgradeStep) {
-	find := func() *upgradeRequest {
-		for _, req := range r.model.since(r.replacedMark, "implementer") {
-			if req.opensTurn() && strings.HasPrefix(req.toolUse, "upgrade_verify_") {
-				return req
-			}
-		}
-		return nil
-	}
-	if !testwait.Holds(8*time.Minute, 2*time.Second, func() bool { return find() != nil }) {
-		r.deliver(s, "Automatic upgrade proof: go on with the task.")
-	}
-	var turn *upgradeRequest
-	s.await(8*time.Minute, "the implementer's first turn in the replacement pod", func() (bool, string) {
-		turn = find()
-		return turn != nil, fmt.Sprintf("pods %+v, implementer %s", r.livePods(s), r.claimLine())
-	})
-	r.model.let()
-	if !turn.carries(r.commit1Call) {
-		s.fail("the implementer's turn in the replacement pod (%s) carries none of its earlier turns: it did not resume in its session", turn.file)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	if session, _ := r.listed(r.implementer)["session"].(string); session != r.session {
 		s.fail("the resumed task runs in session %q, want %q", session, r.session)
@@ -911,19 +777,6 @@ func (r *upgradeRun) noRound(s *upgradeStep) {
 	}
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
-func (r *upgradeRun) awaitOutput(s *upgradeStep, seq int, what string) string {
-	var out string
-	s.await(5*time.Minute, "the result of "+what, func() (bool, string) {
-		id, text, ok := r.model.output(seq)
-		out = text
-		return ok, fmt.Sprintf("request #%d, call %q", seq, id)
-	})
-	return out
-}
-
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 func (r *upgradeRun) livePods(s *upgradeStep) []upgradePod {
 	list, err := r.kube.CoreV1().Pods(roleProfileNamespace).List(context.Background(),
 		metav1.ListOptions{LabelSelector: "legion.dev/issue=" + r.issue})
@@ -958,11 +811,7 @@ func upgradePodOf(pod corev1.Pod) upgradePod {
 	return p
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func (r *upgradeRun) round(s *upgradeStep) upgradeRound {
-=======
-func (r *upgradeRun) round() upgradeRound {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	var round upgradeRound
 	if err := r.st.Pool().QueryRow(r.t.Context(), `select update_round, update_reasons, update_opened_at from claims where token = $1`,
 		string(r.implementer)).Scan(&round.Round, &round.Reasons, &round.OpenedAt); err != nil {
@@ -1042,12 +891,8 @@ func (r *upgradeRun) snapshot(s *upgradeStep, moment string) upgradeSnapshot {
 	ask, _ := r.rootAsk()
 	recorded := upgradeSnapshot{
 		Moment: moment, At: time.Now().UTC(), Claim: r.listed(r.implementer), Pods: r.livePods(s),
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		Round: r.round(s), Ask: ask, Issue: issueFields,
 		Task: r.activeTask(s).Notice(),
-=======
-		Round: r.round(), Ask: ask, Issue: issueFields,
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		Origin: map[string]string{
 			r.origin.branch:            r.origin.head(r.origin.branch),
 			claim.IssueBranch(r.issue): r.origin.head(claim.IssueBranch(r.issue)),

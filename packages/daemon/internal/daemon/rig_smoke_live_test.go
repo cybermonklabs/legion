@@ -432,40 +432,24 @@ func (r *rig) smokeController(token claim.Token) {
 		r.fails("controller-registration", "the daemon records %s's session as %s, which the listener lists, not %s, the session that held its role",
 			token, registered, session)
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	row := mustOutboxRow(r.t, r.cfg.Project+"-1", record.ControllerNotice{Kind: record.TickNotice}, time.Now())
-=======
-	row := mustOutboxRow(r.t, r.cfg.Project+"-1", record.ControllerNotice{Kind: record.SlotFreeNotice}, time.Now())
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	var queued int64
 	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		id, err := r.records.EnqueueID(ctx, tx, row)
 		queued = id
 		return err
 	}); err != nil {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		r.fails("controller-notice", "queue a tick wake for %s: %v", token, err)
 	}
 	var wakes []rigNotice
 	if !testwait.Holds(5*time.Minute, 5*time.Second, func() bool {
 		wakes = slices.DeleteFunc(r.noticesFor(session, string(record.TickNotice)), func(wake rigNotice) bool {
-=======
-		r.fails("controller-notice", "queue a slot-free wake for %s: %v", token, err)
-	}
-	var wakes []rigNotice
-	if !testwait.Holds(5*time.Minute, 5*time.Second, func() bool {
-		wakes = slices.DeleteFunc(r.noticesFor(session, string(record.SlotFreeNotice)), func(wake rigNotice) bool {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			id, _, _, ok := record.ParseOutboxKey(wake.key)
 			return !ok || id != queued
 		})
 		return len(wakes) > 0
 	}) {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		r.fails("controller-notice", "the listener stored no %s notice of outbox row %d for %s's session %s within 5m", record.TickNotice, queued, token, session)
-=======
-		r.fails("controller-notice", "the listener stored no %s notice of outbox row %d for %s's session %s within 5m", record.SlotFreeNotice, queued, token, session)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	first := rigEventID(wakes[0].data)
 	if first == "" {

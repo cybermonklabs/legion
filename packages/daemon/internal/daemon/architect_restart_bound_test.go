@@ -153,27 +153,33 @@ func (r *boundRig) failsAfterEachReady(failures int) int {
 	return restarts
 }
 
-// wantRanOut fails the test unless the architect was started again exactly want times and its claim then ended as
-// its launch failures ran out.
-func (r *boundRig) wantRanOut(what string, restarts, want int) {
+// boundOutcome answers how a restart bound scenario ended: the starts or relaunches that launched the architect again,
+// whether its claim waits in the launch hold (supervise.WakeLaunchHeld), and whether it ended as its launch failures
+// ran out.
+func (r *boundRig) boundOutcome(restarts int) loopOutcome {
+	got, wake := r.machine.Claim(), r.machine.View().WakeWaiting
+	return loopOutcome{Restarts: restarts, Held: got.State == supervise.StateLaunching && wake != nil && wake.Kind == supervise.WakeLaunchHeld,
+		RanOut: strings.HasPrefix(got.Failure, launchesRanOut)}
+}
+
+// wantHeld fails the test unless the architect was started again exactly want times and its claim then waits in the
+// launch hold. An architect at its launch failure limit is held until the oldest failed launch of the hour is an hour
+// old, as INFRA-3570 holds it, and never ends as its launch failures ran out.
+func (r *boundRig) wantHeld(what string, restarts, want int) {
 	r.t.Helper()
-	got := r.machine.Claim()
-	if restarts != want {
-		r.t.Errorf("%s: the architect was started again %d times, want %d, its launch failure limit bounds the starts after its failures; "+
-			"the claim is %s with failure %q and budgets %+v", what, restarts, want, got.State, got.Failure, got.Budgets)
-	}
-	if got.State != supervise.StateFailed || !strings.HasPrefix(got.Failure, launchesRanOut+": ") {
-		r.t.Errorf("%s: at the end the claim is %s with failure %q and budgets %+v, want it failed as its launch failures ran out",
-			what, got.State, got.Failure, got.Budgets)
+	if got, w := r.boundOutcome(restarts), (loopOutcome{Restarts: want, Held: true, RanOut: false}); got != w {
+		c := r.machine.Claim()
+		r.t.Errorf("%s: ended as %+v, want %+v: its launch failure limit bounds the starts after its failures, and the start past "+
+			"the limit waits in the launch hold; the claim is %s with failure %q, %d failed launches of the hour and budgets %+v",
+			what, got, w, c.State, c.Failure, len(c.LaunchFailureTimes), c.Budgets)
 	}
 }
 
 // A child issue's own architect owns its acceptance, which only it is told, so the workflow starts it again after
-// it fails there. Each such start counts toward the claim's launch failure limit, as a root architect's start after
-// a failure does, and a failure after ready counts unless the run stayed up for the launch failure window: an
-// architect that fails after each ready is started again boundLimit times, and the next failure ends its claim as
-// its launch failures ran out. A failure that already spent the launch budget, here a launch refused past a limit of
-// one, is not started again: the restart would hand out the count the budget just ended.
+// it fails there. Each such start is a failed launch of the hour once it launches, as a root architect's start after
+// a failure is, and ready keeps the hour: an architect that fails after each ready is started again boundLimit times,
+// and the start after the next failure waits in the launch hold. A launch refused past a limit of one is
+// INFRA-3570's: the claim waits in the launch hold and does not fail, so the workflow does not start it again.
 func TestAScopedOwnerThatFailsAtItsAcceptanceIsNotStartedAgainWithoutBound(t *testing.T) {
 	t.Parallel()
 	t.Run("it fails after each ready", func(t *testing.T) {
@@ -181,9 +187,9 @@ func TestAScopedOwnerThatFailsAtItsAcceptanceIsNotStartedAgainWithoutBound(t *te
 		child := boundChild(phase.Accepting)
 		r := newBoundRig(t, boundLimit, child.Key, boundRoot(phase.Implementing), child)
 		restarts := r.failsAfterEachReady(boundFailures)
-		r.wantRanOut("a child's architect that fails at its acceptance after each ready", restarts, boundLimit)
+		r.wantHeld("a child's architect that fails at its acceptance after each ready", restarts, boundLimit)
 	})
-	t.Run("every launch refused: the first failure spends the launch budget", func(t *testing.T) {
+	t.Run("every launch refused: the first refused launch holds the claim", func(t *testing.T) {
 		t.Parallel()
 		child := boundChild(phase.Accepting)
 		r := newBoundRig(t, 1, child.Key, boundRoot(phase.Implementing), child)
@@ -193,46 +199,46 @@ func TestAScopedOwnerThatFailsAtItsAcceptanceIsNotStartedAgainWithoutBound(t *te
 		}
 		_ = r.machine.Handle(r.ctx, supervise.RequestSpawn{Claim: r.token})
 		r.settle()
-		if got := r.machine.Claim(); got.State != supervise.StateFailed || !strings.HasPrefix(got.Failure, launchesRanOut+": ") {
-			t.Fatalf("premise: after its refused launch the child's architect is %s (%q), want it failed as its launch failures ran out",
-				got.State, got.Failure)
+		if got := r.boundOutcome(0); got != (loopOutcome{Held: true}) {
+			c := r.machine.Claim()
+			t.Fatalf("premise: after its refused launch the child's architect ended as %+v (%s, %q), want it held at its launch limit",
+				got, c.State, c.Failure)
 		}
 		launched := r.launches()
 		for round := range boundFailures {
 			r.runOutbox("round " + strconv.Itoa(round+1))
 		}
-		r.wantRanOut("a child's architect whose every launch is refused at its acceptance", r.launches()-launched, 0)
+		r.wantHeld("a child's architect whose every launch is refused at its acceptance", r.launches()-launched, 0)
 	})
 }
 
 // A root architect at its acceptance with no hold is its owner too. Its failures after each ready for a provider
-// error that cannot clear spend its launch budget in boundLimit starts, as they do wherever the root stands, and the
-// failure that then ends its claim as its launch failures ran out is not started again at its acceptance with a new
-// budget: that start would spend the whole budget again, and again, for as long as the issue is open.
+// error that cannot clear fill the hour's failed launches in boundLimit starts, as they do wherever the root stands,
+// and the start after the next failure waits in the launch hold: the hour's failed launches, not a new budget at its
+// acceptance, bound its starts.
 func TestARootArchitectAtItsAcceptanceThatFailsAfterEachReadyIsNotStartedAgainWithoutBound(t *testing.T) {
 	t.Parallel()
 	root := boundRoot(phase.Accepting)
 	r := newBoundRig(t, boundLimit, root.Key, root)
 	restarts := r.failsAfterEachReady(boundFailures)
-	r.wantRanOut("a root architect that fails at its acceptance after each ready", restarts, boundLimit)
+	r.wantHeld("a root architect that fails at its acceptance after each ready", restarts, boundLimit)
 }
 
 // An architect that dies while idle after each ready is relaunched by its claim, and each relaunch after a death
-// counts toward the claim's launch failure limit. Ready keeps that count, so deaths soon after each ready end the
-// claim as its launch failures ran out once they reach the limit: with a limit of boundLimit the claim relaunches
-// once, and the second death ends it. The architect here is a child's, outside its acceptance, so the workflow does
-// not start it again. The control runs each run for the launch failure window before it dies: such a run stayed up,
+// is a failed launch of the hour. Ready keeps the hour for an architect, so deaths soon after each ready fill it: with
+// a limit of boundLimit the claim relaunches once, and the relaunch after the second death waits in the launch hold.
+// The architect here is a child's, outside its acceptance, so the workflow does not start it again. The control runs each run for the launch failure window before it dies: such a run stayed up,
 // so the count starts over at each death, and every death is relaunched.
 func TestAnArchitectThatDiesIdleAfterEachReadyIsNotRelaunchedWithoutBound(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		up     time.Duration
-		want   int
-		ranOut bool
+		name string
+		up   time.Duration
+		want loopOutcome
 	}{
-		{name: "each run dies a minute after its ready", up: time.Minute, want: boundLimit - 1, ranOut: true},
-		{name: "control: each run stays up for the launch failure window", up: launchFailureHour + time.Minute, want: boundFailures},
+		{name: "each run dies a minute after its ready", up: time.Minute, want: loopOutcome{Restarts: boundLimit - 1, Held: true}},
+		{name: "control: each run stays up for the launch failure window", up: launchFailureHour + time.Minute,
+			want: loopOutcome{Restarts: boundFailures}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -257,14 +263,11 @@ func TestAnArchitectThatDiesIdleAfterEachReadyIsNotRelaunchedWithoutBound(t *tes
 				}
 				relaunches++
 			}
-			got := r.machine.Claim()
-			if relaunches != tc.want {
-				t.Errorf("an architect that died idle %v after each ready was relaunched %d times after up to %d deaths, want %d with a launch failure limit of %d; "+
-					"the claim is %s with failure %q and budgets %+v", tc.up, relaunches, boundFailures, tc.want, boundLimit, got.State, got.Failure, got.Budgets)
-			}
-			if ranOut := got.State == supervise.StateFailed && strings.HasPrefix(got.Failure, launchesRanOut); ranOut != tc.ranOut {
-				t.Errorf("an architect that died idle %v after each ready ends %s with failure %q and budgets %+v, want its launch failures ran out %v",
-					tc.up, got.State, got.Failure, got.Budgets, tc.ranOut)
+			if got := r.boundOutcome(relaunches); got != tc.want {
+				c := r.machine.Claim()
+				t.Errorf("an architect that died idle %v after each ready, up to %d deaths, ended as %+v (relaunches, held, ran out), want %+v "+
+					"with a launch failure limit of %d; the claim is %s with failure %q, %d failed launches of the hour and budgets %+v",
+					tc.up, boundFailures, got, tc.want, boundLimit, c.State, c.Failure, len(c.LaunchFailureTimes), c.Budgets)
 			}
 		})
 	}

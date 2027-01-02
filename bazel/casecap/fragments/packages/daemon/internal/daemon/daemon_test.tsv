@@ -71,11 +71,6 @@
 ["TestACommitsRefusalForGoodStillSendsTheVariant"]	120
 ["TestACompletedPhaseTaskIsNotRepeatedOnTheSameSession"]	120
 ["TestAConfirmedTreeCleanupOwesThePassThatAdmitsItsReadmittedRoot"]	120
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-["TestAControllerNoticeIsPublishedWithTheDaemonsOriginAndItsClass"]	120
-=======
-["TestAConsumedTodoIntentRetiresItsLaneWithoutFiringItsHeldTimer"]	120
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 ["TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn"]	120
 ["TestACreateOfASupervisedClaimDoesNotReadOrWriteTheStore"]	120
 ["TestACreateThatWaitsOnTheStoreHoldsNoOtherClaim"]	120
@@ -647,14 +642,7 @@
 ["TestPodUpdateResumesAnOpenRoundAfterARestart"]	120
 ["TestPodUpdateRoundListsNameEveryClaim"]	120
 ["TestPodUpdateRoundsPerMinuteSlowSweep"]	120
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 ["TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped"]	120
-=======
-["TestPodUpdateSendsTheSameMessageToEveryRole"]	120
-["TestPodUpdateStallNoticeFollowsItsRoutingRow"]	120
-["TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped"]	120
-["TestPodUpdateTellsTheIssueNothingWhenTheReplacementTimesOutAfterItsSuspensionLanded"]	120
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 ["TestPodUpdateTheControllerAsksForIsHeldByTheProjectsLimits"]	120
 ["TestPodUpdateTheControllerAsksForIsRefusedWhileARoundThisDaemonEndedIsStillRecorded"]	120
 ["TestPodUpdateTheControllerAsksForOverAPodAPauseHoldsIsRefusedAndPostsNothing"]	120
@@ -667,13 +655,6 @@
 ["TestPrepareReadsTheDispatchChainAboveAParent"]	120
 ["TestPrepareResolvesThePluginPairFromTheConfiguration"]	120
 ["TestProbeBootRefusesAClusterWithoutAgentSandboxBeforeAnyProbe"]	120
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
-["TestProductionLookRejectsAnIneligibleClaimFoundDuringCreate"]	120
-["TestProductionLookRetryHoldsAfterTreeCleanup"]	120
-["TestProductionLookRetryReachesItsLiveTester"]	120
-["TestProductionLookRetryRestartsItsRetiredTester"]	120
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 ["TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance"]	120
 ["TestProjectReleaseCancelsItsWaitForASweepInFlight"]	120
 ["TestProjectReleaseConfirmsSettlementOfAnEvictedClaim"]	120
@@ -681,12 +662,9 @@
 ["TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection"]	120
 ["TestProjectReleaseDeletesThePodOfAStoppedClaimThatFailedOrRetired"]	120
 ["TestProjectReleaseHandsNoTaskWhenATurnEnds"]	120
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 ["TestProjectReleaseHoldsAPodWhileALoneReviewersReportNamesBackgroundWork"]	120
 ["TestProjectReleaseHoldsAPodWhileARoleIsInATurnOrReportsBackgroundWork"]	120
 ["TestProjectReleaseHoldsARoleThatReportsBackgroundWork"]	120
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 ["TestProjectReleaseHoldsEveryLaunchCheck"]	120
 ["TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole"]	120
 ["TestProjectReleaseHoldsTheClaimOfAControllerWhosePodItLeaves"]	120
@@ -809,7 +787,6 @@
 ["TestTheCloseRowsOfOneTreeReleaseItOnce"]	120
 ["TestTheControllerIsGivenItsDefaultRepositorysSkills"]	120
 ["TestTheControllerKeeperAsksForANewSessionOnlyForASessionHeldElsewhere"]	120
-["TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow"]	120
 ["TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout"]	120
 ["TestTheControllersLaunchRunsOnTheHarnessItsRoleResolvesTo"]	120
 ["TestTheControllersRoleFileIsItsProjectsDefaultRepositorys"]	120

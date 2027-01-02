@@ -360,7 +360,6 @@ func registerCaptureController(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 // recordCaptureIssue records key as a Legion tree root of CAPTURE. A give-up of the issue's event then
 // keeps its record and is told to its architect; a give-up of an event of an issue no one records
 // keeps no record.
@@ -382,21 +381,6 @@ func recordIssue(t *testing.T, pool *pgxpool.Pool, project, key string) {
 	}
 }
 
-// queuedNotices names each notice and controller notice row the outbox holds, as its row kind and
-// notice kind, in queue order.
-func queuedNotices(t *testing.T, pool *pgxpool.Pool) []string {
-	t.Helper()
-	rows, err := pool.Query(context.Background(), `select kind || ' ' || coalesce(payload->>'kind', '') from outbox
-		where kind in ($1, $2) order by id`, string(record.OutboxKindNotice), string(record.OutboxKindControllerNotice))
-	if err != nil {
-		t.Fatalf("read the queued notices: %v", err)
-	}
-	queued, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the queued notices: %v", err)
-	}
-	return queued
-=======
 func giveUpNotices(t *testing.T, pool *pgxpool.Pool) (addressed, controller int) {
 	t.Helper()
 	if err := pool.QueryRow(t.Context(), `select
@@ -406,7 +390,6 @@ func giveUpNotices(t *testing.T, pool *pgxpool.Pool) (addressed, controller int)
 		t.Fatalf("read the event give-up notices: %v", err)
 	}
 	return addressed, controller
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 func TestALongerRetryLaterWaitReplacesTheDoubledDelay(t *testing.T) {
@@ -449,7 +432,6 @@ func TestALongerRetryLaterWaitReplacesTheDoubledDelay(t *testing.T) {
 func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedGiveUpIssue(t, pool)
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	captured := capturedIssueUpdatedEnvelope(t)
@@ -509,12 +491,8 @@ func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	recordCaptureIssue(t, pool, "CAPTURE-3")
-=======
-	seedGiveUpIssue(t, pool)
 	registerCaptureController(t, pool)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
@@ -530,13 +508,8 @@ func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *te
 		t.Fatalf("intake_failures after the failed termination = %+v, want the one give-up", records)
 	}
 	given := records[0]
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	if queued := queuedNotices(t, pool); !slices.Equal(queued, []string{"notice message-refused"}) {
-		t.Fatalf("the outbox holds the notices %q, want the one to CAPTURE-3's architect", queued)
-=======
 	if addressed, controller := giveUpNotices(t, pool); addressed != 1 || controller != 0 {
 		t.Fatalf("queued %d owner notices and %d controller copies, want one owner notice only", addressed, controller)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 
 	for _, delivery := range []struct {
@@ -554,13 +527,8 @@ func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *te
 		if records := intakeRecords(t, pool); len(records) != 1 || !reflect.DeepEqual(records[0], given) {
 			t.Fatalf("%s: intake_failures = %+v, want the one give-up as it was: %+v", delivery.name, records, given)
 		}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		if queued := queuedNotices(t, pool); !slices.Equal(queued, []string{"notice message-refused"}) {
-			t.Fatalf("%s: the outbox holds the notices %q, want the one to CAPTURE-3's architect", delivery.name, queued)
-=======
 		if addressed, controller := giveUpNotices(t, pool); addressed != 1 || controller != 0 {
 			t.Fatalf("%s: queued %d owner notices and %d controller copies, want one owner notice only", delivery.name, addressed, controller)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		}
 	}
 }
@@ -578,11 +546,7 @@ func TestWhileTheRecordCannotBeWrittenTheMessageIsNakedAndRecordedLater(t *testi
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			raw := migratedPool(t)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 			recordCaptureIssue(t, raw, "CAPTURE-3")
-=======
-			seedGiveUpIssue(t, raw)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			pool := &failingRecordPool{TxPool: testpg.ForProject(raw)}
 			pool.refuse.Store(true)
 			run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
@@ -621,11 +585,7 @@ func TestAGiveUpWhoseCommitFailsStillRecordsTheDeliverysFailure(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	raw := migratedPool(t)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	recordCaptureIssue(t, raw, "CAPTURE-3")
-=======
-	seedGiveUpIssue(t, raw)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	pool := &failingRecordPool{TxPool: testpg.ForProject(raw)}
 	run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 	calls := 0
@@ -657,11 +617,7 @@ func TestAGiveUpWhoseCommitFailsStillRecordsTheDeliverysFailure(t *testing.T) {
 func TestAGiveUpIsLoggedOnceAtError(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	recordCaptureIssue(t, pool, "CAPTURE-3")
-=======
-	seedGiveUpIssue(t, pool)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	logs := &lockedBuffer{}
 	run := boundRun(t, pool, logs, clocktest.New(now))

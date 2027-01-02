@@ -104,21 +104,9 @@ func TestAClaimOfARoleThePodLacksWaitsUnchargedAndOpensARound(t *testing.T) {
 	}
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func (r *podUpdateRig) limitHeldWaitLines() []map[string]any {
 	r.t.Helper()
 	return loggedMessages(r.t, r.logs.String(), limitHeldWaitLine)
-=======
-func (r *podUpdateRig) podWaitHeldNotices() []record.Notice {
-	r.t.Helper()
-	var held []record.Notice
-	for _, notice := range r.notices() {
-		if notice.Kind == record.PodWaitHeldNotice {
-			held = append(held, notice)
-		}
-	}
-	return held
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 func (r *podUpdateRig) wantLimitHeldWait(what string, line map[string]any, role claim.Role) string {
@@ -377,32 +365,7 @@ func TestALaterClaimsWaitAddedToALimitsLoggedMarkIsNotLoggedAgain(t *testing.T) 
 	}
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func TestAHeldPodWaitLineNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
-=======
-func TestAWaitIsMarkedToldOnlyOnceItsNoticeIsWritten(t *testing.T) {
-	t.Parallel()
-	rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer), suspendedChecker())
-	rig.wantCheckerWaitsUncharged("the operator's resume", rig.operatorResumes())
-	rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
-	rig.driftingIssue("LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47")
-	enqueue := rig.s.plan.enqueue
-	var refused atomic.Bool
-	rig.s.plan.enqueue = func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
-		if notice, ok := payloads[0].(record.Notice); ok && notice.Kind == record.PodWaitHeldNotice && !refused.Swap(true) {
-			return false, nil
-		}
-		return enqueue(ctx, issue, payloads...)
-	}
-	rig.sweepsSettled(1)
-	rig.wantPodWaitToldNothing("a sweep whose notice the store wrote nothing of")
-	rig.clock.advance(time.Minute)
-	rig.sweepsSettled(2)
-	rig.wantPodWaitToldOnce("the two sweeps after it", checkerRole)
-}
-
-func TestAPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T) {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	t.Parallel()
 	second := agentClaimToken(t, podUpdateIssue, "implementer-2")
 	slotWaits := func(r *podUpdateRig) int64 {

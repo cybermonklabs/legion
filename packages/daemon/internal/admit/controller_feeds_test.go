@@ -115,15 +115,15 @@ func TestNoFactOfTheDaemonsOwnWorkQueuesAControllerNotice(t *testing.T) {
 				t.Errorf("the root in triage was recorded: %#v", got)
 			}
 		}},
-		{"parked-decision: a person's answer on a parked tree", func(t *testing.T, pool *pgxpool.Pool) {
+		{"parked-decision: a person's answer on a parked root", func(t *testing.T, pool *pgxpool.Pool) {
 			admission := newAdmission(t, 1, quietLog)
 			parkedRoot(t, pool)
 			answered := intake.DispatchAskClosed{Key: "LEGION-ROOT", Ask: "ask-1", Kind: "question", State: "answered", Actor: alice}
 			if _, err := applyRankedFact(t, ctx, pool, "dispatch", "dispatch-41", answered, admission.engine, admission); err != nil {
 				t.Fatalf("apply the answer: %v", err)
 			}
-			if n := countOf(t, pool, `select count(*) from parked_decisions where issue = 'LEGION-ROOT' and ref = 'dispatch://LEGION-ROOT/ask/ask-1'`); n != 1 {
-				t.Errorf("%d kept decisions of the answer, want it kept for the tree's architect", n)
+			if n := countOf(t, pool, `select count(*) from parked_decisions where issue = 'LEGION-ROOT' and ref = 'dispatch://LEGION-ROOT/ask/ask-1'`); n != 0 {
+				t.Errorf("%d kept decisions of the answer, want none: Dispatch keeps a person's answer on a parked root for its next architect", n)
 			}
 		}},
 		{"project-paused: the operator pauses the project", func(t *testing.T, pool *pgxpool.Pool) {

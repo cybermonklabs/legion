@@ -482,16 +482,9 @@ func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 			apply("opened", intake.DispatchAskOpened{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Mark: at(3)})
 			apply("restored", intake.DispatchAskRestored{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, Open: true, Mark: at(6)})
 			apply("resolved", intake.DispatchAskClosed{Key: "LEGION-208", Ask: "ask-q", Kind: record.AskQuestion, State: "resolved", Actor: askPerson, Mark: at(7)})
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-			if _, err := pool.Exec(context.Background(), `with start as (insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-				values ('supervise', 'LEGION-208', '{"op":"start","tree":"LEGION-208","role":"architect"}', 0, now(), '') returning id)
-				update parked_decisions set claimed_by = (select id from start) where issue = 'LEGION-208'`); err != nil {
-				t.Fatalf("claim the kept resolution: %v", err)
-=======
 			resolution := keptDecision(t, pool, ref)
 			if resolution == nil || resolution.Decision != record.DecisionAskResolved {
 				t.Fatalf("the kept decision = %+v, want the resolution kept while the root waits for a slot", resolution)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			}
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				start := record.SuperviseRequest{Op: "start", Role: claim.RoleArchitect, Tree: root.Key, Task: "Read the resolution on " + ref}
@@ -508,13 +501,8 @@ func TestALateAskCloseLeavesTheNewerParkedDecision(t *testing.T) {
 			if got := keptDecision(t, pool, ref); got == nil || got.Decision != newer.Decision || !got.At.Equal(newer.At) || got.ClaimedBy != newer.ClaimedBy {
 				t.Fatalf("the kept decision after the late %T = %+v, want the newer %+v as it stood, claimed", tc.late, got, *newer)
 			}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 			if got := outboxStrings(t, pool, "select payload->>'kind' from outbox where kind = 'controller_notice' and issue like $1 || '%' order by id", "LEGION"); len(got) != 0 {
 				t.Fatalf("the controller notices = %q, want none: a kept decision waits for its tree", got)
-=======
-			if got := parkedDecisionRefs(t, pool); len(got) != 0 {
-				t.Fatalf("the controller decision copies for a root waiting for a slot = %q, want none", got)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			}
 		})
 	}

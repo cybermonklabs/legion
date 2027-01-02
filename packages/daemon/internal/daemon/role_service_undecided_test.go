@@ -10,11 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	"github.com/sjawhar/legion/daemon/internal/notify/rolestandin"
-	"github.com/sjawhar/legion/daemon/internal/phase"
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -62,13 +58,8 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 	toTheController := func(t *testing.T, r *servedRow) {
 		t.Helper()
 		registerProjectControllerAs(t, r.runner.pool.Config().ConnString(), "legion", "ses_controller")
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		r.service.Holds(legionController, "ses_controller", notify.StateLive, 0)
-		enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, time.Now()))
-=======
-		r.service.holds("legion-legion-controller", "ses_controller", 0)
-		enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: "legion-legion-controller", Body: "LEGION-2 waits for its planner"}, time.Now()))
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+		enqueueOutbox(t, r.runner.pool, r.runner.records, mustOutboxRow(t, "LEGION-2", record.RoleMessage{Role: legionController, Body: "LEGION-2 waits for its planner"}, time.Now()))
 	}
 
 	for _, tc := range []struct {
@@ -78,26 +69,16 @@ func TestAMessageWithoutADecisionOpensOneAlert(t *testing.T) {
 		answer string
 		roles  int
 	}{
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		{name: "the question who holds the role gets unavailable", reply: serviceStored(), answer: "unavailable",
-			asked: func(s *rolestandin.Service) { s.AnswersEachQuestion(leaseUnavailable) }},
+			asked: func(s *rolestandin.Service) { s.AnswersEachQuestion(leaseUnavailable) }, roles: 1},
 		{name: "the question who holds the role gets no answer", reply: serviceStored(), answer: "no_answer",
-			asked: func(s *rolestandin.Service) { s.Mute(true) }},
+			asked: func(s *rolestandin.Service) { s.Mute(true) }, roles: 1},
 		{name: "the question who holds the role gets an answer that cannot be read", reply: serviceStored(), answer: "unreadable",
-			asked: func(s *rolestandin.Service) { s.BreaksEachQuestion(rolestandin.Reply{Unheard: true}) }},
-		{name: "the send gets no answer", reply: serviceSilent, answer: "no_answer"},
-		{name: "the send gets unavailable", reply: serviceUnavailable(), answer: "unavailable"},
-		{name: "the send gets the error 500", reply: serviceBroken, answer: "error_500"},
-		{name: "the send gets an answer that cannot be read", reply: serviceGarbled(), answer: "unreadable"},
-=======
-		{name: "the question who holds the role gets unavailable", reply: serviceStored, answer: "unavailable",
-			asked: "unavailable", roles: 1},
-		{name: "the question who holds the role gets no answer", reply: serviceStored, answer: "no_answer",
-			asked: notify.AnswerNone, roles: 1},
+			asked: func(s *rolestandin.Service) { s.BreaksEachQuestion(rolestandin.Reply{Unheard: true}) }, roles: 1},
 		{name: "the send gets no answer", reply: serviceSilent, answer: "no_answer", roles: 2},
-		{name: "the send gets unavailable", reply: serviceUnavailable, answer: "unavailable", roles: 2},
+		{name: "the send gets unavailable", reply: serviceUnavailable(), answer: "unavailable", roles: 2},
 		{name: "the send gets the error 500", reply: serviceBroken, answer: "error_500", roles: 2},
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+		{name: "the send gets an answer that cannot be read", reply: serviceGarbled(), answer: "unreadable", roles: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

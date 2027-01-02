@@ -297,16 +297,11 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 		dies := func() { controllerDies(t, sup, false) }
 		dies()
 		dies()
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		if c := m.Claim(); c.State != supervise.StateExhausted || c.Session != "ses_fresh" {
-			t.Fatalf("the controller is %s on %q after two ends, want exhausted on ses_fresh kept", c.State, c.Session)
-=======
 		held := m.View().WakeWaiting
 		if c := m.Claim(); c.State != supervise.StateLaunching || c.Locator != nil || c.Failure != "" || c.Session != "ses_fresh" ||
 			held == nil || held.Kind != supervise.WakeLaunchHeld {
 			t.Fatalf("the controller is %s over %+v with failure %q on %q and the wake %+v after two ends, want its launch held on ses_fresh kept: "+
 				"its launch failures ran out, and the controller never ends on a failure budget", c.State, c.Locator, c.Failure, c.Session, held)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		}
 		lines := linesOf(t, logs, "supervise: the controller's session ended two launches in a row and has never finished a turn, so it is not replaced: its next launch resumes it")
 		if len(lines) != 1 || lines[0]["level"] != "ERROR" {

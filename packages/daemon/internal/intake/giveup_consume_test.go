@@ -19,16 +19,11 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	"github.com/sjawhar/envoy/subjectforms"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
-=======
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -37,19 +32,16 @@ func TestFailedIntakeSettlesByEventOwner(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, consumer, subject, id, role, claim string
-		agent, seed, retry, task                 bool
+		agent, seed, parked, retry               bool
 	}{
-		{name: "one agent", consumer: WakeConsumerName("CAPTURE"), subject: legionWakeSubject, id: "intake-agent-event",
+		{name: "one agent", consumer: wakeConsumerName("CAPTURE"), subject: legionWakeSubject, id: "intake-agent-event",
 			role: "grader", claim: "legion-capture-capture-3-grader-2", agent: true, seed: true, retry: true},
 		{name: "one issue", consumer: dispatchConsumerName("CAPTURE"), subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated",
 			id: "dispatch-15", role: "architect", seed: true, retry: true},
+		{name: "a child parked in backlog", consumer: dispatchConsumerName("CAPTURE"), subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated",
+			id: "dispatch-15", role: "architect", parked: true, retry: true},
 		{name: "no Legion issue", consumer: dispatchConsumerName("CAPTURE"), subject: "notifications.dispatch.issue.CAPTURE-3.issue.updated",
 			id: "dispatch-15"},
-		{name: "task receiver with an architect", consumer: dispatchConsumerName("CAPTURE"),
-			subject: "notifications.dispatch.issue.CAPTURE-3.pull_request.finalized", id: "dispatch-16", role: "architect",
-			seed: true, retry: true, task: true},
-		{name: "task receiver with no Legion issue", consumer: dispatchConsumerName("CAPTURE"),
-			subject: "notifications.dispatch.issue.CAPTURE-3.pull_request.finalized", id: "dispatch-16", task: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -58,6 +50,18 @@ func TestFailedIntakeSettlesByEventOwner(t *testing.T) {
 			registerCaptureController(t, pool)
 			if tc.seed {
 				seedGiveUpIssue(t, pool)
+			}
+			if tc.parked {
+				recordCaptureIssue(t, pool, "CAPTURE-2")
+				parent := "CAPTURE-2"
+				if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+					_, err := recordtest.SeedAt(ctx, tx, record.NewStore(), record.Issue{Key: "CAPTURE-3", Parent: &parent, Tree: parent, Project: "CAPTURE",
+						Title: "a child parked in backlog", Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "backlog", Rank: "V",
+						Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, phase.Done)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			data := capturedIssueUpdatedEnvelope(t)
 			const session = "ses-intake-grader-two"
@@ -78,23 +82,7 @@ func TestFailedIntakeSettlesByEventOwner(t *testing.T) {
 			spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
 			spec.AckWait = time.Minute
 			var handled atomic.Int32
-			if tc.task {
-				data = envelopeJSON(t, tc.id, "dispatch", `{"id":16,"seq":3,"issue_key":"CAPTURE-3","type":"pull_request.finalized",
-					"actor":{"kind":"system","id":"pull-request-finalized"},
-					"payload":{"repository":"sjawhar/legion","number":42,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","state":"closed"}}`)
-				spec.HandoffIssue = func(_ context.Context, hint IssueHint, complete func(error)) bool {
-					if hint.Kind != "pull_request.finalized" || hint.Issue != "CAPTURE-3" || hint.Event != 16 || !hint.Reload {
-						t.Errorf("the task receiver got %+v, want the finalized pull request's issue hint", hint)
-					}
-					handled.Add(1)
-					complete(errAlwaysFails)
-					return true
-				}
-			}
 			defer startConsume(t, js, spec, pool, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
-				if tc.task {
-					t.Error("the task receiver's message reached the retained fact handler")
-				}
 				switch v := fact.(type) {
 				case ListenerWake:
 					if !tc.agent || v.Session != session {
@@ -255,11 +243,7 @@ var errAlwaysFails = errors.New("the handler always fails")
 func TestAMessageWhoseHandlerAlwaysFailsIsGivenUpAfterItsCountAndItsHour(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	recordCaptureIssue(t, pool, "CAPTURE-3")
-=======
-	seedGiveUpIssue(t, pool)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := boundSpec(logs, 6, time.Second)
@@ -325,11 +309,7 @@ func TestAMessageWhoseHandlingNeverEndsIsGivenUpWithoutRunningItAgain(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			raw := migratedPool(t)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 			recordCaptureIssue(t, raw, "CAPTURE-3")
-=======
-			seedGiveUpIssue(t, raw)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			pool := &failingRecordPool{TxPool: testpg.ForProject(raw)}
 			js, stream := testJetStream(t)
 			spec := boundSpec(&lockedBuffer{}, 3, time.Nanosecond)
@@ -392,14 +372,8 @@ func TestAMessageTheStreamWouldDeleteBeforeItsNextDeliveryIsGivenUpAtOnce(t *tes
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 			recordCaptureIssue(t, pool, "CAPTURE-3")
 			js, stream := testJetStream(t)
-=======
-			seedGiveUpIssue(t, pool)
-			js := testnats.JetStream(t)
-			stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, MaxAge: 3 * time.Second})
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			spec := consumerSpec(&lockedBuffer{})
 			clock := newSweepClock()
 			clock.ahead.Store(int64(subjectforms.NotificationRetention - defaultRetentionMargin))
@@ -450,11 +424,7 @@ func TestAGiveUpRecordHoldsTheWholeMessage(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 			recordCaptureIssue(t, pool, "CAPTURE-3")
-=======
-			seedGiveUpIssue(t, pool)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			js, stream := testJetStream(t)
 			spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
 			stop := startConsume(t, js, spec, pool, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
@@ -506,11 +476,7 @@ func waitEntered(t *testing.T, entered <-chan struct{}, what string) {
 func TestAGivenUpMessageMovesTheFloorAndTheMessagesBehindItApply(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	recordCaptureIssue(t, pool, "CAPTURE-3")
-=======
-	seedGiveUpIssue(t, pool)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	createWrites(t, pool)
 	js, _ := testJetStream(t)
 	spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
@@ -554,11 +520,7 @@ func TestTheCountAndTheFirstFailureSurviveARestartOfTheConsumers(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
 			defer cancel()
 			pool := migratedPool(t)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 			recordCaptureIssue(t, pool, "CAPTURE-3")
-=======
-			seedGiveUpIssue(t, pool)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			js, stream := testJetStream(t)
 			spec := boundSpec(&lockedBuffer{}, 4, time.Nanosecond)
 			dispatch := dispatchConsumerName(spec.Project)

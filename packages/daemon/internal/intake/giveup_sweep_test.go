@@ -70,11 +70,7 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 			recordCaptureIssue(t, pool, "CAPTURE-3")
-=======
-			seedGiveUpIssue(t, pool)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			createWrites(t, pool)
 			js, stream := testJetStream(t)
 			clock := newSweepClock()
@@ -152,11 +148,7 @@ func TestASweepGivesUpAFailingMessageItsConsumerWasMadeAgainPast(t *testing.T) {
 //nolint:paralleltest // it stops the consumers between the first failure and the 500 ms nak delay, so its one delivery holds only inside a margin the load of tests beside it can eat.
 func TestASweepGivesUpAFailingMessageTheStreamDeleted(t *testing.T) {
 	pool := migratedPool(t)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	recordCaptureIssue(t, pool, "CAPTURE-3")
-=======
-	seedGiveUpIssue(t, pool)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	js := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, MaxAge: 3 * time.Second})
 	spec := consumerSpec(&lockedBuffer{})
@@ -188,16 +180,9 @@ func TestTheSweepGivesUpAFailingMessageOfEachFixedDurable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	recordCaptureIssue(t, pool, "CAPTURE-3")
 	js, stream := testJetStream(t)
 	spec := consumerSpec(&lockedBuffer{})
-=======
-	seedGiveUpIssue(t, pool)
-	cutover(t, pool, consumernames.CutoverDone)
-	js, stream, _ := freshJetStream(t)
-	spec := freshSpec(t, &lockedBuffer{}, js)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	alwaysFails := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errAlwaysFails })
 	stop := startConsume(t, js, spec, pool, alwaysFails)
 	notice := expiredKeptNotice()

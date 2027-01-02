@@ -309,13 +309,8 @@ func seedKeyedPlanRole(t *testing.T, runner *outbox, issue record.Issue) {
 
 func queuedControllerNoticeKinds(t *testing.T, runner *outbox, issue string) []string {
 	t.Helper()
-	return queuedNoticeKinds(t, runner, issue, record.OutboxKindControllerNotice)
-}
-
-func queuedNoticeKinds(t *testing.T, runner *outbox, issue string, kind record.OutboxKind) []string {
-	t.Helper()
 	rows, err := runner.pool.Query(context.Background(), `select payload->>'kind' from outbox
-		where issue = $1 and kind = $2 order by id`, issue, string(kind))
+		where issue = $1 and kind = $2 order by id`, issue, string(record.OutboxKindControllerNotice))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,48 +499,14 @@ func TestAStartKeepsItsWaitWhileTheLimitThatHoldsItsRoundIsLoggedOnce(t *testing
 	}
 	tryStart(now)
 	waiting := []record.WaitingStart{{Role: role, Slot: claim.Agent(role), Since: *row.AwaitsPodSince}}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	held := func(at time.Time) {
 		s.logLimitHeldWait(issue.Key, pod, nil, waiting, podPlanRoles{}, nil, limitPodUpdateOpenRounds, 1, at)
-=======
-	tell := func(at time.Time) {
-		s.tellLimitHeldWait(ctx, issue.Key, pod, nil, waiting, podPlanRoles{}, nil, limitPodUpdateOpenRounds, 1, at)
-	}
-	if _, err := runner.pool.Exec(ctx, `
-		create sequence pod_wait_notice_attempt;
-		create function refuse_first_pod_wait_notice() returns trigger language plpgsql as $$
-		begin
-			if nextval('pod_wait_notice_attempt') = 1 then
-				raise exception 'fixture refuses the first pod wait notice';
-			end if;
-			return new;
-		end $$;
-		create trigger refuse_first_pod_wait_notice before insert on outbox for each row
-			when (new.kind = '`+string(record.OutboxKindNotice)+`' and new.payload->>'kind' = '`+string(record.PodWaitHeldNotice)+`')
-			execute function refuse_first_pod_wait_notice();
-	`); err != nil {
-		t.Fatal(err)
-	}
-	attempts := func(want int64) {
-		t.Helper()
-		var got int64
-		var called bool
-		if err := runner.pool.QueryRow(ctx, `select last_value, is_called from pod_wait_notice_attempt`).Scan(&got, &called); err != nil || !called || got != want {
-			t.Fatalf("pod-wait notice attempts = %d, called=%t, err=%v; want %d actual insert attempts", got, called, err, want)
-		}
-	}
-	tell(now)
-	attempts(1)
-	if notices := queuedNoticeKinds(t, runner, issue.Key, record.OutboxKindNotice); len(notices) != 0 {
-		t.Fatalf("refused insert left architect notices %q, want none", notices)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	held(now)
 	tryStart(now.Add(time.Second))
 	if row.AwaitsPodSince == nil || !row.AwaitsPodSince.Equal(now) {
 		t.Fatalf("retry moved the beginning of the wait to %v, want %v", row.AwaitsPodSince, now)
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	held(now.Add(time.Second))
 	held(now.Add(2 * time.Second))
 	lines := loggedMessages(t, logs.String(), limitHeldWaitLine)
@@ -559,18 +520,6 @@ func TestAStartKeepsItsWaitWhileTheLimitThatHoldsItsRoundIsLoggedOnce(t *testing
 	assertNoticeFacts(t, fmt.Sprint(line["waits"]), string(role), issue.Key, pod)
 	if notices := queuedControllerNoticeKinds(t, runner, issue.Key); len(notices) != 0 {
 		t.Fatalf("the sweeps queued controller notices %q, want none", notices)
-=======
-	tell(now.Add(time.Second))
-	tell(now.Add(2 * time.Second))
-	attempts(2)
-	if notices := queuedNoticeKinds(t, runner, issue.Key, record.OutboxKindNotice); len(notices) != 1 || notices[0] != string(record.PodWaitHeldNotice) {
-		t.Fatalf("the sweeps queued architect notices %q, want exactly one pod wait notice", notices)
-	}
-	var gotRole, reason string
-	if err := runner.pool.QueryRow(ctx, `select payload->>'role', payload->>'reason' from outbox
-		where issue = $1 and kind = $2`, issue.Key, string(record.OutboxKindNotice)).Scan(&gotRole, &reason); err != nil || gotRole != string(role) {
-		t.Fatalf("the held notice is for %q, err=%v, want %s", gotRole, err, role)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	if spawns, resumes := rt.CallsOf("Spawn"), rt.CallsOf("Resume"); len(spawns)+len(resumes) != 0 {
 		t.Fatalf("the start tried to run in a pod that lacks its role: spawns=%+v resumes=%+v", spawns, resumes)

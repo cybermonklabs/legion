@@ -106,7 +106,6 @@
 ["TestADeliveryToAnIdleClaimIsSentAtOnce"]	300
 ["TestADoorsReadAtAStaleAddressLeavesTheCompactionAFalseDeathDroppedToTheRelaunch"]	300
 ["TestADroppedDeathRelaunchClearsOnlyTheCauseItsDeathLeftPending"]	300
-["TestADroppedDeathRelaunchResetsTheLaunchFailuresAsItsReadyWould"]	300
 ["TestAFailedClaimCarriesItsCause"]	300
 ["TestAFailedConfirmIsWrittenAgainWholeBeforeARestartReadsIt"]	300
 ["TestAFailedReadOfAParkedStartsWorkIsLoggedAsThatRead"]	300
@@ -205,7 +204,7 @@
 ["TestANoSourceDaemonRecordsAndAcceptsAStaleRegistrationWithoutRelaunching"]	300
 ["TestAPacedWakeLogsEachCauseOfItsWait"]	300
 ["TestAPacerLetOutNamesItsFirstJoinThroughAMark"]	300
-["TestAParkedAgentWithNothingPendingIsRelaunchedHoweverOftenItDies"]	300
+["TestAParkedAgentWithNothingPendingIsRelaunchedHoweverOftenItDiesAfterAnHourUp"]	300
 ["TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds"]	300
 ["TestAParkedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone"]	300
 ["TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn"]	300
@@ -648,14 +647,10 @@
 ["TestAnEvictedMachineDecidesNothing"]	300
 ["TestAnEvictedPodsRoleIsContinuedChargingNoDeathAndSentItsTaskAgain"]	300
 ["TestAnEvictionReportedAgainOverTheKeptProcessIsChargedNoDeath"]	300
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-["TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndExhaustsTheClaimAtTheThird"]	300
+["TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndAtTheThirdExhaustsAWorkerOrHoldsTheController"]	300
 ["TestAnExhaustedClaimKeepsThePodEndThatRanItsBudgetOut"]	300
 ["TestAnExhaustedClaimSuspendsTheProcessItStillRecords"]	300
 ["TestAnExhaustedClaimWhoseSuspendFailsIsStillExhausted"]	300
-=======
-["TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndAtTheThirdFailsAWorkerOrHoldsTheController"]	300
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 ["TestAnExitAfterTheDaemonEndedTheProcessIsAccepted"]	300
 ["TestAnExpiredTokenRefusalReadsTheTokenAgainAtTheNextObservation"]	300
 ["TestAnIdleRefusalWhoseWriteFailsDropsTheReadMark"]	300
@@ -828,7 +823,6 @@
 ["TestReadProcessAnswersEachVerdictAndRecordsProcessGone"]	300
 ["TestReadProcessAsksNothingOfAClaimWithNoProcessOrADeadProcessAParkedLaunchReplaces"]	300
 ["TestReadyEndsTheBootWatch"]	300
-["TestReadyResetsTheLaunchBudget"]	300
 ["TestRefreshBoundACorrectionKeepsTheCreditOfALaunchThatWaitsOutsideThePacing"]	300
 ["TestRefreshBoundAHiddenWakeCannotLiftTheLaneOverTheRate"]	300
 ["TestRefreshBoundARetryEntersThePacingAtItsTimer"]	300

@@ -218,21 +218,12 @@ func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 	}
 	given, found := intakeRecordOf(t, pool, consumer, seq)
 	if !found || given.GiveUpReason != record.GiveUpBound || given.Deliveries != run.spec.GiveUpDeliveries || !given.GivenUpAt.Equal(clock.Now()) ||
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		!given.FirstFailedAt.Equal(first) || given.LastError != errAlwaysFails.Error() || given.EventID != "evt-1" || given.NoticeID != 0 {
-		t.Fatalf("the record = %+v (found %t), want the hand-off given up at the bound at %s, its first failure at %s, told in no notice", given, found, clock.Now(), first)
-=======
 		!given.FirstFailedAt.Equal(first) || given.LastError != errAlwaysFails.Error() || given.EventID != "evt-1" {
-		t.Fatalf("the record = %+v (found %t), want the hand-off given up at %s, with its first failure at %s", given, found, clock.Now(), first)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+		t.Fatalf("the record = %+v (found %t), want the hand-off given up at the bound at %s, its first failure at %s", given, found, clock.Now(), first)
 	}
 	if age := given.GivenUpAt.Sub(given.FirstFailedAt); age < run.spec.GiveUpAfter {
 		t.Fatalf("given up %s after its first failure, want %s or more", age, run.spec.GiveUpAfter)
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	if queued := queuedNotices(t, pool); len(queued) != 0 {
-		t.Fatalf("the give-up of the hand-off queued the notices %q, want none: its record and the give-up line keep it for an operator", queued)
-=======
 
 	if addressed, controller := giveUpNotices(t, pool); addressed != 1 || controller != 0 {
 		t.Fatalf("queued %d owner notices and %d controller copies, want one owner notice only", addressed, controller)
@@ -244,7 +235,6 @@ func TestAHandoffTheLoopAlwaysFailsOnIsGivenUpVisibly(t *testing.T) {
 	}
 	if claim != "legion-capture-capture-3-tester" || !strings.Contains(reason, subject) || !strings.Contains(reason, "evt-1") {
 		t.Fatalf("notice to %s with reason %q, want the tester's exact claim and the hand-off subject and event", claim, reason)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	var shown record.IntakeGiveUps
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {

@@ -555,8 +555,8 @@ func TestAHeldReadOfOneIssueLeavesAnotherIssueFreeToRead(t *testing.T) {
 // TestNativeReconciliationSharesTheVerificationApprovalWithTheReviewFact reads a person's approval of
 // a root's verification document once in a reconcile pass. The reconcile's verification branch notice
 // and the review fact both take the approval from that one lookup. The review fact applies the approval
-// once through the consumer handlers, prepared with the root's parked row. The approval is not of the
-// root's primary spec, so it may not queue a handover.
+// once through the consumer handlers and reads no parked list: a person's approval changes no root's
+// status, so the fact needs no parked row.
 func TestNativeReconciliationSharesTheVerificationApprovalWithTheReviewFact(t *testing.T) {
 	t.Parallel()
 	const key, artifact, spec = "LEGION-214", "verification", "spec"
@@ -589,15 +589,13 @@ func TestNativeReconciliationSharesTheVerificationApprovalWithTheReviewFact(t *t
 	if err := queue.reconcile(t.Context(), hint); err != nil {
 		t.Fatal(err)
 	}
-	if dispatchBoard.parkedReads != 1 {
-		t.Errorf("the review fact read the parked list %d times, want 1", dispatchBoard.parkedReads)
+	if dispatchBoard.parkedReads != 0 {
+		t.Errorf("the review fact read the parked list %d times, want none: a person's approval changes no status", dispatchBoard.parkedReads)
 	}
 	if len(approvals) != 1 {
 		t.Errorf("the review fact applied %d approvals, want the verification approval once: %+v", len(approvals), approvals)
-	} else if approval := approvals[0]; approval.Key != key || approval.ArtifactID != artifact || !approval.PersonApproval() ||
-		approval.Issue == nil || approval.Issue.Key != key || approval.MayQueueHandover() {
-		t.Errorf("the review fact applied %+v, want the person's approval of %s with the parked row of %s, which may not queue a handover",
-			approval, artifact, key)
+	} else if approval := approvals[0]; approval.Key != key || approval.ArtifactID != artifact || !approval.PersonApproval() {
+		t.Errorf("the review fact applied %+v, want the person's approval of %s on %s", approval, artifact, key)
 	}
 	var notices int
 	if err := pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = $2 and payload->>'kind' = $3`,

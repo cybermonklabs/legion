@@ -303,41 +303,8 @@ func TestALateChangesRequestLeavesTheNewerParkedDecision(t *testing.T) {
 	if kept := keptDecisions(t, pool, records, "LEGION-1"); len(kept) != 1 || !kept[0].At.Equal(newer[0].At) || kept[0].ClaimedBy != newer[0].ClaimedBy {
 		t.Fatalf("kept after the late request = %+v, want the newer %+v as it stood, claimed", kept, newer[0])
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	if queued := controllerNoticeRows(t, pool); queued != 0 {
 		t.Fatalf("%d controller notices queued, want none", queued)
-=======
-	if told := parkedDecisions(t, pool); len(told) != 1 || told[0].Version != 3 {
-		t.Fatalf("parked-decision notices = %+v, want the one of the request at version 3", told)
-	}
-}
-
-func TestAnOldParkedDecisionRowIsRetiredWithoutSendingItToTheController(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	noticeTree(t, pool, records, true)
-	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
-	publisher := &holderPublisher{}
-	publisher.holds(legionController, "ses_controller")
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher,
-		project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	decision := record.ControllerNotice{Kind: record.ParkedDecisionNotice, Decision: record.DecisionDesignApproved,
-		Root: "LEGION-1", Ref: "dispatch://LEGION-1/spec", Actor: "user:alice", Version: 3}
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", decision, time.Now()))
-	if queued := parkedDecisions(t, pool); len(queued) != 1 || queued[0].Kind != record.ParkedDecisionNotice {
-		t.Fatalf("the old controller row was not queued: %+v", queued)
-	}
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, delivered := publisher.snapshot(); len(delivered) != 0 {
-		t.Errorf("the controller received a parked decision: %+v", delivered)
-	}
-	if queued := parkedDecisions(t, pool); len(queued) != 0 {
-		t.Errorf("the old controller row remains pending: %+v", queued)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 }
 

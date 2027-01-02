@@ -31,7 +31,6 @@ import (
 )
 
 const (
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	lateFailProject   = "LEGION"
 	lateFailReceipt   = "7ac44e3d-ff55-4eab-918b-336a1ab25c99"
 	lateFailHead      = "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"
@@ -42,17 +41,6 @@ const (
 	lateFailResultSeq = 8
 
 	lateFailCloseRequest = "ebdda92b-6eba-4bfc-b08e-890681975db9"
-=======
-	lateFailProject      = "LEGION"
-	lateFailReceipt      = "7ac44e3d-ff55-4eab-918b-336a1ab25c99"
-	lateFailHead         = "8d393bec13e211a3d9c8d00b5ea2fa543897ebea"
-	lateFailCheck        = "verify-doc"
-	lateFailCloseID      = 40
-	lateFailCloseRequest = "ebdda92b-6eba-4bfc-b08e-890681975db9"
-	lateFailCloseSeq     = 7
-	lateFailResultID     = 41
-	lateFailResultSeq    = 8
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 )
 
 type lateFailEvent struct {

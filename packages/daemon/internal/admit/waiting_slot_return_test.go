@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
@@ -36,8 +37,6 @@ func observedTick(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventI
 	}
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
 func slotFreeNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 	t.Helper()
 	var free bool
@@ -54,7 +53,6 @@ func slotFreeNow(t *testing.T, pool *pgxpool.Pool, admission *Admission) bool {
 	return free
 }
 
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 func assertWaitsOnce(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
 	line := waitingLine(t, pool, testProject, nil)
@@ -172,11 +170,7 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		}
 	})
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	t.Run("a waiting issue gives back its row and the controller is not told", func(t *testing.T) {
-=======
-	t.Run("the slot a waiting issue freed is readable without a controller notice", func(t *testing.T) {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		const (
 			waiter  = "LEGION-40"
 			atWork  = "LEGION-41"
@@ -196,12 +190,9 @@ func TestTheSlotComesBackWhenTheLastWaitEnds(t *testing.T) {
 		if holdsSlot(t, pool, waiter) {
 			t.Fatalf("%s holds a row while it waits, want none", waiter)
 		}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
 		if !slotFreeNow(t, pool, admission) {
 			t.Fatalf("a slot stands free = false, want true: the waiting issue is no taker for the row it gave back, so the capacity it freed is the project's")
 		}
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		assertControllerNotices(t, pool, nil)
 	})
 

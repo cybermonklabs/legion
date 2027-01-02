@@ -281,11 +281,7 @@ func (f *failingSlotsStore) Slots(ctx context.Context, tx pgx.Tx) ([]record.Slot
 	return f.Store.Slots(ctx, tx)
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func TestATriageRootIsNotRecordedWhileItsKeyIsHeld(t *testing.T) {
-=======
-func TestATriageRootWhoseKeyIsHeldQueuesNoControllerNotice(t *testing.T) {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))

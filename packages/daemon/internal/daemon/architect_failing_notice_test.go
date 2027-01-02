@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -134,7 +135,8 @@ func TestEachCrossingOfAnArchitectsFailedLaunchesQueuesItsOwnNotice(t *testing.T
 	records := record.NewStore()
 	noticeTree(t, pool, records, false)
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	w := &workflowRuntime{log: quietLogger(), pool: pool, records: records, limits: supervise.Limits{LaunchFailures: 3},
+	logs := &syncBuffer{}
+	w := &workflowRuntime{log: slog.New(slog.NewJSONHandler(logs, nil)), pool: pool, records: records, limits: supervise.Limits{LaunchFailures: 3},
 		now: func() time.Time { return now }}
 	st := outboxTreeStore(t, pool, "LEGION-1")
 	st.PublishArchitectFailures(w.limits.LaunchFailures, w.queueArchitectFailure)
@@ -143,7 +145,7 @@ func TestEachCrossingOfAnArchitectsFailedLaunchesQueuesItsOwnNotice(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	write := func(failures, architect, controller int) {
+	write := func(failures, architect, warned int) {
 		t.Helper()
 		c.Budgets.LaunchFailures = failures
 		c.LastStartFailureAt = now
@@ -153,28 +155,27 @@ func TestEachCrossingOfAnArchitectsFailedLaunchesQueuesItsOwnNotice(t *testing.T
 		if got := len(noticesOfKind(t, pool, c.Issue, "worker-died")); got != architect {
 			t.Fatalf("claim written with %d failures: %d architect notices, want %d", failures, got, architect)
 		}
-		if got := controllerNoticesOf(t, pool, c.Issue); got != controller {
-			t.Fatalf("claim written with %d failures: %d controller notices, want %d", failures, got, controller)
+		if got := queuedOf(t, pool, c.Issue); got != architect {
+			t.Fatalf("claim written with %d failures: %d rows tell someone of %s, want only its %d architect notices", failures, got, c.Issue, architect)
+		}
+		if got := len(cannotStartLogged(t, logs, c.Issue)); got != warned {
+			t.Fatalf("claim written with %d failures: the daemon warned %d times that the root's architect cannot start, want %d", failures, got, warned)
 		}
 	}
 	write(2, 0, 0)
 	write(3, 1, 1)
-	if _, err := pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = $2`,
-		c.Issue, string(record.OutboxKindControllerNotice)); err != nil {
-		t.Fatal(err)
-	}
-	write(3, 1, 0)
-	write(5, 1, 0)
-	write(6, 2, 0)
-	write(0, 2, 0)
-	write(3, 3, 0)
+	write(3, 1, 1)
+	write(5, 1, 1)
+	write(6, 2, 1)
+	write(0, 2, 1)
+	write(3, 3, 1)
 	now = now.Add(time.Minute)
 	c.State, c.LastReady = supervise.StateReady, now
-	write(0, 3, 0)
+	write(0, 3, 1)
 	now = now.Add(time.Minute)
 	c.State = supervise.StateLaunching
-	write(2, 3, 0)
-	write(3, 4, 1)
+	write(2, 3, 1)
+	write(3, 4, 2)
 }
 
 func TestAnArchitectsFailureNoticeCommitsWithTheClaimAtTheCrossing(t *testing.T) {
@@ -239,7 +240,7 @@ func TestAnArchitectsFailureNoticeCommitsWithTheClaimAtTheCrossing(t *testing.T)
 	}
 }
 
-func TestTheControllerHearsOnceOfARootsArchitectThatCannotStart(t *testing.T) {
+func TestTheDaemonWarnsOnceOfARootsArchitectThatCannotStart(t *testing.T) {
 	t.Parallel()
 	r := newFailedPodRig(t)
 	fails := func(ready time.Time, failures int) {
@@ -252,14 +253,12 @@ func TestTheControllerHearsOnceOfARootsArchitectThatCannotStart(t *testing.T) {
 		}
 	}
 	says := func(wanted ...string) {
-		var reason string
-		if err := r.pool.QueryRow(t.Context(), `select payload->>'reason' from outbox where kind = $1 order by id desc limit 1`, string(record.OutboxKindControllerNotice)).Scan(&reason); err != nil {
-			t.Fatal(err)
-		}
-		for _, want := range append(wanted, "architect of LEGION-1", "the session could not be opened",
-			"`legion controller retry --claim "+string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect))+"`") {
-			if !strings.Contains(reason, want) {
-				t.Errorf("the notice %q does not say %q", reason, want)
+		t.Helper()
+		warning := r.notice()
+		for _, want := range append(wanted, wantArchitectCannotStartLog, "LEGION-1", "the session could not be opened",
+			string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect))) {
+			if !strings.Contains(warning, want) {
+				t.Errorf("the warning %q does not say %q", warning, want)
 			}
 		}
 	}
@@ -280,7 +279,7 @@ func TestTheControllerHearsOnceOfARootsArchitectThatCannotStart(t *testing.T) {
 	says("its last start failed")
 }
 
-func TestTheControllerHearsOnceWhenThePodAndTheArchitectFailAtTheSameMoment(t *testing.T) {
+func TestTheDaemonWarnsOnceWhenThePodAndTheArchitectFailAtTheSameMoment(t *testing.T) {
 	t.Parallel()
 	for name, podFirst := range map[string]bool{"the pod first": true, "the architect first": false} {
 		t.Run(name, func(t *testing.T) {

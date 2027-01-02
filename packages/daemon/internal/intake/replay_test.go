@@ -162,11 +162,7 @@ func TestAReplayAppliesTheStoredMessageOnceThroughTheLiveHandling(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 	raw := migratedPool(t)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	recordCaptureIssue(t, raw, "CAPTURE-3")
-=======
-	seedGiveUpIssue(t, raw)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	pool := testpg.ForProject(raw)
 	js, stream := testJetStream(t)
 	spec := boundSpec(&lockedBuffer{}, 1, time.Nanosecond)

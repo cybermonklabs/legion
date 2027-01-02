@@ -804,6 +804,28 @@ func (r *personHandoverRig) applied(event scratchEvent) {
 	})
 }
 
+func (r *personHandoverRig) quiet(keys ...string) {
+	r.t.Helper()
+	for _, key := range keys {
+		events := r.issueEvents(key)
+		for i := len(events) - 1; i >= 0; i-- {
+			if factEvent(events[i].Type) {
+				r.applied(events[i])
+				break
+			}
+		}
+	}
+}
+
+func factEvent(kind string) bool {
+	switch kind {
+	case "issue.created", "issue.updated", "issue.closed", "artifact.approved", "artifact.changes_requested", "artifact.version",
+		"ask.opened", "ask.answered", "ask.resolved", "ask.handed_back":
+		return true
+	}
+	return false
+}
+
 func (r *personHandoverRig) onTheBus(key string, event scratchEvent) {
 	r.t.Helper()
 	js, err := jetstream.New(testnats.Connect(r.t, r.cfg.NatsURLs[0]))
@@ -884,7 +906,6 @@ func (r *personHandoverRig) outboxRows(key string, kind record.OutboxKind, paylo
 	return count
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func (r *personHandoverRig) controllerNotices(key string) int {
 	r.t.Helper()
 	var count int
@@ -893,12 +914,12 @@ func (r *personHandoverRig) controllerNotices(key string) int {
 		r.t.Fatalf("count the controller notices queued on %s: %v", key, err)
 	}
 	return count
-=======
+}
+
 // triageNotices counts the triage wakes queued on key, to the controller or to an architect.
 func (r *personHandoverRig) triageNotices(key string) int {
 	r.t.Helper()
 	return r.outboxRows(key, "controller_notice", "triage") + r.outboxRows(key, "notice", "triage")
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 func (r *personHandoverRig) designApprovedNotices(key string) int {
@@ -1151,14 +1172,17 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 	t.Logf("the person's label on %s (Dispatch sequence %d) was queued by the daemon as the root's todo", handed.Key, labelled.LastSeq)
 
 	agentRoot := r.create(asSession, "Sibling an agent files", nil)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
+	holdNotices(agentRoot.Key)
 	agentLabel := r.addLabel(agentRoot.Key, asSession, "legion")
 	r.applied(r.newestEvent(agentRoot.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == agentLabel.LastSeq }))
 	if notices := r.controllerNotices(agentRoot.Key); notices != 0 {
 		t.Fatalf("the daemon queued %d controller notices on %s for a session's label; want none", notices, agentRoot.Key)
 	}
+	if notices := r.triageNotices(agentRoot.Key); notices != 0 {
+		t.Fatalf("the daemon queued %d triage notices on %s for a session's label; want none: no wake at a triage reaches the controller", notices, agentRoot.Key)
+	}
 	r.notQueued(agentRoot.Key, "triage", 0)
-	t.Logf("a session's label on %s told the controller nothing and queued no todo", agentRoot.Key)
+	t.Logf("a session's label on %s (Dispatch sequence %d) told the controller nothing, queued no wake and no todo", agentRoot.Key, agentLabel.LastSeq)
 
 	r.comment(agentRoot.Key, "Looks like the docs need a pass first.")
 	unrelated := r.addLabel(agentRoot.Key, asPerson, "legion", "docs")
@@ -1166,27 +1190,11 @@ func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *
 	if notices := r.controllerNotices(agentRoot.Key); notices != 0 {
 		t.Fatalf("the daemon queued %d controller notices on %s once a person added an unrelated label; want none", notices, agentRoot.Key)
 	}
-	r.notQueued(agentRoot.Key, "triage", 0)
-	t.Logf("a person's unrelated label on %s, after a comment of theirs, left the session's label the session's: no todo", agentRoot.Key)
-=======
-	holdNotices(agentRoot.Key)
-	sessionLabel := r.addLabel(agentRoot.Key, asSession, "legion")
-	r.applied(r.newestEvent(agentRoot.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == sessionLabel.LastSeq }))
-	if notices := r.triageNotices(agentRoot.Key); notices != 0 {
-		t.Fatalf("the daemon queued %d triage notices on %s for a session's label; want none: no wake at a triage reaches the controller", notices, agentRoot.Key)
-	}
-	r.notQueued(agentRoot.Key, "triage", 0)
-	t.Logf("a session's label on %s (Dispatch sequence %d) queued no wake and no todo", agentRoot.Key, sessionLabel.LastSeq)
-
-	r.comment(agentRoot.Key, "Looks like the docs need a pass first.")
-	personLabel := r.addLabel(agentRoot.Key, asPerson, "legion", "docs")
-	r.applied(r.newestEvent(agentRoot.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == personLabel.LastSeq }))
 	if notices := r.triageNotices(agentRoot.Key); notices != 0 {
 		t.Fatalf("the daemon queued %d triage notices on %s once a person added an unrelated label; want none", notices, agentRoot.Key)
 	}
 	r.notQueued(agentRoot.Key, "triage", 0)
 	t.Logf("a person's unrelated label on %s, after a comment of theirs, left the session's label the session's: no wake, no todo", agentRoot.Key)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
 	back := r.setStatus(handed.Key, "triage")
 	r.applied(r.newestEvent(handed.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == back.LastSeq }))

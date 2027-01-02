@@ -15,11 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func TestAKeptChangesRequestEndsAtAnApprovalOfALaterVersionMarkedBeforeIt(t *testing.T) {
-=======
-func TestAKeptChangesRequestIsSupersededByAnApprovalOfALaterVersionMarkedBeforeIt(t *testing.T) {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	t.Parallel()
 	reviewed := time.Date(2026, 11, 21, 9, 0, 0, 0, time.UTC)
 	changes := intake.DispatchArtifact{Key: "LEGION-1", ArtifactID: "artifact-1",
@@ -82,11 +78,7 @@ func TestAKeptChangesRequestIsSupersededByAnApprovalOfALaterVersionMarkedBeforeI
 				return false
 			}
 			if !keptRequest() {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 				t.Fatalf("before the clear the request is not kept; want it kept")
-=======
-				t.Fatal("the request was not kept before the clear")
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			}
 
 			clock = clock.Add(time.Minute)
@@ -97,12 +89,8 @@ func TestAKeptChangesRequestIsSupersededByAnApprovalOfALaterVersionMarkedBeforeI
 				t.Fatalf("clear the generation: %v", err)
 			}
 			if keptRequest() {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 				t.Fatalf("after %s the request is still kept; want it gone: the person approved version 2 "+
 					"after reviewing version 1, which supersedes the request", tc.name)
-=======
-				t.Fatalf("after %s the old request is still kept, want it superseded by the approval of version 2", tc.name)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			}
 		})
 	}

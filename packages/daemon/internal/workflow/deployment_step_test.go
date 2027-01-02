@@ -627,17 +627,10 @@ func startRefusals(t *testing.T, pool *pgxpool.Pool, key string) []record.Notice
 	}
 	var notices []record.Notice
 	for _, payload := range outboxStrings(t, pool, `select payload::text from outbox where kind = 'notice' and issue = $1
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		and payload->>'kind' = 'message-refused' and payload->>'role' = 'architect' order by id`, key) {
 		var notice record.Notice
 		if err := json.Unmarshal([]byte(payload), &notice); err != nil {
 			t.Fatalf("decode an architect notice of %s: %v", key, err)
-=======
-		and payload->>'kind' = '`+string(record.CoreObligationControllerNotice)+`' order by id`, key) {
-		var notice record.Notice
-		if err := json.Unmarshal([]byte(payload), &notice); err != nil {
-			t.Fatalf("decode a step refusal notice of %s: %v", key, err)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		}
 		notices = append(notices, notice)
 	}

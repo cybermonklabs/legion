@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -14,8 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -30,22 +27,29 @@ type failedPodRig struct {
 	failures *podFailures
 	pool     *store.Pool
 	now      time.Time
+	logs     *syncBuffer
 }
 
 func newFailedPodRig(t *testing.T) *failedPodRig {
 	t.Helper()
-	r := &failedPodRig{t: t, failures: &podFailures{}, pool: isolatedOutboxPool(t), now: time.Now().UTC().Truncate(time.Microsecond)}
-	r.w = &workflowRuntime{log: quietLogger(), life: t.Context(), pool: r.pool, records: record.NewStore(), limits: supervise.Limits{LaunchFailures: 3}}
+	r := &failedPodRig{t: t, failures: &podFailures{}, pool: isolatedOutboxPool(t), now: time.Now().UTC().Truncate(time.Microsecond), logs: &syncBuffer{}}
+	r.w = &workflowRuntime{log: slog.New(slog.NewJSONHandler(r.logs, nil)), life: t.Context(), pool: r.pool, records: record.NewStore(), limits: supervise.Limits{LaunchFailures: 3}}
 	r.failures.workflow.Store(r.w)
+	r.seedClaims("LEGION-1", "LEGION-1")
+	return r
+}
+
+// seedClaims gives issue, in tree, a queued architect, implementer and tester that were ready at the rig's start.
+func (r *failedPodRig) seedClaims(issue, tree string) {
+	r.t.Helper()
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
-		if _, err := r.pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		if _, err := r.pool.Exec(r.t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 			serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, last_ready)
-			values ($1, 'legion', 'LEGION-1', 'LEGION-1', $2, 1, '', '', 'queued', 1, 0, 0, 0, 0, $3)`,
-			string(mustClaimToken(t, "LEGION-1", role)), string(role), r.now); err != nil {
-			t.Fatalf("seed the %s of LEGION-1: %v", role, err)
+			values ($1, 'legion', $2, $3, $4, 1, '', '', 'queued', 1, 0, 0, 0, 0, $5)`,
+			string(mustClaimToken(r.t, issue, role)), tree, issue, string(role), r.now); err != nil {
+			r.t.Fatalf("seed the %s of %s: %v", role, issue, err)
 		}
 	}
-	return r
 }
 
 func (r *failedPodRig) exec(sql string, args ...any) {
@@ -184,17 +188,62 @@ func (r *failedPodRig) updateFails() {
 	r.fails(runtime.PodFailure{Claim: mustClaimToken(r.t, "LEGION-1", claim.RoleTester), PodUID: "uid-old", Node: "node-7", Update: true})
 }
 
+// The warnings the daemon logs, once through record.PodTroubleTold, when the architect of a root issue or the root's
+// own pod cannot start. What the daemon cannot recover for a root goes to its log alone, and to no person or agent.
+const (
+	wantArchitectCannotStartLog = "workflow: the architect of a tree root cannot start; the daemon goes on trying and no agent is told"
+	wantPodCannotStartLog       = "workflow: the pod of a tree root cannot start; no agent is told"
+)
+
+// cannotStartLogged answers, in their order, the text of each warning in logs that the architect of the root issue,
+// or the root's own pod, cannot start: its message and each of its values.
+func cannotStartLogged(t *testing.T, logs *syncBuffer, issue string) []string {
+	t.Helper()
+	var told []string
+	for line := range strings.SplitSeq(logs.String(), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("decode the log line %q: %v", line, err)
+		}
+		msg, _ := entry["msg"].(string)
+		if entry["level"] != "WARN" || entry["issue"] != issue || msg != wantArchitectCannotStartLog && msg != wantPodCannotStartLog {
+			continue
+		}
+		text := []string{msg}
+		for key, value := range entry {
+			if key != "msg" && key != "level" && key != "time" {
+				text = append(text, fmt.Sprintf("%s=%v", key, value))
+			}
+		}
+		told = append(told, strings.Join(text, " "))
+	}
+	return told
+}
+
+// queuedOf counts the rows that would tell a person or an agent of issue that it cannot start: its worker-died notices,
+// its controller notices and its Dispatch messages.
+func queuedOf(t *testing.T, pool *store.Pool, issue string) int {
+	t.Helper()
+	var queued int
+	if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1
+		and (kind in ($2, $3) or kind = $4 and payload->>'kind' = 'worker-died')`, issue,
+		string(record.OutboxKindControllerNotice), string(record.OutboxKindDispatchMessage), string(record.OutboxKindNotice)).Scan(&queued); err != nil {
+		t.Fatalf("count the rows queued for %s: %v", issue, err)
+	}
+	return queued
+}
+
+// notice answers the last warning that LEGION-1, a root whose pod is its architect's own, cannot start.
 func (r *failedPodRig) notice() string {
 	r.t.Helper()
-	var reason, kind string
-	if err := r.pool.QueryRow(r.t.Context(), `select payload->>'reason', payload->>'kind' from outbox where kind = $1
-		order by id desc limit 1`, string(record.OutboxKindControllerNotice)).Scan(&reason, &kind); err != nil {
-		r.t.Fatal(err)
+	told := cannotStartLogged(r.t, r.logs, "LEGION-1")
+	if len(told) == 0 {
+		r.t.Fatal("the daemon logged no warning that LEGION-1 cannot start")
 	}
-	if kind != "worker-died" {
-		r.t.Errorf("the notice has the kind %q, want worker-died", kind)
-	}
-	return reason
+	return told[len(told)-1]
 }
 
 type letsLaunch struct{ supervise.Store }
@@ -236,12 +285,15 @@ func (r *failedPodRig) want(told int, stopped bool, when string) {
 
 func (r *failedPodRig) told(want int, when string) {
 	r.t.Helper()
-	if got := controllerNoticesOf(r.t, r.pool, "LEGION-1"); got != want {
-		r.t.Fatalf("%s the controller was told %d times, want %d", when, got, want)
+	if got := len(cannotStartLogged(r.t, r.logs, "LEGION-1")); got != want {
+		r.t.Fatalf("%s the daemon logged %d warnings that LEGION-1 cannot start, want %d", when, got, want)
+	}
+	if got := queuedOf(r.t, r.pool, "LEGION-1"); got != 0 {
+		r.t.Fatalf("%s %d rows that tell someone of LEGION-1 are queued, want none: what the daemon cannot recover for a root goes to its log alone", when, got)
 	}
 }
 
-func TestThreeFailuresOfAPodInARowStopItsIssueAndTellTheController(t *testing.T) {
+func TestThreeFailuresOfAPodInARowStopItsIssueAndWarnOnce(t *testing.T) {
 	t.Parallel()
 	const architect, implementer, tester = claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester
 	for _, tc := range []struct {
@@ -630,7 +682,7 @@ func TestAFailureFromBeforeAnAgentWasReadyAgainIsNotInTheNewCount(t *testing.T) 
 	r.want(2, true, "after a third new failure")
 }
 
-func TestTheControllerGetsOnlyThePodNoticeWhenTheRootArchitectCannotStartThere(t *testing.T) {
+func TestOnlyThePodWarningIsLoggedWhenTheRootArchitectCannotStartInIt(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	r := newFailedPodRig(t)
@@ -665,16 +717,61 @@ func TestTheControllerGetsOnlyThePodNoticeWhenTheRootArchitectCannotStartThere(t
 	r.told(0, "before the pod's failure is recorded")
 	r.startFails(claim.RoleArchitect)
 	r.told(1, "at the pod limit")
-	if reason := r.notice(); !strings.Contains(reason, "The pod of LEGION-1 failed") {
-		t.Fatalf("the only controller notice says %q, want the failed pod notice", reason)
+	if reason := r.notice(); !strings.HasPrefix(reason, wantPodCannotStartLog) || !strings.Contains(reason, "The pod of LEGION-1 failed") {
+		t.Fatalf("the only warning says %q, want the failed pod warning", reason)
+	}
+}
+
+// The pod of a child issue is not its root architect's own, so what the daemon cannot recover there goes to the child's
+// architect through the architect-notice path: one worker-died notice on the child, with the role of the agent whose
+// start failed, the same count and the same once-only rule as a root's warning. Nothing is logged as a root's warning,
+// and no controller notice or Dispatch message is queued.
+func TestAChildsPodThatCannotStartTellsItsArchitectOnce(t *testing.T) {
+	t.Parallel()
+	r := newFailedPodRig(t)
+	r.seedClaims("LEGION-2", "LEGION-1")
+	fails := func() {
+		t.Helper()
+		r.now = r.now.Add(time.Minute)
+		r.record(runtime.PodFailure{Issue: "LEGION-2", Claim: mustClaimToken(t, "LEGION-2", claim.RoleTester), Pod: "agents/legion-2",
+			PodUID: "uid-stuck", WaitedIn: "uid-stuck", Node: "node-7", At: r.now, Cause: "timed out waiting for the pod"})
+	}
+	told := func(want int, when string) []record.Notice {
+		t.Helper()
+		notices := noticesOfKind(t, r.pool, "LEGION-2", "worker-died")
+		if len(notices) != want {
+			t.Fatalf("%s LEGION-2 has %d worker-died notices, want %d", when, len(notices), want)
+		}
+		if queued := queuedOf(t, r.pool, "LEGION-2"); queued != want {
+			t.Fatalf("%s %d rows tell someone of LEGION-2, want only its %d notices", when, queued, want)
+		}
+		if logged := cannotStartLogged(t, r.logs, "LEGION-2"); len(logged) != 0 {
+			t.Fatalf("%s the daemon logged %q, want no warning: the child's architect hears of its pod", when, logged)
+		}
+		r.told(0, when)
+		return notices
+	}
+	fails()
+	fails()
+	told(0, "after two failed starts")
+	fails()
+	notice := told(1, "after three failed starts")[0]
+	if notice.Role != claim.RoleTester || !strings.Contains(notice.Reason, "The pod of LEGION-2 failed 3 times in a row") ||
+		!strings.Contains(notice.Reason, "uid-stuck") || !strings.Contains(notice.Reason, "timed out waiting for the pod") {
+		t.Errorf("the notice is %+v, want the tester's failed pod of LEGION-2 with its last error", notice)
+	}
+	for range 4 {
+		fails()
+	}
+	told(1, "after four more failed starts of the stopped issue")
+	if !r.stopped("LEGION-2") || r.stopped("LEGION-1") {
+		t.Fatalf("the starts of LEGION-2 are stopped: %t, of LEGION-1: %t; want only the child's stopped", r.stopped("LEGION-2"), r.stopped("LEGION-1"))
 	}
 }
 
 func TestAFailedStartThatTheStoreRefusesIsCountedLater(t *testing.T) {
 	t.Parallel()
 	r := newFailedPodRig(t)
-	var logs syncBuffer
-	r.w.life, r.w.log = t.Context(), slog.New(slog.NewTextHandler(&logs, nil))
 	failures := &podFailures{}
 	failures.workflow.Store(r.w)
 	fails := func(f runtime.PodFailure) error {
@@ -694,13 +791,14 @@ func TestAFailedStartThatTheStoreRefusesIsCountedLater(t *testing.T) {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the store to refuse the third failed start", func() bool {
-		return strings.Contains(logs.String(), "could not record the failed start of an issue's pod")
+		return strings.Contains(r.logs.String(), "could not record the failed start of an issue's pod")
 	})
 	r.told(0, "while the store refuses the third failed start")
 	if _, err := r.pool.Exec(t.Context(), `alter table processed_events_away rename to processed_events`); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Eventually(t, "the notice of the third failed start", func() bool { return controllerNoticesOf(t, r.pool, "LEGION-1") == 1 })
+	testwait.Eventually(t, "the warning of the third failed start", func() bool { return len(cannotStartLogged(t, r.logs, "LEGION-1")) == 1 })
+	r.told(1, "after the store recorded the third failed start")
 }
 
 func TestThreePodsThatFreezeWithinADayAreToldAndStopNothing(t *testing.T) {
@@ -729,33 +827,12 @@ func TestThreePodsThatFreezeWithinADayAreToldAndStopNothing(t *testing.T) {
 	r.want(2, false, "after three more frozen pods")
 }
 
-func TestAFreezeNoticeSurvivesAVacancyRestartAndReplay(t *testing.T) {
+func TestAFreezeWarningIsLoggedOnceAcrossARestartAndReplay(t *testing.T) {
 	t.Parallel()
 	r := newFailedPodRig(t)
 	r.seedIssues()
-	listener := newControllerRoleListener()
-	server := httptest.NewServer(listener)
-	t.Cleanup(server.Close)
-	clock := r.now.Add(time.Hour)
 	now := func() time.Time { return r.now }
 	r.w.now = now
-	newOutbox := func() *outbox {
-		return &outbox{pool: r.pool, project: "legion", dispatchProject: "LEGION", records: record.NewStore(), log: quietLogger(),
-			notices: notify.New(server.URL, ""), now: func() time.Time { return clock }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: now}
-	}
-	runner := newOutbox()
-	deliver := func(want int) []controllerRolePublish {
-		t.Helper()
-		clock = clock.Add(fault.BackoffMost + time.Second)
-		if err := runner.RunOnce(t.Context()); err != nil {
-			t.Fatal(err)
-		}
-		got := listener.publishes()
-		if len(got) != want {
-			t.Fatalf("delivered %d controller notices, want %d: %+v", len(got), want, got)
-		}
-		return got
-	}
 	freezeAfterTurn := func(uid string) runtime.PodFailure {
 		t.Helper()
 		made := r.now
@@ -765,42 +842,27 @@ func TestAFreezeNoticeSurvivesAVacancyRestartAndReplay(t *testing.T) {
 	freezeAfterTurn("uid-1")
 	freezeAfterTurn("uid-2")
 	r.want(0, false, "after two episodes")
-	deliver(0)
 	last := freezeAfterTurn("uid-3")
-	deliver(0)
-	if got := outboxRows(t, r.pool); got != 1 {
-		t.Fatalf("the controller is vacant and %d notices are held, want one", got)
-	}
-
-	r.w = &workflowRuntime{log: quietLogger(), pool: r.pool, records: record.NewStore(), limits: r.w.limits, now: now}
-	runner = newOutbox()
-	r.record(last)
-	listener.answer("ses_replaced_controller", notify.StateLive)
-	registerProjectControllerAs(t, r.pool.Config().ConnString(), "legion", "ses_new_controller")
-	deliver(0)
-	listener.answer("ses_new_controller", notify.StateLive)
-	published := deliver(1)[0]
-	if published.Topic != controllerRoleTopic || published.DedupeKey == "" || published.Payload == nil {
-		t.Fatalf("delivered %+v, want the persisted notice sent to the live controller role", published)
-	}
-	var payload struct{ Reason string }
-	if err := json.Unmarshal([]byte(*published.Payload), &payload); err != nil {
-		t.Fatal(err)
-	}
+	r.want(1, false, "after three episodes")
 	for _, want := range []string{"3 pods of LEGION-1", "agents/legion-1", "uid-3", "node-7", "timed out waiting for the pod"} {
-		if !strings.Contains(payload.Reason, want) {
-			t.Errorf("delivered reason %q lacks %q", payload.Reason, want)
+		if notice := r.notice(); !strings.Contains(notice, want) {
+			t.Errorf("the warning %q lacks %q", notice, want)
 		}
 	}
+
+	r.w = &workflowRuntime{log: slog.New(slog.NewJSONHandler(r.logs, nil)), life: t.Context(), pool: r.pool, records: record.NewStore(), limits: r.w.limits, now: now}
+	r.failures.workflow.Store(r.w)
+	r.record(last)
+	r.want(1, false, "after a restart and a replay of the last pod")
 	r.record(last)
 	r.freezes("uid-4")
-	deliver(1)
+	r.want(1, false, "after another replay of the last pod and a pod that froze before a turn ended")
 	for _, uid := range []string{"uid-5", "uid-6", "uid-7"} {
 		freezeAfterTurn(uid)
 	}
-	again := deliver(2)[1]
-	if again.DedupeKey == published.DedupeKey || again.Topic != controllerRoleTopic {
-		t.Errorf("the next interval delivered %+v, want a new notice to the controller", again)
+	r.want(2, false, "after three more episodes")
+	if notice := r.notice(); !strings.Contains(notice, "uid-7") {
+		t.Errorf("the next interval logged %q, want a new warning that names the last pod", notice)
 	}
 }
 
@@ -820,12 +882,12 @@ func TestAnUpdateWhoseOldPodDoesNotGoIsToldOnceAndStopsNothing(t *testing.T) {
 	if notice := r.notice(); !strings.Contains(notice, "update of the pod of LEGION-1 failed 3 times in a row") || !strings.Contains(notice, "uid-old") {
 		t.Errorf("the notice is %q, want the update and its old pod", notice)
 	}
-	if notice := r.notice(); !strings.Contains(notice, "You may delete that pod, retire the node") {
-		t.Errorf("the update notice is %q, want the manual instruction to delete the old pod", notice)
+	if notice := r.notice(); !strings.Contains(notice, "A person may delete that pod, or retire the node: ask a person in Dispatch for it.") {
+		t.Errorf("the update warning is %q, want the instruction that a person deletes the old pod", notice)
 	}
 	r.startFails(claim.RoleTester)
 	r.startFails(claim.RoleTester)
-	r.want(2, true, "after the third failed start, although the controller heard of the update")
+	r.want(2, true, "after the third failed start, although the daemon warned of the update")
 }
 
 func TestTheUpdateNoticeLeavesTheNextReplacementDue(t *testing.T) {
@@ -852,8 +914,11 @@ func TestTheUpdateNoticeLeavesTheNextReplacementDue(t *testing.T) {
 		if attempt == limit {
 			want = 1
 		}
-		if got := controllerNoticesOf(t, rig.pool, podUpdateIssue); got != want {
-			t.Fatalf("after %d failed updates, got %d notices, want %d", attempt, got, want)
+		if got := len(cannotStartLogged(t, rig.logs, podUpdateIssue)); got != want {
+			t.Fatalf("after %d failed updates, got %d warnings, want %d", attempt, got, want)
+		}
+		if got := controllerNoticesOf(t, rig.pool, podUpdateIssue); got != 0 {
+			t.Fatalf("after %d failed updates, %d controller notices are queued, want none: a root's pod goes to the daemon's log alone", attempt, got)
 		}
 	}
 	c := rig.claimOf(claim.RoleImplementer)
@@ -862,7 +927,7 @@ func TestTheUpdateNoticeLeavesTheNextReplacementDue(t *testing.T) {
 	}
 
 	rig.rt.FailReplacePod(nil)
-	testwait.WithinPolling(t, 10*time.Second, 10*time.Millisecond, "the next replacement after the controller was told of the failures", func() bool {
+	testwait.WithinPolling(t, 10*time.Second, 10*time.Millisecond, "the next replacement after the daemon warned of the failures", func() bool {
 		rig.tick()
 		return len(rig.replacements()) >= limit+1
 	})
@@ -877,8 +942,8 @@ func TestTheUpdateNoticeLeavesTheNextReplacementDue(t *testing.T) {
 	rig.awaitClaim(claim.RoleImplementer, "its round to end after the update retry", func(c supervise.Claim) bool {
 		return c.UpdateRound == ""
 	})
-	if got := controllerNoticesOf(t, rig.pool, podUpdateIssue); got != 1 {
-		t.Fatalf("after the successful retry the controller has %d notices, want one", got)
+	if got, queued := len(cannotStartLogged(t, rig.logs, podUpdateIssue)), controllerNoticesOf(t, rig.pool, podUpdateIssue); got != 1 || queued != 0 {
+		t.Fatalf("after the successful retry the daemon logged %d warnings and queued %d controller notices, want one warning and no notice", got, queued)
 	}
 }
 

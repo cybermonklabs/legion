@@ -13,30 +13,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 // Dispatch accepts a verified close after the plan's work is delivered. R22 allows the person's
 // reopen to start the requested change without restarting the completed tasks.
 func TestANativeReopenAfterVerifiedCloseStartsOnlyTheRequestedWork(t *testing.T) {
-=======
-// An authorized reopen of an issue whose merged work verifies starts one next change that carries
-// the plan in force, so only the requested work runs (R22: "Authorized reopen starts only the
-// requested work."). The issue closed on its checks at generation 3. Its plan holds a, done,
-// and x, waiting on a. A person's request starts the change at generation 4,
-// and its plan holds a still done and x still waiting: a does not run again.
-//
-// The fault it catches is a next change that carries no plan (workflow.Engine.pendingVersion or
-// carryVersion), under which generation 4 holds no a and no x.
-func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing.T) {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
 	const root = "LEGION-898"
-	closed := record.Issue{
+	putIssue(t, pool, record.Issue{
 		Key: root, Tree: root, Project: testProject, Title: "reopen carries the plan", Rank: "A", HandedOver: true,
-		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Done,
-		Generation: 3, Status: "done", DispatchStatus: "done", LastDispatchSeq: 15, ClosedOnChecksAt: new(fixedNow),
-	}
-	putIssue(t, pool, closed)
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Verifying,
+		OwnState: record.IssueVerifying, Generation: 3, Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 15,
+	})
 	version := record.PlanVersion{Issue: root, Generation: 3, Version: 1, ArtifactID: pathsArtifact, Source: record.PlanSourceOwner,
 		GivenBy: architectClaim(t, root), GivenAt: fixedNow.Add(-time.Hour)}
 	tasks := []record.PlanTask{
@@ -82,7 +69,6 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 		if err != nil {
 			t.Fatalf("read the open defects of %s: %v", root, err)
 		}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		for _, defect := range open {
 			if defect.Kind == record.DefectKindRequest {
 				requests = append(requests, defect)
@@ -92,20 +78,6 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 	if len(requests) != 1 || requests[0].Person != "alice" || requests[0].CarriedBy != started.Generation {
 		t.Fatalf("the next change of %s at generation %d carries the requests %+v, want alice's request alone, carried by it",
 			root, started.Generation, requests)
-=======
-		verifying := closed
-		verifying.Phase, verifying.OwnState, verifying.ClosedOnChecksAt = phase.Verifying, record.IssueVerifying, nil
-		carry, err := admission.engine.ChangeCarry(ctx, tx, verifying)
-		if err != nil {
-			return err
-		}
-		started, err = admission.engine.StartRequestedChange(ctx, tx, root, workflow.Request{
-			Requester: record.RequesterPerson, Person: "alice", Text: "Also handle the empty widget.",
-		}, workflow.ChangePlace{Tree: root, Carry: carry})
-		return err
-	}); err != nil {
-		t.Fatalf("start the authorized change of %s: %v", root, err)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	for _, start := range startsOf(t, pool, root) {
 		switch start.role {

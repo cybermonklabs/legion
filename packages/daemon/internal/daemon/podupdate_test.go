@@ -574,19 +574,16 @@ func (r *podUpdateRig) rows(kind record.OutboxKind) []record.OutboxRow {
 	return rows
 }
 
-func (r *podUpdateRig) notices() []record.Notice {
+func (r *podUpdateRig) notices() []record.ControllerNotice {
 	r.t.Helper()
-	var notices []record.Notice
-	for _, row := range r.rows(record.OutboxKindNotice) {
-		var notice record.Notice
+	var notices []record.ControllerNotice
+	for _, row := range r.rows(record.OutboxKindControllerNotice) {
+		var notice record.ControllerNotice
 		if err := json.Unmarshal(row.Payload, &notice); err != nil {
-			r.t.Fatalf("decode notice %d: %v", row.ID, err)
-		}
-		if notice.Kind != record.UpdateStalledNotice && notice.Kind != record.PodWaitHeldNotice {
-			continue
+			r.t.Fatalf("decode controller notice %d: %v", row.ID, err)
 		}
 		if row.Issue != podUpdateIssue {
-			r.t.Fatalf("notice %d is on %s, want %s", row.ID, row.Issue, podUpdateIssue)
+			r.t.Fatalf("controller notice %d is on %s, want %s", row.ID, row.Issue, podUpdateIssue)
 		}
 		notices = append(notices, notice)
 	}
@@ -1578,109 +1575,6 @@ func TestStalePluginLeavesEveryClaimInARoundToThatRound(t *testing.T) {
 	}
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
-func TestPodUpdateTellsTheControllerWhenTheReplacementKeepsFailing(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-	rig.drifts(podUpdateDrift)
-
-	rig.tick()
-	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	rig.rt.FailReplacePod(errors.New("the api server refused the suspension"))
-	rig.tick()
-
-	rig.awaitReplacement(1, "for the one attempt that failed")
-	if notices := rig.notices(); len(notices) != 0 {
-		t.Fatalf("at %s, before the bound %s, the controller was told %d times", rig.clock.Now(), podUpdateBound, len(notices))
-	}
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
-		t.Fatalf("the round = %q after a failed replacement, want it still open", c.UpdateRound)
-	}
-
-	rig.clockAt(podUpdateBound)
-	rig.tick()
-
-	notices := rig.notices()
-	if len(notices) != 1 {
-		t.Fatalf("at the bound %s the controller was told %d times about a replacement that keeps failing, want once", rig.clock.Now(), len(notices))
-	}
-	if !strings.Contains(notices[0].Reason, "The pod replacement failed.") || !strings.Contains(notices[0].Reason, "the api server refused the suspension") {
-		t.Errorf("the notice says %q, want the failure and the error the runtime gave", notices[0].Reason)
-	}
-	wantAnswered(t, notices[0], claim.RoleImplementer)
-	wantNoRefusedNotice(t, rig)
-
-	rig.tick()
-	if notices := rig.notices(); len(notices) != 1 {
-		t.Fatalf("after a second refusal past the bound the controller had been told %d times, want once per round", len(notices))
-	}
-}
-
-func TestPodUpdateNoticeKeepsTheReasonsWhole(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, podUpdateRole{
-		role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
-		contract: api.DaemonAPIVersion(), round: podUpdateRound,
-		reasons: recordedReasons(podUpdateTwoReasons),
-	})
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-	rig.rt.FailReplacePod(errors.New("the api server refused the suspension"))
-	rig.tick()
-	rig.awaitReplacement(1, "for the one attempt the runtime refused")
-
-	rig.tick()
-	rig.awaitPosted(claim.RoleImplementer)
-	rig.clockAt(podUpdateBound)
-	rig.tick()
-
-	var rows []record.OutboxRow
-	for _, row := range rig.rows("notice") {
-		var told struct {
-			Kind string `json:"kind"`
-		}
-		if err := json.Unmarshal(row.Payload, &told); err != nil {
-			t.Fatalf("decode notice %d: %v", row.ID, err)
-		}
-		if told.Kind == "update-stalled" {
-			rows = append(rows, row)
-		}
-	}
-	if controller := rig.rows("controller_notice"); len(rows) != 1 || len(controller) != 0 {
-		var calls []string
-		for _, call := range rig.rt.Calls() {
-			calls = append(calls, call.Method)
-		}
-		t.Fatalf("the architect was told %d times and the controller %d times, want the architect once past the round's bound and the controller never\nthe runtime's calls: %s\nthe sweep's log:\n%s",
-			len(rows), len(controller), strings.Join(calls, " "), rig.logs.String())
-	}
-	var payload struct {
-		Update struct {
-			Reasons json.RawMessage `json:"reasons"`
-		} `json:"update"`
-	}
-	if err := json.Unmarshal(rows[0].Payload, &payload); err != nil {
-		t.Fatalf("decode the notice: %v", err)
-	}
-	if got, want := string(payload.Update.Reasons), strconv.Quote(recordedReasons(podUpdateTwoReasons)); got != want {
-		t.Fatalf("the notice carries reasons %s, want the one string the round records, %s", got, want)
-	}
-}
-
-func wantAnswered(t *testing.T, notice record.Notice, roles ...claim.Role) {
-	t.Helper()
-	if notice.Update == nil || len(notice.Update.Waiting) != len(roles) {
-		t.Fatalf("the notice waits on %+v, want %v", notice.Update, roles)
-	}
-	for i, role := range roles {
-		if got := notice.Update.Waiting[i]; got.Role != role || !got.Answered {
-			t.Errorf("the notice lists %+v, want the %s marked as having answered", got, role)
-		}
-	}
-}
-
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 func TestPodUpdateReadsTheClaimsAgainBeforeItReplacesThePod(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))

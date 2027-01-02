@@ -483,25 +483,10 @@ func (r *statusRecorder) PutDesignGates(_ context.Context, key string, _ []dispa
 	return nil
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
-func (r *statusRecorder) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
+func (r *statusRecorder) ApprovedIssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
 	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
 }
 
-func (r *statusRecorder) ApprovedIssueResults(ctx context.Context, key string) (dispatch.IssueResults, error) {
-	return r.IssueResults(ctx, key)
-}
-
-func (r *statusRecorder) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
-	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
-}
-
-func (r *statusRecorder) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
-	return nil, nil
-}
-
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 var errNoOutageRoute = errors.New("this fake Dispatch serves no outage route")
 
 func (r *statusRecorder) OutageJoin(context.Context, dispatch.OutageJoin) (string, error) {

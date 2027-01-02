@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type fakeProjectRelease struct {
@@ -251,8 +252,6 @@ func TestProjectReleaseRouteRefusesABoundThatIsNoPositiveDuration(t *testing.T) 
 		t.Fatalf("a refused bound started %d releases and %d dry runs, want none", len(release.starts), release.dryRuns)
 	}
 }
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
 
 func TestReadyForUpdateOfAProjectReleaseRoundReachesTheMachine(t *testing.T) {
 	t.Parallel()
@@ -280,4 +279,3 @@ func TestReadyForUpdateOfAProjectReleaseRoundReachesTheMachine(t *testing.T) {
 		t.Fatalf("the claim after the answer = %+v, want no round column written", c)
 	}
 }
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31

@@ -48,32 +48,10 @@ func unlabelledTodo(key string) intake.DispatchIssue {
 	return intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "todo", Title: key, Rank: "M"}
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-func TestTheControllerTickWakesNoControllerWhateverTheSlots(t *testing.T) {
-	t.Parallel()
-=======
-func TestAnUnlabelledTodoLeavesCapacityAvailableWithoutWakingTheController(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 2)
-	registerController(t, pool)
-	seedSlotted(t, pool, "LEGION-RUNNING", "A")
-	apply(t, pool, admission, "todo-1", unlabelledTodo("LEGION-1"), engineStub{})
-	apply(t, pool, admission, "todo-2", unlabelledTodo("LEGION-2"), engineStub{})
-	for _, key := range []string{"LEGION-1", "LEGION-2"} {
-		if got := maybeIssue(t, pool, key); got != nil {
-			t.Fatalf("unlabelled todo issue %s was recorded: %#v", key, got)
-		}
-	}
-	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-RUNNING", Index: 0, AdmittedAt: fixedNow}})
-	assertControllerNotices(t, pool, nil)
-}
-
 // The tick wakes no controller: the controller gets only the creation, close and priority-change feeds
 // (dispatch://INFRA-3570/spec#b-w-engine-controller-feeds).
 func TestTheControllerTickWakesNoControllerWhateverTheSlots(t *testing.T) {
 	t.Parallel()
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	t.Run("no controller registered", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -109,57 +87,4 @@ func TestTheControllerTickWakesNoControllerWhateverTheSlots(t *testing.T) {
 		tick(t, pool, admission, "tick-1")
 		assertControllerNotices(t, pool, nil)
 	})
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
-}
-
-func TestNoControllerWakeCarriesWhatLegionWaitsOn(t *testing.T) {
-	t.Parallel()
-	t.Run("the tick and an unlabelled todo queue nothing", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := quiet(t, 2)
-		registerController(t, pool)
-		seedSlotted(t, pool, "LEGION-208", "A")
-		seedWaiting(t, pool, "LEGION-211", "B")
-		putIssue(t, pool, record.Issue{
-			Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Project: testProject, Title: "LEGION-209", Tree: "LEGION-208", Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "C",
-		})
-		seedMirror(t, pool, "LEGION-209", "todo", "LEGION-300")
-		seedMirror(t, pool, "LEGION-211", "todo", "LEGION-301")
-		seedMirror(t, pool, "LEGION-300", "in_progress")
-
-		apply(t, pool, admission, "todo-1", unlabelledTodo("LEGION-1"), engineStub{})
-		tick(t, pool, admission, "tick-1")
-
-		assertControllerNotices(t, pool, nil)
-	})
-	t.Run("a freed slot queues nothing", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := quiet(t, 2)
-		registerController(t, pool)
-		seedSlotted(t, pool, "LEGION-208", "A")
-		seedWaiting(t, pool, "LEGION-211", "B")
-		seedMirror(t, pool, "LEGION-211", "todo", "LEGION-301")
-
-		apply(t, pool, admission, "phase-done", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "LEGION-208", Rank: "A", HandedOver: handed}, engineStub{store: record.NewStore(), done: "LEGION-208"})
-
-		assertControllerNotices(t, pool, nil)
-	})
-}
-
-func TestMultipleSlotReleasesDoNotWakeTheController(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 3)
-	registerController(t, pool)
-	seedSlotted(t, pool, "LEGION-208", "A")
-	seedSlotted(t, pool, "LEGION-212", "B")
-
-	apply(t, pool, admission, "first-done", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "LEGION-208", Rank: "A", HandedOver: handed}, engineStub{store: record.NewStore(), done: "LEGION-208"})
-	apply(t, pool, admission, "second-done", intake.DispatchIssue{Key: "LEGION-212", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "in_progress", Title: "LEGION-212", Rank: "B", HandedOver: handed}, engineStub{store: record.NewStore(), done: "LEGION-212"})
-
-	assertSlots(t, pool, nil)
-	assertControllerNotices(t, pool, nil)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }

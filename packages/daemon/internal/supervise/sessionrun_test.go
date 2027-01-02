@@ -239,11 +239,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 			t.Errorf("the Error line names oldSession %q (present %t), want %q", got, ok, session)
 		}
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		for !IsGone(h.state()) {
-=======
 		for h.claim().Locator != nil {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			h.dies()
 		}
 		resumes, spawns = h.startsSoFar()
@@ -281,11 +277,7 @@ func TestAControllerSessionIsReplacedAfterTwoLaunchesEndBeforeAFinishedTurn(t *t
 			t.Errorf("the Error line names oldSession %q (present %t), want it empty: %q replaced none", got, ok, session)
 		}
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		for !IsGone(h.state()) {
-=======
 		for h.claim().Locator != nil {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			h.dies()
 		}
 		resumes, spawns = h.startsSoFar()

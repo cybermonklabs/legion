@@ -7,10 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	"strconv"
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -37,7 +34,6 @@ const movePoll = 40 * time.Millisecond
 
 const moveOlderImage = "ghcr.io/example/worker@sha256:" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 // moveBackground is what the silent role's activity reports name as running, so that each release holds its pod
 // until the bound.
 var moveBackground = []string{"subagent"}
@@ -45,8 +41,6 @@ var moveBackground = []string{"subagent"}
 // moveHoldLine is the line a release logs as it holds a pod for a role in a turn or one that reports background work.
 const moveHoldLine = "project release: a role of the pod is in a turn or reports background work; the release waits for it, up to the bound, before it stops the pod's roles"
 
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 type projectMove struct {
 	rig                                                                          *idleWakeRig
 	legion                                                                       string
@@ -111,7 +105,6 @@ func newProjectMove(t *testing.T) *projectMove {
 			atFinish: func(ctx context.Context) { <-ctx.Done() },
 		},
 		orphanSweep: 250 * time.Millisecond,
-		BeforeBoot:  (*idleWakeRig).seedReleaseStarts,
 		configure: func(cfg *config.Config) {
 			moveConfiguration(cfg)
 			cfg.PodUpdateGrace = 30 * time.Minute
@@ -123,15 +116,9 @@ func newProjectMove(t *testing.T) *projectMove {
 				"Implement "+turn.key+" across the move: the work its role is in a turn on when a release cuts that turn.")
 		},
 	},
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		idleRigSeed{name: "changed", roles: implementer, plan: &idleRigPlan{TakeTurn: true}},
 		idleRigSeed{name: "committed", roles: implementer, plan: &idleRigPlan{TakeTurn: true}},
 		idleRigSeed{name: "silent", roles: implementer, plan: &idleRigPlan{Background: moveBackground}},
-=======
-		idleRigSeed{name: "push", roles: implementer, plan: &idleRigPlan{TakeTurn: true}},
-		idleRigSeed{name: "answer", roles: implementer, plan: &idleRigPlan{TakeTurn: true}},
-		idleRigSeed{name: "silent", roles: implementer},
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		idleRigSeed{name: "clean", roles: []claim.Role{claim.RoleImplementer, claim.RoleArchitect, claim.RolePlanner}},
 		idleRigSeed{name: "turn", roles: implementer, plan: &idleRigPlan{StayInTurn: true}},
 		idleRigSeed{name: "stopped", roles: implementer},
@@ -240,23 +227,6 @@ func (m *projectMove) leaveWork(t *testing.T, move string) {
 	if err := errors.Join(changedErr, committedErr); err != nil {
 		t.Fatal(err)
 	}
-	background := []idleRigIssue{m.push, m.answer, m.old}
-	for _, issue := range background {
-		plan := m.rig.agents.planOf(issue.key, string(issue.role))
-		plan.Background = []string{"subagent"}
-		m.rig.agents.setPlan(issue.key, string(issue.role), plan)
-	}
-	for _, issue := range background {
-		m.rig.awaitReported(m.rig.token(issue), "subagent")
-	}
-}
-
-func (m *projectMove) silentRunsBackgroundWork() {
-	r := m.rig
-	plan := r.agents.planOf(m.silent.key, string(m.silent.role))
-	plan.Background = []string{"subagent"}
-	r.agents.setPlan(m.silent.key, string(m.silent.role), plan)
-	r.awaitReported(r.token(m.silent), "subagent")
 }
 
 type moveWork struct {
@@ -493,21 +463,7 @@ func agentKey(c api.OperatorClaim) string {
 	return c.Issue
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-func (m *projectMove) runningRoles(issue idleRigIssue, claims map[claim.Token]moveClaim) []claim.Role {
-	var running []claim.Role
-	for _, role := range issue.roles {
-		if c := claims[m.rig.roleToken(issue, role)]; idleRigRunningWord(c.state) {
-			running = append(running, role)
-		}
-	}
-	return running
-}
-
 func (m *projectMove) raiseEntry(t *testing.T, issue idleRigIssue) {
-=======
-func (m *projectMove) raiseEntry(t *testing.T, issue idleRigIssue) string {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	t.Helper()
 	r := m.rig
 	ctx := context.Background()
@@ -628,8 +584,7 @@ func (m *projectMove) release(t *testing.T, name string, atBound, given []idleRi
 		m.awaitLine(t, m.clean.pod, api.ReleaseDeleted)
 		during(rd)
 	}
-	id := m.endBackground(t, previous.ID)
-	m.advanceReleaseToBound(t, name, id, atBound)
+	m.advanceReleaseToBound(t, name, previous.ID, atBound)
 	ran := testwait.Receive(t, "the end of the "+name+" run of legion project release", done)
 	rd.command, rd.release = ran.command, ran.release
 	t.Logf("the %s release exited %d; stdout %s; stderr %q", name, rd.command.code, rd.command.stdout, rd.command.stderr)
@@ -641,43 +596,7 @@ func (m *projectMove) release(t *testing.T, name string, atBound, given []idleRi
 	return rd
 }
 
-func (m *projectMove) endBackground(t *testing.T, previous int64) int64 {
-	t.Helper()
-	r := m.rig
-	var running api.ProjectReleaseResponse
-	moveEventually(t, "the new release recorded with the quiet pod deleted", func() bool {
-		view, ok := r.releaseNow()
-		if !ok || view.ID <= previous {
-			return false
-		}
-		running = view
-		line, listed := releaseLineNow(view, m.clean.pod)
-		return listed && line.Deleted()
-	})
-	background := []idleRigIssue{m.push, m.answer, m.old}
-	for _, issue := range background {
-		if line, listed := releaseLineNow(running, issue.pod); !listed || line.Outcome != api.ReleaseWaiting {
-			t.Errorf("the release's line of %s is %s while its role reports background work, want the pod held", issue.name, lineJSON(line))
-		}
-	}
-	m.pushWork(t)
-	for _, issue := range background {
-		r.endBackground(issue, issue.role)
-	}
-	return running.ID
-}
-
-func (m *projectMove) pushWork(t *testing.T) {
-	t.Helper()
-	work, pod, branch := m.rig.work, m.push.pod, "legion/"+m.push.key
-	if changed := work.jj(t, pod, "log", "--no-graph", "-r", "@ & ~empty()", "-T", "commit_id"); changed != "" {
-		work.jj(t, pod, "commit", "-m", "The implementer's work, pushed before its background work ended")
-	}
-	work.jj(t, pod, "bookmark", "set", branch, "-r", "@-")
-	work.jj(t, pod, "git", "push", "--bookmark", branch)
-}
-
-func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, id int64, atBound []idleRigIssue) {
+func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, previous int64, atBound []idleRigIssue) {
 	t.Helper()
 	waiting := make(map[string]idleRigIssue, len(atBound))
 	for _, issue := range atBound {
@@ -692,12 +611,8 @@ func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, id int64,
 	}()
 	moveEventually(t, "the "+name+" release waiting only for its bound", func() bool {
 		running, ok := m.rig.releaseNow()
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		if !ok || running.ID == previous {
 			why = fmt.Sprintf("no release after %d: read %t", previous, ok)
-=======
-		if !ok || running.ID != id {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			return false
 		}
 		if got := running.BoundAt.Sub(running.StartedAt); got != moveBound {
@@ -712,15 +627,10 @@ func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, id int64,
 			if line.Kind != runtime.ProjectSandboxIssue {
 				continue
 			}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 			if _, held := waiting[line.Name]; !held {
 				read = append(read, fmt.Sprintf("%s=%s", line.Name, line.Outcome))
 				if line.Outcome == api.ReleaseWaiting {
 					why = fmt.Sprintf("release %d: %s waits and was not held to", running.ID, line.Name)
-=======
-			if _, held := waiting[line.Name]; held {
-				if line.Outcome != api.ReleaseWaiting {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 					return false
 				}
 				continue

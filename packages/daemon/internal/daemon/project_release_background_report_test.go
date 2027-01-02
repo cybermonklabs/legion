@@ -16,11 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func TestProjectReleaseHoldsAPodWhileALoneReviewersReportNamesBackgroundWork(t *testing.T) {
-=======
-func TestProjectReleaseWaitsForALoneReviewerWhoseReportNamesBackgroundWork(t *testing.T) {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	t.Parallel()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	reviewer := mustClaimToken(t, "LEGION-209", claim.RoleReviewer)
@@ -38,26 +34,16 @@ func TestProjectReleaseWaitsForALoneReviewerWhoseReportNamesBackgroundWork(t *te
 		t.Errorf("the release finished at %s, at or after its bound %s, want it finished once the reviewer's report ended",
 			at.Format(time.RFC3339Nano), rel.boundAt.Format(time.RFC3339Nano))
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, "legion-legion-legion-209")
-	if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
-		t.Errorf("the pod's line is %s, want it deleted with nobody asked", lineJSON(line))
-=======
-	if line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, "legion-legion-legion-209"); line.Outcome != api.ReleaseDeleted {
+	if line.Outcome != api.ReleaseDeleted {
 		t.Errorf("the pod's line is %s, want it deleted", lineJSON(line))
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	if deleted := rel.deleted(); !slices.Equal(deleted, []string{"LEGION-209"}) {
 		t.Errorf("the release deleted the pods of %v, want LEGION-209's", deleted)
 	}
-	rel.readNoWorkspace(t)
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func TestProjectReleaseHoldsAPodWhileARoleIsInATurnOrReportsBackgroundWork(t *testing.T) {
-=======
-func TestProjectReleaseHoldsAPodWhileARoleReportsBackgroundWork(t *testing.T) {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -79,10 +65,7 @@ func TestProjectReleaseHoldsAPodWhileARoleReportsBackgroundWork(t *testing.T) {
 				t.Fatal(err)
 			}
 			rel := releaseOverReports(t, sup, "LEGION-208", tc.bound)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 			rel.heldInTurn(t, "its implementer is in a turn")
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			if err := m.Handle(ctx, supervise.StreamTurnEnd{Claim: implementer}); err != nil {
 				t.Fatalf("end the implementer's turn: %v", err)
 			}
@@ -102,18 +85,12 @@ func TestProjectReleaseHoldsAPodWhileARoleReportsBackgroundWork(t *testing.T) {
 					at.Format(time.RFC3339Nano), rel.boundAt.Format(time.RFC3339Nano))
 			}
 			line := releaseLine(t, api.ProjectReleaseResponse{Result: result}, "legion-legion-legion-208")
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-			if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
-				t.Errorf("the pod's line is %s, want it deleted with nobody asked", lineJSON(line))
-=======
 			if line.Outcome != api.ReleaseDeleted {
 				t.Errorf("the pod's line is %s, want it deleted", lineJSON(line))
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			}
 			if deleted := rel.deleted(); !slices.Equal(deleted, []string{"LEGION-208"}) {
 				t.Errorf("the release deleted the pods of %v, want LEGION-208's", deleted)
 			}
-			rel.readNoWorkspace(t)
 		})
 	}
 }
@@ -128,15 +105,12 @@ type reportRelease struct {
 }
 
 func releaseOverReports(t *testing.T, sup *supervisor, issue string, bound time.Duration) *reportRelease {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	t.Helper()
 	return releaseOver(t, sup, issue, bound, nil)
 }
 
 // releaseOver starts a release of the issue's pod with the bound given, after set has adjusted the releaser.
 func releaseOver(t *testing.T, sup *supervisor, issue string, bound time.Duration, set func(*projectReleaser)) *reportRelease {
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
@@ -147,14 +121,10 @@ func releaseOver(t *testing.T, sup *supervisor, issue string, bound time.Duratio
 	rel.records = &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1),
 		activityRead: func(claim.Token) { rel.reads.Add(1) }}
 	r := testReleaser(ctx, &projectRelease{}, rel.records, sup, rel.pods)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	r.reread = reportReleaseReread
 	if set != nil {
 		set(r)
 	}
-=======
-	r.reread = 10 * time.Millisecond
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	view, started, err := r.Start(ctx, bound, false)
 	if err != nil || !started {
 		t.Fatalf("Start = started %v, %v; want the release started", started, err)
@@ -163,7 +133,6 @@ func releaseOver(t *testing.T, sup *supervisor, issue string, bound time.Duratio
 	return rel
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func (rel *reportRelease) heldInTurn(t *testing.T, why string) {
 	t.Helper()
 	if testwait.Holds(50*reportReleaseReread, testwait.Poll, func() bool {
@@ -174,18 +143,6 @@ func (rel *reportRelease) heldInTurn(t *testing.T, why string) {
 	}
 }
 
-func (rel *reportRelease) readNoWorkspace(t *testing.T) {
-	t.Helper()
-	rel.pods.mu.Lock()
-	defer rel.pods.mu.Unlock()
-	if reads := len(rel.pods.reads) + len(rel.pods.launcherReads); reads != 0 {
-		t.Errorf("the release read the pod's workspace %d times through its shim and %d through its launcher, want no read",
-			len(rel.pods.reads), len(rel.pods.launcherReads))
-	}
-}
-
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 func (rel *reportRelease) heldWhileReported(t *testing.T, why string) {
 	t.Helper()
 	from := rel.reads.Load()

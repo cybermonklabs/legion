@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -132,7 +134,11 @@ func parkedArchitectDispatch(t *testing.T, p *parkedDecisionCase) (string, func(
 	var mu sync.Mutex
 	var reads []parkedArchitectRead
 	broker := sharedScratchBroker()
-	proxy := reportReverseProxy(t, p.r.baseURL)
+	upstream, err := url.Parse(p.r.baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(upstream)
 	proxy.ModifyResponse = func(response *http.Response) error {
 		req := response.Request
 		if req.Method == http.MethodGet && response.StatusCode == http.StatusOK {

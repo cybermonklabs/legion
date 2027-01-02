@@ -40,12 +40,6 @@
 ["TestAGateAnswerIsOpenClosedOrNull"]	300
 ["TestAGateWaitsOnASeedOnlyWhereEachFieldMatches"]	300
 ["TestAGateWriteQueuesTheDesignGateChangeOfEachStepWhoseAnswerItMoves"]	300
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-["TestAGiveUpAfterAFailedAttemptOfTheNoticeOpensTheNext"]	300
-["TestAGiveUpBeforeTheNoticeIsLeasedJoinsIt"]	300
-["TestAGiveUpThatFindsTheNoticeLeasedOpensTheNext"]	300
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 ["TestAHeldTaskHeldForAVerifyingGetsItsAttestationWaitBack"]	300
 ["TestAHeldTaskKeepsItsPlaceAndItsReason"]	300
 ["TestAHeldTaskWaitsForAVerifyingAndItsRejoinOrReleaseEndsIt"]	300

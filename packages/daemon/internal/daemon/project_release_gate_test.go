@@ -315,11 +315,7 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			{"the retirement of an ended look's task", record.SuperviseRequest{Op: "retire_look"}, false},
 		},
 		record.OutboxKindUpdateAsk: {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 			{"an ask under a release's round, which no release writes", record.UpdateAsk{Round: "release:7"}, true},
-=======
-			{"a historical release ask", record.UpdateAsk{Round: ownRound}, true},
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			{"a pod update round's ask", record.UpdateAsk{Round: "update:3"}, true},
 			{"the ask of the round the controller's pod update opened", record.UpdateAsk{Round: "pod:0f1e2d3c"}, true},
 		},
@@ -409,10 +405,6 @@ func TestProjectReleaseHoldsEveryOutboxKindThatStartsOrPromptsARole(t *testing.T
 			t.Errorf("the row %q carries the supervise op %q, which no supervise row may carry", tc.name, op)
 		}
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
-
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 func outboxRowState(t *testing.T, pool *store.Pool, issue string) (attempts int, lastError string, present bool) {

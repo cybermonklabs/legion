@@ -229,17 +229,10 @@ func TestADeathWhoseTakeBackWriteFailedIsChargedAtTheReportThatTakesItBack(t *te
 		h.must(StreamTurnStart{Claim: testToken})
 	}
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	h.wantState(StateExhausted)
-	h.wantBudgets(Budgets{Deaths: limit})
+	h.wantBudgets(Budgets{LaunchFailures: 2, Deaths: 3})
 	if stored := h.store.load(testToken); stored.State != StateExhausted || stored.Pending == nil {
 		t.Fatalf("stored claim %s with pending %+v, want it exhausted at the deaths limit with its task kept",
-=======
-	h.wantState(StateFailed)
-	h.wantBudgets(Budgets{LaunchFailures: 2, Deaths: 3})
-	if stored := h.store.load(testToken); stored.State != StateFailed || stored.Pending == nil {
-		t.Fatalf("stored claim %s with pending %+v, want it failed at the deaths limit with its task kept",
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			stored.State, stored.Pending)
 	}
 }
@@ -724,7 +717,8 @@ func TestTheAgentsOfAFrozenPodAreChargedNothingAndGoOn(t *testing.T) {
 	h.must(StreamTurnStart{Claim: testToken})
 	h.observe(runtime.Gone)
 	h.relaunched()
-	want := Budgets{Deaths: 1}
+	// The death's relaunch charged a launch failure, which ready keeps within the hour.
+	want := Budgets{LaunchFailures: 1, Deaths: 1}
 	h.wantBudgets(want)
 	for n := 1; n <= 2*h.deps.Limits.LaunchFailures; n++ {
 		h.must(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(),
@@ -1159,24 +1153,16 @@ func TestTheOperatorsRetryOfTheControllerIsRefused(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarnessOf(t, tc.claim)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-			h.reach(StateReady)
-			for range 3 {
-				h.observe(runtime.Gone)
-			}
-			h.wantState(StateExhausted)
-=======
 			h.reach(StateWorking)
 			h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
 			h.wantState(StateFailed)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			h.advance(time.Hour)
 			before, calls, puts := h.claim(), len(h.rt.Calls()), len(h.store.history())
 
 			err := h.handle(RequestAskedRetry{Claim: tc.claim.Token, By: AskedByOperator})
 
 			var refused *RefusedError
-			if !errors.As(err, &refused) || !errors.Is(err, ErrRetryNotTheController) || refused.State != StateExhausted ||
+			if !errors.As(err, &refused) || !errors.Is(err, ErrRetryNotTheController) || refused.State != StateFailed ||
 				!strings.Contains(err.Error(), tc.names) {
 				t.Fatalf("the operator's retry of %s returned %v, want the controller refusal naming %q", tc.name, err, tc.names)
 			}

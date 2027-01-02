@@ -8,19 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func TestProjectReleaseHoldsARoleThatReportsBackgroundWork(t *testing.T) {
-	t.Parallel()
-	const check = "E19"
-	answers := idleRigPlan{TakeTurn: true}
-	rig := newIdleWakeRig(t, map[string]idleRigPlan{"background": answers, "ended": answers}, "background", "ended")
-=======
-func TestProjectReleaseHoldsAPodWhileItsRoleReportsBackgroundWork(t *testing.T) {
 	t.Parallel()
 	const check = "E19"
 	quiet := idleRigPlan{TakeTurn: true}
 	rig := newIdleWakeRig(t, map[string]idleRigPlan{"background": quiet, "ended": quiet}, "background", "ended")
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	legion := buildLegion(t)
 	background, ended := rig.issue("background"), rig.issue("ended")
 
@@ -50,13 +42,8 @@ func TestProjectReleaseHoldsAPodWhileItsRoleReportsBackgroundWork(t *testing.T) 
 		t.Fatalf("the dry run exited %d with %+v (stderr %q), want 0 and a dry run", ran.code, dry, ran.stderr)
 	}
 	for _, issue := range []idleRigIssue{background, ended} {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		if line := releaseLine(t, dry, issue.pod); line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
-			t.Errorf("the dry run's line of %s is %s, want deleted with nobody asked", issue.pod, lineJSON(line))
-=======
 		if line := releaseLine(t, dry, issue.pod); line.Outcome != api.ReleaseDeleted {
 			t.Errorf("the dry run's line of %s is %s, want deleted", issue.pod, lineJSON(line))
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		}
 	}
 
@@ -100,12 +87,8 @@ func TestProjectReleaseHoldsAPodWhileItsRoleReportsBackgroundWork(t *testing.T) 
 	var reportEnded time.Time
 
 	t.Run("a role reporting background work holds its pod", func(t *testing.T) {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		var held time.Time
 		idleRigEventually(t, "the release holding "+background.pod, func() bool {
-=======
-		idleRigEventually(t, "the running release's line of "+background.pod, func() bool {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			noteEndedGone()
 			release, ok := rig.releaseNow()
 			if !ok {
@@ -118,7 +101,6 @@ func TestProjectReleaseHoldsAPodWhileItsRoleReportsBackgroundWork(t *testing.T) 
 			if line.Outcome != api.ReleaseWaiting {
 				t.Fatalf("the release ended %s as %s while its role reports a running subagent, want it held", background.pod, lineJSON(line))
 			}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 			held = time.Now()
 			return true
 		})
@@ -128,16 +110,6 @@ func TestProjectReleaseHoldsAPodWhileItsRoleReportsBackgroundWork(t *testing.T) 
 			noteEndedGone()
 			if rig.kube.sandbox(background.pod) == nil {
 				t.Fatalf("%s's Sandbox is gone %s after the release held it, while its role reports a running subagent", background.pod,
-=======
-			return true
-		})
-		held := time.Now()
-		holdUntil := held.Add(projectReleaseReread + 2*time.Second)
-		idleRigEventually(t, background.pod+" held past a reread while its role reports a running subagent", func() bool {
-			noteEndedGone()
-			if rig.kube.sandbox(background.pod) == nil {
-				t.Fatalf("%s's Sandbox is gone %s after the release took it, while its role reports a running subagent", background.pod,
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 					time.Since(held))
 			}
 			if release, ok := rig.releaseNow(); ok {
@@ -147,11 +119,7 @@ func TestProjectReleaseHoldsAPodWhileItsRoleReportsBackgroundWork(t *testing.T) 
 			}
 			return time.Now().After(holdUntil) && !endedGone.IsZero()
 		})
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		t.Logf("%s: %s stood %s after the release held it, its role still reporting a running subagent", check, background.pod,
-=======
-		t.Logf("%s: %s stood %s after the release took it, its role still reporting a running subagent", check, background.pod,
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			time.Since(held).Round(time.Millisecond))
 
 		rig.agents.setPlan(background.key, string(background.role), quiet)
@@ -175,33 +143,23 @@ func TestProjectReleaseHoldsAPodWhileItsRoleReportsBackgroundWork(t *testing.T) 
 			t.Errorf("%s was deleted at %s, at or after the bound %s, want its delete to follow the report's end", background.pod,
 				deleted.UTC().Format(time.RFC3339Nano), release.BoundAt.UTC().Format(time.RFC3339Nano))
 		}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		line := releaseLine(t, release, background.pod)
-		if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
-			t.Errorf("%s's line is %s, want deleted with nobody asked", background.pod, lineJSON(line))
+		if line.Outcome != api.ReleaseDeleted {
+			t.Errorf("%s's line is %s, want deleted", background.pod, lineJSON(line))
 		}
 		if asks := rig.releaseAsks(background.key, background.role); len(asks) != 0 {
 			t.Errorf("%s's %s was given %d release asks, want none", background.pod, background.role, len(asks))
-=======
-		if line := releaseLine(t, release, background.pod); line.Outcome != api.ReleaseDeleted {
-			t.Errorf("%s's line is %s, want deleted", background.pod, lineJSON(line))
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		}
 	})
 
 	t.Run("a report that has ended holds nothing", func(t *testing.T) {
 		release := finish(t)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		line := releaseLine(t, release, ended.pod)
-		if line.Outcome != api.ReleaseDeleted || len(line.Asked) != 0 {
-			t.Errorf("%s's line is %s, want deleted with no role asked", ended.pod, lineJSON(line))
+		if line.Outcome != api.ReleaseDeleted {
+			t.Errorf("%s's line is %s, want deleted", ended.pod, lineJSON(line))
 		}
 		if asks := rig.releaseAsks(ended.key, ended.role); len(asks) != 0 {
 			t.Errorf("%s's %s was given %d release asks, want none", ended.pod, ended.role, len(asks))
-=======
-		if line := releaseLine(t, release, ended.pod); line.Outcome != api.ReleaseDeleted {
-			t.Errorf("%s's line is %s, want deleted", ended.pod, lineJSON(line))
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		}
 		if sandboxUID(rig.kube.sandbox(ended.pod)) == endedUID {
 			t.Fatalf("%s's Sandbox is still there after the release finished", ended.pod)

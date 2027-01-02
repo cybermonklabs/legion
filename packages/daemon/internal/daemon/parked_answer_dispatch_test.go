@@ -64,9 +64,12 @@ const (
 
 const parkedAnswerText = "Start with the north rows."
 
-// parkedReadInstruction is the sentence that tells a re-admitted root's architect to read its tree's
-// decisions in Dispatch. Dispatch keeps the decision and the daemon copies none, so this sentence is
-// the architect's only pointer to it.
+// keptReadInstruction ends the sentence with which a re-admitted root's first task names the decisions
+// that the daemon kept for its tree while nobody in the tree could hear them.
+const keptReadInstruction = "Read each before you continue."
+
+// parkedReadInstruction ends the first task of every re-admitted root: a person's answer on the parked
+// root itself stays in Dispatch, and the daemon keeps no copy of it.
 const parkedReadInstruction = "Read the tree's questions, answers and approvals in Dispatch before continuing."
 
 type parkedDecisionCase struct {
@@ -166,6 +169,7 @@ func (p *parkedDecisionCase) restart(launches func() int, firstTask func() store
 	if count := launches(); count != 0 {
 		t.Fatalf("the daemon started %s's architect %d times before the person's todo, want zero", root, count)
 	}
+	p.requireKept()
 	p.checkCopies()
 
 	r.handovers.hold(root, 2)
@@ -180,9 +184,7 @@ func (p *parkedDecisionCase) restart(launches func() int, firstTask func() store
 		t.Fatalf("read the architect's first task: %v", err)
 	}
 	p.checkFirstTask(task)
-	if len(first.Kept.Decisions) != 0 || first.Kept.Approved != 0 {
-		t.Errorf("the architect's first task also carries parked decisions: %+v", first.Kept)
-	}
+	p.checkFirstKept(first.Kept)
 	p.requireOneLaunch(launches())
 	t.Logf("person's todo started %s's architect once with first delivery %s: %q", root, first.ID, task)
 	return task
@@ -191,11 +193,67 @@ func (p *parkedDecisionCase) restart(launches func() int, firstTask func() store
 func (p *parkedDecisionCase) checkFirstTask(task string) {
 	t := p.r.t
 	t.Helper()
-	if !strings.Contains(task, p.root.Key) || strings.Contains(task, parkedAnswerText) || (p.askID != "" && strings.Contains(task, p.askID)) {
-		t.Errorf("the architect's first task = %q; want %s without the parked answer or its ask reference", task, p.root.Key)
+	if !strings.Contains(task, p.root.Key) || strings.Contains(task, parkedAnswerText) || !strings.Contains(task, parkedReadInstruction) {
+		t.Errorf("the architect's first task = %q; want it to name %s, not copy the answer's words and tell the architect %q",
+			task, p.root.Key, parkedReadInstruction)
 	}
-	if !strings.Contains(task, parkedReadInstruction) {
-		t.Errorf("the architect's first task = %q; want it to tell the architect %q", task, parkedReadInstruction)
+	if !p.keeps() {
+		if strings.Contains(task, keptReadInstruction) || p.askID != "" && strings.Contains(task, p.askID) {
+			t.Errorf("the architect's first task = %q; want it to name no kept decision: Dispatch alone holds the person's %s", task, p.kind)
+		}
+		return
+	}
+	if told := p.keptRef() + " (ask-answered by user:smoke)"; !strings.Contains(task, told) || !strings.Contains(task, keptReadInstruction) {
+		t.Errorf("the architect's first task = %q; want it to name the kept answer %q and tell the architect %q", task, told, keptReadInstruction)
+	}
+}
+
+// keeps says whether the daemon keeps the person's decision for the tree's next start: an answer on
+// another issue of the parked tree. An answer on the parked root, or an approval of its spec, stays in
+// Dispatch alone.
+func (p *parkedDecisionCase) keeps() bool { return p.kind == parkedTreeAnswer }
+
+// keptRef is the reference under which the daemon keeps the person's answer for the tree's next start.
+func (p *parkedDecisionCase) keptRef() string {
+	return "dispatch://" + p.owner.Key + "/ask/" + p.askID
+}
+
+// requireKept reads what the daemon keeps for the parked tree's next start before the person's todo: the
+// person's answer on the tree's other issue. The daemon keeps no copy of an answer on the parked root, and
+// a person's approval of the root's spec is recorded on the root's gate and changes no status.
+func (p *parkedDecisionCase) requireKept() {
+	r, root, owner := p.r, p.root.Key, p.owner.Key
+	t := r.t
+	t.Helper()
+	var kept int
+	var ref string
+	if err := r.pool.QueryRow(t.Context(), `select count(*), coalesce(min(ref), '') from parked_decisions where issue in ($1, $2)`,
+		root, owner).Scan(&kept, &ref); err != nil {
+		t.Fatalf("read the daemon's parked decisions: %v", err)
+	}
+	want, wantRef := 0, ""
+	if p.keeps() {
+		want, wantRef = 1, p.keptRef()
+	}
+	if kept != want || ref != wantRef {
+		t.Errorf("the daemon keeps %d decisions on %s's tree (ref %q), want %d (ref %q) for its next start", kept, root, ref, want, wantRef)
+	}
+}
+
+func (p *parkedDecisionCase) checkFirstKept(kept record.KeptDecisions) {
+	t := p.r.t
+	t.Helper()
+	if kept.Approved != 0 {
+		t.Errorf("the architect's first task keeps the approval %+v, want none: the gate holds the latest version approved", kept.KeptApproval)
+	}
+	if !p.keeps() {
+		if len(kept.Decisions) != 0 {
+			t.Errorf("the architect's first task keeps the decisions %+v, want none: Dispatch alone holds the person's %s", kept.Decisions, p.kind)
+		}
+		return
+	}
+	if len(kept.Decisions) != 1 || kept.Decisions[0].Ref != p.keptRef() {
+		t.Errorf("the architect's first task keeps the decisions %+v, want the person's answer %s", kept.Decisions, p.keptRef())
 	}
 }
 
@@ -311,18 +369,12 @@ func (r *personHandoverRig) acknowledgedDecision(key string, event scratchEvent)
 	dispatchHandled(t, js, r.cfg.Project, message.Sequence)
 }
 
+// checkCopies checks that no copy of the parked decision goes to the controller or to any topic but, where
+// the daemon keeps the decision, the root architect's own, whose first task names the kept answer.
 func (p *parkedDecisionCase) checkCopies() {
 	r, root, owner, ask := p.r, p.root.Key, p.owner.Key, p.askID
 	t := r.t
 	t.Helper()
-	var kept int
-	if err := r.pool.QueryRow(t.Context(), `select count(*) from parked_decisions where issue in ($1, $2)`,
-		root, owner).Scan(&kept); err != nil {
-		t.Fatalf("read the daemon's parked decisions: %v", err)
-	}
-	if kept != 0 {
-		t.Errorf("the daemon kept %d local copies of the parked decision on %s, want zero", kept, owner)
-	}
 	var pending int
 	if err := r.pool.QueryRow(t.Context(), `select count(*) from outbox where issue in ($1, $2)
 		and kind = 'controller_notice' and payload->>'kind' = 'parked-decision'`, root, owner).Scan(&pending); err != nil {
@@ -331,7 +383,11 @@ func (p *parkedDecisionCase) checkCopies() {
 	if pending != 0 {
 		t.Errorf("the daemon queued %d controller copies of the parked decision on %s", pending, owner)
 	}
+	architect := notify.RoleTopicPrefix + string(p.architect)
 	for _, sent := range p.listener.publishes() {
+		if p.keeps() && sent.Topic == architect {
+			continue
+		}
 		if strings.Contains(sent.Message, "parked-decision") || strings.Contains(sent.Message, parkedAnswerText) ||
 			(ask != "" && strings.Contains(sent.Message, ask)) {
 			t.Errorf("the listener received a copy of the parked decision: %q on %s", sent.Message, sent.Topic)

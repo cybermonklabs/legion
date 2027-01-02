@@ -322,7 +322,6 @@
 ["TestHashCohortTransitionPreservesRecordedLaunchPrompts"]	300
 ["TestHashGateReadmissionKeepsTheVerdict"]	300
 ["TestNestedQueuedRootsJoinTheLiveTreeAtTheTop"]	300
-["TestNoControllerWakeCarriesWhatLegionWaitsOn"]	300
 ["TestNoIssueIsBothUnstartedAndUnreported"]	300
 ["TestNoTriageWakeForAChildOrARecordedRoot"]	300
 ["TestNothingAPersonStoppedIsStarted"]	300

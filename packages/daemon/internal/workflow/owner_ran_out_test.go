@@ -46,6 +46,8 @@ func ownerStarts(t *testing.T, pool *pgxpool.Pool) int {
 // worker-died notice goes to the architect above, and it is the only word that architect gets that the owner will
 // not come back, so it says so and asks for a person. The control fails for a cause no failure budget counts: the
 // owner starts again, and the notice says that.
+// No failure budget ends an architect now, so such a failure is one a release before INFRA-3570's hourly hold ended
+// the owner's claim with; the fact here is applied as the boot applies it.
 func TestAChildsOwnerWhoseBudgetRanOutAtItsAcceptanceTellsTheArchitectAboveItDoesNotStartAgain(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -87,6 +89,7 @@ func TestAChildsOwnerWhoseBudgetRanOutAtItsAcceptanceTellsTheArchitectAboveItDoe
 // The boot's repair starts again the owner that a release before left failed at its acceptance, unless its failure
 // ran out a failure budget: that start would hand the owner a fresh budget at each boot, for as long as the issue is
 // open. The control's failure is a cause no failure budget counts, and the repair starts that owner again once.
+// The stored failed claim is one a release before the hourly hold ended, as no failure budget ends an architect now.
 func TestTheBootRepairDoesNotStartAgainAnOwnerWhoseBudgetRanOutAtItsAcceptance(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

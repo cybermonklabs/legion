@@ -654,11 +654,8 @@ func populatedPodHolds(s *seeding) {
 }
 
 func populatedIntake(s *seeding) {
-	// A give-up queues no notice: the daemon sends its controller no notice of its own, and the state
-	// reads each give-up from its intake record alone.
-	noNotice := func(given record.IntakeFailure) {
+	publish := func(given record.IntakeFailure, at time.Time) {
 		s.t.Helper()
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		if given.NoticeID == 0 || given.Dropped {
 			s.t.Fatalf("seed the give-up of %s's message %d: no notice told its issue's architect of it (dropped %v)", given.Consumer, given.StreamSeq, given.Dropped)
 		}
@@ -666,11 +663,6 @@ func populatedIntake(s *seeding) {
 		s.in("the publish of the give-up notice", func(ctx context.Context, tx pgx.Tx) error {
 			return s.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
 		})
-=======
-		if given.NoticeID != 0 {
-			s.t.Fatalf("seed the give-up of %s's message %d: notice %d counted it; want none, though a controller is registered", given.Consumer, given.StreamSeq, given.NoticeID)
-		}
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 
 	bound := record.IntakeMessage{Project: "LEGION", Consumer: "legion-go-LEGION-dispatch",
@@ -694,7 +686,7 @@ func populatedIntake(s *seeding) {
 		boundGiven = given
 		return err
 	})
-	noNotice(boundGiven)
+	publish(boundGiven, at(22, 7, 32, 5))
 
 	passed := record.IntakeMessage{Project: "LEGION", Consumer: "legion-go-LEGION-github",
 		Subject: "notifications.github.acme.widgets.pr.1247.review", StreamSeq: 812004, StoredAt: at(22, 6, 2, 0),
@@ -727,10 +719,6 @@ func populatedIntake(s *seeding) {
 	if len(swept) != 1 || swept[0].NoticeID != 0 || swept[0].Dropped {
 		s.t.Fatalf("seed the sweep of the GitHub consumer: it gave up %+v, want the one failure it listed, kept for an operator with no notice", swept)
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
-	noNotice(swept[0])
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
 	undecodable := record.IntakeMessage{Project: "LEGION", Consumer: "legion-go-LEGION-dispatch",
 		Subject: "notifications.dispatch.issue.LEGION-214.issue.updated", StreamSeq: 6044896, StoredAt: at(22, 8, 40, 12),
@@ -744,7 +732,7 @@ func populatedIntake(s *seeding) {
 		undecodableGiven = given
 		return err
 	})
-	noNotice(undecodableGiven)
+	publish(undecodableGiven, at(22, 8, 41, 14))
 }
 
 func seedPaused(s *seeding) composition {

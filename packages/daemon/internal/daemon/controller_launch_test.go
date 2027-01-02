@@ -258,7 +258,7 @@ func (h keeperSawFailure) Handle(ctx context.Context, r slog.Record) error {
 			}
 			return true
 		})
-		if token == string(h.token) && state == string(supervise.StateExhausted) {
+		if token == string(h.token) && supervise.IsGone(supervise.ClaimState(state)) {
 			if h.failedAt.CompareAndSwap(-1, int64(h.spawns())) && h.failed != nil {
 				h.failed()
 			}

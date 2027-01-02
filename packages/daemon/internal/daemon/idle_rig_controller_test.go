@@ -94,7 +94,12 @@ func TestArchitectProblemsReachTheParentAndThePerson(t *testing.T) {
 	if status/100 != 2 {
 		t.Fatalf("send %s the issue problem as %s = %d %s", topic, sender, status, body)
 	}
-	checkerWaitReceipt(t, rig, parent, parentProblem, rig.session(parent))
+	idleRigDeliveredOnce(t, rig, parent, parentProblem)
+	for _, received := range rig.agents.messages(parent.key, string(parent.role)) {
+		if strings.Contains(received.Text, parentProblem) && received.Session != rig.session(parent) {
+			t.Fatalf("payload %q reached %q, want saved session %q", parentProblem, received.Session, rig.session(parent))
+		}
+	}
 	if rows := readAsks(askPath); len(rows) != 0 {
 		t.Fatalf("the parent-owned problem opened Dispatch asks %+v", rows)
 	}

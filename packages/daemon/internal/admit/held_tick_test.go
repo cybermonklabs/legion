@@ -140,8 +140,6 @@ func TestTheTickReadsEachHeldIssueAsTheStateDoes(t *testing.T) {
 	if otherReading := tickReadingOf(t, pool, other); len(otherReading.held) != 0 || len(otherReading.blocked) != 0 {
 		t.Fatalf("the tick of a project holding nothing read the held rows %#v and the blocked rows %#v, want none", otherReading.held, otherReading.blocked)
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
 	inTx(t, pool, func(tx pgx.Tx) {
 		state, err := projection.Project(context.Background(), projection.Inputs{
 			Tx: tx, Store: record.NewStore(), Project: otherProject,
@@ -154,5 +152,4 @@ func TestTheTickReadsEachHeldIssueAsTheStateDoes(t *testing.T) {
 			t.Fatalf("other project's held = %#v and blocked = %#v, want neither", state.Admission.Held, state.Admission.Blocked)
 		}
 	})
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }

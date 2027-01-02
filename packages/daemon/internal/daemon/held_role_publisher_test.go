@@ -145,11 +145,7 @@ func TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController(t *testing.T)
 	controller := claim.ControllerToken("legion")
 	message := func(t *testing.T, runner *outbox) record.OutboxRow {
 		return leasedOutboxRow(t, runner.pool, runner.records,
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-			mustOutboxRow(t, "LEGION-941", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, time.Now()))
-=======
 			mustOutboxRow(t, "LEGION-941", record.RoleMessage{Role: string(controller), Body: "Please review the admission queue."}, time.Now()))
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	t.Run("controller: operator, a retired launched claim not holding its session", func(t *testing.T) {
 		t.Parallel()

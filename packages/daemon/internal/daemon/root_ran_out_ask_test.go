@@ -13,17 +13,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -202,34 +200,6 @@ func servedRanOutQuestion(t *testing.T, w http.ResponseWriter, r *http.Request) 
 	return true
 }
 
-// wantRanOutQuestionNotWorkerDied waits until the daemon applied the failed fact of owner's claim at generation, a
-// tree root architect's claim that ran out its launch budget, and fails the test if that end sent or queued a
-// worker-died notice: the end of such a claim is the question to the root's assignee alone.
-func (r *scopedCodexTaskRig) wantRanOutQuestionNotWorkerDied(t *testing.T, owner supervise.Claim, generation uint64) {
-	t.Helper()
-	pool := r.daemon.storePool()
-	event := fmt.Sprintf("supervise:%s:%d:failed", owner.Token, generation)
-	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool {
-		var applied bool
-		if err := pool.QueryRow(t.Context(), `select exists (select 1 from processed_events where source = 'supervise' and event_id = $1)`,
-			event).Scan(&applied); err != nil {
-			t.Fatalf("read whether the fact %s was applied: %v", event, err)
-		}
-		return applied
-	}) {
-		t.Fatalf("the failed fact %s of the root's architect was not applied in 10s", event)
-	}
-	topic := notify.RoleTopicPrefix + string(owner.Token)
-	if told := selectOwnerNoticePublishes(r.notices.acceptedOn(topic), noticeSummary("worker-died", owner.Issue)); len(told) != 0 {
-		t.Errorf("the failed root architect was sent the worker-died notices %+v of its ran-out claim, want none: its end is the question to the root's assignee", told)
-	}
-	for _, payload := range outboxPayloads(t, pool, owner.Issue, record.OutboxKindNotice) {
-		if strings.Contains(payload, `"worker-died"`) {
-			t.Errorf("the root's outbox holds the worker-died notice %s of its architect's ran-out claim, want none", payload)
-		}
-	}
-}
-
 // ranOutRows answers the ids of the root's queued Dispatch message rows and the worker-died notices it holds of a
 // failure that ran out the launch budget.
 func ranOutRows(t *testing.T, r *boundRig) (asks []int64, died []record.Notice) {
@@ -263,52 +233,52 @@ func ranOutRows(t *testing.T, r *boundRig) (asks []int64, died []record.Notice) 
 	return asks, died
 }
 
-// ranOutAfterEachReady launches the root architect, and then brings it to ready and fails it for a provider error
-// that cannot clear until a failure ends its claim as its launch failures ran out, as failsAfterEachReady does. After
-// each failure that the daemon starts a next architect for, it runs the outbox and checks that nothing reached a
-// person. It stops before the outbox runs after the failure that ran out, and answers the number of next architects.
-func ranOutAfterEachReady(t *testing.T, r *boundRig, d *ranOutDispatch) int {
+// ranOutBeforeTheHold ends the root architect's claim as a release before INFRA-3570's hourly hold could: failed with
+// failure, a failure that ran out a failure budget, for cause. It applies the claim's failed fact as a boot applies
+// the fact of a stored terminal claim that no daemon applied (workflowRuntime.applyTerminal), on a new engine as after
+// a restart, and answers the ended claim. No failure budget ends an architect now (supervise's exhausts: the hourly
+// hold holds its launch at the limit), so such a stored end is the one way a root architect's ran-out failure still
+// reaches the workflow.
+func ranOutBeforeTheHold(t *testing.T, r *boundRig, failure string, cause supervise.FailureCause) supervise.Claim {
 	t.Helper()
-	r.must(supervise.RequestSpawn{Claim: r.token})
-	for failure := 1; failure <= boundFailures; failure++ {
-		r.ready()
-		r.must(supervise.RequestTurnOutcome{Claim: r.token, Generation: r.machine.Claim().Generation, Sequence: uint64(failure), Refused: true,
-			HTTPStatus: 400, Unprompted: true, Message: refusal400})
-		r.settle()
-		got := r.machine.Claim()
-		if got.State != supervise.StateFailed {
-			t.Fatalf("premise: after failure %d the root architect is %s (%q), want it failed", failure, got.State, got.Failure)
-		}
-		if strings.HasPrefix(got.Failure, "launch failures ran out: ") {
-			return failure - 1
-		}
-		launched := r.launches()
-		r.runOutbox("failure " + strconv.Itoa(failure))
-		if r.launches() == launched {
-			t.Fatalf("premise: failure %d, inside the launch budget, started no next architect; the claim is %s with failure %q",
-				failure, r.machine.Claim().State, r.machine.Claim().Failure)
-		}
-		// Control: a root whose next architect starts asks nobody.
-		if written := d.personFacing(); len(written) != 0 {
-			t.Errorf("after failure %d the daemon started a next architect and wrote %+v to the root in Dispatch, want nothing a person reads", failure, written)
-		}
+	ended := r.machine.Claim()
+	ended.State, ended.Generation, ended.Failure, ended.FailureCause = supervise.StateFailed, ended.Generation+1, failure, cause
+	if err := bootedWorkflow(r).applyTerminal(r.ctx, ended, supervise.StateFailed); err != nil {
+		t.Fatalf("apply the failed fact of the claim a release before ended: %v", err)
 	}
-	t.Fatalf("premise: %d failures after ready did not end the root architect's claim as its launch failures ran out", boundFailures)
-	return 0
+	return ended
 }
 
-// ranOutOnRefusedLaunch refuses each launch of the root architect with a launch failure limit of one, so its first
-// launch ends its claim as its launch failures ran out.
-func ranOutOnRefusedLaunch(t *testing.T, r *boundRig) {
-	t.Helper()
-	for range boundFailures {
-		r.rt.ScriptSpawn(fake.SpawnResult{Err: errors.New(ranOutRefusal)})
-		r.rt.ScriptResume(fake.SpawnResult{Err: errors.New(ranOutRefusal)})
+// bootedWorkflow is the workflow of a daemon that booted on the rig's store.
+func bootedWorkflow(r *boundRig) *workflowRuntime {
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	return &workflowRuntime{pool: r.pool, records: record.NewStore(), handlers: []intake.Handler{engine}, log: quietLogger()}
+}
+
+// reopenHook runs hook once when the outbox reopens a tree for a retro start, before the reopen: a step of the start
+// between the outbox's first read of the claim and its last, which runs without the claim machine's lock.
+type reopenHook struct {
+	outboxTrees
+	hook func()
+}
+
+func (h *reopenHook) ReopenTreeForRetro(ctx context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error) {
+	if hook := h.hook; hook != nil {
+		h.hook = nil
+		hook()
 	}
-	_ = r.machine.Handle(r.ctx, supervise.RequestSpawn{Claim: r.token})
-	r.settle()
-	if got := r.machine.Claim(); got.State != supervise.StateFailed || !strings.HasPrefix(got.Failure, "launch failures ran out: ") {
-		t.Fatalf("premise: after its refused launch the root architect is %s (%q), want it failed as its launch failures ran out", got.State, got.Failure)
+	return h.outboxTrees.ReopenTreeForRetro(ctx, project, tree)
+}
+
+// wantAskedNobody fails the test if the root's outbox holds a question or a ran-out worker-died notice, or if the
+// daemon wrote anything a person reads on the root in Dispatch.
+func wantAskedNobody(t *testing.T, r *boundRig, d *ranOutDispatch, what string) {
+	t.Helper()
+	if asks, died := ranOutRows(t, r); len(asks) != 0 || len(died) != 0 {
+		t.Errorf("%s: the root's outbox holds the message rows %v and the ran-out worker-died notices %+v, want none", what, asks, died)
+	}
+	if written := d.personFacing(); len(written) != 0 {
+		t.Errorf("%s: the daemon wrote %+v to the root in Dispatch, want nothing a person reads", what, written)
 	}
 }
 
@@ -348,37 +318,35 @@ func wantRanOutMessage(t *testing.T, d *ranOutDispatch, row int64, cause string)
 	}
 }
 
-// A tree root architect whose claim ends with its launch budget spent is not started again, and a root has no
+// A tree root architect whose claim ended with its launch budget spent is not started again, and a root has no
 // architect above it: the worker-died notice would go to the failed architect itself and end undelivered. So the
 // daemon asks the root issue's assignee, as one Dispatch issue message with notify_assignee, which names the claim,
-// the cause and the two choices, and queues no worker-died notice of that end. This holds outside the root's
-// acceptance and in its acceptance with no hold, for failures after each ready and for refused launches. The claim's
-// failed fact applied again, as a boot's replay does, and the send run again after its answer was lost, each leave
-// exactly one message. Where Dispatch finds no person to notify, the question is posted on the root as a comment. A
-// root whose next architect starts, a parked root and a done root ask nobody.
+// the cause and the two choices, and queues no worker-died notice of that end. No failure budget ends an architect
+// now, so the claims here are ended as a release before INFRA-3570's hourly hold ended them, and the boot applies
+// their failed fact (ranOutBeforeTheHold); the controls show that failures after each ready and refused launches now
+// hold the architect and ask nobody. This holds outside the root's acceptance and in its acceptance with no hold. The
+// claim's failed fact applied again, as a boot's replay does, and the send run again after its answer was lost, each
+// leave exactly one message. Where Dispatch finds no person to notify, the question is posted on the root as a
+// comment. A parked root and a done root ask nobody.
 func TestARootArchitectWhoseClaimRanOutAsksTheRootsAssigneeOnce(t *testing.T) {
 	t.Parallel()
 	for _, at := range []phase.Phase{phase.Implementing, phase.Accepting} {
-		t.Run("failures after each ready, the root in "+string(at), func(t *testing.T) {
+		t.Run("a claim a release before ended as its launch failures ran out, the root in "+string(at), func(t *testing.T) {
 			t.Parallel()
 			root := boundRoot(at)
 			r := newBoundRig(t, boundLimit, root.Key, root)
 			d := newRanOutDispatch(t, r, false, false)
-			if restarts := ranOutAfterEachReady(t, r, d); restarts != boundLimit {
-				t.Fatalf("premise: the root architect was started again %d times before its claim ran out, want %d", restarts, boundLimit)
-			}
-			if got := r.machine.Claim().Failure; got != ranOutProviderFailure {
-				t.Fatalf("premise: the claim ended with failure %q, want %q", got, ranOutProviderFailure)
-			}
+			ended := ranOutBeforeTheHold(t, r, ranOutProviderFailure, supervise.CauseProviderError)
 			row := wantOneRanOutAsk(t, r)
-			r.runOutbox("the failure that ran out")
+			r.runOutbox("the failed fact of the ended claim")
 			wantRanOutMessage(t, d, row, ranOutProviderCause)
+			if got := r.launches(); got != 0 {
+				t.Errorf("the root architect whose claim ran out was launched %d times, want none: Legion does not start it again", got)
+			}
 
 			// The boot replays a stored claim's terminal fact that no daemon applied; a repeated state callback
 			// applies it again too. Both go through applyTerminal, on a new engine here as after a restart.
-			engine := workflow.New(record.NewStore(), workflow.Config{Project: "legion", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-			booted := &workflowRuntime{pool: r.pool, records: record.NewStore(), handlers: []intake.Handler{engine}, log: quietLogger()}
-			if err := booted.applyTerminal(r.ctx, r.machine.Claim(), supervise.StateFailed); err != nil {
+			if err := bootedWorkflow(r).applyTerminal(r.ctx, ended, supervise.StateFailed); err != nil {
 				t.Fatalf("apply the ended claim's failed fact again: %v", err)
 			}
 			if asks, _ := ranOutRows(t, r); len(asks) != 0 {
@@ -387,6 +355,15 @@ func TestARootArchitectWhoseClaimRanOutAsksTheRootsAssigneeOnce(t *testing.T) {
 			r.runOutbox("the failed fact applied again")
 			wantRanOutMessage(t, d, row, ranOutProviderCause)
 		})
+		t.Run("control: a root architect that fails after each ready is held, the root in "+string(at)+", and asks nobody", func(t *testing.T) {
+			t.Parallel()
+			root := boundRoot(at)
+			r := newBoundRig(t, boundLimit, root.Key, root)
+			d := newRanOutDispatch(t, r, false, false)
+			restarts := r.failsAfterEachReady(boundFailures)
+			r.wantHeld("a root architect that fails after each ready", restarts, boundLimit)
+			wantAskedNobody(t, r, d, "the root architect held at its launch failure limit")
+		})
 	}
 
 	t.Run("the answer to the question is lost, and the send runs again", func(t *testing.T) {
@@ -394,11 +371,9 @@ func TestARootArchitectWhoseClaimRanOutAsksTheRootsAssigneeOnce(t *testing.T) {
 		root := boundRoot(phase.Implementing)
 		r := newBoundRig(t, boundLimit, root.Key, root)
 		d := newRanOutDispatch(t, r, true, false)
-		if restarts := ranOutAfterEachReady(t, r, d); restarts != boundLimit {
-			t.Fatalf("premise: the root architect was started again %d times before its claim ran out, want %d", restarts, boundLimit)
-		}
+		ranOutBeforeTheHold(t, r, ranOutProviderFailure, supervise.CauseProviderError)
 		row := wantOneRanOutAsk(t, r)
-		r.runOutbox("the failure that ran out")
+		r.runOutbox("the failed fact of the ended claim")
 		if sent := d.personFacing(); len(sent) != 1 {
 			t.Fatalf("premise: the outbox sent the question %d times before its lost answer, want once: %+v", len(sent), sent)
 		}
@@ -413,15 +388,34 @@ func TestARootArchitectWhoseClaimRanOutAsksTheRootsAssigneeOnce(t *testing.T) {
 		wantRanOutMessage(t, d, row, ranOutProviderCause)
 	})
 
-	t.Run("every launch refused, the root in its acceptance with no hold", func(t *testing.T) {
+	t.Run("a claim a release before ended on refused launches, the root in its acceptance with no hold", func(t *testing.T) {
 		t.Parallel()
 		root := boundRoot(phase.Accepting)
 		r := newBoundRig(t, 1, root.Key, root)
 		d := newRanOutDispatch(t, r, false, false)
-		ranOutOnRefusedLaunch(t, r)
+		ranOutBeforeTheHold(t, r, supervise.LaunchFailuresRanOut+": "+ranOutRefusal, supervise.CauseLaunchRefused)
 		row := wantOneRanOutAsk(t, r)
-		r.runOutbox("the refused launch")
+		r.runOutbox("the failed fact of the ended claim")
 		wantRanOutMessage(t, d, row, ranOutRefusal)
+	})
+
+	t.Run("control: a root architect whose every launch is refused in its acceptance is held, and asks nobody", func(t *testing.T) {
+		t.Parallel()
+		root := boundRoot(phase.Accepting)
+		r := newBoundRig(t, 1, root.Key, root)
+		d := newRanOutDispatch(t, r, false, false)
+		for range boundFailures {
+			r.rt.ScriptSpawn(fake.SpawnResult{Err: errors.New(ranOutRefusal)})
+			r.rt.ScriptResume(fake.SpawnResult{Err: errors.New(ranOutRefusal)})
+		}
+		_ = r.machine.Handle(r.ctx, supervise.RequestSpawn{Claim: r.token})
+		r.settle()
+		if got := r.boundOutcome(0); got != (loopOutcome{Held: true}) {
+			c := r.machine.Claim()
+			t.Fatalf("after its refused launch the root architect ended as %+v (%s, %q), want it held at its launch limit", got, c.State, c.Failure)
+		}
+		r.runOutbox("the refused launch")
+		wantAskedNobody(t, r, d, "the root architect whose refused launch is held")
 	})
 
 	t.Run("no person to notify: the question is posted on the root as a comment", func(t *testing.T) {
@@ -429,9 +423,9 @@ func TestARootArchitectWhoseClaimRanOutAsksTheRootsAssigneeOnce(t *testing.T) {
 		root := boundRoot(phase.Implementing)
 		r := newBoundRig(t, 1, root.Key, root)
 		d := newRanOutDispatch(t, r, false, true)
-		ranOutOnRefusedLaunch(t, r)
+		ranOutBeforeTheHold(t, r, supervise.LaunchFailuresRanOut+": "+ranOutRefusal, supervise.CauseLaunchRefused)
 		wantOneRanOutAsk(t, r)
-		r.runOutbox("the refused launch")
+		r.runOutbox("the failed fact of the ended claim")
 		r.runOutbox("the refused question")
 		messages, comments := d.stored()
 		if len(messages) != 0 || len(comments) != 1 {
@@ -462,7 +456,7 @@ func TestARootArchitectWhoseClaimRanOutAsksTheRootsAssigneeOnce(t *testing.T) {
 			root.Status = tc.status
 			r := newBoundRig(t, 1, root.Key, root)
 			d := newRanOutDispatch(t, r, false, false)
-			ranOutOnRefusedLaunch(t, r)
+			ranOutBeforeTheHold(t, r, supervise.LaunchFailuresRanOut+": "+ranOutRefusal, supervise.CauseLaunchRefused)
 			asks, died := ranOutRows(t, r)
 			if len(asks) != 0 {
 				t.Errorf("the root's outbox holds the message rows %v, want none: %s asks nobody", asks, tc.name)
@@ -471,7 +465,7 @@ func TestARootArchitectWhoseClaimRanOutAsksTheRootsAssigneeOnce(t *testing.T) {
 			if len(died) != 1 {
 				t.Errorf("premise: the root's outbox holds the ran-out worker-died notices %+v, want one, the sign that the failed fact was applied", died)
 			}
-			r.runOutbox("the refused launch")
+			r.runOutbox("the failed fact of the ended claim")
 			if written := d.personFacing(); len(written) != 0 {
 				t.Errorf("the daemon wrote %+v to the root in Dispatch, want nothing a person reads", written)
 			}

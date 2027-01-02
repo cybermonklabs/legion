@@ -200,15 +200,9 @@
 ["TestAPendingBasisOnARootOutOfTheWorkflowEndsWithNobodyToldWhenItsRequestCloses"]	300
 ["TestAPendingBasisOpensBesideARowAnEarlierReleaseMoved"]	300
 ["TestAPendingBasisOpensOnThePersonsApprovalOfTheAncestorsVersion"]	300
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 ["TestAPendingOnAnIssueBackInTheWorkflowClosesItsCheckAndSuspendsNobody"]	300
-["TestAPendingPersonsHandoverSuppressesASecondAndAHandOverRowDoesNot"]	300
 ["TestAPendingReportClosesTheCheckAsNotRunAndNamesNoWake"]	300
 ["TestAPendingReportNamesNoWakeWhateverTimeItCarries"]	300
-=======
-["TestAPendingOnAnIssueBackInTheWorkflowNamesItsWakeAndSuspendsNobody"]	300
-["TestAPendingReportKeepsTheTesterLiveBetweenLooks"]	300
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 ["TestAPendingTaskOfNewsAloneIsNoTaskOfItsPhase"]	300
 ["TestAPersonsActIsRecordedWhereverItWouldAnswer"]	300
 ["TestAPersonsActThroughTheirTokenAnswersTheWait"]	300
@@ -253,10 +247,6 @@
 ["TestARedeliveredPlanGiveWritesNothingASecondTime"]	300
 ["TestAReenteredChildEndsItsOldRun"]	300
 ["TestAReenteredChildKeepsItsOwnPriority"]	300
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
-["TestARefusedVersionIsTakenWhenGivenAgainAfterTheStop"]	300
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 ["TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval"]	300
 ["TestARegistrationCarriesThePersonsApprovalNotTheBasisVersion"]	300
 ["TestARegistrationKeepsThePersonsEarlierApprovalWhicheverWayItCameFirst"]	300

@@ -32,11 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-func TestARunOutWorkerTellsItsArchitectAndAFailingRootArchitectTellsTheControllerOnce(t *testing.T) {
-=======
-func TestRunOutFailuresReachTheArchitectWithTheirCauseAndBudgets(t *testing.T) {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+func TestARunOutWorkerTellsItsArchitectAndAFailingRootArchitectTellsNoOne(t *testing.T) {
 	t.Parallel()
 	listener := newNoticeListener()
 	server := httptest.NewServer(listener)
@@ -58,6 +54,8 @@ func TestRunOutFailuresReachTheArchitectWithTheirCauseAndBudgets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	registerProjectControllerAs(t, cfg.PostgresDSN, token, "ses-controller")
+	listener.holds(string(claim.ControllerToken(token)), "ses-controller")
 	controllerTopic := notify.RoleTopicPrefix + string(claim.ControllerToken(token))
 	named := func(published []listenerPublish, messages ...string) []listenerPublish {
 		var matched []listenerPublish
@@ -183,8 +181,14 @@ func TestRunOutFailuresReachTheArchitectWithTheirCauseAndBudgets(t *testing.T) {
 		paidBefore = paid
 		return quiet
 	})
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	runningTree(failing, treelifecycle.AuthorityOperator)
+	root, err := claim.NewToken(token, failing, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held, err := store.TaskClaimHeld(t.Context(), pool, root); err != nil || held {
+		t.Fatalf("root task custody before refused launch: held=%v error=%v", held, err)
+	}
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failing, Issue: failing, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
 		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
 	}
@@ -200,40 +204,9 @@ func TestRunOutFailuresReachTheArchitectWithTheirCauseAndBudgets(t *testing.T) {
 	if payload.Kind != "worker-died" || payload.Role != claim.RoleArchitect || payload.Failure == nil ||
 		payload.Failure.LaunchFailures != (record.FailureBudget{Count: 1, Limit: 1}) || payload.Failure.StartFailure != "pane launch failed" {
 		t.Fatalf("the queued notice = %+v with failure %+v, want the architect's worker-died with its one failed launch of a limit of 1", payload, payload.Failure)
-=======
-	runningTree(failed, treelifecycle.AuthorityOperator)
-	died := "worker-died on " + failed
-	root, err := claim.NewToken(token, failed, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
 	}
-	if held, err := store.TaskClaimHeld(t.Context(), pool, root); err != nil || held {
-		t.Fatalf("root task custody before refused launch: held=%v error=%v", held, err)
-	}
-	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: failed, Issue: failed, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
-		t.Fatalf("spawn the architect = %d %s, want its one launch refused", status, body)
-	}
-	// A tree root architect whose claim ends with a failure budget spent asks the root's assignee one question, and no
-	// worker-died notice goes beside it: a root has no architect above it, so that notice would go to the failed
-	// architect itself (workflow's askRootRanOut). The question names the claim and the failure's cause.
-	question := "/api/v2/issues/" + failed + "/messages"
-	testwait.Eventually(t, "every notice row of the failed root architect finished and its root's assignee asked", func() bool {
-		return noticeRowsOf(failed) == 0 && len(ranOutQuestionBodiesTo(question)) > 0
-	})
 	if held, err := store.TaskClaimHeld(t.Context(), pool, root); err != nil || held {
 		t.Fatalf("root task custody after refused launch: held=%v error=%v", held, err)
-	}
-	if onArchitect = listener.acceptedOn(architectTopic(failed)); len(onArchitect) != 0 {
-		t.Fatalf("root architect wire receipts = %+v, want no worker-died notice: the root's assignee is asked instead", onArchitect)
-	}
-	if told, tried := named(listener.acceptedOn(controllerTopic), died), named(listener.refusedOn(controllerTopic), died); len(told) != 0 || len(tried) != 0 {
-		t.Fatalf("controller role took %+v and refused %+v for the root failure, want no copy", told, tried)
-	}
-	if bodies := ranOutQuestionBodiesTo(question); len(bodies) != 1 || !strings.Contains(bodies[0], "Claim: `"+string(root)+"`") ||
-		!strings.Contains(bodies[0], "pane launch failed") {
-		t.Fatalf("Dispatch took the questions %q about the failed root architect, want one that names the claim %s and the cause %q",
-			bodies, root, "pane launch failed")
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	var architectState string
 	var architectExhausted bool
@@ -245,42 +218,63 @@ func TestRunOutFailuresReachTheArchitectWithTheirCauseAndBudgets(t *testing.T) {
 		t.Fatalf("the architect's claim row = state %q, exhausted_at set %v; want it still launching: an architect has no launch budget", architectState, architectExhausted)
 	}
 	died := "worker-died on " + failing
-	if rows := noticeRowsOf(failing); rows != 2 {
-		t.Fatalf("%s has %d notice rows while the controller is vacant, want one for each role", failing, rows)
+	if rows := noticeRowsOf(failing); rows != 1 {
+		t.Fatalf("%s has %d notice rows, want its one notice waiting for its architect and no controller copy", failing, rows)
 	}
-	if told := named(listener.acceptedOn(controllerTopic), died); len(told) != 0 {
-		t.Fatalf("the vacant controller received %+v", told)
+	const cannotStart = "workflow: the architect of a tree root cannot start; the daemon goes on trying and no agent is told"
+	warned := func(logs *syncBuffer) []map[string]any {
+		t.Helper()
+		return slices.DeleteFunc(loggedMessages(t, logs.String(), cannotStart), func(line map[string]any) bool {
+			return line["level"] != "WARN" || line["issue"] != failing
+		})
 	}
+	testwait.Eventually(t, "the daemon to log that the architect of the root cannot start", func() bool { return len(warned(d.logs)) >= 1 })
+	if lines := warned(d.logs); len(lines) != 1 || lines[0]["claim"] != string(root) || lines[0]["failed"] != "its last start failed" ||
+		!strings.Contains(stringField(lines[0], "error"), "pane launch failed") {
+		t.Fatalf("the daemon logged %v, want one warning that names the claim %s, its last failed start and the cause %q", lines, root, "pane launch failed")
+	}
+	toldAt := func() time.Time {
+		t.Helper()
+		var at time.Time
+		if err := pool.QueryRow(context.Background(), "select processed_at from processed_events where source = $1 and event_id = $2",
+			record.PodTroubleToldSource, failing).Scan(&at); err != nil {
+			t.Fatalf("read the mark that the daemon logged once that the architect of %s cannot start: %v", failing, err)
+		}
+		return at
+	}
+	first := toldAt()
 	d.stop()
 	rebindHeldPorts(t, &cfg)
-	startDaemon(t, cfg, o)
-	if got := controllerNoticesOf(t, pool, failing); got != 1 {
-		t.Fatalf("the restarted daemon sees %d start-failure notices for the vacant controller, want one", got)
-	}
-	registerProjectControllerAs(t, cfg.PostgresDSN, token, "ses-controller")
-	listener.holds(string(claim.ControllerToken(token)), "ses-controller")
-	testwait.Eventually(t, "the controller's notice to reach its next holder", func() bool {
-		return controllerNoticesOf(t, pool, failing) == 0 && len(named(listener.acceptedOn(controllerTopic), died)) >= 1
-	})
-	told := named(listener.acceptedOn(controllerTopic), died)
-	if len(told) != 1 {
-		t.Fatalf("the controller received %d start-failure notices, want one", len(told))
-	}
-	var controller record.ControllerNotice
-	if err := json.Unmarshal([]byte(told[0].Payload), &controller); err != nil {
-		t.Fatalf("decode the controller's payload %q: %v", told[0].Payload, err)
-	}
-	if controller.Kind != "worker-died" || controller.Role != claim.RoleArchitect || controller.Failure != nil {
-		t.Fatalf("the controller received %+v, want an architect start alert without the issue's failure payload", controller)
-	}
-	for _, want := range []string{failing, "architect", "its last start failed", "pane launch failed", "tell the people of the issue", "`legion controller retry --claim "} {
-		if !strings.Contains(controller.Reason, want) {
-			t.Errorf("the controller's notice %q does not say %q", controller.Reason, want)
-		}
-	}
+	restarted := startDaemon(t, cfg, o)
 	testwait.Eventually(t, "the issue's notice to wait for its architect in the outbox or Envoy", func() bool {
 		return noticeRowsOf(failing) == 1 || len(named(listener.acceptedOn(architectTopic(failing)), died)) == 1
 	})
+	if again := toldAt(); !again.Equal(first) {
+		t.Fatalf("the daemon marked the architect of %s as one that cannot start at %s and again at %s, want once, also after the restart", failing, first, again)
+	}
+	if lines := warned(restarted.logs); len(lines) != 0 {
+		t.Fatalf("the restarted daemon logged %v, want no second warning until the architect was ready again", lines)
+	}
+	var messages int
+	if err := pool.QueryRow(context.Background(), "select count(*) from outbox where issue = $1 and kind = $2",
+		failing, string(record.OutboxKindDispatchMessage)).Scan(&messages); err != nil {
+		t.Fatalf("count the Dispatch messages of %s: %v", failing, err)
+	}
+	if asked := ranOutQuestionsTo("/api/v2/issues/" + failing + "/messages"); len(asked) != 0 || messages != 0 {
+		t.Fatalf("Dispatch took the messages %v and %d more wait about the architect of %s, want none: an architect that cannot start goes to the daemon's log", asked, messages, failing)
+	}
+	if told, tried := named(listener.acceptedOn(controllerTopic), died), named(listener.refusedOn(controllerTopic), died); len(told) != 0 || len(tried) != 0 {
+		t.Fatalf("the controller's role topic took %+v and refused %+v, want nothing: an architect that cannot start goes to the daemon's log", told, tried)
+	}
+	if got := controllerNoticesOf(t, pool, failing); got != 0 {
+		t.Fatalf("%d controller notices of %s wait in the outbox, want none", got, failing)
+	}
+}
+
+// stringField answers the text of a log line's field, or "" where the line has no text under it.
+func stringField(line map[string]any, key string) string {
+	text, _ := line[key].(string)
+	return text
 }
 
 func runOutDispatch(t *testing.T, project string) string {

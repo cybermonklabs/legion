@@ -343,15 +343,13 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		if !strings.Contains(died[0].Reason, "ask whether to park "+root.Key) || strings.Contains(died[0].Reason, "backlog") {
 			t.Fatalf("failure %d told %q, want the ask whether to park %s, and no backlog order", n, died[0].Reason, root.Key)
 		}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		var controller int
 		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
 			and payload->>'kind' = 'worker-died'`, root.Key).Scan(&controller); err != nil || controller != 0 {
 			t.Fatalf("failure %d told the controller %d worker-died notices (%v), want none: a root architect's failure stays on its issue", n, controller, err)
-=======
+		}
 		if died[0].Role != claim.RoleArchitect || died[0].Phase != phase.Accepting || died[0].Failure == nil || *died[0].Failure != wantFault {
 			t.Fatalf("failure %d told %+v, want the root acceptance architect and fault %+v", n, died[0], wantFault)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		}
 		execSQL(t, pool, `delete from outbox where issue = $1 and kind in ('supervise', 'notice', 'controller_notice')`, root.Key)
 	}

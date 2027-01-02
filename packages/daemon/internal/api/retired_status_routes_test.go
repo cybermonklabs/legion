@@ -53,15 +53,9 @@ func TestTheRetiredRoutesAnswerGoneAndNameWhatToDoInstead(t *testing.T) {
 	}{
 		// Each body is one the route took before its retirement: a live grant of the role the route
 		// asked for, on an issue of this project, so a route still served would write.
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		{"/legion/v1/issues/status", map[string]any{"grantId": controller.GrantID, "issue": "LEGION-209", "status": "todo", "expectedSequence": 4}, []string{"dispatch issue-update"}},
-		{"/legion/v1/waves/release", map[string]any{"grantId": architect, "issues": []string{"LEGION-209"}}, []string{"dispatch issue-update --issue <child> --labels-add legion --status todo", ownResume, "escalate"}},
-		{"/legion/v1/children/rerun", map[string]any{"grantId": architect, "issue": "LEGION-209"}, []string{ownResume, "escalate"}},
-=======
-		{"/legion/v1/issues/status", map[string]any{"grantId": controller.GrantID, "issue": "LEGION-209", "status": "todo", "expectedSequence": 4}, "dispatch issue-update"},
-		{"/legion/v1/waves/release", map[string]any{"grantId": architect, "issues": []string{"LEGION-209"}}, "dispatch issue-update --issue <child> --status todo"},
-		{"/legion/v1/children/rerun", map[string]any{"grantId": architect, "issue": "LEGION-209"}, "Open a Dispatch ask"},
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+		{"/legion/v1/waves/release", map[string]any{"grantId": architect, "issues": []string{"LEGION-209"}}, []string{"dispatch issue-update --issue <child> --labels-add legion --status todo", ownResume, "ask a person in Dispatch"}},
+		{"/legion/v1/children/rerun", map[string]any{"grantId": architect, "issue": "LEGION-209"}, []string{ownResume, "Open a Dispatch ask"}},
 	} {
 		t.Run(retired.path, func(t *testing.T) {
 			response := h.request(http.MethodPost, retired.path, retired.body, nil)
@@ -133,7 +127,6 @@ func TestStatusRouteRemovalKeepsEarlierContractRecords(t *testing.T) {
 	}
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func TestTaskStopRemovalKeepsEarlierContractRequests(t *testing.T) {
 	const route = "POST /legion/v1/tasks/stop"
 	if _, exists := pluginRequests()[route]; exists {
@@ -423,7 +416,7 @@ func (d *taskStopDispatch) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	return response.Result(), nil
 }
-=======
+
 func TestArchitectRouteRemovalKeepsEarlierContractRecords(t *testing.T) {
 	t.Parallel()
 	if rewritingFixtures() {
@@ -446,4 +439,3 @@ func TestArchitectRouteRemovalKeepsEarlierContractRecords(t *testing.T) {
 		}
 	}
 }
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31

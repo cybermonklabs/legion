@@ -497,13 +497,8 @@ func TestLossLimitKeepsNormalEscalationAndClaimRetry(t *testing.T) {
 			t.Fatalf("%s emitted %v (%+v); want the architect's worker-restarts-stopped notice alone", what, got, effects)
 		}
 		if n := effects[0].Notice; n.Kind != NoticeRestartsStopped || n.To != "L-1/architect" || n.Task != "a" || n.Place != 3 || n.Role != Tester ||
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-			!strings.Contains(n.Why, "then ask the project's controller to retry the claim t") || !strings.Contains(n.Why, "legion claims retry") {
-			t.Fatalf("%s told %+v; want the architect's worker-restarts-stopped notice of the tester at step 3 naming the controller and legion claims retry", what, n)
-=======
 			!strings.Contains(n.Why, "parent architect") || !strings.Contains(n.Why, "Dispatch ask") || !strings.Contains(n.Why, "legion claims retry") {
 			t.Fatalf("%s told %+v; want the architect's worker-restarts-stopped notice of the tester at step 3 with the parent and person remedies", what, n)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		}
 		if len(s.Owed) != 0 || !reflect.DeepEqual(s.Runs, start.Runs) || s.Tasks[0].At != 3 || s.Tasks[0].State != TaskRunning {
 			t.Fatalf("%s left owed %+v, runs %+v and task %+v; want the step open on entry 1 and owed nothing", what, s.Owed, s.Runs, s.Tasks[0])

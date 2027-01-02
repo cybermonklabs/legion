@@ -2417,11 +2417,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		},
 		{
 			key: "pod_update_notice_hours", line: "pod_update_notice_hours: 4", class: warned,
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 			want: "setting pod_update_notice_hours changes nothing: no update round tells the controller that it is held; remove pod_update_notice_hours from legion.yaml",
-=======
-			want: "setting pod_update_notice_hours changes nothing: the issue's architect is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		},
 		{
 			key: "github_session_rest_budget", line: "github_session_rest_budget: 0", class: warned,

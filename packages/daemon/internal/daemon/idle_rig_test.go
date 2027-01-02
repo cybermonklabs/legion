@@ -438,12 +438,7 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 	}
 	r.board.place(key, "in_progress", parent, root)
 	r.board.mu.Lock()
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	revision := r.board.lastSeq(key)
-=======
-	r.board.keepEvent(key, r.board.lastSeq(key), "issue.created",
-		map[string]string{"kind": "user", "id": "operator"}, r.board.issueBody(key))
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	r.board.mu.Unlock()
 	ctx := context.Background()
 	st, err := testpg.OpenStore(ctx, r.cfg.PostgresDSN)
@@ -839,12 +834,8 @@ func (r *idleWakeRig) newRuntime(ctx context.Context, listener *stream.Listener,
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}
 	tools := r.toolsDir()
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	opts.Conns, opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = listener, address, st, roleApps, held
-	opts.LaunchersClosed = listener.Closed()
-=======
 	opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = address, st, roleApps, held
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+	opts.LaunchersClosed = listener.Closed()
 	opts.Tokens = idleRigTokens{}
 	opts.GitHubBundles = appauth.GitHubBundles(idleRigBundleTokens{}, func(repo ghrepo.Repository) bool { return strings.EqualFold(repo.String(), liveRepo) },
 		ghrepo.Renames{}, nil, nil, opts.RoleApps, opts.Log)

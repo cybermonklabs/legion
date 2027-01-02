@@ -407,16 +407,18 @@ func wantReopenedArchitectRetry(r *tasksRig, architect *stepClaimant, assertNoCl
 		}
 		return queued > 0
 	})
-	var told int
-	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from processed_events where source = $1 and event_id = $2`,
-		record.PodTroubleToldSource, r.key).Scan(&told); err != nil {
+	var told, asked int
+	if err := r.st.Pool().QueryRow(t.Context(), `select (select count(*) from processed_events where source = $1 and event_id = $2),
+		(select count(*) from outbox where issue = $2 and kind = $3 and payload->'assignee_delivery' is not null)`,
+		record.PodTroubleToldSource, r.key, string(record.OutboxKindDispatchMessage)).Scan(&told, &asked); err != nil {
 		t.Fatal(err)
 	}
-	if got := controllerNoticeRows(t, r.st.Pool()); told != 1 || got > 1 {
-		t.Fatalf("the root architect's failed restart was told to the controller %d times and has %d controller notices in the outbox, want it told once", told, got)
+	if got := controllerNoticeRows(t, r.st.Pool()); told != 1 || got != 0 || asked != 0 {
+		t.Fatalf("the root architect's failed restart is marked told %d times, with %d controller notices and %d messages to the root's assignee in the outbox; want it marked once and no row: it goes to the daemon's log alone",
+			told, got, asked)
 	}
 	assertNoClose()
-	t.Log("the root architect died, its launch was retried and refused, its notice waited for it, and the controller was told once")
+	t.Log("the root architect died, its launch was retried and refused, its notice waited for it, and the daemon warned once in its log")
 }
 
 const reopenMergeSecret = "reopen-merge-fixture"

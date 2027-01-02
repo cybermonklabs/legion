@@ -24,22 +24,32 @@ import (
 // ranOutRoot is a root whose architect's admission start the runtime refused three times, so the architect's claim
 // failed with its launch budget spent and the daemon asked the root's assignee one question. Every launch of the
 // architect stays refused, so each launch after that end counts in launches.
+//
+// No failure budget ends an architect now (supervise's exhausts): INFRA-3570's hourly hold holds its launch at the
+// limit. So the failed claim here is one that a release before the hourly hold ended and stored. The first daemon
+// stops with the architect held after its three refused launches. The claim is then stored as that release stored
+// it, failed with its launch budget spent and no exhausted_at. A second daemon boots on the store, replays that end
+// (replayTerminal), and asks the root's assignee.
 type ranOutRoot struct {
-	r            *p0StartLive
-	clock        *hourClock
-	launches     *atomic.Int64
-	key          string
-	architect    claim.Token
-	ended        supervise.Claim
-	firstRefusal time.Time
-	questions    string
+	r             *p0StartLive
+	clock         *hourClock
+	launches      *atomic.Int64
+	key           string
+	architect     claim.Token
+	ended         supervise.Claim
+	firstRefusal  time.Time
+	questions     string
+	hourInRelease *hourInSlotRelease
 }
 
-func newRanOutRoot(t *testing.T) *ranOutRoot {
+// newRanOutRoot makes the ranOutRoot. Each sequence in took is a re-admission of the root that the stored claim took
+// before it ran out, as a claim a release before the hourly hold brought back and that then ran out again.
+func newRanOutRoot(t *testing.T, took ...int64) *ranOutRoot {
 	t.Helper()
 	r := &p0StartLive{liveProof: newLiveProofOn(t, workflowNATS(t)), logs: &syncBuffer{}}
 	r.cfg.AdmissionCap = 1
 	o := &ranOutRoot{r: r, clock: &hourClock{}, launches: &atomic.Int64{}}
+	o.hourInRelease = &hourInSlotRelease{clock: o.clock}
 	var refusals sync.Mutex
 	rt := fake.NewRuntime()
 	rt.InPod = true
@@ -54,9 +64,15 @@ func newRanOutRoot(t *testing.T) *ranOutRoot {
 	}
 	opts := fakeRuntime(rt, &built{})
 	opts.clock = o.clock
+	// The hour of the failed launches passes on the daemon's clock, and the workflow keeps the real clock. Admission
+	// times each of its passes on the workflow's clock, and the owed-pass timer rests twice the work of a cycle of
+	// passes before the next owed pass: an hour that passed inside a pass would count as an hour of work and hold the
+	// next owed pass back about two hours.
+	opts.workflowClock = time.Now
 	opts.outboxSweep = 100 * time.Millisecond
 	opts.workflowTokens = &workflowTokenRecorder{}
 	opts.githubAPI = admissionIssuesGitHub(t)
+	opts.storeTracer = o.hourInRelease
 	r.d = startDaemonLogging(t, r.cfg, opts, r.log())
 
 	o.key = r.handOver(1, "", p0StartOwnP2)
@@ -65,9 +81,31 @@ func newRanOutRoot(t *testing.T) *ranOutRoot {
 		t.Fatal(err)
 	}
 	o.architect, o.questions = architect, "/api/v2/issues/"+o.key+"/messages"
-	testwait.Eventually(t, o.key+"'s architect to fail", func() bool {
-		held, found, err := r.st.ReadClaim(context.Background(), architect)
-		return err == nil && found && held.State == supervise.StateFailed
+	var held supervise.Claim
+	testwait.Eventually(t, o.key+"'s architect to be held after its three refused launches", func() bool {
+		var found bool
+		held, found, err = r.st.ReadClaim(context.Background(), architect)
+		return err == nil && found && o.launches.Load() == 3 && !supervise.IsGone(held.State)
+	})
+	r.d.stop()
+	rebindHeldPorts(t, &r.cfg)
+	if held, _, err = r.st.ReadClaim(context.Background(), architect); err != nil || o.launches.Load() != 3 {
+		t.Fatalf("premise: %s's architect after the first daemon stopped: %+v, %v, after %d launches, want 3", o.key, held, err,
+			o.launches.Load())
+	}
+	ended := held
+	ended.State, ended.Generation, ended.FailureCause = supervise.StateFailed, held.Generation+1, supervise.CauseLaunchRefused
+	ended.Failure, ended.FailedAt = "launch failures ran out: the runtime refuses this launch", o.clock.Now()
+	for _, seq := range took {
+		ended.Readmissions = ended.Readmissions.With(supervise.Readmission{Issue: o.key, Seq: seq})
+	}
+	if _, err := r.st.PutClaim(context.Background(), ended); err != nil {
+		t.Fatalf("store %s's architect as a release before the hourly hold ended it: %v", o.key, err)
+	}
+	r.d = startDaemonLogging(t, r.cfg, opts, r.log())
+	testwait.Eventually(t, o.key+"'s architect to be failed after the boot", func() bool {
+		got, found, err := r.st.ReadClaim(context.Background(), architect)
+		return err == nil && found && got.State == supervise.StateFailed && got.Generation == ended.Generation
 	})
 	if o.ended, _, err = r.st.ReadClaim(context.Background(), architect); err != nil {
 		t.Fatal(err)
@@ -102,7 +140,8 @@ func (o *ranOutRoot) queue(t *testing.T, build func(issue record.Issue) record.S
 }
 
 // passTheHour keeps each supervise row of the root due, which passes every outbox backoff and every wait of a row,
-// and passes the hour of the failed launches on the daemon's clock, which fires a launch held for them.
+// and passes the hour of the failed launches on the daemon's clock, which fires a launch held for them. The workflow
+// does not read that clock (newRanOutRoot).
 func (o *ranOutRoot) passTheHour(t *testing.T, span time.Duration) {
 	t.Helper()
 	hourAfter := o.firstRefusal.Add(launchFailureHour)

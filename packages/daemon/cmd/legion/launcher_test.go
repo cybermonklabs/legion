@@ -367,7 +367,6 @@ func TestTheLaunchersWorkspaceFlagNamesTheWorkspaceItReads(t *testing.T) {
 	}
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func TestTheLauncherAdoptsOrphansOnlyWhenItsCommandLineSaysSo(t *testing.T) {
 	t.Parallel()
 	token := filepath.Join(t.TempDir(), "LAUNCHER_TOKEN")
@@ -426,10 +425,7 @@ func TestTheLauncherOfAPaneSendsAReportWithTheTokenFileOfItsPane(t *testing.T) {
 	}
 }
 
-func TestTheLaunchersCommandLineForItsWorkspaceReadIsOneWorkspaceReadReads(t *testing.T) {
-=======
 func TestTheLauncherHasNoWorkspaceReadCommand(t *testing.T) {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{"legion", "launcher", "workspace-read", "--roles-dir", "/var/run/legion/roles",

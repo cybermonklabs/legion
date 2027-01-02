@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -89,6 +91,26 @@ func (r *unsavedRig) heard(issue string, want int) []record.Notice {
 	return notices
 }
 
+// unsavedGroupWarnings answers, in their order, the warnings in logs that the conversations of many agents are not
+// saved, each of issue where issue is not "".
+func unsavedGroupWarnings(t *testing.T, logs *syncBuffer, issue string) []map[string]any {
+	t.Helper()
+	const warning = "workflow: the conversations of many agents of this project are not saved outside their pods; " +
+		"look for one cause, such as the store of the conversations, and end none of these pods before the saves succeed"
+	return slices.DeleteFunc(loggedMessages(t, logs.String(), warning), func(line map[string]any) bool {
+		return line["level"] != "WARN" || issue != "" && line["issue"] != issue
+	})
+}
+
+// noControllerRows fails the test where a controller notice is queued: past the first five agents, a broken store of
+// the conversations goes to the daemon's log alone.
+func noControllerRows(t *testing.T, pool *store.Pool, when string) {
+	t.Helper()
+	if got := outboxRowsOfKindAnywhere(t, pool, record.OutboxKindControllerNotice); got != 0 {
+		t.Fatalf("%s %d controller notices are queued, want none: a broken store of the conversations goes to the daemon's log", when, got)
+	}
+}
+
 func TestTheArchitectOfEachIssueHearsOnceOfAnUnsavedConversationAndNobodyElseDoes(t *testing.T) {
 	t.Parallel()
 	const other, later = "LEGION-977", "LEGION-978"
@@ -156,11 +178,12 @@ func TestAnAgentCausesOneNoticeOfAnUnsavedConversationAnHour(t *testing.T) {
 	}
 }
 
-func TestTheControllerHearsOnceOfTheAgentsWhoseSavesFailTogether(t *testing.T) {
+func TestTheDaemonLogsOnceTheAgentsWhoseSavesFailTogether(t *testing.T) {
 	t.Parallel()
 	const other, third = "LEGION-977", "LEGION-978"
 	st := taskCustodyTestStore(t)
-	notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(st)
+	logs := &syncBuffer{}
+	notices := (&workflowRuntime{life: t.Context(), log: slog.New(slog.NewJSONHandler(logs, nil))}).unsavedConversations(st)
 	rig := newUnsavedRig(t, st)
 	fails := func(issue string, role claim.Role, after time.Duration) bool {
 		t.Helper()
@@ -172,9 +195,10 @@ func TestTheControllerHearsOnceOfTheAgentsWhoseSavesFailTogether(t *testing.T) {
 	}
 	told := func(when string, want int) {
 		t.Helper()
-		if got := controllerNoticesOf(t, st.Pool(), other) + controllerNoticesOf(t, st.Pool(), third) + controllerNoticesOf(t, st.Pool(), custodyTestIssue); got != want {
-			t.Fatalf("%s the controller has %d notices, want %d", when, got, want)
+		if got := len(unsavedGroupWarnings(t, logs, "")); got != want {
+			t.Fatalf("%s the daemon logged %d warnings of the agents whose saves fail together, want %d", when, got, want)
 		}
+		noControllerRows(t, st.Pool(), when)
 	}
 
 	fails(custodyTestIssue, claim.RoleArchitect, 0)
@@ -189,18 +213,20 @@ func TestTheControllerHearsOnceOfTheAgentsWhoseSavesFailTogether(t *testing.T) {
 	rig.heard(custodyTestIssue, 3)
 	rig.heard(other, 2)
 
-	var reason string
-	if err := st.Pool().QueryRow(t.Context(), `select payload->>'reason' from outbox where kind = $1`, string(record.OutboxKindControllerNotice)).Scan(&reason); err != nil {
-		t.Fatal(err)
+	warning := unsavedGroupWarnings(t, logs, "")[0]
+	failing, _ := warning["failing"].(string)
+	lastError, _ := warning["error"].(string)
+	if warning["agents"] != float64(6) || !strings.Contains(lastError, "the store is away") {
+		t.Errorf("the daemon logged %v, want 6 agents and the error of the last save", warning)
 	}
-	for _, want := range []string{"6 agents", "the store is away", string(mustClaimToken(t, custodyTestIssue, claim.RoleArchitect)), string(mustClaimToken(t, other, claim.RoleTester))} {
-		if !strings.Contains(reason, want) {
-			t.Errorf("the controller hears %q, want it to name %q", reason, want)
+	for _, want := range []string{string(mustClaimToken(t, custodyTestIssue, claim.RoleArchitect)), string(mustClaimToken(t, other, claim.RoleTester))} {
+		if !strings.Contains(failing, want) {
+			t.Errorf("the daemon logged the failing agents %q, want it to name %q", failing, want)
 		}
 	}
 
 	if fails(third, claim.RoleTester, 4*time.Minute) {
-		t.Error("the notice of a seventh agent in the same minutes waits, want it to belong to the notice that the controller has")
+		t.Error("the notice of a seventh agent in the same minutes waits, want it to belong to the warning the daemon logged")
 	}
 	fails(other, claim.RoleTester, 5*time.Minute)
 	told("after a seventh agent and a repeat of the sixth", 1)
@@ -212,10 +238,11 @@ func TestTheControllerHearsOnceOfTheAgentsWhoseSavesFailTogether(t *testing.T) {
 	rig.heard(third, 1)
 }
 
-func TestASecondGroupOfUnsavedConversationsWaitsAnHourForTheController(t *testing.T) {
+func TestASecondGroupOfUnsavedConversationsWaitsAnHourForTheNextWarning(t *testing.T) {
 	t.Parallel()
 	st := taskCustodyTestStore(t)
-	notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(st)
+	logs := &syncBuffer{}
+	notices := (&workflowRuntime{life: t.Context(), log: slog.New(slog.NewJSONHandler(logs, nil))}).unsavedConversations(st)
 	rig := newUnsavedRig(t, st)
 	group := func(after time.Duration) (held int) {
 		t.Helper()
@@ -233,13 +260,10 @@ func TestASecondGroupOfUnsavedConversationsWaitsAnHourForTheController(t *testin
 	}
 	told := func(when string, want int) {
 		t.Helper()
-		var got int
-		if err := st.Pool().QueryRow(t.Context(), `select count(*) from outbox where kind = $1`, string(record.OutboxKindControllerNotice)).Scan(&got); err != nil {
-			t.Fatal(err)
+		if got := len(unsavedGroupWarnings(t, logs, "")); got != want {
+			t.Fatalf("%s the daemon logged %d warnings of a group, want %d", when, got, want)
 		}
-		if got != want {
-			t.Fatalf("%s the controller has %d notices, want %d", when, got, want)
-		}
+		noControllerRows(t, st.Pool(), when)
 	}
 	group(0)
 	told("after the first group", 1)
@@ -257,7 +281,8 @@ func TestASecondGroupOfUnsavedConversationsWaitsAnHourForTheController(t *testin
 func TestAnUnsavedConversationNoticeDoesNotConsumeLaterGroups(t *testing.T) {
 	t.Parallel()
 	st := taskCustodyTestStore(t)
-	notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(st)
+	logs := &syncBuffer{}
+	notices := (&workflowRuntime{life: t.Context(), log: slog.New(slog.NewJSONHandler(logs, nil))}).unsavedConversations(st)
 	rig := newUnsavedRig(t, st)
 	rig.runs.tellsUnsaved(notices.tell, notices.recovered)
 	const retriedIssue = "LEGION-987"
@@ -284,9 +309,10 @@ func TestAnUnsavedConversationNoticeDoesNotConsumeLaterGroups(t *testing.T) {
 			t.Fatalf("the failure at minute %d was held, want it handled with the first group or by its architect", minute)
 		}
 		if minute == 5 {
-			if got := controllerNoticesOf(t, st.Pool(), issue); got != 1 {
-				t.Fatalf("the first group queued %d controller notices, want one", got)
+			if got := len(unsavedGroupWarnings(t, logs, issue)); got != 1 {
+				t.Fatalf("the first group logged %d warnings, want one", got)
 			}
+			noControllerRows(t, st.Pool(), "after the first group")
 		}
 	}
 
@@ -295,9 +321,10 @@ func TestAnUnsavedConversationNoticeDoesNotConsumeLaterGroups(t *testing.T) {
 	}
 	rig.ages("61 minutes")
 	rig.says(retried, unsavedPod, 8, retryState)
-	testwait.Eventually(t, "the controller notice after another member reports again", func() bool {
-		return controllerNoticesOf(t, st.Pool(), retriedIssue) == 1
+	testwait.Eventually(t, "the warning after another member reports again", func() bool {
+		return len(unsavedGroupWarnings(t, logs, retriedIssue)) == 1
 	})
+	noControllerRows(t, st.Pool(), "after the warning of the retried member")
 }
 
 func TestRecoveredConversationsDoNotCountInTheNextUnsavedGroup(t *testing.T) {
@@ -311,8 +338,9 @@ func TestRecoveredConversationsDoNotCountInTheNextUnsavedGroup(t *testing.T) {
 	if _, err := gated.PG().TakeEpoch(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	logs := &syncBuffer{}
 	decide := func(rig *unsavedRig) {
-		notices := (&workflowRuntime{life: t.Context(), log: quietLogger()}).unsavedConversations(gated)
+		notices := (&workflowRuntime{life: t.Context(), log: slog.New(slog.NewJSONHandler(logs, nil))}).unsavedConversations(gated)
 		rig.runs.tellsUnsaved(notices.tell, notices.recovered)
 	}
 	rig := newUnsavedRig(t, plain)
@@ -348,9 +376,10 @@ func TestRecoveredConversationsDoNotCountInTheNextUnsavedGroup(t *testing.T) {
 	restarted.since = restarted.since.Add(time.Minute)
 	restarted.says(restarted.agent(sixth, claim.RoleTester), unsavedPod, 8, restarted.unsaved())
 	restarted.heard(sixth, 1)
-	if got := controllerNoticesOf(t, rig.st.Pool(), sixth); got != 0 {
-		t.Fatalf("the sixth failure queued %d controller notices, want none", got)
+	if got := unsavedGroupWarnings(t, logs, ""); len(got) != 0 {
+		t.Fatalf("the sixth failure logged %v, want no warning of a group: two of the five recovered", got)
 	}
+	noControllerRows(t, rig.st.Pool(), "after the sixth failure")
 }
 
 type marksThatMeet struct {

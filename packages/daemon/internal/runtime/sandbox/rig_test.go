@@ -725,8 +725,6 @@ type rig struct {
 	deafLauncher          bool
 	wrapLauncherConn      func(claim.Token, net.Conn) net.Conn
 	resumesBySession      bool
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	readsWorkspace        bool
 	taskWorktrees         bool
 	agentPrograms         []string
 	givesReports          bool
@@ -734,9 +732,6 @@ type rig struct {
 	refuseTaskCheckout    bool
 	checkoutDisposition   shimwire.StartDisposition
 	nestedFiles           bool
-	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	heldStops             <-chan struct{}
 	launcherStops         func(claim.Token, shimwire.LauncherStop)
 	cacheDial             func(ctx context.Context, network, address string) (net.Conn, error)
@@ -1843,14 +1838,10 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 	session := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		ReadsWorkspace: g.readsWorkspace, NestedFiles: g.nestedFiles,
+		NestedFiles:   g.nestedFiles,
 		TaskWorktrees: g.taskWorktrees, AgentPrograms: g.agentPrograms, SendsReports: !g.givesReports,
 		DispatchTaskStart: !g.lacksTaskStart,
 		CredentialWait:    !g.legacyCredentialHello,
-=======
-		CredentialWait: !g.legacyCredentialHello,
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	served := make(chan struct{})

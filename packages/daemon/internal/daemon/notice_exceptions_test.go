@@ -195,11 +195,7 @@ func TestANoticeToAnArchitectStoppedWithItsFinishedTreeIsNotSentAgain(t *testing
 	}
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func TestAStoppedTreesSpecDecisionIsKeptOnceForItsNextArchitect(t *testing.T) {
-=======
-func TestAStoppedTreesSpecDecisionReportSendsNoControllerCopy(t *testing.T) {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -227,15 +223,8 @@ func TestAStoppedTreesSpecDecisionReportSendsNoControllerCopy(t *testing.T) {
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the decision's notice: %v", err)
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	if got := queuedNotices(t, pool); len(got) != 0 || relayed(id) != 1 {
 		t.Fatalf("after the notice: queued %v, %d relays; want the notice finished and one relay", got, relayed(id))
-=======
-	if relayed() != 1 || to(controllerRoleTopic) != 0 || to(architectTopic(t, "LEGION-1")) != 0 ||
-		!strings.Contains(logged.String(), `msg="outbox parked decision handled before under this key"`) || !strings.Contains(logged.String(), "key=legion-outbox:78") {
-		t.Fatalf("%d settlements, %d to the controller, %d to the architect, log %q; want one settlement, no publication and a deduplicated repeat",
-			relayed(), to(controllerRoleTopic), to(architectTopic(t, "LEGION-1")), logged.String())
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	if got := controllerNoticeRows(t, pool); got != 0 {
 		t.Fatalf("queued %d notices for the controller, want none", got)

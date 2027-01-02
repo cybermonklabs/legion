@@ -252,9 +252,9 @@ func TestAWorkerWhoseFailureBudgetRunsOutStillEnds(t *testing.T) {
 			h := newHarness(t)
 			at := tc.drive(h)
 
-			h.wantState(StateFailed)
+			h.wantState(StateExhausted)
 			if got := h.claim(); !strings.HasPrefix(got.Failure, tc.reason) || got.FailedAt.Before(at) {
-				t.Fatalf("the worker failed with %q at %s, want %q at or after %s", got.Failure, got.FailedAt, tc.reason, at)
+				t.Fatalf("the worker was exhausted with %q at %s, want %q at or after %s", got.Failure, got.FailedAt, tc.reason, at)
 			}
 			h.wantStarts(h.token, tc.starts)
 			if lines := h.records.of(controllerHoldLine); len(lines) != 0 {

@@ -47,20 +47,10 @@ func (r *earlierRelease) issue(t *testing.T, title, status string) dispatch.Issu
 	var created scratchIssue
 	dispatchCallAs(t, r.board.base, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": "LEGION", "title": title, "labels": []string{"legion"}, "priority": 1, "spec": personHandoverSpec, "force": true}, &created, asPerson)
-	dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"status": status}, nil, asPerson)
-	return r.row(t, created.Key)
-}
-
-func (r *earlierRelease) approve(t *testing.T, issue dispatch.Issue) int64 {
-	t.Helper()
-	dispatchCallAs(t, r.board.base, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/reviews", map[string]any{"state": "approved"}, nil, asPerson)
-	for _, event := range loggedEventsAfter(t, r.client, issue.Key, issue.LastSeq) {
-		if fact, ok := event.fact.(intake.DispatchArtifact); ok && fact.PersonApproval() {
-			return event.seq
-		}
+	if created.Status != status {
+		dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"status": status}, nil, asPerson)
 	}
-	t.Fatalf("Dispatch kept no approval of %s after %d", issue.Key, issue.LastSeq)
-	return 0
+	return r.row(t, created.Key)
 }
 
 func (r *earlierRelease) row(t *testing.T, key string) dispatch.Issue {
@@ -195,14 +185,14 @@ func TestAnAdmissionThatTheEarlierReleaseLandedIsTakenOnceAgainstScratchDispatch
 func TestAStatusWriteThatTheEarlierReleaseLandedHappensOnceAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newEarlierRelease(t)
+	// A person's handover of a labelled triage root. A parked root's handover row, which only a person's
+	// approval queued, finishes with no write, since an approval changes no status.
 	for index, tc := range []struct {
-		name, title      string
-		approved, during bool
+		name, title string
+		during      bool
 	}{
 		{name: "a write that landed before the update", title: "Dredge the inner channel"},
 		{name: "a write that lands while the new release sends it", title: "Paint the pilot station", during: true},
-		{name: "a person's approval that landed before the update", title: "Survey the wreck buoys", approved: true},
-		{name: "a person's approval that lands while the new release sends it", title: "Tar the ferry pier", approved: true, during: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -211,24 +201,15 @@ func TestAStatusWriteThatTheEarlierReleaseLandedHappensOnceAgainstScratchDispatc
 				t.Fatal(err)
 			}
 			records := record.NewStore()
-			before := r.issue(t, tc.title, "backlog")
-			payload := record.PersonHandoverStatusWrite("todo", "backlog")
+			before := r.issue(t, tc.title, "triage")
+			payload := record.PersonHandoverStatusWrite("todo", "triage")
 			held := record.OwnWriteAsker{Issue: before.Key, Status: "todo"}
-			if tc.approved {
-				payload.ApprovalSeq = r.approve(t, before)
-				before = r.row(t, before.Key)
-				held.Requester, held.Person = record.RequesterPerson, "smoke"
-			}
 			now := time.Now().UTC()
 			enqueueOutbox(t, pool, records, mustOutboxRow(t, before.Key, payload, now))
 			held.ReadingSeq, held.Operation = before.LastSeq, fmt.Sprintf("legion:outbox:%d", newestRowID(t, pool))
 			recordOwnWriteIn(t, pool, held)
-			requestKey := ""
-			if tc.approved {
-				requestKey = held.Operation
-			}
 			earlier := func() {
-				r.landed(t, http.MethodPatch, "/api/v1/issues/"+before.Key, requestKey, map[string]any{"status": "todo",
+				r.landed(t, http.MethodPatch, "/api/v1/issues/"+before.Key, "", map[string]any{"status": "todo",
 					"expected_sequence": before.LastSeq, "actor": map[string]string{"kind": "session", "id": dispatch.DaemonSession(before.Key)}})
 			}
 			if !tc.during {
@@ -256,9 +237,6 @@ func TestAStatusWriteThatTheEarlierReleaseLandedHappensOnceAgainstScratchDispatc
 			}
 			wantWrites := 0
 			if tc.during {
-				wantWrites++
-			}
-			if tc.approved {
 				wantWrites++
 			}
 			if left := outboxRows(t, pool); left != 0 || len(writes) != wantWrites {

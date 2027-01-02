@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"strings"
 	"testing"
 	"time"
 
@@ -95,27 +94,6 @@ func TestLaunchFailuresExhaustAWorkerWhileArchitectsContinueUntilStopped(t *test
 				t.Fatalf("the stopped architect is %s, want it neither ended nor launching", got)
 			}
 		})
-	}
-}
-
-// A root architect whose held refresh cannot be read ends at its launch failure limit, as a claim that owes none
-// does: a read that fails holds no launch past the limit.
-func TestTheRootArchitectWhoseHeldRefreshCannotBeReadFailsAtItsLaunchLimit(t *testing.T) {
-	t.Parallel()
-	h := windowHarnessOf(t, rootClaim(), true)
-	h.m.deps.HeldRefreshPending = func(context.Context, string) (bool, error) {
-		return false, errors.New("the outbox cannot be read")
-	}
-	h.launch()
-	for launch := 1; launch < failureLimit; launch++ {
-		failBeforeReady(h)
-		h.wantStarts(h.token, launch+1)
-	}
-	h.observe(runtime.Gone)
-	h.wantState(StateFailed)
-	h.wantStarts(h.token, failureLimit)
-	if got := h.claim().Failure; !strings.HasPrefix(got, "launch failures ran out") {
-		t.Fatalf("the root architect failed with %q, want its launch failures ran out", got)
 	}
 }
 

@@ -2,11 +2,8 @@ package admit
 
 import (
 	"context"
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	"errors"
-=======
 	"encoding/json"
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+	"errors"
 	"io"
 	"log/slog"
 	"slices"
@@ -121,7 +118,6 @@ func TestNativeVerifiedReopenKeepsReadmissionWithoutALateFailure(t *testing.T) {
 	}
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 func TestAReopenedIssueIsNoLongerStoppedForItsPod(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-1", "LEGION-2"
@@ -203,7 +199,11 @@ func TestAReopenedIssueIsNoLongerStoppedForItsPod(t *testing.T) {
 			}
 			if stoppedForItsPod(t, pool, tc.issue) {
 				t.Error("the daemon still starts nothing of the reopened issue, want its stop ended")
-=======
+			}
+		})
+	}
+}
+
 func TestVerifiedReopenRecordsUncertainPriorMerge(t *testing.T) {
 	const priorSeq, reopenSeq = 15, 16
 	incomplete := record.Merge{Repo: "acme/widgets", Number: 42, Base: "main", SHA: "evidence-commit"}
@@ -281,12 +281,10 @@ func TestVerifiedReopenRecordsUncertainPriorMerge(t *testing.T) {
 					!slices.Equal(kept.Missing, []string{"head"}) || kept.Evidence.Merge != incomplete {
 					t.Fatalf("the reopen did not preserve the authorized request and incomplete merge: %+v", kept)
 				}
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			}
 		})
 	}
 }
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 
 func TestAnIssueThatOnlyLeavesItsTreeStaysStoppedForItsPod(t *testing.T) {
 	t.Parallel()
@@ -327,5 +325,3 @@ func stoppedForItsPod(t *testing.T, pool *pgxpool.Pool, key string) (stopped boo
 	})
 	return stopped
 }
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31

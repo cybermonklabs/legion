@@ -323,12 +323,3 @@ func (r *waitRig) workerDied() string {
 	}
 	return notices[len(notices)-1].Reason
 }
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-=======
-
-func (r *waitRig) heldNotices() string {
-	r.t.Helper()
-	return strings.Join(outboxStrings(r.t, r.pool, `select payload->>'reason' from outbox where kind = 'notice' and issue = $1
-		and payload->>'kind' = '`+string(record.ProductionCheckHeldNotice)+`' order by id`, waitChild), "\n")
-}
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31

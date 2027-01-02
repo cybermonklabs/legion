@@ -262,15 +262,7 @@ func TestStoredEndsTheSendAndTellsNobody(t *testing.T) {
 			t.Run(reply.Name+", "+row.name, func(t *testing.T) {
 				t.Parallel()
 				r := row.served(t, reply)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 				seen := watched(r)
-=======
-				var told []workerevent.Event
-				r.runner.queueWorkerEvent = func(_ context.Context, _ pgx.Tx, event workerevent.Event) error {
-					told = append(told, event)
-					return nil
-				}
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 				starts := roleStarts(t, r.runner)
 				r.run(t, 0)
 				if sends := r.service.Sends(); len(sends) != 1 || r.waits(t) {
@@ -777,11 +769,7 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 
 	t.Run("a message under the project's own key raises the controller's epoch", func(t *testing.T) {
 		t.Parallel()
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		r := rowNamed(t, "a controller's notice").served(t, rolestandin.Delivers("ses_controller", 6))
-=======
-		r := toTheControllerRow.served(t, serviceDelivers("ses_controller", 6))
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+		r := toTheControllerRow.served(t, rolestandin.Delivers("ses_controller", 6))
 		if _, err := r.runner.pool.Exec(t.Context(), `update outbox set issue = 'LEGION' where id = $1`, r.id); err != nil {
 			t.Fatal(err)
 		}
@@ -789,7 +777,7 @@ func TestAFormerHolderChangesNothing(t *testing.T) {
 		// whom the message reached can raise it, which is what a key that is no issue's must still do.
 		closed := isolatedOutboxPool(t)
 		closed.Close()
-		r.runner.notices = epochKeeper{Roles: r.service, pool: closed, log: quietLogger()}
+		r.runner.notices = epochKeeper{Roles: r.service.Client(), pool: closed, log: quietLogger()}
 		seen := watched(r)
 		r.run(t, 0)
 		if len(seen.events) != 0 || r.waits(t) {
@@ -1228,49 +1216,25 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 		})
 	}
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	for _, name := range []string{"a merge-conflict notice", "a controller's notice"} {
-		t.Run(name+", refused at the question who holds the role", func(t *testing.T) {
-			t.Parallel()
-			r := rowNamed(t, name).served(t, rolestandin.Delivers("ses_live", 0))
-			r.service.AnswersEachQuestion(leaseNotAllowed)
-			a := r.alerting(t)
-			a.at(5 * time.Minute)
-			a.at(66 * time.Minute)
-			a.wantOpened("after an hour of refused questions", 1)
-			if line := a.opened()[0]; line["oldestRole"] != r.role || line["roles"] != float64(1) || len(r.service.Keys()) != 0 {
-				t.Fatalf("the alert is %v and the message went out under %v, want %s alone in it and no send", line, r.service.Keys(), r.role)
-			}
-			r.service.AnswersEachQuestion(nil)
-			r.service.Answers(rolestandin.Delivers(r.target, 0))
-			a.at(80 * time.Minute)
-			if r.waits(t) {
-				t.Fatal("the message waits, though its role's holder can be read")
-			}
-			a.wantClosed("once nothing waits", notify.FaultCaller)
-		})
-	}
-=======
 	t.Run("a merge-conflict notice, refused at the question who holds the role", func(t *testing.T) {
 		t.Parallel()
-		r := rowNamed(t, "a merge-conflict notice").served(t, serviceDelivers("ses_live", 0))
-		r.service.unread = &notify.SetupError{Fault: notify.FaultCaller, Role: r.role, Fix: "a row is missing"}
+		r := rowNamed(t, "a merge-conflict notice").served(t, rolestandin.Delivers("ses_live", 0))
+		r.service.AnswersEachQuestion(leaseNotAllowed)
 		a := r.alerting(t)
 		a.at(5 * time.Minute)
 		a.at(66 * time.Minute)
 		a.wantOpened("after an hour of refused questions", 1)
-		if line := a.opened()[0]; line["oldestRole"] != r.role || line["roles"] != float64(1) || len(r.service.keys()) != 0 {
-			t.Fatalf("the alert is %v and the message went out under %v, want %s alone in it and no send", line, r.service.keys(), r.role)
+		if line := a.opened()[0]; line["oldestRole"] != r.role || line["roles"] != float64(1) || len(r.service.Keys()) != 0 {
+			t.Fatalf("the alert is %v and the message went out under %v, want %s alone in it and no send", line, r.service.Keys(), r.role)
 		}
-		r.service.unread = nil
-		r.service.answers(serviceDelivers(r.target, 0))
+		r.service.AnswersEachQuestion(nil)
+		r.service.Answers(rolestandin.Delivers(r.target, 0))
 		a.at(80 * time.Minute)
 		if r.waits(t) {
 			t.Fatal("the message waits, though its role's holder can be read")
 		}
 		a.wantClosed("once nothing waits", notify.FaultCaller)
 	})
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 
 	const normal, short = 0, 300 * time.Millisecond
 	const saidHolder, saidNoHolder = "role service: it said who holds", "role service: it answers, and does not say who holds"
@@ -1395,11 +1359,7 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 
 	t.Run("a repaired setup, and a message that then waits for its holder", func(t *testing.T) {
 		t.Parallel()
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		r := rowNamed(t, "a controller's notice").served(t, serviceCaller())
-=======
-		r := rowNamed(t, "a merge-conflict notice").served(t, serviceCaller)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+		r := rowNamed(t, "a merge-conflict notice").served(t, serviceCaller())
 		a := r.alerting(t)
 		a.at(time.Minute)
 		a.at(50 * time.Minute)
@@ -1442,11 +1402,7 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 
 	t.Run("a message whose role changes while it waits for the setup", func(t *testing.T) {
 		t.Parallel()
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		r := rowNamed(t, "a controller's notice").served(t, serviceCaller())
-=======
-		r := toTheControllerRow.served(t, serviceCaller)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+		r := toTheControllerRow.served(t, serviceCaller())
 		row := claimedRow(t, r.runner, r.id)
 		since := time.Now().UTC().Truncate(time.Second)
 		for i, role := range []string{"legion-legion-legion-1-architect", "legion-legion-legion-2-architect"} {
@@ -1466,11 +1422,7 @@ func TestTheStartFindsAWrongSetupAndNoMessageIsLost(t *testing.T) {
 
 	t.Run("the way back to the listener", func(t *testing.T) {
 		t.Parallel()
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		r := rowNamed(t, "a controller's notice").served(t, serviceCaller())
-=======
-		r := toTheControllerRow.served(t, serviceCaller)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+		r := toTheControllerRow.served(t, serviceCaller())
 		a := r.alerting(t)
 		a.at(time.Minute)
 		a.at(63 * time.Minute)

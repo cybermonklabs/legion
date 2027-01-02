@@ -239,7 +239,6 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			})
 			want := first
 			want.GivenUpAt, want.GiveUpReason, want.LastError, want.UpdatedAt = later, GiveUpDidNotEnd, sentence, later
-			want.NoticeID = max(got.NoticeID, 1)
 			if !reflect.DeepEqual(got, asAnswered(want)) {
 				t.Fatalf("GiveUpIntakeMessage answered %#v, want %#v", got, want)
 			}
@@ -261,7 +260,7 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			undecoded := message
 			undecoded.EventSource, undecoded.EventID = "", ""
 			want := IntakeFailure{ID: got.ID, IntakeMessage: undecoded, FirstFailedAt: at, UpdatedAt: at, Deliveries: 1, EndedDelivery: 1,
-				LastError: decode, GivenUpAt: at, GiveUpReason: GiveUpUndecodable, NoticeID: max(got.NoticeID, 1)}
+				LastError: decode, GivenUpAt: at, GiveUpReason: GiveUpUndecodable}
 			if !reflect.DeepEqual(got, asAnswered(want)) {
 				t.Fatalf("RecordUndecodable answered %#v, want %#v", got, want)
 			}
@@ -318,9 +317,6 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			})
 			want := passed
 			want.GivenUpAt, want.GiveUpReason, want.LastError, want.UpdatedAt = later, GiveUpConsumerMovedPast, ConsumerMovedPastError, later
-			if len(got) == 1 && got[0].NoticeID != 0 {
-				want.NoticeID = got[0].NoticeID
-			}
 			if !reflect.DeepEqual(got, []IntakeFailure{asAnswered(want)}) {
 				t.Fatalf("SweepPassedFailures answered %#v, want the one record no statement touched since the listing, %#v", got, want)
 			}
@@ -428,7 +424,6 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			want.DiscardedAt, want.DiscardedBy, want.DiscardReason = later, "operator", "the event is of an issue deleted since"
 			holds(t, st, "DiscardIntakeGiveUps", want)
 		}},
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		{"FollowIntakeDiscard", func(t *testing.T, st *store.Store) {
 			gave := givenUp(t, st, failingMessage("LEGION", 41))
 			inTx(t, st, func(tx pgx.Tx) {
@@ -448,30 +443,9 @@ func TestEveryIntakeFailuresStatementKeepsItsRow(t *testing.T) {
 			want.DiscardedAt, want.DiscardedBy, want.DiscardReason = later, "operator", "another copy of this message was discarded with give-up 7"
 			holds(t, st, "FollowIntakeDiscard", want)
 		}},
-		{"tellGiveUp", func(t *testing.T, st *store.Store) {
-			gave := givenUp(t, st, failingMessage("LEGION", 41))
-			var id int64
-			inTx(t, st, func(tx pgx.Tx) {
-				var err error
-				id, err = records.tellGiveUp(ctx, tx, "LEGION-208", gave.ID, later)
-				must(t, err)
-			})
-			notices := intakeNotices(t, st)
-			if id != gave.NoticeID || len(notices) != 1 || notices[0].row.ID != id {
-				t.Fatalf("tellGiveUp answered row %d for the record that names %d, and the outbox holds %#v, want that one row", id, gave.NoticeID, notices)
-			}
-			if want := architectGiveUps("LEGION-208", 1, gave); !reflect.DeepEqual(notices[0].notice, want) {
-				t.Fatalf("the notice reads %#v, want %#v", notices[0].notice, want)
-			}
-			holds(t, st, "tellGiveUp", gave)
-		}},
-=======
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	} {
 		t.Run(row.statement, func(t *testing.T) {
-			st := migratedStore(t)
-			seedGiveUpIssue(t, st, "LEGION", "LEGION-208")
-			row.run(t, st)
+			row.run(t, migratedStore(t))
 		})
 	}
 }

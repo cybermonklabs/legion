@@ -44,12 +44,7 @@ func TestASecondStopOfAClaimAfterAFailedSettlementMakesNoSecondCut(t *testing.T)
 		t.Helper()
 		records := &releaseRecord{claims: sup.deps.Store.(*outboxClaimStore), finished: make(chan json.RawMessage, 1), stop: stop,
 			replacements: []store.PodReplacement{standing}}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 		pods := &releasePods{sandboxes: sandboxes, acts: map[runtime.RecordedAct]runtime.ActState{standing.Act: act}}
-=======
-		pods := &releasePods{sandboxes: sandboxes,
-			acts: map[runtime.RecordedAct]runtime.ActState{standing.Act: act}}
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		line := releaseLine(t, api.ProjectReleaseResponse{Result: runRelease(t, records, sup, pods)}, "legion-legion-legion-208")
 		pods.mu.Lock()
 		defer pods.mu.Unlock()

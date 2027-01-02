@@ -118,11 +118,7 @@ func (h *harness) wantNothingCharged(when string) {
 	}
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndExhaustsTheClaimAtTheThird(t *testing.T) {
-=======
-func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndAtTheThirdFailsAWorkerOrHoldsTheController(t *testing.T) {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndAtTheThirdExhaustsAWorkerOrHoldsTheController(t *testing.T) {
 	t.Parallel()
 	limit := testLimits().LaunchFailures
 	for _, kind := range outsideEndClaims {
@@ -140,12 +136,6 @@ func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndAtTheThirdFailsAWorke
 
 			h.observePodEnd(runtime.Gone, "")
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-			h.wantState(StateExhausted)
-			if got := h.claim(); got.Budgets.Deaths != limit || got.FailureCause != CauseDied {
-				t.Fatalf("the exhausted claim carries %d deaths and cause %q, want the limit %d and %q",
-					got.Budgets.Deaths, got.FailureCause, limit, CauseDied)
-=======
 			if got := h.claim(); got.Role == claim.RoleController {
 				// The project's controller never ends on a failure budget: at the third its launch is held instead.
 				if got.State != StateLaunching || got.Locator != nil || got.Failure != "" || got.Budgets.Deaths != limit {
@@ -154,13 +144,12 @@ func TestAnEvictionWithNoDisruptionTargetIsChargedADeathAndAtTheThirdFailsAWorke
 				}
 				return
 			}
-			h.wantState(StateFailed)
-			// The third death fails the claim on its deaths before its relaunch charges a third launch failure.
+			h.wantState(StateExhausted)
+			// The third death ends the worker's claim on its deaths before its relaunch charges a third launch failure.
 			if got := h.claim(); got.Budgets != (Budgets{LaunchFailures: 2, Deaths: 3}) || got.FailureCause != CauseDied ||
 				got.Failure != "deaths with work outstanding ran out" {
-				t.Fatalf("the failed claim carries budgets %+v, cause %q and failure %q, want budgets %+v, cause %q and failure %q",
+				t.Fatalf("the exhausted claim carries budgets %+v, cause %q and failure %q, want budgets %+v, cause %q and failure %q",
 					got.Budgets, got.FailureCause, got.Failure, Budgets{LaunchFailures: 2, Deaths: 3}, CauseDied, "deaths with work outstanding ran out")
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 			}
 		})
 		t.Run(kind.name+"/a disruption target", func(t *testing.T) {

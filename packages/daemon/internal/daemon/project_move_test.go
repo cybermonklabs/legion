@@ -34,32 +34,15 @@ func (m *projectMove) checkMove(t *testing.T, rd *moveRelease, refusedImage bool
 	if rd.command.code != 0 {
 		t.Errorf("the %s release exited %d, want 0", rd.name, rd.command.code)
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	for _, issue := range []idleRigIssue{m.changed, m.committed, m.silent, m.clean, m.turn, m.old} {
 		line := releaseLine(t, release, issue.pod)
-		if line.Outcome != api.ReleaseDeleted || line.Issue != issue.key || line.Commits != nil || line.WorkingCopyChanged != nil ||
-			line.Refusal != "" || line.Reason != "" || len(line.Asked) != 0 {
-			t.Errorf("the %s release's line of %s is %s, want it deleted naming %s, with no read of its workspace and nobody asked",
+		if line.Outcome != api.ReleaseDeleted || line.Issue != issue.key || line.Reason != "" {
+			t.Errorf("the %s release's line of %s is %s, want it deleted naming %s, with no reason: the release reads no workspace and asks no role",
 				rd.name, issue.name, lineJSON(line), issue.key)
 		}
 		if want := issue.key == m.old.key && refusedImage; line.OtherImage != want {
 			t.Errorf("the %s release's line of %s marks another image %v, want %v", rd.name, issue.name, line.OtherImage, want)
 		}
-=======
-	deleted := func(issue idleRigIssue) api.ReleasedSandbox {
-		t.Helper()
-		line := releaseLine(t, release, issue.pod)
-		if line.Outcome != api.ReleaseDeleted || line.Issue != issue.key {
-			t.Errorf("the %s release's line of %s is %s, want deletion of %s", rd.name, issue.name, lineJSON(line), issue.key)
-		}
-		return line
-	}
-	for _, issue := range []idleRigIssue{m.push, m.answer, m.silent, m.turn, m.clean} {
-		deleted(issue)
-	}
-	if old := deleted(m.old); old.OtherImage != refusedImage {
-		t.Errorf("the older pod's line is %+v, want otherImage=%v", old, refusedImage)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	}
 	controllers := 0
 	for _, line := range release.Result.Sandboxes {
@@ -86,18 +69,9 @@ func (m *projectMove) checkMove(t *testing.T, rd *moveRelease, refusedImage bool
 		t.Errorf("the cluster holds the Sandboxes %v after the %s release, want none", got, rd.name)
 	}
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	for key, asks := range rd.asksAfter {
 		if asks != 0 {
 			t.Errorf("%s was given %d release asks by the end of the %s release, want none: a release asks no role", key, asks, rd.name)
-=======
-	if !maps.Equal(rd.asksBefore, rd.asksAfter) {
-		t.Errorf("the release changed the role ask counts from %v to %v", rd.asksBefore, rd.asksAfter)
-	}
-	for _, file := range []string{"push-one-" + rd.name + ".txt", "push-two-" + rd.name + ".txt", "push-change-" + rd.name + ".txt"} {
-		if !r.work.remoteHolds(t, m.push.key, file) {
-			t.Errorf("the remote's legion/%s lacks %s, which the test pushed from its role's workspace before the role's background work ended", m.push.key, file)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		}
 	}
 	for _, lost := range m.unpushed(rd.name) {
@@ -340,22 +314,7 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 			t.Errorf("the new workspace of %s lacks %s, which its pushed branch holds", issue.name, idleRigBranchFile(issue.key))
 		}
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	for _, lost := range m.unpushed(rd.name) {
-=======
-	for _, file := range []string{"push-one-" + rd.name + ".txt", "push-two-" + rd.name + ".txt", "push-change-" + rd.name + ".txt"} {
-		if !r.work.holds(t, m.push.pod, file) {
-			t.Errorf("the new workspace of the role that pushed lacks %s", file)
-		}
-	}
-	if !strings.Contains(r.work.jj(t, m.push.pod, "log", "--no-graph", "-r", "legion/"+m.push.key, "-T", "description"), "pushed before its background work ended") {
-		t.Errorf("the new workspace's legion/%s is not the commit its role pushed", m.push.key)
-	}
-	for _, lost := range []struct {
-		issue idleRigIssue
-		file  string
-	}{{m.answer, "answer-" + rd.name + ".txt"}, {m.silent, "silent-" + rd.name + ".txt"}} {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		if r.work.holds(t, lost.issue.pod, lost.file) {
 			t.Errorf("the new workspace of %s holds %s, which its role never pushed", lost.issue.name, lost.file)
 		}
@@ -659,13 +618,8 @@ func (m *projectMove) checkCutShort(t *testing.T, rd *moveRelease, issue idleRig
 	if was.state != string(api.ClaimStarting) || (was.session != "") != ran || (was.registered > 0) != ran {
 		t.Errorf("the claim of %s stood %+v at the %s release, want a launch in flight of a claim that ran before=%v", issue.name, was, rd.name, ran)
 	}
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	if line := releaseLine(t, rd.release, issue.pod); line.Outcome != api.ReleaseDeleted || line.Commits != nil || line.Refusal != "" || line.Reason != "" || len(line.Asked) != 0 {
-		t.Errorf("the line of the pod of %s is %s, want it deleted with no read and nobody asked", issue.name, lineJSON(line))
-=======
-	if line := releaseLine(t, rd.release, issue.pod); line.Outcome != api.ReleaseDeleted {
-		t.Errorf("the line of %s is %s, want deleted", issue.name, lineJSON(line))
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
+	if line := releaseLine(t, rd.release, issue.pod); line.Outcome != api.ReleaseDeleted || line.Reason != "" {
+		t.Errorf("the line of the pod of %s is %s, want it deleted with no reason: the release reads no workspace", issue.name, lineJSON(line))
 	}
 	if line := releaseClaimLine(t, rd.release, token); line.Session != was.session || line.Ended != api.ReleasedClaimStopped || !line.BootStarts {
 		t.Errorf("the %s release's line of the claim of %s, whose launch it cut short, is %+v, want the session %q, ended project_release, which the boot starts",
@@ -701,8 +655,6 @@ func (m *projectMove) checkStartedAgain(t *testing.T, cluster *issueSandboxAPI, 
 
 func (m *projectMove) dryRun(t *testing.T) {
 	r := m.rig
-	m.silentRunsBackgroundWork()
-	r.awaitReportsSinceLastTurn()
 	before := m.claimsNow()
 	sandboxes := r.kube.sandboxNames()
 	asks := m.askCounts()
@@ -712,32 +664,16 @@ func (m *projectMove) dryRun(t *testing.T) {
 	}
 	t.Logf("the dry run printed %s", ran.stdout)
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	for _, issue := range m.issues() {
 		line := releaseLine(t, dry, issue.pod)
-		if line.Outcome != api.ReleaseDeleted || line.Commits != nil || line.WorkingCopyChanged != nil || line.Refusal != "" ||
-			line.Reason != "" || len(line.Asked) != 0 {
-			t.Errorf("the dry run's line of %s is %s, want deleted with no read of its workspace and nobody asked", issue.name, lineJSON(line))
+		if line.Outcome != api.ReleaseDeleted || line.Reason != "" {
+			t.Errorf("the dry run's line of %s is %s, want deleted with no reason: the dry run reads no workspace", issue.name, lineJSON(line))
 		}
 	}
 	if line := releaseLine(t, dry, m.old.pod); !line.OtherImage {
 		t.Errorf("the dry run's line of the older daemon's pod is %s, want it marked as another image", lineJSON(line))
 	}
 	for _, issue := range []idleRigIssue{m.unstarted, m.restarting} {
-=======
-	for _, issue := range []idleRigIssue{m.push, m.answer, m.silent, m.old, m.turn, m.clean, m.stopped} {
-		if line := releaseLine(t, dry, issue.pod); line.Outcome != api.ReleaseDeleted {
-			t.Errorf("the dry run's line of %s is %s, want deletion", issue.name, lineJSON(line))
-		}
-	}
-	if line := releaseLine(t, dry, m.old.pod); !line.OtherImage {
-		t.Errorf("the dry run's line of the older pod lacks its image flag: %+v", line)
-	}
-	for _, issue := range []idleRigIssue{m.unstarted, m.restarting} {
-		if line := releaseLine(t, dry, issue.pod); line.Outcome != api.ReleaseDeleted {
-			t.Errorf("the dry run's line of %s is %+v, want deleted", issue.name, line)
-		}
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		if token := r.token(issue); !slices.ContainsFunc(dry.Result.Claims, func(c api.ReleasedClaim) bool { return c.Token == token }) {
 			t.Errorf("the dry run names the claims %+v, want among them %s, whose launch is in flight", dry.Result.Claims, token)
 		}
@@ -746,6 +682,9 @@ func (m *projectMove) dryRun(t *testing.T) {
 		if line.Name != m.old.pod && line.OtherImage {
 			t.Errorf("the dry run marks %s as running another image: %+v", line.Name, line)
 		}
+	}
+	if got := m.askCounts(); !maps.Equal(got, asks) {
+		t.Errorf("the roles' asks are %v after the dry run, want %v: a dry run asks nothing", got, asks)
 	}
 	if got := r.kube.sandboxNames(); !slices.Equal(got, sandboxes) {
 		t.Errorf("the first cluster holds %v after the dry run, want %v", got, sandboxes)
@@ -759,9 +698,6 @@ func (m *projectMove) dryRun(t *testing.T) {
 	if status, _ := r.api.request(http.MethodGet, api.ProjectReleaseRoute, nil, true); status != http.StatusNotFound {
 		t.Errorf("GET %s after the dry run = %d, want 404: a dry run records no release", api.ProjectReleaseRoute, status)
 	}
-	if after := m.askCounts(); !maps.Equal(asks, after) {
-		t.Errorf("the preview changed the role ask counts from %v to %v", asks, after)
-	}
 }
 
 func (m *projectMove) restartDuringRelease(t *testing.T) {
@@ -770,11 +706,7 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 	rd := m.beginRelease(t, "late")
 	previous, _ := r.readRelease()
 	done := m.runRelease(10 * time.Minute)
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	r.reportOnceRecorded(previous.ID, func() bool { return len(done) > 0 })
-=======
-	m.endBackground(t, previous.ID)
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	moveEventually(t, "the unfinished release recorded", func() bool {
 		release, _ := r.readRelease()
 		return release.ID > previous.ID

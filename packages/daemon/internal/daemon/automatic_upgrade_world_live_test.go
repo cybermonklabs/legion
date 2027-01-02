@@ -32,19 +32,11 @@ import (
 const upgradeHoldBound = 15 * time.Minute
 
 type upgradeAction struct {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
 	kind        string
 	n           int
 	held        []string
 	holdEnd     bool
 	discardWork bool
-=======
-	kind     string
-	n        int
-	held     []string
-	holdTurn bool
-	holdEnd  bool
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 }
 
 type upgradeRequest struct {

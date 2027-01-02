@@ -122,11 +122,7 @@ func TestANoticeOfAReplacedStoreGoesUnderAKeyTheOldStoresRowNeverHad(t *testing.
 	var keys []string
 	for _, name := range []string{"the replaced store", "the store made afresh"} {
 		runner := streamOutbox(t, server.URL, func() time.Time { return clock })
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-		enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, clock))
-=======
 		enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", keyedRoleMessage("LEGION-2"), clock))
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 		id := noticeRowID(t, runner.pool)
 		ids, keys = append(ids, id), append(keys, rowKey(t, runner.pool, id))
 		if err := runner.RunOnce(context.Background()); err != nil {
@@ -161,11 +157,7 @@ func TestARetriedRowGoesOutUnderItsFirstKeyAndTheStreamDropsTheRetry(t *testing.
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
 	runner := streamOutbox(t, server.URL, func() time.Time { return clock })
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, clock))
-=======
 	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION-2", keyedRoleMessage("LEGION-2"), clock))
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	id := noticeRowID(t, runner.pool)
 	key := rowKey(t, runner.pool, id)
 	if err := runner.RunOnce(context.Background()); err != nil {
@@ -199,11 +191,7 @@ func TestTwoRowsOfOneTransactionGoOutUnderTwoKeys(t *testing.T) {
 	runner := streamOutbox(t, server.URL, func() time.Time { return clock })
 	if err := store.Transact(context.Background(), runner.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range []string{"LEGION-2", "LEGION-3"} {
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-			if err := runner.records.Enqueue(ctx, tx, mustOutboxRow(t, issue, record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, clock)); err != nil {
-=======
 			if err := runner.records.Enqueue(ctx, tx, mustOutboxRow(t, issue, keyedRoleMessage(issue), clock)); err != nil {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 				return err
 			}
 		}
@@ -255,11 +243,7 @@ func TestARestoredRowTheOldStorePublishedGoesOutUnderItsKeyAgain(t *testing.T) {
 	t.Cleanup(server.Close)
 	clock := time.Now().UTC()
 	old := streamOutbox(t, server.URL, func() time.Time { return clock })
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-	enqueueOutbox(t, old.pool, old.records, mustOutboxRow(t, "LEGION-2", record.ControllerNotice{Kind: "held", Role: claim.RolePlanner, Phase: phase.Planning, Reason: "escalated"}, clock))
-=======
 	enqueueOutbox(t, old.pool, old.records, mustOutboxRow(t, "LEGION-2", keyedRoleMessage("LEGION-2"), clock))
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	id := noticeRowID(t, old.pool)
 	key := rowKey(t, old.pool, id)
 	var kind, issue, payload string
@@ -331,59 +315,7 @@ func TestAStoredNoticeOfAPublishMadeBeforeARestartEndsItsNotice(t *testing.T) {
 	}
 }
 
-<<<<<<< 0152a704ee1055a545bca5779cc4a86a78a5b382
-func TestTheControllerReadsANoticeBackByItsKeyAndNotByAnotherTimeOfItsRow(t *testing.T) {
-	t.Parallel()
-	clock := time.Now().UTC()
-	runner, listener := routedOutbox(t, &bytes.Buffer{}, func() time.Time { return clock })
-	enqueueOutbox(t, runner.pool, runner.records, mustOutboxRow(t, "LEGION", record.ControllerNotice{Kind: record.TickNotice, Reason: "Review the next admission batch"}, clock))
-	id := noticeRowID(t, runner.pool)
-	at := rowCreatedAt(t, runner.pool, id).UnixMicro()
-	if err := runner.RunOnce(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if published := listener.publishes(); len(published) != 1 {
-		t.Fatalf("published %+v, want the notice once", published)
-	}
-	grants := credential.New(nil)
-	grant, err := grants.MintController("ses_controller", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := api.NewServer("127.0.0.1", 0, api.Options{Pool: runner.pool, Project: "legion", DispatchProject: "LEGION",
-		Grants: grants, Now: func() time.Time { return clock }}).Handler
-	for _, tc := range []struct {
-		name, key string
-		want      int
-	}{
-		{"the row's id and created_at", fmt.Sprintf("legion-outbox:%d:%d", id, at), http.StatusOK},
-		{"the row's id alone, a release before", fmt.Sprintf("legion-outbox:%d", id), http.StatusOK},
-		{"the row's id with another time", fmt.Sprintf("legion-outbox:%d:%d", id, at+1), http.StatusNotFound},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			body, err := json.Marshal(api.ControllerNoticeRequest{GrantID: grant.ID, Key: tc.key})
-			if err != nil {
-				t.Fatal(err)
-			}
-			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/legion/v1/controller/notice", bytes.NewReader(body)))
-			if response.Code != tc.want {
-				t.Fatalf("read the notice under %s: got %d %s, want %d", tc.key, response.Code, response.Body, tc.want)
-			}
-			if tc.want == http.StatusNotFound {
-				var failure api.Failure
-				if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil || failure.Code != "NOTICE_NOT_FOUND" {
-					t.Fatalf("read the notice under %s: got %s (%v), want NOTICE_NOT_FOUND", tc.key, response.Body, err)
-				}
-			}
-		})
-	}
-}
-
 func TestAStoredNoticeOfARetryEndsItPastItsFirstAttemptsRetention(t *testing.T) {
-=======
-func TestAReportOfARetryIsHeldAgainPastItsFirstAttemptsRetention(t *testing.T) {
->>>>>>> e5d8dccdcf320574846ba7bbc2aff0b1897cad31
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
