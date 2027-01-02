@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Three alert rules tell that role messages sent through `envoy-role-service` do not arrive.
+  `envoy_role_no_listener` fires when no listener has taken the sends that the service hands over for
+  3 minutes, and `envoy_role_no_service` when no copy of the service has been ready for 3 minutes. Both
+  fire only where a Deployment whose name ends in `-role-service` asks for a replica, which they read
+  from kube-state-metrics.
+  `envoy_role_sends_all_fail` fires when more than four sends of one kind of caller in 10 minutes all
+  ended `unavailable`, with an `error` or with the refusal `forbidden_caller`.
+time: 2027-01-02T05:40:00Z
+custom:
+  Issue: INFRA-9913

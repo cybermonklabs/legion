@@ -83,8 +83,8 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
     issue.data === undefined ? "Dispatch" : `${issue.data.key} · ${issue.data.title} · Dispatch`
   );
 
-  // The shell gives the page's column no padding of its own (`app.tsx`), so what the page draws
-  // in place of its slots takes the inset its header would.
+  // The shell gives the page's column no padding of its own (`app-shell.tsx`), so what the page
+  // draws in place of its slots takes the inset its header would.
   if (failure !== undefined) {
     return (
       <IssueLoadError

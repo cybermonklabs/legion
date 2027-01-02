@@ -11,6 +11,7 @@
       "type": "integer"
     },
     "issues": {
+      "description": "The newest 50.",
       "items": {
         "$ref": "#/components/schemas/PriorityIssue"
       },

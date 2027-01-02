@@ -8,7 +8,10 @@ go_library(
         "trace.sql",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/deliveryaudit",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/store",
         "@com_github_jackc_pgx_v5//:pgx",

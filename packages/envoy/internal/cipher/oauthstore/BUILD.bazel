@@ -48,6 +48,7 @@ go_test(
         "access_lifetime_test.go",
         "claims_store_test.go",
         "delegation_test.go",
+        "ended_rights_test.go",
         "exchange_internal_test.go",
         "exchange_test.go",
         "export_test.go",

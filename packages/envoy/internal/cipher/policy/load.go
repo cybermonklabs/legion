@@ -669,6 +669,7 @@ func (l Loader) list(ctx context.Context) ([]secretstore.Listing, bool, error) {
 	if held, ok := l.Store.(secretstore.HeldLister); ok {
 		return held.ListHeld(ctx, l.Configuration.Prefix, secretstore.ReadOptions{})
 	}
+	// arch: sends id=broker-secretstores-read in="Secrets broker" to="Other outside services" via="AWS Secrets Manager HTTPS API, Google Secret Manager gRPC, or 1Password SDK" crosses="Secret inventory, current values, version metadata and annotations" direction="two-way"
 	listings, err := l.Store.List(ctx, l.Configuration.Prefix, secretstore.ReadOptions{})
 	return listings, false, err
 }

@@ -1,0 +1,14 @@
+# nats-dispatch-listener-reads-role-mail: the listener beside Dispatch gets each call of a listener that sessions register at, so a fault in it can read and end the mail of a role that a session of another listener holds.
+# package: ./internal/cipher/natscallout/
+# must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/the-mail-of-a-role-that-a-session-of-a-listener-holds
+--- a/packages/envoy/natsgrant/role.go
++++ b/packages/envoy/natsgrant/role.go
+@@ -258,7 +258,7 @@
+ 		return Permissions{}
+ 	}
+ 	if kind == KindDispatchListener {
+-		calls, _ := RoleDispatchListener(machineID, scope)
++		calls, _ := RoleListener(machineID, scope)
+ 		return calls
+ 	}
+ 	calls, _ := RoleListener(machineID, scope)

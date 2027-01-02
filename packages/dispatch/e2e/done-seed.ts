@@ -106,12 +106,12 @@ async function restate(askId: string, state: "open" | "resolved"): Promise<void>
 }
 
 export async function answerEvents(askId: string): Promise<number[]> {
-  const { rows } = await listMyAnswers({ limit: 200 });
-  return (rows ?? []).flatMap((row) => {
+  const { items } = await listMyAnswers({ limit: 200 });
+  return (items ?? []).flatMap((row) => {
     if (row.kind !== "answer" || row.ask_id !== askId) return [];
-    const eventId = row.event_id;
+    const eventId = row.answer_event_id;
     if (eventId === undefined)
-      throw new Error(`the answers read names no event_id on ${askId}'s answer`);
+      throw new Error(`the answers read names no answer_event_id on ${askId}'s answer`);
     return [eventId];
   });
 }

@@ -217,8 +217,8 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 	`, askReplyComment, issue.Key, askQ1)
 	issueMsg := uuid.NewString()
 	apitest.SeedExec(t, db, "issue message", `
-		insert into messages (id, issue_key, author, body)
-		values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Message noting #q1')
+		insert into comments (id, issue_key, author, body, moved)
+		values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Message noting #q1', true)
 	`, issueMsg, issue.Key)
 
 	t.Run("all source shapes answer 304 from one revision statement", func(t *testing.T) {
@@ -404,7 +404,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		apitest.SeedExec(t, db, "ask on replacement spec", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Spec B?', $3::uuid, 'sb1')`, swapBlockAsk, issueSwap.Key, otherSpec)
 		apitest.SeedAskOpenedEvent(t, db, issueSwap.Key, swapBlockAsk)
 		swapMsg := uuid.NewString()
-		apitest.SeedExec(t, db, "swap msg", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'm')`, swapMsg, issueSwap.Key)
+		apitest.SeedExec(t, db, "swap msg", `insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'm', true)`, swapMsg, issueSwap.Key)
 		swapAsk := uuid.NewString()
 		apitest.SeedExec(t, db, "swap docless ask", `insert into asks (id, issue_key, author, question) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'No doc?')`, swapAsk, issueSwap.Key)
 		apitest.SeedAskOpenedEvent(t, db, issueSwap.Key, swapAsk)
@@ -423,7 +423,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		issueMoveFrom := testserver.QmCreateIssue(t, handler, db, "QMC1", "Move spec from", "# MoveFrom")
 		issueMoveTo := testserver.QmCreateIssue(t, handler, db, "QMC1", "Move spec to", "# MoveTo")
 		moveMsg := uuid.NewString()
-		apitest.SeedExec(t, db, "moveMsg", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'm')`, moveMsg, issueMoveFrom.Key)
+		apitest.SeedExec(t, db, "moveMsg", `insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'm', true)`, moveMsg, issueMoveFrom.Key)
 		tagMoveMsg, _ := requireFreshTag(t, srv, "alice", "message", moveMsg, "move primary spec before")
 		apitest.SeedExec(t, db, "unset target primary", `update artifacts set is_primary = false where id = $1::uuid`, issueMoveTo.PrimaryArtifactID)
 		apitest.SeedExec(t, db, "move primary spec to other issue", `update artifacts set slug = 'moved-spec', issue_key = $1 where id = $2::uuid`, issueMoveTo.Key, issueMoveFrom.PrimaryArtifactID)
@@ -441,7 +441,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 
 		issueDel := testserver.QmCreateIssue(t, handler, db, "QMC1", "Del spec", "# Del")
 		delMsg := uuid.NewString()
-		apitest.SeedExec(t, db, "delMsg", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'm')`, delMsg, issueDel.Key)
+		apitest.SeedExec(t, db, "delMsg", `insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'm', true)`, delMsg, issueDel.Key)
 		tagDelMsg, _ := requireFreshTag(t, srv, "alice", "message", delMsg, "before spec deleted")
 		apitest.SeedExec(t, db, "delete spec doc_updates", `delete from doc_updates where artifact_id = $1::uuid`, issueDel.PrimaryArtifactID)
 		apitest.SeedExec(t, db, "delete spec doc_snapshots", `delete from doc_snapshots where artifact_id = $1::uuid`, issueDel.PrimaryArtifactID)
@@ -523,7 +523,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		}](t, untouchedUpload).Artifact.ID
 		testserver.AwaitSettled(t, db, untouchedDoc)
 		tagRem, _ := requireFreshTag(t, srv, "alice", "artifact", untouchedDoc, "before DELETE untouched doc")
-		removed := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+untouchedDoc, nil, "alice")
+		removed := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v2/artifacts/"+untouchedDoc, nil, "alice")
 		if removed.Code != http.StatusOK && removed.Code != http.StatusNoContent {
 			t.Fatalf("DELETE untouched artifact: status=%d body=%s", removed.Code, removed.Body.String())
 		}
@@ -532,7 +532,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		messageFrom := testserver.QmCreateIssue(t, handler, db, "QMC1", "Message from", "# Message from")
 		messageTo := testserver.QmCreateIssue(t, handler, db, "QMC1", "Message to", "# Message to")
 		movedMessage := uuid.NewString()
-		apitest.SeedExec(t, db, "message before move", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Which issue?')`, movedMessage, messageFrom.Key)
+		apitest.SeedExec(t, db, "message before move", `insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Which issue?', true)`, movedMessage, messageFrom.Key)
 		movedMessageTag, beforeMovedMessage := requireFreshTag(t, srv, "alice", "message", movedMessage, "kind message before move")
 		t.Run("2u message moved between issues", func(t *testing.T) {
 			apitest.SeedExec(t, db, "move message between issues", `update comments set issue_key = $1 where id = $2::uuid`, messageTo.Key, movedMessage)
@@ -557,9 +557,9 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		unrelDocB := qmNewDocument(t, handler, db, issueStayB.Key, "unrel-b")
 		otherDocA := qmNewDocument(t, handler, db, issueStayA.Key, "other-a")
 		msgStayA := uuid.NewString()
-		apitest.SeedExec(t, db, "msgStayA", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'a')`, msgStayA, issueStayA.Key)
+		apitest.SeedExec(t, db, "msgStayA", `insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'a', true)`, msgStayA, issueStayA.Key)
 		msgStayB := uuid.NewString()
-		apitest.SeedExec(t, db, "msgStayB", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'b')`, msgStayB, issueStayB.Key)
+		apitest.SeedExec(t, db, "msgStayB", `insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'b', true)`, msgStayB, issueStayB.Key)
 
 		tagSpecA, stayMap := requireFreshTag(t, srv, "alice", "artifact", issueStayA.PrimaryArtifactID, "stay before other doc version")
 		requireQuestionMap(t, stayMap, wantStay, "stay before unrelated writes")
@@ -816,7 +816,7 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 		ask2 := uuid.NewString()
 		apitest.SeedExec(t, db, "ask2", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Q2?', $3::uuid, 'q2')`, ask2, issue.Key, issue.PrimaryArtifactID)
 		msg := uuid.NewString()
-		apitest.SeedExec(t, db, "msg", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'm')`, msg, issue.Key)
+		apitest.SeedExec(t, db, "msg", `insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'm', true)`, msg, issue.Key)
 
 		res := pauseDuringRead(t, &harness.hooks.AfterScope, "alice", "message", msg, func() {
 			apitest.QmInsertVersion(t, db, issue.PrimaryArtifactID, "# V2\n\n"+apitest.QuestionBlockText("q1", "Q1?")+"\n"+apitest.QuestionBlockText("q2", "Q2?"))
@@ -841,7 +841,7 @@ func TestAQuestionMapsTagIsReadInTheSnapshotOfItsBody(t *testing.T) {
 			apitest.SeedExec(t, db, "ask1", `insert into asks (id, issue_key, author, question, block_artifact_id, block_id) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Q1?', $3::uuid, 'q1')`, ask1, issue.Key, issue.PrimaryArtifactID)
 			srcID := uuid.NewString()
 			if kind == "message" {
-				apitest.SeedExec(t, db, "msg", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'm')`, srcID, issue.Key)
+				apitest.SeedExec(t, db, "msg", `insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'm', true)`, srcID, issue.Key)
 			} else {
 				apitest.SeedExec(t, db, "cmt", `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'c')`, srcID, issue.Key)
 			}
@@ -1599,8 +1599,8 @@ func TestAHiddenDocumentsQuestionMapAnswersAsAMissingOnesDoes(t *testing.T) {
 			case "message":
 				source = uuid.NewString()
 				apitest.SeedExec(t, db, "a message of the issue", `
-					insert into messages (id, issue_key, author, body)
-					values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'About the spec')
+					insert into comments (id, issue_key, author, body, moved)
+					values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'About the spec', true)
 				`, source, owner.Key)
 			}
 			specRef := apitest.QmArtifactRefKey(t, db, spec)

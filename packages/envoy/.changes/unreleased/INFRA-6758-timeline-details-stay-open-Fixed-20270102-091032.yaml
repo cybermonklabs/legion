@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  On the issue page's timeline, a task's details no longer open again when the focus comes back to
+  its row after Shift+M opened and closed Details on a phone. The key that opened Details was still
+  counted as a move between rows when the page was slow, and the row took the focus back as if a key
+  had moved it there.
+time: 2027-01-02T09:10:32Z
+custom:
+  Issue: INFRA-6758

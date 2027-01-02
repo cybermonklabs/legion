@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The auth service gives three rights that a later release uses. A listener of every project can
+  hear on `envoy.roles.v1.pass.mail` that mail waits for a role whose holder claimed it through a
+  listener, and the role service can say it. A listener other than an edge listener and the one beside
+  Dispatch can read the holders of several roles in one request. The command that moves a session can
+  list the sessions that the listeners know.
+time: 2027-01-02T03:30:00Z
+custom:
+  Issue: INFRA-8537
