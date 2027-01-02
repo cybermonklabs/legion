@@ -129,7 +129,7 @@ func (s *Server) decideRoster(ctx context.Context, q Queryer, ids []string, befo
 		return RosterVisibility{}, nil, err
 	}
 	result = before
-	if result.Seen, _, err = s.ListenerVisibleSessions(ctx, q, ids, viewer); err != nil {
+	if result.Seen, err = s.ListenerVisibleSessions(ctx, q, ids, viewer); err != nil {
 		return RosterVisibility{}, nil, err
 	}
 	if s.Deps.PodView == nil || viewer.Person == "" || viewer.Session != "" ||

@@ -108,6 +108,7 @@ func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot = collectBootTextversionsCore(env, boot, problems)
 	boot = collectBootDocumentsCore(env, boot, problems)
 	boot = collectBootVersionsCore(env, boot, problems)
+	boot = collectBootTableCopies(env, boot, problems)
 	boot = collectBootTextversionsPause(env, boot, problems)
 	boot = collectBootSearchMeaning(env, boot, problems)
 	boot = collectBootIssuesStreamBound(env, boot, problems)

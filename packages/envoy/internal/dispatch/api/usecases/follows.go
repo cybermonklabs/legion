@@ -121,7 +121,7 @@ func (s *Server) followersOf(ctx context.Context, w http.ResponseWriter, node st
 		subscribers, err := (&issues.Server{Server: s.Server}).IssueSubscribers(ctx, w, node)
 		return subscriptions(follows.FollowNode{Kind: graphstore.KindIssue, ID: node}, subscribers), err
 	}
-	caller, human, ok := core.AdmittedCallerIn(ctx)
+	caller, _, ok := core.AdmittedCallerIn(ctx)
 	if !ok {
 		return nil, core.ErrNoAdmittedCaller
 	}
@@ -130,7 +130,7 @@ func (s *Server) followersOf(ctx context.Context, w http.ResponseWriter, node st
 	var followers []follows.Follow
 	if err := s.inSnapshot(ctx, func(ctx context.Context, tx pgx.Tx, viewer model.Viewer) (err error) {
 		if short {
-			if id, err = wholeNodeID(ctx, tx, caller, node, refs.Viewer{Human: human, Origins: s.Deps.Origins, Projects: viewer, Documents: true}); err != nil {
+			if id, err = wholeNodeID(ctx, tx, caller, node, s.prefixViewer(caller, viewer)); err != nil {
 				return err
 			}
 		}
@@ -162,6 +162,11 @@ func (s *Server) followableDocument(ctx context.Context, id string) (model.Artif
 		err = core.RefuseNoProjectDocument(core.ApiV2, document)
 	}
 	return document, err
+}
+
+func (s *Server) prefixViewer(caller model.Actor, viewer model.Viewer) refs.Viewer {
+	person, session := refs.DirectPostReader(caller)
+	return refs.Viewer{Human: person, Session: session, Origins: s.Deps.Origins, Projects: viewer, Documents: true}
 }
 
 func wholeNodeID(ctx context.Context, tx pgx.Tx, caller model.Actor, short string, viewer refs.Viewer) (string, error) {
@@ -203,9 +208,27 @@ func pathOfNode(node follows.FollowNode) core.StepPath {
 	return core.StepPath{"id": node.ID}
 }
 
-func seesNode(ctx context.Context, tx pgx.Tx, node follows.FollowNode, viewer model.Viewer) (bool, error) {
-	_, sees, err := core.ReadSightRow(ctx, tx, projectPathOfKind[node.Kind], pathOfNode(node), viewer)
-	return sees, err
+func seesNode(ctx context.Context, q core.Queryer, node follows.FollowNode, viewer model.Viewer) (bool, error) {
+	_, sees, err := core.ReadSightRow(ctx, q, projectPathOfKind[node.Kind], pathOfNode(node), viewer)
+	if err != nil || !sees || node.Kind != graphstore.KindComment {
+		return sees, err
+	}
+	direct, owner, opening, _, err := core.DirectPostOwner(ctx, q, node.ID)
+	if err != nil || !direct {
+		return err == nil, err
+	}
+	if sees, err := core.SeesDirectPost(ctx, q, opening, viewer); err != nil || !sees {
+		return false, err
+	}
+	caller, _, ok := core.AdmittedCallerIn(ctx)
+	if !ok {
+		return false, core.ErrNoAdmittedCaller
+	}
+	person, session := refs.DirectPostReader(caller)
+	if person || session == "" {
+		return person, nil
+	}
+	return core.SeenToSpeakInDirectConversation(ctx, q, owner, opening, session, node.ID, 0, viewer)
 }
 
 func kindSeen(ctx context.Context, tx pgx.Tx, id string, viewer model.Viewer) (string, error) {

@@ -292,6 +292,29 @@ func TestAFollowSentAgainWithItsKeyIsJudgedAgain(t *testing.T) {
 	}
 }
 
+// A writer of the issue's spec that follows a question by a row with no link leaves it for good: the row goes, and the leave
+// is stored.
+func TestASpecsWriterLeavesAQuestionThatItFollowsWithNoLink(t *testing.T) {
+	t.Parallel()
+	f := newFollowsFixture(t)
+	f.Credit(t, map[string]any{"kind": "session", "id": apitest.AnswersOther})
+	ask := f.Ask(t, apitest.AnswersSession, "Which day do we cut the release?")
+	apitest.SeedExec(t, f.Database, "a follow with no link", `insert into ask_followers (ask_id, session_id) values ($1, $2)`, ask, apitest.AnswersOther)
+	putFollow(t, f, apitest.AnswersOther, ask, "ask", "stopped")
+	links, removed := followLinks(t, f, ask, apitest.AnswersOther)
+	if rows := f.Count(t, `select count(*) from ask_followers where ask_id = $1 and session_id = $2`, ask, apitest.AnswersOther); rows != 0 || fmt.Sprint(links) != "[false]" || removed != 1 {
+		t.Fatalf("the stop leaves %d rows, links %v and %d events, want no row, one leave and one event", rows, links, removed)
+	}
+	comment := f.Comment(t, map[string]any{"body": "Friday?", "ask_id": ask}, "alice")
+	f.PublishOutbox(t)
+	if f.Reaches(t, comment, apitest.AnswersOther) || !f.Reaches(t, comment, apitest.AnswersSession) {
+		t.Fatal("after the stop a person's comment reached the spec's writer, or not the asker")
+	}
+	if why := whyOf(followsOf(t, f, "node="+ask, "alice")); why[apitest.AnswersOther] != "" {
+		t.Fatalf("who follows the question after the stop = %v, want no writer of the spec", why)
+	}
+}
+
 // A row of ask_followers that goes away without a leave is none: the spec's writer still hears of the question.
 func TestAFollowThatGoesAwayWithoutALeaveIsNoLeave(t *testing.T) {
 	t.Parallel()

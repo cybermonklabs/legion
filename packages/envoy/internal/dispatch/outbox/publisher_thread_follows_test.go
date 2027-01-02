@@ -206,8 +206,8 @@ func TestASessionThatLeftAQuestionIsLeftOutOfItsComments(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			broker := events.NewBroker()
-			if recorded {
-				broker.RecordRecipients()
+			if !recorded {
+				broker.LeaveRecipients()
 			}
 			seedIssue(t, database, "T-1", nil)
 			makePrimary(t, database, seedDocument(t, database, new("T-1"), "spec", writer, []model.Actor{writer, stayer}))
@@ -236,8 +236,8 @@ func checkFollowersSay(t *testing.T, arrange func(t *testing.T, database *store.
 			t.Parallel()
 			database := storetest.Open(t)
 			broker := events.NewBroker()
-			if marked {
-				broker.RecordRecipients()
+			if !marked {
+				broker.LeaveRecipients()
 			}
 			arrange(t, database, broker)
 			publisher := &recordingPublisher{}

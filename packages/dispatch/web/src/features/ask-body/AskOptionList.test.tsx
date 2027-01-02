@@ -1,7 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
-
+import type { AskOption } from "@legion/contracts";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
-import type { AskOption } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskOptionList } from "./AskOptionList";
 import { ASK_RECORD_WORDS } from "./ask-body-words";

@@ -392,7 +392,7 @@ func (s *Service) storedFork(ctx context.Context, write *liveWrite) (*crdt.Doc, 
 }
 
 func (w *liveWrite) joinTypedText() *crdt.Doc {
-	joined := w.fork.Clone(forkOptions(w.clientID)...)
+	joined := joinedCopy(w.fork, needsDecodeCapCheck, forkOptions(w.clientID)...)
 	crdt.WithClientID(w.clientID)(joined)
 	w.fork, w.copied, w.forkRendering = joined, preloadedEdit{}, nil
 	return joined

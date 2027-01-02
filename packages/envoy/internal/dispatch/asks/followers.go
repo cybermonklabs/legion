@@ -92,9 +92,13 @@ func Unfollow(ctx context.Context, u *Unsent, lock store.OwnerLock, id, session 
 		following.facts.Tuples = []graphstore.UncausedTuple{{Tuple: followChange(id, session, false, who, at, graphstore.NoEvent)}}
 	}
 	return following, u.queue(ctx, func(b *store.WriteBatch) error {
-		b.Queue(fmt.Sprintf("unfollow ask %q", id), `delete from ask_followers where ask_id = $1 and session_id = $2`, id, session)
+		queueUnfollow(b, id, session)
 		return nil
 	})
+}
+
+func queueUnfollow(b *store.WriteBatch, id, session string) {
+	b.Queue(fmt.Sprintf("unfollow ask %q", id), `delete from ask_followers where ask_id = $1 and session_id = $2`, id, session)
 }
 
 type followerRow struct {

@@ -79,7 +79,10 @@ var Put = routing.Declare(Operations, routing.Operation[PutInput, PutAnswer]{
 			"not follow is a success and, for an issue or a document, writes nothing. An agent that the caller may not see is " +
 			"answered as an unknown one. 404 ISSUE_, ARTIFACT_, ASK_ or COMMENT_NOT_FOUND for a node of that kind that does not " +
 			"exist or that the caller may not see; 409 ID_AMBIGUOUS for a short id that fits several. 409 ASK_THREAD for a comment " +
-			"in the thread of a question, which is the question's to follow; 409 NOT_REMOVABLE where only a broader topic matches. " +
+			"in the thread of a question, which is the question's to follow; 409 NOT_AN_ISSUE_MESSAGE for a message of a direct " +
+			"conversation, which nobody follows or leaves; 409 NOT_REMOVABLE where only a broader topic matches. " +
+			"A limited member, or an agent of theirs, can make only an agent a follower whose login names the project of the node, " +
+			"or, where that is in no project, one that they see: any other id is 400 INVALID_INPUT. " +
 			"An agent acts for itself, and a person for any agent that they may see, except for a token whose person is not the " +
 			"agent's (403 ACTOR_SESSION_MISMATCH). stopped for an issue or a document needs a credential that proves the agent, or " +
 			"the person scope (403 OAUTH_SCOPE_REQUIRED).",
@@ -98,6 +101,7 @@ var Put = routing.Declare(Operations, routing.Operation[PutInput, PutAnswer]{
 			{Condition: apicode.AskMissing, Code: apicode.AskNotFound},
 			{Condition: apicode.CommentMissing, Code: apicode.CommentNotFound},
 			{Condition: apicode.CommentInAskThread, Code: apicode.AskThread},
+			{Condition: apicode.CorrectionOfDirectMessage, Code: apicode.NotAnIssueMessage},
 			{Condition: apicode.UnsubscribeUnproven, Code: apicode.OAuthScopeRequired},
 			{Condition: apicode.TopicNotRemovable, Code: apicode.NotRemovable},
 			{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull},

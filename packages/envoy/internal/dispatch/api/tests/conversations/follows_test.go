@@ -153,12 +153,44 @@ func TestANextPageOfFollowsIsOfTheSameList(t *testing.T) {
 	for target, code := range map[string]string{
 		strings.Replace(*first.Next, "node="+issue, "node="+document, 1): "PAGE_TOKEN_FILTERS",
 		"/api/v2/follows?node=" + issue + "&page_token=token":            "PAGE_TOKEN_INVALID",
-		"/api/v2/follows?node=" + issue + "&limit=201":                   "INVALID_LIMIT",
+		"/api/v2/follows?node=" + issue + "&limit=201":                   "INVALID_INPUT",
 	} {
 		refused := apitest.DispatchRequest(t, rig.handler, http.MethodGet, target, nil, "alice")
 		if said, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || said != code {
 			t.Errorf("GET %s: %d %s, want 400 %s", target, refused.Code, refused.Body.String(), code)
 		}
+	}
+}
+
+// A limited member makes only an agent of the project a follower. Any other id reads as one that no agent has, and the member
+// can stop it all the same.
+func TestALimitedMemberMakesOnlyAnAgentOfTheProjectAFollower(t *testing.T) {
+	t.Parallel()
+	const guest, project = "bob@example.com", "TEST"
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	on := "/api/v1/issues/" + apitest.CreateInteractionIssue(t, rig.Handler, project, "Rebuild the quay", "before").Key
+	nodes := map[string]string{
+		"ask":     testserver.SeededID(t, rig, "ask", on+"/asks", map[string]any{"question": "Which day?"}),
+		"comment": testserver.SeededID(t, rig, "comment", on+"/comments", map[string]any{"body": "Which day?"}),
+	}
+	testserver.SeedMember(t, rig.Database, rig.Deps, guest, "restricted", project)
+	seedLogins(t, rig.Database, "of-the-project", "{OTHER,TEST}")
+	seedLogins(t, rig.Database, "of-another", "{OTHER}")
+	for kind, node := range nodes {
+		put := func(agent, state string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodPut, "/api/v2/follows/"+agent+"/"+node, map[string]any{"kind": kind, "state": state}, guest)
+		}
+		apitest.WantStatus(t, "a follow of a "+kind+" by an agent of the project", put("of-the-project", "following"), http.StatusOK)
+		refused, unknown := put("of-another", "following"), put("of-nobody", "following")
+		said, _ := testserver.RefusalOf(t, refused)
+		if said != "INVALID_INPUT" || refused.Code != http.StatusBadRequest || strings.ReplaceAll(refused.Body.String(), "of-another", "of-nobody") != unknown.Body.String() {
+			t.Errorf("a follow of a %s by an agent of another project: %d %s, want 400 INVALID_INPUT as for an id that no agent has: %d %s", kind, refused.Code, refused.Body, unknown.Code, unknown.Body)
+		}
+		if stored := apitest.CountRows(t, rig.Database, `select (select count(*) from ask_followers where session_id = 'of-another')
+			+ (select count(*) from comment_thread_follows where session_id = 'of-another')`); stored != 0 {
+			t.Errorf("the refused follow of a %s stores %d rows", kind, stored)
+		}
+		apitest.WantStatus(t, "a stop of a "+kind+" by an agent of another project", put("of-another", "stopped"), http.StatusOK)
 	}
 }
 

@@ -10,21 +10,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Leave is Unfollow for a session that may not follow the ask, such as one that an issue's spec credits: its
-// leave is stored too, so that it hears no more of the ask until it writes there or follows it again. It changes
-// nothing for a session that left already.
+// Leave is Unfollow that stores the leave of each session, also of one with no link to the ask, such as one that an
+// issue's spec credits: it hears no more of the ask until it writes there or follows it again. Leave changes nothing for
+// a session that left already.
 func Leave(ctx context.Context, u *Unsent, lock store.OwnerLock, id, session string, who model.Actor, at time.Time) (Following, error) {
-	unfollowed, err := Unfollow(ctx, u, lock, id, session, who, at)
-	if err != nil || unfollowed.Changed || !graphstore.AddressFits(session) {
-		return unfollowed, err
-	}
 	row, err := u.follower(ctx, lock, id, session)
-	if err != nil || !row.named {
+	if err != nil {
 		return Following{}, err
 	}
-	newest, linked, err := newestFollow(ctx, u.writes.Tx(), id, session)
-	if err != nil || linked && !newest.Asserted {
-		return Following{}, err
+	if row.marked || !row.named || !graphstore.AddressFits(session) {
+		return Unfollow(ctx, u, lock, id, session, who, at)
+	}
+	if !row.held {
+		newest, linked, err := newestFollow(ctx, u.writes.Tx(), id, session)
+		if err != nil || linked && !newest.Asserted {
+			return Following{}, err
+		}
 	}
 	left := row.following(u, session, who, false)
 	*left.facts = graphstore.PlanUncaused(
@@ -33,6 +34,7 @@ func Leave(ctx context.Context, u *Unsent, lock store.OwnerLock, id, session str
 	)
 	return left, u.queue(ctx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, *left.facts)
+		queueUnfollow(b, id, session)
 		return nil
 	})
 }

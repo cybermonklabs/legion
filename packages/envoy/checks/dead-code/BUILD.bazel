@@ -23,6 +23,7 @@ _PENDING = [
     "internal/dispatch/envoy",
     "internal/dispatch/subjectnames",
     # keep: huma-kit
+    "internal/dispatch/platform/resource",
     "internal/dispatch/platform/routing",
     # keep: delivery
     "internal/dispatch/delivery",
@@ -46,6 +47,7 @@ _PROGRAMS = [
     "cmd/architecture-check",
     "cmd/ci-report",
     "cmd/dispatch",
+    "cmd/dispatch-seed",
     "cmd/event-jobs",
     "cmd/merge-bot-check",
     "cmd/merge-groups",

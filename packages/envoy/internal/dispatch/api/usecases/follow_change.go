@@ -2,6 +2,7 @@ package usecases
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -74,7 +76,7 @@ func (s *Server) admitFollowChange(ctx context.Context, follower, node string, c
 }
 
 func (s *Server) admitToNode(ctx context.Context, node follows.FollowNode) (context.Context, follows.FollowNode, error) {
-	caller, human, ok := core.AdmittedCallerIn(ctx)
+	caller, _, ok := core.AdmittedCallerIn(ctx)
 	if !ok {
 		return ctx, node, core.ErrNoAdmittedCaller
 	}
@@ -87,8 +89,7 @@ func (s *Server) admitToNode(ctx context.Context, node follows.FollowNode) (cont
 		route.IDs = &routing.IDRoute{Kind: graphstore.KindAsk, NotFound: apicode.AskNotFound}
 	}
 	if node.Kind != graphstore.KindIssue && mentions.IsIDPrefix(node.ID) && refs.CanStartUUID(node.ID) {
-		whole, err := s.WholeID(ctx, s.Database(), node.Kind, refs.Scope{}, node.ID, caller,
-			refs.Viewer{Human: human, Origins: s.Deps.Origins, Projects: viewer, Documents: true})
+		whole, err := core.WholeID(ctx, s.Database(), node.Kind, refs.Scope{}, node.ID, caller, s.prefixViewer(caller, viewer))
 		if err != nil {
 			return ctx, node, err
 		}
@@ -104,14 +105,15 @@ func (s *Server) admitToNode(ctx context.Context, node follows.FollowNode) (cont
 	}, &route, path); err != nil {
 		return ctx, node, err
 	}
-	if node.Kind == graphstore.KindComment {
-		if err := s.OwnerlessRefusal(ctx, s.Database(), node.ID); err != nil {
-			return ctx, node, err
-		}
-	}
-	refusal, err := apiaccess.SightRowRefusal(ctx, s.Database(), route, path, caller, viewer)
-	if err == nil {
-		err = refusal
+	sees, err := seesNode(ctx, s.Database(), node, viewer)
+	switch {
+	case err != nil:
+		return ctx, node, err
+	case !sees:
+		code, missing := apiaccess.SightNotFound(route.ProjectOf, route.IDs)
+		return ctx, node, core.Errorf(code, "%s", missing)
+	case node.Kind == graphstore.KindComment:
+		err = conversations.DirectPostWriteRefusal(ctx, s.Database(), node.ID)
 	}
 	return ctx, node, err
 }
@@ -131,6 +133,11 @@ func (s *Server) changeFollow(ctx context.Context, request *routing.Request, fol
 	answer := follows.FollowAnswer{Agent: asked.agent, Node: asked.node, State: change.State}
 	switch {
 	case asked.node.Kind == graphstore.KindAsk:
+		if asked.follows {
+			if err = apiasks.RefuseUnreachedFollower(ctx, s.Database(), asked.agent, pathOfNode(asked.node), requestkit.Of(s.Server).ProjectOfAsk); err != nil {
+				break
+			}
+		}
 		err = apiasks.Of(s.Server).AskRoutes().SetFollower(ctx, who,
 			asking.Follow{AskID: asked.node.ID, Session: asked.agent, Follows: asked.follows, Leaves: !asked.follows},
 			func(ctx context.Context, written *asks.Reads, id string) (err error) {
@@ -149,6 +156,9 @@ func (s *Server) changeFollow(ctx context.Context, request *routing.Request, fol
 			})
 	default:
 		answer.State, err = s.endSubscription(ctx, request, asked, who)
+	}
+	if refused, ok := errors.AsType[*apicode.Refused](err); ok && refused.Code == apicode.FollowerInput {
+		err = core.InputErrorf("follower", apicode.InvalidInput, "%v", refused)
 	}
 	if err != nil {
 		return follows.FollowAnswer{}, err

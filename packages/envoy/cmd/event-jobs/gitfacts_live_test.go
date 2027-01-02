@@ -10,18 +10,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 var testLoginSecret = regexp.MustCompile(`CREATE USER IF NOT EXISTS (\w+) IDENTIFIED WITH sha256_password BY '([^']+)'`)
 
 func TestGitFactsLive(t *testing.T) {
 	ctx := t.Context()
-	live := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	live.Migrate(t)
+	live := startedEventStore(t)
 	const user = "events_git"
-	admin := live.Client(telemetrytest.Admin)
+	admin := live.admin
 	exec := func(t *testing.T, sql string) {
 		t.Helper()
 		if err := admin.Exec(ctx, sql); err != nil {
@@ -52,7 +50,7 @@ func TestGitFactsLive(t *testing.T) {
 	if secret == "" {
 		t.Fatalf("the test schema creates no %s login", user)
 	}
-	login := telemetry.Login{User: user, Password: secret}
+	login := eventstoreaccess.Login{User: user, Password: secret}
 	exec(t, `INSERT INTO events.code_repositories (version, project, repository, former_names, start_at)
 VALUES (1, 'EXAMPLE', 'Example-Org/Example-Repo', [], '2026-01-01 00:00:00.000')`)
 	exec(t, `INSERT INTO events.review_apps (version, repo, login, kind)
@@ -86,7 +84,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 	review(t, 3, 31, "submitted", "APPROVED", h.m3, factsAt(2.6))
 	review(t, 1, 11, "dismissed", "DISMISSED", h.m1, factsAt(1.6))
 
-	store, err := newClickhouseGitStore(ctx, live.URL, login)
+	store, err := newClickhouseGitStore(ctx, live.url, login)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +94,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 	}
 	count := func(t *testing.T, sql string) string {
 		t.Helper()
-		return live.Query(t, telemetrytest.Admin, sql)
+		return live.query(t, eventStoreAdmin, sql)
 	}
 
 	if !t.Run("SchemaAndLeastPrivilege", func(t *testing.T) {
@@ -105,11 +103,11 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 			if _, err := admin.Query(ctx, query); err != nil {
 				t.Fatalf("control: admin could not read %s: %v", target, err)
 			}
-			if _, err := store.client.Query(ctx, query); !telemetry.IsCode(err, 497) {
+			if _, err := store.client.Query(ctx, query); !eventstoreaccess.IsCode(err, 497) {
 				t.Fatalf("job login read %s: %v, want access denied", target, err)
 			}
 		}
-		if got := live.Query(t, login, "SELECT count() FROM events.github_pull_items WHERE kind = 'review'"); got != "3" {
+		if got := live.query(t, login, "SELECT count() FROM events.github_pull_items WHERE kind = 'review'"); got != "3" {
 			t.Fatalf("review items the job's login reads = %q, want 3", got)
 		}
 		exec(t, "ALTER TABLE events.git_merges DROP COLUMN second_parent_on_base")
@@ -175,7 +173,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 		before := count(t, "SELECT count() FROM events.git_runs FINAL WHERE ok = 1")
 		cmd := testCommand(t, "git-facts")
 		cmd.Env = append(cmd.Env,
-			"EVENT_JOBS_CLICKHOUSE_URL="+live.URL, "EVENT_JOBS_CLICKHOUSE_USER="+user, "EVENT_JOBS_CLICKHOUSE_PASSWORD="+secret,
+			"EVENT_JOBS_CLICKHOUSE_URL="+live.url, "EVENT_JOBS_CLICKHOUSE_USER="+user, "EVENT_JOBS_CLICKHOUSE_PASSWORD="+secret,
 			"EVENT_JOBS_WORK_DIR="+h.workDir, "GITHUB_TOKEN=unused", "GITHUB_API_URL="+h.github.server.URL, "GIT_FACTS_GIT_BASE="+h.remote.base)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("event-jobs git-facts: %v: %s", err, out)

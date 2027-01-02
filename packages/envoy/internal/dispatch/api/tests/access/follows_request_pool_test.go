@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -18,7 +19,7 @@ import (
 
 func TestFollowsAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 	t.Parallel()
-	const limited = "limited@example.com"
+	const signedInToIt, toNone = "limited@example.com", "another-limited@example.com"
 	var roles atomic.Pointer[storetest.RequestRoles]
 	roles.Store(&storetest.RequestRoles{})
 	rig := newFollowsRig(t, testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, apptest.RegisterModules))
@@ -33,7 +34,12 @@ func TestFollowsAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 	}
 	open := map[string]string{}
 	testserver.InEachRowSecurityState(t, rig.Database, &roles, func() {
-		testserver.SeedMember(t, rig.Database, rig.Deps, limited, "restricted", rig.Public.Project)
+		for _, member := range []string{signedInToIt, toNone} {
+			testserver.SeedMember(t, rig.Database, rig.Deps, member, "restricted", rig.Public.Project)
+		}
+		if _, err := access.TieSession(t.Context(), rig.Database.Pool, followsSeenAgent, signedInToIt, access.ProofHeld); err != nil {
+			t.Fatal(err)
+		}
 	}, func(state testserver.RowSecurityState) {
 		state.RequireRole(t, "the follows", func() {
 			for _, login := range []string{apitest.ListedPerson, apitest.UnlistedPerson} {
@@ -52,9 +58,13 @@ func TestFollowsAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 				return
 			}
 			for _, query := range queries {
-				if is, want := read(limited, query), read(apitest.UnlistedPerson, query); is.Code != want.Code || is.Body.String() != want.Body.String() {
-					t.Errorf("while %s, GET /follows?%s as a limited member of the public project: %d %s, want what a person off the private one's list reads, %d %s",
+				want := read(apitest.UnlistedPerson, query)
+				if is := read(signedInToIt, query); is.Code != want.Code || is.Body.String() != want.Body.String() {
+					t.Errorf("while %s, GET /follows?%s as the limited member who signed in to the agent: %d %s, want what a person off the private one's list reads, %d %s",
 						state.Name, query, is.Code, is.Body, want.Code, want.Body)
+				}
+				if is := read(toNone, query); is.Code != want.Code || is.Code == http.StatusOK && !strings.Contains(is.Body.String(), `"items":[],"total":0`) {
+					t.Errorf("while %s, GET /follows?%s as a limited member who signed in to no agent: %d %s, want %d and no agent", state.Name, query, is.Code, is.Body, want.Code)
 				}
 			}
 		})

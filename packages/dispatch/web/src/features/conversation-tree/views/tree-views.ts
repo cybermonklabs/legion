@@ -1,6 +1,7 @@
 import { parseDispatchReference } from "../../refs/routes";
-import { type AssembledTree, answerRowId, rowIdOf, type TreeRow } from "../assemble";
+import { type AssembledTree, answerRowId, firstLineIn, type TreeRow } from "../assemble";
 import { type NodeState, nodeAddress } from "../conversation-wire";
+import { rowIdOf } from "../row-id";
 
 const STANDING: ReadonlySet<NodeState> = new Set(["live", "proposed", "settled"]);
 
@@ -49,19 +50,75 @@ export function furtherSources(tree: AssembledTree, row: TreeRow): readonly stri
   return found;
 }
 
+function decisionAbove(tree: AssembledTree, row: TreeRow): string | undefined {
+  for (let up = row.parent; up !== null; ) {
+    const above = tree.rows.get(up);
+    if (above === undefined) return undefined;
+    if (above.kind === "answer" || above.kind === "constraint") return above.id;
+    if (above.kind === "question") {
+      const answer = answerRowId(above.id);
+      return tree.rows.has(answer) ? answer : undefined;
+    }
+    if (above.kind === "post" && above.person) return above.id;
+    if (above.kind !== "post" && above.kind !== "requirement") return undefined;
+    up = above.parent;
+  }
+  return undefined;
+}
+
+export function decisionsOf(tree: AssembledTree, row: TreeRow): readonly string[] {
+  return decisionsWith(decisionAbove(tree, row), tree, row);
+}
+
+function decisionsWith(
+  above: string | undefined,
+  tree: AssembledTree,
+  row: TreeRow
+): readonly string[] {
+  const further = furtherSources(tree, row).filter((id) => id !== above);
+  return above === undefined ? further : [above, ...further];
+}
+
+export function besideOf(tree: AssembledTree, row: TreeRow): readonly string[] {
+  return decisionsWith(decisionAbove(tree, row) ?? row.parent ?? undefined, tree, row);
+}
+
+export function decisionsNotAbove(tree: AssembledTree, row: TreeRow): readonly string[] {
+  const above = new Set<string>();
+  for (let up = row.parent; up !== null; up = tree.rows.get(up)?.parent ?? null) above.add(up);
+  return decisionsOf(tree, row).filter((id) => {
+    const decided = tree.rows.get(id);
+    return !above.has(id) && !(decided?.kind === "answer" && above.has(decided.parent ?? ""));
+  });
+}
+
 export interface SpecGroup {
-  readonly source: string | null;
+  readonly beside: readonly string[];
   readonly requirements: readonly string[];
 }
 
 export function specGroups(tree: AssembledTree): readonly SpecGroup[] {
-  const groups: { source: string | null; requirements: string[] }[] = [];
+  const groups: { beside: readonly string[]; requirements: string[] }[] = [];
   for (const row of rowsOf(tree, "requirement")) {
+    const beside = besideOf(tree, row);
     const last = groups.at(-1);
-    if (last !== undefined && last.source === row.parent) last.requirements.push(row.id);
-    else groups.push({ requirements: [row.id], source: row.parent });
+    const same =
+      last?.beside.length === beside.length && beside.every((id, at) => last.beside[at] === id);
+    if (last !== undefined && same) last.requirements.push(row.id);
+    else groups.push({ beside, requirements: [row.id] });
   }
   return groups;
+}
+
+export function rowWordsOf(tree: AssembledTree, max: number): ReadonlyMap<string, string> {
+  const words = new Map<string, string>();
+  for (const id of tree.order) {
+    const row = tree.rows.get(id);
+    if (row?.address === undefined) continue;
+    if (row.kind !== "requirement" && row.kind !== "check") continue;
+    words.set(row.address, firstLineIn(tree, row, max));
+  }
+  return words;
 }
 
 export interface VerificationEntry {

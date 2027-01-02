@@ -1,0 +1,7 @@
+kind: Fixed
+body: >-
+  The launcher starts Oh My Pi over the Agent Client Protocol in a pod. Before, it refused each such start, because its
+  check of the image also looked for the directory of the agent's rules, which the launcher writes only after that check.
+time: 2027-01-02T04:14:50Z
+custom:
+  Issue: INFRA-8609

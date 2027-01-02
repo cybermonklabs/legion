@@ -133,7 +133,7 @@ var oldestOwedRowSQL = `
 	select coalesce(o.event_id, 0), o.id, coalesce(e.issue_key, e.artifact_id::text, e.project_key, ''), o.since
 	from (
 		(select d.event_id, d.id::text as id, d.created_at as since from delivery_intents d
-		 where d.state = 'pending' and not ` + model.LaterReleaseIntentSQL("d") + ` order by d.created_at, d.id limit 1)
+		 where d.state = 'pending' order by d.created_at, d.id limit 1)
 		union all
 		(select event_id, '', received_at from outbox_role_copy_expiries
 		 where settled_at is null order by received_at, event_id limit 1)
@@ -145,7 +145,7 @@ var oldestOwedRowSQL = `
 
 var owedRowsOfSQL = `
 	select '` + sendIntent + `' as kind, d.target, d.addressee from delivery_intents d
-	where d.state = 'pending' and (d.event_id = $1 or d.id::text = $2) and not ` + model.LaterReleaseIntentSQL("d") + `
+	where d.state = 'pending' and (d.event_id = $1 or d.id::text = $2)
 	union
 	select '` + sendRoleKept + `', 'role:' || role, '' from outbox_role_copy_expiries
 	where settled_at is null and event_id = $1
@@ -401,7 +401,7 @@ func (r *owedReader) owesCopy(ctx context.Context, deps Deps, event *batchEvent,
 		return state != skipped, nil
 	}
 	for _, one := range event.intents {
-		if one.laterRelease || one.intent.State != model.IntentPending {
+		if one.intent.State != model.IntentPending {
 			continue
 		}
 		holder := ""

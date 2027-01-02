@@ -1,7 +1,6 @@
+import type { Artifact } from "@legion/contracts";
 import { queryOptions, type UseQueryResult, useQuery } from "@tanstack/react-query";
-
 import { api } from "../../api/client";
-import type { Artifact } from "../../api/types";
 import type { ProjectDocumentRoute } from "../refs/page-routes";
 
 export const projectArtifactQuery = (route: ProjectDocumentRoute | undefined) =>

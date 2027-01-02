@@ -24,7 +24,7 @@ func NoThreadText(id string) string {
 var seenThreadsStatement = `
 	select a.id::text from ` + askrows.Sight("$2") + ` a where a.id = any($1::uuid[]) and a.sees
 	union all
-	select c.id::text from comments c where c.id = any($1::uuid[]) and ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2")
+	select c.id::text from comments c where c.id = any($1::uuid[]) and ` + access.PostClause("c", "$2")
 
 // SeenThreads says which of ids, the ids of asks and of comments, viewer may read.
 func SeenThreads(ctx context.Context, q Queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {

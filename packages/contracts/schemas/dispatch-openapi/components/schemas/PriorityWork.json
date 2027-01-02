@@ -4,18 +4,22 @@
       "additionalProperties": {
         "type": "integer"
       },
+      "description": "The open issues in each lifecycle status.",
       "type": [
         "object",
         "null"
       ]
     },
     "claimed": {
+      "description": "The open issues that a session holds now.",
       "type": "integer"
     },
     "closed_last_7_days": {
+      "description": "The issues closed in the last seven days.",
       "type": "integer"
     },
     "newest_event_at": {
+      "description": "When the newest event of any of these issues was written, and null where none has one.",
       "format": "date-time",
       "type": [
         "null",
@@ -23,6 +27,7 @@
       ]
     },
     "open_asks": {
+      "description": "The open asks on the open issues.",
       "type": "integer"
     }
   },

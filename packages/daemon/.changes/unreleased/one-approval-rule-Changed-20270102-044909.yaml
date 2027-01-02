@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  After its spec is approved, a child architect no longer sends a changed check to the person.
+  It submits a changed requirement, check or scope to its parent, because Dispatch reads a child's
+  checks only from its last approved Verification. It adds a check instead of editing an approved
+  one, since Dispatch sends an edited check to a person, and the parent approves an added check at
+  once with `dispatch parent-approve`.
+time: 2027-01-02T04:49:09Z
+custom:
+  Issue: one-approval-rule

@@ -800,6 +800,98 @@ func TestACatchUpPastTheEditItemLimitUsesTheColdFallback(t *testing.T) {
 	}
 }
 
+func appendKeystrokes(t *testing.T, persist *PgVersioned, artifactID string, strokes int) {
+	t.Helper()
+	typist := crdt.New()
+	run := typist.GetText("keystrokes")
+	for range strokes {
+		before := typist.StateVector()
+		typist.Transact(func(txn *crdt.Transaction) { run.Insert(txn, run.Len(), "x", nil) })
+		appendUpdates(t, persist, artifactID, crdt.EncodeStateAsUpdateV1(typist, before))
+	}
+}
+
+func TestACopyJoinsDeletedTextOnlyWhereItStillHoldsTooManyItems(t *testing.T) {
+	t.Parallel()
+	const strokes = 32
+	typed := crdt.New()
+	text := typed.GetText("keystrokes")
+	types := func() {
+		for range strokes {
+			typed.Transact(func(txn *crdt.Transaction) { text.Insert(txn, text.Len(), "x", nil) })
+		}
+	}
+	types()
+	typed.Transact(func(txn *crdt.Transaction) { text.Delete(txn, 0, strokes) })
+	types()
+	cloned, merged := typed.Clone(), typed.Clone()
+	crdt.RunGC(merged)
+	if all, apart, joined := typed.StructCount(), cloned.StructCount(), merged.StructCount(); all <= apart || apart <= joined {
+		t.Fatalf("the document holds %d items, its clone %d and the merged clone %d, want fewer each time", all, apart, joined)
+	}
+	for _, row := range []struct {
+		name        string
+		limit, want int
+	}{
+		{"its clone fits", cloned.StructCount(), cloned.StructCount()},
+		{"its clone holds one item too many", cloned.StructCount() - 1, merged.StructCount()},
+	} {
+		joined := joinedCopy(typed, func(copied *crdt.Doc) bool { return copied.StructCount() > row.limit })
+		if got := joined.StructCount(); got != row.want {
+			t.Errorf("where %s, the copy holds %d items, want %d", row.name, got, row.want)
+		}
+		if got, want := joined.GetText("keystrokes").ToString(), text.ToString(); got != want {
+			t.Errorf("where %s, the copy reads %q, want %q", row.name, got, want)
+		}
+	}
+}
+
+func TestAnEditLoadsOnceWhereItsStoredLettersJoinWithinTheItemLimit(t *testing.T) {
+	t.Parallel()
+	const strokes = 32
+	for _, row := range []struct {
+		name         string
+		lettersFirst bool
+	}{
+		{name: "the history holds the letters before the edit's load", lettersFirst: true},
+		{name: "the history that replaces it brings them"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, database, loads, artifactID := newPreloadService(t, preloadedText)
+			persist := loads.VersionedStore.(*PgVersioned)
+			base, err := persist.LoadForEdit(context.Background(), artifactID, crdt.NewClientID())
+			if err != nil || base.Doc == nil {
+				t.Fatalf("load the limit fixture: %v", err)
+			}
+			limit := base.Doc.StructCount() + strokes/2
+			persist.maxPendingItems, service.maxPendingItems = limit, limit
+			if row.lettersFirst {
+				appendKeystrokes(t, persist, artifactID, strokes)
+			}
+			loaded := loadBeforeTheLock(t, service, loads, artifactID)
+			if !row.lettersFirst {
+				appendKeystrokes(t, persist, artifactID, strokes)
+			}
+			if _, err := database.Pool.Exec(context.Background(), `update doc_room_state set generation = generation + 1 where artifact_id = $1`, artifactID); err != nil {
+				t.Fatalf("replace the history after the load: %v", err)
+			}
+			if folded := loads.folds.Load(); folded != 0 {
+				t.Errorf("the step before the lock folded the history %d times after its load, want none: the letters join within the limit of %d items", folded, limit)
+			}
+			folded := loads.folds.Load()
+			outcome, tried := editUnderTheLock(t, service, loads, loaded, artifactID, replaceOp("Bravo", "Baker"), nil)
+			if again := loads.folds.Load() - folded; tried != 1 || again != 0 {
+				t.Errorf("under the lock the edit loaded the replaced history %d times and then folded it %d times, want once and none", tried, again)
+			}
+			requireEditStored(t, database, artifactID, outcome, strings.Replace(preloadedText, "Bravo", "Baker", 1))
+			if got, want := openByRead(t, service, artifactID).GetText("keystrokes").ToString(), strings.Repeat("x", strokes); got != want {
+				t.Errorf("the document holds the typed letters %q after the edit, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestAHistoryNoEditCanOwnIsFoldedBeforeTheLock(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

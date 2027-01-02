@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-type stepReportRead struct {
+type StepReportRead struct {
 	report.Receipt
 	Worker TourCaller
 }
@@ -53,13 +53,13 @@ func NewPersonsAgent(t *testing.T, rig *BrokerTokenRig, person string, projects 
 	return TourCaller{Token: session, Broker: caller}
 }
 
-func SeedStepReportRead(t *testing.T, rig *BrokerTokenRig, issue, person, body string) stepReportRead {
+func SeedStepReportRead(t *testing.T, rig *BrokerTokenRig, issue, person, body string) StepReportRead {
 	t.Helper()
 	worker := NewReportReadWorker(t, rig, core.LegionProjectOfForTest(issue), person)
-	return seedStepReportForWorker(t, rig, issue, body, worker.Token, worker)
+	return SeedStepReportForWorker(t, rig, issue, body, worker.Token, worker)
 }
 
-func seedStepReportForWorker(t *testing.T, rig *BrokerTokenRig, issue, body, session string, worker TourCaller) stepReportRead {
+func SeedStepReportForWorker(t *testing.T, rig *BrokerTokenRig, issue, body, session string, worker TourCaller) StepReportRead {
 	t.Helper()
 	project := core.LegionProjectOfForTest(issue)
 	daemon := NewBrokerCaller(t)
@@ -82,10 +82,10 @@ func seedStepReportForWorker(t *testing.T, rig *BrokerTokenRig, issue, body, ses
 		receipt.HandoffID == "" || !receipt.Facts.SameAs(facts) {
 		t.Fatalf("seeded report receipt = %+v, want the accepted report and handoff of %s/%s/1 from %s", receipt, issue, run, session)
 	}
-	return stepReportRead{Receipt: receipt, Worker: worker}
+	return StepReportRead{Receipt: receipt, Worker: worker}
 }
 
-func (seed stepReportRead) Paths() map[string]string {
+func (seed StepReportRead) Paths() map[string]string {
 	path := "/issues/" + seed.Issue + "/runs/" + seed.Run
 	run := "/api/v2" + path
 	return map[string]string{
@@ -95,7 +95,7 @@ func (seed stepReportRead) Paths() map[string]string {
 	}
 }
 
-func (seed stepReportRead) RequireReceipt(t *testing.T, path string, response *httptest.ResponseRecorder) {
+func (seed StepReportRead) RequireReceipt(t *testing.T, path string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	got := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "read the seeded report at "+path, response, http.StatusOK))
 	if !reflect.DeepEqual(got, seed.Receipt) {

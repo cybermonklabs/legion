@@ -801,7 +801,7 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 		if row.Kind != model.RecipientKindSession || !slices.Contains(readers[event.Comment], row.Addressee) {
 			strangers = append(strangers, fmt.Sprintf("%s, %s of comment %s, want the sessions %v", at, event.Type, event.Comment, readers[event.Comment]))
 		}
-		if words := event.ByPerson && model.PersonWordsEvent("user", event.Type); row.Words != words {
+		if words := event.ByPerson && strings.Contains(model.PersonWordsEventTypesSQL, "'"+event.Type+"'"); row.Words != words {
 			misjudged = append(misjudged, fmt.Sprintf("%s, %s: person_words %t, want %t", at, event.Type, row.Words, words))
 		}
 		switch {

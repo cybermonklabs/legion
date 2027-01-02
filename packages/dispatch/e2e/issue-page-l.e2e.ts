@@ -19,12 +19,10 @@ import {
   createAsk,
   createComment,
   createIssue,
-  createMessage,
   createProject,
   deleteComment,
   getArtifactBlocks,
   getIssueEvents,
-  getMessage,
   getMyState,
   listComments,
   patchIssue,
@@ -101,9 +99,9 @@ import { pressChord } from "./keyboard";
 import { runClockUntil, watchWrites } from "./keyed-writes";
 import { commentWithBody } from "./margin-helpers";
 import { expectClearPresses } from "./press-areas";
-import { spendPageClock } from "./round-trips";
+import { spendPageClock, spendTwoDwells } from "./round-trips";
 import { expect, test } from "./test";
-import { type ApiRequests, watchApiRequests } from "./traffic";
+import { watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 const PHONE_FORM_MAX = 760;
@@ -703,16 +701,14 @@ test.skip("what the reader sends from the box past the first 50 rows is drawn, i
   });
 });
 
-async function replyToMessage(key: string, turn: string, words: string): Promise<string> {
+async function replyToPost(key: string, turn: string, words: string): Promise<string> {
   const read = async () =>
-    ((await getMessage(key, turn)).replies ?? []).find(
-      (one) => one.body === words && one.in_reply_to === turn
-    )?.id;
+    (await listComments(key)).find((one) => one.body === words && one.answers === turn)?.id;
   await expect
-    .poll(read, { message: `Dispatch holds no reply "${words}" to message ${turn}` })
+    .poll(read, { message: `Dispatch holds no reply "${words}" to post ${turn}` })
     .toBeDefined();
   const id = await read();
-  if (id === undefined) throw new Error(`Dispatch holds no reply "${words}" to message ${turn}`);
+  if (id === undefined) throw new Error(`Dispatch holds no reply "${words}" to post ${turn}`);
   return id;
 }
 
@@ -731,7 +727,7 @@ test("what the reader sends from the box as a reply to a turn of the daemon's th
     await expect(composerTarget(page), "the history's Reply draws no target line").toBeVisible();
     const words = "A reply to the daemon's turn, from the history.";
     await sendFromComposer(page, words);
-    const sent = await replyToMessage(seeded.key, seeded.daemon.id, words);
+    const sent = await replyToPost(seeded.key, seeded.daemon.id, words);
     const reply = historyItem(page, sent);
     await expect(reply, "the reply is not drawn in the panel's history").toBeVisible();
     await expect(
@@ -863,7 +859,7 @@ test("a reply to a turn of the history that lands after a live update took away 
     browser,
     async () => {
       const issue = await seedSendLanding();
-      const daemon = await createMessage(
+      const daemon = await createComment(
         issue.key,
         { body: "The planner's session was replaced; its claim moves to the new one." },
         daemonOf("CORE")
@@ -887,7 +883,7 @@ test("a reply to a turn of the history that lands after a live update took away 
       await expect(field, "the line at the foot took no caret").toBeFocused();
       const { held } = await holdFirstRequest(
         page,
-        new RegExp(`/api/v1/issues/${seeded.key}/messages(?:\\?|$)`),
+        new RegExp(`/api/v1/issues/${seeded.key}/comments(?:\\?|$)`),
         { method: "POST" }
       );
       await field.press("Enter");
@@ -909,7 +905,7 @@ test("a reply to a turn of the history that lands after a live update took away 
       await nextFrames(page);
       expect(await moves(), "the focus left the page's body before the reply landed").toEqual([]);
       await send.continue();
-      const sent = await replyToMessage(seeded.key, seeded.daemon, words);
+      const sent = await replyToPost(seeded.key, seeded.daemon, words);
       await expect(
         historyItem(page, sent),
         "the reply landed and the panel's history draws no turn of it"
@@ -1589,26 +1585,6 @@ async function seedReadMarks() {
       ":::requirement{#r-one}\nThe spec of this issue is read whole at its view.\n:::\n"
     ),
   };
-}
-
-async function spendTwoDwells(page: Page, traffic: ApiRequests): Promise<void> {
-  const ended = () => traffic.quietFor(0);
-  await expect
-    .poll(ended, { intervals: [20], message: "a request of the page never ended" })
-    .toBe(true);
-  for (const half of ["first", "second"] as const) {
-    await page.evaluate(() => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      const probe = new IntersectionObserver(() => {
-        probe.disconnect();
-        resolve();
-      });
-      probe.observe(document.documentElement);
-      return promise;
-    });
-    if (half === "first") await page.clock.runFor(DWELL_MS);
-    else await spendPageClock(page, DWELL_MS, ended, true, "a request the span sent never ended");
-  }
 }
 
 // SLOW(>=2s): forty comments seeded and three issues opened, each mark read from the server.

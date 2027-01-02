@@ -587,7 +587,7 @@ func TestACheckInChangeAndRemovalReachTheSameSessionsWithRecipientsAtCommit(t *t
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{RecipientsAtCommit: test.stored})
+			f := newCheckInFixtureServing(t, checkInStart, testserver.TestServerOptions{RecipientsByLookup: !test.stored})
 			view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
 			target := checkInTarget(f.Issue)
 			requireStatus(t, "change the assigned session", f.send(t, http.MethodPatch, target, checkInBody(map[string]any{"session_id": apitest.AnswersOther}), "bob"), http.StatusOK, "")
@@ -1069,7 +1069,7 @@ func TestTheEarlyRecordsRefusalDeclaresItsDueTimeAndNow(t *testing.T) {
 
 func TestTheCheckInClockHooksDeclareTheOffsetBody(t *testing.T) {
 	t.Parallel()
-	files, err := api.RenderOpenAPI()
+	files, err := testserver.RenderedOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
