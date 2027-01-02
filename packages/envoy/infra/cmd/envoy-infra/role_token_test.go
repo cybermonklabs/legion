@@ -1106,8 +1106,16 @@ func TestAWSRoleTokenSignInChecksTheRoleAndTheLogin(t *testing.T) {
 
 	code, out := signIn(t, as(role, natscred.ClickHouseUser)...)
 	require.Equal(t, 0, code, out)
-	require.Contains(t, out, "admitted the token of "+role+" as clickhouse")
+	require.Contains(t, out, hub.URL()+" admitted the token of "+role+" as clickhouse")
 	require.EqualValues(t, 1, mints.Load())
+
+	withQuery := as(role, natscred.ClickHouseUser)
+	withQuery[6] = hub.URL() + "/fixture-path?fixture-query=fixture-value"
+	code, out = signIn(t, withQuery...)
+	require.Equal(t, 0, code, out)
+	require.Contains(t, out, hub.URL()+" admitted the token of "+role+" as clickhouse")
+	require.NotContains(t, out, "fixture-", "the output names the server by its scheme and host alone, as a proxy's path or query can carry a credential")
+	require.EqualValues(t, 2, mints.Load())
 
 	code, out = signIn(t, as(role, natscred.ServiceUser)...)
 	require.Equal(t, 1, code, "control: NATS refuses the token as another user")

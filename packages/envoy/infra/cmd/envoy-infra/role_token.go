@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -222,7 +223,10 @@ func runAWSRoleSignIn(ctx context.Context, audience, role, urls, user string, st
 		stderrf(stderr, "envoy-infra aws-role-token: NATS did not admit the token of %s as %s: %v\n", role, user, err)
 		return 1
 	}
-	server := conn.ConnectedUrlRedacted()
+	server := "NATS"
+	if connected, err := url.Parse(conn.ConnectedUrl()); err == nil && connected.Scheme != "" && connected.Host != "" {
+		server = connected.Scheme + "://" + connected.Host
+	}
 	conn.Close()
 	stderrf(stderr, "envoy-infra aws-role-token: %s admitted the token of %s as %s\n", server, role, user)
 	return 0
