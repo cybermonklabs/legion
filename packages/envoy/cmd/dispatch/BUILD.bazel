@@ -2632,6 +2632,36 @@ dispatch_build_test(
     ],
 )
 
+[
+    dispatch_build_test(
+        name = "dispatch_hand_over_%s_test" % name,
+        size = "medium",
+        builds = {"DISPATCH_PREVIOUS_BUILD": build},
+        data = _CURRENT_DATA,
+        deadline = 120,
+        env = dict(
+            _CURRENT_ENV,
+            DISPATCH_TEST_LAZY_TEMPLATES = "1",
+        ),
+        inner = ":dispatch_twobuild_inner",
+        services = ["postgres"],
+        tags = [
+            "cpu:2",
+            "resources:memory:3700",
+            "x86_64",
+        ],
+        test = test,
+        tools = ["jq"],
+    )
+    for name, build, test in [
+        ("same_passes", ":dispatch_current_build", "TestTwoBuildsPassTheRightToSendWhileBothWrite"),
+        ("same_kill", ":dispatch_current_build", "TestAPostThatAKilledBuildSentIsStoredOnceWhenTheOtherTakesOver"),
+        ("before_passes", "//packages/envoy/scripts:dispatch_previous_release", "TestTwoBuildsPassTheRightToSendWhileBothWrite"),
+        ("before_kill", "//packages/envoy/scripts:dispatch_previous_release", "TestAPostThatAKilledBuildSentIsStoredOnceWhenTheOtherTakesOver"),
+        ("before_migrations", "//packages/envoy/scripts:dispatch_previous_release", "TestTwoBuildsKeepEachPostThroughTheMigrations"),
+    ]
+]
+
 _UPKEEP_CURRENT_ENV = dict(
     _CURRENT_ENV,
     DISPATCH_TEST_LAZY_TEMPLATES = "1",
