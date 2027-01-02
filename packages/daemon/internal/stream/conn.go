@@ -469,12 +469,12 @@ func (c *Conn) requestUntil(ctx context.Context, replyWait func() context.Contex
 		c.mu.Unlock()
 	}()
 
-	if err := c.writeWithin(ctx, frame); err != nil {
-		return nil, err
-	}
-	reply := context.Background()
+	reply := ctx
 	if replyWait != nil {
 		reply = replyWait()
+	}
+	if err := c.writeWithin(reply, frame); err != nil {
+		return nil, err
 	}
 	select {
 	case got := <-answer:
