@@ -347,8 +347,9 @@ func TestCheckRunAnnotationsRefusesALinkThatSkipsOrRepeatsAPage(t *testing.T) {
 			t.Parallel()
 			var calls atomic.Int32
 			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-				calls.Add(1)
-				w.Header().Set("Link", fmt.Sprintf(`<%s?page=%s>; rel="next"`, githubtest.URL(r, r.URL.Path), row.page))
+				if calls.Add(1) == 1 {
+					w.Header().Set("Link", fmt.Sprintf(`<%s?page=%s>; rel="next"`, githubtest.URL(r, r.URL.Path), row.page))
+				}
 				_, _ = fmt.Fprint(w, `[{"annotation_level":"failure","message":"one"}]`)
 			}})
 			annotations, err := pageTestClient(t, base).CheckRunAnnotations(t.Context(), "test-installation-token", "acme", "widgets", 7)
