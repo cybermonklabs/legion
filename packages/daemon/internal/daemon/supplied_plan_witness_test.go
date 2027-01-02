@@ -50,6 +50,15 @@ type suppliedPlanLogRow struct {
 	Payload   json.RawMessage `json:"payload"`
 }
 
+type suppliedPlanStepRecord struct {
+	ID        string     `json:"id"`
+	Issue     string     `json:"issue"`
+	Task      string     `json:"task"`
+	Step      int        `json:"step"`
+	Kind      string     `json:"kind"`
+	StartedAt *time.Time `json:"started_at"`
+}
+
 func suppliedPlanLogIssue(row suppliedPlanLogRow) (string, error) {
 	switch row.Type {
 	case "plan.recorded", "step.recorded":
@@ -100,6 +109,7 @@ type suppliedPlanVersion struct {
 	Blocks   *[]struct {
 		ID         string `json:"id"`
 		Type       string `json:"type"`
+		BlockID    string `json:"block_id"`
 		Attributes []struct {
 			Name  string          `json:"name"`
 			Value json.RawMessage `json:"value"`
@@ -158,6 +168,19 @@ func suppliedPlanDocumentGraph(issue string, answer json.RawMessage) (suppliedPl
 	return version, graph, nil
 }
 
+func suppliedPlanDocumentKeys(version suppliedPlanVersion) map[string]string {
+	keys := map[string]string{}
+	if version.Blocks == nil {
+		return keys
+	}
+	for _, block := range *version.Blocks {
+		if block.Type == "plan_task" && block.BlockID != "" {
+			keys[block.ID] = block.BlockID
+		}
+	}
+	return keys
+}
+
 func sameSuppliedPlanGraph(got, want []suppliedPlanTask) bool {
 	byID := func(a, b suppliedPlanTask) int { return strings.Compare(a.ID, b.ID) }
 	return slices.EqualFunc(slices.SortedFunc(slices.Values(got), byID), slices.SortedFunc(slices.Values(want), byID),
@@ -183,6 +206,81 @@ func suppliedPlanGraphText(graph []suppliedPlanTask) string {
 	return "[" + strings.Join(parts, " ") + "]"
 }
 
+var errSuppliedPlanLogIncomplete = errors.New("the log is incomplete")
+
+type suppliedPlanWitness struct {
+	issue                    string
+	receipt, run, step, task string
+	started                  *time.Time
+}
+
+func (w suppliedPlanWitness) logHolds(selection suppliedPlanLogEvent, rows []suppliedPlanLogRow) error {
+	held, accepted, positioned := false, w.receipt == "", w.step == ""
+	for _, row := range rows {
+		owner, err := suppliedPlanLogIssue(row)
+		if err != nil {
+			return err
+		}
+		if owner != w.issue {
+			continue
+		}
+		switch row.Type {
+		case "plan.recorded":
+			held = held || row.ID == selection.ID
+		case report.Event:
+			if row.ID <= selection.ID || !row.CreatedAt.After(selection.CreatedAt) {
+				return fmt.Errorf("event %d of %s reports a run at or before the selection %d of %s",
+					row.ID, w.issue, selection.ID, selection.CreatedAt.Format(time.RFC3339Nano))
+			}
+			var wake report.Wake
+			if err := json.Unmarshal(row.Payload, &wake); err != nil {
+				return fmt.Errorf("event %d of %s: %w", row.ID, w.issue, err)
+			}
+			accepted = accepted || wake.Receipt == w.receipt && wake.Run == w.run
+		case "step.recorded":
+			var step suppliedPlanStepRecord
+			if err := json.Unmarshal(row.Payload, &step); err != nil {
+				return fmt.Errorf("event %d of %s: %w", row.ID, w.issue, err)
+			}
+			if row.ID <= selection.ID || step.StartedAt == nil || !step.StartedAt.After(selection.CreatedAt) {
+				return fmt.Errorf("event %d of %s records a positional step at or before the selection %d of %s",
+					row.ID, w.issue, selection.ID, selection.CreatedAt.Format(time.RFC3339Nano))
+			}
+			if step.ID != w.step {
+				continue
+			}
+			if step.Issue != w.issue || step.Task != w.task || step.Step != 1 || step.Kind != "step" ||
+				w.started != nil && !step.StartedAt.Equal(*w.started) {
+				return fmt.Errorf("event %d of %s is not the first step of the task %s: issue %s, task %q, step %d, kind %q, started %s",
+					row.ID, w.issue, w.task, step.Issue, step.Task, step.Step, step.Kind, step.StartedAt.Format(time.RFC3339Nano))
+			}
+			positioned = true
+		}
+	}
+	switch {
+	case !held:
+		return fmt.Errorf("%w: %s holds no selection event %d", errSuppliedPlanLogIncomplete, w.issue, selection.ID)
+	case !accepted:
+		return fmt.Errorf("%w: %s holds no accepted report %s of the run %s", errSuppliedPlanLogIncomplete, w.issue, w.receipt, w.run)
+	case !positioned:
+		return fmt.Errorf("%w: %s holds no positional step %s", errSuppliedPlanLogIncomplete, w.issue, w.step)
+	}
+	return nil
+}
+
+func suppliedPlanEarlyStep(t *testing.T, issue string, selection suppliedPlanLogEvent, rows []suppliedPlanLogRow) []suppliedPlanLogRow {
+	t.Helper()
+	at := selection.CreatedAt.Add(-time.Second)
+	payload, err := json.Marshal(map[string]any{
+		"id": "an-early-step", "issue": issue, "task": "i", "step": 1, "kind": "step", "started_at": at,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	early := suppliedPlanLogRow{ID: selection.ID - 1, Type: "step.recorded", IssueKey: &issue, CreatedAt: at, Payload: payload}
+	return append(slices.Clone(rows), early)
+}
+
 const (
 	suppliedPlanWitnessIssue    = "EXAMPLE-11"
 	suppliedPlanWitnessArtifact = "0d1cd0de-8a2a-4b0e-9f2a-3f7b1c2d4e5f"
@@ -190,6 +288,9 @@ const (
 	suppliedPlanWitnessSelector = "supplied-plan-architect"
 	suppliedPlanWitnessWriter   = "legion-daemon:EXAMPLE"
 	suppliedPlanWitnessProject  = "EXAMPLE"
+	suppliedPlanWitnessReceipt  = "3f2e1d0c-4b5a-4698-8071-2a3b4c5d6e7f"
+	suppliedPlanWitnessRun      = "5a4b3c2d-1e0f-4a9b-8c7d-6e5f4a3b2c1d"
+	suppliedPlanWitnessStep     = "9e8d7c6b-5a49-4382-9170-0f1e2d3c4b5a"
 	suppliedPlanWitnessSelected = int64(4201)
 )
 
@@ -199,6 +300,14 @@ func suppliedPlanWitnessGraph() []suppliedPlanTask {
 	return []suppliedPlanTask{
 		{ID: "i", Role: "implementer", Needs: []string{}, Attests: []string{}, Merges: new(false)},
 		{ID: "r", Role: "reviewer", Needs: []string{"i"}, Attests: []string{"i"}},
+	}
+}
+
+func suppliedPlanWitnessOf() suppliedPlanWitness {
+	started := suppliedPlanWitnessAt.Add(time.Minute)
+	return suppliedPlanWitness{
+		issue: suppliedPlanWitnessIssue, receipt: suppliedPlanWitnessReceipt, run: suppliedPlanWitnessRun,
+		step: suppliedPlanWitnessStep, task: "i", started: &started,
 	}
 }
 
@@ -259,6 +368,34 @@ func suppliedPlanWitnessDocument(t *testing.T, omitMerges bool) json.RawMessage 
 	return raw
 }
 
+func suppliedPlanWitnessRow(t *testing.T, id int64, kind string, at time.Time, payload map[string]any) suppliedPlanLogRow {
+	t.Helper()
+	issue := suppliedPlanWitnessIssue
+	row := suppliedPlanLogRow{ID: id, Type: kind, IssueKey: &issue, CreatedAt: at}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.Payload = raw
+	return row
+}
+
+func suppliedPlanWitnessLog(t *testing.T, selection suppliedPlanLogEvent) []suppliedPlanLogRow {
+	t.Helper()
+	witness := suppliedPlanWitnessOf()
+	return []suppliedPlanLogRow{
+		suppliedPlanWitnessRow(t, selection.ID, "plan.recorded", selection.CreatedAt, map[string]any{
+			"issue": witness.issue, "id": suppliedPlanWitnessPlan,
+		}),
+		suppliedPlanWitnessRow(t, selection.ID+2, "step.recorded", witness.started.Add(time.Second), map[string]any{
+			"id": witness.step, "issue": witness.issue, "task": witness.task, "step": 1, "kind": "step", "started_at": witness.started,
+		}),
+		suppliedPlanWitnessRow(t, selection.ID+3, report.Event, witness.started.Add(2*time.Minute), map[string]any{
+			"run": witness.run, "receipt": witness.receipt,
+		}),
+	}
+}
+
 func TestSuppliedPlanWitnessReadsTheSuppliedGraphInEitherView(t *testing.T) {
 	t.Parallel()
 	want := suppliedPlanWitnessGraph()
@@ -269,6 +406,9 @@ func TestSuppliedPlanWitnessReadsTheSuppliedGraphInEitherView(t *testing.T) {
 	version, graph, err := suppliedPlanDocumentGraph(suppliedPlanWitnessIssue, suppliedPlanWitnessDocument(t, false))
 	if err != nil || version.Number != 1 || !sameSuppliedPlanGraph(graph, want) {
 		t.Errorf("the version 1 view reads %s (%v), want %s", suppliedPlanGraphText(graph), err, suppliedPlanGraphText(want))
+	}
+	if keys := suppliedPlanDocumentKeys(version); keys["i"] != suppliedPlanWitnessIssue+"/plan-md#b-i@1" {
+		t.Errorf("the version 1 view pins the task i to %q, want the document's own block key", keys["i"])
 	}
 }
 
@@ -285,5 +425,52 @@ func TestSuppliedPlanWitnessRefusesAViewThatOmitsMerges(t *testing.T) {
 	}
 	if sameSuppliedPlanGraph(graph, want) {
 		t.Errorf("the version 1 view without the implementer's merges reads as the supplied graph %s", suppliedPlanGraphText(graph))
+	}
+}
+
+func TestSuppliedPlanWitnessRefusesALogMissingOrMisplacingItsRows(t *testing.T) {
+	t.Parallel()
+	witness := suppliedPlanWitnessOf()
+	event := suppliedPlanWitnessEvent(t, suppliedPlanWitnessTasks(false))
+	sealed := suppliedPlanWitnessLog(t, event)
+	if err := witness.logHolds(event, sealed); err != nil {
+		t.Fatalf("the witness refuses the sealed log: %v", err)
+	}
+	early := witness.started.Add(-time.Hour)
+	for _, test := range []struct {
+		name string
+		rows func() []suppliedPlanLogRow
+	}{
+		{"a positional step before the selection", func() []suppliedPlanLogRow {
+			return append(slices.Clone(sealed), suppliedPlanWitnessRow(t, event.ID-1, "step.recorded", early, map[string]any{
+				"id": suppliedPlanWitnessStep, "issue": witness.issue, "task": witness.task, "step": 1, "kind": "step", "started_at": early,
+			}))
+		}},
+		{"a positional step of its own issue with no start", func() []suppliedPlanLogRow {
+			return append(slices.Clone(sealed), suppliedPlanWitnessRow(t, event.ID+9, "step.recorded", witness.started.Add(time.Minute), map[string]any{
+				"id": suppliedPlanWitnessStep, "issue": witness.issue, "task": witness.task, "step": 1, "kind": "step",
+			}))
+		}},
+		{"a report before the selection", func() []suppliedPlanLogRow {
+			return append(slices.Clone(sealed), suppliedPlanWitnessRow(t, event.ID-2, report.Event, early, map[string]any{
+				"run": witness.run, "receipt": witness.receipt,
+			}))
+		}},
+		{"no accepted report", func() []suppliedPlanLogRow { return slices.Delete(slices.Clone(sealed), 2, 3) }},
+		{"no positional step", func() []suppliedPlanLogRow { return slices.Delete(slices.Clone(sealed), 1, 2) }},
+		{"no selection", func() []suppliedPlanLogRow { return slices.Delete(slices.Clone(sealed), 0, 1) }},
+		{"a positional step of another task", func() []suppliedPlanLogRow {
+			rows := slices.Clone(sealed)
+			rows[1] = suppliedPlanWitnessRow(t, rows[1].ID, "step.recorded", rows[1].CreatedAt, map[string]any{
+				"id": suppliedPlanWitnessStep, "issue": witness.issue, "task": "r", "step": 1, "kind": "step", "started_at": witness.started,
+			})
+			return rows
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := witness.logHolds(event, test.rows()); err == nil {
+				t.Errorf("the witness admits a log with %s", test.name)
+			}
+		})
 	}
 }

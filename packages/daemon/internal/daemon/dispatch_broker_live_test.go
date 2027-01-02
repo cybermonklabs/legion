@@ -2827,13 +2827,32 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 	if err != nil || empty.Plan != nil || len(empty.Attempts) != 0 {
 		t.Fatalf("work already selected or held before registration: %v", err)
 	}
-	team, planID := uuid.NewString(), uuid.NewString()
-	take := dispatch.TaskTake{TeamRun: team, RequestID: uuid.NewString(), ReadinessRevision: empty.Revision}
-	if _, err := writer.TakeTask(ctx, issue, "i", take); err == nil {
-		t.Fatal("work could be taken before the plan was selected")
-	} else if refused, ok := errors.AsType[*dispatch.Error](err); !ok || refused.Status < 400 || refused.Status >= 500 {
-		t.Fatalf("the early-work control did not reach a Dispatch refusal: %v", err)
+	var supplied json.RawMessage
+	if status := readSuppliedPlanProof(t, reader, documentURL(artifact), &supplied); status != http.StatusOK {
+		t.Fatalf("the daemon could not read the supplied document before its selection (HTTP %d)", status)
 	}
+	unselected, graph, err := suppliedPlanDocumentGraph(issue, supplied)
+	if err != nil || !sameSuppliedPlanGraph(graph, expected) {
+		t.Fatalf("the supplied document before selection is %s, want %s: %v",
+			suppliedPlanGraphText(graph), suppliedPlanGraphText(expected), err)
+	}
+	pinned := suppliedPlanDocumentKeys(unselected)
+	if pinned["i"] == "" || pinned["r"] == "" || pinned["i"] == pinned["r"] {
+		t.Fatalf("the supplied document pins no block key of its own to each task: %+v", pinned)
+	}
+	team, planID := uuid.NewString(), uuid.NewString()
+	take := dispatch.TaskTake{TeamRun: team}
+	refusedTake := func(what, issue, task string, revision int64, status int, code string) {
+		t.Helper()
+		_, err := writer.TakeTask(ctx, issue, task, dispatch.TaskTake{
+			TeamRun: team, RequestID: uuid.NewString(), ReadinessRevision: revision,
+		})
+		refused, ok := errors.AsType[*dispatch.Error](err)
+		if !ok || refused.Status != status || refused.Code != code {
+			t.Fatalf("%s: taking %s of %s answered %v, want %d %s", what, task, issue, err, status, code)
+		}
+	}
+	refusedTake("the early-work control", issue, pinned["i"], empty.Revision, http.StatusNotFound, "RUN_REPORT_NOT_FOUND")
 	write := dispatch.TaskPlanWrite{
 		Generation: 1, Source: "owner", Group: "owner", ArchitectSession: architect.session,
 		PlanDocument: &dispatch.PlanDocument{ArtifactID: artifact, Version: 1}, Tasks: planTasks,
@@ -2998,6 +3017,10 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 		view.Tasks[1].ID != "r" || view.Tasks[1].Ready {
 		t.Fatalf("the plan did not make its selected task ready: %v", err)
 	}
+	if view.Tasks[0].Key != pinned["i"] || view.Tasks[1].Key != pinned["r"] {
+		t.Fatalf("the selected tasks hold the keys %q and %q, want the document's own block keys %q and %q",
+			view.Tasks[0].Key, view.Tasks[1].Key, pinned["i"], pinned["r"])
+	}
 	take.RequestID, take.ReadinessRevision = uuid.NewString(), view.Tasks[0].ReadinessRevision
 	grant, err := writer.TakeTask(ctx, issue, view.Tasks[0].Key, take)
 	if err != nil || grant.Attempt == "" {
@@ -3007,6 +3030,8 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 	if err != nil || len(view.Tasks) != 2 || view.Tasks[0].ID != "i" {
 		t.Fatalf("read the attempt before launching it: %v", err)
 	}
+	refusedTake("the out-of-order review control", issue, pinned["r"], view.Tasks[1].ReadinessRevision,
+		http.StatusConflict, "RUN_REPORT_CONFLICT")
 	implementBinding := report.Binding{
 		TeamRun: team, BindingID: uuid.NewString(), Session: worker.session,
 		ReadinessRevision: view.Tasks[0].ReadinessRevision, Revision: rigCommit,
@@ -3074,55 +3099,35 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 		!slices.Equal(review.Inputs, []dispatch.WorkflowInput{{Attempt: start.ID, Attests: true}}) {
 		t.Fatal("the review did not start on the supplied version after the exact report with its implementation as input")
 	}
-	var planRow, stepRow suppliedPlanLogRow
+	sealed := suppliedPlanWitness{issue: issue, receipt: receipt.ID, run: start.ID, step: stepID, task: "i", started: start.StartedAt}
 	rows := testwait.Until(t, "the sealed log to show the accepted report and positional start", func() ([]suppliedPlanLogRow, bool) {
 		read := readLog(issue, planID)
-		accepted, positioned := false, false
-		for _, row := range read.rows {
-			switch row.Type {
-			case "plan.recorded":
-				if row.ID == event.ID {
-					planRow = row
-				}
-			case report.Event:
-				var wake report.Wake
-				if err := json.Unmarshal(row.Payload, &wake); err != nil {
-					t.Fatal(err)
-				}
-				if wake.Receipt == receipt.ID && wake.Run == start.ID {
-					if row.ID <= event.ID || !row.CreatedAt.After(event.CreatedAt) {
-						t.Fatal("the implementation report appeared before plan selection")
-					}
-					accepted = true
-				}
-			case "step.recorded":
-				var step struct {
-					ID        string     `json:"id"`
-					Issue     string     `json:"issue"`
-					Task      string     `json:"task"`
-					Step      int        `json:"step"`
-					Kind      string     `json:"kind"`
-					StartedAt *time.Time `json:"started_at"`
-				}
-				if err := json.Unmarshal(row.Payload, &step); err != nil {
-					t.Fatal(err)
-				}
-				if row.ID <= event.ID || step.StartedAt != nil && !step.StartedAt.After(event.CreatedAt) {
-					t.Fatal("the authenticated log shows a positional step before the supplied plan selection")
-				}
-				if step.ID != stepID {
-					continue
-				}
-				if step.Issue != issue || step.Task != "i" || step.Step != 1 || step.Kind != "step" ||
-					step.StartedAt == nil || !step.StartedAt.Equal(*start.StartedAt) {
-					t.Fatalf("the positional step %d is not the implementation task's first step: task %q step %d kind %q",
-						row.ID, step.Task, step.Step, step.Kind)
-				}
-				stepRow, positioned = row, true
+		return read.rows, read.event.ID == event.ID && !errors.Is(sealed.logHolds(event, read.rows), errSuppliedPlanLogIncomplete)
+	})
+	if err := sealed.logHolds(event, rows); err != nil {
+		t.Fatalf("the relayed event log of %s: %v", issue, err)
+	}
+	if err := sealed.logHolds(event, suppliedPlanEarlyStep(t, issue, event, rows)); err == nil {
+		t.Fatalf("the relayed event log of %s admits a positional step before its selection", issue)
+	}
+	planRow, stepRow := suppliedPlanLogRow{}, suppliedPlanLogRow{}
+	for _, row := range rows {
+		if row.Type == "plan.recorded" && row.ID == event.ID {
+			planRow = row
+		}
+		if row.Type == "step.recorded" {
+			var step suppliedPlanStepRecord
+			if err := json.Unmarshal(row.Payload, &step); err != nil {
+				t.Fatal(err)
+			}
+			if step.ID == stepID {
+				stepRow = row
 			}
 		}
-		return read.rows, accepted && positioned && planRow.ID == event.ID
-	})
+	}
+	if planRow.ID != event.ID || stepRow.ID == 0 {
+		t.Fatalf("the sealed log of %s holds no served selection and positional step row: %+v %+v", issue, planRow, stepRow)
+	}
 	t.Run("a log row's owner comes from its record", func(t *testing.T) {
 		other := r.pDaemon
 		for _, served := range []suppliedPlanLogRow{planRow, stepRow} {
@@ -3196,6 +3201,14 @@ func TestPrivateSuppliedPlanSelectionThroughTheBroker(t *testing.T) {
 	}
 	if graph := suppliedPlanEventGraph(directEvent); !sameSuppliedPlanGraph(graph, expected) {
 		t.Fatalf("the architect's committed task graph %+v, want %+v", graph, expected)
+	}
+	directWitness := suppliedPlanWitness{issue: direct}
+	directRows := readLog(direct, directPlan).rows
+	if err := directWitness.logHolds(directEvent, directRows); err != nil {
+		t.Fatalf("the direct event log of %s: %v", direct, err)
+	}
+	if err := directWitness.logHolds(directEvent, suppliedPlanEarlyStep(t, direct, directEvent, directRows)); err == nil {
+		t.Fatalf("the direct event log of %s admits a positional step before its selection", direct)
 	}
 	directDocument := readDocument(direct, directArtifact)
 	view, err = writer.WorkflowSnapshot(ctx, direct)
