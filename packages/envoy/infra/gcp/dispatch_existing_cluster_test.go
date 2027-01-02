@@ -118,6 +118,7 @@ func TestDispatchExistingClusterChildrenTakeTheLookedUpCluster(t *testing.T) {
 	t.Parallel()
 	args := existingClusterArgs()
 	args.OidcAudience = dispatchOidcAudience
+	setAzureKey(args)
 	m, err := runDispatch(t, args, true)
 	require.NoError(t, err)
 	var children int
@@ -130,21 +131,13 @@ func TestDispatchExistingClusterChildrenTakeTheLookedUpCluster(t *testing.T) {
 	require.Positive(t, children, "the component registers Kubernetes children")
 	require.Equal(t, existingClusterIssuer, appEnv(t, m)["DISPATCH_OIDC_ISSUER"])
 
-	defaults, err := runDispatch(t, dispatchArgs(), true)
+	defaults, err := runDispatch(t, dispatchArgsWith(setAzureKey)(), true)
 	require.NoError(t, err)
-	member := func(m *pulumitest.Mocks, accessor string) any {
-		return normalizedProperty(m.Named(t, accessorType, accessor).Inputs["member"])
+	member := func(m *pulumitest.Mocks) any {
+		return normalizedProperty(m.Named(t, accessorType, "example-dispatch-azure-embed-key-accessor").Inputs["member"])
 	}
-	require.Equal(t, existingClusterPrincipal, member(m, "example-dispatch-nats-seed-accessor"))
-	require.Equal(t, member(defaults, "example-dispatch-nats-seed-accessor"), member(m, "example-dispatch-nats-seed-accessor"),
-		"the seed's grant names the principal the component's own cluster gives")
-	require.Equal(t, existingClusterPrincipal+"-listener", member(m, "example-dispatch-listener-nats-seed-accessor"))
-	require.Equal(t, member(defaults, "example-dispatch-listener-nats-seed-accessor"), member(m, "example-dispatch-listener-nats-seed-accessor"),
-		"the listener's seed grant names the principal the component's own cluster gives it")
-	for accessor, account := range dispatchSeedGrantsByUID {
-		require.Equal(t, dispatchPoolRoot+"/kubernetes.serviceaccount.uid/"+mockServiceAccountUID(account), member(m, accessor),
-			"%s names ServiceAccount %s by its uid, in the pool the looked-up cluster reports", accessor, account)
-	}
+	require.Equal(t, existingClusterPrincipal, member(m))
+	require.Equal(t, member(defaults), member(m), "the secret's grant names the principal the component's own cluster gives")
 }
 
 func TestDispatchExistingClusterIssuerTakesTheClustersLocationNotTheRegion(t *testing.T) {
@@ -240,17 +233,11 @@ func TestDispatchRefusesAnExistingClusterDispatchCannotRunIn(t *testing.T) {
 			return nil
 		}, []string{refused + "has no CA certificate, which the component's Kubernetes provider trusts its endpoint by"}},
 		{"no Workload Identity config", func(c resource.PropertyMap) error { c["workloadIdentityConfigs"] = none; return nil },
-			[]string{refused + "has no Workload Identity pool: the pods' principal, and the NATS seed's grant to it, live in that pool"}},
+			[]string{refused + "has no Workload Identity pool: the pods' principal lives in that pool"}},
 		{"an empty Workload Identity pool", func(c resource.PropertyMap) error {
 			c["workloadIdentityConfigs"] = oneBlock(resource.PropertyMap{"workloadPool": resource.NewProperty("")})
 			return nil
-		}, []string{refused + "has no Workload Identity pool: the pods' principal, and the NATS seed's grant to it, live in that pool"}},
-		{"no Secret Manager config", func(c resource.PropertyMap) error { c["secretManagerConfigs"] = none; return nil },
-			[]string{refused + "has the Secret Manager add-on off: every pod mounts the NATS seed through it"}},
-		{"the Secret Manager add-on off", func(c resource.PropertyMap) error {
-			c["secretManagerConfigs"] = oneBlock(resource.PropertyMap{"enabled": resource.NewProperty(false)})
-			return nil
-		}, []string{refused + "has the Secret Manager add-on off: every pod mounts the NATS seed through it"}},
+		}, []string{refused + "has no Workload Identity pool: the pods' principal lives in that pool"}},
 		{"the legacy datapath with no network policy", func(c resource.PropertyMap) error {
 			c["datapathProvider"] = resource.NewProperty("LEGACY_DATAPATH")
 			return nil
@@ -292,7 +279,7 @@ func TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds(t *t
 		c["secretManagerConfigs"] = oneBlock(resource.PropertyMap{"enabled": resource.NewProperty(false)})
 		return nil
 	}
-	seedless := func(*gcp.DispatchArgs) {}
+	unchanged := func(*gcp.DispatchArgs) {}
 	const refused = "envoy-infra:gcp:Dispatch example-dispatch: existingCluster: cluster example-existing in us-central1 "
 	for _, row := range []struct {
 		name   string
@@ -300,14 +287,8 @@ func TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds(t *t
 		answer func(cluster resource.PropertyMap) error
 		want   string
 	}{
-		{"no Workload Identity config", seedless, func(c resource.PropertyMap) error { c["workloadIdentityConfigs"] = none; return nil },
-			refused + "has no Workload Identity pool: the pods' principal lives in that pool"},
-		{"an empty Workload Identity pool", seedless, func(c resource.PropertyMap) error {
-			c["workloadIdentityConfigs"] = oneBlock(resource.PropertyMap{"workloadPool": resource.NewProperty("")})
-			return nil
-		}, refused + "has no Workload Identity pool: the pods' principal lives in that pool"},
-		{"no Secret Manager config and no mounted secret", seedless, func(c resource.PropertyMap) error { c["secretManagerConfigs"] = none; return nil }, ""},
-		{"the Secret Manager add-on off and no mounted secret", seedless, addOnOff, ""},
+		{"no Secret Manager config and no mounted secret", unchanged, func(c resource.PropertyMap) error { c["secretManagerConfigs"] = none; return nil }, ""},
+		{"the Secret Manager add-on off and no mounted secret", unchanged, addOnOff, ""},
 		{"the Secret Manager add-on off and the keyless Azure sign-in", setAzureFederation, addOnOff, ""},
 		{"the Secret Manager add-on off and legionStateTokens", setLegionStateToken, addOnOff,
 			refused + "has the Secret Manager add-on off: the app's pod mounts legionStateTokens through it"},
@@ -329,8 +310,7 @@ func TestDispatchWithNatsAudienceRefusesAnExistingClusterByWhatItStillNeeds(t *t
 			refused + "has the Secret Manager add-on off: the app's pod mounts azureEmbedKeySecret and legionStateTokens through it"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			args := dispatchServiceIdentityArgs()
-			args.ExistingCluster = exampleExistingCluster()
+			args := existingClusterArgs()
 			row.set(args)
 			m := existingClusterMocks(row.answer)
 			err := runDispatchOnMocks(t, m, "example-dispatch", args, newGCPProvider, newRandomProvider, newTailscaleProvider)

@@ -314,8 +314,8 @@ func TestAnAttemptEndedAfterADenialReturnsBoth(t *testing.T) {
 	}}
 
 	err := publishOnce(t, database, publisher, event)
-	if !errors.Is(err, envoybustest.ErrPublishDenied) || !errors.Is(err, unreachable) {
-		t.Fatalf("publish returned %v, want the role route's denial and the author route's connection failure", err)
+	if !errors.Is(err, unreachable) || !strings.Contains(err.Error(), `publish route "role:reviewer": Envoy could not take it`) {
+		t.Fatalf("publish returned %v, want the role route's failure and the author route's connection failure", err)
 	}
 }
 
@@ -350,17 +350,17 @@ func TestEveryDenialNamesItsDestination(t *testing.T) {
 		event  model.Event
 		labels []string
 	}{
-		{"reply to a session's comment", reply, []string{`publish route "role:reviewer"`, `publish author route to "writer"`}},
-		{"reply in an ask's thread", askReply, []string{`publish route "role:reviewer"`, `publish follower route to "asker"`, `publish follower route to "follower"`}},
-		{"claim", claim, []string{`publish route "role:reviewer"`, `publish claim change to "claimant"`}},
+		{"reply to a session's comment", reply, []string{`publish route "role:reviewer": Envoy could not take it`, `publish author route to "writer": bus: NATS denied the publish`}},
+		{"reply in an ask's thread", askReply, []string{`publish route "role:reviewer": Envoy could not take it`, `publish follower route to "asker": bus: NATS denied the publish`, `publish follower route to "follower": bus: NATS denied the publish`}},
+		{"claim", claim, []string{`publish route "role:reviewer": Envoy could not take it`, `publish claim change to "claimant": bus: NATS denied the publish`}},
 	} {
 		err := publishOnce(t, database, publisher, tc.event)
 		if !errors.Is(err, envoybustest.ErrPublishDenied) {
 			t.Fatalf("%s: publish returned %v, want a bus.ErrPublishDenied", tc.name, err)
 		}
 		for _, label := range tc.labels {
-			if !strings.Contains(err.Error(), label+": bus: NATS denied the publish") {
-				t.Fatalf("%s: publish returned %q, which does not name the denied destination as %s", tc.name, err, label)
+			if !strings.Contains(err.Error(), label) {
+				t.Fatalf("%s: publish returned %q, want it to name the destination and its failure: %s", tc.name, err, label)
 			}
 		}
 	}

@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -120,4 +121,8 @@ func (nobodyTold) Fence(_ context.Context, tx pgx.Tx) pgx.Tx { return tx }
 
 func servedForward(role string) *roleForward {
 	return &roleForward{holder: roleHolder, resolvedAt: time.Now(), service: &serviceSend{role: role}}
+}
+
+func roleMentionKey(key string) string {
+	return contracts.RoleForwardDedupeKey(contracts.Envelope{DedupeKey: envoybus.PublishDedupePrefix + key}, "")
 }

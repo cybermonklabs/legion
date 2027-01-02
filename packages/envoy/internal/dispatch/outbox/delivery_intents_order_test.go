@@ -116,9 +116,9 @@ func TestARoleMentionReachesTheHolderAtDeliveryNotTheHolderAtTheWrite(t *testing
 
 	key := model.CommentMentionIdempotencyKey(comment, "role:"+role, "steer", 1)
 	if lane := listener.lanes.of(second); countOfCopies(lane, sendOf(key)) != 1 ||
-		lane[indexOf(lane, sendOf(key))].key != contracts.AgentSendDedupeKey(second, key) {
+		lane[indexOf(lane, sendOf(key))].key != roleMentionKey(key) {
 		t.Fatalf("%s, who holds the role at delivery, holds %+v, want the mention once under %q (the stand-in took %v)",
-			second, lane, contracts.AgentSendDedupeKey(second, key), listener.allSends())
+			second, lane, roleMentionKey(key), listener.allSends())
 	}
 	if lane := listener.lanes.of(first); countOfCopies(lane, sendOf(key)) != 0 {
 		t.Fatalf("%s, who held the role at the write, holds %+v, want no copy of the mention", first, lane)

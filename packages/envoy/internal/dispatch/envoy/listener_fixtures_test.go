@@ -4,10 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"flag"
-	"io"
 	"maps"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,8 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/testcheckout"
 )
 
@@ -29,82 +24,13 @@ var updateListenerFixtures = flag.Bool("update", false,
 const listenerFramesFixture = "packages/envoy/cmd/listener/testdata/dispatch-frames.json"
 
 type listenerFrames struct {
-	Frames        map[string]string          `json:"frames"`
-	Events        map[string]string          `json:"events"`
-	QueuedMessage queuedMessage              `json:"queued_message"`
-	Requests      map[string]listenerRequest `json:"requests"`
-	Actors        map[string]string          `json:"actors"`
-	PayloadTypes  map[string]string          `json:"payload_types"`
-	Payloads      map[string]string          `json:"payloads"`
-	Fields        map[string]map[string]any  `json:"fields"`
-}
-
-type listenerRequest struct {
-	Method string `json:"method"`
-	Target string `json:"target"`
-	Reads  string `json:"reads,omitempty"`
-	Body   string `json:"body,omitempty"`
-}
-
-const requestTarget = "ses_fixture_target"
-
-func clientRequests(t *testing.T) map[string]listenerRequest {
-	t.Helper()
-	made := make(chan listenerRequest, 1)
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Errorf("read the request to %s: %v", r.URL, err)
-		}
-		request := listenerRequest{Method: r.Method, Target: r.URL.RequestURI(), Reads: r.Header.Get(listenerwire.ReadsHeader), Body: string(body)}
-		select {
-		case made <- request:
-		default:
-			t.Errorf("the client made a second request for one call: %+v", request)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if r.Method == http.MethodGet {
-			_, _ = w.Write([]byte(`{"session_id":"` + requestTarget + `","title":"target","machine_id":"test-machine"}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"event_id":"e-1","recipient":"` + requestTarget + `"}`))
-	}))
-	t.Cleanup(listener.Close)
-	tokenFile, _ := identityTokenFile(t)
-	client := New(listener.URL, WithAccountTokenFile(tokenFile))
-	frame := json.RawMessage(`{"delivery":{"attempt":1,"mode":"steer"},"event":{"type":"comment.created"}}`)
-	requests := map[string]listenerRequest{}
-	for name, call := range map[string]func() error{
-		"the read of a session by its id": func() error {
-			_, err := client.Session(t.Context(), requestTarget)
-			return err
-		},
-		"a delivery's read of a session by its id": func() error {
-			_, err := client.SessionIncludingStopped(t.Context(), requestTarget)
-			return err
-		},
-		"a send": func() error {
-			_, err := client.Send(t.Context(), SendInput{TargetSession: requestTarget, Message: "a send", Payload: frame, IdempotencyKey: "fixture-send:steer"})
-			return err
-		},
-		"a direct Send": func() error {
-			const body = "Take this as my next turn."
-			direct := frameJSON(t, struct {
-				Event    model.Event `json:"event"`
-				Delivery any         `json:"delivery"`
-			}{frameAPIEvent("", "message.created", frameMessagePayload("", body, "session:"+requestTarget)), map[string]any{"attempt": 1, "mode": "steer"}})
-			_, err := client.Send(t.Context(), SendInput{TargetSession: requestTarget, Message: body, Payload: json.RawMessage(direct),
-				IdempotencyKey: frameMessage + ":steer", ExpectsReply: contracts.ExpectsReplyOptional,
-				DirectSend: &listenerwire.DirectSend{MessageID: frameMessage, Attempt: 1}})
-			return err
-		},
-	} {
-		if err := call(); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		requests[name] = testwait.Receive(t, "the listener to receive the client's request for "+name, made)
-	}
-	return requests
+	Frames        map[string]string         `json:"frames"`
+	Events        map[string]string         `json:"events"`
+	QueuedMessage queuedMessage             `json:"queued_message"`
+	Actors        map[string]string         `json:"actors"`
+	PayloadTypes  map[string]string         `json:"payload_types"`
+	Payloads      map[string]string         `json:"payloads"`
+	Fields        map[string]map[string]any `json:"fields"`
 }
 
 type queuedMessage struct {
@@ -677,7 +603,6 @@ func TestTheListenersDispatchFramesAreWhatDispatchWrites(t *testing.T) {
 		Frames:        edgeVerdictFrames(t),
 		Events:        listenerEvents(t),
 		QueuedMessage: queuedCopyMessage(),
-		Requests:      clientRequests(t),
 		Actors:        listenerActors(t),
 		PayloadTypes:  types,
 		Payloads:      payloads,

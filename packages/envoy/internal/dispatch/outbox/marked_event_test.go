@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients/recipientstest"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
@@ -721,7 +722,7 @@ func TestTheBatchThatReachesARoleLogsTheSubjectItLeavesOut(t *testing.T) {
 	}
 }
 
-func TestTheLogSaysThatALeftOutRoleNobodyClaimsGotNoCopy(t *testing.T) {
+func TestTheLogNamesALeftOutRoleThatNobodyHolds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	role := randRole(model.MaxRecordedSubjectBytes - len(subjectnamestest.RoleTopic("")) + 1)
@@ -731,8 +732,9 @@ func TestTheLogSaysThatALeftOutRoleNobodyClaimsGotNoCopy(t *testing.T) {
 		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": "message-1", "issue_key": "T-1", "body": "Next"}})
 	logs := &logtest.Buffer{}
 	publisher := &countingPublisher{}
-	deps := withRoleService(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), RoleHolders: unclaimedRoles, Sessions: unclaimedRoles,
-		Logger: slog.New(slog.NewTextHandler(logs, nil))})
+	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), RoleHolders: unclaimedRoles, Sessions: unclaimedRoles,
+		RoleSender: sendsRoles(func(rolesend.Request) rolesend.Answer { return rolesend.Answer{Outcome: rolesend.Stored} }),
+		Logger:     slog.New(slog.NewTextHandler(logs, nil))}
 	if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan the batch: %v", err)
 	}
@@ -741,11 +743,8 @@ func TestTheLogSaysThatALeftOutRoleNobodyClaimsGotNoCopy(t *testing.T) {
 		t.Fatalf("the message has published_at %v and records the role's subject: %t, want it published without that subject",
 			row.publishedAt, slices.Contains(row.destinations, roleSubject))
 	}
-	if slices.Contains(publisher.attempted(), roleSubject) {
-		t.Fatal("the role that nobody claims was sent a copy")
-	}
 	lines := slices.Collect(strings.Lines(logs.Lines("too long for published_destinations")))
-	if want := `copy="not sent: the role has no claim"`; len(lines) != 1 || !strings.Contains(lines[0], want) {
+	if want := "copy=sent"; len(lines) != 1 || !strings.Contains(lines[0], want) {
 		t.Errorf("the log names the left-out subject in %.600q, want one line with %s", lines, want)
 	}
 }

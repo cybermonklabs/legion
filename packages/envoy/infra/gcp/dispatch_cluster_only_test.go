@@ -156,11 +156,6 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		}},
 		{"natsUrl", func(a *gcp.DispatchArgs) { a.NatsUrl = pulumi.String("nats://example-hub.example-tailnet.ts.net:4222") }},
 		{"nativeNatsUrls", func(a *gcp.DispatchArgs) { a.NativeNatsUrls = []string{"nats://one.example:4222"} }},
-		{"sessionDelivery", func(a *gcp.DispatchArgs) { a.SessionDelivery = "listener" }},
-		{"dispatchEndpoints", func(a *gcp.DispatchArgs) { a.DispatchEndpoints = true }},
-		{"natsSeedSecret", func(a *gcp.DispatchArgs) {
-			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")
-		}},
 		{"natsAudience", func(a *gcp.DispatchArgs) { a.NatsAudience = dispatchNatsAudience }},
 		{"agentSecretsUrl", func(a *gcp.DispatchArgs) { a.AgentSecretsUrl = "https://example-broker.internal.example" }},
 		{"agentSecretsAudience", func(a *gcp.DispatchArgs) { a.AgentSecretsAudience = "example-broker-audience" }},
@@ -284,7 +279,6 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"sourceCheck", func(a *gcp.DispatchArgs) { a.SourceCheck = true }},
 		{"replaceUnderHold", func(a *gcp.DispatchArgs) { a.ReplaceUnderHold = true }},
 		{"callerOwnsNetworkAdmissionAndSeedIam", func(a *gcp.DispatchArgs) { a.CallerOwnsNetworkAdmissionAndSeedIam = true }},
-		{"natsSeedGrantsByUid", func(a *gcp.DispatchArgs) { a.NatsSeedGrantsByUid = pulumi.BoolRef(false) }},
 	})
 }
 

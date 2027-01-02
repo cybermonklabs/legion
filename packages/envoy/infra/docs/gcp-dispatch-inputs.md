@@ -4,13 +4,11 @@ gcp:Dispatch · Deployment and operations
 
 ## Inputs
 
-The schema requires `region` and `hostname` alone. Sixteen inputs that configure Dispatch itself
+The schema requires `region` and `hostname` alone. Fifteen inputs that configure Dispatch itself
 are optional in the schema, and the resolver is what requires them while `clusterOnly` is off.
-Three of them — the digest-pinned images `envoyImage` and `cloudSqlProxyImage`, and `natsUrl` —
-every deployment sets, and each missing one is refused by name as it always was. Of
-`natsSeedSecret` and `natsAudience`, the pods' NATS credential, every deployment sets exactly one,
-and with neither `natsSeedSecret` is refused by name, as `natsSeedSecret is required unless
-natsAudience is set` (below). The other eleven are two groups, each set whole or left wholly unset:
+Four of them — the digest-pinned images `envoyImage` and `cloudSqlProxyImage`, `natsUrl` and
+`natsAudience` — every deployment sets, and each missing one is refused by name.
+The other eleven are two groups, each set whole or left wholly unset:
 the tailnet group `tailnetDnsName`, `tags`, `tailscaleImage`, `frontDoorToolsImage` and exactly one
 of `tailnetAuthKey` and `tailnetIdentity`, which builds the front door and serves Dispatch at its
 tailnet name, and the sign-in group `signInClientId`, `signInClientSecret` (or
@@ -31,9 +29,9 @@ A group set in part is refused by the per-input refusal, followed by a clause th
 input of that group still unset. For example, when only `tags` and the credential are missing:
 `(the tailnet inputs are set together or not at all; unset: tags,
 tailnetAuthKey or tailnetIdentity)`.
-The sixteen are optional in the schema because a generated SDK's constructor refuses a nil
+The fifteen are optional in the schema because a generated SDK's constructor refuses a nil
 required input. A cluster-only consumer, which sets none of them, could not call the component
-while they stayed required. `tailnetAuthKey`, `natsUrl`, `natsSeedSecret`, `signInClientSecret`,
+while they stayed required. `tailnetAuthKey`, `natsUrl`, `signInClientSecret`,
 `iapAudience`, `databaseWaitsFor`, `databasePassword`, `existingDatabaseInstance` and the five
 fields of `eventStore` are Pulumi inputs and may come from another resource or stack.
 `signInClientSecret`, `databasePassword`, `eventStore.schemaPassword` and
@@ -154,12 +152,10 @@ NetworkPolicy admits on port 8766.
 
 ### NATS workload identity
 
-`natsAudience`, unset by default, a plain string, moves both pods' NATS connections behind the
-hub's NATS auth service. Unset, the app and the listener connect as the NATS user whose seed
-`natsSeedSecret` holds. Set, each pod presents a projected token of its own ServiceAccount for that
-audience instead, the app's `<hostname>` and the listener's `<hostname>-listener`, as user
-`service`, and nothing of the seed is registered: no SecretProviderClass `<hostname>-nats-seed` (`mountedSecrets`, `packages/envoy/infra/gcp/dispatch_kube.go`)
-and no grant of the seed, by name or by uid (`natsSeedGrantsByName`, `packages/envoy/infra/gcp/dispatch.go`).
+`natsAudience`, a plain string that every deployment of Dispatch sets, is the audience of the
+tokens that both pods sign in to NATS with, at the hub's NATS auth service. Each pod presents a
+projected token of its own ServiceAccount for that audience, the app's `<hostname>` and the
+listener's `<hostname>-listener`, as user `service`. The component takes no nkey seed for NATS.
 The broker that runs the hub's auth service lists both accounts in its `BROKER_NATS_SERVICES`, for one machine id, `<hostname>`, and each with `*`:
 
 ```text
@@ -202,16 +198,9 @@ Under 79.2.0 the hub's other listeners lack one right that they use, the write o
 `natsAudience` must be the broker's `BROKER_NATS_K8S_AUDIENCE`, the broker's
 `BROKER_K8S_OIDC_ISSUER` must be the issuer of the cluster Dispatch runs in, the
 `serviceAccountIssuer` output, since the auth service picks a token's verifier by the token's own
-`iss` and refuses both pods' tokens on a broker of another issuer, and `envoyImage` must be
-`legion-envoy-v32.9.0` or later, the first release whose `envoy-dispatch` and `envoy-listener` read
-`NATS_SERVICE_TOKEN_FILE`: an older one ignores the variable and connects with no credential, which
-a hub with a session user admits as that user. The component reads neither the broker's settings
-nor the image's release. Add both entries to the broker, and let it roll out with them, before the
-update that sets `natsAudience` and unsets `natsSeedSecret`. That update rolls both Deployments onto
-the token, and Pulumi deletes the seed's SecretProviderClass and its four grants, which the
-component no longer registers. With `callerOwnsNetworkAdmissionAndSeedIam` the component holds
-none of those grants, so that update deletes only the SecretProviderClass, and the other program
-drops its own grants of the seed. The component refuses `natsAudience` beside `natsSeedSecret`, with
+`iss` and refuses both pods' tokens on a broker of another issuer. The component does not read the
+broker's settings. Add both entries to the broker, and let it roll out with them, before the update
+that starts Dispatch. The component refuses `natsAudience` with
 `clusterOnly`, holding whitespace or a control character, and equal to another audience the
 component renders or to `oidcIssuer` (below). The cluster's own issuer, the `serviceAccountIssuer`
 output, is known only once the cluster resolves, so the component does not compare `natsAudience`
@@ -222,8 +211,7 @@ The component sets `ENVOY_MACHINE_ID` to `<hostname>`, the machine id of Dispatc
 outbox's sends under its own reply prefix, `_INBOX_envoy.dispatch.<hostname>`, which no session's
 grant reaches, and asks the role service as that machine. Before an update from a release whose
 component had the input `ownReplyInbox` unset, let the hub grant that prefix: the brokers behind
-`natsAudience`, or the program that renders the hub's static user for `dispatchMachineId`, must run a
-release whose `natsgrant.Dispatch` holds it. Without the grant, the hub refuses the subscription, no
+`natsAudience` must run a release whose `natsgrant.Dispatch` holds it. Without the grant, the hub refuses the subscription, no
 new Dispatch pod that runs `worker`, as each does without `roles`, becomes ready, and its outbox
 sends nothing.
 A message to a role goes through Envoy's role service, so the service runs on `natsUrl`'s servers
@@ -241,32 +229,23 @@ migrate Job logs `dispatch: migrate goes on past a setting this build does not k
 image is older than that line, refuses the name, and the update stops there. Each change of the
 input replaces the app's pods once. `clusterOnly` refuses it, since that mode runs no Dispatch.
 
-`sessionDelivery` says how Dispatch reaches sessions: `listener`, the default, through the listener's
-routes, or `envoy`, through Envoy's public interfaces. At `envoy` the component sets
-`DISPATCH_SESSION_DELIVERY=envoy` on `envoy-dispatch` in the Deployment of every `roles` entry, and on
-the migrate Job with `migrateStep`. At `listener`, or unset, it leaves the variable unset. It refuses
-any other value.
-`dispatchEndpoints`, `false` by default, sets `ENVOY_DISPATCH_ENDPOINTS=on` on `<hostname>-listener`, which
-then answers what Dispatch asks at `envoy`. It needs `natsAudience`: only the login that `natsAudience`
-gives the listener may read the list of private projects, and the endpoints do not start without that
-list. `clusterOnly` refuses both inputs.
-Turn them on in this order, each in an update of its own:
+Dispatch reaches agent sessions over NATS alone, and the listener beside it, `<hostname>-listener`, answers what Dispatch asks about them.
+The component always sets `ENVOY_DISPATCH_ENDPOINTS=on` on that listener, and `dispatch_endpoints` on the listener's `/healthz` says whether it serves the endpoints.
+The listener signs in to NATS with `natsAudience`: only that login may read the list of private projects, and the endpoints do not start without that list.
+It runs under Dispatch's machine id, `<hostname>`, since Dispatch asks the listener of its own machine id.
+Dispatch refuses a machine id with a dot, and `hostname` admits none.
+Every other listener that serves the hub's sessions runs `legion-envoy` 95.0.0 or later, so that each writes presence records.
 
-1. Images of this stack's listener and of Dispatch that know both settings, and `legion-envoy` 95.0.0 or
-   later on every other listener that serves the hub's sessions, so that each writes presence records.
-2. `dispatchEndpoints`. Wait until `dispatch_endpoints` on the listener's `/healthz` says that it serves
-   them.
-3. `sessionDelivery: envoy`. The component does not check that the first two are done.
-
-The update is done once `/readyz` of each new Dispatch pod names nothing in `missing`, and one message to
+An update is done once `/readyz` of each new Dispatch pod names nothing in `missing`, and one message to
 a running session has arrived once. Without `migrateStep` the pods' readiness probe reads `/healthz`, whose
 status does not change for a missing right, so read `/readyz` yourself, and alert on the ERROR
-`dispatch: NATS access is missing`. Turn them off in the other order.
-At `envoy`, Dispatch stores what it sends to one session on `notifications.dispatch.agent.<project>.<session>`,
+`dispatch: NATS access is missing`.
+Dispatch stores what it sends to one session on `notifications.dispatch.agent.<project>.<session>`,
 also while `DISPATCH_SESSION_COPY_FORM` is unset, so go back to no image of a listener that does not read that
 subject.
-Each change of `sessionDelivery` replaces the app's pods once, and each of `dispatchEndpoints` the
-listener's.
+The component gives Dispatch neither the listener's address nor a token for it.
+So an image of Dispatch that calls the listener's HTTP routes needs the release of the component that renders them: go back to such an image only together with its component.
+The listener still admits the app's pods and their service-account token, for pods of such an image while an update replaces them.
 
 `existingCluster`, `existingDatabaseInstance` and `existingNetwork` run the component in a cluster,
 on a Cloud SQL instance and on a VPC network that another program makes, and `regionalNetwork`
@@ -291,6 +270,11 @@ no network, subnet, router, Cloud NAT, private services access range, or connect
 subnet, network admission, and private services access connection ready for both resources.
 Use plain strings for both paths and leave `existingCluster`, `existingDatabaseInstance`,
 `existingNetwork` and `regionalNetwork` unset.
+
+`callerOwnsNetworkAdmissionAndSeedIam`, `false` by default, is a plain boolean that leaves the admission of the component's own network to another program of yours.
+With `true` the component makes the network `<hostname>-network`, its subnetwork and the private services access range `<hostname>-services`, and leaves out the router, its Cloud NAT and the private services access connection.
+The other program makes those three.
+The component does not wait for them: the Cloud SQL instance needs the connection first, which `databaseWaitsFor` can order.
 
 To transfer an existing network, use the stack that runs this component as the source and the stack that will own the network as the destination.
 Keep `adoptedNetwork` unset until step 4, since enabling it drops the source declarations and can delete live network resources.
@@ -376,7 +360,7 @@ them, since this mode always makes its own cluster on its own network and uses n
 their own names. For example: `tailnetIdentity configures Dispatch, which clusterOnly does not
 build: unset it, or unset clusterOnly`. `clusterName`, `kubeconfig` and `serviceAccountIssuer` carry the
 cluster's own values; `url`, `databaseInstance`, `principal`, `agentToken`,
-`serviceAccountSubject`, `serviceAccountUid` and `listenerServiceAccountUid` are an explicit empty
+`serviceAccountSubject` and `serviceAccountUid` are an explicit empty
 string, which is the same value in a preview and in an update. A stack already running Dispatch
 cannot turn it on: such a
 stack sets the inputs the mode refuses, so the update is refused before anything it would no
@@ -1149,9 +1133,10 @@ So it refuses an update that sets `pushKeySecretName` alone.
 The update with `keepGeneratedPushKey: true` beside it takes the protection off, and the next one, without `keepGeneratedPushKey`, deletes the key.
 A key other than the generated one ends every existing push subscription.
 
-`listenerSharedToken`, `true` by default, gives the listener the shared bearer token `<hostname>-listener-token` as `ENVOY_API_TOKEN`, and Dispatch the same token as `ENVOY_TOKEN`.
+`listenerSharedToken`, `true` by default, makes the listener accept the shared bearer token `<hostname>-listener-token`, which it takes as `ENVOY_API_TOKEN`.
+No container of Dispatch holds that token, and Dispatch sends the listener no HTTP request.
 `false` makes no such token and no Secret `<hostname>-listener`.
-The listener then admits only the service-account token that Dispatch presents, and a caller that sends the former token gets `401`.
+The listener then admits only a service-account token of the app's account, `<hostname>`, and a caller that sends the shared token gets `401`.
 Pulumi deletes that Secret after the roll. With `replaceUnderHold` it doesn't wait for the roll, so set the two in different updates.
 
 `clusterOnly` refuses each input of this section by name.
@@ -1589,7 +1574,7 @@ with `azureEmbedTokensPerMinute` (plain, a positive integer, the deployment's qu
 `DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE`), may come with `azureEmbedDeployment`
 (`DISPATCH_AZURE_EMBED_DEPLOYMENT`; unset, Dispatch's default `embed-v-4-0`), and takes exactly one
 credential form. The key form is `azureEmbedKeySecret`, a Secret Manager secret's resource path
-holding the deployment's API key, read at run time as the NATS seed is: through the
+holding the deployment's API key, read at run time through the
 SecretProviderClass `<hostname>-azure-embed-key` and its own CSI volume, mounted read-only at
 `/var/run/secrets/azure-embed`, whose file `key` `DISPATCH_AZURE_EMBED_KEY_FILE` names, under a
 grant of its own (`<hostname>-azure-embed-key-accessor`) the app Deployment waits for. The keyless
@@ -1747,8 +1732,7 @@ already binds (above), a `replicas`,
 `frontDoorReplicas` or `listenerReplicas` below 1, a
 `natsReplicas` outside 1 to 5 or a `streamMaxBytes` below 1, a `senderMessagesPerMinute` outside
 1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`, a `consumerNames`
-other than `fixed` or `fresh`, a `sessionDelivery` other than `listener` or
-`envoy`, `dispatchEndpoints` without `natsAudience`, a `priorityClassName` that is empty, not a DNS subdomain or a
+other than `fixed` or `fresh`, a `priorityClassName` that is empty, not a DNS subdomain or a
 `system-` class, an
 `appPdbMinAvailable`, `frontDoorPdbMinAvailable` or `listenerPdbMinAvailable` outside 1 to its
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a
@@ -1759,15 +1743,12 @@ server refuses at its boot, a `signingKeys` with a second generation, with one b
 neither a generation nor a Secret or gives both, one half of a Secret's name and key without the
 other, a name in one of these that is not a DNS subdomain or is `<hostname>-dispatch`, a key that
 is no Secret's key, missing inputs, and nkey seeds in its own name and in plain inputs
-before it registers a resource; it refuses the two NATS
-credentials together and neither of them: `natsAudience` beside `natsSeedSecret`, naming
-`natsAudience`, and neither, naming `natsSeedSecret` (`natsSeedSecret is required unless
-natsAudience is set`); it refuses a `natsAudience` holding whitespace or a control character
+before it registers a resource; it refuses an unset `natsAudience`, and one holding whitespace or a control character
 anywhere, as a clustered hub listener's `oidcAudience` is refused (the broker trims its own
 `BROKER_NATS_K8S_AUDIENCE`, so a token for an audience with leading or trailing whitespace would
 never verify), and a `natsAudience` equal to another audience the component renders, since a
 token minted for one would be spendable at the other, or to `oidcIssuer`, whose URL the API
-server of its cluster takes as an audience on GKE, each naming `natsAudience`, the second also
+server of its cluster takes as an audience on GKE, each naming `natsAudience`, the last also
 naming the other: `agentSecretsAudience`, the
 listener's own audience (its URL, `http://<hostname>-listener.<namespace>.svc.cluster.local:9020`),
 `oidcAudience`, `oidcIssuer` or any issuer URL of its named entries, or the keyless Azure form's
@@ -1835,7 +1816,7 @@ The component refuses it as `tailnetDnsName "" must match
 unset: tailnetDnsName, tags, tailscaleImage, frontDoorToolsImage)`.
 
 Once each Pulumi input resolves, before any child takes it, it refuses a seed in
-`tailnetAuthKey`, `signInClientSecret`, `natsSeedSecret`, `databaseWaitsFor`, `databasePassword`,
+`tailnetAuthKey`, `signInClientSecret`, `databaseWaitsFor`, `databasePassword`,
 `azureEmbedEndpoint`, `azureEmbedDeployment`, `azureEmbedHedgeDeployment`,
 `azureEmbedKeepWarmDeployment`, `azureEmbedKeySecret`, `azureRerankEndpoint`,
 `azureRerankDeployment`, `azureTenantId`, `azureClientId` and `existingDatabaseInstance`; a blank or
@@ -1878,31 +1859,11 @@ accepts that member before the project's first Workload Identity cluster creates
 unproven; if it refuses it,
 the first apply stops at the app's readiness wait, and a grant made then lets the next apply
 finish. The component itself grants that
-principal `roles/secretmanager.secretAccessor` on the NATS seed secret, on the Azure key
-secret when `azureEmbedKeySecret` is set, on `chatTokenSecret` when `chatEndpoint` is set, on `webSearchKeySecret` when it is set, and on each `legionStateTokens` secret, and grants the listener's own account, `<hostname>-listener`, the same role on the NATS seed
-secret alone (`<hostname>-listener-nats-seed-accessor`). It grants each of the two accounts the
-NATS seed a second time by its uid,
-`principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<project id>.svc.id.goog/kubernetes.serviceaccount.uid/<uid>`
-(`<hostname>-nats-seed-uid-accessor` and `<hostname>-listener-nats-seed-uid-accessor`), a member
-that only the account its cluster's API server gave that uid holds, where the member by name is
-held by an account of that namespace and name in any cluster of the project's pool. Each takes its
-account's `metadata.uid`, so it registers after that account, and an account made again under a
-new uid replaces it. An update in which an account has no uid fails, naming the account. A preview
-that cannot dry-run an account's create (a namespace the same update creates, as when Dispatch is
-turned on after `clusterOnly`, on the move onto `existingCluster` without `existingNamespace` and
-on a change of `namespace`; a cluster the preview cannot reach; server-side apply's
-`AlreadyExists`) shows that grant's member as unknown. This release keeps the grants by name
-beside them, so a running pod mounts the seed through either while a consumer moves; a later
-release drops the grants by name. With `natsAudience` none of these four seed grants is
-registered, by name or by uid, since no pod mounts the seed: neither account can read it, the
-listener's account holds no grant at all, and the listener's uid is not read. With
-`callerOwnsNetworkAdmissionAndSeedIam` none of the four is registered either, the consumer's other
-program granting the seed, and with `natsSeedGrantsByUid: false` neither grant by uid is
-(Network admission and the NATS seed's IAM that another program
-owns). Without
-`natsAudience`, the app and the listener, which mount the seed, each wait for their own account's
-grants that the component registers, as
-the app waits for the Azure key's and the chat token's. IAM can take minutes to apply
+principal `roles/secretmanager.secretAccessor` on the Azure key
+secret when `azureEmbedKeySecret` is set, on `chatTokenSecret` when `chatEndpoint` is set, on `webSearchKeySecret` when it is set, and on each `legionStateTokens` secret.
+The app waits for each of these grants.
+The listener's own account, `<hostname>-listener`, holds no grant.
+IAM can take minutes to apply
 a new binding (Google cites typically two, sometimes seven or more), and a pod restarts until it
 can mount. Each pod runs as an account of its own: the app as `<hostname>`, the listener as
 `<hostname>-listener` and the front door as `<hostname>-tailnet`, so only the app's pods can
@@ -1929,19 +1890,15 @@ The component writes nothing in Azure: the consumer's Azure program
 declares the credential and the role from these two outputs.
 
 The `serviceAccountUid` output is the `metadata.uid` of the app's ServiceAccount `<hostname>`, as
-the cluster's API server gave it: in the uid form above it names the app's pods and no account of
+the cluster's API server gave it. A grant to
+`principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<project id>.svc.id.goog/kubernetes.serviceaccount.uid/<uid>`
+names the app's pods and no account of
 the same namespace and name in another cluster of the project's pool, which `principal` names
-too. Like every output of the component it resolves only once every child has registered, the
+too. An update in which the account has no uid fails, naming the account.
+Like every output of the component it resolves only once every child has registered, the
 app Deployment's readiness wait included. So a consumer grants by it only a role the app does not
 need to become ready; `roles/cloudsql.client`, which that wait needs, stays on the principal's
 known form, as above. In a preview that creates the account it is the uid the API server's dry
-run of the create answers, which the create replaces, or unknown where no dry run can be made.
-With `clusterOnly` it is `""`.
-
-The `listenerServiceAccountUid` output is the `metadata.uid` of the listener's ServiceAccount
-`<hostname>-listener`, read as `serviceAccountUid` is, where the listener's pods mount the NATS
-seed. A consumer that grants the seed itself names the listener's pods by it in the uid form above,
-once an apply has finished: like `serviceAccountUid`, it resolves only after the Deployments'
-readiness waits, which need the seed's grants by name already in place.
-With `natsAudience`, where no pod mounts the seed and nothing reads that uid, and with
-`clusterOnly`, it is `""`.
+run of the create answers, which the create replaces, or unknown where no dry run can be made: a
+namespace that the same update creates, a cluster that the preview cannot reach, or server-side
+apply's `AlreadyExists`. With `clusterOnly` it is `""`.

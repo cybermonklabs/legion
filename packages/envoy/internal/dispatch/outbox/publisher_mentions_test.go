@@ -510,16 +510,16 @@ func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 		reached    []string
 	}{
 		{
-			name:       "a denied role route backs the event off",
-			failTopics: map[string]error{roleTopic: denial(roleTopic)},
+			name:       "a denied author route backs the event off",
+			failTopics: map[string]error{authorTopic: denial(authorTopic)},
 			state:      backedOff,
-			reached:    []string{issueTopic, authorTopic},
+			reached:    []string{issueTopic},
 		},
 		{
 			name:       "an unavailable connection releases the event",
 			failTopics: map[string]error{authorTopic: fmt.Errorf("bus: %w", envoybustest.ErrUnavailable)},
 			state:      released,
-			reached:    []string{issueTopic, roleTopic},
+			reached:    []string{issueTopic},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -549,8 +549,8 @@ func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 				t.Fatalf("scan the attempt's batch: %v", err)
 			}
 			after := databaseNow(t, database)
-			if got := publisher.attempted(); !reflect.DeepEqual(got, []string{issueTopic, roleTopic, authorTopic}) {
-				t.Fatalf("topics sent = %#v, want every destination but the held-back claimant copy", got)
+			if got := publisher.attempted(); !reflect.DeepEqual(got, []string{issueTopic, authorTopic}) {
+				t.Fatalf("topics sent = %#v, want every destination but the copies for the role and the claimant, which wait for the mention", got)
 			}
 			if at := publishedAt(t, database, event.ID); at != nil {
 				t.Fatalf("published_at = %v, though the attempt did not finish", at)
@@ -662,7 +662,7 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 				seedDelivery(t, database, commentID, "session:mentioned", "mentioned", "failed")
 				seedDelivery(t, database, commentID, "role:reviewer", "mentioned", "failed")
 			},
-			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000001:role:reviewer:steer",
+			wantKey: "envoy.role.forward.publish.00000000-0000-0000-0004-000000000001:role:reviewer:steer",
 		},
 		{
 			name:      "failed under two targets, as the claimant route",
@@ -671,7 +671,7 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 				seedDelivery(t, database, commentID, "session:mentioned", "mentioned", "failed")
 				seedDelivery(t, database, commentID, "role:reviewer", "mentioned", "failed")
 			},
-			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000002:role:reviewer:steer",
+			wantKey: "envoy.role.forward.publish.00000000-0000-0000-0004-000000000002:role:reviewer:steer",
 		},
 		{
 			name:      "two failed attempts of one target in two modes",
@@ -714,7 +714,7 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 					update delivery_intents set dedupe_id = $2 where post_id = $1
 				`, commentID, model.MessageIdempotencyKey(commentID, "steer"))
 			},
-			wantKey: "agent.mentioned.00000000-0000-0000-0004-000000000005:role:reviewer:steer",
+			wantKey: "envoy.role.forward.publish.00000000-0000-0000-0004-000000000005:role:reviewer:steer",
 		},
 		{
 			// Neither the sweep nor the adoption takes the first attempt any more, so nothing settles it.

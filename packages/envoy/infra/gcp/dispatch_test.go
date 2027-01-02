@@ -51,7 +51,7 @@ func dispatchArgs() *gcp.DispatchArgs {
 		CloudSqlProxyImage:  dispatchProxyImage,
 		FrontDoorToolsImage: dispatchToolsImage,
 		NatsUrl:             pulumi.String("nats://example-hub.example-tailnet.ts.net:4222"),
-		NatsSeedSecret:      pulumi.String("projects/example-project/secrets/example-nats-seed"),
+		NatsAudience:        dispatchNatsAudience,
 		SignInClientId:      "example-client-id",
 		SignInClientSecret:  pulumi.String("example-client-secret"),
 		SignInDomain:        "example.com",
@@ -384,7 +384,6 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 			i.GoogleServiceAccount = "123456789012-compute@developer.gserviceaccount.com"
 		}), err: []string{"tailnetIdentity.googleServiceAccount"}},
 		{name: "no NATS URL", input: "natsUrl", edit: func(a *gcp.DispatchArgs) { a.NatsUrl = nil }, err: []string{"natsUrl", "required"}},
-		{name: "no NATS seed secret", input: "natsSeedSecret", edit: func(a *gcp.DispatchArgs) { a.NatsSeedSecret = nil }, err: []string{"natsSeedSecret", "required"}},
 		{name: "no sign-in client secret", input: "signInClientSecret", edit: func(a *gcp.DispatchArgs) { a.SignInClientSecret = nil }, err: []string{"signInClientSecret", "required"}},
 		{name: "an agent secrets URL with a path", input: "agentSecretsUrl", edit: func(a *gcp.DispatchArgs) {
 			a.AgentSecretsUrl = "https://example-broker.internal.example/v1"
@@ -868,7 +867,6 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.BrokerUrl, a.BrokerProxyUrl, a.BrokerCaConfigMap = dispatchBrokerURL, dispatchBrokerProxyURL, dispatchBrokerConfigMap
 			a.BrokerServiceAccount = pulumi.StringRef(lower)
 		}},
-		{"a seed as the session delivery", "sessionDelivery", func(a *gcp.DispatchArgs) { a.SessionDelivery = seed }},
 		{"a seed as the OIDC audience", "oidcAudience", func(a *gcp.DispatchArgs) { a.OidcAudience = seed }},
 		{"a seed inside the OIDC issuer", "oidcIssuer", func(a *gcp.DispatchArgs) {
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, "https://"+lower+".internal.example"
@@ -1032,61 +1030,19 @@ func TestDispatchRefusesASeedInDatabaseWaitsFor(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestDispatchSeedAccessorWaitsForTheCluster(t *testing.T) {
+func TestDispatchSecretAccessorWaitsForTheCluster(t *testing.T) {
 	t.Parallel()
-	m, err := runDispatch(t, dispatchArgs(), true)
+	args := dispatchArgs()
+	setAzureKey(args)
+	m, err := runDispatch(t, args, true)
 	require.NoError(t, err)
 
 	clusterURN := "urn:pulumi:s::p::" + dispatchType + "$gcp:container/cluster:Cluster::example-dispatch"
-	for name, account := range map[string]string{
-		"example-dispatch-nats-seed-accessor":          "example-dispatch",
-		"example-dispatch-listener-nats-seed-accessor": "example-dispatch-listener",
-	} {
-		member := m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", name)
-		require.Contains(t, member.RPC.GetDependencies(), clusterURN,
-			"%s is granted after the cluster that creates its principal's pool", name)
-		require.Contains(t, member.RPC.GetPropertyDependencies()["member"].GetUrns(), clusterURN,
-			"the principal is built from the cluster's own Workload Identity pool, so it resolves only once the pool exists")
-		require.Equal(t, "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/dispatch/sa/"+account,
-			member.Inputs.Mappable()["member"], "%s grants the seed to the account %s alone", name, account)
-	}
-}
-
-const dispatchPoolRoot = "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog"
-
-var dispatchSeedAccessors = []string{
-	"example-dispatch-nats-seed-accessor", "example-dispatch-listener-nats-seed-accessor",
-	"example-dispatch-nats-seed-uid-accessor", "example-dispatch-listener-nats-seed-uid-accessor",
-}
-
-func requireSeedGrantByUID(t *testing.T, grant, account string) {
-	t.Helper()
-	m, err := runDispatch(t, dispatchArgs(), true)
-	require.NoError(t, err)
-	registration := m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", grant)
-	inputs := registration.Inputs.Mappable()
-	byName := dispatchPoolRoot + "/subject/ns/dispatch/sa/" + account
-	require.NotEqual(t, byName, inputs["member"],
-		"%s names ServiceAccount dispatch/%s by its name, %s, which a ServiceAccount of that name in any cluster of the pool holds", grant, account, byName)
-	require.Equal(t, dispatchPoolRoot+"/kubernetes.serviceaccount.uid/"+mockServiceAccountUID(account), inputs["member"],
-		"%s names ServiceAccount dispatch/%s by the uid its API server gave it", grant, account)
-	require.Equal(t, "roles/secretmanager.secretAccessor", inputs["role"])
-	require.Equal(t, "projects/example-project/secrets/example-nats-seed", inputs["secretId"], "%s grants the NATS seed alone", grant)
-	accountURN := "urn:pulumi:s::p::" + dispatchType + "$kubernetes:core/v1:ServiceAccount::" + account
-	require.Contains(t, registration.RPC.GetPropertyDependencies()["member"].GetUrns(), accountURN,
-		"%s's member is the uid of ServiceAccount %s, so the grant registers after it", grant, account)
-	require.Contains(t, registration.RPC.GetDependencies(), "urn:pulumi:s::p::"+dispatchType+"$gcp:container/cluster:Cluster::example-dispatch",
-		"%s is granted after the cluster that creates its principal's pool", grant)
-}
-
-func TestTheDispatchSeedGrantNamesItsKSAByUID(t *testing.T) {
-	t.Parallel()
-	requireSeedGrantByUID(t, "example-dispatch-nats-seed-uid-accessor", "example-dispatch")
-}
-
-func TestTheDispatchListenerSeedGrantNamesItsKSAByUID(t *testing.T) {
-	t.Parallel()
-	requireSeedGrantByUID(t, "example-dispatch-listener-nats-seed-uid-accessor", "example-dispatch-listener")
+	member := m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", "example-dispatch-azure-embed-key-accessor")
+	require.Contains(t, member.RPC.GetDependencies(), clusterURN,
+		"the secret is granted after the cluster that creates its principal's pool")
+	require.Contains(t, member.RPC.GetPropertyDependencies()["member"].GetUrns(), clusterURN,
+		"the principal is built from the cluster's own Workload Identity pool, so it resolves only once the pool exists")
 }
 
 func TestDispatchClusterUsesTheProjectsWorkloadPool(t *testing.T) {
@@ -1699,37 +1655,12 @@ func TestDispatchListenerTakesTheRoleMarkFromTheAppsOwnAccountAlone(t *testing.T
 	t.Parallel()
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
-	listener, app := listenerEnv(t, m), appEnv(t, m)
+	listener := listenerEnv(t, m)
 	const subject = "system:serviceaccount:dispatch:example-dispatch"
 	require.Equal(t, "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-dispatch", listener["ENVOY_OIDC_ISSUER"])
-	require.Equal(t, app["ENVOY_URL"], listener["ENVOY_OIDC_AUDIENCE"], "the listener verifies tokens minted for its own URL")
+	require.Equal(t, "http://example-dispatch-listener.dispatch.svc.cluster.local:9020", listener["ENVOY_OIDC_AUDIENCE"], "the listener verifies tokens minted for its own URL")
 	require.Equal(t, subject, listener["ENVOY_OIDC_ACCOUNTS"])
 	require.Equal(t, subject, listener["ENVOY_DISPATCH_PRINCIPAL"])
-
-	file, ok := app["ENVOY_ACCOUNT_TOKEN_FILE"].(string)
-	require.True(t, ok, "the app presents its own account token")
-	require.NotNil(t, app["ENVOY_TOKEN"], "the app keeps the shared token for a listener that refuses its account token")
-	pod := deploymentPodTemplate(t, m, "example-dispatch")
-	var volume string
-	for _, item := range podContainer(t, pod, "envoy-dispatch")["volumeMounts"].([]any) {
-		mount := item.(map[string]any)
-		if dir := mount["mountPath"].(string); strings.HasPrefix(file, dir+"/") {
-			volume = mount["name"].(string)
-			require.Equal(t, true, mount["readOnly"])
-			file = strings.TrimPrefix(file, dir+"/")
-		}
-	}
-	require.NotEmpty(t, volume, "ENVOY_ACCOUNT_TOKEN_FILE lies on a mounted volume")
-	for _, item := range pod["spec"].(map[string]any)["volumes"].([]any) {
-		if v := item.(map[string]any); v["name"] == volume {
-			token := v["projected"].(map[string]any)["sources"].([]any)[0].(map[string]any)["serviceAccountToken"].(map[string]any)
-			require.Equal(t, listener["ENVOY_OIDC_AUDIENCE"], token["audience"])
-			require.Equal(t, file, token["path"])
-			require.Equal(t, float64(3600), token["expirationSeconds"])
-			return
-		}
-	}
-	t.Fatalf("the app's pod has no volume %s", volume)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -1828,17 +1759,13 @@ func TestDispatchListenerIsAuthenticated(t *testing.T) {
 	m, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
 
-	listenerToken := map[string]any{"name": "example-dispatch-listener", "key": "ENVOY_API_TOKEN"}
 	listener := listenerEnv(t, m)
 	require.Equal(t, "example-dispatch", listener["ENVOY_MACHINE_ID"])
 	require.Equal(t, "0.0.0.0", listener["ENVOY_LISTEN_HOST"])
-	require.Equal(t, listenerToken, listener["ENVOY_API_TOKEN"])
+	require.Equal(t, map[string]any{"name": "example-dispatch-listener", "key": "ENVOY_API_TOKEN"}, listener["ENVOY_API_TOKEN"])
 	require.Equal(t, dispatchSocks5Proxy, listener["ENVOY_NATS_SOCKS5_PROXY"])
 
-	app := appEnv(t, m)
-	require.Equal(t, "http://example-dispatch-listener.dispatch.svc.cluster.local:9020", app["ENVOY_URL"])
-	require.Equal(t, listenerToken, app["ENVOY_TOKEN"])
-	require.Equal(t, dispatchSocks5Proxy, app["ENVOY_NATS_SOCKS5_PROXY"])
+	require.Equal(t, dispatchSocks5Proxy, appEnv(t, m)["ENVOY_NATS_SOCKS5_PROXY"])
 }
 
 func dispatchNatsEnvs(t *testing.T, m *pulumitest.Mocks) map[string]map[string]any {
@@ -1951,7 +1878,6 @@ func TestDispatchAppAndListenerAgreeOnNats(t *testing.T) {
 			setInClusterNats(args)
 			return args
 		}, 4},
-		{"through the auth service", dispatchServiceIdentityArgs, 5},
 		{"beside the auth service", dispatchArgsWith(setStreamsOperatorMade), 6},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -2258,7 +2184,7 @@ func TestDispatchPodsRollWhenTheSecretsTheyReadChange(t *testing.T) {
 	require.NoError(t, err)
 
 	for deployment, secrets := range map[string][]string{
-		"example-dispatch":          {"example-dispatch-dispatch", "example-dispatch-listener"},
+		"example-dispatch":          {"example-dispatch-dispatch"},
 		"example-dispatch-listener": {"example-dispatch-listener"},
 		"example-dispatch-tailnet":  {"example-dispatch-tailnet-auth-key"},
 	} {
@@ -2545,8 +2471,7 @@ func TestDispatchSecretCarriesNoBrokerOrAppKeyUnset(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"DATABASE_URL", "DISPATCH_AGENT_TOKEN", "DISPATCH_SIGNING_KEY", "DISPATCH_PUSH_VAPID_KEY", "DISPATCH_SIGNIN_CLIENT_SECRET",
 	}, secretDataKeys(dispatchSecretData(t, m)))
-	require.ElementsMatch(t, dispatchSeedAccessors,
-		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")), "only the NATS seed's accessors exist")
+	require.Empty(t, registrationsOf(m, accessorType), "no secret's accessor exists")
 }
 
 // If this test fails because it is brittle, delete it.
@@ -2554,15 +2479,14 @@ func TestDispatchStoresNoBrokerTokenWhenSet(t *testing.T) {
 	t.Parallel()
 	m, err := runDispatch(t, dispatchBrokerAndAppArgs(t), true)
 	require.NoError(t, err)
-	require.ElementsMatch(t, dispatchSeedAccessors,
-		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")))
+	require.Empty(t, registrationsOf(m, accessorType))
 	var classes []string
 	for _, r := range m.Registrations() {
 		if r.Inputs["kind"].IsString() && r.Inputs["kind"].StringValue() == "SecretProviderClass" {
 			classes = append(classes, r.Name)
 		}
 	}
-	require.Equal(t, []string{"example-dispatch-nats-seed"}, classes)
+	require.Empty(t, classes)
 }
 
 func TestDispatchGitHubLinkUsesTheExistingSecretAndCanonicalOrigin(t *testing.T) {
@@ -2869,7 +2793,7 @@ func TestDispatchGrantsTheAzureKeyAccessorOnlyWithTheKeyForm(t *testing.T) {
 	setAzureKey(args)
 	m, err := runDispatch(t, args, true)
 	require.NoError(t, err)
-	require.ElementsMatch(t, append(slices.Clone(dispatchSeedAccessors), "example-dispatch-azure-embed-key-accessor"),
+	require.Equal(t, []string{"example-dispatch-azure-embed-key-accessor"},
 		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")))
 	inputs := m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", "example-dispatch-azure-embed-key-accessor").Inputs.Mappable()
 	require.Equal(t, azureEmbedKeySecret, inputs["secretId"])
@@ -2888,8 +2812,7 @@ func TestDispatchGrantsTheAzureKeyAccessorOnlyWithTheKeyForm(t *testing.T) {
 	setAzureFederation(args)
 	m, err = runDispatch(t, args, true)
 	require.NoError(t, err)
-	require.ElementsMatch(t, dispatchSeedAccessors,
-		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")), "only the NATS seed's accessors exist")
+	require.Empty(t, registrationsOf(m, accessorType), "no secret's accessor exists")
 }
 
 // If this test fails because it is brittle, delete it.
@@ -2937,7 +2860,7 @@ func TestDispatchMountsEachLegionStateTokenAsItsProjectsFile(t *testing.T) {
 		"- resourceName: "+legionStateTokenSecret("ACME")+"/versions/latest\n  path: ACME\n",
 		class["spec"].(map[string]any)["parameters"].(map[string]any)["secrets"])
 	accessors := []string{"example-dispatch-legion-state-token-legion-accessor", "example-dispatch-legion-state-token-acme-accessor"}
-	require.ElementsMatch(t, append(slices.Clone(dispatchSeedAccessors), accessors...),
+	require.ElementsMatch(t, accessors,
 		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")))
 	for i, key := range []string{"LEGION", "ACME"} {
 		inputs := m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", accessors[i]).Inputs.Mappable()
@@ -3029,7 +2952,7 @@ func appResources(cpu, memory string) map[string]any {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestDispatchAppResourcesReachEnvoyDispatchAndItsSeedStat(t *testing.T) {
+func TestDispatchAppResourcesReachEnvoyDispatchAlone(t *testing.T) {
 	t.Parallel()
 	defaults, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)
@@ -3043,7 +2966,6 @@ func TestDispatchAppResourcesReachEnvoyDispatchAndItsSeedStat(t *testing.T) {
 	require.Equal(t, appResources("2", "8Gi"), podContainer(t, got, "envoy-dispatch")["resources"])
 	want := deploymentPodTemplate(t, defaults, "example-dispatch")
 	podContainer(t, want, "envoy-dispatch")["resources"] = appResources("2", "8Gi")
-	podInitContainer(t, want, "seed-stat")["resources"] = appResources("2", "8Gi")
 	require.Equal(t, want, got)
 	require.Equal(t, appResources("1", "2Gi"), proxyContainer(t, got)["resources"])
 	requirePodGolden(t, m, "example-dispatch-listener", "dispatch-listener-pod.golden")
@@ -3157,7 +3079,6 @@ func TestDispatchEphemeralStorageReachesItsOwnContainers(t *testing.T) {
 			require.Equal(t, row.proxy, proxyContainer(t, got)["resources"])
 			want := deploymentPodTemplate(t, defaults, "example-dispatch")
 			podContainer(t, want, "envoy-dispatch")["resources"] = row.app
-			podInitContainer(t, want, "seed-stat")["resources"] = row.app
 			proxyContainer(t, want)["resources"] = row.proxy
 			require.Equal(t, want, got)
 			requirePodGolden(t, m, "example-dispatch-listener", "dispatch-listener-pod.golden")

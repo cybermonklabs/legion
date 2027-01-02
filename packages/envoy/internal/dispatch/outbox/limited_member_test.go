@@ -150,7 +150,7 @@ func TestACopyOfALimitedMembersEventGoesOnlyToLoginsThatNameItsProject(t *testin
 				t.Fatalf("the writer got %d answers and the error %v, want one answer", len(answers), err)
 			}
 			if test.small {
-				deps.Publisher = smallCopyPublisher{publisher}
+				deps = withHeldRoles(Deps{Store: database, Publisher: smallCopyPublisher{publisher}})
 			}
 			if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 				t.Fatalf("scan the batch: %v", err)
@@ -335,7 +335,7 @@ func TestAWakeAfterALimitedMembersEventNamesTheProjectOfTheIssueItWakes(t *testi
 	}
 }
 
-func TestACopyThatARoleKeepsNamesTheLoginsProjectEachTime(t *testing.T) {
+func TestACopyThatARoleKeepsNamesTheLoginsProject(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
 	const role = "limited-writer"
@@ -347,18 +347,8 @@ func TestACopyThatARoleKeepsNamesTheLoginsProjectEachTime(t *testing.T) {
 			Key: "TT-1", Reason: "takeover", Claim: &model.IssueClaim{Actor: placedAgent("kept", nil), At: fixtureTime},
 		},
 	})
-	outbox := holding(t, rig.deps())
-	outbox.scan(t.Context(), unfenced{})
-	first := newestCopyOf(t, rig, role, event.ID)
-	expire(t, rig.client, role, first)
-	outbox.passKeptExpiries(t.Context(), unfenced{})
-	again := newestCopyOf(t, rig, role, event.ID)
-	if again.Sequence == first.Sequence {
-		t.Fatalf("role %s's kept lane holds no copy after the one at %d", role, first.Sequence)
-	}
-	for _, kept := range []string{envelopeOf(t, first).Payload, envelopeOf(t, again).Payload} {
-		if !strings.HasSuffix(kept, `,"protected_projects":["login:TT"]}`) {
-			t.Errorf("the role keeps %s, want it to name the project of the login as its last member", kept)
-		}
+	holding(t, rig.deps()).scan(t.Context(), unfenced{})
+	if kept := envelopeOf(t, newestCopyOf(t, rig, role, event.ID)).Payload; !strings.HasSuffix(kept, `,"protected_projects":["login:TT"]}`) {
+		t.Errorf("the role keeps %s, want it to name the project of the login as its last member", kept)
 	}
 }

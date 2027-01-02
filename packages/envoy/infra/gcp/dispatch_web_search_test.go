@@ -1,7 +1,6 @@
 package gcp_test
 
 import (
-	"slices"
 	"strings"
 	"testing"
 
@@ -48,7 +47,7 @@ func TestDispatchRendersTheWebSearchProviderAndMountsItsKey(t *testing.T) {
 	require.Equal(t, map[string]any{"name": "web-search-key", "mountPath": webSearchKeyDirectory, "readOnly": true},
 		mountAt(t, podContainer(t, template, "envoy-dispatch"), webSearchKeyDirectory))
 
-	require.ElementsMatch(t, append(slices.Clone(dispatchSeedAccessors), webSearchKeyAccessor),
+	require.Equal(t, []string{webSearchKeyAccessor},
 		registrationNames(registrationsOf(m, "gcp:secretmanager/secretIamMember:SecretIamMember")))
 	grant := m.Named(t, "gcp:secretmanager/secretIamMember:SecretIamMember", webSearchKeyAccessor).Inputs.Mappable()
 	require.Equal(t, webSearchKeySecret, grant["secretId"])

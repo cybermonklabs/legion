@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
@@ -217,8 +218,10 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			recv := rig.receiver(t, next)
 			alice := model.Actor{Kind: "user", ID: "alice"}
 			earlier := rig.routedEvent(t, "T-1", role, alice)
+			deps := rig.deps()
+			deps.RoleSender = sendsRoles(func(rolesend.Request) rolesend.Answer { return rolesend.Answer{Outcome: rolesend.Unavailable} })
 
-			holding(t, rig.deps()).scan(ctx, unfenced{})
+			holding(t, deps).scan(ctx, unfenced{})
 			var owed []string
 			var published bool
 			if err := rig.database.Pool.QueryRow(ctx, `
@@ -228,7 +231,7 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			}
 			t.Logf("after the first scan: event %d published %v, owed_keys %v", earlier.ID, published, owed)
 			if published {
-				t.Fatal("the earlier event was published, want it backed off on the holder that is not answering")
+				t.Fatal("the earlier event was published, want it backed off while the role service does not answer")
 			}
 
 			if !tc.afterRecord {
@@ -255,7 +258,7 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 				`update event_delivery_state set next_attempt_at = now() + interval '1 hour' where id = $1`, earlier.ID); err != nil {
 				t.Fatalf("hold the earlier event not due: %v", err)
 			}
-			holding(t, rig.deps()).scan(ctx, unfenced{})
+			holding(t, deps).scan(ctx, unfenced{})
 			owed, _, _, _ = eventRecord(t, rig.database, earlier.ID)
 			var lastSeq int
 			if err := rig.database.Pool.QueryRow(ctx, `select last_seq from issues where key = 'T-1'`).Scan(&lastSeq); err != nil {

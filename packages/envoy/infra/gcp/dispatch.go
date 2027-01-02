@@ -132,12 +132,9 @@ type DispatchArgs struct {
 	MergeBotRunnerGoogleServiceAccount string            `pulumi:"mergeBotRunnerGoogleServiceAccount,optional"`
 	FrontDoorToolsImage                string            `pulumi:"frontDoorToolsImage,optional"`
 
-	NatsUrl           pulumi.StringInput `pulumi:"natsUrl,optional"`
-	NativeNatsUrls    []string           `pulumi:"nativeNatsUrls,optional"`
-	NatsSeedSecret    pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
-	NatsAudience      string             `pulumi:"natsAudience,optional"`
-	SessionDelivery   string             `pulumi:"sessionDelivery,optional"`
-	DispatchEndpoints bool               `pulumi:"dispatchEndpoints,optional"`
+	NatsUrl        pulumi.StringInput `pulumi:"natsUrl,optional"`
+	NativeNatsUrls []string           `pulumi:"nativeNatsUrls,optional"`
+	NatsAudience   string             `pulumi:"natsAudience,optional"`
 
 	SignInClientId            string             `pulumi:"signInClientId,optional"`
 	SignInClientSecret        pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
@@ -220,7 +217,6 @@ type DispatchArgs struct {
 	RegionalNetwork                      *bool                `pulumi:"regionalNetwork,optional"`
 	RbacSecurityGroup                    *string              `pulumi:"rbacSecurityGroup,optional"`
 	CallerOwnsNetworkAdmissionAndSeedIam bool                 `pulumi:"callerOwnsNetworkAdmissionAndSeedIam,optional"`
-	NatsSeedGrantsByUid                  *bool                `pulumi:"natsSeedGrantsByUid,optional"`
 
 	AdoptedNetwork *DispatchAdoptedNetworkArgs `pulumi:"adoptedNetwork,optional"`
 
@@ -357,7 +353,7 @@ func (a *DispatchArgs) Annotate(an infer.Annotator) {
 		"The existing Secret that holds the sign-in client's secret, set together with signInClientSecretKey. "+
 			"Beside it, signInClientSecret only stays in the component's Secret for one more update, and no new pod reads it there.")
 	an.Describe(&a.ListenerSharedToken,
-		"Whether the listener accepts a shared bearer token, which Dispatch also holds. True when unset. "+
+		"Whether the listener accepts a shared bearer token, which no container of Dispatch holds. True when unset. "+
 			"When false, the component generates no such token, and the listener admits only the service-account token of Dispatch.")
 	an.Describe(&a.SessionMoveConsumers,
 		"Service accounts allowed to consume and assign session moves. "+
@@ -486,7 +482,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"mergeWindowImage", args.MergeWindowImage},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount},
 		{"natsAudience", args.NatsAudience},
-		{"sessionDelivery", args.SessionDelivery},
 		{"signInClientId", args.SignInClientId},
 		{"signInClientSecretName", args.SignInClientSecretName},
 		{"signInClientSecretKey", args.SignInClientSecretKey},
@@ -772,16 +767,15 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 // tailnet, at a public origin the deployment's own entrance serves, or inside its cluster alone.
 type Dispatch struct {
 	pulumi.ResourceState
-	Url                       pulumi.StringOutput `pulumi:"url"`
-	ClusterName               pulumi.StringOutput `pulumi:"clusterName"`
-	DatabaseInstance          pulumi.StringOutput `pulumi:"databaseInstance"`
-	Kubeconfig                pulumi.StringOutput `pulumi:"kubeconfig"`
-	Principal                 pulumi.StringOutput `pulumi:"principal"`
-	AgentToken                pulumi.StringOutput `pulumi:"agentToken" provider:"secret"`
-	ServiceAccountIssuer      pulumi.StringOutput `pulumi:"serviceAccountIssuer"`
-	ServiceAccountSubject     pulumi.StringOutput `pulumi:"serviceAccountSubject"`
-	ServiceAccountUid         pulumi.StringOutput `pulumi:"serviceAccountUid"`
-	ListenerServiceAccountUid pulumi.StringOutput `pulumi:"listenerServiceAccountUid"`
+	Url                   pulumi.StringOutput `pulumi:"url"`
+	ClusterName           pulumi.StringOutput `pulumi:"clusterName"`
+	DatabaseInstance      pulumi.StringOutput `pulumi:"databaseInstance"`
+	Kubeconfig            pulumi.StringOutput `pulumi:"kubeconfig"`
+	Principal             pulumi.StringOutput `pulumi:"principal"`
+	AgentToken            pulumi.StringOutput `pulumi:"agentToken" provider:"secret"`
+	ServiceAccountIssuer  pulumi.StringOutput `pulumi:"serviceAccountIssuer"`
+	ServiceAccountSubject pulumi.StringOutput `pulumi:"serviceAccountSubject"`
+	ServiceAccountUid     pulumi.StringOutput `pulumi:"serviceAccountUid"`
 }
 
 type dispatchSettings struct {
@@ -819,7 +813,6 @@ type dispatchSettings struct {
 	githubRead                                  dispatchGitHubRead
 	broker                                      dispatchBroker
 	nativeNATSURLs, natsAudience                string
-	sessionsOverEnvoy, dispatchEndpoints        bool
 	oidcAudience, oidcIssuer                    string
 	sessionMoveConsumers                        string
 	projectOwnerFallback                        string
@@ -861,7 +854,6 @@ type dispatchSettings struct {
 	regionalNetwork                             bool
 	rbacSecurityGroup                           string
 	callerOwnsNetworkAdmissionAndSeedIam        bool
-	natsSeedGrantsByName, natsSeedGrantsByUID   bool
 }
 
 func (s dispatchSettings) socks5Proxy() string {
@@ -1295,10 +1287,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount != ""},
 		{"natsUrl", args.NatsUrl != nil},
 		{"nativeNatsUrls", len(args.NativeNatsUrls) > 0},
-		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
-		{"sessionDelivery", args.SessionDelivery != ""},
-		{"dispatchEndpoints", args.DispatchEndpoints},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
 		{"githubReadBrokerProfile", args.GitHubReadBrokerProfile != ""},
@@ -1398,7 +1387,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"sourceCheck", args.SourceCheck},
 		{"replaceUnderHold", args.ReplaceUnderHold},
 		{"callerOwnsNetworkAdmissionAndSeedIam", args.CallerOwnsNetworkAdmissionAndSeedIam},
-		{"natsSeedGrantsByUid", args.NatsSeedGrantsByUid != nil},
 	})
 }
 
@@ -1772,9 +1760,6 @@ func refuseDispatchSessionMoveConsumers(args *DispatchArgs) error {
 }
 
 func refuseSharedAudiences(args *DispatchArgs, s dispatchSettings) error {
-	if s.natsAudience == "" {
-		return nil
-	}
 	azureInput := "azureFederationAudience"
 	if args.AzureFederationAudience == nil {
 		azureInput += " (unset, so " + defaultAzureFederationAudience + ")"
@@ -2345,21 +2330,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.broker = broker
 	s.nativeNATSURLs = nativeNATSURLs
 	s.natsAudience = args.NatsAudience
-	switch args.SessionDelivery {
-	case "", "listener":
-	case "envoy":
-		s.sessionsOverEnvoy = true
-	default:
-		return dispatchSettings{}, core.InputErrorf("sessionDelivery", "sessionDelivery %q must be listener or envoy", args.SessionDelivery)
-	}
-	if args.DispatchEndpoints && args.NatsAudience == "" {
-		return dispatchSettings{}, core.InputErrorf("dispatchEndpoints", "dispatchEndpoints needs natsAudience: "+
-			"only the login that natsAudience gives the listener may read which projects are private, and the endpoints do not start without that list")
-	}
-	s.dispatchEndpoints = args.DispatchEndpoints
 	s.callerOwnsNetworkAdmissionAndSeedIam = args.CallerOwnsNetworkAdmissionAndSeedIam
-	s.natsSeedGrantsByName = s.natsAudience == "" && !s.callerOwnsNetworkAdmissionAndSeedIam
-	s.natsSeedGrantsByUID = s.natsSeedGrantsByName && (args.NatsSeedGrantsByUid == nil || *args.NatsSeedGrantsByUid)
 	s.oidcAudience = args.OidcAudience
 	s.oidcIssuer = args.OidcIssuer
 	s.sessionMoveConsumers = strings.Join(args.SessionMoveConsumers, " ")
@@ -2975,21 +2946,19 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 		empty := pulumi.String("").ToStringOutput()
 		comp.Url, comp.DatabaseInstance, comp.Principal = empty, empty, empty
 		comp.AgentToken, comp.ServiceAccountSubject, comp.ServiceAccountUid = empty, empty, empty
-		comp.ListenerServiceAccountUid = empty
 		return comp, nil
 	}
 	database, err := newDispatchDatabase(ctx, comp, name, args, s, vpc, cloud)
 	if err != nil {
 		return nil, err
 	}
-	uids, err := newDispatchKubernetes(ctx, comp, name, args, s, cloud, database)
+	accountUID, err := newDispatchKubernetes(ctx, comp, name, args, s, cloud, database)
 	if err != nil {
 		return nil, err
 	}
 	comp.DatabaseInstance = database.connectionName
 	comp.Principal = database.principal
-	comp.ServiceAccountUid = uids.app
-	comp.ListenerServiceAccountUid = uids.listener
+	comp.ServiceAccountUid = accountUID
 	comp.AgentToken = database.agentToken
 	comp.Url = pulumi.String(s.serverURL()).ToStringOutput()
 	comp.ServiceAccountSubject = pulumi.String(dispatchServiceAccountSubject(s)).ToStringOutput()

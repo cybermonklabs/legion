@@ -69,6 +69,17 @@ func (f *roleForward) storedByRoleService() bool {
 	return answered != nil && answered.Outcome == rolesend.Stored
 }
 
+func (f *roleForward) answeredAt() (at time.Time, answered bool) {
+	if f == nil || f.service == nil {
+		return time.Time{}, false
+	}
+	answer := f.service.answered.Load()
+	if answer == nil {
+		return time.Time{}, false
+	}
+	return answer.at, true
+}
+
 func (f *roleForward) handedOver() bool { return !f.storedByRoleService() }
 
 func (f *roleForward) answerLost() bool {

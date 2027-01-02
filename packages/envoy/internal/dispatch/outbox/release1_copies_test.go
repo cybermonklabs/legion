@@ -74,7 +74,7 @@ func TestAnEditOfACarriedMessageReachesTheMessagesSession(t *testing.T) {
 	if count := publisher.copies(subject, edit); count != 1 {
 		t.Fatalf("s-carried has %d copies of the edit, want one", count)
 	}
-	want := contracts.AgentSendDedupeKey(laterCarried, model.CommentMentionIdempotencyKey(post, "role:"+laterHeldRole, "steer", 1))
+	want := roleMentionKey(model.CommentMentionIdempotencyKey(post, "role:"+laterHeldRole, "steer", 1))
 	for _, item := range publisher.items {
 		if item.Topic == subject && item.DedupeKey != want {
 			t.Errorf("s-carried's copy of the edit goes under %q, want the mention's key %q", item.DedupeKey, want)
@@ -358,8 +358,8 @@ func laterHistoricalMentionKeys(t *testing.T) {
 			seedDelivery(t, db, post, attempt.target, attempt.session, attempt.state)
 		}
 		wantSettled := map[string]string{
-			"s-sent":   contracts.AgentSendDedupeKey("s-sent", model.CommentMentionIdempotencyKey(post, "role:z-sent", "steer", 1)),
-			"s-failed": contracts.AgentSendDedupeKey("s-failed", model.CommentMentionIdempotencyKey(post, "role:z-failed", "steer", 1)),
+			"s-sent":   roleMentionKey(model.CommentMentionIdempotencyKey(post, "role:z-sent", "steer", 1)),
+			"s-failed": roleMentionKey(model.CommentMentionIdempotencyKey(post, "role:z-failed", "steer", 1)),
 		}
 		skip, keptKeys, err := decideRoleIntentCopy(context.Background(), rig.deps(t), post, 0, "unrelated-route", "", []string{
 			"role:a-later-only", "role:b-later-only", "role:c-later-only", "role:" + laterHeldRole,

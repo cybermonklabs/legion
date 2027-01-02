@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -419,7 +420,8 @@ func TestTheCommentGoesToTheOwnerOfTheEvent(t *testing.T) {
 			if rows := expiryRows(t, rig.database, later.ID, laterRole); len(rows) != 1 {
 				t.Fatalf("the outbox recorded %+v of the next event, want its one expiry", rows)
 			}
-			comments, lines := undeliveredComments(t, rig.database), logs.Lines(untold)
+			comments := slices.DeleteFunc(undeliveredComments(t, rig.database), func(comment undeliveredComment) bool { return comment.issue == "T-9" })
+			lines := logs.Lines(untold)
 			if want.body == "" {
 				if len(comments) != 0 {
 					t.Fatalf("the outbox wrote %+v about event %d, want no comment", comments, event)

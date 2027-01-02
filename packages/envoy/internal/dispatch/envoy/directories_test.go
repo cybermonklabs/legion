@@ -6,17 +6,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
+	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -68,26 +73,25 @@ func untimedRows(rows []listenerwire.InterestRow) []listenerwire.InterestRow {
 	return shown
 }
 
-func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
+func TestTheDirectoryAnswersFromWhatTheListenerBesideItKeeps(t *testing.T) {
 	t.Parallel()
 	const (
 		live, twoRoles, stopped, agent = "ses_live", "ses_two_roles", "ses_stopped", "ses_stopped_agent"
 		replaced, first, second        = "ses_replaced", "ses_first_successor", "ses_second_successor"
 		following, wider, running      = "ses_following", "ses_following_wider", "ses_runs_unregistered"
-		byClient, byDirect             = "ses_ended_by_client", "ses_ended_by_direct"
+		ended                          = "ses_ended"
 		unknown, unfit                 = "ses_unknown", "ses fits no key"
 
 		issue, everyIssue, team = "notifications.dispatch.issue.TEST.TEST-1.comment.created", "notifications.dispatch.issue.TEST.>", "notifications.team.deploy"
 		person                  = "person:ada@example.com"
 	)
 	server := listenerservertest.Start(t, listenerservertest.WithDispatchEndpoints())
-	client := New(server.URL, WithAccountTokenFile(server.AccountTokenFile(t)))
-	direct := NewDirect(client, server.DispatchSessions(t), nil, nil)
+	direct := NewDirect(server.DispatchSessions(t), nil, nil, clock.Real(), slog.New(slog.DiscardHandler))
 
 	stands := map[string]*listenerservertest.Session{}
 	for id, topics := range map[string][]string{
 		live: {}, twoRoles: {}, stopped: {}, replaced: {}, first: {}, second: {}, running: {},
-		following: {issue, team}, wider: {everyIssue}, byClient: {issue, team}, byDirect: {issue, team},
+		following: {issue, team}, wider: {everyIssue}, ended: {issue, team},
 	} {
 		stands[id] = server.RegisterRequest(t, listenerwire.SubscribeRequest{
 			SessionID: id, Dir: "/work/" + id, Title: "The session " + id, Topics: topics, Capabilities: []string{"btw", "steer"},
@@ -109,154 +113,108 @@ func TestBothDirectoriesGiveTheSameAnswers(t *testing.T) {
 	}
 	server.Deregister(t, running)
 
-	all := func(directory Directory) string {
-		sessions, err := directory.Sessions(t.Context())
-		return answered(t, untimed(sessions), err)
-	}
-	var listed string
-	testwait.Until(t, "the listener to list the sessions as they stand", func() (string, bool) {
-		listed = all(client)
+	testwait.Until(t, "the directory to list the sessions as they stand", func() (string, bool) {
+		sessions, err := direct.Sessions(t.Context())
+		listed := answered(t, untimed(sessions), err)
 		return listed, strings.Contains(listed, `"roles":["builder","reviewer"]`) && strings.Contains(listed, running) &&
 			!strings.Contains(listed, stopped) && !strings.Contains(listed, replaced)
 	})
-	if got := all(direct); got != listed {
-		t.Errorf("Sessions of Direct is %s, and of the Client %s", got, listed)
-	}
 
-	byID := func(directory Directory, ids ...string) string {
-		sessions, err := directory.SessionsByID(t.Context(), ids)
-		for index := range sessions {
-			sessions[index].Roles = nil
-		}
-		return answered(t, untimed(sessions), err)
-	}
-	notFound, unavailable, refused := answered(t, nil, ErrNotFound), answered(t, nil, ErrUnavailable), answered(t, nil, errors.New("of no kind"))
-	registered := answered(t, nil, ErrStillRegistered)
+	notFound, registered := answered(t, nil, ErrNotFound), answered(t, nil, ErrStillRegistered)
 	follows := func(id string, topics ...string) string {
 		return answered(t, listenerwire.InterestRow{Interest: listenerwire.Interest{SessionID: id, Topics: append([]string{}, topics...)}}, nil)
 	}
-	// Each of these is a difference that no caller of a Directory acts on.
-	type pair struct{ client, direct string }
-	meant := map[string]pair{
-		"SessionsByID " + running:          {byID(client, running, live), byID(client, live)},
-		"LiveMoveRegistration " + unfit:    {unavailable, notFound},
-		"StoppedMoveOwner " + unfit:        {unavailable, notFound},
-		"StoppedMoveRegistration " + unfit: {unavailable, notFound},
-		"Successors " + unfit:              {refused, answered(t, listenerwire.SessionSuccessors{SessionID: unfit, Successors: []string{}}, nil)},
-		"Interest " + agent:                {notFound, follows(agent)},
-		"Interest " + unknown:              {notFound, follows(unknown)},
-		"Interest " + unfit:                {notFound, follows(unfit)},
+	nobody := func(id string) string {
+		return answered(t, listenerwire.SessionSuccessors{SessionID: id, Successors: []string{}}, nil)
 	}
 	for _, method := range []struct {
-		name string
-		ask  func(ctx context.Context, directory Directory, id string) string
-		// holds is what the Client's answer about a session holds, so that the two are not equal for want of an answer.
+		name  string
+		ask   func(ctx context.Context, id string) string
 		holds map[string]string
 	}{
-		{"Session", func(ctx context.Context, directory Directory, id string) string {
-			found, err := directory.Session(ctx, id)
+		{"Session", func(ctx context.Context, id string) string {
+			found, err := direct.Session(ctx, id)
 			found.Roles = nil
 			return answered(t, untimed([]Session{found}), err)
 		}, map[string]string{live: `"label":"box-7"`, running: `"state":"unresponsive"`, stopped: notFound, unfit: notFound}},
-		{"SessionPlugin", func(ctx context.Context, directory Directory, id string) string {
-			plugin, version, err := directory.SessionPlugin(ctx, id)
+		{"SessionPlugin", func(ctx context.Context, id string) string {
+			plugin, version, err := direct.SessionPlugin(ctx, id)
 			return answered(t, []string{plugin, version}, err)
 		}, map[string]string{live: "9.1.0", stopped: notFound}},
-		{"SessionsByID", func(_ context.Context, directory Directory, id string) string {
-			return byID(directory, id, live)
+		{"SessionsByID", func(ctx context.Context, id string) string {
+			sessions, err := direct.SessionsByID(ctx, []string{id, live})
+			return answered(t, untimed(sessions), err)
 		}, map[string]string{twoRoles: twoRoles, live: live, unknown: live, unfit: live}},
-		{"SessionIncludingStopped", func(ctx context.Context, directory Directory, id string) string {
-			found, err := directory.SessionIncludingStopped(ctx, id)
+		{"SessionIncludingStopped", func(ctx context.Context, id string) string {
+			found, err := direct.SessionIncludingStopped(ctx, id)
 			return answered(t, []any{found.SessionID, found.Title, found.Capabilities, found.State, found.FromRecord}, err)
 		}, map[string]string{live: `"live"`, stopped: `"stopped"`, running: `"unresponsive"`, agent: notFound + ", its daemon takes it", unknown: notFound}},
-		{"LiveMoveRegistration", func(ctx context.Context, directory Directory, id string) string {
-			registration, err := directory.LiveMoveRegistration(ctx, id)
+		{"LiveMoveRegistration", func(ctx context.Context, id string) string {
+			registration, err := direct.LiveMoveRegistration(ctx, id)
 			return answered(t, registration, err)
-		}, map[string]string{live: "proof-of-" + live, stopped: notFound}},
-		{"StoppedMoveOwner", func(ctx context.Context, directory Directory, id string) string {
-			owner, err := directory.StoppedMoveOwner(ctx, id)
+		}, map[string]string{live: "proof-of-" + live, stopped: notFound, unfit: notFound}},
+		{"StoppedMoveOwner", func(ctx context.Context, id string) string {
+			owner, err := direct.StoppedMoveOwner(ctx, id)
 			return answered(t, owner, err)
-		}, map[string]string{stopped: "ada@example.com", live: registered, unknown: notFound}},
-		{"StoppedMoveRegistration", func(ctx context.Context, directory Directory, id string) string {
-			registration, err := directory.StoppedMoveRegistration(ctx, id)
+		}, map[string]string{stopped: "ada@example.com", live: registered, unknown: notFound, unfit: notFound}},
+		{"StoppedMoveRegistration", func(ctx context.Context, id string) string {
+			registration, err := direct.StoppedMoveRegistration(ctx, id)
 			return answered(t, registration, err)
-		}, map[string]string{stopped: "thumbprint-of-" + stopped, live: registered, unknown: notFound}},
-		{"Successors", func(ctx context.Context, directory Directory, id string) string {
-			successors, err := directory.Successors(ctx, id)
+		}, map[string]string{stopped: "thumbprint-of-" + stopped, live: registered, unknown: notFound, unfit: notFound}},
+		{"Successors", func(ctx context.Context, id string) string {
+			successors, err := direct.Successors(ctx, id)
 			return answered(t, successors, err)
-		}, map[string]string{replaced: second}},
-		{"Interest", func(ctx context.Context, directory Directory, id string) string {
-			row, err := directory.Interest(ctx, id, issue)
+		}, map[string]string{replaced: second, live: nobody(live), unfit: nobody(unfit)}},
+		{"Interest", func(ctx context.Context, id string) string {
+			row, err := direct.Interest(ctx, id, issue)
 			if err != nil {
 				return answered(t, nil, err)
 			}
 			return follows(row.SessionID, row.Topics...)
-		}, map[string]string{following: follows(following, issue), wider: follows(wider, everyIssue)}},
+		}, map[string]string{following: follows(following, issue), wider: follows(wider, everyIssue), agent: follows(agent), unknown: follows(unknown), unfit: follows(unfit)}},
 	} {
-		for _, id := range []string{live, twoRoles, stopped, agent, replaced, first, second, following, wider, running, unknown, unfit} {
-			name := method.name + " " + id
-			difference, differs := meant[name]
-			delete(meant, name)
-			t.Run(name, func(t *testing.T) {
-				got := pair{method.ask(t.Context(), client, id), method.ask(t.Context(), direct, id)}
-				want := pair{got.client, got.client}
-				if differs {
-					want = difference
-				}
-				if !strings.Contains(got.client, method.holds[id]) {
-					t.Fatalf("control: the Client answers %s, which does not hold %s", got.client, method.holds[id])
-				}
-				if got != want || (got.client != got.direct) != differs {
-					t.Errorf("the Client answers %s and Direct %s, want %s and %s", got.client, got.direct, want.client, want.direct)
+		for id, held := range method.holds {
+			t.Run(method.name+" "+id, func(t *testing.T) {
+				if got := method.ask(t.Context(), id); !strings.Contains(got, held) {
+					t.Errorf("the answer is %s, which does not hold %s", got, held)
 				}
 			})
 		}
 	}
-	if len(meant) > 0 {
-		t.Errorf("the differences %v are of no call above", meant)
-	}
 
-	rows := func(directory Directory, subject string) string {
-		listed, err := directory.ListInterests(t.Context(), subject)
-		return answered(t, untimedRows(listed), err)
-	}
 	for subject, held := range map[string]string{issue: wider, team: following, "notifications.team.nobody": "[]"} {
-		if want, got := rows(client, subject), rows(direct, subject); want != got || !strings.Contains(want, held) {
-			t.Errorf("ListInterests(%s) of the Client is %s and of Direct %s, want them equal, with %s", subject, want, got, held)
+		listed, err := direct.ListInterests(t.Context(), subject)
+		if got := answered(t, untimedRows(listed), err); !strings.Contains(got, held) {
+			t.Errorf("ListInterests(%s) is %s, which does not hold %s", subject, got, held)
 		}
 	}
 
 	left := func(id, subject string) string {
-		row, err := client.Interest(t.Context(), id, subject)
+		row, err := direct.Interest(t.Context(), id, subject)
 		return answered(t, row.Topics, err)
 	}
-	// A removal answers the topics that it was asked to end, also where the session did not follow them.
 	for _, step := range []struct {
-		name  string
-		topic string
-		asker func(id string) Asker
+		name, topic string
+		asker       Asker
+		issue, team string
 	}{
-		{"a person's removal", issue, func(string) Asker { return Asker{} }},
-		{"the same one again", issue, func(string) Asker { return Asker{} }},
-		{"the session's own removal of its last topic", team, func(id string) Asker { return Asker{SessionID: id} }},
-		{"a removal from a session that follows nothing", team, func(string) Asker { return Asker{} }},
+		{"a person's removal", issue, Asker{}, "[]", `["` + team + `"]`},
+		{"the same one again", issue, Asker{}, "[]", `["` + team + `"]`},
+		{"the session's own removal of its last topic", team, Asker{SessionID: ended}, "[]", "[]"},
+		{"a removal from a session that follows nothing", team, Asker{}, "[]", "[]"},
 	} {
-		remove := func(directory Directory, id string) string {
-			removed, err := directory.Unsubscribe(t.Context(), id, []string{step.topic}, step.asker(id))
-			return fmt.Sprintf("%s, and it still follows %s and %s", answered(t, removed, err), left(id, issue), left(id, team))
+		removed, err := direct.Unsubscribe(t.Context(), ended, []string{step.topic}, step.asker)
+		if got, want := answered(t, removed, err), `["`+step.topic+`"]`; got != want {
+			t.Errorf("%s answers %s, want %s", step.name, got, want)
 		}
-		want, got := remove(client, byClient), remove(direct, byDirect)
-		if ended := `["` + step.topic + `"], `; want != got || !strings.HasPrefix(want, ended) {
-			t.Errorf("%s: the Client answers %s and Direct %s, want them equal, with %s", step.name, want, got, ended)
+		if ofIssue, ofTeam := left(ended, issue), left(ended, team); ofIssue != step.issue || ofTeam != step.team {
+			t.Errorf("after %s the session follows %s and %s, want %s and %s", step.name, ofIssue, ofTeam, step.issue, step.team)
 		}
 	}
-	for id, want := range map[string]pair{unknown: {"[]", "[]"}, unfit: {unavailable, "[]"}} {
-		remove := func(directory Directory) string {
-			removed, err := directory.Unsubscribe(t.Context(), id, []string{team}, Asker{})
-			return answered(t, removed, err)
-		}
-		if got := (pair{remove(client), remove(direct)}); got != want {
-			t.Errorf("a removal from %q: the Client answers %s and Direct %s, want %s and %s", id, got.client, got.direct, want.client, want.direct)
+	for _, id := range []string{unknown, unfit} {
+		removed, err := direct.Unsubscribe(t.Context(), id, []string{team}, Asker{})
+		if got := answered(t, removed, err); got != "[]" {
+			t.Errorf("a removal from %q answers %s, want no topic", id, got)
 		}
 	}
 }
@@ -291,28 +249,45 @@ func storedFor(t *testing.T, stream nats.JetStreamContext, id string) map[string
 	return info.State.Subjects
 }
 
-func TestASendAtEitherValueIsStoredOnce(t *testing.T) {
+func TestASendThatAnEarlierDispatchMadeAtTheListenerIsARepeat(t *testing.T) {
 	t.Parallel()
+	const first, later = "ses_sent_at_the_listener_first", "ses_sent_over_nats_first"
 	server := listenerservertest.Start(t, listenerservertest.WithDispatchEndpoints())
-	client := New(server.URL, WithAccountTokenFile(server.AccountTokenFile(t)))
-	direct := NewDirect(client, server.DispatchSessions(t), connectPublisher(t, server), nil)
+	direct := NewDirect(server.DispatchSessions(t), connectPublisher(t, server), nil, clock.Real(), slog.New(slog.DiscardHandler))
+	token, err := os.ReadFile(server.AccountTokenFile(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := &listenerclient.Client{URL: server.URL, Token: string(token), HTTP: http.DefaultClient}
 	stream := connectStream(t, server)
+	payload := `{"event":{"id":0,"issue_key":"TEST-1"},"delivery":{"attempt":1,"mode":"steer"}}`
 	for id, row := range map[string]struct {
-		ways   [2]Directory
-		stored string
+		atListener int
+		stored     string
 	}{
-		"ses_listener_first": {[2]Directory{client, direct}, "notifications.agent."},
-		"ses_envoy_first":    {[2]Directory{direct, client}, "notifications.dispatch.agent.TEST."},
+		first: {0, "notifications.agent."},
+		later: {1, "notifications.dispatch.agent.TEST."},
 	} {
 		server.Register(t, id, "The session "+id, "steer")
-		input := SendInput{
-			TargetSession: id, Message: "please look", IdempotencyKey: "comment:" + id, Project: "TEST",
-			Payload: json.RawMessage(`{"event":{"id":0,"issue_key":"TEST-1"},"delivery":{"attempt":1,"mode":"steer"}}`),
-		}
-		for try, way := range row.ways {
-			sent, err := way.Send(t.Context(), input)
-			if err != nil || sent.Recipient != id || sent.Duplicate != (try == 1) {
-				t.Errorf("try %d to send to %s is %+v (%v), want it sent, and a duplicate: %t", try+1, id, sent, err, try == 1)
+		for try := range 2 {
+			var recipient string
+			var duplicate bool
+			if try == row.atListener {
+				var sent listenerwire.SendResponse
+				_, err = earlier.Call(t.Context(), http.MethodPost, "/v1/messages/send", listenerwire.SendRequest{
+					MessageBody:   listenerwire.MessageBody{Source: "dispatch", Message: "please look", Payload: &payload, IdempotencyKey: "comment:" + id},
+					TargetSession: id, Project: "TEST",
+				}, &sent)
+				recipient, duplicate = sent.Recipient, sent.Duplicate
+			} else {
+				var sent SendResult
+				sent, err = direct.Send(t.Context(), SendInput{
+					TargetSession: id, Message: "please look", IdempotencyKey: "comment:" + id, Project: "TEST", Payload: json.RawMessage(payload),
+				})
+				recipient, duplicate = sent.Recipient, sent.Duplicate
+			}
+			if err != nil || recipient != id || duplicate != (try == 1) {
+				t.Errorf("try %d to send to %s: recipient %q, duplicate %t (%v), want it sent, and a duplicate: %t", try+1, id, recipient, duplicate, err, try == 1)
 			}
 		}
 		if stored, want := storedFor(t, stream, id), map[string]uint64{row.stored + id: 1}; !maps.Equal(stored, want) {
@@ -344,7 +319,7 @@ func TestAMessageStoredBeforeItsSessionStoppedIsARepeatAtTheNextTry(t *testing.T
 	for id, connectedOnly := range map[string]bool{agent: false, command: true} {
 		t.Run(id, func(t *testing.T) {
 			t.Parallel()
-			direct := NewDirect(New(server.URL), sessions, &losesFirstAcknowledgement{PublisherClient: publisher}, nil)
+			direct := NewDirect(sessions, &losesFirstAcknowledgement{PublisherClient: publisher}, nil, clock.Real(), slog.New(slog.DiscardHandler))
 			server.Register(t, id, "The session "+id, "steer")
 			input := SendInput{
 				TargetSession: id, Message: "please look", IdempotencyKey: "comment:" + id, Project: "TEST", ConnectedOnly: connectedOnly,

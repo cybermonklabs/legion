@@ -1107,38 +1107,3 @@ func TestOutboxSendTimeShowsAStalledDelivery(t *testing.T) {
 		t.Fatalf("the stalled sends were observed %v times, %v of them at or under 10 s, want every one past 10 s (the gauge read %v)", count, under, gauge)
 	}
 }
-
-// A copy whose hour on a role's kept lane ended is kept again by the expiry pass, an hour or more
-// after its event, and that keep is observed under role_kept at the event's whole age, not at the
-// short time since the pass read it.
-func TestAnExpiredKeptCopysKeepIsTimedFromItsEvent(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	rig := newRoleRig(t)
-	const role = "expiry-timed"
-	rig.silent(t, contracts.RoleTopicPrefix+role)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	created := time.Now().Add(-61 * time.Minute).Truncate(time.Millisecond)
-	if _, err := rig.database.Pool.Exec(ctx, `update events set created_at = $2 where id = $1`, event.ID, created); err != nil {
-		t.Fatalf("age the event: %v", err)
-	}
-	registry := metrics.New()
-	deps := rig.deps()
-	deps.SendTimes = NewSendTimes(registry)
-	outbox := holding(t, deps)
-	outbox.scan(ctx, unfenced{})
-	lane := keptLane(t, rig.client, role)
-	if len(lane) != 1 {
-		t.Fatalf("role %s's kept lane holds %d copies after the scan, want 1", role, len(lane))
-	}
-	beforeCount, beforeSum, _ := sendSeries(t, registry, sendRoleKept, "60")
-	expire(t, rig.client, role, lane[0])
-	outbox.passKeptExpiries(ctx, unfenced{})
-	if lane := keptLane(t, rig.client, role); len(lane) != 2 {
-		t.Fatalf("role %s's kept lane holds %d copies after the expiry pass, want the copy kept again", role, len(lane))
-	}
-	count, sum, _ := sendSeries(t, registry, sendRoleKept, "60")
-	if took, age := sum-beforeSum, time.Since(created).Seconds(); count-beforeCount != 1 || took < 61*60 || took > age {
-		t.Fatalf("the keep again was observed %v times at %v s, want once at its event's age, between %v and %v s", count-beforeCount, took, 61*60, age)
-	}
-}

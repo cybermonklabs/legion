@@ -191,7 +191,7 @@ func (w heldWindow) PublishAsync(item contracts.Envelope) <-chan error {
 }
 
 func (w heldWindow) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
-	return w.publisher.send(w.window, item)
+	return w.publisher.send(0, item)
 }
 
 func (w heldWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
@@ -293,7 +293,7 @@ func TestAnIssuesEventsGoToEachDestinationOneAtATime(t *testing.T) {
 
 	firstTopics := []string{"notifications.dispatch.issue.TT.T-1.comment.created", roleTopic, "notifications.agent.writer"}
 	publisher.waitFor(t, "the first event's destinations sent", func() bool { return len(publisher.sent()) >= 3 })
-	if got := publisher.sent()[:3]; !slices.Equal(got, firstTopics) {
+	if got := publisher.sent()[:3]; !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(firstTopics))) {
 		t.Fatalf("sent %v first, want the first event's destinations %v", got, firstTopics)
 	}
 

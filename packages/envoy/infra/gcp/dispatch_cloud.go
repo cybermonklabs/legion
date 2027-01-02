@@ -47,9 +47,6 @@ type dispatchDatabase struct {
 	agentToken                pulumi.StringOutput
 	listenerToken             *random.RandomPassword
 	principal                 pulumi.StringOutput
-	poolRoot                  pulumi.StringOutput
-	seedAccessor              *secretmanager.SecretIamMember
-	listenerSeedAccessor      *secretmanager.SecretIamMember
 	azureKeyAccessor          *secretmanager.SecretIamMember
 	chatTokenAccessor         *secretmanager.SecretIamMember
 	webSearchKeyAccessor      *secretmanager.SecretIamMember
@@ -189,15 +186,9 @@ func lookupDispatchCluster(ctx *pulumi.Context, s dispatchSettings, gcpProvider 
 		return core.InputErrorf("existingCluster", "existingCluster: cluster %s in %s %s", existing.Name, existing.Location, why)
 	}
 	secrets := s.mountedSecrets()
-	pool := "the pods' principal, and the NATS seed's grant to it, live in that pool"
-	mounted := "every pod mounts the NATS seed through it"
-	if s.natsAudience != "" {
-		pool = "the pods' principal lives in that pool"
-		inputs := make([]string, 0, len(secrets))
-		for _, secret := range secrets {
-			inputs = append(inputs, secret.input)
-		}
-		mounted = "the app's pod mounts " + strings.Join(inputs, " and ") + " through it"
+	inputs := make([]string, 0, len(secrets))
+	for _, secret := range secrets {
+		inputs = append(inputs, secret.input)
 	}
 	switch {
 	case cluster.Endpoint == "":
@@ -205,9 +196,9 @@ func lookupDispatchCluster(ctx *pulumi.Context, s dispatchSettings, gcpProvider 
 	case len(cluster.MasterAuths) == 0 || cluster.MasterAuths[0].ClusterCaCertificate == "":
 		return nil, refuse("has no CA certificate, which the component's Kubernetes provider trusts its endpoint by")
 	case len(cluster.WorkloadIdentityConfigs) == 0 || cluster.WorkloadIdentityConfigs[0].WorkloadPool == "":
-		return nil, refuse("has no Workload Identity pool: " + pool)
+		return nil, refuse("has no Workload Identity pool: the pods' principal lives in that pool")
 	case len(secrets) > 0 && (len(cluster.SecretManagerConfigs) == 0 || !cluster.SecretManagerConfigs[0].Enabled):
-		return nil, refuse("has the Secret Manager add-on off: " + mounted)
+		return nil, refuse("has the Secret Manager add-on off: the app's pod mounts " + strings.Join(inputs, " and ") + " through it")
 	case cluster.DatapathProvider != advancedDatapath && (len(cluster.NetworkPolicies) == 0 || !cluster.NetworkPolicies[0].Enabled):
 		return nil, refuse(fmt.Sprintf("enforces no NetworkPolicy: its datapathProvider is %q, not %s, and its network policy is off; the component's NetworkPolicies are its only fence",
 			cluster.DatapathProvider, advancedDatapath))
@@ -321,28 +312,13 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 			return nil, err
 		}
 	}
-	poolRoot := pulumi.All(project.Number(), cloud.pool).ApplyT(func(values []interface{}) (string, error) {
+	principal := pulumi.All(project.Number(), cloud.pool).ApplyT(func(values []interface{}) (string, error) {
 		parts, err := outputStrings(dispatch, values, "the project's number", "the cluster's Workload Identity pool")
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("principal://iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s", parts[0], parts[1]), nil
+		return fmt.Sprintf("principal://iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s/subject/ns/%s/sa/%s", parts[0], parts[1], s.namespace, s.hostname), nil
 	}).(pulumi.StringOutput)
-	principalOf := func(account string) pulumi.StringOutput {
-		return pulumi.Sprintf("%s/subject/ns/%s/sa/%s", poolRoot, s.namespace, account)
-	}
-	principal := principalOf(s.hostname)
-	var seedAccessor, listenerSeedAccessor *secretmanager.SecretIamMember
-	if s.natsSeedGrantsByName {
-		seedAccessor, err = secretmanager.NewSecretIamMember(ctx, s.hostname+"-nats-seed-accessor", &secretmanager.SecretIamMemberArgs{SecretId: refuseDispatchSeed(args.NatsSeedSecret, dispatch, "natsSeedSecret"), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principal}, child, pulumi.DependsOn(cloud.waitFor))
-		if err != nil {
-			return nil, err
-		}
-		listenerSeedAccessor, err = secretmanager.NewSecretIamMember(ctx, s.hostname+"-listener-nats-seed-accessor", &secretmanager.SecretIamMemberArgs{SecretId: refuseDispatchSeed(args.NatsSeedSecret, dispatch, "natsSeedSecret"), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principalOf(s.hostname + "-listener")}, child, pulumi.DependsOn(cloud.waitFor))
-		if err != nil {
-			return nil, err
-		}
-	}
 	var azureKeyAccessor *secretmanager.SecretIamMember
 	if s.azure.key {
 		azureKeyAccessor, err = secretmanager.NewSecretIamMember(ctx, s.hostname+"-azure-embed-key-accessor", &secretmanager.SecretIamMemberArgs{SecretId: refuseDispatchSeed(args.AzureEmbedKeySecret, dispatch, "azureEmbedKeySecret"), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principal}, child, pulumi.DependsOn(cloud.waitFor))
@@ -375,8 +351,7 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 	return &dispatchDatabase{
 		connectionName: connectionName, waitFor: waitFor, migrateWaitFor: migrateWaitFor, password: password, signing: signing,
 		agentToken: agentToken, listenerToken: listenerToken,
-		principal: principal, poolRoot: poolRoot, seedAccessor: seedAccessor, listenerSeedAccessor: listenerSeedAccessor,
-		azureKeyAccessor: azureKeyAccessor, chatTokenAccessor: chatTokenAccessor, webSearchKeyAccessor: webSearchKeyAccessor, legionStateTokenAccessors: legionStateTokenAccessors,
+		principal: principal, azureKeyAccessor: azureKeyAccessor, chatTokenAccessor: chatTokenAccessor, webSearchKeyAccessor: webSearchKeyAccessor, legionStateTokenAccessors: legionStateTokenAccessors,
 	}, nil
 }
 
@@ -388,14 +363,8 @@ func dispatchServiceAccountUID(ctx *pulumi.Context, dispatch, accountName string
 		case ctx.DryRun():
 			return pulumi.UnsafeUnknownOutput(nil).ApplyT(func(any) string { return "" }).(pulumi.StringOutput), nil
 		}
-		return pulumi.StringOutput{}, fmt.Errorf("%s: ServiceAccount %s has no uid, so neither a grant by uid nor the component's output of its uid can name it", dispatch, accountName)
+		return pulumi.StringOutput{}, fmt.Errorf("%s: ServiceAccount %s has no uid, so the component's output serviceAccountUid cannot name it", dispatch, accountName)
 	}).(pulumi.StringOutput)
-}
-
-func newDispatchSeedGrantByUID(ctx *pulumi.Context, comp *Dispatch, name string, args *DispatchArgs, cloud *dispatchCluster, database *dispatchDatabase, accountName string, uid pulumi.StringOutput) (*secretmanager.SecretIamMember, error) {
-	dispatch := dispatchType + " " + name
-	member := pulumi.Sprintf("%s/kubernetes.serviceaccount.uid/%s", database.poolRoot, uid)
-	return secretmanager.NewSecretIamMember(ctx, accountName+"-nats-seed-uid-accessor", &secretmanager.SecretIamMemberArgs{SecretId: refuseDispatchSeed(args.NatsSeedSecret, dispatch, "natsSeedSecret"), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: member}, pulumi.Parent(comp), pulumi.DependsOn(cloud.waitFor))
 }
 
 func newDispatchOwnInstance(ctx *pulumi.Context, dispatch string, args *DispatchArgs, s dispatchSettings, child pulumi.ResourceOption, network pulumi.StringInput, connection *servicenetworking.Connection, password *random.RandomPassword) (*sql.DatabaseInstance, []pulumi.Resource, error) {

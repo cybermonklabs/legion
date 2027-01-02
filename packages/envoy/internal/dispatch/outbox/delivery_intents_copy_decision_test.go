@@ -76,8 +76,8 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			intentState: "pending", retriedTo: "s2", wantState: unsent,
 			wantKeys: func(comment string) map[string]string {
 				return map[string]string{
-					session: contracts.AgentSendDedupeKey(session, model.CommentMentionIdempotencyKey(comment, "role:r-moved", "steer", 1)),
-					"s2":    contracts.AgentSendDedupeKey("s2", model.CommentMentionIdempotencyKey(comment, "role:r-moved", "steer", 2)),
+					session: roleMentionKey(model.CommentMentionIdempotencyKey(comment, "role:r-moved", "steer", 1)),
+					"s2":    roleMentionKey(model.CommentMentionIdempotencyKey(comment, "role:r-moved", "steer", 2)),
 				}
 			},
 		},
@@ -86,7 +86,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			intentState: "pending", retriedTo: "s2", ofAnEdit: true, wantState: unsent,
 			wantKeys: func(comment string) map[string]string {
 				return map[string]string{
-					"s2": contracts.AgentSendDedupeKey("s2", model.CommentMentionIdempotencyKey(comment, "role:r-moved", "steer", 2)),
+					"s2": roleMentionKey(model.CommentMentionIdempotencyKey(comment, "role:r-moved", "steer", 2)),
 				}
 			},
 		},
@@ -122,6 +122,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			if row.retriedTo != "" {
 				execOne(t, rig, "leave attempt 1 pending",
 					`update comment_deliveries set state = 'pending' where comment_id = $1`, comment)
+				recordHolderAtSend(t, database, comment, row.sessionID, new(int64(1)))
 				execOne(t, rig, "record the Retry's delivery", `
 					insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 					values ($1, $2, 2, 'steer', $3, 'sent')
@@ -1127,7 +1128,10 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 		t.Run("an older attempt reads "+older, func(t *testing.T) {
 			t.Parallel()
 			rig, comment := keptBesideAnOlder(t, older)
-			want := contracts.AgentSendDedupeKey(holder, model.CommentMentionIdempotencyKey(comment, target, "steer", 1))
+			want := ""
+			if older == model.DeliveryStateFailed {
+				want = roleMentionKey(model.CommentMentionIdempotencyKey(comment, target, "steer", 1))
+			}
 			if skip, key, err := decide(t, rig, comment); err != nil || skip || key != want {
 				t.Errorf("the holder's copy is decided skip %t under %q (%v), want it sent under %q", skip, key, err, want)
 			}

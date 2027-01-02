@@ -92,6 +92,9 @@ func (s *chainSend) acknowledgedAt(window bus.Sender) time.Time {
 	if s.busAnswer == nil {
 		return s.relayedAt
 	}
+	if at, answered := s.dest.forward.answeredAt(); answered {
+		return at
+	}
 	return window.AcknowledgedAt(s.busAnswer)
 }
 

@@ -191,7 +191,7 @@ func TestTheMigrateJobsEnvironmentIsTheAppsEnvironment(t *testing.T) {
 	appAnnotations := app["metadata"].(map[string]any)["annotations"].(map[string]any)
 	require.Equal(t, appAnnotations, jobAnnotations)
 	require.Contains(t, jobAnnotations, "checksum/example-dispatch-dispatch")
-	require.Contains(t, jobAnnotations, "checksum/example-dispatch-listener")
+	require.NotContains(t, jobAnnotations, "checksum/example-dispatch-listener")
 }
 
 func TestTheMigrateJobsPodIsOutsideTheAppSelectors(t *testing.T) {
@@ -219,6 +219,9 @@ func TestTheAppDeploymentDependsOnTheMigrateJob(t *testing.T) {
 	t.Parallel()
 	inputs := dispatchConstructBaseInputs()
 	inputs["migrateStep"] = property.New(true)
+	inputs["azureEmbedEndpoint"] = property.New(azureEmbedEndpoint)
+	inputs["azureEmbedKeySecret"] = property.New(azureEmbedKeySecret)
+	inputs["azureEmbedTokensPerMinute"] = property.New(300000.0)
 	m, _, err := constructDispatch(t, inputs, false)
 	require.NoError(t, err)
 	job := m.Named(t, dispatchMigrateJobType, dispatchMigrateJobName)
@@ -226,7 +229,7 @@ func TestTheAppDeploymentDependsOnTheMigrateJob(t *testing.T) {
 		dispatchConstructChildURN("gcp:sql/database:Database", "example-dispatch"),
 		dispatchConstructChildURN("gcp:sql/user:User", "example-dispatch"),
 		dispatchConstructChildURN("kubernetes:core/v1:ServiceAccount", "example-dispatch"),
-		dispatchConstructChildURN("kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass", "example-dispatch-nats-seed"),
+		dispatchConstructChildURN("kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass", "example-dispatch-azure-embed-key"),
 		dispatchConstructChildURN("kubernetes:networking.k8s.io/v1:NetworkPolicy", dispatchMigrateJobName),
 	})
 	jobURN := dispatchConstructChildURN(dispatchMigrateJobType, dispatchMigrateJobName)

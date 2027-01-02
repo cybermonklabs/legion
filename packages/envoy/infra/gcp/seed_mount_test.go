@@ -28,17 +28,16 @@ func (r seedReader) String() string { return r.deployment + "/" + r.container }
 
 var (
 	clusteredSeedReaders = []seedReader{{clusteredListenerName, "listener", listenerImage}}
-	dispatchSeedReaders  = []seedReader{
+	dispatchReaders      = []seedReader{
 		{"example-dispatch", "envoy-dispatch", dispatchEnvoyImage},
 		{"example-dispatch-listener", "envoy-listener", dispatchEnvoyImage},
 	}
 )
 
 type seedComponent struct {
-	name        string
-	m           *pulumitest.Mocks
-	readers     []seedReader
-	secretRoute bool
+	name    string
+	m       *pulumitest.Mocks
+	readers []seedReader
 }
 
 func renderDispatch(t *testing.T, args *gcp.DispatchArgs) *pulumitest.Mocks {
@@ -68,23 +67,20 @@ func seededComponents(t *testing.T) []seedComponent {
 	for _, placement := range clusteredListenerPlacements() {
 		args := withoutTailnet(clusteredArgs())
 		placement.edit(args)
-		out = append(out, seedComponent{placement.name, runClusteredHub(t, args), clusteredSeedReaders, true})
+		out = append(out, seedComponent{placement.name, runClusteredHub(t, args), clusteredSeedReaders})
 	}
-	return append(out,
-		seedComponent{"gcp:Dispatch", renderDispatch(t, dispatchArgs()), dispatchSeedReaders, false},
-		seedComponent{dispatchBesideCSISecrets, renderDispatch(t, withUnrelatedCSISecrets(dispatchArgs())), dispatchSeedReaders, false},
-	)
+	return out
 }
 
 func tokenComponents(t *testing.T) []seedComponent {
 	t.Helper()
 	var out []seedComponent
 	for _, placement := range clusteredListenerPlacements() {
-		out = append(out, seedComponent{placement.name, runClusteredHub(t, tokenClusteredHub(placement.edit)), clusteredSeedReaders, false})
+		out = append(out, seedComponent{placement.name, runClusteredHub(t, tokenClusteredHub(placement.edit)), clusteredSeedReaders})
 	}
 	return append(out,
-		seedComponent{"gcp:Dispatch", renderDispatch(t, dispatchServiceIdentityArgs()), dispatchSeedReaders, false},
-		seedComponent{dispatchBesideCSISecrets, renderDispatch(t, withUnrelatedCSISecrets(dispatchServiceIdentityArgs())), dispatchSeedReaders, false},
+		seedComponent{"gcp:Dispatch", renderDispatch(t, dispatchArgs()), dispatchReaders},
+		seedComponent{dispatchBesideCSISecrets, renderDispatch(t, withUnrelatedCSISecrets(dispatchArgs())), dispatchReaders},
 	)
 }
 
@@ -259,34 +255,11 @@ func requireSecretSeedRoute(t *testing.T, m *pulumitest.Mocks) {
 	}, template["spec"].(map[string]any)["securityContext"], "the pod's fsGroup is the group the listener runs as")
 }
 
-func requireCSISeedRoute(t *testing.T, m *pulumitest.Mocks) {
-	t.Helper()
-	for _, reader := range dispatchSeedReaders {
-		template := deploymentPodTemplate(t, m, reader.deployment)
-		volumes := podVolumes(t, template)
-		require.Equal(t, csiSecretVolume("nats-seed"), volumes["nats-seed"],
-			"%s mounts the seed through the managed driver with the fields it always had", reader)
-		for name, volume := range volumes {
-			require.NotContains(t, volume, "emptyDir", "%s copies no seed: its volume %s is no emptyDir", reader, name)
-		}
-		security, _ := template["spec"].(map[string]any)["securityContext"].(map[string]any)
-		require.NotContains(t, security, "fsGroup", "%s's pod sets no fsGroup on the CSI route", reader)
-	}
-	require.Equal(t, csiSecretClassSpec("projects/example-project/secrets/example-nats-seed", "nats-seed"),
-		m.Named(t, secretProviderClassType, "example-dispatch-nats-seed").Inputs.Mappable()["spec"],
-		"the seed's class names the secret and its file alone: no mode, filePermission or fsGroup")
-}
-
 func requireOtherDispatchSecrets(t *testing.T, m *pulumitest.Mocks) {
 	t.Helper()
 	template := deploymentPodTemplate(t, m, "example-dispatch")
 	volumes := podVolumes(t, template)
-	require.Equal(t, map[string]any{"name": "envoy-listener-account-token", "projected": map[string]any{"sources": []any{map[string]any{
-		"serviceAccountToken": map[string]any{"audience": "http://example-dispatch-listener.dispatch.svc.cluster.local:9020", "expirationSeconds": float64(3600), "path": "token"},
-	}}}}, volumes["envoy-listener-account-token"], "the app's account token keeps its audience, life and path")
 	app := podContainer(t, template, "envoy-dispatch")
-	require.Equal(t, map[string]any{"name": "envoy-listener-account-token", "mountPath": "/var/run/secrets/envoy-listener", "readOnly": true},
-		mountAt(t, app, "/var/run/secrets/envoy-listener"), "the app mounts its account token where it did")
 	for _, other := range []struct{ volume, file, secret, dir string }{
 		{"azure-embed-key", "key", azureEmbedKeySecret, "/var/run/secrets/azure-embed"},
 	} {
@@ -381,16 +354,7 @@ func TestSeedStatInitContainer(t *testing.T) {
 	})
 	t.Run("secret-route", func(t *testing.T) {
 		for _, c := range seeded {
-			if c.secretRoute {
-				t.Run(c.name, func(t *testing.T) { requireSecretSeedRoute(t, c.m) })
-			}
-		}
-	})
-	t.Run("csi-route", func(t *testing.T) {
-		for _, c := range seeded {
-			if !c.secretRoute {
-				t.Run(c.name, func(t *testing.T) { requireCSISeedRoute(t, c.m) })
-			}
+			t.Run(c.name, func(t *testing.T) { requireSecretSeedRoute(t, c.m) })
 		}
 	})
 }
@@ -398,12 +362,8 @@ func TestSeedStatInitContainer(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestSeedMountPermissions(t *testing.T) {
 	t.Parallel()
-	seeded := seededComponents(t)
 	t.Run("secret", func(t *testing.T) {
-		for _, c := range seeded {
-			if !c.secretRoute {
-				continue
-			}
+		for _, c := range seededComponents(t) {
 			t.Run(c.name, func(t *testing.T) {
 				requireSecretSeedRoute(t, c.m)
 				listener := podContainer(t, deploymentPodTemplate(t, c.m, clusteredListenerName), "listener")
@@ -412,19 +372,6 @@ func TestSeedMountPermissions(t *testing.T) {
 					"the listener mounts the seed read-only, and nothing else")
 				require.Equal(t, map[string]any{"allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []any{"ALL"}}}, listener["securityContext"],
 					"no container overrides the pod's uid or group")
-			})
-		}
-	})
-	t.Run("csi", func(t *testing.T) {
-		for _, c := range seeded {
-			if c.secretRoute {
-				continue
-			}
-			t.Run(c.name, func(t *testing.T) {
-				requireCSISeedRoute(t, c.m)
-				for _, reader := range c.readers {
-					requireSeedMount(t, podContainer(t, deploymentPodTemplate(t, c.m, reader.deployment), reader.container), reader)
-				}
 			})
 		}
 	})
@@ -449,16 +396,8 @@ func TestSeedMountPermissions(t *testing.T) {
 				}
 			})
 		}
-		for _, mode := range []struct {
-			name string
-			c    seedComponent
-		}{
-			{"seeded", componentNamed(t, seeded, dispatchBesideCSISecrets)},
-			{"token", componentNamed(t, tokens, dispatchBesideCSISecrets)},
-		} {
-			t.Run("gcp:Dispatch's other secrets, "+mode.name, func(t *testing.T) {
-				requireOtherDispatchSecrets(t, mode.c.m)
-			})
-		}
+		t.Run("gcp:Dispatch's other secrets, token", func(t *testing.T) {
+			requireOtherDispatchSecrets(t, componentNamed(t, tokens, dispatchBesideCSISecrets).m)
+		})
 	})
 }

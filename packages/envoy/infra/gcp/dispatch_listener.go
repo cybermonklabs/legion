@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
-	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -41,11 +40,7 @@ func dispatchListenerEnv(s dispatchSettings, natsCredential corev1.EnvVarArgs, l
 	if s.listenerSharedToken {
 		values = append(values, secretEnv("ENVOY_API_TOKEN", listenerSecret, "ENVOY_API_TOKEN"))
 	}
-	values = append(values, valueEnv(bus.NoSessionConsumerGrantEnvVar, "true"))
-	if s.dispatchEndpoints {
-		values = append(values, valueEnv("ENVOY_DISPATCH_ENDPOINTS", "on"))
-	}
-	return values, nil
+	return append(values, valueEnv(bus.NoSessionConsumerGrantEnvVar, "true"), valueEnv("ENVOY_DISPATCH_ENDPOINTS", "on")), nil
 }
 
 func dispatchServiceAccountSubject(s dispatchSettings) string {
@@ -56,24 +51,10 @@ func dispatchListenerURL(s dispatchSettings) string {
 	return "http://" + clusterLocal(s.hostname+"-listener", s.namespace) + ":" + strconv.Itoa(core.DefaultListenerPort)
 }
 
-const (
-	dispatchAccountTokenDir     = "/var/run/secrets/envoy-listener"
-	dispatchAccountTokenFile    = dispatchAccountTokenDir + "/token"
-	dispatchAccountTokenSeconds = 3600
-)
-
 func dispatchListenerIdentityEnv(s dispatchSettings, issuer, audience string) corev1.EnvVarArray {
 	subject := dispatchServiceAccountSubject(s)
 	return corev1.EnvVarArray{
 		valueEnv("ENVOY_OIDC_ISSUER", issuer), valueEnv("ENVOY_OIDC_AUDIENCE", audience),
 		valueEnv("ENVOY_OIDC_ACCOUNTS", subject), valueEnv("ENVOY_DISPATCH_PRINCIPAL", subject),
 	}
-}
-
-func dispatchAccountTokenVolume(audience string) (corev1.VolumeMountArgs, corev1.VolumeArgs) {
-	const name = "envoy-listener-account-token"
-	return corev1.VolumeMountArgs{Name: pulumi.String(name), MountPath: pulumi.String(dispatchAccountTokenDir), ReadOnly: pulumi.Bool(true)},
-		corev1.VolumeArgs{Name: pulumi.String(name), Projected: &corev1.ProjectedVolumeSourceArgs{Sources: corev1.VolumeProjectionArray{
-			corev1.VolumeProjectionArgs{ServiceAccountToken: &corev1.ServiceAccountTokenProjectionArgs{Audience: pulumi.String(audience), ExpirationSeconds: pulumi.Int(dispatchAccountTokenSeconds), Path: pulumi.String("token")}},
-		}}}
 }

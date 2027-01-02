@@ -497,7 +497,7 @@ func TestRunRoutesAskEventsToEveryFollowerRegardlessOfNotify(t *testing.T) {
 			waitFor(t, "follower publication", func() bool {
 				return len(publisher.all()) == len(tc.wantTopics) && publishedAt(t, database, event.ID) != nil
 			})
-			items := publisher.all()
+			items := inTopicOrder(publisher.all(), tc.wantTopics...)
 			for index, topic := range tc.wantTopics {
 				if items[index].Topic != topic {
 					t.Fatalf("publication %d topic = %q, want %q", index, items[index].Topic, topic)
@@ -994,7 +994,8 @@ func TestRunRoutesAskReplyToAuthorEvenWhenIssueRoutedElsewhere(t *testing.T) {
 	waitFor(t, "ask author route publication", func() bool {
 		return len(publisher.all()) == 3 && publishedAt(t, database, event.ID) != nil
 	})
-	items := publisher.all()
+	items := inTopicOrder(publisher.all(), "notifications.dispatch.issue.TT.T-1.comment.created",
+		subjectnamestest.RoleTopic("legion-controller-x"), "notifications.agent.session-asker")
 	if items[0].Topic != "notifications.dispatch.issue.TT.T-1.comment.created" {
 		t.Fatalf("issue topic = %q", items[0].Topic)
 	}
@@ -1007,6 +1008,15 @@ func TestRunRoutesAskReplyToAuthorEvenWhenIssueRoutedElsewhere(t *testing.T) {
 	if items[2].InReplyTo != askID {
 		t.Fatalf("ask author route in_reply_to = %q, want %q", items[2].InReplyTo, askID)
 	}
+}
+
+// A role's copy goes out beside the others, so it can land before or after them.
+func inTopicOrder(items []contracts.Envelope, topics ...string) []contracts.Envelope {
+	ordered := slices.Clone(items)
+	slices.SortStableFunc(ordered, func(a, b contracts.Envelope) int {
+		return slices.Index(topics, a.Topic) - slices.Index(topics, b.Topic)
+	})
+	return ordered
 }
 
 func TestRunRoutesHumanReplyToCommentAuthor(t *testing.T) {
@@ -1102,12 +1112,12 @@ func TestRunRoutesHumanAnsweredReplyToRouteAndMessageAuthor(t *testing.T) {
 	waitFor(t, "answered reply publication", func() bool {
 		return len(publisher.all()) == 3 && publishedAt(t, database, event.ID) != nil
 	})
-	items := publisher.all()
 	wantTopics := []string{
 		"notifications.dispatch.issue.TT.T-1.message.answered",
 		subjectnamestest.RoleTopic("legion-controller-x"),
 		"notifications.agent.session-writer",
 	}
+	items := inTopicOrder(publisher.all(), wantTopics...)
 	for index, want := range wantTopics {
 		if items[index].Topic != want {
 			t.Fatalf("publication %d topic = %q, want %q", index, items[index].Topic, want)
@@ -1383,7 +1393,7 @@ func TestRunRoutesAskResolutionToTheAskerAndHumanResolutionToTheRoute(t *testing
 			waitFor(t, "ask resolution publication", func() bool {
 				return len(publisher.all()) == len(tc.wantTopics) && publishedAt(t, database, event.ID) != nil
 			})
-			items := publisher.all()
+			items := inTopicOrder(publisher.all(), tc.wantTopics...)
 			for index, topic := range tc.wantTopics {
 				if items[index].Topic != topic {
 					t.Fatalf("publication %d topic = %q, want %q", index, items[index].Topic, topic)
@@ -1498,7 +1508,7 @@ func TestADeclineTellsEveryFollowingSessionInDispatchsOwnWords(t *testing.T) {
 	waitFor(t, "decline publication", func() bool {
 		return len(publisher.all()) == len(wantTopics) && publishedAt(t, database, event.ID) != nil
 	})
-	items := publisher.all()
+	items := inTopicOrder(publisher.all(), wantTopics...)
 	if topics := topicsOf(items); !reflect.DeepEqual(topics, wantTopics) {
 		t.Fatalf("published to %#v, want %#v", topics, wantTopics)
 	}

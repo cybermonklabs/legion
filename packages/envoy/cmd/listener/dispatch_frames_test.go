@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"strings"
 	"sync"
@@ -15,6 +14,7 @@ import (
 const (
 	dispatchFramesFile       = "testdata/dispatch-frames.json"
 	dispatchOutboxFramesFile = "testdata/dispatch-outbox-frames.json"
+	dispatchRequestsFile     = "testdata/dispatch-earlier-requests.json"
 )
 
 const textLeftOut = ", its text left out"
@@ -31,16 +31,6 @@ type recordedRequest struct {
 	Body   string `json:"body"`
 }
 
-var earlierDispatchRequests = map[string]recordedRequest{
-	"the lookup of a role": {Method: "GET", Target: "/v1/roles/" + dispatchRequestRole + "?include=unresponsive"},
-	"a send for a role": {
-		Method: "POST", Target: "/v1/messages/send", Reads: "key-taken",
-		Body: `{"source":"dispatch","message":"a send for a role",` +
-			`"payload":"{\"delivery\":{\"attempt\":1,\"mode\":\"steer\"},\"event\":{\"type\":\"comment.created\"}}",` +
-			`"idempotency_key":"fixture-role-send:steer","target_session":"` + dispatchRequestTarget + `","role":"` + dispatchRequestRole + `"}`,
-	},
-}
-
 type dispatchFrames struct {
 	Frames        map[string]string `json:"frames"`
 	Events        map[string]string `json:"events"`
@@ -53,7 +43,7 @@ type dispatchFrames struct {
 		Urgency        string                 `json:"urgency"`
 		ExpectsReply   contracts.ExpectsReply `json:"expects_reply"`
 	} `json:"queued_message"`
-	Requests     map[string]recordedRequest `json:"requests"`
+	Requests     map[string]recordedRequest `json:"-"`
 	Actors       map[string]string          `json:"actors"`
 	PayloadTypes map[string]string          `json:"payload_types"`
 	Payloads     map[string]string          `json:"payloads"`
@@ -62,7 +52,9 @@ type dispatchFrames struct {
 var readDispatchFrames = sync.OnceValues(func() (dispatchFrames, error) {
 	var frames dispatchFrames
 	var outbox map[string]string
-	for file, into := range map[string]any{dispatchFramesFile: &frames, dispatchOutboxFramesFile: &outbox} {
+	for file, into := range map[string]any{
+		dispatchFramesFile: &frames, dispatchOutboxFramesFile: &outbox, dispatchRequestsFile: &frames.Requests,
+	} {
 		data, err := os.ReadFile(file)
 		if err == nil {
 			err = json.Unmarshal(data, into)
@@ -77,7 +69,6 @@ var readDispatchFrames = sync.OnceValues(func() (dispatchFrames, error) {
 		}
 		frames.Frames[name] = frame
 	}
-	maps.Copy(frames.Requests, earlierDispatchRequests)
 	return frames, nil
 })
 

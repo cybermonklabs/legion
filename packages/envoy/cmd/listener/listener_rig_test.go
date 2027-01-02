@@ -192,7 +192,7 @@ func dispatchsRequest(t *testing.T, name, target, role, text, authorize string) 
 	t.Helper()
 	made, ok := loadDispatchFrames(t).Requests[name]
 	if !ok {
-		t.Fatalf("%s holds no request %q", dispatchFramesFile, name)
+		t.Fatalf("%s holds no request %q", dispatchRequestsFile, name)
 	}
 	path := strings.Replace(made.Target, "/"+dispatchRequestTarget, "/"+target, 1)
 	if role != "" {
@@ -202,7 +202,7 @@ func dispatchsRequest(t *testing.T, name, target, role, text, authorize string) 
 	if made.Body != "" {
 		var fields map[string]any
 		if err := json.Unmarshal([]byte(made.Body), &fields); err != nil {
-			t.Fatalf("decode %s's body of %q: %v", dispatchFramesFile, name, err)
+			t.Fatalf("decode %s's body of %q: %v", dispatchRequestsFile, name, err)
 		}
 		if fields["target_session"] != dispatchRequestTarget {
 			t.Fatalf("%s's %q is for %v, want %s", dispatchFramesFile, name, fields["target_session"], dispatchRequestTarget)

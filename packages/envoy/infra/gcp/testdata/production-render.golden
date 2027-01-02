@@ -284,142 +284,6 @@
             "custom": true,
             "customTimeouts": {},
             "dependencies": [
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
-            ],
-            "name": "example-dispatch-listener-nats-seed-accessor",
-            "object": {
-              "member": "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/example-dispatch/sa/example-dispatch-listener",
-              "role": "roles/secretmanager.secretAccessor",
-              "secretId": "projects/example-project/secrets/example-nats-seed-example-dispatch"
-            },
-            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
-            "propertyDependencies": {
-              "member": {
-                "urns": [
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
-                ]
-              },
-              "role": {},
-              "secretId": {}
-            },
-            "provider": "urn:pulumi:s::p::pulumi:providers:gcp::gcp-example::",
-            "supportsResultReporting": true,
-            "type": "gcp:secretmanager/secretIamMember:SecretIamMember",
-            "version": "10.1.0"
-          },
-          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-listener-nats-seed-accessor"
-        },
-        {
-          "register": {
-            "acceptResources": true,
-            "acceptSecrets": true,
-            "acceptsByteString": true,
-            "custom": true,
-            "customTimeouts": {},
-            "dependencies": [
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-listener"
-            ],
-            "name": "example-dispatch-listener-nats-seed-uid-accessor",
-            "object": {
-              "member": "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/kubernetes.serviceaccount.uid/example-dispatch-listener-uid",
-              "role": "roles/secretmanager.secretAccessor",
-              "secretId": "projects/example-project/secrets/example-nats-seed-example-dispatch"
-            },
-            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
-            "propertyDependencies": {
-              "member": {
-                "urns": [
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-listener"
-                ]
-              },
-              "role": {},
-              "secretId": {}
-            },
-            "provider": "urn:pulumi:s::p::pulumi:providers:gcp::gcp-example::",
-            "supportsResultReporting": true,
-            "type": "gcp:secretmanager/secretIamMember:SecretIamMember",
-            "version": "10.1.0"
-          },
-          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-listener-nats-seed-uid-accessor"
-        },
-        {
-          "register": {
-            "acceptResources": true,
-            "acceptSecrets": true,
-            "acceptsByteString": true,
-            "custom": true,
-            "customTimeouts": {},
-            "dependencies": [
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
-            ],
-            "name": "example-dispatch-nats-seed-accessor",
-            "object": {
-              "member": "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/example-dispatch/sa/example-dispatch",
-              "role": "roles/secretmanager.secretAccessor",
-              "secretId": "projects/example-project/secrets/example-nats-seed-example-dispatch"
-            },
-            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
-            "propertyDependencies": {
-              "member": {
-                "urns": [
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
-                ]
-              },
-              "role": {},
-              "secretId": {}
-            },
-            "provider": "urn:pulumi:s::p::pulumi:providers:gcp::gcp-example::",
-            "supportsResultReporting": true,
-            "type": "gcp:secretmanager/secretIamMember:SecretIamMember",
-            "version": "10.1.0"
-          },
-          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor"
-        },
-        {
-          "register": {
-            "acceptResources": true,
-            "acceptSecrets": true,
-            "acceptsByteString": true,
-            "custom": true,
-            "customTimeouts": {},
-            "dependencies": [
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch"
-            ],
-            "name": "example-dispatch-nats-seed-uid-accessor",
-            "object": {
-              "member": "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/kubernetes.serviceaccount.uid/example-dispatch-uid",
-              "role": "roles/secretmanager.secretAccessor",
-              "secretId": "projects/example-project/secrets/example-nats-seed-example-dispatch"
-            },
-            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
-            "propertyDependencies": {
-              "member": {
-                "urns": [
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch"
-                ]
-              },
-              "role": {},
-              "secretId": {}
-            },
-            "provider": "urn:pulumi:s::p::pulumi:providers:gcp::gcp-example::",
-            "supportsResultReporting": true,
-            "type": "gcp:secretmanager/secretIamMember:SecretIamMember",
-            "version": "10.1.0"
-          },
-          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-uid-accessor"
-        },
-        {
-          "register": {
-            "acceptResources": true,
-            "acceptSecrets": true,
-            "acceptsByteString": true,
-            "custom": true,
-            "customTimeouts": {},
-            "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:compute/globalAddress:GlobalAddress::example-dispatch-services",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:compute/network:Network::example-dispatch-network"
             ],
@@ -636,11 +500,8 @@
             },
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-uid-accessor",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/databaseInstance:DatabaseInstance::example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:scheduling.k8s.io/v1:PriorityClass::example-dispatch-priority-class"
             ],
             "name": "example-dispatch",
@@ -664,8 +525,7 @@
                 "template": {
                   "metadata": {
                     "annotations": {
-                      "checksum/example-dispatch-dispatch": "example-dispatch-dispatch-resource-version",
-                      "checksum/example-dispatch-listener": "example-dispatch-listener-resource-version"
+                      "checksum/example-dispatch-dispatch": "example-dispatch-dispatch-resource-version"
                     },
                     "labels": {
                       "app": "example-dispatch"
@@ -770,25 +630,12 @@
                             "value": "1"
                           },
                           {
-                            "name": "NATS_NKEY_SEED_FILE",
-                            "value": "/var/run/secrets/envoy/nats-seed"
+                            "name": "NATS_SERVICE_TOKEN_FILE",
+                            "value": "/var/run/secrets/envoy/nats-token"
                           },
                           {
-                            "name": "ENVOY_URL",
-                            "value": "http://example-dispatch-listener.example-dispatch.svc.cluster.local:9020"
-                          },
-                          {
-                            "name": "ENVOY_ACCOUNT_TOKEN_FILE",
-                            "value": "/var/run/secrets/envoy-listener/token"
-                          },
-                          {
-                            "name": "ENVOY_TOKEN",
-                            "valueFrom": {
-                              "secretKeyRef": {
-                                "key": "ENVOY_API_TOKEN",
-                                "name": "example-dispatch-listener"
-                              }
-                            }
+                            "name": "ENVOY_MACHINE_ID",
+                            "value": "example-dispatch"
                           },
                           {
                             "name": "DISPATCH_AGENT_SECRETS_URL",
@@ -920,12 +767,7 @@
                         "volumeMounts": [
                           {
                             "mountPath": "/var/run/secrets/envoy",
-                            "name": "nats-seed",
-                            "readOnly": true
-                          },
-                          {
-                            "mountPath": "/var/run/secrets/envoy-listener",
-                            "name": "envoy-listener-account-token",
+                            "name": "nats-token",
                             "readOnly": true
                           },
                           {
@@ -943,36 +785,6 @@
                     ],
                     "enableServiceLinks": false,
                     "initContainers": [
-                      {
-                        "command": [
-                          "/bin/sh",
-                          "-c",
-                          "printf 'seed-stat reader uid=%s groups=%s\\n' \"$(id -u)\" \"$(id -G)\"; for path do stat -L -c 'seed-stat path=%n type=%F uid=%u gid=%g mode=%a' \"$path\" 2>/dev/null || printf 'seed-stat path=%s stat=failed\\n' \"$path\"; done; exit 0",
-                          "seed-stat",
-                          "/var/run/secrets/envoy/nats-seed"
-                        ],
-                        "image": "example.invalid/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-                        "name": "seed-stat",
-                        "resources": {
-                          "limits": {
-                            "cpu": "8",
-                            "ephemeral-storage": "4Gi",
-                            "memory": "12Gi"
-                          },
-                          "requests": {
-                            "cpu": "8",
-                            "ephemeral-storage": "4Gi",
-                            "memory": "12Gi"
-                          }
-                        },
-                        "volumeMounts": [
-                          {
-                            "mountPath": "/var/run/secrets/envoy",
-                            "name": "nats-seed",
-                            "readOnly": true
-                          }
-                        ]
-                      },
                       {
                         "args": [
                           "--private-ip",
@@ -1038,24 +850,14 @@
                     ],
                     "volumes": [
                       {
-                        "csi": {
-                          "driver": "secrets-store-gke.csi.k8s.io",
-                          "readOnly": true,
-                          "volumeAttributes": {
-                            "secretProviderClass": "example-dispatch-nats-seed"
-                          }
-                        },
-                        "name": "nats-seed"
-                      },
-                      {
-                        "name": "envoy-listener-account-token",
+                        "name": "nats-token",
                         "projected": {
                           "sources": [
                             {
                               "serviceAccountToken": {
-                                "audience": "http://example-dispatch-listener.example-dispatch.svc.cluster.local:9020",
+                                "audience": "example-nats-audience",
                                 "expirationSeconds": 3600,
-                                "path": "token"
+                                "path": "nats-token"
                               }
                             }
                           ]
@@ -1102,8 +904,7 @@
               "spec": {
                 "urns": [
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/databaseInstance:DatabaseInstance::example-dispatch",
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch",
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener"
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch"
                 ]
               }
             },
@@ -1143,8 +944,6 @@
             "customTimeouts": {},
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-listener-nats-seed-accessor",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-listener-nats-seed-uid-accessor",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:scheduling.k8s.io/v1:PriorityClass::example-dispatch-priority-class"
             ],
@@ -1214,8 +1013,8 @@
                             "value": "1"
                           },
                           {
-                            "name": "NATS_NKEY_SEED_FILE",
-                            "value": "/var/run/secrets/envoy/nats-seed"
+                            "name": "NATS_SERVICE_TOKEN_FILE",
+                            "value": "/var/run/secrets/envoy/nats-token"
                           },
                           {
                             "name": "ENVOY_API_TOKEN",
@@ -1229,6 +1028,10 @@
                           {
                             "name": "ENVOY_NO_SESSION_CONSUMER_GRANT",
                             "value": "true"
+                          },
+                          {
+                            "name": "ENVOY_DISPATCH_ENDPOINTS",
+                            "value": "on"
                           },
                           {
                             "name": "ENVOY_OIDC_ISSUER",
@@ -1316,43 +1119,13 @@
                         "volumeMounts": [
                           {
                             "mountPath": "/var/run/secrets/envoy",
-                            "name": "nats-seed",
+                            "name": "nats-token",
                             "readOnly": true
                           }
                         ]
                       }
                     ],
                     "enableServiceLinks": false,
-                    "initContainers": [
-                      {
-                        "command": [
-                          "/bin/sh",
-                          "-c",
-                          "printf 'seed-stat reader uid=%s groups=%s\\n' \"$(id -u)\" \"$(id -G)\"; for path do stat -L -c 'seed-stat path=%n type=%F uid=%u gid=%g mode=%a' \"$path\" 2>/dev/null || printf 'seed-stat path=%s stat=failed\\n' \"$path\"; done; exit 0",
-                          "seed-stat",
-                          "/var/run/secrets/envoy/nats-seed"
-                        ],
-                        "image": "example.invalid/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-                        "name": "seed-stat",
-                        "resources": {
-                          "limits": {
-                            "cpu": "500m",
-                            "memory": "512Mi"
-                          },
-                          "requests": {
-                            "cpu": "500m",
-                            "memory": "512Mi"
-                          }
-                        },
-                        "volumeMounts": [
-                          {
-                            "mountPath": "/var/run/secrets/envoy",
-                            "name": "nats-seed",
-                            "readOnly": true
-                          }
-                        ]
-                      }
-                    ],
                     "priorityClassName": "example-shared-infra",
                     "serviceAccountName": "example-dispatch-listener",
                     "terminationGracePeriodSeconds": 40,
@@ -1371,14 +1144,18 @@
                     ],
                     "volumes": [
                       {
-                        "csi": {
-                          "driver": "secrets-store-gke.csi.k8s.io",
-                          "readOnly": true,
-                          "volumeAttributes": {
-                            "secretProviderClass": "example-dispatch-nats-seed"
-                          }
-                        },
-                        "name": "nats-seed"
+                        "name": "nats-token",
+                        "projected": {
+                          "sources": [
+                            {
+                              "serviceAccountToken": {
+                                "audience": "example-nats-audience",
+                                "expirationSeconds": 3600,
+                                "path": "nats-token"
+                              }
+                            }
+                          ]
+                        }
                       }
                     ]
                   }
@@ -3273,50 +3050,6 @@
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
             ],
-            "name": "example-dispatch-nats-seed",
-            "object": {
-              "apiVersion": "secrets-store.csi.x-k8s.io/v1",
-              "kind": "SecretProviderClass",
-              "metadata": {
-                "name": "example-dispatch-nats-seed",
-                "namespace": "example-dispatch"
-              },
-              "spec": {
-                "parameters": {
-                  "secrets": {
-                    "$lines": [
-                      "- resourceName: projects/example-project/secrets/example-nats-seed-example-dispatch/versions/latest",
-                      "  path: nats-seed",
-                      ""
-                    ]
-                  }
-                },
-                "provider": "gke"
-              }
-            },
-            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
-            "propertyDependencies": {
-              "apiVersion": {},
-              "kind": {},
-              "metadata": {},
-              "spec": {}
-            },
-            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
-            "supportsResultReporting": true,
-            "type": "kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass"
-          },
-          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass::example-dispatch-nats-seed"
-        },
-        {
-          "register": {
-            "acceptResources": true,
-            "acceptSecrets": true,
-            "acceptsByteString": true,
-            "custom": true,
-            "customTimeouts": {},
-            "dependencies": [
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
-            ],
             "name": "example-dispatch-kubernetes",
             "object": {
               "enableConfigMapMutable": true,
@@ -3594,7 +3327,6 @@
             ""
           ]
         },
-        "listenerServiceAccountUid": "example-dispatch-listener-uid",
         "principal": "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/example-dispatch/sa/example-dispatch",
         "serviceAccountIssuer": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-dispatch",
         "serviceAccountSubject": "system:serviceaccount:example-dispatch:example-dispatch",
@@ -3887,142 +3619,6 @@
             "custom": true,
             "customTimeouts": {},
             "dependencies": [
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
-            ],
-            "name": "example-dispatch-listener-nats-seed-accessor",
-            "object": {
-              "member": "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/example-dispatch/sa/example-dispatch-listener",
-              "role": "roles/secretmanager.secretAccessor",
-              "secretId": "projects/example-project/secrets/example-nats-seed-example-dispatch"
-            },
-            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
-            "propertyDependencies": {
-              "member": {
-                "urns": [
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
-                ]
-              },
-              "role": {},
-              "secretId": {}
-            },
-            "provider": "urn:pulumi:s::p::pulumi:providers:gcp::gcp-example::",
-            "supportsResultReporting": true,
-            "type": "gcp:secretmanager/secretIamMember:SecretIamMember",
-            "version": "10.1.0"
-          },
-          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-listener-nats-seed-accessor"
-        },
-        {
-          "register": {
-            "acceptResources": true,
-            "acceptSecrets": true,
-            "acceptsByteString": true,
-            "custom": true,
-            "customTimeouts": {},
-            "dependencies": [
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-listener"
-            ],
-            "name": "example-dispatch-listener-nats-seed-uid-accessor",
-            "object": {
-              "member": "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/kubernetes.serviceaccount.uid/example-dispatch-listener-uid",
-              "role": "roles/secretmanager.secretAccessor",
-              "secretId": "projects/example-project/secrets/example-nats-seed-example-dispatch"
-            },
-            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
-            "propertyDependencies": {
-              "member": {
-                "urns": [
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-listener"
-                ]
-              },
-              "role": {},
-              "secretId": {}
-            },
-            "provider": "urn:pulumi:s::p::pulumi:providers:gcp::gcp-example::",
-            "supportsResultReporting": true,
-            "type": "gcp:secretmanager/secretIamMember:SecretIamMember",
-            "version": "10.1.0"
-          },
-          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-listener-nats-seed-uid-accessor"
-        },
-        {
-          "register": {
-            "acceptResources": true,
-            "acceptSecrets": true,
-            "acceptsByteString": true,
-            "custom": true,
-            "customTimeouts": {},
-            "dependencies": [
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
-            ],
-            "name": "example-dispatch-nats-seed-accessor",
-            "object": {
-              "member": "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/example-dispatch/sa/example-dispatch",
-              "role": "roles/secretmanager.secretAccessor",
-              "secretId": "projects/example-project/secrets/example-nats-seed-example-dispatch"
-            },
-            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
-            "propertyDependencies": {
-              "member": {
-                "urns": [
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
-                ]
-              },
-              "role": {},
-              "secretId": {}
-            },
-            "provider": "urn:pulumi:s::p::pulumi:providers:gcp::gcp-example::",
-            "supportsResultReporting": true,
-            "type": "gcp:secretmanager/secretIamMember:SecretIamMember",
-            "version": "10.1.0"
-          },
-          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor"
-        },
-        {
-          "register": {
-            "acceptResources": true,
-            "acceptSecrets": true,
-            "acceptsByteString": true,
-            "custom": true,
-            "customTimeouts": {},
-            "dependencies": [
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch"
-            ],
-            "name": "example-dispatch-nats-seed-uid-accessor",
-            "object": {
-              "member": "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/kubernetes.serviceaccount.uid/example-dispatch-uid",
-              "role": "roles/secretmanager.secretAccessor",
-              "secretId": "projects/example-project/secrets/example-nats-seed-example-dispatch"
-            },
-            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
-            "propertyDependencies": {
-              "member": {
-                "urns": [
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch"
-                ]
-              },
-              "role": {},
-              "secretId": {}
-            },
-            "provider": "urn:pulumi:s::p::pulumi:providers:gcp::gcp-example::",
-            "supportsResultReporting": true,
-            "type": "gcp:secretmanager/secretIamMember:SecretIamMember",
-            "version": "10.1.0"
-          },
-          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-uid-accessor"
-        },
-        {
-          "register": {
-            "acceptResources": true,
-            "acceptSecrets": true,
-            "acceptsByteString": true,
-            "custom": true,
-            "customTimeouts": {},
-            "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:compute/globalAddress:GlobalAddress::example-dispatch-services",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:compute/network:Network::example-dispatch-network"
             ],
@@ -4239,11 +3835,8 @@
             },
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-uid-accessor",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/databaseInstance:DatabaseInstance::example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:scheduling.k8s.io/v1:PriorityClass::example-dispatch-priority-class"
             ],
             "name": "example-dispatch",
@@ -4267,8 +3860,7 @@
                 "template": {
                   "metadata": {
                     "annotations": {
-                      "checksum/example-dispatch-dispatch": "example-dispatch-dispatch-resource-version",
-                      "checksum/example-dispatch-listener": "example-dispatch-listener-resource-version"
+                      "checksum/example-dispatch-dispatch": "example-dispatch-dispatch-resource-version"
                     },
                     "labels": {
                       "app": "example-dispatch"
@@ -4373,25 +3965,12 @@
                             "value": "1"
                           },
                           {
-                            "name": "NATS_NKEY_SEED_FILE",
-                            "value": "/var/run/secrets/envoy/nats-seed"
+                            "name": "NATS_SERVICE_TOKEN_FILE",
+                            "value": "/var/run/secrets/envoy/nats-token"
                           },
                           {
-                            "name": "ENVOY_URL",
-                            "value": "http://example-dispatch-listener.example-dispatch.svc.cluster.local:9020"
-                          },
-                          {
-                            "name": "ENVOY_ACCOUNT_TOKEN_FILE",
-                            "value": "/var/run/secrets/envoy-listener/token"
-                          },
-                          {
-                            "name": "ENVOY_TOKEN",
-                            "valueFrom": {
-                              "secretKeyRef": {
-                                "key": "ENVOY_API_TOKEN",
-                                "name": "example-dispatch-listener"
-                              }
-                            }
+                            "name": "ENVOY_MACHINE_ID",
+                            "value": "example-dispatch"
                           },
                           {
                             "name": "DISPATCH_AGENT_SECRETS_URL",
@@ -4531,12 +4110,7 @@
                         "volumeMounts": [
                           {
                             "mountPath": "/var/run/secrets/envoy",
-                            "name": "nats-seed",
-                            "readOnly": true
-                          },
-                          {
-                            "mountPath": "/var/run/secrets/envoy-listener",
-                            "name": "envoy-listener-account-token",
+                            "name": "nats-token",
                             "readOnly": true
                           },
                           {
@@ -4554,36 +4128,6 @@
                     ],
                     "enableServiceLinks": false,
                     "initContainers": [
-                      {
-                        "command": [
-                          "/bin/sh",
-                          "-c",
-                          "printf 'seed-stat reader uid=%s groups=%s\\n' \"$(id -u)\" \"$(id -G)\"; for path do stat -L -c 'seed-stat path=%n type=%F uid=%u gid=%g mode=%a' \"$path\" 2>/dev/null || printf 'seed-stat path=%s stat=failed\\n' \"$path\"; done; exit 0",
-                          "seed-stat",
-                          "/var/run/secrets/envoy/nats-seed"
-                        ],
-                        "image": "example.invalid/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-                        "name": "seed-stat",
-                        "resources": {
-                          "limits": {
-                            "cpu": "8",
-                            "ephemeral-storage": "4Gi",
-                            "memory": "12Gi"
-                          },
-                          "requests": {
-                            "cpu": "8",
-                            "ephemeral-storage": "4Gi",
-                            "memory": "12Gi"
-                          }
-                        },
-                        "volumeMounts": [
-                          {
-                            "mountPath": "/var/run/secrets/envoy",
-                            "name": "nats-seed",
-                            "readOnly": true
-                          }
-                        ]
-                      },
                       {
                         "args": [
                           "--private-ip",
@@ -4649,24 +4193,14 @@
                     ],
                     "volumes": [
                       {
-                        "csi": {
-                          "driver": "secrets-store-gke.csi.k8s.io",
-                          "readOnly": true,
-                          "volumeAttributes": {
-                            "secretProviderClass": "example-dispatch-nats-seed"
-                          }
-                        },
-                        "name": "nats-seed"
-                      },
-                      {
-                        "name": "envoy-listener-account-token",
+                        "name": "nats-token",
                         "projected": {
                           "sources": [
                             {
                               "serviceAccountToken": {
-                                "audience": "http://example-dispatch-listener.example-dispatch.svc.cluster.local:9020",
+                                "audience": "example-nats-audience",
                                 "expirationSeconds": 3600,
-                                "path": "token"
+                                "path": "nats-token"
                               }
                             }
                           ]
@@ -4714,8 +4248,7 @@
                 "urns": [
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/databaseInstance:DatabaseInstance::example-dispatch",
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch",
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener"
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch"
                 ]
               }
             },
@@ -4755,8 +4288,6 @@
             "customTimeouts": {},
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-listener-nats-seed-accessor",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-listener-nats-seed-uid-accessor",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:scheduling.k8s.io/v1:PriorityClass::example-dispatch-priority-class"
             ],
@@ -4826,8 +4357,8 @@
                             "value": "1"
                           },
                           {
-                            "name": "NATS_NKEY_SEED_FILE",
-                            "value": "/var/run/secrets/envoy/nats-seed"
+                            "name": "NATS_SERVICE_TOKEN_FILE",
+                            "value": "/var/run/secrets/envoy/nats-token"
                           },
                           {
                             "name": "ENVOY_API_TOKEN",
@@ -4841,6 +4372,10 @@
                           {
                             "name": "ENVOY_NO_SESSION_CONSUMER_GRANT",
                             "value": "true"
+                          },
+                          {
+                            "name": "ENVOY_DISPATCH_ENDPOINTS",
+                            "value": "on"
                           },
                           {
                             "name": "ENVOY_OIDC_ISSUER",
@@ -4928,43 +4463,13 @@
                         "volumeMounts": [
                           {
                             "mountPath": "/var/run/secrets/envoy",
-                            "name": "nats-seed",
+                            "name": "nats-token",
                             "readOnly": true
                           }
                         ]
                       }
                     ],
                     "enableServiceLinks": false,
-                    "initContainers": [
-                      {
-                        "command": [
-                          "/bin/sh",
-                          "-c",
-                          "printf 'seed-stat reader uid=%s groups=%s\\n' \"$(id -u)\" \"$(id -G)\"; for path do stat -L -c 'seed-stat path=%n type=%F uid=%u gid=%g mode=%a' \"$path\" 2>/dev/null || printf 'seed-stat path=%s stat=failed\\n' \"$path\"; done; exit 0",
-                          "seed-stat",
-                          "/var/run/secrets/envoy/nats-seed"
-                        ],
-                        "image": "example.invalid/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-                        "name": "seed-stat",
-                        "resources": {
-                          "limits": {
-                            "cpu": "500m",
-                            "memory": "512Mi"
-                          },
-                          "requests": {
-                            "cpu": "500m",
-                            "memory": "512Mi"
-                          }
-                        },
-                        "volumeMounts": [
-                          {
-                            "mountPath": "/var/run/secrets/envoy",
-                            "name": "nats-seed",
-                            "readOnly": true
-                          }
-                        ]
-                      }
-                    ],
                     "priorityClassName": "example-shared-infra",
                     "serviceAccountName": "example-dispatch-listener",
                     "terminationGracePeriodSeconds": 40,
@@ -4983,14 +4488,18 @@
                     ],
                     "volumes": [
                       {
-                        "csi": {
-                          "driver": "secrets-store-gke.csi.k8s.io",
-                          "readOnly": true,
-                          "volumeAttributes": {
-                            "secretProviderClass": "example-dispatch-nats-seed"
-                          }
-                        },
-                        "name": "nats-seed"
+                        "name": "nats-token",
+                        "projected": {
+                          "sources": [
+                            {
+                              "serviceAccountToken": {
+                                "audience": "example-nats-audience",
+                                "expirationSeconds": 3600,
+                                "path": "nats-token"
+                              }
+                            }
+                          ]
+                        }
                       }
                     ]
                   }
@@ -6885,50 +6394,6 @@
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
             ],
-            "name": "example-dispatch-nats-seed",
-            "object": {
-              "apiVersion": "secrets-store.csi.x-k8s.io/v1",
-              "kind": "SecretProviderClass",
-              "metadata": {
-                "name": "example-dispatch-nats-seed",
-                "namespace": "example-dispatch"
-              },
-              "spec": {
-                "parameters": {
-                  "secrets": {
-                    "$lines": [
-                      "- resourceName: projects/example-project/secrets/example-nats-seed-example-dispatch/versions/latest",
-                      "  path: nats-seed",
-                      ""
-                    ]
-                  }
-                },
-                "provider": "gke"
-              }
-            },
-            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
-            "propertyDependencies": {
-              "apiVersion": {},
-              "kind": {},
-              "metadata": {},
-              "spec": {}
-            },
-            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
-            "supportsResultReporting": true,
-            "type": "kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass"
-          },
-          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass::example-dispatch-nats-seed"
-        },
-        {
-          "register": {
-            "acceptResources": true,
-            "acceptSecrets": true,
-            "acceptsByteString": true,
-            "custom": true,
-            "customTimeouts": {},
-            "dependencies": [
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
-            ],
             "name": "example-dispatch-kubernetes",
             "object": {
               "enableConfigMapMutable": true,
@@ -7206,7 +6671,6 @@
             ""
           ]
         },
-        "listenerServiceAccountUid": "example-dispatch-listener-uid",
         "principal": "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/example-dispatch/sa/example-dispatch",
         "serviceAccountIssuer": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-dispatch",
         "serviceAccountSubject": "system:serviceaccount:example-dispatch:example-dispatch",
@@ -12555,142 +12019,6 @@
             "custom": true,
             "customTimeouts": {},
             "dependencies": [
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
-            ],
-            "name": "example-dispatch-listener-nats-seed-accessor",
-            "object": {
-              "member": "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/example-dispatch/sa/example-dispatch-listener",
-              "role": "roles/secretmanager.secretAccessor",
-              "secretId": "projects/example-project/secrets/example-nats-seed-example-dispatch"
-            },
-            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
-            "propertyDependencies": {
-              "member": {
-                "urns": [
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
-                ]
-              },
-              "role": {},
-              "secretId": {}
-            },
-            "provider": "urn:pulumi:s::p::pulumi:providers:gcp::gcp-example::",
-            "supportsResultReporting": true,
-            "type": "gcp:secretmanager/secretIamMember:SecretIamMember",
-            "version": "10.1.0"
-          },
-          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-listener-nats-seed-accessor"
-        },
-        {
-          "register": {
-            "acceptResources": true,
-            "acceptSecrets": true,
-            "acceptsByteString": true,
-            "custom": true,
-            "customTimeouts": {},
-            "dependencies": [
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-listener"
-            ],
-            "name": "example-dispatch-listener-nats-seed-uid-accessor",
-            "object": {
-              "member": "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/kubernetes.serviceaccount.uid/example-dispatch-listener-uid",
-              "role": "roles/secretmanager.secretAccessor",
-              "secretId": "projects/example-project/secrets/example-nats-seed-example-dispatch"
-            },
-            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
-            "propertyDependencies": {
-              "member": {
-                "urns": [
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-listener"
-                ]
-              },
-              "role": {},
-              "secretId": {}
-            },
-            "provider": "urn:pulumi:s::p::pulumi:providers:gcp::gcp-example::",
-            "supportsResultReporting": true,
-            "type": "gcp:secretmanager/secretIamMember:SecretIamMember",
-            "version": "10.1.0"
-          },
-          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-listener-nats-seed-uid-accessor"
-        },
-        {
-          "register": {
-            "acceptResources": true,
-            "acceptSecrets": true,
-            "acceptsByteString": true,
-            "custom": true,
-            "customTimeouts": {},
-            "dependencies": [
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
-            ],
-            "name": "example-dispatch-nats-seed-accessor",
-            "object": {
-              "member": "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/example-dispatch/sa/example-dispatch",
-              "role": "roles/secretmanager.secretAccessor",
-              "secretId": "projects/example-project/secrets/example-nats-seed-example-dispatch"
-            },
-            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
-            "propertyDependencies": {
-              "member": {
-                "urns": [
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
-                ]
-              },
-              "role": {},
-              "secretId": {}
-            },
-            "provider": "urn:pulumi:s::p::pulumi:providers:gcp::gcp-example::",
-            "supportsResultReporting": true,
-            "type": "gcp:secretmanager/secretIamMember:SecretIamMember",
-            "version": "10.1.0"
-          },
-          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor"
-        },
-        {
-          "register": {
-            "acceptResources": true,
-            "acceptSecrets": true,
-            "acceptsByteString": true,
-            "custom": true,
-            "customTimeouts": {},
-            "dependencies": [
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch"
-            ],
-            "name": "example-dispatch-nats-seed-uid-accessor",
-            "object": {
-              "member": "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/kubernetes.serviceaccount.uid/example-dispatch-uid",
-              "role": "roles/secretmanager.secretAccessor",
-              "secretId": "projects/example-project/secrets/example-nats-seed-example-dispatch"
-            },
-            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
-            "propertyDependencies": {
-              "member": {
-                "urns": [
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch"
-                ]
-              },
-              "role": {},
-              "secretId": {}
-            },
-            "provider": "urn:pulumi:s::p::pulumi:providers:gcp::gcp-example::",
-            "supportsResultReporting": true,
-            "type": "gcp:secretmanager/secretIamMember:SecretIamMember",
-            "version": "10.1.0"
-          },
-          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-uid-accessor"
-        },
-        {
-          "register": {
-            "acceptResources": true,
-            "acceptSecrets": true,
-            "acceptsByteString": true,
-            "custom": true,
-            "customTimeouts": {},
-            "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:compute/globalAddress:GlobalAddress::example-dispatch-services",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:compute/network:Network::example-dispatch-network"
             ],
@@ -12907,11 +12235,8 @@
             },
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-uid-accessor",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/databaseInstance:DatabaseInstance::example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:scheduling.k8s.io/v1:PriorityClass::example-dispatch-priority-class"
             ],
             "name": "example-dispatch",
@@ -12935,8 +12260,7 @@
                 "template": {
                   "metadata": {
                     "annotations": {
-                      "checksum/example-dispatch-dispatch": "example-dispatch-dispatch-resource-version",
-                      "checksum/example-dispatch-listener": "example-dispatch-listener-resource-version"
+                      "checksum/example-dispatch-dispatch": "example-dispatch-dispatch-resource-version"
                     },
                     "labels": {
                       "app": "example-dispatch"
@@ -13041,25 +12365,12 @@
                             "value": "1"
                           },
                           {
-                            "name": "NATS_NKEY_SEED_FILE",
-                            "value": "/var/run/secrets/envoy/nats-seed"
+                            "name": "NATS_SERVICE_TOKEN_FILE",
+                            "value": "/var/run/secrets/envoy/nats-token"
                           },
                           {
-                            "name": "ENVOY_URL",
-                            "value": "http://example-dispatch-listener.example-dispatch.svc.cluster.local:9020"
-                          },
-                          {
-                            "name": "ENVOY_ACCOUNT_TOKEN_FILE",
-                            "value": "/var/run/secrets/envoy-listener/token"
-                          },
-                          {
-                            "name": "ENVOY_TOKEN",
-                            "valueFrom": {
-                              "secretKeyRef": {
-                                "key": "ENVOY_API_TOKEN",
-                                "name": "example-dispatch-listener"
-                              }
-                            }
+                            "name": "ENVOY_MACHINE_ID",
+                            "value": "example-dispatch"
                           },
                           {
                             "name": "DISPATCH_AGENT_SECRETS_URL",
@@ -13191,12 +12502,7 @@
                         "volumeMounts": [
                           {
                             "mountPath": "/var/run/secrets/envoy",
-                            "name": "nats-seed",
-                            "readOnly": true
-                          },
-                          {
-                            "mountPath": "/var/run/secrets/envoy-listener",
-                            "name": "envoy-listener-account-token",
+                            "name": "nats-token",
                             "readOnly": true
                           },
                           {
@@ -13214,36 +12520,6 @@
                     ],
                     "enableServiceLinks": false,
                     "initContainers": [
-                      {
-                        "command": [
-                          "/bin/sh",
-                          "-c",
-                          "printf 'seed-stat reader uid=%s groups=%s\\n' \"$(id -u)\" \"$(id -G)\"; for path do stat -L -c 'seed-stat path=%n type=%F uid=%u gid=%g mode=%a' \"$path\" 2>/dev/null || printf 'seed-stat path=%s stat=failed\\n' \"$path\"; done; exit 0",
-                          "seed-stat",
-                          "/var/run/secrets/envoy/nats-seed"
-                        ],
-                        "image": "example.invalid/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-                        "name": "seed-stat",
-                        "resources": {
-                          "limits": {
-                            "cpu": "8",
-                            "ephemeral-storage": "4Gi",
-                            "memory": "12Gi"
-                          },
-                          "requests": {
-                            "cpu": "8",
-                            "ephemeral-storage": "4Gi",
-                            "memory": "12Gi"
-                          }
-                        },
-                        "volumeMounts": [
-                          {
-                            "mountPath": "/var/run/secrets/envoy",
-                            "name": "nats-seed",
-                            "readOnly": true
-                          }
-                        ]
-                      },
                       {
                         "args": [
                           "--private-ip",
@@ -13309,24 +12585,14 @@
                     ],
                     "volumes": [
                       {
-                        "csi": {
-                          "driver": "secrets-store-gke.csi.k8s.io",
-                          "readOnly": true,
-                          "volumeAttributes": {
-                            "secretProviderClass": "example-dispatch-nats-seed"
-                          }
-                        },
-                        "name": "nats-seed"
-                      },
-                      {
-                        "name": "envoy-listener-account-token",
+                        "name": "nats-token",
                         "projected": {
                           "sources": [
                             {
                               "serviceAccountToken": {
-                                "audience": "http://example-dispatch-listener.example-dispatch.svc.cluster.local:9020",
+                                "audience": "example-nats-audience",
                                 "expirationSeconds": 3600,
-                                "path": "token"
+                                "path": "nats-token"
                               }
                             }
                           ]
@@ -13373,8 +12639,7 @@
               "spec": {
                 "urns": [
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:sql/databaseInstance:DatabaseInstance::example-dispatch",
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch",
-                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener"
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-dispatch"
                 ]
               }
             },
@@ -13414,8 +12679,6 @@
             "customTimeouts": {},
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-listener-nats-seed-accessor",
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-listener-nats-seed-uid-accessor",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:Secret::example-dispatch-listener",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:scheduling.k8s.io/v1:PriorityClass::example-dispatch-priority-class"
             ],
@@ -13485,8 +12748,8 @@
                             "value": "1"
                           },
                           {
-                            "name": "NATS_NKEY_SEED_FILE",
-                            "value": "/var/run/secrets/envoy/nats-seed"
+                            "name": "NATS_SERVICE_TOKEN_FILE",
+                            "value": "/var/run/secrets/envoy/nats-token"
                           },
                           {
                             "name": "ENVOY_API_TOKEN",
@@ -13500,6 +12763,10 @@
                           {
                             "name": "ENVOY_NO_SESSION_CONSUMER_GRANT",
                             "value": "true"
+                          },
+                          {
+                            "name": "ENVOY_DISPATCH_ENDPOINTS",
+                            "value": "on"
                           },
                           {
                             "name": "ENVOY_OIDC_ISSUER",
@@ -13587,43 +12854,13 @@
                         "volumeMounts": [
                           {
                             "mountPath": "/var/run/secrets/envoy",
-                            "name": "nats-seed",
+                            "name": "nats-token",
                             "readOnly": true
                           }
                         ]
                       }
                     ],
                     "enableServiceLinks": false,
-                    "initContainers": [
-                      {
-                        "command": [
-                          "/bin/sh",
-                          "-c",
-                          "printf 'seed-stat reader uid=%s groups=%s\\n' \"$(id -u)\" \"$(id -G)\"; for path do stat -L -c 'seed-stat path=%n type=%F uid=%u gid=%g mode=%a' \"$path\" 2>/dev/null || printf 'seed-stat path=%s stat=failed\\n' \"$path\"; done; exit 0",
-                          "seed-stat",
-                          "/var/run/secrets/envoy/nats-seed"
-                        ],
-                        "image": "example.invalid/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111",
-                        "name": "seed-stat",
-                        "resources": {
-                          "limits": {
-                            "cpu": "500m",
-                            "memory": "512Mi"
-                          },
-                          "requests": {
-                            "cpu": "500m",
-                            "memory": "512Mi"
-                          }
-                        },
-                        "volumeMounts": [
-                          {
-                            "mountPath": "/var/run/secrets/envoy",
-                            "name": "nats-seed",
-                            "readOnly": true
-                          }
-                        ]
-                      }
-                    ],
                     "priorityClassName": "example-shared-infra",
                     "serviceAccountName": "example-dispatch-listener",
                     "terminationGracePeriodSeconds": 40,
@@ -13642,14 +12879,18 @@
                     ],
                     "volumes": [
                       {
-                        "csi": {
-                          "driver": "secrets-store-gke.csi.k8s.io",
-                          "readOnly": true,
-                          "volumeAttributes": {
-                            "secretProviderClass": "example-dispatch-nats-seed"
-                          }
-                        },
-                        "name": "nats-seed"
+                        "name": "nats-token",
+                        "projected": {
+                          "sources": [
+                            {
+                              "serviceAccountToken": {
+                                "audience": "example-nats-audience",
+                                "expirationSeconds": 3600,
+                                "path": "nats-token"
+                              }
+                            }
+                          ]
+                        }
                       }
                     ]
                   }
@@ -15494,50 +14735,6 @@
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
             ],
-            "name": "example-dispatch-nats-seed",
-            "object": {
-              "apiVersion": "secrets-store.csi.x-k8s.io/v1",
-              "kind": "SecretProviderClass",
-              "metadata": {
-                "name": "example-dispatch-nats-seed",
-                "namespace": "example-dispatch"
-              },
-              "spec": {
-                "parameters": {
-                  "secrets": {
-                    "$lines": [
-                      "- resourceName: projects/example-project/secrets/example-nats-seed-example-dispatch/versions/latest",
-                      "  path: nats-seed",
-                      ""
-                    ]
-                  }
-                },
-                "provider": "gke"
-              }
-            },
-            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
-            "propertyDependencies": {
-              "apiVersion": {},
-              "kind": {},
-              "metadata": {},
-              "spec": {}
-            },
-            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
-            "supportsResultReporting": true,
-            "type": "kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass"
-          },
-          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass::example-dispatch-nats-seed"
-        },
-        {
-          "register": {
-            "acceptResources": true,
-            "acceptSecrets": true,
-            "acceptsByteString": true,
-            "custom": true,
-            "customTimeouts": {},
-            "dependencies": [
-              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
-            ],
             "name": "example-dispatch-kubernetes",
             "object": {
               "enableConfigMapMutable": true,
@@ -15815,7 +15012,6 @@
             ""
           ]
         },
-        "listenerServiceAccountUid": "example-dispatch-listener-uid",
         "principal": "principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/example-project.svc.id.goog/subject/ns/example-dispatch/sa/example-dispatch",
         "serviceAccountIssuer": "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-dispatch",
         "serviceAccountSubject": "system:serviceaccount:example-dispatch:example-dispatch",

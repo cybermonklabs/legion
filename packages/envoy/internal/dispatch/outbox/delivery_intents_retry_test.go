@@ -307,8 +307,8 @@ func TestADeliveredRetryFreesTheFormerHoldersCopy(t *testing.T) {
 	created := eventOfPost(t, rig.database, "comment.created", comment)
 	awaitFailedTry(t, rig.database, first.ID, 1)
 	atRest("the former holder resting with attempt 1 backed off")
-	if session := commentAttemptSession(t, rig.database, comment, target, 1); session == nil || *session != former {
-		t.Fatalf("attempt 1 names the session %v, want %s, which held the role", session, former)
+	if session := intentByID(t, rig.database, first.ID).HolderAtSend; session == nil || *session != former {
+		t.Fatalf("attempt 1 went out while %v held the role, want %s", session, former)
 	}
 
 	tries := len(listener.sendsUnder(first.DedupeID))
@@ -330,7 +330,7 @@ func TestADeliveredRetryFreesTheFormerHoldersCopy(t *testing.T) {
 	if copies := countOfCopies(lane, envelopeKey(created)); copies != 1 {
 		t.Fatalf("%s's subject holds %d copies of the comment's event (%+v), want 1", former, copies, lane)
 	}
-	if key, want := lane[indexOf(lane, envelopeKey(created))].key, contracts.AgentSendDedupeKey(former, first.DedupeID); key != want {
+	if key, want := lane[indexOf(lane, envelopeKey(created))].key, roleMentionKey(first.DedupeID); key != want {
 		t.Errorf("%s's copy goes under %q, want attempt 1's key %q", former, key, want)
 	}
 	awaitFiring(t, timers, "attempt 1's intent settled", func() bool {
@@ -441,8 +441,8 @@ func TestAFormerHoldersCopyDoesNotWaitForARetryThatCannotGetThrough(t *testing.T
 	}
 	second := intentsOfPost(t, rig.database, comment)[1]
 	awaitFailedTry(t, rig.database, second.ID, 1)
-	if session := commentAttemptSession(t, rig.database, comment, target, 2); session == nil || *session != holder {
-		t.Fatalf("attempt 2 names the session %v, want %s, which holds the role", session, holder)
+	if session := intentByID(t, rig.database, second.ID).HolderAtSend; session == nil || *session != holder {
+		t.Fatalf("attempt 2 went out while %v held the role, want %s", session, holder)
 	}
 
 	awaitFiring(t, timers, "the comment's event published", func() bool {
@@ -464,12 +464,13 @@ func TestAFormerHoldersCopyDoesNotWaitForARetryThatCannotGetThrough(t *testing.T
 	awaitFiring(t, timers, "the Retry given up", func() bool {
 		return intentByID(t, rig.database, second.ID).State == model.IntentFailed
 	})
+	listener.answer(holder, answersStored)
 	dueIntent(t, rig.database, first.ID)
 	awaitFiring(t, timers, "attempt 1 settled once the Retry was given up", func() bool {
 		return intentByID(t, rig.database, first.ID).State != model.IntentPending
 	})
-	if settled := intentByID(t, rig.database, first.ID); settled.State != model.IntentKept {
-		t.Errorf("attempt 1's intent reads %+v, want it kept for %s", settled, holder)
+	if settled := intentByID(t, rig.database, first.ID); settled.State != model.IntentSent {
+		t.Errorf("attempt 1's intent reads %+v, want it sent to %s", settled, holder)
 	}
 	if lane := listener.lanes.of(holder); countOfCopies(lane, sendOf(first.DedupeID)) != 1 {
 		t.Errorf("%s's subject holds %+v, want attempt 1's mention once", holder, lane)

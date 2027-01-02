@@ -843,8 +843,7 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 	roleTopic := subjectnamestest.RoleTopic(role)
 	holderSubject := contracts.LegacyAgentSubject(holder)
 	mentionKey := func(commentID string) string {
-		return contracts.AgentSendDedupeKey(holder,
-			model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
+		return roleMentionKey(model.CommentMentionIdempotencyKey(commentID, target, "steer", 1))
 	}
 	// staged is that comment, with its mention's attempt in outcome, and another owner's
 	// comment beside it in the same batch, mentioning a session of its own and claimed by one

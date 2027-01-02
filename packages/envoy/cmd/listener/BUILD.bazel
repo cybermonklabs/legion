@@ -2214,6 +2214,7 @@ go_tagged_test(
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/listener/listener_natslive_test.tsv",
     data = [":listener_test_" + name for name in _NATSLIVE_DEFS] + [
+        "testdata/dispatch-earlier-requests.json",
         "testdata/dispatch-frames.json",
         "testdata/dispatch-outbox-frames.json",
         ":listener_test_observation_relay_check",
@@ -2966,16 +2967,6 @@ exports_files(
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
-)
-
-# keep
-exports_files(
-    [
-        "testdata/client-exchanges/refilling-lists.json",
-        "testdata/client-exchanges/roles-and-sessions.json",
-        "testdata/client-exchanges/subscription-and-removals.json",
-    ],
-    visibility = ["//packages/envoy/internal/dispatch/envoy:__pkg__"],
 )
 
 # keep

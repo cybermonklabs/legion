@@ -37,7 +37,6 @@ go_test(
         "envelope_send_test.go",
         "envelope_sources_test.go",
         "expects_reply_test.go",
-        "fixtures_test.go",
         "health_test.go",
         "legion_handoff_test.go",
         "moveback_sender_test.go",
@@ -50,7 +49,6 @@ go_test(
         "//packages/contracts:fixtures/envelope-blank-fields.json",
         "//packages/contracts:fixtures/envoy-native/dispatch-endpoints.json",
         "//packages/contracts:fixtures/legion-wake-report/delivery-ready.json",
-        "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",
     ],  # keep
     embed = [":listenerwire"],
     deps = [

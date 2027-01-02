@@ -310,7 +310,7 @@ func TestAnEditGoesUnderTheKeyOfItsOwnMentionThatItsSessionAnsweredWithAnError(t
 	if len(keys) != 1 {
 		t.Fatalf("the outbox sent %s %d copies of the edit, want 1", left, len(keys))
 	}
-	if key, want := <-keys, contracts.AgentSendDedupeKey(left, added.DedupeID); key != want {
+	if key, want := <-keys, roleMentionKey(added.DedupeID); key != want {
 		t.Errorf("the edit's copy goes under %q, want the key of its own mention, %q", key, want)
 	}
 	lane := listener.lanes.of(left)

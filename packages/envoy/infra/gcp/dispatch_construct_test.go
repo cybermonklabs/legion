@@ -33,6 +33,7 @@ func dispatchConstructInputs() map[string]property.Value {
 		"natsInCluster":       property.New(true),
 		"natsReplicas":        property.New(float64(dispatchNatsReplicas)),
 		"streamMaxBytes":      property.New(float64(dispatchStreamMaxBytes)),
+		"natsAudience":        property.New(dispatchNatsAudience),
 	}
 }
 
@@ -82,7 +83,6 @@ func TestConstructTakesDispatchInputsFromAnotherResource(t *testing.T) {
 	for key, value := range map[string]property.Value{
 		"tailnetAuthKey":     property.New("tskey-auth-example-0123456789").WithSecret(true),
 		"natsUrl":            property.New("nats://example-hub.example-tailnet.ts.net:4222"),
-		"natsSeedSecret":     property.New("projects/example-project/secrets/example-nats-seed"),
 		"signInClientSecret": property.New("example-client-secret").WithSecret(true),
 	} {
 		inputs[key] = value.WithDependencies([]resource.URN{upstream})
@@ -133,7 +133,6 @@ func TestConstructTakesADispatchTailnetIdentity(t *testing.T) {
 		"googleServiceAccount": property.New(dispatchTailnetGoogleAccount),
 	}))
 	inputs["natsUrl"] = property.New(inClusterNatsURL)
-	inputs["natsSeedSecret"] = property.New("projects/example-project/secrets/example-nats-seed")
 	inputs["signInClientSecret"] = property.New("example-client-secret").WithSecret(true)
 
 	m, _, err := constructDispatch(t, inputs, false)
@@ -157,7 +156,7 @@ func TestConstructAcceptsUnknownDispatchInputsUnderPreview(t *testing.T) {
 	inputs["agentSecretsUrl"] = property.New("https://example-broker.internal.example")
 	inputs["agentSecretsAudience"] = property.New("example-broker-audience")
 	setConstructApp(inputs)
-	for _, key := range []string{"tailnetAuthKey", "natsUrl", "natsSeedSecret", "signInClientSecret"} {
+	for _, key := range []string{"tailnetAuthKey", "natsUrl", "signInClientSecret"} {
 		inputs[key] = property.New(property.Computed).WithDependencies([]resource.URN{upstream})
 	}
 	_, _, err := constructDispatch(t, inputs, true)
@@ -168,7 +167,7 @@ func TestConstructRefusesDispatchPlainInputFromAnotherResource(t *testing.T) {
 	t.Parallel()
 	inputs := dispatchConstructInputs()
 	inputs["hostname"] = property.New("example-dispatch").WithDependencies([]resource.URN{upstream})
-	for _, key := range []string{"tailnetAuthKey", "natsUrl", "natsSeedSecret", "signInClientSecret"} {
+	for _, key := range []string{"tailnetAuthKey", "natsUrl", "signInClientSecret"} {
 		inputs[key] = property.New("example").WithDependencies([]resource.URN{upstream})
 	}
 	m, _, err := constructDispatch(t, inputs, false)
@@ -180,7 +179,7 @@ func TestConstructRefusesDispatchReplicasFromAnotherResource(t *testing.T) {
 	t.Parallel()
 	inputs := dispatchConstructInputs()
 	inputs["replicas"] = property.New(3.0).WithDependencies([]resource.URN{upstream})
-	for _, key := range []string{"tailnetAuthKey", "natsUrl", "natsSeedSecret", "signInClientSecret"} {
+	for _, key := range []string{"tailnetAuthKey", "natsUrl", "signInClientSecret"} {
 		inputs[key] = property.New("example").WithDependencies([]resource.URN{upstream})
 	}
 	m, _, err := constructDispatch(t, inputs, false)
@@ -192,7 +191,7 @@ func TestConstructRefusesDispatchPprofPortFromAnotherResource(t *testing.T) {
 	t.Parallel()
 	inputs := dispatchConstructInputs()
 	inputs["pprofPort"] = property.New(6060.0).WithDependencies([]resource.URN{upstream})
-	for _, key := range []string{"tailnetAuthKey", "natsUrl", "natsSeedSecret", "signInClientSecret"} {
+	for _, key := range []string{"tailnetAuthKey", "natsUrl", "signInClientSecret"} {
 		inputs[key] = property.New("example").WithDependencies([]resource.URN{upstream})
 	}
 	m, _, err := constructDispatch(t, inputs, false)
@@ -206,7 +205,7 @@ func TestConstructRefusesDispatchAppResourcesFromAnotherResource(t *testing.T) {
 		t.Run(input, func(t *testing.T) {
 			inputs := dispatchConstructInputs()
 			inputs[input] = property.New("2").WithDependencies([]resource.URN{upstream})
-			for _, key := range []string{"tailnetAuthKey", "natsUrl", "natsSeedSecret", "signInClientSecret"} {
+			for _, key := range []string{"tailnetAuthKey", "natsUrl", "signInClientSecret"} {
 				inputs[key] = property.New("example").WithDependencies([]resource.URN{upstream})
 			}
 			m, _, err := constructDispatch(t, inputs, false)
@@ -230,7 +229,7 @@ func TestConstructRefusesDispatchDisruptionInputsFromAnotherResource(t *testing.
 		t.Run(input, func(t *testing.T) {
 			inputs := dispatchConstructInputs()
 			inputs[input] = value.WithDependencies([]resource.URN{upstream})
-			for _, key := range []string{"tailnetAuthKey", "natsUrl", "natsSeedSecret", "signInClientSecret"} {
+			for _, key := range []string{"tailnetAuthKey", "natsUrl", "signInClientSecret"} {
 				inputs[key] = property.New("example").WithDependencies([]resource.URN{upstream})
 			}
 			m, _, err := constructDispatch(t, inputs, false)
@@ -248,7 +247,6 @@ func TestConstructRefusesASeedInADispatchInput(t *testing.T) {
 		inputs := dispatchConstructInputs()
 		inputs["tailnetAuthKey"] = property.New("tskey-auth-example-0123456789").WithSecret(true)
 		inputs["natsUrl"] = property.New("nats://example-hub.example-tailnet.ts.net:4222")
-		inputs["natsSeedSecret"] = property.New("projects/example-project/secrets/example-nats-seed")
 		inputs["agentSecretsUrl"] = property.New("https://example-broker.internal.example")
 		inputs["agentSecretsAudience"] = property.New("example-broker-audience")
 		setConstructApp(inputs)
@@ -269,7 +267,6 @@ func TestConstructRefusesASeedInADispatchInput(t *testing.T) {
 	}{
 		{"a seed inside the tailnet auth key", "tailnetAuthKey", property.New("tskey-auth-" + seed).WithSecret(true)},
 		{"a lowercase seed as the sign-in client secret", "signInClientSecret", property.New(strings.ToLower(seed)).WithSecret(true)},
-		{"a seed inside the NATS seed secret id", "natsSeedSecret", property.New("projects/example-project/secrets/" + seed)},
 		{"a seed inside the existing database instance's name", "existingDatabaseInstance", property.New("example-project:us-central1:" + seed)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -515,7 +512,6 @@ func dispatchConstructBaseInputs() map[string]property.Value {
 	inputs := dispatchConstructInputs()
 	inputs["tailnetAuthKey"] = property.New("tskey-auth-example-0123456789").WithSecret(true)
 	inputs["natsUrl"] = property.New("nats://example-hub.example-tailnet.ts.net:4222")
-	inputs["natsSeedSecret"] = property.New("projects/example-project/secrets/example-nats-seed")
 	inputs["signInClientSecret"] = property.New("example-client-secret").WithSecret(true)
 	return inputs
 }
@@ -797,6 +793,44 @@ func TestConstructOutputsTheServiceAccountUid(t *testing.T) {
 	require.Equal(t, "example-dispatch", pod["serviceAccountName"])
 }
 
+func withServiceAccountsAnsweringNoUID(m *pulumitest.Mocks, accounts ...string) *pulumitest.Mocks {
+	computed := m.Computed
+	m.Computed = func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
+		if args.TypeToken == "kubernetes:core/v1:ServiceAccount" && (len(accounts) == 0 || slices.Contains(accounts, args.Name)) {
+			return "", nil
+		}
+		return computed(args)
+	}
+	return m
+}
+
+func TestConstructPreviewWithNoDryRunLeavesServiceAccountUidUnknown(t *testing.T) {
+	t.Parallel()
+	noDryRun := withServiceAccountsAnsweringNoUID(newMocks())
+	noDryRun.Preview = true
+	response, err := constructDispatchOnMocks(t, noDryRun, dispatchConstructBaseInputs())
+	require.NoError(t, err)
+	uid, ok := response.State.GetOk("serviceAccountUid")
+	require.True(t, ok, "serviceAccountUid is in the state")
+	require.True(t, uid.IsComputed(), "serviceAccountUid is %v, want unknown", uid)
+
+	dryRun := newMocks()
+	dryRun.Preview = true
+	response, err = constructDispatchOnMocks(t, dryRun, dispatchConstructBaseInputs())
+	require.NoError(t, err)
+	uid, ok = response.State.GetOk("serviceAccountUid")
+	require.True(t, ok, "serviceAccountUid is in the state")
+	require.True(t, uid.IsString(), "control: serviceAccountUid is %v, want the dry run's uid", uid)
+	require.Equal(t, mockServiceAccountUID("example-dispatch"), uid.AsString())
+}
+
+func TestConstructRefusesAServiceAccountWithNoUIDInAnUpdate(t *testing.T) {
+	t.Parallel()
+	m := withServiceAccountsAnsweringNoUID(newMocks(), "example-dispatch")
+	_, err := constructDispatchOnMocks(t, m, dispatchConstructBaseInputs())
+	require.ErrorContains(t, err, "envoy-infra:gcp:Dispatch example-dispatch: ServiceAccount example-dispatch has no uid, so the component's output serviceAccountUid cannot name it")
+}
+
 // If this test fails because it is brittle, delete it.
 func TestConstructRefusesAFractionalDispatchInteger(t *testing.T) {
 	t.Parallel()
@@ -851,16 +885,15 @@ func TestConstructOutputsTheClusterOnlyState(t *testing.T) {
 			_, response, err := constructDispatchClusterOnly(t, row.dryRun)
 			require.NoError(t, err)
 			for output, want := range map[string]string{
-				"clusterName":               "example-dispatch",
-				"serviceAccountIssuer":      azureIssuer,
-				"kubeconfig":                gcp.DispatchKubeconfig("example-endpoint", "ZXhhbXBsZS1jYQ==", "example-dispatch"),
-				"url":                       "",
-				"databaseInstance":          "",
-				"principal":                 "",
-				"agentToken":                "",
-				"serviceAccountSubject":     "",
-				"serviceAccountUid":         "",
-				"listenerServiceAccountUid": "",
+				"clusterName":           "example-dispatch",
+				"serviceAccountIssuer":  azureIssuer,
+				"kubeconfig":            gcp.DispatchKubeconfig("example-endpoint", "ZXhhbXBsZS1jYQ==", "example-dispatch"),
+				"url":                   "",
+				"databaseInstance":      "",
+				"principal":             "",
+				"agentToken":            "",
+				"serviceAccountSubject": "",
+				"serviceAccountUid":     "",
 			} {
 				value, ok := response.State.GetOk(output)
 				require.True(t, ok, "%s is in the state", output)
@@ -908,7 +941,7 @@ func TestConstructTakesAnExistingCluster(t *testing.T) {
 				require.True(t, value.IsString(), "%s is a known string, not %s", output, value)
 				require.Equal(t, want, value.AsString(), output)
 			}
-			for _, output := range []string{"url", "databaseInstance", "principal", "agentToken", "serviceAccountSubject", "serviceAccountUid", "listenerServiceAccountUid"} {
+			for _, output := range []string{"url", "databaseInstance", "principal", "agentToken", "serviceAccountSubject", "serviceAccountUid"} {
 				_, ok := response.State.GetOk(output)
 				require.True(t, ok, "%s is in the state", output)
 			}
@@ -953,7 +986,6 @@ func TestConstructDispatchSandbox(t *testing.T) {
 	}
 	inputs["allowedNamespaces"] = property.New(property.NewArray([]property.Value{property.New("legion")}))
 	inputs["natsUrl"] = property.New(inClusterNatsURL)
-	inputs["natsSeedSecret"] = property.New("projects/example-project/secrets/example-nats-seed")
 
 	m, response, err := constructDispatch(t, inputs, false)
 	require.NoError(t, err)

@@ -55,38 +55,17 @@ go_library(
 go_test(
     name = "envoy_test",
     srcs = [
-        "account_token_files_test.go",
-        "account_token_test.go",
-        "call_deadline_test.go",
-        "client_stopped_move_test.go",
-        "client_test.go",
-        "client_too_large_test.go",
-        "client_transport_test.go",
         "direct_send_test.go",
         "direct_test.go",
         "directories_test.go",
-        "google_identity_test.go",
-        "identity_unchecked_test.go",
-        "listener_client_contract_test.go",
-        "listener_identity_unchecked_test.go",
-        "listener_maybe_stored_test.go",
-        "listener_readiness_test.go",
-        "listener_refused_key_test.go",
-        "listener_wire_contract_test.go",
         "role_holders_test.go",
         "role_service_test.go",
-        "send_limit_test.go",
         "testmain_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/envoy/envoy_test.tsv",
-    data = glob(["testdata/**"]) + [
-        "//packages/contracts:fixtures/dispatch-targeted-delivery.json",  # keep
+    data = [
         "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
         "//packages/envoy/cmd/listener",  # keep
-        "//packages/envoy/cmd/listener:testdata/client-exchanges/refilling-lists.json",  # keep
-        "//packages/envoy/cmd/listener:testdata/client-exchanges/roles-and-sessions.json",  # keep
-        "//packages/envoy/cmd/listener:testdata/client-exchanges/subscription-and-removals.json",  # keep
-        "//packages/envoy/cmd/listener:testdata/send-maybe-stored-answers.json",  # keep
     ],
     embed = [":envoy"],
     env = {
@@ -135,7 +114,6 @@ go_test(
     name = "listener_fixtures_test",
     size = "small",  # keep
     srcs = [
-        "account_token_files_test.go",
         "listener_fixture_events_test.go",
         "listener_fixtures_test.go",
         "listener_role_sends_test.go",
@@ -158,11 +136,4 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/testcheckout",
     ],
-)
-
-# keep
-filegroup(
-    name = "reads_listenerwire",
-    srcs = glob(["testdata/*.json"]),
-    visibility = ["//packages/envoy/listenerwire:__pkg__"],
 )

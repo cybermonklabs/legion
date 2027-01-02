@@ -146,7 +146,7 @@ func TestTheMigrateJobsConnectionsCountInTheBudget(t *testing.T) {
 				CloudSqlProxyImage: "example.invalid/cloud-sql-proxy@sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
 				NatsInCluster:      new(true),
 				NatsUrl:            pulumi.String("nats://example-hub.envoy.svc.cluster.local:4222"),
-				NatsSeedSecret:     pulumi.String("projects/example-project/secrets/example-nats-seed"),
+				NatsAudience:       "example-nats-audience",
 				AllowedNamespaces:  []string{"envoy"},
 				MigrateStep:        row.step,
 			})

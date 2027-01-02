@@ -299,7 +299,7 @@ It refuses:
   webhook listener's publishes as a user without the flag, unless it holds Dispatch's grant.
 - `dispatchMachineId`: the user shared by `envoy-dispatch` and the listener beside it, granted
   `DispatchPermissions(dispatchMachineId)`. Give it that listener's `machineId`, since the set
-  names its durable consumer and queue group. A `gcp:Dispatch` given `natsAudience` needs no such
+  names its durable consumer and queue group. A `gcp:Dispatch` needs no such
   user: its two pods connect through the auth service instead, for machine id `<hostname>`, the app
   under a `dispatch` entry of the broker's `BROKER_NATS_SERVICES`, with the same grant, and the
   listener under a `dispatch-listener` entry, with the rights that it uses (`gcp:Dispatch`'s inputs).

@@ -176,20 +176,6 @@ func TestACopyForASessionThatTheFormCannotNameStaysOnItsAgentSubjectWithOneWarni
 			t.Helper()
 			return oweRequest(t, rig, session, "notifications."+strings.Repeat("a", 1<<20))
 		}},
-		{"a role's forward", strings.Repeat("s", native.NativeSessionIDMaxBytes+1), func(t *testing.T, rig *roleRig, session string) model.Event {
-			t.Helper()
-			rig.roster.claim("reviewer", session)
-			return rig.routedEvent(t, "T-1", "reviewer", alice)
-		}},
-		{"a role's forward that is too large whole", strings.Repeat("s", native.NativeSessionIDMaxBytes+1), func(t *testing.T, rig *roleRig, session string) model.Event {
-			t.Helper()
-			rig.roster.claim("reviewer", session)
-			seedIssue(t, rig.database, "T-1", new("role:reviewer"))
-			return appendEvent(t, rig.database, rig.broker, model.Event{
-				IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-				Payload: model.MessageEventPayload{Message: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("T-1"), Body: strings.Repeat("a", 1<<20)}},
-			})
-		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newRoleRig(t)

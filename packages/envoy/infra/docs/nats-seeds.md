@@ -326,12 +326,10 @@ Manager Secret Version Adder (`roles/secretmanager.secretVersionAdder`).
 
 ### What a mounted seed shows
 
-Every pod of this module that mounts an nkey user seed as a file runs `seed-stat` first: the
-session listener of `gcp:ClusteredNatsHub` with a seed, and the app and the listener of
-`gcp:Dispatch` without `natsAudience`. A pod in the token mode mounts no seed and runs none.
-`seed-stat` is an init container that runs once, to its end, before the pod's other containers,
-the app's Cloud SQL Auth Proxy sidecar included. It takes from the container that reads the seed
-(`listener`, `envoy-dispatch` or `envoy-listener`) its image, by the digest the component deploys,
+The session listener of `gcp:ClusteredNatsHub` with a seed mounts it as a file and runs `seed-stat`
+first. A pod in the token mode mounts no seed and runs none.
+`seed-stat` is an init container that runs once, to its end, before the pod's other containers.
+It takes from the container that reads the seed, `listener`, its image, by the digest the component deploys,
 its `resources` and its `securityContext` where it has one, so it runs as that reader's uid and
 groups and adds no image of its own. It mounts the seed's volume alone, read-only, where the
 reader mounts it, and sets no environment, probe or `restartPolicy`.
@@ -360,5 +358,4 @@ file to root and to the pod's `fsGroup`, 999, and adds read for owner and group 
 `type=regular file uid=0 gid=999 mode=440` for a reader of uid 999 in group 999: a root-owned seed
 its non-root reader reads through its group, closed to group write and to others, the mount a reader
 that holds such a file to the mask `0027` accepts. This module renders that mount and does not
-measure it. On Dispatch's CSI route the component sets no mode, file permission or group
-(Dispatch's pods), and the line is the only record of what the managed driver gives.
+measure it.

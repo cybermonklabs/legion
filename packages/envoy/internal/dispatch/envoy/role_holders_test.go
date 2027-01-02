@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -85,51 +83,14 @@ func TestTheRoleServiceTellsAReaderWhoHoldsARole(t *testing.T) {
 	})
 }
 
-func TestAClientWithoutARoleReaderCannotSayWhoHoldsARole(t *testing.T) {
+func TestADirectoryWithoutARoleReaderCannotSayWhoHoldsARole(t *testing.T) {
 	t.Parallel()
-	client := envoy.New("http://127.0.0.1:1")
-	_, err := client.Role(t.Context(), "INFRA.reviewer")
+	direct := envoy.NewDirect(nil, nil, nil, clock.Real(), slog.New(slog.DiscardHandler))
+	_, err := direct.Role(t.Context(), "INFRA.reviewer")
 	require.ErrorIs(t, err, envoy.ErrUnavailable)
 	require.ErrorIs(t, err, envoy.ErrUnreachable)
-	_, err = client.Role(t.Context(), "no role")
+	_, err = direct.Role(t.Context(), "no role")
 	require.ErrorIs(t, err, envoy.ErrNoRoleHolder)
-}
-
-func TestAClientWithARoleReaderNeverAsksTheListenerWhoHoldsARole(t *testing.T) {
-	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/v1/registry/ses_a":
-			_, _ = w.Write([]byte(`{"session_id":"ses_a","title":"reviewer","state":"unresponsive","last_seen":7,"roles":["INFRA.other"]}`))
-		case "/v1/registry/ses_gone":
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"no live session ses_gone"}`))
-		default:
-			t.Errorf("%s %s reached the listener", r.Method, r.URL.Path)
-		}
-	}))
-	t.Cleanup(listener.Close)
-	for name, holder := range map[string]struct {
-		id, state string
-	}{
-		"a holder that does not answer now": {"ses_a", envoy.StateUnresponsive},
-		"a holder that stopped":             {"ses_gone", envoy.StateGone},
-	} {
-		t.Run(name, func(t *testing.T) {
-			reader, _ := newRoleReader(t, toldRoleReads(func(context.Context, []byte) (envoybus.RoleServiceAnswer, error) {
-				body, err := native.EncodeRoleLeaseRead(native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 5,
-					Holder: &native.RoleLeaseHolder{Session: holder.id, HolderState: native.HolderLive}})
-				return envoybus.RoleServiceAnswer{Body: body}, err
-			}), clock.Real())
-			session, err := envoy.New(listener.URL, envoy.WithRoleReader(reader)).Role(t.Context(), "INFRA.reviewer")
-			require.NoError(t, err)
-			require.Equal(t, holder.id, session.SessionID)
-			require.Equal(t, holder.state, session.State, "the state of the session's own record")
-			require.Equal(t, []string{"INFRA.reviewer"}, session.Roles)
-			require.EqualValues(t, 5, session.HolderEpoch)
-		})
-	}
 }
 
 func leaseReadExamples(t *testing.T) (taken, refused map[string][]byte) {

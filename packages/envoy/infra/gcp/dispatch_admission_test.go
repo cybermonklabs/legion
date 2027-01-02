@@ -16,19 +16,11 @@ import (
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
-var (
-	dispatchSeedUIDGrants = []dispatchResourceName{
-		{accessorType, "example-dispatch-nats-seed-uid-accessor"},
-		{accessorType, "example-dispatch-listener-nats-seed-uid-accessor"},
-	}
-	dispatchAdmissionChildren = slices.Concat([]dispatchResourceName{
-		{routerType, "example-dispatch"},
-		{routerNatType, "example-dispatch"},
-		{connectionType, "example-dispatch-services"},
-		{accessorType, "example-dispatch-nats-seed-accessor"},
-		{accessorType, "example-dispatch-listener-nats-seed-accessor"},
-	}, dispatchSeedUIDGrants)
-)
+var dispatchAdmissionChildren = []dispatchResourceName{
+	{routerType, "example-dispatch"},
+	{routerNatType, "example-dispatch"},
+	{connectionType, "example-dispatch-services"},
+}
 
 var dispatchReplicasPlanted = map[dispatchResourceName]dispatchPlanStep{
 	{deploymentType, "example-dispatch"}: {op: stepChanged, differ: []string{"inputs.spec"}},
@@ -122,58 +114,18 @@ func requireStaleDependenciesCaught(t *testing.T, base *pulumitest.Mocks, leftOu
 		"control: each survivor that still names a left-out resource is reported, by its dependencies alone")
 }
 
-var (
-	dispatchSQLInstance      = dispatchResourceName{sqlInstanceType, "example-dispatch"}
-	dispatchAppDeployment    = dispatchResourceName{deploymentType, "example-dispatch"}
-	dispatchListenerDeploy   = dispatchResourceName{deploymentType, "example-dispatch-listener"}
-	dispatchSeedDeployments  = []dispatchResourceName{dispatchAppDeployment, dispatchListenerDeploy}
-	dispatchAdmissionWaiters = []dispatchResourceName{dispatchSQLInstance, dispatchAppDeployment, dispatchListenerDeploy}
-)
+var dispatchAdmissionWaiters = []dispatchResourceName{{sqlInstanceType, "example-dispatch"}}
 
 // If this test fails because it is brittle, delete it.
-func TestDispatchNatsSeedGrantsByUidFalseLeavesOutTheTwoGrantsByUID(t *testing.T) {
+func TestDispatchCallerOwnedAdmissionLeavesOutTheThreeChildren(t *testing.T) {
 	t.Parallel()
 	for _, shape := range prodRenderDispatchShapes() {
 		t.Run(shape.shape, func(t *testing.T) {
 			base := prodRenderDispatchRun(t, shape, nil)
-			require.Len(t, dispatchRegisteredOf(base, dispatchSeedUIDGrants), 2, "the default registers both grants by uid")
-			requireStaleDependenciesCaught(t, base, dispatchSeedUIDGrants, dispatchSeedDeployments)
-			off := prodRenderDispatchRun(t, shape, map[string]property.Value{"natsSeedGrantsByUid": property.New(false)})
-			require.Empty(t, dispatchLeftOutSteps(t, base, off, dispatchSeedUIDGrants))
-			on := prodRenderDispatchRun(t, shape, map[string]property.Value{"natsSeedGrantsByUid": property.New(true)})
-			require.Empty(t, dispatchLeftOutSteps(t, base, on, nil), "true registers what unset does")
-
-			planted := prodRenderDispatchRun(t, shape, map[string]property.Value{
-				"natsSeedGrantsByUid": property.New(false), "replicas": prodRenderInt(2),
-			})
-			require.Equal(t, dispatchReplicasPlanted, dispatchLeftOutSteps(t, base, planted, dispatchSeedUIDGrants),
-				"control: the planted replicas change is the one step")
-		})
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestDispatchCallerOwnedAdmissionLeavesOutTheSevenChildren(t *testing.T) {
-	t.Parallel()
-	for _, shape := range prodRenderDispatchShapes() {
-		t.Run(shape.shape, func(t *testing.T) {
-			base := prodRenderDispatchRun(t, shape, nil)
-			require.Len(t, dispatchRegisteredOf(base, dispatchAdmissionChildren), 7, "the default registers all seven")
+			require.Len(t, dispatchRegisteredOf(base, dispatchAdmissionChildren), 3, "the default registers all three")
 			requireStaleDependenciesCaught(t, base, dispatchAdmissionChildren, dispatchAdmissionWaiters)
-			for _, row := range []struct {
-				name   string
-				inputs map[string]property.Value
-			}{
-				{"natsSeedGrantsByUid unset", nil},
-				{"natsSeedGrantsByUid true", map[string]property.Value{"natsSeedGrantsByUid": property.New(true)}},
-				{"natsSeedGrantsByUid false", map[string]property.Value{"natsSeedGrantsByUid": property.New(false)}},
-			} {
-				t.Run(row.name, func(t *testing.T) {
-					inputs := map[string]property.Value{"callerOwnsNetworkAdmissionAndSeedIam": property.New(true)}
-					maps.Copy(inputs, row.inputs)
-					require.Empty(t, dispatchLeftOutSteps(t, base, prodRenderDispatchRun(t, shape, inputs), dispatchAdmissionChildren))
-				})
-			}
+			on := prodRenderDispatchRun(t, shape, map[string]property.Value{"callerOwnsNetworkAdmissionAndSeedIam": property.New(true)})
+			require.Empty(t, dispatchLeftOutSteps(t, base, on, dispatchAdmissionChildren))
 			off := prodRenderDispatchRun(t, shape, map[string]property.Value{"callerOwnsNetworkAdmissionAndSeedIam": property.New(false)})
 			require.Empty(t, dispatchLeftOutSteps(t, base, off, nil), "false registers what unset does")
 
@@ -187,84 +139,36 @@ func TestDispatchCallerOwnedAdmissionLeavesOutTheSevenChildren(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestDispatchAdmissionSwitchesInEveryMode(t *testing.T) {
+func TestDispatchCallerOwnedAdmissionInEveryMode(t *testing.T) {
 	t.Parallel()
 	regionalOff := func() *gcp.DispatchArgs { return existingClusterRegionalNetworkArgs(false) }
 	for _, mode := range []struct {
-		name                         string
-		args                         func() *gcp.DispatchArgs
-		admissionChildren, uidGrants int
-		admissionWaiters             []dispatchResourceName
+		name     string
+		args     func() *gcp.DispatchArgs
+		children int
+		waiters  []dispatchResourceName
 	}{
-		{"the default", dispatchArgs, 7, 2, dispatchAdmissionWaiters},
-		{"existingCluster", existingClusterArgs, 7, 2, dispatchAdmissionWaiters},
-		{"existingCluster with regionalNetwork false", regionalOff, 5, 2, dispatchAdmissionWaiters},
-		{"existingDatabaseInstance", existingDatabaseInstanceArgs, 7, 2, dispatchSeedDeployments},
-		{"natsAudience", dispatchServiceIdentityArgs, 3, 0, []dispatchResourceName{dispatchSQLInstance}},
+		{"the default", dispatchArgs, 3, dispatchAdmissionWaiters},
+		{"existingCluster", existingClusterArgs, 3, dispatchAdmissionWaiters},
+		{"existingCluster with regionalNetwork false", regionalOff, 1, dispatchAdmissionWaiters},
+		{"existingDatabaseInstance", existingDatabaseInstanceArgs, 3, nil},
 	} {
 		t.Run(mode.name, func(t *testing.T) {
 			base := runDispatchForPlan(t, mode.args())
-			for _, row := range []struct {
-				name     string
-				set      func(*gcp.DispatchArgs)
-				children []dispatchResourceName
-				count    int
-				waiters  []dispatchResourceName
-			}{
-				{"callerOwnsNetworkAdmissionAndSeedIam", func(a *gcp.DispatchArgs) { a.CallerOwnsNetworkAdmissionAndSeedIam = true }, dispatchAdmissionChildren, mode.admissionChildren, mode.admissionWaiters},
-				{"natsSeedGrantsByUid false", func(a *gcp.DispatchArgs) { a.NatsSeedGrantsByUid = pulumi.BoolRef(false) }, dispatchSeedUIDGrants, mode.uidGrants, dispatchSeedDeployments},
-			} {
-				t.Run(row.name, func(t *testing.T) {
-					require.Len(t, dispatchRegisteredOf(base, row.children), row.count, "the mode registers %d of the switch's children without it", row.count)
-					if row.count > 0 {
-						requireStaleDependenciesCaught(t, base, row.children, row.waiters)
-					}
-					variant := func(plant func(*gcp.DispatchArgs)) *pulumitest.Mocks {
-						args := mode.args()
-						row.set(args)
-						if plant != nil {
-							plant(args)
-						}
-						return runDispatchForPlan(t, args)
-					}
-					require.Empty(t, dispatchLeftOutSteps(t, base, variant(nil), row.children))
-					planted := variant(func(a *gcp.DispatchArgs) { a.Replicas = pulumi.IntRef(2) })
-					require.Equal(t, dispatchReplicasPlanted, dispatchLeftOutSteps(t, base, planted, row.children),
-						"control: the planted replicas change is the one step")
-				})
+			require.Len(t, dispatchRegisteredOf(base, dispatchAdmissionChildren), mode.children, "the mode registers %d of the switch's children without it", mode.children)
+			requireStaleDependenciesCaught(t, base, dispatchAdmissionChildren, mode.waiters)
+			variant := func(plant func(*gcp.DispatchArgs)) *pulumitest.Mocks {
+				args := mode.args()
+				args.CallerOwnsNetworkAdmissionAndSeedIam = true
+				if plant != nil {
+					plant(args)
+				}
+				return runDispatchForPlan(t, args)
 			}
-		})
-	}
-}
-
-func TestConstructOutputsBothServiceAccountUids(t *testing.T) {
-	t.Parallel()
-	owned := dispatchConstructBaseInputs()
-	owned["callerOwnsNetworkAdmissionAndSeedIam"] = property.New(true)
-	token := dispatchConstructBaseInputs()
-	delete(token, "natsSeedSecret")
-	token["natsAudience"] = property.New(dispatchNatsAudience)
-	for _, row := range []struct {
-		name     string
-		inputs   map[string]property.Value
-		listener string
-	}{
-		{"the default", dispatchConstructBaseInputs(), mockServiceAccountUID("example-dispatch-listener")},
-		{"callerOwnsNetworkAdmissionAndSeedIam", owned, mockServiceAccountUID("example-dispatch-listener")},
-		{"natsAudience", token, ""},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			_, response, err := constructDispatch(t, row.inputs, false)
-			require.NoError(t, err)
-			for output, want := range map[string]string{
-				"serviceAccountUid":         mockServiceAccountUID("example-dispatch"),
-				"listenerServiceAccountUid": row.listener,
-			} {
-				value, ok := response.State.GetOk(output)
-				require.True(t, ok, "%s is in the state", output)
-				require.False(t, value.Secret(), output)
-				require.Equal(t, want, value.AsString(), output)
-			}
+			require.Empty(t, dispatchLeftOutSteps(t, base, variant(nil), dispatchAdmissionChildren))
+			planted := variant(func(a *gcp.DispatchArgs) { a.Replicas = pulumi.IntRef(2) })
+			require.Equal(t, dispatchReplicasPlanted, dispatchLeftOutSteps(t, base, planted, dispatchAdmissionChildren),
+				"control: the planted replicas change is the one step")
 		})
 	}
 }

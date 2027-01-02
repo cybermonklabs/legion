@@ -1,14 +1,14 @@
 # The listener's test data
 
-## dispatch-frames.json, dispatch-outbox-frames.json, dispatch-role-sends.json and dispatch-kept-copies
+## dispatch-frames.json, dispatch-outbox-frames.json, dispatch-role-sends.json, dispatch-earlier-requests.json and dispatch-kept-copies
 
-The listener's tests import no package of Dispatch, so the frames, events and requests that Dispatch makes of the listener come from the three files and the directory named above.
-Dispatch's own tests write the three files.
+The listener's tests import no package of Dispatch, so the frames and events that Dispatch writes come from the files and the directory named above.
+Dispatch's own tests write the first three files.
 The tests of `internal/beside`, `internal/catchup/copies`, `internal/roleservice/server`, `internal/visible` and `rolescenarios` read `dispatch-frames.json` too.
 It holds, as Dispatch's types write them, frames and events, the actors that a test puts in a frame, and one payload of each type of an event's payload, with each member that can name a session filled in; `payload_types` names the type that each type of event has.
 `fields` names each JSON key of an event and of a message's payload, with its empty value.
-It also holds the message of the copy Dispatch queues for a session no store holds, and the requests Dispatch's envoy client makes of the listener.
-`TestTheListenersDispatchFramesAreWhatDispatchWrites` (`internal/dispatch/envoy/listener_fixtures_test.go`) writes it, and fails once the types or the client write otherwise.
+It also holds the message of the copy Dispatch queues for a session no store holds.
+`TestTheListenersDispatchFramesAreWhatDispatchWrites` (`internal/dispatch/envoy/listener_fixtures_test.go`) writes it, and fails once the types write otherwise.
 That test fills in the envelope of a frame on an event's route itself, with the event's type as its summary and no `in_reply_to`, so a change of what the outbox puts there does not fail it.
 A frame whose name ends in `, its text left out` is the small copy that Dispatch stores of a frame too large to keep whole (`model.StandInFrame`).
 `TestPublicTaskWakeSubscriptionConcealsThePrivateActor` and `TestASessionReceivesAReasonOnlyWithAccessToTheIssueItWasGivenOn` (`internal/dispatch/api/tests/sight/private_project_rig_test.go`) compare the event of each frame that the listener's tests of those names read with the event the running Dispatch publishes, without the ids and times that differ on each run.
@@ -21,7 +21,9 @@ Each is named after the test or subtest that reads it, with each `/` written as 
 `TestPublishOrderDeliveryModelReplaysRealListenerKeptDrain` (`publish_order_delivery_model_test.go`) delivers the two copies of `TestTheOutboxHandsACopyOverPastTheCursorTheListenersDrainWrote` too.
 `dispatch-role-sends.json` holds, by the name of each row of `TestThePassTakesEachRequestOfDispatchsSender` (`dispatch_role_sender_test.go`), the request that Dispatch's sender makes of the role service, which hands it to a listener.
 `TestTheListenersRoleSendsAreWhatDispatchWrites` (`internal/dispatch/envoy/listener_role_sends_test.go`) writes it, and fails once the sender writes otherwise.
-The tests of the other three files compare values, not bytes, so the formatter may lay those files out.
+`dispatch-earlier-requests.json` holds the requests that a Dispatch of an earlier release makes of the listener's routes, which a listener serves while such a Dispatch runs beside it.
+No test writes it.
+The tests of the files that Dispatch's tests write compare values, not bytes, so the formatter may lay those files out.
 The commands, from `packages/envoy`, the second with a `DISPATCH_TEST_DATABASE_URL` of a Postgres server, then the formatter from the repository root:
 
 ```sh
@@ -32,9 +34,9 @@ bunx --package @biomejs/biome@2.5.15 biome format --write packages/envoy/cmd/lis
 
 ## send-maybe-stored-answers.json and stalled-session-read-answer.json
 
-These hold the listener's own answers that Dispatch's tests read: the send route's 503 for a send whose publish went out and was never acknowledged, and for one that sent nothing (`TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored`), and the registry route's answer to a read of a session whose record the session bucket cannot give (`TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer`).
+These hold the listener's own answers: the send route's 503 for a send whose publish went out and was never acknowledged, and for one that sent nothing (`TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored`), and the registry route's answer to a read of a session whose record the session bucket cannot give (`TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer`).
 A send's error is cut to the listener's own prefix, which names what went wrong; the stalled read's error is kept whole, with the session's id in it written as `ses_fixture_target`.
-The stalled read's answer also says how long the listener waited for the bucket before it gave that answer, which Dispatch's test holds under Dispatch's own windows.
+The stalled read's answer also says how long the listener waited for the bucket before it gave that answer.
 `TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored` compares the whole of `send-maybe-stored-answers.json` with the answers of its rows, so a row whose subtest is gone fails it, and `-update` writes the file only when both subtests ran.
 Each test fails once the listener answers otherwise, and writes its file again with `-update`, from `packages/envoy`, then the formatter from the repository root:
 
@@ -45,10 +47,9 @@ bunx --package @biomejs/biome@2.5.15 biome format --write packages/envoy/cmd/lis
 
 ## client-exchanges
 
-Each file holds the requests that Dispatch's client makes of the listener in one test, in their order, with the listener's own answers.
-The three tests of `listener_client_contract_test.go` whose names start with `TestTheListenersClients` make those requests of the real routes with `listenerclient`, which Dispatch's client is built on, and compare the whole file with the answers.
+Each file holds the requests that a client makes of the listener in one test, in their order, with the listener's own answers.
+The three tests of `listener_client_contract_test.go` whose names start with `TestTheListenersClients` make those requests of the real routes with `listenerclient`, and compare the whole file with the answers.
 A time, an epoch and a claim's revision differ in each run, so the file has 1 for each.
-Dispatch's tests of the same names (`internal/dispatch/envoy/listener_client_contract_test.go`) give the answers to Dispatch's client, and fail for a request that is not the next one in the file.
 To write the files again, from `packages/envoy`, then the formatter from the repository root:
 
 ```sh

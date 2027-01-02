@@ -262,7 +262,6 @@ func dispatchIAPConstructInputs() map[string]property.Value {
 	inputs["signInDomain"] = property.New("example.com")
 	inputs["publicOrigin"] = property.New(dispatchPublicOrigin)
 	inputs["natsUrl"] = property.New(inClusterNatsURL)
-	inputs["natsSeedSecret"] = property.New("projects/example-project/secrets/example-nats-seed")
 	return inputs
 }
 

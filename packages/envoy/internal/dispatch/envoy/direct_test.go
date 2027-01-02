@@ -174,7 +174,7 @@ func TestDirectTellsAnOutageFromAnAbsence(t *testing.T) {
 			t.Run(name+", "+row.name, func(t *testing.T) {
 				t.Parallel()
 				var logs logtest.Buffer
-				direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), &standInSessions{err: row.err}, nil, nil)
+				direct := NewDirect(&standInSessions{err: row.err}, nil, nil, clock.Real(), slog.New(slog.NewTextHandler(&logs, nil)))
 				err := ask(t.Context(), direct)
 				if errors.Is(err, ErrNotFound) || err == nil {
 					t.Fatalf("err = %v, want a failure that says nothing of the session", err)
@@ -215,7 +215,7 @@ func TestAListLetsNATSAnswerThePresenceReadWhereTheRolesAreAway(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		sessions := &slowPresence{standInSessions: &standInSessions{err: &envoybus.ErrUnavailable{Reason: listenerwire.DispatchUnavailableFailed, Err: io.ErrUnexpectedEOF}}}
-		if _, err := NewDirect(New(""), sessions, nil, nil).Sessions(t.Context()); !errors.Is(err, ErrUnavailable) {
+		if _, err := NewDirect(sessions, nil, nil, clock.Real(), slog.New(slog.DiscardHandler)).Sessions(t.Context()); !errors.Is(err, ErrUnavailable) {
 			t.Errorf("err = %v, want ErrUnavailable", err)
 		}
 		if sessions.cut {
@@ -242,9 +242,9 @@ func TestAListThatAsksAboutSeveralSessionsFailsOnce(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var logs logtest.Buffer
-			direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), refusedReads{
+			direct := NewDirect(refusedReads{
 				standInSessions: &standInSessions{roles: listenerwire.SessionsRolesAnswer{Registered: registered}}, err: row.err,
-			}, nil, nil)
+			}, nil, nil, clock.Real(), slog.New(slog.NewTextHandler(&logs, nil)))
 			_, err := direct.Sessions(t.Context())
 			var refilling *RefillingError
 			if errors.As(err, &refilling) != row.refilling || errors.Is(err, ErrUnavailable) == row.refilling {
@@ -311,7 +311,7 @@ func TestDirectJudgesASessionByItsPresenceAndTheEndpoint(t *testing.T) {
 				present: map[string]presence.SessionPresence{"s1": held}, read: row.read,
 				roles: listenerwire.SessionsRolesAnswer{Registered: []listenerwire.SessionRoles{{SessionID: "s1", Roles: []string{"reviewer"}}}},
 			}
-			direct := NewDirect(New("", WithClock(clocktest.New(now))), sessions, nil, nil)
+			direct := NewDirect(sessions, nil, nil, clocktest.New(now), slog.New(slog.DiscardHandler))
 
 			found, err := direct.Session(t.Context(), "s1")
 			if found.State != row.state || !errors.Is(err, row.err) || (err == nil) != (row.err == nil) {
@@ -425,7 +425,7 @@ func TestDirectReadsTheHolderOfARoleAtTheRoleService(t *testing.T) {
 			t.Parallel()
 			roles := NewRoleReader(RoleCaller{}, row.read, clock.Real(), slog.New(slog.DiscardHandler))
 			sessions := &standInSessions{present: map[string]presence.SessionPresence{"s1": row.present}, read: stopped}
-			direct := NewDirect(New("", WithClock(clocktest.New(now))), sessions, nil, roles)
+			direct := NewDirect(sessions, nil, roles, clocktest.New(now), slog.New(slog.DiscardHandler))
 			got, err := direct.Role(t.Context(), "planner")
 			if !errors.Is(err, row.err) || (err == nil) != (row.err == nil) {
 				t.Fatalf("Role failed with %v, want %v", err, row.err)

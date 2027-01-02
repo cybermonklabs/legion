@@ -173,28 +173,6 @@
     "urgency": "",
     "expects_reply": "optional"
   },
-  "requests": {
-    "a delivery's read of a session by its id": {
-      "method": "GET",
-      "target": "/v1/registry/ses_fixture_target?include=unresponsive,stopped"
-    },
-    "a direct Send": {
-      "method": "POST",
-      "target": "/v1/messages/send",
-      "reads": "key-taken",
-      "body": "{\"source\":\"dispatch\",\"message\":\"Take this as my next turn.\",\"payload\":\"{\\\"event\\\":{\\\"id\\\":0,\\\"issue_key\\\":null,\\\"artifact_id\\\":null,\\\"project\\\":\\\"\\\",\\\"seq\\\":0,\\\"type\\\":\\\"message.created\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"alice\\\"},\\\"notify\\\":false,\\\"created_at\\\":\\\"0001-01-01T00:00:00Z\\\",\\\"payload\\\":{\\\"id\\\":\\\"5a660655-04ad-4ce0-8a9b-93dd03c412b7\\\",\\\"issue_key\\\":null,\\\"author\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"alice\\\"},\\\"body\\\":\\\"Take this as my next turn.\\\",\\\"target\\\":\\\"session:ses_fixture_target\\\",\\\"in_reply_to\\\":null,\\\"broadcast_id\\\":null,\\\"created_at\\\":\\\"2026-11-23T20:00:00Z\\\",\\\"edited_at\\\":null,\\\"deleted_at\\\":null,\\\"deleted_by\\\":null,\\\"deliveries\\\":[],\\\"reply_block\\\":null}},\\\"delivery\\\":{\\\"attempt\\\":1,\\\"mode\\\":\\\"steer\\\"}}\",\"idempotency_key\":\"5a660655-04ad-4ce0-8a9b-93dd03c412b7:steer\",\"expects_reply\":\"optional\",\"target_session\":\"ses_fixture_target\",\"direct_send\":{\"message_id\":\"5a660655-04ad-4ce0-8a9b-93dd03c412b7\",\"attempt\":1}}"
-    },
-    "a send": {
-      "method": "POST",
-      "target": "/v1/messages/send",
-      "reads": "key-taken",
-      "body": "{\"source\":\"dispatch\",\"message\":\"a send\",\"payload\":\"{\\\"delivery\\\":{\\\"attempt\\\":1,\\\"mode\\\":\\\"steer\\\"},\\\"event\\\":{\\\"type\\\":\\\"comment.created\\\"}}\",\"idempotency_key\":\"fixture-send:steer\",\"target_session\":\"ses_fixture_target\"}"
-    },
-    "the read of a session by its id": {
-      "method": "GET",
-      "target": "/v1/registry/ses_fixture_target?include=unresponsive"
-    }
-  },
   "actors": {
     "a person of PRIV, through PRIV's daemon": "{\"kind\":\"user\",\"id\":\"person\",\"project\":\"PRIV\",\"act\":{\"session\":\"legion-daemon:PRIV\"}}",
     "alice, through ses_asks": "{\"kind\":\"user\",\"id\":\"alice\",\"act\":{\"session\":\"ses_asks\",\"session_proven\":true,\"token_name\":\"architect\",\"scopes\":[\"person\"]}}",
