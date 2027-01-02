@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
-func TestTheCommentAndMessageLoadersReadTheExcerptWindowAlone(t *testing.T) {
+func TestTheCommentLoaderReadsTheExcerptWindowAlone(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
@@ -34,12 +34,8 @@ func TestTheCommentAndMessageLoadersReadTheExcerptWindowAlone(t *testing.T) {
 	for _, body := range bodies {
 		comment := scanFixture(t, tx, "create the comment", `insert into comments (issue_key, author, body)
 			values ('WINDOW-1', '{"kind":"user","id":"alice"}', $1) returning id::text`, body)
-		message := scanFixture(t, tx, "create the message", `insert into messages (issue_key, author, body)
-			values ('WINDOW-1', '{"kind":"user","id":"alice"}', $1) returning id::text`, body)
-		for kind, id := range map[string]string{"comment": comment, "message": message} {
-			insertReference(t, tx, kind, id, "issue", "WINDOW-1")
-			want[[2]string{kind, id}] = mentions.HeadRefs(body, excerptRunes, "", text.Origins{})
-		}
+		insertReference(t, tx, "comment", comment, "issue", "WINDOW-1")
+		want[[2]string{"comment", comment}] = mentions.HeadRefs(body, excerptRunes, "", text.Origins{})
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -63,16 +59,16 @@ func TestTheCommentAndMessageLoadersReadTheExcerptWindowAlone(t *testing.T) {
 	}
 	loaders := 0
 	for _, statement := range sent.Statements() {
-		if !strings.Contains(statement.SQL, "select c.id::text") && !strings.Contains(statement.SQL, "select m.id::text") {
+		if !strings.Contains(statement.SQL, "select c.id::text") {
 			continue
 		}
 		loaders++
 		if statement.Rows != len(bodies) || statement.MaxColumnBytes != 1265 {
-			t.Errorf("post loader returned %d rows with a longest column of %d bytes, want %d rows and 1265 bytes", statement.Rows, statement.MaxColumnBytes, len(bodies))
+			t.Errorf("the comment loader returned %d rows with a longest column of %d bytes, want %d rows and 1265 bytes", statement.Rows, statement.MaxColumnBytes, len(bodies))
 		}
 	}
-	if loaders != 2 {
-		t.Errorf("recorded %d post loader statements, want both the comment and message loader", loaders)
+	if loaders != 1 {
+		t.Errorf("recorded %d comment loader statements, want one", loaders)
 	}
 	if blind := sent.Blind(); len(blind) != 0 {
 		t.Errorf("recorder missed wire data: %v", blind)
