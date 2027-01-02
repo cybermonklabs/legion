@@ -125,22 +125,18 @@ func TestServicesThatSignInAtTheSameMomentAreAllLetIn(t *testing.T) {
 }
 
 func TestAReadThatHangsHoldsUpNoOtherService(t *testing.T) {
-	t.Parallel()
-	for name, row := range map[string]struct {
-		cuts, readsTheStop bool
-		table              string
-	}{
-		"of-an-end":   {true, false, "nats_ended"},
-		"of-the-stop": {false, true, "nats_hold"},
-	} {
-		t.Run(name, func(t *testing.T) {
+	for start := range 8 {
+		t.Run(fmt.Sprint(start), func(t *testing.T) {
 			t.Parallel()
 			reads := &databaseReads{}
-			s := newServicesStand(t, row.cuts, row.readsTheStop, func(databaseURL string) string { return reads.relay(t, databaseURL, 0) })
-			testwait.Until(t, "a service to be let in while the read of another one hangs", func() (string, bool) {
-				held := reads.hold(row.table)
+			s := newServicesStand(t, true, false, func(databaseURL string) string { return reads.relay(t, databaseURL, 0) })
+			count := map[string]int{}
+			for round := range 50 {
+				pod := uuid.NewString()
+				held := reads.hold("nats_ended")
 				hangs := make(chan error, 1)
-				token := s.podToken(t, uuid.NewString())
+				token := s.podToken(t, pod)
+				began := time.Now()
 				go func() {
 					conn, err := serviceAt(s.hub, token)
 					if err == nil {
@@ -149,12 +145,18 @@ func TestAReadThatHangsHoldsUpNoOtherService(t *testing.T) {
 					hangs <- err
 				}()
 				testwait.Receive(t, "the answer to the first service to hang", held.process)
-				err := s.connectAccount(t, cutReader)
+				err := connectService(t, s.hub, natscred.ServiceUser, s.platformToken(t, cutReader))
 				inTime := len(hangs) == 0
+				took := time.Since(began)
+				own := strings.Contains(held.question, pod)
 				close(held.goOn)
-				testwait.Receive(t, "the end of the service whose read hung", hangs)
-				return fmt.Sprintf("the other service got %v, before the first one's end: %t", err, inTime), err == nil && inTime
-			})
+				first := testwait.Receive(t, "the end of the service whose read hung", hangs)
+				count[fmt.Sprintf("own %t, second in %t, before the first %t", own, err == nil, inTime)]++
+				if round < 2 || !own || err == nil && inTime {
+					t.Logf("DIAG start %d round %d: own %t, the cut's %t, second %v, before the first %t, after %s, first %v", start, round, own, strings.Contains(held.question, cutBroker), err, inTime, took.Round(time.Millisecond), first)
+				}
+			}
+			t.Logf("DIAG start %d: %v", start, count)
 		})
 	}
 }

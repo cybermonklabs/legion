@@ -637,7 +637,7 @@ func main() {
 		}
 		startCut := func() {}
 		if cfg.NATS.ServerNames != nil {
-			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEndedTogether(endsPoolSize - connectionsOfALook)
+			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEndedTogether(connectionsOfALook)
 			cut, err := newConnectionCut(cfg.NATS, login, endsPool, oauthStore, registry)
 			fatal(err)
 			startCut = sync.OnceFunc(func() { cut.run(ctx) })
