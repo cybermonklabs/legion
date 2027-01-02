@@ -35,7 +35,6 @@ import { ModRequestLateError } from "../src/mod-link"
 import { nativeDial } from "../src/native-dial"
 import { NO_CONNECTION } from "../src/native-stream"
 import { sessionHandoffFile } from "../src/session-identity"
-import type { MailHarnessHost } from "../src/session-mail-harness"
 import { noInterest, recordingClient, settled } from "./channel-session-harness"
 import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
 import { FakeNatsServer } from "./fake-nats-server"
@@ -2736,7 +2735,7 @@ test.each([
       },
       stopEnds: async () => [MESSAGE],
       listed: () => undefined,
-    } as unknown as MailHarnessHost
+    } as unknown as Parameters<ReturnType<typeof claudeMailHarness>>[0]
     const harness = claudeMailHarness({
       showLine: () => new Promise<never>(() => undefined),
       takeBack: async () => "not-known",
