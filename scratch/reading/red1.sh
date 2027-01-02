@@ -30,4 +30,7 @@ red "the Go copy serves an older text" room_text.go 's.codec != doctext.Go(), do
 red "a saved text always fits" room_text.go 'saved.same = err == nil && now == token' 'saved.same = err == nil && now != ""' "$O"
 red "two spellings are two texts" version_reads.go 'return doctext.SameDocument(ctx, codec,' 'return false && codec == nil, nil; return doctext.SameDocument(ctx, codec,' 'TestTurningTheSwitch|TestATextInBoth'
 red "a commit always changes the content" replica.go 'contentChanged = !known || !roomtext.SameContent(scratch.was, scratch.now)' 'contentChanged = !known || roomtext.SameContent(scratch.was, scratch.now) || true' TestACommitSays
+red "a shared read ends with its first reader" resident_read.go 'go r.buildResidentRead(flight,' 'r.serving = ctx; go r.buildResidentRead(flight,' TestAReaderWhoLeaves
+red "a close writes the whole document" close_prepare.go 'if at, err = s.textBeside(ctx, op.tx, op.write.artifactID, stamp.read); err != nil {' 'if at = (textPoint{room: s.withoutRoom(op.write.artifactID)}); err != nil {' TestTheCloseOfAnIssueWrites
+red "a change writes the whole document" room_text.go 'roomtext.Behind(r.text.Newest(), shown)' 'roomtext.Behind(nil, shown)' TestAPagesChange
 echo "=== RED 0"

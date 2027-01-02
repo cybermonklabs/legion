@@ -1,0 +1,36 @@
+# keep
+go_test_part(
+    name = "docs_editor_code_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestABlockInAListIsFoundAfterARestart",
+            "TestACodecWithoutAnAnswerStoresNothing",
+            "TestACommitSaysWhetherTheContentChanged",
+            "TestACopiedQuestionGetsItsOwnIDInTheVersion",
+            "TestADocumentWithChangesAfterItsVersionWritesOnlyThose",
+            "TestALimitThatPassesLeavesNoVersionOwed",
+            "TestALoadOfAnOlderWritersTextServesWhatItServesToday",
+            "TestAPagesChangeGivesTheCodecItsPartsOnly",
+            "TestAReaderAndASettlementEndWhileSomebodyTypes",
+            "TestAReaderWhoLeavesEndsNoOthersRead",
+            "TestATextInBothSpellingsCostsNothing",
+            "TestAnEditAfterTheSwitchMakesOneVersionWithTheNewWriter",
+            "TestOpeningAnUneditedDocumentWritesNoBlocks",
+            "TestTheCloseOfAnIssueWritesTheChangedBlockOnly",
+            "TestTheSavedTextIsTheWholeDocumentsText",
+            "TestTurningTheSwitchMakesNoVersion",
+        ]),
+    ],
+    check = "//packages/envoy/scripts:required_cases_check",
+    deadline = 60,
+    local_test_tags = ["editorengine"],
+    tags = [
+        "cpu:4",
+        "resources:memory:5500",
+    ],
+)
+
