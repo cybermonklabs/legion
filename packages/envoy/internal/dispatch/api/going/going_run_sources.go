@@ -653,11 +653,11 @@ func (a *AgentListener) earlierTurns(ctx context.Context, run string, reader mod
 	turns := make([]goingTurn, len(found))
 	for i, turn := range found {
 		sight := sights[turn.ID]
+		turns[i].Left = left[turn.ID]
 		switch {
-		case turn.Reply == "" && len(left[turn.ID]) == 0:
+		case turn.Reply == "":
 		case sight.Listed && !sight.Hidden:
 			sources.record(sight.madeFrom)
-			turns[i].Left = left[turn.ID]
 		default:
 			turn.Reply = ""
 			turns[i].Withheld = true

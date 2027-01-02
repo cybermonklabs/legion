@@ -55,7 +55,7 @@ type LineAsk struct {
 
 // AskLine is the judgment of the first line of request's words as one typed decision.
 func AskLine(request Request) LineAsk {
-	if request.Earlier = lastOffer(request.Earlier); len(request.Earlier) != 0 {
+	if len(request.Earlier) != 0 {
 		request.Words, _, _ = request.whole()
 		request.Earlier = nil
 	}
