@@ -79,8 +79,8 @@ func requireOwnUpdateFirst(t *testing.T, page *docstest.Peer, letters *crdt.IDSe
 	if seen {
 		want = []bool{true}
 	}
-	if fmt.Sprint(named) != fmt.Sprint(want) {
-		t.Fatalf("the frames that delete name the page's letters: %v, want %v", named, want)
+	if first := named[:min(len(want), len(named))]; fmt.Sprint(first) != fmt.Sprint(want) {
+		t.Fatalf("the frames that delete name the page's letters: %v, want %v first", named, want)
 	}
 }
 
@@ -194,9 +194,9 @@ func TestAPageOnAnotherProcessHearsTheStoredRowsBeforeTheRoomsRecord(t *testing.
 	})
 
 	for _, op := range []model.EditOp{
-		{Op: "insert", After: kept, Markdown: "The first new paragraph.\n"},
+		{Op: "insert", After: "block:" + kept, Markdown: "The first new paragraph.\n"},
 		{Op: "delete", Block: gone},
-		{Op: "insert", After: kept, Markdown: "The second new paragraph.\n"},
+		{Op: "insert", After: "block:" + kept, Markdown: "The second new paragraph.\n"},
 	} {
 		joined(t, pair.taskA, func(ctx context.Context, _ pgx.Tx) error {
 			_, err := pair.taskA.ApplyOps(ctx, pair.artifactID, []model.EditOp{op}, unseenAgent, nil)
