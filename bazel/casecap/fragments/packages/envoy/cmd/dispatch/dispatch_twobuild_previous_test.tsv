@@ -9,7 +9,6 @@
 ["TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds"]	120
 ["TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair"]	120
 ["TestAReadOnlyPersonalTokenWritesThroughNeitherBuild"]	120
-["TestARunSurvivesTheReleaseBeforeIt"]	120
 ["TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt"]	120
 ["TestATokenThePreviousBuildMintedExpiresNinetyDaysAfterItsMint"]	120
 ["TestBothBuildsWriteOneDatabaseAtOnce"]	120
