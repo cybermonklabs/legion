@@ -367,9 +367,6 @@ func (d *decider) attestation(plan *workflowstore.Plan, sessions map[string]stri
 		Detail: fmt.Sprintf("task %s, %s, %s", task, step, newest.Verdict)})
 }
 
-// countsFor reports whether a counts for the pull request. An attestation that names a pull request
-// counts where it names this one, or where a is of a task that the pull request's own task needs and
-// names that task's own pull request (R25 (2)).
 func (d *decider) countsFor(a *workflowstore.Attestation) bool {
 	if a.PullRequest != nil {
 		return d.names(a.PullRequest) || !slices.Contains(d.own, a.Task) && d.taskOwns(a.Task, a.Generation, a.PullRequest)
@@ -387,8 +384,6 @@ func (d *decider) countsFor(a *workflowstore.Attestation) bool {
 	return attesterRead && taskNamesPR
 }
 
-// taskOwns reports whether Dispatch attributes pull to task: a run of task in generation, from a
-// proven Legion daemon session, names it.
 func (d *decider) taskOwns(task string, generation int64, pull *workflowstore.StepPullRequest) bool {
 	return slices.ContainsFunc(d.steps, func(step workflowstore.StepRead) bool {
 		return step.Generation == generation && step.Task == task && step.MadeByDaemon() && step.PullRequest != nil &&
