@@ -134,7 +134,7 @@
     "pattern": "notifications.envoy.kept.cutoff.>",
     "writers": ["role-move"],
     "except": [],
-    "class": "never-joins",
+    "class": "may-join",
     "writer_accounts": { "first-hold": ["ROLE"], "containment": ["ROLE"] },
     "capture_account": { "first-hold": "JETSTREAM", "containment": "JETSTREAM" }
   },

@@ -1786,12 +1786,11 @@ func writeHolderUnchecked(w http.ResponseWriter, logger *logging.Logger, role, h
 }
 
 func holderNamed(ctx context.Context, r *http.Request, d *listenerDeps, holderID string) (bool, error) {
-	named, err := edgeScopeOf(r, nil).namesHolderConfirmed(ctx, d.sessions, holderID)
-	if err != nil || !named || holderID == "" {
-		return named, err
+	scope := edgeScopeOf(r, nil)
+	if holderID == "" {
+		return scope == nil, nil
 	}
-	hidden, err := d.privateProjects.holdOf(r).hidesSession(d.sessions, d.known, holderID)
-	return !hidden, err
+	return sessionShown(ctx, d, scope, d.privateProjects.holdOf(r), holderID)
 }
 
 func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
@@ -3788,6 +3787,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				}
 			}
 			hold.renewThroughOutage(ctx, d.sessions, rule, present, renewHeldRoles)
+			d.roleCleanup.note(hold)
 			hold.answerRepositoryOutage(w, r, refusals, err)
 		}
 		topicRefusal, err := hold.refusal(ctx, body.Topics)
@@ -3842,6 +3842,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				if superseded {
 					attrs = append(attrs, slog.Bool("superseded", true))
 				} else if hold.private != nil {
+					d.roleCleanup.note(hold)
 					if refusal := dropRefusedStored(ctx, d, hold, held, body.SessionID, logger); refusal != nil {
 						refusal(w, r, refusals)
 						return
@@ -3965,6 +3966,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				refusals.writeStoreError(ctx, w, r, refusal.RegistryUnavailable, fmt.Errorf("session registry unavailable: %w", entryErr.cause), http.StatusServiceUnavailable)
 				return
 			}
+			d.roleCleanup.note(hold)
 			if (errors.Is(err, store.ErrInterestPlanConflict) || errors.Is(err, bus.ErrUnreadableSubject)) && d.registry.InterestUnreadable(ctx, body.SessionID) {
 				renewing := hold
 				if renewing == nil {
@@ -4000,6 +4002,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		if registered.unchanged {
 			d.admitStored(r, body.SessionID)
+			d.roleCleanup.note(hold)
 			if d.afterRegistrationUnlock != nil {
 				d.afterRegistrationUnlock(body.SessionID)
 			}
@@ -4043,6 +4046,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			return
 		}
 		d.admitStored(r, body.SessionID)
+		d.roleCleanup.note(hold)
 		if d.afterRegistrationUnlock != nil {
 			d.afterRegistrationUnlock(body.SessionID)
 		}

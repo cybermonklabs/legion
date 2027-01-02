@@ -90,6 +90,7 @@ go_test(
         "lost_cases_test.go",
         "metrics_test.go",
         "move_cases_test.go",
+        "native_servers_test.go",
         "plain_cases_test.go",
         "rig_test.go",
         "send_test.go",

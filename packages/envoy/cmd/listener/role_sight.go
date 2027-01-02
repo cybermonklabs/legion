@@ -81,7 +81,7 @@ func (s *roleSides) freshKeys(ctx context.Context) roleKeysNow {
 		return noted
 	}
 	now.at = s.clk.Now()
-	return now
+	return now.asOfOneService()
 }
 
 func (s *roleSides) firstLook(ctx context.Context, key string, link rolePassLifetime) <-chan struct{} {

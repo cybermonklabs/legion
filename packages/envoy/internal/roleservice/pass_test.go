@@ -116,7 +116,7 @@ func (s *passScene) storesAs(subject, record string) string {
 	s.Helper()
 	header := map[string]string{"Envoy-Role-Record": base64.StdEncoding.EncodeToString([]byte(record))}
 	body := `{"event_id":"e1","source":"envoy","source_event_id":"s1","topic":"notifications.role.reviewer","dedupe_key":"k1","payload_summary":"hello","payload":"hello"}`
-	if err := s.world.Mail.Put(s.Context(), subject, header, []byte(body)); err != nil {
+	if err := s.world.Mail.Put(s.Context(), subject, header, []byte(body), rolemailbox.Cutoff{}); err != nil {
 		s.Fatal(err)
 	}
 	return subject

@@ -9,14 +9,16 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
+	"math/rand/v2"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -57,19 +59,20 @@ func New(conn *nats.Conn) *Store {
 // answer belongs to another request (bus.ErrOtherAnswer), or if none of them answers. A stream without a leader is
 // no error: its roles have to wait, and the others do not. What it says is judged with each later answer.
 func (s *Store) Check(ctx context.Context) error {
-	var silent [topology.RoleMailStreams]error
-	var group errgroup.Group
+	var wrong, silent [topology.RoleMailStreams]error
+	var asks sync.WaitGroup
 	for n := range s.streams {
-		group.Go(func() error {
+		asks.Go(func() {
 			_, err := s.streams[n].info(ctx, infoRequest{})
-			if errors.Is(err, errUnfit) || errors.Is(err, bus.ErrOtherAnswer) || refusedWith(err, nats.JSErrCodeStreamNotFound) {
-				return err
+			if errors.Is(err, ErrUnfit) || errors.Is(err, bus.ErrOtherAnswer) || refusedWith(err, nats.JSErrCodeStreamNotFound) {
+				wrong[n] = err
+				return
 			}
 			silent[n] = err
-			return nil
 		})
 	}
-	if err := group.Wait(); err != nil {
+	asks.Wait()
+	if err := errors.Join(wrong[:]...); err != nil {
 		return err
 	}
 	if slices.Contains(silent[:], nil) {
@@ -110,14 +113,42 @@ func (s *Store) Identity(ctx context.Context, of rolemailbox.Name) (string, erro
 	return a.Config.Metadata[bus.StreamIDMetadataKey], nil
 }
 
+// Cutoff implements rolemailbox.Store.
+func (s *Store) Cutoff(ctx context.Context, of rolemailbox.Name, group contracts.CutoffGroup) (rolemailbox.Cutoff, error) {
+	at, _, err := s.holds(of)
+	if err != nil {
+		return rolemailbox.Cutoff{}, err
+	}
+	last, err := at.read(ctx, at.cutoffs(group))
+	if errors.Is(err, rolemailbox.ErrGone) {
+		return rolemailbox.Cutoff{Group: group}, nil
+	}
+	if err != nil {
+		return rolemailbox.Cutoff{}, err
+	}
+	cutoff := rolemailbox.Cutoff{Group: group, Sequence: last.Sequence}
+	if _, conditioned := last.Meta[nats.ExpectedLastSubjSeqHdr]; conditioned {
+		cutoff.Number = contracts.ReadCutoff(last.Body).Number
+	}
+	return cutoff, nil
+}
+
 // Put implements rolemailbox.Store. It lists the subject before it writes: a leader that cannot open the block
-// of a stored copy takes the subject for empty, and would store a second one.
-func (s *Store) Put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
+// of a stored copy takes the subject for empty, and would store a second one. It holds the copy to CopyBytes, so that the
+// length of a cutoff's sequence never decides whether a message is too large.
+//
+// The stream takes one message for each subject (discard_new_per_subject), so the one condition that a message can carry
+// is free for the cutoff. The server lets one write at a time rest on a cutoff and refuses each other one at once, so Put
+// writes again until its turn comes.
+func (s *Store) Put(ctx context.Context, subject string, meta map[string]string, body []byte, read rolemailbox.Cutoff) error {
 	at, placed, err := s.place(subject)
 	if err != nil {
 		return err
 	}
-	return at.put(ctx, placed, meta, body)
+	if size := int64(CopyBytes(meta, body)); size > at.conn.MaxPayload() {
+		return fmt.Errorf("%w: %s can take %d bytes", rolemailbox.ErrTooLarge, subject, size)
+	}
+	return at.put(ctx, placed, meta, body, read)
 }
 
 // Read implements rolemailbox.Store.
@@ -233,37 +264,38 @@ type config struct {
 	SubjectTransform     *nats.SubjectTransformConfig `json:"subject_transform"`
 }
 
-var errUnfit = errors.New("the stream cannot hold role mail")
+// ErrUnfit says that a stream would lose role mail, or is not the one of its name.
+var ErrUnfit = errors.New("the stream cannot hold role mail")
 
 func (s *stream) judge(c config) error {
 	for key, want := range s.number.Metadata() {
 		if got := c.Metadata[key]; got != want {
-			return fmt.Errorf("%w: %s has the %s %q, want %q", errUnfit, s.name, key, got, want)
+			return fmt.Errorf("%w: %s has the %s %q, want %q", ErrUnfit, s.name, key, got, want)
 		}
 	}
 	switch {
 	case !slices.Equal(c.Subjects, []string{s.prefix + wholeStream}):
-		return fmt.Errorf("%w: %s takes %q, not %s%s", errUnfit, s.name, c.Subjects, s.prefix, wholeStream)
+		return fmt.Errorf("%w: %s takes %q, not %s%s", ErrUnfit, s.name, c.Subjects, s.prefix, wholeStream)
 	case c.MaxAge != 0:
-		return fmt.Errorf("%w: %s drops an unread message after %s", errUnfit, s.name, c.MaxAge)
+		return fmt.Errorf("%w: %s drops an unread message after %s", ErrUnfit, s.name, c.MaxAge)
 	case c.Discard != "new":
-		return fmt.Errorf("%w: %s drops an unread message to make room", errUnfit, s.name)
+		return fmt.Errorf("%w: %s drops an unread message to make room", ErrUnfit, s.name)
 	case c.MaxMsgsPerSubject != 1:
-		return fmt.Errorf("%w: %s keeps %d messages of a subject, not 1 (max_msgs_per_subject)", errUnfit, s.name, c.MaxMsgsPerSubject)
+		return fmt.Errorf("%w: %s keeps %d messages of a subject, not 1 (max_msgs_per_subject)", ErrUnfit, s.name, c.MaxMsgsPerSubject)
 	case !c.DiscardNewPerSubject:
-		return fmt.Errorf("%w: %s drops an unread message for a newer one on its subject (discard_new_per_subject)", errUnfit, s.name)
+		return fmt.Errorf("%w: %s drops an unread message for a newer one on its subject (discard_new_per_subject)", ErrUnfit, s.name)
 	case c.AllowRollup:
-		return fmt.Errorf("%w: %s lets a message roll up unread ones (allow_rollup_hdrs)", errUnfit, s.name)
+		return fmt.Errorf("%w: %s lets a message roll up unread ones (allow_rollup_hdrs)", ErrUnfit, s.name)
 	case c.DenyPurge:
-		return fmt.Errorf("%w: %s lets no message end (deny_purge)", errUnfit, s.name)
+		return fmt.Errorf("%w: %s lets no message end (deny_purge)", ErrUnfit, s.name)
 	case c.Retention != "limits":
-		return fmt.Errorf("%w: %s keeps a message only while a consumer waits for it (retention %s)", errUnfit, s.name, c.Retention)
+		return fmt.Errorf("%w: %s keeps a message only while a consumer waits for it (retention %s)", ErrUnfit, s.name, c.Retention)
 	case c.AllowMsgTTL:
-		return fmt.Errorf("%w: %s lets an unread message end by itself (allow_msg_ttl)", errUnfit, s.name)
+		return fmt.Errorf("%w: %s lets an unread message end by itself (allow_msg_ttl)", ErrUnfit, s.name)
 	case c.SubjectTransform != nil:
-		return fmt.Errorf("%w: %s stores a message on another subject than its own (subject_transform)", errUnfit, s.name)
+		return fmt.Errorf("%w: %s stores a message on another subject than its own (subject_transform)", ErrUnfit, s.name)
 	case c.Metadata[bus.StreamIDMetadataKey] == "":
-		return fmt.Errorf("%w: %s has no %s", errUnfit, s.name, bus.StreamIDMetadataKey)
+		return fmt.Errorf("%w: %s has no %s", ErrUnfit, s.name, bus.StreamIDMetadataKey)
 	}
 	return nil
 }
@@ -294,9 +326,14 @@ func meaning(refusal *nats.APIError) error {
 	case codeMessageTooLarge, codeHeaderTooLarge:
 		return rolemailbox.ErrTooLarge
 	case codeNotStored:
-		if refusal.Description == "maximum bytes exceeded" {
+		switch refusal.Description {
+		case "maximum bytes exceeded":
 			return rolemailbox.ErrFull
+		case "maximum messages per subject exceeded":
+			return rolemailbox.ErrThere
 		}
+	case nats.JSErrCodeStreamWrongLastSequence, nats.JSErrCodeStreamWrongLastSequenceConstant:
+		return rolemailbox.ErrCutOff
 	}
 	return rolemailbox.ErrTryAgain
 }
@@ -375,19 +412,47 @@ func (s *stream) info(ctx context.Context, request infoRequest) (answer, error) 
 	})
 }
 
-func copyMessage(subject string, meta map[string]string, body []byte) *nats.Msg {
-	msg := &nats.Msg{Subject: subject, Header: make(nats.Header, len(meta)+1), Data: body}
+func (s *stream) copyMessage(subject string, meta map[string]string, body []byte, read rolemailbox.Cutoff) *nats.Msg {
+	msg := &nats.Msg{Subject: subject, Header: make(nats.Header, len(meta)+2), Data: body}
 	for name, value := range meta {
 		msg.Header[name] = []string{value}
 	}
-	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, "0")
+	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(read.Sequence, 10))
+	msg.Header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, s.cutoffs(read.Group))
 	return msg
 }
 
-// CopyBytes is what a copy takes of the server's limit for one message when Put stores it: its text and its headers.
-func CopyBytes(meta map[string]string, body []byte) int { return copyMessage("", meta, body).Size() }
+func (s *stream) cutoffs(group contracts.CutoffGroup) string {
+	return contracts.RoleMailboxCutoffFilter(uint64(s.number), group, uint64(s.number))
+}
 
-func (s *stream) put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
+// CopyBytes is the most that a copy takes of the server's limit for one message when Put stores it: its text and its
+// headers, with the longest condition.
+func CopyBytes(meta map[string]string, body []byte) int {
+	longest := rolemailbox.Cutoff{Group: contracts.CutoffSmall, Sequence: math.MaxUint64}
+	return (&stream{}).copyMessage("", meta, body, longest).Size()
+}
+
+const (
+	shortestPause = time.Millisecond
+	longestPause  = 5 * time.Millisecond
+)
+
+func (s *stream) writeCopy(ctx context.Context, msg *nats.Msg) (answer, error) {
+	for {
+		stored, err := s.write(ctx, msg)
+		if !refusedWith(err, nats.JSErrCodeStreamWrongLastSequenceConstant) {
+			return stored, err
+		}
+		select {
+		case <-time.After(shortestPause + rand.N(longestPause-shortestPause)):
+		case <-ctx.Done():
+			return stored, err
+		}
+	}
+}
+
+func (s *stream) put(ctx context.Context, subject string, meta map[string]string, body []byte, read rolemailbox.Cutoff) error {
 	listed, err := s.info(ctx, infoRequest{Subjects: subject})
 	if err == nil && listed.Total == 0 {
 		listed, err = s.info(ctx, infoRequest{Subjects: subject})
@@ -398,19 +463,16 @@ func (s *stream) put(ctx context.Context, subject string, meta map[string]string
 	if listed.Total > 0 {
 		return fmt.Errorf("%w: %s", rolemailbox.ErrThere, subject)
 	}
-	stored, err := s.write(ctx, copyMessage(subject, meta, body))
+	stored, err := s.writeCopy(ctx, s.copyMessage(subject, meta, body, read))
 	var crossed error
 	switch {
 	case err == nil:
-		crossed = bus.RefuseCrossedAck(&jetstream.PubAck{Stream: stored.Stream, Sequence: stored.Stored}, s.name, 0)
+		crossed = bus.RefuseCrossedAck(&jetstream.PubAck{Stream: stored.Stream, Sequence: stored.Stored}, s.name, read.Sequence)
 	case stored.Stream != "":
 		crossed = bus.RefuseCrossed(s.name, stored.Stream)
 	}
 	if crossed != nil {
 		return fmt.Errorf("%w: %s: %w", rolemailbox.ErrTryAgain, subject, crossed)
-	}
-	if refusedWith(err, nats.JSErrCodeStreamWrongLastSequence, nats.JSErrCodeStreamWrongLastSequenceConstant) {
-		return fmt.Errorf("%w: %s", rolemailbox.ErrThere, subject)
 	}
 	return err
 }

@@ -115,6 +115,20 @@ What runs under this account can write the record of any session, end the list o
 The auth service sees only the account, so the deployment keeps that rule.
 A broker that gives the kind no rights admits no login of the tool, and one that does not know it refuses to start, so deploy this release before adding the entry.
 
+The `role-move/-/*=<account>` kind admits the tool that moves a role group between the listener and the role service.
+It takes no machine ID and only the scope `*`, and the tool signs in twice with the token of its one account.
+As the user `role-move` it reads and writes what a move carries: the groups' records, who holds a role on either side, role mail, and the kept role messages of the notification stream with the marks of their lanes (`natsgrant.RoleMove`).
+It also reads the known sessions, the sessions' readers with their records, and the list of private projects.
+Into the record of a send it writes the end of a role's mail that no server can read any more.
+It makes no consumer, and of the store that says who took over from whom it gets the state alone, since the secret of the wakes lies there.
+As the user `role-move-census` it lists the hub's connections from the system account, those of every account (`natsgrant.RoleMoveCensus`).
+Servers with the tag `envoy-layout-native` admit `role-move`, into the account `ROLE_MOVE` of its own, and refuse `role-move-census`, since no listener connects there.
+What runs under this account can name any session as the holder of any role and read every message of the notification stream, so let only an administrator start it, and run nothing else under it.
+The role service's own account could hold this entry too, and its pods could then sign in as the tool, so give the tool an account of its own.
+A hub with an account layout step takes its changed file by a restart of its servers, one after the other, and not by a reload; a hub without a step needs no change.
+Until a hub has that file, each call of the tool that the login `role-storage` does not make too is answered at once with "no responders".
+A broker that does not know the kind refuses to start, so deploy this release to the hubs and to the auth service, in either order, before adding the entry.
+
 With `BROKER_NATS_URLS` set, the auth service also requires `BROKER_NATS_LEGION_PROJECTS` and
 `BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.
 Project keys are separated by spaces or commas.

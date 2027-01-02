@@ -19,7 +19,7 @@ func TestDialOnceKeepsTheINFOOfItsServerAndNeverConnectsAgain(t *testing.T) {
 	t.Parallel()
 	address, served, drop := fakeHub(t, listed)
 	closed := make(chan struct{})
-	conn, err := DialOnce([]string{"nats://" + address}, nats.ReconnectWait(time.Millisecond), nats.ClosedHandler(func(*nats.Conn) { close(closed) }))
+	conn, err := DialOnce(t.Context(), []string{"nats://" + address}, nats.ReconnectWait(time.Millisecond), nats.ClosedHandler(func(*nats.Conn) { close(closed) }))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
 	testwait.Receive(t, "the login", served)
@@ -55,7 +55,7 @@ func TestDialOnceEndsATLSHandshakeThatNobodyAnswersAndLeavesNoConnection(t *test
 	}()
 	ended := make(chan error, 1)
 	go func() {
-		_, err := DialOnce([]string{"wss://" + listener.Addr().String()}, nats.Timeout(time.Second))
+		_, err := DialOnce(t.Context(), []string{"wss://" + listener.Addr().String()}, nats.Timeout(time.Second))
 		ended <- err
 	}()
 	require.ErrorIs(t, testwait.Receive(t, "the connect to end at its timeout", ended), os.ErrDeadlineExceeded)
