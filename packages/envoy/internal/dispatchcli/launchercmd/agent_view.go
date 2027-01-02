@@ -2,10 +2,11 @@ package launchercmd
 
 import (
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
 
-func addAgentView(program *clikit.Program, parent *cobra.Command, frame Frame) {
+func addAgentView(program *clikit.Program, parent *cobra.Command, frame dispatchcli.Frame) {
 	cmd := &cobra.Command{Use: "view", Short: "Show the calling agent's launcher identity"}
 	out := clikit.AddOutputFlags(cmd)
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error { return runAgentView(cmd, frame, out) }

@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -99,8 +100,8 @@ func saveServeWait(t *testing.T, listener *net.UnixListener, trace *saveTrace, m
 }
 
 func TestWaitSavesThenNotifiesThenSends(t *testing.T) {
-	opts, _, trace := saveSetup(t)
-	var keys []string
+	opts, clock, trace := saveSetup(t)
+	var previousKey string
 	wake := saveTime.Add(time.Hour)
 	for i, ownJob := range []bool{true, false} {
 		listener := saveListen(t, &opts)
@@ -112,8 +113,9 @@ func TestWaitSavesThenNotifiesThenSends(t *testing.T) {
 				t.Error("saved request was not a wait")
 				return nil, io.ErrUnexpectedEOF
 			}
-			if !saveUUID.MatchString(key) || key != r.Key || key == strings.Join(keys, "") || r.Number != uint64(i+1) {
-				t.Errorf("invalid wait key or sequence: %q, saved %q number %d, previous %v", key, r.Key, r.Number, keys)
+			checkSavedUUID(t, key, clock.Now())
+			if key != r.Key || r.Number != uint64(i+1) {
+				t.Errorf("invalid wait key or sequence: %q, saved %q number %d", key, r.Key, r.Number)
 			}
 			if r.Issue != saveIssue || r.Attempt != saveAttempt || r.Launch != 2 || r.Session != saveSession || r.BindingID != saveBinding || r.OwnJob != ownJob {
 				t.Errorf("saved wait identity %+v", r)
@@ -129,9 +131,7 @@ func TestWaitSavesThenNotifiesThenSends(t *testing.T) {
 				t.Errorf("wait has different or invalid body: %q, %v", body, err)
 			}
 			want := map[string]string{"task_key": `"build"`, "attempt": `"` + saveAttempt + `"`, "launch": "2", "session": `"` + saveSession + `"`, "team_run": `"` + saveTeam + `"`, "binding_id": `"` + saveBinding + `"`, "waiting_on": `"job finished"`, "wake_at": `"2027-01-01T02:02:03.456Z"`}
-			if ownJob {
-				want["own_job"] = "true"
-			}
+			want["own_job"] = strconv.FormatBool(ownJob)
 			if len(got.Wait) != len(want) {
 				t.Errorf("task_wait fields: %s", body)
 			}
@@ -150,7 +150,11 @@ func TestWaitSavesThenNotifiesThenSends(t *testing.T) {
 			t.Errorf("notice key %q differs from %q", request.Key, result.Key)
 		}
 		saveReceive(t, closed)
-		keys = append(keys, result.Key)
+		if result.Key <= previousKey {
+			t.Errorf("later wait key %q must sort after %q", result.Key, previousKey)
+		}
+		previousKey = result.Key
+		clock.advance(time.Millisecond)
 	}
 	trace.check(t, "file-sync", "dir-sync", "notice", "http", "file-sync", "dir-sync", "file-sync", "dir-sync", "notice", "http", "file-sync", "dir-sync")
 }

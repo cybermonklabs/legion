@@ -4,10 +4,11 @@ import (
 	"encoding/json"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
 
-func runAgentView(cmd *cobra.Command, frame Frame, out *clikit.Output) error {
+func runAgentView(cmd *cobra.Command, frame dispatchcli.Frame, out *clikit.Output) error {
 	identity, _, err := agentIdentity(cmd, frame)
 	if err != nil {
 		return err

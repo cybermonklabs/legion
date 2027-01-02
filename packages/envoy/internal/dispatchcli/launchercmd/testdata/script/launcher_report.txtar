@@ -8,6 +8,7 @@ stdout '^\{"key":"[0-9a-f-]+","saved":true,"sent":true,"status":200\}$'
 fixture-counts 3 0 3 0 0
 fixture-requests dispatch dispatch.json
 grep 'same.*dddddddd-dddd-4ddd-8ddd-dddddddddddd' dispatch.json
+grep '"user_agent": "dispatch/test dispatch report",' dispatch.json
 fixture-saved 2
 fixture-mode dispatch temporary
 dispatch-exit 0 report --body-file report.json

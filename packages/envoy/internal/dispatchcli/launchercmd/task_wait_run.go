@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/dispatchlauncher"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
 
@@ -16,7 +17,7 @@ type waitInput struct {
 	OwnJob    *bool     `json:"own_job"`
 }
 
-func runTaskWait(cmd *cobra.Command, frame Frame, out *clikit.Output) error {
+func runTaskWait(cmd *cobra.Command, frame dispatchcli.Frame, out *clikit.Output) error {
 	dry, _ := cmd.Flags().GetBool("dry-run")
 	if dry {
 		return printDryRun(cmd)
@@ -33,7 +34,7 @@ func runTaskWait(cmd *cobra.Command, frame Frame, out *clikit.Output) error {
 	return emitSaved(cmd, out, result, err)
 }
 
-func parseWait(cmd *cobra.Command, frame Frame) (waitInput, error) {
+func parseWait(cmd *cobra.Command, frame dispatchcli.Frame) (waitInput, error) {
 	var input waitInput
 	flags := cmd.Flags()
 	own, other := flags.Changed("own-job"), flags.Changed("no-own-job")

@@ -360,7 +360,7 @@ func fixtureSaved(ts *testscript.TestScript, neg bool, args []string) {
 		if _, err := uuid.Parse(key); err != nil {
 			ts.Fatalf("saved key %q is not a UUID", key)
 		}
-		if strings.Contains(string(data), "fixture-session") {
+		if strings.Contains(string(data), "Worker "+f.session) {
 			ts.Fatalf("saved request contains the login")
 		}
 		request, err := launcherwire.DecodeSavedRequest(data)

@@ -42,10 +42,16 @@ stderr 'LAUNCHER_WAIT_REFUSED'
 fixture-counts 9 3 7 0 0
 fixture-mode launcher ok
 fixture-mode dispatch ok
+dispatch-exit 0 task wait --waiting-on build --wake-at 2030-01-01T00:00:00Z --no-own-job
+fixture-counts 10 4 8 0 0
+fixture-requests dispatch dispatch.json
+grep '"user_agent": "dispatch/test dispatch task report",' dispatch.json
+grep '"user_agent": "dispatch/test dispatch task wait",' dispatch.json
+grep 'own_job[^:]*:false' dispatch.json
 dispatch-exit 0 task wait --body-file wait.json --json --fields id
 stdout '^\{"id":"fixture-receipt"\}$'
-fixture-counts 10 4 8 0 0
-fixture-saved 9
+fixture-counts 11 5 9 0 0
+fixture-saved 10
 
 -- wait.json --
 {"waiting_on":"test","wake_at":"2030-01-01T00:00:00Z","own_job":false}

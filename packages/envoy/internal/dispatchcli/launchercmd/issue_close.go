@@ -2,10 +2,11 @@ package launchercmd
 
 import (
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
 
-func addIssueClose(program *clikit.Program, parent *cobra.Command, frame Frame) {
+func addIssueClose(program *clikit.Program, parent *cobra.Command, frame dispatchcli.Frame) {
 	cmd := &cobra.Command{Use: "close KEY", Short: "Ask Legion to close an issue you own"}
 	out := clikit.AddOutputFlags(cmd)
 	cmd.RunE = func(cmd *cobra.Command, args []string) error { return runIssueClose(cmd, frame, out, args[0]) }

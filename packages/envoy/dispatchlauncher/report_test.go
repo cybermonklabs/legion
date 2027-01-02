@@ -8,14 +8,26 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/launcherwire"
 )
 
-var saveUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+func checkSavedUUID(t *testing.T, key string, savedAt time.Time) {
+	t.Helper()
+	id, err := uuid.Parse(key)
+	if err != nil || id.String() != key || id.Version() != 7 || id.Variant() != uuid.RFC4122 {
+		t.Errorf("saved key %q is not a canonical RFC 9562 version 7 UUID", key)
+		return
+	}
+	seconds, nanos := id.Time().UnixTime()
+	if at := time.Unix(seconds, nanos); !at.Equal(savedAt) {
+		t.Errorf("saved key time %s, want %s", at, savedAt)
+	}
+}
 
 func TestReportSavesBeforeSending(t *testing.T) {
 	for _, source := range []string{"inline", "stdin", "facts_only"} {
@@ -41,7 +53,8 @@ func TestReportSavesBeforeSending(t *testing.T) {
 					t.Error("saved request is not a report")
 					return nil, io.ErrUnexpectedEOF
 				}
-				if !saveUUID.MatchString(key) || r.Key != key || r.Issue != saveIssue || r.Attempt != saveAttempt || r.Launch != 2 || r.BindingID != saveBinding || r.Session != saveSession || r.Number != 1 || !r.SavedAt.Equal(saveTime) {
+				checkSavedUUID(t, key, saveTime)
+				if r.Key != key || r.Issue != saveIssue || r.Attempt != saveAttempt || r.Launch != 2 || r.BindingID != saveBinding || r.Session != saveSession || r.Number != 1 || !r.SavedAt.Equal(saveTime) {
 					t.Errorf("saved report has wrong identity: %+v", r)
 				}
 				if req.Method != "PUT" || req.URL.RequestURI() != saveReportPath || r.Method != "PUT" || r.Path != saveReportPath || req.Header.Get("Content-Type") != "application/json" {

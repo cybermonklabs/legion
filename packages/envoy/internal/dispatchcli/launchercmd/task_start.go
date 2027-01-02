@@ -2,12 +2,13 @@ package launchercmd
 
 import (
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
 
 const taskRoute = "/api/internal/agents/{session_id}/task"
 
-func addTaskStart(program *clikit.Program, parent *cobra.Command, frame Frame) {
+func addTaskStart(program *clikit.Program, parent *cobra.Command, frame dispatchcli.Frame) {
 	cmd := &cobra.Command{Use: "start", Short: "Read the next task assigned to this agent"}
 	out := clikit.AddOutputFlags(cmd)
 	cmd.RunE = func(cmd *cobra.Command, _ []string) error { return runTaskStart(cmd, frame, out) }

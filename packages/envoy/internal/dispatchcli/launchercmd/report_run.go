@@ -5,10 +5,11 @@ import (
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/dispatchlauncher"
+	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
 
-func runReport(cmd *cobra.Command, frame Frame, out *clikit.Output) error {
+func runReport(cmd *cobra.Command, frame dispatchcli.Frame, out *clikit.Output) error {
 	dry, _ := cmd.Flags().GetBool("dry-run")
 	if dry {
 		return printDryRun(cmd)
