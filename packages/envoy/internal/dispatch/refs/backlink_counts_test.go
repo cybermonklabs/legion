@@ -110,8 +110,6 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		values ('CORE-1', '{"kind":"user","id":"alice"}', 'reply', $1::uuid)
 	`, rootMessage)
 
-	facts.FollowAsk(t, tx, anchoredAsk, "session-backlink")
-
 	storedAsk := scanFixture(t, tx, "create the ask the store holds", `
 		insert into asks (artifact_id, author, question, anchor)
 		values ($1::uuid, '{"kind":"user","id":"alice"}', 'held by the store?', jsonb_build_object('artifact_id', $1::text))
