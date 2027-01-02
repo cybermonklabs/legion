@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -779,6 +780,69 @@ func TestAKeyedWriteIsAnsweredFromTheDecisionThatItsModuleKeeps(t *testing.T) {
 	}
 	if len(digests) != 2 {
 		t.Errorf("the hook is given %d digests, want one of the write and one of the write that names a run", len(digests))
+	}
+}
+
+// TestAnOperationSelectsTheRequestsThatTakeNoKey by their body, at an address that the server's decoder reads
+// and at one that Huma reads. A request that takes no key runs the write each time it is sent. A step of an
+// invocation takes its key where the rule says so, and the binding's own hook judges its kept answer.
+func TestAnOperationSelectsTheRequestsThatTakeNoKey(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewOperationRig(t)
+	rules := map[string]routing.KeyedRule{"blue": {Unkeyed: true}, "green": {Unkeyed: true, KeyedInInvocation: true}}
+	for _, address := range []struct {
+		why    string
+		change func(*routing.Operation[testserver.PaintInput, testserver.PaintOutput])
+	}{
+		{"served before", nil},
+		{"new", func(operation *routing.Operation[testserver.PaintInput, testserver.PaintOutput]) {
+			operation.Policy.Versions = routing.OnlyV2
+		}},
+	} {
+		t.Run(address.why, func(t *testing.T) {
+			var runs, judged int
+			server := served(t, rig.Deps(), routing.Bind(testserver.PaintOperation(address.change), func(_ context.Context, in *testserver.PaintInput) (*testserver.PaintOutput, error) {
+				runs++
+				return &testserver.PaintOutput{Status: http.StatusOK, Body: in.Body}, nil
+			}, routing.Hooks{
+				Project: func(context.Context, routing.PathValues) (string, bool, error) { return "BRK", false, nil },
+				AuthorizeStoredSuccess: func(_ context.Context, _ *routing.Request, stored []byte) ([]byte, error) {
+					judged++
+					return stored, nil
+				},
+				KeyedFor: func(_ context.Context, request *routing.Request) (routing.KeyedRule, bool) {
+					colour := request.Body.(testserver.Paint).Colour
+					if member := string(request.Members["colour"]); member != strconv.Quote(colour) {
+						t.Errorf("the member colour is %s, and the body says %q", member, colour)
+					}
+					rule, selected := rules[colour]
+					return rule, selected
+				},
+			}))
+			for _, sent := range []struct {
+				colour string
+				step   bool
+				runs   int
+			}{{"red", false, 1}, {"red", true, 1}, {"blue", false, 2}, {"blue", true, 2}, {"green", false, 2}, {"green", true, 1}} {
+				runs, judged = 0, 0
+				var repeat *httptest.ResponseRecorder
+				for range 2 {
+					request := rig.Request(t, http.MethodPost, "/api/v2/projects/BRK/paints", testserver.Paint{Colour: sent.colour})
+					request.Header.Set(contracts.IdempotencyKeyHeader, address.why[:3]+"-"+sent.colour+"-"+strconv.FormatBool(sent.step))
+					if sent.step {
+						request.Header.Set(contracts.DispatchInvocationIDHeader, address.why[:3]+"-"+sent.colour)
+						request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
+					}
+					repeat = httptest.NewRecorder()
+					server.ServeHTTP(repeat, request)
+				}
+				replayed := repeat.Header().Get(contracts.IdempotencyReplayedHeader) == "?1"
+				if runs != sent.runs || judged != 2-sent.runs || replayed != (sent.runs == 1) || repeat.Code != http.StatusOK || !strings.Contains(repeat.Body.String(), sent.colour) {
+					t.Errorf("a %s paint, a step of an invocation: %t, sent twice ran %d times, asked the binding's own hook %d times and answered %d %v %s, want %d runs",
+						sent.colour, sent.step, runs, judged, repeat.Code, repeat.Header(), repeat.Body, sent.runs)
+				}
+			}
+		})
 	}
 }
 

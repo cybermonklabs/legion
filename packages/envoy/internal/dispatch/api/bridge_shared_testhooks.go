@@ -503,8 +503,16 @@ func ServerRoomReadsStartedForTest(v *server) *atomic.Int64 { return &v.Hooks.Ro
 func ServerRostersForTest(v *server) *core.RosterCache { return &v.Rosters }
 
 // ServerRouteHandlerForTest is the chain of route. A handler that a test puts in the place of a
-// route's own runs in each case of a route with cases, which has none of its own.
+// route's own runs in each case of a route with cases, which has none of its own. A Project hook is the one
+// that s serves at the route's address, since the table binds its routes to no server.
 var ServerRouteHandlerForTest = func(s *server, route core.ApiRoute) http.HandlerFunc {
+	if route.Hooks.Project != nil {
+		for _, served := range s.routes() {
+			if served.Method == route.Method && served.Pattern == route.Pattern {
+				route.Hooks.Project = served.Hooks.Project
+			}
+		}
+	}
 	if route.HasCases() && route.Handler != nil {
 		route.Entries = slices.Clone(route.Entries)
 		for index := range route.Entries {

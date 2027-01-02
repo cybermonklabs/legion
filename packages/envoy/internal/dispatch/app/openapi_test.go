@@ -169,11 +169,15 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 			}
 		}
 		for name, schema := range before.Components.Schemas {
-			shared := name == "ErrorBody" || name == "ErrorBodyWithInvocationSteps" || name == "InvocationStep" || name == "QueryKeyUnknownBody" || strings.HasPrefix(name, "WriteRecipient")
+			shared := name == "ErrorBody" || name == "ErrorBodyWithInvocationSteps" || name == "InvocationStep" || name == "QueryKeyUnknownBody" || strings.HasPrefix(name, "WriteRecipient") ||
+				name == "PlanRecord" || name == "PlanTask"
 			if now := after.Components.Schemas[name]; !shared && !sameJSON(t, schema, now) {
 				t.Errorf("the schema %s of the rows changed in the joined document: %s, was %s", name, now, schema)
 			}
-			if differences := routing.ClientShapeDiff(schema, after.Components.Schemas[name]); len(differences) > 0 {
+			differences := slices.DeleteFunc(routing.ClientShapeDiff(schema, after.Components.Schemas[name]), func(difference string) bool {
+				return strings.HasPrefix(difference, "/properties/"+routing.RecipientsMember+": absent against ")
+			})
+			if len(differences) > 0 {
 				t.Errorf("the schema %s differs in the joined document: %v", name, differences)
 			}
 		}

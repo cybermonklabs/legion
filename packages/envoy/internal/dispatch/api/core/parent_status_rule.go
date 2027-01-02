@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type group string
@@ -84,6 +85,25 @@ func (s *Server) IssueWriterAs(r *http.Request, caller, actor model.Actor) (Issu
 		return IssueWriter{}, err
 	}
 	return IssueWriter{Actor: actor, Credential: caller.Credential, Caller: caller, CallerProject: callerProject}, nil
+}
+
+// WriterOf is RequestWriter for the handler of a module, which gets its caller from callers and no
+// request.
+func WriterOf(callers routing.Callers, supplied *model.Actor) (IssueWriter, error) {
+	caller, _, err := callers.Admitted()
+	if err != nil {
+		return IssueWriter{}, err
+	}
+	project, err := callers.Project()
+	if err != nil {
+		return IssueWriter{}, err
+	}
+	recorded, err := callers.From(supplied)
+	if err != nil {
+		return IssueWriter{}, err
+	}
+	actor := caller.(model.Actor)
+	return IssueWriter{Actor: recorded.(model.Actor), Credential: actor.Credential, Caller: actor, CallerProject: project.(ProjectTie)}, nil
 }
 
 type StatusChangeOptions struct {
