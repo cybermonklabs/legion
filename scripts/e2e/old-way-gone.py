@@ -490,8 +490,8 @@ def self_test():
             expect(f'the control lacks {path}', 'UNKNOWN', 'uses a wrong name',
                    judge(reading_of('3' * 40, {name: body for name, body in old.items() if name != path}, both[0]), now))
         expect('another file of pi-legion is left', 'FAIL', 'src/other.ts', judge(control, reading_of('1' * 40, clean | {PI + 'src/other.ts': 'x\n'}, both[1])))
-        expect('files that only name operations of an agent', 'PASS', '', judge(control, reading_of('1' * 40, clean | {
-            path: '"handoff_complete" "request_backward_move"\n' for path in NAMES_OPERATIONS_ONLY}, both[1])))
+        only_named = commit(clean | {path: '"handoff_complete" "request_backward_move"\n' for path in NAMES_OPERATIONS_ONLY})
+        whole('files that only name operations of an agent', 'PASS', '', before, old_image, only_named, image(of=only_named))
         for path in (PI + 'scripts/skill-scenarios/score.ts', PI + 'src/tools.ts.test.ts', *(path.replace('.ts', '.tsx') for path in NAMES_OPERATIONS_ONLY)):
             expect(f'an operation of an agent is left in {path}', 'FAIL', 'handoff_complete', judge(control, reading_of('1' * 40, clean | {
                 path: '"handoff_complete"\n'}, both[1])))
