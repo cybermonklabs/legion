@@ -263,21 +263,22 @@ func TestAnItemKeepsTheClaimsOfItsWordsUntilAWholeRead(t *testing.T) {
 		name, branch, body string
 		unread, linkCited  bool
 		readByDispatch     bool
+		claims             []string
 		hidden             bool
 		presentPull        *firstSourcePull
 		hiddenAfterRead    bool
 	}{
-		{name: "its branch names a hidden issue", branch: "legion/HIDE-1", hidden: true},
-		{name: "its words are unread", branch: "legion/GDGT-501", unread: true, hidden: true},
+		{name: "its branch names a hidden issue", branch: "legion/HIDE-1", claims: []string{hiddenIssue}, hidden: true},
+		{name: "its words are unread", branch: "legion/GDGT-501", unread: true, claims: []string{"GDGT-501"}, hidden: true},
 		{name: "its read words name nobody", branch: "work", readByDispatch: true},
 		{
 			name:   "its read words cite a hidden-linked GitHub issue without an own-word pick",
-			branch: "work", body: "Fixes " + citedGitHubIssue, linkCited: true, hidden: true,
+			branch: "work", body: "Fixes " + citedGitHubIssue, linkCited: true, claims: []string{hiddenIssue}, hidden: true,
 			presentPull: &firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}, merged: true},
 		},
 		{
 			name:   "its read words cite a hidden-linked GitHub issue beside a visible own-word pick",
-			branch: "legion/GDGT-501", body: "Fixes " + citedGitHubIssue, linkCited: true, hidden: true,
+			branch: "legion/GDGT-501", body: "Fixes " + citedGitHubIssue, linkCited: true, claims: []string{"GDGT-501", hiddenIssue}, hidden: true,
 			presentPull:     &firstSourcePull{title: "Work", branch: "legion/GDGT-501", body: "Fixes " + citedGitHubIssue, commits: []string{"feat: work"}, merged: true},
 			hiddenAfterRead: true,
 		},
@@ -299,6 +300,14 @@ func TestAnItemKeepsTheClaimsOfItsWordsUntilAWholeRead(t *testing.T) {
 			rig.requireHidden(t, "before drain", tc.hidden)
 			rig.drain(t)
 			rig.requireHidden(t, "after drain", tc.hidden)
+			var claims []string
+			if err := rig.pool.QueryRow(rig.ctx, `select item_claim_issue_keys from pull_request_items where repo = $1 and number = $2`,
+				gadgetsRepo, unreadRemovalNumber).Scan(&claims); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(claims, tc.claims) {
+				t.Errorf("before a whole read, the item claims %q, want %q", claims, tc.claims)
+			}
 			if tc.presentPull != nil {
 				rig.requireMark(t, "own_words_unread", "before the read of a linked citation", true)
 				reconcile := rig.serve(t, tc.presentPull, nil)
